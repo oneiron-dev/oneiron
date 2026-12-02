@@ -44,8 +44,10 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.jobs = vec![
-        // One deadline for each parked run, `fold.idle.lead_ms` before its provider cache ends; late, it lapses.
-        JobDecl::new(verbs::IDLE_CHECK, When::PerArming).at_its_subject().under_power(verbs::IDLE_CHECK).lapse_after(LapseAfter::Setting(keys::IDLE_LEAD_MS)),
+        // One deadline for each parked run, `fold.idle.lead_ms` before its provider cache ends; late, it lapses after
+        // the lead. NEED[ARM-LAPSE-KEY]: a body's arming hands Schedule no value in force (`arm_about`), so a lapse by
+        // the key is refused `schedule.no_value_in_force`: it lapses after today's lead until the core hands it.
+        JobDecl::new(verbs::IDLE_CHECK, When::PerArming).at_its_subject().under_power(verbs::IDLE_CHECK).lapse_after(LapseAfter::Fixed { ms: IDLE_LEAD_MS as u64 }),
         // The return estimates, made again from the waits of this machine.
         JobDecl::new(verbs::IDLE_REBUILD, When::Setting(keys::IDLE_REBUILD_EVERY)).may_be_taken_again(),
     ];
@@ -104,7 +106,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // An unfold appends the original; the stub stays where the model saw it: no verb takes the append back.
         VerbDecl::write(verbs::UNFOLD, form::UNFOLD_ARGS, form::UNFOLDED, classes::REVERSIBLE_WORK, Undo::Unstated, &run_rows),
         VerbDecl::write(verbs::IDLE_NOTE, form::IDLE_NOTE_ARGS, form::IDLE_NOTED, classes::REVERSIBLE_WORK, Undo::Unstated, &run_rows),
-        VerbDecl::write(verbs::IDLE_CHECK, form::IDLE_NOTE_ARGS, form::IDLE_CHECKED, classes::REVERSIBLE_WORK, Undo::Unstated, &run_rows),
+        VerbDecl::write(verbs::IDLE_CHECK, form::ARMED_ROW, form::IDLE_CHECKED, classes::REVERSIBLE_WORK, Undo::Unstated, &run_rows),
         VerbDecl::write(verbs::IDLE_REBUILD, form::LIST_ARGS, form::IDLE_REBUILT, classes::REVERSIBLE_WORK, Undo::Unstated, &run_rows),
         VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::FOLD_LIST),
         VerbDecl::read(verbs::DESCRIBE, form::FOLD_REF, form::FOLD_DESCRIPTION),
@@ -132,9 +134,10 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::TRIES, TRIES, CompareRule::SmallerIsStricter),
         KeyDecl::new(keys::CHECK, check.clone(), check, CompareRule::NotComparable).at(&people_places),
         KeyDecl::new(keys::OUTPUT_AFTER_TURNS, after.clone(), after, CompareRule::NotComparable).at(&people_places),
-        // The idle job reads the values of its one act: these sit at the vault alone.
+        // The rule and the cold Keep are read by the idle job at the vault; the lead is read where a run parks (the
+        // note's act arms the check with it and the scheduler lapses the check by it), so it is offered there too.
         KeyDecl::new(keys::IDLE_RULE, Value::Text("estimate".into()), Value::Text("estimate".into()), CompareRule::NotComparable),
-        KeyDecl::new(keys::IDLE_LEAD_MS, Value::Int(IDLE_LEAD_MS), Value::Int(IDLE_LEAD_MS), CompareRule::NotComparable),
+        KeyDecl::new(keys::IDLE_LEAD_MS, Value::Int(IDLE_LEAD_MS), Value::Int(IDLE_LEAD_MS), CompareRule::NotComparable).at(&people_places),
         KeyDecl::new(keys::IDLE_COLD_KEEP_MS, Value::Int(IDLE_COLD_KEEP_MS), Value::Int(IDLE_COLD_KEEP_MS), CompareRule::NotComparable),
         KeyDecl::new(keys::IDLE_REBUILD_EVERY, weekly.clone(), weekly, CompareRule::NotComparable),
         // CHOICE[FOLD-4]: a longer list is refused by no one: the first are taken, the rest is behind a cursor.

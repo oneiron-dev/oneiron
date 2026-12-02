@@ -31,6 +31,8 @@ pub mod names {
     pub const UNFOLDED: Name = Name::new("fold.form.unfolded");
     pub const IDLE_NOTE_ARGS: Name = Name::new("fold.form.idle_note_args");
     pub const IDLE_NOTED: Name = Name::new("fold.form.idle_noted");
+    /// The input of the armed job `fold.idle.check`: the core's frame of the wait row it is about.
+    pub const ARMED_ROW: Name = Name::new("fold.form.armed_row");
     pub const IDLE_CHECKED: Name = Name::new("fold.form.idle_checked");
     pub const IDLE_REBUILT: Name = Name::new("fold.form.idle_rebuilt");
     pub const LIST_ARGS: Name = Name::new("fold.form.list_args");
@@ -272,7 +274,7 @@ pub struct IdleNoteArgs {
     pub parked: bool,
     /// The wait's class: `user` or `tool`.
     pub class: String,
-    /// The session's kind: `chat` or `code`.
+    /// How the run's root was admitted: `connected` (a person's client), `hosted` (the host's own dispatch), else unknown.
     pub session: String,
     /// When the provider's cache of the run's prefix ends, in milliseconds since the epoch of the clock.
     pub cache_expires_ms: u64,
@@ -284,7 +286,7 @@ pub struct IdleNoted {
     pub armed_for_ms: Option<u64>,
 }
 
-/// The answer of the job `fold.idle.check`: keep, fold or expire.
+/// The answer of the job `fold.idle.check`: `expire` (the cache is let go), `fold`, or `none` (the wait had ended).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdleChecked {
     pub choice: String,

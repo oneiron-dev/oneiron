@@ -6,6 +6,7 @@
 
 mod board;
 mod gate;
+mod idle;
 mod owed;
 mod owed_work;
 mod set_up;

@@ -5,11 +5,12 @@ use crate::set_up::{home, log, rows_in, run, vault};
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use pack_context_folding::forms::{CompactArgs, CompactAsked};
 use pack_context_folding::{kinds, verbs};
+use core_pack_api::decls::grant::HolderKind;
 use proofs_host::Vault;
 
 /// How many tries of `fold.write` the ticks ran.
 fn fold_write_tries(vault: &mut Vault) -> usize {
-    vault.ticks(6).into_iter().filter(|receipt| receipt.verb == verbs::WRITE).count()
+    vault.ticks(6).into_iter().filter(|receipt| receipt.verb == verbs::WRITE && receipt.actor.kind == HolderKind::Pack).count()
 }
 
 /// Whether the core's row of the owed work holds the word its try gave up with.
@@ -46,7 +47,7 @@ fn a_turn_of_the_span_erased_before_the_work_runs_ends_it_with_fold_source_gone_
     let turns = log(&mut vault, &["one", "two", "three", "four", "five"], home());
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: None }, home());
     // The erase is confirmed by the Owner and taken on by ticks: the work's first try runs in those ticks.
-    let tries = vault.erase(&turns[1], home()).into_iter().filter(|receipt| receipt.verb == verbs::WRITE).count() + fold_write_tries(&mut vault);
+    let tries = vault.erase(&turns[1], home()).into_iter().filter(|receipt| receipt.verb == verbs::WRITE && receipt.actor.kind == HolderKind::Pack).count() + fold_write_tries(&mut vault);
     assert_eq!(tries, 1, "the work ran once");
     assert!(work_ended_with(&mut vault, "fold.source_gone"), "it ended on the erased source");
     assert!(!work_ended_with(&mut vault, "fold.writer_unreachable"), "before the writer");

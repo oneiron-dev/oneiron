@@ -1,6 +1,7 @@
 //! The compiled body: one entry per verb. Every row it reads is read through the view the Gate narrowed and cut to
 //! the call's place; every row it writes is in the answer's batch.
 
+mod idle;
 mod ledger_rows;
 mod owed_fold;
 mod packet;
@@ -73,6 +74,9 @@ impl CompiledBody for FoldBody {
         if name == &verbs::IDLE_REBUILD {
             return ledger_rows::idle_rebuild(&call);
         }
+        if name == &verbs::IDLE_CHECK {
+            return idle::check(&call, input);
+        }
         if name == &verbs::WRITE {
             return owed_fold::write(&call, input);
         }
@@ -85,6 +89,7 @@ impl CompiledBody for FoldBody {
             "fold.unfold" => ledger_rows::unfold(&call, args(&bytes, "the unfold's arguments")?),
             "fold.list" => ledger_rows::list(&call, args(&bytes, "the list's arguments")?),
             "fold.packet.put" => packet::packet_put(&call, args(&bytes, "the packet's arguments")?),
+            "fold.idle.note" => idle::note(&call, args(&bytes, "the idle note's arguments")?),
             "fold.compact" => owed_fold::compact(&call, args(&bytes, "the ask's arguments")?),
             "fold.describe" => ledger_rows::describe(&call, args(&bytes, "the description's arguments")?),
             "fold.section.fill" => section::fill(&call, args(&bytes, "the section's request")?),
