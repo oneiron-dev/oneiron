@@ -305,3 +305,39 @@ fn an_erase_of_the_person_whose_call_it_is_takes_the_calls_row_and_no_row_of_the
     assert!(rows.iter().all(|(key, row)| key.table != kinds::CALL || row.body.is_empty()), "no row of the pack is left");
     let _ = started;
 }
+
+// Reading lines 3 and 4, through the real Gate. Sentence 4's last clause as far as a part carries it: a clause made
+// for the room before a guest joined is not even SPOKEN after the guest joined (the roster a host proves at the
+// moment of playing is the core's G119). And a stop that is told with a part whose own work is then refused is
+// still answered: the part is done, with the stop and `NotDone`.
+#[test]
+fn a_join_between_two_clauses_cuts_the_reply_before_the_next_is_spoken_and_a_stop_told_with_a_part_that_is_then_refused_is_still_answered() {
+    let mut vault = vault();
+    set(&mut vault, keys::CLAUSE_MAX_BYTES, Value::Int(45));
+    let spoken = |vault: &mut Vault| asked(vault).iter().filter(|asked| asked.kind == CallKind::Speak).count();
+    let first = [Audience::Person(vault.let_in("guest-a", Some(home())).person.into())];
+    let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &first);
+    let (answered, _) = one_part(&mut vault, Some(started.state), 1_000, utterance(), &first);
+    assert!(matches!(&answered.parts[..], [PartOut::Heard { .. }, PartOut::Sound { epoch: 1, sound }] if sound.clause == 0), "the part that makes the reply hands out its first clause and no more");
+    assert_eq!(spoken(&mut vault), 1);
+    let with_guest = [first[0], Audience::Person(vault.let_in("guest-b", Some(home())).person.into())];
+    let (cut, receipt) = one_part(&mut vault, Some(answered.state), 1_200, PartIn::More { epoch: 1 }, &with_guest);
+    assert_eq!((cut.parts, receipt.word), (vec![PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_ROSTER_CHANGED }], Some(receipt_words::CUT_ROSTER_CHANGED)));
+    assert_eq!(spoken(&mut vault), 1, "the second clause, made before the guest joined, never reached a filler");
+    // A second reply plays for the room with the guest. The Owner switches keeping off, and the next sound part
+    // comes with the guest gone: the roster's stop is answered, though the part's own work (hearing) is refused.
+    let (again, _) = one_part(&mut vault, Some(cut.state), 2_000, utterance(), &with_guest);
+    let Some(PartOut::Sound { epoch, .. }) = again.parts.last() else { panic!("a second reply plays: {:?}", again.parts.len()) };
+    let heard_before = asked(&mut vault).iter().filter(|asked| asked.kind == CallKind::Transcribe).count();
+    set(&mut vault, keys::TRANSCRIPTS_KEEP, Value::Bool(false));
+    let (stopped, receipt) = one_part(&mut vault, Some(again.state.clone()), 3_000, utterance(), &first);
+    let [PartOut::StopPlaying { epoch: stopped_epoch, word }, PartOut::NotDone { word: not_done, .. }] = &stopped.parts[..] else { panic!("the stop and what was not done: {:?}", stopped.parts.len()) };
+    assert_eq!((stopped_epoch, word, not_done), (epoch, &receipt_words::CUT_ROSTER_CHANGED, &words::KEEPING_OFF_NOT_SERVED));
+    assert_eq!(receipt.word, Some(receipt_words::CUT_ROSTER_CHANGED), "the part is DONE and its receipt ends in the cut's word");
+    assert_eq!(asked(&mut vault).iter().filter(|asked| asked.kind == CallKind::Transcribe).count(), heard_before, "nothing of the refused work was done: no hearing call");
+    // The state of that answer is the call's state now; the one before it is not taken again.
+    let stale = SessionPart { state: Some(again.state), at_ms: 3_100, part: PartIn::HangUp };
+    assert_eq!(refused(vault.owner_answer(verbs::SESSION, &stale, home())).word, words::STATE_UNREADABLE);
+    let (ended, _) = part(&mut vault, Some(stopped.state), 3_200, PartIn::HangUp, &first);
+    assert_eq!(ended.parts, [PartOut::Ended]);
+}
