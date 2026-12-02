@@ -68,7 +68,7 @@ pub fn named_reactors<'a>(entries: &'a [ReactionEntry], bound: &BoundIds, mark: 
     named
 }
 
-/// One line for a reader: the mark, its count, the first names and how many more (`mark x8 (Anna, Ben, +6)` with
+/// One line for a reader: the mark, its count, the first names and how many more (`mark x8 (First, Second, +6)` with
 /// the old file's own signs). `names` holds only the reactors the reader may be told.
 /// Old `reaction/read.rs`, `reaction_line`.
 pub fn reaction_line(mark: &str, count: usize, names: &[String]) -> String {
