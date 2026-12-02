@@ -313,6 +313,18 @@ pub fn closed_by_a_mark_for(side: SideRows<'_>, key: &RowKey, could_see: &dyn Fn
     }
 }
 
+/// True when a reader of `scope`, for the pack `pack`, could have been shown an erased row whose mark keeps `kind`
+/// and `place` (the arguments of [`closed_by_a_mark_for`]'s `could_see`), WHATEVER moment the row was written and
+/// whatever band it was stamped: the mark keeps neither, so the reader is judged at the strictest of both. One of
+/// its sights must hold the place over every moment from the start through the ask (`scope.at`; a row is erased
+/// only after it was written) at the sealed band, which only the Owner's scope reaches. Any other reader, and a
+/// kind that is not the pack's own, is answered the one word. It can NOT tell anyone that a row of a room it joined
+/// later, or of a band above its floor, was erased.
+pub fn could_see_erased(scope: &ScopeValue, pack: &Name, kind: Option<&Name>, place: &Place) -> bool {
+    kind.is_some_and(|kind| kind.is_under(pack))
+        && scope.sights.iter().any(|s| place.is_inside(&s.place) && s.window.contains(core_rows::scope::Moment(0)) && s.window.contains(scope.at) && s.floor >= level::SEALED)
+}
+
 /// Judges a BARE delete of a row of a plain table in a body's batch (it passes no move of Memory's), beside the
 /// judgement of a bare put there: a row that stands at `key`, of a kind that declares a reader rule, is deleted only
 /// where the act's own view gave it (`given`). Else the one answer of a put at that key ([`cannot_be_made`],

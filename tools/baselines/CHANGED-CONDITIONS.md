@@ -318,3 +318,9 @@ Everything that leaves under one yes, the held act's own hold with every act bel
   place the erase mark keeps (the whole world of the row) and the kept kind is the pack's own. Their reader sees one
   room, so the erased key answers the one word again, as each name says. The case of the pack's own kind inside the
   place is proved by `erase_word_by_place::an_erased_key_of_the_packs_own_kind_answers_the_erases_word_only_to_a_reader_whose_place_holds_it`.
+- core-memory `second_reading::a_body_whose_view_hides_a_plain_rows_side_rows_rewrites_it_and_never_makes_a_removed_one_again`
+  and `erase_word_by_place::an_erased_key_of_the_packs_own_kind_answers_the_erases_word_only_to_a_reader_whose_place_holds_it`
+  (c-memory-9, MED 5 of the reading of c-memory-8): the erase mark keeps neither the erased row's written moment nor
+  its band, so the erase's word goes only to a reader one of whose sights holds the place from the start through the
+  ask at the sealed band (`could_see_erased`). Their whole-world reader's floor was RESTRICTED: the first now asserts
+  the one word for it and the erase's word for the Owner's sight; the second's reader is the Owner's sight.
