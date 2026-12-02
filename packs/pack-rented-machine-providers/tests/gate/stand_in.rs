@@ -5,8 +5,6 @@
 //! `zoneOperations.aggregatedList` the operations whose `clientOperationId` is a request's `requestId`; the issuer is
 //! a token endpoint that takes a refresh grant. Every login is made up; nothing leaves the machine.
 
-#![allow(dead_code)]
-
 use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
@@ -112,6 +110,21 @@ fn query(seen: &Seen, name: &str) -> Option<String> {
     query.split('&').find_map(|pair| pair.split_once('=').filter(|(k, _)| *k == name).map(|(_, v)| v.replace("%20", " ").replace("%22", "\"").replace("%3D", "=").replace('+', " ")))
 }
 
+/// The issuer: a token endpoint of its own, on a service of its own (the login's value goes there alone).
+pub fn issuer_routes(far: &Arc<Mutex<Gce>>) -> Vec<Route> {
+    let issuer = far.clone();
+    vec![Route::new("POST", "/token", move |seen| {
+        let body = String::from_utf8_lossy(&seen.body).to_string();
+        if !body.contains("grant_type=refresh_token") || !body.contains(std::str::from_utf8(REFRESH).expect("text")) {
+            return Answer::new(400, json!({ "error": "invalid_grant", "error_description": "Bad Request" }).to_string());
+        }
+        let mut far = issuer.lock().expect("the stand-in");
+        far.issued += 1;
+        Answer::new(200, json!({ "access_token": format!("{SHORT_LIVED}{:04}", far.issued), "expires_in": 3599, "token_type": "Bearer" }).to_string())
+    })]
+}
+
+/// GCE's compute interface.
 pub fn routes(far: &Arc<Mutex<Gce>>) -> Vec<Route> {
     let guarded = |far: &Arc<Mutex<Gce>>, answer: fn(&mut Gce, &Seen) -> Answer| {
         let far = far.clone();
@@ -122,17 +135,7 @@ pub fn routes(far: &Arc<Mutex<Gce>>) -> Vec<Route> {
             answer(&mut far.lock().expect("the stand-in"), seen)
         }
     };
-    let issuer = far.clone();
     vec![
-        Route::new("POST", "/token", move |seen| {
-            let body = String::from_utf8_lossy(&seen.body).to_string();
-            if !body.contains("grant_type=refresh_token") || !body.contains(std::str::from_utf8(REFRESH).expect("text")) {
-                return Answer::new(400, json!({ "error": "invalid_grant", "error_description": "Bad Request" }).to_string());
-            }
-            let mut far = issuer.lock().expect("the stand-in");
-            far.issued += 1;
-            Answer::new(200, json!({ "access_token": format!("{SHORT_LIVED}{:04}", far.issued), "expires_in": 3599, "token_type": "Bearer" }).to_string())
-        }),
         Route::new("POST", "/compute/v1/projects/*", guarded(far, |far, seen| {
             let (zone, _) = parts(seen);
             let body: Value = serde_json::from_slice(&seen.body).unwrap_or(Value::Null);
@@ -191,7 +194,10 @@ pub fn routes(far: &Arc<Mutex<Gce>>) -> Vec<Route> {
 /// One machine with one vault whose build carries the GCE pack and the calling pack, and the stand-in it reaches.
 pub struct Vault {
     vault: proofs_host::Vault,
+    /// GCE's compute interface.
     pub service: Service,
+    /// The issuer of short-lived logins.
+    pub issuer: Service,
     pub far: Arc<Mutex<Gce>>,
 }
 
@@ -212,21 +218,16 @@ impl Vault {
     /// Both packs installed by the Owner's `pack.install` and a tick each; nothing by hand.
     pub fn installed() -> Vault {
         let far = Arc::new(Mutex::new(Gce::default()));
-        let service = Service::start(routes(&far));
+        let (service, issuer) = (Service::start(routes(&far)), Service::start(issuer_routes(&far)));
         let build = Build::default()
             .with_pack(pack_rented_machine_providers::declaration(), pack_rented_machine_providers::body())
             .with_pack(crate::calling_pack::declaration(), crate::calling_pack::body())
             .reaching(HOST, &service)
-            .reaching(ISSUER, &service);
-        let mut vault = Vault { vault: proofs_host::Vault::open(build), service, far };
+            .reaching(ISSUER, &issuer);
+        let mut vault = Vault { vault: proofs_host::Vault::open(build), service, issuer, far };
         vault.vault.install(&pack_rented_machine_providers::declaration());
         vault.vault.install(&crate::calling_pack::declaration());
         vault
-    }
-
-    pub fn reopen(&mut self) {
-        self.vault.build = self.vault.build.clone().reaching(HOST, &self.service).reaching(ISSUER, &self.service);
-        self.vault.reopen();
     }
 
     pub fn account() -> Id {

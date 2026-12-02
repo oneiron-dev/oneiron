@@ -161,33 +161,47 @@ fn a_provider_that_cannot_enforce_an_end_creates_nothing() {
     assert!(vault.far.lock().unwrap().inserts.is_empty(), "no create left");
 }
 
+/// Sentence 5: a member with no power over orders is refused BY ITS WORD and causes no request at either service;
+/// the login's kept value goes to the issuer alone, the short-lived one to GCE's compute host alone, and neither
+/// is in a stored row (receipts are rows) nor in an answer.
 #[test]
 fn a_member_with_no_power_causes_no_request_and_the_key_is_in_no_row() {
     let mut vault = offered(true);
     let member = vault.let_in("member", Some(home()));
     let ask = up_ask(&vault, "attempt 1");
-    let answer = vault.call_as(&member.key, CALL_UP, &ask, home());
-    assert!(!matches!(answer, CallAnswer::Done { .. }), "a member with no power over orders makes no box: {answer:?}");
+    let refusal = refused(vault.call_as(&member.key, CALL_UP, &ask, home()));
+    assert_eq!(refusal.word, core_pack_api::base::register::Name::new("grant.missing_power"), "{}", refusal.why);
     vault.ticks(3);
-    assert!(vault.compute_requests().is_empty(), "no request to the provider");
+    assert!(vault.service.seen().is_empty() && vault.issuer.seen().is_empty(), "no request to either service");
     vault.far.lock().unwrap().holds_ours(&a_key("attempt 2"));
-    up(&mut vault, "attempt 2");
-    down(&mut vault, "attempt 2");
+    let answers = [up(&mut vault, "attempt 2"), look_up(&mut vault, "attempt 2"), down(&mut vault, "attempt 2")];
     vault.ticks(3);
-    let seen = vault.service.seen();
-    assert!(seen.iter().any(|seen| seen.header("authorization").is_some_and(|v| v.starts_with("Bearer stand-in-access-"))), "the login was used, renewed at the issuer");
-    assert!(seen.iter().filter(|seen| seen.header("authorization").is_some()).all(|seen| seen.path.starts_with("/compute/")), "the login goes only to the host of the pack's table");
-    for value in [&REFRESH[..], b"stand-in-access-"] {
-        assert!(vault.tables_holding(value).is_empty(), "the login is in no stored row: {:?}", vault.tables_holding(value));
+    let refresh = std::str::from_utf8(REFRESH).expect("text");
+    let (compute, issuer) = (vault.service.seen(), vault.issuer.seen());
+    assert!(!compute.is_empty() && !issuer.is_empty(), "both services were reached");
+    assert!(compute.iter().all(|seen| seen.header("authorization").is_some_and(|v| v.starts_with(&format!("Bearer {SHORT_LIVED}")))), "GCE is sent the short-lived login");
+    assert!(compute.iter().all(|seen| seen.header("host") == Some(wire::HOST)), "every compute request names GCE's host");
+    assert!(compute.iter().all(|seen| !String::from_utf8_lossy(&seen.body).contains(refresh) && seen.headers.iter().all(|(_, v)| !v.contains(refresh))), "the kept value never goes to GCE");
+    assert!(issuer.iter().all(|seen| seen.method == "POST" && seen.path == "/token" && seen.header("host") == Some(ISSUER) && String::from_utf8_lossy(&seen.body).contains(refresh)), "the kept value goes to the issuer alone");
+    for value in [refresh, SHORT_LIVED] {
+        assert!(vault.tables_holding(value.as_bytes()).is_empty(), "the login is in no stored row: {:?}", vault.tables_holding(value.as_bytes()));
+        assert!(answers.iter().all(|answer| !format!("{answer:?}").contains(value)), "nor in an answer");
     }
 }
 
+/// Sentence 8: the boot image is risky. A member the Owner lets change Settings (the core's power, at the vault
+/// where the keys are set) sets the normal key and is refused the risky one by its word.
 #[test]
 fn a_member_cannot_change_the_boot_image() {
+    use core_pack_api::base::register::Name;
+    use core_pack_api::decls::setting::Value;
     let mut vault = offered(true);
     let member = vault.let_in("member", Some(home()));
-    let changed = vault.set(Some(member.key), keys::BOOT_IMAGE, core_pack_api::decls::setting::Value::Text("projects/example-other/global/images/other".into()));
-    assert!(!matches!(changed, CallAnswer::Done { .. }), "a member does not change the risky key: {changed:?}");
+    vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[Name::new("setting.set")], core_grant::Reach::Vault);
+    let control = vault.set(Some(member.key), keys::CLASSES, Value::Map(Default::default()));
+    assert!(!matches!(control, CallAnswer::Refused { .. }), "the same member sets the normal key: {control:?}");
+    let changed = refused(vault.set(Some(member.key), keys::BOOT_IMAGE, Value::Text("projects/example-other/global/images/other".into())));
+    assert_eq!(changed.word, Name::new("setting.risky_needs_owner"), "{}", changed.why);
 }
 
 #[test]
