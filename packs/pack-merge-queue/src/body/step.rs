@@ -665,7 +665,10 @@ fn check(act: &Act, batch: &BatchRow, owed: &OwedCheck, green: Option<Id>) -> Re
         inputs: owed.inputs,
         outcome: answer.outcome,
         machine: answer.machine,
-        fence: answer.fence,
+        // A filler's word that its fence was proved is data, as a recorded check's is (`verdicts::record`): nothing
+        // here authenticates a fence until the runner's own answer does (NAMES[sandbox-runner]). The row keeps the
+        // name the filler gave and says "not proved".
+        fence: Fence { name: answer.fence.name, proved: false },
         ran_by_try: None,
         reused_from: None,
         reused_from_try: None,

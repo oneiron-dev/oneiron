@@ -1122,3 +1122,15 @@ fn a_red_first_group_of_a_split_request_its_survivors_take_its_place_in_the_line
     let survivors_head = commit_id(repository, base(), &in_order[..62]);
     assert_eq!(pointer(&mut vault, repository, "head").to, commit_id(repository, survivors_head, &follower), "the following group was staged on the head the survivors reached");
 }
+
+/// A filler's word that its fence was proved is data: the verdict's row of a scheduled check keeps the fence's
+/// name and says "not proved", as the row of a recorded check does. (The test filler claims a proved fence with
+/// every answer; nothing authenticates a fence until the runner is built.)
+#[test]
+fn a_fillers_claim_that_its_fence_was_proved_is_kept_as_a_name_and_recorded_as_not_proved() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 6);
+    let seen = status(&mut vault, repository);
+    assert_eq!(seen.verdicts.iter().map(|row| (row.outcome, row.fence.clone())).collect::<Vec<_>>(), vec![(CheckOutcome::Pass, pack_merge_queue::forms::Fence { name: "a-test-fence".into(), proved: false })]);
+}
