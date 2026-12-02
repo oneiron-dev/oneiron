@@ -1,12 +1,14 @@
 # pack-skills: notes after the second mend run
 
 Three numbers (`tools/crate_seconds.sh pack-skills`, JOBS=4, on the builders' machine shared with other builders,
-after the merge of the landed base): check after a one-line edit 0.36 to 0.40 s (two runs); tests, build and run, 2.35 to 2.50 s; lines of
-Rust 5,759 (code 3,672, tests 2,087, by `tools/check_budget.py`). The estimate of the brief was 8,500 lines for the whole pack; what is built
-stands for about 6,140 old lines (table below). 88 tests: 63 in `src/` (named cases and properties of the pure
+after the merge of the landed base): check after a one-line edit 0.45 s; tests, build and run, 3.46 s; lines of
+Rust 5,926 (code 3,698, tests 2,228, by `tools/check_budget.py`). The estimate of the brief was 8,500 lines for the whole pack; what is built
+stands for about 6,140 old lines (table below). 92 tests: 63 in `src/` (named cases and properties of the pure
 rules, 18 of the skill file's reader, the declaration, the life, the stale rule, the board section's window, the
-hook and the settle rule on a bench) and 25 through the Gate in ONE binary (`tests/real_vault/`).
+hook and the settle rule on a bench) and 29 through the Gate in ONE binary (`tests/real_vault/`).
 
+The second mend run took the lead's three rulings on the second reading: who is a person for a mark, an admit, a
+stale restore and a nested save; an erase of one load's Record; and the tables of state and files (they stand).
 This run mended the lines of a second reading of the first build (one high, six medium, nine low). Each line was
 checked in the code first, each mend has a test that was red before it. What the run changed is said where it
 belongs below; the lines that could not be mended here are under "NOT done".
