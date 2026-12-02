@@ -30,7 +30,6 @@ core-memory = { workspace = true }
 core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
-pack-mail = { path = "../pack-mail" }
 proptest = { workspace = true }
 
 [[test]]

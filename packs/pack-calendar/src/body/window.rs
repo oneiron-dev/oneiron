@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/calendar/query/service.rs @ fc850abbb26
 //! The reads over a window: occurrences and busy time, worked out at each read and never stored (CAL-I9).
 //!
 //! Old code: `crates/oneiron/src/calendar/query/service.rs`, `window.rs` and `pages.rs` (a window is walked in

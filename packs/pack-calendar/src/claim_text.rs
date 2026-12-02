@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/calendar/claims/codec.rs @ fc850abbb26
 //! The text of each claim of an event: a claim's value is one string, and this is how each predicate writes and
 //! reads it. Another pack that reads a claim of `calendar.*` reads these forms. Time is kept as it was said: the
 //! wall time, the zone and the rule stand word for word (the design's CAL-I7).

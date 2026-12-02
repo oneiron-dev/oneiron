@@ -144,14 +144,14 @@ fn erase_an_event_its_claims_its_passports_and_its_kept_calendar_text_are_gone_i
     assert_eq!(read(&mut vault, offsite).summary, "team offsite", "the other event of the file stays");
 
     // An event found in talk names its evidence, and goes when that evidence is erased.
-    let said = PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "let us have lunch with Dana on the ninth".into(), fields: Default::default(), source: Source::UserStated, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"a turn of talk".to_vec() };
+    let said = PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "let us have lunch with the team on the ninth".into(), fields: Default::default(), source: Source::UserStated, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"a turn of talk".to_vec() };
     let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&said).expect("plain data"), ..Default::default() };
     let talk: core_pack_api::rows::store::RowKey = done_as(vault.owner_frame(PUT_RECORD, frame, home()));
     let record = core_pack_api::base::fingerprint::Id::from_stored(&talk.key).expect("a record's key is its id");
-    let lunch = put(&mut vault, &EventPut { origin: Some(OriginSaid::Dreamer), evidence: vec![record], ..timed("lunch-0001@example.com", "lunch with Dana", clock(2026, 3, 9, 12, 0), clock(2026, 3, 9, 13, 0)) });
+    let lunch = put(&mut vault, &EventPut { origin: Some(OriginSaid::Dreamer), evidence: vec![record], ..timed("lunch-0001@example.com", "lunch with the team", clock(2026, 3, 9, 12, 0), clock(2026, 3, 9, 13, 0)) });
     assert_eq!(read(&mut vault, lunch.event).origin, OriginSaid::Dreamer);
     vault.erase(&talk, home());
-    let left = vault.tables_holding(b"lunch with Dana");
+    let left = vault.tables_holding(b"lunch with the team");
     vault.reopen();
     assert!(left.is_empty(), "the event found in talk went with its source: {left:?}");
     let gone = vault.owner_answer(verbs::READ, &pack_calendar::forms::EventRef { event: lunch.event }, home());

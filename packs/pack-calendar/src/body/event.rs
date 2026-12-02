@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/calendar/origin.rs @ fc850abbb26
 //! An event in the vault: one kind with a required origin, written with its claims in one batch, read back as it
 //! was said, cancelled by a status claim.
 //!

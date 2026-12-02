@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/calendar/ingest/admission.rs @ fc850abbb26
 //! The import of calendar text and the review of what it brought.
 //!
 //! Old code: `crates/oneiron/src/calendar/ingest/admission.rs` (one row of text against the passport of its

@@ -2383,7 +2383,6 @@ dependencies = [
  "core-vault",
  "icalendar",
  "jiff-tzdb",
- "pack-mail",
  "postcard",
  "proofs-host",
  "proptest",

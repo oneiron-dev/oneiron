@@ -1,5 +1,8 @@
 # pack-calendar: the pure modules ported ahead of the first build
 
+(The pack's first build, its declaration, its body and its gate are in `NOTES.md`. This page is the earlier port's
+list of the pure modules, as that run wrote it; its list "Left for the spine" is answered there.)
+
 This run ported only what takes values and gives values (the brief `calendar.md`, section 3). No declaration, no
 body, no verb, no job and no test through the Gate: those are the spine's. Old paths are relative to the old
 repository at fc850abbb26; `C/` is `crates/oneiron/src/calendar/`. Lines are code (doc comments included) and
