@@ -1,9 +1,9 @@
-# pack-build-cache: notes (second run: the mends of a second reading)
+# pack-build-cache: notes (third run: the mends of the second reading)
 
 **The three numbers** (on the builders' machine, shared with other builders; `tools/crate_seconds.sh pack-build-cache`
 three times, `JOBS=4`): `cargo check -p pack-build-cache` after a one-line edit 0.23 to 0.63 s (budget 10 s);
-`cargo test -p pack-build-cache` 1.9 to 3.4 s with the build of the test binary (the 25 tests themselves run in about
-1 s); lines of Rust 1,456, of which 864 code (`src/` without `src/tests.rs`, about a third doc comments) and 592 tests.
+`cargo test -p pack-build-cache` 1.9 to 3.4 s with the build of the test binary (the 28 tests themselves run in 1 to
+3.5 s); lines of Rust 1,615, of which 915 code (`src/` without `src/tests.rs`, about a third doc comments) and 700 tests.
 The outside crate `sha2 = "=0.10.9"` (the old cache's) was already in the workspace's lock: no first build to measure.
 
 ## The shape (changed in this run)
@@ -14,15 +14,45 @@ view narrows it as every record (place, level, the readers of its sources). An e
 record itself takes it with its lineage and its large bytes, with no body of this pack present. The pack keeps no
 table of its own.
 - **A result with no commit input names no source.** No row of the vault holds its inputs: they are bytes named by a
-  digest. It is ground truth handed in by the storer, a record like any other: the Owner's erase of the record takes
-  it with its bytes (proved with the body switched off), and `buildcache.remove` deletes it. Under the default it is
-  served only to the one whose act stored it.
-- `buildcache.remove` takes a record out by the core's `memory.delete`, an act inside the caller's: the lineage row
-  goes with the record. The pack therefore asks for `memory.delete` with the install (the brief said "the Grant it
-  asks for itself: none"), and a caller of `buildcache.remove` needs `memory.delete` at the place as well.
-- A lookup reads the kind's records at the place and keeps those whose key field is the key asked: every result at
-  the place is read once for each lookup (need BCACHE-N6). A record of the kind that does not read or names no key is
-  answered `buildcache.result_corrupt` at every lookup at its place until it is removed by its id.
+  digest. It is ground truth handed in by the storer, a record like any other. WHAT ERASES IT: the erase of its own
+  record, by its id, with the core's `memory.erase` (the Owner's; the id is what a store and a lookup answer). That
+  erase takes the record, its output bytes and its log with no body of this pack present: proved by
+  `an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row`. No erase of an input reaches such a result,
+  because no row is its input; `buildcache.remove` deletes it. Under the default it is served only to the one whose
+  act stored it.
+- **`buildcache.remove` is a delete of the core's, and is declared as one** (changed in this run): class
+  `checkin.class.delete_items`, `Undo::OneWay`. It declares no loss: a result is derived, and running the step again
+  makes the same one (sentence 8). It takes the caller's own result (the record's stamp) by `memory.delete_own`, an
+  act inside the caller's, and another's result by `memory.delete`. The pack asks for itself `memory.delete_own`
+  alone (the brief said "none"; one line for the lead): a caller removes another's result only where the Owner gave
+  `memory.delete` to the caller and to the pack, and the Owner can always delete or erase the record by its id with
+  the core's own verb. `buildcache.store` stays reversible work undone by `buildcache.remove`, as the core's put of a
+  record is undone by `memory.delete_own`. Not proved through the door: the remove of another caller's result (no
+  second person can store without a Grant given by hand).
+- **A result is found by its key** (changed in this run): the pack keeps ONE row of ids for a key at a place (kind
+  `buildcache.result_ids`, a plain table; the row's key is made from the place and the step's key; it holds the
+  sorted ids of the records and nothing else: no path, no hash of an output, no byte). A lookup is one read of that
+  row (a miss ends there) and then one read of each record it lists; a store reads the same, to find the caller's own
+  repeat. No other result of the place is read. A lookup therefore finds what was stored AT its own place, not in a
+  place inside it: every verb is called at the repository's project. Need BCACHE-N6 (a read of a kind's records by a
+  field's value) ends the row.
+- **Limits of the row of ids, said plainly.** (1) It is NOT erased with its records: a pack's row can name a record
+  as its source only when the act's view already shows the record, and the row is written in the act that makes the
+  record. `buildcache.remove` takes the id out; after the core's own erase or delete of a record its id stays in the
+  row (an id, no content) and reads as no result (proved in the erase test: a miss, and a store lands). (2) Two
+  machines of one vault that store under one key before they exchange each write the row: one row stands after the
+  exchange, and the other machine's result is then not found (a miss: the step runs again; the record stays until it
+  is erased by its id). (3) If the row of ids itself is erased or deleted with the core's verb, Memory keeps that key
+  out and a store of that step at that place is refused from then on.
+- **Only the record under the key asked is admitted and checked** (the old `build_cache.rs` lines 335 to 337 and 407
+  to 412, carried exactly in this run). A record listed under the key that does not read, names no key or another
+  key, or holds outputs out of order is answered `buildcache.result_corrupt` and cleared by `buildcache.remove`. A
+  record of the kind elsewhere in the place fails no lookup and no store: proved with a stray record written past
+  the pack by the core's own `memory.put_record`.
+- **A record's origin is the key and the act that stores it** (changed in this run). Memory keeps the id of a deleted
+  record out for good, so an origin made of the run and the outputs could never be stored again after a remove (the
+  store answered `written: true` and nothing stood). Now every store that writes is a record of its own: the same run
+  and a new run both store again after a remove, and the same act run again meets its own record.
 
 ## Who is served (changed in this run)
 What a caller says is not proof. The run tree a lookup names and the storer's word that its fence was proved open
@@ -31,8 +61,9 @@ With `buildcache.reuse` at `any` it is served to every reader who is shown it. R
 differ are `differs` for everyone but a storer whose own results agree. Every run keeps a record of its own: a store
 is never answered another run's result, so its undo never removes one; the same run handing in the same outputs again
 writes nothing and says so (`StoreOutput::written`); that repeat is the caller's own record by its stamp, and the
-proved actor is part of a record's origin, so two callers who name one run do not meet in one record. The old "equal content is one version" became "equal outputs of
-two runs are two records over the same large bytes, and do not differ".
+storing act is part of a record's origin, so two callers who name one run do not meet in one record. The old "equal
+content is one version" became "equal outputs of two runs are two records over the same large bytes, and do not
+differ". A record's writer is the act's proved writer with its true class where the core answers one.
 
 ## The gate (brief section 6), sentence by sentence
 | # | Sentence | Result | Test (in `tests/build_cache/main.rs`) |
@@ -43,31 +74,37 @@ two runs are two records over the same large bytes, and do not differ".
 | 4 | a reader who may not see one input gets no hit | NOT PASSED: waits for the pack code-history (a `code.commit` row to name, and its read verb). Built: the record is written from its commits, so the view withholds it | none |
 | 5 | erase one input: every result built from it is gone, with its bytes | NOT PASSED: waits for the pack code-history. Built: Memory's lineage from the commit; the erase of a record itself is proved | `an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row` |
 | 6 | share at `vault`: no read from another vault; marked bytes served to no one | first half NOT PASSED: waits for the pack vault-federation (nothing shares wider than one vault, and no key promises it); second half NOT PASSED: BCACHE-N2 | none (`the_declaration_is_stable_and_declares_no_key_that_no_code_reads` holds the key out) |
-| 7 | unequal outputs under one key: both kept, `differs`, neither reused; a result with no named commit used only by its run tree | first half PASSED (another person is answered `differs`); second half NOT PASSED: BCACHE-N4. Proved today: it is used only by the one whose act stored it, and a run tree named by another caller opens nothing | `two_results_under_one_key_whose_outputs_differ_are_both_kept_the_key_differs_and_neither_is_used_by_another_caller`, `a_result_is_served_to_the_one_whose_act_stored_it_and_a_run_tree_named_by_another_caller_opens_nothing` |
-| 8 | no loss reached; after remove the step again makes the same result | PASSED (stored again as a new run: the same paths and hashes) | `every_row_is_derived_and_after_remove_running_the_step_again_makes_the_same_result` |
+| 7 | unequal outputs under one key: both kept, `differs`, neither reused; a result with no named commit used only by its run tree | first half PASSED (another person is answered `differs` under the default and with `buildcache.reuse` at `any`, and is served again once one of the two is removed); second half NOT PASSED: BCACHE-N4. Proved today: it is used only by the one whose act stored it, and a run tree named by another caller opens nothing | `two_results_under_one_key_whose_outputs_differ_are_both_kept_the_key_differs_and_neither_is_used_by_another_caller`, `a_result_is_served_to_the_one_whose_act_stored_it_and_a_run_tree_named_by_another_caller_opens_nothing` |
+| 8 | no loss reached; after remove the step again makes the same result | PASSED (stored again by the SAME run and by a NEW run: the same paths and hashes, a hit each time) | `every_row_is_derived_and_after_remove_running_the_step_again_makes_the_same_result` |
 
 The four every pack owes: installed and used with no step by hand (sentence 1's test), close/reopen/tick (sentence 3's),
-a second reader (`a_second_reader_who_must_not_see_does_not_see`), an erase with the body switched off
+a second reader (`a_second_reader_who_must_not_see_does_not_see`: with `buildcache.reuse` at `any` a member at the
+project is served, a member of another place misses there and is refused at the project), an erase with the body switched off
 (`an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row`).
 
-Further door tests: `with_reuse_at_any_another_caller_gets_a_hit_and_under_the_default_a_miss` (the one Setting the
+Further door tests: `a_result_is_found_through_its_keys_one_row_of_ids_which_holds_no_content`;
+`a_record_of_the_kind_that_stands_under_no_key_asked_fails_no_lookup_and_no_store`;
+`with_reuse_at_any_another_caller_gets_a_hit_and_under_the_default_a_miss` (the one Setting the
 body reads, by a second person); `a_lookup_gives_no_bytes_it_was_not_asked_for_and_a_stretch_of_the_log_when_asked`
 (also: the lookup's earlier form is still read, a refusal of the core keeps its own word);
 `two_runs_of_one_key_with_equal_outputs_do_not_differ_and_a_repeat_of_one_run_writes_nothing` (the invariant of the
 dropped `leg.rs`, FIX 9638 and FIX 9941); `a_result_stored_on_one_machine_hits_on_a_second_machine_of_the_vault_with_its_bytes`;
 `an_input_named_as_a_commit_that_is_no_commit_row_is_refused`; `a_step_with_no_command_or_an_undeclared_output_is_refused`.
 The five receipt words are each asserted on a receipt the Gate wrote: `stored`, `hit`, `missed`, `differs`, `removed`.
-The corrupt record is proved on the pure check (`src/tests.rs`): no verb writes a corrupt record through the door.
+The corrupt record under the key asked is proved on the pure check (`src/tests.rs`): no verb lists a corrupt record
+under a key through the door. The declaration of `buildcache.remove` and the one power the pack asks are pinned by
+`remove_is_declared_as_the_cores_delete_makes_it_and_the_pack_asks_only_the_delete_of_ones_own`.
 
 No ceiling was added on the input: every loop of the body is linear or n log n in the items of the input itself, nothing
-recurses, and postcard's lengths are bounded by the frame's bytes. The read of every result at a place is BCACHE-N6.
+recurses, and postcard's lengths are bounded by the frame's bytes. A lookup and a store read the records under their
+own key only (the row of ids; BCACHE-N6 ends it).
 
 ## The old lines (OLD at fc850abbb26)
 | Piece | Old file (lines) | New |
 | --- | --- | --- |
 | PORT the key | `build_cache/reapi.rs` (117) and the step's checks of `build_cache.rs` | `src/reapi.rs` (181, with the step's checks) |
-| PORT compare, get and put | `build_cache.rs` (615) | `src/body.rs` (319) |
-| REWRITE the declaration and the kind | `build_cache/tables.rs` (17), `command_spec.rs` (7), the wire and store forms (95) | `src/lib.rs`, `src/declaration.rs`, `src/forms.rs` (362, half of it doc comments) |
+| PORT compare, get and put | `build_cache.rs` (615) | `src/body.rs` (362) |
+| REWRITE the declaration and the kinds | `build_cache/tables.rs` (17), `command_spec.rs` (7), the wire and store forms (95) | `src/lib.rs`, `src/declaration.rs`, `src/forms.rs` (372, half of it doc comments) |
 | REWRITE who shares | `build_cache/account.rs` (93) | nothing yet: one vault, no key (CHOICE[BCACHE-2]); no account in any input (BCACHE-I2) |
 | DROP the reservation | `build_cache/leg.rs` (247) | nothing (CHOICE[BCACHE-3]); two callers of one key both run; unequal outputs fall under `differs` |
 
@@ -76,8 +113,9 @@ root (`InputValue::Root`, alone among the inputs), else the descriptor Directory
 passed off as SHA-256; an environment variable or a platform property named twice refused (the two lists are a map on
 the wire); declared output path checked without normalising (NUL, backslash, `:` in the first segment, empty, `.`,
 `..` segments); outputs sorted, a repeated one refused; an output not declared refused; "only an absent row is a
-miss": a record that does not read, is not of the key it stands under (`verify_action_key`) or holds outputs out of
-order is answered `buildcache.result_corrupt` and never removed by a read. Not carried, with the reason: the account
+miss", and only the row under the key asked is read: a record listed under the key that does not read, is not of
+that key (`verify_action_key`) or holds outputs out of order is answered `buildcache.result_corrupt` and never
+removed by a read. Not carried, with the reason: the account
 check (no account in the input); the artifact version references (outputs are large bytes bound to the record);
 `produced_at` (the row's stamp); `referenced_bytes` and its overflow check (the Store counts large bytes); the schema
 byte and the MessagePack checks (the strict reader of the stored form); the older stored form of lines 78 to 81 of
@@ -90,9 +128,10 @@ The workspace names no protobuf encoder (the root manifest has none), so the old
 Hex is the base's (`core_pack_api::base::hex`).
 
 ## What stays after an erase, and why
-Nothing of the pack's. The erase of a result's record takes the record, its lineage, its output bytes and its log:
-proved by `blobs_in_use`, the files of large bytes and a scan of every stored row for the output's bytes, the log and
-the path. A result written from a commit is also taken by that commit's erase (proof waits for code-history). A
+No content. The erase of a result's record takes the record, its lineage, its output bytes and its log: proved by
+`blobs_in_use`, the files of large bytes and a scan of every stored row for the output's bytes, the log and the
+path. What stays is the erased record's id in its key's row of ids (the limit above; the test asserts exactly that
+row). A result written from a commit is also taken by that commit's erase (proof waits for code-history). A
 write's answer holds ids and counts only; a refusal names a record's id, never a path.
 
 ## What is NOT done, each with its reason
@@ -107,6 +146,9 @@ write's answer holds ids and counts only; a refusal names a record's id, never a
 - A test of a second machine that holds the record and not yet its bytes (G108).
 - The lineage row beside a removed result: follows from the shape (the core's delete takes it); no test removes a
   result written from a commit until code-history is there.
+- The row of ids erased with its records, and two machines storing one key apart: the limits above (BCACHE-N6).
+- The remove of another caller's result through the door, and the storer's own hit on a second machine under the
+  default: not proved (no second storer and no second machine's person without a Grant given by hand).
 
 ## The names others lean on
 `NAMES.md` in the job folder, and `src/forms.rs`: `buildcache.key`, `buildcache.lookup`, `buildcache.store`,
@@ -116,3 +158,6 @@ write's answer holds ids and counts only; a refusal names a record's id, never a
 `src/reapi.rs`. Changed in this run, each at the end of its form: `InputValue::Root`, `StoreOutput::written`,
 `LookupArgs::log` (the earlier form is still read), `ResultSeen::log_bytes`, `LookupOutput::Differs { results }`;
 `Step::env` and `Step::platform` are lists of pairs (the same bytes on the wire as the maps they were).
+Changed in the third run, no form: `buildcache.remove` is of the class `checkin.class.delete_items` and one-way (it
+was declared reversible work); a remove of one's own result needs `memory.delete_own`, of another's `memory.delete`;
+a result that was removed is stored again under a NEW id; a lookup finds what was stored at its own place.
