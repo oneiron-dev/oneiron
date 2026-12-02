@@ -36,6 +36,9 @@ fn the_hint_drop_is_declared_one_way_and_the_hint_put_states_no_undo() {
     };
     assert_eq!(undo(verbs::HINT_DROP), Undo::OneWay);
     assert_eq!(undo(verbs::HINT_PUT), Undo::Unstated);
+    let drop = d.verbs.iter().find(|v| v.name == verbs::HINT_DROP).expect("declared");
+    assert_eq!(drop.losses, vec![core_pack_api::decls::setting::Loss::DataWithNoCopy], "the drop says the loss of the delete under it");
+    assert!(matches!(&drop.access, Access::Write { class, .. } if *class == core_pack_api::decls::checkin::classes::DELETE_ITEMS), "{:?}", drop.access);
 }
 
 /// CHOICE[CE2-NOVELTY]: with the weights in force by default the novelty axis, whose window the sweep cannot read,

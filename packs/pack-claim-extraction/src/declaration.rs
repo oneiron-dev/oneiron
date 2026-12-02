@@ -4,10 +4,10 @@ use crate::forms::names as form;
 use crate::sieve_rules::SieveBounds;
 use crate::{PACK, effects, hooks, keys, kinds, theirs, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
+use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::schedule::JobDecl;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{
@@ -84,8 +84,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // made (a repeated put makes none, and a drop by the hint's words would take the first put's hint).
         VerbDecl::write(verbs::HINT_PUT, form::HINTS_ASKED, form::HINTS_CHANGED, REVERSIBLE_WORK, Undo::Unstated, &hint_fx),
         // One way: a dropped hint's words stand in no row and no answer (an answer carries counts, never words), and
-        // the core's undo by verb carries no answer; each hint goes by the core's `memory.delete`, itself one way.
-        VerbDecl::write(verbs::HINT_DROP, form::HINT_NAMED, form::HINTS_CHANGED, REVERSIBLE_WORK, Undo::OneWay, &hint_fx),
+        // the core's undo by verb carries no answer. It says what it does: the hint goes by the core's
+        // `memory.delete`, of the class of a delete of items and a loss of data with no copy, as that verb says.
+        VerbDecl { losses: vec![Loss::DataWithNoCopy], ..VerbDecl::write(verbs::HINT_DROP, form::HINT_NAMED, form::HINTS_CHANGED, DELETE_ITEMS, Undo::OneWay, &hint_fx) },
         // The entry that hears: only the core calls it, never held. CHOICE[CE2-SWEEP-CLASS]: the brief names
         // `checkin.class.reversible_work`; the core opens no vault whose entry that hears and writes has another class
         // than `checkin.class.standing_grant_work` (`pack.hearing_entry`).
