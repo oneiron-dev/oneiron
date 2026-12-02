@@ -262,6 +262,11 @@ impl Vault {
         decode(&done(self.owner_answer(verb.clone(), args, place), &verb).0)
     }
 
+    /// The public half of a key on the device ([`Vault::let_in`]): what a call that names that key is handed.
+    pub fn public_key_of(&self, key: &KeyHandle) -> core_secret::PublicKey {
+        self.device.lock().expect("the device").public(key).expect("a key of the device")
+    }
+
     /// One call of the person whose key is on the device: the Gate's answer as it is.
     pub fn call_as<T: Serialize>(&mut self, key: &KeyHandle, verb: Name, args: &T, place: Place) -> CallAnswer {
         self.call(Some(*key), verb, frame_of(args), place)
