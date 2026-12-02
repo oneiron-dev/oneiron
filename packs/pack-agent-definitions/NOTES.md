@@ -97,8 +97,10 @@ agent's save (`an_agent_saves_a_new_definition_and_neither_a_new_version_nor_a_f
 - "agents.put creates a new definition; use the update door for an existing row", "agent-authored definitions cannot
   assert fork lineage or a reserved logical id": KEPT. An agent's save (Memory's writer of the act says Agent) makes a
   new definition only; its save of a new version and its fork are refused `agentdef.agent_creates_only`.
-- "author cannot replace its own definition through agents.put": KEPT. A save by an actor whose `made` row names the
-  definition is refused `agentdef.own_definition`. No verb writes a `made` row yet (G6-15), so its test waits for one.
+- "author cannot replace its own definition through agents.put": KEPT by `agentdef.agent_creates_only` today: every
+  author an agent's definition is made into is an agent, and an agent saves no new version of any stored definition.
+  The narrower check on the author's own `made` row (and its word) comes back with the verb that writes a `made` row
+  (the admit, G6-15, or a spawn's note); no word is declared that no code ends in.
 - "agent definition id is already occupied": KEPT. A new definition's id is made from the act; the state row is put
   expecting it absent.
 - "agent definition revision changed" (a concurrent write): KEPT as `after` (`agentdef.not_the_newest`) and the batch's

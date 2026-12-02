@@ -3,7 +3,7 @@
 //! a version in place (ADEF-I4). Each is called at the definition's own place and writes there.
 
 use super::{
-    AgentDefinitionsBody, FormRow, References, StateRow, encoded, entity_fields, form_key, made_key, no_such_definition, own_row, source_of, state_key,
+    AgentDefinitionsBody, FormRow, References, StateRow, encoded, entity_fields, form_key, no_such_definition, source_of, state_key,
     state_to_write, version_key, writer,
 };
 use crate::forms::{Definition, Fetched, ForkArgs, SaveArgs, Saved, SwitchArgs, Switched, TAKEN_STATE_OFF, Taken, VersionRef, version_origin, FETCHED_KIND};
@@ -35,10 +35,6 @@ impl AgentDefinitionsBody {
             return Err(Refusal::new(words::AGENT_CREATES_ONLY, "an agent's save makes a new definition; a new version of a stored one is a person's save"));
         }
         let (state, expected) = state_to_write(view, cx, &definition)?;
-        // Old `agent_def/doors.rs`: "author cannot replace its own definition": one made from it saves no version of it.
-        if own_row(view, &cx.place, &made_key(&definition, &cx.actor.id)).is_some() {
-            return Err(Refusal::new(words::OWN_DEFINITION, "an agent made from this definition saves no new version of it"));
-        }
         if state.retired {
             return Err(Refusal::new(words::RETIRED, "the definition is retired: it is not saved again"));
         }

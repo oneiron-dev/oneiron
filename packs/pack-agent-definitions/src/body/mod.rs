@@ -61,11 +61,6 @@ pub fn state_key(definition: &Id) -> RowKey {
     RowKey::by_id(kinds::STATE, *definition)
 }
 
-/// The key of a `made` row: the definition's id first (so a read scans one definition's rows), then the id made.
-pub fn made_key(definition: &Id, made: &Id) -> RowKey {
-    RowKey::new(kinds::MADE, [definition.to_stored(), made.to_stored()].concat())
-}
-
 /// The id of a version's entity.
 pub fn version_id(made: &VersionRef) -> EntityId {
     EntityId::of(&[kinds::DEFINITION.as_str().as_bytes(), &version_origin(&made.definition, made.version)])

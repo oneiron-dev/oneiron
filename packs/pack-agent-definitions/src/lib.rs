@@ -146,9 +146,6 @@ pub mod words {
     pub const NOT_THE_NEWEST: Name = Name::new("agentdef.not_the_newest");
     /// The definition is retired: nothing new is made from it and it is not saved again.
     pub const RETIRED: Name = Name::new("agentdef.retired");
-    /// An agent saves a new version of the definition it was made from (old `agent_def/doors.rs`: "author cannot
-    /// replace its own definition").
-    pub const OWN_DEFINITION: Name = Name::new("agentdef.own_definition");
     /// An agent's save only creates: it saves no new version of a stored definition and forks none (old
     /// `agent_def/doors.rs`: "agent-authored definitions cannot assert fork lineage").
     pub const AGENT_CREATES_ONLY: Name = Name::new("agentdef.agent_creates_only");
@@ -167,7 +164,6 @@ pub mod words {
         FIELD_EMPTY,
         NOT_THE_NEWEST,
         RETIRED,
-        OWN_DEFINITION,
         AGENT_CREATES_ONLY,
         NOT_BUILT,
         STORED_UNREADABLE,
