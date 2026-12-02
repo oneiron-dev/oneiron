@@ -73,13 +73,17 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     // attempt of a caller's own names it, so it is served. A RUNG OF A WALK is not: the walk's binding may be from
     // before the mark (it waited on an earlier rung), and this attempt's own binding is of the moment of the rung.
     let passed = unable.iter().find(|passed| passed.offer == asked.offer).map(|passed| &passed.why);
-    if passed == Some(&Unable::OutsideAgent) && asked.rung_of_walk {
+    let marked_rung = passed == Some(&Unable::OutsideAgent) && asked.rung_of_walk;
+    let not_bound = !able.contains(&asked.offer) && passed != Some(&Unable::OutsideAgent);
+    // FIRST, before any word a walk hands on for: a run whose kept binding is withheld RAN BEFORE, and the rows as
+    // they stand now are no proof that its fill was not started. It says so, and no next offer is tried.
+    if ran_before && (marked_rung || not_bound) {
+        return Err(not_confirmed("the offer cannot be tried by the rows as they stand now"));
+    }
+    if marked_rung {
         return Err(Refusal::new(words::OFFER_OUTSIDE_AGENT, "this offer is marked as an outside agent: a walk hands it no call, and nothing is sent"));
     }
-    if !able.contains(&asked.offer) && passed != Some(&Unable::OutsideAgent) {
-        if ran_before {
-            return Err(not_confirmed("the offer cannot be tried by the rows as they stand now"));
-        }
+    if not_bound {
         return Err(match passed {
             Some(Unable::Cooling { until, .. }) => Refusal::new(words::OFFER_COOLING, format!("this offer rests until {} ms; {} puts it back", until.0, verbs::COOLDOWN_CLEAR)),
             Some(Unable::PaidNotCarried) => Refusal::new(words::OFFER_PAID_BY_USE, format!("this offer is paid by use, and a paid request cannot be sent and answered inside its act yet ({})", words::PAID_NOT_CARRIED)),
