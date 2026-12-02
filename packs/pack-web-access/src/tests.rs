@@ -90,6 +90,20 @@ mod address_rules {
         }
     }
 
+    /// The floor's ONE default until WEB-N5 (the lead's ruling on the second reading): the stricter list of the
+    /// brief. It holds the machine's own addresses, the loopback, link-local addresses, the metadata addresses and the
+    /// private networks; a public address is not in it.
+    #[test]
+    fn the_default_floor_holds_the_machine_the_loopback_link_local_metadata_and_private_networks() {
+        let f = floor(crate::declaration::defaults::FLOOR);
+        for raw in ["http://0.0.0.0/", "http://localhost/", "http://127.0.0.1/", "http://[::1]/", "http://169.254.10.1/", "http://[fe80::1]/", "http://169.254.169.254/latest", "http://100.100.100.200/", "http://metadata.google.internal/", "http://10.1.2.3/", "http://172.16.0.1/", "http://192.168.1.1/", "http://[fd12::1]/"] {
+            assert!(in_floor(&url(raw), &f), "{raw} is in the default floor");
+        }
+        for raw in ["https://example.com/", "http://93.184.215.14/", "http://172.32.0.1/"] {
+            assert!(!in_floor(&url(raw), &f), "{raw} is not in the default floor");
+        }
+    }
+
     /// The hop rules of old `next_hop` (FIX 4734): no `Location` is not followed; a hop to the floor is refused
     /// whatever login it carries; a login or another scheme is refused; a loop and one hop too many are refused.
     #[test]
