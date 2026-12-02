@@ -160,6 +160,16 @@ impl Host {
         Some(self.gate.call(CallReq { call, verb, input, presented, for_whom: None, place }, times))
     }
 
+    /// Brings the Owner's own archive (`files`, as `replica.export` gave them) into this machine's empty copy, one
+    /// opened to join later (`Start::Joining`): the Gate's own door (`Gate::bring_in_archive`), passed through.
+    /// `presented` is the Owner's key over the challenge THIS host made for `call` ([`Host::challenge`]), and the
+    /// bring-in runs at that challenge's moment. The host judges nothing: the Gate refuses a copy that holds a vault,
+    /// a proof that is no key's signature over this copy's challenge, and an archive that is not that Owner's.
+    pub fn bring_in_archive(&mut self, files: BTreeMap<String, Vec<u8>>, call: CallId, presented: &core_people::Presented) -> Result<core_replica::copies::BringInReport, Refusal> {
+        let times = self.asked.remove(&call).unwrap_or_else(|| self.clock.now());
+        self.gate.bring_in_archive(files, call, presented, times)
+    }
+
     /// The joining machine's side of a pairing: the offer shown on a machine of the vault is carried in, this machine's
     /// answer is carried out, to be redeemed there.
     // TRIAL[host-6]: the pairing's answer is a door of the Gate beside its four entries (`Gate::answer_pairing`), and without it no second machine ever holds the vault; brief 22 says whether it becomes a verb of `call` or stays a door.

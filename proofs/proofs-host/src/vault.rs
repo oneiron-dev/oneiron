@@ -262,6 +262,11 @@ impl Vault {
         decode(&done(self.owner_answer(verb.clone(), args, place), &verb).0)
     }
 
+    /// The public half of a key on the device ([`Vault::let_in`]): what a call that names that key is handed.
+    pub fn public_key_of(&self, key: &KeyHandle) -> core_secret::PublicKey {
+        self.device.lock().expect("the device").public(key).expect("a key of the device")
+    }
+
     /// One call of the person whose key is on the device: the Gate's answer as it is.
     pub fn call_as<T: Serialize>(&mut self, key: &KeyHandle, verb: Name, args: &T, place: Place) -> CallAnswer {
         self.call(Some(*key), verb, frame_of(args), place)
@@ -351,6 +356,15 @@ impl Vault {
     pub fn confirm_the_one_open_ask(&mut self) -> Vec<Receipt> {
         self.answer_the_one_open_ask();
         self.ticks(8)
+    }
+
+    /// The Owner confirms every ask that is open, none when none is, and the ticks that resume what was held: their
+    /// receipts and what they refused.
+    pub fn confirm_every_open_ask(&mut self) -> (Vec<Receipt>, Vec<Refusal>) {
+        for ask in self.open_asks() {
+            self.answer(&ask);
+        }
+        self.ticks_and_refusals(8)
     }
 
     /// The Owner confirms the open ask of THIS held act, whatever else is open. No tick.

@@ -112,6 +112,12 @@ pub struct Gate {
     /// What the inner act that just ended read, on its way up to the body that called it (`call::run_nested`
     /// takes it at once). Memory of this open Gate only.
     pub(crate) read_inside: Option<call::InnerRead>,
+    /// The acts whose body was told, in this run, that an inner act of theirs is held: when such an act ends without
+    /// waiting, its held inner acts end with it (`call::end_inner_acts_of`).
+    pub(crate) told_held: std::collections::BTreeSet<types::CallId>,
+    /// The host's source of bytes no one can foresee, kept from `open`: an act's random bytes are drawn from it
+    /// (`call::nested::GateCalls::act_random`; needs HEALTH-RANDOM, ESIGN-LINK).
+    pub(crate) fresh: Arc<dyn open::FreshSource>,
 }
 
 impl Gate {
@@ -148,6 +154,8 @@ impl Gate {
             signing_key: None,
             nested: 0,
             read_inside: None,
+            told_held: Default::default(),
+            fresh: Arc::new(open::SecretFresh),
         }
     }
 

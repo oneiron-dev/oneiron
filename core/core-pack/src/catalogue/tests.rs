@@ -74,15 +74,15 @@ fn t13_the_give_an_install_carries_stands_for_its_hash_and_leaves_with_it() {
     first.grant_asked.powers.insert(Name::new("memory.read"));
     let (plain, batch) = install(&store.snapshot(), &first, place()).expect("installs");
     assert!(plain.gives.is_empty(), "the give lands with the commit, not with the install's row");
-    apply(&mut w, carry_give(batch, &first, who(b"ann")));
+    apply(&mut w, carry_give(batch, &first, who(b"ann"), true));
     let row = |store: &core_store::Store| read_row(&store.snapshot(), &Name::new("notes")).expect("reads").expect("a row").1;
-    let carried = CarriedGive { installer: who(b"ann"), powers: first.grant_asked.powers.clone() };
+    let carried = CarriedGive { installer: who(b"ann"), powers: first.grant_asked.powers.clone(), by_own_hand: true };
     assert_eq!(row(&store).gives, [(first.content_hash(), carried)].into_iter().collect());
     // Replaced by another hash: the first hash's give is gone, the new hash carries its own installer's.
     let mut second = first.clone();
     second.words.error_words.push(Name::new("notes.other"));
     let replaced = replace(&store.snapshot(), &second, place()).expect("replaces").1;
-    apply(&mut w, carry_give(replaced, &second, who(b"bob")));
+    apply(&mut w, carry_give(replaced, &second, who(b"bob"), true));
     assert_eq!(row(&store).gives.iter().map(|(h, g)| (*h, g.installer)).collect::<Vec<_>>(), vec![(second.content_hash(), who(b"bob"))]);
     // Refused: nothing is kept.
     let failed = Verdict { hash: second.content_hash(), passed: false };

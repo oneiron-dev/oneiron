@@ -184,6 +184,13 @@ pub(crate) fn is_side_table(table: &Name) -> bool {
     table.is_under(&MEMORY) && !is_content_table(table)
 }
 
+/// The tables whose rows Memory takes out by their own key, when a delete or an erase is asked and when a mark
+/// arrives: not a side table of Memory's, and not a table of another notion of the core (a Grant, a Setting, a head
+/// of the vault: `core_rows::store::core_only_table`), whose rows that notion's own moves take out.
+pub(crate) fn is_taken_by_key(table: &Name) -> bool {
+    !is_side_table(table) && core_rows::store::core_only_table(table).is_none()
+}
+
 /// The sensitivity level of a row of any of Memory's tables (third pass, gate-g3-3: the Gate had
 /// to copy this). A content row's level is in its body, and an edit of a document has its
 /// entity's. A side row (lineage, a mark, an archive mark, the record of a sweep) has the level of
