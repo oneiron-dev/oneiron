@@ -1,12 +1,12 @@
 # pack-meetings: notes of the build (the ninth run, a follow-up of the landed pack: the real pack `calendar`)
 
-- Lines of Rust: 1,977 of code (tests apart), 1,858 of tests (pure, and through the base host with the REAL pack
-  `calendar` installed beside this one). The ninth run added 3 lines of code and took out 2 (comments), and 258 of
-  tests less 72 (`tests/meetings/real_calendar.rs`, 199; the copy-against-copy form test taken out). The built pieces
+- Lines of Rust: 1,977 of code (tests apart), 1,890 of tests (pure, and through the base host with the REAL pack
+  `calendar` installed beside this one). The ninth run added 3 lines of code and took out 2 (comments), and 290 of
+  tests less 72 (`tests/meetings/real_calendar.rs`, 231; the copy-against-copy form test taken out). The built pieces
   stand for 3,406 old lines (table below); the follow-up's 1,113 are not built.
 - Seconds on the builders' machine (`tools/crate_seconds.sh pack-meetings`, the machine shared, the ninth run):
   `cargo check -p pack-meetings` after a one-line edit 0.36 s (0.47 s for the workspace's check); its tests with their
-  build 2.83 s; the 49 tests (17 pure, 32 through the base host, one binary) run in about 0.9 s.
+  build 2.83 s; the 50 tests (17 pure, 33 through the base host, one binary) run in about 0.9 s.
 - Files opened outside the crate: counted in the builder's hand-in.
 
 `calendar` HAS LANDED (landing 64). It is a dev-dependency of the tests alone (`pack-calendar`), and:
@@ -89,7 +89,7 @@ what still waits, with its id. Each line says as far as its test proves, and no 
 
 | # | sentence | result | proved against the real pack now; what still waits |
 |---|---|---|---|
-| 1 | an event with an attendee is a meeting and says why; one with only the owner is none, nothing armed or written | NOT PASSED: MEET-N2 | REAL: `an_event_with_an_attendee_outside_the_vault_is_a_meeting_and_the_owner_alone_is_none_until_he_opts_it_in` (calendar's own `attendee_outside`: the Owner's hex id is the vault's own, nothing of this pack about that event until he opts it in; an attendee outside makes a meeting, reason `attendee`, watched with its brief armed). WAITS: MEET-N2 (a withheld claim); an attached account's own address as the vault's own is not run here |
+| 1 | an event with an attendee is a meeting and says why; one with only the owner is none, nothing armed or written | NOT PASSED: MEET-N2 | REAL: `an_event_with_an_attendee_outside_the_vault_is_a_meeting_and_the_owner_alone_is_none_until_he_opts_it_in` (calendar's own `attendee_outside`: the Owner's hex id is the vault's own, nothing of this pack about that event until he opts it in; an attendee outside makes a meeting, reason `attendee`, watched with its brief armed); `an_attendee_at_an_attached_accounts_own_address_is_the_vaults_own_and_makes_no_meeting` (an account attached with its own address: an attendee at that address, bare and in another case, is the vault's own by calendar's rule; the event is no meeting and nothing of this pack is about it; red with a rule of the pack's own, hex ids alone). WAITS: MEET-N2 (a withheld claim) |
 | 2 | the brief is delivered once at the start less the lead, promises first, at most the words, no row before; blank with nothing to say | NOT PASSED: G84 | REAL: `at_the_start_less_the_lead_the_brief_is_delivered_once_and_blank_with_nothing_to_say` (one record once, none a second before, none for a blank brief), `the_brief_cites_each_attendees_claim_in_calendars_counted_form` (each line cites the `calendar.attendee` claim the real pack wrote). WAITS: G84 (no notice reaches a person); the promises (no name ties one to an event) and the threads (NAMES[recall-ranking]); the ceiling is proved on made-up items only |
 | 3 | move the event: the old time delivers nothing, the new time once | NOT PASSED: G84 | REAL: `move_the_event_after_the_brief_was_armed_and_the_old_time_delivers_nothing_and_the_new_time_delivers_once` (the move is calendar's own `calendar.event.put` of the same UID, its next revision, heard: no record at the old moment, one at the new). No longer waits for calendar. WAITS: G84 |
 | 4 | a landed session writes `held` with the session as its source, once; no question | NOT PASSED: NAMES[source-import], MEET-N1 | REAL, the cancel: `a_cancel_heard_before_the_start_states_cancelled_pre_start_from_the_status_claim_and_no_question_is_asked` (calendar's own `calendar.event.cancel`, heard; one stored cancel, its lineage the real status claim; no ask, no watch). STAND-IN: the cancel imported from an account nobody admitted (`a_cancel_imported_from_an_account_nobody_admitted_stays_proposed_and_the_owner_is_asked`), waiting for a shared filler of `calendar.wire`. WAITS: NAMES[source-import] (no session), MEET-N1 |

@@ -197,3 +197,35 @@ fn the_counted_attendee_value_is_read_from_a_claim_the_real_calendar_wrote() {
     assert_eq!(written, expected, "calendar's own claims hold the counted value the copy forms");
     assert!(written.contains(&"15:req-participant12:needs-actionmailto:guest-0001@example.com".to_string()), "{written:?}");
 }
+
+/// Sentence 1 by calendar's OWN rule for the vault's own address: an account attached at the event's place with its
+/// own address makes an attendee with that address (bare, other case) the vault's own, so the event with the Owner
+/// and that address alone is no meeting, nothing of this pack is armed or written about it; the same event with an
+/// attendee outside the vault is a meeting. (Attaching arms calendar's pull; no wire is filled, and none is needed.)
+#[test]
+fn an_attendee_at_an_attached_accounts_own_address_is_the_vaults_own_and_makes_no_meeting() {
+    use super::{MeetingSeen, MeetingReason, owner_hex, verbs, watch_of};
+    let mut vault = vault();
+    let attach = real::AccountArgs {
+        connector: core_pack_api::base::register::Name::new("calendar-wire-example"),
+        system: "caldav-example".into(),
+        calendar: "/calendars/owner-0001/".into(),
+        read_only: true,
+        own_address: Some("mailto:owner-0001@example.com".into()),
+    };
+    let _: Id = vault.owner(pack_calendar::verbs::ACCOUNT_ATTACH, &attach, home());
+    let owner = owner_hex(&mut vault);
+    let own = put_event(&mut vault, "uid-own-address", 3 * HOUR, &[owner.as_str(), "Owner-0001@Example.com"]);
+    let outside = put_event(&mut vault, "uid-own-and-outside", 3 * HOUR, &["Owner-0001@Example.com", "attendee-b@example.org"]);
+    vault.ticks(3);
+    let seen: copy::EventSeen = vault.owner(pack_calendar::verbs::READ, &pack_meetings::forms::EventRef { event: own }, home());
+    assert_eq!(seen.attendee_outside, vec![false, false], "calendar counts both as the vault's own");
+    let meeting: MeetingSeen = vault.owner(verbs::IS_MEETING, &pack_meetings::forms::EventRef { event: own }, home());
+    assert_eq!((meeting.meeting, meeting.reasons), (false, vec![]), "the vault's own alone is no meeting");
+    assert!(watch_of(&mut vault, own).is_none(), "nothing armed");
+    let marker = own.to_stored();
+    let about: Vec<_> = scan(&mut vault).into_iter().filter(|(key, row)| row.kind.as_str().starts_with("meetings.") && (key.key.starts_with(&marker) || row.body.windows(marker.len()).any(|w| w == marker))).collect();
+    assert!(about.is_empty(), "no row of this pack is about it: {about:?}");
+    let meeting: MeetingSeen = vault.owner(verbs::IS_MEETING, &pack_meetings::forms::EventRef { event: outside }, home());
+    assert_eq!((meeting.meeting, meeting.reasons), (true, vec![MeetingReason::Attendee]), "an attendee outside makes a meeting");
+}
