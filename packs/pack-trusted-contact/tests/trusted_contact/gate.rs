@@ -4,9 +4,10 @@
 use crate::stand_in;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
+use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use pack_trusted_contact::forms::{NameArgs, ProposeArgs, Proposed, Relation, RelationAnswer, RelationRef, RelationState, Relations};
+use pack_trusted_contact::forms::{NameArgs, ProposeArgs, Relation, RelationAnswer, RelationRef, RelationState, Relations};
 use pack_trusted_contact::{body, declaration, kinds, verbs};
 use proofs_host::{Build, Vault, decode, done, refused};
 
@@ -16,7 +17,7 @@ fn id(text: &str) -> Id {
     Id::of(TEST, &[text.as_bytes()])
 }
 
-/// The Owner's own place, where his relation sits.
+/// The place the relations of these tests sit at.
 fn home() -> Place {
     Place::whole_world(id("the owner's world"))
 }
@@ -39,19 +40,32 @@ fn vault() -> Vault {
     vault
 }
 
-fn name_bo(vault: &mut Vault, n: &str) -> RelationAnswer {
-    vault.owner(verbs::NAME, &NameArgs { contact: id("bo"), thread: thread(n) }, home())
+/// A person of the vault let in at the relations' place: the contact a relation names.
+fn contact_b(vault: &mut Vault) -> Id {
+    vault.let_in("contact-b", Some(home())).person.0
+}
+
+/// The Owner names `contact` on the reach `n`.
+fn name(vault: &mut Vault, contact: Id, n: &str) -> RelationAnswer {
+    vault.owner(verbs::NAME, &NameArgs { contact, thread: thread(n) }, home())
 }
 
 /// The relations as stored, read in their form by name (the scan closes the vault).
 fn relations_stored(vault: &mut Vault) -> Vec<Relation> {
-    vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::RELATION).map(|(_, row)| row.read_in_form::<Relation>().expect("a stored relation")).collect()
+    let rows = vault.stored_rows().into_iter().filter(|(key, row)| key.table == kinds::RELATION && !row.body.is_empty());
+    rows.map(|(_, row)| row.read_in_form::<Relation>().expect("a stored relation")).collect()
+}
+
+/// The stored rows of this pack's tables that still hold a body.
+fn rows_of_the_pack(vault: &mut Vault) -> Vec<String> {
+    vault.stored_rows().into_iter().filter(|(key, row)| key.table.as_str().starts_with("trust.") && !row.body.is_empty()).map(|(key, _)| key.table.to_string()).collect()
 }
 
 #[test]
 fn installed_and_used_with_no_step_by_hand() {
     let mut vault = vault();
-    let named = name_bo(&mut vault, "1");
+    let contact = contact_b(&mut vault);
+    let named = name(&mut vault, contact, "1");
     assert_eq!((named.version, named.state), (1, RelationState::Named));
     let listed: Relations = vault.owner(verbs::LIST, &(), home());
     assert_eq!(listed.relations.len(), 1);
@@ -61,8 +75,9 @@ fn installed_and_used_with_no_step_by_hand() {
 #[test]
 fn a_new_reach_is_the_next_version_and_a_party_ends_the_relation() {
     let mut vault = vault();
-    name_bo(&mut vault, "1");
-    let again = name_bo(&mut vault, "2");
+    let contact = contact_b(&mut vault);
+    name(&mut vault, contact, "1");
+    let again = name(&mut vault, contact, "2");
     assert_eq!((again.version, again.state), (2, RelationState::Named));
     let ended: RelationAnswer = vault.owner(verbs::END, &RelationRef { relation: again.relation.clone() }, home());
     assert_eq!(ended.state, RelationState::Ended);
@@ -71,9 +86,18 @@ fn a_new_reach_is_the_next_version_and_a_party_ends_the_relation() {
 }
 
 #[test]
+fn a_contact_who_is_no_row_the_person_is_shown_is_not_named() {
+    let mut vault = vault();
+    let refusal = refused(vault.owner_answer(verbs::NAME, &NameArgs { contact: id("nobody"), thread: thread("1") }, home()));
+    assert_eq!(refusal.word.as_str(), "memory.source_not_shown", "a relation names its contact's row as its source");
+    assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "no relation with someone who is not there");
+}
+
+#[test]
 fn close_reopen_and_tick_give_the_same_relation_once() {
     let mut vault = vault();
-    let named = name_bo(&mut vault, "1");
+    let contact = contact_b(&mut vault);
+    let named = name(&mut vault, contact, "1");
     vault.close();
     vault.reopen();
     vault.ticks(2);
@@ -82,54 +106,75 @@ fn close_reopen_and_tick_give_the_same_relation_once() {
 }
 
 #[test]
-fn a_member_who_is_neither_party_lists_no_relation() {
+fn a_member_who_is_neither_party_lists_no_relation_and_ends_none() {
     let mut vault = vault();
-    let member = vault.let_in("a member", Some(home()));
+    let contact = contact_b(&mut vault);
+    let member = vault.let_in("nonparty-c", Some(home()));
     let other = vault.let_in("a member elsewhere", Some(Place::whole_world(id("elsewhere"))));
-    vault.never_ask_for_reversible_work();
-    name_bo(&mut vault, "1");
+    let named = name(&mut vault, contact, "1");
     assert_eq!(relations_stored(&mut vault).len(), 1, "the relation stands, in the member's place");
     vault.reopen();
-    // In the same place, with the power of the role preset: none of his.
+    // In the same place, with the power of the role preset: none of his, and he ends none.
     let listed: Relations = decode(&done(vault.call_signed(&member.key, verbs::LIST, &(), home()), &verbs::LIST).0);
     assert!(listed.relations.is_empty());
+    let refusal = refused(vault.call_signed(&member.key, verbs::END, &RelationRef { relation: named.relation.clone() }, home()));
+    assert_eq!(refusal.word.as_str(), "trust.no_such_relation");
     // A member who holds the power in another place reads nothing here: refused, no relation given.
     let refusal = refused(vault.call_signed(&other.key, verbs::LIST, &(), home()));
     assert_eq!(refusal.word.as_str(), "grant.missing_power");
+    assert_eq!(relations_stored(&mut vault)[0].state, RelationState::Named, "the relation stands as the person left it");
 }
 
 #[test]
-fn trust_notify_called_by_a_person_is_refused() {
+fn trust_notify_called_by_a_person_reaches_the_body_and_is_refused_there() {
     let mut vault = vault();
-    let named = name_bo(&mut vault, "1");
-    let answer = vault.owner_answer(verbs::NOTIFY, &named.relation, home());
-    let refusal = refused(answer);
-    // An entry only the core calls is no verb a caller can name, the Owner's call included.
-    assert_eq!(refusal.word.as_str(), "gate.no_such_verb");
+    let contact = contact_b(&mut vault);
+    let named = name(&mut vault, contact, "1");
+    // The armed job's verb is one the Gate reaches by its name; the body refuses every act but the pack's own.
+    let refusal = refused(vault.owner_answer(verbs::NOTIFY, &named.relation, home()));
+    assert_eq!(refusal.word.as_str(), "trust.not_own_act");
+    let refusal = refused(vault.owner_answer(verbs::SETTLE, &named.relation, home()));
+    assert_eq!(refusal.word.as_str(), "trust.not_own_act");
     assert!(vault.stored_rows().iter().all(|(key, _)| key.table != kinds::NOTICE), "no notice was written");
 }
 
-#[test]
-fn an_erase_of_the_relation_with_the_body_switched_off_leaves_no_row_of_it() {
-    let mut vault = vault();
-    let named = name_bo(&mut vault, "1");
+/// The body switched off, then the erase of one PARTY's own row (the core's alone): no row of the pack is left.
+fn erase_of_a_party_leaves_no_row(vault: &mut Vault, party: Id, named: &RelationAnswer) {
     let marker = thread("1").key;
-    assert!(!vault.tables_holding(&marker).is_empty(), "the thread's key is stored in the relation before the erase");
+    assert!(vault.tables_holding(&marker).iter().any(|t| t.starts_with("trust.")), "the reach is stored in the relation before the erase");
     vault.reopen();
-    // The body switched off: the erase is the core's alone.
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_trusted_contact::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
-    vault.erase(&named.relation, home());
-    assert_eq!(vault.tables_holding(&marker), Vec::<String>::new(), "no stored row keeps the relation's reach after its erase");
-    // The core's own records of the acts (receipts, the erase's mark) keep the key, an id; no row of this pack does.
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, party), core_vault::log::log_place());
+    assert_eq!(vault.tables_holding(&marker), Vec::<String>::new(), "no stored row keeps the relation's reach after the erase of a party");
+    assert_eq!(rows_of_the_pack(vault), Vec::<String>::new(), "no row of the pack stands after the erase of a party");
     let ours: Vec<String> = vault.tables_holding(&named.relation.key).into_iter().filter(|t| t.starts_with("trust.")).collect();
-    assert_eq!(ours, Vec::<String>::new(), "no row of the pack names the relation after its erase");
+    assert_eq!(ours, Vec::<String>::new(), "no row of the pack names the relation after the erase");
 }
 
 #[test]
-fn trust_propose_hands_in_no_verdict_and_keeps_no_word_of_the_text() {
+fn an_erase_of_the_contact_with_the_body_switched_off_leaves_no_row_of_the_relation() {
     let mut vault = vault();
-    let text = "stand-in words seven herons over the quarry";
-    let proposed: Proposed = vault.owner(verbs::PROPOSE, &ProposeArgs { text: text.into(), about: None }, home());
-    assert_eq!((proposed.word.as_str(), proposed.help), ("egress.route_to_help", None), "the policy's word, and no row: the caller handed in no verdict");
-    assert_eq!(vault.tables_holding(text.as_bytes()), Vec::<String>::new(), "no stored row keeps the proposed text");
+    let contact = contact_b(&mut vault);
+    let named = name(&mut vault, contact, "1");
+    erase_of_a_party_leaves_no_row(&mut vault, contact, &named);
+}
+
+#[test]
+fn an_erase_of_the_person_with_the_body_switched_off_leaves_no_row_of_the_relation() {
+    let mut vault = vault();
+    let contact = contact_b(&mut vault);
+    // A member at the vault's own level, where the rows of people sit: a person who is shown the contact's row.
+    let level = core_vault::log::log_place();
+    let person = vault.let_in("person-a", Some(level));
+    vault.never_ask_for_reversible_work();
+    let answer = vault.call_signed(&person.key, verbs::NAME, &NameArgs { contact, thread: thread("1") }, level);
+    let named: RelationAnswer = decode(&done(answer, &verbs::NAME).0);
+    erase_of_a_party_leaves_no_row(&mut vault, person.person.0, &named);
+}
+
+#[test]
+fn trust_propose_takes_a_ref_and_is_closed_with_its_own_word() {
+    let mut vault = vault();
+    let refusal = refused(vault.owner_answer(verbs::PROPOSE, &ProposeArgs { about: thread("a turn") }, home()));
+    assert_eq!(refusal.word.as_str(), "trust.propose_closed");
 }

@@ -1,8 +1,8 @@
 //! The pack's pure parts and its body on a bench: the declaration, the fixed words (FIX 4435) and the rules of the
-//! relation and the notice ported from the old files (FIX 4423, 9774, 9775), with a stand-in core that answers
-//! `egress.help.read`, `persona.expression.get`, `talk.turn.post` and `channels.send` in their published forms and
-//! COUNTS the sends. The heard row cannot reach the entry through the core today (C-2): these tests hand the entry
-//! the core's frame of heard changes, as the core will.
+//! relation and the notice ported from the old files (FIX 4423, 9774, 9775), with a stand-in core that answers no
+//! nested verb and COUNTS every one a body calls. UNIT ONLY: none of these is a sentence of the gate. The heard row
+//! does not reach the entry through the core today (C-2): these tests hand the entry the core's frame of heard
+//! changes and put the `egress.help` row in the view, as the core will.
 
 use crate::forms::*;
 use crate::*;
@@ -16,7 +16,7 @@ use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Heard
 use core_store::{Store, WriteHandle};
 use proptest::prelude::*;
 use serde::Serialize;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 
 const TEST: Purpose = Purpose::new("trust.test");
 
@@ -64,56 +64,26 @@ impl MemoryCalls for BenchMemory {
         Vec::new()
     }
     fn put_table_row(&self, _: &dyn View, _: &KindDecl, _: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
-        assert!(!written_from.is_empty(), "a notice names its sources");
+        assert!(!written_from.is_empty(), "a row of the pack names its sources");
         Ok(Batch::new().put(row))
     }
 }
 
-/// The far side of the stand-in: what each published verb answers, and how many sends it took.
+/// The stand-in core: it answers no nested verb and COUNTS every one a body calls (the send is closed today: a
+/// body that reaches for another pack's verb is a body that would let something leave).
 struct StandIn {
-    help: RefCell<Option<HelpRow>>,
-    language: Option<String>,
-    outcome: Cell<Option<DeliveryState>>,
-    /// `channels.send` answers "done before in this act" (the act ran again).
-    send_done_before: Cell<bool>,
-    sends: Cell<u32>,
-    texts: RefCell<Vec<String>>,
+    calls: Cell<u32>,
 }
 
 impl StandIn {
-    fn new(outcome: DeliveryState) -> StandIn {
-        StandIn { help: RefCell::new(None), language: None, outcome: Cell::new(Some(outcome)), send_done_before: Cell::new(false), sends: Cell::new(0), texts: RefCell::new(Vec::new()) }
+    fn new() -> StandIn {
+        StandIn { calls: Cell::new(0) }
     }
 }
 
 impl CoreCalls for StandIn {
-    fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
-        let frame: ActInput = postcard::from_bytes(input).expect("a frame");
-        if *verb == others::EGRESS_HELP_READ {
-            return InnerCall::Done(bytes(&self.help.borrow().clone().expect("a help row")));
-        }
-        if *verb == others::PERSONA_EXPRESSION_GET {
-            let live = self.language.iter().map(|tag| ExpressionLive { value: ExpressionValue::Language(tag.clone()), said_by: SaidBy::Stated, claim: RowKey::new(Name::new("memory.claim"), b"c".to_vec()), since: Moment(0) }).collect();
-            return InnerCall::Done(bytes(&ExpressionSet { live }));
-        }
-        if *verb == others::TALK_TURN_POST {
-            let post: TurnPost = read(&frame.args);
-            self.texts.borrow_mut().extend(post.parts);
-            return InnerCall::Done(bytes(&TurnPosted { turn: RowKey::new(Name::new("talk.turn"), b"turn-1".to_vec()) }));
-        }
-        if *verb == others::CHANNELS_READ {
-            let delivery = Delivery { turn: RowKey::new(Name::new("talk.turn"), b"turn-1".to_vec()), thread: RowKey::new(Name::new("memory.record"), b"thread-1".to_vec()), identity: id("identity"), platform: Name::new("stand_in_platform"), word: "message".into(), state: self.outcome.get().expect("an outcome"), service_id: (self.outcome.get() == Some(DeliveryState::Delivered)).then(|| "stand-in-service-0001".to_owned()), reason: None, sender: id("ana"), made_at: Moment(0), changed_at: Moment(0), about: None };
-            return InnerCall::Done(bytes(&ChannelsReadAnswer::Deliveries(vec![(RowKey::new(Name::new("channels.delivery"), b"d-1".to_vec()), delivery)])));
-        }
-        if *verb == others::CHANNELS_SEND {
-            if self.send_done_before.get() {
-                return InnerCall::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept);
-            }
-            self.sends.set(self.sends.get() + 1);
-            let state = self.outcome.get().expect("an outcome");
-            let service_id = (state == DeliveryState::Delivered).then(|| "stand-in-service-0001".to_owned());
-            return InnerCall::Done(bytes(&Sent { delivery: RowKey::new(Name::new("channels.delivery"), b"d-1".to_vec()), state, service_id }));
-        }
+    fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
+        self.calls.set(self.calls.get() + 1);
         InnerCall::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("the bench does not answer {verb}")))
     }
     fn stage_blob(&self, _: &[u8]) -> Result<core_pack_api::rows::store::BlobHash, Refusal> {
@@ -169,11 +139,10 @@ impl Bench {
         self.act(&cx, entry, &ActInput { args: bytes(args), ..ActInput::default() }.encode(), core)
     }
 
-    /// A live relation of ana's with bo, at ana's place.
+    /// A live relation of person-a's with contact-b, at person-a's place.
     fn live_relation(&mut self, core: &dyn CoreCalls) -> RowKey {
-        let thread = RowKey::new(Name::new("memory.record"), b"thread-1".to_vec());
-        let named: RelationAnswer = read(&self.caller(person("ana"), home("ana"), &verbs::NAME, &NameArgs { contact: id("bo"), thread }, core).unwrap().output);
-        let accepted: RelationAnswer = read(&self.caller(person("bo"), home("ana"), &verbs::ACCEPT, &AcceptArgs { relation: named.relation.clone(), version: 1, adult: true }, core).unwrap().output);
+        let named: RelationAnswer = read(&self.caller(person("person-a"), home("person-a"), &verbs::NAME, &NameArgs { contact: id("contact-b"), thread: thread("1") }, core).unwrap().output);
+        let accepted: RelationAnswer = read(&self.caller(person("contact-b"), home("person-a"), &verbs::ACCEPT, &AcceptArgs { relation: named.relation.clone(), version: 1, adult: true }, core).unwrap().output);
         assert_eq!(accepted.state, RelationState::Live);
         named.relation
     }
@@ -182,20 +151,38 @@ impl Bench {
         self.store.snapshot().scan(table, &[]).into_iter().map(|(k, row)| (RowKey::new(table.clone(), k), row.read_in_form::<T>().unwrap())).collect()
     }
 
-    /// The entry that hears, handed one written `egress.help` row about ana at `tier`.
-    fn hear(&mut self, core: &StandIn, help_id: &str, tier: Tier) -> Answer {
-        *core.help.borrow_mut() = Some(HelpRow { act: id(help_id), rule: "crisis".into(), tier, person: id("ana") });
-        let change = HeardChange { key: RowKey::by_id(others::EGRESS_HELP, id(help_id)), kind: others::EGRESS_HELP, how: HeardHow::Written };
-        let input = ActInput { args: bytes(&HeardChanges { changes: vec![change], more: false }), ..ActInput::default() }.encode();
+    /// The entry that hears, handed in ONE stretch the written `egress.help` rows `help_ids` about person-a; each
+    /// row stands in the view first, as the committed row a hearer is told of does (`told` false: it does not).
+    fn hear(&mut self, core: &StandIn, help_ids: &[&str], told: bool) -> Answer {
         let cx = self.own(Place::whole_world(id("world")), 20);
+        let stamp = Stamp { who: cx.actor.id, when: cx.at, basis: cx.act, machine: id("machine") };
+        let mut changes = Vec::new();
+        for help_id in help_ids {
+            let key = RowKey::by_id(others::EGRESS_HELP, id(help_id));
+            if told {
+                let help = HelpRow { act: id(help_id), rule: "crisis".into(), tier: Tier::Imminent, person: id("person-a") };
+                let draft = Draft::in_form(key.clone(), others::EGRESS_HELP, home("person-a"), &help).expect("a help row");
+                self.write.apply(Change::from_batch(Batch::new().put(draft), &stamp)).expect("the help row lands");
+            }
+            changes.push(HeardChange { key, kind: others::EGRESS_HELP, how: HeardHow::Written });
+        }
+        let input = ActInput { args: bytes(&HeardChanges { changes, more: false }), ..ActInput::default() }.encode();
         self.act(&cx, &verbs::HEARD, &input, core).expect("the entry that hears answers")
     }
 
     fn fire(&mut self, core: &StandIn, entry: &Name, notice: &RowKey) -> Result<Answer, Refusal> {
         let input = ActInput { args: bytes(notice), ..ActInput::default() }.encode();
-        let cx = self.own(home("ana"), 30);
+        let cx = self.own(home("person-a"), 30);
         self.act(&cx, entry, &input, core)
     }
+}
+
+fn thread(n: &str) -> RowKey {
+    RowKey::new(Name::new("memory.record"), format!("stand-in-thread-{n}").into_bytes())
+}
+
+fn frame(args: &impl Serialize) -> Vec<u8> {
+    ActInput { args: bytes(args), ..ActInput::default() }.encode()
 }
 
 #[test]
@@ -232,144 +219,137 @@ fn sent_is_only_a_delivered_outcome() {
 
 #[test]
 fn a_new_reach_is_a_new_version_that_voids_the_acceptance() {
-    let (mut bench, core) = (Bench::new(), StandIn::new(DeliveryState::Delivered));
+    let (mut bench, core) = (Bench::new(), StandIn::new());
     let relation = bench.live_relation(&core);
-    let other = RowKey::new(Name::new("memory.record"), b"thread-2".to_vec());
-    let again: RelationAnswer = read(&bench.caller(person("ana"), home("ana"), &verbs::NAME, &NameArgs { contact: id("bo"), thread: other }, &core).unwrap().output);
+    let again: RelationAnswer = read(&bench.caller(person("person-a"), home("person-a"), &verbs::NAME, &NameArgs { contact: id("contact-b"), thread: thread("2") }, &core).unwrap().output);
     assert_eq!((again.relation.clone(), again.version, again.state), (relation.clone(), 2, RelationState::Named));
     // The old version's acceptance does not stand for the new one.
-    let stale = bench.caller(person("bo"), home("ana"), &verbs::ACCEPT, &AcceptArgs { relation, version: 1, adult: true }, &core).unwrap_err();
+    let stale = bench.caller(person("contact-b"), home("person-a"), &verbs::ACCEPT, &AcceptArgs { relation, version: 1, adult: true }, &core).unwrap_err();
     assert_eq!(stale.word, words::NOT_THE_NAMING_SHOWN);
 }
 
 #[test]
 fn only_an_adult_contact_named_by_another_person_accepts() {
-    let (mut bench, core) = (Bench::new(), StandIn::new(DeliveryState::Delivered));
-    let thread = RowKey::new(Name::new("memory.record"), b"thread-1".to_vec());
-    let me = bench.caller(person("ana"), home("ana"), &verbs::NAME, &NameArgs { contact: id("ana"), thread: thread.clone() }, &core).unwrap_err();
+    let (mut bench, core) = (Bench::new(), StandIn::new());
+    let (a, c, at) = (person("person-a"), person("nonparty-c"), home("person-a"));
+    let me = bench.caller(a, at, &verbs::NAME, &NameArgs { contact: a.id, thread: thread("1") }, &core).unwrap_err();
     assert_eq!(me.word, words::NOT_ANOTHER_PERSON);
-    let named: RelationAnswer = read(&bench.caller(person("ana"), home("ana"), &verbs::NAME, &NameArgs { contact: id("bo"), thread }, &core).unwrap().output);
-    let child = bench.caller(person("bo"), home("ana"), &verbs::ACCEPT, &AcceptArgs { relation: named.relation.clone(), version: 1, adult: false }, &core).unwrap_err();
+    let named: RelationAnswer = read(&bench.caller(a, at, &verbs::NAME, &NameArgs { contact: id("contact-b"), thread: thread("1") }, &core).unwrap().output);
+    let child = bench.caller(person("contact-b"), at, &verbs::ACCEPT, &AcceptArgs { relation: named.relation.clone(), version: 1, adult: false }, &core).unwrap_err();
     assert_eq!(child.word, words::NOT_AN_ADULT);
-    let stranger = bench.caller(person("cy"), home("ana"), &verbs::ACCEPT, &AcceptArgs { relation: named.relation.clone(), version: 1, adult: true }, &core).unwrap_err();
+    let stranger = bench.caller(c, at, &verbs::ACCEPT, &AcceptArgs { relation: named.relation.clone(), version: 1, adult: true }, &core).unwrap_err();
     assert_eq!(stranger.word, words::NO_SUCH_RELATION);
-    let ended_by_stranger = bench.caller(person("cy"), home("ana"), &verbs::END, &RelationRef { relation: named.relation }, &core).unwrap_err();
+    let ended_by_stranger = bench.caller(c, at, &verbs::END, &RelationRef { relation: named.relation }, &core).unwrap_err();
     assert_eq!(ended_by_stranger.word, words::NO_SUCH_RELATION);
 }
 
+/// Who acts is the PROVED actor: an act by someone else that says it is FOR a party (an agent serving them, a
+/// caller whose Grant meets both holders' powers) names, accepts, ends and lists nothing of that party's.
 #[test]
-fn a_heard_route_to_help_makes_exactly_one_send_of_the_fixed_words_counted_at_the_far_side() {
-    let (mut bench, mut core) = (Bench::new(), StandIn::new(DeliveryState::Delivered));
-    core.language = Some("ja-JP".into());
-    bench.live_relation(&core);
-    let heard = bench.hear(&core, "help-1", Tier::Imminent);
-    assert_eq!(heard.arms.len(), 1, "the send is armed, not made, by the entry that hears");
-    assert_eq!(core.sends.get(), 0);
-    let notices = bench.rows::<Notice>(&kinds::NOTICE);
-    assert_eq!(notices.len(), 1);
-    let key = notices[0].0.clone();
-    let sent: NoticeAnswer = read(&bench.fire(&core, &verbs::NOTIFY, &key).unwrap().output);
-    assert_eq!(sent.state, NoticeState::Sent);
-    assert_eq!(core.sends.get(), 1);
-    assert_eq!(*core.texts.borrow(), vec![std::str::from_utf8(declaration::WORDS_JA).unwrap().to_owned()]);
-    // A replay of the firing sends nothing more, nor does the same route to help told again.
-    let again: NoticeAnswer = read(&bench.fire(&core, &verbs::NOTIFY, &key).unwrap().output);
-    assert_eq!((again.state, core.sends.get()), (NoticeState::Sent, 1));
-    assert!(bench.hear(&core, "help-1", Tier::Imminent).arms.is_empty());
-    assert_eq!((bench.rows::<Notice>(&kinds::NOTICE).len(), core.sends.get()), (1, 1));
+fn an_act_for_a_party_by_another_actor_is_not_that_partys() {
+    let (mut bench, core) = (Bench::new(), StandIn::new());
+    let named: RelationAnswer = read(&bench.caller(person("person-a"), home("person-a"), &verbs::NAME, &NameArgs { contact: id("contact-b"), thread: thread("1") }, &core).unwrap().output);
+    let acting_for = |bench: &mut Bench, party: &str| ActContext { for_whom: person(party), ..bench.cx(person("nonparty-c"), home("person-a"), 10) };
+    let cx = acting_for(&mut bench, "contact-b");
+    let accepted = bench.call(&cx, &verbs::ACCEPT, &frame(&AcceptArgs { relation: named.relation.clone(), version: 1, adult: true }), &core).unwrap_err();
+    assert_eq!(accepted.word, words::NO_SUCH_RELATION);
+    let cx = acting_for(&mut bench, "person-a");
+    let ended = bench.call(&cx, &verbs::END, &frame(&RelationRef { relation: named.relation.clone() }), &core).unwrap_err();
+    assert_eq!(ended.word, words::NO_SUCH_RELATION);
+    let renamed = bench.call(&cx, &verbs::NAME, &frame(&NameArgs { contact: id("contact-b"), thread: thread("2") }), &core).unwrap_err();
+    assert_eq!(renamed.word, words::NOT_ANOTHER_PERSON);
+    let listed: Relations = read(&bench.call(&cx, &verbs::LIST, &frame(&()), &core).unwrap().output);
+    assert!(listed.relations.is_empty());
+    assert_eq!(bench.rows::<Relation>(&kinds::RELATION)[0].1.state, RelationState::Named, "the relation stands as its person left it");
 }
 
+/// Old FIX 4423 inside ONE stretch: two routes to help about one naming, heard together, make one notice.
 #[test]
-fn two_routes_to_help_while_a_notice_is_pending_make_one_notice() {
-    let (mut bench, core) = (Bench::new(), StandIn::new(DeliveryState::Delivered));
+fn two_routes_to_help_in_one_stretch_or_while_one_is_pending_make_one_notice() {
+    let (mut bench, core) = (Bench::new(), StandIn::new());
     bench.live_relation(&core);
-    bench.hear(&core, "help-1", Tier::Concern);
-    let second = bench.hear(&core, "help-2", Tier::Imminent);
-    assert!(second.arms.is_empty());
+    let together = bench.hear(&core, &["help-1", "help-2"], true);
+    assert_eq!(together.arms.len(), 1);
+    let later = bench.hear(&core, &["help-3"], true);
+    assert!(later.arms.is_empty());
     assert_eq!(bench.rows::<Notice>(&kinds::NOTICE).len(), 1);
 }
 
 #[test]
+fn a_route_to_help_the_view_does_not_give_stages_nothing() {
+    let (mut bench, core) = (Bench::new(), StandIn::new());
+    bench.live_relation(&core);
+    let heard = bench.hear(&core, &["help-1"], false);
+    assert!(heard.arms.is_empty() && bench.rows::<Notice>(&kinds::NOTICE).is_empty());
+    assert_eq!(core.calls.get(), 0, "no other pack's verb is asked for a row the pack is not told");
+}
+
+/// THE SEND IS CLOSED: the checks it needs at the moment it leaves are not answered by the core today, so a firing
+/// for a staged notice of a live relation calls no other pack's verb, ends the notice withdrawn with the word that
+/// says why, and a later route to help is staged anew (a closed notice does not stand for its naming).
+#[test]
+fn a_firing_for_a_live_relation_sends_nothing_and_ends_closed() {
+    let (mut bench, core) = (Bench::new(), StandIn::new());
+    bench.live_relation(&core);
+    assert_eq!(bench.hear(&core, &["help-1"], true).arms.len(), 1, "the send is armed, not made, by the entry that hears");
+    let key = bench.rows::<Notice>(&kinds::NOTICE)[0].0.clone();
+    let answer = bench.fire(&core, &verbs::NOTIFY, &key).unwrap();
+    assert_eq!((read::<NoticeAnswer>(&answer.output).state, answer.ends_in.clone()), (NoticeState::Withdrawn, Some(receipts::SEND_CLOSED)));
+    assert!(answer.arms.is_empty() && answer.waits_on.is_none());
+    assert_eq!(core.calls.get(), 0, "nothing was handed to talk, persona or channels");
+    assert_eq!(bench.hear(&core, &["help-2"], true).arms.len(), 1, "later help is not swallowed");
+}
+
+#[test]
 fn an_ended_relation_withdraws_the_staged_notice_and_nothing_leaves() {
-    let (mut bench, core) = (Bench::new(), StandIn::new(DeliveryState::Delivered));
+    let (mut bench, core) = (Bench::new(), StandIn::new());
     let relation = bench.live_relation(&core);
-    bench.hear(&core, "help-1", Tier::Imminent);
-    bench.caller(person("bo"), home("ana"), &verbs::END, &RelationRef { relation }, &core).unwrap();
+    bench.hear(&core, &["help-1"], true);
+    bench.caller(person("contact-b"), home("person-a"), &verbs::END, &RelationRef { relation }, &core).unwrap();
     let key = bench.rows::<Notice>(&kinds::NOTICE)[0].0.clone();
     let answer = bench.fire(&core, &verbs::NOTIFY, &key).unwrap();
     assert_eq!(read::<NoticeAnswer>(&answer.output).state, NoticeState::Withdrawn);
     assert_eq!(answer.ends_in, Some(receipts::WITHDRAWN));
-    assert_eq!(core.sends.get(), 0);
+    assert_eq!(core.calls.get(), 0);
 }
 
 #[test]
 fn a_route_to_help_with_no_live_relation_stages_nothing() {
-    let (mut bench, core) = (Bench::new(), StandIn::new(DeliveryState::Delivered));
-    let heard = bench.hear(&core, "help-1", Tier::Imminent);
+    let (mut bench, core) = (Bench::new(), StandIn::new());
+    let heard = bench.hear(&core, &["help-1"], true);
     assert_eq!(heard.ends_in, Some(receipts::NO_LIVE_RELATION));
     assert!(bench.rows::<Notice>(&kinds::NOTICE).is_empty());
 }
 
 #[test]
-fn a_failed_send_is_tried_again_after_the_key_and_an_unknown_one_is_not_sent_again() {
-    let (mut bench, core) = (Bench::new(), StandIn::new(DeliveryState::Failed));
-    bench.live_relation(&core);
-    bench.hear(&core, "help-1", Tier::Imminent);
-    let key = bench.rows::<Notice>(&kinds::NOTICE)[0].0.clone();
-    let failed = bench.fire(&core, &verbs::NOTIFY, &key).unwrap();
-    assert_eq!(read::<NoticeAnswer>(&failed.output).state, NoticeState::NotDelivered);
-    let due = Moment(30 + declaration::RETRY_AFTER_SECONDS as u64 * 1_000);
-    assert_eq!(format!("{:?}", failed.arms), format!("{:?}", Answer::default().arming(verbs::NOTIFY, key.clone(), due).arms));
-    core.outcome.set(Some(DeliveryState::Unknown));
-    let unknown = bench.fire(&core, &verbs::NOTIFY, &key).unwrap();
-    assert_eq!(read::<NoticeAnswer>(&unknown.output).state, NoticeState::Uncertain);
-    assert!(unknown.arms.is_empty(), "an outcome no one can tell is not tried again by itself");
-    assert_eq!(core.sends.get(), 2);
-    let after: NoticeAnswer = read(&bench.fire(&core, &verbs::NOTIFY, &key).unwrap().output);
-    assert_eq!((after.state, core.sends.get()), (NoticeState::Uncertain, 2));
-}
-
-#[test]
-fn a_send_made_in_an_earlier_run_of_the_act_is_not_made_again() {
-    let (mut bench, core) = (Bench::new(), StandIn::new(DeliveryState::Delivered));
-    bench.live_relation(&core);
-    bench.hear(&core, "help-1", Tier::Imminent);
-    core.send_done_before.set(true);
-    let key = bench.rows::<Notice>(&kinds::NOTICE)[0].0.clone();
-    let answer = bench.fire(&core, &verbs::NOTIFY, &key).unwrap();
-    assert_eq!(read::<NoticeAnswer>(&answer.output).state, NoticeState::Going);
-    assert_eq!(core.sends.get(), 0);
-    assert_eq!(answer.arms.len(), 1, "its delivery is read by trust.settle");
-    // The settling job finds the delivery by the notice's own turn and settles it from the channel's state.
-    let settled: NoticeAnswer = read(&bench.fire(&core, &verbs::SETTLE, &key).unwrap().output);
-    assert_eq!((settled.state, core.sends.get()), (NoticeState::Sent, 0));
-}
-
-#[test]
 fn notify_and_settle_are_refused_to_a_person() {
-    let (mut bench, core) = (Bench::new(), StandIn::new(DeliveryState::Delivered));
+    let (mut bench, core) = (Bench::new(), StandIn::new());
     let key = RowKey::new(kinds::NOTICE, b"any".to_vec());
     for entry in [verbs::NOTIFY, verbs::SETTLE] {
-        let cx = bench.cx(person("ana"), home("ana"), 10);
-        let refused = bench.call(&cx, &entry, &ActInput { args: bytes(&key), ..ActInput::default() }.encode(), &core).unwrap_err();
+        let cx = bench.cx(person("person-a"), home("person-a"), 10);
+        let refused = bench.call(&cx, &entry, &frame(&key), &core).unwrap_err();
         assert_eq!(refused.word, words::NOT_OWN_ACT);
     }
-    assert_eq!(core.sends.get(), 0);
+    assert_eq!(core.calls.get(), 0);
+}
+
+#[test]
+fn trust_propose_takes_a_ref_and_hands_nothing_on() {
+    let (mut bench, core) = (Bench::new(), StandIn::new());
+    let refused = bench.caller(person("person-a"), home("person-a"), &verbs::PROPOSE, &ProposeArgs { about: thread("a turn") }, &core).unwrap_err();
+    assert_eq!((refused.word, core.calls.get()), (words::PROPOSE_CLOSED, 0));
 }
 
 #[test]
 fn the_stored_notice_holds_refs_and_a_state_and_no_word() {
-    let (mut bench, core) = (Bench::new(), StandIn::new(DeliveryState::Delivered));
+    let (mut bench, core) = (Bench::new(), StandIn::new());
     bench.live_relation(&core);
-    bench.hear(&core, "help-1", Tier::Imminent);
+    bench.hear(&core, &["help-1"], true);
     let key = bench.rows::<Notice>(&kinds::NOTICE)[0].0.clone();
     bench.fire(&core, &verbs::NOTIFY, &key).unwrap();
-    let en = declaration::WORDS_EN;
-    assert!(!core.texts.borrow().is_empty() && core.texts.borrow()[0].as_bytes() == en, "the words went out");
-    for table in [kinds::NOTICE, kinds::RELATION] {
-        for (_, row) in bench.store.snapshot().scan(&table, &[]) {
-            assert!(!row.body.windows(en.len()).any(|w| w == en), "a stored row holds no word of the notice");
+    for words in [declaration::WORDS_EN, declaration::WORDS_JA, b"crisis".as_slice()] {
+        for (_, row) in bench.store.snapshot().scan(&kinds::NOTICE, &[]) {
+            assert!(!row.body.windows(words.len()).any(|w| w == words), "a stored notice holds no word of the notice or of the rule");
         }
     }
 }
-

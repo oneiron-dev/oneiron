@@ -6,11 +6,10 @@
 use super::{Nested, done, nested, own_row, unreadable, writer};
 use crate::fixed_words;
 use crate::forms::{
-    ChannelsRead, ChannelsReadAnswer, DeliveryState, ExpressionGetArgs, ExpressionSet, ExpressionValue, HelpRow, JudgeArgs, Notice, NoticeAnswer, NoticeState,
-    ProposeArgs, Proposed, Relation, RelationState, SendArgs, Sent, TurnPost, TurnPosted, Verdict,
+    ChannelsRead, ChannelsReadAnswer, DeliveryState, ExpressionGetArgs, ExpressionSet, ExpressionValue, HelpRow, Notice, NoticeAnswer, NoticeState, ProposeArgs,
+    Relation, RelationState, SendArgs, Sent, TurnPost, TurnPosted,
 };
-use crate::{PACK, keys, kinds, others, purposes, receipts, verbs, words};
-use core_pack_api::base::fingerprint::Id;
+use crate::{PACK, keys, kinds, others, receipts, verbs, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
@@ -19,71 +18,78 @@ use core_pack_api::{ActContext, Answer, CoreCalls, Declaration, HeardChanges, He
 /// The word `channels.send` is asked to carry: a plain message.
 pub const SEND_WORD: &str = "message";
 
-/// One notice for each route to help and relation.
+/// One notice for each route to help and relation. The key is the relation's (the person's stored id, then the
+/// contact's) and a part for the route to help: it hangs on the person's row and goes with that person's erase.
 pub fn notice_key(help: &RowKey, relation: &RowKey) -> RowKey {
-    RowKey::by_id(kinds::NOTICE, Id::of(purposes::NOTICE, &[&help.key, &relation.key]))
+    RowKey::new(kinds::NOTICE, [relation.key.as_slice(), b"/", help.key.as_slice()].concat())
 }
 
-/// `trust.propose`: the text goes to the policy and nowhere else; the answer is the policy's word and row.
-pub fn propose(cx: &ActContext, core: &dyn CoreCalls, args: ProposeArgs) -> Result<Answer, Refusal> {
-    let _ = cx;
-    match nested::<_, Verdict>(core, &others::EGRESS_JUDGE, None, &JudgeArgs { text: args.text, about: args.about })? {
-        Nested::Done(verdict) => Ok(done(&Proposed { word: verdict.word, help: verdict.help }, Batch::new())),
-        Nested::Held(held) => Ok(Answer::waiting_on(held)),
-        Nested::DoneBefore => Err(Refusal::new(words::ANSWER_UNREADABLE, "egress.judge ran before in this act and its answer is not at hand")),
-    }
+/// `trust.propose`: an agent with a person hands in the REF of one message (never its words) and no verdict.
+/// CLOSED today: `egress.judge` is published as taking the text whole, and the Gate keeps the whole frame of an act
+/// that is held or waits (the judging is one-way and may be held), so a word of a private message would rest where
+/// no erase of that message reaches. Until a nested call can be bound to its source row (need TRUST-N4) the verb
+/// refuses with a word of its own and hands nothing on.
+pub fn propose(_core: &dyn CoreCalls, args: ProposeArgs) -> Result<Answer, Refusal> {
+    Err(Refusal::new(words::PROPOSE_CLOSED, format!("{} is judged by its ref, and no call hands egress.judge a ref today", args.about.table)))
 }
 
 /// The entry that hears `egress.help`: for each route to help about a person, one notice for each live relation
-/// of theirs, unless one already waits for that naming (old FIX 4423: a second route to help collapses into it).
-/// It sends nothing and is never held: it arms `trust.notify` for the notice, the send the Gate asks about.
+/// of theirs, unless one already waits for that naming, in the rows or in this same stretch (old FIX 4423: a second
+/// route to help collapses into it). It sends nothing and is never held: it arms `trust.notify` for the notice.
+/// A route to help is read as the committed row the view gives; a row the pack is not told (a kind read by the
+/// readers of its sources is not handed to a hearer: need C-2) stages nothing.
 pub fn heard(d: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
     let heard = HeardChanges::read(input)?;
     let notice_kind = d.kinds.iter().find(|kind| kind.name == kinds::NOTICE).expect("a kind of the pack");
     let mut answer = Answer::default();
     let (mut staged, mut no_live) = (0u64, 0u64);
-    for change in heard.changes.iter().filter(|change| change.kind == others::EGRESS_HELP) {
-        if !matches!(change.how, HeardHow::Written | HeardHow::Changed) {
-            // An archive or an erase of the route to help: an erase takes the notices that name it as a source; an
-            // archive withdraws one that has not left (a row about a heard row goes with it: the guide, part 9.5).
-            for (key, notice) in notices(view)? {
-                if notice.help == change.key && notice.state == NoticeState::Staged {
-                    answer.batch = answer.batch.delete(key);
-                }
-            }
-            continue;
+    // One read of each table for the whole stretch; what this stretch stages is counted with what stands.
+    let (relations, mut pending) = (live_relations(view)?, Vec::new());
+    for (key, notice) in notices(view)? {
+        if notice.state.is_pending() {
+            pending.push((notice.relation.clone(), notice.version));
         }
-        // NAMES[egress-policy]: the read verb `egress.help.read` (input the help row's key, output `HelpRow`) is
-        // announced by its lead and not yet in its published names.
-        let help = match nested::<_, HelpRow>(core, &others::EGRESS_HELP_READ, None, &change.key)? {
-            Nested::Done(help) => help,
-            _ => continue,
-        };
-        let live = live_relations_of(view, help.person)?;
+        // An archive or an erase of the route to help: an erase takes the notices that name it as a source; an
+        // archive withdraws one that has not left (a row about a heard row goes with it: the guide, part 9.5).
+        let gone = |change: &&core_pack_api::HeardChange| change.kind == others::EGRESS_HELP && change.key == notice.help && !matches!(change.how, HeardHow::Written | HeardHow::Changed);
+        if notice.state == NoticeState::Staged && heard.changes.iter().any(|change| gone(&change)) {
+            answer.batch = answer.batch.delete(key);
+        }
+    }
+    for change in heard.changes.iter().filter(|change| change.kind == others::EGRESS_HELP && matches!(change.how, HeardHow::Written | HeardHow::Changed)) {
+        let Some(help) = view.get(&change.key).and_then(|row| row.read_in_form::<HelpRow>().ok()) else { continue };
+        let live: Vec<_> = relations.iter().filter(|(_, relation, _)| relation.person == help.person).collect();
         if live.is_empty() {
             no_live += 1;
             continue;
         }
-        let pending = notices(view)?;
         for (relation_key, relation, place) in live {
-            if pending.iter().any(|(_, n)| n.relation == relation_key && n.version == relation.version && n.state.is_pending()) {
-                continue;
-            }
-            let key = notice_key(&change.key, &relation_key);
+            let naming = (relation_key.clone(), relation.version);
+            let key = notice_key(&change.key, relation_key);
             // A route to help told again (changed) after its notice settled makes no second notice: one per route.
-            if view.get(&key).is_some() {
+            if pending.contains(&naming) || view.get(&key).is_some() {
                 continue;
             }
             let notice = Notice { relation: relation_key.clone(), version: relation.version, help: change.key.clone(), state: NoticeState::Staged, delivery: None, changed_at: cx.at, turn: None };
-            let draft = Draft::in_form(key.clone(), kinds::NOTICE, place, &notice).map_err(|_| unreadable("the notice"))?;
-            let batch = core.memory().put_table_row(view, notice_kind, &writer(cx), draft, &[change.key.clone(), relation_key])?;
+            let draft = Draft::in_form(key.clone(), kinds::NOTICE, *place, &notice).map_err(|_| unreadable("the notice"))?;
+            let batch = core.memory().put_table_row(view, notice_kind, &writer(cx, core), draft, &[change.key.clone(), relation_key.clone()])?;
             answer.batch = std::mem::take(&mut answer.batch).and(batch);
             answer = answer.arming(verbs::NOTIFY, key, cx.at);
+            pending.push(naming);
             staged += 1;
         }
     }
     answer.output = postcard::to_allocvec(&staged).expect("plain data");
     Ok(if staged == 0 && no_live > 0 { answer.ending_in(receipts::NO_LIVE_RELATION) } else { answer })
+}
+
+/// What the old send proved at the moment the notice left and no call of the core answers today: that both
+/// parties are still admitted (old FIX 9774: need TRUST-N3), that the person themselves said yes or gave "just
+/// tell" at the imminent tier (the Gate asks an Owner in their place: needs G116, G146, G10), and that the reach
+/// is bound to the contact and the send to the relation's row and revision (a nested call takes no bound envelope:
+/// need TRUST-N4). True when every one of them is proved: today none can be, and the send does not leave.
+fn proved_at_the_send(_relation: &Relation) -> bool {
+    false
 }
 
 /// `trust.notify`: the pack's own act at the notice's place. It reads the agreement again (old FIX 9775: the same
@@ -101,6 +107,11 @@ pub fn notify(d: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8], c
     let Some(relation) = relation else {
         return settle_as(&w, &key, row.place, notice, NoticeState::Withdrawn, Answer::default());
     };
+    // CLOSED: nothing about a person leaves on a check that was not made. The notice ends withdrawn, so that it
+    // does not stand for its naming and a later route to help is staged anew, with the word that says why.
+    if !proved_at_the_send(&relation) {
+        return Ok(settle_as(&w, &key, row.place, notice, NoticeState::Withdrawn, Answer::default())?.ending_in(receipts::SEND_CLOSED));
+    }
     let language = match nested::<_, ExpressionSet>(core, &others::PERSONA_EXPRESSION_GET, Some(cx.place), &ExpressionGetArgs { subject: relation.contact })? {
         Nested::Done(set) => set.live.into_iter().find_map(|live| match live.value {
             ExpressionValue::Language(tag) => Some(tag),
@@ -197,7 +208,7 @@ fn settle_as(w: &Writes, key: &RowKey, place: core_pack_api::rows::scope::Place,
     let sources = [notice.help.clone(), notice.relation.clone()];
     let draft = Draft::in_form(key.clone(), kinds::NOTICE, place, &notice).map_err(|_| unreadable("the notice"))?;
     let kind = w.d.kinds.iter().find(|kind| kind.name == kinds::NOTICE).expect("a kind of the pack");
-    let answer = Answer { batch: w.core.memory().put_table_row(w.view, kind, &writer(w.cx), draft, &sources)?, ..answer };
+    let answer = Answer { batch: w.core.memory().put_table_row(w.view, kind, &writer(w.cx, w.core), draft, &sources)?, ..answer };
     let answer = Answer { output: postcard::to_allocvec(&NoticeAnswer { notice: key.clone(), state }).expect("plain data"), ..answer };
     Ok(match state {
         NoticeState::Sent => answer.ending_in(receipts::NOTIFIED),
@@ -226,12 +237,12 @@ fn notices(view: &dyn View) -> Result<Vec<(RowKey, Notice)>, Refusal> {
     view.scan(&kinds::NOTICE, &[]).into_iter().map(|(key, row)| Ok((RowKey::new(kinds::NOTICE, key), row.read_in_form::<Notice>().map_err(|_| unreadable("a stored notice"))?))).collect()
 }
 
-/// The live relations of `person` the view gives, with their place.
-fn live_relations_of(view: &dyn View, person: Id) -> Result<Vec<(RowKey, Relation, core_pack_api::rows::scope::Place)>, Refusal> {
+/// The live relations the view gives, with their place.
+fn live_relations(view: &dyn View) -> Result<Vec<(RowKey, Relation, core_pack_api::rows::scope::Place)>, Refusal> {
     let mut live = Vec::new();
     for (key, row) in view.scan(&kinds::RELATION, &[]) {
         let relation = row.read_in_form::<Relation>().map_err(|_| unreadable("a stored relation"))?;
-        if relation.person == person && relation.state == RelationState::Live {
+        if relation.state == RelationState::Live {
             live.push((RowKey::new(kinds::RELATION, key), relation, row.place));
         }
     }

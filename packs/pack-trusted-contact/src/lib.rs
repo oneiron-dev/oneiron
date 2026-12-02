@@ -65,15 +65,13 @@ pub mod others {
     use core_pack_api::base::register::Name;
     /// `egress-policy`'s plain table, heard. Key `RowKey::by_id(egress.help, <judged act>)`.
     pub const EGRESS_HELP: Name = Name::new("egress.help");
-    pub const EGRESS_JUDGE: Name = Name::new("egress.judge");
-    // NAMES[egress-policy]: announced by its lead (input the help row's key, output `HelpRow`), not yet published.
-    pub const EGRESS_HELP_READ: Name = Name::new("egress.help.read");
+    /// The core's kind of a person or an agent, and Memory's kind of a contact: a relation goes with either's erase.
+    pub const PERSON: Name = Name::new("people.person");
+    pub const CONTACT: Name = Name::new("memory.contact");
     /// `channels`' read verb (`ReadArgs::Deliveries { turn }`).
     pub const CHANNELS_READ: Name = Name::new("channels.read");
     /// `channels`' send verb; `PlaceFrom::Input` (the thread's place).
     pub const CHANNELS_SEND: Name = Name::new("channels.send");
-    /// `channels`' plain table of deliveries, key `RowKey::by_id(channels.delivery, <act id of the send>)`.
-    pub const CHANNELS_DELIVERY: Name = Name::new("channels.delivery");
     pub const PERSONA_EXPRESSION_GET: Name = Name::new("persona.expression.get");
     // NAMES[talk]: `talk` has published no names; the verb and its power are spelt from `briefs/talk.md`, section 2.
     pub const TALK_TURN_POST: Name = Name::new("talk.turn.post");
@@ -90,7 +88,9 @@ pub mod receipts {
     pub const WITHDRAWN: Name = Name::new("trust.withdrawn");
     /// A route to help about a person with no live relation: nothing staged, nothing leaves.
     pub const NO_LIVE_RELATION: Name = Name::new("trust.no_live_relation");
-    pub const ALL: &[Name] = &[ASKED, NOTIFIED, WITHDRAWN, NO_LIVE_RELATION];
+    /// A check the send needs at the moment it leaves is not answered by the core today: nothing left.
+    pub const SEND_CLOSED: Name = Name::new("trust.send_closed");
+    pub const ALL: &[Name] = &[ASKED, NOTIFIED, WITHDRAWN, NO_LIVE_RELATION, SEND_CLOSED];
 }
 
 /// The words a refusal of this pack ends in.
@@ -112,17 +112,9 @@ pub mod words {
     pub const NO_SUCH_ENTRY: Name = Name::new("trust.no_such_entry");
     /// A nested verb answered in a form this pack cannot read.
     pub const ANSWER_UNREADABLE: Name = Name::new("trust.answer_unreadable");
-    pub const ALL: &[Name] = &[UNREADABLE, NOT_ANOTHER_PERSON, NO_SUCH_RELATION, NOT_THE_NAMING_SHOWN, NOT_AN_ADULT, NOT_OWN_ACT, NO_SUCH_ENTRY, ANSWER_UNREADABLE];
-}
-
-/// The purposes of the ids the pack makes.
-pub mod purposes {
-    use core_pack_api::base::fingerprint::Purpose;
-    /// A relation's id: the person and the contact (one relation for each pair; a new naming is its next version).
-    pub const RELATION: Purpose = Purpose::new("trust.relation");
-    /// A notice's id: the `egress.help` row it rests on and the relation.
-    pub const NOTICE: Purpose = Purpose::new("trust.notice");
-    pub const ALL: &[Purpose] = &[RELATION, NOTICE];
+    /// `trust.propose` is closed: a message is judged by its ref, and no call hands `egress.judge` a ref today.
+    pub const PROPOSE_CLOSED: Name = Name::new("trust.propose_closed");
+    pub const ALL: &[Name] = &[UNREADABLE, NOT_ANOTHER_PERSON, NO_SUCH_RELATION, NOT_THE_NAMING_SHOWN, NOT_AN_ADULT, NOT_OWN_ACT, NO_SUCH_ENTRY, ANSWER_UNREADABLE, PROPOSE_CLOSED];
 }
 
 /// The compiled body a host adds beside [`declaration`].

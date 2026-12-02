@@ -39,12 +39,13 @@ impl CompiledBody for TrustBody {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let d = &self.declaration;
+        let act = relation::Act { d, cx, view, core };
         match name {
-            n if *n == verbs::NAME => relation::name(cx, view, args(d, name, cx, input)?),
-            n if *n == verbs::ACCEPT => relation::accept(cx, view, args(d, name, cx, input)?),
-            n if *n == verbs::END => relation::end(cx, view, args(d, name, cx, input)?),
+            n if *n == verbs::NAME => relation::name(&act, args(d, name, cx, input)?),
+            n if *n == verbs::ACCEPT => relation::accept(&act, args(d, name, cx, input)?),
+            n if *n == verbs::END => relation::end(&act, args(d, name, cx, input)?),
             n if *n == verbs::LIST => relation::list(cx, view),
-            n if *n == verbs::PROPOSE => notice::propose(cx, core, args(d, name, cx, input)?),
+            n if *n == verbs::PROPOSE => notice::propose(core, args(d, name, cx, input)?),
             n if *n == verbs::HEARD => notice::heard(d, cx, view, input, core),
             n if *n == verbs::NOTIFY => notice::notify(d, cx, view, input, core),
             n if *n == verbs::SETTLE => notice::settle(d, cx, view, input, core),
@@ -73,11 +74,12 @@ pub(crate) fn done<T: Serialize>(output: &T, batch: Batch) -> Answer {
     Answer { output: postcard::to_allocvec(output).expect("plain data"), batch, ..Answer::default() }
 }
 
-/// The writer of a row this act puts: the proved actor; a person is a human, anything else the pack's own upkeep.
-pub(crate) fn writer(cx: &ActContext) -> WriteContext {
+/// The writer of a row this act puts: the act's PROVED writer as the Gate's door tells it (a human, an agent, the
+/// pack's own job); where a door does not tell it, the proved actor, never called a human unless it is a person.
+pub(crate) fn writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
     use core_pack_api::decls::grant::HolderKind;
     let class = if cx.actor.kind == HolderKind::Person { WriterClass::Human } else { WriterClass::Agent };
-    WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
+    WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class }), at: cx.at }
 }
 
 /// A row of a table of this pack's, by key, inside the call's place, in its stored form. A row out of reach reads

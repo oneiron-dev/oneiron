@@ -59,12 +59,11 @@ pub struct Relations {
     pub relations: Vec<(RowKey, Relation)>,
 }
 
-/// `trust.propose`: the text an agent with the person would show, and the row it comes from. The pack hands it to
-/// `egress.judge` and keeps it nowhere; it hands in no verdict.
+/// `trust.propose`: the REF of the message an agent with the person would show (the row its words are in). No
+/// text and no verdict: a frame of this verb that a hold keeps holds no word of the message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposeArgs {
-    pub text: String,
-    pub about: Option<RowKey>,
+    pub about: RowKey,
 }
 
 /// What `trust.propose` answers: the policy's word and the `egress.help` row it wrote, if any.
@@ -157,24 +156,6 @@ pub struct HelpRow {
 pub enum Tier {
     Concern,
     Imminent,
-}
-
-/// `egress.form.judge_args`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JudgeArgs {
-    pub text: String,
-    pub about: Option<RowKey>,
-}
-
-/// `egress.form.verdict`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Verdict {
-    pub word: Name,
-    pub rule: Option<String>,
-    pub deliver: bool,
-    pub matched: Vec<String>,
-    pub not_judged: Vec<String>,
-    pub help: Option<RowKey>,
 }
 
 // ---- channels (shared/names/channels.md) ----
