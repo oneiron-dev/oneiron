@@ -44,6 +44,8 @@ pub mod kinds {
     pub const CHARTER: Name = Name::new("slate.charter");
     pub const CHARTER_ROWS: Name = Name::new("slate.charter_rows");
     pub const TABLE_CHARTER_ROWS: Name = Name::new("slate.charter_rows");
+    /// The core's kind of a person of the vault, a human or an agent: a charter and a slate about one go with its erase.
+    pub const PERSON: Name = Name::new("people.person");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.

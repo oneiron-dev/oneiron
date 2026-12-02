@@ -48,6 +48,20 @@ struct CreateArgsBefore {
     origin: Option<Id>,
 }
 
+/// A caller's copy of `CreateArgs` as published second, ending at `written_from`, before `caller_key`.
+#[derive(Serialize)]
+struct CreateArgsBeforeTheKey {
+    first: CreateArgsBefore,
+    written_from: Vec<core_pack_api::rows::store::RowKey>,
+}
+
+/// A caller's copy of `Created` as first published, before `already_stood`.
+#[derive(serde::Deserialize)]
+struct CreatedBefore {
+    task: Id,
+    state: TaskState,
+}
+
 fn switch_off(tasks: &mut Tasks) {
     done(tasks.vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
 }
@@ -138,4 +152,34 @@ fn a_task_made_from_a_row_goes_with_that_rows_erase_and_a_source_not_shown_or_ov
     let left = left_of(&mut tasks, task);
     assert!(left.is_empty(), "rows of the task made from the erased row left: {left:?}");
     assert!(!holding_words(&mut tasks, "millstones").is_empty() && !left_of(&mut tasks, unbound).is_empty(), "a task made from no row stands");
+}
+
+/// A CALLER'S KEY on `tasks.create` (asked by the pack `merge-queue`): two creates with one key, from two acts of
+/// one maker at one place, make ONE task; the second writes nothing and answers the standing task, saying so at
+/// the end of the answer. Another maker's key, or no key, makes another task as before; a key over its ceiling is
+/// refused with the ceiling named. A caller's copy of the form from before the key still calls, and a caller's copy
+/// of the answer from before `already_stood` reads it.
+#[test]
+fn a_callers_key_makes_one_task_from_two_acts_and_the_second_create_writes_nothing_and_answers_the_standing_task() {
+    let mut tasks = Tasks::open();
+    let bea = tasks.member("Bea", Some(project()));
+    let keyed = |line: &str, key: &[u8]| CreateArgs { caller_key: Some(key.to_vec()), ..CreateArgs::line(line) };
+    let first: Created = tasks.done(None, verbs::CREATE, &keyed("settle the conflict on the main line", b"conflict 7"));
+    assert!(!first.already_stood, "the first create with the key makes the task");
+    let rows_of_the_pack = |tasks: &mut Tasks| tasks.stored().into_iter().filter(|(_, row)| row.kind.as_str().starts_with("tasks.")).count();
+    let before = rows_of_the_pack(&mut tasks);
+    let again: Created = tasks.done(None, verbs::CREATE, &keyed("settle the conflict again", b"conflict 7"));
+    assert_eq!((again.task, again.state, again.already_stood), (first.task, TaskState::Open, true), "the second act with the key answers the standing task and says nothing was made");
+    assert_eq!(rows_of_the_pack(&mut tasks), before, "the second create wrote no row of the pack");
+    let hers: Created = tasks.done(Some(&bea), verbs::CREATE, &keyed("settle the conflict on the main line", b"conflict 7"));
+    assert!(hers.task != first.task && !hers.already_stood, "another maker's key is another task");
+    let (one, two) = (tasks.create(None, &CreateArgs::line("no key")), tasks.create(None, &CreateArgs::line("no key")));
+    assert!(one != two, "with no key every create makes a task, as before");
+    let over = tasks.refused(None, verbs::CREATE, &keyed("too long a key", &[7u8; 257]));
+    assert!(over.word == words::INPUT_TOO_LARGE && over.why.contains("256"), "the refusal names the ceiling: {} {}", over.word, over.why);
+    // The forms from before the key: the create ending at `written_from`, read by a caller's copy of the answer.
+    let first_part = CreateArgsBefore { line: "made by an earlier caller".into(), role: Role::Task, brief: Brief::default(), parent: None, waits_on: Vec::new(), due: None, type_ref: None, assignee: None, open_to_take: None, watch: false, origin: None };
+    let old: CreatedBefore = tasks.done(None, verbs::CREATE, &CreateArgsBeforeTheKey { first: first_part, written_from: vec![task_row(first.task)] });
+    assert_eq!(old.state, TaskState::Open);
+    assert_eq!(tasks.get(None, old.task).task, old.task, "the task the old form made reads back");
 }
