@@ -120,7 +120,7 @@ fn the_look_up_by_the_key_answers_as_the_scan_of_every_mark() {
         let view = store.snapshot();
         let (mut kept_out, mut let_in) = (0, 0);
         for key in &probes {
-            let by_scan = mark_of(&view, key).is_some_and(|mark| mark.keeps_out()) || hangs_on_an_erased_row_by_scan(SideRows(&view), key);
+            let by_scan = mark_of(&view, key).is_some_and(|mark| mark.keeps_out()) || hangs_on_an_erased_row_by_scan(SideRows(&view), key, &|_| true);
             assert_eq!(kept_out_by_a_mark(SideRows(&view), key), by_scan, "the look-up and the scan differ at {key:?}");
             assert_eq!(erase_marks_all_by_key(&view), built, "which way answered");
             if by_scan { kept_out += 1 } else { let_in += 1 }
@@ -177,7 +177,7 @@ fn a_put_in_a_vault_with_a_thousand_marks_reads_a_handful_of_rows() {
     let view = store.snapshot();
     let rows_read = |key: &RowKey, by_scan: bool| {
         let counted = Counted(&view, Cell::new(0));
-        let answer = if by_scan { hangs_on_an_erased_row_by_scan(SideRows(&counted), key) } else { kept_out_by_a_mark(SideRows(&counted), key) };
+        let answer = if by_scan { hangs_on_an_erased_row_by_scan(SideRows(&counted), key, &|_| true) } else { kept_out_by_a_mark(SideRows(&counted), key) };
         (answer, counted.1.get())
     };
     // Under an erased row (in another table than the erased row's), under a row that stands, and under no row.

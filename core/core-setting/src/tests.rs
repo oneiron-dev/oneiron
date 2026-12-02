@@ -9,6 +9,7 @@ use core_store::{Store, WriteHandle};
 use std::collections::BTreeSet;
 
 mod accepted_keys;
+mod body_read;
 mod deep_value;
 mod list_of_changes;
 mod projection_at_open;

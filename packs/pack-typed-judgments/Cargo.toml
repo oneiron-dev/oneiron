@@ -23,5 +23,7 @@ serde_json = { workspace = true }
 # in `tests/typed_judgments/` (one binary), with the set-up of `proofs-host`.
 [dev-dependencies]
 core-gate = { workspace = true }
+# Landed: its own forms, to compare this pack's copies with byte for byte (the guide, part 9, mistake 15).
+pack-model-routing = { path = "../pack-model-routing" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

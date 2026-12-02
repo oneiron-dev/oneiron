@@ -108,6 +108,9 @@ pub mod words {
     pub const NO_SUCH_ROSTER: Name = Name::new("gate.no_such_roster");
     /// A verb on one's own rows names a row someone else wrote.
     pub const NOT_OWN_ROW: Name = Name::new("gate.not_own_row");
+    /// The core's delete, delete of one's own or archive names a row of a pack's own table: such a row is
+    /// removed and archived by that pack's own verbs.
+    pub const ROW_OF_A_PACKS_KIND: Name = Name::new("gate.row_of_a_packs_kind");
     /// A signed revision handed in names another signer than the proved actor.
     pub const SIGNER_NOT_ACTOR: Name = Name::new("gate.signer_not_actor");
     /// Grant names a pack by id and Setting by name; no value maps one to the other (TRIAL[verbs-a-9]).
@@ -115,7 +118,7 @@ pub mod words {
 
     pub const ALL: &[Name] = &[
         INPUT_UNREADABLE, ACTOR_NOT_A_PERSON, ACTOR_NOT_IN, UNKNOWN_KIND, OUTSIDE_THE_PLACE, NO_SUCH_ROSTER, NOT_OWN_ROW,
-        SIGNER_NOT_ACTOR, PACK_ACTOR_UNNAMED,
+        SIGNER_NOT_ACTOR, PACK_ACTOR_UNNAMED, ROW_OF_A_PACKS_KIND,
     ];
 }
 

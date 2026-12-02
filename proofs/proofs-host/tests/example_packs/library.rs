@@ -48,11 +48,17 @@ pub mod kinds {
 pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const ADD_PAGE: Name = Name::new("library.page.add");
+    /// A page and a card written from it in ONE act (the card's source is put by the same batch). The input: the
+    /// page's text and how the body answers ([`super::BesideItsPage`]).
+    pub const ADD_PAGE_WITH_CARD: Name = Name::new("library.page.add_with_card");
     pub const MAKE_CARD: Name = Name::new("library.card.make");
     pub const READ_CARD: Name = Name::new("library.card.read");
     pub const PUT_SHELF: Name = Name::new("library.shelf.put");
     pub const PUT_TOPIC: Name = Name::new("library.topic.put");
     pub const STATE_FACT: Name = Name::new("library.fact.state");
+    /// A page, or a fact about a topic, put with the origin the input names (the same origin is the same id). The
+    /// input: the origin, and the topic of a fact (`None`: a page).
+    pub const PUT_AT_ORIGIN: Name = Name::new("library.at_origin.put");
     /// A card made from a topic (an Entity), kept under the topic's id: a derived row over a row that is put again.
     pub const CARD_OF_TOPIC: Name = Name::new("library.card.of_topic");
     /// The read of a topic's whole text.
@@ -69,6 +75,11 @@ pub mod verbs {
     pub const FACTS_ABOUT: Name = Name::new("library.fact.about");
     /// The read of how a card's sources stand to the caller: shown, withheld, gone.
     pub const CARD_SOURCES: Name = Name::new("library.card.sources");
+    /// The read of the rows a card names as its sources: the key of each one the caller's act is given, and how
+    /// many it is not given (`MemoryCalls::sources_of`).
+    pub const CARD_SOURCES_OF: Name = Name::new("library.card.sources_of");
+    /// The read of the pack's own rows that were written from one page (`MemoryCalls::rows_written_from`).
+    pub const CARDS_FROM: Name = Name::new("library.card.from");
     /// Who writes in this act, as the Gate proved it: the answer of `MemoryCalls::writer`.
     pub const WHO_WRITES: Name = Name::new("library.who_writes");
     /// For the doors only: a draft of a card the body made by hand, with no move of Memory's.
@@ -87,16 +98,47 @@ pub mod verbs {
     pub const STATE_FACT_ALONE: Name = Name::new("library.fact.state_alone");
     /// The fault of a body that takes a move's whole batch and adds a step of its own at a key the move wrote.
     pub const STATE_FACT_TOUCHED: Name = Name::new("library.fact.state_touched");
+    /// The fault of a body that takes a person's accept or a withdrawal whole and adds a lineage row of its own
+    /// making at the claim's lineage key, where those moves read the lineage and write none.
+    pub const SETTLE_FACT_WITH_LINEAGE: Name = Name::new("library.fact.settle_with_lineage");
     /// A shelf put whose receipt ends in a word: the pack's declared receipt word, or (for the doors) another.
     pub const PUT_SHELF_SAYING: Name = Name::new("library.shelf.put_saying");
     /// The read of the Setting at one shelf.
     pub const LOAN_DAYS: Name = Name::new("library.shelf.loan_days_of");
     /// The read of ONE PERSON'S own value of the Setting at one shelf: the person is named in the input.
     pub const LOAN_DAYS_OF_PERSON: Name = Name::new("library.shelf.loan_days_of_person");
+    /// The reads of the pack's key beside the values handed with the act: at a named place (0), of one person (1),
+    /// with its origin (2), and of a key of the core's at a named place (3). The input: which, a place, a person.
+    pub const LOAN_DAYS_BESIDE: Name = Name::new("library.loan_days_beside");
+    /// One page of the keys of the pack's pages, in key order: after a key (`None`: from the first), at most a count.
+    pub const PAGES_AFTER: Name = Name::new("library.page.list_after");
+    /// Archive, restore, and read while archived, one topic of the pack's (the input: the topic's id).
+    pub const ARCHIVE_TOPIC: Name = Name::new("library.topic.archive");
+    pub const RESTORE_TOPIC: Name = Name::new("library.topic.restore");
+    /// The archive mark of a topic, deleted BY HAND in the body's batch (no restore move): refused at the commit.
+    pub const UNARCHIVE_BY_HAND: Name = Name::new("library.topic.unarchive_by_hand");
+    pub const READ_ARCHIVED_TOPIC: Name = Name::new("library.topic.read_archived");
+    /// A topic and one fact about it in ONE move (`put_entity_with_claims`), written from a page: [`super::TopicArgs`].
+    pub const PUT_TOPIC_WITH_FACT: Name = Name::new("library.topic.put_with_fact");
 }
 
 /// How many days a book of one shelf is lent for: a value at the vault, and one at each shelf.
 pub const KEY_LOAN_DAYS: Name = Name::new("library.shelf.loan_days");
+/// The key of the card that `library.page.add_with_card` puts: it hangs on no page's id, so only its lineage ties it to its page.
+pub const CARD_BESIDE_ITS_PAGE: &[u8] = b"beside-its-page";
+
+/// How the body of `library.page.add_with_card` answers, after the move read the page from the batch it handed.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum BesideItsPage {
+    /// The page and the card, as handed and answered.
+    AsHanded,
+    /// The card alone: the page the move read is not in the batch.
+    WithoutThePage,
+    /// The card with another draft of the page at the same key.
+    WithAnotherPage,
+    /// The page and the card, both written at a moment the Gate does not stamp.
+    AtAnotherMoment,
+}
 pub const LOAN_DAYS_DEFAULT: i64 = 14;
 
 const UNREADABLE: Name = Name::new("library.unreadable");
@@ -170,8 +212,8 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
-    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT];
-    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES];
+    let writes = [verbs::ADD_PAGE, verbs::PUT_AT_ORIGIN, verbs::UNARCHIVE_BY_HAND, verbs::ADD_PAGE_WITH_CARD, verbs::ARCHIVE_TOPIC, verbs::RESTORE_TOPIC, verbs::PUT_TOPIC_WITH_FACT, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT, verbs::SETTLE_FACT_WITH_LINEAGE];
+    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::LOAN_DAYS_BESIDE, verbs::PAGES_AFTER, verbs::READ_ARCHIVED_TOPIC, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES, verbs::CARD_SOURCES_OF, verbs::CARDS_FROM];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
     // value at a pack's row is kept on the machine it was set on (so is this key's value at the vault).
@@ -258,6 +300,23 @@ impl CompiledBody for LibraryBody {
             let new = NewRecord { place: cx.place, text: page.text, fields: Default::default(), source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
             let (RecordId(id), batch) = memory.put_record(view, self.kind(&kinds::PAGE), &writer(cx), new)?;
             done(&id, batch)
+        } else if name == &verbs::ADD_PAGE_WITH_CARD {
+            // The card names the page this very batch puts: Memory reads the page from the batch, and the two land in one commit.
+            let (text, answer): (String, BesideItsPage) = args(input)?;
+            let wcx = match answer {
+                BesideItsPage::AtAnotherMoment => WriteContext { at: core_pack_api::rows::scope::Moment(cx.at.0 + 1), ..writer(cx) },
+                _ => writer(cx),
+            };
+            let page = |text: String| NewRecord { place: cx.place, text, fields: Default::default(), source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
+            let (RecordId(id), batch) = memory.put_record(view, self.kind(&kinds::PAGE), &wcx, page(text.clone()))?;
+            let draft = Draft::of(RowKey::new(kinds::CARD, CARD_BESIDE_ITS_PAGE.to_vec()), kinds::CARD, cx.place, &Card { note: text.clone() });
+            let beside = memory.put_table_row_in_batch(view, self.kind(&kinds::CARD), &wcx, draft, &[record_key(RecordId(id))], &batch)?;
+            let answered = match answer {
+                BesideItsPage::AsHanded | BesideItsPage::AtAnotherMoment => batch.and(beside),
+                BesideItsPage::WithoutThePage => beside,
+                BesideItsPage::WithAnotherPage => memory.put_record(view, self.kind(&kinds::PAGE), &wcx, page(format!("{text}, changed")))?.1.and(beside),
+            };
+            done(&id, answered)
         } else if name == &verbs::MAKE_CARD {
             // A plain row from a shown source: the row as the body drafted it, and the rows it was written from.
             let card: CardArgs = args(input)?;
@@ -286,6 +345,16 @@ impl CompiledBody for LibraryBody {
             let made_up = self.made_up(cx, view, topic.page);
             let handed: &dyn View = if topic.made_up_view { &made_up } else { view };
             let (EntityId(id), batch) = memory.put_entity(handed, self.kind(&kinds::TOPIC), &writer(cx), new)?;
+            done(&id, batch)
+        } else if name == &verbs::PUT_AT_ORIGIN {
+            let (origin, topic): (String, Option<Id>) = args(input)?;
+            if let Some(topic) = topic {
+                let new = NewClaim { subject: EntityId(topic), predicate: Name::new("library.says"), value: "a fact at a named origin".into(), holds: Window::ALWAYS, place: cx.place, source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE, written_from: Vec::new(), origin: origin.into_bytes() };
+                let (claim, batch) = memory.state_claim(view, self.kind(&kinds::FACT), &writer(cx), new)?;
+                return done(&claim.0, batch);
+            }
+            let new = NewRecord { place: cx.place, text: "a page at a named origin".into(), fields: Default::default(), source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: origin.into_bytes() };
+            let (RecordId(id), batch) = memory.put_record(view, self.kind(&kinds::PAGE), &writer(cx), new)?;
             done(&id, batch)
         } else if name == &verbs::STATE_FACT {
             // A Claim with sources, about an entity the caller is shown.
@@ -351,6 +420,16 @@ impl CompiledBody for LibraryBody {
             // A person accepts a proposed Claim of my kind: one call, judged over what this act is shown.
             let (topic, fact): (Id, Id) = args(input)?;
             done(&(), memory.accept_claim(view, self.kind(&kinds::FACT), &writer(cx), EntityId(topic), ClaimId(fact))?)
+        } else if name == &verbs::SETTLE_FACT_WITH_LINEAGE {
+            // The fault of a body that takes the move's WHOLE batch and drafts, at the claim's lineage key (handed in
+            // as bytes), a lineage that names no source: the claim would then read as ground truth.
+            let (topic, fact, withdraw, lineage_key): (Id, Id, bool, Vec<u8>) = args(input)?;
+            let settled = match withdraw {
+                true => memory.withdraw_claim(view, &writer(cx), &claim_key(EntityId(topic), ClaimId(fact)))?,
+                false => memory.accept_claim(view, self.kind(&kinds::FACT), &writer(cx), EntityId(topic), ClaimId(fact))?,
+            };
+            let no_source = (Vec::<RowKey>::new(), Vec::<(RowKey, u8)>::new(), None::<u8>);
+            done(&(), settled.put(Draft::of(RowKey::new(Name::new("memory.lineage"), lineage_key), KIND_LINEAGE, cx.place, &no_source)))
         } else if name == &verbs::WITHDRAW_FACT {
             // A Claim is withdrawn by its key: it is closed and stays as history.
             let (topic, fact): (Id, Id) = args(input)?;
@@ -369,6 +448,14 @@ impl CompiledBody for LibraryBody {
             // How the sources of my own row stand to this caller: three counts, so "out of reach" is not "no more".
             let of: Id = args(input)?;
             done(&memory.sources_seen(view, &card_key(of)).map(|seen| (seen.shown, seen.withheld, seen.gone)), Batch::new())
+        } else if name == &verbs::CARD_SOURCES_OF {
+            // Which rows my card was written from, as far as this act is given them: keys, and a count of the rest.
+            let of: Id = args(input)?;
+            done(&memory.sources_of(view, &card_key(of)).map(|sources| (sources.shown, sources.not_shown as u64)), Batch::new())
+        } else if name == &verbs::CARDS_FROM {
+            // The other way round: the rows of this pack's own kinds that were written from one page.
+            let page: Id = args(input)?;
+            done(&memory.rows_written_from(view, &record_key(RecordId(page))), Batch::new())
         } else if name == &verbs::CARD_OF_TOPIC {
             // A plain row whose source is an Entity: written again whenever the topic was put again.
             let (topic, note): (Id, String) = args(input)?;
@@ -400,6 +487,45 @@ impl CompiledBody for LibraryBody {
             let (shelf, person): (Vec<u8>, core_pack_api::base::fingerprint::Id) = args(input)?;
             let days = core.setting_at_row(&KEY_LOAN_DAYS, &kinds::SHELF, &RowKey::new(kinds::SHELF, shelf), Some(person))?;
             done(&days.as_int().unwrap_or(LOAN_DAYS_DEFAULT), Batch::new())
+        } else if name == &verbs::PUT_TOPIC_WITH_FACT {
+            let topic: TopicArgs = args(input)?;
+            let from = vec![record_key(RecordId(topic.page))];
+            let new = NewEntity { origin: format!("topic/{}", topic.name).into_bytes(), place: cx.place, label: topic.name, fields: Default::default(), level: level::PRIVATE, document: Some(topic.text.clone()), source: Source::UserStated, written_from: from.clone() };
+            let fact = NewClaim { subject: EntityId(Id::of(core_pack_api::base::fingerprint::Purpose::new("library.unset"), &[])), predicate: Name::new("library.says"), value: topic.text, holds: Window::ALWAYS, place: cx.place, source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE, written_from: from, origin: cx.act.to_stored().to_vec() };
+            let (EntityId(id), _, batch) = memory.put_entity_with_claims(view, self.kind(&kinds::TOPIC), &writer(cx), new, vec![(self.kind(&kinds::FACT), fact)])?;
+            done(&id, batch)
+        } else if name == &verbs::ARCHIVE_TOPIC || name == &verbs::RESTORE_TOPIC {
+            let topic: Id = args(input)?;
+            let key = RowKey::by_id(TABLE_ENTITY, topic);
+            let batch = if name == &verbs::ARCHIVE_TOPIC { memory.archive(view, &writer(cx), &key)? } else { memory.restore(view, &writer(cx), &key)? };
+            done(&(), batch)
+        } else if name == &verbs::UNARCHIVE_BY_HAND {
+            let topic: Id = args(input)?;
+            let archived = RowKey::new(Name::new("memory.archived"), postcard::to_allocvec(&RowKey::by_id(TABLE_ENTITY, topic)).expect("a row key encodes"));
+            done(&(), Batch::new().delete(archived))
+        } else if name == &verbs::READ_ARCHIVED_TOPIC {
+            let topic: Id = args(input)?;
+            let row = memory.read_archived_row(view, &RowKey::by_id(TABLE_ENTITY, topic));
+            done(&(row.is_some(), memory.read_archived_document(view, EntityId(topic))), Batch::new())
+        } else if name == &verbs::PAGES_AFTER {
+            let (after, limit): (Option<Vec<u8>>, u64) = args(input)?;
+            let pages = Filter { kinds: vec![kinds::PAGE], ..Filter::default() };
+            let keys: Vec<Vec<u8>> = memory.read_rows_after(view, &TABLE_RECORD, &pages, b"", after.as_deref(), limit as usize).into_iter().map(|seen| seen.key.key).collect();
+            done(&keys, Batch::new())
+        } else if name == &verbs::LOAN_DAYS_BESIDE {
+            // The reads beside the values handed with the act: each is one call, and each refusal is the core's own.
+            let (which, place, person): (u8, core_pack_api::rows::scope::Place, Id) = args(input)?;
+            let days = |value: Value| value.as_int().unwrap_or(LOAN_DAYS_DEFAULT);
+            let read: (i64, bool, u64) = match which {
+                0 => (days(core.setting_at(&KEY_LOAN_DAYS, &place)?), false, 0),
+                1 => (days(core.setting_of_person(&KEY_LOAN_DAYS, person)?), false, 0),
+                2 => {
+                    let origin = core.setting_origin(&KEY_LOAN_DAYS)?;
+                    (days(origin.value), origin.mark == core_pack_api::decls::setting::SetBy::Risky, origin.acts.len() as u64)
+                }
+                _ => (days(core.setting_at(&Name::new("gate.undo_send_window_ms"), &place)?), false, 0),
+            };
+            done(&read, Batch::new())
         } else if name == &verbs::CRATE_OVER_SHELF {
             // The shelf is read first, as for the delete above: a put over a row is taken only where this act's view gave it.
             let over: BareArgs = args(input)?;

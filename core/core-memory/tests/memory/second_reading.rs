@@ -134,10 +134,10 @@ fn a_body_whose_view_hides_a_plain_rows_side_rows_rewrites_it_and_never_makes_a_
     records.apply(&human(22), batch);
     assert_eq!(word(put_record(&records.view(), &super::body_moves::record_kind(), &human(23), again())), w::ROW_DELETED, "the rule a record follows");
 
-    // An erased plain row is never made again.
+    // An erased plain row is never made again: its key answers the word of a key closed by an erase.
     let (_, batch) = erase_taken(&v.view(), &human(24), &cards[2]).expect("the erase");
     v.apply(&human(24), batch);
-    assert_eq!(word(body_puts(&v, 25, &cards[2])), w::NOT_SHOWN);
+    assert_eq!(word(body_puts(&v, 25, &cards[2])), w::ROW_ERASED);
 
     // Through the doors a body is handed: one that was handed no side rows refuses the move; one that was reads them.
     let vault = v.view();
@@ -147,7 +147,7 @@ fn a_body_whose_view_hides_a_plain_rows_side_rows_rewrites_it_and_never_makes_a_
     assert_eq!(word(through(&ScopedMemory::for_reader(reader.clone()), &cards[0])), w::SIDE_ROWS_NOT_HANDED);
     assert_eq!(word(through(&NarrowedMemory, &cards[0])), w::SIDE_ROWS_NOT_HANDED);
     let door = ScopedMemory::for_reader_with_side_rows(reader, SideRows(&vault), Name::new("test"));
-    assert_eq!(word(through(&door, &cards[2])), w::NOT_SHOWN);
+    assert_eq!(word(through(&door, &cards[2])), w::ROW_ERASED);
     assert_eq!(word(through(&door, &cards[1])), w::NOT_SHOWN);
     assert!(through(&door, &cards[0]).is_ok(), "a row that stands is rewritten");
 }
