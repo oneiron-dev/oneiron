@@ -108,7 +108,7 @@ impl ResolveBody {
                             batch = batch.and(put);
                             out.links += 1;
                         }
-                        Err(refusal) if refusal.word.as_str() == MEMORY_NOT_SHOWN => {}
+                        Err(refusal) if [MEMORY_NOT_SHOWN, "memory.row_erased"].contains(&refusal.word.as_str()) => {}
                         Err(refusal) => return Err(refusal),
                     }
                 }
