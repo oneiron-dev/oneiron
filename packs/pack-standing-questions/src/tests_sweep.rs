@@ -12,7 +12,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::{Holder, pack_holder};
 use core_pack_api::rows::memory::{
-    ApprovalState, BeliefState, ClaimBody, ClaimId, EntityId, Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, Source, TABLE_CLAIM, WriteContext, Writer, WriterClass, claim_key,
+    ApprovalState, BeliefState, ClaimBody, ClaimId, EntityId, Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, Source, WriteContext, Writer, WriterClass, claim_key,
 };
 use core_pack_api::rows::scope::{Moment, Place, ScopeValue, Window};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Draft, KindDecl, Row, RowKey, Stamp, View, Want};
@@ -281,4 +281,47 @@ fn standq_close_by_hand_or_before_the_windows_end_is_refused_and_writes_nothing(
     let closed = close(&rows, &stand, &own_job(70_000)).expect("the own job closes a due window");
     let output: WindowClosed = postcard::from_bytes(&closed.output).expect("its form");
     assert!(output.closed && output.labelled_by_silence, "no fact came and the binding maps silence");
+}
+
+/// Piece C, the old rule (`Q/windows.rs` `close_due_outcome_windows`, `Q/arrival.rs` `project_deferred_outcomes`):
+/// a fact inside the window labels the answer whenever it is recorded, and a window closes at its end, not at its
+/// first fact. A second fact inside the window gets its own label; at the end the window closes naming both.
+#[test]
+fn a_window_closes_at_its_end_and_every_fact_inside_it_labels_the_answer() {
+    let mut rows = standing(owner());
+    let stand = stand(vec![owner()]);
+    let won = fact(&mut rows, 1, "won", 30_000);
+    refresh(&mut rows, &stand, &own_job(40_000));
+    assert_eq!(labels(&rows), vec![label_key(&question(), 1, &answer(), &id(101))]);
+    assert_eq!(window(&rows).closed_at, None, "the window is open until its end");
+    let lost = fact(&mut rows, 2, "lost", 50_000);
+    refresh(&mut rows, &stand, &own_job(70_000));
+    assert_eq!(labels(&rows).len(), 2, "the later fact inside the window labels the answer too");
+    let closed = window(&rows);
+    assert!(closed.fact_came && closed.closed_at == Some(Moment(70_000)));
+    let sources = stand.written_from.borrow().get(&window_key(&question(), 1, &answer())).cloned().expect("the window was put");
+    assert!(sources.contains(&won) && sources.contains(&lost), "the closed window names both facts: {sources:?}");
+}
+
+/// Piece C: a back-dated fact (its moment inside the window) recorded after the window closed by silence still
+/// labels the answer, as the old pump labelled it; the window stays closed once, and the label by silence stays.
+#[test]
+fn a_back_dated_fact_recorded_after_a_close_by_silence_still_labels_the_answer() {
+    let mut rows = standing(owner());
+    let stand = stand(vec![owner()]);
+    refresh(&mut rows, &stand, &own_job(70_000));
+    let by_silence = label_key(&question(), 1, &answer(), &answer());
+    assert_eq!(labels(&rows), vec![by_silence.clone()], "closed by silence");
+    fact(&mut rows, 1, "won", 30_000);
+    refresh(&mut rows, &stand, &own_job(80_000));
+    let mut expected = vec![by_silence, label_key(&question(), 1, &answer(), &id(101))];
+    expected.sort();
+    assert_eq!(labels(&rows), expected, "the back-dated fact labels the answer");
+    assert_eq!(window(&rows).closed_at, Some(Moment(70_000)), "the window closed once");
+    let asked = crate::forms::LabelsAsked { question: Some(question_name(&question())), version: Some(1), after: None };
+    let by_hand = act(Holder::person(owner()), Holder::person(owner()), 80_000);
+    let read = StandqBody::new().call(&verbs::LABELS, &by_hand, &rows, &frame(&asked), &stand).expect("read");
+    let shown: crate::forms::LabelsShown = postcard::from_bytes(&read.output).expect("its form");
+    let facts: Vec<Id> = shown.labels.iter().filter_map(|placed| placed.label.as_ref().map(|l| l.fact)).collect();
+    assert_eq!(facts, vec![id(101)], "the fact outranks the silence when read (the old `silence_label_read`)");
 }

@@ -90,7 +90,7 @@ pub(super) fn read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked
     }
     let row = version_of(cx, view, &asked.question, version)?;
     let answers = super::asking::answers_of(cx, view, core, &asked.question, version);
-    let (labels, windows) = super::labels::of_version(cx, view, &asked.question, version);
+    let (labels, windows) = super::labels::of_version(cx, view, core, &asked.question, version);
     let shown = QuestionShown { row, state: head.state, answers, labels, windows };
     Ok(Answer { output: encode(&shown), ..Answer::default() })
 }

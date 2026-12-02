@@ -7,7 +7,7 @@
 
 use super::{StandqBody, encode, in_form, reached, runs_for, version_of, writer};
 use crate::forms::{LabelRow, LabelsAsked, LabelsShown, PlacedLabel, WindowClosed, WindowRow, question_name};
-use crate::outcome_label::{FactSeen, FactSubject, FactValue, WindowOutcome, label_for_fact, window_due, window_outcome};
+use crate::outcome_label::{FactSeen, FactSubject, FactValue, WindowOutcome, label_for_fact, silence_label_read, window_due, window_outcome};
 use crate::{kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -57,7 +57,7 @@ pub fn label_of(window: &WindowRow, fact: Id, label: bool, weight_permille: u16)
 
 /// `standq.labels`: one page of label rows, in key order, of one question (and version) or of every question the
 /// caller may read, each with its place; a row that does not read as its form is shown as `None`.
-pub(super) fn read(cx: &ActContext, view: &dyn View, _core: &dyn CoreCalls, asked: LabelsAsked) -> Result<Answer, Refusal> {
+pub(super) fn read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: LabelsAsked) -> Result<Answer, Refusal> {
     let prefix: Vec<u8> = match (&asked.question, asked.version) {
         (Some(name), Some(version)) => [name.as_bytes(), b"/", &version.to_be_bytes(), b"/"].concat(),
         (Some(name), None) => [name.as_bytes(), b"/"].concat(),
@@ -81,7 +81,7 @@ pub(super) fn read(cx: &ActContext, view: &dyn View, _core: &dyn CoreCalls, aske
             continue;
         }
         let label = row.read_in_form::<LabelRow>().ok();
-        if label.as_ref().is_some_and(|l| asked.version.is_some_and(|v| v != l.version)) {
+        if label.as_ref().is_some_and(|l| asked.version.is_some_and(|v| v != l.version) || !shown(cx, view, core, l)) {
             continue;
         }
         labels.push(PlacedLabel { place: row.place, label });
@@ -91,11 +91,36 @@ pub(super) fn read(cx: &ActContext, view: &dyn View, _core: &dyn CoreCalls, aske
 }
 
 /// The labels and the windows of one version the act may read.
-pub(super) fn of_version(cx: &ActContext, view: &dyn View, question: &EntityId, version: u32) -> (Vec<LabelRow>, Vec<WindowRow>) {
+pub(super) fn of_version(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, question: &EntityId, version: u32) -> (Vec<LabelRow>, Vec<WindowRow>) {
     let prefix = version_prefix(question, version);
-    let labels = view.scan(&kinds::TABLE_LABEL, &prefix).into_iter().filter(|(_, row)| reached(cx, row)).filter_map(|(_, row)| row.read_in_form().ok()).collect();
+    let labels = view.scan(&kinds::TABLE_LABEL, &prefix).into_iter().filter(|(_, row)| reached(cx, row)).filter_map(|(_, row)| row.read_in_form::<LabelRow>().ok()).filter(|l| shown(cx, view, core, l)).collect();
     let windows = view.scan(&kinds::TABLE_WINDOW, &prefix).into_iter().filter(|(_, row)| reached(cx, row)).filter_map(|(_, row)| row.read_in_form().ok()).collect();
     (labels, windows)
+}
+
+/// Whether a label row is shown: a label by a fact always; a label by silence (its fact is its answer) only while its
+/// answer still stands and no fact has labelled the answer since (the old read, `silence_label_read`: a fact inside
+/// the window recorded after the close outranks the silence).
+fn shown(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, label: &LabelRow) -> bool {
+    if label.fact != label.answer {
+        return true;
+    }
+    let of_answer = [label.question.as_bytes(), b"/", &label.version.to_be_bytes(), b"/", &label.answer.to_stored()].concat();
+    let fact_since = view.scan(&kinds::TABLE_LABEL, &[of_answer.as_slice(), b"/"].concat()).iter().any(|(_, row)| reached(cx, row) && row.read_in_form::<LabelRow>().is_ok_and(|l| l.fact != l.answer));
+    let window = view.get(&RowKey::new(kinds::TABLE_WINDOW, of_answer)).and_then(|row| row.read_in_form::<WindowRow>().ok());
+    let stands = window.is_some_and(|w| answer_stands(view, core, &claim_key(w.unit, ClaimId(w.answer))));
+    silence_label_read(WindowOutcome::Silence(label.label), stands, fact_since).is_some()
+}
+
+fn answer_stands(view: &dyn View, core: &dyn CoreCalls, answer: &RowKey) -> bool {
+    core.memory().read_row(view, answer).and_then(|row| row.read::<ClaimBody>()).is_some_and(|claim| claim.belief == BeliefState::Believed)
+}
+
+/// The facts whose labels of the window's answer stand: the sources a window that closes after a fact names.
+fn facts_labelled(view: &dyn View, window: &WindowRow) -> Vec<RowKey> {
+    let of_answer = [version_prefix(&window.question, window.version).as_slice(), &window.answer.to_stored(), b"/"].concat();
+    let labels = view.scan(&kinds::TABLE_LABEL, &of_answer).into_iter().filter_map(|(_, row)| row.read_in_form::<LabelRow>().ok());
+    labels.filter(|l| l.fact != l.answer).map(|l| claim_key(window.unit, ClaimId(l.fact))).collect()
 }
 
 /// The armed job: closes the window at `key`. Only the pack's own act trusts the armed key (a call by hand carries the
@@ -116,25 +141,24 @@ pub(super) fn close(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &
     if !version_of(cx, view, &window.question, window.version).is_ok_and(|q| runs_for(cx, &owners, q.asker)) {
         return nothing();
     }
-    // A fact that came before the close labels the answer and closes the window: it outranks silence.
-    let (written, by_facts) = if window.closed_at.is_none() { label_by_facts(body, cx, view, core, row.place, &window)? } else { (0, Batch::new()) };
-    if written > 0 {
-        return Ok(Answer { output: encode(&WindowClosed { closed: true, labelled_by_silence: false }), batch: by_facts, ends_in: Some(words::LABELLED), ..Answer::default() });
-    }
-    let (closed, batch) = close_one(body, cx, view, core, row.place, &window)?;
+    // Every fact inside the window labels the answer, whenever it was recorded; a fact outranks silence at the close.
+    let (written, by_facts, facts) = label_by_facts(body, cx, view, core, row.place, &window)?;
+    let (closed, batch) = close_one(body, cx, view, core, row.place, &window, facts)?;
     let ends_in = match closed {
+        _ if written > 0 => Some(words::LABELLED),
         Some(WindowOutcome::Silence(_)) => Some(words::LABELLED),
-        Some(_) if !window.fact_came => Some(words::CLOSED_NO_FACT),
+        Some(WindowOutcome::Unknown) => Some(words::CLOSED_NO_FACT),
         _ => None,
     };
     let output = WindowClosed { closed: closed.is_some(), labelled_by_silence: matches!(closed, Some(WindowOutcome::Silence(_))) };
-    Ok(Answer { output: encode(&output), batch, ends_in, ..Answer::default() })
+    Ok(Answer { output: encode(&output), batch: by_facts.and(batch), ends_in, ..Answer::default() })
 }
 
 /// The refresh's sweep over every open window the act reaches (the old arrival's match and `close_due_outcome_windows`,
 /// while no entry hears the kinds a binding names, need G112): a fact about the answered unit that falls inside the
-/// window writes one label and closes the window, whichever was written first (STANDQ-I3); else a window past its end
-/// closes, with a label by silence when the binding says what silence means (STANDQ-I4). A window of a question the
+/// window writes one label, whichever was written first and whenever it was recorded, also after the window closed
+/// (STANDQ-I3; the old pump judged such a fact on every pass); a window closes at its end, naming the facts that
+/// labelled it, or with a label by silence when none did and the binding says what silence means (STANDQ-I4). A window of a question the
 /// act does not run for (`runs_for`: the job, an Owner's question alone while G12 is open) is left as it is: the
 /// job reads under the pack's own Grant, and the asker may not read the facts it sees. Answers the labels written
 /// and the windows closed.
@@ -146,16 +170,15 @@ pub(super) fn sweep(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &
             break;
         }
         let Some(window) = reached(cx, &row).then(|| row.read_in_form::<WindowRow>().ok()).flatten() else { continue };
-        if window.closed_at.is_some() || !version_of(cx, view, &window.question, window.version).is_ok_and(|q| runs_for(cx, owners, q.asker)) {
+        if !version_of(cx, view, &window.question, window.version).is_ok_and(|q| runs_for(cx, owners, q.asker)) {
             continue;
         }
-        let (written, more) = label_by_facts(body, cx, view, core, row.place, &window)?;
-        if written > 0 {
-            batch = batch.and(more);
-            labelled += written;
-            closed += 1;
-        } else if window_due(window.ends_at, cx.at)
-            && let (Some(outcome), more) = close_one(body, cx, view, core, row.place, &window)?
+        let (written, more, facts) = label_by_facts(body, cx, view, core, row.place, &window)?;
+        batch = batch.and(more);
+        labelled += written;
+        if window.closed_at.is_none()
+            && window_due(window.ends_at, cx.at)
+            && let (Some(outcome), more) = close_one(body, cx, view, core, row.place, &window, facts)?
         {
             batch = batch.and(more);
             labelled += u32::from(matches!(outcome, WindowOutcome::Silence(_)));
@@ -181,11 +204,12 @@ pub fn fact_of_claim<'a>(claim: &'a ClaimBody, kind: &Name, written_at: core_pac
     }
 }
 
-/// The labels the facts about the window's unit give its answer, and the window closed when one did. A label that
-/// stands for that fact already is not written again.
-fn label_by_facts(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, place: core_pack_api::rows::scope::Place, window: &WindowRow) -> Result<(u32, Batch), Refusal> {
+/// The labels the facts about the window's unit give its answer, open window or closed, and the keys of the facts
+/// that labelled it in this act. A label that stands for that fact already is not written again; the window is
+/// written only at its close.
+fn label_by_facts(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, place: core_pack_api::rows::scope::Place, window: &WindowRow) -> Result<(u32, Batch, Vec<RowKey>), Refusal> {
     let question = version_of(cx, view, &window.question, window.version)?;
-    let Some(binding) = question.authored.binding.as_ref() else { return Ok((0, Batch::new())) };
+    let Some(binding) = question.authored.binding.as_ref() else { return Ok((0, Batch::new(), Vec::new())) };
     let answered_at = core_pack_api::rows::scope::Moment(window.ends_at.0.saturating_sub(binding.horizon.saturating_mul(1_000)));
     let answer_key = claim_key(window.unit, ClaimId(window.answer));
     let filter = Filter { kinds: Vec::new(), inside: Some(cx.place), ..Filter::default() };
@@ -193,7 +217,7 @@ fn label_by_facts(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dy
     let writer = writer(cx, core);
     let mut batch = Batch::new();
     let mut written = 0u32;
-    let mut sources = vec![answer_key.clone()];
+    let mut labelled = Vec::new();
     for seen in facts {
         let (Some(claim), Some((subject, fact))) = (seen.row.read::<ClaimBody>(), claim_of_key(&seen.key)) else { continue };
         if subject != window.unit || fact.0 == window.answer || claim.belief != BeliefState::Believed {
@@ -206,33 +230,33 @@ fn label_by_facts(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dy
         }
         let row = label_of(window, fact.0, label, binding.weight_permille);
         batch = batch.and(core.memory().put_table_row(view, body.kind(&kinds::LABEL), &writer, in_form(key, kinds::LABEL, place, &row)?, &[answer_key.clone(), seen.key.clone()])?);
-        sources.push(seen.key);
+        labelled.push(seen.key);
         written += 1;
     }
-    if written > 0 {
-        // A window that says a fact came names that fact among its sources: it is shown only to a reader of the fact.
-        let closed = WindowRow { closed_at: Some(cx.at), fact_came: true, ..*window };
-        let key = window_key(&window.question, window.version, &window.answer);
-        batch = batch.and(core.memory().put_table_row(view, body.kind(&kinds::WINDOW), &writer, in_form(key, kinds::WINDOW, place, &closed)?, &sources)?);
-    }
-    Ok((written, batch))
+    Ok((written, batch, labelled))
 }
 
-/// Closes one open window: writes it closed, and a label by silence when the binding maps silence and the answer
-/// still stands for its reader. `None` when it was closed already.
-fn close_one(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, place: core_pack_api::rows::scope::Place, window: &WindowRow) -> Result<(Option<WindowOutcome>, Batch), Refusal> {
+/// Closes one open window: writes it closed, naming among its sources every fact that labelled its answer (those
+/// standing and `labelled_now`, so the row that says a fact came is shown only to a reader of the facts), or with a
+/// label by silence when no fact did, the binding maps silence and the answer still stands for its reader. `None`
+/// when it was closed already.
+fn close_one(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, place: core_pack_api::rows::scope::Place, window: &WindowRow, labelled_now: Vec<RowKey>) -> Result<(Option<WindowOutcome>, Batch), Refusal> {
     if window.closed_at.is_some() {
         return Ok((None, Batch::new()));
     }
     let question = version_of(cx, view, &window.question, window.version)?;
     let answer_key = claim_key(window.unit, ClaimId(window.answer));
     let Some(binding) = question.authored.binding.as_ref() else { return Ok((None, Batch::new())) };
-    let answer_stands = || core.memory().read_row(view, &answer_key).and_then(|row| row.read::<ClaimBody>()).is_some_and(|claim| claim.belief == BeliefState::Believed);
-    let outcome = window_outcome(window.fact_came, binding, answer_stands);
+    let mut facts = facts_labelled(view, window);
+    facts.extend(labelled_now);
+    facts.sort();
+    facts.dedup();
+    let outcome = window_outcome(!facts.is_empty(), binding, || answer_stands(view, core, &answer_key));
     let writer = writer(cx, core);
-    let closed = WindowRow { closed_at: Some(cx.at), ..*window };
+    let closed = WindowRow { closed_at: Some(cx.at), fact_came: !facts.is_empty(), ..*window };
     let key = window_key(&window.question, window.version, &window.answer);
-    let mut batch = core.memory().put_table_row(view, body.kind(&kinds::WINDOW), &writer, in_form(key, kinds::WINDOW, place, &closed)?, std::slice::from_ref(&answer_key))?;
+    let sources: Vec<RowKey> = std::iter::once(answer_key.clone()).chain(facts).collect();
+    let mut batch = core.memory().put_table_row(view, body.kind(&kinds::WINDOW), &writer, in_form(key, kinds::WINDOW, place, &closed)?, &sources)?;
     if let WindowOutcome::Silence(label) = outcome {
         let row = label_of(window, window.answer, label, binding.weight_permille);
         let key = label_key(&window.question, window.version, &window.answer, &window.answer);
