@@ -404,8 +404,21 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
         // deleted only where the act's own view gave it (Memory's judgement, the one word of a put at that key).
         if let Want::Delete(key) = want {
             core_memory::delete_of_table_row(core_memory::SideRows(view), given, &tables.kinds, key)?;
+            // An archive mark is taken back only by Memory's restore kept in this act (it judged every reader), whole.
+            let restored = made.moves.iter().any(|m| m.wants.contains(want) && m.wants.iter().all(|w| batch.wants.contains(w)) && m.expects.iter().all(|e| batch.expects.contains(e)));
+            if key.table == TABLE_ARCHIVED && !restored {
+                return refuse(NOT_YOUR_TABLE, format!("{} takes an archive mark back by hand: only Memory's restore does", verb.name));
+            }
         }
         let Want::Put(d) = want else { continue };
+        // A key an erase closed stays closed for good, for a row of Memory's content too (an entity, a record, a
+        // claim, an edge), whether a move of Memory's drafted it over the act's view (which gives no mark of a row
+        // that does not stand) or the body did: the erase's word at a key of the pack's own kinds, else the one word.
+        if CONTENT_TABLES.contains(&d.key.table) {
+            if let Some(closed) = core_memory::closed_by_a_mark(core_memory::SideRows(view), &d.key) {
+                return Err(closed);
+            }
+        }
         let Some(kind) = tables.kinds.get(&d.kind).filter(|k| k.shape == Shape::Table && !k.table.is_under(&MEMORY)) else { continue };
         let stands = view.get(&d.key).is_some();
         if !stands && !key_in_parts(&d.key.key) {
