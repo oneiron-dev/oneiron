@@ -150,27 +150,28 @@ fn a_reader_who_may_not_read_an_outcomes_row_reads_no_judgment_of_it() {
 fn a_home_member_who_holds_the_read_and_may_not_read_the_task_is_shown_nothing_of_its_try() {
     let mut vault = super::skills::open_with_skills();
     let member = vault.let_in("Member", Some(home()));
+    // The doer reads both places; the Owner, who is not the doer, witnesses the use.
+    let doer = vault.let_in("Doer", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(doer.person), Some(core_pack_api::decls::grant::roles::MEMBER), &[], core_grant::Reach::At(elsewhere()));
     let away: pack_tasks::forms::Created = vault.owner(pack_tasks::verbs::CREATE, &pack_tasks::forms::CreateArgs::line("a task at another place"), elsewhere());
     let args = pack_tasks::forms::CreateArgs { open_to_take: Some(true), written_from: vec![key_of_task(away.task)], ..pack_tasks::forms::CreateArgs::line("a try from a row at another place") };
     let created: pack_tasks::forms::Created = vault.owner(pack_tasks::verbs::CREATE, &args, home());
     let task = created.task;
     let used = super::skills::version(b"used");
-    let taken = vault.owner_answer(pack_tasks::verbs::TAKE, &pack_tasks::forms::TaskRef { task }, home());
-    vault.done_or_confirmed(taken, &pack_tasks::verbs::TAKE);
+    done(vault.call_as(&doer.key, pack_tasks::verbs::TAKE, &pack_tasks::forms::TaskRef { task }, home()), &pack_tasks::verbs::TAKE);
     super::skills::ride(&mut vault, task, used);
     let args = pack_tasks::forms::FinishArgs { task, attempt: None, result: "done".into(), behind: None, judged: None };
-    let finished = vault.owner_answer(pack_tasks::verbs::FINISH, &args, home());
-    vault.done_or_confirmed(finished, &pack_tasks::verbs::FINISH);
+    done(vault.call_as(&doer.key, pack_tasks::verbs::FINISH, &args, home()), &pack_tasks::verbs::FINISH);
     vault.ticks(2);
-    let owner: Id = vault.owner_person().into();
+    let executor: Id = doer.person.into();
     assert_eq!(outcomes(&mut vault).len(), 1, "the Owner reads the try");
-    assert_eq!(reliability(&mut vault, owner).runs, 1, "the Owner's estimate counts it");
+    assert_eq!(reliability(&mut vault, executor).runs, 1, "the Owner's estimate counts it");
     let read = vault.call_as(&member.key, pack_tasks::verbs::GET, &pack_tasks::forms::TaskRef { task }, home());
     assert!(!matches!(read, CallAnswer::Done { .. }), "the member may not read the task: {read:?}");
     let asked = OutcomesAsked { type_id: None, rows: Vec::new(), count: 0 };
     let seen: OutcomesSeen = decoded(vault.call_as(&member.key, verbs::OUTCOMES, &asked, home()), &verbs::OUTCOMES);
     assert!(seen.outcomes.is_empty() && !seen.more, "the member is shown no judgment of a task he may not read: {seen:?}");
-    let estimate: ReliabilityAnswer = decoded(vault.call_as(&member.key, verbs::RELIABILITY, &ReliabilityAsked { executor: owner, work_type: None }, home()), &verbs::RELIABILITY);
+    let estimate: ReliabilityAnswer = decoded(vault.call_as(&member.key, verbs::RELIABILITY, &ReliabilityAsked { executor, work_type: None }, home()), &verbs::RELIABILITY);
     assert_eq!(estimate.runs, 0, "the member's estimate of the doer counts nothing of it: {estimate:?}");
     let unseen = super::skills::version(b"unseen");
     let ranked: pack_outcome_attribution::forms::RankAnswer =

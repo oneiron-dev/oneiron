@@ -71,6 +71,26 @@ fn after_a_judged_defect_of_a_skill_the_rank_through_skills_rank_puts_that_versi
     assert_eq!(ranked(&by_owner, weak), ranked(&by_owner, sound), "another executor's rank is not moved: {by_owner:?}");
 }
 
+/// The witness of a use (the brief's PORT row, FIX 3611, 3103, 1877): the doer of the run a load names does not
+/// witness a use of it, nor retract one, so a failed run's doer cannot move the share already judged to another
+/// version; the Owner, who is not its doer, witnesses it.
+#[test]
+fn the_doer_of_a_run_neither_witnesses_nor_retracts_a_use_of_it() {
+    let mut vault = open_with_skills();
+    let doer = vault.let_in("Doer", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(doer.person), Some(core_pack_api::decls::grant::roles::STEWARD), &[], core_grant::Reach::At(home()));
+    let weak = version(b"weak");
+    a_try_riding(&mut vault, Some(doer.key), "a try on the weak version", true, |vault, task| {
+        let shown: RowKey = vault.owner(SHOW, &LoadSeen { run: task, skill: weak, hash: hash_of(&weak), whole: true, at: Moment(0) }, home());
+        let own = proofs_host::refused(vault.call_as(&doer.key, verbs::WITNESS, &WitnessArgs { load: shown.clone(), how: UseHow::StepTaken }, home()));
+        assert_eq!(own.word, pack_outcome_attribution::words::DOER_JUDGES, "{}", own.why);
+        let witnessed: Witnessed = vault.owner(verbs::WITNESS, &WitnessArgs { load: shown, how: UseHow::StepTaken }, home());
+        let retract = pack_outcome_attribution::forms::RetractArgs { use_row: witnessed.use_row };
+        let own = proofs_host::refused(vault.call_as(&doer.key, verbs::WITNESS_RETRACT, &retract, home()));
+        assert_eq!(own.word, pack_outcome_attribution::words::DOER_JUDGES, "{}", own.why);
+    });
+}
+
 /// Sentence 9 (second half), against the fixture of `skills`: under the floor ONE question goes to the Owners
 /// through `tasks.ask`, and nothing is archived; with fewer outcomes than `attribution.retire.after` none goes.
 #[test]

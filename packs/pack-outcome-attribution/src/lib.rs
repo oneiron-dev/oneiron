@@ -134,7 +134,8 @@ pub mod words {
     pub const NOT_BUILT: Name = Name::new("attribution.not_built");
     /// The body was called with a name that is none of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("attribution.no_such_entry");
-    /// The doer of a try judges, labels or withdraws the judgment of its own outcome.
+    /// The doer of a try, or the one who ended it, judges, labels or withdraws the judgment of its outcome, or
+    /// witnesses or retracts a use of its run.
     pub const DOER_JUDGES: Name = Name::new("attribution.doer_judges");
     /// A label for a judgment that is neither held unclear nor labelled by a person.
     pub const NOT_UNCLEAR: Name = Name::new("attribution.not_unclear");

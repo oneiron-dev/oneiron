@@ -200,9 +200,9 @@ fn refuse_the_doer_of_judged(cx: &ActContext, view: &dyn View, core: &dyn CoreCa
 
 /// The doer of a try does not report on itself, nor does the one who ended it: not as the actor, and not as the one
 /// an act is for (its lineage, a child run it started, is G76).
-fn refuse_the_doer_of(cx: &ActContext, doers: &[Id]) -> Result<(), Refusal> {
+pub(super) fn refuse_the_doer_of(cx: &ActContext, doers: &[Id]) -> Result<(), Refusal> {
     if doers.contains(&cx.actor.id) || doers.contains(&cx.for_whom.id) {
-        return Err(Refusal::new(words::DOER_JUDGES, "the doer of a try does not judge, label or withdraw the judgment of its own outcome"));
+        return Err(Refusal::new(words::DOER_JUDGES, "the doer of a try, or the one who ended it, does not judge, label or withdraw the judgment of its outcome, nor witness or retract a use of its run"));
     }
     Ok(())
 }
