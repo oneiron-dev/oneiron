@@ -9,7 +9,7 @@ fn a_firing_at_its_old_moment_after_a_move_or_a_cancel_writes_nothing_and_counts
     let mut vault = vault();
     let cancelled = meeting(&mut vault, "uid-c", 2 * HOUR, &["ada@example.com"]);
     let due = watch_of(&mut vault, cancelled).and_then(|w| w.brief_due_ms).expect("armed");
-    cancel(&mut vault, calendar_stand_in::CANCEL, cancelled);
+    cancel(&mut vault, pack_calendar::verbs::EVENT_CANCEL, cancelled);
     let mut receipts = vault.tick_after(due - vault.now() + 1_000).receipts;
     receipts.extend(vault.ticks(2));
     assert_eq!(fired(&receipts, &jobs::BRIEF_DELIVER, &receipts::BRIEFED), 0, "no brief for a meeting cancelled at the old tick");
