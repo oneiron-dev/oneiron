@@ -359,3 +359,11 @@ its entry in the vault's activity log.
   key (never its words), as the ruling ERASE-WAIT asks.
 - MED 18 of the second reading of c-people-4 (a People part folded before the let-back-in's records): accepted, no
   stored part of that kind exists; every part is folded from the log.
+- proofs-host `sudo_mode::an_owner_with_no_key_makes_risky_changes_in_a_sudo_mode_a_fresh_login_opened_until_it_lapses`
+  and core-checkin's `tests_sudo` (the HIGH line of the readings of c-gate-12): a fresh login is our host's signed
+  attestation of a login moment (`core_people::proof::FreshLogin`, `Gate::attest_fresh_login`), handed in
+  `OpenSudoArgs::login`, and `core_checkin::open_sudo` takes that moment; the tests open the mode with one, where the
+  caller's own claim of a fresh login opened it before. What the tests assert after the opening is unchanged.
+- proofs-host `erase_wait::every_erase_class_verb_of_the_register_writes_its_entry_that_the_other_owner_reads`: the
+  walk reads the build's register (every compiled declaration) and drives a pack's verb of the class too; the Gate
+  joins the entry for the class (MED 28 of the readings of c-gate-12).
