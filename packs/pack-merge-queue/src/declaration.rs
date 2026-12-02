@@ -156,7 +156,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::REUSE_WORLD_CHECKS, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).at(&project),
         KeyDecl::new(keys::REUSE_PEER_CHECKS, text(PEER_CHECKS_PROJECT), text(PEER_CHECKS_OFF), CompareRule::NotComparable).at(&project),
         KeyDecl::new(keys::BLAME_AFTER, Value::Int(BLAME_AFTER), Value::Int(BLAME_AFTER), CompareRule::NotComparable).at(&project),
-        // The wait between two steps of one repository's work while a declared `hears` wakes nothing.
+        // Declared, and read by no code today: it was the wait between two tries of one piece of work, and one
+        // step is one piece of work now (`body/step.rs`, `work_try`), so the next step is taken at the next tick.
         KeyDecl::new(keys::DRIVE_EVERY, Value::Int(DRIVE_EVERY_MS), Value::Int(DRIVE_EVERY_MS), CompareRule::NotComparable).at(&project),
     ]
 }

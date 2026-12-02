@@ -57,6 +57,15 @@ What changed in the rules:
   check of the tree passed, settles the batch from the pointer and asks for no second move. The pointer's word
   alone turns nothing green: the read sits after the slow checks
   (`a_green_pointer_that_already_names_the_landed_commit_is_settled_from_the_pointer_and_green_moves_no_second_time`).
+- ONE STEP IS ONE PIECE OF WORK (`work_try`; mended after the base brought the Gate's held acts in depth). The
+  Gate now names the inner calls and fills of a try by the work and the request: a later try of the same work
+  finds its earlier act and runs nothing twice. The queue chained every step of a repository as tries of ONE
+  piece of work, so after that merge a check asked again with the same request was answered from its first ask
+  and never reached its filler (four tests went red: an undecided check was kept as could-not-run for good).
+  A step that owes another one now enqueues new work and ends. The same fault would have taken a move of a
+  pointer asked again after a roll-back as done. THE KEY `queue.drive.every` IS READ BY NO CODE NOW (it was the
+  wait between two tries): the next step is taken at the next tick, as the old driver asked on each tick; it
+  stays declared for the lead's ruling.
 - THE DOORS. Every write, enqueue and nested call first checks that the repository is a `code.repository` row AT
   the act's place (`Act::repository_here`), else `queue.no_such_row`; the queue's own work for a repository it is
   not shown ends idle. `tasks.create` and `tasks.get` are framed with no place. A review threshold that does not

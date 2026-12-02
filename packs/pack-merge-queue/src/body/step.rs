@@ -9,7 +9,7 @@ use super::verdicts::{ITEM_BYTES_CEILING, LOG_BYTES_CEILING, OUTPUTS_CEILING, in
 use super::{Act, done, encode, order, read};
 use crate::batch_split::{self, FollowedBase, FollowedBatch};
 use crate::checks::{self, BoundVerdict, OwedCheck, PathsAgree};
-use crate::declaration::{CHECKS_AT_ONCE, DRIVE_EVERY_MS, REVIEW_LAND_ON_GREEN, REVIEW_REVIEW, REVIEW_VOTES, SPECULATION_WIDTH};
+use crate::declaration::{CHECKS_AT_ONCE, REVIEW_LAND_ON_GREEN, REVIEW_REVIEW, REVIEW_VOTES, SPECULATION_WIDTH};
 use crate::diagnosis::{self, Diagnosis, PathVerdict};
 use crate::forms::{BatchRow, BatchState, CheckAnswer, CheckOutcome, CheckPhase, CheckRequest, Decision, DriveArgs, Driven, Fence, Moved, NamedOutput, Owes, ProposalRef, ProposalRow, ProposalState, Quarantine, StagedPath, Step, VerdictRow};
 use crate::staging::{self, MASK_WIDTH, WINDOW_CEILING};
@@ -19,7 +19,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Expected};
 use core_pack_api::decls::grant::HolderKind;
-use core_pack_api::{Answer, HeldAct, NextMove, PortAnswer, PortCall, WorkTry};
+use core_pack_api::{Answer, HeldAct, PortAnswer, PortCall, WorkTry};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -84,7 +84,11 @@ pub fn owing_a_step(act: &Act, repository: Id, answer: Answer) -> Answer {
     answer.enqueuing(WORK_STEP, &act.cx.act.to_stored(), encode(&StepWork { repository }))
 }
 
-/// The entry of the pack's own work: one step, and the next try while a step is owed.
+/// The entry of the pack's own work: ONE STEP IS ONE PIECE OF WORK. The Gate names the inner calls and the fills of
+/// a try by the work and the request, so that a later try of the same work finds its earlier act and runs nothing
+/// twice. A step that owes another one therefore enqueues NEW work and ends. Chained as tries of one piece of
+/// work, a check asked again with the same request was answered from its first ask and never reached its filler,
+/// and a move of a pointer asked again after a roll-back would have been taken as done.
 pub fn work_try(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
     let handed = WorkTry::read(input)?;
     let work: StepWork = read(&handed.bytes, "the bytes of the queue's work")?;
@@ -96,8 +100,7 @@ pub fn work_try(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
     match one_step(act, work.repository, false)? {
         StepEnd::Did(driven, rows, more, word) => {
             let answer = ending(done(&driven, rows), word);
-            let after_ms = act.int(&keys::DRIVE_EVERY, DRIVE_EVERY_MS).max(1) as u64;
-            Ok(if more { answer.then(NextMove::TryAgainAfter { after_ms, left: Vec::new() }) } else { answer })
+            Ok(if more { owing_a_step(act, work.repository, answer) } else { answer })
         }
         // A try cannot wait on a held act: the step waits, and the act that decides it owes the next step. What
         // the step did before the held act (a prefix that landed) is written, so the rows say where the head stands.
