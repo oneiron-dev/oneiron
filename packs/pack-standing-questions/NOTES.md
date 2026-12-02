@@ -11,7 +11,9 @@
   the question's id. `standq.read` and `standq.list` read the words and claims back; their forms are unchanged. The
   failed refresh's hold stays the pack's (`retry_at`, `last_refresh`: moments, in the head): Schedule's retry is for
   a firing, the old hold (`hold_failed`) is for one question while the others of the same firing go on. 70 tests (57
-  in `src/`, 13 through the base host).
+  in `src/`, 13 through the base host). Lines of Rust in the crate after it: 4,044, 1,597 of them tests
+  (`tools/check_budget.py`). Measured with `tools/crate_seconds.sh` (JOBS=4, builders' machine): `cargo check` after a
+  one-line edit 0.62 s, the workspace's check after it 1.03 s, `cargo test` 3.49 s.
 
 
 - The first mend (after a second reading): the refresh job's sweep and the armed close leave every window of a question
