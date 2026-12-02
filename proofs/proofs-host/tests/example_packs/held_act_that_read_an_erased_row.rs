@@ -140,3 +140,39 @@ fn the_kept_answer_of_a_write_that_read_an_erased_page_leaves_with_the_erase() {
     assert_eq!(kept, Vec::<String>::new(), "no table keeps the erased page's words");
     assert!(calls_after >= calls_before, "the keys of the calls stay: only the kept answer left");
 }
+
+/// An answer that is not kept is handed once to the act that waited (the packs' need SUM-HELD-UNKEPT), and an erase
+/// reaches that hand-over too. Bea's quote of a page waits on a send whose verb keeps no answer. The Owner says yes
+/// to the send and erases the page before the next tick. After the ticks no table holds the page's words: not the
+/// row of the act that waited, which carried the send's answer for its one hand-over, and no other; and the quote
+/// was not applied.
+#[test]
+fn an_erase_between_the_yes_and_the_hand_over_of_an_answer_that_is_not_kept_leaves_no_word_of_it() {
+    let (mut vault, bea) = vault(Encodes::SendingUnkept);
+    let page: Id = vault.done_by(Some(bea.key), library::verbs::ADD_PAGE, &PageArgs { text: "the owl said zebra-quartz".into() }, home());
+    let held = vault.call_as(&bea.key, verbs::QUOTE_PAGE, &page, home());
+    assert!(matches!(held, CallAnswer::Held { .. }), "the member's act waits on the held send: {held:?}");
+    vault.answer_the_one_open_ask();
+    vault.erase_confirmed(&record_key(RecordId(page)), home());
+    let (receipts, _) = vault.ticks_and_refusals(8);
+    let kept = vault.tables_holding(WORDS);
+    vault.reopen();
+    assert_eq!(kept, Vec::<String>::new(), "no table keeps the erased page's words, the handed answer among them");
+    assert!(receipts.iter().all(|receipt| receipt.verb != verbs::QUOTE_PAGE || receipt.end != ReceiptEnd::Applied), "the quote of the erased page was not applied: {receipts:?}");
+    assert!(vault.open_asks().is_empty(), "and nothing asks");
+}
+
+/// The hand-over itself, with no erase: after the Owner's yes the send runs once, and the quote that waited is
+/// handed its answer and lands, once. No row of the Gate's keeps the answer after it.
+#[test]
+fn an_answer_that_is_not_kept_is_handed_once_to_the_quote_that_waited_on_its_held_send() {
+    let (mut vault, bea) = vault(Encodes::SendingUnkept);
+    let page: Id = vault.done_by(Some(bea.key), library::verbs::ADD_PAGE, &PageArgs { text: "the heron stands".into() }, home());
+    let held = vault.call_as(&bea.key, verbs::QUOTE_PAGE, &page, home());
+    assert!(matches!(held, CallAnswer::Held { .. }), "the member's act waits on the held send: {held:?}");
+    let receipts = vault.confirm_the_one_open_ask();
+    assert_eq!(receipts.iter().filter(|receipt| receipt.verb == verbs::QUOTE_PAGE && receipt.end == ReceiptEnd::Applied).count(), 1, "the quote that waited is handed the answer and lands once: {receipts:?}");
+    assert_eq!(vault.rows_of::<u64>(&table_encoded("platform-a")), vec![1], "the platform was reached once");
+    let by_the_gate: Vec<String> = vault.tables_holding(b"platform-a:the heron stands").into_iter().filter(|table| table.starts_with("gate.")).collect();
+    assert_eq!(by_the_gate, Vec::<String>::new(), "the send's answer (the frame) is on no row of the Gate's after the hand-over");
+}
