@@ -71,12 +71,16 @@ impl SealBody {
         }
         // NOT BUILT: the check that the chain's first certificate matches the key Secret holds asks Secret for the
         // key's public part (need G5); until then the set is refused by nothing here.
+        // An identity stays so that the seals made with it verify (brief section 2): a name that stands is refused and
+        // nothing is replaced; a new key or algorithm is an identity of a new name; which one seals is the risky
+        // Setting's alone. The old code read its one identity from files and retired none: no verb deletes one.
         let key = identity_key(&set.name);
-        let before = view.get(&key);
-        let expected = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
+        if view.get(&key).is_some() {
+            return Err(refusal(words::IDENTITY_EXISTS, format!("the identity {} stands and is never replaced: set a new key under a new name", set.name)));
+        }
         let draft = Draft::in_form(key.clone(), kinds::IDENTITY, cx.place, &set).map_err(|_| refusal(words::INPUT_REFUSED, "the identity does not write as its form"))?;
         let written = IdentityWritten { name: set.name };
-        Ok(Answer { output: encode(&written), batch: Batch::new().expect(key, expected).put(draft), ..Answer::default() })
+        Ok(Answer { output: encode(&written), batch: Batch::new().expect(key, Expected::Absent).put(draft), ..Answer::default() })
     }
 }
 

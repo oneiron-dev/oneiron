@@ -47,8 +47,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::VERIFY, form::PDF_ARGS, form::REPORT),
         VerbDecl::read(verbs::INSPECT, form::PDF_ARGS, form::INSPECTED),
         VerbDecl::read(verbs::IDENTITY_READ, form::IDENTITY_READ_ARGS, form::IDENTITIES),
-        // Set again is its undo: the earlier identity's public part is the caller's to hand in again.
-        VerbDecl::write(verbs::IDENTITY_SET, form::IDENTITY_SET_ARGS, form::IDENTITY_WRITTEN, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::IDENTITY_SET }, &[EFFECT_ROWS]),
+        // One-way: an identity stays so that its seals verify, and no verb removes it (a set again is refused).
+        VerbDecl::write(verbs::IDENTITY_SET, form::IDENTITY_SET_ARGS, form::IDENTITY_WRITTEN, classes::REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]),
         entry(verbs::ENTRY_INSPECT, port::FORM_INSPECT_REQUEST, port::FORM_INSPECTED, port::INSPECT),
         entry(verbs::ENTRY_CLEAN, port::FORM_CLEAN_REQUEST, port::FORM_CLEANED, port::CLEAN),
         entry(verbs::ENTRY_SEAL, port::FORM_SEAL_REQUEST, port::FORM_SEAL_ANSWER, port::SEAL_ITEM),

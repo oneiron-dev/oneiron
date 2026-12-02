@@ -112,5 +112,8 @@ pub mod words {
     pub const INPUT_REFUSED: Name = Name::new("seal.input_refused");
     /// No organ runs on this machine: no PDF is parsed.
     pub const ORGAN_NOT_HERE: Name = Name::new("seal.organ_not_here");
-    pub const ALL: [Name; 3] = [NO_IDENTITY, INPUT_REFUSED, ORGAN_NOT_HERE];
+    /// An identity of that name stands: it is never replaced, so that seals made with it still verify; a new key
+    /// or algorithm comes as an identity of a new name.
+    pub const IDENTITY_EXISTS: Name = Name::new("seal.identity_exists");
+    pub const ALL: [Name; 4] = [NO_IDENTITY, INPUT_REFUSED, ORGAN_NOT_HERE, IDENTITY_EXISTS];
 }

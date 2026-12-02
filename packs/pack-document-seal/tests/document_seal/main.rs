@@ -85,9 +85,25 @@ fn s5_installed_and_used_with_no_step_by_hand_after_a_close_a_reopen_and_a_tick_
     vault.ticks(1);
     let after: Identities = vault.owner(verbs::IDENTITY_READ, &IdentityReadArgs {}, home());
     assert_eq!(after, before, "the same row, once");
-    // Set again with the same name: one row, replaced.
-    vault.owner::<_, IdentityWritten>(verbs::IDENTITY_SET, &identity(), home());
-    assert_eq!(vault.stored_rows().iter().filter(|(key, _)| key.table == kinds::IDENTITY).count(), 1);
+}
+
+#[test]
+fn an_identity_set_under_a_name_that_stands_is_refused_and_replaces_nothing_a_new_name_is_a_new_row() {
+    let mut vault = vault();
+    set_identity(&mut vault);
+    // Another key and chain under the same name: refused with the pack's own word, the old identity kept whole.
+    let other = IdentityRow { chain: vec![b"stand-in second signer certificate DER".to_vec()], key: Id::of(TEST, &[b"stand-in second key handle"]), ..identity() };
+    assert_eq!(refused(vault.owner_answer(verbs::IDENTITY_SET, &other, home())).word, words::IDENTITY_EXISTS);
+    assert_eq!(refused(vault.owner_answer(verbs::IDENTITY_SET, &identity(), home())).word, words::IDENTITY_EXISTS, "the same content again is refused too");
+    let kept: Identities = vault.owner(verbs::IDENTITY_READ, &IdentityReadArgs {}, home());
+    assert_eq!(kept.identities, vec![identity()], "the old identity stays, so that its seals verify");
+    // A new key or algorithm is an identity of a new name: a row of its own beside the old one.
+    let second = IdentityRow { name: "stand-in owner seal identity 0002".to_string(), ..other };
+    let written: IdentityWritten = vault.owner(verbs::IDENTITY_SET, &second, home());
+    assert_eq!(written.name, second.name);
+    let both: Identities = vault.owner(verbs::IDENTITY_READ, &IdentityReadArgs {}, home());
+    assert_eq!(both.identities.len(), 2);
+    assert!(both.identities.contains(&identity()) && both.identities.contains(&second));
 }
 
 #[test]

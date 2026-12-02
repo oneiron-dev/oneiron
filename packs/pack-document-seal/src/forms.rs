@@ -46,7 +46,7 @@ pub struct Identities {
     pub identities: Vec<IdentityRow>,
 }
 
-/// `seal.identity.set`: the identity to write; one with the same name is replaced.
+/// `seal.identity.set`: a new identity; a name that stands is refused (`seal.identity_exists`), never replaced.
 pub type IdentitySetArgs = IdentityRow;
 
 /// `seal.identity.set`: the name written; a write answers names and states, never certificates.
