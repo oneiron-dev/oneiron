@@ -87,3 +87,18 @@ fn reader_budget_none_wins_over_a_callers_number() {
     let reply = ask(&mut vault, &AskArgs { reader_tokens: Some(100_000), ..light("heron") });
     assert_eq!((reply.mark, reply.rows.len(), reply.run), (Mark::Skipped, 0, None), "the Owner's Setting says skip");
 }
+
+/// The half-life of recency is keyed by this engine's kinds: a contact (the old person) ages by 365 days, so after
+/// 60 days its recency is 2^(-60/365), not the default's 2^(-60/28).
+#[test]
+fn a_contact_ages_by_the_half_life_of_a_person() {
+    use pack_recall_ranking::forms::Signal;
+    let mut vault = opened();
+    person(&mut vault, "member-a");
+    vault.tick_after(60 * 86_400_000);
+    let window = TimeWindow { from_ms: None, until_ms: None, clock: Clock::Learned };
+    let reply = ask(&mut vault, &AskArgs { window: Some(window), kinds: vec![core_memory::contact::KIND_CONTACT], ..light("") });
+    assert_eq!(reply.rows.len(), 1, "{:?}", reply.rows);
+    let recency = reply.rows[0].parts.iter().find(|part| part.signal == Signal::Recency).map(|part| part.value).expect("a recency part");
+    assert!((recency - 2f32.powf(-60.0 / 365.0)).abs() < 0.01, "{recency}");
+}

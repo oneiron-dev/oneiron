@@ -13,7 +13,7 @@ use crate::reply_presentation::{AskedEffort, CALL_DEADLINE_MS, DEFAULT_DEADLINE_
 use crate::time_score::{ALPHA_BASE, ALPHA_RANGE, ALPHA_TAU_SECS, AnchorClock, DEFAULT_SIGMA_SECS, RECENCY_DECAY_TAU_SECS, RowClocks, TEMPORAL_FLOOR, TimeScoring, fusion_fetch_limit, proximity_weights, scoped_word_read_limit, score_by_time, sort_time_scores};
 use crate::budget_cut::select_critical_first;
 use crate::turn_fold::{AskedKinds, FoldMode, Folded, MESSAGE, TURN, fold_messages_into_turns};
-use crate::{purposes, words};
+use crate::words;
 use crate::blend_signals::recency;
 use crate::linear_blend::{candidates_from_ranked_lists, linear_log_blend};
 use core_pack_api::base::Id;
@@ -161,7 +161,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
         let cut = gated.into_iter().map(|(key, why)| Cut { key, why }).collect();
         // A ceiling a read met is named after the reason of the mark.
         let why = std::iter::once(Why::NoEvidence).chain(why.into_iter().filter(|why| matches!(why, Why::ReadCeiling { .. }))).collect();
-        return Ok(Reply { mark: Mark::Abstained, why, effort: effort.name().into(), reads, cut, run: Some(run_id(cx)), empty: Some(empty_of(EmptyReason::BelowThreshold)), ..Reply::default() });
+        return Ok(Reply { mark: Mark::Abstained, why, effort: effort.name().into(), reads, cut, run: None, empty: Some(empty_of(EmptyReason::BelowThreshold)), ..Reply::default() });
     }
     let mut withheld = 0_u32;
     found.retain(|_, c| {
@@ -233,7 +233,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let empty = empty_reason(!served.is_empty(), None, considered).map(empty_of);
     let mark = if why.is_empty() { Mark::Full } else { Mark::Degraded };
     let text = form.map(|form| render::rows_in_form(form, &served)).transpose()?;
-    Ok(Reply { mark, why, effort: effort.name().into(), rows: served, cut, withheld_by_floor: withheld, empty, reads, run: Some(run_id(cx)), text, handle: None })
+    Ok(Reply { mark, why, effort: effort.name().into(), rows: served, cut, withheld_by_floor: withheld, empty, reads, run: None, text, handle: None })
 }
 
 fn check_ceilings(args: &AskArgs) -> Result<(), Refusal> {
@@ -469,11 +469,6 @@ fn words_of(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, row: &Row) -> S
         return if document.is_empty() { label } else { format!("{label}\n{document}") };
     }
     String::new()
-}
-
-/// The id of this run: a fingerprint of the act (purpose `recall.run`).
-pub fn run_id(cx: &ActContext) -> Id {
-    Id::of(purposes::RUN, &[&cx.act.to_stored()])
 }
 
 fn empty_of(reason: EmptyReason) -> Empty {

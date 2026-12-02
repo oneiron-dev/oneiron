@@ -135,3 +135,10 @@ pub fn withdraw(vault: &mut Vault, key: &RowKey) {
     let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&ClaimRef { subject, id }).expect("plain data"), ..ActInput::default() };
     done(vault.call(None, WITHDRAW_CLAIM, frame, home()), &WITHDRAW_CLAIM);
 }
+
+/// A record written from `source`, put by the Owner with the core's own verb: its key.
+pub fn derived(vault: &mut Vault, origin: &str, text: &str, source: &RowKey) -> RowKey {
+    let new = PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: text.into(), fields: Default::default(), source: Source::Inferred, level: level::PRIVATE, written_from: vec![source.clone()], origin: origin.as_bytes().to_vec() };
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&new).expect("plain data"), ..ActInput::default() };
+    decode(&done(vault.call(None, PUT_RECORD, frame, home()), &PUT_RECORD).0)
+}

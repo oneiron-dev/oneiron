@@ -97,10 +97,3 @@ pub mod words {
     pub const INPUT_REFUSED: Name = Name::new("recall.input_refused");
     pub const ERRORS: [Name; 4] = [UNKNOWN_EFFORT, UNKNOWN_FORM, NO_SUCH_HANDLE, INPUT_REFUSED];
 }
-
-/// The purposes of the pack's fingerprints.
-pub mod purposes {
-    use core_pack_api::base::Purpose;
-    /// The id of one run: `Id::of(recall.run, [act])`.
-    pub const RUN: Purpose = Purpose::new("recall.run");
-}

@@ -43,6 +43,7 @@ fn a_step_continues_after_the_rows_served_and_widen_doubles_the_rows() {
     assert_eq!(wider.rows.len(), 4, "twice the rows asked");
     let stop = stepped(&mut vault, wider.handle, Step::Stop);
     assert!(stop.rows.is_empty() && stop.handle.is_none(), "the loop ends and reads nothing");
+    assert_eq!((stop.mark, stop.why.len()), (pack_recall_ranking::forms::Mark::Stopped, 0), "with a mark of its own, not `full`");
 }
 
 /// Drill reads the rows a served row was written from, as the reader is shown them.

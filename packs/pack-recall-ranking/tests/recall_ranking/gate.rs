@@ -20,10 +20,16 @@ fn s1_recall_ask_at_light_effort_returns_the_rows_that_bear_on_a_question_in_ord
     let both = record(&mut vault, "r1", "a grey heron nests by the river heron");
     let one = record(&mut vault, "r2", "the river runs past the old mill");
     let none = record(&mut vault, "r3", "the market sells bread on mondays");
+    let summary = derived(&mut vault, "r4", "a survey of the heron", &both);
     let reply = ask(&mut vault, &light("heron river"));
     assert_eq!((reply.mark, &reply.why), (Mark::Degraded, &vec![no_time_read()]), "the one read not made is named with its need");
     let served: Vec<&RowKey> = reply.rows.iter().map(|row| &row.key).collect();
-    assert_eq!(served, vec![&both, &one], "the row that holds both words first; the row with neither is not served");
+    assert_eq!(served[0], &both, "the row that holds both words first: {served:?}");
+    let mut found = served.clone();
+    found.sort();
+    let mut expected = vec![&both, &one, &summary];
+    expected.sort();
+    assert_eq!(found, expected, "the rows that bear on the question; the row with neither word is not served");
     assert!(!served.contains(&&none));
     assert!(reply.rows.windows(2).all(|pair| pair[0].score >= pair[1].score), "best first");
     let stored = vault.stored_rows();
@@ -31,10 +37,11 @@ fn s1_recall_ask_at_light_effort_returns_the_rows_that_bear_on_a_question_in_ord
     for row in &reply.rows {
         let (_, as_stored) = stored.iter().find(|(key, _)| key == &row.key).expect("a served row stands");
         assert_eq!((row.version, row.place, &row.kind), (as_stored.version(), home(), &core_memory::shapes::KIND_RECORD), "its version, place and kind as stored");
-        assert_eq!((row.sources.len(), row.sources_not_shown), (0, 0), "a record put as ground truth names no source");
-        assert!(row.text.contains("river"), "its words as the reader is given them");
+        let sources = if row.key == summary { vec![both.clone()] } else { Vec::new() };
+        assert_eq!((&row.sources, row.sources_not_shown), (&sources, 0), "a derived record names its source; one put as ground truth names none");
+        assert!(row.text.contains("river") || row.text.contains("heron"), "its words as the reader is given them");
     }
-    assert!(reply.run.is_some() && reply.empty.is_none());
+    assert!(reply.run.is_none() && reply.empty.is_none(), "no run id until run rows exist (RANK-N1)");
 
     let nothing = ask(&mut vault, &light("zebra"));
     assert_eq!(nothing.rows.len(), 0, "nothing found is an empty list, never an invented row");
@@ -61,13 +68,13 @@ fn a_window_on_the_learned_clock_serves_the_rows_written_in_it_marked_full() {
     assert!(reply.rows[0].score > reply.rows[1].score, "by score, not by the order of their keys: {:?}", reply.rows);
 }
 
-/// Sentence 2. A row a second reader may not read does not appear for her, and her scores, counts and order equal
+/// Sentence 2. A row a second reader may not read does not appear for them, and their scores, counts and order equal
 /// those of a vault without that row.
 #[test]
 fn s2_a_row_a_second_reader_may_not_read_does_not_appear_and_her_scores_counts_and_order_equal_a_vault_without_it() {
     let reply_of = |with_hidden: bool| {
         let mut vault = opened();
-        let member = vault.let_in("Ann", Some(home()));
+        let member = vault.let_in("member-a", Some(home()));
         record(&mut vault, "r4", "a heron by the river");
         record(&mut vault, "r5", "a heron over the river at dawn");
         record(&mut vault, "r6", "the river in flood");
@@ -141,14 +148,14 @@ fn pin_of_s8_at_effort_max_no_row_goes_to_a_model_stage_and_the_skipped_stage_is
 fn s2_a_row_a_named_audience_may_not_read_is_not_served_to_the_caller_who_named_her() {
     use core_pack_api::{ActInput, Audience};
     let mut vault = opened();
-    let ann = vault.let_in("Ann", Some(home()));
+    let member = vault.let_in("member-a", Some(home()));
     record(&mut vault, "r11", "a heron by the river");
     record_at(&mut vault, "r12", "a heron in the other world", elsewhere());
     assert_eq!(ask(&mut vault, &light("heron")).rows.len(), 2, "first, the Owner alone is served both rows");
-    let frame = ActInput { place: Some(home()), audience: vec![Audience::Person(ann.person.0)], args: postcard::to_allocvec(&light("heron")).expect("plain data"), ..ActInput::default() };
+    let frame = ActInput { place: Some(home()), audience: vec![Audience::Person(member.person.0)], args: postcard::to_allocvec(&light("heron")).expect("plain data"), ..ActInput::default() };
     let CallAnswer::Done { output, .. } = vault.call(None, pack_recall_ranking::verbs::ASK, frame, home()) else { panic!("the ask with an audience is answered") };
     let for_both: pack_recall_ranking::forms::Reply = proofs_host::decode(&output);
-    let hers = ask_by(&mut vault, Some(ann.key), &light("heron"));
+    let hers = ask_by(&mut vault, Some(member.key), &light("heron"));
     let keys = |reply: &pack_recall_ranking::forms::Reply| reply.rows.iter().map(|row| (row.key.clone(), row.score.to_bits())).collect::<Vec<_>>();
     assert_eq!(for_both.rows.len(), 1, "the row she may not read is not served with her named");
     assert_eq!(keys(&for_both), keys(&hers), "the same rows and scores as her own ask");
@@ -160,9 +167,9 @@ fn s2_a_row_a_named_audience_may_not_read_is_not_served_to_the_caller_who_named_
 #[test]
 fn a_claim_of_an_ephemeral_class_ranks_below_a_durable_one_after_thirty_days() {
     let mut vault = opened();
-    let ann = person(&mut vault, "ann");
-    let durable = claim(&mut vault, ann, "preference.drink", "earl grey tea at dawn", "c1");
-    let ephemeral = claim(&mut vault, ann, "status.drink", "earl grey tea at dawn", "c2");
+    let member = person(&mut vault, "member-a");
+    let durable = claim(&mut vault, member, "preference.drink", "earl grey tea at dawn", "c1");
+    let ephemeral = claim(&mut vault, member, "status.drink", "earl grey tea at dawn", "c2");
     vault.tick_after(30 * 86_400_000);
     let reply = ask(&mut vault, &AskArgs { kinds: vec![core_memory::shapes::KIND_CLAIM], ..light("earl grey tea") });
     let order: Vec<&RowKey> = reply.rows.iter().map(|row| &row.key).collect();

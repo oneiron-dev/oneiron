@@ -38,8 +38,8 @@ mod keys_in_force {
         let settings: SettingsInForce = crate::declaration().keys.iter().map(|key| (key.name.clone(), key.default.clone())).collect();
         let k = Keys::read(&settings);
         assert_eq!((k.effort_default, k.rows_default, k.list_depth), (Effort::Medium, 20, 80));
-        assert_eq!(k.half_life_days("person"), 365.0);
-        assert_eq!(k.half_life_days("notification"), 7.0);
+        assert_eq!(k.half_life_days("memory.contact"), 365.0);
+        assert_eq!(k.half_life_days("memory.claim"), 28.0);
         assert_eq!(k.half_life_days("a-kind-no-row-names"), 28.0);
         assert_eq!(k.blend_weights, crate::linear_blend::BlendWeights::seed(), "the five seed weights read back from thousandths");
     }

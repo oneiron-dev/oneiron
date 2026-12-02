@@ -30,7 +30,7 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
         postcard::from_bytes(bytes).map_err(|_| refused(words::NO_SUCH_HANDLE, "the handle does not read: start again with a search"))
     };
     let (asked, skip) = match &args.step {
-        Step::Stop => return Ok(Reply::default()),
+        Step::Stop => return Ok(Reply { mark: Mark::Stopped, ..Reply::default() }),
         Step::Search(asked) => (asked.clone(), 0),
         Step::Continue => {
             let h = handle()?;
@@ -43,7 +43,7 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
             let rows = h.ask.rows.unwrap_or(Keys::read(&cx.settings).rows_default).saturating_mul(2);
             (AskArgs { rows: Some(rows), ..h.ask }, 0)
         }
-        Step::Drill { row } => return drill(cx, view, core, row, handle()?),
+        Step::Drill { row } => return drill(view, core, row, handle()?),
         Step::Expand { .. } => {
             let h = handle()?;
             let mut reply = Reply { mark: Mark::Degraded, why: vec![Why::ReadNotMade { read: Read::Ladder, need: "NEW".into() }], ..Reply::default() };
@@ -61,7 +61,7 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
 
 /// The rows a row was written from, as the reader is shown them: each source the view gives, read through it. A
 /// source claim the status gate keeps out is not served: it goes to `cut` with its reason.
-fn drill(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, row: &core_pack_api::rows::store::RowKey, h: Handle) -> Result<Reply, Refusal> {
+fn drill(view: &dyn View, core: &dyn CoreCalls, row: &core_pack_api::rows::store::RowKey, h: Handle) -> Result<Reply, Refusal> {
     let memory = core.memory();
     let sources = memory.sources_of(view, row).unwrap_or_default();
     let mut cut = Vec::new();
@@ -79,7 +79,7 @@ fn drill(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, row: &core_pack
         })
         .collect();
     let reads = vec![crate::forms::ReadMade { read: Read::Sources, hits: rows.len() as u32 }];
-    Ok(Reply { effort: String::new(), rows, cut, reads, run: Some(super::ask::run_id(cx)), handle: Some(encode(&h)?), ..Reply::default() })
+    Ok(Reply { effort: String::new(), rows, cut, reads, run: None, handle: Some(encode(&h)?), ..Reply::default() })
 }
 
 fn encode(h: &Handle) -> Result<Vec<u8>, Refusal> {

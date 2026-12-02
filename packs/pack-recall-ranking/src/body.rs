@@ -57,6 +57,8 @@ fn answer(reply: Reply) -> Result<Answer, Refusal> {
         Mark::Partial => None,
         Mark::Abstained => Some(words::ABSTAINED),
         Mark::Skipped => Some(words::SKIPPED),
+        // The loop ended as its caller asked: nothing was read and nothing is wrong.
+        Mark::Stopped => None,
     };
     let output = postcard::to_allocvec(&reply).map_err(|e| refused(words::INPUT_REFUSED, format!("the reply does not encode: {e}")))?;
     let answer = Answer { output, ..Answer::default() };
@@ -126,7 +128,6 @@ impl Keys {
 
     /// The half-life in days of a kind: its entry, else the map's `default`, else today's default.
     pub fn half_life_days(&self, kind: &str) -> f64 {
-        // NAMES[memory]: the map's kinds are the old engine's names until Memory's kind names are published.
         match self.half_lives.get(kind).or_else(|| self.half_lives.get(DEFAULT_ENTRY)) {
             Some(Value::Int(days)) if *days > 0 => *days as f64,
             _ => f64::from(DEFAULT_HALF_LIFE_DAYS),

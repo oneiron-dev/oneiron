@@ -126,40 +126,11 @@ pub fn plan_reads(effort: Effort, profile: EffortProfile, caller_named_window: b
 /// The half-life of recency in days for a kind no row of the Setting `recall.decay.half_life` names.
 pub const DEFAULT_HALF_LIFE_DAYS: f32 = 28.0;
 
-/// Today's half-lives in days by kind: the default of the Setting `recall.decay.half_life`. The kinds are
-/// the old engine's; the spine maps them to Memory's names.
-// NAMES[memory]: the kind names are written as the old engine's types until Memory's names are published.
-pub const HALF_LIFE_DAYS_BY_KIND: &[(&str, f32)] = &[
-    ("claim", 28.0),
-    ("turn", 28.0),
-    ("session", 28.0),
-    ("message", 28.0),
-    ("person", 365.0),
-    ("relationship", 180.0),
-    ("event", 30.0),
-    ("skill", 90.0),
-    ("summary", 90.0),
-    ("place", 180.0),
-    ("asset_text", 90.0),
-    ("conversation", 30.0),
-    ("org", 180.0),
-    ("facet", 180.0),
-    ("world", 180.0),
-    ("asset", 90.0),
-    ("notification", 7.0),
-    ("task_list", 30.0),
-    ("task", 30.0),
-    ("machine", 180.0),
-    ("code_artifact", 90.0),
-    ("redaction_audit", 365.0),
-    ("model", 180.0),
-    ("policy_manifest", 365.0),
-    ("federation_grant", 365.0),
-    ("access_grant", 365.0),
-    ("counterparty_contact", 365.0),
-    ("outbound_grant", 365.0),
-    ("psych_profile", 365.0),
-];
+/// Today's half-lives in days by kind: the default of the Setting `recall.decay.half_life`, keyed by THIS
+/// engine's kinds, the old values carried to them (old `pipeline/types.rs` 49 to 85): a claim as the old claim, a
+/// contact as the old person, a turn and a message as the old ones (NAMES[talk]). An old kind with no kind here yet
+/// is named in `NOTES.md` with its value; a kind not listed takes `default` (28 days, as `memory.record` does).
+pub const HALF_LIFE_DAYS_BY_KIND: &[(&str, f32)] = &[("memory.claim", 28.0), ("memory.contact", 365.0), ("talk.turn", 28.0), ("talk.message", 28.0)];
 
 /// The half-life of `kind` in `table` (the Setting's value), `DEFAULT_HALF_LIFE_DAYS` when it names none.
 pub fn half_life_days(table: &[(&str, f32)], kind: &str) -> f32 {
@@ -208,8 +179,8 @@ mod tests {
 
     #[test]
     fn a_kind_no_row_names_decays_with_the_default_half_life() {
-        assert_eq!(half_life_days(HALF_LIFE_DAYS_BY_KIND, "person"), 365.0);
-        assert_eq!(half_life_days(HALF_LIFE_DAYS_BY_KIND, "notification"), 7.0);
+        assert_eq!(half_life_days(HALF_LIFE_DAYS_BY_KIND, "memory.contact"), 365.0);
+        assert_eq!(half_life_days(HALF_LIFE_DAYS_BY_KIND, "talk.turn"), 28.0);
         assert_eq!(half_life_days(HALF_LIFE_DAYS_BY_KIND, "a-kind-of-a-new-pack"), DEFAULT_HALF_LIFE_DAYS);
     }
 }

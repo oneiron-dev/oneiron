@@ -27,7 +27,7 @@ fn close_reopen_and_tick_give_the_same_result_once() {
     let keys = |reply: &pack_recall_ranking::forms::Reply| reply.rows.iter().map(|row| (row.key.clone(), row.version)).collect::<Vec<_>>();
     assert_eq!(keys(&before), keys(&again), "the same rows at the same versions, in the same order");
     assert_eq!(before.rows.len(), 2);
-    assert_ne!(before.run, again.run, "a repeat ranks again as a run of its own (no kept replay)");
+    assert_eq!((before.run, again.run), (None, None), "no run id is answered until run rows exist (RANK-N1)");
 }
 
 #[test]
@@ -35,11 +35,11 @@ fn a_second_reader_without_the_power_or_in_another_place_does_not_see_the_rows()
     let mut vault = opened();
     record(&mut vault, "r4", "a heron by the river");
     // Without the power, in the same place.
-    let stranger = vault.let_in("Cal", None);
+    let stranger = vault.let_in("member-b", None);
     let refused = ask_answer(&mut vault, Some(stranger.key), &light("heron"), home());
     assert!(matches!(refused, CallAnswer::Refused { .. }), "no power, no ranked search: {refused:?}");
     // With the power, in another place: nothing of home is served there.
-    let member = vault.let_in("Dee", Some(elsewhere()));
+    let member = vault.let_in("member-c", Some(elsewhere()));
     let CallAnswer::Done { output, .. } = ask_answer(&mut vault, Some(member.key), &light("heron"), elsewhere()) else { panic!("her own place is hers to search") };
     let reply: pack_recall_ranking::forms::Reply = proofs_host::decode(&output);
     assert!(reply.rows.is_empty(), "a row of home is not served in another place: {:?}", reply.rows);

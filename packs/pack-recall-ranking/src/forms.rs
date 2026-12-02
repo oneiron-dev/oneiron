@@ -115,7 +115,7 @@ pub struct Reply {
     pub empty: Option<Empty>,
     /// Each read made, with how many hits it gave the reader.
     pub reads: Vec<ReadMade>,
-    /// The run's id (`Id::of(recall.run, act)`); `None` when skipped.
+    /// The run's id: `None` until run rows exist (RANK-N1), so no reply names an id that nothing resolves.
     pub run: Option<Id>,
     /// The rows written in the asked form; `None` when no form was asked.
     pub text: Option<String>,
@@ -136,6 +136,8 @@ pub enum Mark {
     Abstained,
     /// No ranked search was made (`recall.reader_budget` is `none`).
     Skipped,
+    /// The caller's loop ended (`Step::Stop`): nothing was read.
+    Stopped,
 }
 
 /// One reason a reply is not full.

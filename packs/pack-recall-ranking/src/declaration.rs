@@ -3,7 +3,7 @@
 use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort, HALF_LIFE_DAYS_BY_KIND};
 use crate::forms::names as form;
 use crate::reply_presentation::READER_TOKEN_BUDGET;
-use crate::{PACK, keys, purposes, verbs, words};
+use crate::{PACK, keys, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
@@ -35,7 +35,8 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.words = Words {
-        purposes: vec![Name::new(purposes::RUN.as_str())],
+        // No purpose: a run's id is answered once run rows exist (RANK-N1).
+        purposes: Vec::new(),
         receipt_words: words::RECEIPT.to_vec(),
         error_words: words::ERRORS.to_vec(),
         role_presets: vec![
