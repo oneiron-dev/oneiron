@@ -157,12 +157,12 @@ fn one_stretch_that_tells_a_tasks_result_and_the_erase_of_the_old_evidence_leave
     finish(&mut vault, Some(&ben), erase_first.0);
     finish(&mut vault, Some(&ben), result_first.0);
     vault.erase_confirmed(&result_first.2, home());
-    ticks_allowing_the_cores_feed_gap(&mut vault);
+    ticks_with_no_refusal(&mut vault);
     for promise in [erase_first.1, result_first.1] {
         assert_eq!(kept_and_state(&mut vault, promise), (vec![true], Stated::Kept), "kept by the result, which stands");
     }
     vault.tick_after(3 * DAY);
-    ticks_allowing_the_cores_feed_gap(&mut vault);
+    ticks_with_no_refusal(&mut vault);
     assert!(due_rows(&mut vault).is_empty(), "a settled occurrence fires no deadline");
 }
 
@@ -231,9 +231,9 @@ fn an_erase_of_the_task_whose_result_kept_an_occurrence_leaves_it_open_again_and
     vault.ticks(8);
     assert_eq!(kept_and_state(&mut vault, made.promise), (vec![true], Stated::Kept));
     vault.erase_confirmed(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, task), home());
-    ticks_allowing_the_cores_feed_gap(&mut vault);
+    ticks_with_no_refusal(&mut vault);
     assert_eq!(kept_and_state(&mut vault, made.promise), (vec![false], Stated::Open), "the evidence went with the task");
     vault.tick_after(3 * DAY);
-    ticks_allowing_the_cores_feed_gap(&mut vault);
+    ticks_with_no_refusal(&mut vault);
     assert_eq!(phases_of(&due_rows(&mut vault), made.occurrence.expect("its occurrence")), vec![Phase::ComingDue, Phase::Due, Phase::Lapsed], "open again, it comes due and lapses");
 }
