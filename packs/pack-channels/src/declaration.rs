@@ -31,7 +31,7 @@ pub fn declaration() -> Declaration {
     d.effects = [effects::SEND, effects::DELIVERY_ROWS, effects::THREAD_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    d.jobs = vec![JobDecl::new(verbs::SETTLE, When::PerArming).at_its_subject().under_power(verbs::SETTLE)];
+    d.jobs = vec![JobDecl::new(verbs::LOOK_UP, When::PerArming).at_its_subject().under_power(verbs::LOOK_UP)];
     d.ports_offered = vec![platform_port()];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
@@ -41,7 +41,7 @@ pub fn declaration() -> Declaration {
     };
     // The work no person starts: the look-up of one send, which reads the delivery through Memory. And the one verb
     // of another pack a send calls: who speaks in a thread is `identity.select`'s answer.
-    d.grant_asked = GrantAsked { powers: [verbs::SETTLE, core_pack_api::decls::grant::powers::READ, crate::identity::SELECT].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [verbs::LOOK_UP, core_pack_api::decls::grant::powers::READ, crate::identity::SELECT].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -82,12 +82,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // The frame names who the send reaches; the body refuses a frame that is not exactly the thread's contacts.
     send.reads_recipients = true;
     send.losses = vec![Loss::SecretLeaving];
-    // A settlement records what the platform answered: no verb takes it back.
-    let settle = work(verbs::SETTLE, form::NOTHING, form::SENT, Undo::Unstated, &[effects::DELIVERY_ROWS]).calling(port::PLATFORM, port::LOOKUP);
+    // The look-up job, declared as what it is (not the brief's `channels.settle`, an entry only the core calls,
+    // which is not built: request CHAN-R7). It writes what the platform answered; no verb takes that back, and it
+    // names no undo so that the pack's own job runs with no ask.
+    let look_up = work(verbs::LOOK_UP, form::NOTHING, form::SENT, Undo::Unstated, &[effects::DELIVERY_ROWS]).calling(port::PLATFORM, port::LOOKUP);
     // A thread's row is a record: it is not bound again in place, and Memory's archive or erase takes it back.
     let bind = work(verbs::THREAD_BIND, form::BIND_ARGS, form::BOUND, Undo::Unstated, &[effects::THREAD_ROWS]);
     let read = VerbDecl::read(verbs::READ, form::READ_ARGS, form::READ_ANSWER).calling(port::PLATFORM, port::DESCRIBE);
-    vec![send, settle, bind, read]
+    vec![send, look_up, bind, read]
 }
 
 /// The Setting keys, each with its default. NORMAL. (No undo window of the pack's own: no code would read it.)

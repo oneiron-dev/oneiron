@@ -73,8 +73,15 @@ pub mod verbs {
     // NAMES[talk]: a landed message is posted as the contact's turn with `talk.turn.post`.
     // NAMES[agent-dispatch]: and wakes the thread's agent with `dispatch.wake`, in the same batch.
     pub const LAND: Name = Name::new("channels.land");
-    /// Asks the platform what became of one send whose outcome is not known, and settles its delivery. It is the
-    /// job armed for that one delivery; nobody hands an outcome in.
+    /// Asks the platform what became of one send whose outcome is not known, by the send's key, and writes what
+    /// it answers on the delivery. A LOOK-UP JOB, declared as what it is: armed for one delivery and run under the
+    /// pack's own Grant; a holder of its power may also call it by hand. It sends nothing and takes no outcome from
+    /// its caller.
+    pub const LOOK_UP: Name = Name::new("channels.look_up");
+    /// The entry ONLY THE CORE calls, with the outcome of a send, in the commit of that outcome. NOT BUILT AND NOT
+    /// DECLARED: the outcome of a request is told to the pack that owns the wire (the platform pack), and the core
+    /// has no way to tell it on to the pack that offers the port (request CHAN-R7). Until then the delivery learns
+    /// its outcome through [`LOOK_UP`].
     pub const SETTLE: Name = Name::new("channels.settle");
     /// Binds one outside conversation to the place of the call.
     pub const THREAD_BIND: Name = Name::new("channels.thread.bind");

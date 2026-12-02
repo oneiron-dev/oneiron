@@ -46,13 +46,13 @@ fn the_send_is_declared_one_way_and_no_waiting_send_is_declared_and_the_look_up_
     let verb = |name: &Name| decl.verbs.iter().find(|verb| &verb.name == name).expect("a declared verb").clone();
     assert_eq!(verb(&verbs::SEND).access, Access::Write { class: classes::OUTBOUND_SEND, undo: Undo::OneWay });
     let declared = |name: &str| decl.verbs.iter().any(|verb| verb.name.as_str() == name) || decl.jobs.iter().any(|job| job.name.as_str() == name) || decl.keys.iter().any(|key| key.name.as_str() == name);
-    for gone in ["channels.cancel", "channels.release", "channels.undo_window"] {
-        assert!(!declared(gone), "{gone} is not declared: nothing waits in a row of the pack to be released");
+    for gone in ["channels.cancel", "channels.release", "channels.undo_window", "channels.settle"] {
+        assert!(!declared(gone), "{gone} is not declared: nothing waits in a row of the pack to be released, and the entry only the core calls is not built");
     }
     assert_eq!(decl.jobs.len(), 1, "one job: the look-up of one send");
-    assert!(decl.jobs.iter().any(|declared| declared.name == verbs::SETTLE && declared.when == When::PerArming), "the look-up is armed for one delivery");
-    assert!(decl.grant_asked.powers.contains(&verbs::SETTLE), "the look-up runs under the pack's own Grant");
-    assert!(decl.words.role_presets.iter().all(|preset| !preset.powers.contains(&verbs::SETTLE)), "no role holds the look-up");
+    assert!(decl.jobs.iter().any(|declared| declared.name == verbs::LOOK_UP && declared.when == When::PerArming), "the look-up is armed for one delivery");
+    assert!(decl.grant_asked.powers.contains(&verbs::LOOK_UP), "the look-up runs under the pack's own Grant");
+    assert!(decl.words.role_presets.iter().all(|preset| !preset.powers.contains(&verbs::LOOK_UP)), "no role holds the look-up");
     let platform = &decl.ports_offered[0];
     assert_eq!(platform.operations.iter().map(|operation| operation.name.clone()).collect::<Vec<_>>(), vec![port::DESCRIBE, port::ENCODE, port::DECODE, port::SENDER_CHECK, port::PULL_PLAN, port::LOOKUP]);
     assert!(platform.operations.iter().all(|operation| operation.reach == Reach::Inside), "the platform pack owns its wire");

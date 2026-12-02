@@ -271,7 +271,7 @@ fn a_look_up_that_comes_before_the_outcome_was_heard_asks_again_and_the_delivery
     assert_eq!(sent.state, DeliveryState::Sending);
     let receipts = vault.ticks(8);
     // The look-up ran more than once: its first run came before the outcome was heard and asked again.
-    let look_ups = receipts.iter().filter(|receipt| receipt.verb == verbs::SETTLE && receipt.actor.kind == core_pack_api::decls::grant::HolderKind::Pack && receipt.end == core_gate::types::ReceiptEnd::Applied).count();
+    let look_ups = receipts.iter().filter(|receipt| receipt.verb == verbs::LOOK_UP && receipt.actor.kind == core_pack_api::decls::grant::HolderKind::Pack && receipt.end == core_gate::types::ReceiptEnd::Applied).count();
     assert!(look_ups >= 2, "the first look-up came before the outcome and asked again: {look_ups} look-ups");
     let rows = deliveries(&mut vault);
     assert_eq!((rows.len(), rows[0].state, rows[0].service_id.as_deref()), (1, DeliveryState::Delivered, Some(MESSAGE)), "{rows:?}");

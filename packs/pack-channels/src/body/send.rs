@@ -154,7 +154,7 @@ fn settled(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn Cor
 
 /// The same answer, with the look-up of the delivery armed after `channels.lookup.after_ms`.
 fn looked_up_later(body: &ChannelsBody, cx: &ActContext, key: RowKey, answer: Answer) -> Answer {
-    answer.arming(verbs::SETTLE, key, Moment(cx.at.0.saturating_add(body.number(cx, &keys::LOOKUP_AFTER_MS))))
+    answer.arming(verbs::LOOK_UP, key, Moment(cx.at.0.saturating_add(body.number(cx, &keys::LOOKUP_AFTER_MS))))
 }
 
 /// The answer of an act that handed a word to the platform: the delivery in the state the answer proves, and one
@@ -236,11 +236,11 @@ fn unchanged(key: RowKey, delivery: &Delivery) -> Answer {
     done(&Sent { delivery: key, state: delivery.state, service_id: delivery.service_id.clone() }, Batch::new())
 }
 
-/// `channels.settle`: asks the platform what became of one send whose outcome is not known, by the send's key,
+/// `channels.look_up`: asks the platform what became of one send whose outcome is not known, by the send's key,
 /// and settles its delivery. Nothing is sent. A platform that says the request is still leaving is asked again
 /// after `channels.lookup.after_ms`; one that cannot tell leaves the delivery `unknown`, at rest: a person
 /// decides what to do with it, and a new send is a new act.
-pub(super) fn settle(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
+pub(super) fn look_up(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
     let (key, delivery, was, place) = armed_delivery(cx, view, input)?;
     if !matches!(delivery.state, DeliveryState::Sending | DeliveryState::Unknown) {
         return Ok(unchanged(key, &delivery));

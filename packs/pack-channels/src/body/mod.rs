@@ -180,8 +180,8 @@ impl CompiledBody for ChannelsBody {
         if name == &verbs::SEND {
             let (args, recipients) = self.args_and_recipients(name, cx, input)?;
             send::send(self, cx, view, core, args, &recipients)
-        } else if name == &verbs::SETTLE {
-            send::settle(self, cx, view, core, input)
+        } else if name == &verbs::LOOK_UP {
+            send::look_up(self, cx, view, core, input)
         } else if name == &verbs::THREAD_BIND {
             read::bind(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::READ {
