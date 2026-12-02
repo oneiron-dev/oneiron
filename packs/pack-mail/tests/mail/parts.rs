@@ -251,3 +251,95 @@ fn files_at_the_ceilings_are_sent_whole_and_one_byte_more_is_refused_at_the_door
     let arrived: Vec<Vec<u8>> = message.body().attachments.iter().map(|a| message.part_bytes(&a.part_id).unwrap_or_default()).collect();
     assert!(arrived == [full.clone(), full], "both files arrive byte for byte");
 }
+
+/// A vault with the pack installed, the account connected and one message fetched: the row a file is copied from.
+fn with_a_source() -> (Vault, core_pack_api::base::fingerprint::Id) {
+    let mut vault = Vault::open(Mailbox::with(&[("m1", "INBOX", "From: ann@example.org\r\nTo: me@example.org\r\nSubject: The keel plan\r\nMessage-ID: <k1@example.org>\r\nDate: Mon, 30 Nov 2026 10:00:00 +0000\r\n\r\nKeel plan inside.\r\n")]));
+    vault.install();
+    vault.connect(Placement::BearerHeader, KEPT);
+    vault.fetch();
+    let source = vault.find("keel").remove(0).message.message;
+    (vault, source)
+}
+
+/// The keys of the parts' rows that stand, read from the store itself.
+fn parts_rows(vault: &mut Vault) -> Vec<core_pack_api::rows::store::RowKey> {
+    vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_mail::kinds::TABLE_DRAFT_PARTS).map(|(key, _)| key).collect()
+}
+
+/// The files of the one message at the far side: name, type and bytes.
+fn files_sent(vault: &Vault) -> Vec<(String, String, Vec<u8>)> {
+    let sent = vault.far.lock().expect("the mailbox").sent.clone();
+    assert_eq!(sent.len(), 1, "exactly one message at the far side");
+    let message = MimeMessage::parse(&sent[0], &ParseBounds::DEFAULT);
+    message.body().attachments.iter().map(|a| (a.name.clone(), a.content_type.clone(), message.part_bytes(&a.part_id).unwrap_or_default())).collect()
+}
+
+/// The parts of a revision hang on that revision's record: the erase of the draft's CURRENT revision record takes
+/// its parts' row, and no table holds a byte of its file.
+#[test]
+fn the_erase_of_a_drafts_current_revision_record_takes_its_parts() {
+    let mut vault = connected();
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday.");
+    let file = b"the keel plan, for the current revision";
+    let _: DraftOutput = vault.owner(verbs::DRAFT_PUT_PARTS, &parts(&draft, &[("plan.txt", "text/plain", file)]), home());
+    let current = vault.draft(None, Some(draft.outgoing), "bob@example.org", "Sunday", "Until Sunday, at nine.");
+    assert_eq!((current.revision, current.files.len()), (3, 1), "the put of words carried the file");
+    assert_eq!(vault.tables_holding(file), ["mail.draft_parts (mail.draft_parts)"], "the file stands once, in a parts' row");
+    assert_eq!(parts_rows(&mut vault).len(), 1, "one parts' row stands: the current revision's");
+    vault.reopen();
+    vault.erase_confirmed(&record_key(RecordId(current.draft)));
+    vault.ticks_and_refusals(6);
+    assert_eq!(parts_rows(&mut vault), Vec::new(), "no parts' row stands");
+    let holding = vault.tables_holding(file);
+    assert!(holding.is_empty(), "rows that still hold the file: {holding:?}");
+}
+
+/// The erase of a part's source takes the parts that hold it; the draft then takes new words and new parts, at a
+/// key of their own revision, and sends them.
+#[test]
+fn after_the_erase_of_a_parts_source_the_draft_takes_parts_again() {
+    let (mut vault, source) = with_a_source();
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "The plan is attached.");
+    let mut handed = DraftParts { calendar: None, ..parts(&draft, &[("plan.txt", "text/plain", b"the keel plan, copied from the message")]) };
+    handed.attachments[0].written_from = vec![record_key(RecordId(source))];
+    let _: DraftOutput = vault.owner(verbs::DRAFT_PUT_PARTS, &handed, home());
+    vault.reopen();
+    vault.erase_confirmed(&record_key(RecordId(source)));
+    vault.ticks_and_refusals(6);
+    vault.reopen();
+    let words = vault.draft(None, Some(draft.outgoing), "bob@example.org", "Sunday", "The plan follows, drawn again.");
+    assert_eq!((words.revision, words.files.len()), (3, 0), "the erased part is not carried on");
+    let drawn = b"the plan, drawn again";
+    let put: DraftOutput = vault.owner(verbs::DRAFT_PUT_PARTS, &DraftParts { calendar: None, ..parts(&words, &[("plan.txt", "text/plain", drawn)]) }, home());
+    assert_eq!(put.revision, 4, "the draft takes parts again");
+    let current = vault.read_draft(draft.outgoing);
+    assert!(matches!(vault.send(None, &current), CallAnswer::Done { .. }), "the Owner's own send is journalled");
+    vault.ticks(6);
+    assert_eq!(files_sent(&vault), vec![("plan.txt".to_owned(), "text/plain".to_owned(), drawn.to_vec())], "the new file leaves");
+}
+
+/// The erase of a REPLACED file's source takes the revision that held that file and leaves the current parts,
+/// which are shown and sent as they stand.
+#[test]
+fn the_erase_of_a_replaced_files_source_leaves_the_current_parts_and_their_send() {
+    let (mut vault, source) = with_a_source();
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "The plan is attached.");
+    let copied = b"the keel plan, copied from the message";
+    let mut first = DraftParts { calendar: None, ..parts(&draft, &[("plan.txt", "text/plain", copied)]) };
+    first.attachments[0].written_from = vec![record_key(RecordId(source))];
+    let put: DraftOutput = vault.owner(verbs::DRAFT_PUT_PARTS, &first, home());
+    let own = b"a plan of my own";
+    let _: DraftOutput = vault.owner(verbs::DRAFT_PUT_PARTS, &DraftParts { calendar: None, revision: put.revision, ..parts(&draft, &[("own.txt", "text/plain", own)]) }, home());
+    assert!(vault.tables_holding(copied).is_empty(), "the replaced file's bytes stand nowhere");
+    assert_eq!(vault.tables_holding(own), ["mail.draft_parts (mail.draft_parts)"], "the current file stands once");
+    vault.reopen();
+    vault.erase_confirmed(&record_key(RecordId(source)));
+    vault.ticks_and_refusals(6);
+    vault.reopen();
+    let current = vault.read_draft(draft.outgoing);
+    assert_eq!(current.files, vec![FileShown { name: "own.txt".into(), media_type: "text/plain".into(), size: own.len() as u64 }], "the current parts stand");
+    assert!(matches!(vault.send(None, &current), CallAnswer::Done { .. }), "the Owner's own send is journalled");
+    vault.ticks(6);
+    assert_eq!(files_sent(&vault), vec![("own.txt".to_owned(), "text/plain".to_owned(), own.to_vec())], "the current file leaves");
+}
