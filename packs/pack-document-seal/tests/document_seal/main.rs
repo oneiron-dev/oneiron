@@ -54,8 +54,11 @@ fn retried_with(word: &Name) -> Unable {
     Unable::Retryable { stage: PACK.as_str().to_string(), code: word.as_str().to_string(), retry_after_ms: None }
 }
 
+/// Sentence 7 IN PART: the "no identity" half runs through a stand-in of `esign` calling the port (`esign` has not
+/// landed). The "no organ" half is a constant today: every machine answers `seal.organ_not_here` (G72, G32), so it
+/// is NOT PASSED until an organ can be there; the test keeps the answer as it stands.
 #[test]
-fn s7_with_no_identity_the_port_answers_no_identity_and_none_is_generated_with_no_organ_it_answers_organ_not_here() {
+fn s7_part_through_a_stand_in_of_esign_no_identity_answers_no_identity_and_generates_none_no_organ_is_a_constant_today() {
     let mut vault = vault();
     let answer: SealAnswer = vault.owner(CALL_SEAL, &seal_request(), home());
     assert_eq!(answer, SealAnswer::Unable(retried_with(&words::NO_IDENTITY)));
