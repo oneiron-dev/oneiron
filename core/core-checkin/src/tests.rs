@@ -141,6 +141,8 @@ mod open_asks_list;
 mod notice_to_whom;
 #[path = "tests_erase_wait.rs"]
 mod erase_wait;
+#[path = "tests_activity.rs"]
+mod activity_entries;
 #[path = "tests_sudo.rs"]
 mod sudo_mode;
 #[path = "tests_standing_grant_work.rs"]

@@ -24,6 +24,7 @@
 // OPEN[D2-01]: "check-in" is also proposed for an occurrence of a recurring task; if he gives the word that meaning, this notion takes another name and nothing else changes.
 
 pub mod act;
+pub mod activity;
 pub mod ask;
 pub mod decide;
 pub mod ladder;
@@ -57,6 +58,7 @@ pub use ladder::{
 };
 pub use room_add::{RoomAdd, closed_room_ask, room_add_reaches};
 pub use silence::{AskKind, AtTop, End, SilenceEnd, WhyNoEnd, end_of_silence, kind_of};
+pub use activity::{EraseEntry, Erased, KIND_ERASE_ENTRY, TABLE_ACTIVITY, erase_entry_key, read_erase_entries, record_erase};
 pub use sudo::{KIND_SUDO, SudoRow, TABLE_SUDO, open_sudo, read_sudo, sudo_in_force, sudo_key, use_sudo};
 pub use mode::{
     Author, ChangeVerdict, Changer, KIND_MODE_ROW, Mode, ModeInForce, ModeRow, ModeRowId, ModeRows, RoleDefaults,
@@ -182,7 +184,8 @@ pub fn kinds() -> Vec<KindDecl> {
     let mode_row = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_MODE_ROW, TABLE_MODE_ROW, Shape::Table) };
     let sudo = KindDecl::new(KIND_SUDO, TABLE_SUDO, Shape::Table)
         .stays_on_one_machine("card T23-FIRST-KEY: a sudo mode stands for a login this machine judged; on another machine it proves nothing");
-    vec![ask, answer_given, mode_row, sudo]
+    let erase_entry = KindDecl::new(activity::KIND_ERASE_ENTRY, activity::TABLE_ACTIVITY, Shape::Table);
+    vec![ask, answer_given, mode_row, sudo, erase_entry]
 }
 
 /// The Setting keys Check-in reads, handed in by the Gate as values in force.
