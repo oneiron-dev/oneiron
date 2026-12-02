@@ -95,8 +95,10 @@ impl CompiledBody for Sketches {
         match last {
             "versions" => {
                 let asked: ArtifactAsked = postcard::from_bytes(&args).map_err(|_| unreadable())?;
-                let (bytes, row) = (svg(&label_of(&asked.artifact)?), view.get(&asked.artifact).ok_or_else(unreadable)?);
-                let one = VersionSeen { number: 1, hash: BlobHash::of(&bytes), bytes: bytes.len() as u64, before: None, made_from: None, name: "sketch.svg".into(), media_type: "image/svg+xml".into(), archived: false, writer: row.stamp.who, written: row.stamp.when };
+                let (label, row) = (label_of(&asked.artifact)?, view.get(&asked.artifact).ok_or_else(unreadable)?);
+                // A forged sketch's version names the hash of other bytes than its file's, as its pin does.
+                let (bytes, named) = (svg(&label), if label.starts_with(FORGED) { svg("another sketch") } else { svg(&label) });
+                let one = VersionSeen { number: 1, hash: BlobHash::of(&named), bytes: bytes.len() as u64, before: None, made_from: None, name: "sketch.svg".into(), media_type: "image/svg+xml".into(), archived: false, writer: row.stamp.who, written: row.stamp.when };
                 done(out(&vec![one]), Batch::new())
             }
             "units" => done(out(&Vec::<Unit>::new()), Batch::new()),

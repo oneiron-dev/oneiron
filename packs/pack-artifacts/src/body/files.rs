@@ -13,7 +13,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, NewEntity, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Place, level};
-use core_pack_api::rows::store::{Batch, ByteRange, Draft, Expected, Row, RowKey};
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Draft, Expected, Row, RowKey};
 
 /// The most files one `artifacts.list` answers: a ceiling in code on a count the caller chose.
 pub const LIST_COUNT_CEILING: u32 = 1024;
@@ -104,7 +104,7 @@ impl Act<'_> {
     }
 
     /// `artifacts.read`: a stretch of one version. A plain file's bytes are this pack's own rows'; another kind's
-    /// filler answers its file whole.
+    /// filler answers its file whole, and the hash answered is the hash of that file.
     pub(super) fn read(&self, asked: ReadAsked) -> Result<Answer, Refusal> {
         let artifact = self.artifact(&asked.artifact)?;
         if let Some(file) = file_of(&asked.artifact).filter(|_| is_file(&artifact)) {
@@ -119,7 +119,8 @@ impl Act<'_> {
         let total = file.bytes.len() as u64;
         let range = stretch(total, asked.from, asked.len)?;
         let bytes = file.bytes[range.from as usize..(range.from + range.len) as usize].to_vec();
-        Ok(done(&BytesRead { version: version.number, hash: version.hash, total, name: file.name, media_type: file.media_type, bytes }, Batch::new()))
+        // The hash answered is of the file handed out, not what the filler says of the version: a reader can check it.
+        Ok(done(&BytesRead { version: version.number, hash: BlobHash::of(&file.bytes), total, name: file.name, media_type: file.media_type, bytes }, Batch::new()))
     }
 
     /// `artifacts.upload`: a new file, or a new version of one.

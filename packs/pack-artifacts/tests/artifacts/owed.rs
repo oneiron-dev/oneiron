@@ -148,6 +148,22 @@ fn a_version_changed_between_the_ask_and_the_yes_is_not_published_under_that_yes
     assert_eq!(word(vault.owner_answer(verbs::SERVE, &serve, home())), words::NOT_PUBLISHED);
 }
 
+/// A read of another kind's artifact answers the hash of the bytes it hands out, whatever its filler says of the
+/// version: the reader can check what it was given.
+#[test]
+fn a_read_of_another_kinds_artifact_answers_the_hash_of_the_bytes_it_hands_out() {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(sketches::declaration(), sketches::body()));
+    vault.install(&declaration());
+    vault.install(&sketches::declaration());
+    let fillers = Value::Map(BTreeMap::from([(kinds::FILE.as_str().to_owned(), Value::Name(PACK)), (sketches::SKETCH.as_str().to_owned(), Value::Name(sketches::PACK))]));
+    done(vault.set(None, keys::KIND_FILLERS, fillers), &Name::new("setting.set"));
+    let forged = sketches::key_of(vault.owner(sketches::DRAW, &format!("{} heron", sketches::FORGED), home()));
+    let read = read_whole(&mut vault, &forged, None);
+    assert_eq!((read.hash, read.total), (core_pack_api::rows::store::BlobHash::of(&read.bytes), read.bytes.len() as u64));
+    let part: BytesRead = vault.owner(verbs::READ, &ReadAsked { artifact: forged, version: Some(1), from: 2, len: Some(3) }, home());
+    assert_eq!((part.hash, part.bytes.as_slice()), (read.hash, &read.bytes[2..5]), "a stretch answers the hash of the whole file");
+}
+
 /// Sentences 5 and 9 wait for the core's wider audiences: until then the link tier and the public tier answer by
 /// name that they are not built, and nothing is written.
 #[test]
