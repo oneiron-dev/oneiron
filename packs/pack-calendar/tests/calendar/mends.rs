@@ -284,10 +284,12 @@ fn calendar_read_tells_for_each_attendee_whether_they_are_outside_the_vault_and_
     assert!(cancelled.status == StatusSaid::Cancelled && cancelled.status_said_at.is_some(), "the cancel's own moment, on the vault's clock: {cancelled:?}");
 }
 
-/// A claim of the pack's kinds that Memory's own verb stated is not the publisher's word: a passport so stated,
-/// with a revision far ahead, steers no pull (the claim is judged by its source class, never by its value).
+/// A claim of the pack's kinds is stated by the pack alone: the core's generic claim verb refuses a passport, the
+/// Owner's too (`gate.row_of_a_packs_kind`; turned round with the core's landing of the claim door: before it the
+/// verb took the claim and the pack's own check by the source class kept it from steering). The pull that follows
+/// is steered by nothing.
 #[test]
-fn a_passport_stated_through_memorys_own_verb_is_not_the_publishers_word_and_steers_no_pull() {
+fn a_passport_stated_through_memorys_own_verb_is_refused_by_the_core_and_steers_no_pull() {
     use core_gate::core_body::part_a::memory::{STATE_CLAIM, StateClaimInput};
     use core_pack_api::rows::memory::{EntityId, Source, Stake};
     use pack_calendar::claim_text::{Fact, PassportValue};
@@ -298,7 +300,7 @@ fn a_passport_stated_through_memorys_own_verb_is_not_the_publishers_word_and_ste
     let forged = Fact::Passport(PassportValue { system: TEAM.to_owned(), uid: KEPT.to_owned(), revision: 99, content_hash: [0; 32], outbound: false, seen_at: 1, present: true });
     let stated = StateClaimInput { kind: kinds::PASSPORT, subject: EntityId(event_of(KEPT)), predicate: kinds::PASSPORT, value: forged.text(), holds: core_pack_api::rows::scope::Window::ALWAYS, source: Source::UserStated, stake: Stake::Ordinary, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"a claim stated by hand".to_vec() };
     let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&stated).expect("plain data"), ..Default::default() };
-    assert!(matches!(vault.owner_frame(STATE_CLAIM, frame, home()), core_gate::CallAnswer::Done { .. }), "Memory's own verb takes the claim");
+    assert_eq!(refused(vault.owner_frame(STATE_CLAIM, frame, home())).word.as_str(), "gate.row_of_a_packs_kind", "the core's generic verb states no claim of the pack's kinds");
     // The calendar says the event anew, at a revision below the forged one: the pull takes it.
     let text = String::from_utf8(resource(KEPT, "the event, said anew", "20260312T140000Z", "20260312T150000Z")).expect("text").replace("DTSTAMP:", "SEQUENCE:1\r\nDTSTAMP:").into_bytes();
     let resources = vec![("/calendars/team-0001/kept.ics".to_owned(), "\"etag-2\"".to_owned(), text)];
@@ -341,11 +343,12 @@ fn an_accepted_revision_closes_the_facts_its_own_source_admitted_and_no_admitted
     assert!(after.len() == 2 && !after.contains(&of_the_calendar[0]) && after.contains(of_the_file[0]), "the calendar's newer revision closed its own fact and not the file's: {after:?}");
 }
 
-/// A claim of the pack's kinds counts as the publisher's word by its source class AND by the row of the pack's own
-/// that names it (a row only the pack's import, pull and settle write), never by its value: a passport stated as
-/// an import through Memory's own verb, with a revision far ahead, hides no waiting revision of the calendar's.
+/// The same door for a passport labelled an import, and for a MEMBER who holds the generic verb's power and states
+/// the pack's STATUS claim (a cancel of an event): both are refused by the core. The pack's own check stays: a
+/// claim counts as the publisher's word by its source class AND by the row of the pack's own that names it. The
+/// waiting revision of the calendar's is known again as itself.
 #[test]
-fn a_passport_stated_as_an_import_through_memorys_own_verb_hides_no_waiting_revision_of_the_calendars() {
+fn a_passport_labelled_an_import_and_a_members_status_claim_through_memorys_own_verb_are_refused_by_the_core() {
     use core_gate::core_body::part_a::memory::{STATE_CLAIM, StateClaimInput};
     use core_pack_api::rows::memory::{EntityId, Source, Stake};
     use pack_calendar::claim_text::{Fact, PassportValue};
@@ -359,7 +362,16 @@ fn a_passport_stated_as_an_import_through_memorys_own_verb_hides_no_waiting_revi
     let forged = Fact::Passport(PassportValue { system: TEAM.to_owned(), uid: KEPT.to_owned(), revision: 99, content_hash: [0; 32], outbound: false, seen_at: 1, present: true });
     let stated = StateClaimInput { kind: kinds::PASSPORT, subject: EntityId(event_of(KEPT)), predicate: kinds::PASSPORT, value: forged.text(), holds: core_pack_api::rows::scope::Window::ALWAYS, source: Source::Imported, stake: Stake::Ordinary, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"a claim stated by hand as an import".to_vec() };
     let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&stated).expect("plain data"), ..Default::default() };
-    assert!(matches!(vault.owner_frame(STATE_CLAIM, frame, home()), core_gate::CallAnswer::Done { .. }), "Memory's own verb takes the claim, labelled an import");
+    assert_eq!(refused(vault.owner_frame(STATE_CLAIM, frame, home())).word.as_str(), "gate.row_of_a_packs_kind", "labelled an import or not, the core's verb states no passport");
+    // A member who holds the generic verb's power by name states the pack's status claim: refused by the same door.
+    let member = vault.let_in("a member who states claims", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[STATE_CLAIM], core_pack_api::decls::grant::Reach::At(home()));
+    let cancel = Fact::Status(pack_calendar::claim_values::CalendarStatusValue { status: pack_calendar::claim_values::CalendarStatus::Cancelled, basis: pack_calendar::claim_values::CalendarStatusBasis::Owner, recorded_at: 1 });
+    let stated = StateClaimInput { kind: kinds::STATUS, subject: EntityId(event_of(KEPT)), predicate: kinds::STATUS, value: cancel.text(), holds: core_pack_api::rows::scope::Window::ALWAYS, source: Source::UserStated, stake: Stake::Ordinary, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"a cancel stated by hand".to_vec() };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&stated).expect("plain data"), ..Default::default() };
+    let by_a_member = vault.call(Some(member.key.clone()), STATE_CLAIM, frame, home());
+    assert_eq!(refused(by_a_member).word.as_str(), "gate.row_of_a_packs_kind", "a member's generic statement of the pack's status claim is refused");
+    assert_eq!(read(&mut vault, event_of(KEPT)).status, StatusSaid::Confirmed, "the event is not cancelled");
     let again = pull(&mut vault, account).import;
     assert_eq!((again.unchanged, again.updated, again.proposed), (1, 0, 0), "the waiting revision is known again as itself, whatever the stated passport says");
 }
