@@ -1,15 +1,27 @@
 //! The compiled body of the identity pack. Every entry is called by the Gate with one context, a view and the
-//! input's arguments, and answers with output bytes and a batch. The power was judged before it runs.
+//! input's arguments, and answers with output bytes and a batch. The power was judged before it runs; the body
+//! judges none. It cuts every row of its own tables to the call's place: a row out of reach is a row not there.
 
+mod address;
+mod select;
+
+use crate::address_form::{AddressKey, check_row_names};
 use crate::declaration::declaration;
-use crate::{address_form::AddressKey, kinds, words};
+use crate::forms::{AddressRow, PassportRow, SignalRow, SignalSort};
+use crate::standing::{Marks, SignalCounts, Standing, Warmup, standing_of};
+use crate::{keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::{RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
+use core_pack_api::rows::store::{KindDecl, Row, RowKey, View};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 const PURPOSE_ADDRESS: Purpose = Purpose::new("identity.address_id");
 const PURPOSE_PASSPORT: Purpose = Purpose::new("identity.passport_key");
+const PURPOSE_SIGNAL: Purpose = Purpose::new("identity.signal_key");
 
 /// The id of an address: the fingerprint of its platform and address in their normal form. Another pack makes
 /// the same id from the same two texts.
@@ -18,7 +30,7 @@ pub fn address_id(platform: &str, address: &str) -> Id {
     Id::of(PURPOSE_ADDRESS, &[key.platform().as_bytes(), key.address().as_bytes()])
 }
 
-/// The key of an address's row: its id.
+/// The key of an address's row: its id. One row per platform and address, so an address has one holder.
 pub fn address_key(identity: Id) -> RowKey {
     RowKey::by_id(kinds::ADDRESS, identity)
 }
@@ -26,6 +38,144 @@ pub fn address_key(identity: Id) -> RowKey {
 /// The key of a thread's passport: one row per thread, made from the thread's own key.
 pub fn passport_key(thread: &RowKey) -> RowKey {
     RowKey::by_id(kinds::PASSPORT, Id::of(PURPOSE_PASSPORT, &[thread.table.as_str().as_bytes(), &thread.key]))
+}
+
+/// The prefix of an address's signals: its stored id, then `/`, so they go with the address.
+fn signal_prefix(identity: Id) -> Vec<u8> {
+    [identity.to_stored().as_slice(), b"/"].concat()
+}
+
+/// The key of one signal: one of a sort per row it was seen on, so a repeat writes the same row.
+fn signal_key(identity: Id, sort: SignalSort, about: &RowKey) -> RowKey {
+    let seen = Id::of(PURPOSE_SIGNAL, &[&[sort as u8], about.table.as_str().as_bytes(), &about.key]);
+    RowKey::new(kinds::SIGNAL, [signal_prefix(identity), seen.to_stored().to_vec()].concat())
+}
+
+fn refuse(word: Name, why: impl Into<String>) -> Refusal {
+    Refusal::new(word, why)
+}
+
+fn unreadable(what: &str) -> Refusal {
+    refuse(words::UNREADABLE, format!("{what} does not read as its form"))
+}
+
+fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
+    postcard::from_bytes(bytes).map_err(|_| unreadable(what))
+}
+
+fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("plain data")
+}
+
+fn done<T: Serialize>(output: &T, answer: Answer) -> Result<Answer, Refusal> {
+    Ok(Answer { output: encode(output), ..answer })
+}
+
+/// A moment of the act in seconds, the unit of `identity.release.hold` and of an address's life.
+fn secs(cx: &ActContext) -> u64 {
+    cx.at.0 / 1000
+}
+
+/// The platform and the address in their normal form, inside the bounds of a row. A platform's name is written
+/// in its normal form already (lower case, no space around it).
+fn normal(platform: &Name, address: &str) -> Result<AddressKey, Refusal> {
+    let key = AddressKey::of(platform.as_str(), address);
+    if key.platform() != platform.as_str() {
+        return Err(refuse(words::UNREADABLE, "the platform's name is not in its normal form (lower case, trimmed)"));
+    }
+    check_row_names(key.platform(), key.address()).map_err(|refusal| refuse(words::UNREADABLE, format!("the address is out of form: {}", refusal.word())))?;
+    Ok(key)
+}
+
+/// One run of an entry: what the Gate handed it.
+struct Run<'a> {
+    decl: &'a Declaration,
+    cx: &'a ActContext,
+    view: &'a dyn View,
+    core: &'a dyn CoreCalls,
+}
+
+impl Run<'_> {
+    fn kind(&self, name: &Name) -> &KindDecl {
+        self.decl.kinds.iter().find(|kind| &kind.name == name).expect("a kind this pack declares")
+    }
+
+    /// The proved writer of the act: a person, an agent, or the outside (the pack's own job).
+    fn writer(&self) -> WriteContext {
+        let writer = self.core.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Outside });
+        WriteContext { writer, at: self.cx.at }
+    }
+
+    /// A whole number of a Setting in force, or its declared default.
+    fn int(&self, key: &Name) -> u64 {
+        let default = || self.decl.keys.iter().find(|decl| &decl.name == key).and_then(|decl| decl.default.as_int());
+        self.cx.settings.get(key).and_then(Value::as_int).or_else(default).and_then(|n| u64::try_from(n).ok()).unwrap_or(0)
+    }
+
+    /// One number of a map Setting in force; a missing or unreadable entry reads as the default's.
+    fn of_map(&self, key: &Name, entry: &str, default: u64) -> u64 {
+        self.cx.settings.get(key).and_then(Value::as_map).and_then(|map| map.get(entry)).and_then(Value::as_int).and_then(|n| u64::try_from(n).ok()).unwrap_or(default)
+    }
+
+    /// The row of an address when it lies inside the call's place; else it is not there for this caller.
+    fn address(&self, identity: Id) -> Option<(Row, AddressRow)> {
+        let row = self.view.get(&address_key(identity)).filter(|row| row.place.is_inside(&self.cx.place))?;
+        let body = row.read_in_form::<AddressRow>().ok()?;
+        Some((row, body))
+    }
+
+    fn address_or_refuse(&self, identity: Id) -> Result<(Row, AddressRow), Refusal> {
+        self.address(identity).ok_or_else(|| refuse(words::NO_SUCH_ADDRESS, "no address stands under that id here"))
+    }
+
+    /// Every address inside the call's place.
+    fn addresses(&self) -> Vec<(Id, AddressRow)> {
+        let rows = self.view.scan(&kinds::ADDRESS, &[]);
+        rows.into_iter()
+            .filter(|(_, row)| row.place.is_inside(&self.cx.place))
+            .filter_map(|(key, row)| Some((Id::from_stored(&key)?, row.read_in_form::<AddressRow>().ok()?)))
+            .collect()
+    }
+
+    /// The passport of a thread, when this reader is shown it (the view gives it to who reads the thread).
+    fn passport(&self, thread: &RowKey) -> Option<(Row, PassportRow)> {
+        let row = self.view.get(&passport_key(thread)).filter(|row| row.place.is_inside(&self.cx.place))?;
+        let body = row.read_in_form::<PassportRow>().ok()?;
+        Some((row, body))
+    }
+
+    fn signals(&self, identity: Id) -> Vec<SignalRow> {
+        self.view.scan(&kinds::SIGNAL, &signal_prefix(identity)).into_iter().filter_map(|(_, row)| row.read_in_form::<SignalRow>().ok()).collect()
+    }
+
+    /// The standing of an address, from its signal rows and the two Settings; `and` is a signal this act adds.
+    fn standing(&self, identity: Id, and: Option<SignalSort>) -> Standing {
+        let mut counts = SignalCounts::default();
+        for sort in self.signals(identity).into_iter().map(|signal| signal.sort).chain(and) {
+            match sort {
+                SignalSort::Delivery => counts.deliveries += 1,
+                SignalSort::Bounce => counts.bounces += 1,
+                SignalSort::Complaint => counts.complaints += 1,
+                SignalSort::Reply => counts.replies += 1,
+            }
+        }
+        let (m, w) = (Marks::DEFAULT, Warmup::DEFAULT);
+        let mark = |entry, default| self.of_map(&keys::STANDING_MARKS, entry, default);
+        let warm = |entry, default| self.of_map(&keys::STANDING_WARMUP, entry, default);
+        let marks = Marks {
+            complaints_constrained: mark("complaints_constrained", m.complaints_constrained),
+            bounces_constrained: mark("bounces_constrained", m.bounces_constrained),
+            complaints_degraded: mark("complaints_degraded", m.complaints_degraded),
+            bounces_degraded: mark("bounces_degraded", m.bounces_degraded),
+        };
+        let warmup = Warmup {
+            warming_deliveries: warm("warming_deliveries", w.warming_deliveries),
+            warming_replies: warm("warming_replies", w.warming_replies),
+            good_deliveries: warm("good_deliveries", w.good_deliveries),
+            good_replies: warm("good_replies", w.good_replies),
+        };
+        standing_of(counts, marks, warmup)
+    }
 }
 
 pub struct IdentityBody(Declaration);
@@ -47,8 +197,29 @@ impl CompiledBody for IdentityBody {
         self.0.pin()
     }
 
-    fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the identity pack has no entry {name} yet")))
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let run = Run { decl: &self.0, cx, view, core };
+        // The job's verb: a firing carries the core's frame of the row it is about; a call by hand its own args.
+        if name == &verbs::SETTLE && cx.is_own_act_of(&crate::PACK) {
+            return run.settle(core_pack_api::armed_about(input)?);
+        }
+        let verb = self.0.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refuse(words::NO_SUCH_ENTRY, format!("the identity pack has no entry {name}")))?;
+        let args = read_input(verb, &cx.place, input)?.args;
+        match name {
+            n if n == &verbs::SELECT => run.select(decode(&args, "the selection")?),
+            n if n == &verbs::READ => run.read(decode(&args, "the read")?),
+            n if n == &verbs::PIN => run.pin(decode(&args, "the pin")?, false),
+            n if n == &verbs::REPIN => run.pin(decode(&args, "the pin")?, true),
+            n if n == &verbs::BIND => run.bind(decode(&args, "the binding")?),
+            n if n == &verbs::UNBIND => run.unbind(decode(&args, "the address")?),
+            n if n == &verbs::REQUEST => run.request(decode(&args, "the request")?),
+            n if n == &verbs::RELEASE => run.release(decode(&args, "the address")?),
+            n if n == &verbs::ROTATE => run.rotate(decode(&args, "the address")?),
+            n if n == &verbs::SIGNAL => run.note_signal(decode(&args, "the signal")?),
+            // By hand, the job's verb settles the address the caller names, inside the call's place.
+            n if n == &verbs::SETTLE => run.settle(address_key(decode::<crate::forms::AddressRef>(&args, "the address")?.identity)),
+            _ => Err(refuse(words::NO_SUCH_ENTRY, format!("the identity pack has no entry {name}"))),
+        }
     }
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {

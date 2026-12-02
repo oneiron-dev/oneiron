@@ -321,7 +321,7 @@ pub struct SignalsSeen {
 /// The body of an `identity.address` row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddressRow {
-    pub platform: String,
+    pub platform: Name,
     pub address: String,
     pub face: Face,
     pub speaks_for: Id,
@@ -338,9 +338,6 @@ pub struct AddressRow {
     pub asked_under: Option<Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_mode: Option<Name>,
-    /// The holder it was released from: what arrives inside the hold is still routed to them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub released_from: Option<Id>,
 }
 
 /// The body of an `identity.passport` row.
