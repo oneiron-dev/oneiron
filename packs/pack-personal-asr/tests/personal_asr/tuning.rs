@@ -342,3 +342,42 @@ fn s9_a_teacher_label_is_made_at_a_route_on_this_machine_or_not_at_all_unless_th
     by.sort_by_key(|b| *b as u8);
     assert_eq!(by, vec![LabelBy::TeacherOnDevice, LabelBy::TeacherOutside]);
 }
+
+#[test]
+fn s7_an_erase_of_the_person_takes_their_runs_and_adapters_with_the_adapters_bytes_in_this_packs_rows() {
+    let mut vault = serving();
+    let member = vault.let_in("member-a", Some(place()));
+    super::set_own(&mut vault, Some((&member.key, member.person.id())), keys::RETAIN_AUDIO, Value::Bool(true));
+    let _ = super::kept(vault.call_as(&member.key, verbs::CLIP_KEEP, &super::clip("members-run"), place()));
+    // The member asks a run; the machine returns an adapter; the settle job brings it home as theirs.
+    let asked: TuneAsked = proofs_host::decode(&done(vault.call_as(&member.key, verbs::TUNE, &(), place()), &verbs::TUNE).0);
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    let seen: pack_gpu_jobs::forms::OrderSeen = vault.owner(pack_gpu_jobs::verbs::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order: asked.order }, place());
+    let key = seen.placements.first().expect("placed on the machine").1.key;
+    done(vault.owner_answer(scope::FINISH, &scope::Finish { key, outputs: vec![("adapter".into(), runtime::ADAPTER_ONE.to_vec())] }, place()), &scope::FINISH);
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    vault.tick_after(3_600_000);
+    vault.ticks(4);
+    let theirs: AdaptersListed = proofs_host::decode(&done(vault.call_as(&member.key, verbs::ADAPTERS_LIST, &(), place()), &verbs::ADAPTERS_LIST).0);
+    assert_eq!(theirs.adapters.len(), 1, "the member's adapter came home");
+    // Before: the adapter's bytes are used by this pack's adapter row.
+    let before = vault.large_bytes_holding(runtime::ADAPTER_ONE);
+    assert!(before.iter().any(|found| found.contains(pack_personal_asr::kinds::ADAPTER.as_str())), "{before:?}");
+    vault.reopen();
+    let off = core_pack::verbs::SWITCH_OFF;
+    let switched = vault.owner_answer(off.clone(), &pack_personal_asr::PACK, place());
+    vault.done_or_confirmed(switched, &off);
+    vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, member.person.id()), place());
+    for kind in [pack_personal_asr::kinds::CLIP, pack_personal_asr::kinds::LABEL, pack_personal_asr::kinds::RUN, pack_personal_asr::kinds::ADAPTER] {
+        assert!(rows_in(&mut vault, &kind).is_empty(), "no row of {kind} stays");
+    }
+    // After: no row of this pack uses the adapter's bytes. TODAY gpu-jobs' output row of the order still does (its
+    // need, NOTES.md: sentence 7 is NOT PASSED for those bytes); when gpu-jobs takes them, this line turns round.
+    let after = vault.large_bytes_holding(runtime::ADAPTER_ONE);
+    assert!(after.len() == 1 && after[0].starts_with("gpu.output "), "today only gpu-jobs' output row holds them: {after:?}");
+    vault.reopen();
+}
