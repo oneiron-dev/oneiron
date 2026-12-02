@@ -1,7 +1,7 @@
 # pack-training-share (the pack `share`): notes, after the mend run of the second reading
 
-- Lines of Rust: 1,676 of code, 662 of tests (`src/tests.rs` 493, `tests/share/` 169); the old code it stands for: 8,417 lines, of which 2,744 are
-  dropped (brief, section 3). The mend run added 131 lines of code and 181 of tests (net).
+- Lines of Rust: 1,700 of code, 682 of tests (`src/tests.rs` 513, `tests/share/` 169); the old code it stands for: 8,417 lines, of which 2,744 are
+  dropped (brief, section 3). The mend run added 155 lines of code and 201 of tests (net).
 - `tools/crate_seconds.sh pack-training-share` on the builders' machine, on the mend run's code: the check after a
   one-line edit 0.26 s, the workspace check 0.35 s, the tests 1.27 s (`tools/test_change.py`: build 0.2 s, run 0.4 s).
 - Files opened outside the crate in the mend run: about 25, greps included (the core's pages 00 and the rules, the
