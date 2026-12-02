@@ -199,6 +199,7 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
         WriterClass::Agent => Source::Generated,
         _ => Source::Imported,
     };
+    let meta_name = file.name.clone();
     let new = NewEntity {
         // One version per act: the id is made from the act that saved it, never from the text or its hash.
         origin: [b"skill/".as_slice(), &cx.act.to_stored()].concat(),
@@ -212,9 +213,12 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
     };
     let (EntityId(id), mut batch) = act.memory().put_entity(act.view, act.kind(&kinds::SKILL), &writer, new)?;
     let mut standing = StateRow { state, since: cx.at, by: cx.actor.id, earlier: None, before: None, hits };
-    if let (SkillState::InUse, Some(head)) = (state, head) {
-        standing.earlier = Some(head.id);
-        batch = batch.and(moved(act, head, Move::Replace, None)?);
+    if state == SkillState::InUse {
+        if let Some(head) = head {
+            standing.earlier = Some(head.id);
+            batch = batch.and(moved(act, head, Move::Replace, None)?);
+        }
+        batch = batch.and(rivals_step_back(act, &versions, &meta_name, &cx.place, &head.map(|head| head.id).into_iter().collect::<Vec<_>>())?);
     }
     batch = batch.put(row(state_key(id), kinds::STATE, act, cx.place, &standing)?);
     // In path order: a file's number is its place among the version's files, the same from the same rows.
@@ -250,6 +254,18 @@ fn moved(act: &Act, version: &Version, by: Move, earlier: Option<Id>) -> Result<
     Ok(Batch::new().expect(key.clone(), Expected::Version(version.state_row.version())).put(row(key, kinds::STATE, act, version.state_row.place, &standing)?))
 }
 
+/// The other versions of a name that their own rows hold in use, beside the one that now comes into use and the
+/// one it replaces: each steps back to a candidate in the same batch, so the rows hold one version in use again.
+fn rivals_step_back(act: &Act, versions: &[Version], name: &str, place: &core_pack_api::rows::scope::Place, but: &[Id]) -> Result<Batch, Refusal> {
+    let mut batch = Batch::new();
+    for rival in versions.iter().filter(|rival| rival.stored == SkillState::InUse && rival.name == name && &rival.row.place == place && !but.contains(&rival.id)) {
+        let standing = StateRow { state: SkillState::Candidate, since: act.cx.at, by: act.cx.actor.id, earlier: rival.state.earlier, before: None, hits: rival.state.hits };
+        let key = state_key(rival.id);
+        batch = batch.expect(key.clone(), Expected::Version(rival.state_row.version())).put(row(key, kinds::STATE, act, rival.state_row.place, &standing)?);
+    }
+    Ok(batch)
+}
+
 /// Whether a source this version was made from is gone (a skill made from talk whose message was deleted).
 fn source_gone(act: &Act, version: &Version) -> bool {
     act.memory().sources_seen(act.view, &skill_key(version.id)).is_some_and(|seen| seen.gone > 0)
@@ -277,6 +293,8 @@ pub(crate) fn life_move(act: &Act, verb: &Name, args: VersionArgs) -> Result<Ans
         if let Some(head) = head {
             batch = batch.and(moved(act, head, Move::Replace, None)?);
         }
+        let but: Vec<Id> = head.map(|head| head.id).into_iter().chain([version.id]).collect();
+        batch = batch.and(rivals_step_back(act, &versions, &version.name, &version.row.place, &but)?);
         done(&answer(SkillState::InUse, head.map(|head| head.id)), batch, receipt_words::ADMITTED)
     } else if verb == &verbs::REVERT {
         // The earlier version is in use again and the later one is a candidate.

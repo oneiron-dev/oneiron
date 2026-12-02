@@ -67,7 +67,10 @@ pub(crate) struct Version {
     pub name: String,
     pub meta: Meta,
     pub state_row: Row,
+    /// Where it stands, as the rows of its name settle it ([`settle`]): `state.state` is what every verb reads.
     pub state: StateRow,
+    /// The state its own row holds.
+    pub stored: SkillState,
 }
 
 impl Version {
@@ -209,21 +212,60 @@ impl Act<'_> {
 /// A version by its id, as `view` gives it and inside `place`. A version out of reach, one that is not there and
 /// a row of another kind answer the same: `None`.
 pub(crate) fn version_at(view: &dyn View, place: &Place, id: Id) -> Option<Version> {
+    let version = stored_version_at(view, place, id)?;
+    // Only a version in use or replaced can be settled otherwise by the other versions of its name.
+    if matches!(version.stored, SkillState::InUse | SkillState::Replaced) {
+        return versions_at(view, place).into_iter().find(|settled| settled.id == id);
+    }
+    Some(version)
+}
+
+fn stored_version_at(view: &dyn View, place: &Place, id: Id) -> Option<Version> {
     let row = view.get(&skill_key(id)).filter(|row| row.kind == kinds::SKILL && row.place.is_inside(place))?;
     let body = row.read::<EntityBody>()?;
     let meta: Meta = serde_json::from_str(body.fields.get(FIELD)?).ok()?;
     let state_row = view.get(&state_key(id)).filter(|state| state.place.is_inside(place))?;
     let state = state_row.read_in_form::<StateRow>().ok()?;
-    Some(Version { id, row, name: body.label, meta, state_row, state })
+    Some(Version { id, row, name: body.label, meta, state_row, stored: state.state, state })
 }
 
 /// Every version `view` gives inside `place`, in key order: one state row stands for each version, and its key
 /// begins with the version's stored id.
 pub(crate) fn versions_at(view: &dyn View, place: &Place) -> Vec<Version> {
-    view.scan(&kinds::STATE, &[])
+    let mut versions: Vec<Version> = view
+        .scan(&kinds::STATE, &[])
         .into_iter()
-        .filter_map(|(key, _)| version_at(view, place, Id::from_stored(key.get(..STORED_ID_BYTES)?)?))
-        .collect()
+        .filter_map(|(key, _)| stored_version_at(view, place, Id::from_stored(key.get(..STORED_ID_BYTES)?)?))
+        .collect();
+    settle(&mut versions);
+    versions
+}
+
+/// A name has ONE version in use at a place. When the rows hold more (two machines each brought another version
+/// into use before they met), none of the newcomers is in use: each reads as a candidate, and the version they
+/// all replaced, the one both machines saw, reads as in use again. The same rows give the same answer on every
+/// machine; the next admit or save by a person writes it down ([`write`]'s step back of the rivals).
+// CHOICE[skills-9]: when two machines each admitted another candidate, the version both saw stays in use and both
+// newcomers are candidates.
+fn settle(versions: &mut [Version]) {
+    let tied = |a: &Version, b: &Version| a.name == b.name && a.row.place == b.row.place;
+    let in_use: Vec<usize> = (0..versions.len()).filter(|at| versions[*at].stored == SkillState::InUse).collect();
+    let mut settled: Vec<(usize, SkillState)> = Vec::new();
+    for &at in &in_use {
+        let rivals: Vec<usize> = in_use.iter().copied().filter(|other| tied(&versions[at], &versions[*other])).collect();
+        if rivals.len() < 2 {
+            continue;
+        }
+        settled.push((at, SkillState::Candidate));
+        let earlier = versions[at].state.earlier;
+        if earlier.is_some() && rivals.iter().all(|rival| versions[*rival].state.earlier == earlier) {
+            let both_saw = (0..versions.len()).find(|seen| Some(versions[*seen].id) == earlier && versions[*seen].stored == SkillState::Replaced && tied(&versions[at], &versions[*seen]));
+            settled.extend(both_saw.map(|seen| (seen, SkillState::InUse)));
+        }
+    }
+    for (at, state) in settled {
+        versions[at].state.state = state;
+    }
 }
 
 /// The version of `name` in use at exactly `place`: a name has one head at a place.

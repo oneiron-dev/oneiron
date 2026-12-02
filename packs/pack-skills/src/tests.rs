@@ -191,13 +191,17 @@ mod hook_bench {
     }
 
     fn version(rows: &mut Rows, name: &str, number: u8, tools: &[&str], state: SkillState) -> Id {
+        version_after(rows, name, number, tools, state, None)
+    }
+
+    fn version_after(rows: &mut Rows, name: &str, number: u8, tools: &[&str], state: SkillState, earlier: Option<Id>) -> Id {
         let id = Id::of(TEST, &[&[number]]);
         let stamp = Stamp { who: id, when: Moment(1), basis: id, machine: id };
         let needs = Needs { allowed_tools: tools.iter().map(|tool| (*tool).to_owned()).collect(), ..Needs::default() };
         let meta = Meta { version: number.to_string(), description: "one line".into(), hash: "0".repeat(64), parent: None, role: Role::Knowledge, needs, origin: Origin::Written, protected: None, call: None, fit: String::new() };
         let entity = EntityBody::new(kinds::SKILL, name).with(FIELD, serde_json::to_string(&meta).expect("plain data"));
         rows.0.insert(skill_key(id), Row::new(kinds::SKILL, place(), stamp, postcard::to_allocvec(&entity).expect("plain data")));
-        let standing = StateRow { state, since: Moment(1), by: id, earlier: None, before: None, hits: 0 };
+        let standing = StateRow { state, since: Moment(1), by: id, earlier, before: None, hits: 0 };
         let (key, row) = Draft::in_form(state_key(id), kinds::STATE, place(), &standing).expect("the stored form").stamped(&stamp);
         rows.0.insert(key, row);
         id
@@ -234,5 +238,25 @@ mod hook_bench {
         // The ask says which Setting asked, and no word of the skill.
         let HookOutcome::Ask { question } = &asked(&rows, wider, None)[0] else { panic!("an ask") };
         assert!(question.contains("skills.admit.ask_on_more_needs") && !question.contains("mail.message.send") && !question.contains("triage"));
+    }
+
+    /// Design choice 9 of the brief, over rows as two machines would leave them after they met.
+    #[test]
+    fn when_the_rows_hold_two_versions_of_a_name_in_use_the_version_both_saw_is_in_use_and_both_newcomers_are_candidates() {
+        use crate::body::{version_at, versions_at};
+        let mut rows = Rows(BTreeMap::new());
+        let both_saw = version(&mut rows, "triage-inbox", 1, &[], SkillState::Replaced);
+        let here = version_after(&mut rows, "triage-inbox", 2, &[], SkillState::InUse, Some(both_saw));
+        let there = version_after(&mut rows, "triage-inbox", 3, &[], SkillState::InUse, Some(both_saw));
+        let alone = version(&mut rows, "sort-piles", 4, &[], SkillState::InUse);
+        let first_here = version(&mut rows, "plain-advice", 5, &[], SkillState::InUse);
+        let first_there = version(&mut rows, "plain-advice", 6, &[], SkillState::InUse);
+        let state = |id: Id| version_at(&rows, &place(), id).expect("shown").state.state;
+        assert_eq!((state(both_saw), state(here), state(there)), (SkillState::InUse, SkillState::Candidate, SkillState::Candidate));
+        assert_eq!(state(alone), SkillState::InUse, "one version in use of a name is in use");
+        assert_eq!((state(first_here), state(first_there)), (SkillState::Candidate, SkillState::Candidate), "two first versions: neither is in use until a person admits one");
+        let in_use: Vec<Id> = versions_at(&rows, &place()).into_iter().filter(|version| version.state.state == SkillState::InUse).map(|version| version.id).collect();
+        assert_eq!(in_use.len(), 2, "one version in use for each name that has one: {in_use:?}");
+        assert!(in_use.contains(&both_saw) && in_use.contains(&alone));
     }
 }
