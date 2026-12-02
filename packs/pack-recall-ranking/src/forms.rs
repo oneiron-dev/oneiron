@@ -1,0 +1,247 @@
+//! The input and output forms of `recall.ask` and `recall.step` (the `args` inside the core's frame, and the output
+//! bytes), in postcard. Frozen for the packs that call them (`context-board`, `meetings`, `voice`): a field is never
+//! added in the middle; the core never reads them.
+
+use core_pack_api::base::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::RowKey;
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the declaration gives them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const ASK_ARGS: Name = Name::new("recall.form.ask_args");
+    pub const STEP_ARGS: Name = Name::new("recall.form.step_args");
+    pub const REPLY: Name = Name::new("recall.form.reply");
+}
+
+/// `recall.ask`: a question, how hard to work on it, and how much of an answer the reader can take.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct AskArgs {
+    /// The question's words. Empty with a `vector`: a search by the vector alone.
+    pub question: String,
+    /// The question's vector, made by the caller's embedder; the pack never invents a missing one.
+    pub vector: Option<Vec<f32>>,
+    /// The space `vector` was made in (the id the embedder names); `None`: an embedder that names none.
+    pub vector_space: Option<Id>,
+    /// Only rows of these kinds; empty: every kind.
+    pub kinds: Vec<Name>,
+    /// Rows to walk the graph from (medium effort and above).
+    pub seeds: Vec<RowKey>,
+    /// A window by time; `None`: the effort's anchor of now.
+    pub window: Option<TimeWindow>,
+    /// `light`, `medium`, `high`, `xhigh`, `max`, or `call` (light under `recall.deadline_ms.call`); `None`:
+    /// `recall.effort.default`. Another word: `recall.unknown_effort`.
+    pub effort: Option<String>,
+    /// How many rows to serve; `None`: `recall.rows.default`.
+    pub rows: Option<u32>,
+    /// The model that reads the reply, by the name `recall.reader_budget` keys its budget under; `None`: the default.
+    pub reader: Option<String>,
+    /// The reader's budget in tokens, which wins over `recall.reader_budget`; `Some(0)`: no cut.
+    pub reader_tokens: Option<u64>,
+    /// The deadline in milliseconds; `None`: `recall.deadline_ms.default` (`recall.deadline_ms.call` in call mode).
+    /// Zero is refused; no upper bound refuses one.
+    pub deadline_ms: Option<u64>,
+    /// The form the reply's text is written in: `toon`, `md`, `json`, `yaml`, `txt`, `openai-compat`,
+    /// `anthropic-messages`, `gemini`; `None`: rows only, no text. Another word: `recall.unknown_form`.
+    pub form: Option<String>,
+}
+
+/// A window by time on a row's clocks, in milliseconds since the epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TimeWindow {
+    pub from_ms: Option<u64>,
+    pub until_ms: Option<u64>,
+    pub clock: Clock,
+}
+
+/// Which clock of a row a window reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Clock {
+    /// When the thing happened (a claim's `holds`).
+    Occurred,
+    /// When the vault learned it (the row's write).
+    Learned,
+    /// Either clock may meet the window.
+    #[default]
+    Either,
+    /// Both clocks must meet it.
+    Both,
+}
+
+/// `recall.step`: one step of an agent's own loop on the handle the last step answered. The handle is the
+/// caller's to keep; it is data and gives no power: every step reads again through the view.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StepArgs {
+    /// The handle of the last step (`Reply::handle`); `None` only with `Step::Search`. One that does not read:
+    /// `recall.no_such_handle`.
+    pub handle: Option<Vec<u8>>,
+    pub step: Step,
+}
+
+/// The steps of the loop.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Step {
+    /// A new search; the handle, if any, is dropped.
+    Search(AskArgs),
+    /// The next rows after those already served.
+    Continue,
+    /// The same question with twice the rows, the window widened.
+    Widen,
+    /// The rows a served row was written from (its sources), as the reader is shown them.
+    Drill { row: RowKey },
+    /// The next rung of a document read back summary first (a reference of the ladder).
+    Expand { reference: String },
+    /// The loop ends; nothing is read.
+    Stop,
+}
+
+/// What `recall.ask` and `recall.step` answer.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct Reply {
+    pub mark: Mark,
+    /// Why the mark is not `Full`; also what a full reply left out by plan (a read the core lacks).
+    pub why: Vec<Why>,
+    /// The effort the reply was made at, by name.
+    pub effort: String,
+    /// The rows that bear on the question, best first.
+    pub rows: Vec<Served>,
+    /// Rows ranked but not served, and why.
+    pub cut: Vec<Cut>,
+    /// How many rows a floor withheld as no evidence (counted, never named).
+    pub withheld_by_floor: u32,
+    /// Nothing served: the reason and its hint.
+    pub empty: Option<Empty>,
+    /// Each read made, with how many hits it gave the reader.
+    pub reads: Vec<ReadMade>,
+    /// The run's id (`Id::of(recall.run, act)`); `None` when skipped.
+    pub run: Option<Id>,
+    /// The rows written in the asked form; `None` when no form was asked.
+    pub text: Option<String>,
+    /// `recall.step`: the handle to hand the next step; `None` from `recall.ask` and after `Step::Stop`.
+    pub handle: Option<Vec<u8>>,
+}
+
+/// The quality mark of a reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Mark {
+    #[default]
+    Full,
+    /// A stage was not made (a model, a route, a read the core lacks); the rows are those of the other stages.
+    Degraded,
+    /// The deadline was reached; the rows are those ranked by then.
+    Partial,
+    /// The evidence floors found nothing that bears on the question; no row is served.
+    Abstained,
+    /// No ranked search was made (`recall.reader_budget` is `none`).
+    Skipped,
+}
+
+/// One reason a reply is not full.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Why {
+    /// `recall.reader_budget` is `none`: no ranked search.
+    SkippedByProfile,
+    /// The deadline that cut the plan.
+    Deadline { deadline_ms: u64 },
+    /// A read of the plan was not made: the core has no such read yet; `need` is the need's id.
+    ReadNotMade { read: Read, need: String },
+    /// A model stage was not started; `why` names the reason (no model, it would ask, no line to pay on).
+    StageNotStarted { stage: ModelStage, why: String },
+    /// Every score lay under its floor with no word hit, or the question was malformed text.
+    NoEvidence,
+}
+
+/// The reads of a plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Read {
+    Words,
+    Vector,
+    Sounds,
+    Time,
+    /// A walk of the graph from the caller's seeds or from the best rows.
+    Walk,
+    /// The rows a row was written from.
+    Sources,
+    /// A rung of a document's ladder.
+    Ladder,
+}
+
+/// The stages that call a model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModelStage {
+    /// A model-written answer as a second question.
+    SecondQuestion,
+    Rerank,
+}
+
+/// One served row.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Served {
+    pub key: RowKey,
+    /// The version served (the row's own version).
+    pub version: Id,
+    pub kind: Name,
+    pub place: Place,
+    /// The rows it was written from that the reader is shown, and how many it is not shown.
+    pub sources: Vec<RowKey>,
+    pub sources_not_shown: u32,
+    pub score: f32,
+    /// Why it was kept: each signal that made its score.
+    pub parts: Vec<Part>,
+    /// Its words as the reader is given them, cut to the reader's budget.
+    pub text: String,
+}
+
+/// One signal of a score.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    pub signal: Signal,
+    pub value: f32,
+}
+
+/// The signals a score is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Signal {
+    /// The word read's raw score.
+    Words,
+    /// The vector read's raw cosine.
+    Vector,
+    /// The fused rank of the two reads.
+    Fused,
+    /// The factor of recency by the kind's half-life.
+    Recency,
+    /// The question matched it (1) or did not (0).
+    Matched,
+}
+
+/// A row ranked and not served.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cut {
+    pub key: RowKey,
+    pub why: CutWhy,
+}
+
+/// Why a ranked row was not served.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CutWhy {
+    /// Past the rows asked for.
+    Rows,
+    /// Past the reader's budget.
+    ReaderBudget,
+}
+
+/// Nothing served: why, and a hint for the reader.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Empty {
+    pub reason: String,
+    pub hint: String,
+}
+
+/// One read made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadMade {
+    pub read: Read,
+    pub hits: u32,
+}

@@ -1,0 +1,102 @@
+//! The declaration of the ranked search: everything the core carries it by. Data only.
+
+use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort, EffortProfile, HALF_LIFE_DAYS_BY_KIND};
+use crate::forms::names as form;
+use crate::reply_presentation::{CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS, READER_TOKEN_BUDGET};
+use crate::{PACK, keys, purposes, verbs, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::{BodyForm, Declaration, PlaceFrom, RolePreset, ShownTo, VerbDecl, Version, Words};
+use std::collections::BTreeMap;
+
+/// The version of this pack's declaration.
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// How many rows a reply serves by default (the design's 3.3; old `memory/recall/mod.rs`, the default limit).
+pub const ROWS_DEFAULT: i64 = 20;
+/// The depth of each list in the merge (the design's 3.3, ARCH-0004 `#merge-rule-ruling`).
+pub const FUSION_LIST_DEPTH: i64 = 80;
+/// The floors of a vector score in hundredths: 0.30 weak, 0.50 strong (old `oneiron-base/src/config.rs` 255 to 297).
+pub const FLOOR_WEAK: i64 = 30;
+pub const FLOOR_STRONG: i64 = 50;
+/// The entry of a map key that holds the value for anything the map does not name.
+pub const DEFAULT_ENTRY: &str = "default";
+/// The value of `recall.reader_budget` that skips ranked search.
+pub const NO_SEARCH: &str = "none";
+
+/// The pack's declaration.
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    d.words = Words {
+        purposes: vec![Name::new(purposes::RUN.as_str())],
+        receipt_words: words::RECEIPT.to_vec(),
+        error_words: words::ERRORS.to_vec(),
+        role_presets: vec![
+            RolePreset { role: MEMBER, powers: vec![verbs::ASK, verbs::STEP] },
+            RolePreset { role: STEWARD, powers: vec![verbs::ASK, verbs::STEP] },
+        ],
+    };
+    d
+}
+
+/// Two reads. Each acts at the place its input names and shows to the caller and the audience the frame lists:
+/// the view then narrows to what each of them may read. A repeat ranks again (a read keeps no answer).
+fn declared_verbs() -> Vec<VerbDecl> {
+    let read = |name, input| VerbDecl {
+        place: PlaceFrom::Input,
+        shows_to: ShownTo::Input { people: true, contacts: true },
+        answer_not_kept: true,
+        ..VerbDecl::read(name, input, form::REPLY)
+    };
+    vec![read(verbs::ASK, form::ASK_ARGS), read(verbs::STEP, form::STEP_ARGS)]
+}
+
+/// The keys. Each is NORMAL: a preference that refuses nothing (the brief's ruling (a)).
+fn declared_keys() -> Vec<KeyDecl> {
+    let people = [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person];
+    let key = |name, value: Value| KeyDecl::new(name, value.clone(), value, CompareRule::NotComparable).at(&people);
+    vec![
+        key(keys::EFFORT_DEFAULT, Value::Name(Name::new(Effort::default().name()))),
+        key(keys::EFFORT_PROFILES, profiles_today()),
+        key(keys::DEADLINE_CALL, Value::Int(CALL_DEADLINE_MS as i64)),
+        key(keys::DEADLINE_DEFAULT, Value::Int(DEFAULT_DEADLINE_MS as i64)),
+        key(keys::ROWS_DEFAULT, Value::Int(ROWS_DEFAULT)),
+        key(keys::READER_BUDGET, map([(DEFAULT_ENTRY.to_owned(), Value::Int(READER_TOKEN_BUDGET as i64))])),
+        key(keys::FUSION_LIST_DEPTH, Value::Int(FUSION_LIST_DEPTH)),
+        key(keys::FLOOR, map([(DEFAULT_ENTRY.to_owned(), floor_pair(FLOOR_WEAK, FLOOR_STRONG))])),
+        key(keys::DECAY_HALF_LIFE, half_lives_today()),
+    ]
+}
+
+fn map(entries: impl IntoIterator<Item = (String, Value)>) -> Value {
+    Value::Map(entries.into_iter().collect::<BTreeMap<_, _>>())
+}
+
+/// One pair of floors, in hundredths.
+pub fn floor_pair(weak: i64, strong: i64) -> Value {
+    map([("weak".to_owned(), Value::Int(weak)), ("strong".to_owned(), Value::Int(strong))])
+}
+
+/// Today's table of efforts (old `oneiron-verb-wire/src/memory/recall/mod.rs` 60 to 83).
+fn profiles_today() -> Value {
+    map(Effort::ALL.into_iter().map(|effort| {
+        let p = EffortProfile::today(effort);
+        let numbers = map([
+            ("walk_depth".to_owned(), Value::Int(i64::from(p.walk_depth))),
+            ("rerank_block".to_owned(), Value::Int(p.rerank_block as i64)),
+            ("time_rounds".to_owned(), Value::Int(p.time_rounds as i64)),
+            ("policy_steps".to_owned(), Value::Int(p.policy_steps as i64)),
+        ]);
+        (effort.name().to_owned(), numbers)
+    }))
+}
+
+/// Today's half-lives in whole days (old `pipeline/types.rs` 49 to 85); `default` for a kind not listed.
+fn half_lives_today() -> Value {
+    let listed = HALF_LIFE_DAYS_BY_KIND.iter().map(|&(kind, days)| (kind.to_owned(), Value::Int(days as i64)));
+    map(listed.chain([(DEFAULT_ENTRY.to_owned(), Value::Int(DEFAULT_HALF_LIFE_DAYS as i64))]))
+}
