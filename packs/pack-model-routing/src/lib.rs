@@ -201,6 +201,9 @@ pub mod words {
     pub const OFFER_CHANGED: Name = Name::new("model.offer_changed");
     /// An attempt off the record names an offer whose filler has not said that its entry keeps no answer.
     pub const ANSWER_KEPT: Name = Name::new("model.answer_kept");
+    /// A call names a voice, and no able offer of the voice's own provider can speak it: nothing was sent to
+    /// another provider's offer.
+    pub const VOICE_NOT_SERVED: Name = Name::new("model.voice_not_served");
     /// A rung of a walk met an offer that is marked as an outside agent, or its offer was marked while it waited
     /// and what became of its fill is known (its answer is not taken): the walk passes it over.
     pub const OFFER_OUTSIDE_AGENT: Name = Name::new("model.offer_outside_agent");

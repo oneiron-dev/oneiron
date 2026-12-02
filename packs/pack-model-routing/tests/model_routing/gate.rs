@@ -740,3 +740,29 @@ fn model_transcribe_unkept_and_model_speak_unkept_are_handed_only_to_a_filler_th
         assert_eq!((applied(&verb), applied(&verbs::ATTEMPT_FREE_UNKEPT), applied(&verbs::ATTEMPT_FREE)), (1, 1, 0), "{verb}: its attempt is the unkept one");
     }
 }
+
+// A CALL THAT NAMES A VOICE STAYS AT THE VOICE'S OWN PROVIDER, by the walk itself. Two offers of two providers are
+// bound in order; the first answers rate limited. (1) A voice named with its provider, `<provider>/<voice>`, the
+// second offer's: the first offer is not asked at all, and the second serves. (2) A voice that names no provider is
+// taken as a voice of the provider first asked: that offer fails, and the walk does NOT hand the clause and the
+// voice on to the other provider's offer. (3) The first offer rests now, and the voice is named as its provider's:
+// no able offer of that provider can speak, the call ends `model.voice_not_served`, and nothing is sent elsewhere.
+#[test]
+fn a_call_that_names_a_voice_is_not_handed_to_another_providers_offer_when_the_first_fails_or_rests_and_ends_with_the_word_that_says_so() {
+    let mut vault = vault_with(&[offered("filler-a", rate_limited), offered("filler-b", serves)]);
+    serve_also(&mut vault, CallKind::Speak);
+    let speak = |voice: &str, temperature: &str| {
+        let mut call = CallAsked { voice: Some(voice.to_string()), ..chat() };
+        call.params.insert("temperature".to_string(), temperature.to_string());
+        call
+    };
+    let answered: CallAnswered = vault.owner(verbs::SPEAK, &speak("filler-b/voice-one", "0"), home());
+    assert_eq!(answered.served.offer, offer_of("filler-b"), "the offer of the voice's provider serves");
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (0, 1), "(1) the other provider's offer, first in the order, was not asked");
+    let refusal = refused(vault.owner_answer(verbs::SPEAK, &speak("voice-one", "1"), home()));
+    assert_ne!(refusal.word, words::SERVED, "{refusal}");
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 1), "(2) the first offer failed and the walk did not go to the other provider's: {refusal}");
+    let refusal = refused(vault.owner_answer(verbs::SPEAK, &speak("filler-a/voice-one", "2"), home()));
+    assert_eq!(refusal.word, words::VOICE_NOT_SERVED, "{refusal}");
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 1), "(3) the voice's provider rests: ZERO requests at the other provider's offer");
+}

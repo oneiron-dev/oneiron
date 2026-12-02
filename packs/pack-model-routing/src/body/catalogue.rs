@@ -232,6 +232,15 @@ impl Catalogue {
         Some(if provider.host.is_none() { Locality::OnDevice } else { Locality::ThirdParty })
     }
 
+    /// The provider a named voice is of, and the voice's own name there: `<provider>/<voice>` where the part before
+    /// the first `/` is the name of a provider's row in force. Any other voice names no provider.
+    pub(super) fn voice_of<'a>(&self, voice: &'a str) -> (Option<&'a str>, &'a str) {
+        match voice.split_once('/') {
+            Some((provider, name)) if self.providers.contains_key(provider) => (Some(provider), name),
+            _ => (None, voice),
+        }
+    }
+
     /// Why a bound offer cannot be tried now, by this machine's rows; `None` when it can. `OutsideAgent` is said
     /// last: of an offer that nothing else stops.
     fn unable(&self, offer: &str, kind: CallKind, now: Moment, health: &HealthBounds) -> Option<Unable> {

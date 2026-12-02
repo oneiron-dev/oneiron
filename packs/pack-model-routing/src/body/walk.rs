@@ -72,7 +72,17 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     let schema_attempts = schema_attempts.max(1);
     let mut passed = bound.unable.clone();
     let mut met = Met::default();
+    // A call that names a voice stays at the voice's OWN provider, by the walk itself: a voice's name means nothing
+    // at another provider, and the words to speak are handed to no provider the caller did not name. The provider
+    // is the one the voice names (`<provider>/<voice>`); a voice that names none is taken as a voice of the provider
+    // of the first offer asked. An offer of another provider is not asked, whatever becomes of the first.
+    let voice_at: Option<String> = asked.voice.as_deref().and_then(|voice| catalogue.voice_of(voice).0.map(str::to_string).or_else(|| bound.able.first().map(|able| able.provider.clone())));
+    let mut asked_any = false;
     for able in &bound.able {
+        if voice_at.as_ref().is_some_and(|provider| *provider != able.provider) {
+            continue;
+        }
+        asked_any = true;
         // Every bound offer takes its call, in the bound order: none is skipped for what the rows say now.
         let name = &able.offer;
         let pass = |passed: &mut Vec<PassedOver>, why: Unable| passed.push(PassedOver { offer: name.clone(), why });
@@ -157,6 +167,11 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                 },
             }
         }
+    }
+    // The voice's provider has no offer that can speak here: said by name, and nothing was sent elsewhere.
+    if let (Some(provider), false) = (&voice_at, asked_any) {
+        let shown: String = provider.chars().take(64).collect();
+        return Err(Refusal::new(words::VOICE_NOT_SERVED, format!("no offer of the voice's provider {shown} can speak here now, and a call that names a voice is handed to no other provider's offer: nothing was sent")));
     }
     Err(none_served(act, &deadline, &passed, &met))
 }

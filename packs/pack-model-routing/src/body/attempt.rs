@@ -136,6 +136,14 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         if marked_rung {
             return Err(Refusal::new(words::OFFER_OUTSIDE_AGENT, "this offer is marked as an outside agent: a walk hands it no call, and nothing is sent"));
         }
+        // A voice named with its provider is spoken by no other provider's offer, at a rung or at an attempt of a
+        // caller's own.
+        let voice_at = asked.call.voice.as_deref().and_then(|voice| catalogue.voice_of(voice).0);
+        if let (Some(voice_at), Some(offer)) = (voice_at, offer) {
+            if voice_at != offer.provider {
+                return Err(Refusal::new(words::VOICE_NOT_SERVED, "this offer is not of the provider the call's voice names: nothing is sent"));
+            }
+        }
         if !binding.able.contains(&asked.offer) && passed != Some(&Unable::OutsideAgent) {
             return Err(match passed {
                 Some(Unable::Cooling { until, .. }) => Refusal::new(words::OFFER_COOLING, format!("this offer rests until {} ms; {} puts it back", until.0, verbs::COOLDOWN_CLEAR)),
@@ -196,7 +204,7 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         let shown: String = name.chars().take(bounds::NAME_BYTES / 4).collect();
         return answered(failed(FailureClass::Unsupported, &shown), Batch::new());
     }
-    let request = SlotRequest { kind, model: offer.wire_model.clone(), route, messages: call.messages, tools: call.tools, params, provider_options: BTreeMap::new(), schema: call.schema, deadline: call.deadline, limits, voice: call.voice, raw_controls: raw_controls_admitted(&limits) };
+    let request = SlotRequest { kind, model: offer.wire_model.clone(), route, messages: call.messages, tools: call.tools, params, provider_options: BTreeMap::new(), schema: call.schema, deadline: call.deadline, limits, voice: call.voice.as_deref().map(|voice| catalogue.voice_of(voice).1.to_string()), raw_controls: raw_controls_admitted(&limits) };
     let fill = |filler: &Name| act.core.call_port(&PortCall::new(port::SLOT, port::SERVE).filled_by(filler.clone()), &encode(&request), Some(&envelope));
     let outcome = match standing {
         None => fill(&provider.filler),

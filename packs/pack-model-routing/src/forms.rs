@@ -251,7 +251,8 @@ pub struct SlotRequest {
     pub deadline: Option<Moment>,
     /// What the offer's model can take, from its row.
     pub limits: ModelLimits,
-    /// In a `Speak` call: the voice, by the provider's own name for it. None: the provider's default.
+    /// In a `Speak` call: the voice, by the provider's own name for it (never with the provider's name before it:
+    /// the hub cuts that off). None: the provider's default.
     pub voice: Option<String>,
     /// The raw spellings of a typed control that this model's abilities admit ([`raw_controls_admitted`]): a filler
     /// forwards no other raw spelling of a tool or of a JSON reply, from `params` or from `provider_options`.
@@ -562,7 +563,11 @@ pub struct CallAsked {
     /// Nobody waits on this work. No rule reads it while the paid path is closed: what happens when the payer's line
     /// does not hold the quote is a key's to say, and that key returns with the paid path.
     pub nobody_waits: bool,
-    /// As [`SlotRequest::voice`].
+    /// In a `Speak` call: the voice. `<provider>/<voice>`, where `<provider>` is the name of a provider's row in the
+    /// catalogue and `<voice>` the provider's own name for the voice: the walk asks only offers of that provider,
+    /// and the filler is handed `<voice>` ([`SlotRequest::voice`]). A voice that names no provider of the catalogue
+    /// is handed on as it is, and the walk stays at the provider of the first offer it asks. None: the provider's
+    /// default voice, and the walk is not kept at one provider.
     pub voice: Option<String>,
 }
 
