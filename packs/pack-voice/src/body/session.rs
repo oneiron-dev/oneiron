@@ -238,12 +238,13 @@ impl At<'_> {
         };
         // A start clears what this person's earlier calls left at this place: the row of a call whose caller went
         // without an end (it crashed, or never hung up) and that no part has touched for the ceiling. Each is
-        // deleted only as this act read it: a part that came back to it in the meantime wins. A row that says
+        // deleted only as this act read it: a part that came back to it in the meantime wins. A row at another
+        // place is left: this act was judged at its own place, and deletes nowhere else. A row that says
         // turns are owed is spared, whatever its age: the turns are in the caller's state alone, and without the
         // row the part that writes them (a `HangUp` again, of a call that ended) would be refused and they lost.
         let stale: Vec<(RowKey, Expected)> = if matches!(asked.part, PartIn::Start(_)) {
             let rows = self.view.scan(&kinds::CALL, &calls_of(self.cx.actor.id)).into_iter();
-            rows.filter(|(_, row)| row.kind == kinds::CALL && !call_is_live(row.stamp.when, self.cx.at) && !row.read_in_form::<CallRow>().is_ok_and(|call| call.turns_owed)).map(|(key, row)| (RowKey::new(kinds::CALL, key), Expected::Version(row.version()))).collect()
+            rows.filter(|(_, row)| row.kind == kinds::CALL && row.place == self.cx.place && !call_is_live(row.stamp.when, self.cx.at) && !row.read_in_form::<CallRow>().is_ok_and(|call| call.turns_owed)).map(|(key, row)| (RowKey::new(kinds::CALL, key), Expected::Version(row.version()))).collect()
         } else {
             Vec::new()
         };

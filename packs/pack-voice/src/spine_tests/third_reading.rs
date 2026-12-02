@@ -67,3 +67,21 @@ fn a_stale_call_that_ended_owing_turns_keeps_its_row_through_that_persons_next_s
     assert!(call.made().contains(&turn("what is the plan", TurnEnd::Complete)), "the turns owed are written: {:?}", call.made());
     assert_eq!(call.rows.borrow().0.len(), 1, "and the row of the ended call goes with them");
 }
+
+// An act stays where it was judged: a caller lists, and a start clears, only that person's calls AT THE PLACE of
+// the act. The same person's call at another place is not listed here, and its stale row is not deleted from here.
+#[test]
+fn a_callers_own_call_at_another_place_is_not_listed_here_and_its_stale_row_is_not_cleared_by_a_start_here() {
+    use crate::forms::{CALL_ROW_LIVE_MS, SessionsLive};
+    let live = |call: &Call| postcard::from_bytes::<SessionsLive>(&call.body_call(&verbs::SESSIONS, Vec::new(), &[]).unwrap().output).unwrap().calls;
+    let mut call = Call::started(Script::default());
+    let home = std::mem::replace(&mut call.place, Place::whole_world(id("another place")));
+    assert_eq!(live(&call), [], "the call at home is not listed at another place");
+    call.now += CALL_ROW_LIVE_MS + 1;
+    call.state = None;
+    call.part(0, start());
+    assert_eq!(call.rows.borrow().0.len(), 2, "a start deletes no row at a place its act was not judged at");
+    assert_eq!(live(&call).len(), 1, "the call started here is listed here");
+    call.place = home;
+    assert_eq!(live(&call), [], "and at home only the stale call stands, which is not listed");
+}
