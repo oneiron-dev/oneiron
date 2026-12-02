@@ -157,7 +157,7 @@ impl Tasks {
 
 pub fn yes_or_no(what: &str, asked: &[Id], until: Option<Moment>) -> AskSpec {
     let option = |id: &str, then: &str| AskOption { id: id.to_string(), then: then.to_string() };
-    AskSpec { what: what.to_string(), options: vec![option("yes", "the work goes on"), option("no", "the work stops")], rec: None, who: asked.to_vec(), need: 0, decide: Some(pack_tasks::forms::Decide::First), until, default: DefaultBranch::Hold, consult: false }
+    AskSpec { what: what.to_string(), options: vec![option("yes", "the work goes on"), option("no", "the work stops")], rec: None, who: asked.to_vec(), need: 0, decide: Some(pack_tasks::forms::Decide::First), until, default: DefaultBranch::Hold, consult: false, about: None }
 }
 
 /// The key of a task's entity row, as the core's erase and delete take it.
