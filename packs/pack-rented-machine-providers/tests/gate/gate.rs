@@ -147,6 +147,17 @@ fn down_is_confirmed_by_the_provider_and_no_row_of_this_pack_remains() {
     assert_eq!(rows_of_a_box(&mut vault), 0, "no row of this pack remains for the box");
 }
 
+/// A twin of HIGH 5: a resource naming another zone is a wish; the box standing in its own zone is not "gone".
+#[test]
+fn a_down_handed_another_zone_finds_the_box_where_it_stands() {
+    let mut vault = with_a_box_standing();
+    let name = wire::box_name(&a_key("attempt 1"));
+    let ask = RentDown { key: a_key("attempt 1"), account: Vault::account(), resource: Some(format!("us-east1-b/{name}")) };
+    assert_eq!(vault.owner::<_, RentState>(CALL_DOWN, &ask, home()), RentState::Asked, "the delete is asked, not a false gone");
+    vault.ticks(3);
+    assert_eq!(vault.far.lock().unwrap().deletes, 1, "the box was deleted in its own zone");
+}
+
 #[test]
 fn a_box_the_provider_takes_away_is_told_by_look_up() {
     let mut vault = with_a_box_standing();

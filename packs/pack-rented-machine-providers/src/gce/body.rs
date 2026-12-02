@@ -75,7 +75,7 @@ fn read_outside(core: &dyn CoreCalls, operation: Name, request: RequestFrame) ->
     FarAnswer::read(&bytes).ok_or_else(|| unreadable("GCE's answer"))
 }
 
-/// Where the box of a key stands at GCE: by its zone when the caller hands it, else found across the project's zones.
+/// Where the box of a key stands at GCE: by its zone when the quote bound it (Up), else found across the project's zones.
 fn seen_at_gce(core: &dyn CoreCalls, gce: &Gce, name: &str, zone: Option<&str>) -> Result<Seen, Refusal> {
     Ok(match zone {
         Some(zone) => wire::read_get(&read_outside(core, ports::GET, gce.login(wire::get(&gce.row.project, zone, name)))?, &gce.labels),
@@ -226,16 +226,12 @@ fn look_up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentLook
     answer(&state, Batch::new())
 }
 
-/// The zone of the resource gpu-jobs hands back (`<zone>/<name>`), when it names this key's box.
-fn zone_of(resource: Option<&str>, name: &str) -> Option<String> {
-    let (zone, named) = resource?.split_once('/')?;
-    (named == name && wire::plain_segment(zone)).then(|| zone.to_string())
-}
-
 fn down(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentDown) -> Result<Answer, Refusal> {
     let gce = Gce::of(cx, view, ask.account, &ask.key)?;
     let name = wire::box_name(&ask.key);
-    let state = match seen_at_gce(core, &gce, &name, zone_of(ask.resource.as_deref(), &name).as_deref())? {
+    // The resource gpu-jobs hands back is a wish: a 404 in its zone would not prove the box gone from another zone,
+    // so the box is found across the project's zones.
+    let state = match seen_at_gce(core, &gce, &name, None)? {
         // Deletes nothing it has not verified as ours by its labels.
         Seen::NotOurs => UNKNOWN_BOX,
         Seen::CannotTell => RentState::CannotTell,

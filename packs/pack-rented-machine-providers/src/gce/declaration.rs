@@ -66,7 +66,6 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // declared as what it is: a delete, one-way. gpu-jobs asks it only after the outputs are home or the kept time
     // passed (GPU-12).
     let mut down = VerbDecl::write(verbs::DOWN, rent::FORM_DOWN, rent::FORM_STATE, DELETE_ITEMS, Undo::OneWay, &[effects::BOX_AT_GCE])
-        .calling(ports::COMPUTE, ports::GET)
         .calling(ports::COMPUTE, ports::FIND)
         .calling(ports::COMPUTE, ports::OPERATIONS)
         .calling(ports::COMPUTE, ports::DELETE)
