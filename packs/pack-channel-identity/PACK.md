@@ -8,8 +8,10 @@ Use this pack to learn which address speaks on a thread, and to get, bind, rotat
 - `identity.pin`: at the first send on a thread, write its passport. It never changes a passport that stands;
   `identity.repin` is the owner's change.
 - `identity.bind` and `identity.unbind`: an account a person already has, under a login they gave.
-- `identity.request`, `identity.rotate`, `identity.release`: an address of the vault's own, through the pack that
-  provides that kind of address. A released address is held back from everyone else for `identity.release.hold`.
+- `identity.request`, `identity.rotate`, `identity.release`: an address of the vault's own, for an agent, through
+  the pack that provides that kind of address. A request and a rotate are sends with no way back: asked by an agent
+  or a member, they wait for the Owner's yes. A released address is held back from everyone else for
+  `identity.release.hold`. A person's own account is bound (`identity.bind`), never requested.
 - `identity.read`: the addresses of a place, one address with its standing, its signals, a thread's passport, and
   who is handed what arrives at an address.
 

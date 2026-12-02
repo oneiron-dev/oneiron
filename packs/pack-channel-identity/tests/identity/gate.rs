@@ -394,3 +394,23 @@ fn a_rotate_the_provider_does_not_offer_is_refused_before_any_request_leaves_and
         assert!(matches!((before.as_slice(), after.as_slice()), ([was], [now]) if !now.reference.is_empty() && now.reference != was.reference), "the row keeps the new account's reference: {after:?}");
     }
 }
+
+/// "Made", told by the provider's own act, is a word and proves nothing: the provider's `prove` is asked at once
+/// (long before the look-up's own time), and only its answer settles the row.
+#[test]
+fn a_make_the_provider_tells_was_made_is_looked_up_through_prove_at_once_and_only_its_answer_settles_the_row() {
+    let mut vault = open(Provides::LaterAndTellsSo);
+    let scout = id_of(&vault.let_in_agent("Scout", Some(home())));
+    let before = vault.now();
+    let asked: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
+    assert_eq!(asked.state, StateSeen::Requested);
+    let told = vault.tick_after(TELLS_AFTER_MS + 1_000);
+    assert!(told.refused.is_empty() && vault.open_asks().is_empty(), "the provider's own act told it, and nobody was asked: {:?}", told.refused);
+    vault.ticks(3);
+    let seen = address(&mut vault, None, asked.identity).expect("the address");
+    assert_eq!(seen.state, StateSeen::Bound, "the provider's `prove` answered that it holds the address");
+    assert!(vault.now() - before < 60_000, "before the look-up's own time: the telling brought it forward");
+    let rows: Vec<AddressRow> = stored(&mut vault, &kinds::ADDRESS);
+    assert!(matches!(rows.as_slice(), [row] if row.login == Some(login_handle("scout@example.net")) && row.asked_under.is_none()), "the row is settled from the answer of `prove`: {rows:?}");
+    assert_eq!(provider_count(&mut vault, "provisions"), 1);
+}

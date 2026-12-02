@@ -10,7 +10,7 @@ offerer's checks, the notes).
 - Lines of Rust: 2,888 code (with doc comments) in 14 files, 1,355 tests (454 beside the ported modules, 901 in
   `src/tests.rs` and `tests/identity/`). The old code it stands for: 11,020 lines, tests apart (table below).
 - `cargo check -p pack-channel-identity` after a one-line edit: 0.37 s, 0.42 s, 0.53 s. Its tests after a one-line
-  edit, built and run: 2.9 s and 3.0 s (54 tests: 38 pure, 16 through the base host).
+  edit, built and run: 2.9 s and 3.0 s (55 tests: 38 pure, 17 through the base host).
 - No outside crate.
 
 ## The gate, sentence by sentence
@@ -46,6 +46,8 @@ elsewhere); an erase with the body switched off (sentence 8, by a scan of every 
 - `a_make_the_provider_tells_made_nothing_ends_the_requested_address_and_only_the_providers_own_act_is_heard`: the
   provider's own job fills `identity.provider.make_told`; nobody is asked; the Owner's own call of the entry is
   refused by the Gate (`gate.no_such_verb`: an entry only the core calls).
+- `a_make_the_provider_tells_was_made_is_looked_up_through_prove_at_once_and_only_its_answer_settles_the_row`: "made"
+  is a word; the provider's `prove` is asked at once and its answer settles the row.
 - `a_rotate_the_provider_does_not_offer_is_refused_before_any_request_leaves_and_one_it_offers_makes_one_request`: the
   invariant of the dropped table of what each provider can do.
 
@@ -99,9 +101,9 @@ binding is an agent's, as far as a body can prove it: CHID-N1).
 - The scopes of a rule row (relationship, brief, space, world): `identity.select` hands the rules no scope; the
   nearest PLACE's value of `identity.select.rules` wins by Setting's own rule.
 - The home address inside the vault (the old `own_app` handle, born live): not built.
-- `identity.provider.make_told` with `made: true` (it arms the look-up), and the telling by ANOTHER pack's own act
-  (refused in the body by `cx.is_own_act_of(provider)`): no door proves them; only `made: false` from the
-  provider's own act and the Owner's refused call are proved.
+- `identity.provider.make_told` told by ANOTHER pack's own act (refused in the body by
+  `cx.is_own_act_of(provider)`): no door proves it; the provider's own telling (made, and not made) and the Owner's
+  refused call are proved.
 - Two requests for one free address in one moment: each calls `provision` under its own key before either row is
   written; the second act's batch is then refused by the Store (one row per address). Whether the filler's inner
   act of a refused outer act is taken back is the core's; no test here tries it.

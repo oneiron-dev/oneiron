@@ -40,9 +40,11 @@ pub enum Provides {
     AtOnceAndNoRelease,
     /// Its make makes nothing, and its own act says so later (`identity.provider.make_told`).
     NothingAndTellsSo,
+    /// Its make's answer is lost, and its own act says later that the address was made.
+    LaterAndTellsSo,
 }
 
-/// The provider's own job, armed for one make that made nothing: it tells the identity pack.
+/// The provider's own job, armed for one make whose answer nobody got: it tells the identity pack what became of it.
 const TELL: Name = Name::new("mailboxes.tell");
 /// After how long the provider knows that its make made nothing.
 pub const TELLS_AFTER_MS: u64 = 5_000;
@@ -120,7 +122,8 @@ impl CompiledBody for Provider {
         // Its own job: the make under this key made nothing, and it tells the identity pack so.
         if name == &TELL {
             let key = Id::from_stored(&core_pack_api::armed_about(input)?.key).ok_or_else(unreadable)?;
-            let told = MakeTold { key, made: false, reason: "unavailable".into() };
+            let made = self.1 == Provides::LaterAndTellsSo;
+            let told = MakeTold { key, made, reason: if made { String::new() } else { "unavailable".into() } };
             // As a provider's outcome entry does it: a fill of the identity pack's own operation, inside its own act.
             let to = PortCall::new(port::PROVIDER, port::MAKE_TOLD).filled_by(pack_channel_identity::PACK);
             return match core.call_port(&to, &postcard::to_allocvec(&told).expect("plain data"), None) {
@@ -143,7 +146,7 @@ impl CompiledBody for Provider {
                 match self.1 {
                     Provides::AtOnce | Provides::AtOnceAndRotates | Provides::AtOnceAndNoRelease => out(&Provisioned::Held { login: Some(login), reference }, batch),
                     Provides::WithNoAnswer => out(&Provisioned::Unknown { reference }, batch),
-                    Provides::NothingAndTellsSo => Ok(Answer { output: postcard::to_allocvec(&Provisioned::Unknown { reference }).expect("plain data"), batch, ..Answer::default() }.arming(TELL, made_key(asked.key), Moment(cx.at.0 + TELLS_AFTER_MS))),
+                    Provides::NothingAndTellsSo | Provides::LaterAndTellsSo => Ok(Answer { output: postcard::to_allocvec(&Provisioned::Unknown { reference }).expect("plain data"), batch, ..Answer::default() }.arming(TELL, made_key(asked.key), Moment(cx.at.0 + TELLS_AFTER_MS))),
                 }
             }
             "mailboxes.prove" => {
