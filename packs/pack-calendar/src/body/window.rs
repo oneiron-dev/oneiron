@@ -181,36 +181,50 @@ pub(crate) fn occurrences_in(call: &Call, query: OccurrencesQuery) -> Result<Ans
     done(&Occurrences { zone: query.zone.clone(), items, next }, Batch::new())
 }
 
+/// The event as each revision of it that waits for the review would set it. An absence that waits says no time: it
+/// holds none, and like every waiting revision it frees none.
+fn held_of(call: &Call, event: &EventState) -> Vec<EventState> {
+    let waiting = call.view.scan(&crate::kinds::SOURCE_TEXT, &event.id.0.to_stored()).into_iter().filter(|(key, row)| key.ends_with(super::import::WAITING) && row.place.is_inside(&call.cx.place));
+    waiting.filter_map(|(_, row)| row.read_in_form::<crate::forms::SourceTextRow>().ok()).filter(|row| !row.text.is_empty()).map(|row| event.as_waiting(&row.claims, (row.start_utc, row.end_utc))).collect()
+}
+
 /// `calendar.busy`: merged spans, no id and no title.
 pub(crate) fn busy_in(call: &Call, query: BusyQuery) -> Result<Answer, Refusal> {
     let zone = AnswerZone::new(&query.zone)?;
     let (slices, mut next) = page(query.from_utc, query.to_utc, query.cursor.as_deref())?;
     let selectors = super::event::systems_of(call, &query.accounts)?.into_iter().map(|system| CalendarSel { system: Some(system) }).collect::<Vec<_>>();
-    // The calendars the caller named, before any expansion and before any ceiling: a calendar that was not asked
-    // for never refuses the answer.
-    let all = rows(call).into_iter().filter(|(_, row)| crate::busy::matches_selectors(row.facts.systems(), &selectors));
+    // Old `freebusy.rs`: "a held claim may keep a slot busy and never frees one". Every event is read as written
+    // and as each revision that waits would set it, and a slot either read finds busy is busy.
+    let events = load_all(call);
+    let waiting: Vec<EventState> = events.iter().flat_map(|event| held_of(call, event)).collect();
     // Every interval is cut to the page being answered, so a resumed page repeats nothing of the page before.
     let (page_start, mut page_end) = (slices.first().map_or(query.from_utc, |slice| slice.start), slices.last().map_or(query.to_utc, |slice| slice.end));
     let mut civil: Vec<BusyInterval> = Vec::new();
-    let mut written = Vec::new();
-    for (event, row) in all {
-        match civil_in_zone(&event, &query.zone) {
-            // A lone event in civil time is busy where it falls in the caller's zone.
-            Some(span) if row.facts.blocks_time() && !row.facts.is_cancelled() => {
-                let (first, last) = (span.start.max(page_start), span.end.min(page_end));
-                if first <= last {
-                    civil.push(BusyInterval { start_utc: first, end_utc: last + 1, source: row.id });
+    let (mut written, mut held) = (Vec::new(), Vec::new());
+    for (lane, is_held) in [(&events, false), (&waiting, true)] {
+        for event in lane {
+            // The calendars the caller named, before any expansion and before any ceiling: a calendar that was
+            // not asked for never refuses the answer.
+            let Some(row) = event.row().filter(|row| crate::busy::matches_selectors(row.facts.systems(), &selectors)) else { continue };
+            match civil_in_zone(event, &query.zone) {
+                // A lone event in civil time is busy where it falls in the caller's zone.
+                Some(span) if row.facts.blocks_time() && !row.facts.is_cancelled() => {
+                    let (first, last) = (span.start.max(page_start), span.end.min(page_end));
+                    if first <= last {
+                        civil.push(BusyInterval { start_utc: first, end_utc: last + 1, source: row.id });
+                    }
                 }
+                Some(_) => {}
+                None if is_held => held.push(row),
+                None => written.push(row),
             }
-            Some(_) => {}
-            None => written.push(row),
         }
     }
-    let busy_rows = BusyRows { written, ..BusyRows::default() };
+    let busy_rows = BusyRows { written, held, ..BusyRows::default() };
     let mut cursors = [SeriesCursors::default(), SeriesCursors::default()];
     let mut intervals = civil;
     for slice in &slices {
-        let (slice, cut) = within_budget(busy_rows.written.iter().filter(|row| row.facts.blocks_time() && !row.facts.is_cancelled()), *slice, (query.from_utc, query.to_utc))?;
+        let (slice, cut) = within_budget(busy_rows.written.iter().chain(&busy_rows.held).filter(|row| row.facts.blocks_time() && !row.facts.is_cancelled()), *slice, (query.from_utc, query.to_utc))?;
         intervals.extend(busy_union(&busy_rows, &selectors, slice, None, &mut cursors).map_err(bad_value)?);
         // A series ended its budget inside this slice: the page ends there, and its cursor names the next instant.
         if cut.is_some() {

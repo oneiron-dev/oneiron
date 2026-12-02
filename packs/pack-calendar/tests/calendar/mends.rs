@@ -453,3 +453,23 @@ fn a_pull_asks_the_connector_for_its_own_calendar_and_lands_nothing_of_another()
     assert_eq!((pulled.listed, pulled.import.landed), (0, 0), "{pulled:?}");
     assert_eq!(stored_events(&mut vault), 0);
 }
+
+/// The reading's line 24 (old `calendar/freebusy.rs`: "a held claim may keep a slot busy and never frees one"): a
+/// revision that waits for the review keeps its time busy, and frees none of the time the admitted revision blocks.
+#[test]
+fn a_revision_that_waits_keeps_its_time_busy_and_frees_none_of_the_admitted_time() {
+    let mut vault = opened();
+    let spans = |vault: &mut proofs_host::Vault| -> Vec<(u64, u64)> { busy(vault, BERLIN).spans.iter().map(|span| (span.start.utc, span.end.utc)).collect() };
+    // 4 March 10:00 to 11:00 in Berlin, and 12 March 09:00 to 17:00 UTC: both wait, both keep their time.
+    let (review, offsite) = ((1_772_614_800, 1_772_618_399), (1_773_306_000, 1_773_334_799));
+    import(&mut vault, team_file(0, "quarterly review"), false);
+    assert_eq!(spans(&mut vault), vec![review, offsite], "what waits for the review keeps its time busy");
+    settle(&mut vault, true);
+    assert_eq!(spans(&mut vault), vec![review, offsite]);
+    // A newer revision that says the review cancelled waits: the admitted hour stays busy until it is accepted.
+    let cancelled = String::from_utf8(team_file(1, "quarterly review")).expect("text").replacen("SUMMARY:quarterly review", "STATUS:CANCELLED\r\nSUMMARY:quarterly review", 1).into_bytes();
+    import(&mut vault, cancelled, false);
+    assert_eq!(spans(&mut vault), vec![review, offsite], "a cancel that waits frees no time");
+    settle(&mut vault, true);
+    assert_eq!(spans(&mut vault), vec![offsite], "accepted, the cancel frees the hour");
+}

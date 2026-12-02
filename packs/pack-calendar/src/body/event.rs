@@ -114,6 +114,19 @@ impl EventState {
         self.believed().any(|fact| matches!(fact, Fact::SeriesMaster(_)))
     }
 
+    /// The event as a revision that waits would set it: the claims that revision `stated` and that still wait stand
+    /// in place of the believed facts a revision says whole and of the believed status, with its span; the other
+    /// believed facts stay. The reads never answer it as the event: busy asks it what time a waiting revision holds.
+    pub(crate) fn as_waiting(&self, stated: &[ClaimId], span: (u64, u64)) -> EventState {
+        let mut held = self.clone();
+        let waits = |claim: &ClaimSeen| claim.proposed && stated.contains(&claim.id);
+        held.claims.retain(|claim| waits(claim) || (claim.believed && !SAID_WHOLE.contains(&claim.fact.predicate()) && !matches!(claim.fact, Fact::Status(_))));
+        held.claims.iter_mut().for_each(|claim| claim.believed = true);
+        held.body.fields.insert(FIELD_START.to_owned(), span.0.to_string());
+        held.body.fields.insert(FIELD_END.to_owned(), span.1.to_string());
+        held
+    }
+
     /// The row the window reads take: the believed facts reduced as the old read lane reduced them. `None` for
     /// an event none of whose facts is believed (a proposed import): no window holds it.
     pub fn row(&self) -> Option<CalendarEventRow> {
