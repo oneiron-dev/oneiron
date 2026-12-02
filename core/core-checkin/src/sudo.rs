@@ -1,0 +1,87 @@
+//! The sudo mode of card T23 (the owner's ruling T23-FIRST-KEY, 2 Dec 2026): on a vault we host, an Owner who has
+//! no key of their own and no second factor proves a risky change by a FRESH LOGIN (the password typed again, or
+//! the outside provider's login done again). The fresh login opens a sudo mode: while it lasts, every risky change
+//! of that person goes through without another login. A key of the person's own (a passkey is one) opens the same
+//! mode. It lapses after its length WITHOUT USE, the Setting `checkin.sudo_idle_ms` (default two hours). No wait
+//! stands before a change.
+//!
+//! What Check-in keeps: one row per person, with the proof that opened it and its last use; the moves that open it
+//! and use it, each answering with a `Batch` that only the Gate applies. What it does NOT do: it proves no login
+//! (the machine that signs people in attests the fresh login, the person's device signs with their key), it
+//! prompts nobody (the prompt to log in again, and to make a passkey, is a surface's), and it widens no power: a
+//! mode in force only stands in for the login a risky change asks of a person proved by a sign-in alone; who may
+//! change the key at all is still Grant's and Setting's judgement.
+
+use crate::act::ProofKind;
+use crate::words;
+use core_base::register::{Name, Refusal};
+use core_people::PersonId;
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Batch, Draft, Expected, RowKey, View};
+use serde::{Deserialize, Serialize};
+
+/// The sudo modes, one row per person, keyed by the person's id. It stays on the machine that judged the proof.
+pub const TABLE_SUDO: Name = Name::new("checkin.sudo");
+pub const KIND_SUDO: Name = Name::new("checkin.sudo");
+
+/// One person's sudo mode.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SudoRow {
+    pub person: PersonId,
+    /// The proof that opened it: [`ProofKind::FreshLogin`] or [`ProofKind::HolderKey`].
+    pub opened_by: ProofKind,
+    pub opened_at: Moment,
+    /// The last risky change made under it; the mode lapses `checkin.sudo_idle_ms` after this moment.
+    pub last_use: Moment,
+}
+
+pub fn sudo_key(person: PersonId) -> RowKey {
+    RowKey::by_id(TABLE_SUDO, person.0)
+}
+
+/// The person's sudo row as stored, in force or not; `None` when there is none or it cannot be read.
+pub fn read_sudo(view: &dyn View, person: PersonId) -> Option<SudoRow> {
+    view.get(&sudo_key(person))?.read::<SudoRow>()
+}
+
+/// The person's sudo mode when it is in force at `now`: its last use is less than `idle_ms` ago.
+pub fn sudo_in_force(view: &dyn View, person: PersonId, now: Moment, idle_ms: u64) -> Option<SudoRow> {
+    read_sudo(view, person).filter(|row| now.0.saturating_sub(row.last_use.0) < idle_ms)
+}
+
+/// Opens the person's sudo mode, or opens it again, on a proof that opens one: a fresh login or a key of their
+/// own. Any other proof is refused with [`words::NOT_A_SUDO_PROOF`]. The caller (the Gate) has judged the proof.
+pub fn open_sudo(view: &dyn View, person: PersonId, by: ProofKind, at: Moment, place: Place) -> Result<Batch, Refusal> {
+    if !matches!(by, ProofKind::FreshLogin | ProofKind::HolderKey) {
+        return Err(Refusal::new(words::NOT_A_SUDO_PROOF, "a sudo mode is opened by a fresh login or by a key of the person's own (a passkey is one)"));
+    }
+    Ok(write(view, &SudoRow { person, opened_by: by, opened_at: at, last_use: at }, place))
+}
+
+/// One risky change made under the person's mode: its last use moves to `now`. Refused with
+/// [`words::SUDO_LAPSED`] when no mode is in force; the refusal names what opens one and the Setting of its length.
+pub fn use_sudo(view: &dyn View, person: PersonId, now: Moment, idle_ms: u64, place: Place) -> Result<Batch, Refusal> {
+    let Some(row) = sudo_in_force(view, person, now, idle_ms) else {
+        return Err(Refusal::new(
+            words::SUDO_LAPSED,
+            "no sudo mode is in force: a fresh login (the password again, or the outside provider's login again) or a key of the person's own opens one; its length without use is the Setting checkin.sudo_idle_ms",
+        ));
+    };
+    Ok(write(view, &SudoRow { last_use: now, ..row }, place))
+}
+
+/// CK23 for the mode: the erased person's row is deleted.
+pub(crate) fn erase_person_sudo(view: &dyn View, person: PersonId) -> Batch {
+    let key = sudo_key(person);
+    match view.get(&key) {
+        Some(_) => Batch::new().delete(key),
+        None => Batch::new(),
+    }
+}
+
+/// The one place a sudo row is written, expecting it as it is read now.
+fn write(view: &dyn View, row: &SudoRow, place: Place) -> Batch {
+    let key = sudo_key(row.person);
+    let expected = view.get(&key).map_or(Expected::Absent, |found| Expected::Version(found.version()));
+    Batch::new().expect(key.clone(), expected).put(Draft::of(key, KIND_SUDO, place, row))
+}

@@ -174,6 +174,9 @@ pub enum ProofKind {
     DelayWindow,
     /// M: the decision model's check. It routes an ask and is never proof of someone's right.
     ModelJudgement,
+    /// A fresh login (card T23-FIRST-KEY): the password typed again, or the outside provider's login done again,
+    /// as the machine that signs people in attests it. It opens a sudo mode ([`crate::sudo`]); it answers no ask.
+    FreshLogin,
 }
 
 /// How the decision model's check is used for a class (the page's column M).

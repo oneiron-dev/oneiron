@@ -31,6 +31,7 @@ pub mod mode;
 pub mod port;
 pub mod room_add;
 pub mod silence;
+pub mod sudo;
 
 #[cfg(test)]
 mod tests;
@@ -56,6 +57,7 @@ pub use ladder::{
 };
 pub use room_add::{RoomAdd, closed_room_ask, room_add_reaches};
 pub use silence::{AskKind, AtTop, End, SilenceEnd, WhyNoEnd, end_of_silence, kind_of};
+pub use sudo::{KIND_SUDO, SudoRow, TABLE_SUDO, open_sudo, read_sudo, sudo_in_force, sudo_key, use_sudo};
 pub use mode::{
     Author, ChangeVerdict, Changer, KIND_MODE_ROW, Mode, ModeInForce, ModeRow, ModeRowId, ModeRows, RoleDefaults,
     RowChange, Start, Subject, TABLE_MODE_ROW, Whom, judge_row_change, mode_in_force, mode_in_force_under_standing_grant, mode_row_id, mode_row_key,
@@ -124,6 +126,10 @@ pub mod words {
     pub const WITHDRAWN_PACK_OFF: Name = Name::new("checkin.withdrawn.pack_off");
     /// The Gate dropped the held act while its ask still waited (gate-g6-12).
     pub const WITHDRAWN_HELD_ACT_DROPPED: Name = Name::new("checkin.withdrawn.held_act_dropped");
+    /// Card T23-FIRST-KEY: no sudo mode is in force; a fresh login or a key of the person's own opens one.
+    pub const SUDO_LAPSED: Name = Name::new("checkin.sudo_lapsed");
+    /// Card T23-FIRST-KEY: a sudo mode is opened by a fresh login or a key of the person's own, by no other proof.
+    pub const NOT_A_SUDO_PROOF: Name = Name::new("checkin.not_a_sudo_proof");
 }
 
 /// Every word of [`words`], for the build's check that no word is declared twice.
@@ -136,7 +142,7 @@ pub fn words() -> Vec<Name> {
         NOTHING_TO_WITHDRAW, NOT_A_GO, ALREADY_SPENT, NO_WINDOW, NOT_AN_OWNER, FLOOR_NOT_LOOSENED, NEVER_THE_VAULT,
         WIDENING_NEVER_LOOSENED, OWNER_ONLY, NOT_A_POLICY_HOLDER, NOT_YOUR_ROW, NOT_THE_SAME_ROW, STOP_ASKING_BY_ANSWER,
         LOOSENING_OWN_ROW, AGENT_LOOSENING_ASKS, LET_GO, REPLACED, WITHDRAWN_RUN_CANCELLED, WITHDRAWN_FORK_ENDED,
-        WITHDRAWN_PACK_OFF, WITHDRAWN_HELD_ACT_DROPPED, PAYER_PERMITS_ON_THE_LINE,
+        WITHDRAWN_PACK_OFF, WITHDRAWN_HELD_ACT_DROPPED, PAYER_PERMITS_ON_THE_LINE, SUDO_LAPSED, NOT_A_SUDO_PROOF,
     ]
 }
 
@@ -174,7 +180,9 @@ pub fn kinds() -> Vec<KindDecl> {
         .stays_on_one_machine("CK-11: an ask is decided on the one machine that holds its held act");
     let answer_given = KindDecl::new(KIND_ANSWER_GIVEN, TABLE_ANSWER_GIVEN, Shape::Table);
     let mode_row = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_MODE_ROW, TABLE_MODE_ROW, Shape::Table) };
-    vec![ask, answer_given, mode_row]
+    let sudo = KindDecl::new(KIND_SUDO, TABLE_SUDO, Shape::Table)
+        .stays_on_one_machine("card T23-FIRST-KEY: a sudo mode stands for a login this machine judged; on another machine it proves nothing");
+    vec![ask, answer_given, mode_row, sudo]
 }
 
 /// The Setting keys Check-in reads, handed in by the Gate as values in force.
@@ -195,6 +203,8 @@ pub mod keys {
     pub const AGENT_RUNG_WAIT_MS: Name = Name::new("checkin.agent_rung_wait_ms");
     /// How many distinct live holders make a quorum (the act table's Q); 0 or 1: no quorum wanted.
     pub const QUORUM_HOLDERS: Name = Name::new("checkin.quorum_holders");
+    /// The length of a sudo mode without use, in milliseconds (card T23-FIRST-KEY): two hours by default.
+    pub const SUDO_IDLE_MS: Name = Name::new("checkin.sudo_idle_ms");
 }
 
 /// The day's length, the Schedule's (`core_decls::schedule::DAY_MS`), as the signed milliseconds of a key's value.
@@ -238,6 +248,9 @@ pub fn setting_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::AGENT_RUNG_WAIT_MS, Value::Int(DAY_MS), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at),
         // TRIAL[checkin-12]: the act table marks Q "yes" or "optional" and gives no number and no rule for when a quorum is wanted; built: a key whose default 0 wants none, and whose unreadable value is never met (it holds).
         KeyDecl::new(keys::QUORUM_HOLDERS, Value::Int(0), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at),
+        // Card T23-FIRST-KEY: the shorter mode is the stricter, and 0 asks a fresh login for every risky change. Risky:
+        // a longer mode loosens what stands before a risky change.
+        KeyDecl::new(keys::SUDO_IDLE_MS, Value::Int(2 * 3_600_000), Value::Int(0), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault]).risky(),
     ];
     // Card T10: each guard is a risky Setting, on by default.
     let switches = GuardedEffect::ALL.into_iter().filter_map(GuardedEffect::switch_key);
