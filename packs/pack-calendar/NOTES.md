@@ -35,8 +35,9 @@ is the line of the second reading):
 - 38: the two keys of the cadence are declared at the vault AND at a row of `calendar.account` (kept on the machine
   where they are set); the next pull is armed by the value at the account's own row where one is set.
 - 39: an attach of a live account exactly as it is attached writes nothing and keeps its cursor and its armed pull.
-- 42, two of its doors: `calendar.account.pause` (a state of the row; the attach of the same account takes it up
-  again) and `calendar.titles` (the occurrences of a window with their titles and times, nothing else of an event).
+- 42, three of its doors: `calendar.account.pause` (a state of the row; the attach of the same account takes it up
+  again), `calendar.titles` (the occurrences of a window with their titles and times, nothing else of an event) and
+  `calendar.passport.read` (how each system knows one event, and nothing else of it).
 - 37: after the refused attaches no stored row of the pack's, of Memory's or of the Gate's holds the refused link,
   token or password (a scan of every stored row).
 - LOW 43, 44 (the two tests compare bodies and versions), 45 (the core's hex functions), 46, 48, 49 (a page's
@@ -93,8 +94,8 @@ NOT DONE in this run, each with its reason:
 - 31: an account's pull is armed on the machine that attaches it; the core fires an armed job where its due row is.
 - 33 (CAL-N1), 34 (the push), 35 (the invitation), 36 (G36), 40 (C-9): by their ids.
 - 41: no sealed level is offered (it needs a field of the put's input form, which callers hold a copy of).
-- 42, the rest: `calendar.search`, `calendar.passport.read` (`calendar.read` gives the passports),
-  `calendar.import.revert`.
+- 42, the rest: `calendar.search` (the core's plain search takes a limit and no place to go on from, so "the next
+  page is asked for" has no means yet) and `calendar.import.revert`.
 - 47: `disclosure_rung.rs`, `occurrences::civil_occurrences_named` and the invitation's classifier are ported and
   have no caller in the body.
 - CAL-N2, tried again after the merge: one joined move over an event that stands is still refused
@@ -266,8 +267,8 @@ Rules NOT carried, each with its reason:
   and its key are NOT declared, since no code ends in them.
 - The port's members `discover`, `put`, `remove`, `look_up` are declared with their forms (a connector's builder
   reads them) and no verb of this build calls them.
-- `calendar.search`, `calendar.passport.read`, `calendar.import.revert`: not built. `calendar.read` gives an event's
-  passports. (`calendar.titles` and `calendar.account.pause` are built since mend run 4.)
+- `calendar.search`, `calendar.import.revert`: not built. (`calendar.titles`, `calendar.passport.read` and
+  `calendar.account.pause` are built since mend run 4.)
 - The Setting `calendar.first_import.review` (risky) is not declared: the review cannot be switched off, because
   every claim an import states is held by Memory (CAL-N1). `calendar.inbound_screen.enabled` and the screen are not
   built. `calendar.search.page_size` and `calendar.invite.requires_agreement` belong to verbs that are not built.
@@ -334,7 +335,7 @@ zone data stays in this pack alone until the contract shows civil time (BOOK-N1)
 
 - Verbs: `calendar.read`, `calendar.occurrences`, `calendar.busy`, `calendar.event.put`, `calendar.event.cancel`,
   `calendar.import`, `calendar.review.list`, `calendar.review.settle`, `calendar.account.attach`,
-  `calendar.account.detach`, `calendar.account.pause`, `calendar.titles`, `calendar.pull`.
+  `calendar.account.detach`, `calendar.account.pause`, `calendar.titles`, `calendar.passport.read`, `calendar.pull`.
   Forms: `forms.rs`, field by field. Every verb acts at the call's place.
 - Named, not declared yet: `calendar.invite.send` (`forms::InviteArgs`, `InviteOutput`).
 - The event: kind `calendar.event` in Memory's entity table. Its id: the entity id of the origin
