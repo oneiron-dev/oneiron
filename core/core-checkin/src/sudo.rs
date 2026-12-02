@@ -53,15 +53,15 @@ pub fn sudo_in_force(row: Option<SudoRow>, now: Moment, idle_ms: u64) -> Option<
 }
 
 /// Opens the person's sudo mode, or opens it again, on a proof that opens one: a fresh login or a key of their
-/// own. Any other proof is refused with [`words::NOT_A_SUDO_PROOF`], and so is a holder key proved below
-/// [`Strength::Key`] (a host's word for it, or a limited key), as an ask's answer refuses it. The caller (the Gate)
-/// has judged the proof and hands in its strength.
+/// own. Any other proof is refused with [`words::NOT_A_SUDO_PROOF`], and so is a holder key proved only by a host's
+/// word ([`Strength::HostWord`]): it is no key of the person's. A passkey ([`Strength::LimitedKey`]) opens the mode, as
+/// the owner's ruling T23-FIRST-KEY says. The caller (the Gate) has judged the proof and hands in its strength.
 pub fn open_sudo(view: &dyn View, person: PersonId, by: ProofKind, strength: Strength, at: Moment, place: Place) -> Result<Batch, Refusal> {
     if !matches!(by, ProofKind::FreshLogin | ProofKind::HolderKey) {
         return Err(Refusal::new(words::NOT_A_SUDO_PROOF, "a sudo mode is opened by a fresh login or by a key of the person's own (a passkey is one)"));
     }
-    if by == ProofKind::HolderKey && strength < Strength::Key {
-        return Err(Refusal::new(words::NOT_A_SUDO_PROOF, "a holder's key opens a sudo mode only as a key bound to the person"));
+    if by == ProofKind::HolderKey && strength == Strength::HostWord {
+        return Err(Refusal::new(words::NOT_A_SUDO_PROOF, "a holder's key proved only by a host's word is no key of the person's"));
     }
     Ok(write(view, &SudoRow { person, opened_by: by, opened_at: at, last_use: at }, place))
 }

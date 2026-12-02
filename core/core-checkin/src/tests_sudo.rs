@@ -48,10 +48,9 @@ fn a_key_of_ones_own_opens_the_same_sudo_mode_and_no_other_proof_opens_one() {
     for by in [ProofKind::ConfirmByHand, ProofKind::Quorum, ProofKind::DelayWindow, ProofKind::ModelJudgement] {
         assert_eq!(word(open_sudo(&v.view(), person("owner2"), by, Strength::Key, Moment(10), owner_place())), words::NOT_A_SUDO_PROOF, "{by:?}");
     }
-    for weak in [Strength::HostWord, Strength::LimitedKey] {
-        let refused = open_sudo(&v.view(), person("owner2"), ProofKind::HolderKey, weak, Moment(10), owner_place());
-        assert_eq!(word(refused), words::NOT_A_SUDO_PROOF, "a holder key proved by {weak:?} is no key bound to the person");
-    }
+    let refused = open_sudo(&v.view(), person("owner2"), ProofKind::HolderKey, Strength::HostWord, Moment(10), owner_place());
+    assert_eq!(word(refused), words::NOT_A_SUDO_PROOF, "a holder key proved only by a host's word is no key of the person's");
+    assert!(open_sudo(&v.view(), person("owner2"), ProofKind::HolderKey, Strength::LimitedKey, Moment(10), owner_place()).is_ok(), "a passkey opens it");
 }
 
 /// The edges of "in force": a last use ahead of the machine's clock is not in force, exactly `idle` after the last
