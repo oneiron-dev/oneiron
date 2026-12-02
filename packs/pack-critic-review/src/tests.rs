@@ -242,3 +242,16 @@ fn an_outcome_without_an_anchor_is_refused_while_the_key_is_on() {
     assert!(check_anchor(None, false, &BOUNDS).is_ok());
     assert!(check_anchor(Some(&Anchor::OwnerVerdict { by: id(9) }), true, &BOUNDS).is_ok());
 }
+
+/// The reading's MED (the triage's readers): a triage is written from the reviewed row AND from every finding it
+/// read, so a reader barred from one served row of one finding is not given that finding's id, verdict and severity
+/// in it, and an erase of one finding takes it. The proof through the host waits for a finding that can be written (G76, G31).
+#[test]
+fn a_triage_is_written_from_the_reviewed_row_and_from_every_finding_it_read() {
+    let subject = RowKey::by_id(core_pack_api::rows::memory::TABLE_RECORD, id(1));
+    let review = id(2);
+    let sources = body::triage_sources(&subject, &review, &[id(3), id(4)]);
+    let finding = |n| body::part_key(crate::kinds::FINDING, &review, &id(n));
+    assert_eq!(sources, vec![subject.clone(), finding(3), finding(4)]);
+    assert_eq!(body::triage_sources(&subject, &review, &[]), vec![subject], "with no finding, the reviewed row alone");
+}

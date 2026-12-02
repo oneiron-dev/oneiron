@@ -4,7 +4,7 @@
 
 use super::{
     CriticBody, OUTCOME_PURPOSE, TRIAGE_PURPOSE, bounds, draft, made_by_act, memory_row_at_hand, needs_anchor, output, own_id, part_key, parts_of,
-    review_at, reviews_of, setting_int, writer,
+    review_at, reviews_of, setting_int, triage_sources, writer,
 };
 use crate::declaration::EXPLORE_PER_MILLE;
 use crate::forms::{
@@ -68,9 +68,11 @@ impl CriticBody {
             weights: used,
             work_type,
         };
-        // Its source is the reviewed row, as for every row of a review (a derived row names rows of Memory's only).
+        // Written from the reviewed row and from every finding it read (standing rows of the pack's own table).
+        let read: Vec<Id> = findings.iter().map(|(finding, _)| *finding).collect();
+        let sources = triage_sources(&review.subject, &args.review, &read);
         let row = draft(part_key(kinds::TRIAGE, &args.review, &triage_id), kinds::TRIAGE, review_row.place, &body)?;
-        let batch = core.memory().put_table_row(view, self.kind(&kinds::TRIAGE), &writer(cx, core), row, &[review.subject.clone()])?;
+        let batch = core.memory().put_table_row_in_batch(view, self.kind(&kinds::TRIAGE), &writer(cx, core), row, &sources, &Batch::new())?;
         let out = Triaged { triage: triage_id, verdict: body.verdict, findings: findings.len() as u32, joined: body.joined.len() as u32 };
         Ok(Answer { output: output(&out), batch, ..Answer::default() }.ending_in(receipts::TRIAGED))
     }
