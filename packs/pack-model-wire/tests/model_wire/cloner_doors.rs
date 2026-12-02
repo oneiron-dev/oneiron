@@ -222,7 +222,13 @@ fn the_offering_packs_drop_deletes_the_voice_at_the_provider_once_and_removes_no
     let entry = declared.verbs.iter().find(|verb| verb.name == delete_entry).expect("the delete entry");
     assert_eq!(entry.access, core_pack_api::Access::Write { class: Name::new("checkin.class.delete_items"), undo: core_pack_api::Undo::OneWay });
     let verbs_seen: Vec<String> = std::iter::once(&receipt).chain(&ticked).map(|receipt| receipt.verb.as_str().to_string()).collect();
-    assert!(verbs_seen.contains(&delete_entry.as_str().to_string()), "a receipt of the drop or its ticks names the delete entry: {verbs_seen:?}");
+    let of_delete: Vec<_> = std::iter::once(&receipt).chain(&ticked).filter(|receipt| receipt.verb == delete_entry).collect();
+    assert!(!of_delete.is_empty(), "a receipt of the drop or its ticks names the delete entry: {verbs_seen:?}");
+    // Under the delete entry the core keeps only its own record of the request (`gate.*`, `run.*`): no row of a
+    // pack's table, the offerer's or this wire's, changes.
+    let packs = [pack_agent_voices::PACK, Wire::SpeechHosted.pack()];
+    let of_packs: Vec<_> = of_delete.iter().flat_map(|receipt| &receipt.changed).filter(|key| packs.iter().any(|pack| key.table.is_under(pack))).collect();
+    assert!(of_packs.is_empty(), "the delete entry changed no row of a pack: {of_packs:?}");
     // The rows: the pointer is the one that went; every row stored before the drop but the pointer stands, unchanged.
     let after = vault.stored_rows();
     let gone: Vec<_> = before.iter().filter(|(key, _)| !after.iter().any(|(kept, _)| kept == key)).map(|(key, _)| key.clone()).collect();

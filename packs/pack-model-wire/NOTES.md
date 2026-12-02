@@ -1,4 +1,4 @@
-# pack-model-wire: notes after the short run that takes the cloner's route (agent-voices' MW-4 and MW-17)
+# pack-model-wire: notes after the mend run of the cloner (the second reading of the cloner's short run)
 
 The three numbers, on the builders' machine while other builds ran (load 21 to 24): `cargo check` after a one-line
 edit 0.5 s; `cargo test` 4.0 s after an edit and 2.5 s warm (118 tests: 105 in the crate, 13 through the
@@ -41,19 +41,34 @@ codec modules of two other builders were three branches; this run merged them an
   MW-17): each is handed the caller's request and nothing of the caller's pack. The provider's codec, the host, the
   base path and the login's handle are the request's `route`; nothing the route gives is looked up, and the login is
   named by its handle only (the broker places the value). A route with a codec that clones no voice is refused
-  `not_carried`; one with no host, a host no row of the wire's table covers, or no login is refused `route_refused`,
-  and nothing is sent.
+  `not_carried`; one with no host, a host no row of the wire's table covers, or no login is refused
+  `clone_route_refused` (not the failure class `route_refused` that `serve` hands on), and nothing is sent. Every
+  call to Cartesia, the make, the look and the delete, names `cartesia-version` (old `design/cartesia.rs` lines 3-4).
   - `clone_make` (write, `checkin.class.outbound_send`, undo one-way): ONE multipart request that makes the voice,
     its `description` the make's act id (`made by act <hex>`). The send is journalled and leaves at the commit: the
     entry answers `Making` with no id. An answer inside the act (a later core) is read as before: the id and the
     provider's own state; a status of no success is `provider_refused`.
-  - `clone_look` (read): ONE read of the account's voices (`GET /v1/voices`, Cartesia `GET /voices`), the voice
-    found by the make's act id in its description: `Made` with its id and state (ElevenLabs: verified there, or
-    awaiting its verification). No match, or an answer that does not read, is `CannotTell`: neither vendor documents
+  - `clone_look` (read): the account's OWN voices (ElevenLabs `GET /v1/voices`, one list; Cartesia
+    `GET /voices?is_owner=true&limit=100`, then `starting_after=<the last id>` while the page says `has_more`, up to
+    the Setting `wire_speech_hosted.clone_look_pages_max`, 10 pages), the voice found by the make's act id in its
+    description: `Made` with its id and state (ElevenLabs: verified there, or awaiting its verification). No match on
+    the pages read, a page past the bound, or an answer that does not read, is `CannotTell`: neither vendor documents
     a list as proof that a voice is not there, so this entry never answers `NotThere`.
-  - `clone_delete` (write, `checkin.class.delete_items`, undo one-way): ONE `DELETE` of the voice. `deleted` is true
-    only when the provider answered success inside the act; a delete journalled to leave at the commit answers false
-    (not deleted yet: MW-1), and a 404 answers false.
+  - `clone_delete` (write, `checkin.class.delete_items`, undo one-way, declares `Loss::DataWithNoCopy`): ONE
+    `DELETE` of the voice. `deleted` is true only when the provider answered success inside the act. `deleted: false`
+    means NOT KNOWN YET, never "the provider did not delete": a delete journalled to leave at the commit (MW-1), or a
+    404. The offerer's own operation `agentvoice.cloner.told` (agent-voices-4, not on the landed pack) will carry the
+    end; `// NAMES[agent-voices]` marks the place in `body.rs`.
+  - A STUCK STATE, not a LOW line: a make the provider refuses after the commit leaves the offerer's pointer `Making`
+    with no id. The look never finds it (no voice carries its act id), the offerer's drop refuses a pointer with no id,
+    and its make refuses `target_exists`: nobody can clear it until the offerer's `agentvoice.cloner.told` stands and
+    this wire's outcome entry tells the make's end (not built in this run, by the lead's order).
+    `// NAMES[agent-voices]` marks the place in `body.rs`.
+  - What the Gate asks of `clone_delete` under the shipped defaults: its judgement of a call reads the declared
+    losses only for a secret leaving (`core-gate-read/src/judge.rs` line 128) and money leaving
+    (`core-pack-api/src/declaration.rs` line 347); `DataWithNoCopy` is read when a pack is upgraded
+    (`core-pack/src/catalogue.rs` lines 388-401: a version that adds or drops a verb's loss is a changed loss). At a
+    call, the entry is judged by its class `checkin.class.delete_items`; the door as the Owner passes with no ask.
 
 ## The gate (brief section 6), sentence by sentence
 
@@ -68,7 +83,7 @@ codec modules of two other builders were three branches; this run merged them an
 | 5 | a provider row with a host of the owner's own is served with no declaration changed | NOT PASSED | G17, G19, MW-1. The test of an unlisted host proves the opposite of the sentence on purpose: today such a host is no route |
 | 6 | the chain row survives a close and reopen; a forgotten id costs one full input; the row goes with the run | NOT PASSED | no run id in the port's request (the offering pack waits for the core's G83), G25, MW-1 |
 | 7 | a second run does not read the chain row of the first | NOT PASSED | the same: no run id |
-| 8 | a DELETE of a voice is admitted only as its own destructive act and removes no row | PASSED | `the_offering_packs_drop_deletes_the_voice_at_the_provider_once` (the real `agent-voices` drop reaches the delete entry: ONE `DELETE` at the provider's stand-in after the commit; the entry writes no row, the pointer is the offering pack's and goes with its drop); the act's class: `the_cloners_entries_declare_the_class_and_undo_the_offerers_page_states` (`checkin.class.delete_items`, one-way); the only entry that reaches the delete operation and the table's destructive rows: `the_hosted_speech_wire_alone_declares_the_cloner_and_only_its_delete_entry_names_the_delete_operation` |
+| 8 | a DELETE of a voice is admitted only as its own destructive act and removes no row | PART | `the_offering_packs_drop_deletes_the_voice_at_the_provider_once_and_removes_no_other_row`, through the base host with the real `agent-voices`: ONE `DELETE` at the stand-in after the commit; a receipt of the drop's ticks names the verb `wire_speech_hosted.clone_delete`, and under it no row of either pack's tables changes (only the core's `gate.*` and `run.*` record of the request); a scan of every stored row before and after the drop: the pointer is the ONE row that went, every other row stands byte for byte, the designed clips among them; the drop answers `deleted: Some(false)`, "not known yet". Also `cartesias_make_look_and_drop_name_its_version_and_the_look_settles_the_voice_still_making` (the same drop at Cartesia). WHAT LACKS: the CLASS is not witnessed through the base host: a receipt carries the verb and no class; the class is read from the declaration (`the_cloners_entries_declare_the_class_and_undo_the_offerers_page_states`: `checkin.class.delete_items`, one-way, `DataWithNoCopy`; `the_hosted_speech_wire_alone_declares_the_cloner_and_only_its_delete_entry_names_the_delete_operation`) |
 | 9 | an erase of the rows a call was served from finds none of their content in this pack's table | NOT PASSED | the chain row is not written (no run id): a scan would prove nothing |
 
 Also proved through the base host and the real Gate, with the REAL offering pack `agent-voices` (landed) and a
@@ -87,8 +102,23 @@ stand-in only for the outside provider (`tests/model_wire/cloner_doors.rs`):
 The provider's stand-in answers as ElevenLabs does: the make's answer `{voice_id, requires_verification}` and a
 voice's `voice_verification` are the shapes old `crates/oneiron-speech/src/design/elevenlabs.rs` reads; the list
 `{voices: [...]}` with each voice's `description`, the clone form's `description` field and the delete's `{status}`
-are ElevenLabs' own API reference (Voices: list, add, delete). Cartesia's list (`data`, or a bare list in its older
-versions) and its clone form's `description` are Cartesia's own API reference; no door test sends to it.
+are ElevenLabs' own API reference (Voices: list, add, delete).
+
+### The Cartesia stand-in (`cartesia()` in `tests/model_wire/cloner_doors.rs`), shape by shape
+
+- Every call names `cartesia-version`, refused 400 without it: old `crates/oneiron-speech/src/design/cartesia.rs`
+  lines 3-4 ("Every call names CARTESIA_VERSION"). The 400 and its body: NOT READ (Cartesia's page not opened here).
+- `POST /voices/clone`, a multipart form of `name`, `language` and one `clip`: old `design/cartesia.rs` lines 14-37.
+  Its `description` field: from Cartesia's API reference as the run before cited it, NOT READ by this run.
+- The make's answer `{id, ...}`: old `design/cartesia.rs` lines 40-45 (`voice_id(body, "id")`). The other fields
+  (`name`, `language`): NOT READ.
+- `GET /voices` with `is_owner`, `limit`, `starting_after`, its answer `{data: [...], has_more}`, each voice's `id`,
+  `description`, `is_owner`, and the first page of others' voices when `is_owner` is not asked (ten by default): the
+  old code has no list of Cartesia's; NOT READ (Cartesia's API reference, Voices: list, as this run knows it,
+  not opened here).
+- `DELETE /voices/<id>`: old `design/cartesia.rs` lines 1-2 and 48-53. Its answer 204 with no body: NOT READ.
+- The login in `x-api-key`: NOT READ (the old wire's key style is the provider client's; this door only shows the
+  broker places the kept login in the header it was kept for).
 
 Also proved through the base host and the real Gate:
 - `every_wire_with_a_filled_codec_builds_a_request_its_own_table_covers_and_meets_the_refusal_of_mw_1`: twelve
@@ -111,6 +141,28 @@ Also proved through the base host and the real Gate:
 The stand-in service answers a chat completion in the shape of the old
 `crates/oneiron-llm/src/openai_compat/tests.rs`; no test reaches a request that leaves yet (MW-1). The stand-in caller
 (`tests/model_wire/caller.rs`) offers `model.slot` with the names file's forms: the model pack has not landed.
+
+## The second reading of the cloner's short run: what the mend run of the cloner did
+
+- HIGH, the Cartesia version on the look and the delete: MENDED. `speech_hosted::look_request` and
+  `delete_request` carry `version_headers` as the make does; doors red before: the unit door
+  `cartesias_look_and_delete_name_its_version_and_the_look_follows_the_own_voices_pages` and the base-host door
+  `cartesias_make_look_and_drop_name_its_version_and_the_look_settles_the_voice_still_making`. The twin: no other
+  request of the old wires sent a header the frame lacks (the other old headers are logins the broker places, and
+  the old budget lease; Messages already names `anthropic-version`).
+- HIGH, gate 8 reported PASSED on one DELETE: the door now reads receipts and rows (the table); gate 8 is PART.
+- MED, one unfiltered page: MENDED (own voices, 100 to a page, `has_more` followed up to the key; past it
+  `CannotTell`): `a_look_past_its_bound_of_pages_cannot_tell`.
+- MED, `clone_delete` declares no loss: MENDED, asserted in
+  `the_cloners_entries_declare_the_class_and_undo_the_offerers_page_states`; what the Gate asks of it: above.
+- MED, `deleted: false` and MED, a refused make stuck `Making`: both WAIT FOR THE OFFERER (`agentvoice.cloner.told`);
+  the door asserts `deleted: Some(false)`, read as "not known yet"; both places marked `// NAMES[agent-voices]`.
+- The two MED lines of the reading before: the ceiling (`wire_common.rs`, old `models/output_cap.rs` `apply`: the
+  provider's ceiling before the wire's fallback) and the rerank loop (old `models/rerank.rs`, FIX 11228: a later batch
+  that does not leave answers the partial): MENDED, `with_no_ask_the_providers_ceiling_is_sent_before_the_wires_fallback`
+  and `a_rerank_batch_that_does_not_leave_answers_what_the_batches_before_it_scored_fix_11228`, each red before.
+- LOW, one word for two concepts: the cloner refuses `clone_route_refused`. LOW, `same_bytes`: one helper
+  `one_form` checks bytes and field names, setting aside only the two type names one form has on each side.
 
 ## Old lines, by module
 
@@ -193,7 +245,7 @@ Read and found to be no fault of this pack:
   proof.
 - Gate 3b and 5: G19 and G17 (a host of the owner's own in a row), then MW-1.
 - Gate 6, 7 and 9: G83 (the caller's run in the act's context), G25 (a session), MW-1.
-- Gate 8: PASSED in the short run that took MW-4 and MW-17 (see the table).
+- Gate 8: PART since the mend run of the cloner (model-wire-6): the class is not witnessed through the base host (see the table).
 - THE CLASS OF `serve` (an open question, put to the chief with MW-1): the entry sends a caller's content to a
   provider and cannot take it back, and it is declared a write, one-way, whose answer is not kept, of the class
   reversible work. That class is not true of a send. It stands because the offering pack's names order it: an entry
@@ -318,6 +370,9 @@ earlier answer and its time, no content; it stays on one machine and goes when t
   never its words, so nothing is cut to it), `wire_responses.socket` (G25), `wire_system_one.*`,
   `wire_image_comfyui.*`, `wire_speech_irodori.*` (their codecs take them as parameters; no `serve` row, G19),
   `wire_speech_voxcpm2.frame_max_bytes`, `wire_speech_soniox.*` (G25).
+- The cloner's outcome entry (the end of a make and of a delete, by the offerer's `agentvoice.cloner.told`): the
+  offerer's operation is not on `rebuild` yet. `CloneDelete.act` (agent-voices-4, at the form's end) is NOT taken:
+  the landed pack's form has no such field, and a postcard form cannot leave a field out when it is absent.
 - The live speech wires (`voice_cascade/our_voice.rs`, `voxcpm2.rs`, `hosted_tts.rs`, the server's `soniox.rs`
   beyond its frames): a session of the broker, G25.
 
@@ -335,3 +390,7 @@ CHANGED by the short run of the cloner's route (a `NAMES` line for the lead): `C
 class `checkin.class.delete_items`; two new error words of every wire, `<pack>.route_refused` and
 `<pack>.provider_refused`; two read rows, `GET api.elevenlabs.io /v1/voices` and `GET api.cartesia.ai /voices`; the
 make writes `made by act <hex of the act id>` as the voice's description at the provider. Every other name unchanged.
+CHANGED by the mend run of the cloner (model-wire-6): the cloner's refusal word is `<pack>.clone_route_refused` (was
+`<pack>.route_refused`); `wire_speech_hosted.clone_delete` declares `Loss::DataWithNoCopy`; a new key
+`wire_speech_hosted.clone_look_pages_max` (int, vault, normal, default 10); the look's Cartesia read is
+`GET /voices?is_owner=true&limit=100[&starting_after=<id>]` with `cartesia-version`, the delete names it too.
