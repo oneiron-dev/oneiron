@@ -8,11 +8,11 @@ is proved here is the client's side of each sentence, through the base host and 
 stand-in of the driver's contract.
 
 ## The three numbers (on the builders' machine)
-1. Lines: 3,696 lines of Rust, tests apart, and 2,412 lines of tests (a file's own test module counted as tests).
-   The first mend run added 307 lines of code and 812 lines of tests to the 3,389 and 1,600 it found. The old lines
+1. Lines: 3,697 lines of Rust, tests apart, and 2,430 lines of tests (a file's own test module counted as tests).
+   The first mend run added 308 lines of code and 830 lines of tests to the 3,389 and 1,600 it found. The old lines
    they stand for are in the table below.
 2. Seconds, `tools/crate_seconds.sh` three times on a loaded machine: the check after a one-line edit 0.37 to
-   0.47 s; the tests 12.7 to 13.0 s (measured with 70 tests; the crate has 74 now: 43 unit tests in 0.4 s and 31 tests in a
+   0.47 s; the tests 12.7 to 13.0 s (measured with 70 tests; the crate has 75 now: 44 unit tests in 0.4 s and 31 tests in a
    vault in about 11 s, six of which wait about 5 s each for an answer that is never heard).
 3. `check_order.py`: 0 faults. `lint_boundaries.py`: no line names a file of this pack. `check_budget.py`: ok.
    Outside crates: `url` and `serde_json`, as the run before brought them. Files opened outside the crate's folder
@@ -178,7 +178,8 @@ The ten HIGH lines are mended, each with a door (the hand-in names the commits).
   the ask that no longer stands (seat.rs:108, the first half); a step prepared before a takeover (mod.rs:148, in
   part); the machine stopped while a press is unknown (gate.rs:208); the erase counted by key (gate.rs:225); a
   press in flight when a person takes the guest, with both values of the risky key (gate.rs:148, in part); the
-  doubled dependency; the text for models; the fixtures' names; the harness's blanket allowance.
+  doubled dependency; the text for models; the fixtures' names; the harness's blanket allowance; the refusal
+  words checked from the bodies' own text (tests.rs:82).
 - The other lines on the gate's tests (harness.rs:154 and gate.rs, sentences 1 to 9): the table above says what each
   proves now. Not written, for want of minutes: a budgeted Grant's release of a send; a delete under an Owner's own
   mode row for `delete_items` (sentence 6 stays declared as a send, BROWSER-N1); sentence 9 held before a
@@ -204,8 +205,7 @@ The ten HIGH lines are mended, each with a door (the hand-in names the commits).
   and 7 stand. declaration.rs:54 (the pack's own Grant and the eight request shapes against the brief's "none"):
   the interim wire until G32, said in the section on the stand-in.
 - LOW, not done: the second target resolver
-  (page.rs:197 against `observation::match_target`); modules with no caller in the client; the word loop of
-  `src/tests.rs:82`; the hard ceilings of `page_origin.rs` as Settings; the display grammar read twice.
+  (page.rs:197 against `observation::match_target`); modules with no caller in the client; the hard ceilings of `page_origin.rs` as Settings; the display grammar read twice.
 
 ## The names other packs lean on
 `linkedin` and `workflow-replay` call the verbs; the pack `web` calls the entry `browser.web_render` through its port
