@@ -73,7 +73,8 @@ fn check_endpoint(host: Option<&str>, base_path: &str) -> Result<(), FactFault> 
 fn is_bare_host(host: &str) -> bool {
     let (named, rest) = match host.strip_prefix('[') {
         Some(inner) => match inner.split_once(']') {
-            Some((address, rest)) if address.chars().all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.')) => (address, rest),
+            // The inside of the brackets is an IPv6 address as the standard parser reads one, not any text of its letters.
+            Some((address, rest)) if address.parse::<std::net::Ipv6Addr>().is_ok() => (address, rest),
             _ => return false,
         },
         None => host.split_at(host.find(':').unwrap_or(host.len())),
@@ -287,8 +288,13 @@ mod tests {
     fn a_providers_host_is_a_bare_host_with_an_optional_port_and_its_base_path_holds_no_query_and_no_fragment_and_the_refusal_echoes_nothing() {
         const MARKER: &str = "stand-in-token-0001";
         let with = |host: Option<&str>, base_path: &str| Provider { host: host.map(str::to_string), base_path: base_path.to_string(), ..provider() };
-        for host in ["api.example.com", "api.example.com:8443", "localhost:11434", "127.0.0.1:8080", "[::1]", "[::1]:8080", "my_server.example.com"] {
+        for host in ["api.example.com", "api.example.com:8443", "localhost:11434", "127.0.0.1:8080", "[::1]", "[::1]:8080", "[2001:db8::1]:443", "[::ffff:192.0.2.1]", "my_server.example.com"] {
             assert_eq!(check_provider(&with(Some(host), "/v1")), Ok(()), "{host}");
+        }
+        // Brackets hold an IPv6 address as the standard parser reads one (the old code parsed the URL's host
+        // structurally): text of an address's letters that is none is refused, with the same refusal.
+        for host in ["[cafe]", "[1.2.3.4]", "[:::]", "[::1::2]", "[1:2:3:4:5:6:7:8:9]", "[.]", "[::g]", "[]", "[::1", "[::1]x", "[::1]:", "[::1]:99999", "[fe80::1%eth0]"] {
+            assert!(matches!(check_provider(&with(Some(host), "/v1")), Err(FactFault::Invalid(text)) if text.starts_with("host: a bare host name") && !text.contains(host)), "{host}");
         }
         for base_path in ["", "/", "/v1", "/api/v1beta"] {
             assert_eq!(check_provider(&with(Some("api.example.com"), base_path)), Ok(()), "{base_path}");

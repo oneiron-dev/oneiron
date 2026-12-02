@@ -70,8 +70,25 @@ fn unreadable(what: &str) -> Refusal {
     Refusal::new(words::UNREADABLE, format!("{what} does not read as its form"))
 }
 
+/// Exactly the bytes of the form: bytes that go on after it are refused, like bytes that end before it.
+fn exactly<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, postcard::Error> {
+    let (value, rest) = postcard::take_from_bytes(bytes)?;
+    if rest.is_empty() { Ok(value) } else { Err(postcard::Error::SerdeDeCustom) }
+}
+
 fn read<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
-    postcard::from_bytes(bytes).map_err(|_| unreadable(what))
+    exactly(bytes).map_err(|_| unreadable(what))
+}
+
+/// Reads a form whose LAST field is a flag that is left out of the bytes when it is not set: exactly the form with
+/// the flag, or exactly the form from before the field (bytes that end where the flag would stand read as not
+/// set). No other fault is read round, and no byte may follow.
+fn read_with_last_flag<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
+    match exactly(bytes) {
+        Err(postcard::Error::DeserializeUnexpectedEnd) => exactly(&[bytes, &[0]].concat()),
+        read => read,
+    }
+    .map_err(|_| unreadable(what))
 }
 
 fn encode<T: Serialize>(value: &T) -> Vec<u8> {
@@ -123,5 +140,28 @@ impl CompiledBody for ModelBody {
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read, read_with_last_flag};
+    use crate::forms::{CallKind, Offer, PaidBy};
+
+    // The offer a caller puts is exactly the form with the mark or exactly the form from before it: bytes that go
+    // on after either are refused, and so are bytes that end earlier.
+    #[test]
+    fn a_form_whose_last_flag_is_left_out_reads_in_exactly_its_old_shape_or_its_new_one_and_a_byte_after_either_is_refused() {
+        let offer = |outside_agent| Offer { name: "an-offer".into(), model: "family/a".into(), provider: "a".into(), wire_model: "a-model".into(), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent };
+        let (marked, unmarked) = (postcard::to_allocvec(&offer(true)).unwrap(), postcard::to_allocvec(&offer(false)).unwrap());
+        assert_eq!(marked.len(), unmarked.len() + 1, "the flag is left out of the bytes when it is not set");
+        assert_eq!(read_with_last_flag::<Offer>(&marked, "the row").unwrap(), offer(true));
+        assert_eq!(read_with_last_flag::<Offer>(&unmarked, "the row").unwrap(), offer(false));
+        assert_eq!(read_with_last_flag::<Offer>(&[unmarked.as_slice(), &[0]].concat(), "the row").unwrap(), offer(false));
+        for after in [[marked.as_slice(), &[0][..]].concat(), [unmarked.as_slice(), &[0, 0][..]].concat(), [unmarked.as_slice(), &[7][..]].concat()] {
+            assert!(read_with_last_flag::<Offer>(&after, "the row").is_err(), "a byte after the form, or a flag that is no flag: {after:?}");
+        }
+        assert!(read_with_last_flag::<Offer>(&unmarked[..unmarked.len() - 1], "the row").is_err(), "bytes that end before the old shape does");
+        assert!(read::<Offer>(&[marked.as_slice(), &[0][..]].concat(), "the row").is_err() && read::<Offer>(&marked, "the row").is_ok(), "every form of the pack is read exactly");
     }
 }

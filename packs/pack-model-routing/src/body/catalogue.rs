@@ -1,6 +1,6 @@
 //! The rows of the catalogue: read for a call, put and removed by a steward, and the two jobs.
 
-use super::{Act, bounded_name, encode, read, text_of, unreadable};
+use super::{Act, bounded_name, encode, read, read_with_last_flag, text_of, unreadable};
 use crate::cooldown::{self, HealthBounds, LimitBounds, Try};
 use crate::forms::{Bind, CallKind, Cooldown, CooldownWhy, Here, Locality, Model, Named, Offer, OfferAble, OffersAsked, OffersShown, PaidBy, PassedOver, Provider, RowsChanged, Season, SlotDescribed, Unable, bounds};
 use crate::model_facts::{self, FactFault};
@@ -122,8 +122,14 @@ impl Act<'_> {
             CooldownWhy::Recovered => rest.why == CooldownWhy::Unhealthy && (place.is_inside(at) || at.is_inside(place)),
             _ => false,
         };
-        let ended = |place: &Place, written: Moment, rest: &Cooldown| rows.iter().any(|(at, when, end)| end.offer == rest.offer && written <= *when && ends(end, at, place, rest));
         let is_rest = |row: &Cooldown| !matches!(row.why, CooldownWhy::Cleared | CooldownWhy::Recovered);
+        // The clears and recoveries, grouped by their offer ONCE: a rest is held against the ends of its own offer
+        // and no other row (old `cooldown/offer_core.rs` looked an offer's state up by its key).
+        let mut ends_of: BTreeMap<&str, Vec<&(Place, Moment, Cooldown)>> = BTreeMap::new();
+        for end in rows.iter().filter(|(_, _, row)| !is_rest(row)) {
+            ends_of.entry(end.2.offer.as_str()).or_default().push(end);
+        }
+        let ended = |place: &Place, written: Moment, rest: &Cooldown| ends_of.get(rest.offer.as_str()).is_some_and(|of_offer| of_offer.iter().any(|(at, when, end)| written <= *when && ends(end, at, place, rest)));
         rows.iter().filter(|(place, written, row)| near(place) && is_rest(row) && !ended(place, *written, row)).map(|(place, _, row)| (*place, row.clone())).collect()
     }
 
@@ -278,8 +284,7 @@ fn fault(fault: FactFault) -> Refusal {
 /// The offer a caller puts. [`Offer::outside_agent`] is left out of the bytes when it is not set, and a caller's
 /// copy of the form from before the field has none: bytes that end before it read as an offer that is not marked.
 fn read_offer(bytes: &[u8]) -> Result<Offer, Refusal> {
-    let with_no_mark = || postcard::from_bytes(&[bytes, &[0]].concat());
-    postcard::from_bytes(bytes).or_else(|_| with_no_mark()).map_err(|_| unreadable("the row"))
+    read_with_last_flag(bytes, "the row")
 }
 
 /// Puts one catalogue row at the act's place: the row of this name that this place wrote, and no other place's.
@@ -344,7 +349,9 @@ pub(super) fn cooldown_clear(act: &Act<'_>) -> Result<Answer, Refusal> {
 /// `model.here.report`: asks each filler a provider row names what it serves on this machine, and replaces that
 /// filler's row. A filler that is not installed or is switched off serves nothing here: its row goes.
 pub(super) fn here_report(act: &Act<'_>) -> Result<Answer, Refusal> {
-    let fillers: BTreeSet<Name> = act.rows::<Provider>(&kinds::PROVIDER, |row| act.in_force(row)).into_iter().map(|provider| provider.filler).take(bounds::LIST_ENTRIES).collect();
+    // The fillers are told apart BEFORE the bound: many providers' rows of one filler take no other filler's place.
+    let named: BTreeSet<Name> = act.rows::<Provider>(&kinds::PROVIDER, |row| act.in_force(row)).into_iter().map(|provider| provider.filler).collect();
+    let fillers: BTreeSet<Name> = named.into_iter().take(bounds::LIST_ENTRIES).collect();
     let (mut batch, mut changed) = (Batch::new(), RowsChanged::default());
     // A filler no provider's row names any more serves nothing here: its report of this place is withdrawn (old
     // `models/discovered.rs`: a stale discovery is withdrawn).
