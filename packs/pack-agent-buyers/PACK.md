@@ -5,9 +5,9 @@ users: what an agent reads to understand the product, how it calls it, how it pa
 looks to an agent that meets it for the first time.
 
 This pack has no code. It writes nothing, runs nothing, sends nothing, publishes nothing and holds no row. A
-description or a plan it helps to write is words in a note. No payment is set up, offered or taken by it: a
-payment by an agent is set up by the owner through a payment connector. It screens no buyer and polices no one:
-the terms of an agent platform or a payment network are said in the skills as defaults, each with its reason.
+description or a plan it helps to write is words in a note. No payment is set up, offered or taken by it. It
+screens no buyer and polices no one: the payment skill writes the terms of a payment provider or network as
+defaults, each with its reason.
 
 ## Its skills
 - `agent-buyers-product-description`: write one description of the product for AI agents, kept as a note.
@@ -20,9 +20,10 @@ the terms of an agent platform or a payment network are said in the skills as de
 
 ## What an agent that uses them needs
 The skills read and write notes of the `notes` pack at the project's place: `notes.note.find` and
-`notes.note.list` to read, `notes.note.put` to write. The readiness check also reads pages with `web.fetch` of the
-`web-access` pack. This pack asks for no power itself; the owner gives these through the core's verb `grant.give`.
+`notes.note.list` to read, `notes.note.put` to write. The readiness check also names `web.fetch` of the pack
+`web-access` to read pages. This pack asks for no power itself; the owner gives these through the core's verb
+`grant.give`.
 
 ## Not in this pack
 Serving the description to agents, an interface of the product for agents, and a payment taken from an agent are
-not built here: the product does those, outside this pack.
+not built in this pack.

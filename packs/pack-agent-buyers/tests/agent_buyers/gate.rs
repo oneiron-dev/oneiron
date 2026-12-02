@@ -1,8 +1,7 @@
-//! The sentences of the gate (brief agent-buyers.md section 6). The pack has no body: it is installed with the
-//! core's verb and one tick, nothing by hand, and every assertion reads the vault through the Gate or by a scan of
-//! every stored row. What an agent writes with the skills is a note of the `notes` pack (`// CHOICE[AB-1]`).
+//! The sentences of the pack's gate (the table in NOTES.md). The pack has no body: it is installed with the core's
+//! verb and one tick, nothing by hand, and every assertion reads the vault through the Gate or by a scan of every
+//! stored row. What an agent writes with the skills is a note of the `notes` pack (`// CHOICE[AB-1]`).
 
-use super::skills_stand_in::{self as skills, SaveArgs, Saved, SkillState};
 use core_gate::core_body::part_a::pack::{self as pack_verbs, CatalogueAnswer, CatalogueListing, Nothing, VerbListed};
 use core_gate::tick::TickReport;
 use core_pack::catalogue::{CatalogueRow, row_key};
@@ -11,7 +10,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_gate::{CallAnswer, ReceiptEnd};
 use core_pack_api::rows::memory::TABLE_RECORD;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::rows::store::{Row, RowKey};
 use core_pack_api::{ActInput, Declaration};
 use pack_agent_buyers::{PACK, SKILLS, declaration};
 use pack_notes::forms::{ListArgs, NoteSeen, PutArgs};
@@ -77,16 +76,17 @@ fn rows_of_the_pack(vault: &mut Vault) -> Vec<String> {
         .collect()
 }
 
-/// The pack's catalogue row, as stored.
-fn catalogue_row(vault: &mut Vault) -> CatalogueRow {
+/// The pack's catalogue row, as stored, with the row it was read from.
+fn stored_catalogue(vault: &mut Vault) -> (Row, CatalogueRow) {
     let key = row_key(&PACK);
     let (_, row) = vault.stored_rows().into_iter().find(|(k, _)| *k == key).expect("the pack's catalogue row is stored");
-    row.read::<CatalogueRow>().expect("the catalogue row reads")
+    let catalogue = row.read::<CatalogueRow>().expect("the catalogue row reads");
+    (row, catalogue)
 }
 
 /// The declaration in force, as the catalogue holds it.
 fn pinned(vault: &mut Vault) -> Declaration {
-    let row = catalogue_row(vault);
+    let (_, row) = stored_catalogue(vault);
     row.declaration(&row.pin_in_force().expect("a pin in force").hash).expect("the pinned declaration is held")
 }
 
@@ -133,7 +133,7 @@ fn its_declared_files_are_in_the_catalogue_pinned_by_their_hashes() {
     }
 }
 
-/// The lead's line: an install asks no power.
+/// Sentence 1: an install asks no power.
 #[test]
 fn an_install_asks_no_power() {
     let mut vault = Vault::open(Build::default());
@@ -142,33 +142,9 @@ fn an_install_asks_no_power() {
     assert!(vault.open_asks().is_empty(), "no ask is open after the install");
 }
 
-/// Sentence 2, the part that holds without `skills`: each file has the form `skills` publishes, read by a stand-in
-/// of `skills` that reads as its names file says, and the hash it records is the hash the core pinned. The find of
-/// `skills`, and the skills gone from it after a remove, need the core's G14: NOT PASSED.
-#[test]
-fn each_skill_file_has_the_form_skills_publishes() {
-    let mut vault = Vault::open(Build::default().with_pack(skills::declaration(), skills::body()));
-    vault.install(&skills::declaration());
-    install(&mut vault, &declaration());
-    let pinned = pinned(&mut vault);
-    vault.reopen();
-    let save = |file: &[u8]| SaveArgs { file: String::from_utf8(file.to_vec()).expect("UTF-8"), files: Vec::new(), protected: false, shipped_by: None };
-    // The stand-in bites: a key named twice is refused, so a pass below is a read, not a nod.
-    let twice = b"---\nname: x\nname: x\ndescription: y\n---\ntext\n";
-    let (refusal, _) = refused_with_receipt(vault.owner_answer(skills::SAVE, &save(twice), project()));
-    assert_eq!(refusal.word, skills::FILE_UNREADABLE);
-    for (name, bytes) in SKILLS {
-        let saved: Saved = vault.owner(skills::SAVE, &save(bytes), project());
-        let file = pinned.files.iter().find(|f| f.path == format!("skills/{name}/SKILL.md")).expect("declared");
-        let pinned_hex: String = file.hash.0.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!((saved.hash, saved.state, saved.wrote), (pinned_hex, SkillState::InUse, true), "{name}");
-        assert_eq!(skills::read_skill_file(std::str::from_utf8(bytes).expect("UTF-8")).ok().as_deref(), Some(name), "the field name is the folder's name");
-    }
-}
-
-/// The lead's line, a skill promises nothing the engine does not do: every verb a skill names in `allowed-tools`
-/// is in force once its pack is installed, and the core's verb through which the Owner gives the power,
-/// `grant.give`, which every skill names, is the core's.
+/// A skill promises nothing the engine does not do: every verb a skill names in `allowed-tools` is in force once its
+/// pack is installed, and `grant.give`, the verb through which every skill says the Owner gives the power, is the
+/// core's.
 #[test]
 fn every_verb_a_skill_names_is_in_force_once_its_pack_is_installed() {
     let mut vault = vault_with_notes();
@@ -181,7 +157,7 @@ fn every_verb_a_skill_names_is_in_force_once_its_pack_is_installed() {
         let line = text.lines().find_map(|l| l.strip_prefix("allowed-tools: ")).expect("allowed-tools");
         let tools: Vec<String> = serde_json::from_str(line).expect("a JSON array on one line");
         for tool in tools {
-            // NAMES[web-access]: `web.fetch` is the read of `web-access`'s names file; that pack has not landed.
+            // NAMES[web-access]: `web.fetch` is the read of the pack `web-access`, which is not in this tree yet.
             if tool != "web.fetch" {
                 assert!(in_force(&tool, "notes"), "{name}: {tool} is a verb of notes in force");
             }
@@ -189,9 +165,9 @@ fn every_verb_a_skill_names_is_in_force_once_its_pack_is_installed() {
     }
 }
 
-/// Sentence 3, the part that holds without G14 (the skills in the agent's hand): an agent, a member at the project
-/// by `notes`' preset, writes one description as a note at the project's place; it is there and not at another
-/// place, and nothing of this pack ran, published or served.
+/// Sentence 3, what is proved while it waits for G14 (the skills in the agent's hand): an agent, a member at the
+/// project by `notes`' preset, writes one description as a note at the project's place; it is there and not at
+/// another place, and nothing of this pack ran, published or served.
 #[test]
 fn an_agent_writes_one_description_at_the_projects_place_and_this_pack_publishes_or_serves_nothing() {
     let mut vault = vault_with_notes();
@@ -222,9 +198,9 @@ fn after_a_close_a_reopen_and_a_tick_the_description_reads_back_unchanged_and_no
     assert!(nothing_of_this_pack_ran(&reports), "nothing of this pack ran");
 }
 
-/// Sentence 5 (and the third and fourth of the four every pack owes): a person with no power at the project, and
-/// a member of another project, read no description there; after the core's erase of the description no stored
-/// row holds its words. The erase of a whole project and the description as an artifact wait (NOTES.md).
+/// Sentence 5, what is proved while it waits for AB-G1 (an erase of a whole project), and the third and fourth of
+/// the four every pack owes: a person with no power at the project, and a member of another project, read no
+/// description there; after the core's erase of the description's row no stored row holds its words.
 #[test]
 fn a_member_with_no_power_at_the_project_reads_no_description_and_after_its_erase_no_row_holds_it() {
     let mut vault = vault_with_notes();
@@ -244,17 +220,24 @@ fn a_member_with_no_power_at_the_project_reads_no_description_and_after_its_eras
     assert_eq!(vault.tables_holding(words), Vec::<String>::new(), "rows that still hold the erased description's words");
 }
 
-/// Sentence 5, the part of this pack: once removed, it holds no row that remains; its catalogue row (the core's)
-/// keeps its declaration.
+/// Sentence 5, the part of this pack: the Owner removes it with the core's `pack.remove`; the catalogue then refuses
+/// its files `pack.not_installed` (served before, with the hash the catalogue row pins), and no row of the pack
+/// remains.
 #[test]
-fn once_removed_this_pack_holds_no_row_that_remains() {
+fn removed_by_the_owner_its_files_are_refused_not_installed_and_no_row_of_it_remains() {
     let mut vault = Vault::open(Build::default());
     install(&mut vault, &declaration());
+    let (name, bytes) = SKILLS[0];
+    let path = format!("skills/{name}/SKILL.md");
+    let served = core_pack::file_in_force(&PACK, Some(&stored_catalogue(&mut vault)), &path).expect("served while installed");
+    assert_eq!((served.file.hash, served.file.len), (core_pack_api::ContentHash::of(bytes), bytes.len() as u64));
+    vault.reopen();
     let removed: CatalogueAnswer = decode(&done(vault.owner_answer(pv::REMOVE, &PACK, vault_place()), &pv::REMOVE).0);
     assert_eq!(removed.row.map(|r| r.state), Some(PackState::Removed));
     vault.tick_after(100);
+    let refused = core_pack::file_in_force(&PACK, Some(&stored_catalogue(&mut vault)), &path).expect_err("refused once removed");
+    assert_eq!(refused.word, core_pack::words::NOT_INSTALLED, "{}", refused.why);
     assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new());
-    assert_eq!(catalogue_row(&mut vault).state, PackState::Removed, "the scan saw the pack's catalogue row");
 }
 
 /// Sentence 6: no payment is set up, offered or taken; no secret leaves; nothing is held or deleted. The

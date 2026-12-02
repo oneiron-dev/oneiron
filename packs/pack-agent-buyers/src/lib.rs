@@ -21,8 +21,9 @@ pub const PACK: Name = Name::new("agent-buyers");
 pub const PACK_FILE: &str = "PACK.md";
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
-/// The skills it ships, by name (`// CHOICE[AB-2]`: the four of brief section 2). Each sits at
-/// `skills/<name>/SKILL.md`, the place the pack `skills` publishes for a shipped skill.
+/// The skills it ships, by name (`// CHOICE[AB-2]`: describe the product for agents, let an agent call it, let an
+/// agent pay, check the product as an agent sees it). Each sits at `skills/<name>/SKILL.md`, the place the pack
+/// `skills` reads a shipped skill from.
 pub mod skills {
     /// Write one description of the product for AI agents: what it does, for whom, what it costs, how it is called.
     pub const PRODUCT_DESCRIPTION: &str = "agent-buyers-product-description";

@@ -22,7 +22,7 @@ for agents can point to it.
 5. Say what the product records of an agent's calls, and for how long.
 6. Put the plan as one note with notes.note.put at the project's place. Answer with the note's id.
 
-This skill builds, opens and serves nothing: the interface is built by the owner, in the product. Where a step
+This skill builds, opens and serves nothing. Where a step
 needs the owner's choice (what an agent may do without a person, what is free), write the choices and stop: the
 owner decides. You need the power notes.note.put at the project's place; the owner gives it through the core's
 verb grant.give. If the put is refused or waits for the owner's word, stop and tell the owner.

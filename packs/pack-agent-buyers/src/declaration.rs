@@ -1,6 +1,6 @@
-//! The declaration of the agent-buyers pack: a name, no body, and its files. Brief section 2: no kinds, no verbs, no
-//! Settings, no jobs, no hooks, nothing heard, no port offered or filled, no Grant asked for itself, no role
-//! presets, no words of its own, no outside requests.
+//! The declaration of the agent-buyers pack: a name, no body, and its files. No kinds, no verbs, no Settings, no
+//! jobs, no hooks, nothing heard, no port offered or filled, no Grant asked for itself, no role presets, no words of
+//! its own, no outside requests.
 
 use crate::{PACK, PACK_FILE, PACK_TEXT, skills};
 use core_pack_api::{BodyForm, Declaration, FileDecl, Version};
@@ -8,7 +8,7 @@ use core_pack_api::{BodyForm, Declaration, FileDecl, Version};
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
 
-/// Every skill the pack ships: its name and the bytes of its `SKILL.md`, in the order of brief section 2.
+/// Every skill the pack ships: its name and the bytes of its `SKILL.md`.
 pub const SKILLS: [(&str, &[u8]); 4] = [
     (skills::PRODUCT_DESCRIPTION, include_bytes!("../skills/agent-buyers-product-description/SKILL.md")),
     (skills::CALL_INTERFACE, include_bytes!("../skills/agent-buyers-call-interface/SKILL.md")),
@@ -20,9 +20,9 @@ pub const SKILLS: [(&str, &[u8]); 4] = [
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::None;
-    // The place `skills` publishes for a shipped skill: `skills/<name>/SKILL.md`, declared as a file of the pack.
-    // Until the core's G14 lets `skills` read a declared file of another pack, nothing hands these bytes to
-    // `skills.save`: a pack with no body has no entry to make that call from (NOTES.md, "Not done").
+    // The place the pack `skills` reads a shipped skill from: `skills/<name>/SKILL.md`, declared as a file of the
+    // pack. Until the core lets one pack read another's declared file (need G14), nothing hands these bytes to
+    // `skills.save`: a pack with no body has no entry to make that call from (NOTES.md, "What is NOT done").
     d.files = std::iter::once(FileDecl::of(PACK_FILE, PACK_TEXT))
         .chain(SKILLS.iter().map(|(name, bytes)| FileDecl::of(&format!("skills/{name}/SKILL.md"), bytes)))
         .collect();

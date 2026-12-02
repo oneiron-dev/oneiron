@@ -27,7 +27,6 @@ engines.
 5. Put it as one note with notes.note.put at the project's place. Answer with the note's id; the text is read from
    the note. A later change is a new note that says which note it follows.
 
-This skill publishes nothing. Putting the description on the owner's site, or serving it to agents, is the
-owner's own act, outside this pack. You need the power notes.note.put at the project's place; the owner gives it
+This skill publishes nothing, and nothing of this pack serves the description to agents. You need the power notes.note.put at the project's place; the owner gives it
 through the core's verb grant.give. If the put is refused or waits for the owner's word, stop and tell the owner;
 do not try another way.

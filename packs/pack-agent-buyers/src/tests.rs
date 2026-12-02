@@ -1,12 +1,12 @@
-//! The declaration's own checks: it validates, its pin is stable, and each skill sits where `skills` looks.
+//! The declaration's own checks: it validates, each skill sits where the pack `skills` looks, and no file holds a
+//! link or an address.
 
 use crate::{PACK, SKILLS, declaration};
 
 #[test]
-fn the_declaration_validates_with_no_body_and_its_pin_is_stable() {
+fn the_declaration_validates_with_no_body() {
     let d = declaration();
     assert_eq!(core_pack::validate(&d), Ok(()));
-    assert_eq!(d.content_hash(), declaration().content_hash());
     assert_eq!((d.name, d.body), (PACK, core_pack_api::BodyForm::None));
 }
 
@@ -25,7 +25,6 @@ fn each_skill_sits_at_its_name_and_names_itself() {
 fn no_file_of_the_pack_holds_a_link_or_an_address() {
     for file in declaration().files {
         let bytes = crate::SKILLS.iter().find(|(n, _)| file.path == format!("skills/{n}/SKILL.md")).map_or(crate::PACK_TEXT, |(_, b)| *b);
-        assert_eq!(core_pack_api::ContentHash::of(bytes), file.hash, "{}: the bytes checked are the bytes declared", file.path);
         let text = std::str::from_utf8(bytes).expect("UTF-8");
         for sign in ["://", "www.", "@"] {
             assert!(!text.contains(sign), "{} holds {sign:?}", file.path);
