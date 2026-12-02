@@ -972,6 +972,30 @@ pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judg
     Ok(facts)
 }
 
+/// The pause of an unused app's or agent's Grant (S19): the last use of each such Grant the act stood under, in the
+/// act's commit, a read's included; a Grant used again within a day keeps its row, so a reading agent does not write
+/// at each read. A person's Grant has no row.
+fn last_uses(read: &ReadState, under: &[Id], times: Times) -> Batch {
+    let (grants, people) = (&read.folded.grant, &read.folded.people);
+    let day = core_decls::schedule::DAY_MS;
+    under
+        .iter()
+        .map(|g| core_grant::GrantId(*g))
+        .filter(|g| grants.grant(g).is_some_and(|(grant, _)| core_grant::access::is_app_or_agent(&grant.holder, people)))
+        .filter(|g| core_grant::access::last_use_of(&read.snapshot, g).is_none_or(|at| times.recording.0.saturating_sub(at.0) >= day))
+        .fold(Batch::new(), |batch, g| batch.put(core_grant::access::last_use_row(g, times.recording, &core_vault::log::log_place())))
+}
+
+/// The last use of each Grant of an app or agent a signed give of this act makes, at the give's moment (S19): an
+/// unused Grant pauses counted from its give.
+fn last_uses_at_give(read: &ReadState, signed: &[core_vault::SignedAct], times: Times) -> Batch {
+    signed
+        .iter()
+        .filter(|act| act.body.kind == core_grant::act_kinds::GIVE)
+        .filter(|act| act.read::<core_grant::fold::Give>().is_some_and(|g| core_grant::access::is_app_or_agent(&g.holder, &read.folded.people)))
+        .fold(Batch::new(), |batch, act| batch.put(core_grant::access::last_use_row(core_grant::GrantId::of(&[&act.id().0.to_stored()]), times.recording, &core_vault::log::log_place())))
+}
+
 /// Card T23-FIRST-KEY: the sudo mode that let a RISKY change of a Setting (a risky key's value, or a mark) through the
 /// door, when the sign-in alone would not have (`judge::sudo_in_place_of_a_key`); none for any other act.
 fn sudo_used(read: &ReadState, f: &Flight, judged: &Judged) -> Result<Option<(core_people::PersonId, core_checkin::SudoRow, u64)>, Refusal> {
@@ -1302,7 +1326,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             }
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
             // Card T13: the Grant a signed give of a catalogue move made is recorded against the hash it came with, in this commit.
-            let batch = crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts);
+            let batch = crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts).and(last_uses_at_give(&read, &acts, times));
             Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None }))
         }
         VerbBody::Pack(body) => {
@@ -1478,6 +1502,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
     };
     let under: Vec<Id> = allowed.under.iter().filter_map(|u| u.basis.grant()).map(|g| g.0).collect();
+    let grants_used = last_uses(&read, &under, times);
     // Need G81: the due rows the body arms and disarms, judged on this same state and written with its batch.
     // What is armed about a row this commit takes away is disarmed by the commit door (`arming::disarmed_with`).
     let armed = match arming::batch_of(gate, &judged.view(&read), &judged.input.place, &judged.owner, &judged.verb, &out.batch, &out.arms, times.recording) {
@@ -1528,7 +1553,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     // that waits on this one, on that act's row, with the rows this act read and the rows its request may have been
     // made from: by a resumed act (below) and by an act run again after it waited (`Flight::ends_the_wait`).
     let handed = judged.verb.answer_not_kept.then(|| waiting::Handed::of(output.clone(), &f.origin, &read.snapshot, &out.served, &out.read_inside, &out.sources, out.read_bytes));
-    let mut batch = body.and(erased).and(armed).and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait(&read.snapshot, None, handed.clone())).and(measurement::row(f, place, &notes, &out.served, &out.read_inside, keeps));
+    let mut batch = body.and(grants_used).and(erased).and(armed).and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait(&read.snapshot, None, handed.clone())).and(measurement::row(f, place, &notes, &out.served, &out.read_inside, keeps));
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);

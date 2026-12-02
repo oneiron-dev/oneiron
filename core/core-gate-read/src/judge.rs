@@ -551,6 +551,7 @@ fn judge_power_asking(read: &ReadState, verb: &VerbDecl, power: &Name, reach: Re
     )
     .into_result()?;
     let allowed = packs_grants_count(read, actor, &asked, power, &reach, &role_table, &chain, allowed)?;
+    not_paused(read, &allowed, &chain)?;
     if let Some(filler) = &filler {
         packs_on_the_way_reach(read, &holders, filler, &reach, &role_table, &chain)?;
     }
@@ -1172,6 +1173,25 @@ pub fn wait_facts_reaching(
         statutory_request: false,
     };
     WaitFacts { act, actor: checkin_actor, held, granted: BTreeSet::new(), standing_grant: false }
+}
+
+/// The pause of an unused app's or agent's Grant (the owner's ruling on handing someone access, S19): a Grant the call
+/// stands under that went unused longer than `grant.agent_access_pauses_after_unused_ms` refuses the call with
+/// `grant.paused` (Grant's `access::paused`, from the Grant's last-use row) until the Owner resumes it. A person's
+/// Grant never pauses; nothing here lets through what the judgement refused.
+fn not_paused(read: &ReadState, allowed: &Allowed, chain: &ParentChain) -> Result<(), Refusal> {
+    let key = core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
+    // A build that declares no such key (a bench's own tables) pauses nothing; every build of the Gate declares it.
+    let after = match read.tables.keys.get(&key) {
+        Some(_) => int_in_force(read, &key, chain)?.map_or(Value::Absent, Value::Int),
+        None => Value::Absent,
+    };
+    for id in allowed.under.iter().filter_map(|u| u.basis.grant()) {
+        if let Some((grant, _)) = read.folded.grant.grant(&id) {
+            core_grant::access::paused(grant, core_grant::access::last_use_of(&read.snapshot, &id), &after, &read.folded.people, read.times.authority)?;
+        }
+    }
+    Ok(())
 }
 
 fn int_in_force(read: &ReadState, key: &Name, chain: &ParentChain) -> Result<Option<i64>, Refusal> {

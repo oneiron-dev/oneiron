@@ -60,7 +60,7 @@ pub fn paused(grant: &Grant, last_use: Option<Moment>, pause_after: &Value, peop
     Err(Refusal::new(
         words::PAUSED,
         format!(
-            "this Grant of an app or agent is paused: it went unused longer than {} allows; it is not ended, and the Owner resumes it",
+            "this Grant of an app or agent is paused: it went unused longer than {} allows; it is not ended, and the Owner resumes it with one act (grant.resume)",
             keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS
         ),
     ))

@@ -28,6 +28,8 @@ pub const TAKE_BACK: Name = Name::new("grant.take_back");
 pub const SHOW: Name = Name::new("grant.show");
 pub const MAKE_PASS: Name = Name::new("grant.make_pass");
 pub const GIVE_OWN_DATA: Name = Name::new("grant.give_own_data");
+/// The Owner resumes a paused Grant of an app or agent (S19): its last use moves to now.
+pub const RESUME: Name = Name::new("grant.resume");
 
 /// `grant.give_role`: a role of the role table, at a reach.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +92,8 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
             run: take_back,
         },
         CoreVerb { decl: read(SHOW, "grant.nothing", "grant.shown", powers::READ), run: show },
+        // A power in no role's row: the Owner alone holds it. The next use of the Grant moves the row again.
+        CoreVerb { decl: write(RESUME, "grant.grant_id", "grant.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &[effects::GRANTS], &[], RESUME), run: resume },
         CoreVerb {
             decl: write(MAKE_PASS, "grant.pass_args", "grant.pass", classes::WIDEN_OTHERS_GRANT, Undo::ByVerb { verb: TAKE_BACK }, &[effects::GRANTS], &[], powers::GIVE),
             run: make_pass,
@@ -189,6 +193,18 @@ fn show(cx: &ActContext, view: &dyn View, _input: &[u8], facts: &CoreFacts<'_>) 
     let reach = crate::core_body::within_reach(cx, view, facts, powers::READ);
     let grants = facts.folded.grant.all().filter(|(g, _)| reach.covers_reach(&g.reach)).map(|(g, s)| (g.clone(), s)).collect();
     Ok(CoreAnswer { output: output(&Shown { grants }), batch: Batch::new(), acts: Vec::new() })
+}
+
+/// `grant.resume`: the Owner's one act that resumes a paused Grant of an app or agent (S19): the Grant's last use is
+/// now, so it is counted unused from here. It ends, widens and gives nothing; anyone but an Owner is refused.
+fn resume(cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let grant: core_grant::GrantId = args(&RESUME, input)?;
+    if !core_grant::is_owner(person_of(cx)?, &facts.folded.grant, &facts.folded.people) {
+        return Err(Refusal::new(core_people::words::NOT_AN_OWNER_KEY, "a paused Grant is resumed by an Owner"));
+    }
+    facts.folded.grant.grant(&grant).ok_or_else(|| Refusal::new(core_grant::words::UNKNOWN_GRANT, "no such Grant in this vault"))?;
+    let batch = Batch::new().put(core_grant::access::last_use_row(grant, cx.at, &super::vault_place()));
+    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
 }
 
 fn make_pass(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
