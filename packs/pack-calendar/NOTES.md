@@ -4,10 +4,10 @@
 
 Numbers on the builders' machine at the last commit of code of this run (shared, load 10 to 32): `cargo check -p
 pack-calendar` after a warm one-line edit 0.42, 0.48 and 0.49 s; `cargo test -p pack-calendar` by the wall clock 2.3
-and 2.5 s for 86 tests: 39 in the crate, 47 through the base host. The crate holds 8,206 lines of Rust under `src/`
-apart from its two test files and 2,069 lines of tests (`src/tests.rs`, `src/series/tests.rs` and `tests/`; the 16
+and 2.5 s for 86 tests: 39 in the crate, 47 through the base host. The crate holds 8,216 lines of Rust under `src/`
+apart from its two test files and 2,073 lines of tests (`src/tests.rs`, `src/series/tests.rs` and `tests/`; the 16
 lines of the one test inside `body/import.rs` are in the first number; by the same count the run before left 7,887
-and 1,680). This run added 431 lines of code and took 128 away, and added 416 lines of tests (400 in the test
+and 1,680). This run added 446 lines of code and took 133 away, and added 420 lines of tests (404 in the test
 files, 16 in `body/import.rs`).
 
 What it mended, each with a door in `tests/calendar/mends.rs` that failed before unless said otherwise (the number
