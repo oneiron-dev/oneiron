@@ -319,8 +319,22 @@ pub struct OwedRow {
     pub scored_at: Moment,
     /// The version it was marked read at by `extract.owed.done`; `None`: not read.
     pub read: Option<Id>,
-    /// Every text row that was scored (a turn's messages; a note is its own source), at the version scored: each is
-    /// a source of this row, and a read mark stands only while each is live at that version.
+    /// Every text row that was scored (a turn's messages; a note is its own source), at the version scored and with
+    /// the fingerprint of its text as read: each is a source of this row, and a read mark stands only while each
+    /// still SAYS what was read (an edit by `memory.edit_document` moves no version).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scored_from: Vec<SourceAt>,
+    pub scored_from: Vec<TextRead>,
+    /// When the sweep last looked again at this row while it was read; `None`: not yet (the oldest are looked at first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<Moment>,
+}
+
+/// One text row an owed row was scored from: its key, its version, and the fingerprint of its text (a message's
+/// folded document) as read. The fingerprint is in no key; `None` (a row stored before it was kept) never matches.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextRead {
+    pub key: RowKey,
+    pub version: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<Id>,
 }

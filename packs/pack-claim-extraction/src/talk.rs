@@ -47,6 +47,25 @@ pub enum NoText {
 /// list is the writer's).
 pub const TURN_MESSAGES_AT_MOST: usize = 4096;
 
+/// The fingerprint of a text as read: what an owed row keeps of each text row it was scored from.
+pub fn said_of(text: &str) -> Id {
+    Id::of(core_pack_api::base::fingerprint::Purpose::new("extract.text_read"), &[text.as_bytes()])
+}
+
+/// A text row as it stands now through the view: its version and the fingerprint of its text (a note's record, a
+/// message's document with every edit folded in). `None`: not shown, or not a text row of a kind the pack reads.
+pub fn said_now(view: &dyn View, memory: &dyn MemoryCalls, key: &RowKey) -> Option<(Id, Id)> {
+    let row = view.get(key)?;
+    let text = if row.kind == theirs::NOTES_NOTE {
+        row.read::<RecordBody>()?.text
+    } else if row.kind == theirs::TALK_MESSAGE {
+        memory.read_document(view, EntityId(Id::from_stored(&key.key)?))?
+    } else {
+        return None;
+    };
+    Some((row.version(), said_of(&text)))
+}
+
 pub fn key_of_hex(text: &str) -> Option<RowKey> {
     Some(RowKey::new(TABLE_ENTITY, hex::decode_vec_any_case(text)?))
 }

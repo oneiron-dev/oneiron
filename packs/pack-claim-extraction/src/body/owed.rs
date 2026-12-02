@@ -4,11 +4,12 @@
 //! span owed again at once, and a raised one skips it while it stays listed.
 
 use super::{ExtractBody, done, encode, owed_kind, write_context};
-use crate::forms::{OwedPage, OwedPageAsked, OwedRow, OwedSeen, OwedState, SourceAt, SpansChanged, SpansNamed, Swept};
-use crate::talk::{key_of_hex, texts_of};
+use crate::forms::{OwedPage, OwedPageAsked, OwedRow, OwedSeen, OwedState, SourceAt, SpansChanged, SpansNamed, Swept, TextRead};
+use crate::talk::{key_of_hex, said_now, said_of, texts_of};
 use crate::sieve_rules::{Carry, Rules, SieveBounds};
 use crate::{keys, kinds, theirs, words};
-use core_pack_api::rows::memory::EntityBody;
+use core_pack_api::rows::memory::{EntityBody, MemoryCalls, WriteContext};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::{Draft, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls, HeardChanges, HeardHow};
@@ -22,6 +23,20 @@ pub const OWED_PAGE_AT_MOST: u32 = 1000;
 pub const SPANS_AT_MOST: usize = 4096;
 
 /// The key of a source's owed row: the source's key in its stored form, then `/owed`.
+/// The most read rows one stretch of the sweep looks at again (a ceiling in code; the oldest looked at first).
+pub const RECHECK_AT_MOST: usize = 16;
+
+/// The owed row's source still stands at the version scored, and every text row scored still SAYS what was read.
+fn says_as_read(view: &dyn View, memory: &dyn MemoryCalls, owed: &OwedRow) -> bool {
+    view.get(&owed.source.key).is_some_and(|r| r.version() == owed.source.version)
+        && owed.scored_from.iter().all(|at| at.said.is_some() && said_now(view, memory, &at.key) == Some((at.version, at.said.expect("checked"))))
+}
+
+/// A source closed by an erase or not shown to the pack's own Grant: passed over; the stretch goes on.
+fn passed_over(r: &Refusal) -> bool {
+    ["memory.not_shown", "memory.row_erased"].contains(&r.word.as_str())
+}
+
 pub fn owed_key(source: &RowKey) -> RowKey {
     let mut key = postcard::to_allocvec(source).expect("a row key encodes");
     key.extend_from_slice(b"/owed");
@@ -81,12 +96,13 @@ impl ExtractBody {
 
     /// The entry that hears source content: each written or changed row is scored and its owed row written (one
     /// row per source; a version read before is owed again). An archived source's row is deleted; an erased
-    /// source's row went with the erase (it names the source). No model, no text kept.
+    /// source's row went with the erase (it names the source). Then it looks again at the [`RECHECK_AT_MOST`] read
+    /// rows looked at longest ago: one whose texts no longer say what was read (an edit by `memory.edit_document`
+    /// moves no version and is heard by nobody) is owed again. No model, no text kept.
     pub(super) fn sweep(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
         let memory = core.memory();
         let wcx = write_context(cx, core);
-        let known = BTreeSet::new();
         // The sieve's rules are built once for the stretch, not once a row.
         let rules = self.sieve(cx);
         let (mut scored, mut unchanged) = (0u32, 0u32);
@@ -115,36 +131,75 @@ impl ExtractBody {
                 }
                 continue;
             }
-            let Some(row) = view.get(&source) else { continue };
-            let Ok(texts) = texts_of(view, memory, &source, &row, memory.writer()) else { continue };
-            let version = row.version();
-            let scored_from: Vec<SourceAt> = texts.iter().map(|t| SourceAt { key: t.text_row.clone(), version: t.version }).collect();
-            if standing.as_ref().and_then(owed_row).is_some_and(|o| o.source.version == version && o.scored_from == scored_from) {
-                unchanged += 1;
-                continue;
-            }
-            // A turn's score is its best piece's: one message worth reading makes the turn worth reading. Its
-            // features are that piece's axes, then the sieve's flags over every piece.
-            let best = texts.iter().map(|t| self.score(cx, &t.text, t.speaker, &known).1).max_by_key(|s| s.score);
-            let (score, mut features) = best.map(|s| (s.score, s.features)).unwrap_or_default();
-            features.extend(Self::sieve_flags(&rules, &texts));
-            // EVERY row scored is a source of the owed row: a reader not shown one of them is shown no feature
-            // inferred from it, and an erase of one takes the row with it.
-            let sources: Vec<RowKey> = std::iter::once(source.clone()).chain(scored_from.iter().map(|s| s.key.clone()).filter(|k| k != &source)).collect();
-            let new = OwedRow { source: SourceAt { key: source.clone(), version }, score, features, scored_at: cx.at, read: None, scored_from };
-            let draft = Draft::in_form(key, kinds::OWED, row.place, &new).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the owed row encodes"))?;
-            match memory.put_table_row(view, owed_kind(self), &wcx, draft, &sources) {
-                Ok(put) => {
+            match self.score_one(cx, view, memory, &wcx, &rules, &source, standing.as_ref().and_then(owed_row))? {
+                Some(put) => {
                     batch = batch.and(put);
                     scored += 1;
                 }
-                // A source closed by an erase or not shown to the pack's own Grant: passed over; the stretch goes on.
-                Err(r) if ["memory.not_shown", "memory.row_erased"].contains(&r.word.as_str()) => unchanged += 1,
+                None => unchanged += 1,
+            }
+        }
+        // The read rows looked at longest ago, a bounded number a stretch.
+        let mut read: Vec<(RowKey, Row, OwedRow)> = view
+            .scan(&kinds::OWED, b"")
+            .into_iter()
+            .filter_map(|(key, row)| Some((RowKey::new(kinds::OWED, key), owed_row(&row)?, row)))
+            .filter(|(_, owed, _)| owed.read.is_some() && !scored_now.contains(&owed.source.key))
+            .map(|(key, owed, row)| (key, row, owed))
+            .collect();
+        read.sort_by(|a, b| a.2.checked_at.unwrap_or(a.2.scored_at).cmp(&b.2.checked_at.unwrap_or(b.2.scored_at)).then_with(|| a.0.key.cmp(&b.0.key)));
+        for (key, row, mut owed) in read.into_iter().take(RECHECK_AT_MOST) {
+            let put = if says_as_read(view, memory, &owed) {
+                owed.checked_at = Some(cx.at);
+                self.put_owed(view, memory, &wcx, key, row.place, &owed)
+            } else {
+                // No longer says what was read: scored again, and owed again (the new row carries no read mark).
+                self.score_one(cx, view, memory, &wcx, &rules, &owed.source.key.clone(), None).map(|put| {
+                    scored += u32::from(put.is_some());
+                    put.unwrap_or_default()
+                })
+            };
+            match put {
+                Ok(put) => batch = batch.and(put),
+                Err(r) if passed_over(&r) => {}
                 Err(r) => return Err(r),
             }
         }
         let answer = Answer { output: encode(&Swept { scored, unchanged }), batch, ..Answer::default() };
         Ok(if scored > 0 { answer.ending_in(words::SCORED) } else { answer })
+    }
+
+    /// Scores one source and gives its owed row's write; `None`: the row standing already holds this very reading
+    /// (or the source is gone, or gives no text, or is closed to the pack's own Grant).
+    #[allow(clippy::too_many_arguments)]
+    fn score_one(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, wcx: &WriteContext, rules: &Rules, source: &RowKey, standing: Option<OwedRow>) -> Result<Option<core_pack_api::rows::store::Batch>, Refusal> {
+        let Some(row) = view.get(source) else { return Ok(None) };
+        let Ok(texts) = texts_of(view, memory, source, &row, memory.writer()) else { return Ok(None) };
+        let version = row.version();
+        let scored_from: Vec<TextRead> = texts.iter().map(|t| TextRead { key: t.text_row.clone(), version: t.version, said: Some(said_of(&t.text)) }).collect();
+        if standing.is_some_and(|o| o.source.version == version && o.scored_from == scored_from) {
+            return Ok(None);
+        }
+        // A turn's score is its best piece's: one message worth reading makes the turn worth reading. Its
+        // features are that piece's axes, then the sieve's flags over every piece.
+        let best = texts.iter().map(|t| self.score(cx, &t.text, t.speaker, &BTreeSet::new()).1).max_by_key(|s| s.score);
+        let (score, mut features) = best.map(|s| (s.score, s.features)).unwrap_or_default();
+        features.extend(Self::sieve_flags(rules, &texts));
+        let new = OwedRow { source: SourceAt { key: source.clone(), version }, score, features, scored_at: cx.at, read: None, scored_from, checked_at: None };
+        match self.put_owed(view, memory, wcx, owed_key(source), row.place, &new) {
+            Ok(put) => Ok(Some(put)),
+            Err(r) if passed_over(&r) => Ok(None),
+            Err(r) => Err(r),
+        }
+    }
+
+    /// An owed row's write. EVERY row scored is a source of it: a reader not shown one of them is shown no feature
+    /// inferred from it, and an erase of one takes the row with it.
+    fn put_owed(&self, view: &dyn View, memory: &dyn MemoryCalls, wcx: &WriteContext, key: RowKey, place: Place, owed: &OwedRow) -> Result<core_pack_api::rows::store::Batch, Refusal> {
+        let source = &owed.source.key;
+        let sources: Vec<RowKey> = std::iter::once(source.clone()).chain(owed.scored_from.iter().map(|s| s.key.clone()).filter(|k| k != source)).collect();
+        let draft = Draft::in_form(key, kinds::OWED, place, owed).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the owed row encodes"))?;
+        memory.put_table_row(view, owed_kind(self), wcx, draft, &sources)
     }
 
     /// The work list, best first (score high to low, then key), as the caller's view gives it: a row is read by the
@@ -198,11 +253,10 @@ impl ExtractBody {
                 unchanged += 1;
                 continue;
             };
-            // A read mark is set only against the LIVE revisions of what was read: the source at the version named,
-            // and every text row scored still at the version scored. A change since makes the span owed again at the
-            // sweep's next stretch (it hears messages too).
-            let live = |at: &SourceAt| view.get(&at.key).is_some_and(|r| r.version() == at.version);
-            if owed.source.version != span.version || (read && !(live(&owed.source) && owed.scored_from.iter().all(live))) {
+            // A read mark is set only against what was read as it STILL SAYS it: the source at the version named, and
+            // every text row scored at the version scored and with the same text (an edit by `memory.edit_document`
+            // moves no version). A change since makes the span owed again at the sweep's next stretch.
+            if owed.source.version != span.version || (read && !says_as_read(view, memory, &owed)) {
                 moved += 1;
                 unchanged += 1;
                 continue;
@@ -213,9 +267,7 @@ impl ExtractBody {
                 continue;
             }
             owed.read = mark;
-            let draft = Draft::in_form(key, kinds::OWED, row.place, &owed).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the owed row encodes"))?;
-            let sources: Vec<RowKey> = std::iter::once(span.key.clone()).chain(owed.scored_from.iter().map(|s| s.key.clone()).filter(|k| k != &span.key)).collect();
-            batch = batch.and(memory.put_table_row(view, owed_kind(self), &wcx, draft, &sources)?);
+            batch = batch.and(self.put_owed(view, memory, &wcx, key, row.place, &owed)?);
             changed += 1;
         }
         if changed == 0 && moved > 0 && moved as usize == asked.spans.len() {

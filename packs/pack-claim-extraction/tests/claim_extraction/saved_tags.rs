@@ -257,6 +257,39 @@ fn an_edit_of_a_message_between_the_read_and_the_mark_leaves_the_span_owed() {
     assert_eq!(marked.changed, 1);
 }
 
+/// The core's `memory.edit_document` changes a message's words and moves no version; nobody hears it. What was read
+/// is known by what it SAID: after such an edit (the turn left alone) a mark at the version read is refused, and the
+/// sweep's next stretch looks again at the read span and lists it owed again.
+#[test]
+fn an_edit_through_the_cores_edit_document_after_the_mark_makes_the_span_owed_again() {
+    use core_gate::core_body::part_a::memory::{EDIT_DOCUMENT, EditDocumentInput};
+    use core_pack_api::rows::memory::{EntityId, Source};
+    use pack_claim_extraction::forms::{OwedState, SpansChanged, SpansNamed};
+    let mut vault = vault();
+    let turn = tagged_turn(&mut vault, "f1", "A", WORDS);
+    let read = owed(&mut vault).spans.into_iter().find(|s| s.source.key == turn.key).expect("listed").source;
+    let marked: SpansChanged = vault.owner(verbs::OWED_DONE, &SpansNamed { spans: vec![read.clone()] }, home());
+    assert_eq!(marked.changed, 1);
+    let message = message_of(&mut vault, &turn.key);
+    let id = core_pack_api::base::fingerprint::Id::from_stored(&message.key).expect("an entity's key is its id");
+    let edit = |vault: &mut Vault, insert: &str| {
+        let edit = EditDocumentInput { entity: EntityId(id), offset: 0, remove: 0, insert: insert.into(), source: Source::UserStated, written_from: Vec::new() };
+        let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&edit).expect("plain data"), ..core_pack_api::ActInput::default() };
+        proofs_host::done(vault.owner_frame(EDIT_DOCUMENT, frame, home()), &EDIT_DOCUMENT);
+    };
+    edit(&mut vault, "Not so: ");
+    assert_eq!(version_of(&mut vault, &turn.key), read.version, "the turn is left alone");
+    // Any stretch of the sweep (here: another turn heard) looks again at the read span: owed again.
+    let _: RowKey = vault.owner(talk::POST, &talk::Post { origin: "f2".into(), side: "A".into(), text: "Another turn".into(), also: Vec::new() }, home());
+    vault.ticks(2);
+    let again = owed(&mut vault).spans.into_iter().find(|s| s.source.key == turn.key).expect("listed");
+    assert_eq!(again.state, OwedState::Owed, "owed again after an edit made after the mark");
+    // A mark against what was read before an edit is refused: the message no longer says it.
+    edit(&mut vault, "Still not: ");
+    let refusal = refused(vault.owner_answer(verbs::OWED_DONE, &SpansNamed { spans: vec![again.source] }, home()));
+    assert_eq!(refusal.word, words::SOURCE_MOVED, "{refusal:?}");
+}
+
 /// Group A of the second mend (a turn's list is its writer's): a turn at home whose list names a message of a turn
 /// in a room gives nothing, and says so, before any text or tag is read; the sweep lists no span of it.
 #[test]
