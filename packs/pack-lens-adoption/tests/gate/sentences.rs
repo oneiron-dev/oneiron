@@ -107,6 +107,12 @@ fn a_reader_with_no_grant_at_the_slots_place_gets_no_selection_and_no_offer() {
         let refusal = refused(vault.call_as(&reader.key, verb.clone(), &SlotArgs { slot: slot() }, home()));
         assert!(!refusal.word.is_under(&pack_lens_adoption::PACK), "{verb}: the Gate refused: {refusal}");
     }
+    // A person let in with no Grant at all, at the slot's own place: the Gate refuses both reads.
+    let no_grant = vault.let_in("no-grant-reader", None);
+    for verb in [verbs::LIVE, verbs::OFFERS] {
+        let refusal = refused(vault.call_as(&no_grant.key, verb.clone(), &SlotArgs { slot: slot() }, home()));
+        assert!(refusal.word.as_str().starts_with("grant."), "{verb}: refused for the missing Grant: {refusal}");
+    }
     // At their own place they read the slot there, which holds nothing.
     let seen: Live = vault.done_by(Some(reader.key), verbs::LIVE, &SlotArgs { slot: slot() }, elsewhere());
     assert_eq!(seen.version, None, "no selection of another place");
@@ -220,7 +226,7 @@ fn two_selections_written_apart_on_two_machines_both_stand_on_the_first_and_the_
     vault.exchange_with(&mut other);
     assert_eq!(stored(&mut vault, &kinds::SLOT), 2, "both selections stay on the first machine");
     assert_eq!(live(&mut vault).version, Some(second.version), "the newest by the core's stamp is live");
-    // NOT PROVED HERE (sentence 8 is NOT PASSED, a finding filed with the lead): the second machine does not receive
-    // the first machine's row of this plain table at the exchange, so "the same rows give the same state" on both
-    // machines cannot be shown yet.
+    // NOT PROVED HERE (sentence 8 is NOT PASSED, a finding filed with the lead): the second machine reads the same
+    // live version, but after exchanges in both directions it holds 1 of the 2 rows of this plain table (the first
+    // machine's row does not reach it), so "the same rows give the same state" on both machines cannot be shown yet.
 }
