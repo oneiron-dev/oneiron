@@ -35,7 +35,7 @@ fn a_wire_offers_an_operation_for_each_class_of_its_requests_and_no_other() {
 }
 
 #[test]
-fn the_hosted_speech_wire_alone_fills_the_cloner_and_its_delete_reaches_only_a_destructive_row() {
+fn the_hosted_speech_wire_alone_declares_the_cloner_and_only_its_delete_entry_names_the_delete_operation() {
     for wire in Wire::ALL {
         let d = declaration(wire);
         assert_eq!(d.ports_filled.iter().any(|port| port.as_str() == "agentvoice.cloner"), wire == Wire::SpeechHosted);
@@ -72,7 +72,7 @@ fn every_kind_a_wire_carries_has_a_codec_and_every_codec_name_is_one_wires() {
 /// until it is done, a fetch) that no wire carries yet, so no wire names a video codec, and a request that names
 /// one ends as `unsupported` at the check before anything is built.
 #[test]
-fn no_wire_names_a_codec_of_a_call_it_cannot_build() {
+fn no_wire_names_a_video_codec() {
     for wire in Wire::ALL {
         assert!(codecs(wire).iter().all(|codec| !codec.ends_with(".video")), "{wire:?} names a video codec and carries no video");
     }

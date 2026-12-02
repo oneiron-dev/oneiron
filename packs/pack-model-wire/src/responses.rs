@@ -570,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_that_ends_before_its_terminal_event_is_cut_after_send_and_a_failed_response_is_classed_by_its_status() {
+    fn a_stream_with_no_terminal_event_reads_as_the_class_cut_after_send_and_a_failed_response_by_its_status() {
         let mut stream = ResponsesStream::new();
         pushed(&mut stream, &[json!({ "type": "response.output_text.delta", "delta": "half" })]);
         assert_eq!(stream.finish_eof().unwrap_err().class, FailureClass::CutAfterSend);
