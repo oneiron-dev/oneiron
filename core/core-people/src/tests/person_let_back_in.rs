@@ -111,3 +111,77 @@ fn a_key_removed_before_the_put_out_does_not_come_back_with_the_person() {
     assert!(v.part.is_in(&dana));
     assert_eq!(v.part.person_of_key(&dk), None, "PE-9: a removed key never comes back");
 }
+
+fn act_of(signer: &KeyHandle, v: &mut Vault, parents: Vec<core_vault::ActId>, at: u64) -> SignedAct {
+    v.w.sign_after(signer, ActDraft { kind: KIND_SIGN_IN_SWITCH, payload: vec![] }, parents, at)
+}
+
+/// Out, back in, out again: every put-out is kept with its lift. The second put-out ends her key
+/// again for an act that had seen it; an act between the let-back-in and the second put-out stands.
+/// `held_a_key` and `erased_before` read the same lifts: a person let back in holds her key and is
+/// not erased for an act that had seen the let-back-in, and is again for one that had seen the
+/// second put-out.
+#[test]
+fn a_second_put_out_after_a_let_back_in_ends_the_person_again() {
+    let DanaOut { mut v, oh, dana: (dana, dh, dk), out, .. } = dana_put_out();
+    let readmitted = v.w.sign_after(&oh, back(dana), vec![out.id()], 40);
+    let h = v.handed();
+    fold_act(&mut v.part, &readmitted, &h).unwrap();
+    let between = act_of(&dh, &mut v, vec![readmitted.id()], 45);
+    let out_again = v.w.sign_after(&oh, remove(dana), vec![between.id()], 50);
+    let power = v.with_power();
+    fold_act(&mut v.part, &out_again, &power).unwrap();
+    let after = act_of(&dh, &mut v, vec![out_again.id()], 60);
+    let ancestry = Ancestry::of([&out, &readmitted, &between, &out_again, &after]);
+    let stood = |a: &SignedAct| v.part.stood_for(&dk, &a.id(), &a.body.parents, &ancestry);
+    assert_eq!([stood(&between), stood(&after)], [true, false], "the second put-out ends her key again");
+    assert!(!v.part.stood_at(&dk, &after.body.parents, &ancestry));
+    let held = |a: &SignedAct| v.part.held_a_key(&dana, |id| a.body.parents.contains(id) || a.body.parents.iter().any(|p| ancestry.is_ancestor(id, p)));
+    assert_eq!([held(&between), held(&after)], [true, false], "held_a_key reads the lifts");
+    let erased = |a: &SignedAct| v.part.erased_before(&dana, &a.body.parents, &ancestry);
+    assert_eq!([erased(&between), erased(&after)], [false, true], "erased_before reads the lifts");
+}
+
+/// A key removed after a let-back-in ends at its removal and no earlier: an act it signed between
+/// the let-back-in and the removal stands, one after the removal does not.
+#[test]
+fn a_key_removed_after_a_let_back_in_stood_for_the_acts_before_its_removal() {
+    let DanaOut { mut v, oh, dana: (dana, dh, dk), out, .. } = dana_put_out();
+    let readmitted = v.w.sign_after(&oh, back(dana), vec![out.id()], 40);
+    let h = v.handed();
+    fold_act(&mut v.part, &readmitted, &h).unwrap();
+    let before = act_of(&dh, &mut v, vec![readmitted.id()], 45);
+    let removal = v.w.sign_after(&oh, remove_key(&v.part, dana, dk).unwrap(), vec![before.id()], 50);
+    let power = v.with_power();
+    fold_act(&mut v.part, &removal, &power).unwrap();
+    let after = act_of(&dh, &mut v, vec![removal.id()], 60);
+    let ancestry = Ancestry::of([&out, &readmitted, &before, &removal, &after]);
+    let stood = |a: &SignedAct| v.part.stood_for(&dk, &a.id(), &a.body.parents, &ancestry);
+    assert_eq!([stood(&before), stood(&after)], [true, false]);
+}
+
+/// A hosted member who signs in by account and holds no key is proved by her account again after
+/// she is let back in: the let-back-in gives back the binding the put-out dropped, for the acts
+/// that had seen the let-back-in. An act of the machine for her that had seen only the put-out
+/// proves nobody.
+#[test]
+fn a_hosted_member_let_back_in_is_proved_by_her_account_again() {
+    let (mut v, hh, id) = super::sign_in::hosted_with_account_invitation();
+    let here = v.signed_in_here();
+    let (member, accept) = v.accept_with_account(&hh, id, &here).unwrap();
+    let out = v.w.sign_after(&hh, remove(member), vec![accept.id()], 30);
+    let power = v.with_power();
+    fold_act(&mut v.part, &out, &power).unwrap();
+    let readmitted = v.w.sign_after(&hh, back(member), vec![out.id()], 40);
+    let h = v.handed();
+    fold_act(&mut v.part, &readmitted, &h).unwrap();
+    let after = v.act_for(&hh, member, vec![readmitted.id()]);
+    let while_out = v.act_for(&hh, member, vec![out.id()]);
+    let ancestry = Ancestry::of([&accept, &out, &readmitted, &after, &while_out]);
+    let no_ends = BTreeMap::new();
+    let proves = |act: &SignedAct| {
+        let seen = SignerSeen::of(&v.part, act, &ancestry).signing_people_in(Some(machine("here")), &no_ends);
+        whom_signer_proves(&v.part, &v.rooting, &seen).map(|p| p.person)
+    };
+    assert_eq!([proves(&after), proves(&while_out)], [Some(member), None]);
+}

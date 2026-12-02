@@ -665,7 +665,7 @@ fn fold_into(p: &mut PeoplePart, act: &SignedAct, h: &Handed, ancestry: Option<&
     } else if *k == KIND_PERSON_PUT_OUT {
         put_out(p, act, read(act)?, h)
     } else if *k == KIND_PERSON_LET_BACK_IN {
-        let_back_in(p, act, read(act)?, h)
+        let_back_in(p, act, read(act)?, h, ancestry)
     } else if *k == KIND_KEY_ENROLLED {
         key_enrolled(p, act, read(act)?, h)
     } else if *k == KIND_KEY_REMOVED {
@@ -845,7 +845,7 @@ fn put_out(p: &mut PeoplePart, act: &SignedAct, x: PutOut, h: &Handed) -> Result
 /// they wrote stayed theirs). An owning act, as putting out an Owner is: only an Owner, with an
 /// owner key ([`signs_as_an_owner`]); the power to add or remove people does not carry it. Their
 /// keys that were not removed speak for them again; a removed key stays removed (PE-9).
-fn let_back_in(p: &mut PeoplePart, act: &SignedAct, x: LetBackIn, h: &Handed) -> Result<(), Refusal> {
+fn let_back_in(p: &mut PeoplePart, act: &SignedAct, x: LetBackIn, h: &Handed, ancestry: Option<&Ancestry>) -> Result<(), Refusal> {
     use crate::person::{PERSON_LIFE, PersonMove, PersonState, state_in};
     let from = state_in(p, &x.person);
     if from == PersonState::In {
@@ -858,7 +858,8 @@ fn let_back_in(p: &mut PeoplePart, act: &SignedAct, x: LetBackIn, h: &Handed) ->
         return refuse(words::NOT_AN_OWNER_KEY, "a person is let back in only by an Owner, with an owner key");
     }
     PERSON_LIFE.go(from, PersonMove::LetBackIn, PersonState::In)?;
-    p.let_back_in(&x.person, act.id());
+    // Folded without the log's ancestry (in order, one act after another), it lifts every open put-out.
+    p.let_back_in(&x.person, act.id(), |out| ancestry.is_none_or(|a| crate::had_seen(out, &act.body.parents, a)));
     Ok(())
 }
 
