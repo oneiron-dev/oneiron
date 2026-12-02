@@ -55,3 +55,11 @@ in this form refuses the whole answer.
 6. A relation joins two different spans, by their indexes in `spans`.
 
 An answer that breaks a rule is refused whole with `tag.output_refused`, and nothing is saved.
+
+## The verb that serves the tag slot keeps its answer
+
+The pack `tag` leans on one rule of the verb `model.tag`: an act that asks again (a try taken again, an act that
+runs again after a person's yes) is handed the answer the tagger gave it the first time, and the tagger is not paid
+twice. A pack that serves the tag slot keeps that answer for as long as the act can run again. Where the answer is
+"done, and not at hand", the firing of `tag.pay` ends done in `tag.reading_refused`, the paid answer is lost, and
+the next run of `tag.remark` pays the tagger again for the same turn.

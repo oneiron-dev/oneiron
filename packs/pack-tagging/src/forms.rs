@@ -266,10 +266,11 @@ pub enum Outcome {
     Saved,
     /// The turn already holds an observation under the same envelope: nothing was written.
     Unchanged,
-    /// The turn is gone, or has no text: it owes nothing, and no row stands.
+    /// Nothing is owed: the turn is gone or has no text; or, for a firing, a verb ended what it was owed, `tag.on`
+    /// is off, or the Owner said no to its call of the tag slot (the turn is then passed over).
     OwesNothing,
-    /// A firing whose answer was refused for good: nothing was saved and the turn waits no more; its receipt
-    /// ends in `tag.reading_refused`.
+    /// A firing whose answer was refused for good: nothing was saved, and the reading stays owed until
+    /// `tag.remark` arms it again; its receipt ends in `tag.reading_refused`.
     Refused,
 }
 
