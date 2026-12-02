@@ -71,7 +71,9 @@ fn the_port_its_six_members_and_the_two_jobs_are_declared_as_the_gate_reads_them
     let push = decl.verbs.iter().find(|verb| verb.name == verbs::PUSH).expect("declared");
     assert!(guarded(push) && !decl.grant_asked.powers.contains(&verbs::PUSH) && decl.words.role_presets.iter().all(|preset| !preset.powers.contains(&verbs::PUSH)), "a push is held by a Grant that names it");
     let keys: Vec<_> = decl.keys.iter().map(|key| key.name.clone()).collect();
-    assert_eq!(keys, vec![keys::PULL_EVERY_SECS_MIN, keys::PULL_EVERY_SECS_MAX, keys::INVITE_REQUIRES_AGREEMENT]);
+    assert_eq!(keys, vec![keys::PULL_EVERY_SECS_MIN, keys::PULL_EVERY_SECS_MAX, keys::INVITE_REQUIRES_AGREEMENT, keys::IMPORT_SETTLES]);
+    let import = decl.keys.iter().find(|key| key.name == keys::IMPORT_SETTLES).expect("declared");
+    assert!(core_pack_api::decls::setting::is_import_settles_key(import), "the import Setting is declared as the core admits it");
 }
 
 mod properties {

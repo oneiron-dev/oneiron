@@ -140,6 +140,10 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     pub const PULL_EVERY_SECS_MIN: Name = Name::new("calendar.pull.every_secs_min");
     pub const PULL_EVERY_SECS_MAX: Name = Name::new("calendar.pull.every_secs_max");
+    /// The import Setting, one value at each account's row, off by default: the standing admission the Owner
+    /// gives himself when he connects a calendar. Set by him, the account's events come in settled, with no
+    /// review of each; not set, they wait for `calendar.review.settle`. Declared exactly as the core's helper does.
+    pub const IMPORT_SETTLES: Name = Name::new("calendar.import.settles");
     /// On (the default): an invitation goes only to a contact the pack can show an agreement of. Off: to whoever
     /// the caller names.
     pub const INVITE_REQUIRES_AGREEMENT: Name = Name::new("calendar.invite.requires_agreement");

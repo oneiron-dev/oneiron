@@ -205,3 +205,12 @@ pub fn pull(vault: &mut Vault, account: Id) -> pack_calendar::forms::PullOutput 
 pub fn settle_system(vault: &mut Vault, system: &str) -> pack_calendar::forms::SettleOutput {
     settle_as(vault, system, true)
 }
+
+/// The Owner himself gives the account its standing admission: the import Setting at the account's row, set by
+/// the core's own verb in his own act (no verb of the pack can set it).
+pub fn admit(vault: &mut Vault, account: Id) {
+    use core_gate::core_body::part_a::setting::{RowSlot, RowSlotValue, SET_AT_ROW};
+    let admission = RowSlotValue { at: RowSlot { key: pack_calendar::keys::IMPORT_SETTLES, kind: kinds::ACCOUNT, row: RowKey::by_id(kinds::ACCOUNT, account), person: None }, value: core_pack_api::decls::setting::Value::Bool(true) };
+    let set = vault.owner_answer(SET_AT_ROW, &admission, home());
+    vault.done_or_confirmed(set, &SET_AT_ROW);
+}

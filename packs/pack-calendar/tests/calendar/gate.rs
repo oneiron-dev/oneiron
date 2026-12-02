@@ -178,11 +178,65 @@ fn erase_an_event_its_claims_its_passports_and_its_kept_calendar_text_are_gone_i
     assert_eq!(refused(gone).word, words::NO_SUCH_EVENT);
 }
 
-/// Sentence 4 is NOT PASSED (need CAL-N1): a pull alone does not enact it. What a pull brings is stated as an
-/// import, Memory holds an imported claim for approval at its birth, and the pack builds no way round that; so
-/// each step below stands only after the Owner's settle. What this test proves is in its name.
+/// Sentence 4, the owner's ruling built whole: the Owner gives a connected calendar its standing admission himself,
+/// once (the import Setting at the account's row; its default is off), and from then on a pull's events come in
+/// settled, with NO review and no settle of each: a pull lands an event with its passport; the event absent from
+/// the next whole view is cancelled with the basis "absent" and not as the organiser's cancel; seen again it is
+/// live; a refused login pauses the account and cancels nothing. A file handed in beside it is no connected
+/// account: what it brings still waits.
 #[test]
-fn with_the_owners_settle_after_each_pull_an_event_lands_with_its_passport_is_ended_on_the_basis_absent_when_the_next_whole_view_omits_it_is_live_when_seen_again_and_a_refused_login_pauses_the_account_and_ends_nothing() {
+fn through_a_test_filler_of_calendar_wire_a_pull_lands_an_event_with_its_passport_the_event_absent_from_the_next_whole_view_is_cancelled_with_the_basis_absent_seen_again_it_is_live_and_a_refused_login_pauses_the_account_and_cancels_nothing() {
+    use pack_calendar::forms::{ReviewList, ReviewRef, StatusBasis, StatusSaid};
+    let (mut vault, account) = opened_with_an_account();
+    admit(&mut vault, account);
+    let waiting = |vault: &mut proofs_host::Vault| -> ReviewList { owner(vault, verbs::REVIEW_LIST, &ReviewRef { system: TEAM.to_owned() }) };
+    let (kept, lost) = ("kept-0001@example.com", "lost-0001@example.com");
+    far_holds(&mut vault, false, &[kept, lost]);
+    let first = pull(&mut vault, account);
+    assert_eq!((first.listed, first.fetched, first.import.landed, first.import.proposed, first.paused), (2, 2, 2, 0, false), "{first:?}");
+    let landed = read(&mut vault, event_of(lost));
+    assert_eq!((landed.summary.as_str(), landed.origin, landed.status, landed.proposed), ("event lost-0001@example.com", OriginSaid::Imported, StatusSaid::Confirmed, false), "the event stands as the calendar says it, with nothing waiting: {landed:?}");
+    let passport = &landed.passports[0];
+    assert!(landed.passports.len() == 1 && passport.system == TEAM && passport.uid == lost && passport.present && passport.admitted && !passport.outbound, "the event landed with its passport, admitted: {landed:?}");
+    assert!(waiting(&mut vault).events.is_empty(), "nothing waits for a review");
+    assert_eq!(pull(&mut vault, account).import.unchanged, 2, "the same view again writes nothing");
+
+    // The next whole view no longer carries it: ended here on the basis "absent", not as the organiser's cancel.
+    far_holds(&mut vault, false, &[kept]);
+    let second = pull(&mut vault, account);
+    assert_eq!((second.import.cancelled, second.import.unchanged, second.import.proposed), (1, 1, 0), "{second:?}");
+    let absent = read(&mut vault, event_of(lost));
+    assert_eq!((absent.status, absent.status_basis, absent.proposed), (StatusSaid::Cancelled, Some(StatusBasis::ImportedAbsence), false));
+    assert!(absent.passports.len() == 1 && !absent.passports[0].present && absent.passports[0].admitted, "its passport says the system no longer carries it: {absent:?}");
+    assert_eq!(read(&mut vault, event_of(kept)).status, StatusSaid::Confirmed);
+
+    // Seen again, it is live.
+    far_holds(&mut vault, false, &[kept, lost]);
+    let third = pull(&mut vault, account);
+    assert_eq!((third.import.updated, third.import.unchanged, third.import.proposed), (1, 1, 0), "{third:?}");
+    let live = read(&mut vault, event_of(lost));
+    assert_eq!((live.status, live.status_basis, live.proposed), (StatusSaid::Confirmed, None, false));
+    assert!(live.passports.len() == 1 && live.passports[0].present && live.passports[0].admitted, "{live:?}");
+
+    // A refused login pauses the account and cancels nothing: it is not read as an empty calendar.
+    far_holds(&mut vault, true, &[]);
+    let refused_login = pull(&mut vault, account);
+    assert!(refused_login.paused && refused_login.import == Default::default(), "{refused_login:?}");
+    for uid in [kept, lost] {
+        assert_eq!(read(&mut vault, event_of(uid)).status, StatusSaid::Confirmed, "{uid} is not cancelled");
+    }
+    assert!(waiting(&mut vault).events.is_empty(), "no pull left anything for a review");
+
+    // A file is no connected account: nobody admitted its source, and what it brings waits for the review.
+    let handed_in = import(&mut vault, team_file(0, "quarterly review"), false);
+    assert_eq!((handed_in.landed, handed_in.proposed), (2, 2), "{handed_in:?}");
+    assert!(read(&mut vault, event_of(REVIEW_UID)).proposed);
+}
+
+/// An account the Owner did NOT admit (the import Setting's default is off): what a pull brings is stated as an
+/// import and waits, and each step of sentence 4 stands only after the Owner's settle of the list.
+#[test]
+fn with_no_admission_of_its_account_what_a_pull_brings_waits_and_each_step_stands_after_the_owners_settle_of_the_list() {
     use pack_calendar::forms::{StatusBasis, StatusSaid};
     let (mut vault, account) = opened_with_an_account();
     let (kept, lost) = ("kept-0001@example.com", "lost-0001@example.com");

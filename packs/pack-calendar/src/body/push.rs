@@ -17,14 +17,14 @@
 //! echo is told by the hash of the pack's own parser), the render over an archived source.
 
 use super::event::{EventState, event_key, load_one, no_such_event};
-use super::import::{Came, parsed, put_from_event, put_text_row, waiting_key, waiting_stated};
-use super::wire::{account, asked, next_pull_secs};
+use super::import::{Came, admitted_row, parsed, put_from_event, put_text_row, text_key, waiting_key, waiting_stated};
+use super::wire::{account, account_key, asked, next_pull_secs};
 use super::{Call, args, done, refuse};
 use crate::claim_text::{Fact, PassportValue};
 use crate::claim_values::{CalendarBusyTransparency, CalendarStatus, CalendarTimeKind, CalendarWallTimeValue};
 use crate::forms::{AccountRow, PushArgs, PushOutput, PushRow, PushState, SourceTextRow, WireEnd, WireLookUp, WireLookedUp, WirePut, WirePutAnswer};
 use crate::ics::{escape_ics_text, ics_utc_timestamp};
-use crate::{PACK, kinds, ports, verbs, words};
+use crate::{PACK, keys, kinds, ports, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{EntityId, NewClaim, Source, Stake, claim_key};
@@ -230,19 +230,32 @@ pub(crate) fn settle(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Ans
         let (memory, writer) = (call.core.memory(), call.writer());
         // The passport of the system for what it holds now: the pack's own text. It replaces what a revision of
         // this system that still waits here stated (the service no longer holds that revision).
-        for claim in waiting_stated(call, &event, &to.system) {
-            batch = batch.and(memory.withdraw_claim(call.view, &writer, &claim_key(event.id, claim))?);
+        let waited = waiting_stated(call, &event, &to.system);
+        // The account's standing admission (the import Setting at its row, set by the Owner himself): with it the
+        // passport is stated from the account's row and Memory settles it at its birth, so it takes the place of
+        // the system's admitted passport now; without it the passport waits for the review, as every import does.
+        let account_row = account_key(row.account);
+        let admitted = call.core.setting_at_row(&keys::IMPORT_SETTLES, &kinds::ACCOUNT, &account_row, None).ok().and_then(|value| value.as_bool()).unwrap_or(false);
+        let own = admitted.then(|| admitted_row(call, event.id, &to.system)).flatten().map_or(Vec::new(), |own| own.claims);
+        let replaced: Vec<_> = event.claims.iter().filter(|claim| admitted && claim.believed && matches!(&claim.fact, Fact::Passport(value) if value.system == to.system)).map(|claim| claim.id).collect();
+        for claim in waited.iter().chain(&replaced) {
+            batch = batch.and(memory.withdraw_claim(call.view, &writer, &claim_key(event.id, *claim))?);
         }
         let passport = Fact::Passport(PassportValue { system: to.system.clone(), uid: event.uid().to_owned(), revision: row.sequence, content_hash: row.content_hash, outbound: true, seen_at: call.now_secs(), present: true });
         let origin = [b"push/".as_slice(), &row.account.to_stored(), b"/", row.sequence.to_string().as_bytes()].concat();
-        let new = NewClaim { subject: event.id, predicate: passport.predicate(), value: passport.text(), holds: Window::ALWAYS, place: event.place, source: Source::Imported, stake: Stake::Ordinary, level: level::PRIVATE, written_from: Vec::new(), origin };
+        let new = NewClaim { subject: event.id, predicate: passport.predicate(), value: passport.text(), holds: Window::ALWAYS, place: event.place, source: Source::Imported, stake: Stake::Ordinary, level: level::PRIVATE, written_from: if admitted { vec![account_row] } else { Vec::new() }, origin };
         let (claim, stating) = memory.state_claim(call.view, call.kind(&kinds::PASSPORT), &writer, new)?;
         batch = batch.and(stating);
-        // The text the service holds, exact, with the claim it is the evidence of. A claim of the pack's own act
-        // waits for approval in Memory, so this is the system's revision that waits; its approval admits both.
+        // The text the service holds, exact, with the claim it is the evidence of: the system's admitted text when
+        // the passport is settled at its birth, else its revision that waits, whose approval admits both.
         let kept = Some((call.core.stage_blob(&came.raw)?, came.raw.len() as u64));
-        let text = SourceTextRow { system: to.system.clone(), start_utc: 0, end_utc: 0, summary: String::new(), description: String::new(), kept, claims: vec![claim] };
-        batch = put_text_row(call, waiting_key(event.id, &to.system), event.id, event.place, &text, batch)?;
+        let stands = own.into_iter().filter(|claim| !replaced.contains(claim)).chain([claim]).collect();
+        let text = SourceTextRow { system: to.system.clone(), start_utc: 0, end_utc: 0, summary: String::new(), description: String::new(), kept, claims: stands };
+        let at = if admitted { text_key(event.id, &to.system) } else { waiting_key(event.id, &to.system) };
+        batch = put_text_row(call, at, event.id, event.place, &text, batch)?;
+        if admitted && !waited.is_empty() {
+            batch = batch.delete(waiting_key(event.id, &to.system));
+        }
     }
     let word = if row.state == PushState::Settled { words::PUSHED } else { words::CONFLICT };
     done(&seen(&row), batch).map(|answer| answer.ending_in(word).disarming(verbs::PUSH_SETTLE, key))

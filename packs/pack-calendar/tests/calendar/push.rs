@@ -172,3 +172,23 @@ fn the_erase_of_a_pushed_event_takes_the_pushs_row_its_passport_and_the_kept_tex
         assert!(left.is_empty(), "{:?} is still in the large bytes of {left:?}", String::from_utf8_lossy(words));
     }
 }
+
+/// Sentence 5's last clause, with the owner's ruling: the account has the Owner's standing admission (the import
+/// Setting at its row), and the passport the look-up states is settled at its birth: admitted, with nothing left
+/// for a review; the echo of the pack's own text writes nothing.
+#[test]
+fn with_the_owners_admission_of_the_account_the_passport_the_look_up_states_is_settled_at_its_birth() {
+    let (mut vault, account, event) = opened_with_an_account_both_ways_and_an_event();
+    admit(&mut vault, account);
+    pushed(&mut vault, event, account);
+    assert!(read(&mut vault, event).passports.is_empty(), "the push is pending");
+    vault.reopen();
+    vault.tick_after(901_000);
+    let seen = read(&mut vault, event);
+    assert!(seen.passports.len() == 1 && seen.passports[0].admitted && seen.passports[0].outbound && seen.passports[0].present && !seen.proposed, "the look-up settled the push and its passport is admitted: {seen:?}");
+    let waiting: ReviewList = owner(&mut vault, verbs::REVIEW_LIST, &ReviewRef { system: TEAM.to_owned() });
+    assert!(waiting.events.is_empty(), "nothing waits for a review");
+    assert_eq!(puts_seen(&mut vault), vec![1], "the filler saw exactly one put");
+    let echo = pull(&mut vault, account);
+    assert_eq!((echo.listed, echo.import.unchanged, echo.import.proposed, echo.import.updated), (1, 1, 0, 0), "{echo:?}");
+}

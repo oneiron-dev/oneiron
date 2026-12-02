@@ -333,6 +333,10 @@ pub(crate) enum Land {
     /// believed is closed and the event's words stay as the admitted revision set them (the old pull request
     /// 10371). The settle moves the event.
     Proposed,
+    /// It comes from an account the Owner admitted (the import Setting): its facts are stated whole and land
+    /// settled, the event's words are written now, and what it replaces is named by its caller, as for a revision
+    /// that waits: the claims of its own source, and no claim of another.
+    Settled,
 }
 
 /// The fields of an event's row.
@@ -356,6 +360,13 @@ pub(crate) fn source_of(call: &Call) -> Source {
 /// and `withdraw`: facts beside them (a status, a passport).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_event(call: &Call, existing: Option<&EventState>, uid: &str, origin: CalendarOrigin, said: Option<&Said>, state: Vec<Fact>, mut withdraw: Vec<ClaimId>, source: Source, written_from: Vec<RowKey>, land: Land) -> Result<Written, Refusal> {
+    write_event_from(call, existing, uid, origin, said, state, std::mem::take(&mut withdraw), source, written_from, land, &[])
+}
+
+/// [`write_event`], with the rows each CLAIM is stated from: the account's own row for an import of an admitted
+/// account (Memory settles such a claim at its birth), none for every other write.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_event_from(call: &Call, existing: Option<&EventState>, uid: &str, origin: CalendarOrigin, said: Option<&Said>, state: Vec<Fact>, mut withdraw: Vec<ClaimId>, source: Source, written_from: Vec<RowKey>, land: Land, claims_from: &[RowKey]) -> Result<Written, Refusal> {
     let place = existing.map_or(call.cx.place, |event| event.place);
     let (origin_bytes, id) = event_id(&place, uid);
     let mut to_state: Vec<Fact> = Vec::new();
@@ -385,7 +396,7 @@ pub(crate) fn write_event(call: &Call, existing: Option<&EventState>, uid: &str,
     }
     to_state.extend(state);
     let (label, span, document) = match (said, existing) {
-        (Some(said), _) if land == Land::Now => (said.summary.clone(), said.span, Some(said.description.clone())),
+        (Some(said), _) if land != Land::Proposed => (said.summary.clone(), said.span, Some(said.description.clone())),
         (_, Some(event)) => (event.body.label.clone(), event.span(), None),
         (_, None) => (String::new(), (0, 0), None),
     };
@@ -413,7 +424,7 @@ pub(crate) fn write_event(call: &Call, existing: Option<&EventState>, uid: &str,
         .iter()
         .enumerate()
         .map(|(number, fact)| {
-            let new = NewClaim { subject: id, predicate: fact.predicate(), value: fact.text(), holds: Window::ALWAYS, place, source, stake: Stake::Ordinary, level: level::PRIVATE, written_from: Vec::new(), origin: format!("r{revision}/{number}").into_bytes() };
+            let new = NewClaim { subject: id, predicate: fact.predicate(), value: fact.text(), holds: Window::ALWAYS, place, source, stake: Stake::Ordinary, level: level::PRIVATE, written_from: claims_from.to_vec(), origin: format!("r{revision}/{number}").into_bytes() };
             (call.kind(&fact.predicate()), new)
         })
         .collect();

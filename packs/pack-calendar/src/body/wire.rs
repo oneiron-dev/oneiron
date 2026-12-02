@@ -245,7 +245,11 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
     // Absence means something only when the listing was whole AND every listed resource came.
     let every_listed_came = came.iter().map(|resource| resource.resource.as_str()).collect::<std::collections::BTreeSet<_>>().len() == named.len();
     let whole = listing.whole_view && every_listed_came;
-    let (import, batch) = match import_events(call, &row.system, &events, whole) {
+    // The standing admission the Owner gave this account himself (the import Setting at its row, off by default):
+    // with it the account's events land settled; without it each waits for the review. The value stays on the
+    // machine it was set on: an account pulled on another machine waits there until the Owner sets it there.
+    let admitted = call.core.setting_at_row(&keys::IMPORT_SETTLES, &kinds::ACCOUNT, &key, None).ok().and_then(|value| value.as_bool()).unwrap_or(false);
+    let (import, batch) = match import_events(call, &row.system, &events, whole, admitted.then_some(&key)) {
         Ok(landed) => landed,
         Err(refusal) => {
             row.paused_by = Some(refusal.word);

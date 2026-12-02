@@ -128,7 +128,10 @@ fn declared_keys() -> Vec<KeyDecl> {
     // review's switch, the screen, the search's page) are not declared: no code reads them.
     // The owner's rule for invitations, a default with its key and no fixed refusal: NORMAL. On is the stricter.
     let agreement = KeyDecl::new(keys::INVITE_REQUIRES_AGREEMENT, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).sync(Sync::Install);
-    vec![int(keys::PULL_EVERY_SECS_MIN, PULL_EVERY_SECS_MIN), int(keys::PULL_EVERY_SECS_MAX, PULL_EVERY_SECS_MAX), agreement]
+    // The import Setting, declared exactly as the core's helper does (any other shape admits nothing): one risky
+    // value at each account's row, off by default, that only the Owner's own act sets.
+    let import_settles = core_pack_api::decls::setting::import_settles_key(keys::IMPORT_SETTLES, &[kinds::ACCOUNT]);
+    vec![int(keys::PULL_EVERY_SECS_MIN, PULL_EVERY_SECS_MIN), int(keys::PULL_EVERY_SECS_MAX, PULL_EVERY_SECS_MAX), agreement, import_settles]
 }
 
 /// Who may do what by default: a member reads, puts, cancels and imports; an admin also holds the accounts, the
