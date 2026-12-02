@@ -66,7 +66,8 @@ fn one_yes_to_a_held_model_call_covers_its_own_one_way_attempt_and_fill_and_the_
 
 /// The twin (ruling R1, "anything else below asks again", and R2): an act of ANOTHER class below the yes is held
 /// again; the act above it, itself run after a yes, WAITS on it (no `gate.nested_act_held`), nothing is served before
-/// the second yes, and after the yeses the caller gets the answer of one request.
+/// the second yes, and after the yeses the caller gets the answer of one request: the send's answer is not kept, and
+/// it is handed once to the hub's verb that waited on it, two deep (H2D).
 #[test]
 fn an_act_of_another_class_below_the_yes_asks_again_and_the_act_above_it_waits() {
     let (mut vault, bea) = vault(false);
@@ -104,7 +105,7 @@ fn tries(vault: &mut Vault) {
 #[test]
 fn the_next_try_of_a_packs_work_finds_the_held_fill_of_its_earlier_try_and_one_yes_serves_it_once() {
     let (mut vault, bea) = vault(false);
-    let _: Reply = vault.done_by(Some(bea.key), asker::POST, &ask(hub::TAG, "a plover"), home());
+    let _: Reply = vault.done_by(Some(bea.key), asker::POST, &ask(hub::SERVE, "a plover"), home());
     tries(&mut vault);
     assert_eq!(vault.open_asks().len(), 1, "every try found the one held fill: one ask stands");
     assert_eq!(served(&mut vault), 0, "nothing served before the yes");
@@ -114,4 +115,30 @@ fn the_next_try_of_a_packs_work_finds_the_held_fill_of_its_earlier_try_and_one_y
     assert_eq!(served(&mut vault), 1, "one request served for one yes");
     let replies = vault.rows_of::<Reply>(&asker::REPLIES);
     assert_eq!(replies.iter().map(|r| r.answer.as_str()).collect::<Vec<_>>(), vec!["server served: a plover"], "the next try lands with the answer");
+}
+
+/// H2D and MR-5 (ruling R2): THREE levels below a try of a pack's work. The try calls the hub's held verb, whose body
+/// calls the hub's send (another class, its answer NOT kept), whose fill is held in turn. Each level waits on the one
+/// below; every try meets the same held chain and fails; after each yes the levels run again once, innermost first,
+/// the send's unkept answer is handed ONCE to the level above it, one request is served, and the next try lands with
+/// the answer.
+#[test]
+fn three_levels_below_a_try_wait_and_after_the_yeses_one_request_is_served_and_the_try_gets_the_answer() {
+    let (mut vault, bea) = vault(false);
+    let _: Reply = vault.done_by(Some(bea.key), asker::POST, &ask(hub::TAG_SENDING, "a curlew"), home());
+    tries(&mut vault);
+    for yes in 0..3 {
+        assert_eq!(vault.open_asks().len(), 1, "one ask at a time: yes {yes}");
+        assert_eq!(served(&mut vault), 0, "nothing served before the last yes: yes {yes}");
+        let (_, refusals) = vault.confirm_every_open_ask();
+        assert!(refusals.iter().all(|r| r.word == Name::new("gate.work_entry_guarded")), "no level is refused: {refusals:?}");
+        tries(&mut vault);
+    }
+    assert!(vault.open_asks().is_empty(), "no ask after the third yes");
+    // The wait between two tries grew with every try that met the held chain: the next try comes within the cap.
+    vault.machine.later(3_600_000);
+    vault.ticks(4);
+    assert_eq!(served(&mut vault), 1, "one request served");
+    let replies = vault.rows_of::<Reply>(&asker::REPLIES);
+    assert_eq!(replies, vec![Reply { answer: "server served: a curlew".into(), by_a_body: vec![true, true, true] }], "the try lands with the answer handed up through every level");
 }

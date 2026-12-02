@@ -3,7 +3,7 @@
 //!
 //! - [`asker`]: the CALLER. Its verb `asker.ask` names a verb of the hub and a text, calls that verb from its body,
 //!   waits on it when it is held, and keeps the reply in a row of its own. `asker.post` posts the same ask as a piece
-//!   of the pack's own work, whose try calls the hub's port itself (`asker.dispatch`).
+//!   of the pack's own work, whose try calls the hub's verb or its port (`asker.dispatch`).
 //! - [`hub`]: the HUB. `hub.tag` is a one-way send, so a member's call of it is held for its own ask; its body calls
 //!   the hub's one-way attempt `hub.attempt` (a send too), which calls the port `hub.slot` filled by the pack the
 //!   request names. `hub.tag_sending` does the same through `hub.send`, a verb of ANOTHER class (a legal send).
@@ -78,8 +78,9 @@ pub mod asker {
     pub const UNREADABLE: Name = Name::new("asker.unreadable");
     /// A member posts one piece of the pack's own work: an [`Ask`] carried out later by the kind [`DISPATCH`].
     pub const POST: Name = Name::new("asker.post");
-    /// The kind of work: a try calls the hub's port itself, filled by the pack the ask names, and waits on a held
-    /// fill (a try cannot wait: it fails, and the core tries again after the word below).
+    /// The kind of work: a try calls the hub's verb the ask names, or (for `hub.slot.serve`) the hub's port itself,
+    /// filled by the pack the ask names, and waits on a held act (a try cannot wait: it fails, and the core tries
+    /// again after the word below).
     pub const DISPATCH: Name = Name::new("asker.dispatch");
     const ROWS: Name = Name::new("asker.rows");
 
@@ -117,11 +118,14 @@ pub mod asker {
                 // One try: the ask it carries goes to the hub's port, filled by the pack the ask names.
                 let handed = core_pack_api::WorkTry::read(input)?;
                 let ask: Ask = postcard::from_bytes(&handed.bytes).map_err(|_| Refusal::new(UNREADABLE, "the work's bytes"))?;
-                let inner = match core.call_port(&PortCall::new(super::hub::SLOT, super::hub::SERVE).filled_by(ask.filler.clone()), &encode(&ask), None) {
-                    PortAnswer::Answered(bytes) => Ok(bytes),
-                    PortAnswer::Held(held) => Err(Some(held)),
-                    PortAnswer::DoneNotAtHand(_) => Err(None),
-                    other => return Err(other.answered().err().unwrap_or_else(|| Refusal::new(UNREADABLE, "the port's answer"))),
+                let inner = match ask.verb == super::hub::SERVE {
+                    false => inner_of(core.call_verb(&ask.verb.clone(), &framed(&ask)))?,
+                    true => match core.call_port(&PortCall::new(super::hub::SLOT, super::hub::SERVE).filled_by(ask.filler.clone()), &encode(&ask), None) {
+                        PortAnswer::Answered(bytes) => Ok(bytes),
+                        PortAnswer::Held(held) => Err(Some(held)),
+                        PortAnswer::DoneNotAtHand(_) => Err(None),
+                        other => return Err(other.answered().err().unwrap_or_else(|| Refusal::new(UNREADABLE, "the port's answer"))),
+                    },
                 };
                 let Ok(bytes) = &inner else { return level(inner, core, &UNREADABLE, Batch::new()) };
                 let reply: Reply = postcard::from_bytes(bytes).map_err(|_| Refusal::new(UNREADABLE, "the reply does not read"))?;
@@ -155,7 +159,7 @@ pub mod hub {
     pub const NOTE: Name = Name::new("hub.note");
     /// The hub's one-way attempt: calls the port, filled by the pack the request names.
     pub const ATTEMPT: Name = Name::new("hub.attempt");
-    /// The same as a legal send: another class.
+    /// The same as a legal send: another class, and its answer is NOT kept (a paid call whose words must not stay).
     pub const SEND: Name = Name::new("hub.send");
     pub const SLOT: Name = Name::new("hub.slot");
     pub const SERVE: Name = Name::new("hub.slot.serve");
@@ -175,7 +179,7 @@ pub mod hub {
             one_way(TAG_SENDING, classes::OUTBOUND_SEND),
             one_way(NOTE, classes::OUTBOUND_SEND),
             one_way(ATTEMPT, classes::OUTBOUND_SEND).calling(SLOT, SERVE),
-            one_way(SEND, classes::LEGAL_SEND).calling(SLOT, SERVE),
+            VerbDecl { answer_not_kept: true, ..one_way(SEND, classes::LEGAL_SEND).calling(SLOT, SERVE) },
         ];
         d.grant_asked.powers = [ATTEMPT, SEND].into_iter().collect();
         d.words.error_words = vec![UNREADABLE];
