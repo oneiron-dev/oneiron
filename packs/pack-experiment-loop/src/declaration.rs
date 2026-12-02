@@ -63,9 +63,13 @@ fn declared_kinds() -> Vec<KindDecl> {
     let table = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table);
     let mut campaign = table(kinds::CAMPAIGN).read_by(ReaderRule::ReadersOfSources);
     campaign.erased_with = vec![kinds::CANDIDATE, kinds::VERDICT, kinds::PICK];
-    let mut cases = table(kinds::CASES).read_by(ReaderRule::ReadersOfSources);
-    cases.erased_with = vec![kinds::EXPOSURE];
-    vec![campaign, table(kinds::CANDIDATE), cases, table(kinds::EXPOSURE), table(kinds::VERDICT), table(kinds::PICK)]
+    let mut cohort = table(kinds::CASES);
+    cohort.erased_with = vec![kinds::CASE, kinds::EXPOSURE];
+    // A candidate and a verdict are told to a pack that hears them: read by anyone in the campaign's place.
+    let heard = |kind: Name| table(kind).read_by(ReaderRule::AnyoneInThePlace);
+    // A family's purpose is kept on purpose after its cases went: it holds two ids and a purpose, and a family
+    // whose held-out cases were erased must not come back as development cases.
+    vec![campaign, heard(kinds::CANDIDATE), cohort, table(kinds::CASE).read_by(ReaderRule::ReadersOfSources), table(kinds::FAMILY), table(kinds::EXPOSURE), heard(kinds::VERDICT), table(kinds::PICK)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

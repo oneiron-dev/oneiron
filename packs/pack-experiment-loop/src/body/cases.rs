@@ -1,0 +1,99 @@
+//! Case sets: cut, seal, retire, and the read.
+//!
+//! PORT of `skill_optimize/eval_set.rs` and `eval_set/cohort.rs` (the rules, behind rows of the pack): the purpose
+//! is given to a whole family of sources first; a sealed cohort's cases are shown to nobody; a retired cohort
+//! serves nothing; a case names its source row and goes with that row's erase.
+
+use super::rows::{self, CaseRow, CohortRow, FamilyRow};
+use super::{Call, done, draft, stored};
+use crate::forms::{AuthorArgs, CasePurpose, CaseShown, CohortRef, CohortShown, CohortState};
+use crate::{keys, kinds, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::store::{Batch, Row};
+use core_pack_api::Answer;
+
+pub(crate) fn load(call: &Call, cohort: Id) -> Result<(Row, CohortRow), Refusal> {
+    let row = call.own_row(&rows::cohort_key(cohort)).ok_or_else(|| Refusal::new(words::NO_SUCH_COHORT, "no cohort of that id at this place"))?;
+    let cohort = stored(&row, "the cohort's row")?;
+    Ok((row, cohort))
+}
+
+pub(crate) fn state_of(cohort: Id, row: &CohortRow) -> CohortState {
+    CohortState { cohort, purpose: row.purpose, sealed: row.sealed, retired: row.retired, cases: row.cases, servings: row.servings }
+}
+
+pub(crate) fn put(cohort: Id, place: core_pack_api::rows::scope::Place, row: &CohortRow) -> Result<Answer, Refusal> {
+    done(&state_of(cohort, row), Batch::new().put(draft(rows::cohort_key(cohort), kinds::CASES, place, row)?))
+}
+
+/// The cases of a cohort that this act's view gives, in key order: a case whose source is gone or out of the
+/// reader's reach is not among them.
+pub(crate) fn cases_of(call: &Call, cohort: Id) -> Result<Vec<CaseRow>, Refusal> {
+    call.own_rows(&kinds::CASE, &rows::prefix_under(cohort, &[rows::CASES])).iter().map(|(_, row)| stored(row, "a case's row")).collect()
+}
+
+pub(crate) fn author(call: &Call, args: AuthorArgs) -> Result<Answer, Refusal> {
+    let most = call.int(&keys::CASES_AUTHORING_MAX_CANDIDATES);
+    if args.cases.len() as u64 > most {
+        return Err(Refusal::new(words::TOO_MANY_CASES, format!("{} cases in one call; {} allows {most}", args.cases.len(), keys::CASES_AUTHORING_MAX_CANDIDATES)));
+    }
+    let cohort = rows::cohort_id(&args.thing, args.purpose, call.cx.act);
+    let place = call.cx.place;
+    let mut batch = Batch::new();
+    let mut cut = std::collections::BTreeSet::new();
+    let mut marked = std::collections::BTreeSet::new();
+    for case in &args.cases {
+        // The purpose is the whole family's, and it is given first: a family never serves two purposes.
+        let family = rows::family_key(&args.thing, case.family);
+        match call.own_row(&family) {
+            Some(row) if stored::<FamilyRow>(&row, "a family's row")?.purpose != args.purpose => {
+                return Err(Refusal::new(words::FAMILY_HAS_ANOTHER_PURPOSE, "a family of sources named here already has another purpose for this thing"));
+            }
+            Some(_) => {}
+            None if marked.insert(family.clone()) => batch = batch.put(draft(family, kinds::FAMILY, place, &FamilyRow { purpose: args.purpose })?),
+            None => {}
+        }
+        let key = rows::case_key(cohort, &case.source);
+        if !cut.insert(key.clone()) {
+            continue;
+        }
+        let row = CaseRow { source: case.source.clone(), family: case.family, label: case.label };
+        let put = call.core.memory().put_table_row(call.view, call.kind(&kinds::CASE), &call.writer(), draft(key, kinds::CASE, place, &row)?, &[case.source.clone()])?;
+        batch = batch.and(put);
+    }
+    let row = CohortRow { thing: args.thing, purpose: args.purpose, sealed: false, retired: false, cases: cut.len() as u32, servings: 0, cut_at: call.cx.at };
+    done(&state_of(cohort, &row), batch.put(draft(rows::cohort_key(cohort), kinds::CASES, place, &row)?))
+}
+
+/// A held-out or a reference cohort is sealed before it serves. A development cohort is never sealed.
+pub(crate) fn seal(call: &Call, of: CohortRef) -> Result<Answer, Refusal> {
+    let (row, mut cohort) = load(call, of.cohort)?;
+    if cohort.purpose == CasePurpose::Development {
+        return Err(Refusal::new(words::COHORT_NOT_IN_STATE, "a development cohort is shown and is not sealed"));
+    }
+    cohort.sealed = true;
+    put(of.cohort, row.place, &cohort)
+}
+
+/// A held-out cohort retires to development: it serves no more and its cases may be shown. The reference stays.
+pub(crate) fn retire(call: &Call, of: CohortRef) -> Result<Answer, Refusal> {
+    let (row, mut cohort) = load(call, of.cohort)?;
+    if cohort.purpose != CasePurpose::HeldOut {
+        return Err(Refusal::new(words::COHORT_NOT_IN_STATE, "only a held-out cohort retires; the reference cohort stays"));
+    }
+    cohort.retired = true;
+    put(of.cohort, row.place, &cohort)
+}
+
+/// True when the cohort's cases may be shown and measured on: development cases, and a held-out cohort that retired.
+pub(crate) fn is_shown(cohort: &CohortRow) -> bool {
+    cohort.purpose == CasePurpose::Development || cohort.retired
+}
+
+pub(crate) fn get(call: &Call, of: CohortRef) -> Result<CohortShown, Refusal> {
+    let (_, cohort) = load(call, of.cohort)?;
+    // The cases of a held-out or a reference cohort are shown to nobody, sealed or not yet.
+    let cases = if is_shown(&cohort) { cases_of(call, of.cohort)?.into_iter().map(|case| CaseShown { source: case.source, family: case.family, labelled: case.label.is_some() }).collect() } else { Vec::new() };
+    Ok(CohortShown { state: state_of(of.cohort, &cohort), thing: cohort.thing, cut_at: cohort.cut_at, cases })
+}

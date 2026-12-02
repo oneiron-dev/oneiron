@@ -46,8 +46,12 @@ pub mod kinds {
     pub const CAMPAIGN: Name = Name::new("experiment.campaign");
     /// One candidate of a campaign: its hash, its one or two parents, what was measured, its state.
     pub const CANDIDATE: Name = Name::new("experiment.candidate");
-    /// A cohort of cases for one thing, and (keyed under it) one row for each case.
+    /// A cohort of cases for one thing: its purpose, the date cut, sealed or not, retired or not, its servings.
     pub const CASES: Name = Name::new("experiment.cases");
+    /// One case of a cohort, keyed under the cohort: its source row, its family, its label's digest.
+    pub const CASE: Name = Name::new("experiment.case");
+    /// The one purpose of a family of sources for one thing.
+    pub const FAMILY: Name = Name::new("experiment.family");
     /// One serving of a sealed cohort to a scoring act, written before any case is opened.
     pub const EXPOSURE: Name = Name::new("experiment.exposure");
     /// One verdict: a candidate hash against an incumbent hash on one revision of the goal.

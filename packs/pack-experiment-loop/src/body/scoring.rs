@@ -1,0 +1,281 @@
+//! Measure, expose, confirm, void, the read of a verdict, and the pick.
+//!
+//! REWRITE of "expose, then confirm" (old `autoreason_campaign/research/promotion.rs`): two acts. The exposure is
+//! a commit of its own before any sealed case is read, so a crash after it still counts as a serving; the confirm
+//! is refused with no exposure. The verdict is ruled in the order of old `skill_optimize/gate/decision/commit.rs`
+//! (`goal_vector::rule_on_vector`): a floor that got worse, a tie and a dominated vector are not better; then an
+//! unknown axis or too few families is unknown; a gain against a loss is a trade-off; else it is better.
+
+use super::rows::{self, CampaignRow, ExposureRow, PickRow, VerdictRow};
+use super::{Call, Step, campaign, cases, done, draft, stored};
+use crate::forms::{AxisFrom, AxisMeasured, AxisRequest, AxisSubject, AxisValue, CandidateStateWord, CasePurpose, Confirmed, Exposed, MILLION, Measured, PartsPerMillion, PickArgs, Picked, Ran, RunRequest, ScoreArgs, Scorer, VerdictAsk, VerdictRef, VerdictShown, VerdictWord, Verdicts, VersionHash};
+use crate::goal_vector::{AxisScore, Disposition, GoalVector, VectorContext, rule_on_vector};
+use crate::parent_selection::TREE_NODES_MAX;
+use crate::{axis, keys, kinds, target, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::{Batch, Row};
+use core_pack_api::Answer;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What one scoring of a candidate against the incumbent on one cohort found.
+struct Scored {
+    cases: u32,
+    families: u32,
+    axes: Vec<AxisMeasured>,
+    /// An axis of the goal has no value: no labelled case, no measure reported, or the axis filler measured nothing.
+    unknown: bool,
+}
+
+fn share(part: u64, of: u64) -> PartsPerMillion {
+    ((part * u64::from(MILLION)) / of.max(1)).min(u64::from(MILLION)) as PartsPerMillion
+}
+
+/// Runs the incumbent and the candidate on every case of the cohort this act is shown, through the target's
+/// filler, and scores each axis of the goal for both. Fixed code: a labelled case passes when the digest of the
+/// output equals its label.
+fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &VersionHash, cohort: Id) -> Result<Step<Scored>, Refusal> {
+    let Scorer::Digest = campaign.scorer;
+    let found = cases::cases_of(call, cohort)?;
+    let (filler, thing) = (&campaign.target.filler, &campaign.target.thing);
+    let arms = [campaign.incumbent, *candidate];
+    let (mut labelled, mut passed) = (0u64, [0u64; 2]);
+    let mut measures: [BTreeMap<String, (u64, u64)>; 2] = [BTreeMap::new(), BTreeMap::new()];
+    for case in &found {
+        for (arm, version) in arms.iter().enumerate() {
+            let request = RunRequest { campaign: id, thing: thing.clone(), version: *version, case: case.source.clone() };
+            let ran: Ran = match call.fill(target::PORT, target::RUN, filler, place, &request)? {
+                Step::Got(ran) => ran,
+                Step::Wait(waiting) => return Ok(Step::Wait(waiting)),
+            };
+            if case.label.is_some_and(|label| label == ran.digest) {
+                passed[arm] += 1;
+            }
+            for measure in ran.measures {
+                let sum = measures[arm].entry(measure.axis).or_insert((0, 0));
+                *sum = (sum.0 + u64::from(measure.value.min(MILLION)), sum.1 + 1);
+            }
+        }
+        labelled += u64::from(case.label.is_some());
+    }
+    let mut axes = Vec::new();
+    let mut unknown = false;
+    for goal_axis in &campaign.axes {
+        let pair = match goal_axis.from {
+            AxisFrom::Cases => (labelled > 0).then(|| [share(passed[0], labelled), share(passed[1], labelled)]),
+            AxisFrom::Run => match (measures[0].get(&goal_axis.name), measures[1].get(&goal_axis.name)) {
+                (Some(before), Some(after)) => Some([share(before.0, before.1 * u64::from(MILLION)), share(after.0, after.1 * u64::from(MILLION))]),
+                _ => None,
+            },
+            AxisFrom::Filler => {
+                let Some(axis_filler) = &campaign.axis_filler else { return Err(Refusal::new(words::GOAL_AXES_INVALID, "an axis comes from a filler and the campaign names none")) };
+                let mut values = [None, None];
+                for (arm, version) in arms.iter().enumerate() {
+                    let request = AxisRequest { axis: goal_axis.name.clone(), subject: AxisSubject::Version { thing: thing.clone(), version: *version }, from: campaign.opened_at, until: call.cx.at };
+                    match call.fill::<_, AxisValue>(axis::PORT, axis::VALUE, axis_filler, place, &request)? {
+                        Step::Got(answer) => values[arm] = answer.value.map(|value| value.min(MILLION)),
+                        Step::Wait(waiting) => return Ok(Step::Wait(waiting)),
+                    }
+                }
+                values[0].zip(values[1]).map(|(before, after)| [before, after])
+            }
+        };
+        match pair {
+            Some([before, after]) => axes.push(AxisMeasured { name: goal_axis.name.clone(), kind: goal_axis.kind, before, after }),
+            None => unknown = true,
+        }
+    }
+    let families = found.iter().map(|case| case.family).collect::<BTreeSet<_>>().len() as u32;
+    Ok(Step::Got(Scored { cases: found.len() as u32, families, axes, unknown }))
+}
+
+/// The word of a scored vector. Below `min_families` families, or with an axis that has no value, nothing better
+/// is said: the verdict is unknown, unless the vector already shows a floor that got worse, a tie or a loss.
+fn word_of(scored: &Scored, min_families: u64) -> VerdictWord {
+    if scored.axes.is_empty() {
+        return VerdictWord::Unknown;
+    }
+    let vector: GoalVector = scored.axes.iter().map(|axis| (axis.name.clone(), AxisScore { kind: axis.kind, before: axis.before as f32 / MILLION as f32, after: axis.after as f32 / MILLION as f32 })).collect();
+    let context = VectorContext { primary_unknown: scored.unknown || u64::from(scored.families) < min_families, ..VectorContext::default() };
+    match rule_on_vector(&vector, context) {
+        Disposition::Accepted | Disposition::AcceptedTradeoff => VerdictWord::Better,
+        Disposition::Rejected | Disposition::RejectedTradeoff => VerdictWord::NotBetter,
+        Disposition::NeedsTradeoffDecision => VerdictWord::Tradeoff,
+        _ => VerdictWord::Unknown,
+    }
+}
+
+fn receipt_word(word: VerdictWord) -> core_pack_api::base::register::Name {
+    match word {
+        VerdictWord::Better => words::BETTER,
+        VerdictWord::NotBetter => words::NOT_BETTER,
+        VerdictWord::Tradeoff => words::TRADEOFF,
+        VerdictWord::Unknown => words::UNKNOWN,
+    }
+}
+
+/// The cohort, when it is for the campaign's thing.
+fn cohort_for(call: &Call, cohort: Id, campaign: &CampaignRow) -> Result<(Row, rows::CohortRow), Refusal> {
+    let (row, stored) = cases::load(call, cohort)?;
+    if stored.thing != campaign.target.thing {
+        return Err(Refusal::new(words::COHORT_OF_ANOTHER_THING, "the cohort was cut for another thing than the campaign's target"));
+    }
+    Ok((row, stored))
+}
+
+/// A measure on development cases: the candidate's axes beside the incumbent's, kept on the candidate's row.
+pub(crate) fn measure(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
+    let (row, stored_campaign) = campaign::running(call, args.candidate.campaign)?;
+    let mut candidate = campaign::candidate(call, &args.candidate)?;
+    if matches!(candidate.state, CandidateStateWord::Pruned | CandidateStateWord::Invalid) {
+        return Err(Refusal::new(words::CANDIDATE_NOT_IN_STATE, "a pruned or an invalid candidate is not measured; experiment.ready takes it back"));
+    }
+    let (_, cohort) = cohort_for(call, args.cohort, &stored_campaign)?;
+    if !cases::is_shown(&cohort) {
+        return Err(Refusal::new(words::COHORT_NOT_IN_STATE, "a measure runs on development cases; a held-out cohort is served by experiment.expose and experiment.confirm"));
+    }
+    let scored = match score(call, args.candidate.campaign, row.place, &stored_campaign, &args.candidate.hash, args.cohort)? {
+        Step::Got(scored) => scored,
+        Step::Wait(waiting) => return Ok(waiting),
+    };
+    candidate.axes = scored.axes.clone();
+    if candidate.state == CandidateStateWord::Made {
+        candidate.state = CandidateStateWord::Measured;
+    }
+    done(&Measured { candidate: args.candidate, state: candidate.state, cases: scored.cases, axes: scored.axes }, campaign::put_candidate(args.candidate.campaign, row.place, &candidate)?)
+}
+
+/// The candidate's writer neither exposes nor confirms it. The Gate proved the actor; the body compares it with the
+/// writer its own row holds. (The writer's LINEAGE is the Gate's to know: the brief's need G76.)
+fn not_by_the_writer(call: &Call, candidate: &rows::CandidateRow) -> Result<(), Refusal> {
+    if call.cx.actor.id == candidate.writer {
+        return Err(Refusal::new(words::WRITER_MAY_NOT_SCORE, "the caller wrote this candidate: its writer neither exposes nor confirms it"));
+    }
+    Ok(())
+}
+
+/// The serving of a sealed cohort to one candidate, recorded before any case is opened. Said again, it is the same
+/// serving. The serving that reaches `experiment.cohort.retire_after` retires a held-out cohort.
+pub(crate) fn expose(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
+    let (_, stored_campaign) = campaign::running(call, args.candidate.campaign)?;
+    let candidate = campaign::candidate(call, &args.candidate)?;
+    not_by_the_writer(call, &candidate)?;
+    let (cohort_row, mut cohort) = cohort_for(call, args.cohort, &stored_campaign)?;
+    let exposure = rows::exposure_id(args.candidate.campaign, &args.candidate.hash, args.cohort);
+    let key = rows::exposure_key(args.cohort, args.candidate.campaign, &args.candidate.hash);
+    if call.own_row(&key).is_some() {
+        return done(&Exposed { exposure, servings: cohort.servings }, Batch::new());
+    }
+    if candidate.state != CandidateStateWord::Ready {
+        return Err(Refusal::new(words::CANDIDATE_NOT_IN_STATE, "only a ready candidate is exposed: experiment.measure, then experiment.ready"));
+    }
+    // CHOICE[exp-4]: no count of held-out tries for a candidate; a served cohort retires.
+    if cohort.purpose == CasePurpose::Development || !cohort.sealed || cohort.retired {
+        return Err(Refusal::new(words::COHORT_NOT_IN_STATE, format!("only a sealed held-out or reference cohort that has not retired is served ({} servings retire a held-out cohort)", keys::COHORT_RETIRE_AFTER)));
+    }
+    cohort.servings += 1;
+    if cohort.purpose == CasePurpose::HeldOut && u64::from(cohort.servings) >= call.int(&keys::COHORT_RETIRE_AFTER) {
+        cohort.retired = true;
+    }
+    let row = ExposureRow { exposure, campaign: args.candidate.campaign, candidate: args.candidate.hash, cohort: args.cohort, by: call.cx.actor.id, at: call.cx.at };
+    let batch = Batch::new().put(draft(key, kinds::EXPOSURE, cohort_row.place, &row)?).put(draft(rows::cohort_key(args.cohort), kinds::CASES, cohort_row.place, &cohort)?);
+    done(&Exposed { exposure, servings: cohort.servings }, batch)
+}
+
+/// The scoring on a served cohort and the verdict: one row for the candidate's hash, the incumbent's hash and the
+/// goal's revision. Said again for the same candidate and cohort, it answers the verdict that stands.
+pub(crate) fn confirm(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
+    let (row, stored_campaign) = campaign::running(call, args.candidate.campaign)?;
+    let candidate = campaign::candidate(call, &args.candidate)?;
+    not_by_the_writer(call, &candidate)?;
+    let key = rows::verdict_key(args.candidate.campaign, &args.candidate.hash, args.cohort);
+    if let Some(standing) = call.own_row(&key) {
+        let standing: VerdictRow = stored(&standing, "the verdict's row")?;
+        return done(&Confirmed { verdict: standing.verdict, word: standing.word }, Batch::new());
+    }
+    cohort_for(call, args.cohort, &stored_campaign)?;
+    // No sealed case is read before the exposure's row is there: it was committed by an act before this one.
+    let exposure = call.own_row(&rows::exposure_key(args.cohort, args.candidate.campaign, &args.candidate.hash)).ok_or_else(|| Refusal::new(words::NO_EXPOSURE, "no exposure of this cohort to this candidate: experiment.expose first"))?;
+    let exposure: ExposureRow = stored(&exposure, "the exposure's row")?;
+    let scored = match score(call, args.candidate.campaign, row.place, &stored_campaign, &args.candidate.hash, args.cohort)? {
+        Step::Got(scored) => scored,
+        Step::Wait(waiting) => return Ok(waiting),
+    };
+    let word = word_of(&scored, call.int(&keys::CONFIRM_MIN_FAMILIES));
+    let verdict = rows::verdict_id(args.candidate.campaign, &args.candidate.hash, args.cohort);
+    let stored_verdict = VerdictRow { verdict, candidate: args.candidate.hash, incumbent: stored_campaign.incumbent, goal_revision: stored_campaign.goal_revision, word, axes: scored.axes, families: scored.families, cohort: args.cohort, exposure: exposure.exposure, scorer: stored_campaign.scorer, at: call.cx.at, voided: false };
+    let batch = Batch::new().put(draft(key, kinds::VERDICT, row.place, &stored_verdict)?);
+    Ok(done(&Confirmed { verdict, word }, batch)?.ending_in(receipt_word(word)))
+}
+
+/// The verdict rows of a campaign under a key prefix, within reach. Bounded in code.
+fn verdict_rows(call: &Call, campaign: Id, more: &[&[u8]]) -> Result<Vec<(Vec<u8>, Row)>, Refusal> {
+    let mut parts = vec![rows::VERDICTS];
+    parts.extend_from_slice(more);
+    let found = call.own_rows(&kinds::VERDICT, &rows::prefix_under(campaign, &parts));
+    if found.len() > TREE_NODES_MAX {
+        return Err(Refusal::new(words::CEILING_REACHED, format!("more than {TREE_NODES_MAX} verdicts under one campaign (TREE_NODES_MAX)")));
+    }
+    Ok(found)
+}
+
+/// A later act voids one verdict: the row stays, marked. A confirm on a fresh cohort writes a new one.
+pub(crate) fn void(call: &Call, of: VerdictRef) -> Result<Answer, Refusal> {
+    campaign::load(call, of.campaign)?;
+    for (key, row) in verdict_rows(call, of.campaign, &[])? {
+        let mut verdict: VerdictRow = stored(&row, "the verdict's row")?;
+        if verdict.verdict != of.verdict {
+            continue;
+        }
+        if verdict.voided {
+            return Err(Refusal::new(words::VERDICT_ALREADY_VOID, "the verdict is void already"));
+        }
+        verdict.voided = true;
+        let batch = Batch::new().put(draft(core_pack_api::rows::store::RowKey::new(kinds::VERDICT, key), kinds::VERDICT, row.place, &verdict)?);
+        return done(&Confirmed { verdict: verdict.verdict, word: verdict.word }, batch);
+    }
+    Err(Refusal::new(words::NO_SUCH_VERDICT, "the campaign holds no verdict of that id"))
+}
+
+fn shown(call: &Call, id: Id, campaign: &CampaignRow, verdict: VerdictRow) -> Result<VerdictShown, Refusal> {
+    // The cases the verdict names are those still there: a case whose source was erased is one fewer.
+    let cases = cases::cases_of(call, verdict.cohort)?.len() as u32;
+    Ok(VerdictShown { verdict: verdict.verdict, campaign: id, target: campaign.target.clone(), candidate: verdict.candidate, incumbent: verdict.incumbent, goal: campaign.goal.clone(), goal_revision: verdict.goal_revision, word: verdict.word, axes: verdict.axes, cases, families: verdict.families, cohort: verdict.cohort, exposure: verdict.exposure, scorer: verdict.scorer, at: verdict.at, voided: verdict.voided })
+}
+
+/// What a target's admit reads: the verdicts of one candidate hash, or the one at a key a hearer was told. Only a
+/// reader of the campaign (of its goal and its thing) is shown them.
+pub(crate) fn verdicts(call: &Call, ask: VerdictAsk) -> Result<Verdicts, Refusal> {
+    match ask {
+        VerdictAsk::OfCandidate(of) => {
+            let (_, campaign) = campaign::load(call, of.campaign)?;
+            let mut verdicts = Vec::new();
+            for (_, row) in verdict_rows(call, of.campaign, &[&of.hash])? {
+                verdicts.push(shown(call, of.campaign, &campaign, stored(&row, "the verdict's row")?)?);
+            }
+            verdicts.sort_by_key(|verdict: &VerdictShown| (verdict.at, verdict.cohort));
+            Ok(Verdicts { verdicts })
+        }
+        VerdictAsk::AtRow(key) => {
+            let none = || Refusal::new(words::NO_SUCH_VERDICT, "no verdict at that key is shown at this place");
+            let id = (key.table == kinds::VERDICT).then(|| rows::campaign_of(&key)).flatten().ok_or_else(none)?;
+            let (_, campaign) = campaign::load(call, id).map_err(|_| none())?;
+            let row = call.own_row(&key).ok_or_else(none)?;
+            Ok(Verdicts { verdicts: vec![shown(call, id, &campaign, stored(&row, "the verdict's row")?)?] })
+        }
+    }
+}
+
+/// A pick on a verdict "trade-off" is recorded beside it. It changes no goal and admits nothing.
+pub(crate) fn pick(call: &Call, args: PickArgs) -> Result<Answer, Refusal> {
+    let (campaign_row, _) = campaign::load(call, args.verdict.campaign)?;
+    let found = verdict_rows(call, args.verdict.campaign, &[])?.into_iter().map(|(_, row)| stored::<VerdictRow>(&row, "the verdict's row")).find(|verdict| verdict.as_ref().map_or(true, |verdict| verdict.verdict == args.verdict.verdict));
+    let verdict = found.ok_or_else(|| Refusal::new(words::NO_SUCH_VERDICT, "the campaign holds no verdict of that id"))??;
+    if verdict.word != VerdictWord::Tradeoff || verdict.voided || (args.choice != verdict.candidate && args.choice != verdict.incumbent) {
+        return Err(Refusal::new(words::PICK_NOT_OF_A_TRADEOFF, "a pick is of a standing verdict `trade-off`, and names its candidate or its incumbent"));
+    }
+    let pick = rows::pick_id(verdict.verdict, call.cx.act);
+    let row = PickRow { pick, verdict: verdict.verdict, choice: args.choice, by: args.by, who: call.cx.actor.id, at: call.cx.at };
+    done(&Picked { pick }, Batch::new().put(draft(rows::pick_key(args.verdict.campaign, verdict.verdict, pick), kinds::PICK, campaign_row.place, &row)?))
+}

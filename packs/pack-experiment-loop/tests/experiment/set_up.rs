@@ -1,0 +1,329 @@
+//! The set-up of the pack's tests: a vault with the experiment loop, the notes pack (rows to name as a goal, a
+//! thing and the sources of cases) and `bench`, a fixture pack that fills both ports as a filler's builder is told
+//! to in the pack's published names.
+
+use core_gate::types::CallAnswer;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::checkin::classes;
+use core_pack_api::decls::grant::powers;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{RecordId, record_key};
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
+use pack_experiment_loop::forms::{names as form, *};
+use pack_experiment_loop::{axis, keys, target, verbs};
+use pack_notes::forms::{PutArgs, PutOutput};
+use core_grant::Reach;
+use core_pack_api::decls::grant::Holder;
+use proofs_host::{Build, LetIn, Vault};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+const TEST: Purpose = Purpose::new("experiment.real_vault_test");
+
+/// A world of the vault for content, and a second one a member of the first is not let into.
+pub fn home() -> Place {
+    Place::whole_world(Id::of(TEST, &[b"home world"]))
+}
+
+pub fn elsewhere() -> Place {
+    Place::whole_world(Id::of(TEST, &[b"another world"]))
+}
+
+// ---------------------------------------------------------------------------------------------
+// `bench`: the fixture filler of `experiment.target` and `experiment.axis`
+// ---------------------------------------------------------------------------------------------
+
+pub const BENCH: Name = Name::new("bench");
+pub const BENCH_TEACH: Name = Name::new("bench.teach");
+pub const BENCH_TEACH_AXIS: Name = Name::new("bench.teach_axis");
+/// One row for each version the fixture made: the bytes it is compared by.
+pub const BENCH_VERSION: Name = Name::new("bench.version");
+/// What a run of one version on one case outputs, as a test taught it.
+pub const BENCH_TAUGHT: Name = Name::new("bench.taught");
+/// How often one version was run on one case.
+pub const BENCH_RAN: Name = Name::new("bench.ran");
+/// The value of an axis for one version, as a test taught it.
+pub const BENCH_AXIS: Name = Name::new("bench.axis");
+const BENCH_ROWS: Name = Name::new("bench.rows");
+const BENCH_UNREADABLE: Name = Name::new("bench.unreadable");
+/// The thing the fixture protects: it is no target.
+pub const BENCH_PROTECTED: Name = Name::new("bench.protected");
+
+/// The input of `bench.teach`: what the run of `version` on `case` outputs.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Teach {
+    pub version: VersionHash,
+    pub case: RowKey,
+    pub digest: VersionHash,
+    pub measures: Vec<RunMeasure>,
+}
+
+/// The input of `bench.teach_axis`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TeachAxis {
+    pub axis: String,
+    pub version: VersionHash,
+    pub value: AxisValue,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Taught {
+    digest: VersionHash,
+    measures: Vec<RunMeasure>,
+}
+
+fn bytes<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("plain data")
+}
+
+fn about(table: Name, version: &VersionHash, more: &[u8]) -> RowKey {
+    RowKey::new(table, [version.as_slice(), &Id::of(TEST, &[more]).to_stored()].concat())
+}
+
+/// The hash the fixture gives the candidate made from these parents and this change.
+pub fn made_hash(parents: &[VersionHash], change: &Option<RowKey>) -> VersionHash {
+    *Id::of(TEST, &[b"made", &bytes(&parents), &bytes(change)]).as_bytes()
+}
+
+/// The key of the count of runs of one version on one case.
+pub fn ran_key(version: &VersionHash, case: &RowKey) -> RowKey {
+    about(BENCH_RAN, version, &bytes(case))
+}
+
+pub struct Bench(Declaration);
+
+pub fn bench() -> (Declaration, Bench) {
+    let mut d = Declaration::new(BENCH, Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = [BENCH_VERSION, BENCH_TAUGHT, BENCH_RAN, BENCH_AXIS].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table)).collect();
+    d.effects = vec![EffectDecl { name: BENCH_ROWS, guarded: false }];
+    let write = |name: &str, input: Name, output: Name| VerbDecl::write(Name::parse(name).expect("a name"), input, output, classes::REVERSIBLE_WORK, Undo::Unstated, &[BENCH_ROWS]);
+    let none = Name::new("bench.form.none");
+    d.verbs = vec![
+        // One verb per operation filled: `make` and `run` write rows of the filler's own, `compare` and the axis read.
+        write("bench.make", form::MAKE_REQUEST, form::MADE).filling(target::PORT, target::MAKE),
+        write("bench.run", form::RUN_REQUEST, form::RAN).filling(target::PORT, target::RUN),
+        VerbDecl::read(Name::new("bench.compare"), form::COMPARE_REQUEST, form::COMPARE_BYTES).filling(target::PORT, target::COMPARE),
+        VerbDecl::read(Name::new("bench.axis_value"), form::AXIS_REQUEST, form::AXIS_VALUE).filling(axis::PORT, axis::VALUE),
+        write("bench.teach", Name::new("bench.form.teach"), none.clone()),
+        write("bench.teach_axis", Name::new("bench.form.teach_axis"), none),
+    ];
+    d.ports_filled = vec![target::PORT, axis::PORT];
+    d.grant_asked.powers = [Name::new("bench.make"), Name::new("bench.run"), Name::new("bench.compare"), Name::new("bench.axis_value"), powers::READ].into_iter().collect();
+    d.words.error_words = vec![BENCH_UNREADABLE, BENCH_PROTECTED];
+    (d.clone(), Bench(d))
+}
+
+impl CompiledBody for Bench {
+    fn pin(&self) -> Pin {
+        self.0.pin()
+    }
+
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let unreadable = || Refusal::new(BENCH_UNREADABLE, format!("the request of {name} does not read as its form"));
+        let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
+        fn read<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
+            postcard::from_bytes(bytes).map_err(|_| Refusal::new(BENCH_UNREADABLE, "the request does not read as the port's form"))
+        }
+        let answer = |output: Vec<u8>, batch: Batch| Ok(Answer { output, batch, ..Answer::default() });
+        // The bytes a version is compared by: those kept at its making, else its hash.
+        let compared_by = |version: &VersionHash| view.get(&RowKey::new(BENCH_VERSION, version.to_vec())).and_then(|row| row.read::<Vec<u8>>()).unwrap_or_else(|| version.to_vec());
+        match name.as_str() {
+            "bench.make" => {
+                let make: MakeRequest = read(&request)?;
+                // A thing the filler protects is no target.
+                if make.thing.table == BENCH_PROTECTED {
+                    return Err(Refusal::new(BENCH_PROTECTED, "this thing is protected: it is no target"));
+                }
+                let hash = made_hash(&make.parents, &make.change);
+                // A candidate made with no change is its parent again: the same bytes.
+                let kept = if make.change.is_none() { compared_by(&make.parents[0]) } else { hash.to_vec() };
+                let key = RowKey::new(BENCH_VERSION, hash.to_vec());
+                answer(bytes(&Made { hash, version: key.clone() }), Batch::new().put(Draft::of(key, BENCH_VERSION, cx.place, &kept)))
+            }
+            "bench.run" => {
+                let run: RunRequest = read(&request)?;
+                let taught = view.get(&about(BENCH_TAUGHT, &run.version, &bytes(&run.case))).and_then(|row| row.read::<Taught>());
+                let (digest, measures) = taught.map_or(([0; 32], Vec::new()), |taught| (taught.digest, taught.measures));
+                let key = ran_key(&run.version, &run.case);
+                let count = view.get(&key).and_then(|row| row.read::<u64>()).unwrap_or(0) + 1;
+                answer(bytes(&Ran { output: key.clone(), digest, measures }), Batch::new().put(Draft::of(key, BENCH_RAN, cx.place, &count)))
+            }
+            "bench.compare" => {
+                let compare: CompareRequest = read(&request)?;
+                answer(bytes(&CompareBytes { bytes: compared_by(&compare.version) }), Batch::new())
+            }
+            "bench.axis_value" => {
+                let asked: AxisRequest = read(&request)?;
+                let AxisSubject::Version { version, .. } = asked.subject else { return Err(unreadable()) };
+                let value = view.get(&about(BENCH_AXIS, &version, asked.axis.as_bytes())).and_then(|row| row.read::<AxisValue>()).unwrap_or(AxisValue { value: None, basis: 0 });
+                answer(bytes(&value), Batch::new())
+            }
+            "bench.teach" => {
+                let teach: Teach = read(&request)?;
+                let key = about(BENCH_TAUGHT, &teach.version, &bytes(&teach.case));
+                answer(bytes(&()), Batch::new().put(Draft::of(key, BENCH_TAUGHT, cx.place, &Taught { digest: teach.digest, measures: teach.measures })))
+            }
+            "bench.teach_axis" => {
+                let teach: TeachAxis = read(&request)?;
+                let key = about(BENCH_AXIS, &teach.version, teach.axis.as_bytes());
+                answer(bytes(&()), Batch::new().put(Draft::of(key, BENCH_AXIS, cx.place, &teach.value)))
+            }
+            _ => Err(unreadable()),
+        }
+    }
+
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The vault and the steps of a campaign
+// ---------------------------------------------------------------------------------------------
+
+/// The hash of the version in use when a test's campaign opens.
+pub const INCUMBENT: VersionHash = [7; 32];
+/// The revision of the goal a test's campaign pins.
+pub const GOAL_REVISION: u64 = 3;
+/// The one axis of a test's goal unless it says otherwise.
+pub const QUALITY: &str = "quality";
+
+/// A rooted vault with the experiment loop, the fixture filler and the notes pack, each installed with the core's
+/// verb and one tick; a note that stands for the thing and one for the goal, at `home()`.
+pub struct Bed {
+    pub vault: Vault,
+    pub thing: RowKey,
+    pub goal: RowKey,
+    /// Wren, a member at `home()` who also holds, by name, the powers of the candidate's steps and of the two
+    /// scoring verbs: she writes the candidates of a test, and what stops her from scoring them is not her Grant.
+    pub writer: LetIn,
+}
+
+pub fn bed() -> Bed {
+    let (bench_declaration, bench_body) = bench();
+    let build = Build::default().with_pack(pack_experiment_loop::declaration(), pack_experiment_loop::body()).with_pack(bench_declaration.clone(), bench_body).with_pack(pack_notes::declaration(), pack_notes::body());
+    let mut vault = Vault::open(build);
+    for declaration in [pack_experiment_loop::declaration(), bench_declaration, pack_notes::declaration()] {
+        vault.install(&declaration);
+    }
+    let thing = note(&mut vault, "the skill that is improved", home());
+    let goal = note(&mut vault, "the goal: answer well", home());
+    // The Owner's own row: reversible work asks nobody. Without it a member's fork under a Grant by name is held.
+    vault.never_ask_for_reversible_work();
+    let writer = vault.let_in("Wren", Some(home()));
+    vault.give(Holder::person(writer.person), None, &[verbs::FORK, verbs::WEAVE, verbs::MEASURE, verbs::READY, verbs::EXPOSE, verbs::CONFIRM], Reach::Vault);
+    Bed { vault, thing, goal, writer }
+}
+
+/// The Owner writes a note at `place`; the key of its record.
+pub fn note(vault: &mut Vault, text: &str, place: Place) -> RowKey {
+    let put: PutOutput = vault.owner(pack_notes::verbs::PUT, &PutArgs { text: text.to_string() }, place);
+    record_key(RecordId(put.note))
+}
+
+/// The Owner sets one of the pack's keys at the vault, with the core's verb and his own confirm when it is asked.
+pub fn owner_sets(vault: &mut Vault, key: Name, value: i64) {
+    match vault.set(None, key.clone(), Value::Int(value)) {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { .. } => drop(vault.confirm_the_one_open_ask()),
+        other => panic!("the Owner sets {key}: {other:?}"),
+    }
+}
+
+/// The Owner's call of a verb that may wait for his own confirm (a one-way verb): done at once, or held and
+/// confirmed by him.
+pub fn owner_confirming<T: Serialize>(vault: &mut Vault, verb: Name, args: &T, place: Place) {
+    match vault.owner_answer(verb.clone(), args, place) {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { .. } => drop(vault.confirm_the_one_open_ask()),
+        other => panic!("the Owner's call of {verb} is done or held for his confirm: {other:?}"),
+    }
+}
+
+pub fn quality() -> Vec<GoalAxis> {
+    vec![GoalAxis { name: QUALITY.into(), kind: AxisKind::Primary, from: AxisFrom::Cases }]
+}
+
+impl Bed {
+    pub fn open_args(&self, axes: Vec<GoalAxis>, axis_filler: Option<Name>) -> OpenArgs {
+        OpenArgs { target: Target { filler: BENCH, thing: self.thing.clone() }, goal: self.goal.clone(), goal_revision: GOAL_REVISION, axes, incumbent: INCUMBENT, scorer: Scorer::Digest, axis_filler, replaces: None }
+    }
+
+    /// The Owner opens a campaign for the thing with one primary axis scored on cases.
+    pub fn open(&mut self) -> Id {
+        let args = self.open_args(quality(), None);
+        let opened: CampaignState = self.vault.owner(verbs::OPEN, &args, home());
+        opened.campaign
+    }
+
+    /// Wren forks a candidate from `parent` with the change named `change`: she is its writer.
+    pub fn fork(&mut self, campaign: Id, parent: VersionHash, change: &str) -> CandidateRef {
+        let made: CandidateState = self.vault.done_by(Some(self.writer.key), verbs::FORK, &ForkArgs { campaign, parent, change: Some(change_row(change)) }, home());
+        made.candidate
+    }
+
+    /// The Owner cuts a cohort of `cases` cases for the thing, each in a family of its own and labelled.
+    pub fn cohort(&mut self, purpose: CasePurpose, tag: &str, cases: usize) -> (Id, Vec<RowKey>) {
+        let sources: Vec<RowKey> = (0..cases).map(|n| note(&mut self.vault, &format!("the task of case {tag} {n}"), home())).collect();
+        let drafts = sources.iter().enumerate().map(|(n, source)| CaseDraft { source: source.clone(), family: Id::of(TEST, &[b"family", tag.as_bytes(), &[n as u8]]), label: Some(label_of(source)) }).collect();
+        let cut: CohortState = self.vault.owner(verbs::CASES_AUTHOR, &AuthorArgs { thing: self.thing.clone(), purpose, cases: drafts }, home());
+        if purpose != CasePurpose::Development {
+            owner_confirming(&mut self.vault, verbs::CASES_SEAL, &CohortRef { cohort: cut.cohort }, home());
+        }
+        (cut.cohort, sources)
+    }
+
+    /// The fixture is taught that `version` passes these cases.
+    pub fn passes(&mut self, version: VersionHash, cases: &[RowKey]) {
+        for case in cases {
+            let _: () = self.vault.owner(BENCH_TEACH, &Teach { version, case: case.clone(), digest: label_of(case), measures: Vec::new() }, home());
+        }
+    }
+
+    /// Measure on a development cohort, then ready: the candidate can be exposed.
+    pub fn measured_and_ready(&mut self, candidate: CandidateRef, development: Id) -> Measured {
+        let measured: Measured = self.vault.owner(verbs::MEASURE, &ScoreArgs { candidate, cohort: development }, home());
+        let _: CandidateState = self.vault.owner(verbs::READY, &candidate, home());
+        measured
+    }
+
+    /// The verdicts of one candidate, as `experiment.verdict.get` shows them to the Owner.
+    pub fn verdicts(&mut self, candidate: CandidateRef) -> Vec<VerdictShown> {
+        let shown: Verdicts = self.vault.owner(verbs::VERDICT_GET, &VerdictAsk::OfCandidate(candidate), home());
+        shown.verdicts
+    }
+
+    /// How often the fixture ran `version` on `case` (a scan of the stored rows; the vault is opened again).
+    pub fn runs(&mut self, version: &VersionHash, case: &RowKey) -> u64 {
+        let key = ran_key(version, case);
+        let count = self.vault.stored_rows().into_iter().find(|(stored, _)| stored == &key).and_then(|(_, row)| row.read::<u64>()).unwrap_or(0);
+        self.vault.reopen();
+        count
+    }
+
+    /// How many rows the Store holds in one table (a scan of every stored row; the vault is opened again).
+    pub fn rows_in(&mut self, table: &Name) -> usize {
+        let rows = self.vault.stored_rows().into_iter().filter(|(key, _)| &key.table == table).count();
+        self.vault.reopen();
+        rows
+    }
+}
+
+/// The row a test names as the change of a fork: the fixture reads nothing of it.
+pub fn change_row(change: &str) -> RowKey {
+    RowKey::new(Name::new("bench.change"), change.as_bytes().to_vec())
+}
+
+/// The label of a case: the digest a passing output hashes to.
+pub fn label_of(case: &RowKey) -> VersionHash {
+    *Id::of(TEST, &[b"label", &bytes(case)]).as_bytes()
+}
+
+/// The Owner sets the families a verdict needs to `families`, so a small cohort can say "better".
+pub fn few_families_suffice(bed: &mut Bed, families: i64) {
+    owner_sets(&mut bed.vault, keys::CONFIRM_MIN_FAMILIES, families);
+}

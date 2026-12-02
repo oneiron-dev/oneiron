@@ -1,0 +1,205 @@
+//! The pack's stored rows and their keys. A row holds ids, hashes, counts, states and moments; no word of a case,
+//! of a candidate or of an output. Every row is written in the stored form by name, so a field can be added later.
+//!
+//! Keys: a campaign and a cohort sit at their own id. What goes with a campaign (candidates, verdicts, picks) and
+//! with a cohort (cases, exposures) is keyed by that id's stored form, then a part that begins with `/`.
+
+use crate::forms::{AxisMeasured, CampaignStateWord, CandidateStateWord, CasePurpose, GoalAxis, MarkReason, PickedBy, Scorer, Target, VerdictWord, VersionHash};
+use crate::kinds;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::RowKey;
+use serde::{Deserialize, Serialize};
+
+const PURPOSE_CAMPAIGN: Purpose = Purpose::new("experiment.campaign");
+const PURPOSE_COHORT: Purpose = Purpose::new("experiment.cohort");
+const PURPOSE_ROW_NAMED: Purpose = Purpose::new("experiment.row_named");
+const PURPOSE_EXPOSURE: Purpose = Purpose::new("experiment.exposure");
+const PURPOSE_VERDICT: Purpose = Purpose::new("experiment.verdict");
+const PURPOSE_PICK: Purpose = Purpose::new("experiment.pick");
+
+/// The length of an id's stored form.
+pub const ID_BYTES: usize = 33;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CampaignRow {
+    pub target: Target,
+    pub goal: RowKey,
+    pub goal_revision: u64,
+    pub axes: Vec<GoalAxis>,
+    pub incumbent: VersionHash,
+    pub scorer: Scorer,
+    pub axis_filler: Option<Name>,
+    pub replaces: Option<Id>,
+    pub state: CampaignStateWord,
+    pub opened_at: Moment,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CandidateRow {
+    pub hash: VersionHash,
+    pub parents: Vec<VersionHash>,
+    /// The filler's own row of the candidate version.
+    pub version: RowKey,
+    /// The proved actor of the act that made it: it neither exposes nor confirms the candidate.
+    pub writer: Id,
+    pub state: CandidateStateWord,
+    pub reason: Option<MarkReason>,
+    /// The last measure on development cases.
+    pub axes: Vec<AxisMeasured>,
+    pub made_at: Moment,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CohortRow {
+    pub thing: RowKey,
+    pub purpose: CasePurpose,
+    pub sealed: bool,
+    pub retired: bool,
+    /// The cases cut into it; a case whose source was erased is gone and still counted here.
+    pub cases: u32,
+    pub servings: u32,
+    pub cut_at: Moment,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseRow {
+    pub source: RowKey,
+    pub family: Id,
+    pub label: Option<VersionHash>,
+}
+
+/// The one purpose of a family of sources for one thing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FamilyRow {
+    pub purpose: CasePurpose,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExposureRow {
+    pub exposure: Id,
+    pub campaign: Id,
+    pub candidate: VersionHash,
+    pub cohort: Id,
+    /// The proved actor of the act that asked.
+    pub by: Id,
+    pub at: Moment,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerdictRow {
+    pub verdict: Id,
+    pub candidate: VersionHash,
+    pub incumbent: VersionHash,
+    pub goal_revision: u64,
+    pub word: VerdictWord,
+    pub axes: Vec<AxisMeasured>,
+    pub families: u32,
+    pub cohort: Id,
+    pub exposure: Id,
+    pub scorer: Scorer,
+    pub at: Moment,
+    pub voided: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickRow {
+    pub pick: Id,
+    pub verdict: Id,
+    pub choice: VersionHash,
+    pub by: PickedBy,
+    /// The proved actor of the act that recorded it.
+    pub who: Id,
+    pub at: Moment,
+}
+
+fn bytes_of<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("plain data")
+}
+
+/// The fingerprint of a row another pack named (a thing, a source): who named it and by what, never its content.
+pub fn row_named(key: &RowKey) -> Id {
+    Id::of(PURPOSE_ROW_NAMED, &[&bytes_of(key)])
+}
+
+/// One campaign for a thing, a goal's revision, an incumbent and the campaign it replaces: the same rows give the
+/// same id, so an open said twice is one campaign.
+pub fn campaign_id(target: &Target, goal: &RowKey, goal_revision: u64, incumbent: &VersionHash, replaces: Option<Id>) -> Id {
+    Id::of(PURPOSE_CAMPAIGN, &[&bytes_of(target), &bytes_of(goal), &goal_revision.to_be_bytes(), incumbent, &bytes_of(&replaces)])
+}
+
+/// A cohort is cut by one act: a repeat of the act names the same cohort.
+pub fn cohort_id(thing: &RowKey, purpose: CasePurpose, act: Id) -> Id {
+    Id::of(PURPOSE_COHORT, &[&bytes_of(thing), &bytes_of(&purpose), &act.to_stored()])
+}
+
+pub fn exposure_id(campaign: Id, candidate: &VersionHash, cohort: Id) -> Id {
+    Id::of(PURPOSE_EXPOSURE, &[&campaign.to_stored(), candidate, &cohort.to_stored()])
+}
+
+/// One verdict for one candidate on one cohort: a replay writes the same row.
+pub fn verdict_id(campaign: Id, candidate: &VersionHash, cohort: Id) -> Id {
+    Id::of(PURPOSE_VERDICT, &[&campaign.to_stored(), candidate, &cohort.to_stored()])
+}
+
+pub fn pick_id(verdict: Id, act: Id) -> Id {
+    Id::of(PURPOSE_PICK, &[&verdict.to_stored(), &act.to_stored()])
+}
+
+fn under(table: Name, id: Id, parts: &[&[u8]]) -> RowKey {
+    RowKey::new(table, prefix_under(id, parts))
+}
+
+/// The key bytes under an id: for a scan of what goes with it.
+pub fn prefix_under(id: Id, parts: &[&[u8]]) -> Vec<u8> {
+    let mut key = id.to_stored().to_vec();
+    for part in parts {
+        key.extend_from_slice(part);
+    }
+    key
+}
+
+pub fn campaign_key(campaign: Id) -> RowKey {
+    RowKey::by_id(kinds::CAMPAIGN, campaign)
+}
+
+pub const CANDIDATES: &[u8] = b"/candidate/";
+pub const VERDICTS: &[u8] = b"/verdict/";
+pub const PICKS: &[u8] = b"/pick/";
+pub const CASES: &[u8] = b"/case/";
+pub const EXPOSURES: &[u8] = b"/exposure/";
+
+pub fn candidate_key(campaign: Id, hash: &VersionHash) -> RowKey {
+    under(kinds::CANDIDATE, campaign, &[CANDIDATES, hash])
+}
+
+/// Keyed by the candidate's hash, then the cohort: the verdicts of one candidate are one stretch of the table.
+pub fn verdict_key(campaign: Id, candidate: &VersionHash, cohort: Id) -> RowKey {
+    under(kinds::VERDICT, campaign, &[VERDICTS, candidate, &cohort.to_stored()])
+}
+
+pub fn pick_key(campaign: Id, verdict: Id, pick: Id) -> RowKey {
+    under(kinds::PICK, campaign, &[PICKS, &verdict.to_stored(), &pick.to_stored()])
+}
+
+pub fn cohort_key(cohort: Id) -> RowKey {
+    RowKey::by_id(kinds::CASES, cohort)
+}
+
+pub fn case_key(cohort: Id, source: &RowKey) -> RowKey {
+    under(kinds::CASE, cohort, &[CASES, &row_named(source).to_stored()])
+}
+
+pub fn exposure_key(cohort: Id, campaign: Id, candidate: &VersionHash) -> RowKey {
+    under(kinds::EXPOSURE, cohort, &[EXPOSURES, &campaign.to_stored(), candidate])
+}
+
+pub fn family_key(thing: &RowKey, family: Id) -> RowKey {
+    under(kinds::FAMILY, row_named(thing), &[b"/", &family.to_stored()])
+}
+
+/// The campaign a key of the verdict table sits under.
+pub fn campaign_of(key: &RowKey) -> Option<Id> {
+    key.key.get(..ID_BYTES).and_then(Id::from_stored)
+}
