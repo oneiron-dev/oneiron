@@ -1,0 +1,35 @@
+[package]
+name = "pack-tagging"
+description = "What a tagger observes in a turn of talk: the one current observation of each turn, with what made it."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. `serde_json` reads the tag slot's answer and writes
+# its request, as the old code did (the tagger's wire is JSON).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# The form of the Owner's answer to an ask (a yes or a no), for the test of his no.
+core-checkin = { workspace = true }
+core-gate = { workspace = true }
+core-pack = { workspace = true }
+core-secret = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
+# The pack that serves the tag slot: it is installed in the tests' vault, and its forms are compared byte for
+# byte with this pack's copy (`src/slot.rs`).
+pack-model-routing = { path = "../pack-model-routing" }
+proptest = { workspace = true }
+
+[[test]]
+name = "tagging"
+path = "tests/tagging/main.rs"

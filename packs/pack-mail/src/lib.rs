@@ -47,6 +47,10 @@ pub mod kinds {
     pub const DRAFT: Name = Name::new("mail.draft");
     /// An outgoing message: its current revision, its recipients, its send and the send's settlement.
     pub const OUTGOING: Name = Name::new("mail.outgoing");
+    /// The parts of one revision of a draft (its calendar part, its files), keyed by the outgoing message's id and
+    /// the revision record's id; only the current revision's stands. It goes with the erase of the outgoing row, of
+    /// the revision's record and of a row a part was written from.
+    pub const DRAFT_PARTS: Name = Name::new("mail.draft_parts");
     /// How far the import of one mail archive has come.
     pub const IMPORT: Name = Name::new("mail.import");
     /// One use of the search across every mailbox: who, when and how many hits. No word of the query.
@@ -56,6 +60,7 @@ pub mod kinds {
     pub const TABLE_CURSOR: Name = Name::new("mail.cursor");
     pub const TABLE_MESSAGE_STATE: Name = Name::new("mail.message_state");
     pub const TABLE_OUTGOING: Name = Name::new("mail.outgoing");
+    pub const TABLE_DRAFT_PARTS: Name = Name::new("mail.draft_parts");
     pub const TABLE_IMPORT: Name = Name::new("mail.import");
     pub const TABLE_SEARCH_LOG: Name = Name::new("mail.search_log");
 }
@@ -75,6 +80,10 @@ pub mod verbs {
     pub const DRAFT_PUT: Name = Name::new("mail.draft.put");
     pub const DRAFT_READ: Name = Name::new("mail.draft.read");
     pub const DRAFT_DISCARD: Name = Name::new("mail.draft.discard");
+    /// Sets the parts of a draft (one calendar part, attachments): the next revision, with the same words.
+    pub const DRAFT_PUT_PARTS: Name = Name::new("mail.draft.put_parts");
+    /// The parts of the current revision of a draft: what an approval of that revision covers beside its words.
+    pub const DRAFT_READ_PARTS: Name = Name::new("mail.draft.read_parts");
     /// The send verb: one revision of one outgoing message leaves to the recipients its frame names.
     pub const MESSAGE_SEND: Name = Name::new("mail.message.send");
     /// The entry that hears the outcome of a send. Only the core calls it.
@@ -222,7 +231,20 @@ pub mod words {
     pub const SENT_NOT_PROVED: Name = Name::new("mail.sent_not_proved");
     /// Not carried yet: IMAP and SMTP need an account-bound session the seams do not have.
     pub const WIRE_NOT_CARRIED: Name = Name::new("mail.wire_not_carried");
+    /// A draft names more attachments than one draft carries.
+    pub const TOO_MANY_ATTACHMENTS: Name = Name::new("mail.too_many_attachments");
+    /// One part of a draft (its calendar text, or one file) is larger than one part may be.
+    pub const PART_TOO_LARGE: Name = Name::new("mail.part_too_large");
+    /// The parts of a draft are together larger than one draft carries.
+    pub const PARTS_TOO_LARGE: Name = Name::new("mail.parts_too_large");
+    /// A file name that is empty, too long, or holds a control character or a path separator.
+    pub const BAD_FILE_NAME: Name = Name::new("mail.bad_file_name");
+    /// A media type that is not `type/subtype` in ASCII and nothing more.
+    pub const BAD_MEDIA_TYPE: Name = Name::new("mail.bad_media_type");
+    /// A calendar text that is empty or not UTF-8.
+    pub const BAD_CALENDAR_TEXT: Name = Name::new("mail.bad_calendar_text");
     pub const ERROR_WORDS: &[Name] = &[
+        TOO_MANY_ATTACHMENTS, PART_TOO_LARGE, PARTS_TOO_LARGE, BAD_FILE_NAME, BAD_MEDIA_TYPE, BAD_CALENDAR_TEXT,
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ACCOUNT, ACCOUNT_EXISTS, NOT_CONNECTED, BAD_ADDRESS, NO_SUCH_OUTGOING,
         NO_SUCH_ATTACHMENT,
         WRONG_STATE, NO_RECIPIENT, MESSAGE_UNREADABLE, ANSWER_UNREADABLE, SERVICE_ERROR,

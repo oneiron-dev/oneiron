@@ -9,7 +9,9 @@ use core_store::{Store, WriteHandle};
 use std::collections::BTreeSet;
 
 mod accepted_keys;
+mod body_read;
 mod deep_value;
+mod list_of_changes;
 mod projection_at_open;
 mod rooting_batch;
 mod row_act;
@@ -66,6 +68,11 @@ fn decls() -> Vec<(Name, KeyDecl)> {
         (CORE, KeyDecl::new(RESIDENCE, text("full"), text("none"), CompareRule::NotComparable).at(&[Machine]).sync(Sync::Install)),
         (CORE, KeyDecl::new(PATHS, list(&["a", "b"]), list(&[]), CompareRule::SubsetIsStricter).restore(Restore::Content)),
     ]
+}
+
+/// The table of keys of a later build: the test keys and `more`.
+fn build_adding(more: Vec<KeyDecl>) -> KeyTable {
+    KeyTable::build(decls().into_iter().chain(more.into_iter().map(|decl| (CORE, decl))).collect::<Vec<_>>()).expect("the keys hold together")
 }
 
 fn table() -> KeyTable {

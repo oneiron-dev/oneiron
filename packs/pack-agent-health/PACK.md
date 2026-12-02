@@ -1,0 +1,17 @@
+# agent-health (`health`)
+
+Checks agents from the record they leave and tells people what it found. A finding is advice: nothing here stops,
+slows, narrows or refuses another actor's act.
+
+- `health.review` (also a job): runs the eight closed-form signs (loop, failed check repeat, cost spike, long wait,
+  silent, duplicate work, unsupported done, misalignment) for one agent over the window `health.review.window`;
+  writes or merges one card per agent, sign and task. A card holds ids, numbers and a state; its reader opens the
+  refs under their own Grant.
+- `health.cards`, `health.card.get`: read cards at the call's place. `health.card.settle`: one who was told says
+  confirmed, dismissed or unresolved; a settled card opens again on new evidence only.
+- `health.card.ask`: wakes the agent `health.card.drafter` names, with the card as the cause; changes no card.
+- `health.seal.confess`: an agent, when its try ends, writes once what it aimed at, what it met and what it doubts.
+- `health.seal.draw` (also a job): a check for every seal that names a doubt and for a random part of the rest, each
+  stamped with the rate `health.audit.rate` in force in that act.
+- `health.check.complete`: someone other than the doer records the hidden flaws found. `health.findings`: each found
+  flaw counts 1 over the rate stamped on its check, also after the rate changed.
