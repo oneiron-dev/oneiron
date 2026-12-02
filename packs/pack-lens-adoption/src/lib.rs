@@ -28,6 +28,9 @@ pub mod kinds {
     pub const PROPOSER: Name = Name::new("lensadopt.proposer");
     /// The words a slot's lens is made from: an entity of Memory's with a text document.
     pub const INTENT: Name = Name::new("lensadopt.intent");
+    /// The link of a slot to its intent at a place: a row keyed under the intent, taken by its erase. Read by this
+    /// pack alone; no other pack leans on it.
+    pub const INTENT_LINK: Name = Name::new("lensadopt.intent_link");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.

@@ -13,7 +13,7 @@ fn drawn(vault: &mut Vault) -> (RenderSource, Option<Id>, String) {
 }
 
 #[test]
-fn after_select_render_draws_the_selected_version_after_clear_the_default_view_and_a_member_without_select_is_refused() {
+fn after_select_render_draws_the_selected_version_after_clear_the_shipped_file_or_the_default_view_and_a_member_without_select_is_refused() {
     let mut vault = vault();
     let line = line(&mut vault);
     let other = selector(&mut vault);
@@ -50,6 +50,21 @@ fn after_select_render_draws_the_selected_version_after_clear_the_default_view_a
     let again = refused(vault.owner_frame(verbs::CLEAR, at(&ClearArgs { slot: slot(), replaces: None }), home()));
     assert_eq!(again.word, words::NOT_EXPECTED, "a slot with no live version is not cleared: {again}");
     assert_eq!(versions_in_lens(&mut vault), 2, "clearing leaves the versions in lens");
+    // The real lens ships a file for its own slot (lens, about): after a clear it draws that file again, the shipped
+    // source with the shipped tree.
+    let about = Slot { pack: pack_lens::PACK, view: pack_lens::builtin::VIEW_ABOUT.into() };
+    let lens_about = || RenderWhat::Slot(pack_lens::forms::Slot { pack: about.pack.clone(), view: about.view.clone() });
+    let drawn_about = |vault: &mut Vault| {
+        let rendered = render_of(vault, lens_about());
+        (rendered.source, rendered.version, rendered.render)
+    };
+    let shipped_about = drawn_about(&mut vault);
+    assert_eq!((shipped_about.0, shipped_about.1), (RenderSource::Shipped, None), "no selection: lens draws the file it ships for (lens, about)");
+    let version: Proposed = owner_at(&mut vault, pack_lens::verbs::PROPOSE, &LensFile { slot: about.clone(), ..file(lens_files::tree("about", false)) });
+    done(vault.call(Some(other.key.clone()), verbs::SELECT, at(&SelectArgs { slot: about.clone(), version: version.version, fingerprint: version.fingerprint, replaces: None }), home()), &verbs::SELECT);
+    assert_eq!(drawn_about(&mut vault).0, RenderSource::Live, "the selected version is drawn");
+    let _: SlotWritten = owner_at(&mut vault, verbs::CLEAR, &ClearArgs { slot: about.clone(), replaces: Some(version.version) });
+    assert_eq!(drawn_about(&mut vault), shipped_about, "after a clear lens draws the shipped file again: its source and its tree");
 }
 
 #[test]

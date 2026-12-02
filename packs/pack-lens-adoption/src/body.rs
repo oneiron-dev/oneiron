@@ -54,8 +54,6 @@ pub(crate) enum SlotEntry {
     /// A regenerated version nobody selected yet, the version it was compared with, and the pack that filled the
     /// generator for it. Counts and names, not reads.
     Offered { version: Id, fingerprint: Id, against: Option<Id>, layout_only: bool, generator: Name },
-    /// The entity of Memory's that holds the slot's intent. The newest such row holds.
-    Made { intent: Id },
     /// The pack that fills the generator for THIS slot (none: no new version is made). The newest such row holds;
     /// a saved intent never changes it.
     Generator { generator: Option<Name> },
@@ -68,7 +66,6 @@ pub(crate) struct SlotState {
     /// The open offers: the version, its fingerprint, the version it was compared with, the stored layout flag,
     /// who proposed it, and the pack that filled the generator for it.
     pub offers: Vec<(Id, Id, Option<Id>, bool, Id, Name)>,
-    pub intent: Option<Id>,
     pub generator: Option<Name>,
     /// While a clear is the slot's newest selection or clear: the version it took away, and who cleared.
     pub cleared: Option<(Id, Id)>,
@@ -83,6 +80,29 @@ pub(crate) fn slot_id(slot: &Slot) -> Id {
 fn proposer_key(version: Id, proposer: Id) -> RowKey {
     RowKey::new(kinds::PROPOSER, format!("{}/{}", version.to_hex(), proposer.to_hex()))
 }
+
+/// The row that links a slot to its intent: keyed by the intent's stored id, then `/` and the slot's id, and written
+/// in the batch that puts the intent, so an erase or a delete of the intent takes it (the guide's part 3, "rows that
+/// go with an erase"). It holds the slot and the intent's id, no word.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct IntentLink {
+    pub slot: Slot,
+    pub intent: Id,
+}
+
+fn intent_link_key(intent: Id, slot: &Slot) -> RowKey {
+    RowKey::new(kinds::INTENT_LINK, [intent.to_stored().as_slice(), b"/", slot_id(slot).to_hex().as_bytes()].concat())
+}
+
+/// The intent of a slot AT the call's place: one origin for each slot and place, so one entity (the first by its key).
+fn intent_of(view: &dyn View, place: &Place, slot: &Slot) -> Option<Id> {
+    let links = view.scan(&kinds::INTENT_LINK, b"").into_iter().filter(|(_, row)| &row.place == place);
+    links.filter_map(|(_, row)| row.read_in_form::<IntentLink>().ok()).find(|link| &link.slot == slot).map(|link| link.intent)
+}
+
+/// A small fixed tree of lens' closed set (one section, no read): what `lens.check` is asked of a slot with no live
+/// version, to learn the installed pair before the generator is called. Its own pair is the one lens' shipped file has.
+const PAIR_PROBE_TREE: &str = r#"{"kit_version":3,"apps_contract_version":1,"root":{"id":"root","atom":{"kind":"dossier_section","props":{"title":"Views","lines":[]}},"fallbackText":"Views","bindings":[],"$bind":[],"children":[]}}"#;
 
 fn row_key(slot: &Slot, act: Id, tag: &str) -> RowKey {
     RowKey::new(kinds::SLOT, format!("{}/{}/{tag}", slot_id(slot).to_hex(), act.to_hex()))
@@ -114,7 +134,6 @@ pub(crate) fn fold(rows: &[(Row, SlotRow)]) -> SlotState {
             SlotEntry::Offered { version, fingerprint, against, layout_only, generator } => {
                 state.offers.push((*version, *fingerprint, *against, *layout_only, row.stamp.who, generator.clone()))
             }
-            SlotEntry::Made { intent } => state.intent = Some(*intent),
             SlotEntry::Generator { generator } => state.generator = generator.clone(),
         }
     }
@@ -204,8 +223,7 @@ impl LensAdoptionBody {
     /// `lensadopt.select`: the exact version, by its id and fingerprint, over the version the caller expects to
     /// replace. The version stays in `lens` whatever is selected after it.
     fn select(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, a: SelectArgs) -> Result<Answer, Refusal> {
-        let rows = rows_of(view, &cx.place, &a.slot);
-        let state = fold(&rows);
+        let state = fold(&rows_of(view, &cx.place, &a.slot));
         if state.live.map(|(version, ..)| version) != a.replaces {
             return Err(Refusal::new(words::NOT_EXPECTED, "the slot's live version is not the one this selection replaces"));
         }
@@ -227,9 +245,16 @@ impl LensAdoptionBody {
         // clear is the slot's newest selection or clear. The version had passed this guard when it went live.
         let puts_back = state.cleared == Some((a.version, cx.actor.id));
         if !puts_back && (own || proposers.is_empty()) && self.setting(cx, &keys::SELECT_OWN_PROPOSAL) != Value::Bool(true) {
-            // CHOICE[adopt-key]: with the key on, the proposer's own LAYOUT-ONLY version passes, as an act of its own
-            // that the Gate judged for this caller: the offer says so, against the version this selection replaces.
-            let layout_only = rows.iter().any(|(_, row)| matches!(&row.entry, SlotEntry::Offered { version, against, layout_only: true, .. } if *version == a.version && *against == a.replaces));
+            // CHOICE[adopt-key] (ADOPT-TWO-WAYS, the lead's ruling): with the key on, the proposer's own version passes
+            // when it is LAYOUT-ONLY against the version live NOW, compared again here: no flag stored at the proposal
+            // is trusted (the guide's mistake 9). A slot with no live version has nothing to be layout-only against.
+            let live_now = match state.live.filter(|_| own).map(|(version, ..)| checked_version(core, version)).transpose() {
+                Ok(found) => found,
+                Err(end) => return settle(end),
+            };
+            let layout_only = live_now.is_some_and(|(live, live_checked, _)| {
+                matches!(decide(Some((&live.actions, &live_checked)), (&file.actions, &checked)), Ok(Comparison::LayoutOnly | Comparison::Same))
+            });
             if !(own && layout_only && self.setting(cx, &keys::ADOPT_LAYOUT_ONLY) == Value::Bool(true)) {
                 let also = if own && layout_only { format!(", or this layout-only version with {} on", keys::ADOPT_LAYOUT_ONLY) } else { String::new() };
                 return Err(Refusal::new(words::OWN_PROPOSAL, format!("the proposer of a version (or anyone, of a version whose proposer is not known) selects it only with {} on{also}", keys::SELECT_OWN_PROPOSAL)));
@@ -266,7 +291,7 @@ impl LensAdoptionBody {
     }
 
     /// `lensadopt.intent.save`: one intent for each slot AT each place; its text is bounded, holds a word, and is the
-    /// document of an entity, so an erase reaches it. The slot's row names the entity by its id alone.
+    /// document of an entity, so an erase reaches it. The slot's link names the entity by its id alone, keyed under it.
     fn intent_save(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, a: IntentArgs) -> Result<Answer, Refusal> {
         bounded(&a.slot)?;
         // The old `intent.rs`: an empty or whitespace-only prompt is refused, and one over the bound.
@@ -294,14 +319,13 @@ impl LensAdoptionBody {
         let origin = [b"lensadopt.intent/".as_slice(), slot_id(&a.slot).as_bytes(), &encode(&cx.place)].concat();
         let new = NewEntity { origin, place: cx.place, label: a.slot.view.clone(), fields: Default::default(), level: level::PRIVATE, document: Some(a.text), source, written_from: Vec::new() };
         let (EntityId(entity), batch) = core.memory().put_entity(view, kind, &writer, new)?;
-        // LADOPT-N4: this row cannot be written FROM the entity in the act that makes the entity (the source is not
-        // shown yet), so an erase of the intent leaves it: an id, no word.
-        // A save of the entity the slot already names writes no row of the slot.
-        if fold(&rows_of(view, &cx.place, &a.slot)).intent == Some(entity) {
+        // A save of the entity the slot already names writes no link again.
+        if intent_of(view, &cx.place, &a.slot) == Some(entity) {
             return done(&IntentSaved { intent: entity }, batch);
         }
-        let made = self.slot_row(cx, &a.slot, "made", SlotEntry::Made { intent: entity })?;
-        done(&IntentSaved { intent: entity }, batch.put(made))
+        let link = IntentLink { slot: a.slot.clone(), intent: entity };
+        let link = Draft::in_form(intent_link_key(entity, &a.slot), kinds::INTENT_LINK, cx.place, &link).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the intent's link"))?;
+        done(&IntentSaved { intent: entity }, batch.put(link))
     }
 
     /// `lensadopt.regen` and `lensadopt.regenerate_and_adopt` (REWRITE of the old `regen.rs` over the decision of
@@ -318,7 +342,7 @@ impl LensAdoptionBody {
         }
         let state = fold(&rows_of(view, &cx.place, &a.slot));
         let no_intent = || Refusal::new(words::NO_INTENT, format!("no intent is saved for this slot: {} first", verbs::INTENT_SAVE));
-        let entity = state.intent.ok_or_else(no_intent)?;
+        let entity = intent_of(view, &cx.place, &a.slot).ok_or_else(no_intent)?;
         let intent_key = RowKey::by_id(TABLE_ENTITY, entity);
         let intent_row = view.get(&intent_key).ok_or_else(no_intent)?;
         let intent = core.memory().read_document(view, EntityId(entity)).ok_or_else(no_intent)?;
@@ -327,20 +351,19 @@ impl LensAdoptionBody {
             Ok(found) => found,
             Err(end) => return settle(end),
         };
-        // The old `regenerate_lens` targets the engine's CURRENT kit AND apps contract before the generator runs:
-        // the pair of the installed lens, which `lens.check` answers beside every file's own pair. It is read from the
-        // check of the live version, else of the slot's newest open offer. A slot with neither names (0, 0), "not
-        // known yet": the candidate is held to the installed pair all the same, by its own check (`decide`).
-        let current = |checked: &Checked| (checked.current_kit_version, checked.current_apps_contract_version);
-        let (kit_version, apps_contract_version) = match (&last_good, state.offers.last()) {
-            (Some((_, _, checked)), _) => current(checked),
-            (None, Some((offered, ..))) => match checked_version(core, *offered) {
-                Ok((_, checked, _)) => current(&checked),
-                Err(Inner::Held(held)) => return Ok(Answer::waiting_on(held)),
-                Err(Inner::Refused(_)) => (0, 0),
+        // The old `regenerate_lens` targets the engine's CURRENT kit AND apps contract, and a stale target is refused
+        // BEFORE the generator runs (old `genui_regen.rs:187-197`): the pair of the installed lens, which `lens.check`
+        // answers beside every file's own pair. It is read from the check of the live version, else from the check of
+        // a small fixed tree: a read, nothing is paid. The candidate is held to that pair by its own check (`decide`).
+        let probed = match &last_good {
+            Some(_) => None,
+            None => match inner::<Checked>(core, &lens::CHECK, None, encode(&LensFile { slot: a.slot.clone(), tree: PAIR_PROBE_TREE.into(), reads: Vec::new(), actions: Vec::new(), intent: String::new() })) {
+                Ok(checked) => Some(checked),
+                Err(end) => return settle(end),
             },
-            (None, None) => (0, 0),
         };
+        let installed = last_good.as_ref().map(|(_, _, checked)| checked).or(probed.as_ref()).expect("one of the two is read");
+        let (kit_version, apps_contract_version) = (installed.current_kit_version, installed.current_apps_contract_version);
         let request = GenerateRequest { slot: a.slot.clone(), intent, kit_version, apps_contract_version, read_verbs: a.read_verbs.clone() };
         // The request holds the intent's words: it is BOUND to the intent's row at the revision read here, so an
         // erase or a change of the intent while the filler's entry is held ends the fill and takes the words.
@@ -425,7 +448,7 @@ impl LensAdoptionBody {
             (Ok((from_file, from, _)), Ok((to_file, to, _))) => ((from_file.actions, from), (to_file.actions, to)),
             (Err(end), _) | (_, Err(end)) => return settle(end),
         };
-        let comparison = compare((&from.0, &from.1), (&to.0, &to.1)).map_err(|_| Refusal::new(words::NOT_COMPARABLE, "the two versions are of another kit or contract"))?;
+        let comparison = compare((&from.0, &from.1), (&to.0, &to.1)).map_err(|_| Refusal::new(words::NOT_COMPARABLE, "lens' fingerprint and the reads or actions of the two versions disagree"))?;
         done(&Compared { comparison }, Batch::new())
     }
 }

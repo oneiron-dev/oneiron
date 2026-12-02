@@ -279,7 +279,7 @@ pub struct IntentSaved {
 }
 
 /// The request of `lensadopt.generator.generate`: the intent, the kit and the apps contract the tree is written for
-/// (both 0: the slot has no version yet, none targeted), and the read verbs the lens may name.
+/// (always the installed lens's pair, as `lens.check` answers it), and the read verbs the lens may name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GenerateRequest {
     pub slot: Slot,

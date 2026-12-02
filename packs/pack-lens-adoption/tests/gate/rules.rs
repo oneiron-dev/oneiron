@@ -27,11 +27,52 @@ fn an_erase_of_an_intent_after_a_regeneration_leaves_no_word_of_it_in_any_stored
     assert_eq!(versions_in_lens(&mut vault), 1, "a version was proposed from the intent");
     assert!(!vault.tables_holding(words).is_empty(), "the words are stored before the erase");
     vault.reopen();
+    // The rows of this pack that name the intent by its id (stored or as hex text).
+    let naming = |vault: &mut Vault| {
+        let mut tables = vault.tables_holding(&entity.to_stored());
+        vault.reopen();
+        tables.extend(vault.tables_holding(entity.to_hex().as_bytes()));
+        vault.reopen();
+        tables.retain(|table| table.starts_with("lensadopt."));
+        tables
+    };
+    let link = format!("{0} ({0})", kinds::INTENT_LINK);
+    assert_eq!(naming(&mut vault), vec![link], "before the erase one row of the pack names the intent: the slot's link");
     let switch_off = Name::new("pack.switch_off");
     done(vault.owner_answer(switch_off.clone(), &pack_lens_adoption::PACK, core_vault::log::log_place()), &switch_off);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, entity), home());
+    assert_eq!(naming(&mut vault), Vec::<String>::new(), "after the erase no row of the pack names the intent");
     let holding = vault.tables_holding(words);
     assert!(holding.is_empty(), "rows that still hold the intent's words: {holding:?}");
+}
+
+/// ADOPT-TWO-WAYS (the lead's ruling): with `lensadopt.adopt_layout_only` on, the proposer's own select is taken only
+/// when the version is layout-only against the version live AT THAT SELECT, compared again: no flag stored at the
+/// proposal is trusted. (With the key off both ways are refused for the proposer: the gate's sentence 4.)
+#[test]
+fn with_adopt_layout_only_on_the_proposers_select_is_judged_against_the_version_live_at_that_select() {
+    let mut vault = vault();
+    let line = line(&mut vault);
+    let other = selector(&mut vault);
+    set(&mut vault, keys::ADOPT_LAYOUT_ONLY, Value::Bool(true));
+    let Regenerated::Offered { version: base, .. } = regen(&mut vault, line, "the base view") else { panic!("a first version is offered") };
+    let base = offered(&mut vault, base);
+    selected_by(&mut vault, &other, &base, None);
+    let Regenerated::Offered { version: layout, layout_only: true, .. } = regen(&mut vault, line, "another layout") else { panic!("layout-only against the base") };
+    let layout = offered(&mut vault, layout);
+    let Regenerated::Offered { version: more, layout_only: false, .. } = regen(&mut vault, line, "one more read") else { panic!("reads more") };
+    let more = offered(&mut vault, more);
+    selected_by(&mut vault, &other, &more, Some(base.version));
+    // Layout-only when it was proposed, and not against the version live now: refused at the proposer's select.
+    let refusal = refused(vault.owner_frame(verbs::SELECT, at(&select_args(&layout, Some(more.version))), home()));
+    assert_eq!(refusal.word, words::OWN_PROPOSAL, "{refusal}");
+    assert_eq!(live(&mut vault).version, Some(more.version), "the refused select changed nothing");
+    // The Owner's own version with the live version's reads and another layout, proposed with no offer and so no
+    // stored flag: layout-only against the version live now, it is taken at the Owner's select.
+    let same_reads = LensFile { reads: vec![generator::notes("a"), generator::tasks()], ..file(lens_files::tree("a", true)) };
+    let own: Proposed = owner_at(&mut vault, pack_lens::verbs::PROPOSE, &same_reads);
+    done(vault.owner_frame(verbs::SELECT, at(&select_args(&own, Some(more.version))), home()), &verbs::SELECT);
+    assert_eq!(live(&mut vault).version, Some(own.version), "layout-only against the live version: the proposer's select is taken");
 }
 
 const HELD_WORDS: &[u8] = b"zebra-quartz lantern intent";

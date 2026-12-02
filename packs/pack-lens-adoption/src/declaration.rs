@@ -49,8 +49,11 @@ fn declared_kinds() -> Vec<KindDecl> {
     let slot = KindDecl::new(kinds::SLOT, kinds::SLOT, Shape::Table);
     let mut intent = KindDecl::new(kinds::INTENT, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     intent.indexed = Indexed { words: true, vector: false, graph: false };
-    intent.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    vec![slot, KindDecl::new(kinds::PROPOSER, kinds::PROPOSER, Shape::Table), intent]
+    // The link of a slot to its intent is a row of the pack's own, keyed under the intent and written in the batch
+    // that puts it: the erase of the intent takes it (no reader rule: this pack alone reads it).
+    intent.erased_with = vec![kinds::INTENT_LINK, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    let link = KindDecl::new(kinds::INTENT_LINK, kinds::INTENT_LINK, Shape::Table);
+    vec![slot, KindDecl::new(kinds::PROPOSER, kinds::PROPOSER, Shape::Table), intent, link]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

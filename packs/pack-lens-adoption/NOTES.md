@@ -1,10 +1,10 @@
-# pack-lens-adoption: notes after the third mend run
+# pack-lens-adoption: notes after the fourth mend run
 
-- Lines of Rust: 1,073 of code (`src/`, tests apart; 1,060 before this run), 130 of unit tests, 917 of gate tests
-  (the test generator 110, the trees of the real `lens` and the check of its forms 91; the stand-in of lens, 289
-  lines, is deleted). The old code it stands for: 1,238 lines (table below).
-- Seconds on the builders' machine (shared, 4 jobs; `tools/crate_seconds.sh`): the check after a one-line edit 0.31 s, its tests 4.79 s;
-  `cargo test -p pack-lens-adoption` about 3.3 s of run once built, 29 tests (9 unit, 20 through the base host).
+- Lines of Rust: 1,102 of code (`src/`, tests apart; 1,073 before the fourth run), 130 of unit tests, 972 of gate
+  tests (the test generator 110, the trees of the real `lens` and the check of its forms 91). The old code it stands for: 1,238 lines (table below).
+- Seconds on the builders' machine (shared, 4 jobs): the check after a one-line edit 3.6 s (fourth run, a second
+  builders' machine), `cargo test -p pack-lens-adoption` about 3.3 s of run once built, 30 tests (9 unit, 21
+  through the base host).
 - Files of the core opened: none changed; one crate named, `core-pack-api`. `pack-lens` (landed) is a
   dev-dependency only.
 
@@ -26,7 +26,7 @@ field `proposer`), `Checked` (its two last fields `current_kit_version`, `curren
 
 | Sentence | Result | Test |
 | --- | --- | --- |
-| 1. select draws, clear draws the shipped file, a Member without select is refused | PASSED against the real lens, WITH THE DEFAULT KEYS: a regenerated version selected by another person who holds the select is drawn by lens (`RenderSource::Live`, that version, the same drawing as the version named; before and after a reopen); the member is refused `grant.missing_power`; after a clear lens draws its default view (the slot's pack ships no file in this vault) | `after_select_render_draws_the_selected_version_after_clear_the_default_view_and_a_member_without_select_is_refused` |
+| 1. select draws, clear draws the shipped file, a Member without select is refused | PASSED against the real lens, WITH THE DEFAULT KEYS: a regenerated version selected by another person who holds the select is drawn by lens (`RenderSource::Live`, that version, the same drawing as the version named; before and after a reopen); the member is refused `grant.missing_power`; on the slot (lens, about), for which the real lens ships a file, after a clear lens draws `RenderSource::Shipped` with the same tree it drew before any selection (fourth run); a slot whose pack ships no file draws the default view | `after_select_render_draws_the_selected_version_after_clear_the_shipped_file_or_the_default_view_and_a_member_without_select_is_refused` |
 | 2. layout only / reads more or other rows with the difference / unknown atom rolls back, nothing kept | PASSED against the real lens, with the default keys (the stored versions, proposer rows, slot rows and open offers are the same around each roll back; the real lens refuses the unknown atom; a candidate of a newer apps contract or of an older kit than the installed lens's rolls back) | `a_regeneration_offers_layout_only_and_reads_changed_with_the_difference_and_an_unknown_atom_rolls_back_with_nothing_kept` |
 | 3. after an upgrade the slots read stale | NOT PASSED, LADOPT-N1 | none: no hook, work or stale row is declared until the core can tell an install |
 | 4. no payer's line refused; a cap under the quote refused and the generator not called; a replay pays once | PASSED against the real lens | `a_regeneration_that_names_no_payers_line_is_refused`, `on_a_line_whose_cap_is_under_the_quoted_maximum_a_regeneration_is_refused_and_the_generator_is_not_called`, `a_replay_of_a_regeneration_pays_once` |
@@ -68,13 +68,16 @@ red: the origin without the place, the prompt copied into the file, the guard wi
 - An empty or whitespace intent is refused (`lensadopt.intent_empty`), and one over `lensadopt.intent_text_max`:
   `an_intent_that_is_empty_or_whitespace_or_over_the_bound_is_refused`.
 - `lensadopt.regen` selects nothing and the pack asks no power to select. CHOICE[adopt-key]: with
-  `lensadopt.adopt_layout_only` on, the proposer's own layout-only version passes at their next
-  `lensadopt.select`, when its offer was made against the version that selection replaces; and
+  `lensadopt.adopt_layout_only` on, the proposer's own version passes at their next `lensadopt.select` when it is
+  layout-only against the version live AT THAT SELECT, compared again there (ADOPT-TWO-WAYS, the lead's ruling of
+  the fourth run: no flag stored at the proposal is trusted; the guide's mistake 9):
+  `with_adopt_layout_only_on_the_proposers_select_is_judged_against_the_version_live_at_that_select`; and
   `lensadopt.regenerate_and_adopt` (a power of its own, in the admin's preset) writes the offer and the selection
   of a layout-only version in its one batch. No nested call, no power the pack asks for itself.
 - THE PAIR (mended in the third run): a regeneration targets the kit AND the apps contract of the INSTALLED lens,
-  which `lens.check` answers in the two last fields of `Checked` (read from the check of the live version, else of
-  the newest open offer; a slot with neither names (0, 0), "not known yet"). The candidate is held to the installed
+  which `lens.check` answers in the two last fields of `Checked` (read from the check of the live version, else from
+  the check of a small fixed tree, `PAIR_PROBE_TREE`: a read, nothing paid; fourth run: the generator is never sent
+  (0, 0), and a refused check ends the act before the generator is called, the old `genui_regen.rs:187-197`). The candidate is held to the installed
   pair by its OWN check, whatever the request named: another pair rolls back at `Validate`, nothing kept. A last good
   version of an OLDER pair is compared with the candidate by its reads and its actions, so after an upgrade of the
   kit or the apps contract a regeneration moves the slot to the new pair (the old `regenerate_lens` targets
@@ -143,25 +146,22 @@ without copying a type of the core (LADOPT-N3). A caller-chosen view token is he
 ## What stays after an erase
 The intent's words are the document of a Memory entity (`lensadopt.intent`) and stand nowhere else: an erase takes
 them (proved after a regeneration from those words, with the pack switched off, and while the generator's fill is
-held: the request is bound to the intent's row). What stays: the slot's row that named the entity (its id, no word). It cannot be written from the entity in the act that makes the
-entity (`memory.source_not_shown`), so the erase does not take it (LADOPT-N4). The seam is
-`MemoryCalls::put_table_row_in_batch` (the core's news of c-memory-5); it answers `memory.move_not_made` through the
-Gate until its door lands, so it is not built on (the lead's order). The other rows hold ids, names, counts
-and one flag. A write answers ids, counts and states.
+held: the request is bound to the intent's row). The slot's link to its intent is a row of the pack's own table
+`lensadopt.intent_link`, keyed `<intent's stored id>/<slot id>`, listed in the intent kind's `erased_with` and
+written in the batch that puts the intent (the guide's part 3, "rows that go with an erase"): the erase takes it
+(fourth run; the test asserts the link is there before the erase and that no row of the pack names the intent after
+it, with the pack switched off). LADOPT-N4 is withdrawn. The other rows hold ids, names, counts and one flag. A
+write answers ids, counts and states.
 
 ## NOT done
-- Sentence 3 (LADOPT-N1), sentence 6 (LADOPT-N2), the check of the installed pack's content at select (LADOPT-N3),
-  the slot's row erased with its intent (LADOPT-N4: its seam `put_table_row_in_batch` is not open through the Gate).
-- A slot with no version at all names (0, 0) to its generator: lens publishes its installed pair only in `Checked`.
-  The candidate is still held to the installed pair by its own check; a refused check of the newest offer is read as
-  "not known yet" and the generator is paid (the candidate then rolls back if lens refuses its check too).
-- ADOPT-TWO-WAYS (the proposer's layout-only version goes live by the adopting verb AND by their own select on the
-  stored flag) waits for the lead's ruling.
+- Sentence 3 (LADOPT-N1), sentence 6 (LADOPT-N2), the check of the installed pack's content at select (LADOPT-N3).
 - `lensadopt.offers` exports and checks each distinct base once for a call; an offer still closes only by its
   selection (no decline). No test of an offer whose base is not shown.
 - The second NEW need of the brief (a filler that is a service on this machine) waits, as the brief says.
 
 ## Names others lean on
-The job folder's `NAMES.md` of the second mend run: no name of this pack changed in the third. This pack's copy of
+The job folder's `NAMES.md` of the fourth mend run. It added the table `lensadopt.intent_link` (read by this pack
+alone; no other pack leans on it), dropped the slot row's `Made` entry, and `GenerateRequest`'s pair is now always
+the installed lens's (never (0, 0)). This pack's copy of
 lens' `Checked` gained its two last fields `current_kit_version`, `current_apps_contract_version` (lens' own form,
 compared byte for byte with `pack-lens`).

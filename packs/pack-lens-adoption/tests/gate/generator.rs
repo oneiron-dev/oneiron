@@ -2,7 +2,7 @@
 //! the apps contract targeted, the read verbs it may name), and counts each call in a row of its own (so a test
 //! sees whether it was called, and which filler). The intents name the cases of the gate's sentence 2.
 
-use super::lens_files::{current, of_pair, tree, with_an_unknown_atom};
+use super::lens_files::{of_pair, tree, with_an_unknown_atom};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
@@ -41,10 +41,9 @@ pub fn archive() -> ActionDecl {
 }
 
 /// The tree and the reads for a request: the cases of the gate's sentence 2. The filler writes for the kit and the
-/// contract it is handed ((0, 0), "not known yet": the installed lens's pair, as lens' wire states it) and names only
-/// the read verbs it may name; the cases that break a rule say so.
+/// contract it is handed and names only the read verbs it may name; the cases that break a rule say so.
 pub fn generated_for(request: &GenerateRequest) -> Generated {
-    let pair = if request.kit_version == 0 { current() } else { (request.kit_version, request.apps_contract_version) };
+    let pair = (request.kit_version, request.apps_contract_version);
     let at = |leaf: &str, another_layout: bool| of_pair(&tree(leaf, another_layout), pair);
     let allowed = |reads: Vec<ReadDecl>| reads.into_iter().filter(|read| request.read_verbs.contains(&read.verb)).collect::<Vec<_>>();
     let (tree, reads) = match request.intent.as_str() {
