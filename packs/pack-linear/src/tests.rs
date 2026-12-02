@@ -272,6 +272,41 @@ mod wire_shapes {
         json!({ "data": { "issues": { "nodes": nodes, "pageInfo": { "hasPreviousPage": more, "startCursor": cursor } } } })
     }
 
+    /// A team's issues as a connection ordered by `updatedAt`, NEWEST FIRST (as the old wire read Linear's: old
+    /// `oneiron-linear/src/source.rs`, the comment over its page query), paged by the Relay rule for a backward page:
+    /// `last: n, before: c` answers the n edges just before `c` in the connection's order (its end with no `before`),
+    /// in that order, the edge closest to the cursor LAST; `hasPreviousPage` says edges stand before the first one,
+    /// whose cursor is `startCursor`, the next `before`. A cursor names its issue.
+    fn relay_page(issues: &[(&str, &str)], before: Option<&str>, last: usize) -> Value {
+        let mut ordered = issues.to_vec();
+        ordered.sort_by(|a, b| b.1.cmp(a.1));
+        let end = before.map_or(ordered.len(), |c| ordered.iter().position(|(id, _)| format!("cursor-{id}") == c).expect("a cursor of this connection"));
+        let edges = &ordered[end.saturating_sub(last)..end];
+        let cursor = edges.first().map_or(String::new(), |(id, _)| format!("cursor-{id}"));
+        page(edges.iter().map(|(id, at)| node(id, at, id)).collect(), end > last, &cursor)
+    }
+
+    /// The reading's HIGH 5, as the lead ruled it: the pull keeps the old wire's paging (`last`/`before`, the next
+    /// `before` is `startCursor` while `hasPreviousPage`, each page's nodes reversed to oldest first). Against a
+    /// connection that obeys the Relay rule, two pages read every issue once, oldest first across the pages; and the
+    /// next sweep, started from the cursor the pull keeps at the terminal page (`next.or(before)`, as old
+    /// `task_verb/linear_store.rs` kept it), reads an issue updated since.
+    #[test]
+    fn two_backward_pages_read_every_issue_oldest_first_and_the_next_sweep_sees_a_newer_issue() {
+        let m = mapping();
+        let mut issues = vec![("i1", "2026-01-01T00:00:00Z"), ("i2", "2026-01-02T00:00:00Z"), ("i3", "2026-01-03T00:00:00Z")];
+        let (first, next) = m.read_page(&relay_page(&issues, None, 2), 2, None).expect("the first page");
+        assert_eq!(next.as_deref(), Some("cursor-i2"), "the next before is the first edge's cursor");
+        let (second, end) = m.read_page(&relay_page(&issues, next.as_deref(), 2), 2, next.as_deref()).expect("the second page");
+        assert_eq!(end, None, "the terminal page");
+        let ids: Vec<String> = first.iter().chain(&second).map(|c| c.issue.issue_id.clone()).collect();
+        assert_eq!(ids, ["i1", "i2", "i3"], "every issue once, oldest first across the pages");
+        let checkpoint = end.or(next);
+        issues.push(("i4", "2026-01-04T00:00:00Z"));
+        let (again, _) = m.read_page(&relay_page(&issues, checkpoint.as_deref(), 2), 2, checkpoint.as_deref()).expect("the next sweep");
+        assert!(again.iter().any(|c| c.issue.issue_id == "i4"), "the next sweep sees the issue updated since: {again:?}");
+    }
+
     #[test]
     fn the_page_request_is_the_old_query_with_its_variables() {
         let frame = wire::page("team-1", Some("c1"), 50);
