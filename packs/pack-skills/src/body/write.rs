@@ -166,6 +166,13 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
     let ready = fit.outcome == FitOutcome::Ready && (!code || act.flag(&keys::FIT_CODE_LANDS_IN_USE));
     let state = life::born(by_a_person, ready);
     let hits = u32::from(!ready);
+    // The reason kept with the decision, in the old order: a rule hit, then code that waits, then the fit's own.
+    let analysis = if fit.outcome == FitOutcome::Ready && !ready {
+        let held = format!("it carries code; code stays a candidate while {} is off", keys::FIT_CODE_LANDS_IN_USE);
+        held.chars().take(act.int(&keys::FIT_ANALYSIS_BYTES)).collect()
+    } else {
+        fit.analysis
+    };
 
     // A name's tier is a person's mark: a save may set it, and no save clears it.
     let protected = here.iter().filter_map(|version| version.meta.protected).chain(born.mark).max();
@@ -184,7 +191,7 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
         origin: born.origin,
         protected,
         call: file.call.as_ref().map(|call| (call.reference.clone(), call.arguments.to_string(), call.returns.to_string())),
-        fit: fit.analysis,
+        fit: analysis,
     };
     let writer = WriteContext { writer: proved.unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Outside }), at: cx.at };
     let source = match writer.writer.class {
@@ -341,8 +348,10 @@ pub(crate) fn load(act: &Act, args: LoadArgs) -> Result<Answer, Refusal> {
 /// in use asks a person, while `skills.admit.ask_on_more_needs` is on.
 pub(crate) fn ask_on_more_needs(decl: &Declaration, cx: &ActContext, view: &dyn View, point: &HookPoint) -> HookOutcome {
     let on = cx.settings.get(&keys::ASK_ON_MORE_NEEDS).map_or(true, |value| value.as_bool().unwrap_or(true));
-    let _ = decl;
-    let Ok(args) = postcard::from_bytes::<VersionArgs>(&point.args) else { return HookOutcome::Continue };
+    // The point carries the call's whole input frame. An input that does not read is the verb's to refuse.
+    let Some(admit) = decl.verbs.iter().find(|verb| verb.name == verbs::ADMIT) else { return HookOutcome::Continue };
+    let Ok(frame) = core_pack_api::read_input(admit, &cx.place, &point.args) else { return HookOutcome::Continue };
+    let Ok(args) = postcard::from_bytes::<VersionArgs>(&frame.args) else { return HookOutcome::Continue };
     let Some(candidate) = version_at(view, &cx.place, args.skill).filter(|_| on) else { return HookOutcome::Continue };
     let versions = versions_at(view, &cx.place);
     let head = in_use(&versions, &candidate.name, &candidate.row.place).map(|head| surface_of(&head.meta.needs));
