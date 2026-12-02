@@ -3335,6 +3335,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-self-heal"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-people",
+ "core-secret",
+ "core-vault",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-skills"
 version = "0.0.1"
 dependencies = [
