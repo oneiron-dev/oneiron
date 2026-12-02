@@ -54,13 +54,16 @@ pub mod kinds {
     pub const HUB: Name = Name::new("hubs.hub");
     /// One followed entry of a hub, keyed `<the hub's id>/ref/<the ref's fingerprint>`: it goes with its hub.
     pub const REF: Name = Name::new("hubs.ref");
-    /// This hash came from this hub at this ref: one row per source of the same bytes. Ids and hashes only.
+    /// This hash came from this hub at this ref: one row per source of the same bytes, keyed under the hash. Ids,
+    /// hashes, the ref's text and its pin.
     pub const ORIGIN: Name = Name::new("hubs.origin");
-    /// What one scanner said of a hash; a newer word of the same scanner stands over the older.
+    /// What one scanner said of a hash, keyed under the hash; a newer word of the same scanner stands and the
+    /// older row goes.
     pub const SIGNAL: Name = Name::new("hubs.signal");
     /// Fetched bytes known by their hash, until taken or dropped: the row uses the large bytes.
     pub const PACKAGE: Name = Name::new("hubs.package");
-    /// A newer hash seen for a followed ref, keyed `<the hub's id>/update/<the ref's fingerprint>`.
+    /// A newer hash seen for a followed ref, keyed `<the hub's id>/update/<the ref's fingerprint>/<the act>`: it
+    /// goes with its hub.
     pub const UPDATE: Name = Name::new("hubs.update");
 }
 

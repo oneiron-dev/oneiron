@@ -179,7 +179,8 @@ pub struct Taken {
 
 // ---- the verbs ----
 
-/// The input of `hubs.put`: a hub by the name an Owner gives it. The same name again changes that hub's row.
+/// The input of `hubs.put`: a hub by the name an Owner gives it. Every put makes a new hub (its id comes from the
+/// act); a hub is changed by `hubs.remove` and a new `hubs.put`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubPut {
     pub name: String,
