@@ -75,23 +75,11 @@ pub mod verbs {
     pub const ENTRIES: [Name; 5] = [ENTRY_INSPECT, ENTRY_CLEAN, ENTRY_SEAL, ENTRY_VERIFY, ENTRY_RENEW];
 }
 
-/// Its Settings, all at the vault.
+/// Its Settings, at the vault: only the one code reads (the six owed: NOTES.md).
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// The highest level a seal is made at (`seal.level.*`); by default the highest the set services allow.
-    pub const LEVEL: Name = Name::new("seal.level");
-    /// The time stamp services, in the order they are asked; each gets a hash and no document.
-    pub const TIMESTAMP_SERVICES: Name = Name::new("seal.timestamp.services");
-    /// Milliseconds each time stamp service is given before the next is asked.
-    pub const TIMESTAMP_WAIT: Name = Name::new("seal.timestamp.wait");
-    /// RISKY: the origins revocation proofs may be fetched from; an origin not listed is not asked.
-    pub const REVOCATION_ORIGINS: Name = Name::new("seal.revocation.origins");
-    /// The most bytes of an outside answer, by purpose (`aia`, `ocsp`, `crl`, `tsa`).
-    pub const ANSWER_SIZE: Name = Name::new("seal.answer.size");
     /// RISKY: the identity that seals in the owner's name; none: `seal.no_identity`.
     pub const IDENTITY_DEFAULT: Name = Name::new("seal.identity.default");
-    /// Seconds a time stamp's or a status answer's time may run ahead of the clock.
-    pub const VERIFY_TIME_SKEW: Name = Name::new("seal.verify.time_skew");
 }
 
 /// The values of `seal.level`.

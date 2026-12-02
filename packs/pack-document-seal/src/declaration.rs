@@ -1,26 +1,17 @@
 //! The declaration of the pack `seal`: one kind, four verbs of its own, one entry per operation of the port it
-//! fills, seven Settings. Data only.
+//! fills, one Setting (the only one code reads; the six owed are in NOTES.md). Data only.
 use crate::forms::names as form;
-use crate::{EFFECT_ROWS, PACK, keys, kinds, levels, port, verbs, words};
+use crate::{EFFECT_ROWS, PACK, keys, kinds, port, verbs, words};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
-use std::collections::BTreeMap;
 
 pub const VERSION: Version = Version::new(0, 1, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
-
-/// Milliseconds each time stamp service is given (the old fetch policy's `timeout_ms`, `crates/oneiron-seal/src/api.rs`).
-pub const TIMESTAMP_WAIT_MS: i64 = 5_000;
-/// Seconds a time stamp's or a status answer's time may run ahead (`OCSP_PRODUCED_AT_MAX_SKEW_SECS`,
-/// `TS_GEN_TIME_MAX_SKEW_SECS` of the old verifier).
-pub const VERIFY_TIME_SKEW_SECS: i64 = 300;
-/// The most bytes of an outside answer, by purpose (the old `FetchPolicy::default`, `crates/oneiron-seal/src/api.rs`).
-pub const ANSWER_SIZE: [(&str, i64); 4] = [("aia", 1_048_576), ("crl", 8_388_608), ("ocsp", 1_048_576), ("tsa", 1_048_576)];
 
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
@@ -57,20 +48,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
+/// The Settings code reads: only the default identity (guide part 3). The six the old code had are owed to the run that
+/// builds the part that reads them, with the old defaults (NOTES.md).
 fn declared_keys() -> Vec<KeyDecl> {
-    let none = || Value::List(Vec::new());
-    let sizes = Value::Map(ANSWER_SIZE.iter().map(|(purpose, bytes)| (purpose.to_string(), Value::Int(*bytes))).collect::<BTreeMap<_, _>>());
-    vec![
-        KeyDecl::new(keys::LEVEL, Value::Name(levels::HIGHEST), Value::Name(levels::BASELINE_B), CompareRule::NotComparable),
-        KeyDecl::new(keys::TIMESTAMP_SERVICES, none(), none(), CompareRule::NotComparable),
-        KeyDecl::new(keys::TIMESTAMP_WAIT, Value::Int(TIMESTAMP_WAIT_MS), Value::Int(TIMESTAMP_WAIT_MS), CompareRule::NotComparable),
-        // A secret leaving: a hostile PDF may name any address; only a listed origin is asked.
-        KeyDecl::new(keys::REVOCATION_ORIGINS, none(), none(), CompareRule::NotComparable).risky(),
-        KeyDecl::new(keys::ANSWER_SIZE, sizes.clone(), sizes, CompareRule::NotComparable),
-        // It names the key that seals in the owner's name.
-        KeyDecl::new(keys::IDENTITY_DEFAULT, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).risky(),
-        KeyDecl::new(keys::VERIFY_TIME_SKEW, Value::Int(VERIFY_TIME_SKEW_SECS), Value::Int(0), CompareRule::SmallerIsStricter),
-    ]
+    // It names the key that seals in the owner's name.
+    vec![KeyDecl::new(keys::IDENTITY_DEFAULT, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).risky()]
 }
 
 fn role_presets() -> Vec<RolePreset> {

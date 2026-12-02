@@ -25,9 +25,9 @@ fn the_declaration_asks_no_grant_for_the_pack_beyond_the_entry_powers_of_the_por
 }
 
 #[test]
-fn the_two_risky_settings_are_the_revocation_origins_and_the_default_identity() {
-    let risky: Vec<_> = declaration().keys.iter().filter(|key| key.set_by == SetBy::Risky).map(|key| key.name.clone()).collect();
-    assert_eq!(risky, vec![keys::REVOCATION_ORIGINS, keys::IDENTITY_DEFAULT]);
+fn the_declaration_offers_only_the_setting_the_body_reads_the_default_identity_and_it_is_risky() {
+    let declared: Vec<_> = declaration().keys.iter().map(|key| (key.name.clone(), key.set_by == SetBy::Risky)).collect();
+    assert_eq!(declared, vec![(keys::IDENTITY_DEFAULT, true)], "guide part 3: a key is offered only where code reads it");
 }
 
 #[test]
