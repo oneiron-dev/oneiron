@@ -750,9 +750,48 @@ fn check_or_land(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
                 did_waiting(Some(batch.batch), rows, words::HELD)?
             }
         }
-        PathsAgree::Red { .. } => find_the_bad_change(act, batch, &owed, &verdicts, green)?,
+        // THE REVIEW OF A REMOVED PUBLIC NAME COMES BEFORE THE DIAGNOSIS (the old `contract_review.rs`, fix 4365:
+        // a red staged batch is held before its diagnosis while a removed public name on one of its paths waits
+        // for a person). The queue's own work finds no bad change of such a batch: the changes of the paths whose
+        // standing verdict names a removed public name wait for a person and say which name, bound to the
+        // verdicts as they stand in this act. A person's own step (`queue.drive`) is the decision that lets the
+        // diagnosis run, in that same act and on those same verdicts; it turns no verdict: the batch stays red
+        // and the bad change goes back with its failing verdict.
+        PathsAgree::Red { .. } => match removed_names_to_review(act, batch, &owed, &verdicts) {
+            Some((reasons, on_paths)) if act.cx.is_own_act_of(&crate::PACK) => {
+                let waits_as_it_did = on_paths.iter().filter_map(|id| act.row::<ProposalRow>(&proposal_key(repository, *id))).all(|row| row.state == ProposalState::HeldForPerson && row.held_for == reasons);
+                if waits_as_it_did {
+                    did(Step::Waiting, Some(batch.batch), Batch::new(), false)?
+                } else {
+                    did_waiting(Some(batch.batch), move_proposals(act, repository, &on_paths, |row| ProposalRow { state: ProposalState::HeldForPerson, held_for: reasons.clone(), ..row })?, words::HELD)?
+                }
+            }
+            _ => find_the_bad_change(act, batch, &owed, &verdicts, green)?,
+        },
     };
     Ok(Some(end))
+}
+
+/// The removed public names a person must see before a red batch is diagnosed, and the changes they are asked
+/// about: the names the standing verdicts of the batch's owed checks list, sorted, and the proposals of the paths
+/// those verdicts judged, in batch order. `None` when no verdict names one, or the Setting says a person does not
+/// see them.
+fn removed_names_to_review(act: &Act, batch: &BatchRow, owed: &[OwedCheck], verdicts: &[VerdictRow]) -> Option<(Vec<String>, Vec<Id>)> {
+    if act.cx.settings.get(&keys::PERSON_SEES_REMOVED_PUBLIC_NAME).and_then(|value| value.as_bool()) == Some(false) {
+        return None;
+    }
+    let (mut reasons, mut paths) = (Vec::new(), 0_u64);
+    for row in verdicts.iter().filter(|row| row.stands) {
+        let removed: Vec<String> = row.person_sees.iter().filter(|reason| reason.starts_with(REASON_REMOVED_PUBLIC_NAME)).cloned().collect();
+        if let Some(check) = owed.iter().find(|check| check.tree == row.tree && check.item == row.item && check.inputs == row.inputs).filter(|_| !removed.is_empty()) {
+            reasons.extend(removed);
+            paths |= check.mask;
+        }
+    }
+    reasons.sort();
+    reasons.dedup();
+    let on_paths: Vec<Id> = batch.proposals.iter().enumerate().filter(|(index, _)| *index < MASK_WIDTH && paths & (1 << index) != 0).map(|(_, id)| *id).collect();
+    (!reasons.is_empty()).then_some((reasons, on_paths))
 }
 
 /// Only a batch whose every path passed comes here. The head moves from the batch's base through each landed

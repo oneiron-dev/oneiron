@@ -966,17 +966,28 @@ fn a_green_pointer_that_already_names_the_landed_commit_is_settled_from_the_poin
     assert_eq!(pointer(&mut vault, repository, "green"), code_stand_in::PointerRow { to: tree, moves: 2 }, "the set-up and the move the rows did not know: the queue asked for no second move");
 }
 
-/// The old rule of the contract review (old `merge_queue/contract_review.rs`, fix 4365): a removed public name is
-/// routed to a person on a RED verdict too, and the verdict stays red. The bad change goes back to its writer with
-/// its failing verdict AND with the reason a person must see; nothing lands.
+/// The old rule of the contract review (old `merge_queue/contract_review.rs`, fix 4365): a red batch is held
+/// BEFORE its diagnosis while a removed public name on one of its paths waits for a person. The queue's own work
+/// returns nothing: the change waits for a person and says which name was removed. A person's own step is the
+/// decision that lets the diagnosis run; it turns no verdict: the bad change goes back to its writer with its
+/// failing verdict AND with the reason, the verdict stays red, and nothing lands.
 #[test]
-fn a_removed_public_name_on_a_red_verdict_goes_back_with_the_returned_change_for_a_person_and_the_verdict_stays_red() {
+fn a_removed_public_name_on_a_red_verdict_is_asked_of_a_person_before_the_diagnosis_whose_step_releases_it_and_the_verdict_stays_red() {
+    use pack_merge_queue::forms::{DriveArgs, Driven, Step};
     let (mut vault, repository) = checked_vault(&["checker"], &[]);
     let tree = commit_id(repository, base(), &[id("a bad change")]);
     let _: () = owner(&mut vault, MARK_RED, &tree);
     let _: () = owner(&mut vault, MARK_FOR_A_PERSON, &tree);
-    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "a bad change", &[], None));
-    run(&mut vault, 8);
+    let entered: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "a bad change", &[], None));
+    run(&mut vault, 10);
+    let asked = status(&mut vault, repository);
+    assert_eq!((asked.proposals[0].state, asked.proposals[0].held_for.clone(), asked.proposals[0].returned_with), (ProposalState::HeldForPerson, vec![REMOVED_NAME.to_owned()], None), "asked of a person before any diagnosis: nothing is returned by the queue's own work");
+    assert_eq!((asked.batches[0].state, asked.batches[0].quarantine.is_some()), (BatchState::Staged, false), "the red batch is not diagnosed");
+    // No yes turns the red verdict: the person's landing is refused.
+    assert_eq!(refused(owner_answer(&mut vault, verbs::LAND_REVIEWED, &ProposalRef { repository, proposal: entered.proposal })).word.as_str(), "queue.not_ready");
+
+    let released: Driven = owner(&mut vault, verbs::DRIVE, &DriveArgs { repository, roll_back_to_green: false });
+    assert_eq!(released.step, Step::Diagnosed, "the person's own step lets the diagnosis run");
     let seen = status(&mut vault, repository);
     let returned = &seen.proposals[0];
     assert_eq!((returned.state, returned.held_for.clone(), returned.returned_with.is_some()), (ProposalState::Returned, vec![REMOVED_NAME.to_owned()], true));
