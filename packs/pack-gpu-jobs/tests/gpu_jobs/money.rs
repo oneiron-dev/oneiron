@@ -13,14 +13,15 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use pack_gpu_jobs::declaration::UNIT_OF_PAYER;
-use pack_gpu_jobs::forms::{BoxOutcome, BoxRef, BoxRow, BoxState, NETWORK_NONE, OrderOutcome, OrderRef, OrderSeen, PlaceArgs, RentArgs, RentState, WorkloadRef};
+use pack_gpu_jobs::forms::{BoxOutcome, BoxQuote, BoxRef, BoxRow, BoxState, NETWORK_NONE, OrderOutcome, OrderRef, OrderSeen, PlaceArgs, RentArgs, RentState, WorkloadRef};
 use pack_gpu_jobs::{body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, refused};
 use std::collections::BTreeMap;
 
-/// The attempt may run this long at most, and the amount the caller lets the Gate hold for the box.
+/// The attempt may run this long at most, and the amount the frame of the rent carries: the provider's quote of the
+/// box (600 s of cutoff, 43,200 s kept, 60 s of startup, 30 s of teardown and 1 s of rounding, at the rate).
 const CUTOFF_MS: u64 = 600_000;
-const AMOUNT: u64 = 1_000_000;
+const AMOUNT: u64 = 43_891 * RATE;
 
 fn account() -> Id {
     Id::of(Purpose::new("gpu.test_account"), &[b"the account at the provider"])
@@ -53,8 +54,15 @@ fn rent(vault: &mut Vault, order: Id, line: LineId) -> CallAnswer {
 }
 
 fn rent_for(vault: &mut Vault, order: Id, n: u16, line: LineId) -> CallAnswer {
-    let args = RentArgs { order, n, provider: Name::new(PROVIDER), account: account(), class: String::new(), region: String::new() };
-    let frame = ActInput { payer: Some(line.0), amount: Some(AMOUNT), args: postcard::to_allocvec(&args).expect("plain data"), ..ActInput::default() };
+    rent_with(vault, order, n, line, AMOUNT)
+}
+
+fn rent_args(order: Id, n: u16) -> RentArgs {
+    RentArgs { order, n, provider: Name::new(PROVIDER), account: account(), class: String::new(), region: String::new() }
+}
+
+fn rent_with(vault: &mut Vault, order: Id, n: u16, line: LineId, amount: u64) -> CallAnswer {
+    let frame = ActInput { payer: Some(line.0), amount: Some(amount), args: postcard::to_allocvec(&rent_args(order, n)).expect("plain data"), ..ActInput::default() };
     vault.owner_frame(verbs::BOX_RENT, frame, home())
 }
 
@@ -108,12 +116,12 @@ fn a_line_whose_cap_is_zero_rents_nothing_and_after_the_cap_is_raised_the_amount
     let outcome: BoxOutcome = decode(&done(rent(&mut vault, order, line), &verbs::BOX_RENT).0);
     assert_eq!(outcome.state, BoxState::Asked, "the provider took the request; the box is not up yet");
     let (held, spent) = counted(&mut vault, line);
-    assert_eq!((held, spent), (0, AMOUNT), "the done rent leaves no hold: the line counts the whole amount of the FRAME as spent, not the quote (what a box cost is not settled by this pack)");
+    assert_eq!((held, spent), (0, AMOUNT), "the done rent leaves no hold: the line counts the amount of the frame as spent, which is the quote (what the box cost in the end is not settled by this pack)");
     let [one] = asked(&mut vault).try_into().expect("one box was asked of the provider");
     assert_eq!((one.ups, one.ends_at, one.class.as_str()), (1, outcome.ends_at.0, "one-card"), "once, with the end the provider must enforce, in the class its terms named");
     let [row] = boxes(&mut vault).try_into().expect("one box row");
     assert_eq!((row.rate, row.line, row.state), (RATE, line.0, BoxState::Asked));
-    assert!(row.quote <= AMOUNT, "the quote is inside the amount held");
+    assert_eq!(row.quote, AMOUNT, "the amount held is the quote");
     // Data with no copy: the box's attempt has not ended and no output is held, so the box is not let go.
     let kept = refused(vault.owner_answer(verbs::BOX_LET_GO, &BoxRef { box_id: outcome.box_id }, home()));
     assert_eq!(kept.word, words::OUTPUTS_NOT_HELD);
@@ -253,4 +261,23 @@ fn a_box_past_the_end_it_was_asked_with_is_let_go_by_the_placing_loop_with_one_r
     vault.tick_after(31_000);
     assert_eq!(asked(&mut vault).iter().map(|one| one.downs).sum::<u32>(), 1, "one request at the provider");
     assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::Gone]);
+}
+
+#[test]
+fn the_frame_of_a_rent_carries_the_providers_quote_and_a_frame_that_carries_more_is_refused_and_spends_nothing() {
+    let (mut vault, line, order) = vault_with(true);
+    name_the_account(&mut vault, line);
+    // The quote is read first: it is what the frame carries.
+    let quoted: BoxQuote = vault.owner(verbs::BOX_QUOTE, &rent_args(order, 1), home());
+    assert_eq!(quoted.amount, AMOUNT, "the provider's quote of the box: the whole span in seconds at its rate");
+    // A frame that carries a ceiling above the quote is refused before the provider is asked for a box.
+    let refusal = refused(rent_with(&mut vault, order, 1, line, 1_000_000));
+    assert_eq!(refusal.word, words::AMOUNT_NOT_THE_QUOTE);
+    assert!(refusal.why.contains(verbs::BOX_QUOTE.as_str()) && refusal.why.contains(&AMOUNT.to_string()), "the refusal names the quote and the verb that reads it: {}", refusal.why);
+    assert!(asked(&mut vault).is_empty() && boxes(&mut vault).is_empty(), "no box was asked for");
+    assert_eq!(counted(&mut vault, line), (0, 0), "and the hold was given back");
+    assert_eq!(refused(rent_with(&mut vault, order, 1, line, AMOUNT - 1)).word, words::QUOTE_SHORT, "a frame under the quote is short");
+    // The frame of the quote: the line counts the quote as spent, and nothing more.
+    done(rent_with(&mut vault, order, 1, line, quoted.amount), &verbs::BOX_RENT);
+    assert_eq!(counted(&mut vault, line), (0, quoted.amount));
 }

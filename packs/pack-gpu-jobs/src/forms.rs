@@ -31,6 +31,7 @@ pub mod names {
     pub const RENT_ARGS: Name = Name::new("gpu.form.rent_args");
     pub const BOX_REF: Name = Name::new("gpu.form.box_ref");
     pub const BOX_OUTCOME: Name = Name::new("gpu.form.box_outcome");
+    pub const BOX_QUOTE: Name = Name::new("gpu.form.box_quote");
     pub const MACHINE_REF: Name = Name::new("gpu.form.machine_ref");
     pub const PASS_REPORT: Name = Name::new("gpu.form.pass_report");
     pub const SCOPE_FACTS: Name = Name::new("gpu.form.scope_facts");
@@ -549,6 +550,16 @@ pub struct RentArgs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoxRef {
     pub box_id: Id,
+}
+
+/// The answer of `gpu.box.quote`: the provider's quote of a box for the order's next attempt. `amount` is the
+/// amount the frame of `gpu.box.rent` carries, in the unit of the payer's line; the terms it was made from were
+/// read at `quoted_at` and stand for `gpu.quote.valid_ms`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxQuote {
+    pub amount: u64,
+    pub ends_at: Moment,
+    pub quoted_at: Moment,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

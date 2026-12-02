@@ -1,10 +1,10 @@
 //! A rented box: money can leave here. The Gate holds the amount of the frame on the payer's line before this
-//! body runs and gives it back when the body refuses. A provider is asked only under an account that
+//! body runs and gives it back when the body refuses; the amount is the provider's quote, read with `gpu.box.quote`. A provider is asked only under an account that
 //! `gpu.rent.accounts` names for the paying line, and only when it ends a box by itself.
 
 use super::{Call, answer, encode, not_answered, numbered, part, refuse};
-use crate::forms::{AttemptRow, OpenRow, BoxOutcome, BoxRef, BoxRow, BoxState, OrderRow, OutputRow, RentArgs, RentDown, RentQuoteAsk, RentState, RentTerms, RentUp, WorkloadRow};
-use crate::{keys, kinds, ports, purposes, quote, words};
+use crate::forms::{AttemptRow, OpenRow, BoxOutcome, BoxQuote, BoxRef, BoxRow, BoxState, OrderRow, OutputRow, RentArgs, RentDown, RentQuoteAsk, RentState, RentTerms, RentUp, WorkloadRow};
+use crate::{keys, kinds, ports, purposes, quote, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
@@ -12,12 +12,44 @@ use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, RowKey};
 use core_pack_api::{Amount, Answer, LineRead, PortAnswer, PortCall};
 
+/// The provider's terms for the order's request and the quote of a box under them, asked now; or the answer that
+/// waits on a held act of the provider's pack. A provider that cannot end a box by itself is not quoted.
+fn quoted(call: &Call, args: &RentArgs, order: &OrderRow) -> Result<Result<(RentTerms, quote::Quote), Answer>, Refusal> {
+    let now = call.cx.at;
+    let cutoff_ms = order.cutoff_ms.ok_or_else(|| refuse(words::CUTOFF_NEEDED, "a rented attempt names its cutoff"))?;
+    let terms: RentTerms = match call.ask_port(ports::RENT, ports::RENT_QUOTE, &args.provider, &RentQuoteAsk { account: args.account, request: order.request.clone(), class: args.class.clone(), region: args.region.clone() }) {
+        Ok(terms) => terms,
+        Err(other) => return not_answered(other).map(Err),
+    };
+    if !terms.provider_ends_box {
+        return Err(refuse(words::BOX_HAS_NO_END, "the provider does not end a box by itself at an asked end"));
+    }
+    if quote::is_stale(&terms, now, call.setting_int(&keys::QUOTE_VALID_MS, 600_000)) {
+        return Err(refuse(words::QUOTE_STALE, format!("the provider's terms are older than the Setting {} allows", keys::QUOTE_VALID_MS)));
+    }
+    // CHOICE[GQ-4]: the disk is kept inside the quote: the kept time is part of the span that is held.
+    let keep_ms = call.setting_int(&keys::RENT_KEEP_OUTPUT_MS, 43_200_000);
+    // No quote: the cutoff is zero, or the sum leaves the range of the numbers. That is the order's cutoff to mend,
+    // not an amount that is short.
+    let quoted = quote::quote(&terms, cutoff_ms, keep_ms, now).ok_or_else(|| refuse(words::CUTOFF_NEEDED, "a rented attempt names a cutoff above zero whose quote can be counted"))?;
+    Ok(Ok((terms, quoted)))
+}
+
+/// `gpu.box.quote`: the provider's quote of a box for an order, read before the frame of the rent is made.
+pub(super) fn quote_read(call: &Call) -> Result<Answer, Refusal> {
+    let args: RentArgs = call.args()?;
+    let order: OrderRow = call.row(&RowKey::by_id(kinds::ORDER, args.order)).ok_or_else(|| refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"))?;
+    Ok(match quoted(call, &args, &order)? {
+        Ok((terms, quoted)) => answer(&BoxQuote { amount: quoted.amount, ends_at: quoted.ends_at, quoted_at: terms.quoted_at }),
+        Err(waits) => waits,
+    })
+}
+
 /// `gpu.box.rent`: a box for one attempt of one order.
 pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
     let args: RentArgs = call.args()?;
-    let now = call.cx.at;
     let order: OrderRow = call.row(&RowKey::by_id(kinds::ORDER, args.order)).ok_or_else(|| refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"))?;
-    let (Some(cutoff_ms), Some(money)) = (order.cutoff_ms, call.input.money.as_ref()) else { return Err(refuse(words::CUTOFF_NEEDED, "a rented attempt names its cutoff, its amount and its payer's line")) };
+    let (Some(_), Some(money)) = (order.cutoff_ms, call.input.money.as_ref()) else { return Err(refuse(words::CUTOFF_NEEDED, "a rented attempt names its cutoff, its amount and its payer's line")) };
     let (Amount::Given(amount), LineRead::Line(line)) = (&money.amount, &money.line) else { return Err(refuse(words::QUOTE_SHORT, "a rent names its amount and its payer's line in the frame")) };
     // What arrives is data, not proof. The order is open; the line that pays is the line the order named; attempt
     // `n` is the order's next one, and its last one has ended; no box stands for this attempt. Each is read here
@@ -46,24 +78,18 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
     if !lines.iter().any(|value| value.as_text() == Some(line.to_hex().as_str())) {
         return Err(refuse(words::NO_ACCOUNT, format!("the Setting {} names no entry `{entry}` for this line", keys::RENT_ACCOUNTS)));
     }
-    let terms: RentTerms = match call.ask_port(ports::RENT, ports::RENT_QUOTE, &args.provider, &RentQuoteAsk { account: args.account, request: order.request.clone(), class: args.class, region: args.region }) {
-        Ok(terms) => terms,
-        Err(other) => return not_answered(other),
+    let (terms, quoted) = match quoted(call, &args, &order)? {
+        Ok(quoted) => quoted,
+        Err(waits) => return Ok(waits),
     };
-    // A provider that cannot end a box by itself is not asked for one.
-    if !terms.provider_ends_box {
-        return Err(refuse(words::BOX_HAS_NO_END, "the provider does not end a box by itself at an asked end"));
-    }
-    if quote::is_stale(&terms, now, call.setting_int(&keys::QUOTE_VALID_MS, 600_000)) {
-        return Err(refuse(words::QUOTE_STALE, format!("the provider's terms are older than the Setting {} allows", keys::QUOTE_VALID_MS)));
-    }
-    // CHOICE[GQ-4]: the disk is kept inside the quote: the kept time is part of the span that is held.
-    let keep_ms = call.setting_int(&keys::RENT_KEEP_OUTPUT_MS, 43_200_000);
-    // No quote: the cutoff is zero, or the sum leaves the range of the numbers. That is the order's cutoff to mend,
-    // not an amount that is short.
-    let quoted = quote::quote(&terms, cutoff_ms, keep_ms, now).ok_or_else(|| refuse(words::CUTOFF_NEEDED, "a rented attempt names a cutoff above zero whose quote can be counted"))?;
+    // The amount of a rent's frame is the provider's quote for that rent, never a ceiling: the Gate held it before
+    // this body ran, and a done rent spends it whole. An order's ceiling is compared with the quote by whoever
+    // makes the frame, before it is made.
     if quoted.amount > *amount {
         return Err(refuse(words::QUOTE_SHORT, "the amount held does not cover the quote of the box"));
+    }
+    if quoted.amount < *amount {
+        return Err(refuse(words::AMOUNT_NOT_THE_QUOTE, format!("the frame carries more than the provider's quote of {}: read the quote with {} and put that amount in the frame", quoted.amount, verbs::BOX_QUOTE)));
     }
     let box_id = Id::of(purposes::BOX, &[call.cx.act.as_bytes()]);
     let up = RentUp { key: box_id, account: args.account, class: terms.class.clone(), region: terms.region.clone(), ends_at: quoted.ends_at, link: Vec::new() };

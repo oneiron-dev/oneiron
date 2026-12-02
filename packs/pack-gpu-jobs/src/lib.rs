@@ -92,6 +92,8 @@ pub mod verbs {
     pub const ORDER_CANCEL: Name = Name::new("gpu.order.cancel");
     /// The Owner closes an attempt whose end cannot be confirmed; its order then starts nothing more.
     pub const ATTEMPT_WRITE_OFF: Name = Name::new("gpu.attempt.write_off");
+    /// The provider's quote of a box for an order's next attempt: the amount the frame of a rent carries.
+    pub const BOX_QUOTE: Name = Name::new("gpu.box.quote");
     pub const BOX_RENT: Name = Name::new("gpu.box.rent");
     pub const BOX_LET_GO: Name = Name::new("gpu.box.let_go");
     pub const MACHINE_CLEAR_DRAIN: Name = Name::new("gpu.machine.clear_drain");
@@ -268,6 +270,8 @@ pub mod words {
     /// A box already stands for this attempt of the order: one attempt, one box.
     pub const BOX_STANDS: Name = Name::new("gpu.box_stands");
     pub const QUOTE_SHORT: Name = Name::new("gpu.quote_short");
+    /// The frame of a rent carries more than the provider's quote: the amount of a rent is the quote, never a ceiling.
+    pub const AMOUNT_NOT_THE_QUOTE: Name = Name::new("gpu.amount_not_the_quote");
     pub const QUOTE_STALE: Name = Name::new("gpu.quote_stale");
     /// A box is not let go before its outputs are held elsewhere or `gpu.rent.keep_output_ms` has passed.
     pub const OUTPUTS_NOT_HELD: Name = Name::new("gpu.outputs_not_held");
@@ -299,7 +303,7 @@ pub mod words {
         NO_MACHINE, NOT_THIS_MACHINE, MACHINE_NOT_READY, MACHINE_DRAINING, EXECUTION_OFF, NETWORK_CLOSED, NO_SCOPE, BOUND_MISSING,
         NO_TOOL, NO_DEVICE, ABOVE_CEILING, DEVICE_BUSY, MEMORY_BUSY, THREADS_BUSY, DISK_SHORT, KEEP_FREE,
         RESUMABLE_ONLY, WARM_INPUT_ABSENT, AFTER_ORDER, CAP_FULL, RETRY_NOT_BEFORE, ATTEMPT_OPEN, ATTEMPT_UNCONFIRMED, WAIT_OVER,
-        NO_ACCOUNT, BOX_HAS_NO_END, NOT_THE_ORDERS_LINE, BOX_STANDS, QUOTE_SHORT, QUOTE_STALE, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
+        NO_ACCOUNT, BOX_HAS_NO_END, NOT_THE_ORDERS_LINE, BOX_STANDS, QUOTE_SHORT, AMOUNT_NOT_THE_QUOTE, QUOTE_STALE, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
         START_WINDOW_PASSED, LOST, EXITED, MEMORY_LIMIT, DISK_LIMIT, TIME_LIMIT, STOPPED, REVOKED, OUTPUT_MISMATCH, OUTPUT_GONE, WRITTEN_OFF,
         DRAIN_NOT_CLEARABLE, PORT_ANSWER_UNREADABLE,
     ];

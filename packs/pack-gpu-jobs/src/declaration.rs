@@ -147,6 +147,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // Final: a written-off attempt is never confirmed again, and its key never starts again. In no preset:
         // the Owner's, or a Grant of his that names it.
         scope(write(verbs::ATTEMPT_WRITE_OFF, form::ATTEMPT_REF, form::ORDER_OUTCOME, Undo::OneWay, &rows), &[ports::SCOPE_LOOK_UP]),
+        // The quote a rent's frame carries is read first: money leaves by the rent alone. In no preset.
+        rent_port(VerbDecl::read(verbs::BOX_QUOTE, form::RENT_ARGS, form::BOX_QUOTE), &[ports::RENT_QUOTE]),
         rent,
         let_go,
         // One write clears a machine's drain and records the moment: a refused call clears neither half.
