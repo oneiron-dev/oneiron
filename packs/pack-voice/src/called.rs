@@ -22,6 +22,11 @@ pub mod names {
     /// clause that is to be spoken in a voice of one provider.
     pub const MODEL_OFFERS: Name = Name::new("model.offers");
     pub const MODEL_BIND: Name = Name::new("model.bind");
+    /// The hub's kind of row for the fill turn of a place: a caller of a kind of call that can be held first names
+    /// that row (the hub's names page, part 0a). The key's bytes are the postcard encoding of the place.
+    pub const MODEL_FILL: Name = Name::new("model.fill");
+    /// The kinds of call of the hub this body makes: each names the fill turn of the act's place.
+    pub const HUB_CALLS: &[Name] = &[MODEL_TRANSCRIBE, MODEL_SPEAK, MODEL_GENERATE_UNKEPT];
     pub const MODEL_ATTEMPT_FREE: Name = Name::new("model.attempt.free");
     pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
     // NAMES[agent-voices]

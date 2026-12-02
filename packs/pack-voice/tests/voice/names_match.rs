@@ -73,6 +73,7 @@ fn a_call_of_the_hub_is_written_and_its_answer_read_byte_for_byte_as_the_hub_doe
         [verbs::TRANSCRIBE, verbs::SPEAK, verbs::GENERATE_UNKEPT, verbs::BIND, verbs::ATTEMPT_FREE, verbs::ATTEMPT_FREE_UNKEPT, verbs::OFFERS]
     );
 
+    assert_eq!(mine::names::MODEL_FILL, pack_model_routing::kinds::FILL, "the row a caller held first names");
     // The question a bound voice asks before each clause, and its answer (reading line 11): `model.offers`.
     assert_eq!(bytes(&mine::OffersAsked { bind: mine::Bind::Role("tts_deferred".to_string()), kind: mine::CallKind::Speak }), bytes(&hub::OffersAsked { bind: hub::Bind::Role("tts_deferred".to_string()), kind: hub::CallKind::Speak }));
     assert_eq!(bytes(&mine::CallKind::Image), bytes(&hub::CallKind::Image), "the kinds of call, to the last, in the hub's order");

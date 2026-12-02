@@ -68,11 +68,13 @@ struct Script {
     made: RefCell<Vec<Made>>,
     /// The once-key of each turn posted, in the order of the posts.
     once: RefCell<Vec<Option<Id>>>,
+    /// The rows each nested call named in its frame (`ActInput::binds`), by verb.
+    named: RefCell<Vec<(Name, Vec<RowKey>)>>,
 }
 
 impl Default for Script {
     fn default() -> Script {
-        Script { heard: vec!["what is the plan"], reply: "The first sentence is here. The second one follows it.", finish: Finish::Stop, talk: true, stops: None, voice: None, recall: None, speech_held: false, refuses: None, speaks: vec![("offer", "provider")], served: "offer", hears: std::cell::Cell::new(0), made: RefCell::new(Vec::new()), once: RefCell::new(Vec::new()) }
+        Script { heard: vec!["what is the plan"], reply: "The first sentence is here. The second one follows it.", finish: Finish::Stop, talk: true, stops: None, voice: None, recall: None, speech_held: false, refuses: None, speaks: vec![("offer", "provider")], served: "offer", hears: std::cell::Cell::new(0), made: RefCell::new(Vec::new()), once: RefCell::new(Vec::new()), named: RefCell::new(Vec::new()) }
     }
 }
 
@@ -101,6 +103,7 @@ fn clip(text: &str) -> String {
 impl CoreCalls for Script {
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
         let frame = postcard::from_bytes::<ActInput>(input).expect("the body frames its calls");
+        self.named.borrow_mut().push((verb.clone(), frame.binds.clone()));
         let args = frame.args;
         let text_of = |asked: &CallAsked| asked.messages.iter().flat_map(|m| m.parts.iter().map(move |p| (m.role, p))).filter_map(|(role, p)| if let Part::Text { text, .. } = p { Some((role, text.clone())) } else { None }).collect::<Vec<_>>();
         let mut made = self.made.borrow_mut();
@@ -1050,4 +1053,24 @@ fn a_voice_speaks_only_through_an_offer_of_its_own_provider_checked_before_each_
     call.part(0, PartIn::Start(CallStart { sample_rate: RATE, channels: 1, language: "en".into(), thread: None, voice: Some(wanted.clone()) }));
     assert_eq!(call.part_heard_by(1_000, utterance(500), &[]).unwrap_err().word, words::VOICE_NOT_BOUND);
     assert!(call.made().iter().all(|made| !matches!(made, Made::Reply { .. } | Made::Speak { .. })), "{:?}", call.made());
+}
+
+// The hub's names page, part 0a (a caller held first), and the rule of the landing that made a cover name its
+// rows: each kind of call of the hub this body makes names the fill turn of the act's place, and no other call
+// names a row.
+#[test]
+fn every_call_of_the_hub_names_the_fill_turn_of_the_acts_place_and_no_other_nested_call_names_a_row() {
+    let mut call = Call::started(Script { stops: Some("no such word"), recall: Some((Mark::Full, "found")), ..Script::default() });
+    call.part(1_000, utterance(500));
+    call.part(1_900, PartIn::Played { epoch: 1, samples: u64::MAX });
+    call.part(2_000, PartIn::Drained { epoch: 1 });
+    let fill_turn = RowKey::new(Name::new("model.fill"), postcard::to_allocvec(&Place::whole_world(id("home"))).unwrap());
+    let named = call.script.named.borrow().clone();
+    for hub in [names::MODEL_TRANSCRIBE, names::MODEL_GENERATE_UNKEPT, names::MODEL_SPEAK] {
+        let binds: Vec<_> = named.iter().filter(|(verb, _)| verb == &hub).map(|(_, binds)| binds.clone()).collect();
+        assert!(!binds.is_empty() && binds.iter().all(|binds| binds == &[fill_turn.clone()]), "{hub}: {binds:?}");
+    }
+    let others: BTreeSet<Name> = named.iter().filter(|(verb, binds)| !names::HUB_CALLS.contains(verb) && binds.is_empty()).map(|(verb, _)| verb.clone()).collect();
+    assert_eq!(others, [names::EGRESS_JUDGE, names::RECALL_ASK, names::TALK_TURN_POST].into_iter().collect(), "{named:?}");
+    assert!(named.iter().all(|(verb, binds)| names::HUB_CALLS.contains(verb) || binds.is_empty()));
 }

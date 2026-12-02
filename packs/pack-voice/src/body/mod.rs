@@ -5,11 +5,12 @@
 mod say;
 mod session;
 
+use crate::called::names;
 use crate::forms::{SessionsLive, read_exactly};
 use crate::settings::InForce;
 use crate::{PACK, declaration, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::View;
+use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, InnerCall, Pin};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -118,8 +119,15 @@ impl At<'_> {
     }
 
     /// Calls a verb of another pack at this act's place, for the caller alone.
+    ///
+    /// A kind of call of the hub can be HELD FIRST (a member's call under an asking policy): it names the fill turn
+    /// of this act's place in `binds`, the row the hub's walk binds its fill to, so that the one yes covers the
+    /// walk below it (the hub's names page, part 0a: the exact line). No other row's content goes into a request
+    /// this body makes: its requests are made from the act's input and the state, and the call's own row holds
+    /// ids and a number.
     fn call<A: Serialize, O: DeserializeOwned>(&self, verb: &Name, asked: &A) -> Result<Inner<O>, Refusal> {
-        self.call_framed(verb, ActInput { args: postcard::to_allocvec(asked).expect("plain data"), ..ActInput::default() })
+        let binds = if names::HUB_CALLS.contains(verb) { vec![RowKey::new(names::MODEL_FILL, postcard::to_allocvec(&self.cx.place).expect("plain data"))] } else { Vec::new() };
+        self.call_framed(verb, ActInput { args: postcard::to_allocvec(asked).expect("plain data"), binds, ..ActInput::default() })
     }
 
     /// Calls a verb of another pack with the frame given: one that reads its place or its audience from it.
