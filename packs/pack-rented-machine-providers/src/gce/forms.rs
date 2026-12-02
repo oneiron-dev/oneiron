@@ -35,3 +35,10 @@ pub struct AccountRow {
     pub project: String,
     pub login: Id,
 }
+
+/// The row of a create the core has not told yet, keyed by the create's request (`act`, `number`): the box's key,
+/// which the outcome entry hands to `gpu.rent.up_told`. Deleted when told.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateRow {
+    pub key: Id,
+}

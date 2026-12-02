@@ -19,6 +19,20 @@ pub const FORM_UP: Name = Name::new("gpu.form.rent_up");
 pub const FORM_DOWN: Name = Name::new("gpu.form.rent_down");
 pub const FORM_LOOK_UP: Name = Name::new("gpu.form.rent_look_up");
 pub const FORM_STATE: Name = Name::new("gpu.form.rent_state");
+/// The fifth operation, which the pack `gpu` fills ITSELF and a provider calls from its create's outcome entry
+/// (gpu-jobs' eleventh issue).
+pub const OFFERER: Name = Name::new("gpu");
+pub const UP_TOLD: Name = Name::new("gpu.rent.up_told");
+pub const FORM_UP_TOLD: Name = Name::new("gpu.form.up_told");
+
+/// `gpu.rent.up_told`'s request: what the core told of the create of the box of `key`. `sent`: the create may have
+/// made the box (a delete is owed); `word`: why it did not, or why nobody can say.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpTold {
+    pub key: Id,
+    pub sent: bool,
+    pub word: String,
+}
 
 /// The word a provider answers with when it cannot end a box by itself at `ends_at`: gpu-jobs' word.
 pub const BOX_HAS_NO_END: Name = Name::new("gpu.box_has_no_end");
@@ -134,6 +148,17 @@ pub struct RentDown {
     pub key: Id,
     pub account: Id,
     pub resource: Option<String>,
+    /// NAMES[gpu-jobs] (eleventh issue, at the END, left out of the bytes when absent): the offerer's word that the
+    /// core told the create's outcome: `Some(false)` not sent, `Some(true)` sent, absent not told yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_told: Option<bool>,
+}
+
+impl RentDown {
+    pub fn read(bytes: &[u8]) -> Option<RentDown> {
+        let ((key, account, resource), up_told) = with_tail::<(Id, Id, Option<String>), bool>(bytes)?;
+        Some(RentDown { key, account, resource, up_told })
+    }
 }
 
 /// `gpu.rent.look_up`'s request.
@@ -141,6 +166,16 @@ pub struct RentDown {
 pub struct RentLookUp {
     pub key: Id,
     pub account: Id,
+    /// As `RentDown.up_told`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_told: Option<bool>,
+}
+
+impl RentLookUp {
+    pub fn read(bytes: &[u8]) -> Option<RentLookUp> {
+        let ((key, account), up_told) = with_tail::<(Id, Id), bool>(bytes)?;
+        Some(RentLookUp { key, account, up_told })
+    }
 }
 
 /// What `up`, `down` and `look_up` answer. `NotThere` only where the provider gives it as proof.

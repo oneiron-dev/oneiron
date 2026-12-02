@@ -277,3 +277,14 @@ pub fn read_operations(answer: &FarAnswer, request_id: &str) -> Operation {
         None => Operation::None,
     }
 }
+
+/// The word of GCE's refusal of a request by its status and JSON error (`error.errors[].reason`): 401 the login
+/// ended; 403 `quotaExceeded` the quota; anything else refused.
+pub fn refusal_word(answer: &FarAnswer) -> Name {
+    let reason = |wanted: &str| json_of(answer).and_then(|body| body.pointer("/error/errors").and_then(Value::as_array).cloned()).is_some_and(|errors| errors.iter().any(|error| error.get("reason").and_then(Value::as_str) == Some(wanted)));
+    match answer.status {
+        401 => words::LOGIN_REFUSED,
+        403 if reason("quotaExceeded") => words::QUOTA,
+        _ => words::PROVIDER_REFUSED,
+    }
+}

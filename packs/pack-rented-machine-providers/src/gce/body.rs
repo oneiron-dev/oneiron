@@ -8,16 +8,16 @@
 
 use super::classes::{self, ClassRow};
 use super::declaration::declaration;
-use super::forms::{AccountRow, AccountSeen, ConnectArgs};
+use super::forms::{AccountRow, AccountSeen, ConnectArgs, CreateRow};
 use super::wire::{self, Labels, Operation, Seen};
 use super::{PACK, keys, kinds, ports, purposes, verbs, words};
-use crate::rent_port::{BOX_HAS_NO_END, RentDown, RentLookUp, RentQuoteAsk, RentState, RentTerms, RentUp};
+use crate::rent_port::{self as rent, BOX_HAS_NO_END, RentDown, RentLookUp, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::secret::Destination;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, LoginUse, LookUpVerdict, OutcomeTold, Pin, PortCall, RequestFrame, read_input};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, LoginUse, LookUpVerdict, OutcomeTold, OutsideOutcome, Pin, PortCall, RequestFrame, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -169,6 +169,7 @@ fn up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentUp) -> Re
         _ => return Err(Refusal::new(words::NO_BOOT_IMAGE, format!("no box is asked for until the Owner sets {}", keys::BOOT_IMAGE))),
     };
     let link = String::from_utf8(ask.link.clone()).map_err(|_| unreadable("the pairing link"))?;
+    let mut batch = Batch::new();
     // Find before create, by the name AND our labels: a box of the key may stand from an earlier act.
     let state = match seen_at_gce(core, &gce, &name, Some(&class.zone))? {
         Seen::Box { zone, running: true, .. } => RentState::Up { resource: format!("{zone}/{name}"), rate: terms.rate, machine: None },
@@ -184,27 +185,40 @@ fn up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentUp) -> Re
             Operation::None => {
                 let ask_gce = wire::BoxAsk { project: &gce.row.project, zone: &class.zone, name: &name, machine_type: &class.class, image: &image, spot: class.spot, ends_at: &ends_at, labels: &gce.labels, link: &link, request_id: &insert_id(&ask.key) };
                 // NOT PASSED G103/MW-1: the create is a paid effect journalled with this act; it leaves under a hold.
-                core.call_port(&PortCall::new(ports::COMPUTE, ports::INSERT), &gce.login(wire::insert(&ask_gce)).encode(), None).journalled()?;
+                let sent = core.call_port(&PortCall::new(ports::COMPUTE, ports::INSERT), &gce.login(wire::insert(&ask_gce)).encode(), None).journalled()?;
+                // The box's key under the create's request: the outcome entry tells gpu-jobs by it.
+                let key = RowKey::by_id(kinds::CREATE, create_id(&sent.act, sent.number));
+                let draft = Draft::in_form(key.clone(), kinds::CREATE, cx.place, &CreateRow { key: ask.key }).map_err(|_| unreadable("the create's row"))?;
+                batch = batch.expect(key, Expected::Absent).put(draft);
                 RentState::Asked
             }
         },
     };
-    answer(&state, Batch::new())
+    answer(&state, batch)
+}
+
+/// The id of a create's row: the create's request.
+fn create_id(act: &Id, number: u32) -> Id {
+    Id::of(purposes::CREATE, &[act.as_bytes(), &number.to_be_bytes()])
 }
 
 /// The box of a key that GCE does not hold: asked while a create of ours is not done; gone after our delete is
-/// done; taken away after our create was done and no delete of ours was; not there when nothing of ours was asked.
-fn absent(core: &dyn CoreCalls, gce: &Gce, key: &Id) -> Result<RentState, Refusal> {
-    Ok(match operation(core, gce, &insert_id(key))? {
+/// done; taken away after our create was done and no delete of ours was. With no operation of the key's create, GCE
+/// proves nothing (the core sends a journalled create after the act's commit, and again): not there ONLY on the
+/// offerer's word that the core told the create was not sent; else `unproven`.
+fn absent(core: &dyn CoreCalls, gce: &Gce, key: &Id, up_told: Option<bool>, unproven: RentState) -> Result<RentState, Refusal> {
+    Ok(match operation(core, gce, &delete_id(key))? {
+        // Our delete done and no box: proof of gone, whatever GCE still remembers of the create.
+        Operation::Done => RentState::Gone { billed_ms: None },
         Operation::NotDone => RentState::Asked,
-        Operation::Failed(word) => RentState::Refused { word },
         Operation::CannotTell => RentState::CannotTell,
-        Operation::None => RentState::NotThere,
-        Operation::Done => match operation(core, gce, &delete_id(key))? {
-            Operation::Done => RentState::Gone { billed_ms: None },
+        Operation::None | Operation::Failed(_) => match operation(core, gce, &insert_id(key))? {
             Operation::NotDone => RentState::Asked,
-            Operation::None | Operation::Failed(_) => RentState::TakenAway,
+            Operation::Failed(word) => RentState::Refused { word },
             Operation::CannotTell => RentState::CannotTell,
+            Operation::Done => RentState::TakenAway,
+            Operation::None if up_told == Some(false) => RentState::NotThere,
+            Operation::None => unproven,
         },
     })
 }
@@ -221,7 +235,7 @@ fn look_up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentLook
         Seen::Box { zone, class, running } => state_of_box(cx, &name, &zone, &class, running),
         Seen::NotOurs => UNKNOWN_BOX,
         Seen::CannotTell => RentState::CannotTell,
-        Seen::NotThere => absent(core, &gce, &ask.key)?,
+        Seen::NotThere => absent(core, &gce, &ask.key, ask.up_told, RentState::CannotTell)?,
     };
     answer(&state, Batch::new())
 }
@@ -235,8 +249,9 @@ fn down(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentDown) -
         // Deletes nothing it has not verified as ours by its labels.
         Seen::NotOurs => UNKNOWN_BOX,
         Seen::CannotTell => RentState::CannotTell,
-        // No box: gone only when no create or delete of ours is still out (a 404 is no proof while one is).
-        Seen::NotThere => match absent(core, &gce, &ask.key)? {
+        // No box: gone only on proof (a 404 is none while a create or delete of ours may still be out, and in an
+        // account the box was not made in nothing is found).
+        Seen::NotThere => match absent(core, &gce, &ask.key, ask.up_told, RentState::Asked)? {
             RentState::Asked => RentState::Asked,
             RentState::CannotTell => RentState::CannotTell,
             _ => RentState::Gone { billed_ms: None },
@@ -253,11 +268,31 @@ fn down(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentDown) -
     answer(&state, Batch::new())
 }
 
-/// The outcome of a create or a delete, told once. This pack keeps no row: what GCE did is read again by the
-/// request's id at the next look-up.
-fn outcome(told: OutcomeTold) -> Result<Answer, Refusal> {
-    let _ = told;
-    answer(&(), Batch::new())
+/// What the core told of a create, as `gpu.rent.up_told` carries it: not sent only on proof (the core's failure,
+/// or GCE's refusal of the insert by a 4xx other than 409); a box that may stand is told as sent.
+pub fn told_create(outcome: &OutsideOutcome) -> (bool, String) {
+    let not_confirmed = (true, words::CREATE_NOT_CONFIRMED.to_string());
+    match outcome {
+        OutsideOutcome::Failed { word } => (false, word.to_string()),
+        OutsideOutcome::NotConfirmed => not_confirmed,
+        OutsideOutcome::Sent { answer } => match FarAnswer::read(answer) {
+            Some(far) if (200..300).contains(&far.status) || far.status == 409 => (true, String::new()),
+            Some(far) if (400..500).contains(&far.status) => (false, wire::refusal_word(&far).to_string()),
+            _ => not_confirmed,
+        },
+    }
+}
+
+/// The outcome of a create or a delete, told once. A create's is told to gpu-jobs by the key its row keeps, and the
+/// row is deleted; a delete's keeps nothing (what GCE did is read again by the request's id).
+fn outcome(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, told: OutcomeTold) -> Result<Answer, Refusal> {
+    let key = RowKey::by_id(kinds::CREATE, create_id(&told.act, told.request));
+    let Some((row, create)) = own_row::<CreateRow>(cx, view, &key) else { return answer(&(), Batch::new()) };
+    let (sent, word) = told_create(&told.outcome);
+    // NAMES[gpu-jobs] (eleventh issue): the offerer fills `gpu.rent.up_told` itself.
+    let call = PortCall::new(rent::PORT, rent::UP_TOLD).filled_by(rent::OFFERER);
+    core.call_port(&call, &encode(&UpTold { key: create.key, sent, word }), None).answered()?;
+    answer(&(), Batch::new().expect(key.clone(), Expected::Version(row.version())).delete(key))
 }
 
 fn connect(cx: &ActContext, view: &dyn View, args: ConnectArgs) -> Result<Answer, Refusal> {
@@ -300,9 +335,9 @@ impl CompiledBody for GceBody {
         match name {
             n if n == &verbs::QUOTE => quote(cx, view, read(&args, "the quote's ask")?),
             n if n == &verbs::UP => up(cx, view, core, RentUp::read(&args).ok_or_else(|| unreadable("the start's ask"))?),
-            n if n == &verbs::DOWN => down(cx, view, core, read(&args, "the end's ask")?),
-            n if n == &verbs::LOOK_UP => look_up(cx, view, core, read(&args, "the look-up's ask")?),
-            n if n == &verbs::BOX_OUTCOME => outcome(read(&args, "the outcome told")?),
+            n if n == &verbs::DOWN => down(cx, view, core, RentDown::read(&args).ok_or_else(|| unreadable("the end's ask"))?),
+            n if n == &verbs::LOOK_UP => look_up(cx, view, core, RentLookUp::read(&args).ok_or_else(|| unreadable("the look-up's ask"))?),
+            n if n == &verbs::BOX_OUTCOME => outcome(cx, view, core, read(&args, "the outcome told")?),
             n if n == &verbs::ACCOUNT_CONNECT => connect(cx, view, read(&args, "the connect's ask")?),
             n if n == &verbs::ACCOUNT_LIST => list(cx, view),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the pack {PACK} has no entry {name}"))),
@@ -314,12 +349,12 @@ impl CompiledBody for GceBody {
     }
 
     /// The look-up of a create or a delete is the get of the box by its name. A create: the box there is the create
-    /// taken; 404 is "not there", and a send again is safe because GCE refuses a second box of the same name (409)
-    /// and keeps the request id. A delete: 404 is the delete taken; the box still there is "not there", and the
-    /// delete is sent again.
+    /// taken; a 404 proves nothing (GCE documents no absence as proof that a create never arrived: it may be
+    /// PENDING), so nobody can tell and the Owner is asked. A delete: 404 is the delete taken; the box still there is
+    /// "not there", and the delete is sent again under its request id, which GCE treats as the same request.
     fn read_look_up(&self, operation: &Name, answer: &FarAnswer) -> LookUpVerdict {
         match (operation, answer.status) {
-            (op, _) if op == &ports::INSERT => LookUpVerdict::by_status(answer),
+            (op, 200..=299) if op == &ports::INSERT => LookUpVerdict::Taken(answer.clone()),
             (op, 404) if op == &ports::DELETE => LookUpVerdict::Taken(answer.clone()),
             (op, 200) if op == &ports::DELETE => LookUpVerdict::NotThere,
             _ => LookUpVerdict::CannotTell,

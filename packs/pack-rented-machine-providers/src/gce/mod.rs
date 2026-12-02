@@ -41,6 +41,8 @@ pub mod kinds {
     use core_pack_api::base::register::Name;
     /// A GCE account: its project and the id of its kept login (never a value). Keyed by the account's id.
     pub const ACCOUNT: Name = Name::new("rented.gce.account");
+    /// A create journalled and not told yet: the box's key under the create's request. Deleted when told.
+    pub const CREATE: Name = Name::new("rented.gce.create");
 }
 
 /// Its Setting keys.
@@ -74,6 +76,8 @@ pub mod effects {
     pub const ACCOUNT_ROWS: Name = Name::new("rented.gce.account_rows");
     /// A box at GCE: its create and its delete (no row of this pack).
     pub const BOX_AT_GCE: Name = Name::new("rented.gce.box_at_gce");
+    /// The rows of creates not told yet.
+    pub const CREATE_ROWS: Name = Name::new("rented.gce.create_rows");
 }
 
 /// The fingerprint purposes of its ids.
@@ -85,7 +89,9 @@ pub mod purposes {
     pub const BOX: Purpose = Purpose::new("rented.gce.box");
     /// The tag on every box: the connected account's row.
     pub const VAULT_TAG: Purpose = Purpose::new("rented.gce.vault_tag");
-    pub const ALL: [Purpose; 3] = [ACCOUNT, BOX, VAULT_TAG];
+    /// The id of a create's row: the create's request (its act and number).
+    pub const CREATE: Purpose = Purpose::new("rented.gce.create");
+    pub const ALL: [Purpose; 4] = [ACCOUNT, BOX, VAULT_TAG, CREATE];
 }
 
 /// Its words.
@@ -111,9 +117,12 @@ pub mod words {
     pub const LOGIN_REFUSED: Name = Name::new("rented.gce.login_refused");
     /// A box of the key's name stands at GCE without this account's tag and the key's label: not ours.
     pub const UNKNOWN_BOX: Name = Name::new("rented.gce.unknown_box");
+    /// Nobody can say whether the create reached GCE (the core could not confirm it, or GCE's answer does not say):
+    /// told as sent, so a delete stays owed.
+    pub const CREATE_NOT_CONFIRMED: Name = Name::new("rented.gce.create_not_confirmed");
     pub const ERROR_WORDS: [Name; 7] = [UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ACCOUNT, BAD_PROJECT, NO_SUCH_CLASS, NO_BOOT_IMAGE, TERMS_NOT_HANDED];
     /// Words an answer carries in `RentState::Refused`, not a refusal of the act.
-    pub const STATE_WORDS: [Name; 4] = [QUOTA, PROVIDER_REFUSED, LOGIN_REFUSED, UNKNOWN_BOX];
+    pub const STATE_WORDS: [Name; 5] = [QUOTA, PROVIDER_REFUSED, LOGIN_REFUSED, UNKNOWN_BOX, CREATE_NOT_CONFIRMED];
 }
 
 pub use declaration::declaration;

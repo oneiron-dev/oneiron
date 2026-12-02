@@ -181,7 +181,45 @@ fn up_and_down_are_declared_one_way_with_their_losses() {
     assert_eq!(up.losses, vec![Loss::SecretLeaving]);
     assert_eq!(down.access, Access::Write { class: classes::DELETE_ITEMS, undo: Undo::OneWay });
     assert_eq!(down.losses, vec![Loss::DataWithNoCopy]);
-    assert!(decl.kinds.iter().all(|kind| kind.name == crate::gce::kinds::ACCOUNT), "no kind of row but the account");
+    let kinds: Vec<Name> = decl.kinds.iter().map(|kind| kind.name.clone()).collect();
+    assert_eq!(kinds, vec![crate::gce::kinds::ACCOUNT, crate::gce::kinds::CREATE], "no row of a box: the account, and a create the core has not told");
+}
+
+/// The lead's ruling of 3 Dec (line 1): `up_told` stands at the END of `RentDown` and `RentLookUp` and is left out
+/// of the bytes when absent: the bytes without it are the earlier issue's, and read so.
+#[test]
+fn the_offerers_word_on_the_create_is_left_out_of_the_bytes_when_absent() {
+    use crate::rent_port::{RentDown, RentLookUp};
+    let id = Id::of(Purpose::new("rented.gce.test"), &[b"k"]);
+    let down = RentDown { key: id, account: id, resource: None, up_told: None };
+    let earlier = postcard::to_allocvec(&(id, id, None::<String>)).expect("bytes");
+    assert_eq!(postcard::to_allocvec(&down).expect("bytes"), earlier);
+    assert_eq!(RentDown::read(&earlier), Some(down.clone()));
+    let look = RentLookUp { key: id, account: id, up_told: None };
+    assert_eq!(RentLookUp::read(&postcard::to_allocvec(&(id, id)).expect("bytes")), Some(look.clone()));
+    for told in [Some(false), Some(true)] {
+        let with = RentDown { up_told: told, resource: Some("z/n".into()), ..down.clone() };
+        assert_eq!(RentDown::read(&postcard::to_allocvec(&with).expect("bytes")), Some(with.clone()));
+        let with = RentLookUp { up_told: told, ..look.clone() };
+        assert_eq!(RentLookUp::read(&postcard::to_allocvec(&with).expect("bytes")), Some(with.clone()));
+    }
+}
+
+/// The lead's ruling of 3 Dec (line 1, a): the create's outcome is told to gpu-jobs as NOT sent only on proof (the
+/// core's failure, or GCE's 4xx refusal other than 409, by its word); a box that may stand is told as sent.
+#[test]
+fn a_create_is_told_not_sent_only_on_proof() {
+    use crate::gce::body::told_create;
+    use core_pack_api::OutsideOutcome;
+    let sent = |status: u16, body: &str| told_create(&OutsideOutcome::Sent { answer: far(status, body).encode() });
+    assert_eq!(sent(200, r#"{"kind":"compute#operation"}"#), (true, String::new()));
+    assert_eq!(sent(409, r#"{"error":{"errors":[{"reason":"alreadyExists"}]}}"#), (true, String::new()), "a box of the name stands");
+    assert_eq!(sent(403, r#"{"error":{"code":403,"errors":[{"reason":"quotaExceeded"}]}}"#), (false, words::QUOTA.to_string()));
+    assert_eq!(sent(400, r#"{"error":{"errors":[{"reason":"invalid"}]}}"#), (false, words::PROVIDER_REFUSED.to_string()));
+    assert_eq!(sent(401, ""), (false, words::LOGIN_REFUSED.to_string()));
+    assert_eq!(sent(503, ""), (true, words::CREATE_NOT_CONFIRMED.to_string()), "a 5xx may have made the box");
+    assert_eq!(told_create(&OutsideOutcome::NotConfirmed), (true, words::CREATE_NOT_CONFIRMED.to_string()));
+    assert_eq!(told_create(&OutsideOutcome::Failed { word: Name::new("core.send_failed") }), (false, "core.send_failed".to_string()));
 }
 
 /// The look-up of an unknown create or delete: a create is taken when the box stands, a delete when it does not.
@@ -190,7 +228,8 @@ fn the_look_up_of_a_create_and_of_a_delete_reads_the_box_by_its_name() {
     let body = body();
     let (insert, delete) = (crate::gce::ports::INSERT, crate::gce::ports::DELETE);
     assert!(matches!(body.read_look_up(&insert, &far(200, "{}")), LookUpVerdict::Taken(_)));
-    assert_eq!(body.read_look_up(&insert, &far(404, "")), LookUpVerdict::NotThere);
+    // The lead's ruling of 3 Dec (line 2): GCE documents no absence as proof that a create never arrived.
+    assert_eq!(body.read_look_up(&insert, &far(404, "")), LookUpVerdict::CannotTell);
     assert!(matches!(body.read_look_up(&delete, &far(404, "")), LookUpVerdict::Taken(_)));
     assert_eq!(body.read_look_up(&delete, &far(200, "{}")), LookUpVerdict::NotThere);
     assert_eq!(body.read_look_up(&delete, &far(500, "")), LookUpVerdict::CannotTell);

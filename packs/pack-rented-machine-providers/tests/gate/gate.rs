@@ -26,11 +26,11 @@ fn up(vault: &mut Vault, key: &str) -> RentState {
 }
 
 fn look_up(vault: &mut Vault, key: &str) -> RentState {
-    vault.owner(CALL_LOOK_UP, &RentLookUp { key: a_key(key), account: Vault::account() }, home())
+    vault.owner(CALL_LOOK_UP, &RentLookUp { key: a_key(key), account: Vault::account(), up_told: Some(true) }, home())
 }
 
 fn down(vault: &mut Vault, key: &str) -> RentState {
-    vault.owner(CALL_DOWN, &RentDown { key: a_key(key), account: Vault::account(), resource: None }, home())
+    vault.owner(CALL_DOWN, &RentDown { key: a_key(key), account: Vault::account(), resource: None, up_told: Some(true) }, home())
 }
 
 /// The stored rows of the pack's tables other than its accounts, by a scan of every stored row.
@@ -63,20 +63,50 @@ fn with_the_classes_empty_no_request_leaves_for_the_provider() {
 }
 
 /// Sentences 2, 3 and 7's first half need the create to leave: it is a PAID request (class `Pay` in the pack's
-/// table), and the core sends a paid request only under a hold (need G103/MW-1). This test proves the side that
-/// holds today: the create is journalled, does not leave, and the look-up tells what GCE proves (no operation of
-/// the key's create and no box: nothing was made). The pack keeps no row to remember the core's word.
+/// table), and the core sends a paid request only under a hold (need G103/MW-1). The lead's ruling of 3 Dec (the
+/// second mend run, line 1): Gone and NotThere only on proof. Up answers, a Down comes before the create left: GCE
+/// holds no box and no operation of the key, which proves nothing (the core sends the create after the act's
+/// commit, and again), so the look-up cannot tell and the Down is Asked. Then the create leaves and the box stands:
+/// the vault was never told Gone. Only the offerer's word that the create was told NOT sent makes the absence proof.
 #[test]
-fn the_create_is_a_paid_request_and_leaves_only_under_a_hold() {
+fn a_down_before_the_create_left_is_never_gone() {
     let mut vault = offered(true);
     assert_eq!(up(&mut vault, "attempt 1"), RentState::Asked, "the create is journalled with the act");
+    let not_told = RentLookUp { key: a_key("attempt 1"), account: Vault::account(), up_told: None };
+    let down_not_told = RentDown { key: a_key("attempt 1"), account: Vault::account(), resource: None, up_told: None };
+    assert_eq!(vault.owner::<_, RentState>(CALL_DOWN, &down_not_told, home()), RentState::Asked, "a Down before the create left is not Gone");
+    assert_eq!(vault.owner::<_, RentState>(CALL_LOOK_UP, &not_told, home()), RentState::CannotTell, "no operation and no box prove nothing");
+    assert_eq!(look_up(&mut vault, "attempt 1"), RentState::CannotTell, "nor when the create was told sent");
+    assert_eq!(down(&mut vault, "attempt 1"), RentState::Asked);
+    // The create leaves (under a hold, G103) and GCE makes the box: it stands, and nothing said it was gone.
+    vault.far.lock().unwrap().holds_ours(&a_key("attempt 1"));
+    let name = wire::box_name(&a_key("attempt 1"));
+    assert_eq!(look_up(&mut vault, "attempt 1"), RentState::Up { resource: format!("{ZONE}/{name}"), rate: 3, machine: None });
+    assert_eq!(down(&mut vault, "attempt 1"), RentState::Asked, "the delete is asked of the box that stands");
+    vault.ticks(3);
+    assert_eq!(vault.far.lock().unwrap().deletes, 1, "the box is deleted, not forgotten");
+}
+
+/// The lead's ruling of 3 Dec (line 1, a): the create's outcome entry tells the offerer what the core told, by
+/// `gpu.rent.up_told`, and keeps no row after. Here the core holds the paid create without a hold and tells it
+/// failed: the word is "not sent", and only with that word in the request is the absence proof.
+#[test]
+fn the_outcome_of_a_create_is_told_to_the_offerer_and_only_then_is_absence_proof() {
+    let mut vault = offered(true);
+    assert_eq!(up(&mut vault, "attempt 3"), RentState::Asked);
+    assert_eq!(rows_of_a_box(&mut vault), 1, "the create's row holds the key until the core tells");
     vault.ticks(3);
     assert!(vault.far.lock().unwrap().inserts.is_empty(), "no create left: the core holds a paid request without a hold");
-    assert_eq!(look_up(&mut vault, "attempt 1"), RentState::NotThere, "GCE holds no operation of the key's create and no box");
+    let heard = crate::calling_pack::heard(&a_key("attempt 3"));
+    assert_eq!(heard.len(), 1, "told once: {heard:?}");
+    assert!(!heard[0].sent && !heard[0].word.is_empty(), "told not sent, with the core's word: {heard:?}");
+    assert_eq!(rows_of_a_box(&mut vault), 0, "no row of this pack remains once told");
+    let down_told = RentDown { key: a_key("attempt 3"), account: Vault::account(), resource: None, up_told: Some(false) };
+    assert_eq!(vault.owner::<_, RentState>(CALL_DOWN, &down_told, home()), RentState::Gone { billed_ms: None });
+    let look = RentLookUp { key: a_key("attempt 3"), account: Vault::account(), up_told: Some(false) };
+    assert_eq!(vault.owner::<_, RentState>(CALL_LOOK_UP, &look, home()), RentState::NotThere);
     vault.ticks(3);
-    let asked: Vec<String> = vault.compute_requests().into_iter().filter(|r| r.starts_with("POST")).collect();
-    assert!(asked.is_empty(), "{asked:?}");
-    assert_eq!(rows_of_a_box(&mut vault), 0, "the pack keeps no row of a box");
+    assert_eq!(vault.far.lock().unwrap().deletes, 0, "no delete was sent for a box nobody made");
 }
 
 /// The lead's ruling 2: a box is ours only by its labels. A box of the key's name without them is reported
@@ -152,7 +182,7 @@ fn down_is_confirmed_by_the_provider_and_no_row_of_this_pack_remains() {
 fn a_down_handed_another_zone_finds_the_box_where_it_stands() {
     let mut vault = with_a_box_standing();
     let name = wire::box_name(&a_key("attempt 1"));
-    let ask = RentDown { key: a_key("attempt 1"), account: Vault::account(), resource: Some(format!("us-east1-b/{name}")) };
+    let ask = RentDown { key: a_key("attempt 1"), account: Vault::account(), resource: Some(format!("us-east1-b/{name}")), up_told: Some(true) };
     assert_eq!(vault.owner::<_, RentState>(CALL_DOWN, &ask, home()), RentState::Asked, "the delete is asked, not a false gone");
     vault.ticks(3);
     assert_eq!(vault.far.lock().unwrap().deletes, 1, "the box was deleted in its own zone");
@@ -253,10 +283,10 @@ fn close_reopen_and_tick_give_the_same_answer_once() {
 #[test]
 fn a_call_at_another_place_does_not_reach_the_account_or_the_provider() {
     let mut vault = with_a_box_standing();
-    let ask = RentLookUp { key: a_key("attempt 1"), account: Vault::account() };
+    let ask = RentLookUp { key: a_key("attempt 1"), account: Vault::account(), up_told: Some(true) };
     let refusal = refused(vault.owner_answer(CALL_LOOK_UP, &ask, elsewhere()));
     assert_eq!(refusal.word, words::NO_SUCH_ACCOUNT, "the account connected at home is not there elsewhere: {}", refusal.why);
-    let down_ask = RentDown { key: a_key("attempt 1"), account: Vault::account(), resource: None };
+    let down_ask = RentDown { key: a_key("attempt 1"), account: Vault::account(), resource: None, up_told: Some(true) };
     assert_eq!(refused(vault.owner_answer(CALL_DOWN, &down_ask, elsewhere())).word, words::NO_SUCH_ACCOUNT);
     vault.ticks(3);
     assert!(vault.compute_requests().is_empty(), "no request left for the provider");
