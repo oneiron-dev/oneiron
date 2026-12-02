@@ -1134,3 +1134,29 @@ fn a_fillers_claim_that_its_fence_was_proved_is_kept_as_a_name_and_recorded_as_n
     let seen = status(&mut vault, repository);
     assert_eq!(seen.verdicts.iter().map(|row| (row.outcome, row.fence.clone())).collect::<Vec<_>>(), vec![(CheckOutcome::Pass, pack_merge_queue::forms::Fence { name: "a-test-fence".into(), proved: false })]);
 }
+
+/// A verdict stands for the request it was asked for (the old inputs named their candidate's batch): it is found
+/// again for no other request's landing, though the tree is the same. A change lands on its fast check's pass; the
+/// landing is rolled back by hand; the change is formed into a batch of a NEW request on the same base, with the
+/// same tree. Its check is asked for again, and the earlier request's pass lands nothing by itself. (Before, the
+/// earlier row was found again by its tree and inputs and the change landed with no check of its own.)
+#[test]
+fn a_verdict_asked_for_one_request_is_not_found_again_for_the_landing_of_another_request_on_the_same_tree() {
+    use pack_merge_queue::forms::{DriveArgs, Driven, Step};
+    // The slow check names a filler that is not installed: the landed batch waits for green and can be rolled back.
+    let (mut vault, repository) = checked_vault(&["checker"], &["absent:slow"]);
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 12);
+    let tree = commit_id(repository, base(), &[id("change one")]);
+    assert_eq!((status(&mut vault, repository).batches[0].state, runs(&mut vault)), (BatchState::Landed, vec![1]), "landed on one fast check");
+    let back: Driven = owner(&mut vault, verbs::DRIVE, &DriveArgs { repository, roll_back_to_green: true });
+    assert_eq!(back.step, Step::RolledBack);
+
+    run(&mut vault, 12);
+    let after = status(&mut vault, repository);
+    assert_eq!(after.batches.iter().filter(|batch| batch.state == BatchState::Landed).count(), 1, "the change landed again, in a batch of a new request: {:?}", after.batches.iter().map(|batch| batch.state).collect::<Vec<_>>());
+    assert_eq!(runs(&mut vault), vec![2], "the fast check of the same tree was asked for again, for the new request");
+    let passes: Vec<Id> = after.verdicts.iter().filter(|row| row.phase == CheckPhase::Fast && row.outcome == CheckOutcome::Pass && row.tree == tree).map(|row| row.inputs).collect();
+    assert!(passes.len() == 2 && passes[0] != passes[1], "one verdict for each request, each bound to its own inputs: {passes:?}");
+    assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: tree, moves: 4 }, "the set-up, the landing, the roll-back, the second landing");
+}

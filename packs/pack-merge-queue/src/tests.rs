@@ -140,6 +140,7 @@ mod check_inputs {
             commands: vec![command("run-the-tests")],
             contract_outputs: BTreeMap::from([("api".to_owned(), command("print-the-api"))]),
             environment: CheckEnvironment { fence: "a-fence".to_owned(), fence_proved: true, network: "none".to_owned(), names: vec!["HOME".to_owned()], digest: [9; 32], reads_world: false },
+            asked_for: None,
         }
     }
 

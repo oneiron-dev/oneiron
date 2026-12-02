@@ -53,6 +53,12 @@ pub struct CheckInputs {
     /// The shared contract-output commands, by contract name.
     pub contract_outputs: BTreeMap<String, CheckCommand>,
     pub environment: CheckEnvironment,
+    /// THE CANDIDATE the check was asked for (the old inputs' target named its batch): the batch of the request,
+    /// which a batch of survivors shares with the quarantined batch it came from. A verdict the queue asked for is
+    /// bound to it: it stands for that request's paths (the halving and the survivors ask for no tree twice) and
+    /// is found again for no other request's landing, though the tree is the same. `None` for a check a run
+    /// recorded in its own work area, which no landing counts.
+    pub asked_for: Option<Id>,
 }
 
 /// The one domain-separated canonical digest of these inputs (the core's fingerprint under

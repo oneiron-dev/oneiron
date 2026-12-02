@@ -50,6 +50,7 @@ pub fn inputs_of(act: &Act, repository: Id, tree: Id, base: Id, baseline: Option
         commands: Vec::new(),
         contract_outputs: BTreeMap::new(),
         environment: CheckEnvironment { fence: fence.name.clone(), fence_proved: fence.proved, network: act.text(&keys::CHECK_NETWORK).unwrap_or(NETWORK_NONE).to_owned(), names, digest, reads_world },
+        asked_for: None,
     }
 }
 

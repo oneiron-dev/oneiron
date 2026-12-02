@@ -559,13 +559,23 @@ fn commit(act: &Act, repository: Id, parent: Id, changes: Vec<Id>) -> Result<Com
 
 /// The checks one phase owes on the paths of a batch, each with the digest of its exact inputs. The lists are the
 /// ones pinned with the batch's staging: a list emptied or changed since turns no standing work green.
-fn owed_checks(act: &Act, batch: &BatchRow, paths: &[StagedPath], phase: CheckPhase, green: Option<Id>) -> Vec<OwedCheck> {
+fn owed_checks(act: &Act, batches: &[BatchRow], batch: &BatchRow, paths: &[StagedPath], phase: CheckPhase, green: Option<Id>) -> Vec<OwedCheck> {
+    // The batch of the request: a batch of survivors stands for the quarantined batch it came from.
+    let mut request = batch.batch;
+    for _ in 0..batches.len() {
+        match batches.iter().find(|source| source.survivors == Some(request)) {
+            Some(source) => request = source.batch,
+            None => break,
+        }
+    }
     let items = if phase == CheckPhase::Fast { &batch.owes.fast } else { &batch.owes.slow };
     let unfenced = Fence { name: String::new(), proved: false };
     paths
         .iter()
         .flat_map(|path| items.iter().map(move |item| (path, item)))
-        .map(|(path, item)| OwedCheck { mask: path.mask, tree: path.tree, item: item.clone(), phase, inputs: check_inputs::digest(&inputs_of(act, batch.repository, path.tree, batch.base, green, item, phase, &unfenced, &[], [0; 32], false)) })
+        // Bound to THIS request, as the old inputs named their candidate's batch: a verdict another request asked
+        // for on the same tree is not found again for this one's landing.
+        .map(|(path, item)| OwedCheck { mask: path.mask, tree: path.tree, item: item.clone(), phase, inputs: check_inputs::digest(&check_inputs::CheckInputs { asked_for: Some(request), ..inputs_of(act, batch.repository, path.tree, batch.base, green, item, phase, &unfenced, &[], [0; 32], false) }) })
         .collect()
 }
 
@@ -699,7 +709,7 @@ fn check_or_land(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
     let Some(batch) = oldest(batches, &[BatchState::Staged, BatchState::Ready]) else { return Ok(None) };
     let green = newest_landed(batches, &[BatchState::Green]);
     let staged: Vec<u64> = batch.paths.iter().map(|path| path.mask).collect();
-    let owed = owed_checks(act, batch, &batch.paths, CheckPhase::Fast, green);
+    let owed = owed_checks(act, batches, batch, &batch.paths, CheckPhase::Fast, green);
     let verdicts = verdicts_of(act, repository, &owed);
     let end = match checks::all_paths_pass(batch.proposals.len(), batch.owes.width as usize, &staged, &owed, &bound(&verdicts)) {
         PathsAgree::Waiting { missing } if missing.is_empty() => did(Step::Waiting, Some(batch.batch), Batch::new(), false)?,
@@ -953,7 +963,7 @@ fn green_follows(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
             return did(Step::Waiting, Some(landed_batch.batch), Batch::new(), false).map(Some);
         }
         let landed = landed_batch.landed.ok_or_else(|| Refusal::new(words::NOT_READY, "a landed batch names no head"))?;
-        let owed = owed_checks(act, landed_batch, &[StagedPath { mask: u64::MAX, tree: landed }], CheckPhase::Slow, green);
+        let owed = owed_checks(act, batches, landed_batch, &[StagedPath { mask: u64::MAX, tree: landed }], CheckPhase::Slow, green);
         let verdicts = verdicts_of(act, repository, &owed);
         let bound = bound(&verdicts);
         let judged: Vec<Option<BoundVerdict>> = owed.iter().map(|check| checks::verdict_for(check, &bound).cloned()).collect();
@@ -1109,7 +1119,7 @@ pub fn land_reviewed(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
         // Only a batch whose every path passed lands: the agreement is read again from the stored verdicts, so a
         // verdict a recheck was asked for since, or a failed one, lands nothing.
         Some(batch) => {
-            let owed = owed_checks(act, &batch, &batch.paths, CheckPhase::Fast, newest_landed(&batches, &[BatchState::Green]));
+            let owed = owed_checks(act, &batches, &batch, &batch.paths, CheckPhase::Fast, newest_landed(&batches, &[BatchState::Green]));
             let staged: Vec<u64> = batch.paths.iter().map(|path| path.mask).collect();
             match checks::all_paths_pass(batch.proposals.len(), batch.owes.width as usize, &staged, &owed, &bound(&verdicts_of(act, a.repository, &owed))) {
                 PathsAgree::AllPass => batch,
