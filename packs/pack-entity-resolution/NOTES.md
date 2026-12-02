@@ -1,13 +1,39 @@
-# pack-entity-resolution (`resolve`): notes of the first build and of its two mend runs
+# pack-entity-resolution (`resolve`): notes of the first build and of its three mend runs
 
-- SMALL CODE: 1,572 lines of Rust, tests apart (tests: 1,110; `tools/check_budget.py`). The pieces built stand for
+- SMALL CODE: 1,672 lines of Rust, tests apart (tests: 1,225; `tools/check_budget.py`). The pieces built stand for
   about 3,450 old lines (table below); the whole brief is 6,628. The first mend run added 149 lines of code and 183
-  of tests; the second 123 of code (229 added, 106 removed) and 270 of tests (278 added, 8 removed).
-- GOOD FOR CI: `cargo check -p pack-entity-resolution` after a one-line edit 0.34 s; its tests 5.4 s (measured with 40 tests; 41 at the tip;
-  `tools/crate_seconds.sh` on the builders' machine while other builds ran). 2,682 lines in all.
+  of tests; the second 123 of code (229 added, 106 removed) and 270 of tests (278 added, 8 removed); the third 100
+  of code (153 added, 53 removed) and 115 of tests (120 added, 5 removed).
+- GOOD FOR CI: `cargo check -p pack-entity-resolution` after a one-line edit 0.8 s; its tests 5.7 s (44 tests,
+  `tools/test_change.py` on the builders' machine while other builds ran). 2,897 lines in all.
 - UNTANGLED: the crate names `core-pack-api` (and `serde`, `postcard`); its tests name `proofs-host`, `proptest`,
   `core-vault` (the vault's own place). `check_order.py` 0 faults; `lint_boundaries.py` nothing for this crate;
   `check_budget.py` ok.
+
+## What the third mend run changed (the reading after the second: 1 heavy line, 5 medium)
+- ONE TAKE-BACK GOES ONE STEP BACK (`rungs::settled`). A link that already holds a person's answer is itself what
+  the next answer keeps as `before`; before this run the FIRST `before` was kept, so the take-back of a later answer
+  restored what the lookup had bound: an entity the person had rejected ("not Ann") was known again and
+  `resolve.need` answered `Settled` for it. The old take-back undid one settle (old `identity/settle_undo.rs`: each
+  settle records its own inverse). The same answer given again keeps what the first kept.
+- A CONFIRM IS CARRIED ONTO A ROW MADE ANEW (`body/mod.rs`, `confirmed`). A confirm is named on the provisional row,
+  which goes with the first turn that said the name. A row made anew (by the entry that hears; for a settle or a
+  take-back) now takes the entity from a stored link a person's answer settled as it, with the row's id kept as
+  what it was before. The links are read once for the act. An entity the act is not shown is not carried.
+- "SOMEONE NEW" AFTER THE ERASE OF THE ENTITY IT PUT (`verbs::settle`). Found by running it: a put at the origin an
+  erase closed is NOT refused; it answers the old id, and the entity is not shown afterwards (the need answered
+  `Asked` for the id the settle had just answered as known; whether a row is stored was not looked at). When the row names an entity the act is not shown, the entity is put at the row's key and the act's
+  moment, and the row names the new one. The core's part is filed (ENTRES-N6).
+- A STALE LINK IS WRITTEN AGAIN WHEN ITS OBSERVATION IS HEARD (`lookup::hear`). The entry that hears reads the
+  stored link as its act is shown the entities: one that names an entity that is gone is decided again, or (where
+  a person's answer still stands in it) written again without the id. Before this run it skipped every settled
+  link, and the notes said otherwise. Only the pack's own act does it, and not while a source of the link stands
+  and is withheld (`sources_seen`). `resolve.need` does NOT: see "open".
+- THE ENTITIES OF A KIND ARE READ ONCE FOR AN ACT (`lookup::ByName`), when the search for a name comes back full,
+  and kept in a map by the normal form of their label.
+- THE TAKE-BACK OF A CONFIRM READS AT MOST 256 TURNS (`verbs::TAKE_BACK_TURNS_CEILING`), and only of links that
+  could be the row's by their own fields (`rungs::could_be_through_the_row`: not a person's answer; made by the key
+  or taken from an antecedent). Past the ceiling a link is left unsure with its binding.
 
 ## What the second mend run changed (the reading after the first: 2 heavy lines, 5 medium, 7 light)
 - NO DOOR ANSWERS AN ENTITY THE CALLER'S VIEW DOES NOT SHOW (`body/mod.rs`, `shows`; `rungs::served`). `resolve.read`
@@ -57,7 +83,7 @@
   stored id in lowercase hex; `talk` has published no names). A role phrase of a turn with no author finds no row
   and makes none: its link is `Candidates([])`.
 - `resolve.settle` with an entity takes only one of the ask's candidates (those the link names, and those it named
-  before its first settle). A provisional mention is confirmed only as an entity of its row's kind; that entity is
+  before its last answer; "before its first settle" until the third mend run). A provisional mention is confirmed only as an entity of its row's kind; that entity is
   then named on the provisional row, so every link that named the row is settled as it and a later mention of the
   name finds it (the old `resolve_provisional_entity`: every tag set redirected, the row retired).
 - "SOMEONE NEW" AND ITS TAKE-BACK. The entity put (kind `resolve.someone`) is named on the provisional row
@@ -100,13 +126,13 @@ means "PASSED against a test pack in the place of tagging (a Record of Memory's)
 | # | Sentence | State |
 | --- | --- | --- |
 | 1 | known name: a link known by the exact-key rung after a tick; an archived one found and restored, no second entity | NOT PASSED: G11 (archived rows are not found by the core's search). First half PASSED (stand-in): `an_observation_with_a_known_name_yields_after_a_tick_a_link_known_by_the_exact_key_rung` |
-| 2 | unknown name: one provisional row; someone new puts one entity and the links that named the provisional id name it; unsettle restores where it still matches | PASSED (stand-in), with no tick between the mentions: `an_unknown_name_yields_one_provisional_row_inside_one_act_and_someone_new_puts_one_entity_and_unsettle_takes_every_link_back` (the rows are counted on the stored rows; the answer given again after the take-back stands); the take-back of a confirm: `the_take_back_of_a_confirm_under_another_label_leaves_no_later_mention_settled_as_that_person`; FIX 3327 as a property |
+| 2 | unknown name: one provisional row; someone new puts one entity and the links that named the provisional id name it; unsettle restores where it still matches | PASSED (stand-in), with no tick between the mentions: `an_unknown_name_yields_one_provisional_row_inside_one_act_and_someone_new_puts_one_entity_and_unsettle_takes_every_link_back` (the rows are counted on the stored rows; the answer given again after the take-back stands); the take-back of a confirm: `the_take_back_of_a_confirm_under_another_label_leaves_no_later_mention_settled_as_that_person`; one take-back goes one step back, never past a rejection: `the_take_back_of_a_later_answer_goes_one_step_back_and_never_restores_the_entity_the_person_rejected`; a confirm over the erase of the first turn: `a_confirm_stands_when_the_first_turn_that_said_the_name_is_erased_and_its_take_back_takes_every_link_back`; FIX 3327 as a property |
 | 3 | two people share a name: ordered by public descriptions; a private line does not tilt; no description outranks nobody; under the margin nobody first | NOT PASSED: ENTRES-N2. Both stay candidates and nobody is put first with no vector (stand-in): `two_people_who_share_a_name_stay_both_candidates_and_with_no_public_description_neither_is_put_first`; the margin, tie and NaN rules as properties |
 | 4 | two candidates and a send calling `resolve.need`: one question on the Owner's list, "asked", the send waits; the answer settles and the send goes; an ask let go leaves it unsure | NOT PASSED: G9 (no question is put; `CHOICE[JUDGE-G1]`). "Asked", the link left unsure, and a settle that lets the sender go ahead, and a later undecided mention of the name that stops the sender again (stand-in): `two_candidates_and_a_need_answer_asked_the_link_is_left_unsure_and_a_settle_lets_the_sender_go_ahead`; only a candidate is taken and a settled link is left: `a_settle_takes_only_one_of_the_asks_candidates_and_a_need_does_not_rewrite_an_apart_a_person_settled` |
 | 5 | "my manager" after the owner answered: linked by the saved hint, no second question | NOT PASSED: G9 (no answer, so no hint), NAMES[talk] (the role edges of the author). The per-possessor provisional row is proved (stand-in, a turn that names its author): `linker_role_provisional_per_speaker_a_role_phrases_provisional_row_is_its_possessors_alone` |
 | 6 | close, reopen, tick: the late pass goes on; a replayed link writes the same; a matching context settles with one hint | NOT PASSED: G9. The same link after a close, a reopen and ticks is in sentence 1's test; a replayed observation (a second reading) of a minted mention writes the same link in sentence 2's test |
 | 7 | `resolve.read` by a reader who may not read a contact answers as if absent, and writes nothing | PASSED (stand-in), after a tick, so the stored link that names the contact is what is hidden: `resolve_read_by_a_reader_who_may_not_read_a_contact_answers_as_if_that_contact_were_absent_and_writes_nothing` |
-| 8 | erase the turn: its links, provisional rows and hints gone; erase an entity: no link names it as known | PART, ENTRES-N3. PASSED (stand-in) for links and provisional rows only (no kind `resolve.hint` is declared: G9), for an entity that stood before the link was written: `erase_the_turn_and_its_links_and_provisional_rows_are_gone_and_erase_an_entity_and_no_link_names_it_as_known`; two turns of one name, the first erased, the second still takes "someone new", and nothing is left after the second is erased: `erase_the_first_of_two_turns_of_one_name_and_the_second_turns_link_still_takes_someone_new`. For the entity a "someone new" answer puts, the STORED links keep its id after its erase (ENTRES-N3: a move cannot name as a source a row its own batch puts); no door answers it: `someone_new_then_erase_that_entity_and_no_door_answers_it_as_known_or_settled`, `someone_new_then_erase_the_first_turn_that_said_the_name_and_no_door_answers_the_entity` (both assert what is stored, marked ENTRES-N3) |
+| 8 | erase the turn: its links, provisional rows and hints gone; erase an entity: no link names it as known | PART, ENTRES-N3. PASSED (stand-in) for links and provisional rows only (no kind `resolve.hint` is declared: G9), for an entity that stood before the link was written: `erase_the_turn_and_its_links_and_provisional_rows_are_gone_and_erase_an_entity_and_no_link_names_it_as_known`; two turns of one name, the first erased, the second still takes "someone new", and nothing is left after the second is erased: `erase_the_first_of_two_turns_of_one_name_and_the_second_turns_link_still_takes_someone_new`. For the entity a "someone new" answer puts, the STORED links keep its id after its erase (ENTRES-N3: a move cannot name as a source a row its own batch puts) UNTIL THEIR OBSERVATION IS HEARD AGAIN, when the entry that hears writes them again without it; no door answers it before that either: `someone_new_then_erase_that_entity_and_no_door_answers_it_as_known_or_settled` (what is stored, marked ENTRES-N3; "someone new" given again is put anew), `someone_new_then_erase_the_first_turn_that_said_the_name_and_no_door_answers_the_entity` (the replay: no stored link names the id) |
 | 9 | the four losses: a batch merging two entities or writing a claim is refused; the paid rung refused, the question still reaches the person | PART, G9. First half PASSED: a test body under this pack's declaration answers a claim drafted by hand, then a merge (one entity of another pack's kind written over, the other deleted); the Gate refuses both `gate.not_your_table`, no claim is stored and both entities stand: `a_batch_of_this_pack_that_writes_a_claim_or_merges_two_entities_is_refused_by_the_gate` (`tests/real_vault/forbidden_batches.rs`). Second half: G9. This pack's own body writes no claim and merges nothing |
 
 The four every pack owes: installed and used with no step by hand, and close/reopen/tick
@@ -139,9 +165,12 @@ the id (an id, no word), and the next mention heard, or a "someone new" on that 
 observation at a new key.
 WHAT STAYS, ENTRES-N3: the links written in the act that puts an entity ("someone new": the settled link and every
 other link of the name) cannot name that entity as a source (a move cannot name a row its own batch puts). Erase that
-entity, or the turn it was written from: those links stay stored with its id (ids, states, moments; no word) until
-their observation is heard again. The pack's doors answer none of them as known or settled (above); the stored row
-is the core's to take.
+entity, or the turn it was written from: those links stay stored with its id, in `binding` or in `before` (ids,
+offsets, states, moments; no word), until their observation is heard again: the entry that hears then decides the
+link again or writes it again without the id (since the third mend run; before it a settled link was skipped and
+kept the id until its turn was erased). A link whose observation is never heard again keeps the id until its turn
+is erased. `resolve.need` does not write it again (open, below). The pack's doors answer none of them as known or
+settled (above); the stored row is the core's to take.
 
 ## What is NOT done, and why
 - FIRST FOR A NEXT RUN: `packs/pack-tagging/` did not stand in the merged tree of the mend run. When it has landed:
@@ -149,26 +178,52 @@ is the core's to take.
   pack's copy of the forms (`src/tag_forms.rs`), byte for byte. Check with it what a link keeps when the tagger
   REPLACES a reading: a link whose binding is unchanged is left as it is, so it keeps the earlier observation's key
   as its source, and so does the provisional row.
+- OPEN after the third mend run, each with what it would take:
+  - ONE step is kept. After a take-back the answer restored has no step behind it: a second `resolve.unsettle`
+    answers `restored: false`, and the person answers again with `resolve.settle` (`Apart`, then a choice). After a
+    second answer the entities one may choose are those of the link and of the answer before it, no longer all of
+    the first ask's candidates. It would take a list of earlier links in the stored form `Link` (a change of a
+    published form).
+  - `resolve.need` does not write a stale link again, though the lead's line asked for it: no call tells a body an
+    entity that is gone from one its caller may not read (`sources_seen` counts only the sources a row names, and
+    these links do not name the entity: that is ENTRES-N3), so a caller who may not read a contact would strip it
+    from the stored link for every reader. It would take ENTRES-N3, or a call that says "gone" of a key.
+  - A confirm is carried only by links the confirm itself wrote. A confirm given while no other mention of the name
+    stood is lost with its first turn: later mentions are provisional again, and a link the lookup made through the
+    row stays known (suggested, not settled) until its observation is heard again. To carry it, the answer would
+    need a row of its own that holds the name, which the erase of the turn must take.
+  - The take-back of a confirm leaves the links past 256 turns read UNSURE and does not tell the caller how many
+    (`UnsettleOutput` has no field for it: a change of a published form). The lead's line asked for a refusal that
+    may be given again: a refusal carries no batch, so the call given again would read the same turns and refuse
+    again; not built. The link's moment is not asked before the read (it would leave a send open where a row named
+    the entity before the answer taken back), so every link of the person's own name the key made is still read,
+    up to the ceiling.
+  - The search for a name that comes back full reads at most 100,000 entities of the kind: an entity past that
+    number is NOT found by its name, with no refusal (the mention then makes a provisional row). G11 ends it.
+  - The entry that hears reads every link at the observation's place once in an act that makes a provisional row
+    (for the carry of a confirm); a settle or a take-back that makes a row anew reads them once more.
+  - NOT TRIED: whether a link whose key an erase took (the erase of an entity it named as a source) can be written
+    again for its mention; by ENTRES-N6 a put at a closed key may be answered and show nothing afterwards.
+  - NOT PROVED BY A TEST in this run: `ByName` (needs 256 hits of one name), the ceiling of the take-back (needs
+    more than 256 links), the guard `source_withheld`.
+  - `proptest-regressions/tests.txt` holds one saved case of FIX 3327's property (the same answer given twice).
 - OPEN, A COST: every `resolve.need` that would answer `Settled`, every settle and take-back of a provisional
   mention and the read by entity DECODE EVERY LINK shown at the place (in pages). A link's key is the turn's key and
   the mention's offsets (it goes with the turn "by its parts"); a key that began with an id of the name would make
   "the other links of this name" one range read, but a link is also read by its mention in every verb, so that needs
   a second table or the core's read by a field's value (G11). It did not fit the second mend run.
-- OPEN, A COST: the take-back of a settle that named an entity on a provisional row calls `tag.read` once for each
-  OTHER link that names that entity (to tell a link of this name from a link of the entity's own name).
+- A COST, bounded in the third mend run: the take-back of a settle that named an entity on a provisional row calls
+  `tag.read` once for each OTHER link that names that entity and could be the row's, at most 256 times.
 - NOT PROVED BY A TEST (built, read, not run through a door): the second page of the links (a test needs 100,001
   links); the read of the entities of a kind when the search comes back full (a test needs 256 indexed rows that
-  say one name), and that read is cut at 100,000 entities of the kind; the refusal `resolve.observation_unreadable`
+  say one name); the refusal `resolve.observation_unreadable`
   (a test needs a tagger that answers another form).
-- NOT TRIED: "someone new" for a mention whose earlier entity was ERASED ALONE while its provisional row stands (the
-  row keeps its observation, so the entity's origin is the same and a put at an erased key is refused
-  `memory.not_shown`, by reading). An entity of the kind can be chosen for it; a mention of another turn heard after
-  the row's turn is erased makes a new row and a new origin.
 - NOT DONE: the take-back of "someone new" does not archive the entity it had put (need ENTRES-N5: an archive passes
   the Gate, but no call restores an archived row and a put at its key is refused, so the same answer could not be
-  given again; tried in the second mend run and taken out).
+  given again; tried in the second mend run and taken out; not built in the third either: the row would have to
+  remember that its origin is used, so that the answer given again is put at a new one).
 - From the second reading, not in the second run's list: two readings of one turn heard in one stretch build two
-  puts of one link key in one batch; a second settle keeps the first `before` (one take-back takes back two answers).
+  puts of one link key in one batch. (A second settle kept the first `before`: mended in the third run.)
 - THE RUNGS THE BODY DOES NOT REACH YET stay in the tree by the lead's ruling, each with the need it waits for:
   `Rung::Hint` and `rungs::hinted` (G9: no answer, so no hint is made); `Rung::SoundsLike` (G11: the sounds-like
   field is not searchable); `Rung::Role` with hits and `rungs::role_rung` (NAMES[talk]: the role edges of the
