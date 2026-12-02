@@ -1061,13 +1061,37 @@ fn give(
         None => {
             GRANT_LIFE.go(GrantState::None, GrantMove::Give, GrantState::Standing)?;
             let id = GrantId::of(&[&d.seed.to_stored()]);
+            let holder = fresh(id).holder;
             part.insert(fresh(id), GrantState::Standing, d.act_id);
             for end in reached_by_ends {
                 end_grant(part, id, Some(end), EndCause::ReachedByEnd)?;
             }
+            for out in put_outs_unseen(&holder, people, d) {
+                end_grant(part, id, Some(out), EndCause::HolderWentOut)?;
+            }
         }
     }
     Ok(())
+}
+
+/// The acts that put `holder` out (or by which they left) that this act had not seen: each ends a
+/// Grant the act gives them, so a give that met a put-out in either order of folding ends the same.
+fn put_outs_unseen(holder: &Holder, people: &PeoplePart, d: &Decided) -> Vec<ActId> {
+    let Some(person) = holder.person_id() else { return Vec::new() };
+    people.erased_by(&PersonId(person)).into_iter().filter(|out| !d.history.knows(out)).collect()
+}
+
+/// The lead's ruling on a let-back-in: every Grant whose holder `person` was put out or left by
+/// the act `by` is ENDED by it, whatever comes later; a person let back in holds only what is
+/// given after. The Gate calls this in the commit that folds People's put-out or leave; a give
+/// folded later that had not seen `by` is ended at its own fold ([`put_outs_unseen`]). What it can
+/// NOT do: end a Grant of anyone else, or bring one back (a let-back-in gives nothing).
+pub fn holder_went_out(part: &mut GrantPart, person: PersonId, by: Option<ActId>) {
+    let ids: Vec<GrantId> = part.by_holder.get(&Holder::person(person)).into_iter().flatten().copied().collect();
+    for id in ids {
+        // Every id of the holder's list is in the part, and a Standing or Ended Grant takes an end.
+        let _ = end_grant(part, id, by, EndCause::HolderWentOut);
+    }
 }
 
 /// Taking away is free for the one who gave or holds; anyone else needs the power over that Grant;

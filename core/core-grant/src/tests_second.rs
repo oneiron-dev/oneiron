@@ -632,6 +632,10 @@ mod tests_access;
 mod tests_last_owner;
 
 #[cfg(test)]
+#[path = "tests_put_out.rs"]
+mod tests_put_out;
+
+#[cfg(test)]
 #[path = "tests_forms.rs"]
 mod tests_forms;
 
