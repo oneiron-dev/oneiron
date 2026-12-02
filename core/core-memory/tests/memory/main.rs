@@ -18,6 +18,7 @@ mod fifth_mend;
 mod fourth_pass;
 mod fourth_reading;
 mod goes_with;
+mod goes_with_row;
 mod import_admission;
 mod import_source;
 mod judged_words;

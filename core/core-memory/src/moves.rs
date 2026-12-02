@@ -970,6 +970,10 @@ fn purge_batch_in(view: &dyn View, cx: &WriteContext, asked: &RowKey, case: &Era
         let detail = (k == asked).then(|| case.clone());
         let mark = Mark::Erased { at: cx.at, case: asked.clone(), stage: PS::ErasedSweepOwed, detail, kind: None };
         batch = batch.and(remove_row(view, &mut ix, k, &mark));
+        // The erase-only binds to this row go with it (need TASK-ABOUT-READ).
+        for (bind, _) in view.scan(&crate::TABLE_GOES_WITH, &key_bytes(k)) {
+            batch = batch.delete(RowKey::new(crate::TABLE_GOES_WITH, bind));
+        }
     }
     reindex_entities_losing_edits(view, &mut ix, &case.reach);
     // TRIAL[memory-7]: the sweep job is a marker; Memory sits below Schedule and cannot write its due row or a Run.

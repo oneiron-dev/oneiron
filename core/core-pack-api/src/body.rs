@@ -455,6 +455,16 @@ pub trait CoreCalls {
     /// none). A leaf goes whatever the pick; a parent with no pick is refused (`memory.children_need_a_pick`). A core
     /// that does not make this move refuses it (`memory.move_not_made`).
     /// It can NOT reach a row of another pack's kind or of the core's, nor a child the act's reader is not shown.
+    /// Need TASK-ABOUT-READ: an ERASE-ONLY bind. The entity at `entity`, of the calling pack's own kind and shown
+    /// to the act's reader, goes with the erase of each row of `rows` (each shown to that reader too); else ONE word,
+    /// `memory.not_shown`. The batch joins the body's answer. Binding again writes nothing. Unlike
+    /// [`crate::rows::memory::NewEntity::written_from`], it does NOT narrow who reads the entity. A core that does not
+    /// make this move refuses it (`memory.move_not_made`).
+    /// It can NOT: reach a row by its delete, narrow or widen any reader, bind an entity of another pack's kind or
+    /// of the core's, or name a row its reader is not shown.
+    fn bind_goes_with(&self, _view: &dyn View, _entity: &RowKey, _rows: &[RowKey]) -> Result<Batch, Refusal> {
+        Err(Refusal::new(core_rows::memory::MOVE_NOT_MADE, "this core does not make the move bind_goes_with"))
+    }
     fn delete_own_kind_picked(&self, _view: &dyn View, _cx: &core_rows::memory::WriteContext, _key: &RowKey, _pick: Option<ChildPick>) -> Result<Batch, Refusal> {
         Err(Refusal::new(core_rows::memory::MOVE_NOT_MADE, "this core does not make the move delete_own_kind_picked"))
     }
