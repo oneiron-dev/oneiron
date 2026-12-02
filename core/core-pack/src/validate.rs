@@ -146,6 +146,13 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         seen.once("job", &job.name)?;
         job.check()?;
     }
+    // The pack tap: an agent the pack brings is named under the pack's own name, once.
+    for agent in &decl.agents {
+        if !under_own(&prefixes, &agent.name) {
+            return not_own("agent", &agent.name);
+        }
+        seen.once("agent", &agent.name)?;
+    }
     check_hearing(decl)?;
     // The encryption switch, join line C8: a sealed format's purpose is the pack's own, one the pack declares among
     // its purposes, and is named once (two formats of one purpose would state two classes for the same capsules).

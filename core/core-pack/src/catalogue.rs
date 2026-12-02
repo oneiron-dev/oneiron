@@ -539,10 +539,11 @@ fn with_row_written(mut batch: Batch, pack: &Name, change: impl Fn(&mut Catalogu
 
 /// Card T13: the batch of an install, a replace or an upgrade, with the give its act carries written on the catalogue
 /// row for the hash of `decl`: `installer`, the act's proved actor, and the powers the declaration asks. A batch that
-/// writes no row (a replay) and a declaration that asks nothing carry none. A new row starts with no give, so the
-/// give of a replaced hash is gone, and no hash uses another's.
+/// writes no row (a replay) and a declaration that asks nothing and brings no agent carry none. A new row starts with
+/// no give, so the give of a replaced hash is gone, and no hash uses another's. The installer it records is also the
+/// one whose act named the agents the declaration brings (the pack tap).
 pub fn carry_give(batch: Batch, decl: &Declaration, installer: Holder) -> Batch {
-    if decl.grant_asked.powers.is_empty() {
+    if decl.grant_asked.powers.is_empty() && decl.agents.is_empty() {
         return batch;
     }
     let give = CarriedGive { installer, powers: decl.grant_asked.powers.clone() };

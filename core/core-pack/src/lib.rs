@@ -169,10 +169,13 @@ pub mod words {
     /// A hook that may stop an act (it declares `Skip` or `Ask`) binds to a verb of another pack or of the core
     /// whose power its pack does not ask for in `grant_asked.powers`: it would be passed over on every such act.
     pub const BLOCKING_HOOK_ASKS_NO_POWER: Name = Name::new("pack.blocking_hook_asks_no_power");
+    /// The pack tap: the agent a body would admit is not one the declaration in force brings with that digest, or
+    /// the call does not come from the body of the pack that brings it.
+    pub const AGENT_NOT_TAPPED: Name = Name::new("pack.agent_not_tapped");
 
     /// The runtime's own words. The contract's are `core_pack_api::words::ALL`; [`crate::words`] gives both.
     pub const ALL: &[Name] = &[
-        NOT_UNDER_OWN_NAME, DECLARED_TWICE, MONEY_WITHOUT_QUOTE, WRITE_WITHOUT_EFFECT, RESERVED_NAME, UNKNOWN_REFERENCE,
+        AGENT_NOT_TAPPED, NOT_UNDER_OWN_NAME, DECLARED_TWICE, MONEY_WITHOUT_QUOTE, WRITE_WITHOUT_EFFECT, RESERVED_NAME, UNKNOWN_REFERENCE,
         NOTHING_RUNS_IT, FILE_PATH, NOT_INSTALLED, ALREADY_INSTALLED, VERSION_NOT_NEWER, VERDICT_FOR_OTHER_HASH,
         UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
         ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
