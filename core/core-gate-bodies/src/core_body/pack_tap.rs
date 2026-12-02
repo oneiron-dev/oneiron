@@ -100,11 +100,39 @@ pub fn tapped_admission(cx: &ActContext, view: &dyn View, input: &[u8], facts: &
     }
     let signer = installer.ok_or_else(|| not_tapped(format!("no install act of a person's own hand named the agents of {pack}")))?;
     let seed: [&[u8]; 3] = [pack.as_str().as_bytes(), a.agent.as_str().as_bytes(), &a.digest.0];
-    if facts.folded.people.standing(&PersonId::of(&seed)).is_some() {
-        return Err(Refusal::new(core_pack::words::AGENT_ADMITTED_ALREADY, format!("{} with this definition was admitted already", a.agent)));
+    let give = |person: PersonId| {
+        let give = core_grant::fold::Give::new(core_decls::grant::Holder::person(person), None, agent.grant.powers.clone(), core_grant::Reach::Vault, core_grant::GrantKind::Ordinary);
+        ActDraft { kind: core_grant::act_kinds::GIVE, payload: core_grant::fold::payload(&give) }
+    };
+    let standing = PersonId::of(&seed);
+    if facts.folded.people.standing(&standing).is_some() {
+        return narrowed_to_the_declaration(facts, standing, &agent.grant.powers, give(standing), signer).ok_or_else(|| Refusal::new(core_pack::words::AGENT_ADMITTED_ALREADY, format!("{} with this definition was admitted already, within the powers its declaration in force gives", a.agent)));
     }
     let admitted = core_people::invitation::admit_brought(&facts.folded.people, signer, &agent.label, &seed, cx.place, true)?;
-    let give = core_grant::fold::Give::new(core_decls::grant::Holder::person(admitted.person), None, agent.grant.powers.clone(), core_grant::Reach::Vault, core_grant::GrantKind::Ordinary);
-    let acts = admitted.admission.into_iter().map(super::act).chain([ActDraft { kind: core_grant::act_kinds::GIVE, payload: core_grant::fold::payload(&give) }]).collect();
+    let acts = admitted.admission.into_iter().map(super::act).chain([give(admitted.person)]).collect();
     Ok(TappedAdmission { person: admitted.person, batch: admitted.batch, acts, signer })
 }
+
+/// The second reading of c-gate-15b, its first MED: an agent admitted earlier (the same pack, name and definition)
+/// that is in and holds a standing Grant giving MORE than the declaration in force declares (a narrowing upgrade or
+/// replace, or the pack removed and installed again with fewer powers): each such Grant is taken back and the
+/// declared Grant given, in the one step the installer signs, so the agent holds no power the screen did not show.
+/// Only a Grant of the admission's own form is taken back: at the whole vault, with no role, of the ordinary kind.
+/// `None` where nothing is to be narrowed (each such Grant is within the declared powers) or the agent is out.
+/// It can NOT take back a Grant of anyone but that agent, a Grant given at a place or with a role, nor widen one:
+/// the give is exactly the declared Grant.
+// CHOICE[pack-tap-narrow]: a Grant the Owner gave the agent by hand in the admission's own form (vault, no role, ordinary) is taken back too; the agent's id names the pack's definition, and the screen the Owner tapped shows its powers.
+fn narrowed_to_the_declaration(facts: &CoreFacts<'_>, agent: PersonId, declared: &std::collections::BTreeSet<Name>, give: ActDraft, signer: PersonId) -> Option<TappedAdmission> {
+    let holder = core_decls::grant::Holder::person(agent);
+    let admissions_form = |grant: &core_grant::Grant| grant.reach == core_grant::Reach::Vault && grant.role.is_none() && grant.kind == core_grant::GrantKind::Ordinary;
+    let wider: Vec<core_grant::GrantId> = facts.folded.grant.standing_of(&holder).into_iter().filter(|grant| admissions_form(grant) && !grant.powers.is_subset(declared)).map(|grant| grant.id).collect();
+    if wider.is_empty() || !facts.folded.people.is_in(&agent) {
+        return None;
+    }
+    let take_back = |grant| ActDraft { kind: core_grant::act_kinds::TAKE_BACK, payload: core_grant::fold::payload(&core_grant::fold::TakeBack { grant }) };
+    Some(TappedAdmission { person: agent, batch: Batch::new(), acts: wider.into_iter().map(take_back).chain([give]).collect(), signer })
+}
+
+#[cfg(test)]
+#[path = "pack_tap_tests.rs"]
+mod tests;

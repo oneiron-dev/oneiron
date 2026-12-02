@@ -79,6 +79,7 @@ mod held_act_that_read_an_erased_row;
 mod held_inner_act_ends_with_its_outer_act;
 mod own_kind_dropped_by_a_person;
 mod act_facts_from_the_gate;
+mod pack_tap_narrowed;
 mod packs_row_and_the_cores_delete;
 mod sources_door_and_own_sealed_row;
 mod owners_and_the_cores_verbs_from_a_body;
