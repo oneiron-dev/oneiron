@@ -487,6 +487,28 @@ fn ga_4_a_held_act_is_admitted_once_and_the_second_resume_is_refused() {
     assert_eq!(again, b"written".to_vec());
 }
 
+/// Need MQ-N9 on every resume path: a row the held call named (`ActInput::binds`), put by another act between the
+/// ask and the yes, ends the act at the resume of the fixed seam too, not only on the tick's path: the word of a
+/// changed envelope, nothing of the act lands, and its held row leaves (it does not wait for a second yes).
+#[test]
+fn a_held_act_whose_named_row_was_put_after_the_ask_ends_at_the_seams_resume() {
+    let mut gate = pack_gate();
+    let named = RowKey::new(NOTE, b"the named note".to_vec());
+    let frame = ActInput { args: encode(&"by the job".to_string()), binds: vec![named.clone()], ..ActInput::default() }.encode();
+    let (held, _) = held_of(run(&mut gate, req("job write naming a note", NOTES_WRITE, frame, None), job(NOTES_WRITE), at(30)));
+    let (other, _) = held_of(run(&mut gate, req("job write of the named note", NOTES_WRITE, text_frame("the named note"), None), job(NOTES_WRITE), at(31)));
+    approve(&mut gate, "approve the other write", &other);
+    done(resume_held(&mut gate, other, at(45)));
+    assert!(gate.store.snapshot().get(&named).is_some(), "another act put the named row after the ask");
+    approve(&mut gate, "approve the naming write", &held);
+    let (refusal, receipt) = refused(resume_held(&mut gate, held, at(50)));
+    assert_eq!(refusal.word, crate::effect::words::ENVELOPE_CHANGED, "{refusal}");
+    assert_eq!(receipt.map(|r| r.end), Some(ReceiptEnd::Dropped));
+    let snap = gate.store.snapshot();
+    assert!(snap.get(&RowKey::new(NOTE, b"by the job".to_vec())).is_none(), "nothing of the act landed");
+    assert!(read_held(&snap, &held).is_none(), "the held act ended with its word");
+}
+
 /// CK13 ("the ask and the held act's row land in ONE commit"): a call that is held moves the store's commit number
 /// by exactly one, and the ask's row, the held act's row and the receipt of the hold all carry that one commit's
 /// stamp (the same act as their basis, the same moment, the same machine). So no reader finds an ask with no act to

@@ -1896,6 +1896,17 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
     if let Err(r) = core_checkin::spend(&read.snapshot, row.ask, row.id.0, row.effect, &here(gate, times)) {
         return unstored(r);
     }
+    // Need MQ-N9 on every resume path (the tick's, the fixed seam's, `run_step` under `Origin::HeldResume`): a row the
+    // call named, or is bound to or was made from, that no longer stands as the ask froze it, on the snapshot this
+    // resume reads, ends the act with the word of a changed envelope; the yes runs nothing. Dropped as the tick drops
+    // it (no marker cleared here: the withdrawn go owes the settled marker again, and the next tick clears it alone).
+    if !row.origin.rows_stand(&read.snapshot) {
+        let refusal = nested::bound_row_changed();
+        return match drop_held_clearing(gate, held, refusal.word.clone(), Vec::new(), times) {
+            Ok(receipt) => CallAnswer::Refused { refusal, receipt: Some(receipt) },
+            Err(r) => unstored(r),
+        };
+    }
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
         return unstored(r);
     }
