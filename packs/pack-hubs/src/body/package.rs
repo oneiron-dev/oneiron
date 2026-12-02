@@ -32,7 +32,7 @@ fn package_invalid(why: impl Into<String>) -> Refusal {
 
 /// The files a transport answered, as a package: under the bounds in force, every path by the tree's rule, in
 /// path order, with the content hash. What a transport says is data; nothing of it is kept before this passes.
-pub(super) fn checked_package(mut files: Vec<PackageFile>, bounds: &PackageBounds) -> Result<(Vec<PackageFile>, String), Refusal> {
+pub(crate) fn checked_package(mut files: Vec<PackageFile>, bounds: &PackageBounds) -> Result<(Vec<PackageFile>, String), Refusal> {
     if files.len() > bounds.max_files {
         return Err(package_invalid(format!("the package holds {} files, more than {} allows ({})", files.len(), keys::PACKAGE_MAX_FILES, bounds.max_files)));
     }

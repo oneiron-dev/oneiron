@@ -19,7 +19,7 @@ pub mod update_proposal;
 #[cfg(test)]
 mod tests;
 
-pub use body::{HubsBody, hub_key};
+pub use body::{HubsBody, hub_key, package_key};
 pub use declaration::{VERSION, declaration};
 
 use core_pack_api::base::fingerprint::Purpose;

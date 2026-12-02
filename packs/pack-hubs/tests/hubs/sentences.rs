@@ -260,6 +260,45 @@ fn the_request_a_scan_makes_holds_names_and_versions_of_dependencies_and_no_row_
     assert_eq!(signals[1].completeness, ScanCompleteness::Partial, "the static pass checks no credential yet and says so");
 }
 
+/// Sentence 9, the side of the caller, and the rule of a call that may be held. The lookup is a guarded effect
+/// (names of dependencies leave), so no role gives its power: an Admin by role alone is refused at `hubs.scan`
+/// before any lookup leaves. Under a Grant that names the verb the scan is HELD: it names the package's row in
+/// `ActInput::binds`, nothing leaves while it waits, and under the Owner's yes the lookup leaves once. A scan
+/// whose package is dropped between the ask and the yes sends nothing.
+#[test]
+fn a_held_scan_names_the_packages_row_and_leaves_once_under_the_yes_and_not_at_all_once_the_package_is_gone() {
+    use core_pack_api::ActInput;
+    use core_pack_api::decls::grant::{Holder, Reach, roles};
+    let mut vault = Vault::installed();
+    let (hub, hash) = vault.hub_following_the_skill();
+    vault.fetch(hub, REF);
+    let package = PackageArgs { content_hash: hash.clone() };
+    let admin = vault.let_in("admin", Some(home()));
+    vault.give(Holder::person(admin.person), Some(roles::ADMIN), &[], Reach::At(home()));
+    assert_eq!(word_of(vault.call_as(&admin.key, verbs::SCAN, &package, home())), "grant.missing_power");
+    assert!(vault.advisory.seen().is_empty(), "nothing left for the advisory service");
+
+    vault.give(Holder::person(admin.person), None, &[verbs::SCAN], Reach::At(home()));
+    let naming_the_package = || ActInput { args: postcard::to_allocvec(&package).expect("plain data"), binds: vec![pack_hubs::package_key(&hash)], ..ActInput::default() };
+    let held = vault.call(Some(admin.key.clone()), verbs::SCAN, naming_the_package(), home());
+    assert!(matches!(held, CallAnswer::Held { .. }), "the scan waits for the Owner: {held:?}");
+    assert!(vault.advisory.seen().is_empty(), "nothing leaves while it waits");
+    vault.confirm_the_one_open_ask();
+    assert_eq!(vault.advisory.seen().len(), 1, "under the yes the lookup leaves once");
+    assert!(vault.open_asks().is_empty(), "one ask for one scan");
+    assert_eq!(vault.owner::<_, Vec<Signal>>(verbs::SIGNALS, &package, home()).len(), 2);
+
+    // Held again, and the package is dropped between the ask and the yes: the yes sends nothing.
+    let held = vault.call(Some(admin.key.clone()), verbs::SCAN, naming_the_package(), home());
+    assert!(matches!(held, CallAnswer::Held { .. }), "{held:?}");
+    let _: PackageDone = vault.owner(verbs::DROP, &package, home());
+    vault.answer_the_one_open_ask();
+    vault.ticks_and_refusals(8);
+    assert_eq!(vault.advisory.seen().len(), 1, "no second lookup left");
+    assert!(vault.open_asks().is_empty(), "and no second ask");
+    assert_eq!(vault.stored_in(&kinds::SIGNAL), 0, "the scan wrote nothing for a package that is gone");
+}
+
 /// The scanner's port from another pack's seat: bytes saved by hand, with no hub and no hash, are scanned by the
 /// static pass through `hubs.scanner`, and the caller is handed its signal.
 #[test]
