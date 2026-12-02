@@ -284,7 +284,7 @@ fn staged(piece: &[u8], source: &[u8], messages: &[(&[u8], u32)]) -> StagedPiece
 
 fn a_batch() -> BatchRow {
     let pieces = vec![staged(b"p1", b"s1", &[(b"m1", 22), (b"m2", 9)]), staged(b"p2", b"s2", &[(b"m3", 5)])];
-    BatchRow { month: "2026-12".into(), state: BatchState::InPreview, sources: vec![b"s1".to_vec(), b"s2".to_vec()], removals: vec![], pieces, assembled_at: Moment(0), held_send: None, intake_batch: None, withdrawal: None, purge_owed: vec![] }
+    BatchRow { month: "2026-12".into(), state: BatchState::InPreview, sources: vec![b"s1".to_vec(), b"s2".to_vec()], removals: vec![], pieces, assembled_at: Moment(0), sends_at: Some(Moment(7)), held_send: None, intake_batch: None, withdrawal: None, purge_owed: vec![] }
 }
 
 /// What an Admin takes out is taken out of the batch in preview, judged against the staged pieces; no verb adds
@@ -345,7 +345,7 @@ fn a_drop_or_a_redaction_takes_out_only_the_pieces_that_hold_the_message() {
     assert_eq!(kept(&row), vec![b"p2".to_vec(), b"p3".to_vec()], "the other piece of s1 stays");
     batch::redact(&mut row, b"s1", b"m4", Span { from: 0, len: 3 }).unwrap();
     assert_eq!(kept(&row), vec![b"p2".to_vec()]);
-    assert_eq!((row.held_send, row.assembled_at, row.state), (Some(id(7)), Moment(0), BatchState::InPreview), "the same held send and window");
+    assert_eq!((row.held_send, row.sends_at, row.state), (Some(id(7)), Some(Moment(7)), BatchState::InPreview), "the same held send and deadline");
     assert_eq!(row.purge_owed, vec![b"p1".to_vec(), b"p3".to_vec()]);
 }
 

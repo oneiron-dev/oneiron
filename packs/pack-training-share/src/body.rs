@@ -3,14 +3,14 @@
 //! body cuts every row it reads by id to the call's place, and answers a row out of reach as one that is not there.
 
 use crate::batch;
-use crate::declaration::{declaration, defaults};
+use crate::declaration::declaration;
 use crate::forms::{Assembled, BatchRef, BatchRow, BatchState, BatchStateSeen, CodeRow, DropArgs, Preview, RedactArgs, Status, WithdrawArgs};
 use crate::{PACK, STATUS_LINE, keys, kinds, ports, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::powers::DELETE_OWN;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::rows::memory::TABLE_RECORD;
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, OutcomeTold, OutsideOutcome, Pin, PortAnswer, PortCall, read_input};
@@ -62,13 +62,6 @@ impl ShareBody {
 
     fn on(&self, cx: &ActContext) -> bool {
         self.setting(cx, &keys::ON) == Value::Bool(true)
-    }
-
-    /// The moment the window of a batch ends and it sends itself.
-    fn sends_at(&self, cx: &ActContext, row: &BatchRow) -> Moment {
-        // A day count below zero is no window: it reads as the key's default, never as no window at all.
-        let days = self.setting(cx, &keys::PREVIEW_DAYS).as_int().and_then(|d| u64::try_from(d).ok()).unwrap_or(defaults::PREVIEW_DAYS.unsigned_abs());
-        Moment(row.assembled_at.0.saturating_add(days.saturating_mul(defaults::DAY_MS)))
     }
 
     /// `share.assemble`, the job's act. First every piece owed to the purge is deleted (this act is the job's, the
@@ -123,7 +116,7 @@ impl ShareBody {
     /// `share.preview`: the batch with every removal and its reason, cut to the call's place.
     fn preview(&self, cx: &ActContext, view: &dyn View, args: BatchRef) -> Result<Answer, Refusal> {
         let (_, row) = read_batch(view, cx, &args.batch)?;
-        let sends_at = (row.state == BatchState::InPreview).then(|| self.sends_at(cx, &row));
+        let sends_at = row.sends_at.filter(|_| row.state == BatchState::InPreview);
         Ok(answer(&Preview { batch: args.batch, month: row.month, state: row.state, sources: row.sources, removals: row.removals, sends_at }))
     }
 

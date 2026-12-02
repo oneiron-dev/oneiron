@@ -102,6 +102,11 @@ pub struct BatchRow {
     /// the same act, so no send uses a piece that holds what was removed.
     pub pieces: Vec<StagedPiece>,
     pub assembled_at: Moment,
+    /// The moment the held send goes, fixed when the batch is assembled (the window as it stood then): the preview
+    /// shows it; a later change of `share.preview.days` applies to later batches. The Gate's own deadline of the
+    /// held act is not readable by a pack yet (SHARE-DELAY-WINDOW).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends_at: Option<Moment>,
     /// The held act of the send, while it waits.
     pub held_send: Option<Id>,
     /// The intake's own id for the batch, kept from the answer that proved the send.
