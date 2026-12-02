@@ -12,6 +12,9 @@ use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, Ho
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+/// The kind of a person's row in Memory's entity table: the row a captured pack names as its source.
+const PERSON_ROW: Name = Name::new("people.person");
+
 pub struct AgentVoicesBody {
     declaration: Declaration,
 }
@@ -143,6 +146,10 @@ impl AgentVoicesBody {
             Origin::Captured { person } => vec![RowKey::by_id(TABLE_ENTITY, person)],
             Origin::Designed { .. } | Origin::Generated => Vec::new(),
         };
+        // A captured pack names the row of a person of the vault that this act is shown.
+        if !sources.iter().all(|key| view.get(key).is_some_and(|row| row.kind == PERSON_ROW)) {
+            return Err(Refusal::new(words::REF_INVALID, "a captured pack names a person of the vault"));
+        }
         let draft = Draft::in_form(key, table.clone(), cx.place, &row).map_err(|_| unreadable("the pack row"))?;
         let batch = core.memory().put_table_row(view, self.kind(&table), &writer(cx, core), draft, &sources)?;
         answer(&added, batch)

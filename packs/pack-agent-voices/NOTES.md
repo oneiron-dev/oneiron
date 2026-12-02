@@ -1,9 +1,9 @@
 # pack-agent-voices: notes
 
-- Lines of Rust (`tools/check_budget.py`): 1,813, of them 770 tests: 1,043 lines of code.
+- Lines of Rust (`tools/check_budget.py`): see the hand-in for the last count (code and tests apart).
   The old code it stands for: 1,288 lines of the row, plus the bank's sub-folder (1,141) the brief gives it.
-- Seconds, on the builders' machine: `cargo check -p pack-agent-voices` after a one-line edit about 0.4 s; its tests
-  (31) about 1.1 s to run once built. The numbers of the last run are in the hand-in.
+- Seconds, on the builders' machine: `cargo check -p pack-agent-voices` after a one-line edit 0.28 s; `test_change.py`:
+  32 tests, built and run in about 1 to 3 s.
 - One test binary (`tests/agent_voices/main.rs`); the crate names `core-pack-api` and no other crate of the core.
 
 ## The gate (the brief's section 6)
@@ -12,7 +12,7 @@
 |---|----------|-------|--------------|
 | 1 | a designed voice, an offer that takes a clip each call: `voice_for` hands the clip | PASSED (the clip part) | `gate::s1_with_a_designed_voice_and_an_offer_that_takes_a_clip_with_each_call_voice_for_hands_the_clip` |
 | 1 | ... `model.speak` sends it; with the route closed, `agentvoice.not_allowed` and nothing leaves | NOT PASSED | G35. Until G35 the route to a provider is not judged before a clip leaves; the caller's Grant for the verb is what stands. |
-| 2 | make asks as a send | PASSED | `gate::s2_a_stewards_make_on_the_line_they_pay_is_held_for_an_ask_and_sends_nothing` |
+| 2 | make asks as a send | PASSED (a steward's make is held and sends nothing; after the Owner's one yes it is applied once with the filler's make under the same yes, no second ask, one price on the line) | `gate::s2_a_stewards_make_on_the_line_they_pay_is_held_for_an_ask_and_sends_nothing` |
 | 2 | ... holds on the payer's line; making, then verified | PASSED (one hold of 500, settled once, after make, look, look and a refused second make; the look settles making to verified) | `gate::s2_target_make_asks_a_member_as_a_send_holds_the_price_once_on_the_payers_line_and_the_look_settles_making_to_verified` |
 | 2 | ... a failed make removes the row and gives the hold back | PASSED for a make the filler refuses and for a look that answers "not there"; "at the outcome" of the filler's send is NOT PASSED (G7) | `owed::a_make_the_filler_refuses_writes_no_pointer_makes_no_voice_and_gives_the_hold_back`, `owed::a_look_that_the_provider_holds_none_ends_the_failed_make_and_the_pointer_goes` |
 | 3 | after a crash between the send and its answer, the voice is looked up by the act's id; one voice, no second make | NOT PASSED (G7: the crash sits in the filler's wire). This body's side passes: a pointer still making is looked up by its act id, and no second make leaves | s2; `owed::a_pointer_still_making_is_looked_up_by_its_act_before_the_drop_and_the_providers_copy_goes` |
@@ -65,7 +65,8 @@ read is refused `agentvoice.unreadable` ("corrupt voice reference pack"), never 
 integrity only, never against the intake rows (FIX 10220); a new pack is measured and kept whole past a row (FIX 10177,
 property); a row that is not a number above zero limits nothing (property); a voice held for verification is awaiting, not
 made, and an answer with no id is making (FIX 1567, property and door); a provider value is present with no NUL; clips are
-`audio/*` and not empty; a pointer keeps its source packs and a fingerprint of the exact clips sent, and a pointer whose
+`audio/*` and not empty; a captured pack names the row of a person of the vault (`people.person`) that the act is shown
+(`owed::a_captured_pack_names_the_row_of_a_person_of_the_vault`); a pointer keeps its source packs and a fingerprint of the exact clips sent, and a pointer whose
 clips changed or were removed is "evicted or stale" and not handed (`V/ref_bank.rs`, `media/routes.rs`); a generated pack is
 optional, never the only source (`include_generated`); a clip handed with a call is a WAV with its words ("a voice
 reference is a WAV with its transcript"). Not carried: per-clip registers inside one pack (a pack is one register here,
@@ -100,6 +101,9 @@ which is the brief's key); the incarnation fence (the pointer's row key and its 
 - Ceilings in code no Setting lifts, set high to keep the process alive (no policy): 4,096 clips, 256 MiB of audio, 1 MiB of
   words, 64 KiB of a name; a refusal names the ceiling. Below them the six intake rows (today's bounds) measure and report.
 
+- A steward's make paid from the Owner's line is refused `line.payer_must_be_asked` before any ask (the line's own rule);
+  a steward's make on a line they pay is held for an ask.
+
 ## What stays after an erase, and why
 An erase of the person takes the captured pack and every pointer made from it (both name the person's row). The Gate's
 kept answers hold counts and states only (`RefAdded`, `RefRemoved`, `TargetStateSeen`, `TargetLooked`, `TargetDropped`).
@@ -111,7 +115,6 @@ from the erased person's clips: `agentvoice.target.drop` before the erase is the
   in it). The receipt word `agentvoice.made` of the brief is not declared: no code gives a receipt word.
 - The outcome of the filler's send (G7): the row settles at the look, not at the outcome.
 - The subject's own removal (G95); the provider's copy after an erase (AV-2); the record of the confirmation (AV-3).
-- A captured clip's person is not checked to be a person's row (the source must be a row of Memory the caller is shown).
 - The sixth intake row (the provider's voice id) is not measured: an id past the ceiling in code is refused after the
   provider made the voice.
 

@@ -66,6 +66,16 @@ fn s2_a_stewards_make_on_the_line_they_pay_is_held_for_an_ask_and_sends_nothing(
     let asked = vault.call(Some(steward.key.clone()), verbs::TARGET_MAKE, priced(&make("guide"), 500), home());
     assert!(matches!(asked, CallAnswer::Held { .. }), "the steward's make is held for an ask: {asked:?}");
     assert!(vault.rows_of::<ProviderVoice>(&TABLE_VOICES).is_empty(), "the held make sent nothing");
+    vault.reopen();
+    // One yes covers the make's own chain: the filler's make (the same class, a fill) goes under it with no second ask.
+    let (receipts, refusals) = vault.confirm_every_open_ask();
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert_eq!(receipts.iter().filter(|r| r.verb == verbs::TARGET_MAKE && r.end == core_gate::ReceiptEnd::Applied).count(), 1, "{receipts:?}");
+    assert!(vault.open_asks().is_empty(), "no second ask");
+    assert_eq!(vault.rows_of::<ProviderVoice>(&TABLE_VOICES).len(), 1, "after the yes one voice is made at the provider");
+    vault.reopen();
+    let line = holds(&mut vault);
+    assert_eq!(line.iter().filter(|hold| hold.stage == HoldStage::Spent).map(|hold| hold.charged).collect::<Vec<_>>(), vec![500], "one price on the steward's line: {line:?}");
 }
 
 #[test]

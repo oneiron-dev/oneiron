@@ -261,3 +261,12 @@ fn a_fallback_voice_is_a_designed_one() {
     let given: VoiceGiven = vault.owner(verbs::VOICE_FOR, &voice_for("narrator", true), home());
     assert!(matches!(given, VoiceGiven::Clips { ref voice, .. } if voice == "house"), "{given:?}");
 }
+
+#[test]
+fn a_captured_pack_names_the_row_of_a_person_of_the_vault() {
+    let mut vault = vault_with(Answers::AtOnce(TargetState::Verified));
+    let nobody = Id::of(Purpose::new("agentvoice.tests"), &[b"no person"]);
+    let refusal = refused(vault.owner_answer(verbs::REF_ADD, &captured("guide", "calm", nobody, "captured-nobody"), home()));
+    assert_eq!(refusal.word, words::REF_INVALID, "{refusal}");
+    assert!(vault.tables_holding(b"captured-nobody-audio").is_empty(), "nothing is kept");
+}
