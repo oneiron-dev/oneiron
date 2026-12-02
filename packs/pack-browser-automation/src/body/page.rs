@@ -16,7 +16,7 @@ use crate::outline::is_control;
 use crate::page_origin::{origin_of, parse_address};
 use crate::press::{Control, class_of_click, class_of_press_verb, press_verb_of};
 use crate::row::Row;
-use crate::secret_fields::{SECRET_MARK, SecretKind, masked};
+use crate::secret_fields::{RowSecret, SECRET_MARK, SecretKind, masked};
 use crate::typed_secret::typed_secret_kind;
 use crate::{keys, kinds, ports, verbs, words};
 use core_pack_api::base::fingerprint::Id;
@@ -131,17 +131,34 @@ fn kind_word(kind: SecretKind) -> Name {
     }
 }
 
-/// One row as an agent is shown it. With the mask on, a field the driver marked as a secret, and a field whose
-/// label or value reads as one by the one classifier, shows its mark and never a readable value.
+/// Whether a marked field's value is one of the forms the old display rule gives (`secret_display_policy`) and
+/// nothing more: mask glyphs alone, the mark, its handle, or a card's last four digits and its handle.
+fn shows_only_its_mark(text: &str, secret: &RowSecret) -> bool {
+    if masked(text) || text == SECRET_MARK {
+        return true;
+    }
+    let Some(handle) = secret.handle.as_deref() else { return false };
+    let with_handle = format!("[secret {handle}]");
+    let last_four = |head: &str| head.strip_suffix(' ').and_then(|head| head.strip_prefix('…')).is_some_and(|digits| digits.len() == 4 && digits.bytes().all(|b| b.is_ascii_digit()));
+    text == with_handle || (secret.kind == SecretKind::Card && text.strip_suffix(with_handle.as_str()).is_some_and(last_four))
+}
+
+/// One row as an agent is shown it. With the mask on, a field the driver marked as a secret shows one of the
+/// mark's own forms or the bare mark, and a field whose label or value reads as a secret by the one classifier
+/// shows the mark: never a readable value.
 fn shown(row: Row, page: &PageKnown<'_>, mask: bool, masked_here: &mut u32) -> Result<ObservedRow, Refusal> {
     let press = if is_control(&row.role) { page.class_of(&row)?.map(press_verb_of) } else { None };
     let mut secret = row.secret.as_ref().map(|secret| secret.kind);
     let mut value = row.value.clone();
-    if let Some(text) = value.as_deref().filter(|text| mask && !text.is_empty()) {
-        if secret.is_none() {
-            secret = typed_secret_kind(&row, text).map_err(|_| too_large("a field's value"))?;
-        }
-        if secret.is_some() && !text.contains(SECRET_MARK.trim_end_matches(']')) && !masked(text) {
+    if let Some(text) = row.value.as_deref().filter(|text| mask && !text.is_empty()) {
+        let readable = match &row.secret {
+            Some(marked) => !shows_only_its_mark(text, marked),
+            None => {
+                secret = typed_secret_kind(&row, text).map_err(|_| too_large("a field's value"))?;
+                secret.is_some() && !masked(text)
+            }
+        };
+        if readable {
             value = Some(SECRET_MARK.to_string());
             *masked_here += 1;
         }
@@ -300,7 +317,8 @@ pub(super) fn settle(body: &BrowserBody, cx: &ActContext, view: &dyn View, core:
         OutsideOutcome::Sent { answer } => {
             let answer = FarAnswer::read(&answer).unwrap_or_default();
             match receipt_of(&answer) {
-                Some(receipt) if receipt.outcome.is_none() => {
+                // A receipt settles the step only when it is the receipt of THIS act and its input was sent whole.
+                Some(receipt) if receipt.outcome.is_none() && receipt.act.as_deref() == Some(told.act.to_hex().as_str()) => {
                     state.state = if state.press { words::PRESSED } else { words::ACTED };
                     let held = seat.and_then(|seat| view.get(&seat_key(seat))).and_then(|row| row.read_in_form::<SeatRow>().ok()).is_none_or(|seat| seat.holder != SeatHolder::Agent);
                     let kept = !held || body.switch(cx, &keys::PERSON_HOLDS_KEEPS_SCREEN);
@@ -362,4 +380,31 @@ pub(super) fn recorded(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, a
         return Err(Refusal::new(words::DRIVER_FAILED, format!("the driver answered {}", failure_code(&answer))));
     }
     done(&Recorded { trail: answer.body }, Batch::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_marked_fields_value_passes_only_as_one_of_the_marks_own_forms() {
+        let marked = |kind, handle: Option<&str>| RowSecret { kind, handle: handle.map(str::to_string), note: None };
+        let password = marked(SecretKind::Password, Some("sc1"));
+        let card = marked(SecretKind::Card, Some("sc2"));
+        for (text, secret, passes) in [
+            ("[secret sc1]", &password, true),
+            ("[secret]", &password, true),
+            ("••••••", &password, true),
+            ("…1111 [secret sc2]", &card, true),
+            // A page that writes the mark's letters beside a readable value does not pass for masked.
+            ("stand-in-password-0001 [secret sc1]", &password, false),
+            ("[secret sc1] stand-in-password-0001", &password, false),
+            ("[secret sc9]", &password, false),
+            ("4111111111111111 [secret sc2]", &card, false),
+            ("…1111 [secret sc1]", &password, false),
+            ("stand-in-password-0001", &marked(SecretKind::Password, None), false),
+        ] {
+            assert_eq!(shows_only_its_mark(text, secret), passes, "{text:?}");
+        }
+    }
 }

@@ -53,6 +53,9 @@ one press (sentences 2 and 5); a second reader (sentence 7); an erase with the b
 - Every step is bound to the seat's row as its act read it (`BoundEnvelope::of_row`): an act or a press that was
   held, or has not left yet, does not leave after a takeover or a close. This is the old rule of the held act
   (`session/held.rs`: the same act, input, page and guest) as far as the client can hold it.
+- A receipt settles a step only when it names that step's own act and says its input was sent whole; a marked
+  field's value passes the mask only as one of the mark's own forms (the old display rule), so a page that writes
+  the mark's letters beside a readable value is masked all the same.
 - A listed site action never lowers the class a control's name gives. The brief does not say; the other reading
   would let a member's row put a pay button under `browser.act`.
 - A third takeover verb, `browser.takeover.take`, and a read `browser.seat.read`: the old rule has three states.
@@ -120,8 +123,9 @@ takeover and the pictures: proved by the scan. What it does not take:
    (`sandbox-runner`, not built; G4's claim): `browser.open` and `browser.close` write the seat's rows only. The four
    keys at the machine (`browser.seat.idle_end_s`, `browser.seat.awaits_person_end_s`, `browser.driver.waits`,
    `browser.guest.sizes`) are read by the driver's process at its start, not by this crate.
-7. A Setting at an origin (the brief: `browser.signed_in.unlisted_effect` at the vault and at an origin): the vault's
-   value only. G65 (a body says the class and the Gate judges again) and G8 (an origin as an outside party) as the
+7. "The box is signed in to an origin" is known to the client only by a person's word at the release of a takeover
+   (and by no fill, which types nothing yet): the driver's own knowledge of a session is not asked. A Setting at an
+   origin (the brief: `browser.signed_in.unlisted_effect` at the vault and at an origin): the vault's value only. G65 (a body says the class and the Gate judges again) and G8 (an origin as an outside party) as the
    brief lists them.
 8. "Not made" is never written today: a failure of the driver reaches the outcome's entry as one word (BROWSER-N2).
 9. `browser.person_holds.keeps_screen` on is read by the body and proved by no test: a step that leaves is bound to
