@@ -2,7 +2,7 @@
 
 use crate::forms::{JudgeArgs, JudgeEnd, Judged, WaitBand, window_closed};
 use crate::ladder::{self, Decision, Send};
-use crate::{HOOK_BEFORE_SEND, PACK, VERB_JUDGE, declaration, keys, notes, words};
+use crate::{HOOK_BEFORE_SEND, PACK, VERB_JUDGE, declaration, keys, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::decls::setting::Value;
@@ -42,12 +42,12 @@ impl CompiledBody for DeliveryBody {
         let handed = [keys::WINDOW, keys::REPEAT_COOLDOWN, keys::PACE].iter().all(|k| cx.settings.contains_key(k));
         if !handed {
             return Ok(vec![HookOutcome::AddNote(format!(
-                "{PACK}: not judged; this hook is not handed its own keys (need DELIV-N1)"
+                "{PACK}: not judged; this hook is not handed its own keys"
             ))]);
         }
         // NOT BUILT: with its keys handed, the hook reads the receiver's window (G182), the earlier deliveries of the
         // address (`channels.delivery`, `mail.outgoing`) for a repeat and a pace row, and asks with a delay (G181).
-        Ok(vec![HookOutcome::AddNote(format!("{PACK}: not judged; the receiver's window is not handed (G182)"))])
+        Ok(vec![HookOutcome::AddNote(format!("{PACK}: not judged; the receiver's window is not handed to this hook"))])
     }
 }
 
@@ -73,14 +73,15 @@ fn judge(cx: &ActContext, args: &JudgeArgs) -> Result<Judged, Refusal> {
         picked_by_sender: args.picked_by_sender,
         wait_only,
     };
-    let resolution = ladder::resolve(&send, &ladder::windows_of(cx.settings.get(&keys::WINDOW)));
+    let (windows, unread) = ladder::members_of(cx.settings.get(&keys::WINDOW));
+    let resolution = ladder::resolve(&send, &windows);
     let key = resolution.matched.then_some(keys::WINDOW);
     let (end, until) = match resolution.effective {
         Decision::Now => (JudgeEnd::Now, None),
         Decision::Quiet { .. } => (JudgeEnd::Degraded, None),
         Decision::Held { until_s, .. } => (JudgeEnd::HeldUntil, until_s.map(|s| Moment(s * 1000))),
     };
-    Ok(Judged::Own { end, key, until })
+    Ok(Judged::Own { end, key, until, unread })
 }
 
 /// The band of a wait of `seconds` (`None`: no known end): the asker about another person learns no time.
@@ -91,14 +92,5 @@ pub fn band_of(seconds: Option<u64>) -> WaitBand {
         Some(s) if s <= 6 * 3_600 => WaitBand::WithinSixHours,
         Some(s) if s <= 86_400 => WaitBand::WithinADay,
         Some(_) => WaitBand::Longer,
-    }
-}
-
-/// The text of a receipt's note: the word, the key of the row, and for a hold its edge in ms.
-pub fn note_text(word: &Name, key: &Name, until: Option<Moment>) -> String {
-    let _ = notes::ALL;
-    match until {
-        Some(Moment(ms)) => format!("{word} {key} {ms}"),
-        None => format!("{word} {key}"),
     }
 }

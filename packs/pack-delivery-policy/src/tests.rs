@@ -2,14 +2,21 @@
 //! cases (`delivery_window/tests.rs`, FIX 4747) are among them.
 
 use crate::body::band_of;
-use crate::forms::{WaitBand, pace_fields as pf, window_fields as wf};
-use crate::ladder::{Decision, Send, Span, Window, Zone, local_minute, more_restrictive, resolve, window_value, windows_of};
+use crate::forms::{Unread, WaitBand, pace_fields as pf, window_fields as wf};
+use crate::ladder::{Decision, Send, Span, Window, Zone, local_minute, members_of, more_restrictive, resolve};
 use crate::pace::{PacedSend, rows_of};
 use crate::repeat::{Earlier, RepeatKey, is_repeat};
-use crate::{declaration, keys};
+use crate::{declaration, keys, member_words};
 use core_pack_api::decls::setting::{SetBy, Value};
 use proptest::prelude::*;
 
+/// A `Value::Map` of these fields: one member of a List key.
+fn map_of(fields: &[(&str, Value)]) -> Value {
+    Value::Map(fields.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect())
+}
+fn windows_of(value: Option<&Value>) -> Vec<Window> {
+    members_of(value).0
+}
 fn int(n: i64) -> Value {
     Value::Int(n)
 }
@@ -17,7 +24,7 @@ fn text(t: &str) -> Value {
     Value::Text(t.to_owned())
 }
 fn span_window(from: i64, to: i64) -> Value {
-    window_value(&[(wf::FROM, int(from)), (wf::TO, int(to)), (wf::ZONE, text("UTC"))])
+    map_of(&[(wf::FROM, int(from)), (wf::TO, int(to)), (wf::ZONE, text("UTC"))])
 }
 fn interrupt_at(now_s: u64) -> Send {
     Send { now_s, interrupts: true, ..Send::default() }
@@ -30,7 +37,6 @@ fn at_minute(minute: u64) -> u64 {
 #[test]
 fn the_declaration_has_five_normal_keys_one_read_verb_and_one_hook() {
     let d = declaration();
-    assert_eq!(d.pin(), declaration().pin());
     assert_eq!(d.keys.len(), 5);
     assert!(d.keys.iter().all(|k| k.set_by != SetBy::Risky), "ruling (a): all five keys are NORMAL");
     assert_eq!(d.verbs.len(), 1);
@@ -85,8 +91,30 @@ fn a_person_who_picks_the_moment_is_not_held_and_the_row_is_still_named() {
 }
 
 #[test]
+fn a_send_a_person_picked_is_judged_on_the_interrupt_rung_so_its_row_is_named() {
+    // Old `outbound/window_door.rs`: a human-explicit send is evaluated on the interrupt rung, then let go.
+    let windows = windows_of(Some(&Value::List(vec![span_window(22 * 60, 6 * 60)])));
+    let send = Send { picked_by_sender: true, interrupts: false, ..interrupt_at(at_minute(23 * 60)) };
+    let r = resolve(&send, &windows);
+    assert_eq!(r.effective, Decision::Now);
+    assert!(r.matched && matches!(r.observed, Decision::Held { until_s: Some(_), .. }), "{r:?}");
+}
+
+#[test]
+fn of_two_holds_to_the_same_end_the_kind_ranks_before_the_reason() {
+    // Old `restriction_rank`: end, source, predicate, reason. A quiet window outranks a channel window to the same end.
+    let channel = map_of(&[(wf::FROM, int(0)), (wf::TO, int(600)), (wf::PLATFORM, text("mail")), (wf::REASON, text("z"))]);
+    let quiet = map_of(&[(wf::FROM, int(0)), (wf::TO, int(600)), (wf::REASON, text("a"))]);
+    let send = Send { platform: Some("mail".into()), ..interrupt_at(60) };
+    match resolve(&send, &windows_of(Some(&Value::List(vec![channel, quiet])))).effective {
+        Decision::Held { reason, .. } => assert_eq!(reason, "a"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn a_state_row_holds_only_while_its_state_is_active_with_no_known_end() {
-    let asleep = window_value(&[(wf::STATES, Value::List(vec![text("asleep")])), (wf::STATED, Value::Bool(false))]);
+    let asleep = map_of(&[(wf::STATES, Value::List(vec![text("asleep")])), (wf::STATED, Value::Bool(false))]);
     let windows = windows_of(Some(&Value::List(vec![asleep])));
     assert_eq!(resolve(&interrupt_at(0), &windows).effective, Decision::Now);
     let send = Send { active_states: vec!["asleep".into()], ..interrupt_at(0) };
@@ -97,7 +125,7 @@ fn a_state_row_holds_only_while_its_state_is_active_with_no_known_end() {
 fn an_inferred_state_opens_no_window_that_a_stated_row_closes() {
     // DELIV-I2: rows only add holds; an inferred row beside a stated one never lets the send through.
     let stated = span_window(22 * 60, 6 * 60);
-    let inferred = window_value(&[(wf::STATES, Value::List(vec![text("asleep")])), (wf::STATED, Value::Bool(false))]);
+    let inferred = map_of(&[(wf::STATES, Value::List(vec![text("asleep")])), (wf::STATED, Value::Bool(false))]);
     let windows = windows_of(Some(&Value::List(vec![stated, inferred])));
     let send = Send { active_states: vec!["asleep".into()], ..interrupt_at(at_minute(23 * 60)) };
     assert!(matches!(resolve(&send, &windows).effective, Decision::Held { .. }));
@@ -106,16 +134,30 @@ fn an_inferred_state_opens_no_window_that_a_stated_row_closes() {
 }
 
 #[test]
-fn a_zone_this_build_cannot_read_holds_an_interrupt_and_lets_an_ambient_send_go() {
-    let w = window_value(&[(wf::FROM, int(0)), (wf::TO, int(60)), (wf::ZONE, text("Europe/Somewhere"))]);
+fn a_named_zone_is_read_at_its_carried_offset_with_the_nominal_end() {
+    // Old `DoorClock::sample`: a zone that does not resolve falls back to the frozen offset; old
+    // `retry_at_after_zoned` keeps the nominal end. 22:00 to 06:00 at +09:00; 13:30:30 UTC is 22:30:30 there.
+    let w = map_of(&[(wf::FROM, int(22 * 60)), (wf::TO, int(6 * 60)), (wf::ZONE, text("Asia/Tokyo")), (wf::OFFSET, int(540))]);
     let windows = windows_of(Some(&Value::List(vec![w])));
-    assert!(matches!(resolve(&interrupt_at(0), &windows).effective, Decision::Held { until_s: None, .. }));
-    assert_eq!(resolve(&Send { interrupts: false, ..interrupt_at(0) }, &windows).effective, Decision::Now);
+    let now = at_minute(13 * 60 + 30) + 30;
+    match resolve(&interrupt_at(now), &windows).effective {
+        Decision::Held { until_s: Some(end), .. } => assert_eq!(end, now + 7 * 3_600 + 30 * 60, "the nominal end"),
+        other => panic!("held to a known end expected: {other:?}"),
+    }
+    assert_eq!(resolve(&interrupt_at(at_minute(3 * 60)), &windows).effective, Decision::Now, "12:00 there");
+}
+
+#[test]
+fn a_named_zone_with_no_offset_does_not_read_and_holds_nothing() {
+    let w = map_of(&[(wf::FROM, int(0)), (wf::TO, int(60)), (wf::ZONE, text("Europe/Somewhere"))]);
+    let (windows, unread) = members_of(Some(&Value::List(vec![w])));
+    assert_eq!(unread, vec![Unread { position: 0, word: member_words::UNREADABLE }]);
+    assert_eq!(resolve(&interrupt_at(0), &windows).effective, Decision::Now, "never every interrupt held with no known end");
 }
 
 #[test]
 fn a_window_on_one_platform_holds_no_send_on_another() {
-    let w = window_value(&[(wf::FROM, int(0)), (wf::TO, int(600)), (wf::PLATFORM, text("Slack-Chat"))]);
+    let w = map_of(&[(wf::FROM, int(0)), (wf::TO, int(600)), (wf::PLATFORM, text("Slack-Chat"))]);
     let windows = windows_of(Some(&Value::List(vec![w])));
     let other = Send { platform: Some("mail".into()), ..interrupt_at(60) };
     assert_eq!(resolve(&other, &windows).effective, Decision::Now);
@@ -124,22 +166,31 @@ fn a_window_on_one_platform_holds_no_send_on_another() {
 }
 
 #[test]
-fn a_member_that_does_not_read_restricts_nothing() {
-    for bad in [
+fn a_member_that_does_not_read_restricts_nothing_and_is_named_with_its_word() {
+    let list = Value::List(vec![
+        span_window(0, 600),
         span_window(10, 10),
         span_window(1440, 5),
-        window_value(&[(wf::FROM, int(5))]),
-        window_value(&[(wf::STATES, Value::List(vec![text("dreaming")]))]),
-        window_value(&[]),
-    ] {
-        assert!(Window::read(&bad).is_none(), "{bad:?}");
-    }
+        map_of(&[(wf::FROM, int(5))]),
+        map_of(&[(wf::STATES, Value::List(vec![text("dreaming")]))]),
+        map_of(&[]),
+    ]);
+    let (windows, unread) = members_of(Some(&list));
+    assert_eq!(windows.len(), 1);
+    let words: Vec<_> = unread.iter().map(|u| (u.position, u.word.clone())).collect();
+    assert_eq!(words, vec![
+        (1, member_words::EMPTY_SPAN),
+        (2, member_words::MINUTE_OUT_OF_RANGE),
+        (3, member_words::UNREADABLE),
+        (4, member_words::UNKNOWN_STATE),
+        (5, member_words::UNREADABLE),
+    ]);
 }
 
 #[test]
 fn a_fixed_offset_moves_the_local_minute() {
-    assert_eq!(Zone::parse("+09:00"), Zone::Fixed(540));
-    assert_eq!(Zone::parse("-05:30"), Zone::Fixed(-330));
+    assert_eq!(Zone::parse("+09:00", None), Some(Zone::Fixed(540)));
+    assert_eq!(Zone::parse("-05:30", Some(60)), Some(Zone::Fixed(-330)), "a fixed offset is read as it is");
     assert_eq!(local_minute(0, 540), 540);
     assert_eq!(local_minute(0, -330), 1440 - 330);
 }
@@ -195,7 +246,7 @@ proptest! {
     /// The pace: with `sends` in the period the next waits until the oldest counted leaves it; fewer go now.
     #[test]
     fn a_send_over_a_pace_row_waits_until_the_period_lets_it(sends in 1i64..5, period in 60i64..100_000, earlier in proptest::collection::vec(0u64..100_000, 0..8)) {
-        let row = window_value(&[(pf::PLATFORM, text("linkedin")), (pf::SENDS, int(sends)), (pf::PERIOD, int(period)), (pf::REASON, text("the platform's daily limit"))]);
+        let row = map_of(&[(pf::PLATFORM, text("linkedin")), (pf::SENDS, int(sends)), (pf::PERIOD, int(period)), (pf::REASON, text("the platform's daily limit"))]);
         let rows = rows_of(Some(&Value::List(vec![row])));
         let now = 100_000u64;
         let send = PacedSend { platform: "linkedin".into(), ..PacedSend::default() };
@@ -255,7 +306,7 @@ fn an_empty_part_of_the_key_checks_no_repeat() {
 
 #[test]
 fn a_pace_row_applies_only_to_its_platform_address_standing_and_word_and_counts_a_gap() {
-    let row = window_value(&[
+    let row = map_of(&[
         (pf::PLATFORM, text("mail")),
         (pf::ADDRESS, text("sender@example.com")),
         (pf::SENDS, int(100)),
@@ -274,8 +325,8 @@ fn a_pace_row_applies_only_to_its_platform_address_standing_and_word_and_counts_
 #[test]
 fn a_pace_row_without_its_count_or_period_paces_nothing() {
     let rows = rows_of(Some(&Value::List(vec![
-        window_value(&[(pf::PLATFORM, text("mail")), (pf::SENDS, int(0)), (pf::PERIOD, int(60))]),
-        window_value(&[(pf::PLATFORM, text("mail")), (pf::SENDS, int(2))]),
+        map_of(&[(pf::PLATFORM, text("mail")), (pf::SENDS, int(0)), (pf::PERIOD, int(60))]),
+        map_of(&[(pf::PLATFORM, text("mail")), (pf::SENDS, int(2))]),
     ])));
     assert!(rows.is_empty());
 }

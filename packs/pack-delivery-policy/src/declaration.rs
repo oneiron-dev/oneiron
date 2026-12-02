@@ -1,7 +1,7 @@
 //! The declaration of the delivery pack: one read verb, one hook, five keys, no kind, no job (the brief, section 2).
 
 use crate::forms::{PACE_OVER_WAIT_THEN_WARN, names as form, window_closed};
-use crate::{HOOK_BEFORE_SEND, PACK, VERB_JUDGE, keys, notes, sends, words};
+use crate::{HOOK_BEFORE_SEND, PACK, VERB_JUDGE, keys, member_words, notes, sends, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::{BodyForm, Declaration, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, RolePreset, VerbDecl, VerbPattern, VerbSelector, Version, Words};
@@ -26,7 +26,7 @@ pub fn declaration() -> Declaration {
     d.hooks = vec![before_send_hook()];
     d.words = Words {
         purposes: Vec::new(),
-        receipt_words: notes::ALL.to_vec(),
+        receipt_words: [notes::ALL, member_words::ALL].concat(),
         error_words: words::ALL.to_vec(),
         role_presets: role_presets(),
     };
@@ -46,7 +46,8 @@ fn name(text: &'static str) -> Value {
 /// The five keys. All NORMAL (ruling (a)): none stands before one of the four losses.
 fn declared_keys() -> Vec<KeyDecl> {
     let vault_person = [PlaceKind::Vault, PlaceKind::Person];
-    // A person's own windows; the union along the places is read, the superset is stricter (CHOICE[deliv-3]: none ships).
+    // A person's own windows; the superset is stricter, so the core reads the union along the places
+    // (CHOICE[deliv-3]: none ships).
     let window = KeyDecl::new(keys::WINDOW, Value::List(Vec::new()), Value::List(Vec::new()), CompareRule::SupersetIsStricter)
         .at(&vault_person);
     let closed = KeyDecl::new(keys::WINDOW_CLOSED, name(window_closed::QUIET_THEN_WAIT), name(window_closed::WAIT), CompareRule::NotComparable)

@@ -52,7 +52,8 @@ pub mod counted {
 /// Its Setting keys. All five are NORMAL (the brief's ruling (a)): the pack reaches none of the four losses.
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// A person's windows: a List of Maps, read as the union along the places (the most restrictive wins).
+    /// A person's windows: a List of Maps (a set: the core keeps its members in its own order), read as the union
+    /// along the places (the core meets a key whose superset is stricter); the most restrictive member wins.
     pub const WINDOW: Name = Name::new("delivery.window");
     /// What a send that would interrupt inside a window becomes: `quiet_then_wait` (the default) or `wait`.
     pub const WINDOW_CLOSED: Name = Name::new("delivery.window.closed");
@@ -77,6 +78,22 @@ pub mod notes {
     pub const PACED: Name = Name::new("delivery.paced");
 
     pub const ALL: &[Name] = &[HELD_UNTIL, DEGRADED, SUPPRESSED_REPEAT, PACED];
+}
+
+/// The words that say why a member of `delivery.window` does not read (`delivery.judge` names each such member).
+pub mod member_words {
+    use core_pack_api::base::register::Name;
+    /// `from` or `to` is not a minute of the day (0 to 1439).
+    pub const MINUTE_OUT_OF_RANGE: Name = Name::new("delivery.window_member.minute_out_of_range");
+    /// `from` equals `to`: the span holds no minute.
+    pub const EMPTY_SPAN: Name = Name::new("delivery.window_member.empty_span");
+    /// A state that is not one of `busy`, `focus`, `driving`, `asleep`.
+    pub const UNKNOWN_STATE: Name = Name::new("delivery.window_member.unknown_state");
+    /// Any other fault: not a Map, a field of another form, one of `from` and `to` alone, neither a span nor a
+    /// state, a zone's name with no `offset`.
+    pub const UNREADABLE: Name = Name::new("delivery.window_member.unreadable");
+
+    pub const ALL: &[Name] = &[MINUTE_OUT_OF_RANGE, EMPTY_SPAN, UNKNOWN_STATE, UNREADABLE];
 }
 
 /// The words a refusal of this pack can end in.

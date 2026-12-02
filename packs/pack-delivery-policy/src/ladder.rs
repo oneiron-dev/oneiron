@@ -2,20 +2,23 @@
 //! the rule of `claims.rs` (`restricts`, `restriction_at`). Pure: values in, a decision out.
 //!
 //! Kept: with no restricting window the send goes now; else the most restrictive wins (no known end first, then the
-//! latest end, then a stated row over an inferred one, then the key and the reason); an interrupt becomes the quiet
-//! form where one exists and is held to the window's edge where none does; an ambient send is never held; a window
-//! is minutes of the day in the person's zone and may wrap over midnight; with no usable local minute an interrupt is
-//! held and an ambient send goes; a person who picks the moment themselves is not held, and the row is still named
-//! (DELIV-I4). Dropped: the APNs levels (a platform says its quiet form in its own `describe`).
+//! latest end, then a stated row over an inferred one, then the kind of the member as the old predicate, then the
+//! reason); an interrupt becomes the quiet form where one exists and is held to the window's edge where none does; an
+//! ambient send is never held; a window is minutes of the day in the person's zone and may wrap over midnight; a zone
+//! named by a name falls back to the offset the member carries and keeps the nominal end (old
+//! `outbound/window_door.rs`, `DoorClock::sample`; old `window.rs`, `retry_at_after_zoned`); a send a person picked
+//! is judged on the interrupt rung so that its row stays as evidence, and is not held (old `window_door.rs`,
+//! `evaluation_verb_class`). Dropped: the APNs levels (a platform says its quiet form in its own `describe`).
 
-use crate::forms::window_fields as f;
+use crate::forms::{Unread, window_fields as f};
+use crate::member_words as w;
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
-use std::collections::BTreeMap;
 
 /// Minutes in a day.
 pub const MINUTES_PER_DAY: u16 = 1440;
-/// The reason of a hold for want of a local minute (old `MISSING_LOCAL_MINUTE_REASON`).
-pub const NO_LOCAL_MINUTE: &str = "local_minute_unavailable";
+/// The widest offset east or west of UTC a member may carry, in minutes (14 hours).
+const MAX_OFFSET_MINUTES: i64 = 14 * 60;
 /// The most minute edges the walk to a window's end takes (a window is shorter than a day; a fold adds an hour).
 const WALK_LIMIT_MINUTES: u64 = 2 * 1440;
 
@@ -54,19 +57,20 @@ impl Span {
     }
 }
 
-/// A zone: a fixed offset east of UTC in minutes, or a name this build cannot read (no usable local minute).
+/// A zone: a fixed offset east of UTC in minutes, or a name with the offset the member carries for it. This build
+/// walks no named zone's own offsets (DELIV-N3): a name is read at its carried offset, with the nominal end.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Zone {
     Fixed(i32),
-    Unreadable(String),
+    Named { name: String, carried: i32 },
 }
 
 impl Zone {
-    /// `UTC`, `+09:00`, `-05:30`. Another text (an IANA name) is unreadable here: see NOTES.md (`DELIV-N3`).
-    pub fn parse(text: &str) -> Zone {
+    /// `UTC`, `+09:00`, `-05:30`; another text is a name, read at `carried` (none: the zone does not read).
+    pub fn parse(text: &str, carried: Option<i32>) -> Option<Zone> {
         let text = text.trim();
         if text.eq_ignore_ascii_case("utc") || text == "Z" {
-            return Zone::Fixed(0);
+            return Some(Zone::Fixed(0));
         }
         let fixed = (|| {
             let (sign, rest) = match text.as_bytes().first()? {
@@ -81,14 +85,16 @@ impl Zone {
             let (h, m): (i32, i32) = (h.parse().ok()?, m.parse().ok()?);
             (h <= 14 && m < 60).then_some(sign * (h * 60 + m))
         })();
-        fixed.map_or_else(|| Zone::Unreadable(text.to_owned()), Zone::Fixed)
+        match fixed {
+            Some(minutes) => Some(Zone::Fixed(minutes)),
+            None => carried.map(|carried| Zone::Named { name: text.to_owned(), carried }),
+        }
     }
 
-    /// The offset in minutes at `at_s`, when this build can read it.
-    pub fn offset_at(&self, _at_s: u64) -> Option<i32> {
+    /// The offset in minutes at `at_s` (a name: its carried offset, at every moment).
+    pub fn offset_at(&self, _at_s: u64) -> i32 {
         match self {
-            Zone::Fixed(minutes) => Some(*minutes),
-            Zone::Unreadable(_) => None,
+            Zone::Fixed(minutes) | Zone::Named { carried: minutes, .. } => *minutes,
         }
     }
 }
@@ -107,56 +113,68 @@ pub struct Window {
     pub states: Vec<String>,
     pub platform: Option<String>,
     pub stated: bool,
+    /// The member's kind, the old predicate: `channel_window`, `context_window` or `quiet_window`.
+    pub kind: &'static str,
     pub reason: String,
 }
 
 impl Window {
-    /// Reads one member. A member that does not read (a bad span, an unknown state, neither a span nor a state)
-    /// restricts nothing: `None` (old `from_claim_body` refused it).
-    pub fn read(value: &Value) -> Option<Window> {
-        let Value::Map(map) = value else { return None };
-        let int = |key: &str| match map.get(key) {
-            Some(Value::Int(n)) => u16::try_from(*n).ok().map(Some),
-            None => Some(None),
-            _ => None,
+    /// Reads one member, or names why it does not read (old `DeliveryWindowTimeWindow::new` and `from_claim_body`
+    /// refused it at the write; the key's value is not checked when it is set: DELIV-N5).
+    pub fn read(value: &Value) -> Result<Window, Name> {
+        let Value::Map(map) = value else { return Err(w::UNREADABLE) };
+        let minute = |key: &str| match map.get(key) {
+            None => Ok(None),
+            Some(Value::Int(n)) if (0..i64::from(MINUTES_PER_DAY)).contains(n) => Ok(Some(*n as u16)),
+            Some(Value::Int(_)) => Err(w::MINUTE_OUT_OF_RANGE),
+            Some(_) => Err(w::UNREADABLE),
         };
         let text = |key: &str| match map.get(key) {
-            Some(Value::Text(t)) => Some(Some(t.clone())),
-            None => Some(None),
-            _ => None,
+            Some(Value::Text(t)) => Ok(Some(t.clone())),
+            None => Ok(None),
+            _ => Err(w::UNREADABLE),
         };
-        let span = match (int(f::FROM)?, int(f::TO)?) {
-            (Some(from), Some(to)) => Some(Span::new(from, to)?),
+        let span = match (minute(f::FROM)?, minute(f::TO)?) {
+            (Some(from), Some(to)) => Some(Span::new(from, to).ok_or(w::EMPTY_SPAN)?),
             (None, None) => None,
-            _ => return None,
+            _ => return Err(w::UNREADABLE),
         };
         let states = match map.get(f::STATES) {
             None => Vec::new(),
             Some(Value::List(items)) => items
                 .iter()
                 .map(|v| match v {
-                    Value::Text(s) if f::STATE_NAMES.contains(&s.as_str()) => Some(s.clone()),
-                    _ => None,
+                    Value::Text(s) if f::STATE_NAMES.contains(&s.as_str()) => Ok(s.clone()),
+                    Value::Text(_) => Err(w::UNKNOWN_STATE),
+                    _ => Err(w::UNREADABLE),
                 })
-                .collect::<Option<Vec<_>>>()?,
-            _ => return None,
+                .collect::<Result<Vec<_>, _>>()?,
+            _ => return Err(w::UNREADABLE),
         };
         if span.is_none() && states.is_empty() {
-            return None;
+            return Err(w::UNREADABLE);
         }
         let stated = match map.get(f::STATED) {
             None => true,
             Some(Value::Bool(b)) => *b,
-            _ => return None,
+            _ => return Err(w::UNREADABLE),
         };
+        let carried = match map.get(f::OFFSET) {
+            None => None,
+            Some(Value::Int(n)) if n.abs() <= MAX_OFFSET_MINUTES => Some(*n as i32),
+            Some(_) => return Err(w::UNREADABLE),
+        };
+        let zone = Zone::parse(&text(f::ZONE)?.unwrap_or_else(|| "UTC".to_owned()), carried).ok_or(w::UNREADABLE)?;
         let platform = text(f::PLATFORM)?.map(|p| normalize_platform(&p));
-        let reason = text(f::REASON)?.unwrap_or_else(|| default_reason(span.is_some(), !states.is_empty(), platform.is_some()).to_owned());
-        Some(Window { span, zone: Zone::parse(&text(f::ZONE)?.unwrap_or_else(|| "UTC".to_owned())), states, platform, stated, reason })
+        let kind = default_reason(span.is_some(), !states.is_empty(), platform.is_some());
+        let reason = text(f::REASON)?.unwrap_or_else(|| kind.to_owned());
+        Ok(Window { span, zone, states, platform, stated, kind, reason })
     }
 
-    /// The old `restriction_at`: whether this member holds this send now, and to which end.
+    /// The old `restriction_at`: whether this member holds this send now, and to which end. A send a person picked
+    /// is judged as an interrupt (its row stays as evidence; rung 1 of [`resolve`] lets it go).
     fn restriction(&self, send: &Send) -> Option<Restriction> {
-        if !send.interrupts {
+        if !send.interrupts && !send.picked_by_sender {
             return None;
         }
         if let Some(platform) = &self.platform
@@ -169,28 +187,23 @@ impl Window {
         }
         let end = match self.span {
             None => None,
-            Some(span) => {
-                let offset = self.zone.offset_at(send.now_s);
-                let Some(offset) = offset else {
-                    // No usable local minute: an interrupt is held, with no known end.
-                    return Some(Restriction { end: None, stated: self.stated, reason: NO_LOCAL_MINUTE.to_owned() });
-                };
-                Some(end_of(span, &self.zone, send.now_s, local_minute(send.now_s, offset))?)
-            }
+            Some(span) => Some(end_of(span, &self.zone, send.now_s, local_minute(send.now_s, self.zone.offset_at(send.now_s)))?),
         };
-        Some(Restriction { end, stated: self.stated, reason: self.reason.clone() })
+        Some(Restriction { end, stated: self.stated, kind: self.kind, reason: self.reason.clone() })
     }
 }
 
 /// The old `retry_at_after_zoned`: the first UTC minute edge after `now_s` that is outside the span under the zone's
 /// offset at that edge (a fold can leave a window before its nominal end; a gap can skip it). The nominal end when
-/// the walk finds none.
+/// the walk finds none, and for a name, whose own offsets this build does not walk.
 fn end_of(span: Span, zone: &Zone, now_s: u64, minute: u16) -> Option<u64> {
     let nominal = span.nominal_end(now_s, minute)?;
+    if matches!(zone, Zone::Named { .. }) {
+        return Some(nominal);
+    }
     let mut at = (now_s / 60).checked_add(1).and_then(|m| m.checked_mul(60))?;
     for _ in 0..WALK_LIMIT_MINUTES {
-        let Some(offset) = zone.offset_at(at) else { return Some(nominal) };
-        if !span.contains(local_minute(at, offset)) {
+        if !span.contains(local_minute(at, zone.offset_at(at))) {
             return Some(at);
         }
         at = at.checked_add(60)?;
@@ -229,12 +242,14 @@ pub struct Send {
 struct Restriction {
     end: Option<u64>,
     stated: bool,
+    kind: &'static str,
     reason: String,
 }
 
-/// The old rank: no known end first, then the latest end, then a stated row, then the reason.
-fn rank(r: &Restriction) -> (bool, u64, u8, &str) {
-    (r.end.is_none(), r.end.unwrap_or(0), if r.stated { 2 } else { 1 }, r.reason.as_str())
+/// The old rank (`restriction_rank`): no known end first, then the latest end, then a stated row, then the kind (the
+/// old predicate, whose names sort as these do), then the reason.
+fn rank(r: &Restriction) -> (bool, u64, u8, &str, &str) {
+    (r.end.is_none(), r.end.unwrap_or(0), if r.stated { 2 } else { 1 }, r.kind, r.reason.as_str())
 }
 
 /// What the ladder decides.
@@ -266,17 +281,21 @@ pub fn resolve(send: &Send, windows: &[Window]) -> Resolution {
     Resolution { observed, effective, matched: !restrictions.is_empty() }
 }
 
-/// The members of `delivery.window` as handed (a `Value::List`); a member that does not read is left out.
-pub fn windows_of(value: Option<&Value>) -> Vec<Window> {
-    match value {
-        Some(Value::List(items)) => items.iter().filter_map(Window::read).collect(),
-        _ => Vec::new(),
+/// The members of `delivery.window` as handed (a `Value::List`): those that read, and each that does not, by its
+/// position and the word that says why (it restricts nothing, and the answer names it).
+pub fn members_of(value: Option<&Value>) -> (Vec<Window>, Vec<Unread>) {
+    let (mut windows, mut unread) = (Vec::new(), Vec::new());
+    let items = match value {
+        Some(Value::List(items)) => items.as_slice(),
+        _ => &[],
+    };
+    for (position, item) in items.iter().enumerate() {
+        match Window::read(item) {
+            Ok(window) => windows.push(window),
+            Err(word) => unread.push(Unread { position: position as u32, word }),
+        }
     }
-}
-
-/// A member's `Value::Map`, for tests and for packs that bring a value.
-pub fn window_value(fields: &[(&str, Value)]) -> Value {
-    Value::Map(fields.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect::<BTreeMap<_, _>>())
+    (windows, unread)
 }
 
 /// The old door's `most_restrictive_delivery_window_decision` (`outbound/window_door.rs`): a decision carried from

@@ -20,15 +20,17 @@ pub struct JudgeArgs {
     pub receiver: Id,
     /// The platform pack's name (`mail` for mail).
     pub platform: Name,
-    /// The address that would send (the identity's address at the platform); empty when none is named.
+    /// The address that would send (the identity's address at the platform); empty when none is named. NOT READ YET:
+    /// the pace rows and the repeat key read it once the hook's half is built.
     pub from: String,
-    /// The word of the send at the platform (`message`, `connect`, ...).
+    /// The word of the send at the platform (`message`, `connect`, ...). NOT READ YET, as `from`.
     pub word: String,
     /// True when the send would interrupt (a buzz, a ring); false for an ambient send.
     pub interrupts: bool,
     /// True when the platform carries a quiet form of this word.
     pub quiet_form: bool,
-    /// True when the sender picks the moment themselves (DELIV-I4: not held by a window).
+    /// True when the sender picks the moment themselves (DELIV-I4): judged as an interrupt, so that the row that
+    /// would hold it is named, and not held.
     pub picked_by_sender: bool,
 }
 
@@ -41,13 +43,16 @@ pub enum JudgeEnd {
     Degraded,
     /// It waits for the window's edge (`delivery.held_until`).
     HeldUntil,
-    /// It repeats the same thing inside the cooldown and is dropped (`delivery.suppressed_repeat`).
+    /// It repeats the same thing inside the cooldown and is dropped (`delivery.suppressed_repeat`). NOT ANSWERED YET:
+    /// `delivery.judge` reads no earlier delivery (the hook's half).
     SuppressedRepeat,
-    /// It is over a pace row and waits for the next period (`delivery.paced`); the sender may send it anyway.
+    /// It is over a pace row and waits for the next period (`delivery.paced`); the sender may send it anyway. NOT
+    /// ANSWERED YET, as `SuppressedRepeat`.
     Paced,
 }
 
 /// How long a send about another person would wait, as a band: the asker learns no time of that person's window.
+/// NOT ANSWERED YET: another person's window is not readable (G182); `delivery.judge` refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum WaitBand {
     WithinAnHour,
@@ -61,22 +66,35 @@ pub enum WaitBand {
 /// `delivery.judge`'s answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Judged {
-    /// Asked about oneself (or by the Owner): the end, the key of the row that caused it, the moment it ends.
-    Own { end: JudgeEnd, key: Option<Name>, until: Option<Moment> },
-    /// Asked about another person: the end and the key, the wait as a band only.
+    /// Asked about oneself: the end, the key of the row that caused it, the moment it ends, and every member of the
+    /// key's list that did not read (it restricts nothing).
+    Own { end: JudgeEnd, key: Option<Name>, until: Option<Moment>, unread: Vec<Unread> },
+    /// Asked about another person: the end and the key, the wait as a band only. NOT ANSWERED YET (G182).
     Banded { end: JudgeEnd, key: Option<Name>, band: Option<WaitBand> },
+}
+
+/// A member of `delivery.window` that does not read: its position in the list as the core hands it (first = 0; the
+/// core keeps the members as a set, in its own order) and the word that says why (`delivery.window_member.*`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unread {
+    pub position: u32,
+    pub word: Name,
 }
 
 /// The field names of one member of `delivery.window` (a `Value::Map`).
 /// `from`, `to`: Int, minutes of the day 0 to 1439 in the person's zone, `from != to`; `to < from` wraps over midnight.
 /// Both absent: the member holds while one of its states is active, with no known end.
-/// `zone`: Text, an IANA zone name (`Asia/Tokyo`), a fixed offset (`+09:00`, `-05:30`) or `UTC`; absent: `UTC`. `states`: List of Text, any of
+/// `zone`: Text, a fixed offset (`+09:00`, `-05:30`) or `UTC`, read as it is; absent: `UTC`. Another text is a zone's name
+/// (`Asia/Tokyo`): its own offsets are not walked yet (DELIV-N3); it is read at `offset`, with the window's nominal end,
+/// and without `offset` the member does not read. `offset`: Int, minutes east of UTC, -840 to 840, the zone's offset
+/// when the member was written; read only for a name. `states`: List of Text, any of
 /// `busy`, `focus`, `driving`, `asleep`; empty: by the clock alone. `platform`: Text, optional: the member holds
 /// only sends on that platform. `stated`: Bool, default true; false: an inferred row. `reason`: Text, optional.
 pub mod window_fields {
     pub const FROM: &str = "from";
     pub const TO: &str = "to";
     pub const ZONE: &str = "zone";
+    pub const OFFSET: &str = "offset";
     pub const STATES: &str = "states";
     pub const PLATFORM: &str = "platform";
     pub const STATED: &str = "stated";
