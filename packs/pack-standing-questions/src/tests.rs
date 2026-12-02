@@ -58,6 +58,12 @@ fn the_declaration_is_true_and_its_pin_is_stable() {
     assert!(d.requests.shapes.is_empty() && d.ports_offered.is_empty() && d.ports_filled.is_empty(), "no outside request and no port");
     assert!(d.words.error_words.contains(&words::NOT_A_UNIT) && d.words.receipt_words.contains(&words::NOT_EVALUATED));
     assert!(d.words.receipt_words.iter().all(|w| w.as_str() != "standq.decision_not_served"), "a unit not evaluated ends in the sentence's own word");
+    // The brief's rows: `standq.ask` and `standq.refresh` lose "money leaving, only through the nested typed
+    // decision". A verb that declares that loss names how its amount is quoted and which line pays (`MoneyOut`), and
+    // that is the nested decision's form (need G9). Until it lands the two declare no loss: this line fails then.
+    for verb in [verbs::ASK, verbs::REFRESH] {
+        assert!(d.verbs.iter().find(|v| v.name == verb).is_some_and(|v| v.losses.is_empty()), "{verb}: no loss until G9 gives the decision's quote");
+    }
 }
 
 #[test]
