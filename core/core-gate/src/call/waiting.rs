@@ -47,7 +47,8 @@ pub struct WaitingAct {
     /// answered (the packs' needs SUM-HELD-UNKEPT and MR-6): the request left, perhaps paid, and no repeat finds
     /// its answer. Written ONCE, here, by the commit that ends the inner act; handed to this act's next run; gone
     /// with the commit that ends this wait (the row leaves, or is written again without it). The limits: kept for
-    /// one hand-over and no longer; never on the inner act's own row; never for a repeat of either call. The
+    /// one hand-over and no longer; never on the inner act's own row; never for a repeat of either call. The log's
+    /// carrier of the row leaves too, at the tick that runs this act again (a compaction after the hand-over). The
     /// last field, written only when there is one: a row written before it reads as before.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "handed_if_written")]
     pub handed: Option<Handed>,
@@ -59,7 +60,46 @@ pub struct WaitingAct {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handed {
     pub answer: Vec<u8>,
+    /// The rows the answer was made from: those the inner act read ITSELF (its own view's, and those of the acts
+    /// inside it) beside the rows its caller's body had read, each at the version served.
     pub read: Vec<(RowKey, Id)>,
+    /// What the inner act's view proved of the sources of the rows it read, as the values of Scope's `Shown` (the
+    /// row, its place, when it was written, its band); `None`: unproved. The act that is handed the answer binds
+    /// its audience over them, as when the inner act runs inside its own run.
+    pub sources: Option<Vec<(Id, Place, core_rows::scope::Moment, u8)>>,
+    /// The inner act, or an act inside it, read large bytes: the act that is handed the answer keeps none.
+    pub read_bytes: bool,
+}
+
+impl Handed {
+    /// The hand-over of the answer of an inner act that ends now. A row an act inside it read is taken at the
+    /// version that stands now; the version its own view served, and the one its caller's body was served, stand
+    /// over that.
+    pub(super) fn of(answer: Vec<u8>, origin: &crate::types::Origin, now: &dyn View, served: &[crate::types::ServedRow], inside: &[RowKey], sources: &core_scope::reader::Sources, read_bytes: bool) -> Handed {
+        let mut read: std::collections::BTreeMap<RowKey, Id> = inside.iter().filter_map(|key| Some((key.clone(), now.get(key)?.version()))).collect();
+        read.extend(served.iter().map(|row| (row.key.clone(), row.version)));
+        if let crate::types::Origin::Nested { read: above, .. } = origin {
+            read.extend(above.iter().cloned());
+        }
+        let sources = match sources {
+            core_scope::reader::Sources::Proved(all) => Some(all.iter().map(|source| (source.shown.row, source.shown.place, source.shown.written, source.shown.level)).collect()),
+            core_scope::reader::Sources::Unproved => None,
+        };
+        Handed { answer, read: read.into_iter().collect(), sources, read_bytes }
+    }
+
+    /// False when a row the answer was made from was erased, or redacted since it was served: the answer is then
+    /// handed to no body (`super::held::read_stands`).
+    pub(super) fn stands(&self, view: &dyn View) -> bool {
+        self.read.iter().all(|(row, revision)| super::held::read_stands(view, row, revision))
+    }
+
+    /// What the act that is handed the answer records of it, exactly as for an inner act of its own run.
+    pub(super) fn inner_read(&self) -> super::InnerRead {
+        use core_scope::reader::Sources;
+        let shown = |all: &Vec<(Id, Place, core_rows::scope::Moment, u8)>| Sources::unaddressed(all.iter().map(|&(row, place, written, level)| core_scope::audience::Shown { row, place, written, level }));
+        super::InnerRead { served: self.read.iter().map(|(key, _)| key.clone()).collect(), sources: self.sources.as_ref().map_or(Sources::Unproved, shown), read_bytes: self.read_bytes }
+    }
 }
 
 /// The reader of the last field of a waiting row: an answer where one was written, else none (a row's form is
@@ -76,7 +116,7 @@ pub(crate) struct Waited {
     pub(super) inner: HeldId,
     pub(super) inner_dropped: Option<Name>,
     /// The inner act's answer that is not kept, handed to this run alone ([`WaitingAct::handed`]).
-    pub(super) handed: Option<Vec<u8>>,
+    pub(super) handed: Option<Handed>,
 }
 
 impl Waited {

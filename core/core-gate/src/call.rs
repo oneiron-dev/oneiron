@@ -379,6 +379,9 @@ impl Flight {
     /// The rows that leave with the commit that ends this act: the row that kept it waiting. And a wait two deep
     /// (the packs' need MR-5): when a further act waits on THIS one, the same commit owes that act's next run, and
     /// an end that is no "applied" writes its word (`refused`) on that act's row (`waiting::inner_decided`).
+    /// The limit of a wait two deep: nothing is handed over here. An answer its verb keeps nowhere is handed once by
+    /// an inner act that was itself RESUMED from its ask (`waiting::Handed`); a top act that waits on a middle act
+    /// which itself waited is told `DoneNotAtHand` when the middle act's verb keeps no answer.
     fn ends_the_wait(&self, view: &dyn View, refused: Option<&Name>) -> Batch {
         match &self.waited {
             Some(waited) => waiting::inner_decided(view, &judge::held_of(self.call), refused, None, waited.ends()),
@@ -1504,14 +1507,9 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
             }
         }
         // The packs' needs SUM-HELD-UNKEPT and MR-6: an answer its verb says is not kept is handed ONCE to the act
-        // that waits on this one, on that act's row, with the rows this act's request may have been made from.
-        let handed = judged.verb.answer_not_kept.then(|| waiting::Handed {
-            answer: output.clone(),
-            read: match &f.origin {
-                Origin::Nested { read, .. } => read.clone(),
-                _ => Vec::new(),
-            },
-        });
+        // that waits on this one, on that act's row, with the rows this act read and the rows its request may have been
+        // made from.
+        let handed = judged.verb.answer_not_kept.then(|| waiting::Handed::of(output.clone(), &f.origin, &read.snapshot, &out.served, &out.read_inside, &out.sources, out.read_bytes));
         batch = waiting::inner_decided(&read.snapshot, &held.id, None, handed, batch.expect(key.clone(), Expected::Version(*version)).delete(key));
     }
     // LN-3, GA-7: a paid act whose effect lands inside the Store is confirmed by this very commit,
@@ -1829,6 +1827,11 @@ pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, time
         let why = (r.word == crate::effect::words::ENVELOPE_CHANGED).then_some(r);
         return (drop_waiting(gate, inner, row, version, clear, why, times), asked);
     }
+    // An answer handed to this act that was made from a row which was erased, or redacted since it was served, is
+    // handed to no body: the act ends here, and the answer leaves with its row.
+    if row.handed.as_ref().is_some_and(|handed| !handed.stands(&read.snapshot)) {
+        return (drop_waiting(gate, inner, row, version, clear, Some(nested::bound_row_changed()), times), asked);
+    }
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
         return (unstored(r), asked);
     }
@@ -1844,7 +1847,7 @@ pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, time
         resumed: None,
         hold: None,
         clear,
-        waited: Some(waiting::Waited { key: waiting_key(&inner), version, inner, inner_dropped: row.inner_dropped, handed: row.handed.map(|handed| handed.answer) }),
+        waited: Some(waiting::Waited { key: waiting_key(&inner), version, inner, inner_dropped: row.inner_dropped, handed: row.handed }),
         notes: Vec::new(),
         from_outer: FromOuter::default(),
         heard: None,
@@ -1869,7 +1872,7 @@ pub(crate) fn drop_acts_of_rows_gone(gate: &mut Gate, times: Times) -> Result<Ve
     let waiting: Vec<HeldId> = all_waiting.iter().filter(|(act, _)| !act.origin.rows_stand(&view)).map(|(act, _)| act.inner).collect();
     // An act that waits with an answer handed to it (its inner act ran): when that answer was made from a row which
     // is erased or redacted since, the act is not run again with it; it is dropped, and the answer leaves with its row.
-    let handed_from_rows_gone: Vec<(WaitingAct, Id)> = all_waiting.into_iter().filter(|(act, _)| !waiting.contains(&act.inner) && act.handed.as_ref().is_some_and(|handed| !handed.read.iter().all(|(row, revision)| held::read_stands(&view, row, revision)))).collect();
+    let handed_from_rows_gone: Vec<(WaitingAct, Id)> = all_waiting.into_iter().filter(|(act, _)| !waiting.contains(&act.inner) && act.handed.as_ref().is_some_and(|handed| !handed.stands(&view))).collect();
     drop(view);
     let mut refused = None;
     let mut receipts = Vec::new();

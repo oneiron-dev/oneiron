@@ -61,6 +61,7 @@ const WHOSE: Name = Name::new("board.whose");
 /// The request an entry answers by saying whether the act is its own pack's.
 const WHOSE_ACT: &str = "whose act is this";
 
+mod handed_read;
 mod own_act;
 
 /// What a body says of its act, by the contract's one function.
@@ -693,7 +694,7 @@ fn a_waiting_row_written_before_the_handed_answer_reads_as_before() {
     let before = postcard::to_allocvec(&(&plain.call, &plain.verb, &plain.input, &plain.place, &plain.at, &plain.actor, &plain.for_whom, &plain.origin, &plain.request, &plain.inner, &plain.inner_dropped)).expect("the row as it was written before the field");
     assert_eq!(postcard::to_allocvec(&plain).expect("encodes"), before, "with no answer the row's bytes are the ones written before");
     assert_eq!(postcard::from_bytes::<WaitingAct>(&before).expect("reads"), plain);
-    let carrying = WaitingAct { handed: Some(Handed { answer: b"the answer".to_vec(), read: vec![(RowKey::new(NOTE, b"a note".to_vec()), id(b"its version"))] }), ..plain };
+    let carrying = WaitingAct { handed: Some(Handed { answer: b"the answer".to_vec(), read: vec![(RowKey::new(NOTE, b"a note".to_vec()), id(b"its version"))], sources: Some(vec![(id(b"a source"), home(), core_rows::scope::Moment(7), 1)]), read_bytes: false }), ..plain };
     assert_eq!(postcard::from_bytes::<WaitingAct>(&postcard::to_allocvec(&carrying).expect("encodes")).expect("reads"), carrying);
 }
 
