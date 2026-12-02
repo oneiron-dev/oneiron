@@ -97,8 +97,11 @@ fn under_the_card_ceiling(changes: &[Stored], more: &CardChange) -> Result<(), R
     }
 }
 
+/// A card is ended by its emitter alone: an archive row of anyone else (written before this rule, or by another
+/// machine's build) ends nothing, as a part of anyone else takes no slot.
 fn archived(changes: &[Stored]) -> bool {
-    changes.iter().any(|stored| stored.change == CardChange::Archive)
+    let emitter = emitter(changes);
+    changes.iter().any(|stored| stored.change == CardChange::Archive && Some(stored.who) == emitter)
 }
 
 /// The state the rows that stand give: an archive wins, then a response, then a whole card. Whether the card is
@@ -120,6 +123,10 @@ fn phase_of(changes: &[Stored], whole: bool) -> CardPhase {
 fn emitter(changes: &[Stored]) -> Option<Id> {
     let is_start = |segment: &str| matches!(serde_json::from_str(segment), Ok(GeneratedUiSegment::CardStart(_)));
     changes.iter().find(|stored| matches!(&stored.change, CardChange::Part { segment, .. } if is_start(segment))).map(|stored| stored.who)
+}
+
+fn not_the_emitter(why: &str) -> Refusal {
+    Refusal::new(words::NOT_THE_EMITTER, why)
 }
 
 /// The stream of a card's stored parts, in their order. A part by anyone but the card's emitter is left out: no
@@ -203,7 +210,7 @@ impl LensBody {
         // A card's parts are its emitter's alone: a part by another holder of the verb is refused before a row is
         // written, so nobody else takes a slot of a card that is being made, or replaces a card that is whole.
         if emitter(&changes).is_some_and(|emitter| emitter != writer(cx, core).writer.id) {
-            return Err(Refusal::new(words::NOT_THE_EMITTER, "a part of a card is taken only from the writer of the card's first card_start"));
+            return Err(not_the_emitter("a part of a card is taken only from the writer of the card's first card_start"));
         }
         // One act writes one part: a second part under the same act would replace the row the first one wrote.
         let key = self.card_row_key(cx, core, &args.turn, &card, false);
@@ -258,6 +265,11 @@ impl LensBody {
         let changes = self.card_changes(cx, view, &args.turn, &args.card);
         if changes.is_empty() {
             return Err(no_such("card"));
+        }
+        // An archive is for good (no verb opens a card again), so it is the emitter's alone: another holder of
+        // the verb is refused before a row is written. An Owner ends another writer's card by erasing its turn.
+        if emitter(&changes) != Some(writer(cx, core).writer.id) {
+            return Err(not_the_emitter("a card is archived only by the writer of its first card_start"));
         }
         self.card_change(cx, view, core, &args.turn, &args.card, changes, false, CardChange::Archive)
     }
@@ -323,7 +335,7 @@ fn drawn(changes: &[Stored]) -> Result<Drawn, Refusal> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CARD_CEILING_BYTES, CARD_CEILING_ROWS, CardChange, Drawn, Stored, drawn, in_order, phase_of, under_the_card_ceiling};
+    use super::{CARD_CEILING_BYTES, CARD_CEILING_ROWS, CardChange, Drawn, Stored, archived, drawn, in_order, phase_of, under_the_card_ceiling};
     use crate::forms::CardPhase;
     use core_pack_api::base::fingerprint::Id;
     use proptest::prelude::*;
@@ -385,10 +397,32 @@ mod tests {
         assert!(matches!(drawn(&theirs), Ok(Drawn::Whole(_))));
     }
 
+    fn start_line() -> String {
+        match parts_and_a_stray().0.remove(0) {
+            CardChange::Part { segment, .. } => segment,
+            _ => unreachable!("a card's first line is a part"),
+        }
+    }
+
+    #[test]
+    fn a_stored_archive_by_another_writer_than_the_cards_emitter_ends_nothing_and_the_emitters_ends_the_card() {
+        // Rows of two machines met: beside the emitter's whole card stands an archive by another holder of the verb.
+        let mut rows = stored(parts_and_a_stray().0);
+        let archive = |who: &[u8], at: u8| Stored { change: CardChange::Archive, who: person(who), read: u32::from(at), when: 0, key: vec![9, at] };
+        rows.push(archive(b"ben", 2));
+        assert!(!archived(&rows) && matches!(drawn(&rows), Ok(Drawn::Whole(_))));
+        assert_eq!(phase_of(&rows, true), CardPhase::Active);
+        rows.push(archive(b"ann", 3));
+        assert_eq!((archived(&rows), phase_of(&rows, true)), (true, CardPhase::Archived));
+        // Rows with no start have no emitter: nobody's archive ends them.
+        assert!(!archived(&stored([CardChange::Archive])));
+    }
+
     fn change() -> impl Strategy<Value = CardChange> {
         let id = Id::of(crate::PURPOSE_REF, &[b"a receipt"]);
         prop_oneof![
-            any::<bool>().prop_map(|last| CardChange::Part { segment: String::new(), last }),
+            // A part is the card's start: the rows' one writer is its emitter, so an archive among them counts.
+            any::<bool>().prop_map(|last| CardChange::Part { segment: start_line(), last }),
             Just(CardChange::Patch { patch: String::new() }),
             Just(CardChange::Response { receipt: id, saw: id }),
             Just(CardChange::Archive),
@@ -423,7 +457,8 @@ mod tests {
         assert_eq!(phase_of(&stored([part(false), part(true)]), false), CardPhase::Generating);
         assert_eq!(phase_of(&stored([part(false), part(false)]), true), CardPhase::Active);
         assert_eq!(phase_of(&stored([part(true), CardChange::Response { receipt: id, saw: id }]), true), CardPhase::Responded);
-        assert_eq!(phase_of(&stored([CardChange::Archive, part(true), CardChange::Response { receipt: id, saw: id }]), true), CardPhase::Archived);
+        let start = CardChange::Part { segment: start_line(), last: false };
+        assert_eq!(phase_of(&stored([CardChange::Archive, start, CardChange::Response { receipt: id, saw: id }]), true), CardPhase::Archived);
     }
 
     #[test]

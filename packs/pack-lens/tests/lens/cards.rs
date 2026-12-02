@@ -153,6 +153,46 @@ fn an_element_of_an_unused_id_by_another_holder_of_the_verb_takes_no_slot_and_th
 }
 
 #[test]
+fn an_archive_by_another_holder_of_the_verb_is_refused_and_the_card_still_takes_a_part_a_patch_and_a_response_and_its_emitters_archive_ends_it() {
+    let mut vault = vault();
+    let turn = note(&mut vault, None, home(), "how fast shall we walk?");
+    let lines = planner_lines();
+    let archive = CardArgs { turn: turn.clone(), card: CARD.into() };
+    // Ben holds the pack's verbs in the turn's room (a Member, by the preset) and is shown the turn.
+    let ben = vault.let_in("Ben", Some(home()));
+    // The Owner's card is being made. Ben's archive of it is refused and writes no row: the card still takes a part.
+    emit(&mut vault, &turn, &lines[..2]);
+    assert_eq!(refused(card_write_by(&mut vault, &ben.key, verbs::CARD_ARCHIVE, &archive)).word, pack_lens::words::NOT_THE_EMITTER);
+    let states = emit(&mut vault, &turn, &lines[2..]);
+    assert_eq!(states.last().map(|state| (state.phase, state.rows as usize)), Some((CardPhase::Active, lines.len())), "the refused archive wrote no row");
+    // Whole, it is still not his to end: it takes a patch, and a response to the tree its reader saw.
+    assert_eq!(refused(card_write_by(&mut vault, &ben.key, verbs::CARD_ARCHIVE, &archive)).word, pack_lens::words::NOT_THE_EMITTER);
+    let patch = CardPatchArgs { turn: turn.clone(), card: CARD.into(), patch: serde_json::json!([{ "op": "replace", "path": "/$state/pace", "value": { "type": "token", "value": "brisk" } }]).to_string() };
+    let patched: CardState = decode(&done(card_write(&mut vault, verbs::CARD_PATCH, &patch), &verbs::CARD_PATCH).0);
+    assert_eq!((patched.phase, patched.rows as usize), (CardPhase::Active, lines.len() + 1));
+    let drawn = read(&mut vault, &turn, String::new());
+    let receipt = core_pack_api::base::fingerprint::Id::of(pack_lens::PURPOSE_REF, &[b"the act of a verb call"]);
+    let respond = CardRespondArgs { turn: turn.clone(), card: CARD.into(), receipt, saw: drawn.fingerprint.expect("a whole card has its fingerprint") };
+    let responded: CardState = decode(&done(card_write_by(&mut vault, &ben.key, verbs::CARD_RESPOND, &respond), &verbs::CARD_RESPOND).0);
+    assert_eq!((responded.phase, responded.rows as usize), (CardPhase::Responded, lines.len() + 2));
+    // The emitter's archive ends it: one row more, and no response after it.
+    let archived: CardState = decode(&done(card_write(&mut vault, verbs::CARD_ARCHIVE, &archive), &verbs::CARD_ARCHIVE).0);
+    assert_eq!((archived.phase, archived.rows as usize), (CardPhase::Archived, lines.len() + 3));
+    assert_eq!(refused(card_write_by(&mut vault, &ben.key, verbs::CARD_RESPOND, &respond)).word, pack_lens::words::NO_SUCH);
+    assert_eq!(read(&mut vault, &turn, String::new()).phase, CardPhase::Archived);
+
+    // The rule names the EMITTER, not a role: a card Ben emits into a turn of his own is not the Owner's to archive.
+    let his_turn = note(&mut vault, Some(ben.key.clone()), home(), "and what did Ben see?");
+    let his = CardArgs { turn: his_turn.clone(), card: CARD.into() };
+    for (index, line) in lines.iter().enumerate() {
+        done(card_write_by(&mut vault, &ben.key, verbs::CARD_EMIT, &CardEmitArgs { turn: his_turn.clone(), segment: line.clone(), last: index + 1 == lines.len() }), &verbs::CARD_EMIT);
+    }
+    assert_eq!(refused(card_write(&mut vault, verbs::CARD_ARCHIVE, &his)).word, pack_lens::words::NOT_THE_EMITTER);
+    let ended: CardState = decode(&done(card_write_by(&mut vault, &ben.key, verbs::CARD_ARCHIVE, &his), &verbs::CARD_ARCHIVE).0);
+    assert_eq!((ended.phase, ended.rows as usize), (CardPhase::Archived, lines.len() + 1));
+}
+
+#[test]
 fn a_response_on_a_made_up_receipt_does_not_shut_out_a_later_response() {
     let mut vault = vault();
     let turn = note(&mut vault, None, home(), "what happened this week?");
