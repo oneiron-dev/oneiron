@@ -3,6 +3,7 @@
 //! An enum's variants are numbered in the order written, from 0.
 
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
@@ -166,6 +167,15 @@ pub struct OptIn {
 pub struct OptInStated {
     pub event: Id,
     pub claim: Id,
+}
+
+/// The bytes of one `meetings.reconcile` work: the event, the place of the heard row about it, and the heard status
+/// claims about it (the hearing's own reconciliation of it, handed on).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reconcile {
+    pub event: Id,
+    pub place: Place,
+    pub cancels: Vec<RowKey>,
 }
 
 /// The answer of `meetings.watch` and of the entry that hears: whether it is a meeting and the two due moments

@@ -85,6 +85,7 @@ impl CompiledBody for MeetingsBody {
             n if n == &job::BRIEF_DELIVER => self.deliver(cx, view, input, core),
             n if n == &job::OUTCOME_ASK => self.ask(cx, view, input, core),
             n if n == &job::HEARD => self.heard(cx, view, input, core),
+            n if n == &job::RECONCILE => self.reconcile(cx, view, input, core),
             other => Err(no_such_entry(other)),
         }
     }
@@ -123,12 +124,31 @@ fn owner_in_person(cx: &ActContext, core: &dyn CoreCalls) -> Result<(), Refusal>
     Ok(())
 }
 
+/// What `calendar.read` answered of an event: the event; calendar's own refusal (its word is `calendar.`'s: not
+/// there, not shown at that place), which CONFIRMS there is nothing to watch; or no answer (the core refused the
+/// call, e.g. calendar is switched off; the inner act waits; its answer is not at hand or does not read), which
+/// confirms nothing and is tried again.
+pub(crate) enum EventRead {
+    Seen(Box<EventSeen>),
+    Absent,
+    NoAnswer,
+}
+
 /// The event as `calendar.read` gives it to this act, at `place` when the act names one (the heard row's, the
-/// watch row's); not shown, not there and refused are one answer.
-fn read_event(core: &dyn CoreCalls, event: Id, place: Option<Place>) -> Result<EventSeen, Refusal> {
+/// watch row's).
+fn read_event_as(core: &dyn CoreCalls, event: Id, place: Option<Place>) -> EventRead {
     match core.call_verb(&calendar::READ, &ActInput { place, args: encode(&EventRef { event }), ..ActInput::default() }.encode()) {
-        InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| unreadable("the answer of calendar.read")),
-        InnerCall::Refused(_) | InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => Err(no_such_event()),
+        InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_or(EventRead::NoAnswer, |seen| EventRead::Seen(Box::new(seen))),
+        InnerCall::Refused(refusal) if refusal.word.as_str().starts_with("calendar.") => EventRead::Absent,
+        InnerCall::Refused(_) | InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => EventRead::NoAnswer,
+    }
+}
+
+/// The event for a verb's caller: anything but the event is one refusal, no such event.
+fn read_event(core: &dyn CoreCalls, event: Id, place: Option<Place>) -> Result<EventSeen, Refusal> {
+    match read_event_as(core, event, place) {
+        EventRead::Seen(seen) => Ok(*seen),
+        EventRead::Absent | EventRead::NoAnswer => Err(no_such_event()),
     }
 }
 

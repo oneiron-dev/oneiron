@@ -82,6 +82,9 @@ pub mod jobs {
     pub const OUTCOME_ASK: Name = Name::new("meetings.outcome.ask");
     /// The entry that hears `calendar`'s changes that can make or unmake a meeting.
     pub const HEARD: Name = Name::new("meetings.heard");
+    /// A kind of work, taken again: one event's reconciliation the hearing could not finish because `calendar.read`
+    /// gave no answer; it is tried again until calendar answers.
+    pub const RECONCILE: Name = Name::new("meetings.reconcile");
 }
 
 /// What the pack reads and calls of `calendar` (its published NAMES at commit b849ac08).
@@ -168,7 +171,10 @@ pub mod words {
     /// An answer for an event that is no meeting, or is cancelled; or an answer that is not held, no show or
     /// unknown (a cancel is the evidence's path).
     pub const NOT_ANSWERABLE: Name = Name::new("meetings.not_answerable");
-    pub const ALL: &[Name] = &[NO_EVIDENCE, INPUT_UNREADABLE, NO_SUCH_EVENT, NO_SUCH_ENTRY, NOT_A_PERSON, NOT_THE_OWNER, JOB_ONLY, NOT_EVIDENCE, EVIDENCE_NOT_LANDED, NOT_ANSWERABLE];
+    /// `calendar.read` gave no answer (the core refused the call, the inner act waits, its answer is not at hand or
+    /// does not read): nothing is confirmed, and the work of a reconciliation is tried again on this word.
+    pub const CALENDAR_NO_ANSWER: Name = Name::new("meetings.calendar_no_answer");
+    pub const ALL: &[Name] = &[NO_EVIDENCE, INPUT_UNREADABLE, NO_SUCH_EVENT, NO_SUCH_ENTRY, NOT_A_PERSON, NOT_THE_OWNER, JOB_ONLY, NOT_EVIDENCE, EVIDENCE_NOT_LANDED, NOT_ANSWERABLE, CALENDAR_NO_ANSWER];
 }
 
 /// The compiled body a host adds beside [`declaration`].

@@ -511,3 +511,52 @@ fn a_question_armed_before_the_grace_was_raised_fires_at_the_new_moment_not_the_
     receipts.extend(vault.ticks(2));
     assert_eq!(fired(&receipts, &jobs::OUTCOME_ASK, &receipts::ASKED), 1, "asked at the end plus the grace in force");
 }
+
+/// The Owner switches `calendar` (the test pack in its place) off or on, with the core's verb at the vault's log.
+fn switch_calendar(vault: &mut Vault, verb: core_pack_api::base::register::Name) {
+    done(vault.owner_answer(verb.clone(), &calendar_stand_in::PACK, core_vault::log::log_place()), &verb);
+}
+
+/// HIGH 6 of the second reading: a read of `calendar` that gave no answer is no "no meeting". The event is moved
+/// while calendar is switched off when the hearing runs: the hearing refuses nothing (its stretch goes on) and hands
+/// the event to `meetings.reconcile`, refused `meetings.calendar_no_answer` and tried again by the core after calendar
+/// is switched on. NOT PASSED (MEET-N7) for "the timer follows the move then": a work's act may name no place outside
+/// the one it was judged at, so its read at the heard row's place is refused by the core and the watch stays.
+#[test]
+fn a_move_heard_while_calendar_gives_no_answer_is_handed_to_work_tried_again() {
+    let mut vault = vault();
+    let event = meeting(&mut vault, "uid-unanswered", 3 * HOUR, &["ada@example.com"]);
+    let old_start = watch_of(&mut vault, event).expect("watched").start_ms;
+    assert_eq!(put_event(&mut vault, "uid-unanswered", 5 * HOUR, &["ada@example.com"]), event, "one UID is one event");
+    switch_calendar(&mut vault, core_pack::verbs::SWITCH_OFF);
+    let (receipts, refusals) = vault.ticks_and_refusals(3);
+    assert!(receipts.iter().any(|r| r.verb == jobs::HEARD && r.end == ReceiptEnd::Applied), "the hearing ends applied");
+    let no_answer = |refusals: &[core_pack_api::base::register::Refusal]| refusals.iter().filter(|r| r.word == words::CALENDAR_NO_ANSWER).count();
+    assert!(no_answer(&refusals) >= 1, "the event is handed to the work, which says no answer: {refusals:?}");
+    assert!(refusals.iter().all(|r| r.word == words::CALENDAR_NO_ANSWER || r.word.as_str() == "store.feed_gap"), "nothing else is refused: {refusals:?}");
+    assert_eq!(watch_of(&mut vault, event).expect("watched").start_ms, old_start, "no answer confirms nothing: the watch stands");
+    switch_calendar(&mut vault, core_pack::verbs::SWITCH_ON);
+    // Past the core's first back-off of refused work (one minute), then ticks.
+    vault.machine.later(2 * MINUTE * 1_000);
+    let (_, later) = vault.ticks_and_refusals(3);
+    assert!(no_answer(&later) >= 1, "the core tries the work again: {later:?}");
+}
+
+/// HIGH 6 of the second reading, the firings: the question's firing whose read of calendar gives no answer is not
+/// used up; it arms itself again and asks once calendar answers.
+#[test]
+fn a_question_whose_read_of_calendar_gives_no_answer_is_asked_once_calendar_answers() {
+    let mut vault = vault();
+    let event = meeting(&mut vault, "uid-unanswered-ask", MINUTE, &["ada@example.com"]);
+    let end_ms = watch_of(&mut vault, event).expect("watched").end_ms;
+    switch_calendar(&mut vault, core_pack::verbs::SWITCH_OFF);
+    let mut receipts = vault.tick_after(end_ms + 30 * MINUTE * 1_000 - vault.now() + 1_000).receipts;
+    receipts.extend(vault.ticks(2));
+    assert_eq!(fired(&receipts, &jobs::OUTCOME_ASK, &receipts::ASKED), 0, "no answer of calendar: nothing is asked");
+    let watch = watch_of(&mut vault, event).expect("watched");
+    assert!(!watch.settled && watch.asks == 0, "and nothing is used up: {watch:?}");
+    switch_calendar(&mut vault, core_pack::verbs::SWITCH_ON);
+    receipts.extend(vault.tick_after(2 * MINUTE * 1_000).receipts);
+    receipts.extend(vault.ticks(2));
+    assert_eq!(fired(&receipts, &jobs::OUTCOME_ASK, &receipts::ASKED), 1, "asked once calendar answers");
+}
