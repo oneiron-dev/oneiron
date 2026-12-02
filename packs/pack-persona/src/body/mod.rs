@@ -74,7 +74,7 @@ fn standing_values(live: &[&Read]) -> Vec<ExpressionLive> {
 impl PersonaBody {
     /// `persona.standing.compile`: the block of `args.agent` at the place of the call, for that agent alone (old
     /// `standing.rs` lines 346 to 347). A pair with no name set, or no room kept for it, gives no block. Else the
-    /// live claims the reader is shown, in the order of their keys (the core's claim holds no salience to rank by),
+    /// live claims the reader is shown, in `standing::rank`'s order (the core's claim holds no salience to rank by),
     /// whole claims cut from the end to the room: the reserve, or the session's room when that is smaller. A reserve
     /// larger than a session is cut and refuses no turn (design choice 6).
     fn standing_block(&self, claims: &Claims, args: StandingCompileArgs) -> Result<Answer, Refusal> {
@@ -88,8 +88,8 @@ impl PersonaBody {
         if !standing::names_a_block(name) || room == 0 {
             return read(&StandingBlock::default());
         }
-        let mut ranked: Vec<(RowKey, String)> = claims.live_about(&kinds::STANDING, &args.agent).into_iter().map(|r| (r.key, format!("{}: {}", r.claim.predicate, r.claim.value))).collect();
-        ranked.sort();
+        let live = claims.live_about(&kinds::STANDING, &args.agent).into_iter();
+        let ranked = standing::rank(live.map(|r| standing::Ranked { persons_own: r.claim.writer.class == WriterClass::Human, believed_from: r.claim.believed.from, line: format!("{}: {}", r.claim.predicate, r.claim.value), key: r.key }).collect());
         let (text, used, cut) = standing::compile(&ranked, room);
         read(&StandingBlock { name: name.to_string(), text, claims: used, cut, tokens: room })
     }

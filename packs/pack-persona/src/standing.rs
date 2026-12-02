@@ -2,11 +2,13 @@
 //!
 //! PORT of `crates/oneiron/src/persona_snapshot/standing.rs`: a name of 1 to 128 bytes that is not blank (lines 90
 //! to 93); a block is the live claims, one line `predicate: words` each, joined by a line break (lines 395 to 420);
-//! whole claims are cut from the end of the ranking until the text fits (lines 412 to 425). Lines 346 to 350 held two
+//! whole claims are cut from the end of the ranking until the text fits (lines 412 to 425); the ranking (line 402) is
+//! [`rank`]. Lines 346 to 350 held two
 //! rules: a reader who is not the block's own agent is refused (carried, in the body's compile), and a reserve that
 //! does not fit the session is refused (not carried, by design choice 6 of the pack's brief: it is cut to what fits
 //! and refuses no turn).
 
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 
 /// The most bytes of a block's name (old `check_config`).
@@ -31,6 +33,26 @@ pub fn tokens(text: &str) -> u32 {
     let ascii = text.bytes().filter(u8::is_ascii).count();
     let outside = text.chars().count() - ascii;
     u32::try_from(outside + ascii.div_ceil(4)).unwrap_or(u32::MAX)
+}
+
+/// One live claim of a block as it is ranked.
+pub struct Ranked {
+    /// Written by a person (an Owner's set); false: a model's proposal that a person accepted.
+    pub persons_own: bool,
+    pub believed_from: Option<Moment>,
+    pub key: RowKey,
+    /// `predicate: words`.
+    pub line: String,
+}
+
+/// The order a block is compiled and cut in: the most salient first, so the cut from the end drops the least salient.
+/// Old `standing.rs` line 402 ranked by the claim's `salience` (a number its writer set), then its id; the core's
+/// claim holds no salience.
+// CHOICE[persona-standing-order] (lead 2's ruling): a person's own statement before an accepted proposal, then the
+// newer `believed.from`, then the key.
+pub fn rank(mut claims: Vec<Ranked>) -> Vec<(RowKey, String)> {
+    claims.sort_by(|a, b| b.persons_own.cmp(&a.persons_own).then_with(|| b.believed_from.cmp(&a.believed_from)).then_with(|| a.key.cmp(&b.key)));
+    claims.into_iter().map(|c| (c.key, c.line)).collect()
 }
 
 /// The block compiled from ranked claims (`key`, `predicate: words`): whole claims are cut from the end until the

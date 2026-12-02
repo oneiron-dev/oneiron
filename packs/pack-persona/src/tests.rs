@@ -121,6 +121,26 @@ proptest! {
     }
 }
 
+/// The block's cut never drops a person's own statement while a model's accepted proposal stays, whatever their keys
+/// and moments (old `standing.rs` line 402: the least salient goes first).
+#[test]
+fn a_cut_never_drops_an_owners_stated_value_while_an_accepted_proposal_of_an_agent_stays() {
+    let line = |words: &str| format!("persona.standing.holds: {words}");
+    let claims = || {
+        vec![
+            standing::Ranked { persons_own: false, believed_from: Some(Moment(900)), key: key(1), line: line("keeps the harbour log") },
+            standing::Ranked { persons_own: true, believed_from: Some(Moment(100)), key: key(9), line: line("answers in short lines") },
+        ]
+    };
+    let ranked = standing::rank(claims());
+    let one = standing::tokens(&ranked[1].1).max(standing::tokens(&ranked[0].1));
+    let (text, used, cut) = standing::compile(&ranked, one);
+    assert_eq!((used, cut), (vec![key(9)], 1), "the Owner's statement stays and the accepted proposal is cut: {text}");
+    let mut reversed = claims();
+    reversed.reverse();
+    assert_eq!(standing::rank(reversed), ranked, "the order is the claims', not their order in the view");
+}
+
 #[test]
 fn every_value_of_the_family_is_read_back_as_written() {
     let values = [
