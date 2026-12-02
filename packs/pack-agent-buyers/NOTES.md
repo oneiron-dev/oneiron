@@ -1,8 +1,8 @@
 # pack-agent-buyers: notes of the first build and of its mend run
 
-- Lines of Rust: 66 of code (`src/lib.rs`, `src/declaration.rs`, unchanged by the mend run), 382 of tests (290
+- Lines of Rust: 66 of code (`src/lib.rs`, `src/declaration.rs`, unchanged by the mend run), 387 of tests (290
   before the mend run); the old code it stands for: 0 lines (none was found).
-- `cargo check -p pack-agent-buyers` after a one-line edit: 0.16, 0.16 and 0.18 s; its tests, build and run: 2.2 to 2.7 s
+- `cargo check -p pack-agent-buyers` after a one-line edit: 0.12, 0.19 and 0.12 s; its tests, build and run: 1.3 s (mend run; the first build: 0.16 to 0.18 s and 2.2 to 2.7 s)
   (`tools/crate_seconds.sh`, three runs on the builders' machine, shared with other builders).
 - Gate: 2 sentences passed, 4 not passed (G14; G14 and `artifacts`; `artifacts` and G14; AB-G1); the table
   below. Before the mend run it read 3 passed: sentence 4 was proved on a note, and the sentence speaks of an
