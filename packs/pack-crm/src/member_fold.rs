@@ -46,12 +46,13 @@ pub struct MemberChannel {
     pub sender_ref: Id,
 }
 
-/// Where a membership a saved query made came from.
+/// Where a membership a saved query made came from: the query and the epoch of its `savedquery.change` (an opaque
+/// id, one for each entry; never ordered or counted). The old form's evidence hash and numbered epoch are gone with
+/// saved-query's published change form. // NAMES[saved-query]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberDerivation {
     pub source_query: Id,
-    pub evidence_hash: [u8; 32],
-    pub epoch: u64,
+    pub epoch: Id,
 }
 
 /// The value of a `crm.member` claim.
@@ -260,8 +261,8 @@ mod tests {
         MemberChannel { channel: name.into(), basis_evidence: id(200), sender_ref: id(sender) }
     }
 
-    fn derivation(query: u8, epoch: u64) -> MemberDerivation {
-        MemberDerivation { source_query: id(query), evidence_hash: [query; 32], epoch }
+    fn derivation(query: u8, epoch: u8) -> MemberDerivation {
+        MemberDerivation { source_query: id(query), epoch: id(epoch.wrapping_add(128)) }
     }
 
     fn value(state: MemberState, channels: Vec<MemberChannel>, derivation: Option<MemberDerivation>) -> MemberValue {

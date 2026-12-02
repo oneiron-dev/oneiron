@@ -106,9 +106,9 @@ pub enum StepRefusal {
 impl StepRefusal {
     pub fn reason(self) -> &'static str {
         match self {
-            StepRefusal::NameBlank => "campaign program name must not be blank",
-            StepRefusal::NameControl => "campaign program name must not contain control characters",
-            StepRefusal::NameOverCeiling => "campaign program name is over the ceiling of 65536 bytes",
+            StepRefusal::NameBlank => "a campaign or program name must not be blank",
+            StepRefusal::NameControl => "a campaign or program name must not contain control characters",
+            StepRefusal::NameOverCeiling => "a campaign or program name is over the ceiling of 65536 bytes",
             StepRefusal::StepsOverCeiling => "campaign program holds over the ceiling of 65536 steps",
             StepRefusal::StepRefTwice => "campaign program step_refs must be unique",
             StepRefusal::EntryStepNotInProgram => "the audience's entry step is not a step of this program",
@@ -120,8 +120,8 @@ impl StepRefusal {
             StepRefusal::SubjectMissingOnEmail => "a step's email outbound requires a subject",
             StepRefusal::SubjectOffEmail => "only a step's email outbound carries a subject",
             StepRefusal::EditsClosed => "a campaign's programs are read-only after archive",
-            StepRefusal::VersionNotCurrent => "campaign program definition version is not current",
-            StepRefusal::VersionOverflow => "campaign program definition version overflows",
+            StepRefusal::VersionNotCurrent => "the campaign or program definition version is not current",
+            StepRefusal::VersionOverflow => "the campaign or program definition version overflows",
         }
     }
 }
@@ -133,15 +133,7 @@ fn has_control(text: &str) -> bool {
 /// The rules of a draft that need no stored row, in the old order: the name, unique step refs with each step's
 /// own rules, then an entry step that is one of the draft's own steps.
 pub fn check_program_draft(draft: &ProgramDraft, bounds: StepBounds) -> Result<(), StepRefusal> {
-    if draft.name.len() > NAME_CEILING_BYTES {
-        return Err(StepRefusal::NameOverCeiling);
-    }
-    if draft.name.trim().is_empty() {
-        return Err(StepRefusal::NameBlank);
-    }
-    if has_control(&draft.name) {
-        return Err(StepRefusal::NameControl);
-    }
+    check_name(&draft.name)?;
     if draft.steps.len() > PROGRAM_STEPS_CEILING {
         return Err(StepRefusal::StepsOverCeiling);
     }
@@ -156,6 +148,21 @@ pub fn check_program_draft(draft: &ProgramDraft, bounds: StepBounds) -> Result<(
         Some(entry) if !seen.contains(&entry) => Err(StepRefusal::EntryStepNotInProgram),
         _ => Ok(()),
     }
+}
+
+/// A campaign's or a program's name: not blank, no control character (old `surface/campaign.rs` lines 476-487 hold
+/// the same rule for a campaign).
+pub fn check_name(name: &str) -> Result<(), StepRefusal> {
+    if name.len() > NAME_CEILING_BYTES {
+        return Err(StepRefusal::NameOverCeiling);
+    }
+    if name.trim().is_empty() {
+        return Err(StepRefusal::NameBlank);
+    }
+    if has_control(name) {
+        return Err(StepRefusal::NameControl);
+    }
+    Ok(())
 }
 
 /// One step's rules: its channel (bounded, no control character, already normalized), its arm, then its outward
@@ -233,13 +240,13 @@ pub fn audience_taken_by(other_program: Id, other_campaign: Id, program: Id, cam
     other_program != program && other_campaign == campaign
 }
 
-/// A write names the version it read; any other is refused as a concurrent write.
-pub fn require_program_version(stored: u64, expected: u64) -> Result<(), StepRefusal> {
+/// A write of a campaign or a program names the version it read; any other is refused as a concurrent write.
+pub fn require_current_version(stored: u64, expected: u64) -> Result<(), StepRefusal> {
     if stored == expected { Ok(()) } else { Err(StepRefusal::VersionNotCurrent) }
 }
 
-/// The version after an accepted write.
-pub fn next_program_version(current: u64) -> Result<u64, StepRefusal> {
+/// The version of a campaign or a program after an accepted write.
+pub fn next_version(current: u64) -> Result<u64, StepRefusal> {
     current.checked_add(1).ok_or(StepRefusal::VersionOverflow)
 }
 
@@ -320,8 +327,8 @@ mod tests {
         assert!(audience_taken_by(id(2), id(7), id(1), id(7)));
         assert!(!audience_taken_by(id(1), id(7), id(1), id(7)));
         assert!(!audience_taken_by(id(2), id(8), id(1), id(7)));
-        assert_eq!(next_program_version(u64::MAX), Err(StepRefusal::VersionOverflow));
-        assert_eq!(require_program_version(3, 2), Err(StepRefusal::VersionNotCurrent));
+        assert_eq!(next_version(u64::MAX), Err(StepRefusal::VersionOverflow));
+        assert_eq!(require_current_version(3, 2), Err(StepRefusal::VersionNotCurrent));
     }
 
     proptest! {

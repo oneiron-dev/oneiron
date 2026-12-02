@@ -38,6 +38,21 @@ pub enum StageEvidenceClass {
     RecurringCommitment,
 }
 
+impl StageEvidenceClass {
+    /// The stored word, as serde writes it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            StageEvidenceClass::MeaningfulReply => "meaningful_reply",
+            StageEvidenceClass::CalendarEvent => "calendar_event",
+            StageEvidenceClass::CalendarEventOutcome => "calendar_event_outcome",
+            StageEvidenceClass::DocumentArtifactAndSendReceipt => "document_artifact_and_send_receipt",
+            StageEvidenceClass::CounterpartyLedger => "counterparty_ledger",
+            StageEvidenceClass::TaskListProgress => "task_list_progress",
+            StageEvidenceClass::RecurringCommitment => "recurring_commitment",
+        }
+    }
+}
+
 /// Whether earned evidence writes the stage or proposes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
