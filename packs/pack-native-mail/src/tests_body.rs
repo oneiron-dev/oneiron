@@ -33,11 +33,13 @@ struct Scripted {
     second_domain: bool,
     /// The login's key opens the session but it is no member of the management account the session names.
     member: bool,
+    /// The server clamps every query page to this many ids and names the effective `limit` (MED 5).
+    page_at_most: Option<usize>,
     sent: RefCell<Vec<(Name, RequestFrame)>>,
 }
 
 fn scripted(account: Option<&str>) -> Scripted {
-    Scripted { account: account.map(str::to_string), account_id: "a1", second_domain: false, member: true, sent: RefCell::default() }
+    Scripted { account: account.map(str::to_string), account_id: "a1", second_domain: false, member: true, page_at_most: None, sent: RefCell::default() }
 }
 
 fn reply(method: &str, result: Json) -> FarAnswer {
@@ -69,8 +71,14 @@ impl Scripted {
         if !self.member || asked["methodCalls"][0][1]["accountId"] != MANAGER {
             return reply("error", json!({ "type": "forbidden" }));
         }
+        // A page clamped below the asked limit names its effective `limit` (by the second reader's citation of release
+        // 0.16.0 `crates/jmap/src/api/query.rs` 33-65, not read by this run).
+        let page = |ids: Vec<&str>| match self.page_at_most {
+            Some(most) => json!({ "ids": ids.into_iter().take(most).collect::<Vec<_>>(), "limit": most }),
+            None => json!({ "ids": ids }),
+        };
         match method.as_str() {
-            "x:Domain/query" => reply(&method, json!({ "ids": if self.second_domain { json!(["d1", "d2"]) } else { json!(["d1"]) } })),
+            "x:Domain/query" => reply(&method, page(if self.second_domain { vec!["d1", "d2"] } else { vec!["d1"] })),
             "x:Domain/get" => {
                 let mut list = vec![json!({ "id": "d1", "name": "example.test", "isEnabled": true, "catchAllAddress": null, "memberTenantId": null })];
                 if self.second_domain {
@@ -124,8 +132,17 @@ fn call<T: serde::Serialize>(core: &Scripted, entry: Name, request: &T) -> Resul
 
 /// The entry called with `nativemail.server` naming `server`.
 fn call_at<T: serde::Serialize>(server: &str, core: &Scripted, entry: Name, request: &T) -> Result<core_pack_api::Answer, Refusal> {
+    call_set(server, core, entry, request, &[])
+}
+
+/// The entry answered with more keys set beside `nativemail.server`.
+fn run_with<T: serde::Serialize, A: serde::de::DeserializeOwned>(core: &Scripted, entry: Name, request: &T, more: &[(Name, &str)]) -> A {
+    postcard::from_bytes(&call_set(SERVER, core, entry, request, more).expect("the entry answers").output).expect("the port's form")
+}
+
+fn call_set<T: serde::Serialize>(server: &str, core: &Scripted, entry: Name, request: &T, more: &[(Name, &str)]) -> Result<core_pack_api::Answer, Refusal> {
     let owner = Holder { kind: HolderKind::Person, id: id("owner") };
-    let settings: SettingsInForce = [(keys::SERVER, Value::Text(server.into()))].into_iter().collect();
+    let settings: SettingsInForce = [(keys::SERVER, Value::Text(server.into()))].into_iter().chain(more.iter().map(|(k, v)| (k.clone(), Value::Text(v.to_string())))).collect();
     let place = Place::whole_world(id("home"));
     let cx = ActContext { actor: owner, for_whom: owner, place, settings, at: Moment(1), act: id("act"), scope: ScopeValue::nothing(owner.id, Moment(1)) };
     let input = ActInput { args: postcard::to_allocvec(request).unwrap(), ..ActInput::default() };
@@ -260,6 +277,22 @@ fn a_server_with_two_eligible_domains_makes_nothing() {
     let answered: Provisioned = run(&core, entries::PROVISION, &provision(&derived()));
     assert_eq!(answered, Provisioned::Failed { reason: "domain_unfit".into() });
     assert!(core.sent.borrow().iter().all(|(op, _)| *op == server_port::READ), "nothing is made");
+}
+
+/// MED 5 of the third reading: a server that clamps its query page to one id while it holds two eligible domains
+/// answers a page that may be cut short: no domain is taken and nothing is made; with `nativemail.domain` bound and
+/// a whole page the bound domain is taken beside another eligible one.
+#[test]
+fn a_server_that_clamps_its_query_page_makes_nothing() {
+    let clamped = Scripted { second_domain: true, page_at_most: Some(1), ..scripted(None) };
+    let answered: Provisioned = run(&clamped, entries::PROVISION, &provision(&derived()));
+    assert_eq!(answered, Provisioned::Failed { reason: "domain_unfit".into() });
+    assert!(clamped.sent.borrow().iter().all(|(op, _)| *op == server_port::READ), "nothing is made");
+    let bound = Scripted { second_domain: true, ..scripted(None) };
+    let made: Provisioned = run_with(&bound, entries::PROVISION, &provision(&derived()), &[(keys::DOMAIN, "example.test")]);
+    assert!(matches!(made, Provisioned::Unknown { .. }), "{made:?}");
+    let other: Provisioned = run_with(&scripted(None), entries::PROVISION, &provision(&derived()), &[(keys::DOMAIN, "other.example.test")]);
+    assert_eq!(other, Provisioned::Failed { reason: "domain_unfit".into() }, "the asked domain is not the bound one");
 }
 
 /// Old `stalwart.rs` (`mailbox`, `provision`): a mailbox outside the configured instance is refused. A reference of

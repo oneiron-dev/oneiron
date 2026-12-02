@@ -17,6 +17,14 @@ pub const KEY: &str = "stand-in-token-0001";
 const USING: [&str; 4] = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", "urn:ietf:params:jmap:submission", "urn:stalwart:jmap"];
 /// The signed-in login's own account, which holds the management capability: not `0`.
 const MANAGER: &str = "c7";
+/// A state of the session and of every answer: hex, as the server writes a state (by the second reader's citation of
+/// release 0.16.0 `crates/jmap-proto/src/response/mod.rs` 164-166, not read by this run).
+const STATE: &str = "1f";
+/// The most ids this stand-in answers in one query page: a query asking more is clamped and the answer names the
+/// effective `limit` (by the second reader's citation of release 0.16.0 `crates/jmap/src/api/query.rs` 33-68, not read
+/// by this run). Every read is stopped at the Gate today (G19), so no gate test reaches the clamp; the scripted core
+/// of the unit tests witnesses a clamped page (`a_server_that_clamps_its_query_page_makes_nothing`).
+const QUERY_AT_MOST: usize = 8;
 
 /// The accounts made: (id, name, domain id).
 #[derive(Default)]
@@ -45,7 +53,7 @@ pub fn start(accounts: Arc<Mutex<Accounts>>) -> Service {
         let primary: serde_json::Map<String, Value> = USING[1..].iter().map(|c| (c.to_string(), json!(MANAGER))).collect();
         let session = json!({"capabilities": caps, "accounts": {MANAGER: account}, "primaryAccounts": primary, "username": "stand-in-admin", "apiUrl": format!("https://{HOST}/jmap/"),
             "downloadUrl": format!("https://{HOST}/jmap/download/{{accountId}}/{{blobId}}/{{name}}?accept={{type}}"), "uploadUrl": format!("https://{HOST}/jmap/upload/{{accountId}}/"),
-            "eventSourceUrl": format!("https://{HOST}/jmap/eventsource/?types={{types}}&closeafter={{closeafter}}&ping={{ping}}"), "state": "s0"});
+            "eventSourceUrl": format!("https://{HOST}/jmap/eventsource/?types={{types}}&closeafter={{closeafter}}&ping={{ping}}"), "state": STATE});
         Answer::new(200, session.to_string())
     };
     let api = move |seen: &Seen| {
@@ -59,7 +67,7 @@ pub fn start(accounts: Arc<Mutex<Accounts>>) -> Service {
         }
         let call = &asked["methodCalls"][0];
         let (method, args, tag) = (call[0].as_str().unwrap_or(""), &call[1], call[2].clone());
-        let error = |kind: &str| Answer::new(200, json!({"methodResponses": [["error", {"type": kind}, tag]], "sessionState": "s0"}).to_string());
+        let error = |kind: &str| Answer::new(200, json!({"methodResponses": [["error", {"type": kind}, tag]], "sessionState": STATE}).to_string());
         // A registry call on an account the login is no member of: `forbidden` (by the second reader's citation of
         // release 0.16.0 `crates/jmap/src/api/auth.rs` 31-39, not read by this run).
         if args["accountId"] != MANAGER {
@@ -67,10 +75,15 @@ pub fn start(accounts: Arc<Mutex<Accounts>>) -> Service {
         }
         let mut held = accounts.lock().unwrap();
         // Upstream `crates/jmap/src/registry/query.rs` 252-261, 303-317: the query state is the initial state `n`
-        // (`crates/jmap-proto/src/types/state.rs` 127-129); `limit` is honoured.
+        // (`crates/jmap-proto/src/types/state.rs` 127-129). The asked `limit` is honoured up to `QUERY_AT_MOST`; a
+        // clamped page names its effective `limit`. No `canCalculateChanges` is invented (MED 17 of the third reading).
         let query = |ids: Vec<String>| {
-            let limit = args["limit"].as_u64().map_or(ids.len(), |l| l as usize);
-            json!({"accountId": MANAGER, "queryState": "n", "canCalculateChanges": false, "position": 0, "ids": ids.into_iter().take(limit).collect::<Vec<_>>()})
+            let asked = args["limit"].as_u64().map_or(QUERY_AT_MOST, |l| l as usize);
+            let mut page = json!({"accountId": MANAGER, "queryState": "n", "position": 0, "ids": ids.into_iter().take(asked.min(QUERY_AT_MOST)).collect::<Vec<_>>()});
+            if asked > QUERY_AT_MOST {
+                page["limit"] = json!(QUERY_AT_MOST);
+            }
+            page
         };
         // Upstream `crates/jmap/src/registry/get.rs` 74-87: no state is given; the asked properties are projected.
         let get = |found: Vec<Value>| {
@@ -79,6 +92,11 @@ pub fn start(accounts: Arc<Mutex<Accounts>>) -> Service {
         };
         let domain = json!({"id": "d1", "name": DOMAIN, "isEnabled": true, "catchAllAddress": null, "memberTenantId": null});
         let asked_ids = |id: &str| args["ids"].as_array().into_iter().flatten().any(|a| a == id);
+        // LOW of the third reading: a get with no `ids` reads the whole registry at the server; the pack always names
+        // its ids, so a get without them is a fixture failure here, not a simulated empty lookup.
+        if method.ends_with("/get") && !args["ids"].is_array() {
+            return Answer::new(500, "not a route of this stand-in: the pack names the ids of every get");
+        }
         let result = match method {
             "x:Domain/query" if args["filter"]["name"].as_str().is_some_and(|name| name != DOMAIN) => query(Vec::new()),
             "x:Domain/query" => query(vec!["d1".into()]),
@@ -86,24 +104,32 @@ pub fn start(accounts: Arc<Mutex<Accounts>>) -> Service {
             "x:Account/query" => query(held.0.iter().filter(|(_, n, d)| args["filter"]["name"] == n.as_str() && args["filter"]["domainId"] == d.as_str()).map(|(id, ..)| id.clone()).collect()),
             "x:Account/get" => get(held.0.iter().filter(|(id, ..)| asked_ids(id)).map(|(id, n, d)| json!({"id": id, "name": n, "domainId": d, "@type": "User", "memberTenantId": null})).collect()),
             "x:Account/set" if args.get("create").is_some() && args.get("update").is_none() && args.get("destroy").is_none() => {
-                let made = &args["create"]["mailbox"];
+                // The one creation of the make, under the creation id the pack made from the request's key.
+                let Some((creation, made)) = args["create"].as_object().and_then(|c| c.iter().next()) else { return error("invalidArguments") };
                 let (name, domain_id) = (made["name"].as_str().unwrap_or(""), made["domainId"].as_str().unwrap_or(""));
-                // Upstream `crates/jmap/src/registry/set.rs` 872-879: the name and the domain are one unique key;
-                // a conflict is `primaryKeyViolation`. The states of the set are not read by the pack: left out.
-                if made["@type"] != "User" || domain_id != "d1" || name.is_empty() {
-                    json!({"accountId": MANAGER, "notCreated": {"mailbox": {"type": "invalidProperties", "properties": ["@type", "domainId", "name"]}}})
-                } else if held.0.iter().any(|(_, n, d)| n == name && d == domain_id) {
-                    json!({"accountId": MANAGER, "notCreated": {"mailbox": {"type": "primaryKeyViolation"}}})
+                // By the second reader's citation of upstream `crates/jmap/src/registry/set.rs` 294-309, 618-650 and
+                // 869-879 (not read by this run, and no answer of the release was captured): each invalid property is
+                // named on its own; the name and the domain are one unique key, and a conflict is
+                // `primaryKeyViolation` naming the standing object and the key's properties.
+                let invalid = |property: &str| json!({"accountId": MANAGER, "notCreated": {creation: {"type": "invalidProperties", "properties": [property]}}});
+                if made["@type"] != "User" {
+                    invalid("@type")
+                } else if domain_id != "d1" {
+                    invalid("domainId")
+                } else if name.is_empty() {
+                    invalid("name")
+                } else if let Some((standing, ..)) = held.0.iter().find(|(_, n, d)| n == name && d == domain_id) {
+                    json!({"accountId": MANAGER, "notCreated": {creation: {"type": "primaryKeyViolation", "objectId": standing, "properties": ["name", "domainId"]}}})
                 } else {
                     let id = format!("a{}", held.0.len() + 1);
                     held.0.push((id.clone(), name.to_string(), domain_id.to_string()));
-                    json!({"accountId": MANAGER, "created": {"mailbox": {"id": id}}})
+                    json!({"accountId": MANAGER, "created": {creation: {"id": id}}})
                 }
             }
             "x:Account/set" => return Answer::new(500, "not a route of this stand-in: the pack sends no update and no destroy"),
             _ => return error("unknownMethod"),
         };
-        Answer::new(200, json!({"methodResponses": [[method, result, tag]], "sessionState": "s0"}).to_string())
+        Answer::new(200, json!({"methodResponses": [[method, result, tag]], "sessionState": STATE}).to_string())
     };
     let api_slashed = api.clone();
     // Upstream `crates/http/src/request.rs` 67-85: the interface is routed with and without the final slash.
