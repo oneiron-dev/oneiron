@@ -637,3 +637,76 @@ fn a_report_with_a_label_of_another_form_is_refused_whole_and_no_row_changes() {
     assert_eq!((boxes(&mut vault), downs(&mut vault)), (before, 0), "no row of a box changed and nothing was sent");
     assert!(!pack_gpu_jobs::forms::is_key_label(&box_id.to_hex()[..40]) && pack_gpu_jobs::forms::is_key_label(&pack_gpu_jobs::forms::key_label(box_id)));
 }
+
+/// A box that is up at its provider under the name `resource` and whose order closed with no attempt: it may be let
+/// go, and the placing loop's next pass sends the request.
+fn a_box_that_is_up_and_may_be_let_go(resource: &str) -> (Vault, Id) {
+    let (mut vault, line, order) = vault_with(true);
+    name_the_account(&mut vault, line);
+    let rented: BoxOutcome = decode(&done(rent(&mut vault, order, line), &verbs::BOX_RENT).0);
+    the_provider_shows(&mut vault, rented.box_id, RentState::Up { resource: resource.into(), rate: RATE, machine: None });
+    for _ in 0..2 {
+        vault.tick_after(31_000);
+    }
+    assert_eq!(boxes(&mut vault).iter().map(|row| (row.state, row.resource.clone())).collect::<Vec<_>>(), vec![(BoxState::Up, Some(resource.to_string()))]);
+    let closed: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &pack_gpu_jobs::forms::CancelArgs { order, why: words::STOPPED, key: None }, home());
+    assert_eq!(closed.state, pack_gpu_jobs::forms::OrderState::Cancelled);
+    (vault, rented.box_id)
+}
+
+fn the_provider_shows(vault: &mut Vault, box_id: Id, state: RentState) {
+    done(vault.owner_answer(rent_filler::BECOMES, &rent_filler::Becomes { key: box_id, state }, home()), &rent_filler::BECOMES);
+}
+
+/// The requests the provider counted, and each box's state with the requests its row counts.
+fn let_go_so_far(vault: &mut Vault) -> (u32, Vec<(BoxState, u32)>) {
+    (downs(vault), boxes(vault).iter().map(|row| (row.state, row.downs)).collect())
+}
+
+/// A request to take a box down that its provider refused, or whose delete failed there later, left the box "letting
+/// go" for good: it was only looked up from then on, and a look-up that showed it up changed nothing. It billed to
+/// its end, and its kept disk after it.
+#[test]
+fn a_box_whose_delete_the_provider_refused_and_still_shows_up_is_asked_to_go_again_after_the_wait_and_not_before_and_gone_settles_it() {
+    let (mut vault, _) = a_box_that_is_up_and_may_be_let_go(rent_filler::DELETE_REFUSED_ONCE);
+    set(&mut vault, keys::RENT_DOWN_AGAIN_AFTER_MS, Value::Int(100_000));
+    vault.tick_after(31_000);
+    assert_eq!(let_go_so_far(&mut vault), (1, vec![(BoxState::LettingGo, 1)]), "the provider refused the delete: the box is letting go, and the request is counted on its row");
+    // The provider still shows the box up. Three passes inside the wait of the Setting ask nothing again.
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    assert_eq!(let_go_so_far(&mut vault), (1, vec![(BoxState::LettingGo, 1)]), "inside the wait no second request goes out");
+    // The pass after the wait asks again; the provider takes the box down, and that settles it.
+    vault.tick_after(31_000);
+    assert_eq!(let_go_so_far(&mut vault), (2, vec![(BoxState::Gone, 2)]), "a second request went out after the wait, and gone settles the box");
+}
+
+#[test]
+fn a_look_up_that_says_the_last_delete_failed_and_a_persons_own_let_go_each_ask_a_box_that_is_letting_go_again_at_once() {
+    let (mut vault, box_id) = a_box_that_is_up_and_may_be_let_go(rent_filler::DELETE_DOES_NOT_TAKE);
+    vault.tick_after(31_000);
+    assert_eq!(let_go_so_far(&mut vault), (1, vec![(BoxState::LettingGo, 1)]), "the provider took the request and still shows the box");
+    // The provider says, with the port's word, that its last delete failed: the next pass asks again, inside the wait.
+    the_provider_shows(&mut vault, box_id, RentState::Refused { word: words::RENT_DELETE_FAILED });
+    vault.tick_after(31_000);
+    assert_eq!(let_go_so_far(&mut vault), (2, vec![(BoxState::LettingGo, 2)]), "a failed delete is asked again at once");
+    // The provider shows the box up again. A person's own let-go does not wait either.
+    the_provider_shows(&mut vault, box_id, RentState::Up { resource: rent_filler::DELETE_DOES_NOT_TAKE.into(), rate: RATE, machine: None });
+    let let_go = vault.owner_answer(verbs::BOX_LET_GO, &BoxRef { box_id }, home());
+    vault.done_or_confirmed(let_go, &verbs::BOX_LET_GO);
+    assert_eq!(let_go_so_far(&mut vault), (3, vec![(BoxState::LettingGo, 3)]), "a person's let-go sends one request at once, counted like the loop's");
+}
+
+/// The twin of the refused delete: a box that is letting go and that its provider stopped by itself, its disk kept,
+/// was written lost at the next look-up, and its delete was never asked again: the kept disk billed on.
+#[test]
+fn a_box_that_is_letting_go_and_that_its_provider_stopped_with_its_disk_kept_is_not_written_lost_and_is_asked_to_go_again_after_the_wait() {
+    let (mut vault, box_id) = a_box_that_is_up_and_may_be_let_go(rent_filler::DELETE_REFUSED_ONCE);
+    vault.tick_after(31_000);
+    the_provider_shows(&mut vault, box_id, RentState::TakenAway);
+    vault.tick_after(31_000);
+    assert_eq!(let_go_so_far(&mut vault), (1, vec![(BoxState::LettingGo, 1)]), "the delete is still owed: the box is not written lost, and inside the wait nothing is asked");
+    vault.tick_after(pack_gpu_jobs::declaration::defaults::RENT_DOWN_AGAIN_AFTER_MS as u64);
+    assert_eq!(let_go_so_far(&mut vault), (2, vec![(BoxState::Gone, 2)]), "after the wait the delete is asked again, and gone settles the box");
+}
