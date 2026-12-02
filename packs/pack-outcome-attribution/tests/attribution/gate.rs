@@ -45,6 +45,29 @@ fn the_doers_own_run_is_refused_at_judge_and_at_label_and_the_packs_own_entry_ju
     assert_eq!(refusal.word, words::DOER_JUDGES, "{}", refusal.why);
 }
 
+/// Sentence 2, the doer unknown: a failed try's result names the task's owner who failed it, not its holder. A holder
+/// who may not run `tasks.get` cannot be told from another caller, so `attribution.judge` refuses him with
+/// `attribution.doer_unknown` instead of taking the result's writer for the doer.
+#[test]
+fn a_judge_whose_caller_may_not_read_the_holder_of_a_failed_try_is_refused_as_the_doer_unknown() {
+    let mut vault = open();
+    let holder = vault.let_in("Holder", None);
+    let powers = [pack_tasks::verbs::TAKE, verbs::JUDGE, core_pack_api::decls::grant::powers::READ];
+    vault.give(core_pack_api::decls::grant::Holder::person(holder.person), None, &powers, core_grant::Reach::At(home()));
+    vault.never_ask_for_reversible_work();
+    let args = pack_tasks::forms::CreateArgs { open_to_take: Some(true), ..pack_tasks::forms::CreateArgs::line("a try the Owner fails") };
+    let created: pack_tasks::forms::Created = vault.owner(pack_tasks::verbs::CREATE, &args, home());
+    let task = created.task;
+    done(vault.call_as(&holder.key, pack_tasks::verbs::TAKE, &pack_tasks::forms::TaskRef { task }, home()), &pack_tasks::verbs::TAKE);
+    let failed = vault.owner_answer(pack_tasks::verbs::FAIL, &pack_tasks::forms::NoteArgs { task, text: "did not hold".into() }, home());
+    vault.done_or_confirmed(failed, &pack_tasks::verbs::FAIL);
+    vault.ticks(2);
+    let judgment = outcomes(&mut vault).remove(0).row;
+    let outcome = result_key_of(&mut vault, &judgment);
+    let refusal = refused(vault.call_as(&holder.key, verbs::JUDGE, &JudgeArgs { outcome }, home()));
+    assert_eq!(refusal.word, words::DOER_UNKNOWN, "{}", refusal.why);
+}
+
 /// Sentence 4 and the second of the four: after a close and a reopen a tick judges no outcome twice; an unclear
 /// judgment's label by a person settles it, with the answerer as its source, and the estimate then counts it.
 #[test]

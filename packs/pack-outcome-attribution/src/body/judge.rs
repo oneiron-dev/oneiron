@@ -61,7 +61,7 @@ impl AttributionBody {
     pub(super) fn judge(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let args: JudgeArgs = self.args(&verbs::JUDGE, cx, input)?;
         let (row, result) = outcome_at(view, cx, &args.outcome)?;
-        refuse_the_doer_of(cx, &doers(core, &row, &result))?;
+        refuse_the_doer_of(cx, &doers_read(core, &result)?)?;
         let key = judgment_key(&args.outcome);
         if let Ok((_, standing)) = judgment_at(view, cx, &key) {
             return done(&Judged { judgment: key, state: standing.state }, Batch::new());
@@ -72,10 +72,10 @@ impl AttributionBody {
     }
 
     /// `attribution.judge.withdraw`: the judgment goes; every estimate is read again without it.
-    pub(super) fn withdraw(&self, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    pub(super) fn withdraw(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let args: WithdrawArgs = self.args(&verbs::JUDGE_WITHDRAW, cx, input)?;
         let (_, judgment) = judgment_at(view, cx, &args.judgment)?;
-        refuse_the_doer_of(cx, &[judgment.doer, judgment.ended_by])?;
+        refuse_the_doer_of_judged(cx, view, core, &judgment)?;
         done(&Judged { judgment: args.judgment.clone(), state: judgment.state }, Batch::new().delete(args.judgment))
     }
 
@@ -84,7 +84,7 @@ impl AttributionBody {
     pub(super) fn label(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let args: LabelArgs = self.args(&verbs::LABEL, cx, input)?;
         let (row, judgment) = judgment_at(view, cx, &args.judgment)?;
-        refuse_the_doer_of(cx, &[judgment.doer, judgment.ended_by])?;
+        refuse_the_doer_of_judged(cx, view, core, &judgment)?;
         if judgment.succeeded || (judgment.state != OutcomeState::Unclear && judgment.labelled_by.is_none()) {
             return Err(Refusal::new(words::NOT_UNCLEAR, "only a judgment held unclear, or one a person labelled, takes a label"));
         }
@@ -119,14 +119,16 @@ impl AttributionBody {
                 None => (OutcomeState::Unclear, vec![(OutcomeLabel::Unclear, 1000)]),
             },
         };
-        let [doer, ended_by] = doers(core, row, &result);
+        // The entry that hears is the core's alone, under the pack's own Grant: there the result's writer stands for
+        // the doer when `tasks` does not answer.
+        let [doer, ended_by] = doers_read(core, &result).unwrap_or([result.by, result.by]);
         let body = JudgmentRow {
             outcome: outcome.clone(),
             run,
             task: result.task,
             doer,
             ended_by,
-            type_id: type_of(core, row, result.task),
+            type_id: type_of(core, result.task),
             succeeded: result.outcome == TaskOutcome::Done,
             state,
             shares,
@@ -160,24 +162,37 @@ pub(super) fn skills_used(view: &dyn View, result: &TaskResultRow) -> BTreeSet<I
     view.scan(&kinds::USE, &[]).into_iter().filter_map(|(_, row)| row.read_in_form::<UseRow>().ok()).filter(|used| runs.contains(&used.run)).map(|used| used.skill).collect()
 }
 
-/// The type of the task, when `task-types` is installed and placed it: `tasktype.of` at the outcome row's place.
-fn type_of(core: &dyn CoreCalls, row: &Row, task: Id) -> Option<Id> {
-    let frame = ActInput { place: Some(row.place), args: super::output(&PlacedRef { placed: RowKey::by_id(TABLE_ENTITY, task) }), ..ActInput::default() };
+/// The type of the task, when `task-types` is installed and placed it: `tasktype.of` at the call's place.
+fn type_of(core: &dyn CoreCalls, task: Id) -> Option<Id> {
+    let frame = ActInput { args: super::output(&PlacedRef { placed: RowKey::by_id(TABLE_ENTITY, task) }), ..ActInput::default() };
     // `TypeOf { placed: Option<Placed> }`, and `Placed` begins with `type_id`: read that far.
     read_of_neighbour::<Option<Id>>(core, &others::TASKTYPE_OF, frame).flatten()
 }
 
 /// Who did the try and who ended it. A result names who wrote it: the holder who finished, or the task's owner who
-/// failed it; the try's holder (or its assignee) is read with `tasks.get` at the outcome row's place. With `tasks`
-/// not answering, the writer stands for both.
-fn doers(core: &dyn CoreCalls, row: &Row, result: &TaskResultRow) -> [Id; 2] {
-    let frame = ActInput { place: Some(row.place), args: super::output(&TaskRef { task: result.task }), ..ActInput::default() };
-    let seen: Option<TaskSeenHead> = read_of_neighbour(core, &others::TASKS_GET, frame);
-    let doer = match result.outcome {
-        TaskOutcome::Done => result.by,
-        TaskOutcome::Failed => seen.and_then(|seen| seen.holder.or(seen.assignee)).unwrap_or(result.by),
-    };
-    [doer, result.by]
+/// failed it; the holder of a failed try (or its assignee) is read with `tasks.get` at the call's place, as the
+/// caller. When that read gives no answer the doer is not known: `attribution.doer_unknown`.
+pub(super) fn doers_read(core: &dyn CoreCalls, result: &TaskResultRow) -> Result<[Id; 2], Refusal> {
+    if result.outcome == TaskOutcome::Done {
+        return Ok([result.by, result.by]);
+    }
+    // A nested verb acts at the call's place: its frame names none (`pack.input_frame`).
+    let frame = ActInput { args: super::output(&TaskRef { task: result.task }), ..ActInput::default() };
+    let seen: TaskSeenHead = read_of_neighbour(core, &others::TASKS_GET, frame)
+        .ok_or_else(|| Refusal::new(words::DOER_UNKNOWN, "the holder of the failed try cannot be read with tasks.get by this caller"))?;
+    Ok([seen.holder.or(seen.assignee).unwrap_or(result.by), result.by])
+}
+
+/// The doers a judgment names, and for a failed try the holder read again as the caller ([`doers_read`]) from the
+/// outcome row the judgment was written from.
+fn refuse_the_doer_of_judged(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, judgment: &JudgmentRow) -> Result<(), Refusal> {
+    refuse_the_doer_of(cx, &[judgment.doer, judgment.ended_by])?;
+    if judgment.succeeded {
+        return Ok(());
+    }
+    let unknown = || Refusal::new(words::DOER_UNKNOWN, "the outcome of the failed try is not shown at this place");
+    let (_, result) = outcome_at(view, cx, &judgment.outcome).map_err(|_| unknown())?;
+    refuse_the_doer_of(cx, &doers_read(core, &result)?)
 }
 
 /// The doer of a try does not report on itself, nor does the one who ended it: not as the actor, and not as the one
