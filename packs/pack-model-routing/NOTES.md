@@ -306,33 +306,6 @@ reader gives it:
 - TAKEN OUT: the test `a_walk_binds_once_...and_a_refusal_that_is_not_the_lines_is_handed_back_as_it_is...`: a walk
   no longer meets `gate.nested_act_held`; its place is taken by the test of the held filler above.
 
-## What the thirteenth run changed (one piece: a caller held first, after the core reads named rows as the caller sees them)
-
-The core now reads the rows a held call names (`ActInput::binds`) through the CALLER'S view, and a named row that is
-not there for the caller covers no fill: the fill asks again. (The core's code as merged has no refusal word for it:
-a row the caller cannot read is held as one not there, at the ask and at the yes.)
-
-- MENDED: `Act::with_turns_put_again` puts the fill turn of the act's own place where none stands, beside the
-  standing turns it puts again. The puts and removes of providers, models and offers call it, and a report that
-  says something else (not the season's two verbs), so a place whose catalogue a person keeps has its turn before
-  any call there, and a PERSON held first there names a row that stands: one ask. The
-  pack's own job puts no first turn (it runs at the vault's level, where no person calls). Doors: the two of
-  `held_first_caller` that were red after the merge pass with their bytes unchanged.
-- PROVED, the other case: at a place where no turn stands yet (a place inside the catalogue's own, before any walk
-  there) the caller is asked a second time for the fill, nothing is sent before that yes, the call is served with
-  one request, and the next call there is asked once
-  (`held_first_caller::a_caller_held_first_where_no_turn_stands_yet_…`).
-- NOT DONE, need MR-11: a reader rule on `model.fill`. Declared as `ReaderRule::AnyoneInThePlace`, the one rule of
-  the core that fits a plain table, it turned 19 of this pack's 59 doors red and was taken out again: a plain row is
-  judged at the sensitive band at the moment it was written, a member is not shown the turn (her own bind's put
-  included), and her next `model.bind` is refused `memory.not_shown`. And no rule of this pack's can show the turn to
-  a calling PACK: the view gives another pack's plain row only of a kind the caller lists in `hears`. So a pack that
-  is held first (pack-tagging's `model.tag`) is asked a second time for the fill: its seven pins stay red.
-- WHAT THE ROW HOLDS, read before any rule opens it: its key is the place's encoding, its body the id of the act that
-  last put it (`ActContext::act`, the id an outside effect is sent under). No person's content and no word of a
-  request; but it is an act's id, not a counter and a moment. A run that opens the row to readers takes that id out
-  first, after proving that a put again still changes the row's version.
-
 ## What the fifth mend run changed (after the landing; the chief's order: the host rule, the held fill, the form)
 - THE HOST RULE of `model.provider.put` (a hole a reader of `seat-endpoint` found). `check_provider` took any text as
   a host and as a base path, so a key could be stored in a row every act of the place reads (`user:token@h`,
@@ -745,6 +718,10 @@ put that put a place's FIRST fill turn is taken out (it was written so that a na
 core asks a caller once without it); the door "asked a second time where no turn stands" now says "asked once"; the
 door at the depth a pack calls the hub at now says "two yeses, one request" (it said three); the needs MR-11 and
 MR13C-1 stay in the list as built by the core.
+The notes' section of the thirteenth run is taken out: it described that unlanded state (a second ask for a calling
+pack, a first turn put by the catalogue's verbs). One line of it is still true and is kept here: the fill turn's row
+holds no person's content and no word of a request; its key is the place's encoding and its body the id of the act
+that last put it.
 
 1. WHAT A FILL IS BOUND TO (the second reading of run 12, MED: a regression on a vault with two machines). Run 12
    bound every rung's fill to the place's fill turn, a row of one machine, so that a caller held first could name it.
