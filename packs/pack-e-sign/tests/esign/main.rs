@@ -4,11 +4,14 @@
 
 mod stand_sealer;
 
+use core_gate::types::CallAnswer;
+use core_grant::Reach;
 use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::decls::grant::Holder;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::rows::store::{BlobHash, RowKey};
 use pack_e_sign::forms::*;
 use pack_e_sign::request_forms::*;
 use pack_e_sign::seal_port::{SealVerdict, VerifyAnswer};
@@ -312,4 +315,56 @@ fn erase_the_request_its_events_items_and_sealed_copies_are_gone_in_the_erases_c
     assert!(vault.large_bytes_holding(b"orchard cottage lease").is_empty(), "no stored large bytes hold the item or its sealed copy");
     let left: Vec<String> = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("esign.")).map(|(key, _)| key.table.as_str().to_string()).collect();
     assert!(left.is_empty(), "no row of the pack's own tables stays: {left:?}");
+}
+
+#[test]
+fn esign_send_by_a_member_is_held_as_an_outbound_send_until_admitted_then_the_version_is_fixed_and_sent_is_written() {
+    let mut vault = vault();
+    let mia = vault.let_in("Mia", Some(home()));
+    // `esign.send` is given by name: a member's role does not hold it.
+    let args = DraftArgs { document: document(&vault, false, &[("mia", &mia)], 3_600), originals: vec![ORIGINAL.to_vec()] };
+    let drafted: RequestState = vault.done_by(Some(mia.key), verbs::DRAFT, &args, home());
+    let request = RequestRef { request: drafted.request };
+    assert_eq!(refused(vault.call_as(&mia.key, verbs::SEND, &request, home())).word.as_str(), "grant.missing_power");
+    vault.give(Holder::person(mia.person.0), None, &[verbs::SEND], Reach::Vault);
+    let held = vault.call_as(&mia.key, verbs::SEND, &request, home());
+    assert!(matches!(held, CallAnswer::Held { .. }), "a member's send waits for the Owner: {held:?}");
+    let before = shown(&mut vault, drafted.request);
+    assert_eq!((before.state.status, words_of(&before)), (Status::Draft, vec!["drafted"]), "nothing is written while the send is held");
+    vault.done_or_confirmed(held, &verbs::SEND);
+    let after = shown(&mut vault, drafted.request);
+    assert_eq!((after.state.status, words_of(&after)), (Status::Pending, vec!["drafted", "sent"]));
+    let rows: Vec<RequestRow> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::REQUEST).filter_map(|(_, row)| row.read_in_form().ok()).collect();
+    let [row] = rows.as_slice() else { panic!("one request row: {rows:?}") };
+    assert_eq!(row.frozen, [BlobHash::of(ORIGINAL).0], "the version is fixed: its hash is in the request");
+}
+
+/// One step of an agent: the Gate holds an agent's write for a person, the Owner says yes, and the ticks run it.
+/// The words the ticks refused with.
+fn agent_step(vault: &mut Vault, who: &LetIn, request: Id, label: &str, action: SignAction) -> Vec<String> {
+    let answer = vault.call_as(&who.key, verbs::SIGN, &SignArgs { request, recipient: reference(label), action }, home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "an agent's sign act asks a human: {answer:?}");
+    vault.confirm_every_open_ask().1.into_iter().map(|refusal| refusal.word.as_str().to_string()).collect()
+}
+
+#[test]
+fn an_agents_esign_sign_ends_in_an_ask_to_a_human_and_with_the_dial_closed_in_esign_needs_a_human() {
+    let mut vault = vault();
+    let scout = vault.let_in_agent("Scout", Some(home()));
+    let request = sent(&mut vault, false, &[("scout", &scout)], 3_600);
+    let saved = SignAction::SaveField { field: reference("scout/place"), value: FieldValue::Text("Orchard Lane".to_string()) };
+    assert!(agent_step(&mut vault, &scout, request, "scout", saved).is_empty());
+    assert!(agent_step(&mut vault, &scout, request, "scout", SignAction::Review).is_empty());
+    // An agent's act is never "viewed" (the old fix 7855): its access is proven, and the chain says so.
+    assert_eq!(words_of(&shown(&mut vault, request)), ["drafted", "sent", "access_verified", "field_saved", "reviewed"]);
+    // The dial is closed: the yes to the Gate's ask does not make the agent's act a person's, and nothing is signed.
+    let refused_with = agent_step(&mut vault, &scout, request, "scout", SignAction::Complete { stated_yes: true });
+    assert_eq!(refused_with, [words::NEEDS_A_HUMAN.as_str()]);
+    assert!(!words_of(&shown(&mut vault, request)).contains(&"signed"), "nothing is signed while the dial is closed");
+    // The dial is a risky Setting: the Owner opens it, and the agent's next act lands after the Gate's own ask.
+    done(vault.set(None, keys::AGENT_MAY_SIGN, Value::Bool(true)), &Name::new("setting.set"));
+    assert!(agent_step(&mut vault, &scout, request, "scout", SignAction::Complete { stated_yes: true }).is_empty());
+    let after = shown(&mut vault, request);
+    assert!(words_of(&after).contains(&"signed"));
+    assert_eq!(after.state.status, Status::AwaitingSeal);
 }
