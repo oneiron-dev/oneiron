@@ -65,3 +65,20 @@ fn the_cores_generic_claim_verbs_refuse_a_claim_kind_a_pack_declares_and_take_th
     let cores = vault.owner_frame(STATE_CLAIM, at(&claim(Name::new("memory.claim"), topic, "cellars are dry")), elsewhere());
     proofs_host::done(cores, &STATE_CLAIM);
 }
+
+/// c-gate-13c's reading, MED 14: `memory.delete` of the ENTITY a claim of the pack's kind is about would take that
+/// claim with it (`KindDecl::erased_with`); the claim is the pack's to take out, so the Owner's delete through the
+/// core's verb is refused whole, and the claim stands. An erase still reaches every row.
+#[test]
+fn the_cores_delete_of_an_entity_refuses_to_take_a_claim_of_a_packs_kind_with_it() {
+    let mut vault = vault();
+    let page: Id = vault.owner(verbs::ADD_PAGE, &super::library::PageArgs { text: "a page".into() }, elsewhere());
+    let topic: Id = vault.owner(verbs::PUT_TOPIC, &TopicArgs { name: "cellars".into(), text: "a text".into(), page, made_up_view: false }, elsewhere());
+    let fact: Id = vault.owner(verbs::IMPORT_FACT, &FactArgs { topic, value: "cellars are cool".into(), page }, elsewhere());
+    let entity = core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, topic);
+    let deleted = refused(vault.owner_frame(DELETE, at(&entity), elsewhere()));
+    assert_eq!(deleted.word.as_str(), "gate.row_of_a_packs_kind", "the entity's delete would take the pack's claim: {deleted}");
+    let rows = vault.stored_rows();
+    vault.reopen();
+    assert!(rows.iter().any(|(key, _)| *key == claim_key(EntityId(topic), ClaimId(fact))), "the pack's claim stands");
+}
