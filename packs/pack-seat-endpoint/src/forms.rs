@@ -203,7 +203,7 @@ pub struct DefinitionSeen {
     pub fields: Definition,
 }
 
-// ---- model-routing: `model.offers`, `model.attempt.free` and `model.attempt.paid` ----
+// ---- model-routing: `model.offers` and `model.attempt.free.unkept` ----
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum CallKind {

@@ -125,3 +125,50 @@ fn a_request_carries_the_instructions_and_the_wakes_by_reference_only() {
     let expected = format!("[{{\"wake\":\"{}\",\"kind\":\"chat.message\",\"row\":\"chat.message/ab01\",\"class\":\"Steer\"}}]", id("wake").to_hex());
     assert_eq!(messages[1], Message { role: Role::User, parts: vec![Part::Text { text: expected, signature: None }] });
 }
+
+/// The core as a try's repeat meets it: the definition and the offers read, and the attempt done before, its answer
+/// not kept (`DoneNotAtHand(NotKept)`). It counts the calls of each verb.
+struct RepeatedTry {
+    calls: std::cell::RefCell<Vec<Name>>,
+}
+
+impl core_pack_api::CoreCalls for RepeatedTry {
+    fn call_verb(&self, verb: &Name, _input: &[u8]) -> core_pack_api::InnerCall {
+        self.calls.borrow_mut().push(verb.clone());
+        let bytes = if verb == &crate::outside::AGENTDEF_GET {
+            let mut fields = Definition { name: String::new(), description: String::new(), instructions: String::new(), skills: Vec::new(), connectors: Vec::new(), models: vec!["offer-a".to_string()], voice: None, persona_hole: None, seat: Some(crate::PACK), bound: Bound { verbs: Vec::new(), places: Vec::new(), propose_only: false }, dials: Vec::new() };
+            fields.instructions.push_str("answer");
+            let place = core_pack_api::rows::scope::Place::whole_world(id("world"));
+            postcard::to_allocvec(&DefinitionSeen { made: VersionRef { definition: id("agent"), version: 1 }, version_id: id("v"), newest: 1, on: true, retired: false, forked_from: None, place, saved_at: Moment(0), saved_by: id("p"), fields }).unwrap()
+        } else if verb == &crate::outside::MODEL_OFFERS {
+            postcard::to_allocvec(&OffersShown { role: "seat_endpoint".to_string(), able: vec![OfferAble { offer: "offer-a".to_string(), model: "m".to_string(), provider: "p".to_string(), locality: Locality::ThirdParty, paid: PaidBy::Free }], unable: Vec::new() }).unwrap()
+        } else {
+            return core_pack_api::InnerCall::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept);
+        };
+        core_pack_api::InnerCall::Done(bytes)
+    }
+    fn stage_blob(&self, _: &[u8]) -> Result<core_pack_api::rows::store::BlobHash, core_pack_api::base::register::Refusal> {
+        panic!("a try stages no bytes")
+    }
+    fn read_blob(&self, _: &dyn core_pack_api::rows::store::View, _: &RowKey, _: &core_pack_api::rows::store::BlobHash, _: core_pack_api::rows::store::ByteRange) -> Result<Vec<u8>, core_pack_api::base::register::Refusal> {
+        panic!("a try reads no bytes")
+    }
+    fn call_port(&self, _: &core_pack_api::PortCall, _: &[u8], _: Option<&core_pack_api::BoundEnvelope>) -> core_pack_api::PortAnswer {
+        panic!("a try calls no port")
+    }
+    fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
+        panic!("a try reads nothing of Memory")
+    }
+}
+
+// Sentence 3, the seat's side of a repeat: when the attempt was done before and its answer is not kept, the entry
+// ends with its declared word and calls nothing again (the attempt verb once, no second attempt, no other verb).
+#[test]
+fn a_repeated_try_whose_attempt_answer_is_not_at_hand_ends_with_its_word_and_sends_nothing_again() {
+    let core = RepeatedTry { calls: Default::default() };
+    let run = SeatRun { run: RunRef::OfAgent { agent: id("agent"), n: 1 }, id: id("try"), agent: id("agent"), number: 1, wakes: Vec::new(), line: None, recipe: None, wrap_at: None, child: None, left: None };
+    let answer = crate::body().run(&core, &postcard::to_allocvec(&run).unwrap()).expect("an answer");
+    let ended: SeatEnded = postcard::from_bytes(&answer.output).unwrap();
+    assert_eq!(ended, SeatEnded { end: SeatEnd::Failed { word: words::ANSWER_NOT_AT_HAND }, undone: Vec::new(), streams: Vec::new() });
+    assert_eq!(*core.calls.borrow(), vec![crate::outside::AGENTDEF_GET, crate::outside::MODEL_OFFERS, crate::outside::MODEL_ATTEMPT_FREE_UNKEPT]);
+}

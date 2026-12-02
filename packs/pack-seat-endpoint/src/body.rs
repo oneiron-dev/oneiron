@@ -2,8 +2,8 @@
 //!
 //! A try (old `dispatch_byoa/dispatcher/execution.rs`, the endpoint arm) is: read the agent's definition
 //! (`agentdef.get`), take the ONE slug it names, read whether that slug is an offer bound to the role
-//! [`crate::ROLE`] here (`model.offers`), and make ONE attempt at that offer (`model.attempt.free`, or its paid twin
-//! for an offer paid by use). What the endpoint answered is handed back as the try's exhaust, bytes as they came: the
+//! [`crate::ROLE`] here (`model.offers`), and make ONE attempt at that offer (`model.attempt.free.unkept`: the Gate keeps
+//! no copy of the agent's words). What the endpoint answered is handed back as the try's exhaust, bytes as they came: the
 //! seat runs nothing and calls no verb for the agent (DISP-I7).
 
 use crate::forms::*;
@@ -107,7 +107,7 @@ pub fn request(definition: &Definition, run: &SeatRun) -> Vec<Message> {
 }
 
 impl SeatEndpoint {
-    fn run(&self, core: &dyn CoreCalls, args: &[u8]) -> Result<Answer, Refusal> {
+    pub(crate) fn run(&self, core: &dyn CoreCalls, args: &[u8]) -> Result<Answer, Refusal> {
         let run: SeatRun = decode(args, "the request of dispatch.seat.run")?;
         // NAMES[agentdef]: a child names its definition and version; a resident agent's id is read as its
         // definition's id (`agentdef.seat_of` of agent-dispatch's names is not published yet: LEAD.md).

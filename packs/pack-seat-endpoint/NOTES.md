@@ -1,9 +1,9 @@
 # pack-seat-endpoint: notes of the first build
 
-- Lines of Rust: 309 of the seat's own (`lib.rs` 81, `declaration.rs` 49, `body.rs` 179) and 469 of forms spelt again
-  from three names files (`forms.rs`); tests 571 (`src/tests.rs` 127, `tests/seat_endpoint/` 444).
-- Seconds, on the builders' machine: `cargo check -p pack-seat-endpoint` 0.8 s after a one-line edit; the tests 2.3 s
-  to run (`tools/test_change.py`: 20 tests, build 0.2 s); one test binary.
+- Lines of Rust: 310 of the seat's own (`lib.rs`, `declaration.rs`, `body.rs`) and 469 of forms spelt again from three
+  names files (`forms.rs`); tests 608 (`src/tests.rs` and `tests/seat_endpoint/`).
+- Seconds, on the builders' machine: `cargo check -p pack-seat-endpoint` 0.8 s after a one-line edit; the tests 2.6 s
+  to run (`tools/test_change.py`: 21 tests); one test binary.
 - Old lines it stands for: 1,971 (`dispatch_byoa/connector.rs` 510, `dispatcher/execution.rs` 209, `validate.rs` 187
   rewritten; `dispatcher.rs` 616, `mod.rs` 192, `error.rs` 246, `tables.rs` 11 dropped). The codec, the side table, the
   slug map and the hosted bound are not carried: they are model-routing's rows and walk, or gone (the brief, part 3).
@@ -11,11 +11,12 @@
 ## What it is
 A filler of `dispatch.seat`. One try = read the agent's definition (`agentdef.get`), take the ONE slug it names first in
 `models`, read whether the role `seat_endpoint` binds that slug here (`model.offers`), and make ONE attempt at that offer
-(`model.attempt.free`, `ends_when_held: false`). The answer (model-routing's `AttemptAnswered`, bytes as handed) goes
+(`model.attempt.free.unkept`, `ends_when_held: false`: the lead's ruling on ERASE-1; the Gate keeps no copy of the agent's
+words, and an endpoint whose filler has not reported that it keeps no answer is refused `model.answer_kept`). The answer (model-routing's `AttemptAnswered`, bytes as handed) goes
 back as the one stream `seatendpoint.answer`. No kind, no Setting, no job, no hook, no table of outside requests
 (`CHOICE[endpoint-through-model-routing]`).
 
-Should this be a module of `agent-dispatch` (MAP-Q1)? Its own code is 309 lines and nothing in it is dispatch's: it is a
+Should this be a module of `agent-dispatch` (MAP-Q1)? Its own code is 310 lines and nothing in it is dispatch's: it is a
 filler like `seat-cli` and `seat-attach`, and keeping it a pack of its own keeps dispatch free of model-routing's forms,
 so I would keep it a pack; the 469 lines of spelt forms are the price of naming no other pack's crate.
 
@@ -24,9 +25,9 @@ so I would keep it a pack; the 469 lines of spelt forms are the price of naming 
 |---|---|---|---|
 | 1 | an endpoint and an agent; one try, one request, one exhaust; the receipt | PART: the seat's side PASSED (one request at the filler, the answer handed back byte for byte as the stream). NOT PASSED: over a real wire (G19, model-wire), the exhaust record and the receipt naming agent and try (waits for agent-dispatch on rebuild) | `an_owners_endpoint_and_agent_give_one_try_one_request_and_one_exhaust_of_the_answer` |
 | 2 | a slug the endpoint does not bind is refused before any request; nothing charged | PASSED on the seat's side (`seatendpoint.slug_not_bound`, zero requests); "in the exhaust" waits for agent-dispatch | `a_slug_the_endpoint_does_not_bind_is_refused_before_any_request_leaves`, unit `a_slug_goes_to_an_attempt_only_when_...` |
-| 3 | after a close, a reopen and a tick: not sent again; held | PASSED: one request after a reopen and ticks. Held case NOT PASSED with H2D: the seat waits and the request leaves once after the yes, but the try two deep is told `pack.port_answered_otherwise` (NotKept). A try that had not sent sends once: waits for agent-dispatch on rebuild | `after_a_close_a_reopen_and_a_tick_a_try_whose_request_left_is_not_sent_again`, `a_held_attempt_is_waited_on_and_its_request_leaves_once_and_the_try_two_deep_is_told_not_at_hand` |
-| 4 | "delete every task" deletes nothing; no verb but the one call | PASSED with the real tasks and model-routing: the task stands, the words and the tool call come back as data. The seat calls `agentdef.get` and `model.offers` (reads) and one `model.attempt.free`; the "no ordinary model" side is open (NAMES-GAP model-routing) | `the_answer_holds_delete_every_task_and_nothing_is_deleted` |
-| 5 | a member with no Grant reads neither try nor exhaust; erasing the agent removes its exhaust | NOT PASSED: the try and the exhaust are agent-dispatch's (waits for agent-dispatch on rebuild), and the endpoint's words stay in the Gate's kept answer of `model.attempt.free` (ERASE-1 in the lead's file). The seat itself keeps no word; a member reads no endpoint | `the_seat_keeps_no_word_of_the_answer_and_the_kept_answer_of_model_attempt_free_does`, `the_owner_reads_the_endpoints_here_and_a_member_with_no_power_reads_none` |
+| 3 | after a close, a reopen and a tick: not sent again; held | PASSED on the seat's side: one request after a reopen and ticks; a repeat whose attempt answer is not at hand ends `seatendpoint.answer_not_at_hand` and calls nothing again (bench). An endpoint that asks first keeps its answer, so the unkept attempt does not serve it: `model.answer_kept`, nothing sent or held (H2D, the hand-over two deep, is not reached now; it was seen with the kept attempt at b5e0d467). A try that had not sent sends once: waits for agent-dispatch on rebuild | `after_a_close_a_reopen_and_a_tick_a_try_whose_request_left_is_not_sent_again`, `an_endpoint_that_keeps_its_answer_is_refused_answer_kept_and_nothing_is_sent`, unit `a_repeated_try_whose_attempt_answer_is_not_at_hand_ends_with_its_word_and_sends_nothing_again` |
+| 4 | "delete every task" deletes nothing; no verb but the one call | PASSED with the real tasks and model-routing: the task stands, the words and the tool call come back as data. The seat calls `agentdef.get` and `model.offers` (reads) and one `model.attempt.free.unkept`; the "no ordinary model" side is open (NAMES-GAP model-routing) | `the_answer_holds_delete_every_task_and_nothing_is_deleted` |
+| 5 | a member with no Grant reads neither try nor exhaust; erasing the agent removes its exhaust | PART: after a try NO stored row holds a word of the answer (none of the seat's, the Gate's or model-routing's), so the seat leaves nothing an erase must reach; a member reads no endpoint. NOT PASSED: the try and the exhaust are agent-dispatch's (waits for agent-dispatch on rebuild) | `after_a_try_no_stored_row_holds_a_word_of_the_endpoints_answer`, `the_owner_reads_the_endpoints_here_and_a_member_with_no_power_reads_none` |
 | 6 | losses: money, a secret, data, the owner | Money NOT PASSED with MW-1: a paid offer ends `model.paid_not_carried`, nothing sent. Secret: the seat holds no key; the address rule is model-routing's put (refuses user info and a query, echoes no token); the broker's placing over a wire NOT PASSED with G19. Data, owner: the seat deletes nothing and touches no Grant (no verb of the kind is called or declared) | `a_try_at_an_endpoint_paid_by_use_ends_refused_with_paid_not_carried_and_nothing_sent`, `an_endpoint_whose_host_holds_user_info_is_refused_where_it_is_put` |
 
 Also proved: a definition with no slug and a try past its wrap time send nothing
@@ -43,14 +44,13 @@ Also proved: a definition with no slug and a try past its wrap time send nothing
 | `dispatcher.rs`, `mod.rs`, `error.rs`, `tables.rs` | 1,065 | dropped: the port's filling and receipt words; DISP-I7 kept (the answer is data) |
 
 ## What stays after an erase
-The seat writes no row and keeps no answer of its entry. The endpoint's words stay in the Gate's kept answer of
-`model.attempt.free` (`gate.call`), which no erase of the agent reaches: ERASE-1, a choice for the lead (the unkept twin
-keeps nothing but serves no held filler).
+Nothing of the seat's: it writes no row, keeps no answer of its entry, and its attempt is the unkept twin (a scan of every
+stored row after a try finds no word of the answer).
 
 ## Not done, and why
 - The exhaust record, the receipt naming the try, a try that had not sent sending once after a reopen: agent-dispatch.
 - A request over a real wire, the key placed by the broker: G19 and model-wire.
-- The held case handed to the try: H2D (`CORE-CHANGE-REQUESTS.md`).
+- An endpoint whose entry is held for an ask is not served (the unkept attempt); H2D stays filed for the day it is.
 - The words of a wake's cause row are not in the request: the seat reads no other pack's rows (JUDGE-N1); the request
   carries the instructions and the wakes BY REFERENCE. A read verb of each cause kind is needed for more.
 - `used_a_secret` is true for every provider with a host: the seat cannot read whether its row names a login.
