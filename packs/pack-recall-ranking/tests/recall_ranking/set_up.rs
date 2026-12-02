@@ -77,3 +77,32 @@ pub fn light(question: &str) -> AskArgs {
 pub fn no_time_read() -> pack_recall_ranking::forms::Why {
     pack_recall_ranking::forms::Why::ReadNotMade { read: pack_recall_ranking::forms::Read::Time, need: "G11".into() }
 }
+
+/// A person (a contact of the core's own kind) put by the Owner with the core's own verb: its entity id.
+pub fn person(vault: &mut Vault, origin: &str) -> Id {
+    use core_gate::core_body::part_a::memory::{PUT_ENTITY, PutEntityInput};
+    let new = PutEntityInput { kind: core_memory::contact::KIND_CONTACT, origin: origin.as_bytes().to_vec(), label: format!("person {origin}"), fields: Default::default(), level: level::PRIVATE, written_from: Vec::new() };
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&new).expect("plain data"), ..ActInput::default() };
+    let key: RowKey = decode(&done(vault.call(None, PUT_ENTITY, frame, home()), &PUT_ENTITY).0);
+    Id::from_stored(&key.key).expect("an entity's key is its id")
+}
+
+/// A claim about `subject` stated by the Owner with the core's own verb: its key.
+pub fn claim(vault: &mut Vault, subject: Id, predicate: &'static str, value: &str, origin: &str) -> RowKey {
+    use core_gate::core_body::part_a::memory::{STATE_CLAIM, StateClaimInput};
+    use core_pack_api::rows::memory::{EntityId, Stake};
+    let new = StateClaimInput {
+        kind: core_memory::shapes::KIND_CLAIM,
+        subject: EntityId(subject),
+        predicate: core_pack_api::base::register::Name::new(predicate),
+        value: value.into(),
+        holds: core_pack_api::rows::scope::Window::ALWAYS,
+        source: Source::UserStated,
+        stake: Stake::Ordinary,
+        level: level::PRIVATE,
+        written_from: Vec::new(),
+        origin: origin.as_bytes().to_vec(),
+    };
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&new).expect("plain data"), ..ActInput::default() };
+    decode(&done(vault.call(None, STATE_CLAIM, frame, home()), &STATE_CLAIM).0)
+}

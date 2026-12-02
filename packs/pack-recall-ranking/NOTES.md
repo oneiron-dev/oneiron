@@ -47,8 +47,10 @@ Expand (degraded, NEW), and each refusal's own word.
 6. The blend: the old linear-log blend (`linear_blend`, ported in this run from `oneiron-retrieval/src/fusion.rs`):
    each read's list z-scored against its own top `recall.fusion.list_depth` rows, a row a list missed at that list's
    lowest z, summed as the channel relevance; recency `2^(-age/half_life)` by the kind's `recall.decay.half_life`
-   as one of four modulators; the weights of `recall.blend.w`; `exp`, then the access factor once. Salience,
-   confidence and gravity stay neutral and the access factor 1 (they read a claim's access policy: not ported).
+   as one of four modulators; the weights of `recall.blend.w`; `exp`, then the access factor once: a claim's
+   read-side decay by the aging class of its predicate's root (`claim_decay`, `recall.decay.access`; zero for a
+   claim replaced, withdrawn or held until now; a reaction at its standalone weight). Salience, confidence and
+   gravity stay neutral: the old ones read fields of a record's body that the core's rows do not carry.
    Rows the question did not match go below those it did (FIX 22182). Each row once (`check_rows_distinct`).
 7. The cut to the rows asked (the rest named in `cut`), each served row with its key, version, kind, place, sources
    (`sources_of`: shown keys and a count of the rest), score, the parts of its score and its words as the view gives
@@ -63,6 +65,7 @@ Expand (degraded, NEW), and each refusal's own word.
 | Declaration and forms (REWRITE) | `oneiron-verb-wire/src/memory/recall/` 394; `context_pack/builder/` 2,804, `context_pack/mod.rs` 65, `types.rs` 63 (the input and reply forms: the cases) | 223 (forms 145, declaration 78) |
 | The body of `recall.ask` (PORT, partial) | the parts it runs of `pipeline/builder/` 1,137, `builder_effort.rs` 98, `execution/pack.rs` 880, the collectors of `pipeline/channels.rs` 1,031 and `scoped_channels.rs` 795, `blend.rs` 416, `budget.rs` 627; `memory/recall/mod.rs` 879, `selection.rs` 311, `call_mode.rs` 75 | 411 (ask 246, render 22, keys and dispatch 143) |
 | The linear-log blend (PORT, whole) | `oneiron-retrieval/src/fusion.rs` lines 40 to 175, 226 to 300, 340 to 430 (about 310), the seed weights of `retrieval_telemetry.rs` (19); cases `fusion/tests.rs` 1 to 158 | 136 |
+| The read-side decay of a claim (PORT, whole) | `claim/decay.rs` 175, the constants of `oneiron-verb-wire/src/claim/decay.rs` (60) and `aging_profiles.rs` 49 to 61, `predicate_root` (6), the reaction weight (5) | 71 |
 | `recall.step` (PORT, partial) | `pipeline/retrieval_loop.rs` 585 | 65 |
 | Pure modules (the pre-port, `PORTED.md`) | about 4,250 | 2,923 |
 A clean count of the old lines behind the body is not possible: it runs the rules of the pure modules over the core's

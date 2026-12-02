@@ -14,6 +14,7 @@ pub mod affect_scores;
 pub mod blend_signals;
 pub mod budget_cut;
 pub mod capability_budget;
+pub mod claim_decay;
 pub mod document_ladder;
 pub mod effort_plan;
 pub mod empty_reply;
@@ -74,6 +75,8 @@ pub mod keys {
     pub const FLOOR: Name = Name::new("recall.floor");
     /// The half-life of recency in days by kind (`default` for a kind not listed).
     pub const DECAY_HALF_LIFE: Name = Name::new("recall.decay.half_life");
+    /// The read-side decay of a claim by its aging class: half-lives in days and the floor in thousandths.
+    pub const DECAY_ACCESS: Name = Name::new("recall.decay.access");
     /// The five weights of the blend in thousandths: relevance, recency, salience, confidence, gravity.
     pub const BLEND_WEIGHTS: Name = Name::new("recall.blend.w");
 }

@@ -16,7 +16,8 @@ use crate::blend_signals::recency;
 use crate::linear_blend::{candidates_from_ranked_lists, linear_log_blend};
 use core_pack_api::base::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{ClaimBody, EntityBody, EntityId, Filter, Query, RecordBody, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
+use crate::claim_decay::access_factor;
+use core_pack_api::rows::memory::{BeliefState, ClaimBody, EntityBody, EntityId, Filter, Query, RecordBody, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::scope::{Moment, Window};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{ActContext, CoreCalls};
@@ -145,8 +146,8 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
 
     // (4) The blend (old `oneiron-retrieval` `fusion.rs`, `linear_blend`): each read's list z-scored against its own
     // top `recall.fusion.list_depth` rows, a row a list missed at that list's lowest z; recency by the kind's
-    // half-life as one of the four modulators; the weights of `recall.blend.w`. Salience, confidence and gravity
-    // stay neutral and the access factor 1: they read a claim's access policy, which is not ported (NOTES.md).
+    // half-life as one of the four modulators; the weights of `recall.blend.w`; a claim's access factor by its aging
+    // class (`claim_decay`, `recall.decay.access`). Salience, confidence and gravity stay neutral (NOTES.md).
     let lists: Vec<Vec<(&RowKey, f32)>> = [|c: &Candidate| c.words, |c: &Candidate| c.vector, |c: &Candidate| c.time]
         .iter()
         .map(|score_of| found.iter().map(|(key, c)| (key, score_of(c))).filter(|(_, score)| *score > 0.0).collect())
@@ -154,7 +155,16 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let mut inputs = candidates_from_ranked_lists(&lists, &[], keys.list_depth);
     for input in &mut inputs {
         let row = &found[input.id].row;
-        input.recency = recency(now_secs, row.stamp.when.0 / 1000, keys.half_life_days(row.kind.as_str()));
+        let learned = row.stamp.when.0 / 1000;
+        input.recency = recency(now_secs, learned, keys.half_life_days(row.kind.as_str()));
+        // The read-side decay of a claim, once, after the blend: closed is zero; a body that does not decode is
+        // a row out of the scope that fails no read (#10363), so it keeps the neutral factor.
+        if input.id.table == TABLE_CLAIM
+            && let Some(claim) = row.read::<ClaimBody>()
+        {
+            let closed = claim.belief != BeliefState::Believed;
+            input.access_factor = access_factor(claim.predicate.as_str(), closed, claim.holds.until.map(|m| m.0 / 1000), learned, now_secs, &keys.aging);
+        }
     }
     let relevance: HashMap<&RowKey, (f64, f64)> = inputs.iter().map(|input| (input.id, (input.relevance, input.recency))).collect();
     let blended = linear_log_blend(&inputs, keys.blend_weights);

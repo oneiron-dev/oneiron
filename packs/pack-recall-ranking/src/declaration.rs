@@ -70,6 +70,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         key(keys::FLOOR, map([(DEFAULT_ENTRY.to_owned(), floor_pair(FLOOR_WEAK, FLOOR_STRONG))])),
         key(keys::DECAY_HALF_LIFE, half_lives_today()),
         key(keys::BLEND_WEIGHTS, seed_weights()),
+        key(keys::DECAY_ACCESS, access_today()),
     ]
 }
 
@@ -106,6 +107,17 @@ fn seed_weights() -> Value {
         ("salience".to_owned(), thousandths(seed.salience)),
         ("confidence".to_owned(), thousandths(seed.confidence)),
         ("gravity".to_owned(), thousandths(seed.gravity)),
+    ])
+}
+
+/// Today's read-side decay of a claim (old `oneiron-verb-wire/src/claim/decay.rs` 1 to 17).
+fn access_today() -> Value {
+    use crate::claim_decay::{ACCESS_FACTOR_FLOOR, DURABLE_HALF_LIFE_DAYS, EPHEMERAL_HALF_LIFE_DAYS, STANDARD_HALF_LIFE_DAYS};
+    map([
+        ("durable_days".to_owned(), Value::Int(DURABLE_HALF_LIFE_DAYS as i64)),
+        ("standard_days".to_owned(), Value::Int(STANDARD_HALF_LIFE_DAYS as i64)),
+        ("ephemeral_days".to_owned(), Value::Int(EPHEMERAL_HALF_LIFE_DAYS as i64)),
+        ("floor".to_owned(), Value::Int((ACCESS_FACTOR_FLOOR * 1000.0).round() as i64)),
     ])
 }
 

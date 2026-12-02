@@ -148,3 +148,23 @@ fn s2_a_row_a_named_audience_may_not_read_is_not_served_to_the_caller_who_named_
     assert_eq!(for_both.rows.len(), 1, "the row she may not read is not served with her named");
     assert_eq!(keys(&for_both), keys(&hers), "the same rows and scores as her own ask");
 }
+
+/// The read-side decay of a claim lands once, by its aging class: after 30 days on the vault's clock a claim of an
+/// ephemeral root (`status`) has fallen to about a quarter and ranks below a durable one (`preference`) with the
+/// same words; neither claim's words or confidence changed.
+#[test]
+fn a_claim_of_an_ephemeral_class_ranks_below_a_durable_one_after_thirty_days() {
+    let mut vault = opened();
+    let ann = person(&mut vault, "ann");
+    let durable = claim(&mut vault, ann, "preference.drink", "earl grey tea at dawn", "c1");
+    let ephemeral = claim(&mut vault, ann, "status.drink", "earl grey tea at dawn", "c2");
+    vault.tick_after(30 * 86_400_000);
+    let reply = ask(&mut vault, &AskArgs { kinds: vec![core_memory::shapes::KIND_CLAIM], ..light("earl grey tea") });
+    let order: Vec<&RowKey> = reply.rows.iter().map(|row| &row.key).collect();
+    assert_eq!(order, vec![&durable, &ephemeral], "the durable claim first: {:?}", reply.rows);
+    // The two tie on every signal but the decay, so the ratio of their scores is the ratio of their factors:
+    // 2^(-30/14) for the ephemeral class over 2^(-30/365) for the durable one (not the order of their keys).
+    let expected = 2f32.powf(-30.0 / 14.0) / 2f32.powf(-30.0 / 365.0);
+    let ratio = reply.rows[1].score / reply.rows[0].score;
+    assert!((ratio - expected).abs() < 0.01, "the scores fell by the two classes' factors: {ratio} against {expected}");
+}

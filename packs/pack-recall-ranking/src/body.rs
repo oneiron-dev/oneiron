@@ -8,6 +8,7 @@ mod step;
 use crate::declaration::{DEFAULT_ENTRY, FLOOR_STRONG, FLOOR_WEAK, FUSION_LIST_DEPTH, NO_SEARCH, ROWS_DEFAULT};
 use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort, EffortProfile};
 use crate::evidence_floors::{EvidenceFloors, NoMatchFloors};
+use crate::claim_decay::{AccessPolicy, AgingPolicies};
 use crate::linear_blend::BlendWeights;
 use crate::forms::{Mark, Reply};
 use crate::reply_presentation::{CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS, READER_TOKEN_BUDGET};
@@ -82,6 +83,7 @@ pub(crate) struct Keys {
     pub floors: NoMatchFloors,
     pub half_lives: BTreeMap<String, Value>,
     pub blend_weights: BlendWeights,
+    pub aging: AgingPolicies,
 }
 
 impl Keys {
@@ -110,6 +112,7 @@ impl Keys {
             floors: floors_of(&map(&keys::FLOOR)),
             half_lives: map(&keys::DECAY_HALF_LIFE),
             blend_weights: weights_of(&map(&keys::BLEND_WEIGHTS)),
+            aging: aging_of(&map(&keys::DECAY_ACCESS)),
         }
     }
 
@@ -148,6 +151,24 @@ impl Keys {
             _ => f64::from(DEFAULT_HALF_LIFE_DAYS),
         }
     }
+}
+
+/// The policies of `recall.decay.access`: one floor in thousandths for the three classes. A policy out of range is not
+/// taken (refused, never clamped): today's stands.
+fn aging_of(map: &BTreeMap<String, Value>) -> AgingPolicies {
+    let today = AgingPolicies::today();
+    let floor = match map.get("floor") {
+        Some(Value::Int(n)) => *n as f32 / 1000.0,
+        _ => today.standard.floor,
+    };
+    let policy = |name: &str, today: AccessPolicy| {
+        let days = match map.get(name) {
+            Some(Value::Int(n)) => *n as f64,
+            _ => today.half_life_secs / 86_400.0,
+        };
+        AccessPolicy::checked(days, floor).unwrap_or(today)
+    };
+    AgingPolicies { durable: policy("durable_days", today.durable), standard: policy("standard_days", today.standard), ephemeral: policy("ephemeral_days", today.ephemeral) }
 }
 
 /// The weights of `recall.blend.w` in thousandths; an entry missing or below zero leaves its seed weight.
