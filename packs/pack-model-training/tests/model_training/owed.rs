@@ -128,3 +128,41 @@ fn a_member_with_the_read_power_who_did_not_start_the_run_does_not_see_it_and_it
     let both: Runs = vault.owner(verbs::LIST, &(), home());
     assert_eq!(both.runs.len(), 2, "the Owner is shown both runs");
 }
+
+/// HIGH 8's half: a discard stopped at its deletes (the Owner's own row "always ask" for deleting items holds
+/// Memory's delete) stands `Discarding` with every part; when the Owner's row says "never ask" again, a later discard
+/// is taken up from `Discarding` and goes on until every part and every byte is gone.
+#[test]
+fn a_discard_stopped_at_its_deletes_stands_discarding_and_a_later_discard_goes_on_until_every_part_is_gone() {
+    use core_checkin::{Author, Mode, ModeRow, Subject, Whom, classes, mode_row_id};
+    let mut vault = open();
+    let rows = notes(&mut vault, 12, "words of a stopped discard");
+    let cut = prepare(&mut vault, rows);
+    let cancelled: pack_model_training::forms::RunOutcome = vault.owner(verbs::CANCEL, &RunRef { run: cut.run }, home());
+    assert_eq!(cancelled.state, RunState::Cancelled);
+    let owner = vault.owner_person();
+    let mode = |vault: &mut proofs_host::Vault, mode: Mode| {
+        let (about, whom, author) = (Subject::Class(classes::DELETE_ITEMS), Whom::Everyone, Author::PolicyHolder(owner));
+        let row = ModeRow { id: mode_row_id(&about, &core_grant::Reach::Vault, &whom, &author), about, at: core_grant::Reach::Vault, whom, mode, author };
+        let checkin = core_gate::core_body::part_b::checkin::WRITE_MODE_ROW;
+        let written = vault.owner_answer(checkin.clone(), &core_gate::core_body::part_b::checkin::ModeChange::Put(row), core_vault::log::log_place());
+        vault.done_or_confirmed(written, &checkin);
+    };
+    let parts = |vault: &mut proofs_host::Vault| {
+        let n = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::SET).count();
+        vault.reopen();
+        n
+    };
+    mode(&mut vault, Mode::AlwaysAsk);
+    let answer = vault.owner_answer(verbs::DISCARD, &RunRef { run: cut.run }, home());
+    assert!(!matches!(answer, core_gate::types::CallAnswer::Done { .. }), "the delete waits: {answer:?}");
+    let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: cut.run }, home());
+    assert_eq!((seen.row.state, parts(&mut vault)), (RunState::Discarding, 2), "the run stands discarding, its parts with it");
+    // Neither a start nor a cancel takes a run that is discarding: only a discard goes on.
+    assert_eq!(refused(vault.owner_answer(verbs::CANCEL, &RunRef { run: cut.run }, home())).word, words::WRONG_STATE);
+    mode(&mut vault, Mode::NeverAsk);
+    let discarded: pack_model_training::forms::RunOutcome = vault.owner(verbs::DISCARD, &RunRef { run: cut.run }, home());
+    assert_eq!((discarded.state, parts(&mut vault)), (RunState::Discarded, 0), "taken up from discarding, every part goes");
+    assert_eq!(refused(vault.owner_answer(verbs::READ, &RunRef { run: cut.run }, home())).word, words::NO_SUCH_RUN);
+    assert!(vault.large_bytes_holding(b"words of a stopped discard").is_empty(), "no byte of either part stays");
+}
