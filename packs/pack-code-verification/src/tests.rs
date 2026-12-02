@@ -722,3 +722,157 @@ fn a_harness_that_states_no_bound_is_never_printed_as_every_input() {
     let s = sentence::sentence(&file.rows[0]);
     assert!(s.contains("up to the bound the command gave") && !s.contains("holds for every input (") , "{s}");
 }
+
+// ---- the body on a bench: a core that answers each nested verb as the test says ----
+
+mod bench {
+    use super::*;
+    use crate::{leaned, verbs, words};
+    use core_pack_api::base::register::Refusal;
+    use core_pack_api::decls::grant::{Holder, HolderKind};
+    use core_pack_api::rows::memory::MemoryCalls;
+    use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
+    use core_pack_api::rows::store::{BlobHash, ByteRange, Row, RowKey, View};
+    use core_pack_api::{ActContext, ActInput, Answer, AnswerNotAtHand, BoundEnvelope, CompiledBody, CoreCalls, InnerCall, PortAnswer, PortCall};
+    use std::cell::RefCell;
+
+    struct NoRows;
+    impl View for NoRows {
+        fn get(&self, _: &RowKey) -> Option<Row> {
+            None
+        }
+        fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            Vec::new()
+        }
+        fn seq(&self) -> u64 {
+            0
+        }
+    }
+
+    /// A core that answers each nested verb as the test says and keeps every call's verb and arguments.
+    #[derive(Default)]
+    struct Scripted {
+        answers: Vec<(Name, InnerCall)>,
+        calls: RefCell<Vec<(Name, Vec<u8>)>>,
+    }
+
+    impl Scripted {
+        fn args_of(&self, verb: &Name) -> Vec<Vec<u8>> {
+            self.calls.borrow().iter().filter(|(v, _)| v == verb).map(|(_, a)| a.clone()).collect()
+        }
+    }
+
+    impl CoreCalls for Scripted {
+        fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
+            let frame: ActInput = postcard::from_bytes(input).expect("the inner call's frame reads");
+            self.calls.borrow_mut().push((verb.clone(), frame.args));
+            let scripted = self.answers.iter().find(|(v, _)| v == verb).map(|(_, a)| a.clone());
+            scripted.unwrap_or_else(|| InnerCall::Refused(Refusal::new(Name::new("bench.no_such_verb"), format!("the bench answers no {verb}"))))
+        }
+        fn call_port(&self, call: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
+            PortAnswer::Refused(Refusal::new(Name::new("bench.no_such_port"), format!("the bench answers no {}", call.port)))
+        }
+        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+            Err(Refusal::new(Name::new("bench.no_bytes"), "the bench stages no bytes"))
+        }
+        fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
+            Err(Refusal::new(Name::new("bench.no_bytes"), "the bench reads no bytes"))
+        }
+        fn memory(&self) -> &dyn MemoryCalls {
+            unreachable!("the body calls no move of Memory")
+        }
+    }
+
+    fn act<T: serde::Serialize>(verb: &Name, args: &T, core: &Scripted) -> Result<Answer, Refusal> {
+        let person = Holder { kind: HolderKind::Person, id: id(40) };
+        let place = Place::whole_world(id(41));
+        let cx = ActContext { actor: person, for_whom: person, place, settings: Default::default(), at: Moment(1), act: id(42), scope: ScopeValue::nothing(person.id, Moment(1)) };
+        let input = ActInput { place: Some(place), args: encode(args), ..ActInput::default() }.encode();
+        crate::body().call(verb, &cx, &NoRows, &input, core)
+    }
+
+    fn green_list() -> StatementList {
+        adapters::list(&[("src/frame.rs".into(), TESTS_ONLY.into())], &pins())
+    }
+
+    /// The queue's two reads, answered: green is the tree 9 and its list holds one plain test.
+    fn reads() -> Vec<(Name, InnerCall)> {
+        let status = postcard::to_allocvec(&(Some(id(9)), Some(id(9)))).expect("plain data");
+        let output = Some(NamedOutput { name: "statements".into(), status: 0, bytes: encode(&green_list()) });
+        vec![(leaned::QUEUE_STATUS, InnerCall::Done(status)), (leaned::QUEUE_CONTRACT_OUTPUT, InnerCall::Done(encode(&output)))]
+    }
+
+    fn raise_args(from: Rung) -> RaiseArgs {
+        RaiseArgs { repository: id(1), statement: green_list().entries[0].statement.clone(), from, cap: "one hour".into() }
+    }
+
+    fn keep_args() -> KeepArgs {
+        KeepArgs { repository: id(1), found_on: id(7), counterexample: Counterexample { input_digest: [0xab; 32], test_path: "tests/kept/frame_1.rs".into() } }
+    }
+
+    /// The guide, part 4: an inner act found applied before, its answer not at hand, is DONE once. The verb answers
+    /// done with its receipt word and no id; it never answers a refusal, on which a caller would raise again.
+    #[test]
+    fn an_inner_act_done_before_is_done_once_and_never_a_refusal() {
+        let mut core = Scripted { answers: reads(), ..Scripted::default() };
+        core.answers.push((leaned::TASKS_CREATE, InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept)));
+        let answer = act(&verbs::RAISE, &raise_args(Rung::Test), &core).expect("done, not refused");
+        assert_eq!(answer.ends_in, Some(words::RAISED));
+        assert_eq!(postcard::from_bytes::<Started>(&answer.output), Ok(Started { task: None }));
+        assert_eq!(core.args_of(&leaned::TASKS_CREATE).len(), 1);
+        // A change opened before is never entered under an id this run cannot name, and is never opened again.
+        let core = Scripted { answers: vec![(leaned::CODE_CHANGE_OPEN, InnerCall::DoneNotAtHand(AnswerNotAtHand::Withheld))], ..Scripted::default() };
+        let answer = act(&verbs::KEEP_COUNTEREXAMPLE, &keep_args(), &core).expect("done, not refused");
+        assert_eq!((answer.ends_in, postcard::from_bytes::<Kept>(&answer.output)), (Some(words::COUNTEREXAMPLE_KEPT), Ok(Kept { change: None, proposal: None })));
+        assert!(core.args_of(&leaned::QUEUE_ENTER).is_empty());
+        let opened = ChangeOpened { change: id(5), base: id(6) };
+        let core = Scripted { answers: vec![(leaned::CODE_CHANGE_OPEN, InnerCall::Done(encode(&opened))), (leaned::QUEUE_ENTER, InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept))], ..Scripted::default() };
+        let answer = act(&verbs::KEEP_COUNTEREXAMPLE, &keep_args(), &core).expect("done, not refused");
+        assert_eq!(postcard::from_bytes::<Kept>(&answer.output), Ok(Kept { change: Some(id(5)), proposal: None }));
+    }
+
+    /// A kept counterexample counts only when it fails on the tree where its input was found. The verb runs no
+    /// test: it hands the tree and the input's digest on in the change it opens, and the queue's check of that
+    /// change is what checks it.
+    #[test]
+    fn a_kept_counterexample_hands_on_the_tree_and_the_digest_of_its_input() {
+        let opened = ChangeOpened { change: id(5), base: id(6) };
+        let moved = QueueMoved { proposal: id(8), state: ProposalState::Queued };
+        let core = Scripted { answers: vec![(leaned::CODE_CHANGE_OPEN, InnerCall::Done(encode(&opened))), (leaned::QUEUE_ENTER, InnerCall::Done(encode(&moved)))], ..Scripted::default() };
+        let answer = act(&verbs::KEEP_COUNTEREXAMPLE, &keep_args(), &core).expect("kept");
+        assert_eq!(postcard::from_bytes::<Kept>(&answer.output), Ok(Kept { change: Some(id(5)), proposal: Some(id(8)) }));
+        let open: ChangeOpenArgs = postcard::from_bytes(&core.args_of(&leaned::CODE_CHANGE_OPEN)[0]).expect("the published form");
+        assert_eq!((open.repository, open.paths), (id(1), vec!["tests/kept/frame_1.rs".to_owned()]));
+        assert!(open.intent.contains(&id(7).to_hex()) && open.intent.contains(&"ab".repeat(32)), "{}", open.intent);
+        let enter: QueueEnterArgs = postcard::from_bytes(&core.args_of(&leaned::QUEUE_ENTER)[0]).expect("the published form");
+        assert_eq!((enter.repository, enter.change, enter.base), (id(1), id(5), id(6)));
+    }
+
+    /// The three task verbs read the repository: green's tree and its list, at the act's place. The rung is the
+    /// list's, never the caller's word; the task names the repository and the tree.
+    #[test]
+    fn a_task_verb_reads_the_repository_and_takes_the_rung_from_the_list() {
+        let created = TaskCreated { task: id(3), state: TaskState::Open };
+        let core = || {
+            let mut core = Scripted { answers: reads(), ..Scripted::default() };
+            core.answers.push((leaned::TASKS_CREATE, InnerCall::Done(encode(&created))));
+            core
+        };
+        let wrong = core();
+        assert_eq!(act(&verbs::RAISE, &raise_args(Rung::Specification), &wrong).map_err(|r| r.word).err(), Some(words::NOT_ONE_RUNG_UP));
+        assert!(wrong.args_of(&leaned::TASKS_CREATE).is_empty(), "a rung the list does not bear out starts nothing");
+        let mut stale = raise_args(Rung::Test);
+        stale.statement.text_digest = [0; 32];
+        assert_eq!(act(&verbs::RAISE, &stale, &core()).map_err(|r| r.word).err(), Some(words::NOT_CHECKED_HERE), "another text is another statement");
+        let unread = Scripted::default();
+        assert_eq!(act(&verbs::CAMPAIGN, &CampaignArgs { repository: id(1), statement: raise_args(Rung::Test).statement, budget: "1".into() }, &unread).map_err(|r| r.word).err(), Some(words::NOT_CHECKED_HERE));
+        let right = core();
+        let faults = FaultArgs { repository: id(1), statement: raise_args(Rung::Test).statement, rung: Rung::Proof, fixing_commits: vec![id(11)] };
+        assert_eq!(act(&verbs::TRY_FAULTS, &faults, &right).expect("started").ends_in, Some(words::FAULTS_TRIED));
+        assert_eq!(right.args_of(&leaned::QUEUE_STATUS), vec![encode(&id(1))], "the repository the caller named is the one read");
+        let task: TaskCreateArgs = postcard::from_bytes(&right.args_of(&leaned::TASKS_CREATE)[0]).expect("the published form");
+        let limits = task.brief.limits.join("\n");
+        assert!(limits.contains("tried at rung 1 (test)"), "the list's rung, not the caller's: {limits}");
+        assert!(limits.contains(&id(1).to_hex()) && limits.contains(&id(9).to_hex()) && limits.contains(&id(11).to_hex()), "{limits}");
+    }
+}
