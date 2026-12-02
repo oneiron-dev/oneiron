@@ -477,7 +477,7 @@ fn someone_new_then_erase_that_entity_and_no_door_answers_it_as_known_or_settled
     assert!(matches!(links(&mut vault, &third)[0].binding, Binding::Provisional(_)), "a later mention finds the provisional row and nobody known");
     assert_eq!(need_of(&mut vault, &three[0]), Need::Asked { candidates: vec![] }, "and its need is asked, never settled");
     // No dead end: the erase closed the origin the first entity was put at (a put there is answered with the old
-    // id, which no door shows), so "someone new" for the name, given again, is put at a new origin and is known.
+    // id and stores a row no act is shown), so "someone new" for the name, given again, is put at a new origin and is known.
     let anew = someone_new(&mut vault, &three[0]);
     assert_ne!(anew, someone, "a new entity, not the id that went");
     assert_eq!(need_of(&mut vault, &three[0]), Need::Settled(anew), "someone new, given again after the erase of the entity, is known");

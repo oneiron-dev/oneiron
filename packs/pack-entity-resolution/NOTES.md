@@ -21,8 +21,9 @@
   take-back) now takes the entity from a stored link a person's answer settled as it, with the row's id kept as
   what it was before. The links are read once for the act. An entity the act is not shown is not carried.
 - "SOMEONE NEW" AFTER THE ERASE OF THE ENTITY IT PUT (`verbs::settle`). Found by running it: a put at the origin an
-  erase closed is NOT refused; it answers the old id, and the entity is not shown afterwards (the need answered
-  `Asked` for the id the settle had just answered as known; whether a row is stored was not looked at). When the row names an entity the act is not shown, the entity is put at the row's key and the act's
+  erase closed is NOT refused; it answers the old id and a row is stored at it that no act is shown (run with the
+  mend switched off: one stored row of the kind, and the need answered `Asked` for the id the settle had just
+  answered as known). When the row names an entity the act is not shown, the entity is put at the row's key and the act's
   moment, and the row names the new one. The core's part is filed (ENTRES-N6).
 - A STALE LINK IS WRITTEN AGAIN WHEN ITS OBSERVATION IS HEARD (`lookup::hear`). The entry that hears reads the
   stored link as its act is shown the entities: one that names an entity that is gone is decided again, or (where
@@ -203,7 +204,7 @@ settled (above); the stored row is the core's to take.
   - The entry that hears reads every link at the observation's place once in an act that makes a provisional row
     (for the carry of a confirm); a settle or a take-back that makes a row anew reads them once more.
   - NOT TRIED: whether a link whose key an erase took (the erase of an entity it named as a source) can be written
-    again for its mention; by ENTRES-N6 a put at a closed key may be answered and show nothing afterwards.
+    again for its mention; by ENTRES-N6 a put at a closed key may be answered and store a row nobody is shown.
   - NOT PROVED BY A TEST in this run: `ByName` (needs 256 hits of one name), the ceiling of the take-back (needs
     more than 256 links), the guard `source_withheld`.
   - `proptest-regressions/tests.txt` holds one saved case of FIX 3327's property (the same answer given twice).
