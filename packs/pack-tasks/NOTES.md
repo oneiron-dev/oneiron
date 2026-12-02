@@ -1,7 +1,7 @@
 # pack-tasks
 
-`cargo check -p pack-tasks` after a one-line edit: 0.61 s (fifth run). `cargo test -p pack-tasks`: build 3.9 s and run
-2.3 s in `tools/test_change.py` at a load of about 30 in the sixth run (68 tests: 36 of the declaration and the pure
+`cargo check -p pack-tasks` after a one-line edit: 0.59 s, and its tests 4.48 s, by `tools/crate_seconds.sh` in the
+sixth run; `tools/test_change.py`: build 3.9 s and run 2.3 s at a load of about 30 (68 tests: 36 of the declaration and the pure
 parts, 32 through the base host). Lines of Rust: 5,852, of which 3,648 are code and 2,204 tests (the sixth run added
 95 lines of code and 143 of tests for `AskSpec::about` and `CreateArgs::written_from`). Measured on the builders'
 machine with `tools/crate_seconds.sh pack-tasks` and `tools/check_budget.py` (fifth run: 0.39 to 1.18 s and 4.4 to
