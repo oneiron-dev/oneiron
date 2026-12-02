@@ -145,3 +145,16 @@ fn the_owner_reads_the_endpoints_here_and_a_member_with_no_power_reads_none() {
     let core_gate::host::CallAnswer::Refused { refusal, .. } = refused else { panic!("a member without the power is refused: {refused:?}") };
     assert!(refusal.word.as_str().starts_with("grant.") || refusal.word.as_str().starts_with("scope."), "{refusal:?}");
 }
+
+// The old endpoint's rule (old `dispatch_byoa/validate.rs`, `validate_endpoint`): an address with user info or a query
+// token is refused and not echoed. The address is model-routing's provider row now; the seat leans on its put.
+#[test]
+fn an_endpoint_whose_host_holds_user_info_is_refused_where_it_is_put() {
+    let mut vault = vault(setup(answers));
+    for host in ["user:stand-in-token-0001@endpoint.example.com", "endpoint.example.com?key=stand-in-token-0001"] {
+        let provider = pack_model_routing::forms::Provider { name: "second".to_string(), filler: Name::new(WIRE), locality: pack_model_routing::forms::Locality::ThirdParty, host: Some(host.to_string()), base_path: "/v1".to_string(), login: None, codecs: Default::default(), requests_a_minute: 0, cache: Default::default(), prepaid: false, sends_output_cap: false, max_output_tokens: 0 };
+        let answer = vault.call(None, pack_model_routing::verbs::PROVIDER_PUT, core_pack_api::ActInput { args: postcard::to_allocvec(&provider).unwrap(), ..Default::default() }, home());
+        let core_gate::host::CallAnswer::Refused { refusal, .. } = answer else { panic!("a host with user info or a query is refused: {host}") };
+        assert!(!refusal.why.contains("stand-in-token-0001"), "not echoed: {refusal:?}");
+    }
+}
