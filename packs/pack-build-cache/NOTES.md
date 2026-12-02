@@ -151,6 +151,10 @@ result written from a commit is also taken by that commit's erase (proof waits f
 write's answer holds ids and counts only; a refusal names a record's id, never a path.
 
 ## What is NOT done, each with its reason
+- **A row named by the remove's inner delete, changed between the ask and the yes** (follow-up run): the remove names
+  the record and its row of ids in `ActInput::binds` (landing 61's rule), the same rows on every run of the act. The
+  core does not yet end such a held inner core verb `gate.envelope_changed`: the yes runs the delete, which finds
+  nothing, and the remove ends `buildcache.no_such_result` (need BCACHE-N8). Nothing more is taken either way.
 - Sentences 4 and 5: the pack code-history is not built (no `code.commit` row, no names file, no read verb). A store
   that names a commit is refused today (`buildcache.step_invalid`).
 - Sentence 6, first half: sharing wider than one vault comes with the pack vault-federation. `buildcache.share` is NOT

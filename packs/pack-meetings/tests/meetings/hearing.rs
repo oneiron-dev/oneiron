@@ -10,7 +10,7 @@ use super::*;
 fn a_cancel_heard_before_the_start_states_cancelled_pre_start_from_the_status_claim_and_no_question_is_asked() {
     let mut vault = vault();
     let event = meeting(&mut vault, "uid-cancel", 2 * HOUR, &["ada@example.com"]);
-    cancel(&mut vault, calendar_stand_in::CANCEL, event);
+    cancel(&mut vault, pack_calendar::verbs::EVENT_CANCEL, event);
     let mut receipts = vault.ticks(3);
     let stated: Vec<String> = scan(&mut vault)
         .into_iter()
@@ -55,7 +55,7 @@ fn an_outcome_that_lands_proposed_settles_nothing_and_the_cited_status_is_writte
     let _: OutcomeStated = vault.owner(verbs::OUTCOME_ANSWER, &OutcomeAnswer { event, outcome: Outcome::Unknown }, home());
     assert_eq!(put_event(&mut vault, "uid-proposed", 2 * HOUR, &["ada@example.com"]), event, "one UID is one event");
     vault.ticks(2);
-    cancel(&mut vault, calendar_stand_in::CANCEL, event);
+    cancel(&mut vault, pack_calendar::verbs::EVENT_CANCEL, event);
     vault.ticks(3);
     let cancels: Vec<ClaimBody> = rows_of_kind(&mut vault, &kinds::OUTCOME)
         .into_iter()
@@ -106,7 +106,7 @@ fn a_move_heard_while_calendar_gives_no_answer_is_told_again_and_followed_once_c
 /// Owner's answer stays the head when it is read.
 #[test]
 fn a_cancel_heard_after_the_owners_held_is_kept_beside_it_and_the_owner_stays_the_head() {
-    let mut vault = vault();
+    let mut vault = stand_in_vault(); // an imported cancel from an admitted account needs a pull through `calendar.wire`: no filler is shared yet
     let event = meeting(&mut vault, "uid-cancel-beside", MINUTE, &["ada@example.com"]);
     let watch = watch_of(&mut vault, event).expect("watched");
     vault.tick_after(watch.end_ms + 30 * MINUTE * 1_000 - vault.now());
@@ -134,7 +134,7 @@ fn a_cancel_heard_after_the_owners_held_is_kept_beside_it_and_the_owner_stays_th
 #[test]
 fn a_cancel_imported_from_an_account_nobody_admitted_stays_proposed_and_the_owner_is_asked() {
     use core_pack_api::rows::memory::ApprovalState;
-    let mut vault = vault();
+    let mut vault = stand_in_vault(); // an imported cancel from an account nobody admitted: as the line above
     let event = meeting(&mut vault, "uid-not-admitted", 2 * HOUR, &["ada@example.com"]);
     let watch = watch_of(&mut vault, event).expect("watched");
     let account = account(&mut vault, "calendar-account-b", false);

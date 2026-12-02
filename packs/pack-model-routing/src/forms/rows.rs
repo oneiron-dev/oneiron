@@ -112,7 +112,8 @@ pub enum ModelAbility {
     ReasoningHistory,
 }
 
-/// A row of `model.offer`, keyed by `name` and the place that wrote it.
+/// An offer, keyed by `name` and the place that wrote it: the six fields other packs write in full. A row of
+/// `model.offer` is an [`OfferRow`], whose bytes are these when the offer is not marked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
     pub name: String,
@@ -124,6 +125,31 @@ pub struct Offer {
     pub wire_model: String,
     pub kinds: Vec<CallKind>,
     pub paid: PaidBy,
+}
+
+/// A row of `model.offer` as it is stored and as `model.offer.put` takes it: the six fields of its [`Offer`], then
+/// its mark. A row that is not marked has the bytes of its `Offer`, stored and in a put, so a caller that writes an
+/// `Offer` puts a row with no mark.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfferRow {
+    pub name: String,
+    pub model: String,
+    pub provider: String,
+    pub wire_model: String,
+    pub kinds: Vec<CallKind>,
+    pub paid: PaidBy,
+    /// An agent outside this engine answers at this offer (a seat at an endpoint). Every walk passes it over with
+    /// [`super::Unable::OutsideAgent`]; only an attempt that names it is served by it. Left out of the bytes when not
+    /// set, so a row and a put written before the field read as not marked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside_agent: bool,
+}
+
+impl OfferRow {
+    /// The offer of this row, without its mark.
+    pub fn offer(self) -> Offer {
+        Offer { name: self.name, model: self.model, provider: self.provider, wire_model: self.wire_model, kinds: self.kinds, paid: self.paid }
+    }
 }
 
 /// A row of `model.season`, keyed by `name` and the place that wrote it: for each role an ordered list of offers.

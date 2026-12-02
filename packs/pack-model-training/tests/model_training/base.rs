@@ -51,6 +51,18 @@ fn a_base_file_short_past_its_length_or_of_other_bytes_is_refused_and_keeps_noth
     assert!(vault.tables_holding(b"a base mode").iter().all(|table| !table.starts_with("train.")), "no byte of a refused file is kept");
 }
 
+/// The other MED: a file is kept in one act, and the core stages it whole, so a file pinned above the take's
+/// ceiling `FILE_BYTES_MAX` is refused `train.too_large` before a byte is hashed, and nothing is kept.
+#[test]
+fn a_base_file_pinned_above_the_ceiling_is_refused_train_too_large_and_keeps_nothing() {
+    let mut vault = open_with_gpu();
+    let bytes = b"a base model";
+    let pin = FilePin { bytes: (256 << 20) + 1, ..pin_of("model.safetensors", bytes) };
+    let file = BaseFileIn { model: MODEL.into(), kind: FileKind::Weights, file: pin, bytes: bytes.to_vec() };
+    assert_eq!(refused(vault.owner_answer(verbs::BASE_KEEP_FILE, &file, home())).word, words::TOO_LARGE);
+    assert!(vault.tables_holding(bytes).iter().all(|table| !table.starts_with("train.")), "no byte of it is kept");
+}
+
 #[test]
 fn a_start_on_a_base_with_no_kept_manifest_or_another_file_set_starts_nothing() {
     let mut vault = open_with_gpu();

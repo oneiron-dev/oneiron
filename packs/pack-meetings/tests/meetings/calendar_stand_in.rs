@@ -1,4 +1,9 @@
-//! A test pack IN THE PLACE OF `calendar`, which has not landed. It writes rows of the PUBLISHED form of `calendar`
+//! A test pack IN THE PLACE OF `calendar`, kept for the four doors the real pack (landed) cannot make yet: a confirmed
+//! status stated by hand, and a cancel or absence imported from an account (a pull needs a filler of `calendar.wire`,
+//! not shared by calendar's tests). Where it is NOT the real pack: it answers `calendar.read` at any place (the real
+//! pack answers only where the event is shown, `calendar.no_such_event`), and an import from an account the Owner
+//! admitted lands settled at birth (the real pack lands it waiting and settles it one tick later, its CHANGED7).
+//! It writes rows of the PUBLISHED form of `calendar`
 //! (its NAMES at 6d3defae): the kind `calendar.event` (an Entity of Memory's with a text document; its label the
 //! summary; its id the entity id of the origin made from the place and the UID; its fields `uid`, `revision`,
 //! `start_utc`, `end_utc`), the claims `calendar.time_kind`, `calendar.attendee` and `calendar.status` on it (value
