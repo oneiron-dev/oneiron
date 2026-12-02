@@ -112,12 +112,31 @@ pub fn split_text(_model: Model, text: &str, voice: &str, bounds: Bounds) -> Wir
     if !voice.is_empty() && (voice.len() > bounds.voice_max_bytes || voice.trim().is_empty()) {
         return Err(invalid("wire_speech_irodori.voice_max_bytes"));
     }
-    Ok(speakable_pieces(text, bounds.text_max_bytes.max(1)).into_iter().map(str::to_owned).collect())
+    // Every byte in order, as the old submission loop sent it: a piece of only whitespace is a piece here (the
+    // pieces of a RENDER drop it; a text's submissions do not).
+    let (mut pending, mut pieces) = (PendingText { text: text.to_owned(), spoken_bytes: 0 }, Vec::new());
+    let _ = resume_text_submission(&mut pending, bounds.text_max_bytes, |piece| {
+        pieces.push(piece.to_owned());
+        Ok::<(), ()>(())
+    });
+    Ok(pieces)
 }
 
-/// Old `resume_text_submission` (FIX 10213): what the queue took stays taken and the rest is kept exactly; a
-/// retry of the same text resumes it rather than sending its taken prefix again. None when all of it went or the
-/// count is not at a character boundary of the text.
+/// Old `resume_text_submission` (`crates/oneiron-speech/src/tts/irodori_moss/submissions.rs`, FIX 10213): sends
+/// what `pending` has not sent, piece by piece, each at most `max_bytes` and cut where speech allows. `send`
+/// submits one piece and answers whether the queue took it; the cursor moves past a piece ONLY once it did, so a
+/// refusal leaves exactly the unsent rest, and a retry sends nothing of the taken prefix again.
+pub fn resume_text_submission<E>(pending: &mut PendingText, max_bytes: usize, mut send: impl FnMut(&str) -> Result<(), E>) -> Result<(), E> {
+    while let Some(rest) = pending.text.get(pending.spoken_bytes..).filter(|rest| !rest.is_empty()) {
+        let len = speakable_first_piece(rest, max_bytes.max(1));
+        send(&rest[..len])?;
+        pending.spoken_bytes += len;
+    }
+    Ok(())
+}
+
+/// The unsent rest of a pending text (old FIX 10213): what the queue took stays taken and the rest is kept
+/// exactly. None when all of it went or the count is not at a character boundary of the text.
 pub fn resume_text(pending: &PendingText) -> Option<String> {
     pending.text.get(pending.spoken_bytes..).filter(|rest| !rest.is_empty()).map(str::to_owned)
 }
@@ -199,5 +218,34 @@ mod tests {
             let kept: String = pieces.concat();
             prop_assert_eq!(kept.split_whitespace().collect::<String>(), text.split_whitespace().collect::<String>());
         }
+    }
+
+    /// Old `resume_text_submission` (FIX 10213): the cursor moves past a piece only once the queue took it. A
+    /// refusal partway leaves exactly the unsent rest; the retry sends that rest and nothing of the prefix again;
+    /// every byte of the text goes once, in order, whitespace included.
+    #[test]
+    fn a_piece_the_queue_refuses_stays_unsent_and_a_retry_sends_exactly_the_rest_every_byte_in_order() {
+        let text = "First one. \n\n   Second one. Third.";
+        let mut pending = PendingText { text: text.into(), spoken_bytes: 0 };
+        let mut taken: Vec<String> = Vec::new();
+        let refused = resume_text_submission(&mut pending, 12, |piece| {
+            if taken.len() == 2 {
+                return Err("queue full");
+            }
+            taken.push(piece.to_owned());
+            Ok(())
+        });
+        assert_eq!(refused, Err("queue full"));
+        assert_eq!(pending.spoken_bytes, taken.concat().len(), "the cursor stands after the last piece taken");
+        assert_eq!(resume_text(&pending).as_deref(), Some(&text[pending.spoken_bytes..]));
+        resume_text_submission(&mut pending, 12, |piece| {
+            taken.push(piece.to_owned());
+            Ok::<(), &str>(())
+        })
+        .unwrap();
+        assert_eq!(taken.concat(), text, "every byte once, in order");
+        assert!(taken.iter().all(|piece| piece.len() <= 12), "{taken:?}");
+        assert_eq!(resume_text(&pending), None);
+        assert_eq!(split_text(Model::Irodori, text, "", Bounds { text_max_bytes: 12, ..BOUNDS }).unwrap().concat(), text, "a text's submissions hold every byte of it");
     }
 }
