@@ -164,6 +164,14 @@ each of its lines as its sources: the erase of either takes it, and a line whose
 The watch row holds ids, times and counts: no word. Nothing of this pack stays.
 
 ## Not done, each with its reason
+- The fourth mend run (the third mend's reading, HIGH at body/jobs.rs 261): when a row already stands at the id the
+  hearing would state for a heard cancel (a member's claim through Memory's generic `memory.state_claim` with the same
+  origin, or the pack's own proposed claim, MEET-N1), the hearing states nothing, keeps no word of that row, leaves the
+  head as it is and acknowledges the change (test
+  `a_row_standing_at_the_hearings_claim_id_leaves_the_hearing_done_once_with_nothing_stated`). The cancel the pack
+  earned is then LOST for that event until the core tells which verb stated a claim (CLAIM-KIND-DOOR). The same status
+  heard twice has no test: an archive and a restore of the status claim is not told to the hearing in this build, and
+  no other route was found in the run; the code path is the same match.
 - The follow-up (draft, discard, approve; the kind `meetings.follow_up`; `meetings.drafted`): NOT STARTED
   (NAMES[source-import], MW-1).
 - `meetings.brief.withdraw`: takes back a notice (G84), which does not exist; not declared.

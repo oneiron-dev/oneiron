@@ -18,7 +18,7 @@ the meeting plus the grace (`meetings.outcome.grace_secs`); a later correction s
 source and are written at the event's place. The pack counts such a claim only when Memory's stamp says an Owner wrote
 it in person: a claim stated through Memory's own door by anyone else changes nothing here.
 
-A machine's outcome (`meetings.outcome.record`) takes one kind of evidence in this build: a believed `calendar.status`
+Only an Owner in person records a machine's outcome by hand (`meetings.outcome.record`): anyone else's record would count at no head, so no preset grants it and the body refuses it, `meetings.record_not_counted`, before anything is written. It takes one kind of evidence in this build: a believed `calendar.status`
 claim about the event that says it was cancelled on an explicit basis (an imported cancel, the owner's, a booking's) at a
 moment before the start, in the publisher's hand (an import, a tool's output, or an Owner's own cancel). A transcript
 or a provider's no-show waits for `source-import`. A claim that lands proposed waits for a person's accept: it settles

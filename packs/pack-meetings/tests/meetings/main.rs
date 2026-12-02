@@ -757,3 +757,51 @@ fn a_record_by_a_writer_whose_claim_counts_at_no_head_is_refused_before_anything
     assert!(refusals.iter().all(|r| r.word.as_str() == "store.feed_gap"), "the hearing is not refused: {refusals:?}");
     assert_eq!(rows_of_kind(&mut vault, &kinds::OUTCOME).len(), 1, "the hearing states the cancel");
 }
+
+/// The hearing is not jammed (fourth mend, step 2; the third mend's reading, HIGH at body/jobs.rs 261): a member with
+/// `memory.write` states, through Memory's generic `memory.state_claim`, a believed claim at the id the hearing will
+/// state for calendar's cancel (the same subject, kind and origin). The cancel is heard: the hearing ends done once
+/// and is not told again, states nothing and keeps no word of the member's row, the head is not the member's claim,
+/// and the watch and the ask go as the cancel makes them.
+#[test]
+fn a_row_standing_at_the_hearings_claim_id_leaves_the_hearing_done_once_with_nothing_stated() {
+    use core_gate::core_body::part_a::memory::{STATE_CLAIM, StateClaimInput};
+    use core_pack_api::rows::memory::{EntityId, Source, Stake};
+    use core_pack_api::rows::scope::{Window, level};
+    let mut vault = vault();
+    let event = meeting(&mut vault, "uid-squatted", 2 * HOUR, &["ada@example.com"]);
+    let member = vault.let_in("member", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(member.person), Some(core_pack_api::decls::grant::roles::MEMBER), &[core_pack_api::decls::grant::powers::WORK], core_grant::Reach::At(home()));
+    cancel(&mut vault, calendar_stand_in::CANCEL, event);
+    let status = status_claim(&mut vault, event);
+    let value = pack_meetings::forms::OutcomeValue { outcome: Outcome::Held, basis: pack_meetings::forms::Basis::Machine, recorded_at: vault.now() / 1_000 };
+    let squat = StateClaimInput {
+        kind: kinds::OUTCOME,
+        subject: EntityId(event),
+        predicate: kinds::OUTCOME,
+        value: value.encode(),
+        holds: Window::ALWAYS,
+        source: Source::UserStated,
+        stake: Stake::Ordinary,
+        level: level::PRIVATE,
+        written_from: vec![status.clone()],
+        origin: [b"evidence/".as_slice(), event.to_stored().as_slice(), status.key.as_slice()].concat(),
+    };
+    let framed = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&squat).expect("plain data"), ..core_pack_api::ActInput::default() };
+    assert!(matches!(vault.call(Some(member.key.clone()), STATE_CLAIM, framed, home()), CallAnswer::Done { .. }), "the generic door takes the member's claim");
+    let (receipts, refusals) = vault.ticks_and_refusals(4);
+    assert!(refusals.iter().all(|r| r.word.as_str() == "store.feed_gap"), "the hearing is not refused: {refusals:?}");
+    let heard = |receipts: &[Receipt]| receipts.iter().filter(|r| r.verb == jobs::HEARD).map(|r| r.end == ReceiptEnd::Applied).collect::<Vec<_>>();
+    assert!(!heard(&receipts).is_empty() && heard(&receipts).iter().all(|done| *done), "every hearing ends done, none refused");
+    let outcomes: Vec<ClaimBody> = rows_of_kind(&mut vault, &kinds::OUTCOME).into_iter().filter_map(|(_, row)| row.read::<ClaimBody>()).collect();
+    assert_eq!(outcomes.len(), 1, "the hearing stated nothing: {outcomes:?}");
+    assert_eq!(outcomes[0].value, value.encode(), "the member's row is as he wrote it");
+    let read: OutcomeSeen = vault.owner(verbs::OUTCOME_READ, &EventRef { event }, home());
+    assert_eq!((read.head, read.head_claim), (Outcome::Unknown, None), "the head is not the member's claim");
+    let mut later = vault.tick_after(4 * HOUR * 1_000).receipts;
+    later.extend(vault.ticks(2));
+    assert_eq!(fired(&later, &jobs::OUTCOME_ASK, &receipts::ASKED), 0, "no question for a cancelled meeting, as with the hearing's own claim");
+    assert!(watch_of(&mut vault, event).is_none(), "the watch went with the cancel");
+    assert!(heard(&later).is_empty(), "the stretch is not told again");
+}
+
