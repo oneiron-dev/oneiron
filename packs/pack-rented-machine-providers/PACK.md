@@ -18,3 +18,10 @@ GCE's own terms, as defaults with their reasons (the pack refuses nothing for GC
 
 The login: a GCE account is a project and the handle of a kept login that renews itself at its issuer. The value is
 never in this pack's hands. A service account key that signs its own token is not built (need G5).
+
+A delete GCE failed is asked again: the look-up then answers gpu-jobs' word `gpu.rent_delete_failed`, and gpu-jobs
+sends the next Down at once; a box GCE stopped is deleted with its boot disk. The sweep (every `rented.gce.sweep_every`)
+lists every account's boxes under the vault's tag and reports them to gpu-jobs; an account it cannot list or report is
+named in its answer with the refusal's word, and the sweep goes on to the next. The kept login of an account connected
+BEFORE the sweep existed has no binding for `rented.gce.box.sweep`: connect that account again (with the login bound
+for it) or the sweep cannot list it.
