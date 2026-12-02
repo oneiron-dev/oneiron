@@ -18,6 +18,15 @@ fn the_declaration_validates_and_its_pin_is_the_fixtures() {
     assert_eq!(pin, PIN_FIXTURE.trim(), "the declaration changed: write the fixture again on purpose");
 }
 
+/// No verb of the pack names another as its undo: ending withdraws an agreement, and a fresh naming is a new one
+/// that needs a new acceptance (the Gate would call a `ByVerb` verb undoable).
+#[test]
+fn no_verb_of_the_pack_is_declared_undone_by_another() {
+    for verb in declaration().verbs {
+        assert!(!matches!(verb.undo, core_pack_api::Undo::ByVerb { .. }), "{} names an undo", verb.name);
+    }
+}
+
 /// The two lines as the old sink sent them (old `crates/oneiron/src/outbound/served_sink/content.rs`, lines 16 to
 /// 34), compared with literal bytes and not with the files the code reads.
 const ENGLISH: &str = "Having a hard night, please check in.";
