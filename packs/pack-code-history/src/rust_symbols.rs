@@ -481,11 +481,11 @@ mod tests {
     #[test]
     fn an_edit_selects_the_innermost_changed_definitions() {
         let source = "fn a() {}\nfn a() {}\nimpl S {\n    fn m() { 1; }\n}\n";
-        let in_method = changed_rust_definitions("a.rs", source, &[3..4]).unwrap();
+        let in_method = changed_rust_definitions("a.rs", source, std::slice::from_ref(&(3..4))).unwrap();
         assert_eq!(names(&in_method), vec![("m", "function", 0)]);
-        let in_header = changed_rust_definitions("a.rs", source, &[2..3]).unwrap();
+        let in_header = changed_rust_definitions("a.rs", source, std::slice::from_ref(&(2..3))).unwrap();
         assert_eq!(names(&in_header), vec![("impl S", "impl", 0)]);
-        let second_a = changed_rust_definitions("a.rs", source, &[1..2]).unwrap();
+        let second_a = changed_rust_definitions("a.rs", source, std::slice::from_ref(&(1..2))).unwrap();
         assert_eq!(names(&second_a), vec![("a", "function", 1)]);
         assert!(changed_rust_definitions("a.rs", source, &[]).unwrap().is_empty());
     }
