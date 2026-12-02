@@ -361,4 +361,70 @@ mod index_over_http {
         assert!(list(&hub, &hub_row(), Some("otter"), 4096).unwrap().entries.is_empty());
         assert!(hub.asked().iter().all(|(_, _, path)| path == "/shelf/index.json"), "the words stay in the vault: {:?}", hub.asked());
     }
+    /// The advisory service's side of the core's calls: it answers the first `answers` lookups (one empty result
+    /// per query) and the Gate refuses every later one.
+    struct Advisory {
+        answers: usize,
+        calls: Mutex<usize>,
+    }
+
+    impl CoreCalls for Advisory {
+        fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
+            InnerCall::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("a lookup calls no verb: {verb}")))
+        }
+
+        fn call_port(&self, call: &PortCall, request: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
+            assert_eq!(call, &PortCall::new(crate::ports::SCANNER, crate::ports::SCANNER_ADVISORY));
+            let asked: serde_json::Value = serde_json::from_slice(&RequestFrame::read(request).expect("a request frame").body).expect("the lookup is JSON");
+            let mut calls = self.calls.lock().expect("calls");
+            *calls += 1;
+            if *calls > self.answers {
+                return PortAnswer::Refused(Refusal::new(Name::new("gate.request_not_declared"), "the route closed"));
+            }
+            let results: Vec<_> = asked["queries"].as_array().expect("queries").iter().map(|_| serde_json::json!({})).collect();
+            PortAnswer::Answered(FarAnswer { status: 200, body: serde_json::json!({ "results": results }).to_string().into_bytes(), headers: Vec::new() }.encode())
+        }
+
+        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+            Err(Refusal::new(words::NO_SUCH_ENTRY, "a lookup stages nothing"))
+        }
+
+        fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
+            Err(Refusal::new(words::NO_SUCH_ENTRY, "a lookup reads no kept bytes"))
+        }
+
+        fn memory(&self) -> &dyn MemoryCalls {
+            unreachable!("a lookup asks Memory nothing")
+        }
+
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+            None
+        }
+    }
+
+    /// A lookup the Gate refuses before its first request refuses the act: nothing has left. A lookup refused at a
+    /// LATER batch has already sent the earlier ones: it is a failed lookup, kept as an unknown, partial signal,
+    /// and the act is not refused.
+    #[test]
+    fn a_lookup_refused_before_its_first_request_refuses_the_act_and_one_refused_later_is_a_failed_lookup() {
+        use crate::advisory::{DependencyCoordinate, DependencyScanStatus, advisory_outcome};
+        use crate::body::scan::advisory_lookups;
+        let npm = |name: &str| DependencyCoordinate { ecosystem: "npm".into(), name: name.into(), version: "1.3.0".into() };
+        let coordinates = vec![npm("left-pad"), npm("right-pad"), npm("mid-pad")];
+        let service = |answers| Advisory { answers, calls: Mutex::new(0) };
+
+        let closed = service(0);
+        assert_eq!(advisory_lookups(&closed, &coordinates, 1, 1024).unwrap_err().word, Name::new("gate.request_not_declared"));
+        assert_eq!(*closed.calls.lock().expect("calls"), 1);
+
+        let closing = service(1);
+        let part_way = advisory_lookups(&closing, &coordinates, 1, 1024).expect("the act is not refused once a request has left");
+        assert!(part_way.is_err(), "the lookup failed part-way: {part_way:?}");
+        assert_eq!(*closing.calls.lock().expect("calls"), 2, "it stops at the refusal");
+        let (status, ids, signal) = advisory_outcome(coordinates.len(), Some(part_way), false, 100);
+        let signal = signal.expect("a failed lookup keeps a signal");
+        assert_eq!((status, ids.len(), signal.verdict, signal.completeness), (DependencyScanStatus::Unavailable, 0, ScanVerdict::Unknown, ScanCompleteness::Partial));
+
+        assert_eq!(advisory_lookups(&service(3), &coordinates, 1, 1024).expect("answered"), Ok(vec![Vec::new(), Vec::new(), Vec::new()]));
+    }
 }

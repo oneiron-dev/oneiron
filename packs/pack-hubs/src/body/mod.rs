@@ -5,7 +5,7 @@
 pub(crate) mod http_index;
 mod hub_rows;
 pub(crate) mod package;
-mod scan;
+pub(crate) mod scan;
 mod take;
 mod update;
 

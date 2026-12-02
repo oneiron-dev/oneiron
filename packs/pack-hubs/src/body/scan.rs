@@ -77,6 +77,32 @@ pub(super) fn keep(view: &dyn View, cx: &ActContext, place: Place, content_hash:
     }
 }
 
+/// The advisory lookup, one request per batch of coordinates. A refusal of the Gate before the FIRST request (the
+/// route is closed, the request is not declared) refuses the act: nothing has left. A refusal at a later batch
+/// comes after the earlier ones left: like an answer of the service that does not read, it is the lookup's
+/// failure, which the outcome keeps as an unknown, partial signal; the act is not refused and says what it knows.
+pub(crate) fn advisory_lookups(core: &dyn CoreCalls, coordinates: &[DependencyCoordinate], batch: usize, max_bytes: usize) -> Result<Result<Vec<Vec<String>>, &'static str>, Refusal> {
+    let bodies = match advisory_request_bodies(coordinates, batch) {
+        Ok(bodies) => bodies,
+        Err(why) => return Ok(Err(why)),
+    };
+    let mut lists = Vec::new();
+    for (sent, (body, asked)) in bodies.into_iter().zip(coordinates.chunks(batch.max(1))).enumerate() {
+        let frame = RequestFrame { host: ADVISORY_HOST.into(), method: "POST".into(), path: ADVISORY_PATH.into(), headers: vec![("content-type".into(), "application/json".into())], body, ..RequestFrame::default() };
+        let answer = match core.call_port(&PortCall::new(ports::SCANNER, ports::SCANNER_ADVISORY), &frame.encode(), None).answered() {
+            Ok(answer) => answer,
+            Err(refusal) if sent == 0 => return Err(refusal),
+            Err(_) => return Ok(Err("advisory lookup refused after its first request")),
+        };
+        let far = FarAnswer::read(&answer).ok_or_else(|| Refusal::new(words::ADVISORY_UNREADABLE, "the advisory lookup's answer does not read as a far answer"))?;
+        match read_advisory_answer(far.status, &far.body, asked.len(), max_bytes) {
+            Ok(mut found) => lists.append(&mut found),
+            Err(why) => return Ok(Err(why)),
+        }
+    }
+    Ok(Ok(lists))
+}
+
 impl HubsBody {
     /// `hubs.scan`: the static pass over the package's bytes, and the advisory lookup for the dependencies its
     /// lock files name. The request holds names and versions of dependencies and nothing else of the vault.
@@ -100,27 +126,9 @@ impl HubsBody {
         done(&Scanned { signals: u32::try_from(providers.len()).unwrap_or(u32::MAX) }, batch)
     }
 
-    /// The advisory lookup, one request per batch of coordinates. A refusal of the Gate (the route is closed, the
-    /// request is not declared) refuses the act: nothing has left. An answer the service gave that does not
-    /// read is the lookup's failure, which the outcome keeps as an unknown, partial signal.
+    /// The advisory lookup under the bounds in force for this act.
     fn advisories(&self, cx: &ActContext, core: &dyn CoreCalls, coordinates: &[DependencyCoordinate]) -> Result<Result<Vec<Vec<String>>, &'static str>, Refusal> {
-        let batch = bound(cx, &keys::SCAN_ADVISORY_BATCH, defaults::SCAN_ADVISORY_BATCH);
-        let max_bytes = bound(cx, &keys::SCAN_ADVISORY_ANSWER_MAX_BYTES, defaults::SCAN_ADVISORY_ANSWER_MAX_BYTES);
-        let bodies = match advisory_request_bodies(coordinates, batch) {
-            Ok(bodies) => bodies,
-            Err(why) => return Ok(Err(why)),
-        };
-        let mut lists = Vec::new();
-        for (body, asked) in bodies.into_iter().zip(coordinates.chunks(batch.max(1))) {
-            let frame = RequestFrame { host: ADVISORY_HOST.into(), method: "POST".into(), path: ADVISORY_PATH.into(), headers: vec![("content-type".into(), "application/json".into())], body, ..RequestFrame::default() };
-            let answer = core.call_port(&PortCall::new(ports::SCANNER, ports::SCANNER_ADVISORY), &frame.encode(), None).answered()?;
-            let far = FarAnswer::read(&answer).ok_or_else(|| Refusal::new(words::ADVISORY_UNREADABLE, "the advisory lookup's answer does not read as a far answer"))?;
-            match read_advisory_answer(far.status, &far.body, asked.len(), max_bytes) {
-                Ok(mut found) => lists.append(&mut found),
-                Err(why) => return Ok(Err(why)),
-            }
-        }
-        Ok(Ok(lists))
+        advisory_lookups(core, coordinates, bound(cx, &keys::SCAN_ADVISORY_BATCH, defaults::SCAN_ADVISORY_BATCH), bound(cx, &keys::SCAN_ADVISORY_ANSWER_MAX_BYTES, defaults::SCAN_ADVISORY_ANSWER_MAX_BYTES))
     }
 
     /// `hubs.signals`: what scanners said of a hash.
