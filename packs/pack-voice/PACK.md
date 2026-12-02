@@ -7,15 +7,24 @@ calls of the pack `model`, and who may hear is the audience the Gate judges for 
 live call holds ids, a number and a digest, and is deleted when the call ends.
 
 - `voice.say`: a text as sound, in parts, with no call. Nothing is written and the answer is not kept.
-- `voice.session`: one part of a call in (the start, sound, "I speak", what was played, who can hear, "I hang up"),
-  the parts that follow from it out (the words heard, sound, "stop playing"), with the call's state for the next
+- `voice.session`: one part of a call in (the start, sound, "I speak", what was played, who can hear, "I hang up",
+  "the next clause"), the parts that follow from it out (the words heard, one clause of sound, "stop playing", "not
+  done"), with the call's state for the next
   part. The caller keeps the state and the sound between two parts, and hands the state back once: a state that
   is not the one last handed out to that caller at that place is refused (`voice.state_unreadable`).
 - `voice.sessions`: which calls are live, and where.
 
 A cut: speech held for `voice.cut.hold` with a word that is not a listener's sound takes the floor, and speech held
 for `voice.cut.sustained` takes it with no clear word. A listener's sound (`voice.listen.words`) starts no reply.
-After a cut the agent's turn holds what was played, not what was written.
+After a cut the agent's turn holds what was played, not what was written: what the player confirmed by its count,
+and nothing where it confirmed none.
+
+A reply's sound is handed out one clause a part, and only while the roster of the part is the roster the reply was
+made for: someone who joins or leaves cuts the reply first. No call is taken for the caller's own: nothing proves
+that nobody else hears. `voice.transcripts.keep` is read for every call; off, nothing of the call may be kept, and
+until the pack `model` can hear and speak without keeping an answer such a call is refused
+(`voice.keeping_off_not_served`). A voice that was asked for speaks only through an offer of its own provider; where
+that cannot be, nothing is said in another voice (`voice.voice_not_bound`).
 
 No act of this pack waits for a yes. Where a call it makes inside is held for a person's answer, the act ends
 refused with `voice.inner_act_held`, nothing of it is kept, and the caller sends it again once the ask is answered.

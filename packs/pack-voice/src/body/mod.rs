@@ -49,9 +49,10 @@ impl CompiledBody for VoiceBody {
         } else if name == &verbs::SESSION {
             at.session(args(name, &frame.args)?, &frame.audience)
         } else {
-            // `voice.sessions`. A call lives for the length of one act (`// CHOICE[VOICE-G1]`), and a read runs in
-            // an act of its own: no call is live beside it, on this machine or another. The list fills when an
-            // act can stay open for the length of a call (the core's G75).
+            // `voice.sessions`. A part of a call lives for the length of one act (`// CHOICE[VOICE-G1]`), and a read
+            // runs in an act of its own: no call is live beside it. A call's row says that a call was started
+            // and not ended, not that it is live now (a caller who never hangs up leaves it), so it is not listed
+            // as live. The list fills when an act can stay open for the length of a call (the core's G75).
             if !frame.args.is_empty() {
                 return Err(unreadable(name));
             }
