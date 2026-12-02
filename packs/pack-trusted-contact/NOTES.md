@@ -1,9 +1,10 @@
-# pack-trusted-contact (`trust`): notes after the third mend run
+# pack-trusted-contact (`trust`): notes after the mend run of landing 53
 
-Three numbers, on the builders' machine: 659 lines of Rust, tests apart (633 before this run; about 40 copy other
-packs' published forms field by field; 492 lines of tests, 386 before), against 2,258 old lines of the row; `cargo
-check -p pack-trusted-contact` after a one-line edit and its tests: see the job's hand-in (`test_change.py`).
-22 tests: 6 unit; 16 in the one binary under `tests/`, of which 15 open a vault through the base host and one
+Three numbers, on the builders' machine: 678 lines of Rust, tests apart (659 before this run: the body's
+`reads_input` and its one decoder; about 40 copy other packs' published forms field by field; 562 lines of tests,
+492 before), against 2,258 old lines of the row; `cargo check -p pack-trusted-contact` after a one-line edit and its
+tests: see the job's hand-in (`test_change.py`: 24 passed, the binary 1.9 s). 24 tests: 6 unit; 18 in the one binary
+under `tests/`, of which 17 open a vault through the base host and one
 (`the_heard_kind_is_egress_policys_and_its_stored_form_reads_byte_for_byte`) compares forms and opens none.
 
 THE PACK IS CLOSED WHERE A CHECK CANNOT BE MADE, AND THE CLOSED PART IS NOT IN THE TREE. Nothing about a person
@@ -15,21 +16,21 @@ acts by their own call (`trust.not_a_human` for an agent; `trust.called_by_a_bod
 makes in a human's act). A reach is refused until a read can bind it to the contact (`trust.reach_not_checked`).
 THE RELATION IS NOT PRIVATE TO ITS TWO PARTIES TODAY: see "Readers".
 
-## The gate, sentence by sentence (the brief, section 6), as the third reading reads it
+## The gate, sentence by sentence (the brief, section 6), from the tests at the last commit
 
 PASSED is written only for a test through the base host and the real Gate that asserts on the side that matters.
 No sentence is PASSED whole today.
 
 | # | result | what the named tests witness | what they do NOT witness |
 |---|---|---|---|
-| 1 | PART; NOT PASSED with G16 and the missing read of `channels` (below) | `installed_beside_egress_policy_a_naming_is_listed_named_at_version_one` and `a_person_who_is_not_the_owner_names_lists_and_ends_their_own_relation`: the caller's answers on the shipped defaults; `the_contact_accepts_the_shown_version_a_new_naming_voids_it_and_the_contact_ends_it`: the caller's answers Live then Named at version 2, the stale and the not-adult acceptance refused, then the stored row Ended by the contact; `a_reach_is_refused_unchecked_and_no_stored_row_holds_a_text_handed_in_as_one`, `a_contact_not_shown_and_an_agent_as_contact_are_refused_with_one_word`, `a_person_put_out_of_the_vault_is_refused_as_a_contact_with_the_same_word`, `today_a_contact_who_is_not_shown_their_own_row_is_not_given_the_relation_and_cannot_accept_it` | the contact accepts under a Grant given by `grant.give` and the Owner's "reversible work never asks", not through a link bound to the one row (G16: the core admits link proof only for People's invite); no reach can be named (no read binds a thread to a contact), so neither a stale acceptance after a change of reach nor "with a reach" is tested |
+| 1 | PART; NOT PASSED with G16 and the missing read of `channels` (below) | `installed_beside_egress_policy_a_naming_is_listed_named_at_version_one` and `a_person_who_is_not_the_owner_names_lists_and_ends_their_own_relation`: the caller's answers on the shipped defaults; `the_contact_accepts_the_shown_version_a_new_naming_voids_it_and_the_contact_ends_it`: the caller's answers Live then Named at version 2, the stale and the not-adult acceptance refused, then the stored row Ended by the contact; `a_reach_is_refused_unchecked_and_no_stored_row_holds_a_text_handed_in_as_one`, `a_contact_not_shown_and_an_agent_as_contact_are_refused_with_one_word`, `a_person_put_out_of_the_vault_is_refused_as_a_contact_with_the_same_word`, `today_a_contact_who_is_not_shown_their_own_row_is_not_given_the_relation_and_cannot_accept_it`; the same accept test then has the person end it again: the same answer, the stored row unchanged; `a_contact_put_out_and_let_back_in_finds_the_relation_live_as_it_stood_and_ends_it` (below, "A person put out and let back in") | the contact accepts under a Grant given by `grant.give` and the Owner's "reversible work never asks", not through a link bound to the one row (G16: the core admits link proof only for People's invite); no reach can be named (no read binds a thread to a contact), so neither a stale acceptance after a change of reach nor "with a reach" is tested |
 | 2 | NOT PASSED (C-2, G116, G10, TRUST-N2, EGRESS-CR-4) | none | no ask to the person, no refusal of an Owner's answer, no `talk.post`, no open ask with no send: the send is not in the tree; the hearing gives another pack's rows only of a kind read by anyone in the place, and `egress.help` is read by the readers of its sources |
 | 3 | NOT PASSED (C-2, G146, G10, G29, TRUST-N3, TRUST-N4, EGRESS-CR-4) | `the_fixed_words_are_picked_by_the_primary_subtag` (unit): the bytes picked, alone | no service count, no bytes at a service, no audience receipt, no message to the person; the subject's standing yes and the derived-fact release are not in the Gate |
 | 4 | NOT PASSED (C-2) for the notice | `close_reopen_and_tick_list_the_same_relation_once_at_its_version`: one relation listed after two ticks; `the_heard_kind_is_egress_policys_and_its_stored_form_reads_byte_for_byte`: the kind is declared and its form reads both ways | no help row committed, nothing staged, no send replayed or counted |
 | 5 | NOT PASSED (C-2, G146, TRUST-N2, TRUST-N3) | `sent_is_only_a_delivered_outcome_and_only_a_failure_is_tried_again`, `a_retry_waits_for_the_later_of_the_floor_and_the_channels_edge`, `the_delivery_state_reads_the_published_bytes_of_each_variant` (unit): local values only | no staged notice; no ending or taking back against a service; no outcome across the retry edge |
 | 6 | NOT PASSED with TRUST-N1 (G95) for the view; PART for the list's answer; TRUST-N6 | `a_member_who_is_neither_party_is_listed_none_and_his_end_is_refused`: a nonparty is LISTED none, his end refused, the stored row unchanged; its other-place probe is refused at the Grant, not by the rows | the VIEW gives the row to a member who reaches its place and is shown the contact (core `view.rs`, the rule `ReadersOfSources`: no party check); no door shows it (below, "Readers"); a party who lost sight of the contact cannot end (TRUST-N6); no notice to read |
-| 7 | PART: the relation's rows; the notice NOT PASSED (C-2, and a foreign source in a batch) | `an_erase_of_the_person_with_the_body_switched_off_leaves_no_row_of_the_relation`, `an_erase_of_the_contact_with_the_body_switched_off_leaves_no_row_of_the_relation`: the stored relation gone after the erase of either party, the body switched off | the marker check before the erase accepts any table, and the one after looks only at Memory's entity rows and the pack's; no notice exists, and a batch may name its own plain-table row as a source but not `egress.help`'s |
-| 8 | PART: the relation's frames; its held half NOT PASSED with TRUST-N7; the send NOT PASSED (C-2, TRUST-N4) | `a_stale_propose_frame_with_a_text_is_refused_and_nothing_holds_the_text`: the Owner's stale and typed refusals, an agent's stale refusal (the Delegate given by `grant.give`, the Owner's act), no ask open, no stored row with the text; `today_an_agents_stale_name_frame_with_a_text_is_held_whole_until_its_ask_is_answered`: TODAY's truth, the Gate's held row keeps the agent's text while the ask is open AND after it; `a_signed_agent_with_the_members_powers_is_refused_at_name_accept_and_end` (a write's refusal, not a notify); `a_name_an_accept_and_an_end_that_a_body_calls_in_a_humans_act_are_refused_and_change_no_relation` | `trust.notify` and the payer's send do not exist; `egress.judge` takes the caller's text, not a ref; the Gate holds a write's frame before the body can refuse it (TRUST-N7) |
+| 7 | PART: the relation's rows; the notice NOT PASSED (C-2, and a foreign source in a batch) | `an_erase_of_the_person_with_the_body_switched_off_leaves_no_row_of_the_relation`, `an_erase_of_the_contact_with_the_body_switched_off_leaves_no_row_of_the_relation`: the marker found in the party's own `memory.entity` row before; after the erase, the body switched off, no row of the pack stands or names the relation, and no row of ANY table holds the marker but `people.invitation` (named below) | People's invitation row keeps the label the Owner wrote (the erase of Memory's row does not take it; no row of the pack's); no notice exists, and a batch may name its own plain-table row as a source but not `egress.help`'s |
+| 8 | PART: the relation's frames; its held half PASSED for a stale frame and for a held write that ends done, NOT PASSED with TRUST-N8 for a held write its body refuses at the resume; the send NOT PASSED (C-2, TRUST-N4) | `a_stale_propose_frame_with_a_text_is_refused_and_nothing_holds_the_text`: the Owner's stale and typed refusals, an agent's stale refusal (the Delegate given by `grant.give`, the Owner's act), no ask open, no stored row with the text; `an_agents_stale_name_frame_is_refused_before_any_hold_and_today_a_refused_held_one_keeps_its_frame`: the agent's stale frame refused `gate.input_unreadable` before any hold (the body's `reads_input`), no ask, the text in no row of any table, the Gate's included; then TODAY's truth: a well-formed naming held and refused at the resume keeps its frame in `gate.held`; `a_held_accept_that_ends_done_keeps_no_held_row_past_its_end`; `a_signed_agent_with_the_members_powers_is_refused_at_name_accept_and_end` (a write's refusal, not a notify); `a_name_an_accept_and_an_end_that_a_body_calls_in_a_humans_act_are_refused_and_change_no_relation` | `trust.notify` and the payer's send do not exist; `egress.judge` takes the caller's text, not a ref; a held act its body refuses at the resume stays in `gate.held` with its frame (TRUST-N8; a frame of today's forms holds ids, a number and flags only) |
 
 The four every pack owes: installed and used with no step by hand (the first test above); close, reopen and tick with
 the same result once (sentence 4's test); a second reader who must not see is LISTED none, and his view is not
@@ -111,11 +112,25 @@ address byte cap is not carried: the reach is an id.
   hangs on the person's row and the row names the contact's row as its source. The core's own receipts and marks keep
   the relation's KEY (the two ids); the write verbs take and answer ids, a version and states only. No row of the
   pack holds a text.
-- A HELD FRAME KEEPS WHAT THE CALLER SENT UNTIL THE ASK IS ANSWERED, and today after it: the Gate holds a write
-  before the body reads its frame and keeps the frame whole in its held row (`gate.held`); a stale frame with a text
-  is refused by the body only after the Owner's answer, and the held row still holds the text then
-  (`today_an_agents_stale_name_frame_with_a_text_is_held_whole_until_its_ask_is_answered`). A frame of today's forms
-  holds ids, a number and flags only. TRUST-N7.
+- A FRAME THE PACK CANNOT READ IS NEVER HELD (TRUST-N7, landing 53): the body's `reads_input` decodes the
+  arguments of `trust.name`, `trust.accept`, `trust.end` and `trust.propose` whole as their forms, the same reading
+  as the call's own; a stale form, or a text where an id stands, is refused `gate.input_unreadable` before a hold,
+  and no row of any table keeps it. A well-formed held write that ends done leaves no row of `gate.held`; one its
+  body refuses at the resume stays there with its frame (TRUST-N8): ids, a number and flags only.
+- `people.invitation` keeps the label the Owner wrote when he invited a party after the erase of the party's
+  Memory row: People's row, not the pack's, taken by People's own erase of a person, not by this one.
+
+## A person put out and let back in (the owner's ruling of landing 53, `people.let_back_in`)
+The pack hears neither a put-out nor a return, and nothing ends a relation but a party's own `trust.end`. A relation
+of a person put out stands as it was while they are out (a Live one stays Live; no one can name them anew:
+`trust.no_such_contact`), and after the Owner lets them back in it is Live again at the same version, with the same
+`changed_at`, and they end it by their own call
+(`a_contact_put_out_and_let_back_in_finds_the_relation_live_as_it_stood_and_ends_it`). That follows the ruling's
+"what they wrote stayed theirs": the acceptance was the contact's own act. It differs from a Grant, which does not
+come back; whether an acceptance given before a put-out should need a new one after the return is asked of the
+lead (`RULING ASKED` in the job's LEAD.md); no behaviour changed. The send to come checks both parties are in at
+its release ("What the open send must do", 1), so no notice reaches a person while they are out. No test pins "a
+put-out is final".
 
 ## What is NOT done, each with its reason
 - Every sentence that needs the send (2, 3, 4, 5 and the send of 8): the send is not in the tree ("What the open
@@ -125,6 +140,8 @@ address byte cap is not carried: the reach is an id.
 - An agent's write at a place where another human is a member is held for an ask the Owner's `open_asks` does not
   list (LEAD.md `agent-ask`): sentence 8's agent test is at the vault's level, where it is listed.
 - No tier rule stands in the code: the tier is read by the closed send alone.
+- `send_rules.rs` and `fixed_words::line_for` have no caller in the crate but the unit tests: they are the rules
+  the send to come uses ("What the open send must do", 3 and 7), kept so that the send does not port them again.
 
 ## The names other packs lean on
 None lean on it. Changed in this run: `trust.accept` takes `trust.form.accept_by_ids`, `trust.end` takes
