@@ -167,6 +167,10 @@ impl CommitmentsBody {
     pub(crate) fn make(&self, cx: &ActContext, view: &dyn View, args: MakeArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let MakeArgs { promise, task, born_from, extracted } = args;
         self.check(cx, &promise)?;
+        // A make that names a task is a link, under the link's rule.
+        if task.is_some() && !a_party_of(cx, core, &promise) {
+            return Err(not_a_party());
+        }
         self.a_stored_task(core, task)?;
         // Who states a promise is read from the ACT, never from the input's flag alone: a promise found by
         // extraction, and one that an agent or a writer from outside states about what ANOTHER owes, is a PROPOSAL.
@@ -331,10 +335,11 @@ impl CommitmentsBody {
         if held.reads_as != Stated::Open {
             return Err(not_open(&held));
         }
-        // A promise is kept by the work of the one who OWES it, and a link names the task whose result will keep
-        // it: the act of the one who owes or of the one it is owed to. Anyone else's link is a witness's guess.
-        if ![held.promise.obligor.entity, held.promise.counterpart].contains(&cx.actor.id) {
-            return Err(Refusal::new(words::NO_EVIDENCE, "a link is the act of the one who owes the promise or of the one it is owed to"));
+        // A link names the task whose result will keep the promise, whoever holds and finishes it: the act of the
+        // one who owes or of the one it is owed to. Anyone else's link is a witness's guess. (A replace carries the
+        // task a party linked.)
+        if !a_party_of(cx, core, &held.promise) {
+            return Err(not_a_party());
         }
         self.a_stored_task(core, args.task)?;
         let state = StateRow { task: args.task, ..held.state.clone() };
@@ -370,6 +375,18 @@ fn disarm_all(answer: Answer, view: &dyn View, held: &Held) -> Answer {
 fn states_their_own(cx: &ActContext, core: &dyn CoreCalls, promise: &Promise) -> bool {
     let by = writer(cx, core).writer;
     by.class == WriterClass::Human || (by.class == WriterClass::Agent && promise.obligor.kind == PartyKind::Agent && promise.obligor.entity == by.id)
+}
+
+/// Whether the act's caller is the one who owes `promise` or the one it is owed to. The one who owes is
+/// `obligor.entity`; a promise of kind Owner is also owed by an Owner of the vault, whatever id it names (the old
+/// ledger allowed one that is not his own: C-10, met by the core's `owners`).
+fn a_party_of(cx: &ActContext, core: &dyn CoreCalls, promise: &Promise) -> bool {
+    let an_owner = || promise.obligor.kind == PartyKind::Owner && core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners));
+    [promise.obligor.entity, promise.counterpart].contains(&cx.actor.id) || an_owner()
+}
+
+fn not_a_party() -> Refusal {
+    Refusal::new(words::NOT_A_PARTY, "a link, or a make that names a task, is the act of the one who owes the promise or of the one it is owed to")
 }
 
 fn not_open(held: &Held) -> Refusal {

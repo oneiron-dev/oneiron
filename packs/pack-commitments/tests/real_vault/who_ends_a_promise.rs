@@ -132,14 +132,14 @@ fn a_keep_that_names_a_due_record_an_evidence_or_another_promise_is_refused() {
 fn a_tasks_result_keeps_the_occurrence_that_is_open_and_never_one_that_lapsed() {
     let mut vault = vault();
     let ben = vault.let_in("Ben", Some(home()));
-    let task = a_task(&mut vault, b"a task", ben.person.into());
+    let task = a_task(&mut vault, "a task", Some(&ben));
     let schedule = Schedule::Interval { period_ms: 2 * DAY, anchor: Moment(vault.now() + 2 * DAY) };
-    let made: Made = vault.owner(verbs::MAKE, &MakeArgs { task: Some(task), ..args(whose_result_keeps::owed_by(PartyKind::ThirdParty, ben.person.into(), promise(WORDS, someone(), schedule))) }, home());
+    let made: Made = vault.done_by(Some(ben.key), verbs::MAKE, &MakeArgs { task: Some(task), ..args(whose_result_keeps::owed_by(PartyKind::ThirdParty, ben.person.into(), promise(WORDS, someone(), schedule))) }, home());
     let first = made.occurrence.expect("a first occurrence");
     vault.tick_after(2 * DAY + 1_000);
     vault.tick_after(DAY);
     vault.ticks(8);
-    done(vault.call_as(&ben.key, tasks_example::FINISH, &TaskRef { task }, home()), &tasks_example::FINISH);
+    finish(&mut vault, Some(&ben), task);
     vault.tick_after(1_000);
     vault.ticks(8);
     let seen = occurrences(&mut vault, made.promise);

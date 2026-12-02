@@ -3,10 +3,8 @@
 //! port carries is one test, named as the rule. Sentence 9 is asked at the end of every sentence's test.
 
 mod hearer_example;
-mod tasks_example;
 mod who_ends_a_promise;
 mod whose_result_keeps;
-mod with_the_real_tasks;
 
 use core_gate::core_body::part_a::memory::{self as memory_verbs, PutRecordInput};
 use core_gate::types::{CallAnswer, ReceiptEnd};
@@ -23,9 +21,10 @@ use pack_commitments::forms::{
     Schedule, Settled, Stated, Strength,
 };
 use pack_commitments::{FIELD_RELEASES, declaration, jobs, keys, kinds, receipts, verbs, words};
-use proofs_host::{Build, Vault, decode, done, refused};
+use pack_tasks::forms::{CreateArgs, Created, FinishArgs, Moved as TaskMoved, TaskRef};
+use pack_tasks::verbs as task_verbs;
+use proofs_host::{Build, LetIn, Vault, decode, done, refused};
 use std::collections::{BTreeMap, BTreeSet};
-use tasks_example::{TaskRef, TaskSeen};
 
 const TEST: Purpose = Purpose::new("commitments.real_vault_test");
 const DAY: u64 = 86_400_000;
@@ -44,12 +43,11 @@ fn someone() -> Id {
     Id::of(TEST, &[b"the counterpart"])
 }
 
-/// A rooted vault with the pack installed by the core's verb and one tick, beside the example pack that writes
-/// rows of the published form of `tasks` (the kind it hears must be declared in the build).
+/// A rooted vault with the pack installed by the core's verb, beside the real pack `tasks` whose results it hears.
 fn vault() -> Vault {
-    let build = Build::default().with_pack(tasks_example::declaration(), tasks_example::body()).with_pack(declaration(), pack_commitments::body());
+    let build = Build::default().with_pack(pack_tasks::declaration(), pack_tasks::body()).with_pack(declaration(), pack_commitments::body());
     let mut vault = Vault::open(build);
-    vault.install(&tasks_example::declaration());
+    vault.install(&pack_tasks::declaration());
     vault.install(&declaration());
     vault
 }
@@ -107,9 +105,25 @@ fn turn(vault: &mut Vault, text: &str) -> RowKey {
     record(vault, text, &[])
 }
 
-/// A task of the example `tasks`, owned by the Owner and held by `holder`.
-fn a_task(vault: &mut Vault, name: &[u8], holder: Id) -> Id {
-    vault.owner(tasks_example::ASSIGN, &tasks_example::AssignArgs { task: Id::of(TEST, &[name]), assignee: holder }, home())
+/// A task of the real pack `tasks`, made by the Owner at home and assigned to `to`; nobody has taken a try of it.
+fn assigned(vault: &mut Vault, line: &str, to: Id) -> Id {
+    let created: Created = vault.owner(task_verbs::CREATE, &CreateArgs { assignee: Some(to), ..CreateArgs::line(line) }, home());
+    created.task
+}
+
+/// A task assigned to `holder` (`None`: the Owner) and accepted by them: they hold its try, and their result is the
+/// one whose accept counts.
+fn a_task(vault: &mut Vault, line: &str, holder: Option<&LetIn>) -> Id {
+    let to = holder.map_or_else(|| vault.owner_person().into(), |holder| holder.person.into());
+    let task = assigned(vault, line, to);
+    let _: TaskMoved = vault.done_by(holder.map(|holder| holder.key), task_verbs::ACCEPT, &TaskRef { task }, home());
+    task
+}
+
+/// The done result of the try `holder` (`None`: the Owner) holds, through the real `tasks.finish`.
+fn finish(vault: &mut Vault, holder: Option<&LetIn>, task: Id) {
+    let args = FinishArgs { task, attempt: None, result: "it is done".into(), behind: None, judged: None };
+    let _: TaskMoved = vault.done_by(holder.map(|holder| holder.key), task_verbs::FINISH, &args, home());
 }
 
 /// The due rows as they are stored, after a close; the vault is opened again.
@@ -394,6 +408,31 @@ fn erasing_the_turn_a_promise_was_born_from_removes_the_promise_its_occurrences_
     nothing_left_the_store(&mut vault);
 }
 
+/// Sentence 7 with the body ON: the erase of the turn takes the evidence of a kept occurrence, and the entry that
+/// hears the evidence's erase finds the occurrence going with its promise: it puts no occurrence back.
+#[test]
+fn erasing_the_turn_a_kept_promise_was_born_from_with_the_body_on_puts_no_occurrence_back_and_no_deadline_fires() {
+    let mut vault = vault();
+    let born = turn(&mut vault, "in this turn I said I would send the lease");
+    let schedule = due_in(&vault, 2 * DAY);
+    let made = make(&mut vault, promise(WORDS, someone(), schedule), vec![born.clone()]);
+    let shown = turn(&mut vault, "the lease came back signed");
+    let settled: Settled = vault.owner(verbs::KEEP, &KeepArgs { promise: made.promise, occurrence: made.occurrence.expect("its occurrence"), reference: Some(shown) }, home());
+    assert!(settled.evidence.is_some(), "the keep wrote its evidence");
+    vault.ticks(8);
+    vault.erase_confirmed(&born, home());
+    ticks_allowing_the_cores_feed_gap(&mut vault);
+    vault.tick_after(10 * DAY);
+    ticks_allowing_the_cores_feed_gap(&mut vault);
+    assert!(due_rows(&mut vault).is_empty(), "no deadline of theirs fired afterwards");
+    let left: Vec<String> = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("commitments.")).map(|(key, _)| key.table.as_str().to_string()).collect();
+    vault.reopen();
+    assert!(left.is_empty(), "no row of the pack's own tables stays: {left:?}");
+    assert!(vault.tables_holding(WORDS.as_bytes()).is_empty(), "no stored row holds the promise's words");
+    vault.reopen();
+    nothing_left_the_store(&mut vault);
+}
+
 #[test]
 fn a_text_of_8193_bytes_is_refused_and_names_commitments_text_max_and_with_the_key_raised_the_same_text_lands() {
     let mut vault = vault();
@@ -423,9 +462,9 @@ fn after_all_of_the_above_the_vault_holds_no_row_that_leaves_the_store_the_pack_
     done(vault.call_as(&ben.key, verbs::RELEASE, &ReleaseArgs { promise: released.promise, word: None }, home()), &verbs::RELEASE);
     let replaced = make(&mut vault, promise("to be replaced", someone(), due.clone()), Vec::new());
     let _: Replaced = vault.owner(verbs::REPLACE, &ReplaceArgs { promise: replaced.promise, with: promise("its replacement", someone(), due.clone()) }, home());
-    let task = a_task(&mut vault, b"the task of sentence nine", ben_id);
+    let task = a_task(&mut vault, "the task of sentence nine", Some(&ben));
     let _: Made = vault.owner(verbs::MAKE, &MakeArgs { task: Some(task), ..args(promise("worked for by a task", someone(), due.clone())) }, home());
-    done(vault.call_as(&ben.key, tasks_example::FINISH, &TaskRef { task }, home()), &tasks_example::FINISH);
+    finish(&mut vault, Some(&ben), task);
     let born = turn(&mut vault, "the turn a promise is born from");
     make(&mut vault, promise("born from a turn", someone(), due.clone()), vec![born.clone()]);
     make(&mut vault, promise("left to lapse", someone(), due), Vec::new());
@@ -436,56 +475,6 @@ fn after_all_of_the_above_the_vault_holds_no_row_that_leaves_the_store_the_pack_
     ticks_allowing_the_cores_feed_gap(&mut vault);
     nothing_left_the_store(&mut vault);
     assert!(vault.open_asks().is_empty(), "nobody is asked anything: the pack woke nobody");
-}
-
-#[test]
-fn a_result_of_a_task_that_a_promise_names_from_the_holder_whose_accept_counts_makes_the_open_occurrence_read_as_kept_and_a_result_from_another_holder_changes_nothing() {
-    use tasks_example::{FAIL, FINISH, MEET, MeetArgs, NOT_HOLDER, Outcome, TaskState};
-    assert_eq!((pack_commitments::tasks::RESULT, pack_commitments::tasks::GET), (tasks_example::RESULT, tasks_example::GET), "spelt as tasks publishes them");
-    let mut vault = vault();
-    let ben = vault.let_in("Ben", Some(home()));
-    let cy = vault.let_in("Cy", Some(home()));
-    let ben_id: Id = ben.person.into();
-    let (task, other) = (a_task(&mut vault, b"task one", ben_id), a_task(&mut vault, b"task two", ben_id));
-    let promise_for = |vault: &mut Vault, t: Id| -> Made {
-        let schedule = due_in(vault, 2 * DAY);
-        vault.owner(verbs::MAKE, &MakeArgs { task: Some(t), ..args(whose_result_keeps::owed_by(PartyKind::ThirdParty, ben_id, promise(WORDS, someone(), schedule))) }, home())
-    };
-    let kept = promise_for(&mut vault, task);
-    let untouched = promise_for(&mut vault, other);
-    let cy_id: Id = cy.person.into();
-    let (met, forked) = (a_task(&mut vault, b"task three", ben_id), a_task(&mut vault, b"task four", ben_id));
-    let (by_another, beside_a_fork) = (promise_for(&mut vault, met), promise_for(&mut vault, forked));
-    // Ben, the holder, finishes the first task. Cy, who holds nothing, is let finish nothing; the second task's
-    // result is its owner's failing of it: a result that is not from the holder whose accept counts.
-    done(vault.call_as(&ben.key, FINISH, &TaskRef { task }, home()), &FINISH);
-    assert_eq!(refused(vault.call_as(&cy.key, FINISH, &TaskRef { task: other }, home())).word, NOT_HOLDER);
-    done(vault.owner_answer(FAIL, &TaskRef { task: other }, home()), &FAIL);
-    // Two results met, as the real pack's fold holds them when a second machine's arrives: a DONE result by Cy,
-    // who does not hold the third task; and the holder's own done result of the fourth beside a fork with Cy.
-    done(vault.call_as(&cy.key, MEET, &MeetArgs { task: met, fork: false }, home()), &MEET);
-    done(vault.call_as(&cy.key, MEET, &MeetArgs { task: forked, fork: true }, home()), &MEET);
-    vault.tick_after(1_000);
-    vault.ticks(8);
-    let seen: TaskSeen = vault.owner(tasks_example::GET, &TaskRef { task }, home());
-    assert_eq!((seen.state, seen.result.map(|r| (r.outcome, r.by))), (TaskState::Done, Some((Outcome::Done, ben_id))), "the task reads as done, by its holder");
-    let first = occurrences(&mut vault, kept.promise);
-    assert_eq!(first.iter().map(|o| o.kept).collect::<Vec<_>>(), vec![true], "the open occurrence reads as kept");
-    assert_eq!(state_of(&mut vault, kept.promise).state, Stated::Kept, "as after a keep by hand: one mechanism");
-    let second = occurrences(&mut vault, untouched.promise);
-    assert_eq!(second.iter().map(|o| o.kept).collect::<Vec<_>>(), vec![false], "a failed result changes nothing");
-    let seen: TaskSeen = vault.owner(tasks_example::GET, &TaskRef { task: met }, home());
-    assert_eq!((seen.state, seen.fork, seen.result.map(|r| (r.outcome, r.by))), (TaskState::Done, None, Some((Outcome::Done, cy_id))), "done, by one who is not its holder");
-    let seen: TaskSeen = vault.owner(tasks_example::GET, &TaskRef { task: forked }, home());
-    assert_eq!((seen.state, seen.fork, seen.result.map(|r| (r.outcome, r.by))), (TaskState::Done, Some((ben_id, cy_id)), Some((Outcome::Done, ben_id))), "done by its holder, beside a fork");
-    for (promise, why) in [(by_another.promise, "a DONE result from another holder changes nothing"), (beside_a_fork.promise, "nor does a done result while who holds the task is disputed")] {
-        assert_eq!(occurrences(&mut vault, promise).iter().map(|o| o.kept).collect::<Vec<_>>(), vec![false], "{why}");
-        assert_eq!(state_of(&mut vault, promise).state, Stated::Open, "{why}");
-    }
-    vault.tick_after(3 * DAY);
-    vault.ticks(8);
-    assert!(due_rows(&mut vault).iter().all(|row| row.promise != kept.promise), "no deadline of the kept occurrence fires");
-    nothing_left_the_store(&mut vault);
 }
 
 #[test]
@@ -513,7 +502,7 @@ fn a_link_names_the_task_and_a_link_to_the_task_before_undoes_it() {
     let schedule = due_in(&vault, 2 * DAY);
     let owner: Id = vault.owner_person().into();
     let made = make(&mut vault, whose_result_keeps::owed_by(PartyKind::Owner, owner, promise(WORDS, someone(), schedule)), Vec::new());
-    let task = a_task(&mut vault, b"a task", owner);
+    let task = a_task(&mut vault, "a task", None);
     let linked: Moved = vault.owner(verbs::LINK, &LinkArgs { promise: made.promise, task: Some(task) }, home());
     assert_eq!(linked.task, Some(task));
     assert_eq!(state_of(&mut vault, made.promise).task, Some(task));
@@ -532,7 +521,7 @@ fn link_refuses_a_source_that_is_no_stored_task_and_a_promise_that_is_not_open()
     let no_task = Id::of(TEST, &[b"no task has this id"]);
     assert_eq!(refused(vault.owner_answer(verbs::LINK, &LinkArgs { promise: made.promise, task: Some(no_task) }, home())).word, words::NOT_A_TASK);
     assert_eq!(refused(vault.owner_answer(verbs::MAKE, &MakeArgs { task: Some(no_task), ..args(promise(WORDS, someone(), schedule.clone())) }, home())).word, words::NOT_A_TASK, "nor is a promise made for one");
-    let task = a_task(&mut vault, b"a task", owner);
+    let task = a_task(&mut vault, "a task", None);
     let inert = make(&mut vault, draft("not yet in force", someone(), schedule), Vec::new());
     assert_eq!(refused(vault.owner_answer(verbs::LINK, &LinkArgs { promise: inert.promise, task: Some(task) }, home())).word, words::NOT_OPEN, "a promise not yet open");
     let _: Settled = vault.owner(verbs::RELEASE, &ReleaseArgs { promise: inert.promise, word: None }, home());
@@ -735,9 +724,9 @@ fn the_ledger_gives_what_is_owed_to_and_by_one_counterpart_sorted_by_due_time() 
 /// kind is told each phase's record once, and reads what it says through `commitments.get_due`.
 #[test]
 fn another_pack_that_hears_commitments_due_is_told_each_phase_row_once() {
-    let build = Build::default().with_pack(tasks_example::declaration(), tasks_example::body()).with_pack(declaration(), pack_commitments::body()).with_pack(hearer_example::declaration(), hearer_example::body());
+    let build = Build::default().with_pack(pack_tasks::declaration(), pack_tasks::body()).with_pack(declaration(), pack_commitments::body()).with_pack(hearer_example::declaration(), hearer_example::body());
     let mut vault = Vault::open(build);
-    for d in [tasks_example::declaration(), declaration(), hearer_example::declaration()] {
+    for d in [pack_tasks::declaration(), declaration(), hearer_example::declaration()] {
         vault.install(&d);
     }
     let schedule = due_in(&vault, 2 * DAY);

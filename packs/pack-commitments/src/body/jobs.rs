@@ -2,7 +2,7 @@
 //! the due index and its sweep, `store/commitment_due.rs`, are dropped: the Schedule is the vault's one clock).
 //! `commitments.project` makes a promise's next occurrences; `commitments.phase` writes the phase of an
 //! occurrence that came due, once; the entry that hears `tasks.result` keeps the occurrence that was open WHEN THE
-//! RESULT WAS WRITTEN, of a promise whose task was done by the one who owes it.
+//! RESULT THAT CLOSED THE TASK WAS WRITTEN, of every open promise linked to the task, whoever did the work.
 
 use super::writes::{Act, arm_all};
 use super::{CommitmentsBody, Held, derived, encode, id_then_rest, kept, occurrence_of_key, occurrences_of, open_at, read_promise, state_draft, writer};
@@ -99,11 +99,13 @@ impl CommitmentsBody {
     }
 
     /// The entry that hears `tasks.result`. The task's id is read from the heard key and the task is asked of
-    /// `tasks.get`, the read verb `tasks` publishes. When the task reads as done by the result of the one whose
-    /// accept counts, and that one is the one who OWES the promise (a promise is kept by the work of its obligor:
-    /// a task held by another settles nothing), the earliest occurrence that was open at the moment the result was
-    /// written is settled, by the one mechanism a keep by hand uses. The entry reads the view AFTER the whole
-    /// stretch, so the order of two changes inside one stretch changes nothing. The evidence rests on THE TASK ("a task with a result", the brief): the task
+    /// `tasks.get`, the read verb `tasks` publishes, at the heard row's place. When the task reads as done by the
+    /// result of the holder whose accept counts, WHOEVER that is, every open promise linked to it is settled at the
+    /// earliest occurrence that was open when the result that closed the task was written, by the one mechanism a
+    /// keep by hand uses (the old `fulfill_commitments_for_brief`: a finished brief discharged every open promise it
+    /// fulfils, whoever finished it; what guards it is the link, the act of the one who owes or of the one it is
+    /// owed to). The entry reads the view AFTER the whole stretch, so the order of two changes inside one stretch
+    /// changes nothing. The evidence rests on THE TASK ("a task with a result", the brief): the task
     /// is an Entity of Memory's, so an erase of the task takes the evidence; a row of a plain table, as the result
     /// is, can be no source of a record.
     pub(crate) fn heard(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
@@ -120,11 +122,16 @@ impl CommitmentsBody {
             // The entry runs at the vault's level and `tasks.get` shows a task only inside the call's place: the
             // inner call names the place of the heard row, which is the task's (C-9, landed).
             let Some(heard_row) = view.get(&change.key) else { continue };
-            let Some(done_by) = task_seen(core, task, Some(heard_row.place)).filter(|_| view.get(&rests_on).is_some()).and_then(|seen| seen.done_by_its_holder()) else { continue };
-            // The moment the result was WRITTEN: the Gate's stamp on the heard row. Which occurrence it keeps is
-            // judged at that moment, never at the moment this entry happens to run (a late tick, a vault that was
-            // closed, a result from another machine): the same rows give the same state.
-            let Some(written) = view.get(&change.key).map(|row| row.stamp.when) else { continue };
+            if !task_seen(core, task, Some(heard_row.place)).filter(|_| view.get(&rests_on).is_some()).is_some_and(|seen| seen.done_by_its_holder()) {
+                continue;
+            }
+            // WHETHER the task is done is read from the task as it stands; WHEN, from the result that CLOSED it:
+            // the latest Gate's stamp of the task's result rows the view gives (a result row before it is a try
+            // that was set aside), whichever of them this stretch tells. Which occurrence it keeps is judged at that
+            // moment, never at the moment this entry happens to run (a late tick, a vault that was closed, a result
+            // from another machine): the same rows give the same state.
+            let results = view.scan(&tasks::RESULT, &task.to_stored());
+            let written = results.iter().map(|(_, row)| row.stamp.when).max().unwrap_or(heard_row.stamp.when);
             // NEEDS THE CORE (C-6): the promises that name a task are found by a scan of the pack's state rows, ONE
             // scan for a stretch however many results it tells. An index row `<task>/<promise>` must go with its
             // promise in an erase, so it must name the promise as its source, and a row cannot name a source put
@@ -135,8 +142,7 @@ impl CommitmentsBody {
             });
             for id in named.iter().filter(|(_, names)| *names == task).map(|(id, _)| *id) {
                 // One result settles a promise once, also when the stretch tells two results of its task.
-                let theirs = |held: &Held| held.reads_as == Stated::Open && held.promise.obligor.entity == done_by && !settled.contains(&id);
-                let Some(held) = read_promise(cx, view, id).ok().filter(theirs) else { continue };
+                let Some(held) = read_promise(cx, view, id).ok().filter(|held| held.reads_as == Stated::Open && !settled.contains(&id)) else { continue };
                 // The earliest occurrence that was OPEN as the result was written: one whose lapse moment came
                 // later, also when a late tick has since committed its lapsed record (evidence stands over a
                 // lapse that did not see it); never one that had lapsed before (an old lapsed one stays lapsed
@@ -217,13 +223,13 @@ pub(crate) struct TaskSeen {
 }
 
 impl TaskSeen {
-    /// "The holder whose accept counts", when the task was done by them: the task reads as done, nobody disputes
-    /// who holds it, and the result that closed it says done and is its holder's own (of the open try where one
-    /// still reads as open, else of the one assigned, where the task names one).
-    fn done_by_its_holder(&self) -> Option<Id> {
-        let result = self.result.as_ref().filter(|result| result.outcome == Outcome::Done)?;
+    /// Whether the task was done by "the holder whose accept counts": it reads as done, nobody disputes who holds
+    /// it, and the result that closed it says done and is its holder's own (of the open try where one still reads
+    /// as open, else of the one assigned, where the task names one).
+    fn done_by_its_holder(&self) -> bool {
         let holder = self.holder.or(self.assignee);
-        (self.state == TaskState::Done && self.fork.is_none() && holder.is_none_or(|holder| holder == result.by)).then_some(result.by)
+        let by_the_holder = |result: &ResultSeen| result.outcome == Outcome::Done && holder.is_none_or(|holder| holder == result.by);
+        self.state == TaskState::Done && self.fork.is_none() && self.result.as_ref().is_some_and(by_the_holder)
     }
 }
 
