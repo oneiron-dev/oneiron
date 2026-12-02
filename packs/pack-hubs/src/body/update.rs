@@ -54,9 +54,9 @@ impl HubsBody {
             return nothing(batch);
         }
         // Whether the thing in use came through this hub and ref: none when it has no origin row at all.
-        let origins = own_rows(view, cx, &kinds::ORIGIN, &under_hash(&in_use));
-        let from_this_ref = origin_prefix(&in_use, &args.hub, &followed.ref_string);
-        let origin_matches = (!origins.is_empty()).then(|| origins.iter().any(|(key, _)| key.key.starts_with(&from_this_ref)));
+        // The exact prefix of this hub and ref is read first; the hash's other origins only when it holds none.
+        let from_this_ref = !own_rows(view, cx, &kinds::ORIGIN, &origin_prefix(&in_use, &args.hub, &followed.ref_string)).is_empty();
+        let origin_matches = if from_this_ref { Some(true) } else { (!own_rows(view, cx, &kinds::ORIGIN, &under_hash(&in_use)).is_empty()).then_some(false) };
         let needs_more = true;
         match plan_update(followed.policy, origin_matches, needs_more, false, false) {
             UpdatePlan::RefusedByPolicy => nothing(batch),

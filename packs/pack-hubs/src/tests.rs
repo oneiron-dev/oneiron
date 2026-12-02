@@ -41,6 +41,38 @@ fn what_leaves_the_vault_is_declared_as_leaving_and_a_fetched_package_as_staying
     assert!(!d.kinds.iter().find(|kind| kind.name == crate::kinds::PACKAGE).expect("the package's kind").travels());
 }
 
+/// An undo is named only where a verb really undoes: a drop does not give `latest_seen` back and a fetch again may
+/// bring other bytes; a settlement cannot take back what its taker wrote. A Member holds the three reads the
+/// brief names; no preset lists a power under a guarded effect, which a role cannot give.
+#[test]
+fn no_verb_names_an_undo_that_does_not_undo_it_and_a_member_holds_three_reads() {
+    use core_pack_api::Undo;
+    use core_pack_api::decls::grant::roles;
+    let d = declaration();
+    for name in [crate::verbs::FETCH, crate::verbs::DROP, crate::verbs::UPDATE_SETTLE] {
+        let verb = d.verbs.iter().find(|verb| verb.name == name).expect("a declared verb");
+        assert!(matches!(&verb.access, core_pack_api::Access::Write { undo: Undo::Unstated, .. }), "{name}");
+    }
+    let preset = |role: &Name| d.words.role_presets.iter().find(|preset| &preset.role == role).expect("the role's preset").powers.clone();
+    assert_eq!(preset(&roles::MEMBER), vec![crate::verbs::LIST, crate::verbs::ORIGIN, crate::verbs::SIGNALS]);
+    let admin = preset(&roles::ADMIN);
+    assert!(admin.contains(&crate::verbs::UPDATES) && !admin.contains(&crate::verbs::SCAN) && !admin.contains(&crate::verbs::SEARCH));
+}
+
+/// The old package's byte bound (the old store's package: "hub package total size exceeds the maximum"): the raw
+/// bytes of a package's files, summed, stay under `hubs.package.max_bytes`, whatever transport answered them.
+#[test]
+fn a_package_whose_files_sum_past_the_byte_bound_is_refused_whatever_transport_answered_it() {
+    use crate::body::package::checked_package;
+    use crate::skill_archive::PackageBounds;
+    let bounds = PackageBounds { max_bytes: 100, file_max_bytes: 1_000, expanded_max_bytes: 10_000, max_files: 10 };
+    let file = |path: &str, len: usize| PackageFile { path: path.into(), content: vec![b'a'; len] };
+    assert!(checked_package(vec![file("SKILL.md", 60), file("notes.md", 40)], &bounds).is_ok(), "at the bound");
+    let refusal = checked_package(vec![file("SKILL.md", 60), file("notes.md", 41)], &bounds).unwrap_err();
+    assert_eq!(refusal.word, crate::words::PACKAGE_INVALID);
+    assert!(refusal.why.contains(crate::keys::PACKAGE_MAX_BYTES.as_str()), "the refusal names the key: {}", refusal.why);
+}
+
 /// The forms of the three ports read back from their own bytes, a pin of each variant included.
 #[test]
 fn the_forms_of_the_ports_keep_their_bytes() {

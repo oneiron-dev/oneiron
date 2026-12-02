@@ -5,7 +5,7 @@
 //! not a 2xx is refused. Old flow: `fetch_tree`, `well_known_files` and `discover` of the old HTTP fetcher.
 //!
 //! The host of every request is the host of the hub's row. No row of a pack's declared requests can name a host an
-//! Owner adds later (the core's need G19), so today the Gate refuses the first request (`gate.request_not_declared`)
+//! Owner adds later (the core's need G19), so today the Gate refuses the first request (`gate.read_outside_not_a_read`)
 //! and nothing leaves; a hub whose row names a pack that fills `hubs.transport` is fetched through that pack.
 
 use crate::forms::{FetchedPackage, HubSeen, ListedEntry, Listing, PackageFile, RefRow};

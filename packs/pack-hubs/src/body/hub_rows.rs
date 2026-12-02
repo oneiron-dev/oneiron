@@ -2,7 +2,7 @@
 //! checks of a hub's fields and of a ref (`ref_policy`), the URL rule of a hub over HTTP (`hub_index`).
 
 use super::{HubsBody, bound, in_reach, done, draft, encode, exactly, hub_key, http_index, invalid, no_such_hub, own_row, own_rows, ref_key, refs_prefix, stored, transport_not_built, updates_prefix, writer};
-use crate::forms::{Discover, HubArgs, HubDone, HubKind, HubListed, HubPut, HubSeen, HubTrust, ListRequest, Listing, RefRow, RefSet};
+use crate::forms::{Discover, HubArgs, HubDone, HubKind, HubListed, HubPut, HubSeen, HubSyncPolicy, HubTrust, ListRequest, Listing, RefRow, RefSet};
 use crate::hub_index::{checked_git_endpoint, checked_hub_url, checked_local_endpoint};
 use crate::{keys, kinds, ports, words};
 use crate::ref_policy::check_hub_text;
@@ -101,7 +101,11 @@ impl HubsBody {
     /// `hubs.ref.set`: what is followed and how. The pin moves only here; what a fetch saw and what was taken
     /// stay as they were. Written at the hub's own place, so the ref goes where its hub goes.
     pub(super) fn ref_set(&self, cx: &ActContext, view: &dyn View, args: RefSet) -> Result<Answer, Refusal> {
-        let (hub_row, _) = hub_shown(view, cx, &args.hub)?;
+        let (hub_row, hub) = hub_shown(view, cx, &args.hub)?;
+        // The old rule of a followed ref, whatever reads the folder.
+        if hub.kind == HubKind::LocalDir && args.policy != HubSyncPolicy::PinnedCommit {
+            return Err(invalid("a local folder hub reads only a pinned-commit ref at a full commit"));
+        }
         let key = ref_key(&args.hub, &args.ref_string);
         let earlier: Option<RefRow> = own_row(view, cx, &key).map(|row| stored(&row)).transpose()?;
         let (latest_seen, latest_taken) = earlier.as_ref().map(|e| (e.latest_seen.clone(), e.latest_taken.clone())).unwrap_or_default();

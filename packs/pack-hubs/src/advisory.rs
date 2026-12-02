@@ -150,7 +150,9 @@ pub fn read_advisory_answer(status: u16, body: &[u8], count: usize, max_bytes: u
     results
         .iter()
         .map(|result| {
-            if !result.is_object() || result.get("error").is_some() {
+            // A result the service paged (`next_page_token`) was not read whole: the lookup failed, and its
+            // outcome is an unknown, partial signal, never a complete one.
+            if !result.is_object() || result.get("error").is_some() || result.get("next_page_token").is_some() {
                 return Err(INVALID);
             }
             let Some(vulns) = result.get("vulns") else { return Ok(Vec::new()) };
@@ -236,7 +238,7 @@ mod tests {
 
     #[test]
     fn a_bad_coordinate_refuses_the_inventory() {
-        let lock = br#"{"packages":{"node_modules/evil":{"version":"https://x/../y"}}}"#;
+        let lock = br#"{"packages":{"node_modules/evil":{"version":"https://example.test/../y"}}}"#;
         assert!(dependency_inventory(&[("package-lock.json", lock)]).is_err());
         assert!(dependency_inventory(&[("package-lock.json", br#"{"packages":{"node_modules/x":{}}}"#)]).is_err());
         assert!(npm("a..b", "1").check().is_err());
@@ -272,6 +274,8 @@ mod tests {
         assert!(read_advisory_answer(200, body, 3, 1024).is_err());
         assert!(read_advisory_answer(200, body, 2, body.len() - 1).is_err());
         assert!(read_advisory_answer(200, br#"{"results":[{"error":"x"}]}"#, 1, 1024).is_err());
+        // The service pages a long result: one that names a next page was not read whole, and is no complete answer.
+        assert!(read_advisory_answer(200, br#"{"results":[{"vulns":[{"id":"GHSA-jf85-cpcp-j695","modified":"2024-02-16T08:18:21Z"}],"next_page_token":"stand-in-page-0002"}]}"#, 1, 1024).is_err());
         assert!(read_advisory_answer(200, br#"{"results":[{"vulns":[{"id":"a://b"}]}]}"#, 1, 1024).is_err());
     }
 

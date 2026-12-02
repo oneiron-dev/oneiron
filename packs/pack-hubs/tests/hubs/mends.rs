@@ -265,3 +265,21 @@ fn a_held_fetch_names_the_hubs_row_and_the_refs_row_and_a_pin_moved_before_the_y
     assert_eq!(vault.market.seen().len(), 1, "no second request left");
     assert_eq!(vault.stored_in(&kinds::PACKAGE), 0);
 }
+
+/// The old rule of a followed ref: a hub in a local folder follows a pinned commit and no other policy, whatever
+/// reads it. And a Member is not shown the proposals of a hub: the brief gives a Member three reads.
+#[test]
+fn a_ref_of_a_local_folder_hub_follows_a_pinned_commit_only_and_a_member_is_not_shown_proposals() {
+    let mut vault = Vault::installed();
+    let put = HubPut { name: "A folder shelf".into(), kind: HubKind::LocalDir, endpoint: "/srv/shelf".into(), trust: HubTrust::Community, filler: Some(market::PACK) };
+    let hub = vault.owner::<_, HubDone>(verbs::PUT, &put, home()).hub;
+    let following = |pin, policy| RefSet { hub, ref_string: REF.into(), pin, policy, take_updates: false, kind: Name::new("skills.skill"), taker: Name::new("skills") };
+    for (pin, policy) in [(HubPin::ContentHash("a".repeat(64)), HubSyncPolicy::ContentHashFrozen), (HubPin::Tag("stable".into()), HubSyncPolicy::PinnedRef), (HubPin::None, HubSyncPolicy::MirrorOfHub)] {
+        assert_eq!(word_of(vault.owner_answer(verbs::REF_SET, &following(pin, policy), home())), words::ROW_INVALID.to_string(), "{policy:?}");
+    }
+    assert_eq!(vault.stored_in(&kinds::REF), 0);
+    assert_eq!(vault.owner::<_, HubDone>(verbs::REF_SET, &following(HubPin::Commit("c".repeat(40)), HubSyncPolicy::PinnedCommit), home()), HubDone { hub, refs: 1 });
+
+    let member = vault.let_in("member", Some(home()));
+    assert_eq!(word_of(vault.call_as(&member.key, verbs::UPDATES, &HubArgs { hub }, home())), "grant.missing_power");
+}

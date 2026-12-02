@@ -239,10 +239,7 @@ pub fn package_of(hub: Id, ref_string: &str, content_hash: &str) -> PackageOfRef
 
 /// The word a call was refused with.
 pub fn word_of(answer: CallAnswer) -> String {
-    match answer {
-        CallAnswer::Refused { refusal, .. } => refusal.word.to_string(),
-        other => panic!("the act was not refused: {other:?}"),
-    }
+    proofs_host::refused(answer).word.to_string()
 }
 
 /// The one update of a hub as `hubs.updates` shows it to the Owner.

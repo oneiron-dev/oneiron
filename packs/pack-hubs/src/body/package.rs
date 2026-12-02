@@ -38,12 +38,17 @@ pub(crate) fn checked_package(mut files: Vec<PackageFile>, bounds: &PackageBound
     if files.len() > bounds.max_files {
         return Err(package_invalid(format!("the package holds {} files, more than {} allows ({})", files.len(), keys::PACKAGE_MAX_FILES, bounds.max_files)));
     }
-    let mut encoded = 0usize;
+    let (mut encoded, mut raw) = (0usize, 0usize);
     for file in &files {
         if file.content.len() > bounds.file_max_bytes {
             return Err(package_invalid(format!("a file of the package is larger than {} allows ({} bytes)", keys::PACKAGE_FILE_MAX_BYTES, bounds.file_max_bytes)));
         }
         encoded = encoded.saturating_add(encoded_file_bytes(file.path.len(), file.content.len()));
+        raw = raw.saturating_add(file.content.len());
+    }
+    // The old package's own bound ("hub package total size exceeds the maximum"), for every transport alike.
+    if raw > bounds.max_bytes {
+        return Err(package_invalid(format!("the package's files are larger in sum than {} allows ({} bytes)", keys::PACKAGE_MAX_BYTES, bounds.max_bytes)));
     }
     if encoded > bounds.expanded_max_bytes {
         return Err(package_invalid(format!("the package's files are larger than {} allows ({} bytes)", keys::PACKAGE_EXPANDED_MAX_BYTES, bounds.expanded_max_bytes)));

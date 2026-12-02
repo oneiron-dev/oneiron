@@ -116,18 +116,21 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::REMOVE, form::HUB_ARGS, form::HUB_DONE, Undo::Unstated, &rows),
         // The same verb with the earlier value takes a change back.
         write(verbs::REF_SET, form::REF_SET, form::HUB_DONE, Undo::ByVerb { verb: verbs::REF_SET }, &rows),
-        write(verbs::FETCH, form::REF_ARGS, form::PACKAGE_DONE, Undo::ByVerb { verb: verbs::DROP }, &hub_rows)
+        // A drop takes a fetched package away, and does not give the ref back what it had seen before: not stated.
+        write(verbs::FETCH, form::REF_ARGS, form::PACKAGE_DONE, Undo::Unstated, &hub_rows)
             .calling(ports::TRANSPORT, ports::TRANSPORT_GET)
             .calling(ports::TRANSPORT, ports::TRANSPORT_FETCH),
-        write(verbs::DROP, form::PACKAGE_OF_REF, form::PACKAGE_DONE, Undo::ByVerb { verb: verbs::FETCH }, &rows),
+        // A fetch again may bring other bytes than the ones dropped: not stated.
+        write(verbs::DROP, form::PACKAGE_OF_REF, form::PACKAGE_DONE, Undo::Unstated, &rows),
         scan,
         take,
         // A look for updates fetches as `hubs.fetch` does and writes at most one proposal; it takes nothing.
         write(verbs::UPDATE_CHECK, form::REF_ARGS, form::UPDATES_CHECKED, Undo::Unstated, &hub_rows).calling(ports::TRANSPORT, ports::TRANSPORT_GET).calling(ports::TRANSPORT, ports::TRANSPORT_FETCH),
         // The job's verb: the same look, for every followed ref the act may see.
         write(verbs::JOB_UPDATE, form::NOTHING, form::UPDATES_CHECKED, Undo::Unstated, &hub_rows).calling(ports::TRANSPORT, ports::TRANSPORT_GET).calling(ports::TRANSPORT, ports::TRANSPORT_FETCH),
-        // The other answer takes a decline back; a taken update is undone by the taker's own verb.
-        write(verbs::UPDATE_SETTLE, form::UPDATE_SETTLE, form::UPDATE_SETTLED, Undo::ByVerb { verb: verbs::UPDATE_SETTLE }, &rows).calling(ports::TAKER, ports::TAKER_TAKE),
+        // The other answer takes a decline back, but a taken update is undone by its taker's own verb, which this
+        // pack cannot name: not stated.
+        write(verbs::UPDATE_SETTLE, form::UPDATE_SETTLE, form::UPDATE_SETTLED, Undo::Unstated, &rows).calling(ports::TAKER, ports::TAKER_TAKE),
         // A listing is answered and not kept: a read. Its words sift the listing here and are sent nowhere.
         VerbDecl::read(verbs::DISCOVER, form::DISCOVER, form::LISTING).calling(ports::TRANSPORT, ports::TRANSPORT_GET).calling(ports::TRANSPORT, ports::TRANSPORT_LIST),
         search,
@@ -158,9 +161,11 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// A Member reads; an Admin (and the Owner, by his own proof) holds the rest.
+/// A Member reads hubs, origins and signals (the brief's three); an Admin (and the Owner, by his own proof) holds
+/// the rest. `hubs.scan` and `hubs.search` reach a guarded effect: no role gives such a power, so neither is
+/// listed, and a person who is not the Owner needs a Grant that names the verb.
 fn role_presets() -> Vec<RolePreset> {
-    let reads = [verbs::LIST, verbs::ORIGIN, verbs::SIGNALS, verbs::UPDATES];
-    let admin = [verbs::PUT, verbs::REMOVE, verbs::REF_SET, verbs::FETCH, verbs::DROP, verbs::SCAN, verbs::TAKE, verbs::DISCOVER, verbs::UPDATE_CHECK, verbs::UPDATE_SETTLE, verbs::JOB_UPDATE];
+    let reads = [verbs::LIST, verbs::ORIGIN, verbs::SIGNALS];
+    let admin = [verbs::PUT, verbs::REMOVE, verbs::REF_SET, verbs::FETCH, verbs::DROP, verbs::TAKE, verbs::DISCOVER, verbs::UPDATES, verbs::UPDATE_CHECK, verbs::UPDATE_SETTLE, verbs::JOB_UPDATE];
     vec![RolePreset { role: roles::ADMIN, powers: admin.into_iter().chain(reads.clone()).collect() }, RolePreset { role: roles::MEMBER, powers: reads.to_vec() }]
 }
