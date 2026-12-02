@@ -305,6 +305,10 @@ pub struct SeatRow {
     pub state: Name,
     /// Who opened it: the run's agent or person.
     pub opener: Id,
+    /// Whom the run is for, where that is not the opener: the person an agent acts for. With the opener, the
+    /// holder and the vault's Owners these are the callers of the run; nobody else is answered for the seat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_whom: Option<Id>,
     pub opened_at: Moment,
     /// When the agent asked for a person; none while nobody is awaited.
     #[serde(default, skip_serializing_if = "Option::is_none")]

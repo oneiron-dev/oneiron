@@ -7,7 +7,7 @@ use core_pack_api::decls::checkin::classes::{BILLING, OUTBOUND_SEND, REVERSIBLE_
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
-use core_pack_api::rows::store::{KindDecl, Shape};
+use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, WorkDecl, Words};
 use std::collections::BTreeMap;
 
@@ -73,10 +73,11 @@ fn declared_kinds() -> Vec<KindDecl> {
     step.erased_with = vec![kinds::SEAT, kinds::STEP_STATE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let mut site_action = KindDecl::new(kinds::SITE_ACTION, TABLE_RECORD, Shape::Record);
     site_action.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    // The seat's row and a step's state hold ids, states and moments, and no word of a page; a verb that reads one
-    // by its id cuts it to the call's place.
-    let seat = KindDecl::new(kinds::SEAT, kinds::TABLE_SEAT, Shape::Table);
-    let step_state = KindDecl::new(kinds::STEP_STATE, kinds::TABLE_STEP_STATE, Shape::Table);
+    // The seat's row and a step's state hold ids, states and moments, and no word of a page. Neither is given whole
+    // to the place: each is written from its run's record (the seat) or its step's record (the state) and read by
+    // the readers of those sources; a verb then answers only a caller of the run.
+    let seat = KindDecl::new(kinds::SEAT, kinds::TABLE_SEAT, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    let step_state = KindDecl::new(kinds::STEP_STATE, kinds::TABLE_STEP_STATE, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     vec![seat, step_state, step, site_action]
 }
 

@@ -168,7 +168,7 @@ fn shown(row: Row, page: &PageKnown<'_>, mask: bool, masked_here: &mut u32) -> R
 
 /// `browser.observe`: the page as rows. Nothing is written.
 pub(super) fn observe(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ObserveArgs) -> Result<Answer, Refusal> {
-    let (_, seat) = seat_row(cx, view, args.seat)?;
+    let (_, seat) = seat_row(cx, view, core, args.seat)?;
     agent_has(cx, &seat)?;
     let observation = observe_once(core, args.seat, args.full, args.cursor)?;
     let page = PageKnown::of(body, cx, view, core, &seat, &observation.url)?;
@@ -181,7 +181,7 @@ pub(super) fn observe(body: &BrowserBody, cx: &ActContext, view: &dyn View, core
 /// `browser.picture.read`: a picture of the page for one of the named reasons, taken, masked and held by the
 /// driver and read by its id. Nothing is written: the vault keeps a picture only with the step of an effect.
 pub(super) fn picture(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PictureArgs) -> Result<Answer, Refusal> {
-    let (_, seat) = seat_row(cx, view, args.seat)?;
+    let (_, seat) = seat_row(cx, view, core, args.seat)?;
     agent_has(cx, &seat)?;
     let taken: Screenshot = read_json(&read_driver(core, ports::DRIVER_SCREENSHOT, PATH_SCREENSHOT, vec![("seat", args.seat.to_hex()), ("trigger", args.trigger.as_str().to_string())])?)?;
     if taken.bytes > crate::outline::OUTLINE_TEXT_BYTES_CEILING as u64 {
@@ -239,13 +239,15 @@ fn start_step(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn C
     let state = StepStateRow { step: id, press, state: words::UNKNOWN, sent_under: Some((journalled.act, journalled.number)), picture: None, at: cx.at, settled_at: None };
     let key = step_state_key(seat, sequence);
     let draft = Draft::in_form(key.clone(), kinds::STEP_STATE, stored.place, &state).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the step's state does not encode"))?;
-    done(&StepStarted { step: id, seat, sequence, state: words::UNKNOWN }, batch.expect(key, Expected::Absent).put(draft))
+    // The state is written from its step's record: its readers are the step's readers, the run's.
+    let state_put = core.memory().put_table_row_in_batch(view, body.kind(&kinds::STEP_STATE), &write_context(cx, core), draft, &[record_key(RecordId(id))], &batch)?;
+    done(&StepStarted { step: id, seat, sequence, state: words::UNKNOWN }, batch.and(state_put.expect(key, Expected::Absent)))
 }
 
 /// `browser.act`: an act of no class. A click of a classed row is refused with the class and its verb; text that
 /// reads as a secret is refused (it is typed by its handle).
 pub(super) fn act(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ActArgs) -> Result<Answer, Refusal> {
-    let (_, seat) = seat_row(cx, view, args.seat)?;
+    let (_, seat) = seat_row(cx, view, core, args.seat)?;
     agent_has(cx, &seat)?;
     let (driver_verb, input, origin, control) = match args.act {
         Act::Open { address } => {
@@ -287,7 +289,7 @@ pub(super) fn act(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &d
 
 /// A press verb: a click of a classed row, under the verb of THAT class and no other.
 pub(super) fn press(body: &BrowserBody, verb: &Name, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PressArgs, names_money: bool) -> Result<Answer, Refusal> {
-    let (_, seat) = seat_row(cx, view, args.seat)?;
+    let (_, seat) = seat_row(cx, view, core, args.seat)?;
     agent_has(cx, &seat)?;
     if verb == &verbs::PRESS_PAY && !names_money {
         return Err(Refusal::new(words::AMOUNT_NOT_NAMED, "a pay press names its amount and its payer in the frame of the call"));
@@ -306,7 +308,7 @@ pub(super) fn press(body: &BrowserBody, verb: &Name, cx: &ActContext, view: &dyn
 
 /// `browser.fill_secret`: the origin's check, then nothing is typed: the core's use `fill` is not built (G5).
 pub(super) fn fill_secret(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: FillArgs) -> Result<Answer, Refusal> {
-    let (_, seat) = seat_row(cx, view, args.seat)?;
+    let (_, seat) = seat_row(cx, view, core, args.seat)?;
     agent_has(cx, &seat)?;
     let now = look(core, args.seat)?;
     let bound = origin_of(&args.origin).ok().flatten();
@@ -358,7 +360,8 @@ pub(super) fn settle(body: &BrowserBody, cx: &ActContext, view: &dyn View, core:
     }
     (state.sent_under, state.settled_at) = (None, Some(cx.at));
     let draft = Draft::in_form(key.clone(), kinds::STEP_STATE, stored.place, &state).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the step's state does not encode"))?;
-    Ok(Answer { batch: batch.expect(key, Expected::Version(stored.version())).put(draft), ..Answer::default() }.ending_in(state.state))
+    let state_put = core.memory().put_table_row(view, body.kind(&kinds::STEP_STATE), &write_context(cx, core), draft, &[record_key(RecordId(state.step))])?;
+    Ok(Answer { batch: batch.and(state_put.expect(key, Expected::Version(stored.version()))), ..Answer::default() }.ending_in(state.state))
 }
 
 /// The entry that fills `web.render.render`: a page rendered with its scripts run, read as text. A read: the Gate
@@ -389,7 +392,7 @@ pub(super) fn render(core: &dyn CoreCalls, request: RenderRequest) -> Result<Ans
 
 /// `browser.recorded.read`: the recorder's trail as the driver gives it, for the pack `workflow-replay`.
 pub(super) fn recorded(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SeatRef) -> Result<Answer, Refusal> {
-    let (_, seat) = seat_row(cx, view, args.seat)?;
+    let (_, seat) = seat_row(cx, view, core, args.seat)?;
     agent_has(cx, &seat)?;
     let answer = read_driver(core, ports::DRIVER_RECORDED, PATH_RECORDED, vec![("seat", args.seat.to_hex())])?;
     if !(200..300).contains(&answer.status) {

@@ -8,7 +8,9 @@ use core_gate::host::CallAnswer;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::base::register::Name;
-use pack_browser_automation::forms::{Act, FillArgs, OfferArgs, ReleaseArgs, SeatHolder, SeatRef, SeatSeen, SiteAction};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_secret::KeyHandle;
+use pack_browser_automation::forms::{Act, FillArgs, OfferArgs, PictureArgs, PictureTrigger, ReleaseArgs, SeatHolder, SeatRef, SeatSeen, SiteAction};
 use pack_browser_automation::{keys, kinds, verbs, words};
 
 fn row<'p>(page: &'p pack_browser_automation::forms::Observed, name: &str) -> &'p pack_browser_automation::forms::ObservedRow {
@@ -93,6 +95,21 @@ fn a_delete_button_at_the_site_asks_before_the_press() {
     assert_eq!(vault.steps(Some(mia), seat)[0].state, words::PRESSED);
 }
 
+/// Every verb on a seat that a member's call reaches the body of at once (a press and a fill are held for an ask
+/// before the body runs), in an order in which the run's own member is answered by each: the offer, the release,
+/// the reads, the take and at last the close.
+fn each_verb_on(vault: &mut Vault, who: KeyHandle, seat: Id) -> Vec<(Name, CallAnswer)> {
+    let mut answers = vec![(verbs::OBSERVE, vault.observe(Some(who), seat))];
+    answers.push((verbs::PICTURE_READ, vault.call_with(Some(who), verbs::PICTURE_READ, &PictureArgs { seat, trigger: PictureTrigger::OutlineThin }, home())));
+    answers.push((verbs::ACT, vault.act(Some(who), seat, Act::Click { target: "e1".into() })));
+    answers.push((verbs::TAKEOVER_OFFER, vault.call_with(Some(who), verbs::TAKEOVER_OFFER, &OfferArgs { seat, reason: "a puzzle only a person solves".into() }, home())));
+    answers.push((verbs::TAKEOVER_RELEASE, vault.call_with(Some(who), verbs::TAKEOVER_RELEASE, &ReleaseArgs { seat, signed_in: None }, home())));
+    for verb in [verbs::SEAT_READ, verbs::STEP_LIST, verbs::RECORDED_READ, verbs::TAKEOVER_TAKE, verbs::CLOSE] {
+        answers.push((verb.clone(), vault.call_with(Some(who), verb, &SeatRef { seat }, home())));
+    }
+    answers
+}
+
 #[test]
 fn a_member_who_is_not_of_the_run_reads_neither_the_seat_nor_its_steps_and_no_verb_returns_a_cookie() {
     let mut vault = Vault::installed();
@@ -116,6 +133,51 @@ fn a_member_who_is_not_of_the_run_reads_neither_the_seat_nor_its_steps_and_no_ve
     let page = vault.observe(Some(mia), seat);
     let (output, _) = done(page, &verbs::OBSERVE);
     assert!(!output.windows(COOKIE.len()).any(|w| w == COOKIE.as_bytes()) && vault.tables_holding(COOKIE.as_bytes()).is_empty());
+}
+
+/// The first reading's HIGH lines on the seat's guard. A SEAT IS ITS RUN'S: a member at the same place with every
+/// power of the seat who is not of the run is answered, by every verb, exactly as for a seat that is not there, and
+/// changes nothing. While a person holds the guest, every other caller of the run is refused by every verb, the
+/// close and the trail too, and only that person ends the hold.
+#[test]
+fn a_seat_is_its_runs_a_member_with_the_powers_who_is_not_of_the_run_meets_no_seat_and_only_the_person_who_holds_it_ends_a_hold() {
+    let mut vault = Vault::installed();
+    let of_the_run = vault.let_in("member-a", Some(home())).key;
+    let not_of_the_run = vault.let_in("member-b", Some(home())).key;
+    let seat = vault.open_seat(Some(of_the_run)).seat;
+    done(vault.act(Some(of_the_run), seat, Act::Click { target: "e1".into() }), &verbs::ACT);
+    vault.ticks(4);
+    let seat_now = |vault: &mut Vault| -> SeatSeen { vault.done_by(Some(of_the_run), verbs::SEAT_READ, &SeatRef { seat }, home()) };
+    let nowhere = Id::of(Purpose::new("browser.gate_test"), &[b"no seat has this id"]);
+    let not_there = refused(vault.call_with(Some(not_of_the_run), verbs::SEAT_READ, &SeatRef { seat: nowhere }, home()));
+    assert_eq!(not_there.word, words::NO_SUCH_SEAT);
+    for (verb, answer) in each_verb_on(&mut vault, not_of_the_run, seat) {
+        let refusal = match answer {
+            CallAnswer::Refused { refusal, .. } => refusal,
+            other => panic!("{verb} answered a member who is not of the run: {other:?}"),
+        };
+        assert_eq!((refusal.word, refusal.why), (not_there.word.clone(), not_there.why.clone()), "{verb} answers as for a seat that is not there");
+    }
+    vault.ticks(4);
+    let still = seat_now(&mut vault);
+    assert_eq!((still.state, still.holder, still.steps, vault.acts_seen()), (words::OPENED, SeatHolder::Agent, 1, 1), "nothing of the seat changed and nothing reached the driver");
+    // An Owner takes the guest. The run's own member, who holds every power of the seat, is refused by every verb
+    // on the page, by the trail and by the close; how the seat stands is still read by a person of the run.
+    let taken = seat_seen(vault.call_with(None, verbs::TAKEOVER_TAKE, &SeatRef { seat }, home()), &verbs::TAKEOVER_TAKE);
+    assert!(matches!(taken.holder, SeatHolder::Person(_)), "{taken:?}");
+    for (verb, answer) in each_verb_on(&mut vault, of_the_run, seat) {
+        if verb == verbs::SEAT_READ {
+            assert_eq!(seat_seen(answer, &verb).holder, taken.holder);
+        } else {
+            assert_eq!(refused(answer).word, words::HELD_BY_PERSON, "{verb} while another person holds the guest");
+        }
+    }
+    vault.ticks(4);
+    assert_eq!((seat_now(&mut vault).holder, vault.acts_seen()), (taken.holder, 1), "the hold stands and nothing reached the driver");
+    // The person who holds it reads the trail and ends the seat.
+    assert_eq!(vault.steps(None, seat).len(), 1);
+    let ended = seat_seen(vault.call_with(None, verbs::CLOSE, &SeatRef { seat }, home()), &verbs::CLOSE);
+    assert_eq!((ended.state, ended.holder), (words::ENDED, SeatHolder::Nobody));
 }
 
 #[test]
@@ -178,7 +240,8 @@ fn a_pay_button_no_agent_can_press_it_the_guest_goes_to_a_person_and_the_release
     vault.reopen();
     let asked = seat_now(&mut vault);
     assert_eq!((asked.state, asked.holder), (words::NEEDS_PERSON, SeatHolder::Awaited));
-    assert_eq!(refused(vault.observe(Some(agent), seat)).word, words::HELD_BY_PERSON, "while a person is awaited the agent's calls are refused");
+    assert_eq!(refused(vault.observe(Some(agent), seat)).word, words::NO_SUCH_SEAT, "an agent that is not of the run meets no seat");
+    assert_eq!(refused(vault.observe(None, seat)).word, words::HELD_BY_PERSON, "while a person is awaited every call on the page is refused");
     // An agent does not take the guest itself, whatever is confirmed.
     let own_take = vault.call_with(Some(agent), verbs::TAKEOVER_TAKE, &SeatRef { seat }, home());
     assert!(!matches!(own_take, CallAnswer::Done { .. }), "the agent's own take is not done: {own_take:?}");
@@ -187,7 +250,7 @@ fn a_pay_button_no_agent_can_press_it_the_guest_goes_to_a_person_and_the_release
     let taken = seat_seen(vault.call_with(Some(mia), verbs::TAKEOVER_TAKE, &SeatRef { seat }, home()), &verbs::TAKEOVER_TAKE);
     assert!(taken.state == words::TAKEN_OVER && matches!(taken.holder, SeatHolder::Person(_)), "{taken:?}");
     // While that person holds it the agent's calls are refused, and the Owner's own press as well.
-    assert_eq!(refused(vault.observe(Some(agent), seat)).word, words::HELD_BY_PERSON);
+    assert_eq!(refused(vault.observe(Some(agent), seat)).word, words::NO_SUCH_SEAT);
     assert_eq!(refused(vault.press(None, verbs::PRESS_SEND, seat, "e5")).word, words::HELD_BY_PERSON);
     assert_eq!(refused(vault.act(None, seat, Act::Click { target: "e1".into() })).word, words::HELD_BY_PERSON);
     // The release closes it with a receipt, and the Gate made no effect.
@@ -343,7 +406,7 @@ fn a_step_the_driver_answered_with_a_failure_stays_unknown_and_is_never_sent_aga
 fn a_press_that_has_not_left_does_not_leave_once_a_person_took_the_guest_and_no_picture_is_kept() {
     let mut vault = Vault::installed();
     let mia = vault.let_in("Mia", Some(home())).key;
-    let seat = vault.open_seat(None).seat;
+    let seat = vault.open_seat(Some(mia)).seat;
     started(vault.press(None, verbs::PRESS_SEND, seat, "e5"), &verbs::PRESS_SEND);
     seat_seen(vault.call_with(Some(mia), verbs::TAKEOVER_TAKE, &SeatRef { seat }, home()), &verbs::TAKEOVER_TAKE);
     vault.ticks(6);

@@ -5,7 +5,7 @@
 //! lock and lease (the run's claim), the start of the guest (the runner's port), the notification rows (the ask
 //! is to be an item of the pack `vault-views`; today its reason is a record of the run).
 
-use super::{BrowserBody, agent_has, done, seat_key, seat_row, step_state_prefix, write_context};
+use super::{BrowserBody, agent_has, done, is_human, not_held_by_another, seat_key, seat_row, step_state_prefix, write_context};
 use crate::declaration::defaults::{ENGINE_FULL, ENGINE_LIGHT};
 use crate::effect_class::EFFECT_CLASSES;
 use crate::forms::views::ActivityAddArgs;
@@ -14,9 +14,9 @@ use crate::page_origin::origin_of;
 use crate::{keys, kinds, purposes, verbs, views, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::memory::{Filter, NewRecord, RecordBody, RecordId, Source, TABLE_RECORD, WriterClass, record_key};
 use core_pack_api::rows::scope::level;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall, WorkTry};
 use std::collections::BTreeMap;
@@ -31,15 +31,18 @@ fn seen(view: &dyn View, seat: Id, row: &SeatRow) -> SeatSeen {
     SeatSeen { seat, state: row.state.clone(), holder: row.holder, engine: row.engine.clone(), steps }
 }
 
-/// The seat's row written again as the caller's act read it.
-pub(super) fn put_seat(seat: Id, stored: &Row, row: &SeatRow) -> Result<Batch, Refusal> {
+/// The seat's row, written from its run's opening step: its readers are the run's readers (the kind's reader
+/// rule), and an erase of the run takes it. `batch`: what the act has so far, the run's own put in it at an open.
+pub(super) fn put_seat(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, seat: Id, place: Place, expected: Expected, row: &SeatRow, batch: &Batch) -> Result<Batch, Refusal> {
     let key = seat_key(seat);
-    let draft = Draft::in_form(key.clone(), kinds::SEAT, stored.place, row).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the seat's row does not encode"))?;
-    Ok(Batch::new().expect(key, Expected::Version(stored.version())).put(draft))
+    let draft = Draft::in_form(key.clone(), kinds::SEAT, place, row).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the seat's row does not encode"))?;
+    Ok(core.memory().put_table_row_in_batch(view, body.kind(&kinds::SEAT), &write_context(cx, core), draft, &[record_key(RecordId(seat))], batch)?.expect(key, expected))
 }
 
-fn settled(view: &dyn View, seat: Id, stored: &Row, row: &SeatRow, word: Name) -> Result<Answer, Refusal> {
-    Ok(done(&seen(view, seat, row), put_seat(seat, stored, row)?)?.ending_in(word))
+/// The seat's row written again as the caller's act read it, and the seat as it stands now.
+fn settled(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, seat: Id, stored: &Row, row: &SeatRow, word: Name) -> Result<Answer, Refusal> {
+    let batch = put_seat(body, cx, view, core, seat, stored.place, Expected::Version(stored.version()), row, &Batch::new())?;
+    Ok(done(&seen(view, seat, row), batch)?.ending_in(word))
 }
 
 /// The fingerprint a seat keeps of an origin a person signed in to.
@@ -55,31 +58,41 @@ pub(super) fn open(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &
     let fields = BTreeMap::from([("verb".to_string(), verbs::OPEN.as_str().to_string()), ("engine".to_string(), engine.as_str().to_string())]);
     let run = NewRecord { place: cx.place, text: "a browser seat was opened".into(), fields, source: Source::Observed, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
     let (RecordId(seat), batch) = core.memory().put_record(view, body.kind(&kinds::STEP), &write_context(cx, core), run)?;
-    let row = SeatRow { engine, holder: SeatHolder::Agent, state: words::OPENED, opener: cx.actor.id, opened_at: cx.at, asked_at: None, taken_at: None, signed_in: Vec::new() };
-    let draft = Draft::in_form(seat_key(seat), kinds::SEAT, cx.place, &row).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the seat's row does not encode"))?;
-    Ok(done(&seen(view, seat, &row), batch.expect(seat_key(seat), Expected::Absent).put(draft))?.ending_in(words::OPENED))
+    let for_whom = (cx.for_whom.id != cx.actor.id).then_some(cx.for_whom.id);
+    let row = SeatRow { engine, holder: SeatHolder::Agent, state: words::OPENED, opener: cx.actor.id, for_whom, opened_at: cx.at, asked_at: None, taken_at: None, signed_in: Vec::new() };
+    let seat_put = put_seat(body, cx, view, core, seat, cx.place, Expected::Absent, &row, &batch)?;
+    Ok(done(&seen(view, seat, &row), batch.and(seat_put))?.ending_in(words::OPENED))
 }
 
-/// `browser.seat.read`: the seat as it stands.
-pub(super) fn read(cx: &ActContext, view: &dyn View, args: SeatRef) -> Result<Answer, Refusal> {
-    let (_, row) = seat_row(cx, view, args.seat)?;
+/// `browser.seat.read`: the seat as it stands, for a caller of its run.
+pub(super) fn read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SeatRef) -> Result<Answer, Refusal> {
+    let (_, row) = seat_row(cx, view, core, args.seat)?;
+    // A person of the run reads how the seat stands at any time; an agent's call is refused while a person holds it.
+    if !is_human(cx, core) {
+        not_held_by_another(cx, &row)?;
+    }
     done(&seen(view, args.seat, &row), Batch::new())
 }
 
-/// `browser.close`: the seat ends, and its sign-ins with it. A takeover still asked or held ends with it (the old
-/// `abandon_takeover`).
-pub(super) fn close(cx: &ActContext, view: &dyn View, args: SeatRef) -> Result<Answer, Refusal> {
-    let (stored, mut row) = seat_row(cx, view, args.seat)?;
+/// `browser.close`: the seat ends, and its sign-ins with it. While a person is awaited or holds the guest only
+/// that person ends it (the host's cancel, the old `abandon_takeover`, is the driver's host's). Closing an ended
+/// seat changes nothing.
+pub(super) fn close(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SeatRef) -> Result<Answer, Refusal> {
+    let (stored, mut row) = seat_row(cx, view, core, args.seat)?;
+    not_held_by_another(cx, &row)?;
+    if row.holder == SeatHolder::Nobody {
+        return done(&seen(view, args.seat, &row), Batch::new());
+    }
     (row.state, row.holder, row.asked_at, row.taken_at) = (words::ENDED, SeatHolder::Nobody, None, None);
     row.signed_in.clear();
-    settled(view, args.seat, &stored, &row, words::ENDED)
+    settled(body, cx, view, core, args.seat, &stored, &row, words::ENDED)
 }
 
 /// `browser.takeover.offer`: the agent asks a person to take the guest. One ask that names the run and the
 /// agent's reason: the reason is kept as a record written from the run, so an erase of the run takes it, and the
 /// seat's row holds no word of it.
 pub(super) fn offer(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: OfferArgs) -> Result<Answer, Refusal> {
-    let (stored, mut row) = seat_row(cx, view, args.seat)?;
+    let (stored, mut row) = seat_row(cx, view, core, args.seat)?;
     if row.holder != SeatHolder::Agent {
         return Err(agent_has(cx, &row).err().unwrap_or_else(|| Refusal::new(words::HELD_BY_PERSON, "a person has the browser (held)")));
     }
@@ -96,7 +109,8 @@ pub(super) fn offer(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: 
     // The ask is shown to the Owners by a piece of the pack's own work: the same seat and moment is one piece.
     let show = AskToShow { seat: args.seat, reason, asked_at: cx.at, concerns: core.owners().unwrap_or_default() };
     let piece = [&args.seat.to_stored()[..], &cx.at.0.to_be_bytes()].concat();
-    let answer = done(&seen(view, args.seat, &row), batch.and(put_seat(args.seat, &stored, &row)?))?;
+    let seat_put = put_seat(body, cx, view, core, args.seat, stored.place, Expected::Version(stored.version()), &row, &Batch::new())?;
+    let answer = done(&seen(view, args.seat, &row), batch.and(seat_put))?;
     Ok(answer.enqueuing(verbs::TAKEOVER_ASK, &piece, super::encode(&show)).ending_in(words::NEEDS_PERSON))
 }
 
@@ -120,18 +134,16 @@ pub(super) fn show_ask(view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> R
     }
 }
 
-/// The human who calls: the proved writer of the act as the vault's own row of that person classes it. An agent
-/// of the vault, a machine and a pack are none.
+/// The person who calls; an agent of the vault, a machine and a pack are none.
 fn a_person(cx: &ActContext, core: &dyn CoreCalls) -> Result<Id, Refusal> {
-    let human = cx.actor.kind == HolderKind::Person && core.memory().writer().is_none_or(|writer| writer.class == WriterClass::Human);
-    human.then_some(cx.actor.id).ok_or_else(|| Refusal::new(words::PERSON_ONLY, "a person takes a browser and hands it back"))
+    is_human(cx, core).then_some(cx.actor.id).ok_or_else(|| Refusal::new(words::PERSON_ONLY, "a person takes a browser and hands it back"))
 }
 
 /// `browser.takeover.take` (the old `take_over`): a person takes the guest, asked or not. Taking it again is no
 /// change; a guest another person holds is refused.
-pub(super) fn take(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SeatRef) -> Result<Answer, Refusal> {
+pub(super) fn take(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SeatRef) -> Result<Answer, Refusal> {
     let by = a_person(cx, core)?;
-    let (stored, mut row) = seat_row(cx, view, args.seat)?;
+    let (stored, mut row) = seat_row(cx, view, core, args.seat)?;
     match row.holder {
         SeatHolder::Agent | SeatHolder::Awaited => {}
         SeatHolder::Person(holder) if holder == by => return done(&seen(view, args.seat, &row), Batch::new()),
@@ -139,14 +151,14 @@ pub(super) fn take(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args:
         SeatHolder::Nobody => return Err(Refusal::new(words::SEAT_ENDED, "the browser seat has ended")),
     }
     (row.state, row.holder, row.taken_at) = (words::TAKEN_OVER, SeatHolder::Person(by), Some(cx.at));
-    settled(view, args.seat, &stored, &row, words::TAKEN_OVER)
+    settled(body, cx, view, core, args.seat, &stored, &row, words::TAKEN_OVER)
 }
 
 /// `browser.takeover.release` (the old `hand_back`): the person hands the guest back, from holding it or from an
 /// ask they never took. It says what kind of thing was done (a sign-in at an origin), never what was typed.
-pub(super) fn release(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ReleaseArgs) -> Result<Answer, Refusal> {
+pub(super) fn release(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ReleaseArgs) -> Result<Answer, Refusal> {
     let by = a_person(cx, core)?;
-    let (stored, mut row) = seat_row(cx, view, args.seat)?;
+    let (stored, mut row) = seat_row(cx, view, core, args.seat)?;
     match row.holder {
         SeatHolder::Person(holder) if holder == by => {}
         SeatHolder::Awaited => {}
@@ -162,7 +174,7 @@ pub(super) fn release(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ar
         }
     }
     (row.state, row.holder, row.asked_at, row.taken_at) = (words::OPENED, SeatHolder::Agent, None, None);
-    settled(view, args.seat, &stored, &row, words::RELEASED)
+    settled(body, cx, view, core, args.seat, &stored, &row, words::RELEASED)
 }
 
 /// The words of a control's name, lower case, joined by one space: how a listed control is compared.
@@ -202,9 +214,11 @@ pub(super) fn listed_at(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, 
     rows.into_iter().map(|(_, control, class)| (control, (!class.is_empty()).then_some(class))).collect()
 }
 
-/// `browser.step.list`: the steps of a seat, oldest first, each with its state and what set its press.
+/// `browser.step.list`: the steps of a seat, oldest first, each with its state and what set its press, for a
+/// caller of its run. While a person is awaited or holds the guest the trail is read by that person alone.
 pub(super) fn step_list(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SeatRef) -> Result<Answer, Refusal> {
-    seat_row(cx, view, args.seat)?;
+    let (_, seat) = seat_row(cx, view, core, args.seat)?;
+    not_held_by_another(cx, &seat)?;
     let prefix = step_state_prefix(args.seat);
     let steps = view.scan(&kinds::TABLE_STEP_STATE, &prefix).into_iter().filter_map(|(key, stored)| {
         let state = stored.read_in_form::<StepStateRow>().ok()?;

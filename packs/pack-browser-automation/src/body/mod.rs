@@ -70,17 +70,17 @@ impl CompiledBody for BrowserBody {
         if name == &OPEN {
             seat::open(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &CLOSE {
-            seat::close(cx, view, self.args(name, cx, input)?)
+            seat::close(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &SEAT_READ {
-            seat::read(cx, view, self.args(name, cx, input)?)
+            seat::read(cx, view, core, self.args(name, cx, input)?)
         } else if name == &TAKEOVER_OFFER {
             seat::offer(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &TAKEOVER_ASK {
             seat::show_ask(view, core, input)
         } else if name == &TAKEOVER_TAKE {
-            seat::take(cx, view, core, self.args(name, cx, input)?)
+            seat::take(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &TAKEOVER_RELEASE {
-            seat::release(cx, view, core, self.args(name, cx, input)?)
+            seat::release(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &SITE_ACTION_PUT {
             seat::site_action_put(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &STEP_LIST {
@@ -137,22 +137,50 @@ fn step_state_key(seat: Id, sequence: u64) -> RowKey {
     RowKey::new(kinds::TABLE_STEP_STATE, [step_state_prefix(seat), sequence.to_be_bytes().to_vec()].concat())
 }
 
-/// A seat by its id, cut to the call's place: a seat out of reach is one that is not there.
-fn seat_row(cx: &ActContext, view: &dyn View, seat: Id) -> Result<(Row, SeatRow), Refusal> {
-    let row = view.get(&seat_key(seat)).filter(|row| row.kind == kinds::SEAT && row.place.is_inside(&cx.place));
-    row.and_then(|row| row.read_in_form::<SeatRow>().ok().map(|read| (row, read))).ok_or_else(|| Refusal::new(words::NO_SUCH_SEAT, "no browser seat with that id is shown here"))
+fn no_such_seat() -> Refusal {
+    Refusal::new(words::NO_SUCH_SEAT, "no browser seat with that id is shown here")
 }
 
-/// An agent verb's first check (the old `agent_has`): the agent has the guest. While a person is awaited or
-/// holds it, the verb is refused; the person who holds it is let through.
-fn agent_has(cx: &ActContext, seat: &SeatRow) -> Result<(), Refusal> {
+/// Whether the caller is of the seat's run: who opened it, whom it was opened for (the person an agent acts for),
+/// the person who holds the guest, or an Owner of the vault (a takeover's ask is shown to the Owners, and an Owner
+/// opens every row). A place and a power make nobody of a run.
+fn of_the_run(cx: &ActContext, core: &dyn CoreCalls, seat: &SeatRow) -> bool {
+    let run = [Some(seat.opener), seat.for_whom];
+    [cx.actor.id, cx.for_whom.id].iter().any(|id| run.contains(&Some(*id))) || seat.holder == SeatHolder::Person(cx.actor.id) || cx.actor_is_owner(&core.owners().unwrap_or_default())
+}
+
+/// A seat by its id, for a caller of its run, cut to the call's place. A SEAT IS ITS RUN'S: a seat out of reach
+/// and a seat of another run are answered exactly as a seat that is not there. Every verb on a seat starts here.
+fn seat_row(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, seat: Id) -> Result<(Row, SeatRow), Refusal> {
+    let row = view.get(&seat_key(seat)).filter(|row| row.kind == kinds::SEAT && row.place.is_inside(&cx.place));
+    row.and_then(|row| row.read_in_form::<SeatRow>().ok().map(|read| (row, read))).filter(|(_, seat)| of_the_run(cx, core, seat)).ok_or_else(no_such_seat)
+}
+
+/// While a person is awaited or holds the guest, every call on the seat but that person's own is refused: the
+/// agent's, another member's of the run and an Owner's alike (the old rule that a person's hold ends only by that
+/// person; the host's cancel is the driver's host's and no verb of this pack).
+fn not_held_by_another(cx: &ActContext, seat: &SeatRow) -> Result<(), Refusal> {
     match seat.holder {
-        SeatHolder::Agent => Ok(()),
+        SeatHolder::Agent | SeatHolder::Nobody => Ok(()),
         SeatHolder::Person(person) if cx.actor.kind == HolderKind::Person && cx.actor.id == person => Ok(()),
         SeatHolder::Awaited => Err(Refusal::new(words::HELD_BY_PERSON, "a person was asked to take the browser (asked); it answers again once they hand it back")),
         SeatHolder::Person(_) => Err(Refusal::new(words::HELD_BY_PERSON, "a person has the browser (held); it answers again once they hand it back")),
-        SeatHolder::Nobody => Err(Refusal::new(words::SEAT_ENDED, "the browser seat has ended")),
     }
+}
+
+/// An agent verb's first check (the old `agent_has`): the agent has the guest. While a person is awaited or
+/// holds it, the verb is refused; the person who holds it is let through. An ended seat answers nothing.
+fn agent_has(cx: &ActContext, seat: &SeatRow) -> Result<(), Refusal> {
+    match seat.holder {
+        SeatHolder::Nobody => Err(Refusal::new(words::SEAT_ENDED, "the browser seat has ended")),
+        _ => not_held_by_another(cx, seat),
+    }
+}
+
+/// The human who calls: the proved writer of the act as the vault's own row of that person classes it. An agent
+/// of the vault, a machine and a pack are none.
+fn is_human(cx: &ActContext, core: &dyn CoreCalls) -> bool {
+    cx.actor.kind == HolderKind::Person && core.memory().writer().is_none_or(|writer| writer.class == WriterClass::Human)
 }
 
 /// The proved writer of the act; where Memory names none, the actor: a person as a human, anything else as an agent.
