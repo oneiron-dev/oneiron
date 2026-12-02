@@ -157,20 +157,30 @@ impl<'g> GateCalls<'g> {
         InnerCall::Refused(refusal)
     }
 
-    fn inner_call(&self, verb: &Name) -> CallId {
+    /// What the ids of this body's inner calls are made from: the outer act; for a try of a pack's work (ruling R3,
+    /// the packs' need DISP-N4) the WORK and the request, so the next try of the same work finds, for the same
+    /// request, the held or done act its earlier try made (one ask, one send), and another request is a new act.
+    fn slot_base(&self, request: &[u8]) -> Vec<u8> {
+        match &self.header.act.origin {
+            Origin::Work { work, .. } => [&b"pack work"[..], &work.to_stored()[..], request].concat(),
+            _ => self.outer.0.to_stored().to_vec(),
+        }
+    }
+
+    fn inner_call(&self, verb: &Name, input: &[u8]) -> CallId {
         let n = self.next.get();
         self.next.set(n.saturating_add(1));
-        CallId::of(&[&self.outer.0.to_stored()[..], &n.to_le_bytes()[..], verb.as_str().as_bytes()])
+        CallId::of(&[&self.slot_base(input)[..], &n.to_le_bytes()[..], verb.as_str().as_bytes()])
     }
 
     /// The stable slot of a fill: the outer act, the port operation, and the number of this body's call of that
     /// operation (taken by every call of it, also one refused before a filler ran). Neither the filler named nor an earlier call of a verb moves it, so when the outer act runs again
     /// the same fill finds its first act; the slot is bound to that act's filler and request by the digest of its
     /// call (GA-3), and another binding is refused ([`super::words::FILL_CHANGED`]).
-    fn fill_slot(&self, line: &PortCall) -> CallId {
+    fn fill_slot(&self, line: &PortCall, request: &[u8]) -> CallId {
         let mut slots = self.fill_slots.borrow_mut();
         let n = slots.entry(line.clone()).or_insert(0);
-        let call = CallId::of(&[&self.outer.0.to_stored()[..], b"fill", line.port.as_str().as_bytes(), line.operation.as_str().as_bytes(), &n.to_le_bytes()[..]]);
+        let call = CallId::of(&[&self.slot_base(request)[..], b"fill", line.port.as_str().as_bytes(), line.operation.as_str().as_bytes(), &n.to_le_bytes()[..]]);
         *n = n.saturating_add(1);
         call
     }
@@ -202,7 +212,7 @@ impl<'g> GateCalls<'g> {
     fn inner_act(&self, verb: &Name, input: Vec<u8>, chain: Vec<Holder>, fills: Option<(PortCall, CallId)>, bound: Option<(RowKey, core_base::fingerprint::Id)>, at: Option<Place>) -> InnerCall {
         let (fills, slot) = fills.unzip();
         let req = CallReq {
-            call: slot.unwrap_or_else(|| self.inner_call(verb)),
+            call: slot.unwrap_or_else(|| self.inner_call(verb, &input)),
             verb: verb.clone(),
             input,
             // Not read: a nested call is proved by the outer act's holders (`judge::prove_actor`).
@@ -534,7 +544,7 @@ impl GateCalls<'_> {
         // Every call of a declared operation takes its number here, whether or not it is refused below: a call
         // refused at the door (its filler off, not a filler, none named) must not move the numbers of the calls
         // after it between two runs of one body, or a fill that landed would be done again under a new number.
-        let slot = self.fill_slot(&call.line());
+        let slot = self.fill_slot(&call.line(), request);
         let lent = || Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body");
         let reach = {
             let gate = self.gate.try_borrow().map_err(|_| lent())?;
