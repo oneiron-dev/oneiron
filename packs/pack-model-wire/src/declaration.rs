@@ -4,7 +4,7 @@ use crate::forms::names as form;
 use crate::requests::{has_class, requests};
 use crate::{Wire, keys, kinds, ports, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK};
 use core_pack_api::decls::secret::RequestClass;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape, Travel};
@@ -103,7 +103,9 @@ fn provider_port(wire: Wire) -> PortDecl {
     port
 }
 
-/// The three entries of `agentvoice.cloner` (NAMES[agent-voices]): make and delete are sends, look is a read.
+/// The three entries of `agentvoice.cloner` (NAMES[agent-voices], as published since its change MW-17): the make
+/// is an outbound send that spends (undo one-way), the look a read that changes nothing at the provider, the delete
+/// a delete of items (undo one-way: the provider's copy is gone), the class of `agentvoice.target.drop`.
 fn cloner_entries(wire: Wire) -> Vec<VerbDecl> {
     let effect = [wire.request_effect()];
     let make = VerbDecl::write(wire.name("clone_make"), form::CLONE_MAKE, form::CLONE_MADE, OUTBOUND_SEND, Undo::OneWay, &effect)
@@ -112,10 +114,7 @@ fn cloner_entries(wire: Wire) -> Vec<VerbDecl> {
     let look = VerbDecl::read(wire.name("clone_look"), form::CLONE_LOOK, form::CLONE_SEEN).calling(wire.provider_port(), operation(wire, ports::OP_READ)).filling(ports::CLONER, ports::CLONE_LOOK);
     // A DELETE of a voice at the provider is data with no copy: its own entry, the only one that reaches the delete
     // operation and the table's destructive rows.
-    // NAMES[agent-voices]: the offering pack's names file states this entry's class as an outbound send; the
-    // brief's sentence 8 says "of class destructive" (the core has `checkin.class.delete_items`). The class is the
-    // offerer's to state: a line for the lead.
-    let delete = VerbDecl::write(wire.name("clone_delete"), form::CLONE_DELETE, form::CLONE_DELETED, OUTBOUND_SEND, Undo::OneWay, &effect)
+    let delete = VerbDecl::write(wire.name("clone_delete"), form::CLONE_DELETE, form::CLONE_DELETED, DELETE_ITEMS, Undo::OneWay, &effect)
         .calling(wire.provider_port(), operation(wire, ports::OP_DELETE))
         .filling(ports::CLONER, ports::CLONE_DELETE);
     vec![make, look, delete]

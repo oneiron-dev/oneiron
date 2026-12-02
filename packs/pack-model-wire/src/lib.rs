@@ -232,7 +232,12 @@ pub mod words {
     pub const NOT_CARRIED: &str = "not_carried";
     /// The provider's answer to a request that left is not handed back inside the act (need MW-1).
     pub const ANSWER_NOT_AT_HAND: &str = "answer_not_at_hand";
+    /// A cloner's request whose route names no host, a host no row of the wire's table covers, or no login: the
+    /// cloner's forms have no failure to hand on, so the entry refuses and nothing is sent.
+    pub const ROUTE_REFUSED: &str = "route_refused";
+    /// The provider answered a cloner's make or delete with a status of no success.
+    pub const PROVIDER_REFUSED: &str = "provider_refused";
     /// Every last segment, in the order each wire declares them. A host with no row of the wire's table is no
-    /// refusal: the entry answers the failure `route_refused`, which hands on.
-    pub const ALL: [&str; 3] = [UNREADABLE, NOT_CARRIED, ANSWER_NOT_AT_HAND];
+    /// refusal of `serve`: the entry answers the failure `route_refused`, which hands on.
+    pub const ALL: [&str; 5] = [UNREADABLE, NOT_CARRIED, ANSWER_NOT_AT_HAND, ROUTE_REFUSED, PROVIDER_REFUSED];
 }

@@ -56,6 +56,19 @@ fn the_hosted_speech_wire_alone_declares_the_cloner_and_only_its_delete_entry_na
     assert_eq!(delete.ports.len(), 1, "the delete entry calls the delete operation only");
 }
 
+/// The names file of `agent-voices` (its change MW-17): the make is an outbound send that cannot be undone, the look a
+/// read, the delete a delete of items that cannot be undone (the class of `agentvoice.target.drop`).
+#[test]
+fn the_cloners_entries_declare_the_class_and_undo_the_offerers_page_states() {
+    use core_pack_api::{Access, Undo};
+    let d = declaration(Wire::SpeechHosted);
+    let access = |last: &str| d.verbs.iter().find(|verb| verb.name == Wire::SpeechHosted.name(last)).map(|verb| verb.access.clone()).expect("the entry");
+    let write = |class: core_pack_api::base::register::Name| Access::Write { class, undo: Undo::OneWay };
+    assert_eq!(access("clone_make"), write(core_pack_api::base::register::Name::new("checkin.class.outbound_send")));
+    assert_eq!(access("clone_look"), Access::Read);
+    assert_eq!(access("clone_delete"), write(core_pack_api::base::register::Name::new("checkin.class.delete_items")));
+}
+
 #[test]
 fn every_kind_a_wire_carries_has_a_codec_and_every_codec_name_is_one_wires() {
     let mut seen = std::collections::BTreeSet::new();
