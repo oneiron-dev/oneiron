@@ -8,11 +8,11 @@ after a reading of the first (the section "What the second mend run changed"; th
 
 ## The three numbers (on the builders' machine, load about 30 on 30 threads)
 
-- Lines of Rust: 3,268 code (with doc comments) in 14 files, 2,187 tests (454 beside the ported modules, 218 in
-  `src/tests.rs`, 1,515 in `tests/identity/`). The second mend run added 125 lines of code and took out 32, and
-  added 198 lines of tests and took out 33. The old code it stands for: 11,020 lines, tests apart (table below).
+- Lines of Rust: 3,268 code (with doc comments) in 14 files, 2,199 tests (454 beside the ported modules, 218 in
+  `src/tests.rs`, 1,527 in `tests/identity/`). The second mend run added 125 lines of code and took out 32, and
+  added 210 lines of tests and took out 33. The old code it stands for: 11,020 lines, tests apart (table below).
 - `cargo check -p pack-channel-identity` after a one-line edit: 0.54 s and 0.45 s (load about 30). Its tests, built
-  and run by `tools/test_change.py`: 2.6 s warm at load 33 (71 tests: 39 pure, 32 through the base host).
+  and run by `tools/test_change.py`: 2.6 s warm at load 33 (72 tests: 39 pure, 33 through the base host).
 - No outside crate. One more dev-dependency: `pack-native-mail`, the real filler of the port, for one test.
 
 ## The gate, sentence by sentence
@@ -131,6 +131,9 @@ elsewhere, and a second member of the same place); an erase with the body switch
   `a_withdraw_between_the_provisions_own_commit_and_the_makes_batch_frees_nothing_the_row_still_knows_the_account_and_the_request_asked_again_binds_that_one_account`
   (run red with the mend switched off: the withdraw was done and freed the text) and
   `a_withdraw_of_a_reservation_whose_make_was_opened_is_settled_by_prove_not_held_frees_the_text_and_held_keeps_the_account_under_its_row`.
+  The provider's telling of such a make:
+  `a_providers_telling_that_it_made_nothing_is_heard_for_a_make_that_was_opened_and_never_written_as_asked_and_the_row_says_not_made`
+  (run red with that change switched off: the row stayed requested).
   The moment "the provision is committed, the make's batch is not" cannot be made through `identity.make` on one
   machine: the test makes it with a door of the test provider that commits what its `provision` commits.
 - ONE RESERVATION FOR THE USUAL REQUEST. A request that names the domain alone derives its local part from a new

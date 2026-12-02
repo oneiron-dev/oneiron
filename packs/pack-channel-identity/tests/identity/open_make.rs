@@ -100,3 +100,15 @@ fn the_usual_request_asked_twice_by_the_same_caller_while_the_first_is_unresolve
     assert_ne!(other.identity, first.identity);
     assert_eq!(provider_count(&mut vault, "provisions"), 2);
 }
+
+/// The provider's own telling is heard for a make that was opened and whose own batch never landed (the row was
+/// never written as asked): "made nothing" ends the row for good, as it does for a make that was asked.
+#[test]
+fn a_providers_telling_that_it_made_nothing_is_heard_for_a_make_that_was_opened_and_never_written_as_asked_and_the_row_says_not_made() {
+    let mut vault = open(Provides::NothingAndTellsSo);
+    let (reserved, _) = reserved_opened_and_provisioned_at_the_provider(&mut vault, true);
+    assert_eq!(address(&mut vault, None, reserved.identity).map(|seen| seen.state), Some(StateSeen::Requested));
+    vault.tick_after(TELLS_AFTER_MS);
+    vault.ticks(3);
+    assert_eq!(address(&mut vault, None, reserved.identity).map(|seen| seen.state), Some(StateSeen::NotMade), "the provider's own act told it");
+}
