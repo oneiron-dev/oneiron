@@ -2751,6 +2751,7 @@ version = "0.0.1"
 dependencies = [
  "core-gate",
  "core-pack-api",
+ "pack-model-routing",
  "postcard",
  "proofs-host",
  "proptest",
