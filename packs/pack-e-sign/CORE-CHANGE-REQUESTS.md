@@ -18,6 +18,10 @@ Filed by the first mend run (each also a line for the lead; none blocks a senten
 - ESIGN-ROUTE-ASK | a call that tells a body whether a named pack fills an operation of a port here (`CoreCalls`, a value, no refusal) | `esign.no_sealer_here` is learned by an empty report today | sentence 3's last clause (it passes: the pack asks the filler an empty `VerifyRequest` and reads only the route's refusal)
 - ESIGN-CIVIL-DATE | the civil date of a moment handed to a pack through `core-pack-api` (the core's own calendar) | a date field's day is computed twice in the tree | none (the pack's own `day_text` is held to a slow reference by a property test)
 
+Filed by the second mend run (also a line for the lead; it blocks no sentence):
+
+- ESIGN-DELETED-RECORD-WORD | `MemoryCalls`: a call that tells a body a record at a key was DELETED (Memory's mark stands), apart from "not shown to this act" and "never held here" (`read_row` answers none for all three) | a discarded draft is told from a withheld one by nothing | none (the read and the list treat a request whose first event's record does not stand in the act's view as one that is not there: one rule, and the discard's test on two copies passes by it)
+
 Known by their filed ids and met again in this run: HOME-MACHINE-CLAIM (a verb that settles a fork of a request's
 chain needs one machine to decide; the expiry fires only where it was armed) and CAL-N5 (the same for the armed
 expiry); G72 and G32 (no organ seals a PDF: sentence 3 stays in part).

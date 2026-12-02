@@ -1,8 +1,10 @@
 # pack-e-sign: notes after the second mend run
 
-`cargo check -p pack-e-sign` after a one-line edit: 0.46 to 0.50 s (three runs: 4.86 for the first one after a test build, then 0.50 and 0.46). `cargo test -p pack-e-sign` after such an edit,
-build and run: 11.3 s in the one run measured so, under load (the run alone 9.4 s then, and 1.3 to 2.4 s in the runs before it) (93 tests: 47 in the library, 46 through the base host). Lines of Rust: 8,111, of
-which 4,878 are code and 3,233 tests. Measured on the builders' machine while other builds ran.
+`cargo check -p pack-e-sign` after a one-line edit: 0.46 to 0.50 s (three runs: 4.86 for the first one after a
+test build, then 0.50 and 0.46). `cargo test -p pack-e-sign` after such an edit, build and run: 11.3 s in the one
+run measured so, under load (the run alone 9.4 s then, and 1.3 to 2.4 s in the runs before it); 93 tests, 47 in
+the library and 46 through the base host. Lines of Rust: 8,111, of which 4,878 are code and 3,233 tests. Measured
+on the builders' machine while other builds ran.
 
 The first build made the declaration, the forms, the body and the tests through the base host. The first mend
 run answered a second reading of it (12 heavy lines, 25 medium, 6 light): 719 lines of code added and 254 taken
