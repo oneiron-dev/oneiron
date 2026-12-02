@@ -19,8 +19,9 @@ pub const MERGE_VALUES_AT_MOST: usize = 4_096;
 pub const MERGE_VALUE_BYTES_AT_MOST: usize = 64 * 1024;
 /// The most text the merge makes, all text nodes together (added in the port).
 pub const MERGED_TEXT_BYTES_AT_MOST: usize = 16 * 1024 * 1024;
-/// The most CSS rules a template's style elements declare: each node is matched against each (added in the port).
-pub const CSS_RULES_AT_MOST: usize = 256;
+/// The most CSS rules a template's style elements declare: each node is matched against each, so the count has
+/// a ceiling in code (NEW in the port: the old template took any number). Set high: it is no policy.
+pub const CSS_RULES_AT_MOST: usize = 4_096;
 /// The most kids one node of the page tree holds before the tree nests (ISO 32000-1 section 7.7.3.2).
 const PAGE_TREE_FANOUT: usize = 8191;
 

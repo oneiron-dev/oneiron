@@ -5,12 +5,12 @@
 use crate::request_forms::{Checked, Refused};
 use std::io::Cursor;
 
-/// The largest upload read (added in the port: the old bound was a row of host limits that asked and served).
+/// The largest upload read: a ceiling in code on bytes a caller chose (NEW in the port; the old bound was a row
+/// of host limits that asked and served). It keeps the process alive and is no policy.
 pub const SIGNATURE_IMAGE_BYTES_AT_MOST: usize = 16 * 1024 * 1024;
-/// The most the decoder may hold while it decodes.
+/// The most the decoder may hold while it decodes: the one ceiling on the image's size (NEW in the port; the old
+/// code measured the raster against a host's lease). No side has a bound of its own.
 pub const SIGNATURE_DECODE_BYTES_AT_MOST: u64 = 256 * 1024 * 1024;
-/// The widest and the tallest image decoded, in pixels.
-pub const SIGNATURE_SIDE_PIXELS_AT_MOST: u32 = 8_192;
 
 /// The canonical PNG of an uploaded PNG or JPEG signature, in the old order: not empty, a known format, PNG or JPEG
 /// only, decoded under the bound, at least one visible pixel, written again as PNG.
@@ -24,8 +24,6 @@ pub fn canonical_signature_png(bytes: &[u8]) -> Checked<Vec<u8>> {
     }
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(SIGNATURE_DECODE_BYTES_AT_MOST);
-    limits.max_image_width = Some(SIGNATURE_SIDE_PIXELS_AT_MOST);
-    limits.max_image_height = Some(SIGNATURE_SIDE_PIXELS_AT_MOST);
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
     reader.limits(limits);
     let decoded = reader
@@ -74,10 +72,9 @@ mod tests {
             canonical_signature_png(b"GIF89a....."),
             Err(Refused("signature image format"))
         );
-        let wide = png(SIGNATURE_SIDE_PIXELS_AT_MOST + 1, 1, 255);
-        assert_eq!(
-            canonical_signature_png(&wide),
-            Err(Refused("signature image decode"))
-        );
+        // No bound on a side of its own (the old code had none): a long, thin image is taken while the decoder's
+        // memory, the one ceiling that keeps the process alive, is not passed.
+        let wide = canonical_signature_png(&png(9_000, 2, 255)).unwrap();
+        assert_eq!(image::load_from_memory(&wide).unwrap().width(), 9_000);
     }
 }

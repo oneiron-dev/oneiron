@@ -57,6 +57,9 @@ fn a_template_past_its_ceilings_is_refused_and_the_same_input_gives_the_same_byt
         render_html_template(&template(&repeated), &values).unwrap_err(),
         ContentTemplateError::Limit
     );
+    // The old template took any number of rules: 257 are no ceiling's business.
+    let few: String = (0..257).map(|i| format!(".c{i} {{ }}")).collect();
+    assert!(render_html_template(&template(&format!("<style>{few}</style><p>x</p>")), &BTreeMap::new()).is_ok());
     let rules: String = (0..=CSS_RULES_AT_MOST)
         .map(|i| format!(".c{i} {{ }}"))
         .collect();
