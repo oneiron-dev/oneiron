@@ -127,8 +127,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // of it by hand. What it writes is set aside by declaring the hold again.
     declared.push(write(jobs::HOLD_ENDS, form::ARMED, form::HOLD_MOVED, by(verbs::HOLD_DECLARE)));
     // The pace: the job armed for the queue's own row of a repository. Its firing writes no row and enqueues the
-    // repository's next step; a step by hand (`queue.drive`) stands for it.
-    declared.push(write(jobs::STEP_DUE, form::ARMED, form::DRIVEN, by(verbs::DRIVE)));
+    // repository's next step: there is nothing of it a verb could set aside, so it names no undo.
+    declared.push(write(jobs::STEP_DUE, form::ARMED, form::DRIVEN, Undo::Unstated));
     // The entry that hears: only the core calls it, at the vault's level, under the pack's own Grant.
     declared.push(VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(jobs::TRY_ENDS, form::HEARD, form::HOLD_MOVED, classes::STANDING_GRANT_WORK, Undo::Unstated, &fx) });
     declared
