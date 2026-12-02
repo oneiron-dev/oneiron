@@ -1,9 +1,9 @@
 # pack-gpu-jobs: notes (the fan-out, Wed 2 and Thu 3 Dec 2026; the first build and three mend runs)
 
 Three numbers, measured at the end of the third mend run on the builders' machine (load 16 to 47): `cargo check -p
-pack-gpu-jobs` after a warm one-line edit **1.2 s** | `cargo test -p pack-gpu-jobs` **3.0 s** by
-`tools/test_change.py` (60 unit tests and ONE binary of 39 doors through the base host; the doors alone 2.8 s) |
-**6,186** lines of Rust, 2,366 of them tests (the budget tool's count). The second mend run measured 0.48 s, 3.8 s
+pack-gpu-jobs` after a warm one-line edit **1.2 s** | `cargo test -p pack-gpu-jobs` **3.0 s** (9.7 s with the build) by
+`tools/test_change.py` (60 unit tests and ONE binary of 40 doors through the base host; the doors alone 2.8 s) |
+**6,208** lines of Rust, 2,388 of them tests (the budget tool's count). The second mend run measured 0.48 s, 3.8 s
 and 6,000 lines at load 13 to 15; the first build 1.15 s, 6.5 s and 5,411 lines under load 37 to 45.
 
 **How this branch stands.** The pack's fourteen pure modules (whether an order fits a machine, who starts first and
@@ -72,8 +72,10 @@ three light ones; two forms of the port `gpu.rent` were added for its filler.
   Proofs: the bytes of both forms with and without the fields, and the forms of before read back
   (`tests::the_terms_of_a_start_and_the_rate_of_a_kept_disk_are_left_out_of_the_bytes_when_absent_and_the_form_before_them_still_reads`);
   the amount with a kept disk (`quote::tests::the_quote_is_the_rate_times_the_whole_span`); the rent's door reads the
-  handed terms at the provider's stand-in. NOT DONE: a door where the filler refuses `gpu.rent_terms_changed` and the
-  hold comes back, and a door with a provider that names a kept disk's rate.
+  handed terms at the provider's stand-in; and a provider that prices a class higher at the start than at its quote
+  refuses with the port's word, makes no box, and the hold is given back
+  (`money::a_provider_that_no_longer_gives_the_handed_terms_refuses_with_the_ports_word_and_the_hold_is_given_back`).
+  NOT DONE: a door with a provider that names a kept disk's rate (the amount is proved by the quote's unit test only).
 
 ## The mend run after the second reading (Wed 2 Dec 2026)
 
