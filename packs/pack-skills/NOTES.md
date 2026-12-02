@@ -26,7 +26,7 @@ A second reader: sentence 5's test (no Grant at the place; a member of another p
 with the body switched off: sentence 6's test, by a scan of every stored row for the text, the name, the description,
 a file's path and the content hash, after asserting where they sat.
 
-Other doors proved through the base host: the fork law (a_fork_takes_its_own_name_names_its_parent_keeps_the_text_the_needs_and_the_tier_and_the_parent_stands);
+Other doors proved through the base host: design choice 9 on two machines (below); the fork law (a_fork_takes_its_own_name_names_its_parent_keeps_the_text_the_needs_and_the_tier_and_the_parent_stands);
 the declared undos (archive_and_restore_undo_each_other_and_a_rejected_candidate_is_kept_as_evidence); the risky key of
 the protected tier (an_agents_admit_of_a_protected_skill_is_refused_naming_the_setting_that_would_let_it_through); site
 skills (find_for_a_page_gives_only_the_site_skill_whose_site_json_names_the_exact_origin); and, with two stand-in packs
@@ -110,6 +110,14 @@ the version's erase and not with the run's.
 - `CHOICE[skills-risky-keys]`: four keys are risky. Declared and read: `skills.fit.kind`,
   `skills.fit.code_lands_in_use`, `skills.fit.advisory_ask`, `skills.protected.agent_or_verdict_admit`.
 - `CHOICE[skills-line]`: a token of the index line is counted as four bytes (the old code names no measure).
+- `CHOICE[skills-9]`: a name has one version in use at a place. When the rows hold more (two machines each brought
+  another version into use before they met), every newcomer READS as a candidate and the version they all replaced
+  reads as in use again; two first versions of a name are both candidates. The rule reads the rows alone, so every
+  machine answers alike; the next admit or save in use writes it down (the rivals step back in the same batch).
+  Proved on two paired machines:
+  when_two_machines_each_admitted_another_candidate_the_version_both_saw_stays_in_use_and_both_newcomers_are_candidates.
+  A hearer of `skills.state` reads the STORED state of one row; the settled state is what `skills.get` and
+  `skills.list` answer.
 - An agent that wrote a candidate does not admit it (`skills.writer_admits`); a person admits their own candidate (a
   vault with one person must work).
 - An archive of a version in use that replaced another gives the name back to that one: so `skills.archive` is the
@@ -131,7 +139,10 @@ the version's erase and not with the run's.
 - The hook's ask through the base host: an agent's write is held by Check-in for a person, and the hook's ask is the
   same one ask, so a test through the host cannot tell them apart. The hook's own answer is proved on a bench
   (`hook_bench`); the first version of the hook read the input frame as the arguments and never asked.
-- Two machines (`CHOICE[skills-9]`: both admitted another candidate): not built, not tried.
+- A member on a second machine: there the pack's preset for her role was not in force (`skills.list` refused
+  `grant.missing_power`); the two-machine test gives her powers by name (SKILL-N3, cause not chased).
+- A run that loaded a newcomer while one machine held it in use is refused its next load once the rows settle it as a
+  candidate (the life loads a replaced version for such a run, not a candidate).
 - A person's mark "standard" on a hand-written skill, and a read of the fit's analysis: no verb yet.
 - The place: a call at a project does not see a skill kept at the vault's level (a body cuts its rows to the call's
   place). A line for the lead; nothing was built around it.
