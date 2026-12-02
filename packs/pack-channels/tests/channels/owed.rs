@@ -157,3 +157,34 @@ fn a_turn_of_a_sibling_room_is_not_sent_into_the_chosen_thread_by_a_call_at_the_
     let places: Vec<Place> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_channels::kinds::TABLE_DELIVERY).map(|(_, row)| row.place).collect();
     assert_eq!(places, vec![room_a], "the delivery row sits at the thread's own place, not at the call's");
 }
+
+/// Sentence 5's first half, inside one world (MED 15 of the second reading): two rooms under one place, each with
+/// a thread of its own. A member of the one room reads no thread and no delivery of the other room's thread: not
+/// from her own room, where she holds the power, and not in the other room, where she holds none. The Owner, who
+/// reads both, sees one thread and one delivery in each room.
+#[test]
+fn a_member_of_one_room_reads_no_thread_and_no_delivery_of_the_thread_in_the_sibling_room() {
+    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
+    let (room_a, room_b) = (room(b"room a"), room(b"room b"));
+    let (thread_a, thread_b) = (a_thread(&mut vault, "test-platform", "chat-a", room_a), a_thread(&mut vault, "test-platform", "chat-b", room_b));
+    let (turn_a, turn_b) = (a_turn(&mut vault, room_a), a_turn(&mut vault, room_b));
+    done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread_a, &turn_a), room_a), room_a), &verbs::SEND);
+    done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread_b, &turn_b), room_b), room_b), &verbs::SEND);
+    let member = vault.let_in("a member of room b", Some(room_b));
+    // In her own room she reads her room's thread and its delivery, and nothing of the sibling's.
+    let ReadAnswer::Threads(hers) = read(&mut vault, Some(member.key), &ReadArgs::Threads, room_b) else { panic!("threads") };
+    assert_eq!(hers.iter().map(|(key, thread)| (key, thread.outside.as_str())).collect::<Vec<_>>(), vec![(&thread_b, "chat-b")], "her room's thread and no other");
+    let ReadAnswer::Deliveries(own) = read(&mut vault, Some(member.key), &ReadArgs::Deliveries { turn: turn_b.clone() }, room_b) else { panic!("deliveries") };
+    assert_eq!(own.len(), 1, "the delivery of her room's turn");
+    assert_eq!(read(&mut vault, Some(member.key), &ReadArgs::Deliveries { turn: turn_a.clone() }, room_b), ReadAnswer::Deliveries(Vec::new()), "no delivery of the sibling room's turn");
+    let ReadAnswer::Deliveries(delivered) = read(&mut vault, Some(member.key), &ReadArgs::DeliveriesIn { state: DeliveryState::Delivered }, room_b) else { panic!("deliveries") };
+    assert_eq!(delivered.iter().map(|(_, delivery)| &delivery.thread).collect::<Vec<_>>(), vec![&thread_b], "by state too: only her room's");
+    // In the sibling room she holds no power: the call is refused.
+    let refusal = refused(vault.call_as(&member.key, verbs::READ, &ReadArgs::Threads, room_a));
+    assert_eq!(refusal.word.as_str(), "grant.missing_power", "{refusal}");
+    // The Owner reads one thread in each room.
+    for (place, thread) in [(room_a, &thread_a), (room_b, &thread_b)] {
+        let ReadAnswer::Threads(seen) = read(&mut vault, None, &ReadArgs::Threads, place) else { panic!("threads") };
+        assert_eq!(seen.iter().map(|(key, _)| key).collect::<Vec<_>>(), vec![thread], "one thread in each room");
+    }
+}
