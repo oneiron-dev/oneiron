@@ -3124,6 +3124,7 @@ dependencies = [
 name = "pack-outcome-attribution"
 version = "0.0.1"
 dependencies = [
+ "core-pack",
  "core-pack-api",
  "postcard",
  "proptest",
