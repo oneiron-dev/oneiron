@@ -1,7 +1,8 @@
 //! The writes of a claim on `calendar`'s event: a machine's outcome, the owner's answer, the opt-in. Each is
 //! stated with Memory's move at the call's place, about an event the act's view shows (`calendar.read` answers it).
 
-use super::{MeetingsBody, done, event_key, facts_of, no_such_event, outcomes, own_claims, owner_in_person, publisher_stamp, read_event, read_watch, watch_key, writer};
+use super::{MeetingsBody, done, event_key, facts_of, machine_writer, no_such_event, outcomes, own_claims, owner_in_person, publisher_stamp, read_event, read_watch, watch_key, writer};
+use crate::calendar_forms::EventSeen;
 use crate::body::reads::span_secs;
 use crate::forms::{Basis, Evidence, OptIn, OptInStated, Outcome, OutcomeAnswer, OutcomeEvidence, OutcomeStated, OutcomeValue, WatchRow, opt_in_value};
 use crate::{calendar, jobs, keys, kinds, ladder, meeting_test, receipts, words};
@@ -55,7 +56,7 @@ impl MeetingsBody {
             earned = Some(cancel_earned(cx, view, core, key, args.event, start)?);
         }
         let value = earned.ok_or_else(|| Refusal::new(words::NO_EVIDENCE, "no evidence row"))?;
-        self.state_outcome(cx, view, core, args.event, value, args.sources, super::derived_source(&writer(cx, core)?), receipts::EARNED, cx.place)
+        self.state_outcome(cx, view, core, &seen, value, args.sources, super::derived_source(&writer(cx, core)?), receipts::EARNED, cx.place)
     }
 
     /// The owner's answer: owner-attested, it stands over every machine claim; his newest answer withdraws his earlier
@@ -67,7 +68,7 @@ impl MeetingsBody {
         owner_in_person(cx, core)?;
         let seen = read_event(core, args.event, None)?;
         let (start, end) = span_secs(&seen);
-        let meeting = !meeting_test::reasons(&facts_of(&seen, &own_claims(cx, view, core, args.event)), start, end).is_empty();
+        let meeting = !meeting_test::reasons(&facts_of(&seen, &own_claims(cx, view, core, &seen)), start, end).is_empty();
         if !meeting || args.outcome == Outcome::CancelledPreStart {
             return Err(Refusal::new(words::NOT_ANSWERABLE, "an answer is held, no show or unknown, for a meeting that is not cancelled"));
         }
@@ -76,25 +77,28 @@ impl MeetingsBody {
         }
         let value = OutcomeValue { outcome: args.outcome, basis: Basis::OwnerAttested, recorded_at: cx.at.0 / 1_000 };
         let place = event_place(view, args.event)?;
-        self.state_outcome(cx, view, core, args.event, value, vec![event_key(args.event)], Source::UserStated, receipts::ANSWERED, place)
+        self.state_outcome(cx, view, core, &seen, value, vec![event_key(args.event)], Source::UserStated, receipts::ANSWERED, place)
     }
 
-    /// States one outcome claim about `event` at `place`, citing `sources`. A claim from evidence has ONE origin for
-    /// its event and its first cited row, whatever the call; an owner's answer has its act's. An owner's answer withdraws his earlier live answers in the same batch. A
-    /// claim that lands PROPOSED settles nothing and disarms nothing, and the answer ends in `meetings.proposed`.
+    /// States one outcome claim about the event `seen` at `place`, citing `sources`. A claim from evidence has ONE
+    /// origin for its event and its first cited row, whatever the call; an owner's answer has its act's. An owner's
+    /// answer withdraws his earlier live answers in the same batch. A claim that lands PROPOSED, or a machine's claim
+    /// whose writer the head does not count ([`machine_writer`]: an agent's or a member's record, CLAIM-KIND-DOOR),
+    /// settles nothing and disarms nothing; the answer ends in `meetings.proposed` for the first.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn state_outcome(
         &self,
         cx: &ActContext,
         view: &dyn View,
         core: &dyn CoreCalls,
-        event: Id,
+        seen: &EventSeen,
         value: OutcomeValue,
         sources: Vec<RowKey>,
         source: Source,
         word: Name,
         place: Place,
     ) -> Result<Answer, Refusal> {
+        let event = seen.event;
         let origin = match sources.first().filter(|_| value.basis == Basis::Machine) {
             Some(cited) => [b"evidence/".as_slice(), event.to_stored().as_slice(), cited.key.as_slice()].concat(),
             None => cx.act.to_stored().to_vec(),
@@ -114,9 +118,10 @@ impl MeetingsBody {
         let written = writer(cx, core)?;
         let (ClaimId(claim), mut batch) = core.memory().state_claim(view, self.kind(&kinds::OUTCOME), &written, new)?;
         let believed = believed_in(&batch, claim, cx.at);
-        let mine = own_claims(cx, view, core, event);
+        let counts = believed && (value.basis == Basis::OwnerAttested || machine_writer(&written.writer, &core.owners().unwrap_or_default()));
+        let mine = own_claims(cx, view, core, seen);
         let mut claims = outcomes(&mine);
-        if believed {
+        if counts {
             claims = if value.basis == Basis::OwnerAttested { ladder::after_answer(&claims, (claim, value)) } else { claims.into_iter().chain([(claim, value)]).collect() };
             // One pass: the ids kept live, then every earlier outcome claim not among them is withdrawn.
             let kept: std::collections::BTreeSet<Id> = claims.iter().map(|(id, _)| *id).collect();
@@ -127,7 +132,7 @@ impl MeetingsBody {
         let out = OutcomeStated { event, claim, head: ladder::head_outcome(&claims), believed };
         // A believed outcome other than unknown leaves no ask open: the watch is settled and its question disarmed.
         let key = watch_key(event);
-        let settle = read_watch(view, &key).filter(|(_, w)| believed && !w.settled && value.outcome != Outcome::Unknown);
+        let settle = read_watch(view, &key).filter(|(_, w)| counts && !w.settled && value.outcome != Outcome::Unknown);
         let Some((row, watch)) = settle else {
             return Ok(done(&out, batch).ending_in(if believed { word } else { receipts::PROPOSED }));
         };
@@ -158,7 +163,7 @@ impl MeetingsBody {
         let (ClaimId(claim), mut batch) = core.memory().state_claim(view, self.kind(&kinds::OPT_IN), &written, new)?;
         // The newest opt-in is the one in force: the earlier ones are withdrawn in the same batch, so two in one
         // moment never tie and the state written is the state the arming below follows.
-        for earlier in own_claims(cx, view, core, args.event).iter().filter(|b| b.claim.predicate == kinds::OPT_IN) {
+        for earlier in own_claims(cx, view, core, &seen).iter().filter(|b| b.claim.predicate == kinds::OPT_IN) {
             batch = batch.and(core.memory().withdraw_claim(view, &written, &earlier.key)?);
         }
         let facts = meeting_test::EventFacts { opted_in: args.wanted, ..facts_of(&seen, &[]) };

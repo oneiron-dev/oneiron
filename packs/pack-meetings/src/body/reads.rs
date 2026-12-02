@@ -23,7 +23,7 @@ impl MeetingsBody {
     pub(super) fn is_meeting(&self, cx: &ActContext, view: &dyn View, args: EventRef, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let seen = read_event(core, args.event, None)?;
         let (start, end) = span_secs(&seen);
-        let reasons = meeting_test::reasons(&facts_of(&seen, &own_claims(cx, view, core, args.event)), start, end);
+        let reasons = meeting_test::reasons(&facts_of(&seen, &own_claims(cx, view, core, &seen)), start, end);
         Ok(done(&MeetingSeen { event: args.event, meeting: !reasons.is_empty(), reasons }, Batch::new()))
     }
 
@@ -68,8 +68,8 @@ impl MeetingsBody {
     }
 
     pub(super) fn outcome_read(&self, cx: &ActContext, view: &dyn View, args: EventRef, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        read_event(core, args.event, None)?;
-        let claims = outcomes(&own_claims(cx, view, core, args.event));
+        let seen = read_event(core, args.event, None)?;
+        let claims = outcomes(&own_claims(cx, view, core, &seen));
         let seen = |(claim, value)| OutcomeClaimSeen { claim, value };
         let out = OutcomeSeen {
             event: args.event,

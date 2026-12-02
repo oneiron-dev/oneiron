@@ -33,6 +33,8 @@ pub const PUT: Name = Name::new("calendar.event.put");
 pub const CANCEL: Name = Name::new("calendar.event.cancel");
 /// An absence after an import: `cancelled;imported_absence;<now>` (no explicit cancel).
 pub const ABSENT: Name = Name::new("calendar.example_absent");
+/// A confirmed status in the Owner's hand: `confirmed;owner;<now>` (the published value form; no cancel).
+pub const CONFIRMED: Name = Name::new("calendar.example_confirmed");
 const NO_SUCH_EVENT: Name = Name::new("calendar.no_such_event");
 const BAD_VALUE: Name = Name::new("calendar.bad_value");
 const ORIGIN_REQUIRED: Name = Name::new("calendar.origin_required");
@@ -121,6 +123,7 @@ pub fn declaration() -> Declaration {
         write(PUT),
         write(CANCEL),
         write(ABSENT),
+        write(CONFIRMED),
         VerbDecl::read(READ, Name::new("calendar.form.event_ref"), Name::new("calendar.form.event_seen")),
         VerbDecl::read(OCCURRENCES, Name::new("calendar.form.occurrences_query"), Name::new("calendar.form.occurrences")),
     ];
@@ -222,10 +225,10 @@ impl CompiledBody for CalendarStandIn {
             };
             return Ok(Answer { output: out(&EventPutOutput { event, revision, created }), batch, ..Answer::default() });
         }
-        if name == &CANCEL || name == &ABSENT {
+        if name == &CANCEL || name == &ABSENT || name == &CONFIRMED {
             let EventRef { event } = postcard::from_bytes(&args).map_err(|_| gone())?;
-            let basis = if name == &CANCEL { "owner" } else { "imported_absence" };
-            let value = format!("cancelled;{basis};{}", cx.at.0 / 1_000);
+            let said = if name == &CANCEL { "cancelled;owner" } else if name == &ABSENT { "cancelled;imported_absence" } else { "confirmed;owner" };
+            let value = format!("{said};{}", cx.at.0 / 1_000);
             let (_, batch) = core.memory().state_claim(view, self.kind(&STATUS), &writer, self.claim(cx, event, &STATUS, value))?;
             return Ok(Answer { output: out(&EventPutOutput { event, revision: 0, created: false }), batch, ..Answer::default() });
         }

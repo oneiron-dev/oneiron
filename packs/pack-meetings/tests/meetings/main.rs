@@ -443,7 +443,7 @@ fn a_claim_a_member_states_through_memorys_generic_door_changes_no_head_arm_or_a
     let event = meeting(&mut vault, "uid-forged-answer", MINUTE, &["ada@example.com"]);
     let member = vault.let_in("member", Some(home()));
     vault.give(core_pack_api::decls::grant::Holder::person(member.person), Some(core_pack_api::decls::grant::roles::MEMBER), &[core_pack_api::decls::grant::powers::WORK], core_grant::Reach::At(home()));
-    let forged = |subject: Id, kind: core_pack_api::base::register::Name, value: String, origin: &str| StateClaimInput {
+    let forged = |subject: Id, kind: core_pack_api::base::register::Name, value: String, origin: &str, written_from: Vec<RowKey>| StateClaimInput {
         kind: kind.clone(),
         subject: EntityId(subject),
         predicate: kind,
@@ -452,11 +452,11 @@ fn a_claim_a_member_states_through_memorys_generic_door_changes_no_head_arm_or_a
         source: Source::UserStated,
         stake: Stake::Ordinary,
         level: level::PRIVATE,
-        written_from: Vec::new(),
+        written_from,
         origin: origin.as_bytes().to_vec(),
     };
     let framed = |input: &StateClaimInput| core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(input).expect("plain data"), ..core_pack_api::ActInput::default() };
-    let opt_in = vault.call(Some(member.key.clone()), STATE_CLAIM, framed(&forged(lone, kinds::OPT_IN, "on".into(), "forged-opt-in")), home());
+    let opt_in = vault.call(Some(member.key.clone()), STATE_CLAIM, framed(&forged(lone, kinds::OPT_IN, "on".into(), "forged-opt-in", Vec::new())), home());
     assert!(matches!(opt_in, CallAnswer::Done { .. }), "the generic door takes the member's claim: {opt_in:?}");
     let seen: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event: lone }, home());
     assert!(!seen.meeting, "a member's opt-in makes no meeting: {seen:?}");
@@ -464,11 +464,20 @@ fn a_claim_a_member_states_through_memorys_generic_door_changes_no_head_arm_or_a
     assert!(watch_of(&mut vault, lone).is_none(), "and arms no watch");
     let end_ms = watch_of(&mut vault, event).expect("watched").end_ms;
     let held = pack_meetings::forms::OutcomeValue { outcome: Outcome::Held, basis: pack_meetings::forms::Basis::OwnerAttested, recorded_at: vault.now() / 1_000 };
-    let answer = vault.call(Some(member.key.clone()), STATE_CLAIM, framed(&forged(event, kinds::OUTCOME, held.encode(), "forged-answer")), home());
+    let answer = vault.call(Some(member.key.clone()), STATE_CLAIM, framed(&forged(event, kinds::OUTCOME, held.encode(), "forged-answer", Vec::new())), home());
     assert!(matches!(answer, CallAnswer::Done { .. }), "the generic door takes the member's claim: {answer:?}");
+    // The machine's basis forged (HIGH 2 of the third reading): held, and a cancel before the start, each citing the
+    // event's believed CONFIRMED status in the Owner's hand.
+    let _: EventPutOutput = vault.owner(calendar_stand_in::CONFIRMED, &EventRef { event }, home());
+    let confirmed = status_claim(&mut vault, event);
+    for (outcome, origin) in [(Outcome::Held, "forged-machine-held"), (Outcome::CancelledPreStart, "forged-machine-cancel")] {
+        let value = pack_meetings::forms::OutcomeValue { outcome, basis: pack_meetings::forms::Basis::Machine, recorded_at: vault.now() / 1_000 };
+        let machine = vault.call(Some(member.key.clone()), STATE_CLAIM, framed(&forged(event, kinds::OUTCOME, value.encode(), origin, vec![confirmed.clone()])), home());
+        assert!(matches!(machine, CallAnswer::Done { .. }), "the generic door takes the member's machine claim: {machine:?}");
+    }
     let mut receipts = vault.tick_after(end_ms + 30 * MINUTE * 1_000 - vault.now() + 1_000).receipts;
     receipts.extend(vault.ticks(2));
-    assert_eq!(fired(&receipts, &jobs::OUTCOME_ASK, &receipts::ASKED), 1, "the forged answer stops no ask");
+    assert_eq!(fired(&receipts, &jobs::OUTCOME_ASK, &receipts::ASKED), 1, "no forged answer or machine claim stops the ask");
     let read: OutcomeSeen = vault.owner(verbs::OUTCOME_READ, &EventRef { event }, home());
     assert_eq!((read.head, read.head_claim), (Outcome::Unknown, None), "and is no head");
 }

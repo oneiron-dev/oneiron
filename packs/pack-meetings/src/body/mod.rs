@@ -6,12 +6,13 @@ mod reads;
 mod writes;
 
 use crate::calendar_forms::EventSeen;
-use crate::forms::{Basis, EventRef, OutcomeValue, WatchRow};
+use crate::forms::{Basis, EventRef, Outcome, OutcomeValue, WatchRow};
 use crate::meeting_test::{self, EventFacts};
 use crate::{PACK, calendar, declaration, jobs as job, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{ClaimBody, EntityId, Filter, Source, TABLE_CLAIM, TABLE_ENTITY, WriteContext, WriterClass, claim_of_key};
+use core_pack_api::decls::grant::pack_holder;
+use core_pack_api::rows::memory::{ClaimBody, EntityId, Filter, Source, TABLE_CLAIM, TABLE_ENTITY, WriteContext, Writer, WriterClass, claim_of_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{KindDecl, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
@@ -151,20 +152,22 @@ fn read_event(core: &dyn CoreCalls, event: Id, place: Option<Place>) -> Result<E
     }
 }
 
-/// The pack's OWN claims about `event` (its outcomes and opt-ins) that the act's view gives and that are believed at
-/// the act's moment, read by the event's own key prefix (a claim's key starts with its subject: page 14's paged read,
-/// no scan of the claim table). The event's facts are what `calendar.read` answers: no claim of another pack is read.
-/// A claim counts by what Memory says of its writer, never by words in its value ([`stamped_as_its_kind_asks`]).
-fn own_claims(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, event: Id) -> Vec<Believed> {
+/// The pack's OWN claims about the event `seen` (its outcomes and opt-ins) that the act's view gives and that are
+/// believed at the act's moment, read by the event's own key prefix (a claim's key starts with its subject: page 14's
+/// paged read, no scan of the claim table). The event's facts are what `calendar.read` answers: no claim of another
+/// pack is read. A claim counts by what Memory says of its writer, never by words in its value
+/// ([`stamped_as_its_kind_asks`]).
+fn own_claims(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, seen: &EventSeen) -> Vec<Believed> {
     let owners = core.owners().unwrap_or_default();
     let filter = Filter { kinds: vec![kinds::OUTCOME, kinds::OPT_IN], ..Filter::default() };
+    let start = reads::span_secs(seen).0;
     core.memory()
-        .read_rows_after(view, &TABLE_CLAIM, &filter, &event.to_stored(), None, 0)
+        .read_rows_after(view, &TABLE_CLAIM, &filter, &seen.event.to_stored(), None, 0)
         .into_iter()
-        .filter_map(|seen| {
-            let claim = seen.row.read::<ClaimBody>()?;
-            let counts = claim.subject == EntityId(event) && claim.believed_at(cx.at) && stamped_as_its_kind_asks(cx, view, core, &seen.key, &claim, &owners);
-            counts.then_some(Believed { key: seen.key, claim })
+        .filter_map(|row| {
+            let claim = row.row.read::<ClaimBody>()?;
+            let counts = claim.subject == EntityId(seen.event) && claim.believed_at(cx.at) && stamped_as_its_kind_asks(cx, view, core, &row.key, &claim, &owners, start);
+            counts.then_some(Believed { key: row.key, claim })
         })
         .collect()
 }
@@ -181,26 +184,30 @@ pub(crate) fn publisher_stamp(claim: &ClaimBody, owners: &[Id]) -> bool {
     machine || owners_hand(claim, owners)
 }
 
-/// Whether a claim of this pack counts, by Memory's stamp (HIGH 1 of the second reading; the core's side, which pack's
-/// verb stated it, is CLAIM-KIND-DOOR): an opt-in and an owner's answer only from an Owner's own hand; a machine's
-/// outcome only while one of its sources the view shows is a believed `calendar.status` claim about the event with the
-/// publisher's stamp.
-fn stamped_as_its_kind_asks(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &RowKey, claim: &ClaimBody, owners: &[Id]) -> bool {
+/// Whether Memory's stamp says a machine's outcome was written in this pack's OWN act (its hearing: the proved actor
+/// is the pack's holder, page 09) or by an Owner in person. What the stamp cannot tell: WHICH verb wrote it. An
+/// agent's or a member's `meetings.outcome.record` and the same hand through Memory's generic door are one stamp, so
+/// neither counts at the head until the core tells them apart (CLAIM-KIND-DOOR).
+pub(crate) fn machine_writer(writer: &Writer, owners: &[Id]) -> bool {
+    writer.id == pack_holder(&PACK).id || (writer.class == WriterClass::Human && owners.contains(&writer.id))
+}
+
+/// Whether a claim of this pack counts, by Memory's stamp (HIGH 1 of the second reading; HIGH 2 of the third): an
+/// opt-in and an owner's answer only from an Owner's own hand; a machine's outcome only as THIS build earns one:
+/// `cancelled_pre_start`, stamped as [`machine_writer`] asks, while one of its sources the view shows earns that same
+/// value again by the cancel's own check ([`writes::cancel_earned`], run at every read, `start_secs` the event's
+/// start).
+#[allow(clippy::too_many_arguments)]
+fn stamped_as_its_kind_asks(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &RowKey, claim: &ClaimBody, owners: &[Id], start_secs: u64) -> bool {
     if claim.predicate == kinds::OPT_IN {
         return owners_hand(claim, owners);
     }
-    match OutcomeValue::decode(&claim.value).map(|v| v.basis) {
-        Some(Basis::OwnerAttested) => owners_hand(claim, owners),
-        Some(Basis::Machine) => core.memory().sources_of(view, key).is_some_and(|sources| {
-            sources.shown.iter().any(|source| {
-                core.memory()
-                    .read_row(view, source)
-                    .filter(|row| row.kind == calendar::STATUS)
-                    .and_then(|row| row.read::<ClaimBody>())
-                    .is_some_and(|status| status.subject == claim.subject && status.believed_at(cx.at) && publisher_stamp(&status, owners))
-            })
+    match OutcomeValue::decode(&claim.value) {
+        Some(value) if value.basis == Basis::OwnerAttested => owners_hand(claim, owners),
+        Some(value) if value.outcome == Outcome::CancelledPreStart && machine_writer(&claim.writer, owners) => core.memory().sources_of(view, key).is_some_and(|sources| {
+            sources.shown.iter().any(|source| writes::cancel_earned(cx, view, core, source, claim.subject.0, start_secs).is_ok_and(|earned| earned == value))
         }),
-        None => false,
+        _ => false,
     }
 }
 

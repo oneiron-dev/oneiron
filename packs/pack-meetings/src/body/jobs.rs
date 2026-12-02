@@ -35,7 +35,7 @@ impl MeetingsBody {
     /// `meetings.watch`: the watch of one event at the call's place.
     pub(super) fn watch(&self, cx: &ActContext, view: &dyn View, event: Id, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let seen = read_event(core, event, None)?;
-        let facts = facts_of(&seen, &own_claims(cx, view, core, event));
+        let facts = facts_of(&seen, &own_claims(cx, view, core, &seen));
         let (watched, batch, arms) = self.watch_moves(cx, view, &seen, cx.place, facts)?;
         Ok(Answer { arms, ..done(&watched, batch) })
     }
@@ -105,7 +105,7 @@ impl MeetingsBody {
             EventRead::NoAnswer => return Err(NoAnswer),
         };
         let (start, end) = span_secs(&seen);
-        let facts = facts_of(&seen, &own_claims(cx, view, core, watch.event));
+        let facts = facts_of(&seen, &own_claims(cx, view, core, &seen));
         let still = if brief {
             meeting_test::brief_eligible(&facts, start, end, self.switch(cx, &keys::BRIEF_EXTERNAL_ONLY))
         } else {
@@ -183,7 +183,7 @@ impl MeetingsBody {
             let settled = WatchRow { settled: true, ..watch.clone() };
             Ok(done(&quiet(false, rested), put_watch(&key, row.place, &settled)?))
         };
-        if !outcomes(&own_claims(cx, view, core, event)).is_empty() {
+        if !outcomes(&own_claims(cx, view, core, &seen)).is_empty() {
             return rest(false);
         }
         if watch.asks >= 2 || (watch.asks == 0 && ladder::ask_lapsed(first_due, catch_up, now)) {
@@ -247,7 +247,7 @@ impl MeetingsBody {
             EventRead::Absent => return Ok(Some((Batch::new(), Vec::new()))),
             EventRead::NoAnswer => return Ok(None),
         };
-        let claims = own_claims(cx, view, core, heard.event);
+        let claims = own_claims(cx, view, core, &seen);
         // A watch that does not write in its form is passed over, as before this mend.
         let Ok((_, mut batch, arms)) = self.watch_moves(cx, view, &seen, heard.place, facts_of(&seen, &claims)) else { return Ok(Some((Batch::new(), Vec::new()))) };
         let start = span_secs(&seen).0;
@@ -255,7 +255,7 @@ impl MeetingsBody {
         // A lifecycle cancel goes over silence or an older unknown only; machine evidence an Owner's answer stands
         // over is kept beside it by `meetings.outcome.record`, and the head reads the Owner first.
         if let Some((key, value)) = earned.filter(|(_, value)| ladder::lifecycle_may_state(&outcomes(&claims), value)) {
-            let stated = self.state_outcome(cx, view, core, heard.event, value, vec![key], derived_source(&writer(cx, core)?), receipts::EARNED, heard.place)?;
+            let stated = self.state_outcome(cx, view, core, &seen, value, vec![key], derived_source(&writer(cx, core)?), receipts::EARNED, heard.place)?;
             batch = batch.and(stated.batch);
         }
         Ok(Some((batch, arms)))
