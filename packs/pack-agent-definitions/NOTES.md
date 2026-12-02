@@ -49,7 +49,7 @@ off (sentence 7's test).
 The mends of the second reading, each proved through the base host: a write from the world on a definition saved in a
 project (`a_write_called_from_the_world_on_a_definition_saved_in_a_project_changes_no_row`); the state after the
 newest version is erased (`after_the_newest_version_is_erased_get_list_and_save_go_on_from_the_one_before`); an
-agent's save (`an_agent_saves_a_new_definition_and_neither_a_new_version_nor_a_fork`); the Owner's widening
+agent's save (`an_agents_new_definition_that_names_a_model_list_is_saved_off_until_the_owner_switches_it_on`); the Owner's widening
 (`a_save_makes_a_new_version_and_a_members_widened_model_list_switches_it_off_the_owners_does_not`).
 
 ## The old code, piece by piece
