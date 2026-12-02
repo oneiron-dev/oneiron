@@ -158,7 +158,7 @@ pub enum SelfUiBindableProperty {
 }
 
 impl SelfUiBindableProperty {
-    fn accepts(self, value: &SelfUiStateValue) -> bool {
+    pub(super) fn accepts(self, value: &SelfUiStateValue) -> bool {
         match self {
             Self::Checked => matches!(value, SelfUiStateValue::Bool(_)),
             Self::Selected => matches!(value, SelfUiStateValue::Token(_)),

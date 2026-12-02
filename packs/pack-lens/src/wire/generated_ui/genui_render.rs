@@ -302,6 +302,33 @@ impl GeneratedUiRender {
     /// how many keys carried.
     pub fn carry_state(&mut self, previous: &GeneratedUiStateSnapshot) -> usize {
         let elements = LensElementRef::collect_flat(&self.nodes);
+        // Every `$bind` of the card by the key it reads, made once: a carried value is asked of the controls bound
+        // to its own key alone, so the work is linear in the keys and the bindings.
+        let mut bound = std::collections::BTreeMap::<_, Vec<_>>::new();
+        for node in &self.nodes {
+            if let LensAtom::SelfUi(control) = &node.atom {
+                for binding in &node.state_bindings {
+                    bound.entry(&binding.state_key).or_default().push((control, binding.property));
+                }
+            }
+        }
+        let mut values = self.state.values().clone();
+        let mut carried = 0;
+        for (key, value) in previous.values() {
+            let same_kind = values.get(key).is_some_and(|declared| std::mem::discriminant(declared) == std::mem::discriminant(value));
+            let fits = bound.get(key).into_iter().flatten().all(|(control, property)| property.accepts(value) && control.accepts_bound_value(*property, value).is_ok());
+            if same_kind && fits {
+                values.insert(key.clone(), value.clone());
+                carried += 1;
+            }
+        }
+        // The whole card is proved ONCE against what carried: an app component's expressions read `$state` too.
+        let candidate: GeneratedUiStateSnapshot = values.into_iter().collect();
+        if validate_generated_ui_state_bindings(&elements, &candidate).is_ok() {
+            self.state = candidate;
+            return carried;
+        }
+        // Only when that proof fails is each key tried by itself against the whole card, as the old wire did.
         let mut state = self.state.clone();
         let mut carried = 0;
         for (key, value) in previous.values() {
@@ -837,6 +864,15 @@ mod tests {
         /// What the person set on the card the re-render replaces.
         fn previous() -> GeneratedUiStateSnapshot {
             state(vec![("pace", token("brisk")), ("note", note("after lunch"))])
+        }
+
+        #[test]
+        fn many_keys_carry_in_one_pass_and_a_value_a_control_no_longer_offers_stays_behind() {
+            let names: Vec<String> = (0..300).map(|n| format!("note{n}")).collect();
+            let with = |pace: &str, words: &str| state(names.iter().map(|name| (name.as_str(), note(words))).chain([("pace", token(pace))]).collect());
+            let mut render = planner(&["easy"], with("easy", "none yet"));
+            assert_eq!(render.carry_state(&with("brisk", "after lunch")), 300);
+            assert_eq!(render.state, with("easy", "after lunch"));
         }
 
         #[test]
