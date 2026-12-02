@@ -150,7 +150,8 @@ pub struct PendingWithdrawal {
     pub failed: bool,
 }
 
-/// `share.code`: the opaque code a later withdrawal names a piece by. The raw ids stay in the vault.
+/// `share.code`: the opaque code a later withdrawal names a piece by. The raw ids stay in the vault. Its key begins
+/// with the batch's stored id (`body::code_prefix`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodeRow {
     pub batch: Id,

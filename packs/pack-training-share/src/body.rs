@@ -177,7 +177,7 @@ impl ShareBody {
         // The codes of the sources named (with none, of the whole batch), by the home-only map in the code rows. A
         // code stored twice is refused below, before any request, not merged away.
         let mut codes: Vec<String> = view
-            .scan(&kinds::CODE, &[])
+            .scan(&kinds::CODE, &code_prefix(&args.batch))
             .into_iter()
             .filter(|(_, r)| r.kind == kinds::CODE && r.place.is_inside(&cx.place))
             .filter_map(|(_, r)| r.read_in_form::<CodeRow>().ok())
@@ -264,6 +264,12 @@ fn answer<T: Serialize>(output: &T) -> Answer {
 
 fn batch_key(id: &Id) -> RowKey {
     RowKey::by_id(kinds::BATCH, *id)
+}
+
+/// The key of a batch's code rows begins with the batch's stored id, so a withdrawal reads its own batch's codes by
+/// prefix, not every code of the vault. A code row is written under it with G5.
+pub(crate) fn code_prefix(batch: &Id) -> Vec<u8> {
+    batch.to_stored().to_vec()
 }
 
 /// The stored key of a staged piece: a record of Memory's (`share.piece` is a kind of Memory's record table).
