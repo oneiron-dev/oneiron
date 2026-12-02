@@ -3,7 +3,7 @@
 //! they write.
 
 use super::reads::span_secs;
-use super::writes::cancel_earned;
+use super::writes::{cancel_earned, event_place};
 use super::{EventRead, MeetingsBody, derived_source, done, facts_of, outcomes, own_claims, own_firing, read_event, read_event_as, read_watch, watch_key, writer};
 use crate::calendar_forms::{EventSeen, Occurrences, OccurrencesQuery};
 use crate::forms::{AskDone, BriefDelivered, OutcomeValue, Watched, WatchRow};
@@ -28,11 +28,13 @@ pub(super) fn put_watch(key: &RowKey, place: Place, row: &WatchRow) -> Result<Ba
 }
 
 impl MeetingsBody {
-    /// `meetings.watch`: the watch of one event at the call's place.
+    /// `meetings.watch`: the watch of one event, written at the EVENT's place, never at the caller's: the watch key holds
+    /// no place, so it is the key the hearing writes at the heard row's place, and the row is shown only to readers of
+    /// the event. A caller judged at a place that does not hold it is refused by the Gate (`gate.outside_the_place`).
     pub(super) fn watch(&self, cx: &ActContext, view: &dyn View, event: Id, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let seen = read_event(core, event, None)?;
         let facts = facts_of(&seen, &own_claims(cx, view, core, &seen));
-        let (watched, batch, arms) = self.watch_moves(cx, view, &seen, cx.place, facts)?;
+        let (watched, batch, arms) = self.watch_moves(cx, view, &seen, event_place(view, event)?, facts)?;
         Ok(Answer { arms, ..done(&watched, batch) })
     }
 
