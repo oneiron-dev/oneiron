@@ -76,6 +76,28 @@ The section's bounds: `section::a_row_of_the_section_quotes_a_bounded_line_a_cou
   `views.scan_window` when that is more. Its total and counts are of that window. Inside the core's range read the
   rest of the table is still read at the store: VIEWS-N5, not this pack's.
 
+## What the third mend run changed, and why
+- ONE FILL OF THE BOARD'S SECTION now walks the reader's WHOLE slice, window after window (`views.scan_window` sets
+  the rows one read takes, never what is shown): its rows are the first `rows_max` shown past `after`, its `total`
+  and `counts` are of the whole slice, as old `context_board/inbox.rs` counted it. This replaces the paragraph of
+  the second mend run on one window. One ceiling in code, `FILL_ROWS_CEILING` (65,536 stored rows): a fill it stops
+  adds a count `counted_rows_cut_at` and its total is then of the rows read. `SectionAnswer` is unchanged. Proved:
+  `section::the_inbox_is_not_empty_behind_more_than_a_window_of_items_its_reader_is_not_shown_and_the_total_is_of_the_whole_slice`.
+- ONE RULE FOR THE READ AND THE WRITE in an agent's slice: `newest_event` takes the mark's reader alone, so the
+  Owner's `views.agent_inbox` holds the agent's done against the events delivered to the agent, as the agent's own
+  read and `views.mark` do. Proved: `gate::after_an_agents_done_an_event_that_concerns_the_agent_alone_shows_the_item_again_to_the_agent_and_in_the_owners_read_of_its_slice`.
+- The tests' `settle` answers the ask of THIS held act, asserts it was applied once and that its row is stored. With
+  two agents in the vault an agent's held mark opens its ask to the Owner only at rung 1, about a day later: the
+  core's Check-in, filed as VIEWS-N7. So "the read state is the agent's marks" is proved for a vault with ONE agent.
+- The board pack is a dev-dependency: the port's forms are compared with its crate's own types; the test against
+  the published bytes went. NOT DONE: the call through the board's own `board.frame.build` with this pack named as
+  the filler (a first try answered the Owner `none: true` with an item that names him; not found in the run's time).
+  The stand-in of the board's call stays for the section's other tests.
+- NOT DONE in this run: the pack `lens` (on `rebuild`: sentences 1, 7, 8 still say "waits for the pack lens"); the
+  Owner check of landing 31 (`core.owners()`, `cx.actor_is_owner`) for `views.agent_inbox` (VIEWS-N6's second half
+  has landed; the class of a NAMED id has not); `put_table_row_in_batch` changes no storage (VIEWS-N3's rows, a mark
+  going with its item, would use it).
+
 ## Old lines (old repository, commit fc850abbb26; `IB/` is `crates/oneiron/src/inbox/`)
 
 | Piece | Old files (lines) | New | Mark |
@@ -87,7 +109,7 @@ The section's bounds: `section::a_row_of_the_section_quotes_a_bounded_line_a_cou
 | Who read a sealed row | `context_board/readers.rs` (151) | none | NOT STARTED: VIEWS-N2 |
 | The declaration and the marks' life | `IB/tables.rs` (9) | `declaration.rs`, `lib.rs`, `forms.rs` | REWRITE, DONE |
 | The taps as buttons of a lens file | `IB/actions.rs` (563) | `ViewItem::verbs` names `views.mark` only | REWRITE, NOT STARTED: waits for the pack lens |
-| The INBOX section | `context_board/inbox.rs` (151), `notifications.rs` (6) | `body/section.rs` (82) | REWRITE, PART: called through the Gate by a stand-in of the board's call, the forms compared with the published bytes; the test with the board's own crate is owed |
+| The INBOX section | `context_board/inbox.rs` (151), `notifications.rs` (6) | `body/section.rs` (82) | REWRITE, PART: called through the Gate by a stand-in of the board's call; the forms are the board crate's own, byte for byte (`section::the_request_and_the_answer_of_the_boards_section_are_the_board_crates_own_forms_byte_for_byte`); the call through the board's own `board.frame.build` is not proved (third mend run) |
 | Answer, reopen, the dial | `IB/resolve.rs` (779), `compilation_target.rs` (4) | none | DROP: hiding answers nothing (a mark is the pack's only write) |
 
 Rules of the old files kept: the item's id from the producer and the event (with the place and the row it is
