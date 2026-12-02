@@ -317,7 +317,7 @@ impl VerificationBody {
             Nested::Done(o) => o,
             // The change was opened by this act before; its id is not at hand, so this run cannot name it to the
             // queue. It is `code-history`'s row: whoever holds it enters it with `queue.enter`.
-            Nested::DoneBefore => return kept(None, None),
+            Nested::DoneBefore => return Ok(Answer { output: encode(&Kept { change: None, proposal: None }), ..Answer::default() }.ending_in(words::CHANGE_OPENED_NOT_ENTERED)),
         };
         let enter = QueueEnterArgs { repository: a.repository, change: opened.change, base: opened.base, files: Vec::new(), symbols: Vec::new(), made_by_try: None };
         match nested::<_, QueueMoved>(core, &leaned::QUEUE_ENTER, place, &enter)? {

@@ -2,8 +2,8 @@
 
 **Three numbers** (on the builders' machine, shared, load 16 to 22 at the time; after the second mend run): 2,536 lines
 of Rust in `src/` apart from the tests (1,498 lines of tests); the second mend run added 321 lines of code (net) and
-301 of tests; `cargo check -p pack-code-verification` after a one-line edit 4.2 s; `cargo test -p
-pack-code-verification` 1.3 s for 53 tests (46 in the crate, 7 through the base host) once built.
+318 of tests; `cargo check -p pack-code-verification` after a one-line edit 4.2 s; `cargo test -p
+pack-code-verification` 1.3 s for 54 tests (47 in the crate, 7 through the base host) once built.
 
 The pack has no old code (0 old lines: proposed by a design, no row of the old map). Every rule here is one its
 brief or its design states. The design was written by one session and has not been read by a second reader.
@@ -154,8 +154,11 @@ brief (the entity and its document): the Owner's erase of the task removes both 
 - The kept counterexample: `found_on` and the input's digest are fields (`CounterexampleOrigin`), a bad `test_path`
   is refused (`verification.test_path_not_in_tree`).
 - The Kani sample (`src/tests.rs`, `KANI_RUN`) stays written by hand from Kani's documented lines: no Kani runs on the
-  builders' machine and no request leaves it. A `#[kani::should_panic]` harness's verdict lines with their
-  parenthesis read `no_verdict` (safe, never `holds`) until a recorded run is at hand.
+  builders' machine and no request leaves it. A verdict line that starts `VERIFICATION:- FAILED` is a failure
+  whatever follows (a `#[kani::should_panic]` harness's parenthesis); a success is read only as the bare line or with
+  "(encountered one or more panics as expected)": any other suffix stays `no_verdict`, never `holds`.
+- A change a kept counterexample opened before, whose id is not at hand, ends in its own receipt word
+  `verification.change_opened_not_entered`: never "kept".
 - The core's page 14 (`put_table_row_in_batch`): this pack keeps NO row of its own (CHOICE[FV-no-kind]), so no row
   will be written with it; nothing waits for the Gate's door here. `read_rows_after`: the pack pages over no rows.
 - The core's page 15 (landing 31): none of its ids is a need of this pack (FV-N1 is about `Undo::ByVerb`, not in it);
@@ -182,9 +185,8 @@ brief (the entity and its document): the Owner's erase of the task removes both 
 - The lens file of the statement list (read by `lens`): not written; waits for that pack's landing and G14.
 - An attribute whose path only ends in `test` or `test_case` is read as a rung 1 test (`#[proptest]` of another
   crate would be listed at rung 1, not 2).
-- The second reading's LOW lines not mended: a change opened before whose answer is not at hand ends "kept" with no
-  change (a receipt word of its own is owed); a read found done and not at hand on a second run is refused (asked of
-  merge-queue: both reads keep their answers); Kani's verdict lines are matched whole; a reading carries no package
+- The second reading's LOW lines not mended: a read found done and not at hand on a second run is refused (asked of
+  merge-queue: both reads keep their answers); a reading carries no package
   (two crates with one test path both read `no_verdict`, safe); `src/tests.rs` is over 800 lines (the scanner's tests
   moved to `src/tests/scanner.rs`; the adapters' tests stay).
 

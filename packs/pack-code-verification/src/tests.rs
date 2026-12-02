@@ -847,7 +847,7 @@ mod bench {
         // A change opened before is never entered under an id this run cannot name, and is never opened again.
         let core = Scripted { answers: vec![(leaned::CODE_CHANGE_OPEN, InnerCall::DoneNotAtHand(AnswerNotAtHand::Withheld))], ..Scripted::default() };
         let answer = act(&verbs::KEEP_COUNTEREXAMPLE, &keep_args(), &core).expect("done, not refused");
-        assert_eq!((answer.ends_in, postcard::from_bytes::<Kept>(&answer.output)), (Some(words::COUNTEREXAMPLE_KEPT), Ok(Kept { change: None, proposal: None })));
+        assert_eq!((answer.ends_in, postcard::from_bytes::<Kept>(&answer.output)), (Some(words::CHANGE_OPENED_NOT_ENTERED), Ok(Kept { change: None, proposal: None })), "opened, not entered: never said kept");
         assert!(core.args_of(&leaned::QUEUE_ENTER).is_empty());
         let opened = ChangeOpened { change: id(5), base: id(6) };
         let core = Scripted { answers: vec![(leaned::CODE_CHANGE_OPEN, InnerCall::Done(encode(&opened))), (leaned::QUEUE_ENTER, InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept))], ..Scripted::default() };

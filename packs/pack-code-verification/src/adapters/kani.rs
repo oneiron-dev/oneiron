@@ -59,9 +59,11 @@ pub fn read(output: &str) -> Vec<HarnessRun> {
         if let Some(what) = failed_check {
             if what.contains("unwinding assertion") { unwinding += 1 } else { other += 1 }
         }
-        if line == "VERIFICATION:- SUCCESSFUL" {
+        // A `#[kani::should_panic]` harness adds a parenthesis to its verdict line. Any line that starts as a failure
+        // is one; a success is read only in the two forms known (any other suffix stays `NoVerdict`, never `Holds`).
+        if line == "VERIFICATION:- SUCCESSFUL" || line == "VERIFICATION:- SUCCESSFUL (encountered one or more panics as expected)" {
             run.verdict = Verdict::Holds;
-        } else if line == "VERIFICATION:- FAILED" {
+        } else if line.starts_with("VERIFICATION:- FAILED") {
             run.bound_too_small = unwinding > 0 && other == 0;
             run.verdict = if run.bound_too_small { Verdict::NoVerdict } else { Verdict::Violated };
         }

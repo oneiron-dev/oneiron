@@ -1,6 +1,6 @@
 //! The reader of Rust files: a header above a `proptest!` block or a `mod name;` line, braces inside literals and
 //! comments, a function on one line, and a file whose count cannot close (the second reading's HIGH line and its
-//! first MED line).
+//! first MED line), and Kani's verdict line of a `should_panic` harness (a LOW line).
 
 use super::{all, id, pins, request};
 use crate::adapters;
@@ -156,4 +156,14 @@ proptest! {
         prop_assert_ne!(green.entries[0].statement.text_digest, candidate.entries[0].statement.text_digest);
         prop_assert_eq!(green.entries[1].statement.text_digest, candidate.entries[1].statement.text_digest);
     }
+}
+
+/// A `#[kani::should_panic]` harness prints its verdict line with a parenthesis: a failure is `violated`, the
+/// expected panic is `holds`, and a success with a suffix nobody knows is no verdict, never `holds`.
+#[test]
+fn kanis_verdict_line_with_a_parenthesis_is_read_by_its_start() {
+    use crate::forms::Verdict;
+    let run = "Checking harness a::expects_a_panic...\nVERIFICATION:- FAILED (encountered no panics, but at least one was expected)\nChecking harness a::panics...\nVERIFICATION:- SUCCESSFUL (encountered one or more panics as expected)\nChecking harness a::unknown...\nVERIFICATION:- SUCCESSFUL (a suffix nobody knows)\n";
+    let verdicts: Vec<Verdict> = adapters::kani::read(run).into_iter().map(|r| r.verdict).collect();
+    assert_eq!(verdicts, [Verdict::Violated, Verdict::Holds, Verdict::NoVerdict]);
 }
