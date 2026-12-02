@@ -987,3 +987,25 @@ fn inside_one_wait_of_queue_drive_every_a_repository_takes_one_step_and_an_undec
     run(&mut vault, 6);
     assert_eq!(runs(&mut vault).iter().sum::<u32>(), 4, "one call for each wait that passed, the undecided check's second among them");
 }
+
+/// The verified chain: every landed batch's base is a commit the queue's rows know. After green names G, the head
+/// is moved from outside to a commit X that no check of the queue saw. A change that enters then is NOT staged on
+/// X: it waits for a person and says that the base moved; no batch is formed, and green goes on naming G. (Before,
+/// the change was staged on X and landed, and green was moved to X's descendant on the change's passes alone.)
+#[test]
+fn after_green_names_a_commit_a_head_moved_from_outside_is_no_base_of_a_batch_the_change_waits_and_green_names_no_descendant_of_it() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 12);
+    let green = commit_id(repository, base(), &[id("change one")]);
+    assert_eq!((status(&mut vault, repository).batches[0].state, pointer(&mut vault, repository, "green").to), (BatchState::Green, green));
+    let outside = id("a commit moved in from outside");
+    let _: PointerAdvanced = owner(&mut vault, POINTER_ADVANCE, &PointerAdvanceArgs { repository, pointer: "head".into(), expected: Some(green), to: outside });
+
+    let two: Moved = owner(&mut vault, verbs::ENTER, &pack_merge_queue::forms::EnterArgs { base: green, ..change(repository, "change two", &[], None) });
+    run(&mut vault, 12);
+    let after = status(&mut vault, repository);
+    let waiting = after.proposals.iter().find(|row| row.proposal == two.proposal).expect("the second change");
+    assert_eq!((waiting.state, waiting.held_for.clone(), after.batches.len()), (ProposalState::HeldForPerson, vec!["base_moved".to_owned()], 1), "the change waits for a person; no batch was formed on the outside commit");
+    assert_eq!((pointer(&mut vault, repository, "head").to, pointer(&mut vault, repository, "green").to), (outside, green), "nothing landed on the outside commit, and green names the commit the checks saw");
+}

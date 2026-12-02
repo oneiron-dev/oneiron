@@ -407,6 +407,16 @@ fn form(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepEn
         }
     }
     let ids: Vec<Id> = queued.iter().map(|proposal| proposal.proposal).collect();
+    // THE VERIFIED CHAIN. Once the queue's rows name a landed commit, a batch is formed only on the head those rows
+    // know: a head that was moved from outside names a commit no check of the queue saw, and a batch staged on it
+    // would carry that commit into green with the batch's own passes. Nothing is formed on it and nothing is
+    // rebased: the changes wait for a person and say that the base moved.
+    if let (Some(known), Some(live)) = (head_by_rows(batches), pointer(act, repository, POINTER_HEAD)) {
+        if live != known && !batches.iter().any(waits_in_line) {
+            let waits_already = queued.iter().all(|proposal| proposal.held_for.iter().any(|reason| reason == HELD_BASE_MOVED));
+            return did(Step::Waiting, None, if waits_already { Batch::new() } else { move_proposals(act, repository, &ids, held_for(HELD_BASE_MOVED))? }, false).map(Some);
+        }
+    }
     if act.texts(&keys::CHECKS_FAST).is_empty() {
         // CHOICE[MQ-5]: with no check named a change waits and a holder of `code.head.advance` may land it.
         return did_waiting(None, move_proposals(act, repository, &ids, held_for(HELD_NO_CHECK))?, words::NO_CHECK).map(Some);
@@ -1076,6 +1086,10 @@ pub fn land_reviewed(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
                 return Err(Refusal::new(words::NOT_READY, "a batch of this repository waits in line: this change lands after it"));
             }
             let base = pointer(act, a.repository, POINTER_HEAD).unwrap_or(row.base);
+            // The verified chain, as in `form`: a head moved from outside is no base of a landing.
+            if head_by_rows(&batches).is_some_and(|known| known != base) {
+                return Err(Refusal::new(words::NOT_READY, "the head was moved from outside the queue: it names a commit the queue's rows do not know, and nothing lands on it"));
+            }
             let tree = match commit(act, a.repository, base, vec![row.change])? {
                 Commit::Recorded(tree) => tree,
                 Commit::Held(held) => return Ok(Answer::waiting_on(held)),
