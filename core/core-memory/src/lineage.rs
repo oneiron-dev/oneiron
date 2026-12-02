@@ -92,16 +92,22 @@ impl Lineage {
         self.sources.insert(key, mark);
     }
     /// Adds one reading of a source made in THIS write; `kept` is the level kept beside it where it comes, unknown,
-    /// from a source's own lineage. Two readings of one source in ONE write that differ (the source as it stands,
-    /// and another source whose words came from it as it stood): one reading cannot stand for both, and the row
-    /// admits no one through it. The higher of their levels is kept beside the unknown reading.
+    /// from a source's own lineage. Two readings of one source in ONE write that differ in its place or its moment
+    /// (the source as it stands, and another source whose words came from it as it stood): one reading cannot stand
+    /// for both, and the row admits no one through it. The higher of their levels is kept beside the unknown
+    /// reading. Two readings at ONE place and ONE moment are one state of the source, whatever their levels (a row
+    /// made of it keeps the band it once read it at as its floor): the reading stands, at the higher level.
     fn add(&mut self, key: RowKey, mark: SourceMark, kept: Option<u8>) {
         let level = match mark {
             SourceMark::Seen { level, .. } => Some(level),
             SourceMark::Unknown => kept,
         };
         let floor = self.level_read(&key).max(level);
-        let mark = if self.sources.get(&key).is_some_and(|held| *held != mark) { SourceMark::Unknown } else { mark };
+        let one_state = |held: &SourceMark| match (held, &mark) {
+            (SourceMark::Seen { place: held_at, written: held_when, .. }, SourceMark::Seen { place, written, .. }) => held_at == place && held_when == written,
+            _ => *held == mark,
+        };
+        let mark = if self.sources.get(&key).is_some_and(|held| !one_state(held)) { SourceMark::Unknown } else { mark };
         self.set(key, mark, floor);
     }
     pub(crate) fn seal(&mut self, cause: SealCause) {
