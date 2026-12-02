@@ -242,7 +242,8 @@ fn a_make_the_provider_refuses_after_the_commit_is_told_not_done_and_the_voice_c
     assert!(sent_rows(&mut vault).is_empty(), "every kept act id went with its told end");
 }
 
-/// Gate 8: the drop's DELETE leaves under the delete entry, of class destructive, once, and only after a yes:
+/// Gate 8, the act half (the class half is read from the declaration only: NOT PASSED, NOTES.md): the drop's DELETE
+/// leaves under the delete entry, once, and only after a yes:
 /// a Deputy, whom the core asks on `checkin.class.delete_items` (the Owner it never asks), drops the voice; the
 /// ONE open ask is of that class; nothing reaches the provider before the yes, and ONE delete after it. The
 /// pointer is the ONE row of the vault that goes; the designed clips and every other row stand as they were.
@@ -272,8 +273,8 @@ fn a_deputys_drop_is_asked_as_a_delete_and_after_the_yes_deletes_the_voice_once_
     let ticked = vault.confirm_the_one_open_ask();
     vault.ticks(4);
     assert_eq!(seen(&service, "DELETE", &format!("/v1/voices/{VOICE_ID}")), 1, "ONE delete at the provider: {:?}", service.seen());
-    // Under which verb and class: the entry the DELETE left by is the wire's delete entry, declared destructive
-    // (`checkin.class.delete_items`) and the only one that reaches the provider port's delete operation.
+    // Under which verb: the entry the DELETE left by is the wire's delete entry. Its class is read from its
+    // declaration (`checkin.class.delete_items`), not seen in an ask: the ask above is the drop verb's.
     let delete_entry = Wire::SpeechHosted.clone_entry("clone_delete");
     let declared = declaration(Wire::SpeechHosted);
     let entry = declared.verbs.iter().find(|verb| verb.name == delete_entry).expect("the delete entry");

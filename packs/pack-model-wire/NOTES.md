@@ -1,4 +1,4 @@
-# pack-model-wire: notes after the seventh run (the rerank partial, gate 8's class, the told end of a make and a delete)
+# pack-model-wire: notes after the eighth run (the core's fill_outcome, a delete's 404 read one way, gate 8's class half)
 
 The three numbers, on the builders' machine while other builds ran (load 9 to 16): `cargo check` after a one-line
 edit 0.5 s; `cargo test` 3.5 s warm (126 tests: 111 in the crate, 15 through the base host); 9,623 lines of Rust,
@@ -82,8 +82,9 @@ codec modules of two other builders were three branches; this run merged them an
     losses only for a secret leaving (`core-gate-read/src/judge.rs` line 128) and money leaving
     (`core-pack-api/src/declaration.rs` line 347); `DataWithNoCopy` is read when a pack is upgraded
     (`core-pack/src/catalogue.rs` lines 388-401: a version that adds or drops a verb's loss is a changed loss). At a
-    call, the entry is judged by its class `checkin.class.delete_items`: a Deputy's drop is asked (gate 8), the
-    Owner's is not.
+    call, the drop act is asked as `checkin.class.delete_items` (agent-voices' own class for the drop): a Deputy's
+    drop is asked (gate 8), the Owner's is not. That the core judges the entry's own class is NOT witnessed through
+    the base host (gate 8's class half).
 
 ## The gate (brief section 6), sentence by sentence
 
@@ -98,7 +99,7 @@ codec modules of two other builders were three branches; this run merged them an
 | 5 | a provider row with a host of the owner's own is served with no declaration changed | NOT PASSED | G17, G19, MW-1. The test of an unlisted host proves the opposite of the sentence on purpose: today such a host is no route |
 | 6 | the chain row survives a close and reopen; a forgotten id costs one full input; the row goes with the run | NOT PASSED | no run id in the port's request (the offering pack waits for the core's G83), G25, MW-1 |
 | 7 | a second run does not read the chain row of the first | NOT PASSED | the same: no run id |
-| 8 | a DELETE of a voice is admitted only as its own destructive act and removes no row | PASSED | `a_deputys_drop_is_asked_as_a_delete_and_after_the_yes_deletes_the_voice_once_and_removes_no_other_row`, through the base host with the real `agent-voices`: a Deputy (whom the core asks on `checkin.class.delete_items`; the Owner it never asks) drops the voice; the drop is held and the ONE open ask (`open_asks()`) is of class `checkin.class.delete_items`; nothing reaches the stand-in before the yes; after it ONE `DELETE`; a receipt after the yes names the verb `wire_speech_hosted.clone_delete`, and under it no row of either pack's tables changes but this wire's own `clone_sent` row (the drop's act id, no content; the core's `gate.*` and `run.*` record of the request); a scan of every stored row before and after the drop: the pointer is the ONE row that went, every other row stands byte for byte, the designed clips among them; once the delete's end is told the drop reads `deleted: Some(true)` and no `clone_sent` row is left. The declaration: `the_cloners_entries_declare_the_class_and_undo_the_offerers_page_states` (`checkin.class.delete_items`, one-way, `DataWithNoCopy`), `the_hosted_speech_wire_alone_declares_the_cloner_and_only_its_delete_entry_names_the_delete_operation`. Also `cartesias_make_look_and_drop_name_its_version_and_the_look_settles_the_voice_still_making` (the same drop at Cartesia, as the Owner) |
+| 8 | a DELETE of a voice is admitted only as its own destructive act and removes no row | PART: the class half NOT PASSED | WHAT LACKS for the class half: a door through the base host in which an ask SEEN is of the class of the wire's own entry `wire_speech_hosted.clone_delete`. The one ask the door sees is of `agentvoice.target.drop`, the offerer's verb (its own `checkin.class.delete_items`, declared by agent-voices); the entry's class is read only from its declaration, so an entry declared reversible would leave every host-side assertion green. Such a door needs an outer act whose own class is not asked (a reversible offerer calling `agentvoice.cloner` delete): the port's only caller is the drop, and no example offerer is built (a next run). THE ACT HALF PASSED: `a_deputys_drop_is_asked_as_a_delete_and_after_the_yes_deletes_the_voice_once_and_removes_no_other_row`, through the base host with the real `agent-voices`: a Deputy (whom the core asks on `checkin.class.delete_items`; the Owner it never asks) drops the voice; the drop is held and the ONE open ask (`open_asks()`) is of class `checkin.class.delete_items`; nothing reaches the stand-in before the yes; after it ONE `DELETE`; a receipt after the yes names the verb `wire_speech_hosted.clone_delete`, and under it no row of either pack's tables changes but this wire's own `clone_sent` row (the drop's act id, no content; the core's `gate.*` and `run.*` record of the request); a scan of every stored row before and after the drop: the pointer is the ONE row that went, every other row stands byte for byte, the designed clips among them; once the delete's end is told the drop reads `deleted: Some(true)` and no `clone_sent` row is left. The declaration: `the_cloners_entries_declare_the_class_and_undo_the_offerers_page_states` (`checkin.class.delete_items`, one-way, `DataWithNoCopy`), `the_hosted_speech_wire_alone_declares_the_cloner_and_only_its_delete_entry_names_the_delete_operation`. Also `cartesias_make_look_and_drop_name_its_version_and_the_look_settles_the_voice_still_making` (the same drop at Cartesia, as the Owner) |
 | 9 | an erase of the rows a call was served from finds none of their content in this pack's table | NOT PASSED | the chain row is not written (no run id): a scan would prove nothing |
 
 Also proved through the base host and the real Gate, with the REAL offering pack `agent-voices` (landed) and a
@@ -157,6 +158,20 @@ The stand-in service answers a chat completion in the shape of the old
 `crates/oneiron-llm/src/openai_compat/tests.rs`; no test reaches a request that leaves yet (MW-1). The stand-in caller
 (`tests/model_wire/caller.rs`) offers `model.slot` with the names file's forms: the model pack has not landed.
 
+## The second reading of run 7: what the eighth run did (a short mend run after the core's landing 58)
+
+- The core's `CoreCalls::fill_outcome` (no default body): the scripted stand-in of the entry tests answers `None`
+  (it starts no fill). All the pack's tests compile and pass again.
+- MED src/body.rs:499 (a delete's 404 told as "not deleted", read inline as "not known yet"): MENDED on the lead's
+  ruling. One reading, `delete_end`, for both paths; a 404 is NOT CONFIRMED (the wire has no proof of absence: the
+  `clone_delete` note above). The reading was half right: after the commit the core tells a far side's 4xx as
+  `Failed` with no status, so the 404 reached the `Failed` arm, not the `Sent` one; a delete's `Failed` is now told
+  as nothing, need MW-24 filed. Doors, red before: `an_inline_delete_answered_without_proof_either_way_is_not_known_yet_and_only_a_refusal_is_not_deleted`,
+  `a_delete_the_provider_answers_404_after_the_commit_is_told_neither_deleted_nor_not_deleted`.
+- MED tests/model_wire/cloner_doors.rs:262 (gate 8's class half seen only in the declaration): gate 8 is PART in the
+  table, the class half NOT PASSED with what lacks. The seventh run's line "MENDED" below is withdrawn.
+- Not in this run (the lead): MED src/body.rs:493, a NOT CONFIRMED end told to nobody (`NAMES-GAP[agent-voices]`).
+
 ## The second reading of run 6: what the seventh run did
 
 - MED, the rerank partial (`body.rs`): MENDED by the lead's ruling. Only a refusal proves a later batch did not and
@@ -166,7 +181,8 @@ The stand-in service answers a chat completion in the shape of the old
   `a_later_rerank_batch_journalled_to_leave_ends_not_known_never_not_sent`, `a_later_rerank_batch_held_for_a_yes_is_waited_on`.
   The twin looked for in every loop that sends several requests in one call: the embedding loop returns the act's own
   answer (a refusal sends nothing journalled; a hold waits), and the look's pages are reads: no twin.
-- MED, gate 8's class half: MENDED, no need of the core (LEAD MW6-1 withdrawn): the gate's table.
+- MED, gate 8's class half: MENDED, no need of the core (LEAD MW6-1 withdrawn): the gate's table. (Withdrawn by the
+  eighth run: the class half is NOT PASSED.)
 - LOW, the comment of `Cargo.toml`: names the native mail pack (it has `core-memory`; the mail pack has none).
 - LOW, the key `wire_speech_hosted.clone_look_pages_max`: in the names whole (`NAMES.md`); the lead takes it or rules
   it out (LEAD MW7-2).
