@@ -2,8 +2,8 @@
 
 Three numbers, measured at the end of the fifth run on the builders' machine (load 13 to 33): `cargo check -p
 pack-gpu-jobs` after a warm one-line edit **0.6 to 1.8 s** (three measurements) | `cargo test -p pack-gpu-jobs`
-**1.8 s** by `tools/test_change.py` (62 unit tests and ONE binary of 51 doors through the base host; the doors alone
-1.6 to 2.9 s) | **7,016** lines of Rust, 2,805 of them tests (the budget tool's count).
+**1.8 to 5.9 s** by `tools/test_change.py` (three runs; 62 unit tests and ONE binary of 51 doors through the base
+host; the doors alone 1.6 to 4.6 s) | **7,016** lines of Rust, 2,805 of them tests (the budget tool's count).
 
 The numbers before it: three numbers, measured at the end of the fourth run on the builders' machine (load 25 to 70): `cargo check -p
 pack-gpu-jobs` after a warm one-line edit **1.9 s** | `cargo test -p pack-gpu-jobs` **2.9 s** by
