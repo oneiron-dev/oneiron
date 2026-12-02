@@ -5,6 +5,8 @@ mod cards;
 mod default_view;
 mod refs;
 mod render;
+#[cfg(test)]
+mod stand_in_tests;
 mod versions;
 
 use crate::declaration::declaration;
