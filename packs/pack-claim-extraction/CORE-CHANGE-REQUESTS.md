@@ -1,0 +1,14 @@
+# pack-claim-extraction: what it needs of the core
+
+Filed by this pack (one line each: id | the signature or behaviour | why, in ten words | the sentence it blocks):
+
+- CE1-N1 | `HookOutcome::Enqueue` from a hook AFTER a read verb (today: only after a write) | an empty reading of `extract.candidates` should mark its span read | none of the gate; the brief's hook `extract.read_when_empty` is not declared
+- CE1-N2 | a Memory move that deletes a record of the pack's OWN kind inside its batch (today `gate.not_your_table`) | hint drop needs `memory.delete` in the pack's whole Grant | none; `extract.hint.drop` calls the core's delete nested, one held act per hint
+
+Known by the brief's ids, not filed again:
+
+- G41 (EXTR-G7) | a nested call marked "do not wait": `model.generate`'s `nobody_waits` is read by no code | sentence 8
+- MW-1 | a paid model call carried inside the act | sentence 8
+- G109 (EXTR-G2) | the route and the payer of the nested model call | sentence 9, the secret half
+- G2 second half (EXTR-G1) | hearing by the property "source content", not by kind | none (kinds are heard by name)
+- G132 (EXTR-G6) | a claim family only a named job writes | `extract.prior.project`, not built
