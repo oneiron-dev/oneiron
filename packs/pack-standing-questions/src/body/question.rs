@@ -2,7 +2,7 @@
 //! questions of a place. The rules of a definition are `question_definition`'s (PORT of `Q/records.rs` lines 97-128
 //! and `Q/recipe.rs` lines 102-119); a version is fixed once written (STANDQ-I2), an edit writes the next one.
 
-use super::{StandqBody, encode, head_key, head_of, in_form, question_id, reached, version_key, version_of};
+use super::{StandqBody, encode, head_key, head_of, in_form, owned, question_id, reached, version_key, version_of};
 use crate::forms::{HeadRow, QuestionAsked, QuestionAuthored, QuestionEdited, QuestionListed, QuestionNamed, QuestionRow, QuestionShown, QuestionState, QuestionWritten, QuestionsShown};
 use crate::question_definition::{validate_definition, validate_joins};
 use crate::refresh_plan::BackfillJoin;
@@ -34,7 +34,7 @@ pub fn check(authored: &QuestionAuthored) -> Result<(), Refusal> {
 pub(super) fn create(_body: &StandqBody, cx: &ActContext, _view: &dyn View, authored: QuestionAuthored) -> Result<Answer, Refusal> {
     check(&authored)?;
     let question = question_id(&cx.act);
-    let row = QuestionRow { question, version: 1, authored, written_at: cx.at, asker: cx.actor.id };
+    let row = QuestionRow { question, version: 1, authored, written_at: cx.at, asker: cx.for_whom.id };
     let head = HeadRow { question, version: 1, state: QuestionState::Running, last_refresh: None, retry_at: None };
     let batch = Batch::new()
         .put(in_form(version_key(&question, 1), kinds::QUESTION, cx.place, &row)?)
@@ -44,14 +44,14 @@ pub(super) fn create(_body: &StandqBody, cx: &ActContext, _view: &dyn View, auth
 
 /// A new version over the current one; the answers of the earlier versions keep naming theirs.
 pub(super) fn edit(_body: &StandqBody, cx: &ActContext, view: &dyn View, edited: QuestionEdited) -> Result<Answer, Refusal> {
-    let (row, head) = head_of(cx, view, &edited.question)?;
+    let (row, head, _) = owned(cx, view, &edited.question)?;
     if head.state == QuestionState::Ended || edited.from_version != head.version {
         return Err(Refusal::new(words::NOT_CURRENT, format!("the question is {:?} at version {}; the edit is over version {}", head.state, head.version, edited.from_version)));
     }
     check(&edited.authored)?;
     let version = head.version.checked_add(1).ok_or_else(|| Refusal::new(words::NOT_CURRENT, "no version after the last one"))?;
     let question = edited.question;
-    let stored = QuestionRow { question, version, authored: edited.authored, written_at: cx.at, asker: cx.actor.id };
+    let stored = QuestionRow { question, version, authored: edited.authored, written_at: cx.at, asker: cx.for_whom.id };
     let head = HeadRow { version, last_refresh: None, retry_at: None, ..head };
     let batch = Batch::new()
         .put(in_form(version_key(&question, version), kinds::QUESTION, row.place, &stored)?)
@@ -59,9 +59,9 @@ pub(super) fn edit(_body: &StandqBody, cx: &ActContext, view: &dyn View, edited:
     Ok(Answer { output: encode(&QuestionWritten { question, version, state: head.state }), batch, ..Answer::default() })
 }
 
-/// Pause, resume or end: the head's state. A state already in force writes nothing.
+/// Pause, resume or end: the head's state, by the question's own asker. A state already in force writes nothing.
 pub(super) fn set_state(_body: &StandqBody, verb: &Name, cx: &ActContext, view: &dyn View, named: QuestionNamed) -> Result<Answer, Refusal> {
-    let (row, head) = head_of(cx, view, &named.question)?;
+    let (row, head, _) = owned(cx, view, &named.question)?;
     let state = if verb == &verbs::PAUSE {
         if head.state == QuestionState::Ended {
             return Err(Refusal::new(words::NOT_CURRENT, "an ended question is resumed, not paused"));
@@ -74,7 +74,9 @@ pub(super) fn set_state(_body: &StandqBody, verb: &Name, cx: &ActContext, view: 
     };
     let mut batch = Batch::new();
     if state != head.state {
-        batch = batch.put(in_form(head_key(&named.question), kinds::HEAD, row.place, &HeadRow { state, ..head })?);
+        // A resumed question is asked at once, not after an old failure's hold (`Q/store.rs` `pause_question`).
+        let retry_at = if state == QuestionState::Running { None } else { head.retry_at };
+        batch = batch.put(in_form(head_key(&named.question), kinds::HEAD, row.place, &HeadRow { state, retry_at, ..head })?);
     }
     Ok(Answer { output: encode(&QuestionWritten { question: named.question, version: head.version, state }), batch, ..Answer::default() })
 }

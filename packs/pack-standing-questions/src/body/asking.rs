@@ -7,7 +7,7 @@
 //! `standq.decision_not_served`; a refresh that asked a unit holds its question for `standq.refresh.retry` seconds
 //! (the old `FAILED_REFRESH_HOLD_SECS`).
 
-use super::{StandqBody, encode, head_key, head_of, in_form, reached, schedule_head, version_of, writer};
+use super::{StandqBody, encode, head_key, in_form, owned, reached, schedule_head, version_of, writer};
 use crate::forms::{AnswerShown, AnswerType, AnswerValue, AskAsked, AskDone, HeadRow, QuestionRow, QuestionState, RefreshDone, WithdrawAsked, Withdrawn, question_name};
 use crate::refresh_plan::{RefreshInputs, RefreshTrigger, held_at, retry_at_after_failure, units_to_ask};
 use crate::{keys, kinds, words};
@@ -48,11 +48,10 @@ fn ended_in(done: &AskDone) -> Option<Name> {
 }
 
 pub(super) fn ask(_body: &StandqBody, cx: &ActContext, view: &dyn View, asked: AskAsked) -> Result<Answer, Refusal> {
-    let (_, head) = head_of(cx, view, &asked.question)?;
+    let (_, head, question) = owned(cx, view, &asked.question)?;
     if head.state == QuestionState::Ended {
         return Err(Refusal::new(words::NOT_CURRENT, "the question is ended"));
     }
-    let question = version_of(cx, view, &asked.question, head.version)?;
     let units = match asked.units {
         None => question.authored.units.clone(),
         Some(units) => {
@@ -98,7 +97,7 @@ pub fn value_of_text(answer_type: &AnswerType, text: &str) -> Option<AnswerValue
 }
 
 pub(super) fn withdraw(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: WithdrawAsked) -> Result<Answer, Refusal> {
-    let (_, head) = head_of(cx, view, &asked.question)?;
+    let (_, head, _) = owned(cx, view, &asked.question)?;
     if asked.version == 0 || asked.version > head.version {
         return Err(super::no_such_question(&asked.question));
     }

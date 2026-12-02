@@ -146,6 +146,18 @@ fn head_of(cx: &ActContext, view: &dyn View, question: &EntityId) -> Result<(Row
     Ok((row, head))
 }
 
+/// A question's head, its row and its current version, for a write on it: only the asker its current version keeps
+/// may edit, pause, resume, end, ask or withdraw it; for anyone else it is not there (the old `owned_head`, which
+/// admitted the principal alone and answered "not found" to every other caller).
+fn owned(cx: &ActContext, view: &dyn View, question: &EntityId) -> Result<(Row, HeadRow, QuestionRow), Refusal> {
+    let (row, head) = head_of(cx, view, question)?;
+    let current = version_of(cx, view, question, head.version)?;
+    if current.asker != cx.for_whom.id {
+        return Err(no_such_question(question));
+    }
+    Ok((row, head, current))
+}
+
 /// One version of a question, when the act reaches it.
 fn version_of(cx: &ActContext, view: &dyn View, question: &EntityId, version: u32) -> Result<QuestionRow, Refusal> {
     let row = view.get(&version_key(question, version)).filter(|row| reached(cx, row)).ok_or_else(|| no_such_question(question))?;

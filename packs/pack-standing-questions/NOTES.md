@@ -1,7 +1,7 @@
 # pack-standing-questions (`standq`): notes of the first build
 
 - `cargo check -p pack-standing-questions` after a one-line edit: 0.34 to 0.38 s; `cargo test -p pack-standing-questions`:
-  1.96 to 2.59 s (54 tests: 47 in `src/`, 7 through the base host in ONE binary `tests/standq/`). Measured with
+  1.96 to 2.59 s (55 tests: 47 in `src/`, 8 through the base host in ONE binary `tests/standq/`). Measured with
   `tools/crate_seconds.sh`, three runs on the builders' machine while other builds ran.
 - Lines of Rust: 3,203 in the crate (`tools/crate_seconds.sh`). Added by this build, tests apart: 1,298 (`forms.rs`
   316, `lib.rs` 167, `declaration.rs` 124, `body/` 691); tests 405 (`src/tests.rs` 199, `tests/standq/` 206). The pure
@@ -66,9 +66,13 @@ Old paths are relative to the old repository; `Q/` is `crates/oneiron/src/llm/de
 | DROP the ask log, custody, erase, lifetime | `Q/ask_history.rs` 361, `Q/response_custody.rs` 133, `Q/erase.rs` 337, `Q/lifetime.rs` 204 | the receipts; the core's erase | the invariant is sentence 7 (the question's erase passes) |
 | DROP two other askers' adapters | `Q/health_ask.rs` 304, `Q/task_ask.rs` 261 | none | confirmed: `health_ask.rs` is `agent-health`'s (wire health, a one-off question over one crossing; that pack asks the Owners through `tasks.ask`) and `task_ask.rs` is `tasks`' (its landed `tasks.ask`); neither is ported here |
 
-Rules of the old files the body carries: a version is fixed once written and an edit writes the next one over the
+Rules of the old files the body carries: only the asker a question's current version keeps edits, pauses, resumes,
+ends, asks or withdraws it, and anyone else is told it is not there (`Q/store.rs` `owned_head`; proved by
+`a_question_is_edited_paused_and_asked_by_its_own_asker_alone`; the reads follow the brief's rewrite: whoever reads the
+place reads the question, and its answers only as the view gives them); a resume clears a failed refresh's hold
+(`Q/store.rs` `pause_question`); a version is fixed once written and an edit writes the next one over the
 current version only (`Q/store.rs` `edit_question`, STANDQ-I2); the author's input names no id and no version (fix
-1586); the version keeps its asker (fix 1588; `QuestionRow::asker`); a paused question asks nothing and a resumed one
+1586); the version keeps its asker, the person the act was for (fix 1588; `QuestionRow::asker`); a paused question asks nothing and a resumed one
 does (`refresh_plan::units_to_ask`); a failed refresh holds its question 300 s (`Q/refresh.rs` line 73, now
 `standq.refresh.retry`); a unit that could not be evaluated is no "no" (fix 2383); the count of units, criteria lines
 and mapping entries is no refusal (fix 9915); a fact that is an answer of the same question never labels it, a fact
