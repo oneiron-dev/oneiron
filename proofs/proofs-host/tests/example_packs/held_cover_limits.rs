@@ -95,16 +95,19 @@ fn held_and_yes(vault: &mut Vault, bea: &LetIn, verb: Name, amount: Option<u64>)
     vault.confirm_the_one_open_ask();
 }
 
-/// R1's money side, as a SUM (the chief's ruling on the second reading's money line): the held verb holds 10 and
-/// its body calls two one-way verbs of its own pack that each hold 10. The first goes under the yes (10 of the 10
-/// the ask named); the second would make the money gone under the one yes 20: it asks again.
+/// R1's money side, as a SUM that holds the held act's own hold (the chief's word on the reading of c-gate-10, its
+/// money line): the held verb holds 10, the amount its ask named, and its body calls two one-way verbs of its own pack
+/// that each hold 10. Under the one yes the held act's 10 is already the whole of what the yes named, so the first
+/// paid verb below it asks again, and so does the second: one yes lets at most the named 10 leave.
 #[test]
-fn a_second_verb_that_holds_the_amount_of_the_ask_again_asks_again() {
+fn a_paid_verb_below_a_held_act_whose_own_hold_is_the_amount_of_the_ask_asks_again() {
     let (mut vault, bea) = vault();
     let unit = proofs_host::Unit::new(proofs_host::UnitClass::Credit, hub::CREDIT);
     vault.open_line_with_cap(bea.person, unit, home(), 100);
     held_and_yes(&mut vault, &bea, hub::TAG_PAID, Some(10));
+    assert_eq!(vault.open_asks().len(), 1, "the first paid verb asks again");
+    vault.confirm_the_one_open_ask();
     assert_eq!(vault.open_asks().len(), 1, "the second paid verb asks again");
     vault.confirm_the_one_open_ask();
-    assert!(vault.open_asks().is_empty(), "no third ask");
+    assert!(vault.open_asks().is_empty(), "no fourth ask");
 }

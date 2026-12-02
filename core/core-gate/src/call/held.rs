@@ -228,11 +228,13 @@ pub(crate) fn owed_by_a_redaction(view: &dyn View, batch: &Batch, arrived: &[cor
 
 /// Ruling R1 of the Gate's chain (the packs' needs TAG-N10, CHAN-R1, GPU-N1): what the Owner's yes to a held act
 /// covers below it, in the run that the yes starts. An act its own chain starts goes with no second ask when it is of
-/// the same class, reaches no guarded effect the ask did not name, makes no more money leave, with every act gone
-/// under this yes before it, than the ask named (in its unit), is a verb of the held act's own pack or the fill of an
+/// the same class, reaches no guarded effect the ask did not name, makes no more money leave than the ask named (in
+/// its unit) together with the held act's own hold and every act gone under this yes before it (everything that
+/// leaves under one yes is at most what the yes named), is a verb of the held act's own pack or the fill of an
 /// operation a verb on the chain lists, is bound only to rows as they stood at the ask (a row the ask carried, at
 /// the revision it froze; any other row, only when no commit between the ask and the yes put it: an act of this run
-/// may), and is the first act of its verb under this yes (a second act of the same verb is another request).
+/// may), and is the first act of its verb under this yes (the held act is the first of its own; a second act of the
+/// same verb is another request).
 /// Anything else asks again. The cover is handed on only from the held act and from an act it covered
 /// (`FromOuter::covered`). It can NOT reach: an act below an act of the chain that went with no ask (another pack's
 /// verb), a later run of the held act (after it waited), a try of a pack's work, or an act whose wait is no ask (a
@@ -248,7 +250,8 @@ pub(crate) struct Cover {
     /// the resumed act read. A row put in between was changed by another act since the ask; a row put later, by an
     /// act of this run.
     between: (u64, u64),
-    /// The acts gone under this yes so far, shared down the chain; written where an act goes on ([`Cover::spend`]).
+    /// The acts gone under this yes so far, the held act first, shared down the chain; written where an act goes on
+    /// ([`Cover::spend`]).
     spent: std::rc::Rc<std::cell::RefCell<Vec<Spent>>>,
 }
 
@@ -276,7 +279,8 @@ impl Cover {
             Origin::Nested { bound, .. } => bound.clone(),
             _ => Vec::new(),
         };
-        Some(Cover { pack: judged.owner.clone(), class: class.clone(), reaches: held.reaches.clone(), money: held_money(judged), bound, between, spent: Default::default() })
+        let own = Spent { verb: held.verb.clone(), call: held.call, held: held_money(judged) };
+        Some(Cover { pack: judged.owner.clone(), class: class.clone(), reaches: held.reaches.clone(), money: held_money(judged), bound, between, spent: std::rc::Rc::new(std::cell::RefCell::new(vec![own])) })
     }
 
     /// True when the act judged with `facts` would ask and this yes covers it (the rules above). It reads what went
