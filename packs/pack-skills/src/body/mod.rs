@@ -231,11 +231,13 @@ impl Act<'_> {
         WriteContext { writer: self.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Outside }), at: self.cx.at }
     }
 
-    /// True when a PERSON decided this call: the proved writer is a human and the call came through the Gate's
-    /// door. A call that another pack's body made inside a person's act carries an input that body chose, so it is
-    /// not the person's writing and not the person's admit.
+    /// True when the proved writer of this act is a person (the core's stamp says which). It is ALSO true for a
+    /// call that another pack's body made inside a person's act, with an input that body chose: the lead's ruling
+    /// keeps such a save in use after the fit step (the Owner said yes to a pack that asks `skills.save` at its
+    /// install). `CoreCalls::called_by_a_body` tells the two apart now; `NOTES.md` names the risk and the one
+    /// line that would change it.
     pub fn by_a_person(&self) -> bool {
-        self.memory().writer().is_some_and(|writer| writer.class == WriterClass::Human) && !self.core.called_by_a_body()
+        self.memory().writer().is_some_and(|writer| writer.class == WriterClass::Human)
     }
 
     /// Every version this act's view gives inside the call's place, in key order.

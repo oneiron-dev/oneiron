@@ -111,7 +111,7 @@ pub(crate) fn save(act: &Act, args: SaveArgs) -> Result<Answer, Refusal> {
         Some(pack) if act.cx.is_own_act_of(&pack) => Origin::Shipped { pack },
         _ => Origin::Written,
     };
-    // A name's tier is a person's mark: `protected` from any other caller marks nothing.
+    // A name's tier is a person's mark: `protected` from any other proved writer marks nothing.
     birth(act, Birth { text: args.file, files: args.files, mark: (args.protected && act.by_a_person()).then_some(true), origin, parent: None })
 }
 
