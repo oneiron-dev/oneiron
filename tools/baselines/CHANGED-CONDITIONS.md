@@ -421,3 +421,6 @@ its entry in the vault's activity log.
 - core-gate `call::fill_tests::a_fill_outcome_made_from_a_row_the_fill_was_served_is_told_as_withheld`: `fill_outcome`
   now hands the kept answer of a fill made from served rows, judged as `call_port` judges it on a run again, for the
   fill's own request (need MR-9); before, it was told withheld and the body's `call_port` handed it.
+- core-memory `third_pass::the_third_pass_adds_its_kind_words_and_work_to_the_one_lists`: Memory's one list of words
+  holds 25, not 24: `memory.children_need_a_pick` (need TASK-DEL) refuses the delete or erase of a parent asked with
+  no pick for its children.

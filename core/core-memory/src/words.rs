@@ -77,6 +77,9 @@ pub const SIDE_ROWS_NOT_HANDED: Name = Name::new("memory.side_rows_not_handed");
 
 /// Every word above, for the Gate's list of words a receipt can end in. The index kernels refuse
 /// nothing (a search narrows, a fill says `NoAnswer`), so these are all of the crate's.
+/// A delete or erase of an entity with children, asked with no pick (need TASK-DEL): the word names the two picks.
+pub const CHILDREN_NEED_A_PICK: Name = Name::new("memory.children_need_a_pick");
+
 pub fn words() -> Vec<Name> {
     vec![
         WRONG_SHAPE,
@@ -103,6 +106,7 @@ pub fn words() -> Vec<Name> {
         NO_SOURCE_NAMED,
         MOVE_NOT_MADE,
         SIDE_ROWS_NOT_HANDED,
+        CHILDREN_NEED_A_PICK,
     ]
 }
 

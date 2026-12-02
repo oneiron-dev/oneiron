@@ -1,0 +1,112 @@
+//! Need TASK-DEL: the delete or erase of an entity whose kind names its parent in a field takes the caller's pick
+//! for its children: CASCADE (the whole subtree goes in the same commit) or PROMOTE (each child's parent becomes
+//! the deleted one's parent, or none). A leaf goes at once; a parent with children and no pick is refused with the
+//! word that names the two picks.
+
+use super::body_moves::{Vault, human, whole};
+use super::erased_with::register;
+use core_base::register::Register;
+use core_memory::*;
+use core_rows::store::{KindDecl, RowKey, Shape, View};
+
+const TASK: core_base::register::Name = core_base::register::Name::new("tasks.task");
+const PARENT: &str = "parent";
+
+fn kinds() -> Register<KindDecl> {
+    register(core_memory::kinds().into_iter().chain([KindDecl::new(TASK, TABLE_ENTITY, Shape::Entity { document: None })]).collect())
+}
+
+/// A task whose field `parent` names `parent`'s id.
+fn task(v: &mut Vault, origin: &str, parent: Option<&RowKey>) -> RowKey {
+    let kind = KindDecl::new(TASK, TABLE_ENTITY, Shape::Entity { document: None });
+    let mut body = EntityBody::new(TASK, format!("the task {origin}"));
+    if let Some(parent) = parent {
+        body.fields.insert(PARENT.to_string(), hex_of(parent));
+    }
+    let eid = entity_id(&TASK, origin.as_bytes());
+    let batch = put_entity(&v.view(), &kind, &human(10), eid, whole(), &body, &[]).expect("a task");
+    v.apply(&human(10), batch);
+    entity_key(eid)
+}
+fn hex_of(key: &RowKey) -> String {
+    core_base::fingerprint::Id::from_stored(&key.key).expect("an entity's key is its id").to_hex()
+}
+fn parent_of(v: &Vault, key: &RowKey) -> Option<String> {
+    v.view().get(key).and_then(|row| row.body::<EntityBody>()).and_then(|body| body.fields.get(PARENT).cloned())
+}
+fn gone(v: &Vault, key: &RowKey) -> bool {
+    v.view().get(key).is_none()
+}
+
+/// goal ← milestone ← (task 1 ← step, task 2)
+fn tree(v: &mut Vault) -> [RowKey; 5] {
+    let goal = task(v, "goal", None);
+    let milestone = task(v, "milestone", Some(&goal));
+    let (one, two) = (task(v, "task 1", Some(&milestone)), task(v, "task 2", Some(&milestone)));
+    let step = task(v, "step", Some(&one));
+    [goal, milestone, one, two, step]
+}
+
+#[test]
+fn a_parent_with_children_and_no_pick_is_refused_with_the_word_that_names_both_picks_and_a_leaf_goes_at_once() {
+    let mut v = Vault::new();
+    let [_, milestone, one, two, step] = tree(&mut v);
+    assert_eq!(children_of(&v.view(), &milestone, PARENT), [one.clone(), two.clone()].into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+    let refused = delete_with_children(&v.view(), &kinds(), &human(20), &milestone, DeleteCause::Asked, PARENT, None).unwrap_err();
+    assert_eq!(refused.word, words::CHILDREN_NEED_A_PICK);
+    assert!(refused.why.contains("cascade") && refused.why.contains("promote"), "{}", refused.why);
+    assert_eq!(erase_with_children(&v.view(), &kinds(), &human(20), &milestone, PARENT, None).unwrap_err().word, words::CHILDREN_NEED_A_PICK);
+    let (_, batch) = delete_with_children(&v.view(), &kinds(), &human(20), &step, DeleteCause::Asked, PARENT, None).expect("a leaf needs no pick");
+    v.apply(&human(20), batch);
+    assert!(gone(&v, &step) && !gone(&v, &one));
+}
+
+#[test]
+fn a_cascade_takes_the_whole_subtree_in_one_commit_and_names_every_row_in_the_statement() {
+    for erase in [false, true] {
+        let mut v = Vault::new();
+        let [goal, milestone, one, two, step] = tree(&mut v);
+        let (statement, batch) = if erase {
+            erase_with_children(&v.view(), &kinds(), &human(20), &milestone, PARENT, Some(ChildPick::Cascade)).unwrap()
+        } else {
+            delete_with_children(&v.view(), &kinds(), &human(20), &milestone, DeleteCause::Asked, PARENT, Some(ChildPick::Cascade)).unwrap()
+        };
+        for row in [&milestone, &one, &two, &step] {
+            assert!(statement.keys().contains(row), "each child is in the statement, judged as its own (erase {erase})");
+        }
+        v.apply(&human(20), batch);
+        assert!([&milestone, &one, &two, &step].iter().all(|row| gone(&v, row)), "the subtree is gone (erase {erase})");
+        assert!(!gone(&v, &goal), "the parent above stays (erase {erase})");
+    }
+}
+
+#[test]
+fn a_promote_hands_each_child_to_the_deleted_ones_parent_or_to_none() {
+    for erase in [false, true] {
+        let mut v = Vault::new();
+        let [goal, milestone, one, two, step] = tree(&mut v);
+        let pick = Some(ChildPick::Promote);
+        let (statement, batch) = if erase {
+            erase_with_children(&v.view(), &kinds(), &human(20), &milestone, PARENT, pick).unwrap()
+        } else {
+            delete_with_children(&v.view(), &kinds(), &human(20), &milestone, DeleteCause::Asked, PARENT, pick).unwrap()
+        };
+        assert!(!statement.keys().contains(&one), "a promoted child is not taken");
+        v.apply(&human(20), batch);
+        assert!(gone(&v, &milestone));
+        assert_eq!((parent_of(&v, &one), parent_of(&v, &two)), (Some(hex_of(&goal)), Some(hex_of(&goal))), "erase {erase}");
+        assert_eq!(parent_of(&v, &step), Some(hex_of(&one)), "a grandchild keeps its parent");
+        // The top of the tree has no parent: its children are left with none.
+        let (_, batch) = delete_with_children(&v.view(), &kinds(), &human(30), &goal, DeleteCause::Asked, PARENT, pick).unwrap();
+        v.apply(&human(30), batch);
+        assert_eq!((parent_of(&v, &one), parent_of(&v, &two)), (None, None));
+    }
+}
+
+#[test]
+fn a_kind_that_names_no_parent_deletes_as_before() {
+    let mut v = Vault::new();
+    let [_, milestone, ..] = tree(&mut v);
+    let (today, _) = delete_with(&v.view(), &kinds(), &human(20), &milestone, DeleteCause::Asked).unwrap();
+    assert_eq!(today.keys(), [milestone.clone()], "without the declared field nothing names children");
+}
