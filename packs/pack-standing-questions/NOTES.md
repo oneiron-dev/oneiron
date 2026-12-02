@@ -1,10 +1,10 @@
 # pack-standing-questions (`standq`): notes of the first build
 
-- `cargo check -p pack-standing-questions` after a one-line edit: 0.34 to 0.38 s; `cargo test -p pack-standing-questions`:
-  1.96 to 2.59 s (57 tests: 48 in `src/`, 9 through the base host in ONE binary `tests/standq/`). Measured with
-  `tools/crate_seconds.sh`, three runs on the builders' machine while other builds ran.
-- Lines of Rust: 3,264 in the crate (`tools/check_budget.py`). Added by this build, tests apart: 1,315 (`forms.rs`
-  316, `lib.rs` 167, `declaration.rs` 126, `body/` 706); tests 449 (`src/tests.rs` 199, `tests/standq/` 250). The pure
+- `cargo check -p pack-standing-questions` after a one-line edit: 0.34 to 0.38 s at a load near 20, 0.54 to 0.61 s at a
+  load near 27; `cargo test -p pack-standing-questions`: 1.96 to 2.59 s, and 2.82 to 3.29 s at the higher load (57 tests: 48 in `src/`, 9 through the base host in ONE binary `tests/standq/`). Measured with
+  `tools/crate_seconds.sh`, two sets of three runs on the builders' machine while other builds ran.
+- Lines of Rust: 3,297 in the crate (`tools/check_budget.py`). Added by this build, tests apart: 1,332 (`forms.rs`
+  316, `lib.rs` 167, `declaration.rs` 126, `body/` 723); tests 465 (`src/tests.rs` 215, `tests/standq/` 250). The pure
   modules (`criteria`, `outcome_binding`, `outcome_label`, `question_definition`, `read_frontier`, `refresh_plan`,
   `unit_context`; 1,489 lines with their tests) are the pre-port's (`PORTED.md`); this build changed one of them: the
   binding's weight is a whole number of thousandths and its source an untagged enum, so both encode with postcard.
