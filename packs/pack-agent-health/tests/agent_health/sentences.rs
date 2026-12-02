@@ -62,7 +62,7 @@ fn installed_a_doubt_is_asked_in_the_act_that_seals_and_the_job_stamps_no_seal_w
 /// Sentence 3, all but the doer's child run with an id of its own (G76) and the try's own doer (HEALTH-TRY-ROW):
 /// ONE seal for a try, whoever names it again; the check a doubt asks is made in the act that seals, with the pin of
 /// the try's result kept on the seal and the check; the doer cannot complete it, and another holder can. (An agent's
-/// completion is refused with the doer's word in the body, G76; its proof through the base host is owed: see NOTES.md.)
+/// completion: `an_agents_completion_is_refused_with_the_doers_word_until_a_runs_lineage_can_be_read`.)
 #[test]
 fn a_try_ends_and_its_agent_writes_one_seal_the_draw_asks_a_check_and_the_doer_cannot_complete_it() {
     let mut vault = with_health();
@@ -351,4 +351,21 @@ fn the_agent_a_card_is_about_never_reads_lists_or_settles_it_and_a_member_who_ma
     assert_eq!(seen.cards, vec![card.clone()], "a member who may read the card's source reads the card");
     let settled: Settled = owner_write(&mut vault, verbs::CARD_SETTLE, &settle, home());
     assert_eq!(settled.state, CardState::Dismissed);
+}
+
+/// Sentence 3's child run, as far as an act can tell today: an agent's completion is refused with the doer's own word,
+/// whatever it holds, since any agent's run may be the doer's child (G76); the check stays open for another holder.
+#[test]
+fn an_agents_completion_is_refused_with_the_doers_word_until_a_runs_lineage_can_be_read() {
+    let mut vault = with_health();
+    let sealed: Sealed = owner_write(&mut vault, verbs::SEAL_CONFESS, &confession("checked", true), home());
+    let agent = vault.let_in_agent("Helper", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(agent.person), Some(roles::STEWARD), &[], core_grant::Reach::At(home()));
+    let complete = CompleteArgs { seal: sealed.seal, flaw_present: vec![true], pin: Id::of(TEST, &[b"pin"]) };
+    let held = vault.call_as(&agent.key, verbs::CHECK_COMPLETE, &complete, home());
+    assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "an agent's write waits for a person: {held:?}");
+    let (receipts, refusals) = vault.confirm_every_open_ask();
+    let ends: Vec<_> = receipts.iter().filter(|r| r.verb == verbs::CHECK_COMPLETE).map(|r| r.word.clone()).collect();
+    assert_eq!(ends, vec![Some(words::CHECKER_IS_THE_DOER)], "{refusals:?}");
+    assert!(rows_of_checks(&mut vault)[0].completions.is_empty());
 }
