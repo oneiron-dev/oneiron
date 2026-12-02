@@ -1,4 +1,42 @@
-# The model routing pack: notes of the first build and of its mend runs (the latest: the eighth run, a short mend run after landing 45)
+# The model routing pack: notes of the first build and of its mend runs (the latest: the ninth run, a short run after landing 46)
+
+## The three numbers at the ninth run's tip (measured on the builders' machine, after the merge of landing 46)
+- Lines of Rust: 6,501 (2,891 of them tests, by `tools/check_budget.py`). The ninth run wrote no line of Rust: the 26
+  more than at the eighth run's tip are the Gate builder's door `tests/model_routing/held_first_caller.rs` and its
+  module line, which came with the merge.
+- `cargo check -p pack-model-routing` after a one-line edit: 0.5 s (load about 16 on 30 threads).
+- `cargo test -p pack-model-routing`: 140 tests (88 of the crate, 52 through the base host in one binary): 139 pass
+  and ONE IS RED, the Gate builder's door for a caller who is held first (the next part). `tools/test_change.py`:
+  139 passed, 1 failed, in 11.2 s (build 7.8 s, run 3.4 s).
+
+## What the ninth run found (the merge of landing 46; no line of the pack's code changed)
+- THE DOOR FOR A CALLER WHO IS HELD FIRST STANDS, and it is the Gate builder's, not this pack's:
+  `held_first_caller::a_caller_held_first_is_asked_once_and_the_yes_carries_the_hubs_own_walk_below_it`. A person let
+  in with no role, given the powers of `model.generate`, `model.bind` and `model.attempt.free`, calls
+  `model.generate`; the call is held for one ask, and the yes carries the hub's own walk below it. It came with
+  landing 46 and was written against the hub as it landed.
+- IT IS RED ON THIS BRANCH, and the fault is this branch's. As landed, an attempt made no nested call for its
+  binding. Since the fifth mend run (its commit "keep an attempt's binding across a held fill", which the landed hub
+  does not hold) an attempt binds through a nested `model.bind` of its own: the Gate keeps it, so an attempt that
+  waited on a held fill decides as its first run did, and since the eighth run it reads its first run's moment
+  from it. A walk's own `model.bind` is the first act of that verb under the yes, its rung's is the
+  SECOND, and one yes covers each verb once in its run (the Gate's rule, not changed by landing 46). Read from the
+  stored receipts after the yes: the walk's `model.bind` is applied, `model.attempt.free` waits, and the attempt's
+  own `model.bind` is held behind a new ask. Measured once by hand, pinned by no test: the call is served after
+  THREE yeses (the call; the attempt's bind; one more, not read, by the Gate's rule the fill: an act that waited and
+  runs again has no cover), with one applied `model.generate`, one applied `model.attempt.free` and nothing
+  refused. Nothing leaves without a yes; a caller who is held first is asked three times for one request.
+- NOT MENDED, and the door is NOT changed: it reads no form this branch changed, and its promise is the ruling's.
+  No mend inside the pack keeps every rule. (a) A rung that reads the rows as they stand, in place of a kept
+  binding, takes back that mend: after a hold, an offer that began to rest would hand on to the next
+  offer after the yes had sent a request. (b) A rung cannot take the walk's kept binding: the contract tells a body
+  nothing of the act above it, and an input is no proof. (c) A verb of its own for the attempt's binding is a new
+  published name, and `pack-tagging`'s Grant, which names `model.bind` for its inner calls, would not hold it.
+  (d) Rungs that end when their fill is held, as landed, take back the ruling that a walk waits on its held fill.
+  THE ROOT is the need MR-8 (`fill_outcome`, which starts nothing): an attempt that can read whether its own fill
+  was started needs no kept binding of its own, and the chain of one attempt holds one act of each verb.
+- STILL OPEN by the Gate's own page, whatever this pack does: a SECOND attempt of a walk (after a failure that hands
+  on) is a second act of its verb and asks again under a caller who is held first.
 
 ## The three numbers at the eighth run's tip (measured on the builders' machine, after the merge of landing 45)
 - Lines of Rust: 6,475 (2,864 of them tests, by `tools/check_budget.py`). The eighth run added 82 lines and took out
@@ -289,7 +327,8 @@ the pack turned red by it (every verb is called at the place it writes to; the p
   act of a verb (a fallback offer) asks again. NOT PROVED HERE, and one try against it: a door for a caller that is
   itself held first was tried with a person who holds the powers by a Grant and has no role; the call was held with
   one ask, and after the yes the hub's own `model.bind` asked again, and then `model.attempt.free` did. Whether the
-  set-up or the cover is at fault is not known; nothing is pinned either way. NOT DONE, for a short run.
+  set-up or the cover is at fault is not known; nothing is pinned either way. NOT DONE, for a short run
+  (overtaken: the Gate builder's door stands since landing 46; the ninth run's part, at the head).
   (3) THE BOUND FILL: every fill is bound to ONE row, the offer's own, as the attempt read it
   (`BoundEnvelope::of_row`): enough for a change, a mark, a remove or an erase of the offer. The fill NEEDS three
   to be whole (the offer's, its provider's and the model's rows: a route or a limit changed during the hold still
@@ -332,8 +371,11 @@ Second reading (its line number):
   ERASE of any row the attempt read does end the held fill: the Gate's own rule.) No one-row way round it is built.
 - THE REST OF MR-6: a call off the record whose filler asks first is sent once and its caller is told
   `model.not_confirmed` (nothing is handed over two deep): `held_fill::off_the_record_...`.
-- A CALLER THAT IS ITSELF HELD FIRST (a pack's job under the default asking policy) meets `gate.nested_act_held` below
-  it and no model call is made: the core's TAG-N10 ("held acts in depth"); nothing here builds round it.
+- A CALLER WHO IS HELD FIRST (a person with powers and no role; a pack's job under the default asking policy): the
+  door stands since landing 46 and is the Gate builder's (`held_first_caller::a_caller_held_first_is_asked_once_...`).
+  ON THIS BRANCH IT IS RED: the attempt's own nested `model.bind` is a second act of that verb under the one yes and
+  asks again (three asks for one request; the ninth run's part, at the head; the need MR-8). Open by the Gate's own
+  page as well: a second attempt after a failover asks again.
 - AN ATTEMPT THAT WAITED RUNS ITS OTHER CHECKS AGAIN BEFORE IT READS ITS FILL'S ANSWER (the rest of the closing
   reading's MED; the binding half is mended, above). Still so: the call's deadline that passed during the hold ends the
   attempt as a timeout after the yes sent the request (a filler is handed the deadline and may refuse to send); the
