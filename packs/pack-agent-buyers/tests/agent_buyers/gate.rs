@@ -267,7 +267,8 @@ fn after_a_close_a_reopen_and_ticks_the_same_whole_read_of_the_note_and_no_act_o
 
 /// Sentence 5, what is proved while it waits for AB-G1 (an erase of a whole project) and `artifacts`, and the third
 /// and fourth of the four every pack owes: two projects in one world; a member of the SAME project whose Grant there
-/// names `notes`' writes and not its reads, and a member of the other project, are refused the read at the project;
+/// names `notes`' writes and not its reads (her own put there is judged and, on the Owner's yes, done), and a member of the other project, are
+/// refused the read at the project;
 /// the latter's read at her own project is empty; after the core's erase of the description's row the exact record
 /// is not stored, the Owner's read is empty, and no stored row holds its words.
 #[test]
@@ -277,6 +278,9 @@ fn a_member_of_the_project_without_the_read_power_reads_no_note_and_after_its_er
     let (_, record) = agent_writes_the_description(&mut vault, project);
     let writes_only = vault.let_in("a member who may write and not read", None);
     vault.give(Holder::person(writes_only.person), None, &[pack_notes::verbs::PUT, pack_notes::verbs::ARCHIVE], Reach::At(project));
+    let her_note = PutArgs { text: "a member's own note".into() };
+    let her_put = vault.call_as(&writes_only.key, pack_notes::verbs::PUT, &her_note, project);
+    vault.done_or_confirmed(her_put, &pack_notes::verbs::PUT);
     let of_the_other = vault.let_in("a member of the other project", Some(other));
     for reader in [&writes_only, &of_the_other] {
         let (refusal, _) = refused_with_receipt(vault.call_as(&reader.key, pack_notes::verbs::LIST, &ListArgs::default(), project));
@@ -290,7 +294,8 @@ fn a_member_of_the_project_without_the_read_power_reads_no_note_and_after_its_er
     vault.reopen();
     vault.erase(&record, project);
     vault.ticks(8);
-    assert!(notes_at(&mut vault, project).is_empty(), "the Owner reads no note at the project");
+    let left: Vec<String> = notes_at(&mut vault, project).into_iter().map(|n| n.text).collect();
+    assert_eq!(left, vec![her_note.text], "the Owner reads her note at the project and not the description");
     assert!(vault.stored_rows().iter().all(|(key, _)| *key != record), "the exact record is not stored");
     assert_eq!(vault.tables_holding(words), Vec::<String>::new(), "rows that still hold the erased description's words");
 }
