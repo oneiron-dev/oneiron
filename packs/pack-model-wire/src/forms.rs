@@ -332,6 +332,9 @@ pub struct CloneMake {
     /// The make's act id: the provider finds the voice again by it.
     pub act: Id,
     pub provider: Name,
+    /// The route and login handle the make's input named (the port's `ProviderRoute`, field by field this crate's
+    /// [`Route`]): where the filler sends, signed in with the login named by its handle only.
+    pub route: Route,
     pub name: String,
     pub language: String,
     pub clips: Vec<Clip>,
@@ -347,6 +350,8 @@ pub struct CloneMade {
 pub struct CloneLook {
     pub act: Id,
     pub provider: Name,
+    /// The make's own route, kept in the caller's pointer.
+    pub route: Route,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,6 +365,8 @@ pub enum CloneSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloneDelete {
     pub provider: Name,
+    /// The make's own route, kept in the caller's pointer.
+    pub route: Route,
     pub provider_voice_id: String,
 }
 

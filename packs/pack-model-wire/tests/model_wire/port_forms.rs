@@ -5,9 +5,10 @@
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Moment;
+use pack_agent_voices::forms as cloner;
 use pack_model_routing::forms as offered;
 use pack_model_wire::forms::{
-    CallKind, Failure, FailureClass, Finish, ImageContent, InputUsage, LoginHandle, Message, ModelHere, ModelLimits, OutputUsage, Part, ReasoningKind, Role, Route, SlotAnswer, SlotDescribed, SlotRequest,
+    CallKind, Clip, CloneDelete, CloneDeleted, CloneLook, CloneMade, CloneMake, CloneSeen, TargetState, Failure, FailureClass, Finish, ImageContent, InputUsage, LoginHandle, Message, ModelHere, ModelLimits, OutputUsage, Part, ReasoningKind, Role, Route, SlotAnswer, SlotDescribed, SlotRequest,
     SpentKind, Terminal, ToolSpec, Usage,
 };
 use serde::Serialize;
@@ -119,4 +120,48 @@ fn the_ports_forms_spelled_again_here_are_byte_for_byte_the_offering_packs() {
 
     let described = SlotDescribed { models: vec![ModelHere { model: "stand-in-model".into(), ready: true, kinds: vec![CallKind::Generate, CallKind::Image] }], serve_keeps_no_answer: true };
     one_form::<SlotDescribed, offered::SlotDescribed>(&described);
+}
+
+/// What this crate writes reads as the offering pack's form and writes the same bytes again (the route is the
+/// offerer's `ProviderRoute`, spelled here as `Route`: one form under two names, so the bytes are compared).
+fn same_bytes<Mine: Serialize + Debug, Theirs: Serialize + DeserializeOwned + Debug>(mine: &Mine) -> Theirs {
+    let bytes = postcard::to_allocvec(mine).expect("plain data");
+    let theirs: Theirs = postcard::from_bytes(&bytes).unwrap_or_else(|error| panic!("the offering pack does not read {mine:?}: {error}"));
+    assert_eq!(postcard::to_allocvec(&theirs).expect("plain data"), bytes, "{mine:?}");
+    theirs
+}
+
+/// The port `agentvoice.cloner` as `shared/names/agent-voices.md` publishes it since its change MW-4: each of the
+/// three requests carries the route, and one request and one answer of each operation are the real pack's bytes.
+#[test]
+fn the_cloners_three_requests_carry_the_route_and_each_request_and_answer_is_byte_for_byte_the_offering_packs() {
+    let id = |word: &[u8]| Id::of(Purpose::new("model-wire.tests"), &[word]);
+    let route = Route {
+        provider: "stand-in-voices".into(),
+        codec: "elevenlabs.speech".into(),
+        host: Some("api.elevenlabs.io".into()),
+        base_path: "".into(),
+        login: Some(LoginHandle { login: id(b"login"), account: id(b"account") }),
+    };
+    let provider = core_pack_api::base::register::Name::new("stand-in-voices");
+    let clip = Clip { media_type: "audio/wav".into(), audio: vec![1, 2, 3], words: "the words spoken".into() };
+    let make = CloneMake { act: id(b"act"), provider: provider.clone(), route: route.clone(), name: "narrator".into(), language: "en".into(), clips: vec![clip] };
+    let theirs: cloner::CloneMake = same_bytes(&make);
+    assert_eq!((theirs.route.host.as_deref(), theirs.route.login.map(|login| login.account)), (Some("api.elevenlabs.io"), Some(id(b"account"))));
+    same_bytes::<CloneMade, cloner::CloneMade>(&CloneMade { provider_voice_id: Some("voice-1".into()), state: TargetState::Awaiting });
+    let look = CloneLook { act: id(b"act"), provider: provider.clone(), route: route.clone() };
+    let theirs: cloner::CloneLook = same_bytes(&look);
+    assert_eq!(theirs.route.codec, "elevenlabs.speech");
+    for seen in [CloneSeen::Made { provider_voice_id: "voice-1".into(), state: TargetState::Verified }, CloneSeen::NotThere, CloneSeen::CannotTell] {
+        same_bytes::<CloneSeen, cloner::CloneSeen>(&seen);
+    }
+    let delete = CloneDelete { provider, route, provider_voice_id: "voice-1".into() };
+    let theirs: cloner::CloneDelete = same_bytes(&delete);
+    assert_eq!(theirs.provider_voice_id, "voice-1");
+    same_bytes::<CloneDeleted, cloner::CloneDeleted>(&CloneDeleted { deleted: true });
+    // The state's variants in the published order: 0 Making, 1 Awaiting, 2 Verified.
+    for (number, state) in [TargetState::Making, TargetState::Awaiting, TargetState::Verified].into_iter().enumerate() {
+        assert_eq!(postcard::to_allocvec(&state).expect("plain data"), vec![number as u8]);
+        same_bytes::<TargetState, cloner::TargetState>(&state);
+    }
 }

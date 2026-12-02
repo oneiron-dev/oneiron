@@ -25,3 +25,6 @@ proofs-host = { workspace = true }
 proptest = { workspace = true }
 # The offering pack of `model.slot`, for ONE test: this crate's spelling of the port's forms is byte for byte its own.
 pack-model-routing = { path = "../pack-model-routing" }
+# The offering pack of `agentvoice.cloner` (landed): the cloner's forms byte for byte, and its verbs reaching this
+# crate's entries through the base host.
+pack-agent-voices = { path = "../pack-agent-voices" }

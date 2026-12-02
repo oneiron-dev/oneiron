@@ -2806,6 +2806,7 @@ version = "0.0.1"
 dependencies = [
  "base64",
  "core-pack-api",
+ "pack-agent-voices",
  "pack-model-routing",
  "postcard",
  "proofs-host",
