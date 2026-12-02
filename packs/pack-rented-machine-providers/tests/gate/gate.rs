@@ -102,7 +102,7 @@ fn the_outcome_of_a_create_is_told_to_the_offerer_and_only_then_is_absence_proof
     assert!(!heard[0].sent && !heard[0].word.is_empty(), "told not sent, with the core's word: {heard:?}");
     assert_eq!(rows_of_a_box(&mut vault), 0, "no row of this pack remains once told");
     let down_told = RentDown { key: a_key("attempt 3"), account: Vault::account(), resource: None, up_told: Some(false) };
-    assert_eq!(vault.owner::<_, RentState>(CALL_DOWN, &down_told, home()), RentState::Gone { billed_ms: None });
+    assert_eq!(vault.owner::<_, RentState>(CALL_DOWN, &down_told, home()), RentState::Gone { billed_ms: Some(0) }, "nothing was made: nothing billed");
     let look = RentLookUp { key: a_key("attempt 3"), account: Vault::account(), up_told: Some(false) };
     assert_eq!(vault.owner::<_, RentState>(CALL_LOOK_UP, &look, home()), RentState::NotThere);
     vault.ticks(3);
@@ -134,12 +134,14 @@ fn a_box_whose_delete_is_not_done_is_asked_and_not_gone() {
     {
         let mut far = vault.far.lock().unwrap();
         far.instances.clear();
-        far.operations.insert(id.clone(), serde_json::json!({ "kind": "compute#operation", "clientOperationId": id, "operationType": "delete", "status": "RUNNING" }));
+        far.operations.insert(id.clone(), serde_json::json!({ "kind": "compute#operation", "clientOperationId": id, "operationType": "delete", "status": "RUNNING", "insertTime": "1970-01-01T00:30:00.000+00:00" }));
     }
     assert_eq!(look_up(&mut vault, "attempt 1"), RentState::Asked, "a 404 while our delete runs is not gone");
     assert_eq!(down(&mut vault, "attempt 1"), RentState::Asked, "nor for a Down asked again");
     vault.far.lock().unwrap().operations.get_mut(&id).unwrap()["status"] = serde_json::json!("DONE");
-    assert_eq!(look_up(&mut vault, "attempt 1"), RentState::Gone { billed_ms: None }, "gone once GCE says the delete is done");
+    assert_eq!(look_up(&mut vault, "attempt 1"), RentState::CannotTell, "done, but GCE gives no end of the delete: the billed time cannot be told");
+    vault.far.lock().unwrap().operations.get_mut(&id).unwrap()["endTime"] = serde_json::json!("1970-01-01T01:00:00.000+00:00");
+    assert_eq!(look_up(&mut vault, "attempt 1"), RentState::Gone { billed_ms: Some(HOUR_MS) }, "gone once GCE says the delete is done, billed from the create's taking to the delete's end");
     assert_eq!(vault.far.lock().unwrap().deletes, 0, "no delete was sent again");
 }
 
@@ -158,6 +160,10 @@ fn a_box_that_stands_under_the_key_is_found_and_no_second_is_made() {
     vault.ticks(3);
     assert_eq!(up(&mut vault, "attempt 1"), RentState::Up { resource: format!("{ZONE}/{name}"), rate: 3, machine: None });
     assert_eq!(look_up(&mut vault, "attempt 1"), RentState::Up { resource: format!("{ZONE}/{name}"), rate: 3, machine: None });
+    // The lead's ruling of 3 Dec (line 3): the rate it was rented at, never today's row: the Owner takes the row away.
+    let unset = vault.set(None, keys::CLASSES, core_pack_api::decls::setting::Value::Map(Default::default()));
+    assert!(!matches!(unset, CallAnswer::Refused { .. }), "{unset:?}");
+    assert_eq!(look_up(&mut vault, "attempt 1"), RentState::Up { resource: format!("{ZONE}/{name}"), rate: 3, machine: None }, "the box's own rate, not 0");
     let far = vault.far.lock().unwrap();
     assert_eq!((far.instances.len(), far.inserts.len()), (1, 0), "one box for the key and no create");
 }
@@ -169,10 +175,12 @@ fn down_is_confirmed_by_the_provider_and_no_row_of_this_pack_remains() {
     assert_eq!(rows_of_a_box(&mut vault), 0, "the pack keeps no row of a box");
     assert_eq!(down(&mut vault, "attempt 1"), RentState::Asked, "the delete is journalled");
     assert_eq!(vault.far.lock().unwrap().deletes, 0, "nothing leaves before the act's commit and a tick");
+    vault.far.lock().unwrap().clock_s += 3600;
     vault.ticks(3);
     assert_eq!(vault.far.lock().unwrap().deletes, 1, "one delete left");
-    assert_eq!(look_up(&mut vault, "attempt 1"), RentState::Gone { billed_ms: None }, "gone once GCE answers the box is not there");
-    assert_eq!(down(&mut vault, "attempt 1"), RentState::Gone { billed_ms: None });
+    // The lead's ruling of 3 Dec (line 3): the billed time from GCE's own operation times, never a silent None.
+    assert_eq!(look_up(&mut vault, "attempt 1"), RentState::Gone { billed_ms: Some(HOUR_MS) }, "gone once GCE answers the box is not there");
+    assert_eq!(down(&mut vault, "attempt 1"), RentState::Gone { billed_ms: Some(HOUR_MS) });
     assert_eq!(vault.far.lock().unwrap().deletes, 1, "no delete sent again once GCE says it is gone");
     assert_eq!(rows_of_a_box(&mut vault), 0, "no row of this pack remains for the box");
 }

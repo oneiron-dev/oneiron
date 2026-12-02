@@ -25,7 +25,8 @@ pub struct ClassRow {
     pub startup_ms: u64,
     pub teardown_ms: u64,
     pub rounding_ms: u64,
-    /// Per second, the disk a stop keeps (CHOICE[GQ-4]); 0 when the row names none.
+    /// Per second, the disk a stop keeps (CHOICE[GQ-4]). Every create stops and keeps its disk, so a row that names
+    /// none is not offered: its quote would be silent on a cost that bills.
     pub disk_rate: u64,
     /// What the machine type holds, read against an order's request.
     pub threads: u32,
@@ -75,7 +76,7 @@ fn row(class: &str, region: &str, fields: &BTreeMap<String, Value>) -> Option<Cl
         reason: text("reason")?,
     };
     let zone_in_region = row.zone.strip_prefix(region).is_some_and(|rest| rest.starts_with('-'));
-    let kept = plain_name(class) && plain_name(region) && row.rate > 0 && !row.reason.trim().is_empty() && super::wire::plain_segment(class) && super::wire::plain_segment(&row.zone) && zone_in_region;
+    let kept = plain_name(class) && plain_name(region) && row.rate > 0 && row.disk_rate > 0 && !row.reason.trim().is_empty() && super::wire::plain_segment(class) && super::wire::plain_segment(&row.zone) && zone_in_region;
     kept.then_some(row)
 }
 
@@ -102,12 +103,15 @@ pub fn meets(row: &ClassRow, request: &Request) -> bool {
     row.threads >= request.threads && row.memory_mib >= request.memory_mib && kinds_fit && wanted <= u64::from(row.devices)
 }
 
-/// The row a quote is made from: the class and region asked for; with either empty, the cheapest row that meets
-/// the request among those matching the half that was given (ties: the first in the map's order).
+/// The row a quote is made from: among the rows of the class and region asked for (either empty: any) that meet the
+/// request, the cheapest (ties: the first in the map's order).
 pub fn pick<'a>(rows: &'a [ClassRow], class: &str, region: &str, request: &Request) -> Option<&'a ClassRow> {
     let fits = |row: &&ClassRow| (class.is_empty() || row.class == class) && (region.is_empty() || row.region == region);
-    if !class.is_empty() && !region.is_empty() {
-        return rows.iter().find(fits);
-    }
     rows.iter().filter(fits).filter(|row| meets(row, request)).min_by_key(|row| row.rate)
+}
+
+/// GCE's machine families whose machine types carry their GPUs (A2, A3, A4, G2): a create names no accelerator for
+/// them; any other names the row's devices (GCE's public reference, "GPU machine types").
+pub fn bundles_gpus(class: &str) -> bool {
+    ["a2-", "a3-", "a4-", "g2-"].iter().any(|family| class.starts_with(family))
 }

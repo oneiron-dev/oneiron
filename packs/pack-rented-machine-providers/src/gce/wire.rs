@@ -37,6 +37,8 @@ use serde_json::{Value, json};
 pub const PAIRING_LINK_KEY: &str = "oneiron-pairing-link";
 /// The label every box of the vault carries: the account's tag (see [`account_tag`]).
 pub const VAULT_LABEL: &str = "oneiron-vault";
+/// The label of the rate per second a box was rented at (the handed terms): what a look-up answers as its rate.
+pub const RATE_LABEL: &str = "oneiron-rate";
 /// The label of the key a box was made for (see [`key_label`]).
 pub const KEY_LABEL: &str = "oneiron-key";
 const TAG_HEX: usize = 40;
@@ -122,6 +124,12 @@ pub struct BoxAsk<'a> {
     pub spot: bool,
     pub ends_at: &'a str,
     pub labels: &'a Labels,
+    /// The rate of the handed terms, kept on the box as its label `oneiron-rate`.
+    pub rate: u64,
+    /// The accelerators GCE attaches (`guestAccelerators`): the row's device kind and count, for a machine type that
+    /// does not carry its own; none when `devices` is 0.
+    pub device_kind: &'a str,
+    pub devices: u32,
     pub link: &'a str,
     pub request_id: &'a str,
 }
@@ -131,15 +139,22 @@ pub struct BoxAsk<'a> {
 /// get of the box by its name.
 pub fn insert(ask: &BoxAsk) -> RequestFrame {
     let model = if ask.spot { "SPOT" } else { "STANDARD" };
-    let body = json!({
+    let accelerators: Vec<Value> = match ask.devices {
+        0 => Vec::new(),
+        count => vec![json!({ "acceleratorType": format!("zones/{}/acceleratorTypes/{}", ask.zone, ask.device_kind), "acceleratorCount": count })],
+    };
+    let mut body = json!({
         "name": ask.name,
         "machineType": format!("zones/{}/machineTypes/{}", ask.zone, ask.machine_type),
-        "labels": { VAULT_LABEL: ask.labels.tag, KEY_LABEL: ask.labels.key },
+        "labels": { VAULT_LABEL: ask.labels.tag, KEY_LABEL: ask.labels.key, RATE_LABEL: ask.rate.to_string() },
         "disks": [{ "boot": true, "autoDelete": true, "initializeParams": { "sourceImage": ask.image } }],
         "networkInterfaces": [{ "network": "global/networks/default", "accessConfigs": [{ "type": "ONE_TO_ONE_NAT", "name": "External NAT" }] }],
         "metadata": { "items": [{ "key": PAIRING_LINK_KEY, "value": ask.link }] },
         "scheduling": { "provisioningModel": model, "instanceTerminationAction": "STOP", "terminationTime": ask.ends_at, "onHostMaintenance": "TERMINATE", "automaticRestart": false },
     });
+    if !accelerators.is_empty() {
+        body["guestAccelerators"] = Value::Array(accelerators);
+    }
     RequestFrame {
         host: HOST.into(),
         method: "POST".into(),
@@ -165,12 +180,23 @@ pub fn delete(project: &str, zone: &str, name: &str, request_id: &str) -> Reques
     }
 }
 
+/// Where a box stands by GCE's status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// PROVISIONING, STAGING or REPAIRING: on its way up, not up.
+    Starting,
+    /// RUNNING.
+    Running,
+    /// Stopping, stopped, suspended or terminated.
+    Ended,
+}
+
 /// What GCE says of a box.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Seen {
-    /// It holds the box, with our two labels: its zone, its class (machine type), and whether it runs (or is on its
-    /// way to) or has ended.
-    Box { zone: String, class: String, running: bool },
+    /// It holds the box, with our two labels: its zone, its class (machine type), its status, and the rate it was
+    /// rented at (its label `oneiron-rate`; `None` when the label does not read).
+    Box { zone: String, class: String, status: Status, rate: Option<u64> },
     /// A box of that name stands without our labels: not ours, never adopted, never deleted.
     NotOurs,
     /// It answers that no box of that name is there (404 to a get; a full listing without it).
@@ -194,10 +220,15 @@ fn seen_instance(instance: &Value, labels: &Labels) -> Seen {
     if label(VAULT_LABEL) != Some(labels.tag.as_str()) || label(KEY_LABEL) != Some(labels.key.as_str()) {
         return Seen::NotOurs;
     }
-    let status = instance.get("status").and_then(Value::as_str);
+    let status = match instance.get("status").and_then(Value::as_str) {
+        Some("PROVISIONING" | "STAGING" | "REPAIRING") => Some(Status::Starting),
+        Some("RUNNING") => Some(Status::Running),
+        Some("STOPPING" | "STOPPED" | "SUSPENDING" | "SUSPENDED" | "TERMINATED") => Some(Status::Ended),
+        _ => None,
+    };
+    let rate = label(RATE_LABEL).and_then(|rate| rate.parse::<u64>().ok());
     match (last_segment(instance, "zone"), status) {
-        // GCE's statuses: on the way up or up, and REPAIRING; every other one has stopped or is stopping.
-        (Some(zone), Some(status)) => Seen::Box { zone, class: last_segment(instance, "machineType").unwrap_or_default(), running: matches!(status, "PROVISIONING" | "STAGING" | "RUNNING" | "REPAIRING") },
+        (Some(zone), Some(status)) => Seen::Box { zone, class: last_segment(instance, "machineType").unwrap_or_default(), status, rate },
         _ => Seen::CannotTell,
     }
 }
@@ -240,8 +271,9 @@ pub enum Operation {
     None,
     /// PENDING or RUNNING: not done; the box's absence or presence proves nothing yet.
     NotDone,
-    /// DONE with no error.
-    Done,
+    /// DONE with no error: when GCE took the request (`insertTime`) and when it ended (`endTime`), in ms since the
+    /// epoch, where it gives them.
+    Done { inserted_ms: Option<u64>, ended_ms: Option<u64> },
     /// DONE with an error, read as this pack's word: nothing was made or deleted.
     Failed(Name),
     /// The answer does not say (not 200, a body that does not read, a listing with a zone it could not reach or a
@@ -254,13 +286,19 @@ fn error_code(operation: &Value, code: &str) -> bool {
     operation.pointer("/error/errors").and_then(Value::as_array).is_some_and(|errors| errors.iter().any(|error| error.get("code").and_then(Value::as_str) == Some(code)))
 }
 
+/// An RFC 3339 time of an operation, in ms since the epoch.
+fn time_ms(operation: &Value, field: &str) -> Option<u64> {
+    let time = chrono::DateTime::parse_from_rfc3339(operation.get(field)?.as_str()?).ok()?;
+    u64::try_from(time.timestamp_millis()).ok()
+}
+
 /// One Operation's JSON.
 pub fn read_operation(operation: &Value) -> Operation {
     match operation.get("status").and_then(Value::as_str) {
         Some("PENDING" | "RUNNING") => Operation::NotDone,
         Some("DONE") if error_code(operation, "QUOTA_EXCEEDED") => Operation::Failed(words::QUOTA),
         Some("DONE") if operation.get("error").is_some() => Operation::Failed(words::PROVIDER_REFUSED),
-        Some("DONE") => Operation::Done,
+        Some("DONE") => Operation::Done { inserted_ms: time_ms(operation, "insertTime"), ended_ms: time_ms(operation, "endTime") },
         _ => Operation::CannotTell,
     }
 }

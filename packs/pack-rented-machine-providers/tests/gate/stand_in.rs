@@ -53,12 +53,14 @@ pub struct Gce {
     pub quota_left: Option<u32>,
     /// Every operation, keyed by its request's `requestId` (its `clientOperationId`).
     pub operations: BTreeMap<String, Value>,
+    /// GCE's clock, in seconds since the epoch: an operation's `insertTime` and `endTime` (Operation, GCE's reference).
+    pub clock_s: i64,
     issued: u32,
 }
 
 /// The labels a box of `key` carries under the account connected at home.
 pub fn our_labels(key: &Id) -> Value {
-    json!({ wire::VAULT_LABEL: wire::account_tag(&home().world, &Vault::account()), wire::KEY_LABEL: wire::key_label(key) })
+    json!({ wire::VAULT_LABEL: wire::account_tag(&home().world, &Vault::account()), wire::KEY_LABEL: wire::key_label(key), wire::RATE_LABEL: "3" })
 }
 
 impl Gce {
@@ -72,8 +74,9 @@ impl Gce {
     pub fn holds_ours(&mut self, key: &Id) {
         self.holds(&wire::box_name(key), our_labels(key));
         let id = wire::request_id(&[b"insert", key.as_bytes()]);
-        let mut op = operation("insert", ZONE, &wire::box_name(key), &id);
+        let mut op = operation("insert", ZONE, &wire::box_name(key), &id, self.clock_s);
         op["status"] = json!("DONE");
+        op["endTime"] = json!(rfc3339(self.clock_s));
         self.operations.insert(id, op);
     }
 
@@ -89,14 +92,19 @@ fn error(code: u16, reason: &str, message: &str) -> Answer {
     Answer::new(code, json!({ "error": { "code": code, "message": message, "errors": [{ "message": message, "domain": "global", "reason": reason }] } }).to_string())
 }
 
-fn operation(kind: &str, zone: &str, name: &str, request_id: &str) -> Value {
-    json!({ "kind": "compute#operation", "id": "1234567890", "name": format!("operation-{kind}-{name}"), "clientOperationId": request_id, "zone": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/{zone}"), "operationType": kind, "targetLink": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/{zone}/instances/{name}"), "status": "RUNNING", "progress": 0 })
+fn rfc3339(seconds: i64) -> String {
+    chrono::DateTime::from_timestamp(seconds, 0).expect("a time").to_rfc3339_opts(chrono::SecondsFormat::Millis, false)
+}
+
+fn operation(kind: &str, zone: &str, name: &str, request_id: &str, at: i64) -> Value {
+    json!({ "kind": "compute#operation", "insertTime": rfc3339(at), "startTime": rfc3339(at), "id": "1234567890", "name": format!("operation-{kind}-{name}"), "clientOperationId": request_id, "zone": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/{zone}"), "operationType": kind, "targetLink": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/{zone}/instances/{name}"), "status": "RUNNING", "progress": 0 })
 }
 
 /// The operation is answered RUNNING and listed DONE afterwards (the stand-in applies it at once).
 fn answer_and_list(far: &mut Gce, op: Value) -> Answer {
     let mut done = op.clone();
     done["status"] = json!("DONE");
+    done["endTime"] = json!(rfc3339(far.clock_s));
     if let Some(id) = op["clientOperationId"].as_str() {
         far.operations.insert(id.to_string(), done);
     }
@@ -163,7 +171,8 @@ pub fn routes(far: &Arc<Mutex<Gce>>) -> Vec<Route> {
             far.quota_left = far.quota_left.map(|n| n - 1);
             let instance = json!({ "kind": "compute#instance", "id": "987654321", "name": name, "zone": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/{zone}"), "machineType": body["machineType"], "status": "RUNNING", "labels": body["labels"], "scheduling": body["scheduling"] });
             far.instances.insert(name.clone(), instance);
-            answer_and_list(far, operation("insert", &zone, &name, &id))
+            let at = far.clock_s;
+            answer_and_list(far, operation("insert", &zone, &name, &id, at))
         })),
         Route::new("GET", "/compute/v1/projects/*", guarded(far, |far, seen| {
             if seen.path.contains("/aggregated/operations") {
@@ -193,7 +202,10 @@ pub fn routes(far: &Arc<Mutex<Gce>>) -> Vec<Route> {
             far.deletes += 1;
             let id = query(seen, "requestId").unwrap_or_default();
             match far.instances.remove(&name) {
-                Some(_) => answer_and_list(far, operation("delete", &zone, &name, &id)),
+                Some(_) => {
+                    let at = far.clock_s;
+                    answer_and_list(far, operation("delete", &zone, &name, &id, at))
+                }
                 None => error(404, "notFound", &format!("The resource 'projects/{PROJECT}/zones/{zone}/instances/{name}' was not found")),
             }
         })),
@@ -262,6 +274,7 @@ impl Vault {
         use core_pack_api::decls::setting::Value as V;
         let fields: BTreeMap<String, V> = [
             ("rate", V::Int(3)),
+            ("disk_rate", V::Int(1)),
             ("zone", V::Text(ZONE.into())),
             ("spot", V::Bool(true)),
             ("ends", V::Bool(ends)),

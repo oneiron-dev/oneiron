@@ -35,7 +35,7 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
 }
 
 use crate::gce::classes::{self as class_rows, ClassRow};
-use crate::gce::wire::{self, Labels, Operation, Seen};
+use crate::gce::wire::{self, Labels, Operation, Seen, Status};
 use crate::rent_port::Request;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::Value;
@@ -45,8 +45,13 @@ use proptest::prelude::*;
 use std::collections::BTreeMap;
 
 fn classes_value(class: &str, region: &str, rate: i64, reason: &str, zone: &str) -> Value {
+    classes_value_with_disk(class, region, rate, reason, zone, 1)
+}
+
+fn classes_value_with_disk(class: &str, region: &str, rate: i64, reason: &str, zone: &str, disk_rate: i64) -> Value {
     let fields = BTreeMap::from([
         ("rate".to_string(), Value::Int(rate)),
+        ("disk_rate".to_string(), Value::Int(disk_rate)),
         ("zone".to_string(), Value::Text(zone.into())),
         ("reason".to_string(), Value::Text(reason.into())),
         ("threads".to_string(), Value::Int(8)),
@@ -73,6 +78,14 @@ proptest! {
         prop_assert_eq!(offered.len(), usize::from(lawful));
     }
 
+    /// The lead's ruling of 3 Dec (line 5): every create stops and keeps a disk that bills, so a row with no disk
+    /// rate is not offered.
+    #[test]
+    fn a_row_with_no_disk_rate_is_not_offered(disk_rate in -2i64..3) {
+        let offered = class_rows::rows(Some(&classes_value_with_disk("g2-standard-8", "us-central1", 3, "list", "us-central1-a", disk_rate)));
+        prop_assert_eq!(offered.len(), usize::from(disk_rate > 0));
+    }
+
     /// A box's name stands as GCE takes names (a letter first, lower-case letters, digits and hyphens, at most 63),
     /// and two keys name two boxes.
     #[test]
@@ -95,12 +108,13 @@ proptest! {
 
 #[test]
 fn a_quote_picks_the_row_asked_for_or_the_cheapest_that_meets_the_request() {
-    let row = |class: &str, rate: u64, devices: u32| ClassRow { class: class.into(), region: "us-central1".into(), rate, zone: "us-central1-a".into(), spot: true, ends: true, startup_ms: 0, teardown_ms: 0, rounding_ms: 0, disk_rate: 0, threads: 8, memory_mib: 1024, device_kind: "gpu.l4".into(), devices, reason: "list".into() };
+    let row = |class: &str, rate: u64, devices: u32| ClassRow { class: class.into(), region: "us-central1".into(), rate, zone: "us-central1-a".into(), spot: true, ends: true, startup_ms: 0, teardown_ms: 0, rounding_ms: 0, disk_rate: 1, threads: 8, memory_mib: 1024, device_kind: "gpu.l4".into(), devices, reason: "list".into() };
     let rows = vec![row("g2-standard-8", 5, 1), row("g2-standard-24", 9, 2), row("n1-cheap", 1, 0)];
     let two_gpus = Request { devices: vec![crate::rent_port::DeviceClaim { kind: core_pack_api::base::register::Name::new("gpu.l4"), count: 2, memory_mib: 0, features: vec![], sharing: crate::rent_port::Sharing::Exclusive }], ..Request::default() };
     assert_eq!(class_rows::pick(&rows, "", "", &Request::default()).map(|r| r.class.as_str()), Some("n1-cheap"));
     assert_eq!(class_rows::pick(&rows, "", "us-central1", &two_gpus).map(|r| r.class.as_str()), Some("g2-standard-24"));
-    assert_eq!(class_rows::pick(&rows, "g2-standard-8", "us-central1", &two_gpus).map(|r| r.class.as_str()), Some("g2-standard-8"), "a named class and region is that row");
+    assert_eq!(class_rows::pick(&rows, "g2-standard-8", "us-central1", &Request::default()).map(|r| r.class.as_str()), Some("g2-standard-8"), "a named class and region is that row");
+    assert_eq!(class_rows::pick(&rows, "g2-standard-8", "us-central1", &two_gpus), None, "and only when it meets the request (earlier MED 16)");
     assert_eq!(class_rows::pick(&rows, "g2-standard-8", "europe-west4", &Request::default()), None);
 }
 
@@ -112,7 +126,9 @@ fn an_operation_is_read_as_gce_answers_it() {
     let id = "0000-id";
     assert_eq!(wire::read_operations(&list(r#"{"clientOperationId":"0000-id","status":"PENDING"}"#), id), Operation::NotDone);
     assert_eq!(wire::read_operations(&list(r#"{"clientOperationId":"0000-id","status":"RUNNING"}"#), id), Operation::NotDone);
-    assert_eq!(wire::read_operations(&list(r#"{"clientOperationId":"0000-id","status":"DONE"}"#), id), Operation::Done);
+    assert_eq!(wire::read_operations(&list(r#"{"clientOperationId":"0000-id","status":"DONE"}"#), id), Operation::Done { inserted_ms: None, ended_ms: None });
+    let timed = r#"{"clientOperationId":"0000-id","status":"DONE","insertTime":"2026-12-01T00:00:00.000-08:00","endTime":"2026-12-01T09:00:01.500+01:00"}"#;
+    assert_eq!(wire::read_operations(&list(timed), id), Operation::Done { inserted_ms: Some(1_796_112_000_000), ended_ms: Some(1_796_112_001_500) }, "GCE's own times, in RFC 3339 with offsets");
     assert_eq!(wire::read_operations(&list(r#"{"clientOperationId":"0000-id","status":"DONE","error":{"errors":[{"code":"QUOTA_EXCEEDED"}]}}"#), id), Operation::Failed(words::QUOTA));
     assert_eq!(wire::read_operations(&list(r#"{"clientOperationId":"0000-id","status":"DONE","error":{"errors":[{"code":"ZONE_RESOURCE_POOL_EXHAUSTED"}]}}"#), id), Operation::Failed(words::PROVIDER_REFUSED));
     assert_eq!(wire::read_operations(&list(r#"{"clientOperationId":"0000-other","status":"DONE"}"#), id), Operation::None, "a whole listing without it");
@@ -131,7 +147,12 @@ fn a_listing_proves_not_there_only_when_it_is_whole() {
     assert_eq!(wire::read_find(&far(200, r#"{"items":{},"unreachables":["zones/us-east1-b"]}"#), name, &labels), Seen::CannotTell);
     assert_eq!(wire::read_find(&far(200, r#"{"items":{},"nextPageToken":"t"}"#), name, &labels), Seen::CannotTell);
     let found = r#"{"items":{"zones/us-central1-a":{"instances":[{"name":"oneiron-abc","zone":"https://example.invalid/zones/us-central1-a","machineType":"https://example.invalid/zones/us-central1-a/machineTypes/g2-standard-8","status":"TERMINATED","labels":{"oneiron-vault":"t1","oneiron-key":"k1"}}]}}}"#;
-    assert_eq!(wire::read_find(&far(200, found), name, &labels), Seen::Box { zone: "us-central1-a".into(), class: "g2-standard-8".into(), running: false });
+    assert_eq!(wire::read_find(&far(200, found), name, &labels), Seen::Box { zone: "us-central1-a".into(), class: "g2-standard-8".into(), status: Status::Ended, rate: None });
+    // The earlier MED 16: on its way up is not up; the rate is the box's own label.
+    for (status, seen) in [("PROVISIONING", Status::Starting), ("STAGING", Status::Starting), ("REPAIRING", Status::Starting), ("RUNNING", Status::Running), ("SUSPENDED", Status::Ended)] {
+        let found = found.replace("TERMINATED", status).replace(r#""oneiron-key":"k1""#, r#""oneiron-key":"k1","oneiron-rate":"7""#);
+        assert_eq!(wire::read_find(&far(200, &found), name, &labels), Seen::Box { zone: "us-central1-a".into(), class: "g2-standard-8".into(), status: seen, rate: Some(7) });
+    }
     assert_eq!(wire::read_find(&far(200, &found.replace(r#""k1""#, r#""k2""#)), name, &labels), Seen::NotOurs, "another key's label");
     assert_eq!(wire::read_find(&far(200, &found.replace(r#","labels":{"oneiron-vault":"t1","oneiron-key":"k1"}"#, "")), name, &labels), Seen::NotOurs, "no labels");
     assert_eq!(wire::read_find(&far(200, "{}"), name, &labels), Seen::CannotTell, "a 200 with no listing proves nothing");
@@ -233,4 +254,18 @@ fn the_look_up_of_a_create_and_of_a_delete_reads_the_box_by_its_name() {
     assert!(matches!(body.read_look_up(&delete, &far(404, "")), LookUpVerdict::Taken(_)));
     assert_eq!(body.read_look_up(&delete, &far(200, "{}")), LookUpVerdict::NotThere);
     assert_eq!(body.read_look_up(&delete, &far(500, "")), LookUpVerdict::CannotTell);
+}
+
+/// The earlier MED 15 and the lead's ruling of 3 Dec (line 3): the create names the row's accelerators for a machine
+/// type that carries none of its own (GCE's reference, `guestAccelerators`), and keeps the handed rate on the box.
+#[test]
+fn the_create_names_its_accelerators_and_keeps_the_rate_it_was_rented_at() {
+    let labels = Labels { tag: "t1".into(), key: "k1".into() };
+    let ask = |machine_type: &'static str, devices: u32| wire::BoxAsk { project: "example-project-1", zone: "us-central1-a", name: "oneiron-abc", machine_type, image: "img", spot: false, ends_at: "2026-12-01T00:00:00Z", labels: &labels, rate: 7, device_kind: "nvidia-tesla-t4", devices, link: "l", request_id: "r" };
+    let body = |ask: wire::BoxAsk| serde_json::from_slice::<serde_json::Value>(&wire::insert(&ask).body).expect("JSON");
+    let n1 = body(ask("n1-standard-8", if class_rows::bundles_gpus("n1-standard-8") { 0 } else { 2 }));
+    assert_eq!(n1["guestAccelerators"], serde_json::json!([{ "acceleratorType": "zones/us-central1-a/acceleratorTypes/nvidia-tesla-t4", "acceleratorCount": 2 }]));
+    assert_eq!(n1["labels"][wire::RATE_LABEL], "7");
+    let g2 = body(ask("g2-standard-8", if class_rows::bundles_gpus("g2-standard-8") { 0 } else { 1 }));
+    assert!(g2.get("guestAccelerators").is_none(), "a G2 machine type carries its GPU");
 }

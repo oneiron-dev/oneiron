@@ -9,7 +9,7 @@
 use super::classes::{self, ClassRow};
 use super::declaration::declaration;
 use super::forms::{AccountRow, AccountSeen, ConnectArgs, CreateRow};
-use super::wire::{self, Labels, Operation, Seen};
+use super::wire::{self, Labels, Operation, Seen, Status};
 use super::{PACK, keys, kinds, ports, purposes, verbs, words};
 use crate::rent_port::{self as rent, BOX_HAS_NO_END, RentDown, RentLookUp, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold};
 use core_pack_api::base::fingerprint::Id;
@@ -122,20 +122,18 @@ fn class_rows(cx: &ActContext) -> Vec<ClassRow> {
     classes::rows(cx.settings.get(&keys::CLASSES))
 }
 
-/// The rate of a box of `class` at `zone`, from the classes rows; 0 when no row offers it any more.
-fn rate_of(cx: &ActContext, class: &str, zone: &str) -> u64 {
-    class_rows(cx).iter().find(|row| row.class == class && row.zone == zone).map_or(0, |row| row.rate)
-}
-
 /// A box of the key's name that does not carry our labels: reported, never adopted, never deleted.
 const UNKNOWN_BOX: RentState = RentState::Refused { word: words::UNKNOWN_BOX };
 
-/// What a box of ours that GCE holds says.
-fn state_of_box(cx: &ActContext, name: &str, zone: &str, class: &str, running: bool) -> RentState {
-    match running {
-        true => RentState::Up { resource: format!("{zone}/{name}"), rate: rate_of(cx, class, zone), machine: None },
+/// What a box of ours that GCE holds says. Up answers the rate it was RENTED at (its label, written from the handed
+/// terms), never today's row: a box whose label does not read cannot tell.
+fn state_of_box(name: &str, zone: &str, status: Status, rate: Option<u64>) -> RentState {
+    match (status, rate) {
+        (Status::Running, Some(rate)) => RentState::Up { resource: format!("{zone}/{name}"), rate, machine: None },
+        (Status::Running, None) => RentState::CannotTell,
+        (Status::Starting, _) => RentState::Asked,
         // Stopped, and nobody asked for its delete: GCE took it away (a spot box, or the end GCE enforces).
-        false => RentState::TakenAway,
+        (Status::Ended, _) => RentState::TakenAway,
     }
 }
 
@@ -144,7 +142,8 @@ fn quote(cx: &ActContext, view: &dyn View, ask: RentQuoteAsk) -> Result<Answer, 
     account(cx, view, ask.account)?;
     let rows = class_rows(cx);
     let row = classes::pick(&rows, &ask.class, &ask.region, &ask.request).ok_or_else(|| Refusal::new(words::NO_SUCH_CLASS, format!("no row of {} offers that class at that region", keys::CLASSES)))?;
-    let kept_disk_rate = Some(row.disk_rate).filter(|rate| *rate > 0);
+    // Every row offered names its disk's rate (classes.rs): the quote says what the kept disk bills.
+    let kept_disk_rate = Some(row.disk_rate);
     let terms = RentTerms { class: row.class.clone(), region: row.zone.clone(), rate: row.rate, startup_ms: row.startup_ms, teardown_ms: row.teardown_ms, rounding_ms: row.rounding_ms, provider_ends_box: row.ends, quoted_at: cx.at, kept_disk_rate };
     answer(&terms, Batch::new())
 }
@@ -172,7 +171,8 @@ fn up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentUp) -> Re
     let mut batch = Batch::new();
     // Find before create, by the name AND our labels: a box of the key may stand from an earlier act.
     let state = match seen_at_gce(core, &gce, &name, Some(&class.zone))? {
-        Seen::Box { zone, running: true, .. } => RentState::Up { resource: format!("{zone}/{name}"), rate: terms.rate, machine: None },
+        Seen::Box { zone, status: Status::Running, .. } => RentState::Up { resource: format!("{zone}/{name}"), rate: terms.rate, machine: None },
+        Seen::Box { status: Status::Starting, .. } => RentState::Asked,
         Seen::Box { .. } => RentState::TakenAway,
         Seen::NotOurs => UNKNOWN_BOX,
         Seen::CannotTell => RentState::CannotTell,
@@ -180,10 +180,10 @@ fn up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentUp) -> Re
         Seen::NotThere => match operation(core, &gce, &insert_id(&ask.key))? {
             Operation::NotDone => RentState::Asked,
             Operation::Failed(word) => RentState::Refused { word },
-            Operation::Done => RentState::TakenAway,
+            Operation::Done { .. } => RentState::TakenAway,
             Operation::CannotTell => RentState::CannotTell,
             Operation::None => {
-                let ask_gce = wire::BoxAsk { project: &gce.row.project, zone: &class.zone, name: &name, machine_type: &class.class, image: &image, spot: class.spot, ends_at: &ends_at, labels: &gce.labels, link: &link, request_id: &insert_id(&ask.key) };
+                let ask_gce = wire::BoxAsk { project: &gce.row.project, zone: &class.zone, name: &name, machine_type: &class.class, image: &image, spot: class.spot, ends_at: &ends_at, labels: &gce.labels, rate: terms.rate, device_kind: &class.device_kind, devices: if classes::bundles_gpus(&class.class) { 0 } else { class.devices }, link: &link, request_id: &insert_id(&ask.key) };
                 // NOT PASSED G103/MW-1: the create is a paid effect journalled with this act; it leaves under a hold.
                 let sent = core.call_port(&PortCall::new(ports::COMPUTE, ports::INSERT), &gce.login(wire::insert(&ask_gce)).encode(), None).journalled()?;
                 // The box's key under the create's request: the outcome entry tells gpu-jobs by it.
@@ -208,15 +208,23 @@ fn create_id(act: &Id, number: u32) -> Id {
 /// offerer's word that the core told the create was not sent; else `unproven`.
 fn absent(core: &dyn CoreCalls, gce: &Gce, key: &Id, up_told: Option<bool>, unproven: RentState) -> Result<RentState, Refusal> {
     Ok(match operation(core, gce, &delete_id(key))? {
-        // Our delete done and no box: proof of gone, whatever GCE still remembers of the create.
-        Operation::Done => RentState::Gone { billed_ms: None },
+        // Our delete done and no box: proof of gone. The billed time: from GCE's taking of the create (its
+        // operation's `insertTime`) to the end of our delete (its `endTime`); where GCE no longer gives either,
+        // nobody can tell, and nothing reads as owed nothing.
+        Operation::Done { ended_ms, .. } => match operation(core, gce, &insert_id(key))? {
+            Operation::Done { inserted_ms: Some(from), .. } => match ended_ms {
+                Some(to) => RentState::Gone { billed_ms: Some(to.saturating_sub(from)) },
+                None => RentState::CannotTell,
+            },
+            _ => RentState::CannotTell,
+        },
         Operation::NotDone => RentState::Asked,
         Operation::CannotTell => RentState::CannotTell,
         Operation::None | Operation::Failed(_) => match operation(core, gce, &insert_id(key))? {
             Operation::NotDone => RentState::Asked,
             Operation::Failed(word) => RentState::Refused { word },
             Operation::CannotTell => RentState::CannotTell,
-            Operation::Done => RentState::TakenAway,
+            Operation::Done { .. } => RentState::TakenAway,
             Operation::None if up_told == Some(false) => RentState::NotThere,
             Operation::None => unproven,
         },
@@ -227,12 +235,12 @@ fn look_up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentLook
     let gce = Gce::of(cx, view, ask.account, &ask.key)?;
     let name = wire::box_name(&ask.key);
     let state = match seen_at_gce(core, &gce, &name, None)? {
-        Seen::Box { zone, class, running: false } => match operation(core, &gce, &delete_id(&ask.key))? {
+        Seen::Box { zone, status: Status::Ended, rate, .. } => match operation(core, &gce, &delete_id(&ask.key))? {
             // Stopped while our delete is out: on its way to gone.
             Operation::NotDone => RentState::Asked,
-            _ => state_of_box(cx, &name, &zone, &class, false),
+            _ => state_of_box(&name, &zone, Status::Ended, rate),
         },
-        Seen::Box { zone, class, running } => state_of_box(cx, &name, &zone, &class, running),
+        Seen::Box { zone, status, rate, .. } => state_of_box(&name, &zone, status, rate),
         Seen::NotOurs => UNKNOWN_BOX,
         Seen::CannotTell => RentState::CannotTell,
         Seen::NotThere => absent(core, &gce, &ask.key, ask.up_told, RentState::CannotTell)?,
@@ -252,9 +260,10 @@ fn down(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentDown) -
         // No box: gone only on proof (a 404 is none while a create or delete of ours may still be out, and in an
         // account the box was not made in nothing is found).
         Seen::NotThere => match absent(core, &gce, &ask.key, ask.up_told, RentState::Asked)? {
-            RentState::Asked => RentState::Asked,
-            RentState::CannotTell => RentState::CannotTell,
-            _ => RentState::Gone { billed_ms: None },
+            // Nothing was made: the create was told not sent, or GCE's operation of it failed.
+            RentState::NotThere | RentState::Refused { .. } => RentState::Gone { billed_ms: Some(0) },
+            // Gone with its billed time, asked, cannot tell, or taken away by GCE (its billed time unknown): as told.
+            other => other,
         },
         Seen::Box { zone, .. } => match operation(core, &gce, &delete_id(&ask.key))? {
             Operation::NotDone => RentState::Asked,
