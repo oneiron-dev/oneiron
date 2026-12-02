@@ -1,7 +1,7 @@
 # pack-self-heal (`heal`): notes of the first build
 
-- SMALL CODE: 1,400 lines of Rust for the spine (declaration, forms, the forms of `tasks` spelt again, the body), tests
-  apart (432); with the six pure modules ported before it (1,627 code) the crate holds about 3,030 lines of code for
+- SMALL CODE: 1,409 lines of Rust for the spine (declaration, forms, the forms of `tasks` spelt again, the body), tests
+  apart (454); with the six pure modules ported before it (1,627 code) the crate holds about 3,040 lines of code for
   the old self-heal's 18,253 (14,218 after the dropped and the other packs' files; about 3,900 of them tests).
 - GOOD FOR CI: see `HAND-IN.md` of the run for the seconds of `tools/crate_seconds.sh pack-self-heal` on the builders'
   machine; the tests under `tests/` are ONE binary (`tests/heal`).
@@ -27,7 +27,7 @@ does not see (`owed::a_reader_in_another_place_or_without_the_power_does_not_see
 reaches everything with the body switched off (`owed::the_owners_erase_of_an_issue_leaves_no_word_of_its_note_in_any_stored_row_with_the_packs_body_switched_off`,
 sentence 8's test, `owed::a_diagnostic_about_an_agent_goes_with_the_erase_of_that_agent_and_one_about_nobody_stands`).
 Also: `owed::the_moves_of_an_issue_a_diagnostic_and_a_case_keep_their_rules` (a case handed through the real
-`tasks.ask`), `forms_match` (one request and one answer of `tasks` byte for byte, mistake 15), and three properties in
+`tasks.ask`), `owed::the_same_finding_at_two_places_is_two_rows_and_a_close_at_one_leaves_the_other`, `forms_match` (one request and one answer of `tasks` byte for byte, mistake 15), and three properties in
 `src/tests.rs` (a heard key cut at the id's length; tier 2 or 3; an act and a proposal are two repairs).
 
 Rules the spine keeps, each proved through the host: a model's finding lands as proposed and that model does not
