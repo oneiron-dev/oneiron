@@ -339,13 +339,17 @@ fn speech_held_for_the_cut_hold_with_a_word_stops_the_player_and_the_agents_turn
     let (parts, word) = call.part(2_130, speaking("wait stop"));
     assert_eq!(parts, [PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_SPEAKER }]);
     assert_eq!(word, Some(receipt_words::CUT_BY_SPEAKER), "the receipt ends in the cut's word");
-    // Late parts of the retired reply change nothing, wherever they arrive (VOICE-I3).
-    assert_eq!(call.part(2_200, PartIn::Played { epoch: 1, samples: 1_000_000 }), (Vec::new(), None));
+    // The cut waited on nothing: the person's turn is written at once. What the person HEARD waits for the
+    // player's acknowledgement of the stop (FIX 4899), which names the samples it played.
+    assert_eq!(call.made(), [turn("what is the plan", TurnEnd::Complete)]);
+    assert_eq!(call.part(2_200, PartIn::Played { epoch: 1, samples: samples_of(FIRST) + 9 }), (Vec::new(), None));
+    assert_eq!(call.made()[1..], [turn(FIRST.trim(), TurnEnd::Incomplete)], "the agent's turn holds what was PLAYED, marked incomplete");
+    // Late parts of the retired reply change nothing, wherever they arrive (VOICE-I3): a second count, a drain,
+    // a failed player.
+    assert_eq!(call.part(2_250, PartIn::Played { epoch: 1, samples: 1_000_000 }), (Vec::new(), None));
     assert_eq!(call.part(2_300, PartIn::Drained { epoch: 1 }), (Vec::new(), None));
     assert_eq!(call.part(2_400, PartIn::OutputFailed { epoch: 1 }), (Vec::new(), None));
-    // The cut wrote both turns of the exchange at once, in order: the person's, then the agent's with what was
-    // PLAYED, marked incomplete. It waited on neither.
-    assert_eq!(call.made(), [turn("what is the plan", TurnEnd::Complete), turn(FIRST.trim(), TurnEnd::Incomplete)]);
+    assert_eq!(call.made().len(), 2, "each turn is written once");
     // The next reply's model is told what the person heard of the reply before.
     call.part(3_000, utterance(500));
     let made = call.made();
@@ -353,6 +357,25 @@ fn speech_held_for_the_cut_hold_with_a_word_stops_the_player_and_the_agents_turn
     assert_eq!(messages[0].0, Role::System);
     assert!(messages[0].1.starts_with("What the person heard of the answer above") && messages[0].1.contains("1 of the 2 sentences"), "{}", messages[0].1);
     assert_eq!(messages[1], (Role::User, "what is the plan".to_string()));
+}
+
+#[test]
+fn a_stop_the_player_never_acknowledges_settles_on_the_count_known_when_the_next_reply_starts_or_the_call_ends() {
+    // FIX 4899 of the old speech driver. No count was ever reported: the record counts what was handed out.
+    let mut call = Call::answering(Script::default());
+    call.part(2_000, speaking(""));
+    call.part(2_700, speaking(""));
+    assert_eq!(call.made(), [turn("what is the plan", TurnEnd::Complete)], "nothing is said of what was heard yet");
+    call.part(4_000, utterance(500));
+    assert_eq!(call.made()[2], turn("The first sentence is here. The second one follows it.", TurnEnd::Incomplete), "{:?}", call.made());
+    // A count reported BEFORE the stop stands when no acknowledgement follows; the end of the call settles it.
+    let mut call = Call::answering(Script::default());
+    call.part(1_500, PartIn::Played { epoch: 1, samples: samples_of(FIRST) });
+    call.part(2_000, speaking(""));
+    call.part(2_700, speaking(""));
+    let (parts, word) = call.part(3_000, PartIn::HangUp);
+    assert_eq!((parts, word), (vec![PartOut::Ended], Some(receipt_words::ENDED)));
+    assert_eq!(call.made(), [turn("what is the plan", TurnEnd::Complete), turn(FIRST, TurnEnd::Incomplete)]);
 }
 
 #[test]

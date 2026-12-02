@@ -4,10 +4,10 @@
 
 | what | figure |
 |---|---|
-| lines of Rust, tests apart | 4,131 (the 14 modules ported before this run: 2,378; this run: 1,753) |
-| lines of tests | 1,961 (1,433 beside the code, 528 under `tests/voice/`) |
+| lines of Rust, tests apart | 4,167 (the 14 modules ported before this run: 2,378; this run: 1,789) |
+| lines of tests | 1,984 (1,456 beside the code, 528 under `tests/voice/`) |
 | `cargo check -p pack-voice` after a one-line edit | 0.95 s, 0.98 s, 1.28 s |
-| `cargo test -p pack-voice` after a one-line edit, build and run | 4.2 s, 4.5 s, 4.8 s (87 tests: 79 beside the code in 0.6 s, 8 doors in 0.7 s) |
+| `cargo test -p pack-voice` after a one-line edit, build and run | 4.2 s, 4.5 s, 4.8 s (88 tests: 80 beside the code in 0.7 s, 8 doors in 1.4 s) |
 | old lines the pack stands for | 21,190 (3,328 of them tests read as cases, 6,956 dropped) |
 
 `tools/crate_seconds.sh` was not run: it checks the whole workspace, on a machine shared with eleven builders.
@@ -44,7 +44,9 @@ unguarded effect, no kind, no job, no hook, no port, no request outside the vaul
   random orders of parts); a listener's sound of any length changes nothing (VOICE-I5); the record of a cut reply holds
   what was played, not what was written (VOICE-I6); a reply whose model call ended without a stop is an incomplete turn
   (FIX 7808); someone who enters stops a live reply and nothing said to the old audience is carried to the next reply
-  (FIX 1389); the next reply's model is told what the person heard of the reply before (FIX 4899); a hold outside 100
+  (FIX 1389); the next reply's model is told what the person heard of the reply before, and what was heard of a stopped reply
+  settles on the player's acknowledgement of the stop, or on the count known when the next reply starts or the call
+  ends (FIX 4899); a hold outside 100
   to 150 ms is refused, and the refusal names `voice.cut.hold`.
 - **The Grant the pack asks for itself** names the verbs its body calls (and the two the hub's walk calls inside
   them): a call a body makes runs with the pack in the chain of holders beside the caller. The pack starts nothing of
@@ -88,7 +90,7 @@ unguarded effect, no kind, no job, no hook, no port, no request outside the vaul
 |---|---|---|---|
 | 1 | NOT PASSED | Sound in parts, in the text's order; no row of the pack and no kept answer of a `voice.*` verb holds it; one receipt of `model.speak` under the act for each part: `voice_say_with_a_filler_of_the_speech_slot_returns_sound_in_parts_and_no_row_and_no_kept_answer_of_a_voice_verb_holds_sound_and_each_part_is_one_speech_receipt_under_the_act` | "No kept answer of the Store holds sound", for exactly one call: the hub keeps the answers of `model.speak` and of its attempt, and has no twin off the record for speech (NAMES-GAP[model-routing]: `model.speak.unkept`); the test pins today's kept answers as today's. "The receipt counts the parts": a receipt carries one word and no number: VOICE-N1. |
 | 2 | NOT PASSED | On the bench: `an_answered_exchange_is_two_turns_in_the_calls_thread_and_the_agents_turn_is_written_when_its_sound_was_played`, `with_the_pack_talk_not_installed_the_reply_is_spoken_a_cut_still_stops_the_player_and_the_part_that_settles_the_turns_is_refused_and_names_them`, `with_voice_transcripts_keep_off_no_turn_of_a_call_with_other_people_is_written_and_the_callers_own_call_keeps_its_turns`. Through the Gate, a call with a member in its roster and the turns switched off: `one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_with_voice_transcripts_keep_off_no_turn_is_written` | G75 (the call is one act with one receipt); the pack `talk` is not built. |
-| 3 | NOT PASSED | On the bench: `speech_held_for_the_cut_hold_with_a_word_stops_the_player_and_the_agents_turn_holds_only_what_was_played`, `a_listeners_sound_of_any_length_changes_nothing`, `speech_held_for_the_sustained_hold_takes_the_floor_with_no_clear_word`. Through the Gate: the cut and its receipt word, in the test of the whole path | G75, G42, G25: "nothing of the old reply is played after it" is the caller's player until an act stays open; the pack `talk` is not built. |
+| 3 | NOT PASSED | On the bench: `speech_held_for_the_cut_hold_with_a_word_stops_the_player_and_the_agents_turn_holds_only_what_was_played`, `a_stop_the_player_never_acknowledges_settles_on_the_count_known_when_the_next_reply_starts_or_the_call_ends`, `a_listeners_sound_of_any_length_changes_nothing`, `speech_held_for_the_sustained_hold_takes_the_floor_with_no_clear_word`. Through the Gate: the cut and its receipt word, in the test of the whole path | G75, G42, G25: "nothing of the old reply is played after it" is the caller's player until an act stays open; the pack `talk` is not built. |
 | 4 | NOT PASSED | Through the Gate, with a member who joins in the frame's audience: `someone_who_joins_while_a_reply_plays_stops_it_and_the_receipt_ends_in_voice_cut_roster_changed`. On the bench: `someone_who_enters_during_a_reply_stops_it_and_the_receipt_ends_in_the_roster_word`, `a_reply_is_made_from_what_recall_found_for_the_roster_of_that_moment_and_then_the_transcript` | G119, G75; the pack of recall has not landed, so the guest's row is not proved through the Gate. |
 | 5 | NOT PASSED | `after_a_close_a_reopen_and_a_tick_voice_sessions_lists_no_call_and_nothing_of_the_call_is_left_open` | "The turns written before are whole": the pack `talk` is not built. No hold of money exists to be left open: a paid offer is not served (MW-1). |
 | 6 | NOT PASSED | No row of the pack and no kept answer of a `voice.*` verb holds words or sound (tests of sentences 1 and of the whole path: the sound as this pack hands it out is in no stored row) | The call's turns are the pack `talk`'s. For exactly two calls the words stay kept: the words heard, in the hub's kept answers of `model.transcribe` and its attempt, and the clip, in those of `model.speak` (NAMES-GAP[model-routing]: `model.transcribe.unkept`, `model.speak.unkept`); the test of the whole path pins the heard words there as today's. The reply's words are in no stored row (the same test). An erase of a turn that reaches the kept answers of the acts that made it is VOICE-N2. |
@@ -155,7 +157,7 @@ words are in no stored row (proved by a scan in the test of the whole path).
 | speech in and out | `voice_host/media_bridge.rs` (968), `voice_cascade/media/` (1,362) | `pcm.rs` 232, `live_words.rs` 132, `render_buffer.rs` 182, `speech_answer.rs` 132, `body/say.rs` 84 |
 | a long text as several calls (COPY) | `voice_cascade/speakable.rs` (51) | `speakable.rs` 53 |
 | the declaration and the forms | `voice_host/mod.rs` (560), `voice_cascade/protocol.rs` (297) | `lib.rs` 138, `declaration.rs` 104, `forms.rs` 153, `settings.rs` 82 |
-| the live act | `voice_host/connection.rs` (878), `wire.rs` (215), `public_loop.rs` (448) | `body/mod.rs` 147, `body/session.rs` 498 |
+| the live act | `voice_host/connection.rs` (878), `wire.rs` (215), `public_loop.rs` (448) | `body/mod.rs` 147, `body/session.rs` 534 |
 | the forms of the packs called | none (each was a call inside one process) | `called.rs` 478 |
 
 ## The names other packs lean on

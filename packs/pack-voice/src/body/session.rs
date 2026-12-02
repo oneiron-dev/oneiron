@@ -5,8 +5,8 @@
 //! this file calls.
 //!
 //! What the state holds travels to the caller and back and is kept nowhere: the floor, the sound of an utterance
-//! that has not ended, the words heard of it so far, the roster, the ledger of the reply that plays, and the
-//! turns owed to the pack `talk`.
+//! that has not ended, the words heard of it so far, the roster, the ledger of the reply that plays and of a
+//! stopped reply that waits for the player's acknowledgement, and the turns owed to the pack `talk`.
 
 use super::say::{is_absent, sound_part};
 use super::{At, Inner, Step, done, refused};
@@ -18,7 +18,7 @@ use crate::heard::{HeardLedger, heard_note};
 use crate::pcm::{CutUtterance, PcmFormat, UtteranceBuffer};
 use crate::speakable::pieces;
 use crate::speech_answer::{HeardWords, MAX_SPOKEN_CLIP_BYTES, heard_words};
-use crate::stop_plan::{StopPlan, StopStep};
+use crate::stop_plan::{StopPlan, StopReason, StopStep};
 use crate::{receipt_words, words};
 use base64::Engine;
 use core_pack_api::base::register::{Name, Refusal};
@@ -46,6 +46,10 @@ struct CallState {
     roster: Vec<Audience>,
     last_at_ms: u64,
     reply: Option<ReplyOut>,
+    /// A reply that was stopped, until what the person heard of it settles: on the player's acknowledgement of
+    /// the stop (a `Played` of that reply after it), or on the count known when the next reply starts or the
+    /// call ends (FIX 4899).
+    stopped: Option<ReplyOut>,
     /// What the person heard of the reply before this one, for the next reply's model (FIX 4899).
     heard_note: Option<String>,
     /// Turns not written yet. Both turns of an exchange are written when its reply is over: at its drain, at its
@@ -61,6 +65,10 @@ struct ReplyOut {
     /// How the reply's model call ended: only a stop completes an answer (FIX 7808).
     stopped_itself: bool,
     played: Option<u64>,
+    /// The roster changed when it stopped: what was heard of it is not told to a reply for the new audience.
+    audience_moved: bool,
+    /// Turns were kept at the moment it was stopped: a turn made while the keeping was off is not written later.
+    turn_kept: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -134,7 +142,7 @@ impl At<'_> {
                     .map_err(|why| Refusal::new(words::SOUND_REFUSED, format!("the start names sound this pack cannot take ({why:?})")))?;
                 let mut floor = Floor::default();
                 floor.roster_refreshed(AudienceRead::First).map_err(floor_refused)?;
-                CallState { start: start.clone(), started: self.cx.at, floor, utterance: UtteranceBuffer::new(format), heard: Vec::new(), roster: roster.clone(), last_at_ms: asked.at_ms, reply: None, heard_note: None, owed: Vec::new() }
+                CallState { start: start.clone(), started: self.cx.at, floor, utterance: UtteranceBuffer::new(format), heard: Vec::new(), roster: roster.clone(), last_at_ms: asked.at_ms, reply: None, stopped: None, heard_note: None, owed: Vec::new() }
             }
             (None, _) => return Err(Refusal::new(words::NOT_STARTED, "the first part of a call is its start: it carries no state")),
             (Some(_), PartIn::Start(_)) => return Err(Refusal::new(words::NOT_STARTED, "a start carries no state: a call starts once")),
@@ -157,6 +165,9 @@ impl At<'_> {
                 self.stopped(&mut state, plan, &mut run);
             }
             state.heard_note = None;
+            if let Some(stopped) = state.stopped.as_mut() {
+                stopped.audience_moved = true;
+            }
         }
         let waits = match asked.part {
             PartIn::Start(_) | PartIn::Roster => None,
@@ -168,6 +179,11 @@ impl At<'_> {
             PartIn::Played { epoch, samples } => {
                 if let Some(reply) = state.reply.as_mut().filter(|reply| reply.ledger.epoch() == epoch) {
                     reply.played = Some(reply.played.unwrap_or(0).max(samples));
+                } else if let Some(reply) = state.stopped.as_mut().filter(|reply| reply.ledger.epoch() == epoch) {
+                    // The player's acknowledgement of the stop names what it played: the record settles on it.
+                    reply.played = Some(reply.played.unwrap_or(0).max(samples));
+                    self.settle_stopped(&mut state);
+                    self.post_owed(&mut state, Settling::Tries).ok();
                 }
                 None
             }
@@ -219,18 +235,36 @@ impl At<'_> {
                 }
             }
         }
-        let Some(reply) = state.reply.take_if(|reply| plan.epoch() == Some(reply.ledger.epoch())) else { return };
-        let playback = reply.ledger.playback(reply.played);
-        state.heard_note = heard_note(&playback, Some(&reply.written));
-        // CHOICE[VOICE-2]: a reply that was cut is saved as an interrupted turn holding what was played.
-        // A turn is owed only when turns are kept at the moment it is made: one made while the keeping was off
-        // is not written later.
-        let said = playback.heard_text();
-        if !said.is_empty() && self.keeps_turns(state) {
-            state.owed.push(OwedTurn { text: said, complete: false });
+        // An earlier stop that still waits for its acknowledgement settles on the count known.
+        self.settle_stopped(state);
+        if let Some(reply) = state.reply.take_if(|reply| plan.epoch() == Some(reply.ledger.epoch())) {
+            // What the person heard of the stopped reply waits for the player's acknowledgement of the stop. A
+            // reply a verdict stopped handed out nothing, and no acknowledgement follows the end of the call:
+            // both settle here.
+            let turn_kept = self.keeps_turns(state);
+            state.stopped = Some(ReplyOut { turn_kept, ..reply });
+            if matches!(plan.reason(), StopReason::Verdict | StopReason::Ended) {
+                self.settle_stopped(state);
+            }
         }
         // The turns owed are tried at once and the stop waits on none of them: one that is refused stays owed.
         self.post_owed(state, Settling::Tries).ok();
+    }
+
+    /// Settles the record of the stopped reply: what was PLAYED, not what was written (VOICE-I6). `played` is the
+    /// player's count where it reported one; without one the record counts what was handed out, an upper bound.
+    fn settle_stopped(&self, state: &mut CallState) {
+        let Some(reply) = state.stopped.take() else { return };
+        let playback = reply.ledger.playback(reply.played);
+        if !reply.audience_moved {
+            state.heard_note = heard_note(&playback, Some(&reply.written));
+        }
+        // CHOICE[VOICE-2]: a reply that was cut is saved as an interrupted turn holding what was played. It is owed
+        // only when turns were kept at the moment of the stop and still are.
+        let said = playback.heard_text();
+        if !said.is_empty() && reply.turn_kept && self.keeps_turns(state) {
+            state.owed.push(OwedTurn { text: said, complete: false });
+        }
     }
 
     /// Sound the person made. At "I stopped speaking" the utterance is heard by the same part that ends it, and
@@ -313,7 +347,9 @@ impl At<'_> {
             Err(FloorRefusal::ReplyStillLive) => return Ok(None),
             Err(other) => return Err(floor_refused(other)),
         };
-        // What an earlier cut left owed is settled before anything of this reply is made.
+        // A stop that was never acknowledged settles on the count known, and what an earlier cut left owed is
+        // written, before anything of this reply is made.
+        self.settle_stopped(state);
         self.post_owed(state, Settling::Settles)?;
         // The person's turn is owed once the reply is made, and written with the agent's turn when the reply is
         // over (the old record wrote both rows once the answer had stopped): a reply whose model call fails
@@ -342,7 +378,7 @@ impl At<'_> {
             Step::Waits(held) => return Ok(Some(held)),
         };
         let max_bytes = self.settings().clause_max_bytes()?;
-        let mut reply = ReplyOut { ledger: HeardLedger::new(epoch), written: written.clone(), stopped_itself: answered.finish == Finish::Stop, played: None };
+        let mut reply = ReplyOut { ledger: HeardLedger::new(epoch), written: written.clone(), stopped_itself: answered.finish == Finish::Stop, played: None, audience_moved: false, turn_kept: false };
         // The text is sent on as clauses, in the cadence of the Settings. A long clause is split at the send into
         // pieces of at most `voice.clause.max_bytes`, in order, and none is refused.
         let mut cutter = ClauseCutter::new(self.settings().cadence()?);
