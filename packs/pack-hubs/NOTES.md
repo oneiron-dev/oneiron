@@ -1,13 +1,14 @@
 # pack-hubs: notes of the first build and of its first mend
 
-`cargo check -p pack-hubs` after a one-line edit: 0.45 s (the median of three; with the workspace 0.53 s). `cargo
-test -p pack-hubs`, build and run after such an edit: 3.5 s; the run alone 2.3 s (61 unit tests, 30 doors through
-the base host). Lines of Rust: 5,781, of which code 3,491 and tests 2,290. Measured once on the builders' machine
-with `tools/crate_seconds.sh pack-hubs` while other builds ran (its load was 58). The first build stood at 5,042
-lines (code 3,295, tests 1,747; 57 unit tests, 19 doors). Files opened outside the crate in the first build:
-about 90; in the first mend about 30 more (the reading, the rules, the brief, the guide, two pages of the core's
-news, the contract's declaration and outside calls, the test set-up's vault, people, second machine and large
-bytes, the taker pack's forms and declaration, seven files of the old repository).
+`cargo check -p pack-hubs` after a one-line edit: 0.38 to 0.45 s (four runs, each the median of three; with the
+workspace 0.48 to 0.54 s). `cargo test -p pack-hubs`, build and run after such an edit: 3.0 to 3.5 s; the run
+alone 2.3 s (61 unit tests, 30 doors through the base host). Lines of Rust: 5,768, of which code 3,485 and tests
+2,283. Measured on the builders' machine with `tools/crate_seconds.sh pack-hubs`, four times, while other builds
+ran (its load went from 58 down to 8). The first build stood at 5,042 lines (code 3,295, tests 1,747; 57 unit
+tests, 19 doors). Files opened outside the crate in the first build: about 90; in the first mend about 45 more
+(the reading, the rules, the brief, the guide, two pages of the core's news, the contract's declaration, outside
+calls and hex, the Gate's call and the catalogue's checks, the test set-up's vault, people, second machine and
+large bytes, the taker pack's forms and declaration, nine files of the old repository).
 
 ## The first mend (after a second reader's static reading of the first build: 11 heavy, 25 middle, 12 light lines)
 
@@ -70,15 +71,15 @@ from another pack's seat), `a_discover_lists_what_the_hub_holds_through_its_tran
 | the adapter's shape and the index over HTTP (`adapter.rs`, `http_fetch.rs`) | PORT | 596 | 455 (`hub_index.rs`, `body/http_index.rs`; about 40 of them the endpoint rules of the git fetcher and the local folder) | DONE as code; sentence 1 waits for G19 |
 | pins and the policy of each ref (`ref_sync.rs`) | PORT | 317 | 177 (`ref_policy.rs`) and `ref_set` | DONE; a mirror of the hub has no ref row and is not fetched yet |
 | origin rows and source custody (`index.rs`, `source_carrier.rs`, `source_custody.rs`) | PORT | 951 | 200 (`body/package.rs`) | DONE: the keys carry the rule (a package under its hub, by ref and hash; an origin by hash, hub and ref); a take leaves its holder on the origin row; custody of the bytes is the core's large bytes; deleting with the last holder is G85 |
-| signals by hash (`verdict.rs`, `../skill_scan.rs`, `osv.rs`) | PORT | 1,516 | 628 (`signal.rs`, `static_scan.rs`, `advisory.rs`, `body/scan.rs`) | PART: the credential check waits for HUB-N1 |
-| the package: an archive under its bounds (`skill_archive.rs`, `package_codec.rs`, `package_work.rs`) | PORT | 667 | 368 (`skill_archive.rs`, `package_tree.rs`) | DONE; the tree hash is the old one, pinned by the old kept vectors |
+| signals by hash (`verdict.rs`, `../skill_scan.rs`, `osv.rs`) | PORT | 1,516 | 621 (`signal.rs`, `static_scan.rs`, `advisory.rs`, `body/scan.rs`) | PART: the credential check waits for HUB-N1 |
+| the package: an archive under its bounds (`skill_archive.rs`, `package_codec.rs`, `package_work.rs`) | PORT | 667 | 369 (`skill_archive.rs`, `package_tree.rs`) | DONE; the tree hash is the old one, pinned by the old kept vectors |
 | the proposal of an update and its answer (`doors/update_settlement.rs`, `doors/sync_query.rs`) | PORT | 510 | 272 (`update_proposal.rs`, `body/update.rs`) | PART: the settlement names its proposal and its ref (the old door's three refusals); the job proposes and takes nothing by itself |
 | the first hub and the restore of defaults (`default_hub.rs`, `archive.rs`, the store's seed) | PORT | 879 | 60 (`first_hub.rs`, pure rules) | NOT STARTED (sentence 8) |
 | the declaration and the rows (`tables.rs`, `mod.rs`, `import_rows.rs`, the verb wire) | REWRITE | 1,139 | 805 (`lib.rs`, `declaration.rs`, `forms.rs`) | DONE for what is built |
 | the verbs (`doors.rs`, `hub_owner.rs`) | REWRITE | 1,104 | 526 (`body/mod.rs`, `body/hub_rows.rs`, `body/take.rs`) | DONE but `hubs.restore_defaults` |
 | the git transport and the local folder (`git_fetch.rs`, `git_process.rs`, `local_dir.rs`) | REWRITE | 590 | 0 (their endpoint rules are ported, in `hub_index.rs`) | NOT STARTED: the brief's NEW need; such a hub is refused `hubs.transport_not_built` |
-| its sentences in a real vault | REWRITE | 0 | 1,318 lines of tests under `tests/hubs/` | 30 doors |
-| Sum | | 8,269 | 3,491 | |
+| its sentences in a real vault | REWRITE | 0 | 1,311 lines of tests under `tests/hubs/` | 30 doors |
+| Sum | | 8,269 | 3,485 | |
 
 Rules of the old files that this build does NOT keep, each with its reason (the second reader's first question):
 - `skill_scan.rs`, the credential check of the static pass: the detector is the core's own write-time scan and no
