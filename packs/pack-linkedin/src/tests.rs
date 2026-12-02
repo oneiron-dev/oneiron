@@ -34,3 +34,126 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
         assert!(word.is_under(&PACK), "{word} sits under the pack's name");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// The pure parts: the rules of the old connector's files, each numbered fix a case a property can produce
+// ---------------------------------------------------------------------------------------------
+
+use crate::conversation::{self, Connection, PageMessage};
+use crate::forms::{Observed, ObservedRow};
+use crate::page_text;
+use crate::proof::{self, ConnectBefore, SendSeen};
+use proptest::prelude::*;
+
+fn row(role: &str, name: &str) -> ObservedRow {
+    ObservedRow { role: role.into(), name: name.into(), ..ObservedRow::default() }
+}
+
+fn page_at(address: &str, rows: Vec<ObservedRow>) -> Observed {
+    Observed { address: address.into(), origin: Some(conversation::ORIGIN.into()), rows, ..Observed::default() }
+}
+
+/// FIX 12329: page text counts a message only in turns that are not the counterparty's, and as a run of whole lines.
+#[test]
+fn page_text_counts_the_words_outside_the_counterpartys_turns() {
+    let page = "Ada Example\n10:42 AM\nsee you at noon\nBo Sample\n10:43 AM\nsee you  at noon\nsee you\nat noon";
+    assert_eq!(page_text::page_text_occurrences(page, &["Ada Example".into()], "see you at noon"), 1, "the counterparty's turn with the same words is not counted");
+    assert_eq!(page_text::page_text_occurrences(page, &[], "see you at noon"), 2);
+    assert_eq!(page_text::page_text_occurrences(page, &[], "see you\nat noon"), 1, "a message of two lines matches a run of two whole lines of one turn");
+    assert!(page_text::conversation_ends_with_message(page, "see you\nat noon"));
+    assert!(!page_text::conversation_ends_with_message(page, "   "), "blank words match nothing");
+}
+
+/// The time labels of the old reader: a clock time, today, yesterday, `ago`, a date with or without a year.
+#[test]
+fn a_time_label_reads_as_the_old_reader_read_it() {
+    for label in ["10:42 AM", "9:05 pm", "Today", "yesterday", "3 days ago", "Mar 4", "March 4, 2025", "sept. 30"] {
+        assert!(conversation::looks_like_linkedin_time(label), "{label}");
+    }
+    for line in ["Hello", "Mar 32", "May 4 2025 extra", "Mayday 4", "10:42", "March 4, 25"] {
+        assert!(!conversation::looks_like_linkedin_time(line), "{line}");
+    }
+}
+
+/// The page-text reader: a heading with a time label opens a turn; the page's title twice is skipped; the same page
+/// gives the same ids (the same rows give the same state).
+#[test]
+fn a_conversation_page_reads_as_turns_with_stable_ids() {
+    let page = "Ada Example\nAda Example\n10:40 AM\nhello\nthere\nBo Sample\n10:41 AM\nhi Ada";
+    let messages = conversation::page_messages("2-abc", page);
+    assert_eq!(messages.iter().map(|m| (m.sender.as_deref(), m.text.as_str())).collect::<Vec<_>>(), vec![(Some("Ada Example"), "hello there"), (Some("Bo Sample"), "hi Ada")]);
+    assert_eq!(messages, conversation::page_messages("2-abc", page));
+    assert_ne!(messages[0].id, conversation::page_messages("2-xyz", page)[0].id, "the thread is part of the id");
+}
+
+/// FIX 8790's ids: a thread id from a conversation's address, trimmed and bounded; a message id bounded.
+#[test]
+fn ids_are_read_from_addresses_within_their_bounds() {
+    assert_eq!(conversation::thread_id_from_url("https://www.linkedin.com/messaging/thread/2-abc==/?x=1").as_deref(), Some("2-abc=="));
+    assert_eq!(conversation::thread_id_from_url("https://www.linkedin.com/feed/"), None);
+    assert_eq!(conversation::normalize_thread_id(&"a".repeat(conversation::MAX_THREAD_ID_BYTES)).map(|t| t.len()), Some(256));
+    assert_eq!(conversation::normalize_thread_id(&"a".repeat(conversation::MAX_THREAD_ID_BYTES + 1)), None);
+    for reserved in ["a b", "a:b", "a#b", " "] {
+        assert_eq!(conversation::normalize_thread_id(reserved), None, "{reserved:?}");
+    }
+    assert_eq!(conversation::normalize_message_id(&"m".repeat(conversation::MAX_MESSAGE_ID_BYTES + 1)), None);
+    assert_eq!(conversation::profile_member("https://www.linkedin.com/in/ada-example-1/?mini=true").as_deref(), Some("ada-example-1"));
+}
+
+/// A session that ended: another origin, the sign-in page, a checkpoint (a second factor), the wall.
+#[test]
+fn only_a_signed_in_page_of_linkedin_is_a_session() {
+    assert!(conversation::signed_in(&page_at("https://www.linkedin.com/messaging/thread/2-abc/", Vec::new())));
+    for wall in ["https://www.linkedin.com/login", "https://www.linkedin.com/checkpoint/challenge/x", "https://www.linkedin.com/authwall?x", "https://www.linkedin.com/uas/login"] {
+        assert!(!conversation::signed_in(&page_at(wall, Vec::new())), "{wall}");
+    }
+    let elsewhere = Observed { origin: Some("https://linkedin.example.com".into()), address: "https://linkedin.example.com/messaging/thread/2-abc/".into(), ..Observed::default() };
+    assert!(!conversation::signed_in(&elsewhere));
+}
+
+/// FIX 8791 (verified_connect.rs): a missing or ambiguous state is never connectable; pending and connected press nothing.
+#[test]
+fn a_request_to_connect_presses_only_on_a_connectable_profile() {
+    let profile = |names: &[&str]| page_at("https://www.linkedin.com/in/ada/", names.iter().map(|n| row("button", n)).collect());
+    assert_eq!(conversation::connection(&profile(&["Message", "Connect"])), Some(Connection::Connectable));
+    assert_eq!(conversation::connection(&profile(&["Pending"])), Some(Connection::Pending));
+    assert_eq!(conversation::connection(&profile(&["1st degree connection", "Message"])), Some(Connection::Connected));
+    assert_eq!(conversation::connection(&profile(&["Pending", "Connect"])), None, "two states: none");
+    assert_eq!(proof::connect_before(None), ConnectBefore::CannotTell);
+    assert_eq!(proof::connect_before(Some(Connection::Pending)), ConnectBefore::AlreadyStands(Connection::Pending));
+    assert!(proof::connect_proved(Some(Connection::Connected)) && !proof::connect_proved(Some(Connection::Connectable)) && !proof::connect_proved(None));
+}
+
+fn message(id: &str, text: &str) -> PageMessage {
+    PageMessage { sender: None, id: id.into(), text: text.into() }
+}
+
+proptest! {
+    /// LI-I1: a send is proved only by ONE message of this seat, with the words, whose id the read before did not
+    /// show. The counterparty's same words, a message there before (also one edited to the words since), and two new
+    /// ones prove nothing.
+    #[test]
+    fn a_send_is_proved_only_by_one_new_message_of_this_seat(words in "[a-z]{1,8}( [a-z]{1,8}){0,3}", other in "[a-z]{1,8}", old in 0usize..4) {
+        let before_page: Vec<PageMessage> = (0..old).map(|n| message(&format!("m{n}"), &words)).collect();
+        let before = proof::ids_before(&before_page);
+        let fp = proof::fingerprint(&words);
+        let mut after: Vec<(PageMessage, bool)> = before_page.iter().cloned().map(|m| (m, true)).collect();
+        prop_assert_eq!(proof::judge_send(&after, &before, &fp), SendSeen::NotSeen);
+        after.push((message("new-theirs", &words), false));
+        after.push((message("new-other", &other), true));
+        prop_assert_eq!(proof::judge_send(&after, &before, &fp), if other == words { SendSeen::Proved { id: "new-other".into() } } else { SendSeen::NotSeen });
+        after.push((message("new-mine", &format!(" {words}  ")), true));
+        let seen = proof::judge_send(&after, &before, &fp);
+        prop_assert_eq!(seen, if other == words { SendSeen::Ambiguous } else { SendSeen::Proved { id: "new-mine".into() } });
+    }
+
+    /// The page-text reader keeps its bounds on any page: every message's id is a fallback id, and the same page
+    /// gives the same messages.
+    #[test]
+    fn any_page_reads_the_same_twice(lines in proptest::collection::vec("[A-Za-z0-9: ]{0,12}", 0..24)) {
+        let page = lines.join("\n");
+        let messages = conversation::page_messages("2-abc", &page);
+        prop_assert!(messages.iter().all(|m| m.id.starts_with("fallback-") && m.id.len() == 25 && !m.text.is_empty()));
+        prop_assert_eq!(messages, conversation::page_messages("2-abc", &page));
+    }
+}
