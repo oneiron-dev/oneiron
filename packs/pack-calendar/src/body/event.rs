@@ -272,10 +272,12 @@ impl Said {
             check_series_master(&master).map_err(bad_value)?;
             facts.push(Fact::SeriesMaster(master));
         }
+        // Each attendee once, in the order given: one set asked, not the list searched for each.
+        let mut said_once = std::collections::BTreeSet::new();
         for attendee in &args.attendees {
             let value = CalendarAttendeeValue { who: attendee.who.clone(), role: attendee.role.clone(), partstat: attendee.partstat.clone() };
             check_attendee(&value).map_err(bad_value)?;
-            if !facts.contains(&Fact::Attendee(value.clone())) {
+            if said_once.insert((value.who.clone(), value.role.clone(), value.partstat.clone())) {
                 facts.push(Fact::Attendee(value));
             }
         }

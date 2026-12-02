@@ -78,7 +78,10 @@ pub(crate) fn end_waiting(call: &Call, event: EntityId, place: Place, system: &s
 fn waiting_claims<'e>(event: &'e EventState, row: &SourceTextRow) -> Vec<&'e ClaimSeen> {
     // By the claim's own source class as well as by its id: only what an import or a pull stated is a publisher's
     // word (any holder of Memory's write power can state a claim of these kinds by Memory's own verb).
-    event.claims.iter().filter(|claim| claim.proposed && claim.imported && row.claims.contains(&claim.id)).collect()
+    // One set of the row's claims, asked once for each claim of the event (an event with thousands of attendees is
+    // one pass, as the old source-claim reader was: `ingest/property_claims.rs`).
+    let named: BTreeSet<ClaimId> = row.claims.iter().copied().collect();
+    event.claims.iter().filter(|claim| claim.proposed && claim.imported && named.contains(&claim.id)).collect()
 }
 
 fn ids(claims: &[&ClaimSeen]) -> Vec<ClaimId> {
@@ -214,7 +217,7 @@ pub(crate) fn admitted_row(call: &Call, event: EntityId, system: &str) -> Option
 /// revision's: rows only the pack's import, pull and settle write), never by its value: a claim of that kind
 /// stated through Memory's own verb is neither head, whatever it says.
 fn passports_of<'e>(call: &Call, event: &'e EventState, system: &str, uid: Option<&str>) -> (PassportClaim<'e>, PassportClaim<'e>) {
-    let named = [admitted_row(call, event.id, system), waiting_row(call, event.id, system)].map(|row| row.map_or(Vec::new(), |row| row.claims));
+    let named = [admitted_row(call, event.id, system), waiting_row(call, event.id, system)].map(|row| row.map_or(BTreeSet::new(), |row| row.claims.into_iter().collect::<BTreeSet<ClaimId>>()));
     let newest = |waits: bool| {
         let of_source = event.claims.iter().filter(|claim| claim.imported && named[usize::from(waits)].contains(&claim.id) && if waits { claim.proposed } else { claim.believed }).filter_map(|claim| match &claim.fact {
             Fact::Passport(value) if value.system == system && uid.is_none_or(|uid| value.uid == uid) => Some((claim, value)),
@@ -405,9 +408,10 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
         // it closes what the revision replaces (the settle's rule: its own source's facts, its system's passport,
         // the status a cancel or a live revision ends) and writes the event's words.
         let own_claims = settles.and(existing.as_ref()).and_then(|event| admitted_row(call, event.id, system)).map_or(Vec::new(), |own| own.claims);
-        let replaced: Vec<ClaimId> = match (settles, existing.as_ref()) {
-            (Some(_), Some(event)) => event.claims.iter().filter(|claim| claim.believed).filter(|claim| replaced_by_a_revision(claim, system, &parsed.uid, parsed.cancelled && !said_already, &own_claims)).map(|claim| claim.id).collect(),
-            _ => Vec::new(),
+        let own_set: BTreeSet<ClaimId> = own_claims.iter().copied().collect();
+        let replaced: BTreeSet<ClaimId> = match (settles, existing.as_ref()) {
+            (Some(_), Some(event)) => event.claims.iter().filter(|claim| claim.believed).filter(|claim| replaced_by_a_revision(claim, system, &parsed.uid, parsed.cancelled && !said_already, &own_set)).map(|claim| claim.id).collect(),
+            _ => BTreeSet::new(),
         };
         withdraw.extend(replaced.iter().copied());
         let (land, from) = settles.map_or((Land::Proposed, Vec::new()), |account| (Land::Settled, vec![account.clone()]));
@@ -553,7 +557,7 @@ fn written_by_a_person(event: &EventState) -> bool {
 /// event (old `calendar/ingest/property_claims.rs`, `reconcile`): its system's passport of the UID; the status,
 /// when the text says a cancel, and an absence's cancel in any case (seen again, the event is live); and of the
 /// facts a revision says whole only those its own source's admitted revision stated (`own`).
-fn replaced_by_a_revision(claim: &ClaimSeen, system: &str, uid: &str, cancel_said: bool, own: &[ClaimId]) -> bool {
+fn replaced_by_a_revision(claim: &ClaimSeen, system: &str, uid: &str, cancel_said: bool, own: &BTreeSet<ClaimId>) -> bool {
     match &claim.fact {
         Fact::Passport(value) => value.system == system && value.uid == uid,
         Fact::Status(value) => cancel_said || value.basis == CalendarStatusBasis::ImportedAbsence,
@@ -627,6 +631,7 @@ pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
         let own = admitted_row(call, event.id, &args.system);
         // What this source's admitted revision stated and still stands: the one set of facts its approval replaces.
         let own_claims: Vec<ClaimId> = own.as_ref().map_or(Vec::new(), |own| own.claims.clone());
+        let own_set: BTreeSet<ClaimId> = own_claims.iter().copied().collect();
         output.events += 1;
         output.claims += u32::try_from(waiting.len()).unwrap_or(u32::MAX);
         batch = end_waiting(call, event.id, event.place, &args.system, batch)?;
@@ -659,9 +664,9 @@ pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
             Fact::Status(value) => cancel_waits || (revision_waits && value.basis == CalendarStatusBasis::ImportedAbsence),
             // The old `reconcile` of `calendar/ingest/property_claims.rs`: a source's revision retracts only the
             // claims that source holds. A fact another source admitted, or a person stated, stands beside it.
-            fact => revision_waits && SAID_WHOLE.contains(&fact.predicate()) && own_claims.contains(&claim.id),
+            fact => revision_waits && SAID_WHOLE.contains(&fact.predicate()) && own_set.contains(&claim.id),
         };
-        let closed: Vec<ClaimId> = event.claims.iter().filter(|claim| claim.believed).filter(replaced).map(|claim| claim.id).collect();
+        let closed: BTreeSet<ClaimId> = event.claims.iter().filter(|claim| claim.believed).filter(replaced).map(|claim| claim.id).collect();
         // The admitted row of this source names what stands of it after this approval: what it stated before and
         // this approval did not close, and what is accepted now. Accepted with a text, the waiting text becomes the
         // admitted one and the text of the revision before it is replaced.
