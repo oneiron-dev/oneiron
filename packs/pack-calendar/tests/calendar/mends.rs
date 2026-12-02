@@ -473,3 +473,21 @@ fn a_revision_that_waits_keeps_its_time_busy_and_frees_none_of_the_admitted_time
     settle(&mut vault, true);
     assert_eq!(spans(&mut vault), vec![offsite], "accepted, the cancel frees the hour");
 }
+
+/// The reading's line 42, one of its doors: `calendar.account.pause` is a state of the account's row. A paused
+/// account's armed pull does not fire; the attach of the same account takes it up again and arms its pull.
+#[test]
+fn a_paused_account_is_not_pulled_by_itself_and_its_attach_takes_it_up_again() {
+    let (mut vault, account) = opened_with_an_account();
+    far_holds(&mut vault, false, &[KEPT]);
+    let paused: pack_calendar::forms::AccountSeen = owner(&mut vault, verbs::ACCOUNT_PAUSE, &AccountRef { account });
+    assert!(paused.attached && paused.paused);
+    let own = |receipt: &&core_gate::types::Receipt| receipt.verb == verbs::PULL && receipt.actor.kind == core_pack_api::decls::grant::HolderKind::Pack;
+    assert_eq!(vault.tick_after(901_000).receipts.iter().filter(own).count(), 0, "a paused account's pull does not fire");
+    assert_eq!(stored_events(&mut vault), 0);
+    let same = AccountArgs { connector: crate::wire_filler::FILLER, system: TEAM.to_owned(), calendar: "/calendars/team-0001/".to_owned(), read_only: true, own_address: None };
+    let again: pack_calendar::forms::AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &same);
+    assert!(again.attached && !again.paused);
+    assert_eq!(vault.tick_after(901_000).receipts.iter().filter(own).count(), 1, "taken up again, its pull fires");
+    assert_eq!(stored_events(&mut vault), 1);
+}

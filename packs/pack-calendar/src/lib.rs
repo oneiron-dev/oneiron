@@ -86,6 +86,8 @@ pub mod verbs {
     pub const REVIEW_SETTLE: Name = Name::new("calendar.review.settle");
     pub const ACCOUNT_ATTACH: Name = Name::new("calendar.account.attach");
     pub const ACCOUNT_DETACH: Name = Name::new("calendar.account.detach");
+    /// Holds an attached account out of service: its pull is disarmed until its attach takes it up again.
+    pub const ACCOUNT_PAUSE: Name = Name::new("calendar.account.pause");
     /// One pull of one attached account through its connector. Also the job armed for each account.
     pub const PULL: Name = Name::new("calendar.pull");
     /// The send verb of an invitation: one revision of one event to the recipients its frame names. NAMED for the

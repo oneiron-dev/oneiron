@@ -112,6 +112,20 @@ pub(crate) fn detach(call: &Call, named: AccountRef) -> Result<Answer, Refusal> 
     done(&AccountSeen { account: named.account, attached: false, paused: false }, batch).map(|answer| answer.disarming(verbs::PULL, key))
 }
 
+/// `calendar.account.pause`: a STATE of the account's row, as a detach is: the row says "paused", with no word of
+/// the wire (a person held it out of service), and its pull is disarmed. Its cursor and its events stay. The
+/// attach of the same account takes it up again; a pull by hand of a paused account is still its person's own act.
+pub(crate) fn pause(call: &Call, named: AccountRef) -> Result<Answer, Refusal> {
+    let (stored, row) = account(call, named.account)?;
+    if !row.attached {
+        return Err(refuse(words::NO_SUCH_ACCOUNT, "the account is detached"));
+    }
+    let key = account_key(named.account);
+    let paused = AccountRow { paused: true, paused_by: None, ..row };
+    let batch = Batch::new().put(draft(key.clone(), stored.place, &paused)?);
+    done(&AccountSeen { account: named.account, attached: true, paused: true }, batch).map(|answer| answer.disarming(verbs::PULL, key))
+}
+
 fn asked<Q: Serialize, A: DeserializeOwned>(call: &Call, connector: &Name, member: Name, request: &Q) -> Result<Result<A, Answer>, Refusal> {
     let to = PortCall::new(ports::WIRE, member).filled_by(connector.clone());
     match call.core.call_port(&to, &postcard::to_allocvec(request).expect("plain data"), None) {

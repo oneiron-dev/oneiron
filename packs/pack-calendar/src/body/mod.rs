@@ -98,6 +98,8 @@ impl CompiledBody for CalendarBody {
             wire::attach(&call, args(&frame.args)?)
         } else if name == &verbs::ACCOUNT_DETACH {
             wire::detach(&call, args(&frame.args)?)
+        } else if name == &verbs::ACCOUNT_PAUSE {
+            wire::pause(&call, args(&frame.args)?)
         } else if name == &verbs::PULL {
             wire::pull(&call, input, &frame.args)
         } else if name == &verbs::OCCURRENCES {

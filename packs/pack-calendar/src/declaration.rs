@@ -91,6 +91,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::ACCOUNT_ATTACH, form::ACCOUNT_ARGS, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_DETACH }),
         // A detach writes the row detached and drops its cursor; an attach after it writes the row attached again.
         write(verbs::ACCOUNT_DETACH, form::ACCOUNT_REF, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_ATTACH }),
+        // A pause writes the row paused and disarms its pull; the attach of the same account takes it up again.
+        write(verbs::ACCOUNT_PAUSE, form::ACCOUNT_REF, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_ATTACH }),
         // The pull writes rows and reads the far calendar through the port's `list` and `fetch`.
         VerbDecl::write(verbs::PULL, form::ACCOUNT_REF, form::PULL_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::ROWS, effects::WIRE_READ]).calling(ports::WIRE, ports::LIST).calling(ports::WIRE, ports::FETCH),
     ]
@@ -111,6 +113,6 @@ fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
     use verbs::*;
     let member = vec![READ, OCCURRENCES, BUSY, EVENT_PUT, EVENT_CANCEL, IMPORT];
-    let admin: Vec<Name> = member.iter().cloned().chain([REVIEW_LIST, REVIEW_SETTLE, ACCOUNT_ATTACH, ACCOUNT_DETACH, PULL]).collect();
+    let admin: Vec<Name> = member.iter().cloned().chain([REVIEW_LIST, REVIEW_SETTLE, ACCOUNT_ATTACH, ACCOUNT_DETACH, ACCOUNT_PAUSE, PULL]).collect();
     vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }]
 }
