@@ -127,6 +127,12 @@ fn event_writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
     WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
 }
 
+/// Whether the request's first event's record (it stands at the request's own id) is given by this act's view:
+/// the one rule by which a request stands for a read, a list and a write. A discarded draft's is deleted.
+fn root_stands(view: &dyn View, core: &dyn CoreCalls, request: Id) -> bool {
+    core.memory().read_row(view, &record_key(RecordId(request))).is_some()
+}
+
 fn item_key(request: Id, item: u32) -> RowKey {
     under(kinds::ITEM, request, b"/item/", &item.to_be_bytes())
 }
@@ -197,8 +203,10 @@ impl Loaded {
         let gone = no_such_request;
         let stored = view.get(&RowKey::by_id(kinds::REQUEST, id)).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(gone)?;
         let row: RequestRow = stored.read_in_form().map_err(|_| unreadable("the request's row"))?;
-        // A discarded draft's row is a fence: whatever copy of the draft this machine still holds is not read.
-        if row.status == Status::Discarded {
+        // A discarded draft's row is a fence: whatever copy of the draft this machine still holds is not read. And
+        // the fence wins over a later row: a request stands only while its first event's record does, and the
+        // discard's delete leaves Memory's mark on that record on every machine, whatever row a copy wrote after.
+        if row.status == Status::Discarded || !root_stands(view, core, id) {
             return Err(gone());
         }
         let prefix = [id.to_stored().as_slice(), b"/event/"].concat();
@@ -831,10 +839,12 @@ impl EsignBody {
         Ok(Answer { output: encode(&shown), ..Answer::default() })
     }
 
-    fn list(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
+    fn list(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let requests = view.scan(&kinds::REQUEST, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place)).filter_map(|(key, row)| {
             let kept = row.read_in_form::<RequestRow>().ok().filter(|kept| kept.status != Status::Discarded)?;
-            Some(RequestState { request: Id::from_stored(&key)?, status: kept.status, events: kept.events })
+            // The rule of the read: a request whose first event's record does not stand is not listed.
+            let request = Id::from_stored(&key).filter(|id| root_stands(view, core, *id))?;
+            Some(RequestState { request, status: kept.status, events: kept.events })
         });
         Ok(Answer { output: encode(&Listed { requests: requests.collect() }), ..Answer::default() })
     }
@@ -916,7 +926,7 @@ impl CompiledBody for EsignBody {
             n if n == &verbs::SIGNATURE_PUT => self.put_signature(cx, view, core, decode(&args, "the signature image")?),
             n if n == &verbs::EXPIRE => self.expire(cx, view, core, input, &args),
             n if n == &verbs::READ => self.read(cx, view, core, decode(&args, "the request")?),
-            n if n == &verbs::LIST => self.list(cx, view),
+            n if n == &verbs::LIST => self.list(cx, view, core),
             n if n == &verbs::VERIFY => self.verify(cx, view, core, decode(&args, "the item")?),
             n if n == &verbs::ITEM_READ => self.read_item(cx, view, core, decode(&args, "the stretch")?),
             n if n == &verbs::SEALED_READ => self.read_sealed(cx, view, core, decode(&args, "the stretch")?),

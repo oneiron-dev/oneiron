@@ -96,6 +96,46 @@ fn a_discarded_draft_does_not_come_back_from_a_second_copy_of_the_vault() {
     assert_eq!(left, ["esign.request"], "what stays on each machine is the fence: one row that holds a state and no word");
 }
 
+#[test]
+fn a_draft_edited_on_a_second_copy_after_the_first_copys_discard_is_discarded_on_both_when_they_meet() {
+    let mut vault = vault();
+    let member = vault.let_in("signer-a", Some(home()));
+    let args = DraftArgs { document: document(&vault, false, &[("signer-a", &member)], 3_600), originals: vec![Original::Pdf(ORIGINAL.to_vec())] };
+    let drafted: RequestState = vault.owner(verbs::DRAFT, &args, home());
+    let request = drafted.request;
+    let mut second = vault.pair_a_second_machine();
+    vault.give_a_full_copy(&mut second);
+    second.reopen();
+    // Apart: the Owner discards the draft on the first machine, and after that a member edits it on the second,
+    // which has not heard of the discard. The edit writes the request's row with a later stamp than the fence.
+    let answer = vault.owner_answer(verbs::DRAFT_DISCARD, &RequestRef { request }, home());
+    vault.done_or_confirmed(answer, &verbs::DRAFT_DISCARD);
+    vault.reopen();
+    second.tick_after(5_000);
+    let edited: RequestState = second.done_by(Some(member.key), verbs::RECIPIENTS_SET, &RecipientsArgs { request, recipients: args.document.recipients.clone() }, home());
+    assert_eq!((edited.status, edited.events), (Status::Draft, 2), "the second copy took the edit: it had not met the first");
+    for _ in 0..2 {
+        vault.exchange_after_an_erase_with(&mut second);
+    }
+    // The fence wins: the draft's records carry Memory's mark of the delete, and a later row does not bring it back.
+    for (machine, name) in [(&mut vault, "first"), (&mut second, "second")] {
+        let read = refused(machine.call_as(&member.key, verbs::READ, &RequestRef { request }, home()));
+        assert_eq!(read.word, words::NO_SUCH_REQUEST, "the discarded draft is read on neither machine ({name}): {read:?}");
+        let listed: Listed = machine.done_by(Some(member.key), verbs::LIST, &ListArgs {}, home());
+        assert!(listed.requests.is_empty(), "and is listed on neither ({name}): {listed:?}");
+        let send = refused(machine.call_as(&member.key, verbs::RECIPIENTS_SET, &RecipientsArgs { request, recipients: args.document.recipients.clone() }, home()));
+        assert_eq!(send.word, words::NO_SUCH_REQUEST, "and takes no further edit ({name})");
+    }
+    for (machine, name) in [(&mut vault, "first"), (&mut second, "second")] {
+        let holding = machine.tables_holding(TITLE.as_bytes());
+        machine.reopen();
+        let left: Vec<String> = machine.stored_rows().into_iter().filter(|(key, row)| key.table.as_str().starts_with("esign.") || row.kind.as_str().starts_with("esign.")).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
+        machine.reopen();
+        assert!(holding.is_empty(), "no row of the {name} machine holds a word of the draft or of its edit: {holding:?}");
+        assert_eq!(left, ["esign.request (esign.request)"], "what stays on the {name} machine is the request's one row, which holds a state and no word");
+    }
+}
+
 /// A call that may be held names the rows its request is made from (`ActInput::binds`): a member's `esign.send`
 /// names the request's row and its first event's record. The yes covers those rows as they stood at the ask: a
 /// draft that changed in between is not sent on the older yes.
