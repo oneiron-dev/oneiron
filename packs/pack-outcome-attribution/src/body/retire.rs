@@ -103,7 +103,12 @@ impl AttributionBody {
                 consult: false,
             },
         };
-        let frame = ActInput { args: super::output(&ask), ..ActInput::default() };
+        // Landing 61: the ask may be held. Its call names the question's row, absent at the ask, so a second held
+        // propose runs nothing once the first one's question stands. The judgments and the uses the request is made
+        // from are not named: the Gate reads a named row through the held verb's view (`tasks.ask`'s), which gives
+        // no row of this pack, and refuses it `gate.named_row_not_seen` (need BIND-CALLER-VIEW, NOTES.md).
+        let binds = vec![standing.clone()];
+        let frame = ActInput { args: super::output(&ask), binds, ..ActInput::default() };
         let ask = match core.call_verb(&others::TASKS_ASK, &frame.encode()) {
             InnerCall::Done(bytes) => Some(
                 postcard::from_bytes::<Asked>(&bytes).map_err(|_| Refusal::new(crate::words::ROW_UNREADABLE, "the answer of tasks.ask does not read"))?.ask,

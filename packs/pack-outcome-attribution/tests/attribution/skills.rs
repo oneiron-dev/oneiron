@@ -219,3 +219,55 @@ fn an_erase_of_one_judged_try_leaves_the_question_of_that_version_askable() {
     let again: pack_outcome_attribution::forms::RetireAsked = decoded(again, &verbs::RETIRE_PROPOSE);
     assert!(!again.asked, "the standing question is the one question");
 }
+
+/// An admin of the pack at home, let in and given the role by the Owner (the Owner's own question is not held).
+fn an_admin(vault: &mut Vault) -> KeyHandle {
+    let admin = vault.let_in_agent("Admin", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(admin.person), Some(core_pack_api::decls::grant::roles::ADMIN), &[], core_grant::Reach::At(home()));
+    admin.key
+}
+
+/// The agent admin's propose, held first as the agent's reversible work (the Owner's yes), then at its
+/// `tasks.ask`; that ask climbs checkin's ladder to the Owner (a day passes) and is left open.
+fn propose_held_at_the_question(vault: &mut Vault, admin: &KeyHandle, args: &RetireArgs) {
+    let CallAnswer::Held { held, .. } = vault.call_as(admin, verbs::RETIRE_PROPOSE, args, home()) else { panic!("the agent's propose is held") };
+    vault.answer_the_ask_of(held);
+    vault.ticks(8);
+    vault.tick_after(86_400_000);
+    assert!(!vault.open_asks().is_empty(), "the resumed propose is held at its question, which reaches the Owner");
+}
+
+/// The Owner's yes to one open ask, then the ticks: how many questions `tasks.ask` stored, and the words refused.
+fn owner_says_yes_to(vault: &mut Vault, ask: &core_gate::core_body::part_b::checkin::OpenAskSeen) -> (usize, Vec<String>) {
+    use core_gate::core_body::part_b::checkin::{ANSWER, AnswerArgs};
+    let yes = AnswerArgs { ask: ask.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: ask.effect };
+    done(vault.owner_answer(ANSWER, &yes, vault_place()), &ANSWER);
+    let (receipts, refused) = vault.ticks_and_refusals(8);
+    let asked = receipts.iter().filter(|receipt| receipt.verb == pack_tasks::verbs::ASK && receipt.end == core_gate::types::ReceiptEnd::Applied).count();
+    let words = receipts.iter().filter_map(|receipt| receipt.word.as_ref().map(|word| word.to_string())).chain(refused.into_iter().map(|refusal| refusal.word.to_string()));
+    (asked, words.collect())
+}
+
+/// Landing 61 (the second reading's MED at retire.rs 72): two proposes held at once at their `tasks.ask` name the
+/// question's row, absent at both asks. Once the first one's yes has put it, the second one's yes runs nothing
+/// (`gate.envelope_changed`) and one question stands. (The evidence rows wait for need BIND-CALLER-VIEW.)
+#[test]
+fn of_two_held_proposes_the_second_yes_runs_nothing_once_the_first_ones_question_stands() {
+    let mut vault = open_with_skills();
+    let doer = vault.let_in("Doer", Some(home()));
+    let weak = version(b"weak");
+    two_judged_defects(&mut vault, &doer.key, weak);
+    let set = vault.set(None, keys::RETIRE_AFTER, Value::Int(1));
+    assert!(matches!(set, CallAnswer::Done { .. }), "{set:?}");
+    let args = RetireArgs { skill: weak, executor: doer.person.into(), work_type: None };
+    let admin = an_admin(&mut vault);
+    propose_held_at_the_question(&mut vault, &admin, &args);
+    propose_held_at_the_question(&mut vault, &admin, &args);
+    let [first, second] = vault.open_asks().try_into().expect("two open asks, one per question");
+    let (asked, _) = owner_says_yes_to(&mut vault, &first);
+    assert_eq!(asked, 1, "the first yes asks the question");
+    assert_eq!(rows_in(&mut vault, &pack_outcome_attribution::kinds::RETIRE), 1, "the first question stands");
+    let (asked, words) = owner_says_yes_to(&mut vault, &second);
+    assert!(words.contains(&"gate.envelope_changed".to_string()), "the second yes ran nothing: {words:?}");
+    assert_eq!(asked, 0, "one question stands");
+}
