@@ -746,6 +746,27 @@ fn a_pull_hands_on_no_message_whose_sender_is_not_another_members_profile_key() 
     assert_eq!(page.messages.iter().map(|m| (m.id.as_str(), m.from.as_str())).collect::<Vec<_>>(), vec![("urn:li:msg:1", ADA.1)]);
 }
 
+/// HALF MED body.rs:281 and LOW body.rs:508 (the second mend's reading): a pull skips what stands up to its cursor;
+/// a page cut at the ceiling answers `more` and its cursor at the last message handed on, and the next pull goes on.
+#[test]
+fn a_pull_skips_up_to_its_cursor_and_a_page_past_the_ceiling_says_more() {
+    let mut bench = Bench::new(Site::Shows);
+    let pull = |bench: &mut Bench, cursor: Option<&str>| -> (Vec<String>, Option<String>, bool) {
+        let pulled: Pulled = bench.run(&verbs::PULL_PLAN, &PullRequest { identity: id("identity"), from: ME.1.into(), cursor: cursor.map(str::to_owned) }, Vec::new()).unwrap();
+        let page: PulledPage = postcard::from_bytes(&pulled.bytes).unwrap();
+        (page.messages.into_iter().map(|m| m.id).collect(), pulled.cursor, pulled.more)
+    };
+    bench.core.messages.borrow_mut().push((ADA.0, ADA.1, "And Friday?".into(), "urn:li:msg:2".into()));
+    assert_eq!(pull(&mut bench, Some("urn:li:msg:1")), (vec!["urn:li:msg:2".to_string()], Some("urn:li:msg:2".to_string()), false));
+    assert_eq!(pull(&mut bench, Some("urn:li:msg:2")), (Vec::new(), Some("urn:li:msg:2".to_string()), false), "nothing new: nothing handed on again");
+    let past = body::MAX_PULLED_MESSAGES + 1;
+    bench.core.messages.borrow_mut().extend((3..=past + 1).map(|n| (ADA.0, ADA.1, format!("line {n}"), format!("urn:li:msg:{n}"))));
+    let (ids, cursor, more) = pull(&mut bench, Some("urn:li:msg:1"));
+    assert_eq!((ids.len(), cursor.as_deref(), more), (body::MAX_PULLED_MESSAGES, Some(format!("urn:li:msg:{}", body::MAX_PULLED_MESSAGES + 1).as_str()), true));
+    let (ids, _, more) = pull(&mut bench, cursor.as_deref());
+    assert_eq!((ids, more), (vec![format!("urn:li:msg:{}", past + 1)], false), "the next pull goes on from the cut");
+}
+
 /// Sentence 7, the second loss: with `linkedin.sweeps` off, a send that names a list of people in one act is
 /// refused and the refusal names the key; with the key on it goes (when the conversation shows those people).
 #[test]

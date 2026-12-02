@@ -527,7 +527,7 @@ fn pull_plan(request: PullRequest, view: &dyn View, cx: &ActContext, core: &dyn 
     // LinkedIn's own ids and senders where the box attributes the rows (BA-1); the page's text and its fallback ids
     // only where it attributes none.
     let attributed = conversation::attributed_messages(&observed);
-    let messages: Vec<PulledMessage> = if attributed.is_empty() {
+    let seen: Vec<PulledMessage> = if attributed.is_empty() {
         let senders = member_index(&page.members);
         conversation::page_messages(&thread, &page.text)
             .into_iter()
@@ -535,17 +535,21 @@ fn pull_plan(request: PullRequest, view: &dyn View, cx: &ActContext, core: &dyn 
                 let from = senders.get(&message.sender?.to_ascii_lowercase())?.clone()?;
                 Some(PulledMessage { id: conversation::normalize_message_id(&message.id)?, from, text: message.text })
             })
-            .take(MAX_PULLED_MESSAGES)
             .collect()
     } else {
         // Only a sender that is the profile key of another member the conversation shows: the seat's own turns, and
         // a sender the box read as a display name, are no one's message to hand on.
         let other_member = |from: &str| page.members.iter().any(|(_, other)| other.eq_ignore_ascii_case(from));
-        attributed.into_iter().filter(|(_, from)| other_member(from)).map(|(message, from)| PulledMessage { id: message.id, from, text: message.text }).take(MAX_PULLED_MESSAGES).collect()
+        attributed.into_iter().filter(|(_, from)| other_member(from)).map(|(message, from)| PulledMessage { id: message.id, from, text: message.text }).collect()
     };
-    // The cursor moves only over what is handed on.
+    // THE CURSOR: what stands up to the message it names was handed on before and is skipped (a cursor the page no
+    // longer shows skips nothing: LinkedIn's own ids land once). The cursor moves only over what is handed on; a
+    // page cut at the ceiling says so (`more`), and the next pull goes on from there.
+    let start = request.cursor.as_ref().and_then(|cursor| seen.iter().position(|message| &message.id == cursor)).map_or(0, |at| at + 1);
+    let more = seen.len().saturating_sub(start) > MAX_PULLED_MESSAGES;
+    let messages: Vec<PulledMessage> = seen.into_iter().skip(start).take(MAX_PULLED_MESSAGES).collect();
     let cursor = messages.last().map(|message| message.id.clone()).or(request.cursor);
-    answer(&Pulled { bytes: encode_form(&PulledPage { thread, messages }), cursor, more: false }, Batch::new())
+    answer(&Pulled { bytes: encode_form(&PulledPage { thread, messages }), cursor, more }, Batch::new())
 }
 
 /// Each other member's link name (folded) with their profile key, read once; a name that two members share names
