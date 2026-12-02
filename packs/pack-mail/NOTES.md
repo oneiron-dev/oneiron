@@ -473,8 +473,9 @@ bytes) and attachments (a file name, a media type, bytes). `calendar`, `booking`
   gives the wire its line ends. Files follow the body under `multipart/mixed`, each with `Content-Type: <type>;
   name="..."` and `Content-Disposition: attachment; filename="..."`. A name that is not plain ASCII, holds a quote or
   an encoded word's mark stands as RFC 2231's extended parameter (`filename*=UTF-8''...`, percent-encoded) beside a
-  plain ASCII `filename=` (each other character written `_`), never as encoded words in quotes. The pack's own reader
-  decodes encoded words in every file name it reads, so a name that holds `=?...?=` reads back decoded. A draft with
+  plain ASCII `filename=` (each other character written `_`), never as encoded words in quotes. The pack's reader
+  takes a name from the extended form as it decodes (no encoded words in it, RFC 2047 5), and decodes encoded words in
+  a plain one only, so every name reads back as itself. A draft with
   no part renders to the bytes recorded from the renderer at df54e13a
   (`parse::send::tests::a_draft_with_no_part_renders_the_bytes_recorded_before_parts`).
 - **The ceilings: constants in code** (`parse::PartBounds::DEFAULT`), each refusing with its own word before a row
