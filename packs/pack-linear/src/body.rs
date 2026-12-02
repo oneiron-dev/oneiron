@@ -17,7 +17,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, EnqueueWork, HookOutcome, HookPoint, InnerCall, OutcomeTold, OutsideOutcome, Pin, PortCall, WorkTry, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, EnqueueWork, HeardChanges, HeardHow, HookOutcome, HookPoint, InnerCall, OutcomeTold, OutsideOutcome, Pin, PortCall, WorkTry, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -372,21 +372,49 @@ impl LinearBody {
         }
         match self.link(cx, view, &told.task)? {
             Some((row, link)) if !link.opted_out => {
-                let issued = link.issue.is_some();
-                let next = LinkRow { owed: true, changes_told: link.changes_told.saturating_add(1), ..link };
-                let batch = self.put_link(cx, view, core, &told.task, row.place, &next)?;
-                // While only a create leaves, a task whose issue exists has nothing that could leave
-                // (`linear.no_atomic_compare`): the change stays owed in the link's row and no send is asked.
-                if issued {
-                    return done(&TrackerTold { mirrored: true }, batch);
-                }
-                // One work per told change (one kind and key is one work for ever): the key is the task and the
-                // link's count of changes told, which an assign or a cancel raises as an edit does.
-                let work = EnqueueWork { kind: verbs::PUSH_OWED, key: [&told.task.to_stored()[..], &next.changes_told.to_le_bytes()[..]].concat(), bytes: encode(&told.task) };
-                Ok(Answer { work: vec![work], ..done(&TrackerTold { mirrored: true }, batch)? })
+                let (batch, work) = self.mark_owed(cx, view, core, &told.task, row.place, link)?;
+                Ok(Answer { work: work.into_iter().collect(), ..done(&TrackerTold { mirrored: true }, batch)? })
             }
             _ => done(&TrackerTold { mirrored: false }, Batch::new()),
         }
+    }
+
+    /// A change of a task told: the link is marked owed and its count of changes told goes up. One work per told
+    /// change (one kind and key is one work for ever): the key is the task and that count, which an assign or a
+    /// cancel raises as an edit does. While only a create leaves, a task whose issue exists has nothing that could
+    /// leave (`linear.no_atomic_compare`): the change stays owed in the link's row and no send is asked.
+    fn mark_owed(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, task: &Id, place: core_pack_api::rows::scope::Place, link: LinkRow) -> Result<(Batch, Option<EnqueueWork>), Refusal> {
+        let issued = link.issue.is_some();
+        let next = LinkRow { owed: true, changes_told: link.changes_told.saturating_add(1), ..link };
+        let batch = self.put_link(cx, view, core, task, place, &next)?;
+        let work = (!issued).then(|| EnqueueWork { kind: verbs::PUSH_OWED, key: [&task.to_stored()[..], &next.changes_told.to_le_bytes()[..]].concat(), bytes: encode(task) });
+        Ok((batch, work))
+    }
+
+    /// The fallback of a missed fill: a row of a kind of `tasks` was written or changed. The task's id is the heard
+    /// key's first 33 bytes; the task is read through `tasks.get` AT THE HEARD ROW'S PLACE (the core's page 15);
+    /// a bound link that is not owed yet is marked owed as the filler's entry marks it. A change it cannot read or
+    /// that names no link is acknowledged with nothing done: it refuses nothing it can acknowledge.
+    fn tasks_heard(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, heard: HeardChanges) -> Result<Answer, Refusal> {
+        let (mut batch, mut work, mut marked) = (Batch::new(), Vec::new(), std::collections::BTreeSet::new());
+        for change in heard.changes.iter().filter(|change| matches!(change.how, HeardHow::Written | HeardHow::Changed)) {
+            let Some(task) = change.key.key.get(..33).and_then(Id::from_stored) else { continue };
+            let Some(row) = view.get(&change.key) else { continue };
+            if marked.contains(&task) {
+                continue;
+            }
+            let input = ActInput { place: Some(row.place), args: encode(&crate::tasks_forms::TaskRef { task }), ..ActInput::default() }.encode();
+            let InnerCall::Done(_) = core.call_verb(&Name::new("tasks.get"), &input) else { continue };
+            let Ok(Some((link_row, link))) = self.link(cx, view, &task) else { continue };
+            if link.opted_out || link.owed {
+                continue;
+            }
+            let (more, owed) = self.mark_owed(cx, view, core, &task, link_row.place, link)?;
+            batch = batch.and(more);
+            work.extend(owed);
+            marked.insert(task);
+        }
+        Ok(Answer { work, ..done(&(), batch)? })
     }
 
     /// The try of an owed push: `linear.push` with what it is asked under now, at the task's place. A push held for
@@ -780,6 +808,8 @@ impl CompiledBody for LinearBody {
             self.push(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::PUSH_OWED {
             self.push_owed(cx, view, core, WorkTry::read(input)?)
+        } else if name == &verbs::TASKS_HEARD {
+            self.tasks_heard(cx, view, core, HeardChanges::read(input)?)
         } else if name == &verbs::PUSH_OUTCOME {
             self.push_outcome(cx, view, core, self.args(name, cx, input)?)
         } else if name == &JOB_PULL {

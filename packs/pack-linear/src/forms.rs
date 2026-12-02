@@ -22,6 +22,8 @@ pub mod names {
     pub const WORK_TRY: Name = Name::new("linear.form.work_try");
     /// The contract's own form: `core_pack_api::OutcomeTold`.
     pub const OUTCOME_TOLD: Name = Name::new("linear.form.outcome_told");
+    /// The contract's own frame of heard changes: `core_pack_api::HeardChanges`.
+    pub const HEARD_CHANGES: Name = Name::new("linear.form.heard_changes");
     pub const ISSUE_CHANGE: Name = Name::new("linear.form.issue_change");
     pub const APPLIED: Name = Name::new("linear.form.applied");
     pub const MAPPING_SEEN: Name = Name::new("linear.form.mapping_seen");

@@ -214,6 +214,42 @@ fn every_owed_change_gets_its_own_work_and_an_assigned_task_leaves_after_the_sec
     assert_eq!(made.len(), 1, "after the second yes one create left: {made:?}");
 }
 
+/// Whether the task's stored link is owed and holds its issue; the vault is opened again.
+fn owed_and_issued(vault: &mut Vault, task: Id) -> Option<(bool, bool)> {
+    let link = stored_link(vault, task);
+    Some((link.owed, link.issue.is_some()))
+}
+
+/// The reading's HIGH 8, its other half: THE HEARING FALLBACK. No filler is named, so `tasks` tells this pack
+/// nothing (a missed fill); the pack hears the kinds of `tasks` and reads the task through `tasks.get` at the heard
+/// row's place. A revise (the task's row) and an assign (a fact row only) of tasks whose push settled each mark the
+/// push owed; nothing leaves and no send is asked (the issue exists).
+#[test]
+fn a_change_whose_fill_was_missed_is_marked_owed_by_the_hearing_of_the_task_kinds() {
+    let created = Arc::new(Mutex::new(Vec::new()));
+    let service = linear(created.clone());
+    let mut vault = connected(&service);
+    let revised = a_bound_task(&mut vault, "revised later");
+    let assigned = a_bound_task(&mut vault, "assigned later");
+    vault.ticks(2);
+    for task in [revised, assigned] {
+        let args = push_args(&mut vault, task);
+        let answer = vault_push(&mut vault, &args);
+        vault.done_or_confirmed(answer, &verbs::PUSH);
+    }
+    vault.ticks(4);
+    assert_eq!((owed_and_issued(&mut vault, revised), owed_and_issued(&mut vault, assigned)), (Some((false, true)), Some((false, true))), "settled: nothing owed");
+    let revise = ReviseArgs { line: Some("revised, and no fill told it".into()), ..ReviseArgs::of(revised) };
+    proofs_host::done(vault.owner_answer(pack_tasks::verbs::REVISE, &revise, home()), &pack_tasks::verbs::REVISE);
+    let to = vault.owner_person().0;
+    proofs_host::done(vault.owner_answer(pack_tasks::verbs::ASSIGN, &pack_tasks::forms::AssignArgs { task: assigned, to }, home()), &pack_tasks::verbs::ASSIGN);
+    let (_, refusals) = vault.ticks_and_refusals(4);
+    assert_eq!(refusals.len(), 0, "the hearing refuses nothing: {refusals:?}");
+    assert_eq!(owed_and_issued(&mut vault, revised), Some((true, true)), "the heard revise marked the push owed");
+    assert_eq!(owed_and_issued(&mut vault, assigned), Some((true, true)), "the heard assign (a fact row) marked the push owed");
+    assert_eq!((created.lock().expect("list").len(), vault.open_asks().len()), (2, 0), "nothing more left and no send was asked");
+}
+
 fn vault_push(vault: &mut Vault, args: &PushArgs) -> CallAnswer {
     vault.owner_answer(verbs::PUSH, args, home())
 }

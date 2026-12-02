@@ -40,7 +40,13 @@ pub fn declaration() -> Declaration {
     // try cannot wait, so it ends `gate.work_entry_guarded` and the next try finds the same held push (page 19 of
     // the core, point 3) and, after the yes, its kept answer.
     d.work = vec![WorkDecl::new(verbs::PUSH_OWED).may_be_taken_again(&[Name::new("gate.work_entry_guarded")])];
-    d.jobs = vec![JobDecl::new(JOB_PULL, When::Setting(keys::PULL_EVERY)).on_the_home_machine().may_be_taken_again().under_power(JOB_PULL)];
+    d.jobs = vec![
+        JobDecl::new(JOB_PULL, When::Setting(keys::PULL_EVERY)).on_the_home_machine().may_be_taken_again().under_power(JOB_PULL),
+        JobDecl::hearing(verbs::TASKS_HEARD).under_power(verbs::TASKS_HEARD),
+    ];
+    // NAMES[tasks], section 4: the kinds whose rows hold what this pack mirrors (the task's row, its facts, its
+    // results). The fallback of a missed fill: a change heard marks the push owed.
+    d.hears = ["tasks.task", "tasks.fact", "tasks.result"].map(Name::new).to_vec();
     d.ports_offered = vec![api_port()];
     d.ports_filled = vec![ports::TASKS_TRACKER];
     d.words = Words {
@@ -57,7 +63,7 @@ pub fn declaration() -> Declaration {
     // The core's read power: a nested `tasks.get` has this pack in its chain of readers, so the pack reads the task
     // itself (core-gate's call, the readers of a nested act; the guide's mistake 11: the job's power is not narrowed).
     let read = core_pack_api::decls::grant::powers::READ;
-    d.grant_asked = GrantAsked { powers: [JOB_PULL, verbs::APPLY, verbs::PUSH, verbs::PUSH_OUTCOME, verbs::TASK_CHANGED, verbs::PUSH_OWED, read].into_iter().chain(tasks).collect() };
+    d.grant_asked = GrantAsked { powers: [JOB_PULL, verbs::APPLY, verbs::PUSH, verbs::PUSH_OUTCOME, verbs::TASK_CHANGED, verbs::PUSH_OWED, verbs::TASKS_HEARD, read].into_iter().chain(tasks).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d.requests = crate::wire::requests();
     d
@@ -102,6 +108,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // The filler's entry of `tasks.tracker.changed` (NAMES[tasks], section 5): reversible work that keeps the link's
     // "a push is owed" mark; it sends nothing, so it is never held.
     let told = write(verbs::TASK_CHANGED, form::TRACKER_CHANGED, form::TRACKER_TOLD, Undo::Unstated).filling(ports::TASKS_TRACKER, ports::TASKS_TRACKER_CHANGED);
+    // The entry that hears the kinds of `tasks`: the same mark as the filler's entry, for a change whose fill was
+    // missed; only the core calls it.
+    let heard = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::TASKS_HEARD, form::HEARD_CHANGES, form::NOTHING, STANDING_GRANT_WORK, Undo::Unstated, &[effects::LINK_ROWS]) };
     vec![
         // A new login handle replaces the old one; no verb restores the one before.
         write(verbs::CONNECT, form::CONNECT_ARGS, form::CONNECTED, Undo::Unstated),
@@ -113,6 +122,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         owed,
         outcome,
         told,
+        heard,
         // An inbound change applied to a task through the verbs of `tasks`: not taken back by this pack.
         write(verbs::APPLY, form::ISSUE_CHANGE, form::APPLIED, Undo::OneWay),
         VerbDecl::read(verbs::MAPPING, form::TASK_REF, form::MAPPING_SEEN),

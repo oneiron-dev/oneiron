@@ -100,6 +100,14 @@ documentation as the builder knows it (not read from a page in this build: a sec
   (`wire_shapes::a_sweep_reads_every_issue_once_and_the_next_reads_every_update_since_its_checkpoint`). Each change
   is applied by a nested `linear.apply` AT THE PLACE OF ITS LINK. The filter's type (`DateTimeOrDuration`) is
   written as the builder knows Linear's schema, not read from a schema file (SCHEMA).
+- THE HEARING FALLBACK: the pack hears `tasks.task`, `tasks.fact` and `tasks.result` (NAMES[tasks], section 4) with
+  the entry `linear.tasks_heard` (a job that hears, under its own power; class `standing_grant_work`, as the core
+  asks of a hearing entry that writes). For a written or changed row it takes the task's id from the key's first 33
+  bytes, reads the task through `tasks.get` AT THE HEARD ROW'S PLACE (the core's page 15), and marks a bound link
+  that is not owed yet as the filler's entry marks it; a change it cannot read, or that names no link, is
+  acknowledged with nothing done
+  (`send::a_change_whose_fill_was_missed_is_marked_owed_by_the_hearing_of_the_task_kinds`: no filler named, a
+  revise and an assign, a fact row only, each mark the push owed; nothing leaves, no ask).
 - OWED WITHOUT AN ASK: while the pack sends only a create, a change of a task whose link holds its issue is marked
   owed in the link's row and enqueues no work; a work enqueued before the create ends when it finds the issue made.
   No ask of the Owner for an update that could never leave (`linear.no_atomic_compare`).
@@ -148,7 +156,7 @@ Linear's page cursor) and `linear.account` (a login handle) hold no content of p
   schema says a `last`/`before` page comes oldest first, the `.rev()` of `Mapping::read_page` goes and the order check
   stays; if it names `endCursor` as the next `before`, the continuation reads it instead of `startCursor`; if the
   filter on `updatedAt` takes another type than `DateTimeOrDuration`, the query's variable says it.
-- The hearing of the task kinds as a fallback for a missed fill; the module for `tool-connectors`.
+- The module for `tool-connectors`.
 - Sentence 7's second half at run time (no Grant or charge changed); the host on the outside effect's receipt
   (sentence 1).
 - From the second reading, MED: the task's snapshot compare (old `engine.rs` 175 to 212, 352 to 358), the delivery's
