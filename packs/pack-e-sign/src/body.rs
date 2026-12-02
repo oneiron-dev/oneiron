@@ -44,6 +44,14 @@ fn invalid(refused: Refused) -> Refusal {
     refusal(words::REQUEST_INVALID, refused.0)
 }
 
+/// A refusal of a call of the port: a pack that is not installed, is off or does not fill it is "no sealer here".
+fn no_sealer(refused: Refusal) -> Refusal {
+    match refused.word.as_str() {
+        "pack.route_halted" | "gate.not_a_filler" => refusal(words::NO_SEALER_HERE, format!("the pack the Setting {} names does not fill the port here", keys::SEALER)),
+        _ => refused,
+    }
+}
+
 fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
     postcard::from_bytes(bytes).map_err(|_| unreadable(what))
 }
@@ -102,6 +110,18 @@ fn seal_work(request: Id, reseal: Option<u64>) -> Vec<u8> {
 fn image_key(request: Id, recipient: &str, image_ref: &str) -> Option<RowKey> {
     let image = core_pack_api::base::hex::decode::<33>(image_ref)?;
     Some(under(kinds::SIGNATURE_IMAGE, request, format!("/image/{recipient}/").as_bytes(), &image))
+}
+
+/// The verifier's word against the sealer's, field by field (the old seal's rule): the level asked, the level
+/// reached and why it is lower. A seal may fall short of its level, never pass it, and each shortfall names the
+/// levels it fell between.
+pub fn coherent(sealed: &Sealed, checked: &Verdict, profile: SealProfile) -> bool {
+    sealed.requested == profile
+        && sealed.achieved <= profile
+        && checked.verdict == SealVerdict::Passed
+        && checked.achieved == Some(sealed.achieved)
+        && sealed.degraded.is_empty() == (sealed.achieved == profile)
+        && sealed.degraded.iter().all(|degrade| degrade.requested == profile && degrade.achieved == sealed.achieved)
 }
 
 fn status_of(state: &EsignState) -> Status {
@@ -227,6 +247,34 @@ impl EsignBody {
         request.done(batch)
     }
 
+    /// The frozen bytes of every item of a request, in the items' order.
+    fn originals(&self, view: &dyn View, core: &dyn CoreCalls, request: &Loaded) -> Result<Vec<Vec<u8>>, Refusal> {
+        (0..request.state.document.items.len() as u32).map(|item| {
+            let key = item_key(request.id, item);
+            let kept = view.get(&key).and_then(|row| row.read_in_form::<ItemRow>().ok()).ok_or_else(|| refusal(words::VERSION_CHANGED, "a frozen item of the request is gone"))?;
+            core.read_blob(view, &key, &BlobHash(kept.hash), ByteRange { from: 0, len: kept.len })
+        }).collect()
+    }
+
+    /// A field on a page its item's PDF lacks is refused before anything is written, so that a sent request never
+    /// freezes a field no signer can fill (the old fix 9609). The pages are read behind the port: with no sealer
+    /// named they are not read at all. `Some`: the filler's act waits, and this act waits on it.
+    fn pages_hold(&self, cx: &ActContext, core: &dyn CoreCalls, document: &EsignDocument, originals: &[Vec<u8>]) -> Result<Option<Answer>, Refusal> {
+        let Some(filler) = self.sealer(cx) else { return Ok(None) };
+        for (item, original) in originals.iter().enumerate() {
+            let Some(highest) = document.fields.iter().filter(|field| field.item as usize == item).map(|field| field.geometry.page).max() else { continue };
+            let to = PortCall::new(port::SEAL, port::INSPECT).filled_by(filler.clone());
+            let pages = match core.call_port(&to, &encode(&InspectRequest { pdf: original.clone() }), None) {
+                PortAnswer::Held(held) => return Ok(Some(Answer::waiting_on(held))),
+                other => decode::<Inspected>(&other.answered().map_err(no_sealer)?, "the sealer's answer")?.pages.len(),
+            };
+            if highest as usize > pages {
+                return Err(refusal(words::REQUEST_INVALID, "a field names a page its item lacks"));
+            }
+        }
+        Ok(None)
+    }
+
     /// `esign.draft`: the request's row, its first event and one row for each frozen item, which uses the bytes.
     fn draft(&self, cx: &ActContext, core: &dyn CoreCalls, args: DraftArgs) -> Result<Answer, Refusal> {
         if args.originals.len() != args.document.items.len() {
@@ -237,6 +285,9 @@ impl EsignBody {
         }
         let document = self.stamped(cx, &args.document, &self.lifecycle(cx))?;
         let state = EsignState::draft(document.clone(), seconds(cx)).map_err(invalid)?;
+        if let Some(waits) = self.pages_hold(cx, core, &document, &args.originals)? {
+            return Ok(waits);
+        }
         // The id is made from the act: the same call, told again, drafts the same request.
         let id = Id::of(purposes::REQUEST_ID, &[cx.act.as_bytes()]);
         let row = RequestRow { status: Status::Draft, events: 0, head: [0; 32], drafted_by: cx.actor.id, frozen: Vec::new() };
@@ -252,9 +303,14 @@ impl EsignBody {
     }
 
     /// `esign.fields.place`: the fields of a draft, whole, checked as a draft.
-    fn place_fields(&self, cx: &ActContext, view: &dyn View, args: FieldsArgs) -> Result<Answer, Refusal> {
+    fn place_fields(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: FieldsArgs) -> Result<Answer, Refusal> {
         let mut request = Loaded::read(cx, view, args.request)?;
         let event = request.state.placed_fields_draft(&args.fields, seconds(cx)).map_err(invalid)?;
+        if let EsignEvent::Drafted { document } = &event
+            && let Some(waits) = self.pages_hold(cx, core, document, &self.originals(view, core, &request)?)?
+        {
+            return Ok(waits);
+        }
         let batch = request.append(cx, event, Batch::new())?;
         request.done(batch)
     }
@@ -277,8 +333,12 @@ impl EsignBody {
 
     /// `esign.send`: the version is fixed (each item's hash in the request's row), "sent" is written, and the
     /// expiry is armed for the end of the request's window.
-    fn send(&self, cx: &ActContext, view: &dyn View, args: RequestRef) -> Result<Answer, Refusal> {
+    fn send(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RequestRef) -> Result<Answer, Refusal> {
         let mut request = Loaded::read(cx, view, args.request)?;
+        // The pages are read once more at the send: a sealer named after the draft has not read them yet.
+        if let Some(waits) = self.pages_hold(cx, core, &request.state.document, &self.originals(view, core, &request)?)? {
+            return Ok(waits);
+        }
         let mut frozen = Vec::new();
         for item in 0..request.state.document.items.len() as u32 {
             let row = view.get(&item_key(request.id, item)).and_then(|row| row.read_in_form::<ItemRow>().ok());
@@ -447,7 +507,7 @@ impl EsignBody {
                 };
                 fields.push(SealField { id: field.id.clone(), geometry: field.geometry.clone(), meta: field.meta.clone(), value });
             }
-            let asked = SealRequest { operation: Id::of(purposes::SEAL_OPERATION, &[&id.to_stored(), &item.to_be_bytes()]), profile, original, fields, evidence_lines: evidence_lines.clone(), chain_head };
+            let asked = SealRequest { operation: Id::of(purposes::SEAL_OPERATION, &[&id.to_stored(), &chain_head, &item.to_be_bytes()]), profile, original, fields, evidence_lines: evidence_lines.clone(), chain_head };
             let to = PortCall::new(port::SEAL, port::SEAL_ITEM).filled_by(filler.clone());
             let sealed = match core.call_port(&to, &encode(&asked), None) {
                 PortAnswer::Answered(bytes) => match decode::<SealAnswer>(&bytes, "the sealer's answer") {
@@ -462,6 +522,14 @@ impl EsignBody {
             // the frozen bytes, unchanged: the drawing appends.
             let verified = sealed.self_verify.self_verify_ok && sealed.self_verify.verdict == SealVerdict::Passed;
             if !verified || !sealed.bytes.starts_with(&asked.original) {
+                return again();
+            }
+            // The sealer's own word never admits a seal alone: the port's verify reads the sealed bytes again, and
+            // its report must agree with what the sealer said, field by field.
+            let to = PortCall::new(port::SEAL, port::VERIFY).filled_by(filler.clone());
+            let checked = core.call_port(&to, &encode(&VerifyRequest { pdf: sealed.bytes.clone() }), None).answered().ok().and_then(|bytes| decode::<VerifyAnswer>(&bytes, "the sealer's answer").ok());
+            let Some(VerifyAnswer::Verified(checked)) = checked else { return again() };
+            if !coherent(&sealed, &checked, profile) {
                 return again();
             }
             let hash = core.stage_blob(&sealed.bytes)?;
@@ -535,10 +603,7 @@ impl EsignBody {
         let (key, row) = self.sealed_row(cx, view, args.request, args.item, args.event)?;
         let pdf = core.read_blob(view, &key, &BlobHash(row.hash), ByteRange { from: 0, len: row.len })?;
         let to = PortCall::new(port::SEAL, port::VERIFY).filled_by(filler);
-        let answer = core.call_port(&to, &encode(&VerifyRequest { pdf }), None).answered().map_err(|refused| match refused.word.as_str() {
-            "pack.route_halted" | "gate.not_a_filler" => refusal(words::NO_SEALER_HERE, format!("the pack the Setting {} names does not fill the port here", keys::SEALER)),
-            _ => refused,
-        })?;
+        let answer = core.call_port(&to, &encode(&VerifyRequest { pdf }), None).answered().map_err(no_sealer)?;
         decode::<VerifyAnswer>(&answer, "the sealer's answer")?;
         Ok(Answer { output: answer, ..Answer::default() })
     }
@@ -562,10 +627,10 @@ impl CompiledBody for EsignBody {
         let args = read_input(verb, &cx.place, input)?.args;
         match name {
             n if n == &verbs::DRAFT => self.draft(cx, core, decode(&args, "the draft")?),
-            n if n == &verbs::FIELDS_PLACE => self.place_fields(cx, view, decode(&args, "the fields")?),
+            n if n == &verbs::FIELDS_PLACE => self.place_fields(cx, view, core, decode(&args, "the fields")?),
             n if n == &verbs::RECIPIENTS_SET => self.set_recipients(cx, view, decode(&args, "the recipients")?),
             n if n == &verbs::DRAFT_DISCARD => self.discard(cx, view, decode(&args, "the request")?),
-            n if n == &verbs::SEND => self.send(cx, view, decode(&args, "the request")?),
+            n if n == &verbs::SEND => self.send(cx, view, core, decode(&args, "the request")?),
             n if n == &verbs::EXTEND => self.extend(cx, view, decode(&args, "the new window")?),
             n if n == &verbs::VOID => self.void(cx, view, decode(&args, "the void")?),
             n if n == &verbs::RESEAL => self.reseal(cx, view, decode(&args, "the request")?),

@@ -11,6 +11,9 @@ use pack_e_sign::seal_port::*;
 /// What the appended part of a stand-in seal begins with.
 pub const SEAL_MARK: &[u8] = b"\n%stand-in seal over ";
 
+/// The byte after which the stand-in's "PDF" has one more page.
+pub const PAGE_BREAK: u8 = 0x0c;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// Every item is sealed at the level asked.
@@ -32,13 +35,14 @@ fn name_under(pack: &str, last: &str) -> Name {
 pub fn sealer(pack: &'static str, mode: Mode) -> (Declaration, StandSealer) {
     let mut d = Declaration::new(Name::new(pack), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    let (seal, verify) = (name_under(pack, "seal"), name_under(pack, "verify"));
+    let (seal, verify, inspect) = (name_under(pack, "seal"), name_under(pack, "verify"), name_under(pack, "inspect"));
     d.verbs = vec![
+        VerbDecl::read(inspect.clone(), port::FORM_INSPECT_REQUEST, port::FORM_INSPECTED).filling(port::SEAL, port::INSPECT),
         VerbDecl::read(seal.clone(), port::FORM_SEAL_REQUEST, port::FORM_SEAL_ANSWER).filling(port::SEAL, port::SEAL_ITEM),
         VerbDecl::read(verify.clone(), port::FORM_VERIFY_REQUEST, port::FORM_VERIFY_ANSWER).filling(port::SEAL, port::VERIFY),
     ];
     d.ports_filled = vec![port::SEAL];
-    d.grant_asked.powers = [seal, verify].into_iter().collect();
+    d.grant_asked.powers = [seal, verify, inspect].into_iter().collect();
     d.words.error_words = vec![name_under(pack, "unreadable")];
     (d.clone(), StandSealer { declaration: d, mode })
 }
@@ -76,6 +80,12 @@ impl CompiledBody for StandSealer {
                 }
             };
             postcard::to_allocvec(&answer).expect("plain data")
+        } else if name == &name_under(&pack, "inspect") {
+            // The stand-in's "PDF" has one page, and one more after each form feed; every page is A4, upright.
+            let asked: InspectRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
+            let pages = 1 + asked.pdf.iter().filter(|byte| **byte == PAGE_BREAK).count();
+            let inspected = Inspected { pages: vec![PageBox { width_millipoints: 595_276, height_millipoints: 841_890, rotation: 0 }; pages], active_content: ActiveContent::default() };
+            postcard::to_allocvec(&inspected).expect("plain data")
         } else {
             let asked: VerifyRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
             let sealed = asked.pdf.windows(SEAL_MARK.len()).any(|window| window == SEAL_MARK);

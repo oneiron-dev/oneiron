@@ -17,7 +17,7 @@ use pack_e_sign::request_forms::*;
 use pack_e_sign::seal_port::{SealVerdict, VerifyAnswer};
 use pack_e_sign::{declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, LetIn, Vault, done, refused};
-use stand_sealer::{Mode, SEAL_MARK, sealer};
+use stand_sealer::{Mode, PAGE_BREAK, SEAL_MARK, sealer};
 
 const TEST: Purpose = Purpose::new("esign.real_vault_test");
 /// The title of every test request: looked for in every stored row before and after an erase.
@@ -514,4 +514,29 @@ fn a_draft_takes_the_vaults_window_and_its_recipients_and_fields_change_until_it
     assert_eq!(gone.status, Status::Draft);
     assert_eq!(refused(vault.owner_answer(verbs::READ, &RequestRef { request: second.state.request }, home())).word, words::NO_SUCH_REQUEST);
     assert_eq!(refused(vault.owner_answer(verbs::DRAFT_DISCARD, &RequestRef { request }, home())).word, words::REQUEST_ENDED);
+}
+
+#[test]
+fn a_field_on_a_page_its_item_lacks_is_refused_before_anything_is_written() {
+    let mut vault = vault();
+    name_the_sealer(&mut vault, GOOD);
+    let mia = vault.let_in("Mia", Some(home()));
+    let mut on_page_two = document(&vault, false, &[("mia", &mia)], 3_600);
+    on_page_two.fields[0].geometry.page = 2;
+    let one_page = DraftArgs { document: on_page_two.clone(), originals: vec![ORIGINAL.to_vec()] };
+    let lacks = refused(vault.owner_answer(verbs::DRAFT, &one_page, home()));
+    assert_eq!((lacks.word, lacks.why.as_str()), (words::REQUEST_INVALID, "a field names a page its item lacks"));
+    let listed: Listed = vault.owner(verbs::LIST, &ListArgs {}, home());
+    assert!(listed.requests.is_empty(), "the refused draft wrote nothing");
+    // The same fields on an item of two pages are taken; a field moved to a third page is not.
+    let two_pages = [ORIGINAL, &[PAGE_BREAK], b"second page"].concat();
+    let drafted: RequestState = vault.owner(verbs::DRAFT, &DraftArgs { document: on_page_two.clone(), originals: vec![two_pages] }, home());
+    let mut fields = on_page_two.fields.clone();
+    fields[0].geometry.page = 3;
+    let moved = refused(vault.owner_answer(verbs::FIELDS_PLACE, &FieldsArgs { request: drafted.request, fields }, home()));
+    assert_eq!(moved.why, "a field names a page its item lacks");
+    assert_eq!(shown(&mut vault, drafted.request).document.fields[0].geometry.page, 2);
+    // A sealer named in the Setting that does not fill the port here is said so, not passed over.
+    name_the_sealer(&mut vault, "no-such-sealer");
+    assert_eq!(refused(vault.owner_answer(verbs::SEND, &RequestRef { request: drafted.request }, home())).word, words::NO_SEALER_HERE);
 }

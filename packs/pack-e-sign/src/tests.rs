@@ -3,6 +3,7 @@ use crate::*;
 use core_pack::{CORE, put_together, validate};
 use crate::event_chain::{check_event_chain, next_event_row};
 use crate::request_forms::{EsignAuditActor, EsignEvent, EsignEventRow, Refused, canonical_reference};
+use crate::seal_port::{ActiveContent, SealDegrade, SealDegradeReason, SealProfile, SealVerdict, Sealed, Verdict};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::{Declaration, Version};
 use proptest::prelude::*;
@@ -36,6 +37,31 @@ fn every_verb_a_job_a_work_or_a_role_names_is_declared_and_no_refusal_word_is_al
 }
 
 const TEST: Purpose = Purpose::new("esign.unit_test");
+
+fn report(verdict: SealVerdict, achieved: Option<SealProfile>) -> Verdict {
+    Verdict { verdict, reasons: Vec::new(), achieved, self_verify_ok: verdict == SealVerdict::Passed, report: Vec::new(), active_content: ActiveContent::default() }
+}
+
+fn sealed_at(requested: SealProfile, achieved: SealProfile, degraded: Vec<SealDegrade>) -> Sealed {
+    Sealed { bytes: Vec::new(), requested, achieved, degraded, self_verify: report(SealVerdict::Passed, Some(achieved)) }
+}
+
+#[test]
+fn a_seal_is_admitted_only_when_the_verifiers_word_agrees_with_the_sealers_field_by_field() {
+    use SealProfile::{BaselineB as B, BaselineLt as LT, BaselineT as T};
+    let fell = |achieved| vec![SealDegrade { requested: LT, achieved, reason: SealDegradeReason::TimestampUnavailable }];
+    let passed = |achieved| report(SealVerdict::Passed, Some(achieved));
+    assert!(coherent(&sealed_at(B, B, Vec::new()), &passed(B), B));
+    assert!(coherent(&sealed_at(LT, T, fell(T)), &passed(T), LT), "a seal may fall short of its level when it says why");
+    assert!(!coherent(&sealed_at(LT, T, Vec::new()), &passed(T), LT), "a shortfall with no reason");
+    assert!(!coherent(&sealed_at(LT, T, fell(B)), &passed(T), LT), "a shortfall that names another level");
+    assert!(!coherent(&sealed_at(LT, LT, fell(LT)), &passed(LT), LT), "a reason with no shortfall");
+    assert!(!coherent(&sealed_at(B, T, Vec::new()), &passed(T), B), "a seal never passes its level");
+    assert!(!coherent(&sealed_at(T, T, Vec::new()), &passed(T), B), "another level than the one asked");
+    assert!(!coherent(&sealed_at(B, B, Vec::new()), &passed(T), B), "the verifier read another level");
+    assert!(!coherent(&sealed_at(B, B, Vec::new()), &report(SealVerdict::Indeterminate, Some(B)), B));
+    assert!(!coherent(&sealed_at(B, B, Vec::new()), &report(SealVerdict::Failed, None), B));
+}
 
 fn leap(year: u64) -> bool {
     year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)

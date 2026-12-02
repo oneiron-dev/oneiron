@@ -69,13 +69,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::READ, form::REQUEST_REF, form::REQUEST_SHOWN),
         VerbDecl::read(verbs::VERIFY, form::ITEM_REF, port::FORM_VERIFY_ANSWER).calling(port::SEAL, port::VERIFY),
         VerbDecl::read(verbs::SEALED_READ, form::SEALED_RANGE, form::BYTES),
-        write(verbs::DRAFT, form::DRAFT_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }),
-        write(verbs::FIELDS_PLACE, form::FIELDS_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }),
+        // A draft's fields are laid on pages the port's filler read: this pack decodes no PDF.
+        write(verbs::DRAFT, form::DRAFT_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }).calling(port::SEAL, port::INSPECT),
+        write(verbs::FIELDS_PLACE, form::FIELDS_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }).calling(port::SEAL, port::INSPECT),
         write(verbs::RECIPIENTS_SET, form::RECIPIENTS_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }),
         // A discarded draft is gone with its events: no verb brings it back.
         write(verbs::DRAFT_DISCARD, form::REQUEST_REF, form::REQUEST_STATE, Undo::Unstated),
         // CHOICE[SIGN-3]: a notice goes by the send verb of the pack that owns the address; this pack keeps no outbox.
-        VerbDecl::write(verbs::SEND, form::REQUEST_REF, form::REQUEST_STATE, classes::OUTBOUND_SEND, Undo::ByVerb { verb: verbs::VOID }, &[EFFECT_ROWS, EFFECT_SENT_OUTSIDE]),
+        VerbDecl::write(verbs::SEND, form::REQUEST_REF, form::REQUEST_STATE, classes::OUTBOUND_SEND, Undo::ByVerb { verb: verbs::VOID }, &[EFFECT_ROWS, EFFECT_SENT_OUTSIDE]).calling(port::SEAL, port::INSPECT),
         write(verbs::EXTEND, form::EXTEND_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::EXTEND }),
         write(verbs::VOID, form::VOID_ARGS, form::REQUEST_STATE, Undo::OneWay),
         // CHOICE[SIGN-9]: a reseal needs the Owner's power (no role holds it) and no further ask. It adds a version
@@ -84,7 +85,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::SIGN, form::SIGN_ARGS, form::SIGN_OUTPUT, Undo::OneWay),
         // An image stays with its request: no verb takes one back.
         write(verbs::SIGNATURE_PUT, form::SIGNATURE_ARGS, form::SIGNATURE_PUT, Undo::Unstated),
-        core_only(verbs::SEAL_STEP, form::WORK_TRY).calling(port::SEAL, port::SEAL_ITEM),
+        core_only(verbs::SEAL_STEP, form::WORK_TRY).calling(port::SEAL, port::SEAL_ITEM).calling(port::SEAL, port::VERIFY),
         // The expiry's verb: the job's firing, or a holder of its power by hand. No verb takes an expiry back and
         // none is named: declared one-way, every firing would wait for the Owner's yes.
         write(verbs::EXPIRE, form::ARMED, form::REQUEST_STATE, Undo::Unstated),
