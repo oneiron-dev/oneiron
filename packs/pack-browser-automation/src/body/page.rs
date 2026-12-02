@@ -280,7 +280,7 @@ fn start_step(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn C
     fields.extend(step.origin.map(|origin| ("origin".to_string(), origin)));
     fields.extend(step.seen.map(|seen| ("control".to_string(), seen.name)));
     fields.extend(step.class.map(|class| ("class".to_string(), class.to_string())));
-    let state = |step| StepStateRow { step, press: false, state: words::UNKNOWN, sent_under: Some((journalled.act, journalled.number)), picture: None, picture_not_kept: None, at: cx.at, settled_at: None };
+    let state = |step| StepStateRow { step, press: false, state: words::UNKNOWN, sent_under: Some((journalled.act, journalled.number)), picture: None, picture_not_kept: None, at: cx.at, settled_at: None, flagged: None };
     let (id, sequence, batch) = step_rows(body, cx, view, core, seat, stored.place, step.driver_verb, fields, state)?;
     done(&StepStarted { step: id, seat, sequence, state: words::UNKNOWN }, batch)
 }
@@ -416,7 +416,7 @@ pub(super) fn prepare(body: &BrowserBody, cx: &ActContext, view: &dyn View, core
     fields.extend(quote.into_iter().flat_map(|quote| [("quote_amount".to_string(), quote.amount.to_string()), ("quote_currency".to_string(), quote.currency)]));
     fields.extend(page.origin.clone().map(|origin| ("origin".to_string(), origin)));
     fields.extend(FROZEN_FIELDS.into_iter().zip([frozen.target, frozen.locator, frozen.role, frozen.url, frozen.scope, frozen.generation.to_string(), frozen.counterparty]).map(|(name, value)| (name.to_string(), value)));
-    let state = |step| StepStateRow { step, press: true, state: words::PREPARED, sent_under: None, picture: None, picture_not_kept: None, at: cx.at, settled_at: None };
+    let state = |step| StepStateRow { step, press: true, state: words::PREPARED, sent_under: None, picture: None, picture_not_kept: None, at: cx.at, settled_at: None, flagged: None };
     let (id, sequence, batch) = step_rows(body, cx, view, core, args.seat, stored.place, "click", fields, state)?;
     Ok(done(&StepStarted { step: id, seat: args.seat, sequence, state: words::PREPARED }, batch)?.ending_in(words::PREPARED))
 }
@@ -505,13 +505,16 @@ fn staged_picture(core: &dyn CoreCalls, seat: Id, image: String) -> Result<(core
 /// `browser.step.settle`: the core tells how an act or a press ended. "Acted" and "pressed" are written only when
 /// the driver's receipt proves it; a failure before any input is "not made"; everything else stays unknown and is
 /// never sent again. The picture is kept with the step, unless a person holds the guest; a picture that cannot be
-/// kept stops nothing (`StepStateRow::picture_not_kept` says why).
+/// kept stops nothing (`StepStateRow::picture_not_kept` says why). An answer that carries the receipt of ANOTHER
+/// act (or of none) closes nothing: the step stays unknown under the request it left with, so that an answer for
+/// its own act can still settle it, and it is flagged for the Owner (`browser.receipt_of_another_act`).
 pub(super) fn settle(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, told: OutcomeTold) -> Result<Answer, Refusal> {
     let waiting = view.scan(&kinds::TABLE_STEP_STATE, b"").into_iter().find_map(|(key, stored)| {
         let state = stored.read_in_form::<StepStateRow>().ok().filter(|state| state.sent_under == Some((told.act, told.request)))?;
         Some((key, stored, state))
     });
     let Some((key, stored, mut state)) = waiting else { return Ok(Answer::default()) };
+    let (told_before, mut of_another_act) = (state.clone(), false);
     let seat = key.get(..33).and_then(Id::from_stored);
     let mut batch = Batch::new();
     let key = core_pack_api::rows::store::RowKey::new(kinds::TABLE_STEP_STATE, key);
@@ -538,7 +541,10 @@ pub(super) fn settle(body: &BrowserBody, cx: &ActContext, view: &dyn View, core:
                         _ => {}
                     }
                 }
-                Some(_) => {}
+                // The receipt of this act that says its input was sent and its end is not known: unknown, for good.
+                Some(receipt) if receipt.act.as_deref() == Some(told.act.to_hex().as_str()) => {}
+                // A receipt of another act, or of none: no word of this step.
+                Some(_) => of_another_act = true,
                 None if !(200..300).contains(&answer.status) && answer.status != 0 && !MAY_HAVE_BEEN_SENT.contains(&failure_code(&answer).as_str()) => state.state = words::NOT_MADE,
                 None => {}
             }
@@ -547,10 +553,20 @@ pub(super) fn settle(body: &BrowserBody, cx: &ActContext, view: &dyn View, core:
         // nobody could confirm, may have reached the page: the step stays unknown.
         OutsideOutcome::Failed { .. } | OutsideOutcome::NotConfirmed => {}
     }
-    (state.sent_under, state.settled_at) = (None, Some(cx.at));
+    let word = if of_another_act {
+        state.flagged = Some(words::RECEIPT_OF_ANOTHER_ACT);
+        words::RECEIPT_OF_ANOTHER_ACT
+    } else {
+        (state.sent_under, state.settled_at) = (None, Some(cx.at));
+        state.state.clone()
+    };
+    // The same answer told again changes no row.
+    if state == told_before {
+        return Ok(Answer::default().ending_in(word));
+    }
     let draft = Draft::in_form(key.clone(), kinds::STEP_STATE, stored.place, &state).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the step's state does not encode"))?;
     let state_put = core.memory().put_table_row(view, body.kind(&kinds::STEP_STATE), &write_context(cx, core), draft, &[record_key(RecordId(state.step))])?;
-    Ok(Answer { batch: batch.and(state_put.expect(key, Expected::Version(stored.version()))), ..Answer::default() }.ending_in(state.state))
+    Ok(Answer { batch: batch.and(state_put.expect(key, Expected::Version(stored.version()))), ..Answer::default() }.ending_in(word))
 }
 
 /// The entry that fills `web.render.render`: a page rendered with its scripts run, read as text. A read: the Gate

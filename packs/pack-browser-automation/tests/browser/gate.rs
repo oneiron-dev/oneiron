@@ -306,6 +306,12 @@ fn a_look_up_answered_with_another_acts_receipt_settles_no_step_and_nothing_is_s
     let sent = vault.service.seen().iter().filter(|seen| seen.method == "POST").count();
     assert_eq!((vault.presses_seen(), sent, vault.steps(None, seat)[0].state.clone()), (1, 1, words::UNKNOWN));
     assert!(vault.open_asks().is_empty(), "the press is offered to nobody for a second send");
+    // The second reading's MED line: the step is not closed silently. It is flagged for the Owner with the word
+    // that says a receipt of another act came, and it keeps the request it left under: an answer for its own act
+    // can still settle it.
+    assert_eq!(vault.steps(None, seat)[0].flagged, Some(words::RECEIPT_OF_ANOTHER_ACT), "the step says what came");
+    let states: Vec<pack_browser_automation::forms::StepStateRow> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::TABLE_STEP_STATE).filter_map(|(_, row)| row.read_in_form().ok()).collect();
+    assert!(states.len() == 1 && states[0].sent_under.is_some() && states[0].settled_at.is_none(), "the step still waits under its request: {states:?}");
 }
 
 /// The first reading's HIGH line on the listing that sets a control's class: it is read at the call's place AND at

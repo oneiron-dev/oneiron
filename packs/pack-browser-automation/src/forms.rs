@@ -313,6 +313,9 @@ pub struct StepSeen {
     /// Whom a press reaches, resolved when it was prepared: the recipient a `mailto:` or `tel:` link names
     /// (`mailto:pat@example.org`), else the origin of the page. None for an act of no class.
     pub counterparty: Option<String>,
+    /// The step is flagged for the Owner, and the word of why (`StepStateRow::flagged`):
+    /// `browser.receipt_of_another_act`. None for a step nothing is to be said about.
+    pub flagged: Option<Name>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -378,6 +381,11 @@ pub struct StepStateRow {
     /// the step does not depend on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture_not_kept: Option<Name>,
+    /// The step waits for the Owner's eye, and the word of why: `browser.receipt_of_another_act` where the answer
+    /// told for the step carried the receipt of another act (or of none). Such a step is NOT closed: it stays
+    /// unknown and keeps `sent_under`, so that an answer for its own act can still settle it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flagged: Option<Name>,
 }
 
 // NAMES[web-access]: the forms of `web.render.render`, spelt again from that pack's names page.

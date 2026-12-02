@@ -189,7 +189,10 @@ pub mod words {
     /// The driver answered that the act was not made.
     pub const NOT_MADE: Name = Name::new("browser.not_made");
 
-    pub const RECEIPT_WORDS: &[Name] = &[OPENED, NEEDS_PERSON, TAKEN_OVER, RELEASED, ENDED, PREPARED, UNKNOWN, ACTED, PRESSED, NOT_MADE];
+    /// The answer told for a step carried the receipt of another act: the step stays unknown, is not closed, and
+    /// is flagged for the Owner with this word.
+    pub const RECEIPT_OF_ANOTHER_ACT: Name = Name::new("browser.receipt_of_another_act");
+    pub const RECEIPT_WORDS: &[Name] = &[OPENED, NEEDS_PERSON, TAKEN_OVER, RELEASED, ENDED, PREPARED, UNKNOWN, ACTED, PRESSED, NOT_MADE, RECEIPT_OF_ANOTHER_ACT];
 
     /// The target is a classed control: the text names its class and the press verb of that class.
     pub const USE_PRESS_VERB: Name = Name::new("browser.use_press_verb");
