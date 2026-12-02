@@ -10,7 +10,7 @@ use crate::{keys, kinds, port, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{Writer, WriterClass};
+use core_pack_api::rows::memory::{EntityId, Writer, WriterClass, read_entity};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
 use core_pack_api::{Answer, PortAnswer, PortCall};
@@ -21,6 +21,9 @@ fn life_refusal(refusal: LifeRefusal) -> Refusal {
     let word = if matches!(refusal, LifeRefusal::NotForDelegated) { words::NOT_OFFERED } else { words::NO_SUCH_STEP };
     refuse(word, format!("the address does not take that step: {}", refusal.word()))
 }
+
+/// The core's kind of a person of the vault, human or agent: a row of Memory's that a body reads through its view.
+const PERSON: Name = Name::new("people.person");
 
 /// The most bytes of a provider's own reference that a row keeps. A ceiling that keeps a row small, no policy:
 /// a provider's reference names its instance and its account.
@@ -55,16 +58,23 @@ impl Run<'_> {
     }
 
     /// The old rule of the mail provider's adapter, kept ONCE here for every provider: an address of the vault's
-    /// own is an agent's. A body is told the class of the act's own writer and of nobody else: an address that
-    /// would speak for the human who acts is refused, before anything is asked of a provider.
-    // NEED[CHID-N1]: the kind (human or agent) of ANOTHER person is told to no body; such a binding goes unproved.
+    /// own is an agent's. Two proofs, both the Gate's: the act's own proved writer is that agent (an agent asks
+    /// for itself; its act is not shown its own row of `people.person`), or the row `people.person` of the one it
+    /// would speak for, as this act is shown it, is a person of the kind agent who is in. A human, someone who
+    /// left, a person this act is not shown and an id that is nobody's are refused with one word, before anything
+    /// is asked of a provider.
     fn check_an_agents(&self, speaks_for: Id) -> Result<(), Refusal> {
-        match self.core.memory().writer() {
-            Some(Writer { id, class: WriterClass::Human }) if id == speaks_for => {
-                Err(refuse(words::NOT_AN_AGENTS, format!("an address of the vault's own speaks for an agent; a person binds an account they have ({})", verbs::BIND)))
-            }
-            _ => Ok(()),
+        let the_agent_who_asks = matches!(self.core.memory().writer(), Some(Writer { id, class: WriterClass::Agent }) if id == speaks_for);
+        let an_agent_who_is_in = || {
+            read_entity(self.view, &EntityId(speaks_for)).is_some_and(|(_, person)| {
+                let fact = |name: &str| person.fields.get(name).map(String::as_str);
+                person.kind == PERSON && fact("kind") == Some("agent") && fact("standing") == Some("in")
+            })
+        };
+        if the_agent_who_asks || an_agent_who_is_in() {
+            return Ok(());
         }
+        Err(refuse(words::NOT_AN_AGENTS, format!("an address of the vault's own speaks for an agent of the vault; a person binds an account they have ({})", verbs::BIND)))
     }
 
     /// A provider is asked about a row only when the row holds the address its own key is made from: a row that
@@ -276,8 +286,9 @@ impl Run<'_> {
                 match proved {
                     Proved::Held { login, reference } if row.life.state == AddressState::Requested => {
                         self.provisioned(&mut row, login, reference)?;
-                        // The next firing gives it to its person. A moment after this firing's own: an arming for
-                        // the very moment this firing was due at would not fire again.
+                        // The next firing gives it to its person. One millisecond after this firing's own moment,
+                        // and only because of a fault of the core (need CHID-N3): an arming for the very moment
+                        // this firing was due at is not fired again. With the core mended this is `self.cx.at`.
                         answer = answer.arming(verbs::SETTLE, key.clone(), Moment(self.cx.at.0.saturating_add(1))).ending_in(words::PROVISIONED);
                     }
                     Proved::Held { login, reference } => {

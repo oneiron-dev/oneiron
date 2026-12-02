@@ -280,15 +280,23 @@ fn what_provision_answered_is_what_prove_and_release_are_handed_byte_for_byte_af
 }
 
 /// The old rule of the mail provider's adapter, kept once at the offerer: an address of the vault's own is an
-/// agent's. The Owner asks for one for himself: refused before any filler is called. For an agent it goes on.
+/// agent's. The Owner asks for one for himself, for another human, for nobody: refused before any filler is
+/// called. For an agent it goes on.
 #[test]
-fn an_address_of_the_vaults_own_for_the_human_who_asks_is_refused_before_any_filler_is_called() {
+fn an_address_of_the_vaults_own_for_anyone_who_is_not_an_agent_of_the_vault_is_refused_before_any_filler_is_called() {
     let mut vault = open(Provides::AtOnce);
     let owner = owner_id(&mut vault);
     let human = refusal(&mut vault, None, verbs::REQUEST, &request_for(owner, "owner@example.net"));
     assert_eq!(human.word, words::NOT_AN_AGENTS, "{human:?}");
     assert_eq!(provider_count(&mut vault, "provisions"), 0, "no filler was called");
     assert!(stored::<AddressRow>(&mut vault, &kinds::ADDRESS).is_empty(), "and no row was written");
+    // Another HUMAN of the vault, and an id that is nobody's: refused in the same way, by the shown row of the person.
+    let bea = id_of(&vault.let_in("Bea", Some(home())));
+    for not_an_agent in [bea, login_handle("nobody")] {
+        let refused = refusal(&mut vault, None, verbs::REQUEST, &request_for(not_an_agent, "bea@example.net"));
+        assert_eq!(refused.word, words::NOT_AN_AGENTS, "{refused:?}");
+    }
+    assert_eq!(provider_count(&mut vault, "provisions"), 0, "no filler was called for any of them");
     let scout = id_of(&vault.let_in_agent("Scout", Some(home())));
     let asked: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
     assert_eq!((asked.state, provider_count(&mut vault, "provisions")), (StateSeen::Provisioned, 1));
@@ -451,4 +459,19 @@ fn a_request_for_an_address_whose_row_stands_at_another_place_is_refused_before_
     assert_eq!((again.identity, again.state, provider_count(&mut vault, "provisions")), (asked.identity, StateSeen::Provisioned, 2), "inside the hold the last holder asks for the address again");
     vault.ticks(3);
     assert_eq!(address(&mut vault, None, asked.identity).map(|seen| (seen.state, seen.speaks_for)), Some((StateSeen::Bound, scout)));
+}
+
+/// TODAY'S TRUTH of the core (need CHID-N3); this test turns round when the core mends it. An armed job whose
+/// firing arms it again for the very moment it was due at is not fired again; when the firing came late, the same
+/// arming fires. This is why `identity.settle` arms itself one millisecond after its firing's own moment.
+#[test]
+fn today_an_armed_job_that_arms_itself_again_for_the_very_moment_it_was_due_at_is_not_fired_again() {
+    for (late_by_ms, fired) in [(0, 1), (500, 2)] {
+        let mut vault = open_beside_rearm();
+        done(vault.owner_answer(REARM_START, &(), home()), &REARM_START);
+        vault.tick_after(REARM_DUE_AFTER_MS + late_by_ms);
+        vault.ticks(3);
+        vault.tick_after(5_000);
+        assert_eq!(rearm_fired(&mut vault), fired, "a firing late by {late_by_ms} ms that arms the job again for its own moment");
+    }
 }

@@ -236,25 +236,96 @@ pub fn elsewhere() -> Place {
 /// A rooted vault with the identity pack, the notes pack and the test provider, each installed with the core's
 /// verb and one tick.
 pub fn open(provides: Provides) -> Vault {
-    open_beside(provides, false)
+    open_beside(provides, None)
 }
 
 /// [`open`], with the pack `meddler` installed beside the three.
 pub fn open_beside_a_meddler(provides: Provides) -> Vault {
-    open_beside(provides, true)
+    open_beside(provides, Some(false))
 }
 
-fn open_beside(provides: Provides, a_meddler: bool) -> Vault {
+/// [`open`], with the pack `rearm` installed beside the three.
+pub fn open_beside_rearm() -> Vault {
+    open_beside(Provides::AtOnce, Some(true))
+}
+
+/// A pack whose armed job arms itself again for the moment of its own firing: today's truth of the core (need
+/// CHID-N3) is tried with it. Its one row counts its firings.
+pub const REARM_START: Name = Name::new("rearm.start");
+const REARM_STEP: Name = Name::new("rearm.step");
+const REARM_COUNT: Name = Name::new("rearm.count");
+const REARM_EFFECT: Name = Name::new("rearm.count_rows");
+pub const REARM_DUE_AFTER_MS: u64 = 1_000;
+
+fn rearm_key() -> RowKey {
+    RowKey::new(REARM_COUNT, b"count".to_vec())
+}
+
+pub struct Rearm(Declaration);
+
+pub fn rearm() -> (Declaration, Rearm) {
+    let mut d = Declaration::new(Name::new("rearm"), Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(REARM_COUNT, REARM_COUNT, Shape::Table)];
+    d.effects = vec![EffectDecl { name: REARM_EFFECT, guarded: false }];
+    d.verbs = vec![
+        VerbDecl::write(REARM_START, form::NOTHING, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[REARM_EFFECT]),
+        VerbDecl::write(REARM_STEP, form::ARMED, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[REARM_EFFECT]),
+    ];
+    d.jobs = vec![JobDecl::new(REARM_STEP, When::PerArming).at_its_subject().under_power(REARM_STEP)];
+    d.grant_asked.powers = [REARM_STEP].into_iter().collect();
+    (d.clone(), Rearm(d))
+}
+
+impl CompiledBody for Rearm {
+    fn pin(&self) -> Pin {
+        self.0.pin()
+    }
+
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let counted = |count: u64| Answer { batch: Batch::new().put(Draft::of(rearm_key(), REARM_COUNT, cx.place, &count)), ..Answer::default() };
+        match (name == &REARM_START, view.get(&rearm_key()).and_then(|row| row.read::<u64>())) {
+            // The start: the row, and the job armed for a moment to come.
+            (true, _) => Ok(counted(0).arming(REARM_STEP, rearm_key(), Moment(cx.at.0 + REARM_DUE_AFTER_MS))),
+            // The first firing counts itself and arms the job again for the moment of this firing.
+            (false, Some(0)) => Ok(counted(1).arming(REARM_STEP, rearm_key(), cx.at)),
+            (false, Some(fired)) => Ok(counted(fired + 1)),
+            (false, None) => Ok(Answer::default()),
+        }
+    }
+
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+/// How often the job of the pack `rearm` fired.
+pub fn rearm_fired(vault: &mut Vault) -> u64 {
+    let rows = vault.stored_rows();
+    vault.reopen();
+    rows.into_iter().find(|(key, _)| key == &rearm_key()).and_then(|(_, row)| row.read::<u64>()).unwrap_or(0)
+}
+
+/// `beside`: none, the pack `meddler` (false) or the pack `rearm` (true).
+fn open_beside(provides: Provides, beside: Option<bool>) -> Vault {
     let (provider_declaration, provider_body) = provider(provides);
     let mut build = Build::default()
         .with_pack(pack_channel_identity::declaration(), pack_channel_identity::body())
         .with_pack(pack_notes::declaration(), pack_notes::body())
         .with_pack(provider_declaration.clone(), provider_body);
     let mut declarations = vec![pack_channel_identity::declaration(), pack_notes::declaration(), provider_declaration];
-    if a_meddler {
-        let (declaration, body) = meddler();
-        build = build.with_pack(declaration.clone(), body);
-        declarations.push(declaration);
+    match beside {
+        Some(false) => {
+            let (declaration, body) = meddler();
+            build = build.with_pack(declaration.clone(), body);
+            declarations.push(declaration);
+        }
+        Some(true) => {
+            let (declaration, body) = rearm();
+            build = build.with_pack(declaration.clone(), body);
+            declarations.push(declaration);
+        }
+        None => {}
     }
     let mut vault = Vault::open(build);
     for declaration in &declarations {

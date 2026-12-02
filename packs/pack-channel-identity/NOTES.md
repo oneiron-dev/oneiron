@@ -7,10 +7,10 @@ offerer's checks, the notes).
 
 ## The three numbers (on the builders' machine, load about 20 on 30 threads)
 
-- Lines of Rust: 2,899 code (with doc comments) in 14 files, 1,483 tests (454 beside the ported modules, 1,029 in
+- Lines of Rust: 2,910 code (with doc comments) in 14 files, 1,577 tests (454 beside the ported modules, 1,123 in
   `src/tests.rs` and `tests/identity/`). The old code it stands for: 11,020 lines, tests apart (table below).
 - `cargo check -p pack-channel-identity` after a one-line edit: 0.37 s, 0.42 s, 0.53 s. Its tests after a one-line
-  edit, built and run: 2.9 s and 3.0 s (57 tests: 38 pure, 19 through the base host).
+  edit, built and run: 2.9 s and 3.0 s (58 tests: 38 pure, 20 through the base host).
 - No outside crate.
 
 ## The gate, sentence by sentence
@@ -41,8 +41,15 @@ elsewhere); an erase with the body switched off (sentence 8, by a scan of every 
 
 ## Doors added in this run, beside the gate
 
-- `an_address_of_the_vaults_own_for_the_human_who_asks_is_refused_before_any_filler_is_called`: the old rule of the
-  mail provider's adapter, kept once at the offerer.
+- `an_address_of_the_vaults_own_for_anyone_who_is_not_an_agent_of_the_vault_is_refused_before_any_filler_is_called`:
+  the old rule of the mail provider's adapter, kept once at the offerer. The proof is the row `people.person` of the
+  one the address would speak for, as the act is shown it (the kind agent, standing in), or the act's own proved
+  writer for an agent who asks for itself. The Owner himself, another human and an id that is nobody's are refused.
+- `today_an_armed_job_that_arms_itself_again_for_the_very_moment_it_was_due_at_is_not_fired_again`: TODAY'S TRUTH of
+  the core (need CHID-N3), tried with a small test pack: a firing exactly at its due moment that arms the job again
+  for that moment is not fired again; a firing that came late fires again. `identity.settle` arms itself ONE
+  MILLISECOND after its firing's own moment because of this fault and for no other reason (the comment at the
+  place names CHID-N3). When the core mends it, this test turns round and the millisecond goes.
 - `a_make_the_provider_tells_made_nothing_ends_the_requested_address_and_only_the_providers_own_act_is_heard`: the
   provider's own job fills `identity.provider.make_told`; nobody is asked; the Owner's own call of the entry is
   refused by the Gate (`gate.no_such_verb`: an entry only the core calls).
@@ -77,7 +84,7 @@ elsewhere); an erase with the body switched off (sentence 8, by a scan of every 
 
 Rules of the old files that the port could not keep are in `PORTED.md` ("Rules of the old files not kept as they
 were"). Kept in the body in this run: the mail adapter's check of a provision (the address is the row's own; the
-binding is an agent's, as far as a body can prove it: CHID-N1).
+binding is an agent's, by the shown row of the person or the act's proved writer).
 
 ## What stays after an erase, and why
 
@@ -102,8 +109,9 @@ binding is an agent's, as far as a body can prove it: CHID-N1).
   keystore, and `identity.unbind` drops the handle from the row only.
 - "May speak as this address" as a Grant at the address's row (G20): `identity.select` gives an address only to the
   person it speaks for, and `identity.pin` takes only the sender's own address.
-- "An address of the vault's own is an agent's": proved only where the address would speak for the human who asks
-  (CHID-N1). A request that names another person is not proved.
+- "An address of the vault's own is an agent's": a caller whose view does not give the agent's row of
+  `people.person` cannot ask for an address for that agent (`identity.not_an_agents`: a person not shown reads as
+  not there). The Owner is shown it; an agent asks for itself. No door tries an admin who is not shown the row.
 - Money: `describe` answers a price; `identity.request` holds nothing on any line (G73, G105).
 - The passport's key for mail ("passports stay on the message's own id") and the rules of `passport.rs` (the sticky
   mask over observed claims): the passport here is one row per thread, keyed by the thread's row key, and the
