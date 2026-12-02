@@ -495,11 +495,34 @@ impl TrainBody {
         Ok(Ok(Behind::Nothing))
     }
 
+    /// A start resumed by a held place's yes after its run ended: the order under the run's key is cancelled BY THAT
+    /// KEY with `why`, and the start is refused by the word of `why` (`train.no_such_run` for a run discarded,
+    /// `train.wrong_state` otherwise), its text saying what stands behind: "cancelled" only when no order stands.
+    fn ended_start(core: &dyn CoreCalls, run: Id, why: Name, ended: &str) -> Result<Answer, Refusal> {
+        let word = if why == words::NO_SUCH_RUN { words::NO_SUCH_RUN } else { words::WRONG_STATE };
+        let behind = match Self::cancel_under_key(core, run, why) {
+            Ok(Err(wait)) => return Ok(wait),
+            Ok(Ok(Behind::Nothing)) => "no order stands under the run's key (one a held place left there is cancelled by the key)".to_owned(),
+            Ok(Ok(Behind::Done(order))) => format!("the order {order:?} under the run's key is done"),
+            Ok(Ok(Behind::StillOpen | Behind::CannotTell)) => "the stop of the order under the run's key is recorded while an attempt is open: an order may stand".to_owned(),
+            Err(refusal) => format!("an order may stand under the run's key: {}: {}", refusal.word, refusal.why),
+        };
+        refuse(word, format!("{ended}; {behind}"))
+    }
+
     /// `train.start`: an order of `gpu-jobs` on the owner's own machines. The binding is committed first; the order
     /// is placed under the run's own key, and its id comes back from `gpu.order.place` as the only proof of
     /// "ordered". A run left dispatching by a stop is placed again under the same key: the standing order answers.
     fn start(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: StartArgs) -> Result<Answer, Refusal> {
-        let (row, mut body) = self.run_row(cx, view, core, args.run)?;
+        let (row, mut body) = match self.run_row(cx, view, core, args.run) {
+            Ok(found) => found,
+            // A held place whose run was given up or cancelled and then DISCARDED before the yes: the yes resumes
+            // this start with no row left, and the order it placed under the run's key is cancelled by that key
+            // before the refusal (gpu-jobs makes a keyed order's id from the place, the caller and the key: only an
+            // order this caller placed here under this run's id is touched).
+            Err(refusal) if view.get(&run_key(args.run)).is_none() => return Self::ended_start(core, args.run, words::NO_SUCH_RUN, &refusal.why),
+            Err(refusal) => return Err(refusal),
+        };
         Self::for_the_starter(cx, &row, &body)?;
         match body.state {
             RunState::Prepared => {
@@ -520,12 +543,9 @@ impl TrainBody {
             // Landing 61: a place held across a give-up or a cancel goes at the yes, and the yes resumes this start
             // (the bind that would stop the yes is owed: BIND-CALLER-VIEW). The order it placed under the run's key is
             // cancelled by that key before the refusal, so no order stands behind a run that has ended.
-            RunState::GivenUp { .. } | RunState::Cancelled if body.runs_on == RunsOn::Here => {
+            RunState::GivenUp { .. } | RunState::Cancelled | RunState::Discarding if body.runs_on == RunsOn::Here => {
                 let why = if body.state == RunState::Cancelled { Name::new("train.cancelled") } else { words::GIVEN_UP };
-                if let Ok(Err(wait)) = Self::cancel_under_key(core, args.run, why) {
-                    return Ok(wait);
-                }
-                return refuse(words::WRONG_STATE, "only a prepared run starts: this run has ended, and an order a held place left under its key is cancelled by the key");
+                return Self::ended_start(core, args.run, why, "only a prepared run starts: this run has ended");
             }
             _ => return refuse(words::WRONG_STATE, "only a prepared run starts, and a run dispatching here is settled"),
         }

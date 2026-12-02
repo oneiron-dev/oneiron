@@ -325,16 +325,13 @@ fn the_owners_give_up_of_a_run_another_started_finds_its_order_by_gpu_jobs_list_
     assert_eq!((orders(&mut vault), gpu_rows(&mut vault, pack_gpu_jobs::kinds::CANCEL).len()), (1, 1), "one order, cancelled once");
 }
 
-/// The reading's second HIGH (Landing 61): a start whose place waits on the Owner's yes, and the starter's give-up
-/// before the yes: the give-up finds no order under the run's key and ends the run. The yes then places the order
-/// under that key and resumes the start, which finds the run given up and cancels the order BY THE KEY before it
-/// refuses: no order stands behind the run given up.
-#[test]
-fn a_held_place_whose_run_is_given_up_before_the_yes_leaves_no_order_standing_behind_the_run() {
+/// A start whose place waits on the Owner's yes (his own row "always ask" for the rows of gpu-jobs), and the
+/// starter's `end` (`train.give_up` or `train.cancel`) before the yes: it finds no order under the run's key and ends
+/// the run. The vault and the run.
+fn a_held_place_ended_by(end: Name) -> (Vault, Id) {
     let Stopped { mut vault, person, holder, start, .. } = stopped_between_the_pin_and_the_place();
-    vault.give(holder.clone(), None, &[gpu_names::ORDER_PLACE], core_grant::Reach::At(home()));
+    vault.give(holder.clone(), None, &[gpu_names::ORDER_PLACE, verbs::CANCEL], core_grant::Reach::At(home()));
     may_give_up(&mut vault, holder);
-    // The Owner's own row "always ask" for the rows of gpu-jobs: the place of the order waits on the yes.
     use core_checkin::{Author, Mode, ModeRow, Subject, Whom, mode_row_id};
     let (about, whom, author) = (Subject::Effect(pack_gpu_jobs::effects::ROWS), Whom::Everyone, Author::PolicyHolder(vault.owner_person()));
     let row = ModeRow { id: mode_row_id(&about, &core_grant::Reach::Vault, &whom, &author), about, at: core_grant::Reach::Vault, whom, mode: Mode::AlwaysAsk, author };
@@ -343,20 +340,48 @@ fn a_held_place_whose_run_is_given_up_before_the_yes_leaves_no_order_standing_be
     vault.done_or_confirmed(written, &checkin);
     let answer = vault.call_as(&person.key, verbs::START, &start, home());
     assert!(matches!(answer, CallAnswer::Held { .. }), "the place waits on the Owner's yes: {answer:?}");
-    let (_, refused) = as_person(&mut vault, &person.key, verbs::GIVE_UP, &RunRef { run: start.run });
-    assert!(refused.is_empty(), "the give-up is taken: {refused:?}");
-    // The yes of the place, then the yes of the cancel the resumed start asks for (the same row asks for it).
+    let (_, refused) = as_person(&mut vault, &person.key, end.clone(), &RunRef { run: start.run });
+    assert!(refused.is_empty(), "the {end} is taken: {refused:?}");
+    (vault, start.run)
+}
+
+/// The yes of the held place, then the yes of the cancel the resumed start asks for (the same row asks for it): the
+/// order the yes placed under the run's key stands cancelled with `why`, the only order, and nothing runs behind it.
+fn the_yes_leaves_the_keyed_order_cancelled(vault: &mut Vault, why: Name) {
     let (_, refused) = vault.confirm_every_open_ask();
     let (_, more) = vault.confirm_every_open_ask();
-    let stood = gpu_rows(&mut vault, pack_gpu_jobs::kinds::ORDER);
-    assert!(stood.len() <= 1, "at most the one order under the run's key: {stood:?}");
-    for key in stood {
-        let order = Id::from_stored(&key.key).expect("an order's key is its id");
-        let read: pack_gpu_jobs::forms::OrderSeen = vault.owner(gpu_names::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, home());
-        assert_eq!((read.state.state, read.cancelled.map(|c| c.why)), (pack_gpu_jobs::forms::OrderState::Cancelled, Some(words::GIVEN_UP)), "no order stands behind the run: {refused:?} {more:?}");
-    }
-    let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: start.run }, home());
+    let stood = gpu_rows(vault, pack_gpu_jobs::kinds::ORDER);
+    let [key] = stood.as_slice() else { panic!("the yes placed the one order under the run's key: {stood:?}") };
+    let order = Id::from_stored(&key.key).expect("an order's key is its id");
+    let read: pack_gpu_jobs::forms::OrderSeen = vault.owner(gpu_names::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, home());
+    assert_eq!((read.state.state, read.cancelled.map(|c| c.why)), (pack_gpu_jobs::forms::OrderState::Cancelled, Some(why)), "no order stands behind the run: {refused:?} {more:?}");
+}
+
+/// The reading's second HIGH (Landing 61): a start whose place waits on the Owner's yes, and the starter's give-up
+/// before the yes: the give-up finds no order under the run's key and ends the run. The yes then places the order
+/// under that key and resumes the start, which finds the run given up and cancels the order BY THE KEY before it
+/// refuses: no order stands behind the run given up.
+#[test]
+fn a_held_place_whose_run_is_given_up_before_the_yes_leaves_no_order_standing_behind_the_run() {
+    let (mut vault, run) = a_held_place_ended_by(verbs::GIVE_UP);
+    the_yes_leaves_the_keyed_order_cancelled(&mut vault, words::GIVEN_UP);
+    let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run }, home());
     assert_eq!(seen.row.state, RunState::GivenUp { why: words::GIVEN_UP }, "the run stays given up");
+}
+
+/// The third reading's HIGH: money behind a DISCARDED run. The held place, the starter's give-up (or, the twin, their
+/// cancel) before the yes, then the Owner's discard, which deletes the run's row; the yes places the order under the
+/// run's key and resumes the start, which finds no row and still cancels that order by the key before it refuses:
+/// nothing is billed behind no run.
+#[test]
+fn a_held_place_whose_run_is_given_up_or_cancelled_and_discarded_before_the_yes_leaves_no_order_behind_no_run() {
+    for (end, why) in [(verbs::GIVE_UP, words::NO_SUCH_RUN), (verbs::CANCEL, words::NO_SUCH_RUN)] {
+        let (mut vault, run) = a_held_place_ended_by(end.clone());
+        let answer = vault.owner_answer(verbs::DISCARD, &RunRef { run }, home());
+        vault.done_or_confirmed(answer, &verbs::DISCARD);
+        assert_eq!(proofs_host::refused(vault.owner_answer(verbs::READ, &RunRef { run }, home())).word, words::NO_SUCH_RUN, "discarded after the {end}");
+        the_yes_leaves_the_keyed_order_cancelled(&mut vault, why);
+    }
 }
 
 /// The files the tests' own adapter recipe writes, by the names the trainer's scope lists at the end.
