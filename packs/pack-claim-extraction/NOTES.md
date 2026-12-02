@@ -1,4 +1,4 @@
-# pack-claim-extraction (`extract`): notes of the first build
+# pack-claim-extraction (`extract`): notes of the first build and of the first mend run
 
 Three numbers, on the builders' machine (shared with other builders; `tools/crate_seconds.sh`, the median of three):
 `cargo check -p pack-claim-extraction` after a one-line edit 0.73 s (the workspace's check after it 0.93 s); the
@@ -16,13 +16,13 @@ the pack map, "Pack claim-extraction"; brief: `claim-extraction`.
 | # | result | test (in `tests/claim_extraction/`) and what it proves or does not |
 |---|---|---|
 | 1 | PASSED | `saved_tags::extract_candidates_over_a_turn_with_saved_tags_and_no_model_returns_candidates_each_with_its_passage_and_a_quote_found_exactly_once`: against the landed `tagging` (held tags, no tagger call); the quote's offsets bound by code; a quote twice in its passage left out (`QuoteTwice`); bytes past the form (text with no source) refused `extract.input_unreadable`; a source moved since its version reads nothing; a room's turn read by a call at the whole world gives a candidate that names the room |
-| 2 | PASSED | `saved_tags::words_of_the_system_a_tool_or_injected_text_give_no_candidate_...`: system, tool and injected turns give none; a counterparty's gives one marked imported; a member's change of the risky key is refused and leaves no entry in the vault's list of changes (`setting.change`); the Owner's is in force and stands there |
+| 2 | PASSED for notes and for the caller's own turns; the counterparty half NOT PASSED: NAMES-GAP[talk] | `saved_tags::words_of_the_system_a_tool_or_injected_text_give_no_candidate_a_counterpartys_words_are_not_admitted_and_extract_speakers_is_changed_by_the_owner_only`: system, tool and injected turns give none; a member's change of the risky key is refused and leaves no entry in the vault's list of changes (`setting.change`); the Owner's is in force and stands there. Who spoke is read from PROOF (mend run): `saved_tags::a_turn_a_connector_writes_under_the_persons_side_gives_no_candidate_as_the_persons_own_words` (a machine writes a turn as itself under `side` A: `SpeakerNotAdmitted`). A turn's message is the person's only when its row's stamp names the caller's proved writer, a human; `talk` gives no proved class of any other writer, so a counterparty's words ("one marked imported") are not admitted until it does |
 | 3 | PASSED, in part | `gate::after_content_lands_and_a_tick_extract_owed_lists_the_span_with_its_score` and `gate::a_turn_that_arrives_late_from_another_machine_with_an_older_time_is_listed` (a note written on a second machine with the older stamp, listed after the exchange). NOT proved by a door: that a summary and a diary entry are not listed; it holds by construction (the pack hears `notes.note` and `talk.turn` by name, nothing else) |
-| 4 | PASSED | `gate::after_a_close_a_reopen_and_a_tick_a_span_scored_twice_has_one_row_and_the_floor_skips_it_and_lowering_it_makes_it_owed_again`: one row after close, reopen and tick (the core's hearing cursor goes on); floor 1000 skips and lists, floor 0 makes it owed; the read mark and its reopen |
+| 4 | PASSED | `gate::after_a_close_a_reopen_and_a_tick_a_span_scored_twice_has_one_row_and_the_floor_skips_it_and_lowering_it_makes_it_owed_again`: one row after close, reopen and tick; THE SWEEP GOES ON FROM ITS CURSOR (asserted since the mend run): after a close, a reopen, a minute and more ticks the unchanged row's `scored_at` is the first tick's (the entry hears: the core's hearing cursor, and a version already scored is left); floor 1000 skips and lists, floor 0 makes it owed; the read mark and its reopen |
 | 5 | NOT PASSED: NAMES[memory-consolidation] | `consolidate.settle` is not built and that pack has no names: the two hooks are declared and enqueue nothing. Also needed then: a work kind of this pack for each hook's Enqueue (page 04: a hook enqueues WORK of its own pack, a CoreOnly entry) |
 | 6 | PASSED | `gate::an_erase_of_the_claim_takes_its_hints_out_of_the_word_index_in_the_same_commit_and_an_erase_of_the_content_removes_its_owed_row`: the body switched off for both erases; the core's search and a scan of every stored row find nothing after them |
 | 7 | PASSED | `gate::a_reader_who_may_not_read_a_passage_gets_no_candidate_from_it`: a member elsewhere gets no span and the turn reads `NotShown`; a person with no power is refused `grant.missing_power` |
-| 8 | NOT PASSED: MW-1, G41 | the half that can be shown: `model::money_leaving_a_reading_by_a_model_whose_call_would_be_paid_is_not_started_and_no_ask_stands` (the role bound to an offer paid by use alone: not started, no ask, `NotRead`). Not shown: a call that would ASK refused instead of held (G41: `nobody_waits` is read by no code; a held call is waited on). Under the default policy the Owner's reading at a free offer goes with no ask. Candidates from tags need no model (sentence 1) |
+| 8 | NOT PASSED: MW-1, G41 | the pack's half is shown: `model::money_leaving_a_reading_by_a_model_whose_call_would_be_paid_is_not_started_and_no_ask_stands` (the role bound to an offer paid by use alone: not started, no ask, `NotRead`) and `held_reading::a_held_reading_stops_the_calls_readings_and_the_rows_read_before_it_keep_their_candidates` (mend run, a stand-in core: the pack waits on no reading; the first row's candidate is answered, the held row and the rest `NotRead`, no third reading started; each call names its rows in `binds`). Not shown: a call that would ASK refused instead of held (G41: `nobody_waits` is read by no core code, so the held reading's ask stands). Under the default policy the Owner's reading at a free offer goes with no ask. Candidates from tags need no model (sentence 1) |
 | 9 | PASSED, in part | data with no copy: the pack deletes hint rows only (the erase door asserts the claim stands after a drop); the sweep hears no diary (by construction). NOT PASSED, the secret half: a passage goes to whatever offer the purpose `extraction` binds, a third party's too; a route that admits a passage is G109 |
 
 The four every pack owes: installed and used with no step by hand (`gate::installed_and_used_with_no_step_by_hand`);
@@ -92,6 +92,11 @@ asks"; no kept answer and no row of the pack holds the passage's words after it.
   effort in its form; it comes back when the serving pack takes one.
 - `extract.sweep.every`: not declared: G2 is built, the entry that hears keeps the list.
 - Hearing by the property "source content": kinds are heard by name (`notes.note`, `talk.turn`).
+- A hint put twice by two callers of whom one is not shown the other's hint row gets two rows (CE2-N1): its origin is
+  the claim and the act, because Memory refuses a key made from content or a hash of it (an erase mark would be a
+  fingerprint of the words, and the same hint could never be put again after an erase).
+- The entity-density axis is scored with an empty set of known heads (the old screen's came from the place's known
+  entities); a read of them waits for entity-resolution to publish one.
 - The two hooks after `consolidate.settle` enqueue nothing (NAMES[memory-consolidation]).
 - CHOICES of the mend run: `extract.sweep` keeps the class `checkin.class.standing_grant_work`, not the brief's
   `reversible_work` (CHOICE[CE2-SWEEP-CLASS]: the core opens no vault whose entry that hears and writes has another,
@@ -105,4 +110,8 @@ asks"; no kept answer and no row of the pack holds the passage's words after it.
 `extract.hint.put`, `extract.hint.drop`; the kinds `extract.owed` and `extract.hint`; the words. A caller of
 `extract.candidates` needs `tag.read`, `resolve.read`, `model.generate.unkept`, `model.bind` and `model.attempt.free.unkept` too
 (a nested verb needs the first caller's power).
-NAMES[talk]: a turn's `side` reads `A` as the person, `B` as the agent, a word of `extract.speakers` as that speaker.
+NAMES[talk]: a turn's `side` reads `A` as the person, `B` as the agent, and counts only where the message row's
+stamp names the caller's proved writer of that class; any other message is Unknown. NAMES-GAP[talk]: a message whose
+words carry their proved writer's class (as a note's record does), and a turn's thread and its place in it.
+The mend run changed: `LeftOutWhy::Unstated` (last), `extract.hint.drop` one way, `extract.screen.w`'s novelty 0,
+`extract.candidates` waits on no reading (NAMES lines in `LEAD.md`).
