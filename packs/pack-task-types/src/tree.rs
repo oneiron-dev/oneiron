@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const ROOT: &str = "root";
 /// The version the seeded tree starts at.
 pub const SEEDED_VERSION: u64 = 1;
-/// The fingerprint's purpose of a type's id: the same node id gives the same id in every tree.
+/// The fingerprint's purpose of a type's id ([`type_id`]).
 pub const TYPE_PURPOSE: Purpose = Purpose::new("tasktype.type");
 /// The fingerprint's purpose of a version's mark.
 pub const VERSION_PURPOSE: Purpose = Purpose::new("tasktype.version");
@@ -76,9 +76,17 @@ impl Axis {
     }
 }
 
-/// A type's id: the same in the vault's tree and in every fork that holds the node.
-pub fn type_id(node: &str) -> Id {
-    Id::of(TYPE_PURPOSE, &[node.as_bytes()])
+/// A type's id. A type of the crate's seed (the root and the seven) is no world's: its id is the fingerprint of its
+/// node id alone, one id in every world. A type born in a world's tree (of a split, a merge, a promotion or a
+/// person's authored tree) takes that world beside its node id: one id in the world's tree and in every fork of it,
+/// and another in another world, however alike the node ids are spelled.
+pub fn type_id(world: Id, node: &str) -> Id {
+    if is_seeded(node) { Id::of(TYPE_PURPOSE, &[node.as_bytes()]) } else { Id::of(TYPE_PURPOSE, &[node.as_bytes(), &world.to_stored()]) }
+}
+
+/// True for a node id of the crate's seed: the root and the seven seed types.
+pub fn is_seeded(node: &str) -> bool {
+    node == ROOT || Seed::ALL.iter().any(|seed| seed.word() == node)
 }
 
 /// A split child's node id: the fingerprint of its parent, axis, exact winner and generation (old FIX 2971: a
@@ -148,7 +156,7 @@ impl Wins {
 }
 
 impl Tree {
-    /// The vault's tree as shipped: the root and the seven seed types.
+    /// The seeded tree as shipped: the root and the seven seed types. Every world's tree starts from it.
     // OPEN[G14]: the seed is data in the crate until the core reads a pack's file by its kind.
     pub fn seeded() -> Tree {
         let mut nodes = vec![node(ROOT, None, "any task", None)];
@@ -389,7 +397,7 @@ impl Tree {
         Ok(new)
     }
 
-    /// Forks this (vault) tree for one project: the fork carries the current shape and names the version it left;
+    /// Forks this (a world's) tree for one project: the fork carries the current shape and names the version it left;
     /// its versions advance on their own from here.
     pub fn fork(&self, seeded_at_birth: bool) -> Tree {
         Tree::sealed(self.version.number.saturating_add(1), Scope::Project { forked_from_version: self.version, seeded_at_birth }, self.nodes.clone())

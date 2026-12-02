@@ -68,6 +68,18 @@ impl ActContext {
     pub fn is_own_act_of(&self, pack: &Name) -> bool {
         self.actor == core_decls::grant::pack_holder(pack)
     }
+
+    /// True when the act's proved actor (`actor`) is a person among `owners`, the list the Gate read for this act
+    /// (`cx.actor_is_owner(&core.owners()?)`; the packs' need CRIT-OWNER). False for a pack's own act, for a
+    /// machine, and for an agent or a member who acts FOR an Owner: `for_whom` is not asked.
+    /// Like [`ActContext::is_own_act_of`] it says who STARTED the chain of calls, not who called last: a verb that
+    /// another pack's body calls inside an Owner's act is told "an Owner", with arguments that other pack chose.
+    /// "The Owner decided this call" is `actor_is_owner(..) && !core.called_by_a_body()`.
+    /// It can NOT tell how the actor was proved (a sign-in or the Owner's key: an act that needs the key is the
+    /// core's to ask), whether that Owner is a human or an agent, or anything of any other person.
+    pub fn actor_is_owner(&self, owners: &[Id]) -> bool {
+        self.actor.person_id().is_some_and(|person| owners.contains(&person))
+    }
 }
 
 // CHOICE[C62]: a body answers with the changes it proposes and what must still be true; the Gate alone writes the whole batch.
@@ -305,7 +317,9 @@ pub enum HeardHow {
     Changed,
     /// The row stands and is archived (Memory's archive of a row of a kind the pack hears).
     Archived,
-    /// No row stands at the key any more: it was erased or deleted. Told only of a row the pack was told of before.
+    /// No row stands at the key any more: it was erased or deleted. An ERASE is told whether or not the pack was
+    /// told of the row before (a row from before its install too; the packs' need VOL-HEARD-ERASE), where the
+    /// pack's own act could read the row; a plain delete only of a row the pack was told of before.
     Erased,
 }
 
@@ -327,7 +341,7 @@ pub struct HeardChange {
 /// again after its job's back-off. The entry is declared as the job [`core_decls::schedule::JobDecl::hearing`]
 /// and as the verb of the same name with [`crate::Callers::CoreOnly`]; it is never held and must reach no
 /// guarded effect. It can NOT reach: a row its own acts could not read, the bytes of any row through this value,
-/// a change of a row it was never told of that has gone, or any input a caller chose (only the core makes this).
+/// a plain delete of a row it was never told of, or any input a caller chose (only the core makes this).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeardChanges {
     pub changes: Vec<HeardChange>,
@@ -418,6 +432,37 @@ pub trait CoreCalls {
     /// on the machine it was set on.
     fn setting_at_row(&self, _key: &Name, _kind: &Name, _row: &RowKey, _person: Option<Id>) -> Result<Value, Refusal> {
         Err(Refusal::new(words::NO_SETTING_AT_ROW, "this core reads no Setting at a row"))
+    }
+    /// Need G4 (the ruling on the second reading of audit M33): why an enqueue of the calling pack's OWN kind of
+    /// work `kind` under `key` ([`Answer::enqueuing`]) would make NOTHING on this machine now, where that work stands
+    /// failed and is not asked again. `Some(run.not_safe_to_repeat)`: a try of it landed and asked for a next one
+    /// that its kind, not taken again, does not allow; so on every machine. `Some(run.not_the_executor)`: its entry
+    /// was refused for good on another machine, and only that machine asks it again. `None`: nothing of that stands
+    /// in the way (the enqueue makes the work or asks it again, or the work is queued, running or over).
+    /// A value, never a refusal: the act is not refused for it, and the body says it in its own answer.
+    /// It can NOT tell anything of work of a kind another pack declared (the work is looked for under the calling
+    /// pack's own name), nor the work's bytes, its tries or who enqueued it.
+    fn work_not_asked_again(&self, _kind: &Name, _key: &[u8]) -> Option<Name> {
+        None
+    }
+    /// The ids of the vault's Owners who are in, in id order, as the Gate read them for this act (the packs' needs
+    /// CRIT-OWNER, HEALTH-OWNER-ID, SPKR-N1, VIEWS-N6): the people an ask to the Owner goes to, and the list a
+    /// body holds an id against ([`ActContext::actor_is_owner`] does that for the proved actor). `Ok` of an empty
+    /// list: no Owner is in. `Err` (`pack.owners_not_told`): this core tells of none (the default body, a
+    /// stand-in of a test), which is not "no Owner".
+    /// It can NOT tell: the role, the Grants or the kind (human or agent) of anyone, an Owner included; who else is
+    /// in the vault; an Owner's name, key or account; how any act was proved. It gives no power: an ask, and
+    /// every act of the Owner's, is still judged by the Gate. A hook is handed no core and cannot ask.
+    fn owners(&self) -> Result<Vec<Id>, Refusal> {
+        Err(Refusal::new(words::OWNERS_NOT_TOLD, "this core tells of no Owners"))
+    }
+    /// True when the call this body runs for was made by ANOTHER BODY while it ran (a nested call of the verb, or
+    /// a fill), with an input that body chose; false when it came through the Gate's door or from the core's own
+    /// tick. The proved actor of a nested call is the chain's first holder, so an "Owner only" verb asks both:
+    /// `cx.actor_is_owner(&core.owners()?) && !core.called_by_a_body()`.
+    /// It can NOT tell which pack called, or anything of the acts further out. The default body says false.
+    fn called_by_a_body(&self) -> bool {
+        false
     }
 }
 
@@ -584,6 +629,13 @@ pub enum Audience {
 // TRIAL[pack-10]: an opaque input cannot be read by data alone; the place, audience, amount and payer are read from this frame the core defines, never from the pack's bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ActInput {
+    /// The place of the act, for a verb that reads it from its input (`PlaceFrom::Input`). For a verb that acts at
+    /// the call's place it stays `None`, with one exception (the packs' need C-9): an INNER call made by a pack's
+    /// own act (its job's firing, its entry that hears, an act inside one) may name a place inside the place that
+    /// act was judged at (a job at the vault's level: a place where a row its view gave it stands, so the heard
+    /// row's own), and is judged there
+    /// under the calling pack's own Grant; a place outside it is refused (`gate.outside_the_place`). In an act a
+    /// person started it is refused as before (`pack.input_frame`).
     pub place: Option<Place>,
     pub audience: Vec<Audience>,
     /// The payer's line, by its plain id ("an id is not a lean").

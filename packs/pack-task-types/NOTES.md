@@ -1,7 +1,7 @@
-# pack-task-types: notes (the first build and the three mend runs after its readings)
+# pack-task-types: notes (the first build and the four mend runs after its readings)
 
-**The three numbers** (on the builders' machine, shared with other builders): `tools/crate_seconds.sh pack-task-types`, one run of the tool at a load near 28: `cargo check -p pack-task-types` after a one-line edit 0.38 s (the workspace's check after it 0.67 s); its tests 8.27 s (build and run; the 33 tests alone run in 1.9 s);
-1,634 lines of Rust, tests apart (875 lines of tests), against 3,024 old lines.
+**The three numbers** (on the builders' machine, shared with other builders): `tools/crate_seconds.sh pack-task-types`, one run of the tool at a load near 27 (fourth mend run): `cargo check -p pack-task-types` after a one-line edit 0.36 s (the workspace's check after it 0.95 s); its tests 5.09 s (build and run; `test_change.py` ran the 36 tests in 2.6 s);
+1,658 lines of Rust, tests apart (963 lines of tests), against 3,024 old lines.
 
 The pack `tasktype` answers one question once: what kind of task is this? It keeps one tree of types for each world,
 with its versions and a project's fork, and places each task and spawn in it. Seven verbs, two tables of its own, three
@@ -21,6 +21,15 @@ version of one number: both stay, each under its own name, and of the two the on
 force (the newest version is the highest number, then the first mark). A proposal names the version it was read
 from by that name (`ProposeArgs::based_on`), a placement's stamp (`TypeRef::version`), a fork
 (`Scope::Project::forked_from_version`), a restore and the two reads carry it too.
+
+A TYPE'S ID (`tree::type_id`, answered as `Placed::type_id` and in `PathSeen::path`; the lead's ruling of the fourth
+mend run). The root and the seven seeded types are no world's: the id of each is the fingerprint of its node id
+alone, one id in every world. Every other type (born of a split, a merge, a promotion or a person's authored tree in
+a world's tree) takes that world beside its node id: one id in the world's tree and in every fork of it, and
+another id in another world, though the node ids are spelled alike (the same child of the same split in two worlds
+is two types). `tasktype.of` answers the id of the tree the placement was made in (the world of the placement's
+row); `tasktype.path` the id in the tree of the call's world. A neighbour that keys its numbers by this id keeps one
+world's numbers apart from another's and shares the seeded types' numbers across worlds.
 
 ## The gate (the brief's section 6), sentence by sentence
 
@@ -44,7 +53,14 @@ Also proved through the host:
 member of the other world reads the seeded tree, is refused the first world's version under its name and the
 authored type's path; the first member's proposal for the other world is refused by the Gate; the Owner's proposal
 there, read from the seed, is that world's own version 2 and moves nothing in the first; a task there is judged in
-that world's tree; each version's row sits at the whole of its own world. It fails on the body before the mend),
+that world's tree; each version's row sits at the whole of its own world. It fails on the body before the mend.
+Since the fourth mend run: a holder of `tasktype.tree.propose` at a facet of the first world proposes there and is
+refused `gate.outside_the_place`, and the first world's tree does not move),
+`a_type_a_world_authored_has_an_id_of_that_world_and_the_root_and_each_seeded_type_have_one_id_in_every_world` (the
+same child of the same split of `solve`, authored in both worlds' trees because a split itself waits for READ-RUNS,
+pinned in each: two ids, and the id `tasktype.of` answers is the one `tasktype.path` gives in that world; the root
+and the seven seeded types, and a type the rule placed, one id each in both worlds; it failed before the mend at the
+two ids), on values `the_children_of_one_split_in_two_worlds_trees_have_two_ids_and_the_root_and_the_seven_seeded_types_one_each`,
 `two_versions_of_one_number_made_on_two_machines_read_in_one_order_on_both_and_a_third_proposal_comes_into_force_on_both`
 (two paired machines; old FIX 5216; it also proves that one version proposed on both machines apart is one name
 and one row on each after they meet),
@@ -66,9 +82,9 @@ words with the pack switched off (sentence 6, a scan of every stored row).
 
 | new | lines | old (paths of the old repository) | old lines |
 |---|---|---|---|
-| `src/tree.rs` | 437 | `crates/oneiron/src/task_type/mod.rs`, `split.rs`, `promote.rs`; `agent_dispatch/task_type_tree/validation.rs` (FIX 9566); `team/doors.rs` `check_structure`, `authored_tree` | 885 + 122 + 27 + 99 + about 100 |
+| `src/tree.rs` | 445 | `crates/oneiron/src/task_type/mod.rs`, `split.rs`, `promote.rs`; `agent_dispatch/task_type_tree/validation.rs` (FIX 9566); `team/doors.rs` `check_structure`, `authored_tree` | 885 + 122 + 27 + 99 + about 100 |
 | `src/placement.rs` | 160 | `crates/oneiron/src/task_type/placement.rs` (the rule rung; the ladder is the core's) | 567 |
-| `src/body.rs`, `src/declaration.rs`, `src/lib.rs`, `src/forms.rs` | 528 + 108 + 115 + 283 | REWRITE: `agent_dispatch/task_type_tree.rs` (the tree as rows with versions), `team/doors.rs` (the Owner's doors) | 756 + about 376 |
+| `src/body.rs`, `src/declaration.rs`, `src/lib.rs`, `src/forms.rs` | 544 + 108 + 115 + 286 | REWRITE: `agent_dispatch/task_type_tree.rs` (the tree as rows with versions), `team/doors.rs` (the Owner's doors) | 756 + about 376 |
 | dropped | 0 | `crates/oneiron-server/src/ai_host/coach_host/type_tree_upkeep.rs` (the Coach's recipe calls `tasktype.tree.propose`; a version the rules refuse is never written: every write passes `Tree::check_whole` and the split and promote rules) | 92 |
 
 Every numbered fix of the old files is a case: FIX 2971 (a fresh child for each generation), FIX 9052 (a promoted leaf
@@ -88,7 +104,7 @@ version, is no version (`Tree::check_whole`, `body::read_version`). FIX 4432 (a 
   it is judged in is the one in force at that row's place. A judgment:
   `<table>\0<key>/judged/<version><v|p><act>`. A pin: `.../pin/<act>`. The lifting of a pin: `.../unpin/<the act
   that pinned>`. The read orders them: the newest pin no unpin lifted, else the judgment made in the tree the row's
-  place belongs to now (a fork's while a fork holds the place, else the vault's), then the highest version, the later
+  place belongs to now (a fork's while a fork holds the place, else the world's), then the highest version, the later
   stamp, the key. Each names the placed row as its source (`ReadersOfSources`): read by whoever may read that row
   and its place; it goes with that row on an erase (proved). It holds the placed row's key, a type's id and version,
   how it was made: no word. The label and the spec handed to `tasktype.place` are read for that call and kept nowhere
@@ -104,8 +120,10 @@ version, is no version (`Tree::check_whole`, `body::read_version`). FIX 4432 (a 
   so the rows of one tree are still loaded on a read; only one is decoded. A stored row that is no version of the
   tree is passed over, at most 64 of them (`body::MAX_PASSED_OVER`); THE CEILING: with more than 64 such rows before
   a tree's newest version (only another machine of the vault can send them, and no verb of the pack removes a tree
-  row) every verb that reads that tree answers `tasktype.row_unreadable`, and `tasktype.of` then orders a row's
-  judgments as if no fork held its place (`newest_judgment` reads that refusal as "no fork"). WHAT A NODE'S NAME IS: a seed's word (`generate`, ...); for a split child
+  row) every verb that reads that tree answers `tasktype.row_unreadable`; since the fourth mend run so do
+  `tasktype.of` and `tasktype.unpin` for a row whose place sits in that fork's project (they no longer read the
+  refusal as "no fork": `a_fork_that_does_not_read_answers_tasktype_of_with_the_refusal_of_that_read_and_not_as_no_fork`,
+  on rows). WHAT A NODE'S NAME IS: a seed's word (`generate`, ...); for a split child
   `<parent's node id> where <axis word> is <winner>`, made by the code; for an authored tree the name its proposer
   gave. A winner is the name or id of a pattern, a model or a critic as attribution counts it (the input's
   `Evidence::winner`). Node ids are seed words, `root`, the 66-character hex of a fingerprint, or authored ids, which
@@ -118,8 +136,8 @@ version, is no version (`Tree::check_whole`, `body::read_version`). FIX 4432 (a 
 - Write answers hold ids, stamps and versions only.
 
 ## Choices (marked in the code)
-- CHOICE[tree-rows] (the TREE only): a table of the pack's own, not an entity with a `Tree` document: a vault-level
-  entity is not shown to a member at a project, who must read the vault's tree (TT-1). The seed is data in the crate
+- CHOICE[tree-rows] (the TREE only): a table of the pack's own, not an entity with a `Tree` document: an entity at
+  the whole of a world is not shown to a member at a project, who must read the world's tree (TT-1). The seed is data in the crate
   (G14).
 - CHOICE[placement-rows]: the brief's section 2 has the placement as a record of Memory's (derived, written once).
   Built: written once, as rows of the pack's own table. What forbids the record today is not TT-1 but two things of
@@ -147,19 +165,19 @@ version, is no version (`Tree::check_whole`, `body::read_version`). FIX 4432 (a 
 - The undos say what is true: `tasktype.pin` is undone by `tasktype.unpin` (it lifts the newest pin, so what stood
   before that pin is read again); `tasktype.unpin` by `tasktype.pin` (a pin of the same type); `tasktype.place` and
   `tasktype.tree.propose` name none (`Unstated`): no verb takes a judgment back, and no proposal brings a forked
-  place back to the vault's tree (a new version alone is undone by `Change::Restore`).
+  place back to the world's tree (a new version alone is undone by `Change::Restore`).
 - Powers are verbs' names (the design's `tasktype.read` and `tasktype.reshape` are not declared). Role presets: admin
   the reads, place, pin, unpin; member and delegate the reads and place; the Coach's own Grant asks for propose.
 - A change of a world's tree is written at the whole of that world (the call's own); a fork at its project's place. A FORK IS A
   PROJECT'S (the lead's ruling): `Change::Fork` is refused unless the call's place is a project and nothing
   narrower. A call made elsewhere is refused by the Gate (`gate.outside_the_place`). A promotion is called at the
-  vault and names a place whose project's fork sits inside the call's place; a fork out of reach is answered in the
+  whole of the world and names a place whose project's fork sits inside the call's place; a fork out of reach is answered in the
   words of one that is not there.
 
 ## NOT done, each with its reason
 - A real scored judgment and sentence 7: G9, G83.
 - "A project's fork" of sentence 4, the receipt word `tasktype.forked` and every path behind a fork (a fork's own
-  versions, a judgment made in a fork standing before an older one of the vault's tree, a promotion) through the
+  versions, a judgment made in a fork standing before an older one of the world's tree, a promotion) through the
   host: the test set-up has no helper that starts a project (SETUP-PROJECT), and a place only shaped as a project
   is refused by the Gate. The code is there and is not run by a test through the host; a judgment made in a fork is
   not proved at all (the fork's read and its naming of the version it left are proved on rows and on values).
@@ -167,11 +185,14 @@ version, is no version (`Tree::check_whole`, `body::read_version`). FIX 4432 (a 
 - Of two versions of one number, the one that is not in force stays stored and readable under its name; it comes
   into force again only by `Change::Restore`. Which of the two stands first is fixed by their marks, not by which
   was written later (the old code let the later one stand). Open for the lead if the later one should win.
-- `tasktype.unpin` lifts the newest pin the caller is shown, whoever set it (a LOW line of the second reading: the
-  input does not name one pin). Not built.
+- `tasktype.unpin` lifts the newest pin the caller is shown, whoever set it (a LOW line of the second and the fourth
+  readings: the input does not name one pin). Left as it is, by the lead's order for this case: THE OLD CODE IS
+  SILENT. Old `crates/oneiron/src/task_type/` has no person's pin of a placement at all (its only pin is the
+  decision ladder's `human_pin`, a rung of the ladder, not a type set by hand); the pin and the unpin are the brief's
+  section 2, which says no rule of whose pin an unpin lifts.
 - The writer's class is not proved through the host: the set-up has no read of the class a row was written under.
 - The placement as a record of Memory's: see CHOICE[placement-rows].
-- A change that ends a fork (so that a forked place returns to the vault's tree): not built; the verb names no undo.
+- A change that ends a fork (so that a forked place returns to the world's tree): not built; the verb names no undo.
 - Not carried, by design: the thin-leaf borrow (`effective_prior_ref`, `effective_winner`) and the counters
   (`record_receipt`, `record_held_out`, `split_candidates`, `diverges_from`): the counts are the readers' and
   attribution's; `tasktype.path` hands the path and the number. `ensure_type_ref` / `require_type_ref` (a caller's
@@ -179,12 +200,11 @@ version, is no version (`Tree::check_whole`, `body::read_version`). FIX 4432 (a 
   read `observe_spawn_as`: `agent-dispatch`'s.
 - A version N+1 proposed from the loser of a clash BEFORE the two machines meet (a LOW line of the third reading):
   not tried on two machines; it goes with the open ruling on which of two clashing versions stands first.
-- `tasktype.of` answers a row's judgments instead of the refusal when a fork's rows are unreadable (see THE CEILING
-  above): not mended (four call sites change).
 
 ## The names other packs lean on
 `NAMES.md` of the job folder holds them in full (verbs, forms, kinds, keys, words). In short: call `tasktype.of` AT
-the placed row's place with `PlacedRef { placed }`; carry `Placed::type_id` (the same in every fork). The Coach calls
+the placed row's place with `PlacedRef { placed }`; carry `Placed::type_id` (since the fourth mend run: a seeded
+type's id is one in every world; any other type's is its world's, one in that world's tree and its forks). The Coach calls
 `tasktype.tree.propose` with the rows its evidence rests on. Every row of this pack another pack reads has a read
 verb: `tasktype.of` (a placement), `tasktype.tree.read` and `tasktype.path` (the tree).
 

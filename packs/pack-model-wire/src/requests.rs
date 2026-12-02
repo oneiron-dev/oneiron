@@ -1,0 +1,69 @@
+//! The table of outside requests of each wire (handle D10): host, method, path, class. A request leaves only under
+//! a row of its own wire's table.
+//!
+//! The design says "the host of every row is the destination of the binding the offer's provider row names" (need
+//! G17): a row cannot say that today. So each wire declares its rows at the public host of the provider whose
+//! protocol it is. A provider row with a host of the owner's own (System One, Irodori and MOSS, VoxCPM2, ComfyUI,
+//! a chat server of his) is a host known only at run time: need G19, and those wires declare no row yet.
+//! The two sessions (`/v1/responses` over a socket, Soniox's `/transcribe-websocket`) wait for need G25.
+
+use crate::Wire;
+use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
+
+/// The public hosts of the providers whose protocols the wires speak.
+pub mod hosts {
+    pub const OPENAI: &str = "api.openai.com";
+    pub const ANTHROPIC: &str = "api.anthropic.com";
+    pub const GEMINI: &str = "generativelanguage.googleapis.com";
+    pub const OPENROUTER: &str = "openrouter.ai";
+    pub const COHERE: &str = "api.cohere.com";
+    pub const CARTESIA: &str = "api.cartesia.ai";
+    pub const ELEVENLABS: &str = "api.elevenlabs.io";
+}
+
+/// The table of outside requests of one wire. No row is class pay (brief section 2).
+pub fn requests(wire: Wire) -> RequestTable {
+    use RequestClass::{Destructive, Read, Send};
+    use hosts::*;
+    let rows: &[(&str, &str, &str, RequestClass)] = match wire {
+        Wire::Chat => &[(OPENAI, "POST", "/v1/chat/completions", Send), (OPENROUTER, "POST", "/api/v1/chat/completions", Send), (OPENAI, "GET", "/v1/models", Read)],
+        Wire::Messages => &[(ANTHROPIC, "POST", "/v1/messages", Send), (ANTHROPIC, "POST", "/v1/messages/count_tokens", Read), (ANTHROPIC, "GET", "/v1/models", Read)],
+        // CHOICE[G17]: a `*` cannot split Gemini's last segment (`<model>:generateContent` from `<model>:countTokens`):
+        // every POST under `/v1beta/models/` is a send until a row can say more.
+        Wire::Gemini => &[(GEMINI, "POST", "/v1beta/models/*", Send), (GEMINI, "GET", "/v1beta/models", Read)],
+        Wire::Responses => &[(OPENAI, "POST", "/v1/responses", Send)],
+        Wire::Embed => &[(OPENAI, "POST", "/v1/embeddings", Send), (COHERE, "POST", "/v2/embed", Send)],
+        Wire::Rerank => &[(COHERE, "POST", "/v1/rerank", Send)],
+        Wire::SpeechHosted => &[
+            (OPENAI, "POST", "/v1/audio/transcriptions", Send),
+            (OPENAI, "POST", "/v1/audio/speech", Send),
+            (CARTESIA, "POST", "/tts/bytes", Send),
+            (CARTESIA, "POST", "/voices/clone", Send),
+            (CARTESIA, "GET", "/voices/*", Read),
+            (CARTESIA, "DELETE", "/voices/*", Destructive),
+            (ELEVENLABS, "POST", "/v1/text-to-speech/*", Send),
+            (ELEVENLABS, "POST", "/v1/voices/add", Send),
+            (ELEVENLABS, "GET", "/v1/voices/*", Read),
+            (ELEVENLABS, "DELETE", "/v1/voices/*", Destructive),
+        ],
+        Wire::ImageOpenai => &[
+            (OPENAI, "POST", "/v1/images/generations", Send),
+            (OPENAI, "POST", "/v1/images/edits", Send),
+            (OPENAI, "POST", "/v1/videos", Send),
+            (OPENAI, "GET", "/v1/videos/*", Read),
+            (OPENAI, "GET", "/v1/videos/*/content", Read),
+            (OPENAI, "DELETE", "/v1/videos/*", Destructive),
+        ],
+        Wire::ImageGemini => &[(GEMINI, "POST", "/v1beta/models/*", Send), (GEMINI, "GET", "/v1beta/models/*/operations/*", Read)],
+        Wire::ImageOpenrouter => &[(OPENROUTER, "POST", "/api/v1/images", Send)],
+        // Need G19 (a host known only at run time) and G25 (a session held by the broker).
+        Wire::SystemOne | Wire::SpeechSoniox | Wire::SpeechVoxcpm2 | Wire::SpeechIrodori | Wire::ImageComfyui => &[],
+    };
+    RequestTable { shapes: rows.iter().map(|(host, method, path, class)| RequestShape { host: host.to_string(), method: method.to_string(), path: path.to_string(), class: *class }).collect() }
+}
+
+/// The classes of a wire's table that need an operation of each reach: a READ row leaves through the read
+/// operation, a SEND row through the send operation, a DESTRUCTIVE row through the delete operation.
+pub fn has_class(wire: Wire, class: RequestClass) -> bool {
+    requests(wire).shapes.iter().any(|shape| shape.class == class)
+}
