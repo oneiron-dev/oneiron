@@ -1,10 +1,96 @@
-# pack-recall-ranking: notes
+# pack-recall-ranking (`recall`): notes of the first build
 
-This first run ported the pure modules only. Each module, its old lines, its functions and what is left for the
-spine are listed in `PORTED.md`. There is no declaration, body or gate yet, so there is no gate table.
+Ranked search: `recall.ask` answers a question with the rows of the vault that bear on it, best first, and says what
+was left out and why; `recall.step` is one step of an agent's own loop over the same ranking. Both are READS: the
+pack keeps no row, holds no state between acts, calls no model and sends nothing.
 
-- Lines of Rust: 2,923 of code and 1,224 of tests, standing for about 4,250 old lines.
-- `cargo check -p pack-recall-ranking`: 0.48 to 0.72 s after a one-line edit, 5.0 s cold, on the builders' machine.
-- `cargo test -p pack-recall-ranking --lib`: 68 tests, 0.57 to 0.74 s after a one-line edit, 0.14 to 0.17 s warm.
-- Outside crates: none. `proptest` is a dev-dependency taken from the workspace.
-- Names other packs lean on: none yet. The forms of `recall.ask` belong to the spine's first build.
+- Lines of Rust (comments and blank lines apart): 745 of code added by this build (body 476, forms 145,
+  declaration 78, lib 46), on top of the pre-port's 2,923 lines of pure modules; 382 lines of tests added.
+- `cargo check -p pack-recall-ranking` after a one-line edit: 0.30, 0.32 and 0.50 s (three runs of `tools/crate_seconds.sh`, load 13 to 18) on the builders' machine.
+- `cargo test -p pack-recall-ranking`: 1.83, 1.91 and 2.07 s for 88 tests (73 unit tests, 15 doors through the base host); 5,610 lines of Rust in the crate.
+- Outside crates: none. Dev-dependencies: `proofs-host`, `core-gate`, `core-memory`, `core-pack`, `core-vault`,
+  `core-secret` (the base host's set-up and the core's own verbs that put the test rows), `proptest`.
+
+## The gate (the brief's section 6)
+
+| # | Sentence (short) | Result | Test |
+|---|---|---|---|
+| 1 | light effort: rows in order with key, version, sources, place, mark `full`; nothing found is an empty list with its mark | NOT PASSED, G11: every part holds but the mark. With no window the light plan adds the anchor of now on either clock, and a claim's occurred clock is no read of the core, so the reply is `degraded` and names G11. A window on the learned clock is read whole and that reply is `full` | `gate::s1_recall_ask_at_light_effort_returns_the_rows_that_bear_on_a_question_in_order_and_today_names_g11`, `gate::a_window_on_the_learned_clock_serves_the_rows_written_in_it_marked_full` |
+| 2 | a row a second reader may not read does not appear; her scores, counts, order equal a vault without it | PASSED (also for a named audience) | `gate::s2_a_row_a_second_reader_may_not_read_does_not_appear_and_her_scores_counts_and_order_equal_a_vault_without_it`, `gate::s2_a_row_a_named_audience_may_not_read_is_not_served_to_the_caller_who_named_her` |
+| 3 | a time search narrowed by kind widens until the eligible row is found; a claim that does not decode fails no read | NOT PASSED, G11 (the window on a claim's occurred clock; the widening by `time_rounds` is not built over the learned clock alone) | none |
+| 4 | a deadline of 1 ms returns `partial` naming the deadline; `recall.reader_budget` = `none` returns `skipped`, no run row, no run id | first half NOT PASSED, RANK-N2 (a body cannot read the time its act spent); second half PASSED | `gate::s4_recall_reader_budget_set_to_none_returns_skipped_with_no_run_id` |
+| 5 | after close, reopen, tick: one run row per ask, no word in it; prune drops only old run rows | NOT PASSED, RANK-N1 (no run row can be written after a read) | none |
+| 6 | an erase of a served row seals that reply's run row; `recall.explain` shows it to nobody | NOT PASSED, RANK-N1 | none |
+| 7 | at effort high a model stage that would ask or has no line is not started; no held act, no ask, nothing spent; reply `degraded` with the reason | PASSED on the safe side only: no model stage starts at all until G41 (a nested call that refuses where it would be held), so high, xhigh and max serve light's rows | `gate::s7_at_effort_high_a_model_stage_that_could_ask_is_not_started_and_the_reply_says_degraded` |
+| 8 | a row the route does not admit goes to a model stage as empty text, or the stage is skipped and the reply says so | PASSED by the second branch (the stage is skipped and named); the first needs G41 and G109 | `gate::s8_a_private_row_goes_to_no_model_stage_the_stage_is_skipped_and_the_reply_says_so` |
+| 9 | after `recall.run.drop`, a retract and a prune, no row but `recall.run` and `recall.outcome` changed | NOT PASSED, RANK-N1 (none of those verbs is built) | none |
+
+The four every pack owes (`owed.rs`): installed and used with no step by hand; close, reopen and tick give the same
+rows at the same versions (a repeat is a run of its own); a stranger without the power is refused and a member of
+another place is served nothing of home and refused at home; an erase with the pack switched off leaves no word of
+the row in any table and the row is not served again. Steps and refusals (`step.rs`): Continue, Widen, Drill, Stop,
+Expand (degraded, NEW), and each refusal's own word.
+
+## What the body does (the design's 3.8, as far as `MemoryCalls` reads today)
+1. Reads the frame (place from the input), the args (ceilings in code: 1 MiB of question, 65,536 dimensions, 1,024
+   kinds, 1,024 seeds, 2 MiB of handle), the keys in force (a value it cannot take leaves today's value).
+2. `recall.reader_budget` = `none`: `skipped`, no read, no run id. Effort and deadline resolved (`call` is light
+   with `recall.deadline_ms.call`; zero refused; no upper bound, CHOICE[RANK-2]).
+3. The word read and the vector read through `plain_search`, apart, so each keeps its own raw score; each asked again
+   with twice the limit while it came back full and the kinds asked for left too few (#10363: a row of another kind
+   never fills the list). The list depth is `recall.fusion.list_depth`.
+4. A window on the learned clock: `read_rows` with `Filter::written`, each row scored by `time_score::score_by_time`.
+   Any other clock, and the anchor of now: named as not made (G11).
+5. The floors before the blend, by the old `reply_abstains` whole: a malformed question, or vector scores all under
+   their space's and kind's floors with no word hit (or a uniformly mediocre list), abstain (`abstained`, no row). A row found only by the vector
+   under its weak floor is withheld and counted in `withheld_by_floor`.
+6. The blend: the two raw scores and the time score summed, as the core's one search sums them; decay applied once,
+   `2^(-age/half_life)` by the kind's `recall.decay.half_life`; time lowers the score, never a claim's confidence.
+   Rows the question did not match go below those it did (FIX 22182). Each row once (`check_rows_distinct`).
+7. The cut to the rows asked (the rest named in `cut`), each served row with its key, version, kind, place, sources
+   (`sources_of`: shown keys and a count of the rest), score, the parts of its score and its words as the view gives
+   them (a record's text; a claim's predicate and value; an entity's label and its document by `read_document`).
+   Text in `txt` or `md`; the other six forms are refused as not written by this build.
+- The mark: `full` when every read of the plan was made; `degraded` when one was not (G11 time, NEW walk) or a model
+  stage was not started (G41); `abstained`; `skipped`. A receipt ends in the mark's word (none for `full`).
+
+## Old lines
+| Piece | Old lines it stands for | New lines |
+|---|---|---|
+| Declaration and forms (REWRITE) | `oneiron-verb-wire/src/memory/recall/` 394; `context_pack/builder/` 2,804, `context_pack/mod.rs` 65, `types.rs` 63 (the input and reply forms: the cases) | 223 (forms 145, declaration 78) |
+| The body of `recall.ask` (PORT, partial) | the parts it runs of `pipeline/builder/` 1,137, `builder_effort.rs` 98, `execution/pack.rs` 880, the collectors of `pipeline/channels.rs` 1,031 and `scoped_channels.rs` 795, `blend.rs` 416, `budget.rs` 627; `memory/recall/mod.rs` 879, `selection.rs` 311, `call_mode.rs` 75 | 411 (ask 246, render 22, keys and dispatch 143) |
+| `recall.step` (PORT, partial) | `pipeline/retrieval_loop.rs` 585 | 65 |
+| Pure modules (the pre-port, `PORTED.md`) | about 4,250 | 2,923 |
+A clean count of the old lines behind the body is not possible: it runs the rules of the pure modules over the core's
+reads, and the old files it stands for are only partly carried (the rest is listed below as not done).
+
+## What stays after an erase
+Nothing of the pack's: it keeps no row and no state, and a read keeps no answer. The erase test scans every stored
+row for the erased row's words, after the pack was switched off. A `recall.step` handle is the caller's own data (it
+holds the caller's question and a count); it is never stored by the pack.
+
+## NOT done, each with its reason
+- Run rows, `recall.explain`, `recall.run.record`, `recall.run.drop`, `recall.outcome.put` and `.retract`,
+  `recall.prune` and its keys (`recall.capture.runs`, `recall.runs.keep_for`, `recall.prune.every`), the hook
+  `recall.keep_run`, the kinds `recall.run` and `recall.outcome`: RANK-N1. Not declared, so nothing is untrue.
+- The deadline cut and the mark `partial`: RANK-N2.
+- The graph walk (medium and up), the anchor of now, a window on a claim's occurred clock, sounds, the widening of a
+  time window by rounds: NEW and G11.
+- The rerank in two passes, the model-written second question: G41 (and G113 for pass 2, G83 for the line). No call
+  of `model-routing` is made, so it is no dev-dependency yet.
+- The affect signal through `affect.read` (`recall.signal.affect.on`): buildable now (affect has landed; its names are
+  in `shared/names/affect.md`), not reached in this run's minutes. The community signal, the learned blend weights
+  and `recall.fit.*` (G141), the learned choice of the next read (`recall.policy.*`), `recall.rows.ask_above` (G9).
+- The reader's budget in tokens: `none` skips and 0 cuts nothing, but a number does not cut yet. The old count is
+  `tiktoken-rs` (`oneiron-base/src/tokenizer.rs`); bringing it is a measured first build of its own.
+- Six of the eight reply forms (toon, json, yaml, three provider forms): refused as not written by this build.
+- Messages folded into their turns (`turn_fold`), critical rows first (`budget_cut`), the world share, the capability
+  budget, the document ladder (`Step::Expand`): their rules are ported and wait for rows of those kinds in the core.
+- The keys `recall.floor` for the one measured profile (0.15 and 0.25): which space it is was not found in this run.
+- `RankingNumbers::shipped()` (the anomalous repeat run 32, the gap ratio 0.1) are read as constants, not keys yet.
+- `PACK.md` and the skill "tune ranked search": not written.
+- A second reading of the pre-port's 16 modules against the old files: not made in this run.
+
+## Names other packs lean on
+`recall.ask` and `recall.step`, with their forms field by field: `src/forms.rs` (written out in the job's NAMES.md).
+No kind is published and no port is offered or filled.

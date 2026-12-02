@@ -128,3 +128,23 @@ fn s8_a_private_row_goes_to_no_model_stage_the_stage_is_skipped_and_the_reply_sa
     assert!(reply.why.iter().any(|why| matches!(why, Why::StageNotStarted { stage: ModelStage::Rerank, .. })), "the skipped stage is named: {:?}", reply.why);
     assert_eq!(reply.mark, Mark::Degraded);
 }
+
+/// Sentence 2 for a NAMED AUDIENCE (the old DROP row's invariant: "a row the caller or a named audience may not read
+/// changes no score, no count and no order"). The Owner asks and names a member as the audience: the row she may
+/// not read is not served to him either, and the reply equals hers.
+#[test]
+fn s2_a_row_a_named_audience_may_not_read_is_not_served_to_the_caller_who_named_her() {
+    use core_pack_api::{ActInput, Audience};
+    let mut vault = opened();
+    let ann = vault.let_in("Ann", Some(home()));
+    record(&mut vault, "r11", "a heron by the river");
+    record_at(&mut vault, "r12", "a heron in the other world", elsewhere());
+    assert_eq!(ask(&mut vault, &light("heron")).rows.len(), 2, "first, the Owner alone is served both rows");
+    let frame = ActInput { place: Some(home()), audience: vec![Audience::Person(ann.person.0)], args: postcard::to_allocvec(&light("heron")).expect("plain data"), ..ActInput::default() };
+    let CallAnswer::Done { output, .. } = vault.call(None, pack_recall_ranking::verbs::ASK, frame, home()) else { panic!("the ask with an audience is answered") };
+    let for_both: pack_recall_ranking::forms::Reply = proofs_host::decode(&output);
+    let hers = ask_by(&mut vault, Some(ann.key), &light("heron"));
+    let keys = |reply: &pack_recall_ranking::forms::Reply| reply.rows.iter().map(|row| (row.key.clone(), row.score.to_bits())).collect::<Vec<_>>();
+    assert_eq!(for_both.rows.len(), 1, "the row she may not read is not served with her named");
+    assert_eq!(keys(&for_both), keys(&hers), "the same rows and scores as her own ask");
+}

@@ -6,7 +6,7 @@
 use super::{Keys, refused, render};
 use crate::effort_plan::plan_reads;
 use crate::empty_reply::{EmptyReason, check_rows_distinct, empty_hint, empty_reason};
-use crate::evidence_floors::{ANOMALOUS_REPEAT_RUN, MIN_VECTOR_SCORE_GAP_RATIO, VectorEvidence, text_is_anomalous, vector_evidence_abstains};
+use crate::evidence_floors::{ANOMALOUS_REPEAT_RUN, AbstainQuestion, MIN_VECTOR_SCORE_GAP_RATIO, RawScore, ScoreSource, SpaceEvidence, reply_abstains};
 use crate::forms::{AskArgs, Clock, Cut, CutWhy, Empty, Mark, ModelStage, Part, Read, ReadMade, Reply, Served, Signal, Why};
 use crate::match_rank::{MatchRow, ScorePart, matched_by_question, rank_unmatched_below_matches};
 use crate::reply_presentation::{AskedEffort, reply_form_from_name, resolve_effort_and_deadline};
@@ -19,7 +19,7 @@ use core_pack_api::rows::memory::{ClaimBody, EntityBody, EntityId, Filter, Query
 use core_pack_api::rows::scope::{Moment, Window};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{ActContext, CoreCalls};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Ceilings of the code on what a caller hands in (rule 5: they keep the process alive; they are no policy).
 pub const QUESTION_BYTES_AT_MOST: usize = 1 << 20;
@@ -77,23 +77,18 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
 
     // (2) The first reads: words, then the vector, each asked again doubled while the kinds asked for left too few.
     let question = args.question.trim();
-    let mut has_word_hit = false;
     if !question.is_empty() {
         let hits = read_until_enough(core, view, Query { words: Some(question.to_owned()), limit, ..Query::default() }, rows_wanted, &wants);
         reads.push(ReadMade { read: Read::Words, hits: hits.len() as u32 });
         for (row, score) in hits {
-            has_word_hit |= score > 0.0;
             found.entry(row.0).or_insert(Candidate { row: row.1, words: 0.0, vector: 0.0, time: 0.0 }).words = score;
         }
     }
-    let mut evidence: Vec<(String, Option<String>, f32)> = Vec::new();
     if let Some(vector) = &args.vector {
         let query = Query { vector: Some(vector.clone()), vector_space: args.vector_space, limit, ..Query::default() };
         let hits = read_until_enough(core, view, query, rows_wanted, &wants);
         reads.push(ReadMade { read: Read::Vector, hits: hits.len() as u32 });
-        let space = args.vector_space.map(|id| id.to_hex()).unwrap_or_default();
         for (row, score) in hits {
-            evidence.push((space.clone(), Some(row.1.kind.as_str().to_owned()), score));
             found.entry(row.0).or_insert(Candidate { row: row.1, words: 0.0, vector: 0.0, time: 0.0 }).vector = score;
         }
     }
@@ -124,13 +119,22 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
 
     // (6, first) The floors, before any blend: a malformed question, or vector scores all under their floors with
     // no word hit, abstain. A row found only by the vector under its weak floor is withheld and counted.
-    let anomalous = !question.is_empty() && text_is_anomalous(question, ANOMALOUS_REPEAT_RUN);
-    let mut scored: Vec<VectorEvidence<'_>> = evidence.iter().map(|(space, kind, score)| VectorEvidence { space, kind: kind.as_deref(), score: *score, floors: None }).collect();
-    let no_evidence = anomalous || vector_evidence_abstains(!question.is_empty(), args.vector.is_some(), has_word_hit, &mut scored, &keys.floors, MIN_VECTOR_SCORE_GAP_RATIO);
-    if anomalous || (no_evidence && !found.is_empty()) {
+    // Old `reply_abstains`, whole: each candidate's raw scores by the read that gave them, the question's text
+    // checked first, the floors of the question's space keyed by kind where the key names that space.
+    let space = args.vector_space.map(|id| id.to_hex()).unwrap_or_default();
+    let candidates: Vec<RowKey> = found.keys().cloned().collect();
+    let raw_scores: HashMap<RowKey, Vec<RawScore>> = found
+        .iter()
+        .map(|(key, c)| {
+            let reads = [(ScoreSource::Words, c.words), (ScoreSource::Vector, c.vector)];
+            (key.clone(), reads.into_iter().filter(|(_, score)| *score > 0.0).map(|(source, score)| RawScore { source, score }).collect())
+        })
+        .collect();
+    let abstain_question = AbstainQuestion { text: (!question.is_empty()).then_some(question), has_vector: args.vector.is_some(), space: &space, anomalous_repeat_run: ANOMALOUS_REPEAT_RUN, min_gap_ratio: MIN_VECTOR_SCORE_GAP_RATIO };
+    let kinds_of: HashMap<&RowKey, &str> = found.iter().map(|(key, c)| (key, c.row.kind.as_str())).collect();
+    if reply_abstains(&candidates, &raw_scores, &SpaceEvidence::default(), abstain_question, &keys.floors, |key| kinds_of.get(key).copied()) {
         return Ok(Reply { mark: Mark::Abstained, why: vec![Why::NoEvidence], effort: effort.name().into(), reads, run: Some(run_id(cx)), empty: Some(empty_of(EmptyReason::BelowThreshold)), ..Reply::default() });
     }
-    let space = args.vector_space.map(|id| id.to_hex()).unwrap_or_default();
     let mut withheld = 0_u32;
     found.retain(|_, c| {
         let weak = c.words <= 0.0 && c.time <= 0.0 && c.vector < keys.floors.resolve(&space, Some(c.row.kind.as_str())).floor;

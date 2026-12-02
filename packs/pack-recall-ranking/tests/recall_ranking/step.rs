@@ -81,3 +81,15 @@ fn the_refusals_of_ask_and_step_end_in_their_own_words() {
     let expanded = stepped(&mut vault, first.handle, Step::Expand { reference: "ladder:summary".into() });
     assert_eq!(expanded.why, vec![Why::ReadNotMade { read: Read::Ladder, need: "NEW".into() }]);
 }
+
+/// A malformed question (a run of 32 equal characters with no space) abstains before any blend (old RET-01): no
+/// row is served, the reply says why, and the receipt ends in `recall.abstained`.
+#[test]
+fn a_malformed_question_abstains_and_serves_no_row() {
+    let mut vault = opened();
+    record(&mut vault, "r1", "a heron by the river");
+    let CallAnswer::Done { output, receipt, .. } = ask_answer(&mut vault, None, &light(&format!("heron {}", "a".repeat(32))), home()) else { panic!("answered") };
+    let reply: Reply = decode(&output);
+    assert_eq!((reply.mark, reply.rows.len(), &reply.why), (pack_recall_ranking::forms::Mark::Abstained, 0, &vec![Why::NoEvidence]));
+    assert_eq!(receipt.word, Some(words::ABSTAINED));
+}
