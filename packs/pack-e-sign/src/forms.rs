@@ -122,8 +122,8 @@ pub enum SignAction {
     /// The signer has seen the frozen items and their own values as they stand: [`SignArgs::shown`] says what was
     /// shown, and the review is written only when that is what the request holds.
     Review,
-    /// The stated yes; `next`: the recipient the signer hands the turn to, where the request's order lets them.
-    Complete { stated_yes: bool, next: Option<String> },
+    /// The stated yes. [`SignArgs::next`] may name who is next.
+    Complete { stated_yes: bool },
     Decline { reason: String },
 }
 
@@ -135,6 +135,9 @@ pub struct SignArgs {
     pub action: SignAction,
     /// With `SignAction::Review`: what the signer was shown. Any other action hands none.
     pub shown: Option<ReviewShown>,
+    /// With `SignAction::Complete`: the recipient the signer hands the turn to, where the request's order lets
+    /// them (an ordered request, and one who waits). Any other action hands none.
+    pub next: Option<String>,
 }
 
 /// What a signer was shown before a review, read back by the signer's own side: the hash of each frozen item's

@@ -56,7 +56,7 @@ fn a_review_names_what_the_signer_was_shown_and_is_refused_when_that_is_not_what
     assert_eq!(step(&mut vault, &signer, request, "signer-a", YES).step, Step::ReviewRequired);
     let right = shown_to(&mut vault, &signer, request, "signer-a");
     assert_eq!(right.item_sha256, [BlobHash::of(ORIGINAL).0], "the signer read the frozen bytes");
-    let review = |vault: &mut Vault, shown: Option<ReviewShown>| vault.call_as(&signer.key, verbs::SIGN, &SignArgs { request, recipient: reference("signer-a"), action: SignAction::Review, shown }, home());
+    let review = |vault: &mut Vault, shown: Option<ReviewShown>| vault.call_as(&signer.key, verbs::SIGN, &SignArgs { request, recipient: reference("signer-a"), action: SignAction::Review, shown, next: None }, home());
     // A review that says nothing of what was shown, or names other bytes, other fields or another text, is refused.
     let other_bytes = ReviewShown { item_sha256: vec![BlobHash::of(b"another document").0], ..right.clone() };
     let other_fields = ReviewShown { fields: Vec::new(), ..right.clone() };
@@ -93,13 +93,14 @@ fn in_an_ordered_request_the_signer_names_who_is_next_and_that_recipients_turn_c
     step(&mut vault, &people[0], request, "signer-a", saved);
     step(&mut vault, &people[0], request, "signer-a", SignAction::Review);
     // The old rule, kept by the fold: the next signer named must be one who waits.
-    let not_waiting = SignArgs { request, recipient: reference("signer-a"), action: SignAction::Complete { stated_yes: true, next: Some(reference("signer-a")) }, shown: None };
+    let yes_naming = |next: &str| SignArgs { request, recipient: reference("signer-a"), action: YES, shown: None, next: Some(reference(next)) };
+    let not_waiting = yes_naming("signer-a");
     let refusal = refused(vault.call_as(&people[0].key, verbs::SIGN, &not_waiting, home()));
     assert_eq!((refusal.word, refusal.why.as_str()), (words::REQUEST_INVALID, "next signer is not waiting"));
     // The first signer hands the turn to the third: the third acts, the second still waits.
-    let hand_over = SignAction::Complete { stated_yes: true, next: Some(reference("signer-c")) };
-    assert_eq!(step(&mut vault, &people[0], request, "signer-a", hand_over).state.status, Status::Pending);
-    let second = SignArgs { request, recipient: reference("signer-b"), action: SignAction::Load, shown: None };
+    let handed_over: SignOutput = vault.done_by(Some(people[0].key), verbs::SIGN, &yes_naming("signer-c"), home());
+    assert_eq!(handed_over.state.status, Status::Pending);
+    let second = SignArgs { request, recipient: reference("signer-b"), action: SignAction::Load, shown: None, next: None };
     assert_eq!(refused(vault.call_as(&people[1].key, verbs::SIGN, &second, home())).word, words::NOT_YOUR_TURN);
     assert_eq!(step(&mut vault, &people[2], request, "signer-c", SignAction::Load).step, Step::Page);
 }
@@ -136,7 +137,7 @@ fn every_read_of_a_request_is_under_its_read_power_and_a_caller_who_may_not_see_
         CallAnswer::Held { .. } => "held".to_string(),
         other => { let refusal = refused(other); format!("{} {}", refusal.word, refusal.why) }
     };
-    let as_the_signer = |id| SignArgs { request: id, recipient: reference("signer-a"), action: SignAction::Load, shown: None };
+    let as_the_signer = |id| SignArgs { request: id, recipient: reference("signer-a"), action: SignAction::Load, shown: None, next: None };
     let image = |id| SignatureArgs { request: id, recipient: reference("signer-a"), image: png() };
     let (stands, absent) = (outcome(vault.call_as(&guest.key, verbs::SIGN, &as_the_signer(request), home())), outcome(vault.call_as(&guest.key, verbs::SIGN, &as_the_signer(unknown), home())));
     assert_eq!(stands, absent);
@@ -193,7 +194,7 @@ fn a_completion_as_the_signers_first_act_writes_the_evidence_of_access_and_no_si
     let mut vault = vault();
     let signer = vault.let_in("signer-a", Some(home()));
     let request = sent(&mut vault, false, &[("signer-a", &signer)], 3_600);
-    let no_yes = SignAction::Complete { stated_yes: false, next: None };
+    let no_yes = SignAction::Complete { stated_yes: false };
     assert_eq!(step(&mut vault, &signer, request, "signer-a", no_yes).step, Step::StatedYesRequired);
     assert_eq!(words_of(&shown(&mut vault, request)), ["drafted", "frozen", "viewed"], "the access is evidence, and nothing is signed");
     assert_eq!(step(&mut vault, &signer, request, "signer-a", YES).step, Step::ReviewRequired);

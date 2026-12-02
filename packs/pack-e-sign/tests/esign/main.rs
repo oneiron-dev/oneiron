@@ -151,7 +151,7 @@ fn shown_to(vault: &mut Vault, who: &LetIn, request: Id, label: &str) -> ReviewS
 /// The arguments of one step; a review hands in what the signer was shown.
 fn step_args(vault: &mut Vault, who: &LetIn, request: Id, label: &str, action: SignAction) -> SignArgs {
     let shown = matches!(action, SignAction::Review).then(|| shown_to(vault, who, request, label));
-    SignArgs { request, recipient: reference(label), action, shown }
+    SignArgs { request, recipient: reference(label), action, shown, next: None }
 }
 
 fn step(vault: &mut Vault, who: &LetIn, request: Id, label: &str, action: SignAction) -> SignOutput {
@@ -159,7 +159,7 @@ fn step(vault: &mut Vault, who: &LetIn, request: Id, label: &str, action: SignAc
     vault.done_by(Some(who.key), verbs::SIGN, &args, home())
 }
 
-const YES: SignAction = SignAction::Complete { stated_yes: true, next: None };
+const YES: SignAction = SignAction::Complete { stated_yes: true };
 
 /// The whole ceremony of one signer: a field saved, the review of what was read, the stated yes.
 fn signs(vault: &mut Vault, who: &LetIn, request: Id, label: &str) -> SignOutput {
@@ -249,17 +249,17 @@ fn two_signers_in_order_a_signer_out_of_turn_gets_esign_not_your_turn_and_after_
     name_the_sealer(&mut vault, GOOD);
     let (signer_a, signer_b) = (vault.let_in("signer-a", Some(home())), vault.let_in("signer-b", Some(home())));
     let request = sent(&mut vault, true, &[("signer-a", &signer_a), ("signer-b", &signer_b)], 600);
-    let early = SignArgs { request, recipient: reference("signer-b"), action: SignAction::Review, shown: None };
+    let early = SignArgs { request, recipient: reference("signer-b"), action: SignAction::Review, shown: None, next: None };
     assert_eq!(refused(vault.call_as(&signer_b.key, verbs::SIGN, &early, home())).word, words::NOT_YOUR_TURN);
     assert_eq!(words_of(&shown(&mut vault, request)), ["drafted", "frozen"], "a signer out of turn writes nothing, not even viewed");
     // The first signer is not the second: the recipient names the person who may act for it.
-    let as_noa = SignArgs { request, recipient: reference("signer-b"), action: SignAction::Load, shown: None };
+    let as_noa = SignArgs { request, recipient: reference("signer-b"), action: SignAction::Load, shown: None, next: None };
     assert_eq!(refused(vault.call_as(&signer_a.key, verbs::SIGN, &as_noa, home())).word, words::NO_SUCH_REQUEST, "the same word as for a request that does not stand");
     assert_eq!(signs(&mut vault, &signer_a, request, "signer-a").state.status, Status::Pending, "the second signer's turn came");
     // The second signer's window ends before they act: the deadline armed for that window writes "expired" once, with their id.
     vault.tick_after(601_000);
     vault.ticks(3);
-    let late = SignArgs { request, recipient: reference("signer-b"), action: SignAction::Review, shown: None };
+    let late = SignArgs { request, recipient: reference("signer-b"), action: SignAction::Review, shown: None, next: None };
     assert_eq!(refused(vault.call_as(&signer_b.key, verbs::SIGN, &late, home())).word, words::WINDOW_ENDED);
     // The old rule, kept: a request past a window is the expiry's, and an extend does not open it again.
     let extend = refused(vault.owner_answer(verbs::EXTEND, &ExtendArgs { request, expires_at: vault.now() / 1_000 + 200_000 }, home()));
@@ -305,7 +305,7 @@ fn at_the_end_of_its_window_a_request_nobody_signed_is_expired_once_with_no_seal
     assert_eq!(after.state.status, Status::Expired);
     assert_eq!(words_of(&after), ["drafted", "frozen", "expired"], "expired is written once, by the armed job");
     assert!(after.sealed.is_empty());
-    let late = SignArgs { request, recipient: reference("signer-b"), action: SignAction::Review, shown: None };
+    let late = SignArgs { request, recipient: reference("signer-b"), action: SignAction::Review, shown: None, next: None };
     assert_eq!(refused(vault.call_as(&signer_b.key, verbs::SIGN, &late, home())).word, words::WINDOW_ENDED);
 }
 
@@ -361,7 +361,7 @@ fn a_member_with_no_esign_read_at_the_requests_place_sees_no_request_recipient_f
     assert_eq!(refused(vault.call_as(&far.key, verbs::READ, &RequestRef { request }, elsewhere())).word, words::NO_SUCH_REQUEST);
     let listed: Listed = vault.done_by(Some(far.key), verbs::LIST, &ListArgs {}, elsewhere());
     assert!(listed.requests.is_empty());
-    let step = SignArgs { request, recipient: reference("signer-a"), action: SignAction::Load, shown: None };
+    let step = SignArgs { request, recipient: reference("signer-a"), action: SignAction::Load, shown: None, next: None };
     assert_eq!(refused(vault.call_as(&far.key, verbs::SIGN, &step, elsewhere())).word, words::NO_SUCH_REQUEST);
     // The member of the request's own place reads it.
     let listed: Listed = vault.done_by(Some(signer_a.key), verbs::LIST, &ListArgs {}, home());
@@ -489,7 +489,7 @@ fn a_signature_image_is_decoded_written_again_and_bound_to_its_recipient_before_
     assert_eq!((no_image.word, no_image.why.as_str()), (words::REQUEST_INVALID, "signature image format"));
     let first_image: SignaturePut = proofs_host::decode(&done(put(&mut vault, &signer_a, "signer-a", png()), &verbs::SIGNATURE_PUT).0);
     // The second signer cannot sign with the first signer's image: it is bound to the first.
-    let borrowed = SignArgs { request, recipient: reference("signer-b"), action: SignAction::SaveField { field: reference("signer-b/place"), value: FieldValue::Signature { image_ref: first_image.image_ref.clone() } }, shown: None };
+    let borrowed = SignArgs { request, recipient: reference("signer-b"), action: SignAction::SaveField { field: reference("signer-b/place"), value: FieldValue::Signature { image_ref: first_image.image_ref.clone() } }, shown: None, next: None };
     let not_bound = refused(vault.call_as(&signer_b.key, verbs::SIGN, &borrowed, home()));
     assert_eq!((not_bound.word, not_bound.why.as_str()), (words::REQUEST_INVALID, "signature image is not bound to this recipient"));
     let second_image: SignaturePut = proofs_host::decode(&done(put(&mut vault, &signer_b, "signer-b", png()), &verbs::SIGNATURE_PUT).0);

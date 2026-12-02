@@ -37,7 +37,7 @@ fn two_machines_that_each_append_at_the_same_place_both_keep_their_event_and_the
         assert_eq!(read.word.as_str(), "esign.chain_forked", "a forked request answers a word of its own: {read:?}");
     }
     // While the fork stands the request takes no signature and starts no seal.
-    let again = SignArgs { request, recipient: reference("signer-a"), action: SignAction::Load, shown: None };
+    let again = SignArgs { request, recipient: reference("signer-a"), action: SignAction::Load, shown: None, next: None };
     assert_eq!(refused(vault.call_as(&first_signer.key, verbs::SIGN, &again, home())).word.as_str(), "esign.chain_forked");
     vault.ticks_and_refusals(4);
     assert!(!stored_event_words(&mut vault).contains(&"Sealed".to_string()), "no seal while the fork stands");

@@ -604,7 +604,7 @@ impl EsignBody {
             SignAction::Load => SigningAction::Load,
             SignAction::SaveField { field, value } => SigningAction::SaveField { field, value },
             SignAction::Review => SigningAction::Review,
-            SignAction::Complete { stated_yes, next } => SigningAction::Complete { stated_yes, next },
+            SignAction::Complete { stated_yes } => SigningAction::Complete { stated_yes, next: args.next.clone() },
             SignAction::Decline { reason } => SigningAction::Reject { reason },
         };
         let now = seconds(cx);
