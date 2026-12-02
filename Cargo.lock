@@ -2377,6 +2377,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-entity-resolution"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-grant-slate"
 version = "0.0.1"
 dependencies = [
@@ -2452,6 +2464,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-owner-ops"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-setting",
+ "core-vault",
+ "proofs-host",
+]
+
+[[package]]
 name = "pack-saved-query"
 version = "0.0.1"
 dependencies = [
@@ -2493,6 +2519,22 @@ dependencies = [
  "core-grant",
  "core-pack",
  "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-task-types"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
  "core-vault",
  "postcard",
  "proofs-host",

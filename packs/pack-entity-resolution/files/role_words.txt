@@ -1,0 +1,3 @@
+# The words of role and kinship that `my <word>` names a person by (old federation/relationships.rs,
+# relationship_trust_class). One language per line: the language's tag, the possessive word, then the role words.
+en my girlfriend boyfriend partner wife husband spouse mother father mom dad parent brother sister sibling son daughter family friend roommate coworker colleague manager report boss teammate client customer vendor contractor
