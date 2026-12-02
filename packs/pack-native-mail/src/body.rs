@@ -137,6 +137,8 @@ fn mailbox(platform: &Name, address: &str, identity: core_pack_api::base::finger
 fn provision(cx: &ActContext, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
     let server = server_of(cx).ok_or_else(|| not_offered("provision"))?;
     let asked: ProvisionRequest = request_of(&entries::PROVISION, cx, input)?;
+    // NAMES-GAP[channel-identity]: old `shared_validate.rs` 84-118 (an agent-bound identity, the address its own row's)
+    // stands at the offerer: `identity` refuses both before it calls `provision`. Here: the platform and the shape.
     if asked.shape != AddressShape::OwnAddress {
         return Err(Refusal::new(port::NOT_OFFERED, "the vault's own mail server gives a mailbox of the vault's own (`own_address`) only"));
     }

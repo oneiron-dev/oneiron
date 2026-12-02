@@ -83,13 +83,17 @@ second request for a held address (`identity.address_taken`). For a named (not d
 | the four caps (`identity_reputation.rs` 36-39) | 4 | `declaration::PACE_BY_STANDING` |
 | the report's rules (`stalwart/reputation.rs` 66-77, 170-184, 225-245) | about 60 of 280 | `report.rs` |
 
+## The provision intent's rules (MED 17)
+Old `shared_validate.rs` 84-118 (called by old `native_mail.rs` 300-304) required an identity bound to an agent, whose
+address is its own row's, of the platform email and a dedicated shape. The lead's ruling: no new field; the old rule
+stands at the OFFERER: `identity` refuses a binding that is not an agent's and an address that is not its own row's
+before it calls `provision` (ordered into its spine run). This pack keeps its own checks of the platform `email` and
+the shape `own_address`; the place is marked `NAMES-GAP[channel-identity]` in `body::provision`.
+
 ## What stays after an erase
 Nothing: the pack keeps no row. What the make leaves in the Gate's journal is the Gate's.
 
 ## NOT done
-- The provision intent's rules of old `shared_validate.rs` 84-118 that the request does not carry: the identity is
-  bound to an agent, and the address is the identity's own row's (`NAMES-GAP[channel-identity]` in the lead's file).
-  Kept: the platform `email`, the shape `own_address`.
 - The make's JMAP answer is read by no body (the Gate reads a status): NMAIL-EFFECT-ANSWER.
 - The setup skill of the declaration's files (LOW 30 of the reading).
 - The pace rows and the "always ask" mode row are not brought (NMAIL-VALUE-AT-ROWS).
