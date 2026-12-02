@@ -130,22 +130,24 @@ pub fn closing_result<'a>(standing: &Standing, results: &'a [ResultSeen], set_as
 }
 
 /// The state of one task. `settled`: an ask's settlement exists. A cancel wins over an assign or an accept that
-/// did not see it; it does not undo a result that landed before it.
+/// did not see it, and over a fork; it does not undo a result that landed before it.
 pub fn state_of(role: Role, standing: &Standing, results: &[ResultSeen], reports: &[ReportSeen], set_aside: &BTreeSet<Id>, settled: bool) -> TaskState {
     if role == Role::Ask {
         // An ask settles once; a withdrawal after the settlement changes nothing.
         return if settled { TaskState::Settled } else if standing.cancelled { TaskState::Withdrawn } else { TaskState::Asked };
     }
+    let ended = |result: &ResultSeen| if result.outcome == Outcome::Done { TaskState::Done } else { TaskState::Failed };
+    let result = closing_result(standing, results, set_aside);
+    // The cancel is tested BEFORE the fork: a fork its owner cancelled reads as cancelled (or as the result that
+    // landed before the cancel), so that no read offers an assign on it and the cancel is not made again.
+    if standing.cancelled {
+        return result.filter(|result| standing.cancelled_at.is_none_or(|cancelled| result.at <= cancelled)).map_or(TaskState::Cancelled, ended);
+    }
     if standing.fork.is_some() {
         return TaskState::Forked;
     }
-    if let Some(result) = closing_result(standing, results, set_aside) {
-        if standing.cancelled_at.is_none_or(|cancelled| result.at <= cancelled) {
-            return if result.outcome == Outcome::Done { TaskState::Done } else { TaskState::Failed };
-        }
-    }
-    if standing.cancelled {
-        return TaskState::Cancelled;
+    if let Some(result) = result {
+        return ended(result);
     }
     match standing.holder {
         // Blocked: the newest word of the open try's holder on its progress is a block.
