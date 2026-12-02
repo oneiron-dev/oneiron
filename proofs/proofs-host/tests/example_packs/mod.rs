@@ -29,6 +29,7 @@ pub mod platform_filler;
 pub mod platforms;
 pub mod shelf_watch;
 
+mod held_firing_and_refused_work;
 mod both_together;
 mod heard_change;
 mod heard_plain_table;
