@@ -230,3 +230,21 @@ fn an_owed_push_is_the_packs_own_work_that_asks_and_leaves_once_after_the_yes() 
     ticks_waiting_on_the_owner(&mut vault, 6);
     assert_eq!(created.lock().expect("list").len(), 1, "and never again");
 }
+
+/// Sentence 7, its first half, at run time: a task whose line holds the kept login's value is pushed. The core's
+/// scan stops the request before it leaves: the stand-in takes no create, and the value reaches no row of this pack
+/// and no row of the Gate (call, intent, receipt); only the task's own row and the keystore hold it.
+#[test]
+fn a_task_holding_the_kept_login_is_stopped_by_the_cores_scan_and_the_login_reaches_no_row_of_the_pack() {
+    let created = Arc::new(Mutex::new(Vec::new()));
+    let service = linear(created.clone());
+    let mut vault = connected(&service);
+    let task = a_bound_task(&mut vault, &format!("paste {KEPT} into the issue"));
+    let args = push_args(&mut vault, task);
+    assert_eq!(proofs_host::refused(vault_push(&mut vault, &args)).word.as_str(), "gate.request_carries_a_login", "the core's scan, before anything is journalled");
+    vault.ticks(4);
+    assert_eq!(created.lock().expect("list").len(), 0, "nothing left");
+    let holding = vault.tables_holding(KEPT.as_bytes());
+    assert!(!holding.is_empty(), "the planted value is stored where the test put it (the task): {holding:?}");
+    assert!(holding.iter().all(|table| !table.starts_with("linear.") && !table.starts_with("gate.")), "no row of the pack or the Gate holds it: {holding:?}");
+}
