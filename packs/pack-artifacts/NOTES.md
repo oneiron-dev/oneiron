@@ -6,6 +6,10 @@ edit (build and run) 1.7 to 1.9 s, with 93 of today's 97 tests (a hand-in run of
 5.2 s at a load of 50); 2,943 lines of Rust, tests apart (1,720 written in this build, 1,223 in the pure modules
 ported ahead of it), and 1,651 lines of tests.
 
+After the first mend (below): 103 tests (77 in the crate, 26 through the base host); `cargo check -p pack-artifacts`
+after a one-line edit 0.31 to 0.48 s and `cargo test -p pack-artifacts` 1.7 s, on the builders' machine at a load of
+about 4 of 32 threads; the mend added 55 lines of Rust in `src/` and 140 lines of tests.
+
 What it is: the brief's section 1. An artifact is the row of its own kind; this pack gives every kind numbered
 versions (for plain files), threads of review, an export and a published pointer, and asks the kind's own pack for
 everything that needs the kind's body, through the port `artifacts.kind`.
@@ -23,7 +27,7 @@ Every test is in `tests/artifacts/` (one binary), through the base host and the 
 | 4 | publish to one named reader: held until admitted, served, unpublished | PASSED FOR A NAMED PERSON of the vault; NOT PASSED for a contact (a caller from outside): G16, G8 | `gate::a_publish_to_one_named_person_is_held_as_an_outbound_send_...` |
 | 5 | the link tier | NOT PASSED: G8, G16. The tier answers `artifacts.tier_not_built` | (`owed::a_publish_to_a_links_holder_or_to_anyone_is_refused_as_not_built_...` proves the refusal, not the sentence) |
 | 6 | after a close, a reopen and a tick the pointer names the same version; a repoint that expects the old value lands once | PASSED | `gate::after_a_close_a_reopen_and_a_tick_...` |
-| 7 | a reader who may not read the place gets nothing; a private pointer is its owner's | PASSED | `gate::a_reader_who_may_not_read_the_artifacts_place_...` |
+| 7 | a reader who may not read the place gets nothing; a private pointer is its owner's | PASSED. The owner is the proved actor of the serve: a member who names the publisher as the one the act is for is not served | `gate::a_reader_who_may_not_read_the_artifacts_place_...`, `gate::a_member_who_names_the_publisher_as_the_one_the_act_is_for_is_not_served_the_private_pointer` |
 | 8 | an erase takes versions, threads, comments, pointers and bytes | PASSED, body switched off, by a scan of every stored row and of the large bytes. "In the erase's commit" is not told apart from "by the erase's ticks": the test looks after the ticks | `owed::an_erase_of_the_artifact_takes_...`, `owed::an_erase_of_another_kinds_artifact_...`, `owed::an_erase_of_one_version_...` |
 | 9 | a secret leaving; data with no copy | PART. PASSED: an unpublish and an archive remove no bytes (`owed::an_unpublish_and_an_archive_remove_no_bytes_...`). NOT PASSED: the public tier and its ask of a human (G8, G16; the key `artifacts.public.needs_a_person` is not declared, no code would read it); a key marked by Secret masked for a reader from outside (G16, and request ART-N1) | |
 
@@ -71,6 +75,16 @@ Differences from the brief's section 2, each for a reason:
 - The port is `artifacts.kind`, not `artifact.kind`: a declared name sits under the pack's own.
 - A filler is named per kind in the Setting `artifacts.kind.fillers` (a Map at the vault). The brief's
   `CHOICE[ART-G1]` (one input form, a filler reached by `call_verb`) is not built: the core's port has operations.
+  The key is RISKY: the filler answers `pin` and `file`, so the key decides which bytes a publish sends out; the
+  Owner changes it, or a Grant of his that names it (`gate::the_setting_that_names_a_kinds_filler_is_risky_...`).
+  It stands only until the core's catalogue of fillers (G1) can choose the filler of a kind: then the catalogue
+  chooses and this key goes.
+- Three keys are NEW limits the brief's section 2 does not list. Each keeps a bound the old code had, at its old
+  number, as the common rules ask of an old bound (a Setting key with today's number); none is a new cap:
+  `artifacts.briefing.max_bytes` 8,192 (the old `CONTEXT_SPEC_MAX_TEXT_BYTES`: the most text a task is handed as its
+  briefing); `artifacts.export.name_max_bytes` 512 (the old `BLOB_ARTIFACT_NAME_MAX_BYTES`: a file's name is stored
+  in a row and answered in a serve); `artifacts.export.media_type_max_bytes` 256 (the old
+  `BLOB_ARTIFACT_MEDIA_TYPE_MAX_BYTES`: the same, for the media type). The lead rules whether they stay keys.
 - `artifacts.version`, `artifacts.thread`, `artifacts.comment` and `artifacts.pointer` are rows of the pack's own
   tables, read by the readers of the row they were written from, not a Record and an Entity of Memory's: they are
   keyed under the row they hang on and go with it. A comment's words are therefore not in the core's word index.
@@ -80,7 +94,12 @@ Differences from the brief's section 2, each for a reason:
   briefing, with its old bound as the key `artifacts.briefing.max_bytes`).
 - `artifacts.publish` and `artifacts.repoint` have one class, `checkin.class.outbound_send`, whatever the tier: a
   verb declares one class, so "reversible work when the tier is private" is not built.
-- `artifacts.comment.remove` declares no undo: a new comment is a new row under a new id.
+- `artifacts.comment.remove` keeps the comment's row under a removed mark, and `artifacts.comment.restore` (a verb
+  the brief does not name) is its declared undo. The old comments (`anchored_annotation`) were append-only and had no
+  remove: no act but an erase destroyed a person's words, and that rule is kept. A removed comment is shown to no
+  read and is in no briefing; an erase takes its row with its thread. Left: a row written again carries the stamp
+  of who wrote it last, so a comment that was removed and restored by another person is answered with that person
+  as its `writer`.
 - Not declared, because no code reads or ends in them yet: the key `artifacts.public.needs_a_person` (the public
   tier), the error word `artifacts.link_unknown` and the purpose `artifacts.link_token` (the link tier), the
   receipt word `served` (a read's receipt carries no word).
@@ -107,7 +126,8 @@ plain text), `reattach_rules` (the offers and the pick), `restored_anchor` (a ca
 earlier version's bytes), `thread_text` (the comment's rule, the briefing), `serve_check` (the tier, the path, the
 export's presentation).
 
-Ported and called by nothing here:
+Ported and called by nothing here (`PORTED.md`, "Waiting", names `block_pairing` and the link token as waiting; their
+lines are NOT counted as ported: 172 new lines for 184 old of `block_pairing`, and 22 new lines of the link token):
 - `block_pairing` (pairing the blocks of two versions of a Word or HTML body): the rule is the office kinds' carry,
   and a filler's crate cannot name this one. It should move to the pack that fills the port for those kinds.
 - `serve_check`'s link token (`link_token_digest`, `link_tier_from_secret`, `link_token_matches`): the link tier
@@ -150,7 +170,7 @@ the artifact's erase, and stays (with its other versions) after the erase of one
 - Lineage read from the source's side (G205), a Grant narrowed to one artifact (G20), a pointer's merge rule on two
   machines (G86): as the brief says, they can wait.
 - On a vault with two machines a row a body deletes comes back from the other machine (the guide, mistake 17): an
-  unpublish and a removed comment are plain deletes. Nothing is built round it; sentence 4's last clause is proved
+  unpublish is a plain delete (a removed comment keeps its row since the first mend). Nothing is built round it; sentence 4's last clause is proved
   on one machine.
 - A file's level: every file is written at the level `private`. A copy of a more restricted artifact is still read
   only by readers of its source (its rows name the source), but its file's name is at that level.
@@ -166,4 +186,41 @@ field. The two that matter most to a caller:
   `file` answers for the same version: a publish checks both.
 - A CALLER OF `artifacts.publish` or `artifacts.repoint` that may be held names in `ActInput::binds` every row the
   publish is made from (for a plain file `version_key(file, version)`), and in `ActInput::audience` the people of
-  the tier `Named`; a repoint names exactly the people the pointer is served to.
+  the tier `Named`; a repoint names exactly the people the pointer is served to, and names the pointer's row too
+  (`pointer_key(artifact, pointer)`).
+
+## The first mend, after the second reading
+
+The reading's lines, in its order:
+1. The serve read its reader from who the call says it is for. MENDED: the serve and the publish read the proved
+   actor (`gate::a_member_who_names_the_publisher_as_the_one_the_act_is_for_...`).
+2. `artifacts.comment.remove` destroyed words with no loss and no undo. MENDED: the row stays under a removed mark
+   and `artifacts.comment.restore` undoes it (`gate::a_removed_comment_is_shown_to_no_read_...`).
+3. `Upload.made_from` taken on the caller's word. PART NOT A FAULT: an artifact or a version of a plain file the act
+   is not shown never became a source, the core's memory refused the write (`memory.source_not_shown`). MENDED for
+   the rest: the upload checks before anything is staged that the artifact is shown at the act's place and that the
+   version stands by its kind's filler, and refuses with the pack's own words; for another kind's artifact the
+   version was not checked at all before (`gate::an_upload_made_from_an_artifact_its_writer_may_not_read_...`).
+4. The key `artifacts.kind.fillers` unmarked. MENDED: risky (above).
+5. `artifacts.public.needs_a_person` is a name nothing declares. NOT DONE in this run: it waits with the public
+   tier (G8, G16), as "Not declared" above says.
+6. A read of another kind's artifact answered a hash it did not check. MENDED: it answers the hash of the file it
+   hands out (`owed::a_read_of_another_kinds_artifact_answers_the_hash_of_the_bytes_it_hands_out`).
+7. `block_pairing` is called by nothing, 8. the link token functions are called by nothing: named as waiting in
+   `PORTED.md`, their lines not counted as ported.
+9. Three keys that are bounds: listed above as new limits, for the lead to rule on.
+
+Calls that may be held, and the rows each names in `ActInput::binds` (the cover names its rows):
+- `artifacts.publish` (an outbound send): the version's row, `version_key(file, version)` for a plain file. For
+  another kind's artifact the rows are its filler's: this pack cannot name them, the CALLER owes the artifact's row
+  and the rows its filler reads for that version. Proved: a version archived between the ask and the yes is not
+  published under that yes (`owed::a_version_changed_between_the_ask_and_the_yes_...`).
+- `artifacts.repoint` (an outbound send): the new version's row and the pointer's row, `pointer_key(artifact,
+  pointer)`: the pointer's tier and readers go on to the new version. Proved: a private pointer published to the
+  place's members between the ask and the yes is not moved under that yes
+  (`gate::a_pointer_published_again_between_the_ask_and_the_yes_...`; the Gate took the named row of this pack's
+  own table from a member's call). Before the mend the call named the version alone and the repoint was applied.
+- A fill of `pin` or `file` by another pack is a read under the publish that asked it: it is not held by itself.
+- OWED by a caller, and not checked by this pack: a call that names no row is still held and applied under the yes
+  as its rows then stand (the Gate does not fold the rows a held verb reads into its ask). The body's own guards
+  stay: the pointer must still name the version expected, and the pointer's row must be the one read.

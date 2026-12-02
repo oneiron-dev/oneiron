@@ -173,3 +173,14 @@ document, a deck or a story, and every use of the old office crates:
 - `unit_texts` (873-1001): the Word, story, sheet, deck and HTML branches (882-998).
 - `anchor_text/stories.rs` (47 lines, whole) and `anchor_text/xlsx.rs` (180 lines, whole: `find_in_sheets`,
   `xlsx_range_text`).
+
+## Waiting: ported, and called by no body
+
+These are ported and tested by their own unit tests, and no verb of the pack calls them. Their lines are NOT counted
+as ported until a body calls them:
+- `block_pairing` (172 lines, for 184 old lines): the pairing of the blocks of two versions of a Word or HTML body is
+  the office kinds' carry. It waits for the pack that fills the port for those kinds, and moves there.
+- The link token of `serve_check` (`link_token_digest`, `link_tier_from_secret`, `link_token_matches`, 22 lines; their
+  old lines are inside `serve_check`'s 250 and are not told apart): they wait for the link tier, which waits for the
+  core's wider audiences (G8, G16). `artifacts.publish` and `artifacts.serve` answer `artifacts.tier_not_built` until
+  then.
