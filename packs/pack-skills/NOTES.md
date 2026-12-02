@@ -3,9 +3,9 @@
 Three numbers (`tools/crate_seconds.sh pack-skills`, JOBS=4, on the builders' machine shared with other builders,
 after the merge of the landed base): check after a one-line edit 0.36 s; tests, build and run, 2.50 s; lines of
 Rust 5,682 (code 3,672, tests 2,010, by `tools/check_budget.py`). The estimate of the brief was 8,500 lines for the whole pack; what is built
-stands for about 6,120 old lines (table below). 87 tests: 63 in `src/` (named cases and properties of the pure
+stands for about 6,140 old lines (table below). 88 tests: 63 in `src/` (named cases and properties of the pure
 rules, 18 of the skill file's reader, the declaration, the life, the stale rule, the board section's window, the
-hook and the settle rule on a bench) and 24 through the Gate in ONE binary (`tests/real_vault/`).
+hook and the settle rule on a bench) and 25 through the Gate in ONE binary (`tests/real_vault/`).
 
 This run mended the lines of a second reading of the first build (one high, six medium, nine low). Each line was
 checked in the code first, each mend has a test that was red before it. What the run changed is said where it
@@ -79,8 +79,8 @@ that spell this pack's published forms again, the shipped skill file by both roa
 - WHAT ANOTHER PACK HEARS: `skills.skill` (a version is born, erased) and `skills.load` (a run was shown a version),
   both rows of Memory's own shapes. `skills.state` and `skills.load_row` are no longer heard (a hearer is told only
   Memory's shapes and a plain table read by anyone in its place): where a version stands is read with `skills.get`
-  and `skills.list`. That another pack is told a Record of `skills.load` is the core's rule; no test of this pack
-  hears one.
+  and `skills.list`. Proved with a stand-in pack that spells the names again
+  (a_pack_that_hears_skills_load_is_told_the_record_of_a_load_and_reads_its_run_and_hash_and_is_told_no_row_beside_a_version).
 
 ## What stays after an erase, and why
 Nothing of the pack's. Every row beside a version is written from it, the version's kind names the three tables as
@@ -184,6 +184,8 @@ to hold `memory.read` itself, since the entry reads under the filler's own Grant
 
 ## Choices, each marked in the code
 - `CHOICE[skills-2]`: a person's direct save or fork is in use after the fit step.
+- A skill a pack's own job ships takes TWO words of a person: Check-in's yes to the job's held save, and the admit
+  of the candidate it lands as (the lead's ruling stands).
 - `CHOICE[skills-risky-keys]`: four keys are risky. Declared and read: `skills.fit.kind`,
   `skills.fit.code_lands_in_use`, `skills.fit.advisory_ask`, `skills.protected.agent_or_verdict_admit`.
 - `CHOICE[skills-line]`: a token of the index line is counted as four bytes (the old code names no measure).

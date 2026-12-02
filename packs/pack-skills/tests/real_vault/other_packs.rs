@@ -222,3 +222,80 @@ fn find_ranks_by_the_filler_the_setting_names_and_answers_the_searchs_order_when
     assert_eq!(find(&mut vault), unranked, "the filler is off: the find answers the search's order");
 }
 
+
+// ---- A pack that hears a load ----------------------------------------------------------------------------------
+
+const WATCHER: Name = Name::new("loadwatch");
+const WATCHER_HEARD: Name = Name::new("loadwatch.heard");
+const WATCHER_SEEN: Name = Name::new("loadwatch.seen");
+const WATCHER_ROWS: Name = Name::new("loadwatch.rows");
+const WATCHER_FORM: Name = Name::new("loadwatch.form.any");
+
+/// `LoadSeen`, spelt again from the published names: read by field name from the one field of a load's Record.
+#[derive(Serialize, Deserialize)]
+struct LoadSeenAgain {
+    run: Id,
+    skill: Id,
+    hash: String,
+    whole: bool,
+    at: core_pack_api::rows::scope::Moment,
+}
+
+/// It lists the Record of a load and the two tables that are read by the readers of their version.
+fn watcher() -> Declaration {
+    use core_pack_api::decls::grant::powers;
+    use core_pack_api::rows::store::{KindDecl, Shape};
+    let mut d = Declaration::new(WATCHER, Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(WATCHER_SEEN, WATCHER_SEEN, Shape::Table)];
+    d.effects = vec![EffectDecl { name: WATCHER_ROWS, guarded: false }];
+    d.hears = vec![Name::new("skills.load"), Name::new("skills.state"), Name::new("skills.load_row")];
+    d.jobs = vec![JobDecl::hearing(WATCHER_HEARD).under_power(powers::WORK)];
+    d.verbs = vec![VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..VerbDecl::write(WATCHER_HEARD, WATCHER_FORM, WATCHER_FORM, classes::STANDING_GRANT_WORK, Undo::Unstated, &[WATCHER_ROWS]) }];
+    d.grant_asked.powers = [powers::WORK, powers::READ].into_iter().collect();
+    d
+}
+
+struct WatcherBody(Declaration);
+
+impl CompiledBody for WatcherBody {
+    fn pin(&self) -> Pin {
+        self.0.pin()
+    }
+    /// One row of its own for each row it is told of and can read: the kind told and, for the Record of a load,
+    /// the run, the hash and line or whole body as the Record's field gives them.
+    fn call(&self, _name: &Name, _cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        use core_pack_api::rows::memory::RecordBody;
+        use core_pack_api::rows::store::{Batch, Draft, RowKey};
+        let heard = core_pack_api::HeardChanges::read(input)?;
+        let mut batch = Batch::new();
+        for change in &heard.changes {
+            let Some(row) = view.get(&change.key) else { continue };
+            let load = row.read::<RecordBody>().and_then(|record| serde_json::from_slice::<LoadSeenAgain>(&crate::gate::unhex(record.fields.get("load")?)).ok());
+            let told = (change.kind.clone(), load.map(|load| (load.run, load.hash, load.whole)));
+            batch = batch.put(Draft::of(RowKey::new(WATCHER_SEEN, change.key.key.clone()), WATCHER_SEEN, row.place, &told));
+        }
+        Ok(Answer { batch, ..Answer::default() })
+    }
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+/// What `outcome-attribution` leans on: a pack that lists `skills.load` in what it hears is told the Record of a
+/// load and reads the run, the hash and line or whole body from its one field, under its own Grant. The rows of
+/// where a version stands and the row a load is looked up by are listed too, and nothing of them is told.
+#[test]
+fn a_pack_that_hears_skills_load_is_told_the_record_of_a_load_and_reads_its_run_and_hash_and_is_told_no_row_beside_a_version() {
+    use pack_skills::forms::{LoadArgs, Loaded, Saved};
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(watcher(), WatcherBody(watcher())));
+    vault.install(&declaration());
+    vault.install(&watcher());
+    let saved: Saved = vault.owner(verbs::SAVE, &save_args(skill_file_at("triage-inbox", "1.0.0", "Read the newest ten.")), home());
+    let monday = crate::gate::run("monday");
+    let _: Loaded = vault.owner(verbs::LOAD, &LoadArgs { run: monday, skill: saved.skill, hash: saved.hash.clone(), whole: true }, home());
+    vault.ticks(8);
+    let told: Vec<(Name, Option<(Id, String, bool)>)> = vault.rows_of(&WATCHER_SEEN);
+    vault.reopen();
+    assert_eq!(told, [(Name::new("skills.load"), Some((monday, saved.hash, true)))], "the load's Record is told and read; no state row, no lookup row");
+}
