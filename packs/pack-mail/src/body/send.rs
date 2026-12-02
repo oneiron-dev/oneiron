@@ -10,7 +10,7 @@
 //! outcome nobody could confirm is not sent again by the pack: the Gate looks it up, and after that a person decides.
 
 use super::{MailBody, account_row, done, outgoing_key, with_login, write_context};
-use crate::forms::{DraftArgs, DraftOutput, DraftParts, DraftView, OutgoingRef, OutgoingRow, OutgoingState, PartsRow, SendArgs, SendOutput};
+use crate::forms::{DraftArgs, DraftOutput, DraftParts, DraftView, FileShown, OutgoingRef, OutgoingRow, OutgoingState, PartsRow, SendArgs, SendOutput};
 use crate::parse::{self, AddressHeaders, DraftToRender, PartBounds, PartRefusal};
 use crate::wire::gmail;
 use crate::{keys, kinds, ports, purposes, words};
@@ -181,17 +181,21 @@ pub(super) fn draft_read_parts(cx: &ActContext, view: &dyn View, core: &dyn Core
     done(&DraftParts { outgoing: args.outgoing, revision: row.revision, calendar: parts.calendar, attachments: parts.attachments }, Batch::new())
 }
 
-fn view_of(view: &dyn View, core: &dyn CoreCalls, id: Id, stored: &Row, row: &OutgoingRow) -> Result<DraftView, Refusal> {
+fn view_of(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, id: Id, stored: &Row, row: &OutgoingRow) -> Result<DraftView, Refusal> {
     let record = core.memory().read_row(view, &record_key(RecordId(row.draft))).ok_or_else(draft_not_shown)?;
     let draft: RecordBody = record.read().ok_or_else(draft_not_shown)?;
     let subject = draft.fields.get("subject").cloned().unwrap_or_default();
-    Ok(DraftView { outgoing: id, version: stored.version(), revision: row.revision, draft: row.draft, draft_version: record.version(), state: row.state, recipients: recipients_of(&draft), subject, text: draft.text, message_id: row.message_id.clone(), provider_id: row.provider_id.clone() })
+    // What an approval covers beside the words. Parts that are gone are shown as none: such a revision never leaves.
+    let parts = parts_of(cx, view, id, &draft).unwrap_or_default();
+    let files = parts.attachments.iter().map(|f| FileShown { name: f.name.clone(), media_type: f.media_type.clone(), size: f.bytes.len() as u64 }).collect();
+    let calendar_method = parts.calendar.as_ref().map(|c| c.method);
+    Ok(DraftView { outgoing: id, version: stored.version(), revision: row.revision, draft: row.draft, draft_version: record.version(), state: row.state, recipients: recipients_of(&draft), subject, text: draft.text, message_id: row.message_id.clone(), provider_id: row.provider_id.clone(), calendar_method, files })
 }
 
 /// `mail.draft.read`: the outgoing message as it stands, with the version of its row that a send names.
 pub(super) fn draft_read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: OutgoingRef) -> Result<Answer, Refusal> {
     let (stored, row) = outgoing(cx, view, args.outgoing)?;
-    done(&view_of(view, core, args.outgoing, &stored, &row)?, Batch::new())
+    done(&view_of(cx, view, core, args.outgoing, &stored, &row)?, Batch::new())
 }
 
 /// `mail.draft.discard`: a draft that has not left is set aside; `mail.draft.put` takes it up again. It answers

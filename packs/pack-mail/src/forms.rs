@@ -407,6 +407,19 @@ pub struct DraftView {
     pub text: String,
     pub message_id: Option<String>,
     pub provider_id: Option<String>,
+    /// The method of the calendar part the current revision carries, if it carries one; with `files`, what an
+    /// approval of that revision covers beside its words (the bytes: `mail.draft.read_parts`).
+    pub calendar_method: Option<CalendarMethod>,
+    /// Each file the current revision carries, in the order it is sent (their count is the length).
+    pub files: Vec<FileShown>,
+}
+
+/// One file of a draft as an approval shows it: its name, its media type and its size in bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileShown {
+    pub name: String,
+    pub media_type: String,
+    pub size: u64,
 }
 
 /// `mail.message.send`: the outgoing message and the version of its row that is approved. The recipients are in

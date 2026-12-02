@@ -5,7 +5,7 @@ use core_gate::types::CallAnswer;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_secret::broker::Placement;
 use crate::harness::*;
-use pack_mail::forms::{AttachedFile, CalendarMethod, CalendarPart, DraftOutput, DraftParts, DraftView, OutgoingRef, OutgoingState};
+use pack_mail::forms::{AttachedFile, CalendarMethod, CalendarPart, DraftOutput, DraftParts, DraftView, FileShown, OutgoingRef, OutgoingState};
 use pack_mail::parse::{MimeMessage, ParseBounds};
 use pack_mail::{verbs, words};
 
@@ -119,6 +119,8 @@ fn a_put_of_new_words_after_the_parts_sends_the_new_words_with_the_parts() {
     let _: DraftOutput = vault.owner(verbs::DRAFT_PUT_PARTS, &handed, home());
     let current = vault.draft(None, Some(draft.outgoing), "bob@example.org", "Sunday at the lake", "The new words.");
     assert_eq!(current.revision, 3);
+    let shown = vec![FileShown { name: "map.pdf".into(), media_type: "application/pdf".into(), size: 7 }];
+    assert_eq!((current.calendar_method, current.files.clone()), (Some(CalendarMethod::Request), shown), "what an approver reads names the parts");
     let read: DraftParts = vault.owner(verbs::DRAFT_READ_PARTS, &OutgoingRef { outgoing: draft.outgoing }, home());
     assert_eq!((read.calendar, read.attachments), (handed.calendar, handed.attachments), "the new revision names the same parts");
     assert!(matches!(vault.send(None, &current), CallAnswer::Done { .. }), "the Owner's own send is journalled");
