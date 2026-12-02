@@ -119,14 +119,46 @@ impl CompiledBody for BrowserBody {
     }
 
     /// What became of an act or a press nobody heard the answer of: the driver is asked for the receipt of that
-    /// act. A receipt proves it was made. Anything else proves nothing: an input that was sent is never sent again
-    /// (the old rule of the unknown outcome, FIX 8010 and FIX 10426), so this never answers "not there".
+    /// act. Only a receipt that carries an act id and says its input was sent whole proves it was made. Anything
+    /// else proves nothing: an input that was sent is never sent again (the old rule of the unknown outcome,
+    /// FIX 8010 and FIX 10426), so this never answers "not there". This reader is handed the answer alone and not
+    /// the act it was asked for: that the receipt is of THIS act is checked where the outcome is told
+    /// (`page::settle`), and the step stays unknown on any other (the pack's need BROWSER-N5).
     fn read_look_up(&self, operation: &Name, answer: &FarAnswer) -> LookUpVerdict {
         let effect = operation == &ports::DRIVER_ACT || operation == &ports::DRIVER_PRESS;
-        match page::receipt_of(answer).filter(|receipt| effect && receipt.outcome.is_none()) {
+        let proves = |receipt: &crate::forms::driver::EffectReceipt| effect && receipt.outcome.is_none() && receipt.act.as_deref().is_some_and(|act| !act.is_empty());
+        match page::receipt_of(answer).filter(proves) {
             Some(_) => LookUpVerdict::Taken(answer.clone()),
             None => LookUpVerdict::CannotTell,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A look-up answers "taken" only on a receipt of an effect that names its act and whose input was sent whole.
+    #[test]
+    fn a_look_up_is_taken_only_on_a_receipt_that_names_its_act_and_never_reads_as_not_there() {
+        let body = BrowserBody::new();
+        let answer = |status: u16, json: serde_json::Value| FarAnswer { status, body: json.to_string().into_bytes(), ..FarAnswer::default() };
+        let receipt = |act: Option<&str>, outcome: Option<&str>| serde_json::json!({ "seq": 1, "verb": "click", "url": "https://shop.example/account", "title": "Account", "act": act, "outcome": outcome });
+        let taken = |operation: &Name, answer: &FarAnswer| matches!(body.read_look_up(operation, answer), LookUpVerdict::Taken(_));
+        let cannot_tell = |operation: &Name, answer: &FarAnswer| matches!(body.read_look_up(operation, answer), LookUpVerdict::CannotTell);
+        assert!(taken(&ports::DRIVER_PRESS, &answer(200, receipt(Some("0a1b"), None))));
+        assert!(taken(&ports::DRIVER_ACT, &answer(200, receipt(Some("0a1b"), None))));
+        for (what, far) in [
+            ("a receipt that names no act", answer(200, receipt(None, None))),
+            ("a receipt with an empty act", answer(200, receipt(Some(""), None))),
+            ("a receipt whose outcome is unknown", answer(200, receipt(Some("0a1b"), Some("unknown")))),
+            ("no receipt of that act", answer(404, serde_json::json!({ "code": "browser_input_invalid" }))),
+            ("a history that cannot be read", answer(503, serde_json::json!({ "code": "browser_unavailable" }))),
+            ("an answer that is no receipt", answer(200, serde_json::json!({ "steps": [] }))),
+        ] {
+            assert!(cannot_tell(&ports::DRIVER_PRESS, &far), "{what} cannot tell");
+        }
+        assert!(cannot_tell(&ports::DRIVER_OBSERVE, &answer(200, receipt(Some("0a1b"), None))), "a read has no look-up");
     }
 }
 

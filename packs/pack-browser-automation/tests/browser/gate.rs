@@ -267,6 +267,47 @@ fn no_pay_press_without_a_quote_read_from_the_page_and_a_page_that_asks_for_more
     assert_eq!(vault.steps(None, seat).pop().map(|step| (step.state, step.verb)), Some((words::PRESSED, verbs::PRESS_PAY)));
 }
 
+/// The first reading's HIGH lines on "never sent again". The driver's contract: an act id is carried out at most
+/// once for a seat, for good, and a repeat answers the first outcome. TODAY'S END, pinned: when the answer to a
+/// press is never heard and the driver's history cannot be read, the look-up cannot tell and THE GATE offers the
+/// press for a second send (the pack's need BROWSER-N6: no such ask for an effect whose pack says it is never sent
+/// again). Where that ask is answered yes the request leaves again, and the driver presses nothing a second time.
+#[test]
+fn today_a_press_whose_end_no_look_up_can_tell_is_offered_by_the_gate_for_a_second_send_and_the_driver_presses_once() {
+    let mut vault = Vault::installed();
+    let seat = vault.open_seat(None).seat;
+    let posts = |vault: &Vault| vault.service.seen().iter().filter(|seen| seen.method == "POST").count();
+    started(vault.press(None, verbs::PRESS_SEND, seat, "e5"), &verbs::PRESS_SEND);
+    vault.guest.lock().expect("the guest").receipts_unavailable = true;
+    vault.service.set_for_next(proofs_host::Mode::AnswerTooLate);
+    vault.ticks_and_refusals(4);
+    assert_eq!((vault.presses_seen(), posts(&vault), vault.steps(None, seat)[0].state.clone()), (1, 1, words::UNKNOWN), "pressed once, and its end is not known");
+    let asks = vault.open_asks();
+    assert_eq!(asks.len(), 1, "today the Gate offers the unknown press for a second send: {asks:?}");
+    vault.answer_the_one_open_ask();
+    vault.ticks_and_refusals(8);
+    assert_eq!((vault.presses_seen(), posts(&vault)), (1, 2), "the request left a second time and the driver, which keeps the act's id, pressed nothing again");
+    assert_eq!(vault.steps(None, seat)[0].state, words::PRESSED, "the repeat was answered with the first outcome, the receipt of that act");
+}
+
+/// The other line: a look-up answered with the receipt of ANOTHER act settles no step. The step stays
+/// `browser.unknown`, nothing is sent again and nobody is offered a second send. (Today the Gate itself takes that
+/// answer as the send's: the look-up's reader is not handed the act it was asked for, the pack's need BROWSER-N5.)
+#[test]
+fn a_look_up_answered_with_another_acts_receipt_settles_no_step_and_nothing_is_sent_again() {
+    let mut vault = Vault::installed();
+    let seat = vault.open_seat(None).seat;
+    started(vault.press(None, verbs::PRESS_SEND, seat, "e5"), &verbs::PRESS_SEND);
+    vault.guest.lock().expect("the guest").receipt_of_another_act = true;
+    vault.service.set_for_next(proofs_host::Mode::AnswerTooLate);
+    vault.ticks_and_refusals(6);
+    vault.reopen();
+    vault.ticks_and_refusals(4);
+    let sent = vault.service.seen().iter().filter(|seen| seen.method == "POST").count();
+    assert_eq!((vault.presses_seen(), sent, vault.steps(None, seat)[0].state.clone()), (1, 1, words::UNKNOWN));
+    assert!(vault.open_asks().is_empty(), "the press is offered to nobody for a second send");
+}
+
 /// The first reading's HIGH lines on the seat's guard. A SEAT IS ITS RUN'S: a member at the same place with every
 /// power of the seat who is not of the run is answered, by every verb, exactly as for a seat that is not there, and
 /// changes nothing. While a person holds the guest, every other caller of the run is refused by every verb, the

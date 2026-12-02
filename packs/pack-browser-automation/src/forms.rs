@@ -492,8 +492,10 @@ pub mod driver {
     pub struct DriverAct {
         /// The seat, as the hexadecimal form of its id.
         pub seat: String,
-        /// The id of the client's act: the driver keeps it on the receipt, and answers a repeat of it with that
-        /// receipt and no second effect.
+        /// The id of the client's act. AN ACT ID IS CARRIED OUT AT MOST ONCE FOR A SEAT, FOR GOOD: the driver keeps
+        /// it with the first outcome, across its own restarts, and a repeat of it answers that first outcome and
+        /// does nothing on the page. The driver writes it on the receipt, and a look-up of a receipt by an act id
+        /// answers the receipt of THAT act or a failure, never another act's.
         pub act: String,
         /// `open`, `click`, `type`, `select` or `scroll`.
         pub verb: String,

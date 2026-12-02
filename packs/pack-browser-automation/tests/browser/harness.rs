@@ -69,6 +69,12 @@ pub struct Guest {
     /// What the page's pay control asks for from the moment the next press is dispatched: the page changed its
     /// price after the press was admitted.
     pub quote_at_dispatch: Option<Value>,
+    /// The first outcome of every act id it was asked for: an act id is carried out at most once, for good.
+    pub answered: BTreeMap<String, (u16, Vec<u8>)>,
+    /// Its history cannot be read: a look-up of a receipt is answered "unavailable".
+    pub receipts_unavailable: bool,
+    /// A look-up of a receipt is answered with the receipt of another act.
+    pub receipt_of_another_act: bool,
     /// How many of its answers carried the cookie it keeps.
     pub cookie_carried: usize,
 }
@@ -101,7 +107,7 @@ impl Guest {
             pay,
             row("e9", "button", "Publish post", None),
         ];
-        Arc::new(Mutex::new(Guest { url: format!("{SITE}/account"), title: "Account".into(), rows, seq: 0, receipts: Vec::new(), acts: Vec::new(), presses: Vec::new(), images: BTreeMap::new(), next_effect_fails: None, scope: "page:s1:t1:d1".into(), generation: 1, quote_at_dispatch: None, cookie_carried: 0 }))
+        Arc::new(Mutex::new(Guest { url: format!("{SITE}/account"), title: "Account".into(), rows, seq: 0, receipts: Vec::new(), acts: Vec::new(), presses: Vec::new(), images: BTreeMap::new(), next_effect_fails: None, scope: "page:s1:t1:d1".into(), generation: 1, quote_at_dispatch: None, answered: BTreeMap::new(), receipts_unavailable: false, receipt_of_another_act: false, cookie_carried: 0 }))
     }
 
     fn observation(&mut self, receipt: Option<Value>) -> Value {
@@ -124,10 +130,22 @@ impl Guest {
         self.rows.iter().find(|row| row["ref"] == target || row["locator"] == target).map(|row| row["name"].as_str().unwrap_or_default().to_string())
     }
 
+    /// An act or a press by its act id: carried out AT MOST ONCE for a seat, for good. A repeat of an act id answers
+    /// the first outcome and does nothing (the contract of `DriverAct::act`).
+    fn effect(&mut self, asked: &Value, press: bool) -> Answer {
+        let act = asked["act"].as_str().unwrap_or_default().to_string();
+        if let Some((status, body)) = self.answered.get(&act) {
+            return Answer::new(*status, body.clone());
+        }
+        let first = self.effect_once(asked, press);
+        self.answered.insert(act, (first.status, first.body.clone()));
+        first
+    }
+
     /// One effect, as the old driver made it: the row is found, the driver's own check of the press stands (a
     /// click whose row is of another class than the request says needs a press: old `BrowserError::NeedsPress`),
     /// the input is sent, a picture is taken and the receipt is kept.
-    fn effect(&mut self, asked: &Value, press: bool) -> Answer {
+    fn effect_once(&mut self, asked: &Value, press: bool) -> Answer {
         let failure = |status: u16, code: &str, message: &str| Answer::new(status, json!({ "code": code, "message": message }).to_string());
         if let Some(code) = self.next_effect_fails.take() {
             return failure(409, code, "the act was not made");
@@ -207,6 +225,14 @@ pub fn routes(guest: &Arc<Mutex<Guest>>) -> Vec<Route> {
         // The driver's history: the receipt of the act the client names, or "no receipt of that act".
         Route::new("GET", "/receipt", with(guest, |guest, seen| {
             let act = asked(&seen.path, "act").unwrap_or_default();
+            if guest.receipts_unavailable {
+                return Answer::new(503, json!({ "code": "browser_unavailable", "message": "the history cannot be read now" }).to_string());
+            }
+            if guest.receipt_of_another_act {
+                let mut other = guest.receipts.first().cloned().unwrap_or(Value::Null);
+                other["act"] = Value::from("the-id-of-another-act");
+                return Answer::new(200, other.to_string());
+            }
             match guest.receipts.iter().find(|receipt| receipt["act"] == act.as_str()) {
                 Some(receipt) => Answer::new(200, receipt.to_string()),
                 None => Answer::new(404, json!({ "code": "browser_input_invalid", "message": "no receipt of that act" }).to_string()),
