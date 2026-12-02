@@ -167,7 +167,7 @@ mod tests {
                 ("confirmed".to_owned(), true),
                 ("retracted".to_owned(), false),
             ]),
-            noise_weight: 1.0,
+            weight_permille: 1000,
             linked_by: None,
         }
     }

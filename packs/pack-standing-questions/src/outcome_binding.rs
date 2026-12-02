@@ -26,12 +26,15 @@ pub const MAPPING_KEY_BYTES_AT_MOST: usize = 4096;
 /// below it the count is no refusal (fix 9915).
 pub const MAPPING_ENTRIES_AT_MOST: usize = 16_384;
 
+/// The whole weight of a label, in thousandths (the old weight 1).
+pub const WEIGHT_PERMILLE_AT_MOST: u16 = 1_000;
+
 /// A source name may not start with this: a judgment is never the fact that labels another judgment.
 const JUDGMENT_PREFIX: &str = "judgment.";
 
 /// Which later fact labels an answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub enum OutcomeSource {
     /// A claim with this predicate.
     Claim { predicate: String },
@@ -72,8 +75,8 @@ pub struct OutcomeBinding {
     pub horizon: u64,
     /// The fact's value, as text, to the label it gives; [`SILENCE_OUTCOME`] for a window that closed with no fact.
     pub mapping: BTreeMap<String, bool>,
-    /// The weight of a label, from 0 to 1.
-    pub noise_weight: f64,
+    /// The weight of a label, in thousandths: from 0 to 1000 (the old weight from 0 to 1).
+    pub weight_permille: u16,
     /// The relation from the answered unit to the fact's subject, when the fact is about another row.
     pub linked_by: Option<String>,
 }
@@ -81,7 +84,7 @@ pub struct OutcomeBinding {
 /// Why a binding is not a valid one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindingRefused {
-    /// A horizon of 0, an empty mapping, or a weight that is not a finite number from 0 to 1.
+    /// A horizon of 0, an empty mapping, or a weight over [`WEIGHT_PERMILLE_AT_MOST`].
     Malformed,
     /// A source name that is empty, too long, holds a NUL or names a judgment; or a mapping key over
     /// [`MAPPING_KEY_BYTES_AT_MOST`].
@@ -100,8 +103,7 @@ impl OutcomeBinding {
     pub fn validate(&self, is_known_relation: impl Fn(&str) -> bool) -> Result<(), BindingRefused> {
         if self.horizon == 0
             || self.mapping.is_empty()
-            || !self.noise_weight.is_finite()
-            || !(0.0..=1.0).contains(&self.noise_weight)
+            || self.weight_permille > WEIGHT_PERMILLE_AT_MOST
         {
             return Err(BindingRefused::Malformed);
         }
@@ -143,7 +145,7 @@ mod tests {
             source,
             horizon: 3_600,
             mapping: BTreeMap::from([("won".to_owned(), true), ("lost".to_owned(), false)]),
-            noise_weight: 0.5,
+            weight_permille: 500,
             linked_by: None,
         }
     }
@@ -158,10 +160,10 @@ mod tests {
         assert_eq!(claim().validate(known), Ok(()));
         assert_eq!(OutcomeBinding { horizon: 0, ..claim() }.validate(known), Err(BindingRefused::Malformed));
         assert_eq!(OutcomeBinding { mapping: BTreeMap::new(), ..claim() }.validate(known), Err(BindingRefused::Malformed));
-        for weight in [f64::NAN, f64::INFINITY, -0.1, 1.1] {
-            assert_eq!(OutcomeBinding { noise_weight: weight, ..claim() }.validate(known), Err(BindingRefused::Malformed));
+        for weight in [1_001, u16::MAX] {
+            assert_eq!(OutcomeBinding { weight_permille: weight, ..claim() }.validate(known), Err(BindingRefused::Malformed));
         }
-        assert_eq!(OutcomeBinding { noise_weight: 1.0, ..claim() }.validate(known), Ok(()));
+        assert_eq!(OutcomeBinding { weight_permille: 1000, ..claim() }.validate(known), Ok(()));
     }
 
     #[test]

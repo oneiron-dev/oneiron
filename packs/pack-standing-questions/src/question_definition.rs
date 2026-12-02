@@ -96,7 +96,7 @@ mod tests {
             source: OutcomeSource::Claim { predicate: "deal.result".into() },
             horizon: 60,
             mapping: BTreeMap::from([("won".to_owned(), true)]),
-            noise_weight: 1.0,
+            weight_permille: 1000,
             linked_by: None,
         };
         let any = |_: &str| true;
