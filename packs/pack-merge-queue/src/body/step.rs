@@ -199,10 +199,12 @@ fn batch_id(act: &Act, repository: Id, base: Id, members: &[Id]) -> Id {
 /// The queued proposals become batches: in the order the holds give, a line longer than a mask is wide split into
 /// consecutive batches, each following the one before it. With no fast check named a change waits for a person.
 fn form(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepEnd>, Refusal> {
-    let queued: Vec<ProposalRow> = act.proposals(repository).into_iter().filter(|proposal| proposal.state == ProposalState::Queued).collect();
+    let (queued, taken): (Vec<ProposalRow>, Vec<ProposalRow>) = act.proposals(repository).into_iter().partition(|proposal| proposal.state == ProposalState::Queued);
     if queued.is_empty() {
         return Ok(None);
     }
+    // The tries a change of which a batch already took: a hold of such a try keeps nobody waiting any longer.
+    let in_front: Vec<Id> = taken.iter().filter(|proposal| matches!(proposal.state, ProposalState::Staged | ProposalState::Landed | ProposalState::Green)).filter_map(|proposal| proposal.made_by_try).collect();
     // A moved base holds for a fresh proposal: a change reviewed on another commit than the one green names is
     // not rebased; it waits for a person. Until green names a tree, every base is taken.
     if let Some(green) = newest_landed(batches, &[BatchState::Green]) {
@@ -222,7 +224,7 @@ fn form(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepEn
     if batches.iter().any(waits_in_line) {
         return did(Step::Waiting, None, Batch::new(), false).map(Some);
     }
-    let ordered = order::order(queued, &act.holds(repository));
+    let ordered = order::order(queued, &act.holds(repository), &in_front);
     let Some(first) = ordered.staged.first() else { return did(Step::Waiting, None, Batch::new(), false).map(Some) };
     let base = head_by_rows(batches).unwrap_or(first.base);
     let mut rows = Batch::new();
@@ -428,9 +430,16 @@ fn check_or_land(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
             if act.cx.settings.get(&keys::PERSON_SEES_REMOVED_PUBLIC_NAME).and_then(|value| value.as_bool()) == Some(false) {
                 reasons.retain(|reason| !reason.starts_with(REASON_REMOVED_PUBLIC_NAME));
             }
-            // A value of `queue.review` that does not read is `held`.
-            if !matches!(act.text(&keys::REVIEW), Some(REVIEW_LAND_ON_GREEN | REVIEW_REVIEW)) {
-                reasons.push(HELD_REVIEW.to_owned());
+            // `review`: the critics' verdict is needed before a landing: a standing verdict on the batch's full path
+            // whose accepting votes reach `queue.review.critics`. Without one the change waits for a person. A
+            // value of `queue.review` that does not read is `held`.
+            let critics = act.int(&keys::REVIEW_CRITICS, crate::declaration::REVIEW_CRITICS).max(0) as u32;
+            let full_path = staged.iter().copied().max();
+            let accepted = verdicts.iter().any(|row| row.stands && row.accepts >= critics && owed.iter().any(|check| Some(check.mask) == full_path && check.tree == row.tree && check.item == row.item && check.inputs == row.inputs));
+            match act.text(&keys::REVIEW) {
+                Some(REVIEW_LAND_ON_GREEN) => {}
+                Some(REVIEW_REVIEW) if accepted => {}
+                _ => reasons.push(HELD_REVIEW.to_owned()),
             }
             reasons.sort();
             reasons.dedup();

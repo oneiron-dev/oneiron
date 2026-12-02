@@ -61,8 +61,14 @@ fn a_member_with_queue_enter_and_no_power_to_advance_the_pointer_cannot_move_the
     assert_eq!(status(&mut vault, repository).proposals[0].state, ProposalState::HeldForPerson, "the change waits for a person");
     let land = ProposalRef { repository, proposal: entered.proposal };
     refused(call_as(&mut vault, &member.key, verbs::LAND_REVIEWED, &land, home()));
-    vault.give(Holder::person(member.person), None, &[verbs::LAND_REVIEWED], Reach::At(home()));
-    refused(call_as(&mut vault, &member.key, verbs::LAND_REVIEWED, &land, home()));
+    // Given the landing by name AND the power to record a commit, the member is stopped by the one power left: the
+    // pointer's. The commit was recorded (that power is his), and the refusal names the verb that moves the head.
+    vault.give(Holder::person(member.person), None, &[verbs::LAND_REVIEWED, core_pack_api::base::register::Name::new("code.commit.record")], Reach::At(home()));
+    let stopped = refused(call_as(&mut vault, &member.key, verbs::LAND_REVIEWED, &land, home()));
+    assert!(format!("{} {}", stopped.word, stopped.why).contains("code.pointer.advance"), "the pointer's power is what stops him: {stopped:?}");
+    let commits = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str() == "code.commit").count();
+    vault.reopen();
+    assert_eq!(commits, 1, "the commit was recorded under the member's own Grant: only the head's move was refused");
     run(&mut vault, 3);
     assert_eq!(pointer(&mut vault, repository, "head"), crate::code_stand_in::PointerRow { to: base(), moves: 1 }, "the head did not move");
     assert_eq!(status(&mut vault, repository).proposals[0].state, ProposalState::HeldForPerson);
@@ -100,12 +106,16 @@ fn closed_and_reopened_between_the_intake_the_landing_and_green_each_pointer_mov
 #[test]
 fn a_reader_who_may_not_read_the_repositorys_project_gets_no_proposal_no_verdict_and_no_hold_from_queue_status() {
     let mut vault = vault();
+    vault.never_ask_for_reversible_work();
     let repository = repository(&mut vault);
-    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[id("a symbol")], None));
+    let entered: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[id("a symbol")], None));
+    // A batch exists when the outsider reads: the change waited, and the Owner landed it.
+    run(&mut vault, 3);
+    let _: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &ProposalRef { repository, proposal: entered.proposal });
     let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: id("a try"), symbols: vec![id("a symbol")] });
     let _: Recorded = owner(&mut vault, verbs::CHECK_RECORD, &record_args(repository, "a tree", "a try", true));
     let seen = status(&mut vault, repository);
-    assert_eq!((seen.proposals.len(), seen.holds.len(), seen.verdicts.len()), (1, 1, 1), "the Owner is shown what the others must not see");
+    assert_eq!((seen.proposals.len(), seen.batches.len(), seen.holds.len(), seen.verdicts.len(), seen.head.is_some()), (1, 1, 1, 1, true), "the Owner is shown what the others must not see");
 
     let outsider = vault.let_in("a member of another world", Some(elsewhere()));
     let theirs: Status = done_as(call_as(&mut vault, &outsider.key, verbs::STATUS, &StatusArgs { repository }, elsewhere()));
@@ -167,14 +177,29 @@ fn a_hold_on_symbols_is_declared_replaced_and_released_and_a_change_that_names_a
     assert_eq!((again.symbols, status(&mut vault, repository).holds.len()), (1, 1), "declared again, the hold is replaced");
     let second: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "the second try's change", &[symbol], Some(second_try)));
     assert_eq!(second.state, ProposalState::Queued, "a hold refuses nobody");
-    // A hold is bound to the one who declared it: a member of the same project neither replaces nor releases it.
+    // The Member's preset gives the entry and the read: a hold is declared or released under a Grant that names it.
+    vault.never_ask_for_reversible_work();
     let member = vault.let_in("a member", Some(home()));
+    let members_hold = HoldArgs { repository, held_by_try: id("a member's try"), symbols: vec![symbol] };
+    refused(call_as(&mut vault, &member.key, verbs::HOLD_DECLARE, &members_hold, home()));
+    vault.give(Holder::person(member.person), None, &[verbs::HOLD_DECLARE, verbs::HOLD_RELEASE], Reach::At(home()));
+    // A hold is bound to the one who declared it: a member of the same project neither replaces nor releases it.
     assert_eq!(refused(call_as(&mut vault, &member.key, verbs::HOLD_RELEASE, &HoldRef { repository, held_by_try: first_try }, home())).word.as_str(), "queue.not_ready");
     assert_eq!(refused(call_as(&mut vault, &member.key, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: first_try, symbols: vec![] }, home())).word.as_str(), "queue.not_ready");
     assert_eq!(status(&mut vault, repository).holds[0].symbols, vec![symbol], "the hold stands as its declarer left it");
     let released: HoldMoved = owner(&mut vault, verbs::HOLD_RELEASE, &HoldRef { repository, held_by_try: first_try });
     assert_eq!((released.symbols, status(&mut vault, repository).holds.len()), (0, 0));
     refused(owner_answer(&mut vault, verbs::HOLD_RELEASE, &HoldRef { repository, held_by_try: first_try }));
+
+    // A hold whose declarer is gone has a way out: the Owner clears any hold with `queue.hold.clear`, whose power
+    // no preset gives. `queue.hold.release` stays the declarer's alone, the Owner's call included.
+    let _: HoldMoved = done_as(call_as(&mut vault, &member.key, verbs::HOLD_DECLARE, &members_hold, home()));
+    let of_the_member = HoldRef { repository, held_by_try: members_hold.held_by_try };
+    assert_eq!(refused(owner_answer(&mut vault, verbs::HOLD_RELEASE, &of_the_member)).word.as_str(), "queue.not_ready");
+    refused(call_as(&mut vault, &member.key, verbs::HOLD_CLEAR, &of_the_member, home()));
+    assert_eq!(status(&mut vault, repository).holds.len(), 1, "the member's hold stands");
+    let cleared: HoldMoved = owner(&mut vault, verbs::HOLD_CLEAR, &of_the_member);
+    assert_eq!((cleared.symbols, status(&mut vault, repository).holds.len()), (0, 0));
 }
 
 /// The intake's cases: the same change entered twice is one proposal; only its writer withdraws it; a withdrawn
@@ -189,6 +214,10 @@ fn a_change_is_entered_once_withdrawn_by_its_writer_alone_and_queued_again_by_en
     assert_eq!((first.proposal, status(&mut vault, repository).proposals.len()), (second.proposal, 1));
     let member = vault.let_in("a member", Some(home()));
     let of_it = ProposalRef { repository, proposal: first.proposal };
+    // By the preset a member enters and reads; given the power to withdraw, he still withdraws only his own.
+    refused(call_as(&mut vault, &member.key, verbs::WITHDRAW, &of_it, home()));
+    vault.never_ask_for_reversible_work();
+    vault.give(Holder::person(member.person), None, &[verbs::WITHDRAW], Reach::At(home()));
     assert_eq!(refused(call_as(&mut vault, &member.key, verbs::WITHDRAW, &of_it, home())).word.as_str(), "queue.not_ready");
     let withdrawn: Moved = owner(&mut vault, verbs::WITHDRAW, &of_it);
     assert_eq!(withdrawn.state, ProposalState::Withdrawn);
@@ -252,33 +281,39 @@ fn record_args(repository: core_pack_api::base::fingerprint::Id, tree: &str, by_
 }
 
 /// Sentence 9, on what a body can prove today: a run records a check; the verdict holds the sorted names of the
-/// environment and one digest (the form takes no value); a second run of the same project reuses it and names the
-/// source try; a reuse is bound to its tree (another tree gets none); a run in another project gets none; an
-/// unproved fence, the run's own verdict and the Setting `off` give none. (That the asking try is the caller's own
-/// LIVE try is need MQ-N1: the try is the caller's word, and a reused verdict lands nothing.)
+/// environment and one digest (the form takes no value). What the caller says of the fence is data, not proof:
+/// the row says "not proved" whatever the caller said. The try is the caller's word too (need MQ-N1), so a verdict
+/// is bound to its caller: a second caller who names the same try writes a row of his own and not over the first.
+/// A recorded check is reused for NO other try while nothing proves a try or a fence: the sentence's "a second run
+/// reuses it" is NOT PASSED (MQ-N1, and the runner's proof of a fence).
 #[test]
-fn a_run_records_a_check_and_a_second_run_of_the_same_project_reuses_it_and_names_the_source_try() {
+fn a_recorded_check_keeps_names_and_one_digest_is_bound_to_its_caller_and_is_reused_for_no_other_try_while_no_fence_is_proved() {
     let mut vault = vault();
+    vault.never_ask_for_reversible_work();
     let repository = repository(&mut vault);
     let recorded: Recorded = owner(&mut vault, verbs::CHECK_RECORD, &record_args(repository, "a tree", "the first try", true));
     let seen = status(&mut vault, repository);
     let row = seen.verdicts.iter().find(|row| row.verdict == recorded.verdict).expect("the verdict is stored");
     assert_eq!((row.environment_names.clone(), row.environment_digest, row.inputs, row.log_bytes), (vec!["HOME".to_owned(), "PATH".to_owned()], [5; 32], recorded.inputs, 28));
     assert_eq!((row.ran_by_try, row.outcome, row.stands), (Some(id("the first try")), CheckOutcome::Pass, true));
+    assert_eq!(row.fence, Fence { name: "a-test-fence".into(), proved: false }, "the caller said the fence was proved: that is data, and the row does not say so");
 
+    // A member with the power records under the SAME try's name, and a failure: it is a row of his own.
+    let member = vault.let_in("a member", Some(home()));
+    refused(call_as(&mut vault, &member.key, verbs::CHECK_RECORD, &record_args(repository, "a tree", "the first try", true), home()));
+    vault.give(Holder::person(member.person), None, &[verbs::CHECK_RECORD, verbs::CHECK_REUSE], Reach::At(home()));
+    let by_member: Recorded = done_as(call_as(&mut vault, &member.key, verbs::CHECK_RECORD, &RecordArgs { outcome: CheckOutcome::Fail, ..record_args(repository, "a tree", "the first try", true) }, home()));
+    assert_ne!(by_member.verdict, recorded.verdict, "nobody writes over a peer's verdict by naming the peer's try");
+    let both = status(&mut vault, repository).verdicts;
+    assert_eq!(both.iter().find(|row| row.verdict == recorded.verdict).map(|row| row.outcome), Some(CheckOutcome::Pass), "the first row stands as it was recorded");
+
+    // No reuse for another try, by anybody, inside the project or outside it.
     let ask = |tree: &str, by_try: &str| ReuseArgs { repository, tree: id(tree), item: "command:unit".into(), phase: CheckPhase::Fast, asked_by_try: id(by_try) };
     let none = Reused { verdict: None, source: None, source_try: None };
-    let reused: Reused = owner(&mut vault, verbs::CHECK_REUSE, &ask("a tree", "the second try"));
-    assert_eq!((reused.source, reused.source_try), (Some(recorded.verdict), Some(id("the first try"))), "the reuse names its source and the try that ran it");
-    let of_the_second = status(&mut vault, repository).verdicts.into_iter().find(|row| Some(row.verdict) == reused.verdict).expect("the reuse is a verdict of the asking try");
-    assert_eq!((of_the_second.ran_by_try, of_the_second.reused_from, of_the_second.inputs), (Some(id("the second try")), Some(recorded.verdict), recorded.inputs));
-
-    assert_eq!(owner::<_, Reused>(&mut vault, verbs::CHECK_REUSE, &ask("the tree after one more edit", "the second try")), none, "a verdict is bound to its tree");
-    assert_eq!(owner::<_, Reused>(&mut vault, verbs::CHECK_REUSE, &ask("a tree", "the first try")), none, "a run does not reuse its own verdict");
+    assert_eq!(owner::<_, Reused>(&mut vault, verbs::CHECK_REUSE, &ask("a tree", "the second try")), none, "a check whose fence nothing proved is never reused");
+    assert_eq!(done_as::<Reused>(call_as(&mut vault, &member.key, verbs::CHECK_REUSE, &ask("a tree", "the second try"), home())), none);
     let outsider = vault.let_in("a member of another world", Some(elsewhere()));
+    vault.give(Holder::person(outsider.person), None, &[verbs::CHECK_REUSE], Reach::At(elsewhere()));
     assert_eq!(done_as::<Reused>(call_as(&mut vault, &outsider.key, verbs::CHECK_REUSE, &ask("a tree", "a try of another project"), elsewhere())), none, "a run of another project gets no reuse");
-    let _: Recorded = owner(&mut vault, verbs::CHECK_RECORD, &record_args(repository, "an unfenced tree", "the first try", false));
-    assert_eq!(owner::<_, Reused>(&mut vault, verbs::CHECK_REUSE, &ask("an unfenced tree", "the second try")), none, "a check behind an unproved fence is never reused");
-    done(vault.set(None, pack_merge_queue::keys::REUSE_PEER_CHECKS, core_pack_api::decls::setting::Value::Text("off".into())), &pack_merge_queue::keys::REUSE_PEER_CHECKS);
-    assert_eq!(owner::<_, Reused>(&mut vault, verbs::CHECK_REUSE, &ask("a tree", "a third try")), none, "the Setting `off` reuses nothing");
+    assert_eq!(status(&mut vault, repository).verdicts.len(), 2, "no reuse wrote a verdict");
 }

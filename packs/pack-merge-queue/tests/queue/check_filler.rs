@@ -24,6 +24,9 @@ const SLOW_RED: Name = Name::new("checker.slow_red");
 /// Says whether the check of a tree is still undecided: while it is, the filler answers "no verdict".
 pub const SET_UNDECIDED: Name = Name::new("checker.set_undecided");
 const UNDECIDED: Name = Name::new("checker.undecided");
+/// Says how many critics accept a tree: the filler answers that count as its accepting votes.
+pub const SET_ACCEPTS: Name = Name::new("checker.set_accepts");
+const ACCEPTS: Name = Name::new("checker.accepts");
 /// The reason this filler gives for such a tree.
 pub const REMOVED_NAME: &str = "removed_public_name:stand_in.old_name";
 const RED: Name = Name::new("checker.red");
@@ -35,13 +38,14 @@ pub const LOG: &[u8] = b"the log of the stand-in check of ";
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(0, 0, 1));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(RED, RED, Shape::Table), KindDecl::new(RAN, RAN, Shape::Table), KindDecl::new(FOR_A_PERSON, FOR_A_PERSON, Shape::Table), KindDecl::new(UNDECIDED, UNDECIDED, Shape::Table), KindDecl::new(SLOW_RED, SLOW_RED, Shape::Table)];
+    d.kinds = vec![KindDecl::new(RED, RED, Shape::Table), KindDecl::new(RAN, RAN, Shape::Table), KindDecl::new(FOR_A_PERSON, FOR_A_PERSON, Shape::Table), KindDecl::new(UNDECIDED, UNDECIDED, Shape::Table), KindDecl::new(SLOW_RED, SLOW_RED, Shape::Table), KindDecl::new(ACCEPTS, ACCEPTS, Shape::Table)];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     let form = |last: &str| Name::parse(&format!("checker.form.{last}")).expect("a name");
     d.verbs = vec![
         VerbDecl { place: PlaceFrom::Input, ..VerbDecl::write(MARK_RED, form("tree"), form("nothing"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]) },
         VerbDecl { place: PlaceFrom::Input, ..VerbDecl::write(MARK_SLOW_RED, form("tree"), form("nothing"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]) },
         VerbDecl { place: PlaceFrom::Input, ..VerbDecl::write(SET_UNDECIDED, form("tree_and_flag"), form("nothing"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]) },
+        VerbDecl { place: PlaceFrom::Input, ..VerbDecl::write(SET_ACCEPTS, form("tree_and_count"), form("nothing"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]) },
         VerbDecl { place: PlaceFrom::Input, ..VerbDecl::write(MARK_FOR_A_PERSON, form("tree"), form("nothing"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]) },
         VerbDecl { answer_not_kept: true, ..VerbDecl::write(CHECK, port::FORM_REQUEST, port::FORM_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[ROWS]) }.filling(port::CHECK, port::RUN),
         VerbDecl { place: PlaceFrom::Input, ..VerbDecl::read(RUNS, form("nothing"), form("runs")) },
@@ -83,6 +87,9 @@ impl CompiledBody for Checker {
         } else if name == &SET_UNDECIDED {
             let (tree, undecided): (Id, bool) = postcard::from_bytes(&args).expect("a tree and a flag");
             answer(&(), Batch::new().put(Draft::of(RowKey::by_id(UNDECIDED, tree), UNDECIDED, cx.place, &undecided)))
+        } else if name == &SET_ACCEPTS {
+            let (tree, accepts): (Id, u32) = postcard::from_bytes(&args).expect("a tree and a count");
+            answer(&(), Batch::new().put(Draft::of(RowKey::by_id(ACCEPTS, tree), ACCEPTS, cx.place, &accepts)))
         } else if name == &MARK_FOR_A_PERSON {
             let tree: Id = postcard::from_bytes(&args).expect("a tree");
             answer(&(), Batch::new().put(Draft::of(RowKey::by_id(FOR_A_PERSON, tree), FOR_A_PERSON, cx.place, &true)))
@@ -101,7 +108,8 @@ impl CompiledBody for Checker {
             let expected = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
             let log = [LOG, request.tree.short().as_bytes()].concat();
             let person_sees = if view.get(&RowKey::by_id(FOR_A_PERSON, request.tree)).is_some() { vec![REMOVED_NAME.to_owned()] } else { Vec::new() };
-            let check = CheckAnswer { tree: request.tree, inputs: request.inputs, outcome, machine: None, fence: Fence { name: "a-test-fence".into(), proved: true }, log, outputs: Vec::new(), person_sees, accepts: 0, votes: 0 };
+            let accepts = view.get(&RowKey::by_id(ACCEPTS, request.tree)).and_then(|row| row.read::<u32>()).unwrap_or(0);
+            let check = CheckAnswer { tree: request.tree, inputs: request.inputs, outcome, machine: None, fence: Fence { name: "a-test-fence".into(), proved: true }, log, outputs: Vec::new(), person_sees, accepts, votes: accepts };
             answer(&check, Batch::new().expect(key.clone(), expected).put(Draft::of(key, RAN, cx.place, &count)))
         } else {
             let runs: Vec<u32> = view.scan(&RAN, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place)).filter_map(|(_, row)| row.read()).collect();

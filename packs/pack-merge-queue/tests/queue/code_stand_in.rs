@@ -151,6 +151,12 @@ impl CompiledBody for CodeStandIn {
             let key = pointer_key(advance.repository, &advance.pointer);
             let stands = view.get(&key).filter(|row| row.place.is_inside(&cx.place));
             let now: Option<PointerRow> = stands.as_ref().and_then(|row| row.read());
+            // A test names a commit no pointer may reach (the pointer `refused` names it): a move to it is refused,
+            // and not as a pointer that moved.
+            let refused: Option<PointerRow> = view.get(&pointer_key(advance.repository, "refused")).and_then(|row| row.read());
+            if advance.pointer != "refused" && refused.map(|row| row.to) == Some(advance.to) {
+                return Err(Refusal::new(VERSION_MISSING, "a test told the stand-in to refuse this commit"));
+            }
             if now.map(|row| row.to) != advance.expected {
                 return Err(Refusal::new(POINTER_MOVED, format!("the pointer {} does not name the expected commit", advance.pointer)));
             }

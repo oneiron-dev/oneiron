@@ -60,6 +60,8 @@ pub mod verbs {
     pub const WITHDRAW: Name = Name::new("queue.withdraw");
     pub const HOLD_DECLARE: Name = Name::new("queue.hold.declare");
     pub const HOLD_RELEASE: Name = Name::new("queue.hold.release");
+    /// Releases a hold whoever declared it. In no preset: the Owner's, or a Grant's.
+    pub const HOLD_CLEAR: Name = Name::new("queue.hold.clear");
     pub const STATUS: Name = Name::new("queue.status");
     /// One step of one repository, called by hand.
     pub const DRIVE: Name = Name::new("queue.drive");

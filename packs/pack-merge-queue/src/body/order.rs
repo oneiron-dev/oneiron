@@ -20,15 +20,17 @@ pub fn is_behind(proposal: &ProposalRow, hold: &HoldRow) -> bool {
 
 /// The order of `queued`: by the moment each entered, then by id (the same rows give the same order), except that
 /// a proposal behind a hold follows every queued change of the holding try. While that try has no change that can
-/// be staged, the proposal waits. Where two tries wait on each other's holds, the change that entered first goes
+/// be staged and none `in_front` (a change of its own that a batch already took: staged, landed or green), the
+/// proposal waits; once a change of the holding try is in front, the hold has done its work for that change and
+/// the proposal waits no longer. Where two tries wait on each other's holds, the change that entered first goes
 /// first. Nobody is refused.
-pub fn order(mut queued: Vec<ProposalRow>, holds: &[HoldRow]) -> Ordered {
+pub fn order(mut queued: Vec<ProposalRow>, holds: &[HoldRow], in_front: &[Id]) -> Ordered {
     queued.sort_by_key(|proposal| (proposal.entered_at, proposal.proposal));
     let mut ordered = Ordered::default();
     // A proposal waits while a hold it is behind has no change of its try among those that can be staged.
     loop {
         let tries: Vec<Id> = queued.iter().filter_map(|proposal| proposal.made_by_try).collect();
-        let (stay, wait): (Vec<ProposalRow>, Vec<ProposalRow>) = queued.into_iter().partition(|proposal| holds.iter().filter(|hold| is_behind(proposal, hold)).all(|hold| tries.contains(&hold.held_by_try)));
+        let (stay, wait): (Vec<ProposalRow>, Vec<ProposalRow>) = queued.into_iter().partition(|proposal| holds.iter().filter(|hold| is_behind(proposal, hold)).all(|hold| tries.contains(&hold.held_by_try) || in_front.contains(&hold.held_by_try)));
         queued = stay;
         if wait.is_empty() {
             break;

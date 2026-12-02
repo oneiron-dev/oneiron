@@ -53,14 +53,17 @@ mod order {
         // The second try's change entered first; the first try holds a symbol it names.
         let (first, second) = (proposal(1, 20, Some(1), &[7]), proposal(2, 10, Some(2), &[7, 8]));
         let holds = [hold(1, 5, &[7]), hold(2, 6, &[8])];
-        let ordered = order(vec![second.clone(), first.clone()], &holds);
+        let ordered = order(vec![second.clone(), first.clone()], &holds, &[]);
         assert_eq!(ordered.staged, vec![first.clone(), second.clone()], "behind the holder's change, though it entered earlier");
         assert!(ordered.waiting.is_empty(), "neither is refused and neither waits");
         // When the first try's hold is gone, the order is worked out again: by the moment each entered.
-        assert_eq!(order(vec![first.clone(), second.clone()], &holds[1..]).staged, vec![second.clone(), first]);
+        assert_eq!(order(vec![first.clone(), second.clone()], &holds[1..], &[]).staged, vec![second.clone(), first]);
         // While the holder has queued no change, the proposal waits behind the hold; it is not refused.
-        let alone = order(vec![second.clone()], &holds);
+        let alone = order(vec![second.clone()], &holds, &[]);
         assert_eq!((alone.staged, alone.waiting), (Vec::new(), vec![second.proposal]));
+        // Once a change of the holding try was staged or landed, it is in front: the proposal waits no longer.
+        let behind = order(vec![second.clone()], &holds, &[id("try", 1)]);
+        assert_eq!((behind.staged, behind.waiting), (vec![second.clone()], Vec::new()));
     }
 
     #[test]
@@ -83,11 +86,11 @@ mod order {
         ) {
             let queued: Vec<ProposalRow> = proposals.iter().enumerate().map(|(n, (at, by, symbols))| proposal(n as u8, *at, *by, symbols)).collect();
             let holds: Vec<HoldRow> = holds.iter().map(|(by, at, symbols)| hold(*by, *at, symbols)).collect();
-            let ordered = order(queued.clone(), &holds);
+            let ordered = order(queued.clone(), &holds, &[]);
             prop_assert_eq!(ordered.staged.len() + ordered.waiting.len(), queued.len());
             let mut reversed = queued.clone();
             reversed.reverse();
-            prop_assert_eq!(&order(reversed, &holds), &ordered);
+            prop_assert_eq!(&order(reversed, &holds, &[]), &ordered);
             for (place, staged) in ordered.staged.iter().enumerate() {
                 for hold in holds.iter().filter(|hold| is_behind(staged, hold)) {
                     let holders: Vec<(usize, &ProposalRow)> = ordered.staged.iter().enumerate().filter(|(_, other)| other.made_by_try == Some(hold.held_by_try)).collect();
@@ -331,4 +334,7 @@ fn the_declaration_has_one_risky_key_calls_every_verb_at_the_input_place_and_kee
     assert_eq!(d.ports_offered.iter().map(|port| (port.name.clone(), port.operations.len())).collect::<Vec<_>>(), vec![(port::CHECK, 1)]);
     assert!(d.hears.is_empty() && d.jobs.is_empty() && d.hooks.is_empty() && d.requests.shapes.is_empty(), "no hearing, no job, no hook, no outside request");
     assert!(d.words.error_words.contains(&words::RED) && d.words.error_words.contains(&words::WIDTH_OVER_CEILING));
+    // The Member's preset is the design's: a member enters a change and reads the queue, and nothing else.
+    let presets: Vec<_> = d.words.role_presets.iter().map(|preset| (preset.role.clone(), preset.powers.clone())).collect();
+    assert_eq!(presets, vec![(core_pack_api::decls::grant::roles::MEMBER, vec![verbs::ENTER, verbs::STATUS])]);
 }

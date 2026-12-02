@@ -17,10 +17,12 @@ pub const ITEM_BYTES_CEILING: usize = 256;
 pub const LOG_BYTES_CEILING: usize = 16 * 1024 * 1024;
 pub const ENVIRONMENT_NAMES_CEILING: usize = 1024;
 
-/// The id of a verdict: what it judged, and whose it is (`None`: the queue's own run).
-pub fn verdict_id(repository: Id, tree: Id, item: &str, phase: CheckPhase, inputs: Id, by_try: Option<Id>) -> Id {
-    let by = by_try.map(|id| id.to_stored());
-    Id::of(purposes::VERDICT, &[&repository.to_stored(), &tree.to_stored(), item.as_bytes(), &[phase as u8], &inputs.to_stored(), by.as_ref().map_or(&[][..], |by| &by[..])])
+/// The id of a verdict: what it judged, and whose it is: `None` for the queue's own run, else the try a caller
+/// named and that caller. The try is the caller's word (need MQ-N1), so the caller is part of the id: nobody
+/// writes over the row of a peer by naming the peer's try.
+pub fn verdict_id(repository: Id, tree: Id, item: &str, phase: CheckPhase, inputs: Id, by: Option<(Id, Id)>) -> Id {
+    let by = by.map(|(by_try, caller)| [by_try.to_stored(), caller.to_stored()].concat());
+    Id::of(purposes::VERDICT, &[&repository.to_stored(), &tree.to_stored(), item.as_bytes(), &[phase as u8], &inputs.to_stored(), by.as_deref().unwrap_or(&[])])
 }
 
 /// The exact inputs of one check of one tree, as the PACK reads them: nothing of them is taken on a caller's word
@@ -66,9 +68,13 @@ pub fn record(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     if a.environment_names.len() > ENVIRONMENT_NAMES_CEILING || a.environment_names.iter().any(|name| name.len() > ITEM_BYTES_CEILING) {
         return Err(over("the names of the environment", ENVIRONMENT_NAMES_CEILING));
     }
-    let inputs = inputs_of(act, a.repository, a.tree, a.tree, None, &a.item, a.phase, &a.fence, &a.environment_names, a.environment_digest, a.reads_world);
+    // What a caller says is data, not proof. The fence's name is kept; that it HELD is not taken on the caller's
+    // word: the row says "not proved" until the runner's own answer proves a fence (NAMES[sandbox-runner]). So a
+    // recorded check counts for the caller's own try and is reused for no other (`reuse` asks for a proved fence).
+    let fence = Fence { name: a.fence.name, proved: false };
+    let inputs = inputs_of(act, a.repository, a.tree, a.tree, None, &a.item, a.phase, &fence, &a.environment_names, a.environment_digest, a.reads_world);
     let digest = check_inputs::digest(&inputs);
-    let verdict = verdict_id(a.repository, a.tree, &a.item, a.phase, digest, Some(a.ran_by_try));
+    let verdict = verdict_id(a.repository, a.tree, &a.item, a.phase, digest, Some((a.ran_by_try, act.cx.actor.id)));
     let row = VerdictRow {
         verdict,
         repository: a.repository,
@@ -78,7 +84,7 @@ pub fn record(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
         inputs: digest,
         outcome: a.outcome,
         machine: a.machine,
-        fence: a.fence,
+        fence,
         ran_by_try: Some(a.ran_by_try),
         reused_from: None,
         reused_from_try: None,
@@ -96,7 +102,9 @@ pub fn record(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
 }
 
 /// `queue.check.reuse`: a peer's pass on the same tree, item and phase, inside this project (the rows are cut to
-/// the act's place), whose fence was proved. The new verdict is the asking try's own and names its source.
+/// the act's place), whose fence was proved. The new verdict is the asking try's own and names its source. No
+/// recorded check has a proved fence today (`record`), so this answers "none" until the runner proves one: "never
+/// reuse an unfenced check" rests on no flag a caller sets.
 pub fn reuse(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     let a: ReuseArgs = read(args, "the reuse a run asks for")?;
     let none = Reused { verdict: None, source: None, source_try: None };
@@ -117,7 +125,7 @@ pub fn reuse(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
         .collect();
     peers.sort_by_key(|row| (row.at, row.verdict));
     let Some(source) = peers.into_iter().next() else { return Ok(done(&none, Batch::new())) };
-    let verdict = verdict_id(a.repository, a.tree, &a.item, a.phase, source.inputs, Some(a.asked_by_try));
+    let verdict = verdict_id(a.repository, a.tree, &a.item, a.phase, source.inputs, Some((a.asked_by_try, act.cx.actor.id)));
     let row = VerdictRow { verdict, ran_by_try: Some(a.asked_by_try), reused_from: Some(source.verdict), reused_from_try: source.ran_by_try, log_bytes: 0, at: act.cx.at, ..source.clone() };
     Ok(done(&Reused { verdict: Some(verdict), source: Some(source.verdict), source_try: source.ran_by_try }, act.put_verdict(&row)?))
 }

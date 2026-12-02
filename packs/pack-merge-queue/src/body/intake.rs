@@ -108,14 +108,18 @@ pub fn hold_declare(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     Ok(if stands.is_some_and(|before| before.symbols != row.symbols) { step::owing_a_step(act, a.repository, answer) } else { answer })
 }
 
-/// `queue.hold.release`: the hold is gone, and the order of the queued proposals is worked out again.
-pub fn hold_release(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
+/// `queue.hold.release`: the hold is gone, and the order of the queued proposals is worked out again. Only its
+/// declarer releases it by this verb. `queue.hold.clear` (`whoever_declared_it`) releases any hold: the Gate
+/// judged that verb's power, which no preset gives.
+pub fn hold_release(act: &Act, args: &[u8], whoever_declared_it: bool) -> Result<Answer, Refusal> {
     let a: HoldRef = read(args, "the hold")?;
     let key = hold_key(a.repository, a.held_by_try);
     if act.row::<HoldRow>(&key).is_none() {
         return Err(Refusal::new(words::NO_SUCH_ROW, "no such hold here"));
     }
-    declared_by_the_caller(act, &key)?;
+    if !whoever_declared_it {
+        declared_by_the_caller(act, &key)?;
+    }
     Ok(step::owing_a_step(act, a.repository, done(&HoldMoved { symbols: 0 }, Batch::new().delete(key))))
 }
 

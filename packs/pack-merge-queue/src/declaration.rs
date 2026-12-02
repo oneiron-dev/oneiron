@@ -80,6 +80,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::WITHDRAW, form::PROPOSAL_REF, form::MOVED, by(verbs::ENTER)),
         write(verbs::HOLD_DECLARE, form::HOLD_ARGS, form::HOLD_MOVED, by(verbs::HOLD_RELEASE)),
         write(verbs::HOLD_RELEASE, form::HOLD_REF, form::HOLD_MOVED, by(verbs::HOLD_DECLARE)),
+        // A hold has no clock here and ends with its try (need G89). Until it does, this verb is the way out of a
+        // hold whose declarer is gone: it releases a hold whoever declared it, and its power is in no preset.
+        write(verbs::HOLD_CLEAR, form::HOLD_REF, form::HOLD_MOVED, by(verbs::HOLD_DECLARE)),
         VerbDecl::read(verbs::STATUS, form::STATUS_ARGS, form::STATUS),
         // A landing is undone by a step that moves the head back to green (`DriveArgs::roll_back_to_green`): no
         // commit is deleted, and the changes are queued again.
@@ -136,8 +139,9 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// A member enters, withdraws, holds, reads and records. `code.head.advance` and `queue.drive` are in no preset.
+/// A member enters a change and reads the queue, as the pack's design gives the preset. Every other verb is held
+/// by the Owner or under a Grant that names it: `queue.recheck` makes a verdict stand for nothing, a hold orders
+/// other people's changes, and a recorded check is a run's.
 fn role_presets() -> Vec<RolePreset> {
-    let member = vec![verbs::ENTER, verbs::WITHDRAW, verbs::HOLD_DECLARE, verbs::HOLD_RELEASE, verbs::STATUS, verbs::RECHECK, verbs::CHECK_RECORD, verbs::CHECK_REUSE];
-    vec![RolePreset { role: roles::MEMBER, powers: member }]
+    vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::ENTER, verbs::STATUS] }]
 }

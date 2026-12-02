@@ -3,7 +3,7 @@
 //! halving of a red batch, the survivors and green. The Owner's row "reversible work never asks" stands in every
 //! test here: without it the queue's nested calls are held for a person (need G10).
 
-use crate::check_filler::{self, Checker, MARK_FOR_A_PERSON, MARK_RED, MARK_SLOW_RED, REMOVED_NAME, RUNS, SET_UNDECIDED};
+use crate::check_filler::{self, Checker, MARK_FOR_A_PERSON, MARK_RED, MARK_SLOW_RED, REMOVED_NAME, RUNS, SET_ACCEPTS, SET_UNDECIDED};
 use crate::code_stand_in::{self, CodeStandIn, POINTER_ADVANCE, PointerAdvanceArgs, PointerAdvanced, commit_id};
 use crate::{base, change, id, owner, owner_answer, pointer, repository, run, status};
 use core_pack_api::base::fingerprint::Id;
@@ -418,4 +418,65 @@ fn no_batch_is_formed_beside_a_batch_that_waits_and_the_later_change_is_staged_o
     assert_eq!((second.state, second.base), (BatchState::Ready, first_head), "staged on the head the first batch reached");
     let landed: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &ProposalRef { repository, proposal: two.proposal });
     assert_eq!((landed.state, pointer(&mut vault, repository, "head").to), (ProposalState::Landed, commit_id(repository, first_head, &[id("change two")])));
+}
+
+/// A landing moves the head through nested acts that are applied apart from the step's own. When the move to the
+/// second prefix is refused, the rows say that the head carries the first change and that the rest was refused;
+/// the next step starts from there: the first prefix is not landed twice, and the second lands once.
+#[test]
+fn a_landing_refused_at_the_second_prefix_says_how_far_the_head_got_and_the_next_step_lands_the_rest_once() {
+    use pack_merge_queue::forms::{DriveArgs, Driven, Step};
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    done(vault.set(None, keys::REVIEW, Value::Text("held".into())), &keys::REVIEW);
+    for name in ["change one", "change two"] {
+        let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, name, &[], None));
+    }
+    run(&mut vault, 10);
+    let ready = status(&mut vault, repository);
+    assert_eq!(ready.batches[0].state, BatchState::Ready);
+    let changes = changes_in_batch_order(&ready, 0);
+    let (first, full) = (commit_id(repository, base(), &changes[..1]), commit_id(repository, base(), &changes));
+    // The stand-in is told to refuse the head's move to the batch's full path.
+    let _: PointerAdvanced = owner(&mut vault, POINTER_ADVANCE, &PointerAdvanceArgs { repository, pointer: "refused".into(), expected: None, to: full });
+    done(vault.set(None, keys::REVIEW, Value::Text("land_on_green".into())), &keys::REVIEW);
+    let stopped: Driven = owner(&mut vault, verbs::DRIVE, &DriveArgs { repository, roll_back_to_green: false });
+    assert_eq!(stopped.step, Step::Waiting);
+    let part = status(&mut vault, repository);
+    assert_eq!((part.batches[0].state, part.batches[0].landed, part.batches[0].landed_through, part.head), (BatchState::Ready, Some(first), 1, Some(first)), "the rows say the head carries the first change");
+    let of_change = |status: &Status, change: Id| status.proposals.iter().find(|row| row.change == change).map(|row| (row.state, row.held_for.clone())).expect("the proposal");
+    assert_eq!((of_change(&part, changes[0]), of_change(&part, changes[1])), ((ProposalState::Landed, vec![]), (ProposalState::HeldForPerson, vec!["landing_refused".to_owned()])));
+    assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: first, moves: 2 });
+
+    let _: PointerAdvanced = owner(&mut vault, POINTER_ADVANCE, &PointerAdvanceArgs { repository, pointer: "refused".into(), expected: Some(full), to: id("no commit") });
+    let landed: Driven = owner(&mut vault, verbs::DRIVE, &DriveArgs { repository, roll_back_to_green: false });
+    assert_eq!(landed.step, Step::Landed);
+    run(&mut vault, 4);
+    let after = status(&mut vault, repository);
+    assert_eq!((after.batches[0].state, after.batches[0].landed, after.batches[0].landed_through), (BatchState::Green, Some(full), 2));
+    assert!(after.proposals.iter().all(|row| row.state == ProposalState::Green));
+    assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: full, moves: 3 }, "each prefix landed once");
+}
+
+/// `queue.review` = `review` holds what it says: a change whose checks passed lands only when a standing verdict on
+/// its tree counts at least `queue.review.critics` accepting critics (2 by default); with fewer it waits for a
+/// person. When the check is asked again and two critics accept, the same batch lands.
+#[test]
+fn under_review_a_passed_change_lands_only_when_its_verdict_counts_as_many_accepting_critics_as_the_setting_asks() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    done(vault.set(None, keys::REVIEW, Value::Text("review".into())), &keys::REVIEW);
+    let tree = commit_id(repository, base(), &[id("change one")]);
+    let _: () = owner(&mut vault, SET_ACCEPTS, &(tree, 1_u32));
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 8);
+    let held = status(&mut vault, repository);
+    assert_eq!((held.verdicts[0].outcome, held.verdicts[0].accepts), (CheckOutcome::Pass, 1));
+    assert_eq!((held.batches[0].state, held.proposals[0].state, held.proposals[0].held_for.clone()), (BatchState::Ready, ProposalState::HeldForPerson, vec!["review_held".to_owned()]), "one critic of two: it waits for a person");
+    assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "nothing landed");
+
+    let _: () = owner(&mut vault, SET_ACCEPTS, &(tree, 2_u32));
+    let _: Rechecked = owner(&mut vault, verbs::RECHECK, &RecheckArgs { repository, verdict: held.verdicts[0].verdict });
+    run(&mut vault, 6);
+    let after = status(&mut vault, repository);
+    assert_eq!((after.verdicts[0].accepts, after.proposals[0].state), (2, ProposalState::Green));
+    assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: tree, moves: 2 });
 }
