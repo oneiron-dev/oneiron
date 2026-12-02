@@ -2460,6 +2460,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-agent-health"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-agent-definitions",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-budget-presets"
 version = "0.0.1"
 dependencies = [
