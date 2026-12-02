@@ -120,6 +120,8 @@ pub enum UnreadWhy {
     NotEligible,
     /// Every piece of its text is of a speaker `extract.speakers` does not admit.
     SpeakerNotAdmitted,
+    /// No saved tags, and no reading by a model was served (no offer bound, a refusal, a reply outside its contract).
+    NotRead,
 }
 
 /// Why one relation of a source's saved tags gave no candidate.

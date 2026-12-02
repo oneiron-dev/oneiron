@@ -1,0 +1,132 @@
+//! The reading by a model, for a row with no saved tags (PORT of the old `executor/extraction.rs` request and of
+//! `executor/extraction/wire.rs` binding, through the ported `call_labels`, `reply_wire`, `quote_binding` and
+//! `declared_people`). The model is shown call-local labels only, never an id of the vault; the reply's quotes and
+//! people are bound by code to the texts the call showed. The call is `model.generate.unkept`: the answer carries the
+//! passage's words and is kept nowhere. A held call is waited on: a call marked "do not wait" is need G41.
+
+use super::reads::per_mille;
+use crate::call_labels::{CallLabelMap, LabelKind};
+use crate::declared_people::{ServedTurn, bind_people, person_is_evidenced};
+use crate::forms::{ByteSpan, Candidate, LeftOut, LeftOutWhy, MadeFrom, SourceAt, Speaker, Subject};
+use crate::model_forms::{Bind, CallAnswered, CallAsked, Finish, Message, Part, Role};
+use crate::quote_binding::QuoteBinding;
+use crate::reply_wire::{CandidateSubject, Evidence, ReplyFinish, check_extraction_reply, decode_ref, prospective_queries, resolve_subject};
+use crate::talk::TextSeen;
+use crate::theirs;
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::RowKey;
+use core_pack_api::{ActInput, CoreCalls, HeldAct, InnerCall};
+use std::collections::BTreeMap;
+
+/// The extractor's instruction: the system part of every reading. The core stores and hashes it.
+pub const EXTRACTOR_TEXT: &str = include_str!("../../EXTRACTOR.md");
+
+/// What one reading gave.
+pub(super) enum Reading {
+    Read(Vec<Candidate>, Vec<LeftOut>),
+    /// The model's call is held for an ask: the act waits on it.
+    Held(HeldAct),
+    /// No reading was served (no offer, a refusal, a reply that breaks its contract).
+    NotRead,
+}
+
+fn finish(finish: &Finish) -> ReplyFinish {
+    match finish {
+        Finish::Stop => ReplyFinish::Stop,
+        Finish::Length => ReplyFinish::Length,
+        Finish::ToolCalls => ReplyFinish::ToolCalls,
+        Finish::ContentFiltered => ReplyFinish::ContentFiltered,
+        Finish::Cancelled => ReplyFinish::Cancelled,
+        Finish::Incomplete => ReplyFinish::Incomplete,
+        Finish::Other { .. } => ReplyFinish::Other,
+    }
+}
+
+/// One reading of `texts` (the pieces of one row the speakers admit).
+pub(super) fn read_by_model(core: &dyn CoreCalls, source: &SourceAt, place: Place, texts: &[TextSeen], hints: i64, admitted: &[Speaker]) -> Reading {
+    let mut labels: CallLabelMap<RowKey> = CallLabelMap::default();
+    let shown: BTreeMap<RowKey, String> = texts.iter().map(|t| (t.text_row.clone(), t.text.clone())).collect();
+    let listed: Vec<serde_json::Value> = texts
+        .iter()
+        .map(|t| serde_json::json!({ "ref": labels.assign(LabelKind::Source, t.text_row.clone()).to_string(), "speaker": t.speaker.word(), "text": t.text }))
+        .collect();
+    let request = serde_json::json!({ "sources": listed, "questions_at_most": hints.max(0) }).to_string();
+    let call = CallAsked {
+        bind: Bind::Purpose("extraction".into()),
+        messages: vec![
+            Message { role: Role::System, parts: vec![Part::Text { text: EXTRACTOR_TEXT.into(), signature: None }] },
+            Message { role: Role::User, parts: vec![Part::Text { text: request, signature: None }] },
+        ],
+        tools: Vec::new(),
+        params: BTreeMap::new(),
+        schema: None,
+        deadline: None,
+        nobody_waits: true,
+        voice: None,
+    };
+    let Ok(args) = postcard::to_allocvec(&call) else { return Reading::NotRead };
+    let input = ActInput { args, ..ActInput::default() }.encode();
+    let answered = match core.call_verb(&theirs::MODEL_GENERATE, &input) {
+        InnerCall::Done(bytes) => postcard::from_bytes::<CallAnswered>(&bytes).ok(),
+        InnerCall::Held(held) => return Reading::Held(held),
+        _ => None,
+    };
+    let Some(answered) = answered else { return Reading::NotRead };
+    let text: String = answered.parts.iter().filter_map(|p| if let Part::Text { text, .. } = p { Some(text.as_str()) } else { None }).collect();
+    let Ok(reply) = check_extraction_reply(&text, finish(&answered.finish)) else { return Reading::NotRead };
+    let people = bind_people(&reply.persons, &labels, &shown);
+    // A declared person stands only on words the reading was served, of a speaker the key admits (#8770).
+    let served: BTreeMap<RowKey, ServedTurn<'_>> =
+        texts.iter().map(|t| (t.text_row.clone(), ServedTurn { served_live_turn: true, role: t.speaker.role(), text: Some(t.text.as_str()) })).collect();
+    let roles: Vec<_> = admitted.iter().map(|s| s.role()).collect();
+    let (mut candidates, mut left) = (Vec::new(), Vec::new());
+    let leave = |why| LeftOut { source: source.clone(), why };
+    for item in &reply.candidates {
+        let name = match resolve_subject(item, &labels, &people) {
+            Ok(CandidateSubject::Declared(person)) if person_is_evidenced(person, &served, &roles) => person.name.clone(),
+            _ => {
+                left.push(leave(LeftOutWhy::NoSubject));
+                continue;
+            }
+        };
+        let Some(first) = item.get("evidence_refs").and_then(|refs| refs.as_array()).and_then(|refs| refs.first()) else { continue };
+        let bound = match decode_ref(first, &labels, &shown) {
+            Ok(bound) => bound.evidence,
+            Err(_) => Err(QuoteBinding::QuoteNotFound),
+        };
+        let (text_row, start, end, folded) = match bound {
+            Ok(Evidence::Range { source, start, end, whitespace_folded }) => (source, start, end, whitespace_folded),
+            Err(QuoteBinding::QuoteAmbiguous) => {
+                left.push(leave(LeftOutWhy::QuoteTwice));
+                continue;
+            }
+            _ => {
+                left.push(leave(LeftOutWhy::QuoteNotFound));
+                continue;
+            }
+        };
+        let Some(piece) = texts.iter().find(|t| t.text_row == text_row) else { continue };
+        let value = match item.get("value") {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(other) => other.to_string(),
+            None => continue,
+        };
+        candidates.push(Candidate {
+            source: source.clone(),
+            place,
+            text_row,
+            passage: ByteSpan { start: 0, end: piece.text.len() as u32 },
+            quote: ByteSpan { start: start as u32, end: end as u32 },
+            whitespace_folded: folded,
+            subject: Subject::Named { kind: "person".into(), name },
+            predicate: item.get("predicate").and_then(|p| p.as_str()).unwrap_or_default().to_string(),
+            value,
+            confidence: per_mille(item.get("confidence").and_then(|c| c.as_f64()).unwrap_or(0.0) as f32),
+            speaker: piece.speaker,
+            imported: piece.speaker == Speaker::Counterparty,
+            made_from: MadeFrom::Model,
+            hints: prospective_queries(item).unwrap_or_default(),
+        });
+    }
+    Reading::Read(candidates, left)
+}

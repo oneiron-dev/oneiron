@@ -47,9 +47,9 @@ pub fn declaration() -> Declaration {
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
     d.grant_asked = GrantAsked {
         // The entry that hears; the verbs its body calls nested (every holder on the way of a nested call holds them).
-        powers: [verbs::SWEEP, theirs::MEMORY_READ, theirs::MEMORY_DELETE, theirs::TAG_READ].into_iter().collect(),
+        powers: [verbs::SWEEP, theirs::MEMORY_READ, theirs::MEMORY_DELETE, theirs::TAG_READ, theirs::MODEL_GENERATE].into_iter().collect(),
     };
-    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("EXTRACTOR.md", crate::body::EXTRACTOR_TEXT.as_bytes())];
     d
 }
 
@@ -94,6 +94,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::SCREEN_WEIGHTS, weights.clone(), weights, CompareRule::NotComparable),
         // Ruling (a): outside text steering an agent; changed by the Owner or a Grant that names it.
         KeyDecl::new(keys::SPEAKERS, speakers, Value::List(Vec::new()), CompareRule::SubsetIsStricter).risky(),
+        // Old `batch/lexical_query_hints.rs`: eight asked; every hint returned is kept (no silent stop).
+        KeyDecl::new(keys::HINTS_ASK, Value::Int(8), Value::Int(8), CompareRule::NotComparable),
     ]
     .into_iter()
     .chain(sieve_keys())

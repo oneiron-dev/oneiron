@@ -15,6 +15,7 @@ pub mod forms;
 pub mod hint_text;
 pub mod quote_binding;
 pub mod relation_candidates;
+pub mod model_forms;
 pub mod reply_wire;
 pub mod screen_score;
 pub mod sieve_rules;
@@ -84,6 +85,8 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     /// The screen's floor, per mille: a span scored under it is skipped and stays listed. Default 0.
     pub const SCREEN_FLOOR: Name = Name::new("extract.screen.floor");
+    /// How many questions (hints) a reading by a model asks for; every one returned is kept.
+    pub const HINTS_ASK: Name = Name::new("extract.hints.ask");
     /// The screen's five weights, per mille, by axis.
     pub const SCREEN_WEIGHTS: Name = Name::new("extract.screen.w");
     /// Whose words may warrant a candidate (RISKY).
@@ -121,6 +124,8 @@ pub mod theirs {
     pub const NOTES_NOTE: Name = Name::new("notes.note");
     /// NAMES[memory-consolidation]: the verb its brief names; not built, no names.
     pub const CONSOLIDATE_SETTLE: Name = Name::new("consolidate.settle");
+    /// `model-routing`'s generation whose answer is kept nowhere (landed; its names page and `src/lib.rs`).
+    pub const MODEL_GENERATE: Name = Name::new("model.generate.unkept");
     /// The core's read of Memory.
     pub const MEMORY_READ: Name = Name::new("memory.read");
     /// The core's delete of a row of Memory's: how `extract.hint.drop` takes a hint record away.

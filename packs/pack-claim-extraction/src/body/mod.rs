@@ -3,6 +3,7 @@
 
 mod candidates;
 mod hints;
+mod model_reading;
 pub(crate) mod owed;
 pub(crate) mod reads;
 
@@ -16,6 +17,8 @@ use core_pack_api::rows::store::{KindDecl, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+
+pub use model_reading::EXTRACTOR_TEXT;
 
 /// The compiled body. It holds its own declaration, so the defaults of its keys are read from the one source.
 #[derive(Clone, Debug)]

@@ -1,9 +1,10 @@
 //! `extract.candidates`: candidates from rows of source content, read through the caller's view (PORT of the old
 //! `relation_extraction.rs`: saved relation tags map to candidates by a plain table; with no model nothing is made
 //! up). A row is read only when it is shown at the call's place and at the version named; the speaker must be
-//! admitted by `extract.speakers`; the quote is found exactly once in its passage (CHOICE[EXTR-8]). No model is
-//! called in this build: a row with no saved tags is answered `NoTags` (NOTES.md, sentence 8).
+//! admitted by `extract.speakers`; the quote is found exactly once in its passage (CHOICE[EXTR-8]). A row with no
+//! saved tags is read by a model (`model_reading`).
 
+use super::model_reading::{Reading, read_by_model};
 use super::{ExtractBody, done};
 use crate::forms::{ByteSpan, Candidate, CandidatesAsked, CandidatesFound, LeftOut, LeftOutWhy, MadeFrom, SourceAt, Speaker, Subject, Unread, UnreadWhy};
 use crate::quote_binding::{QuoteBinding, bind_quote};
@@ -45,11 +46,19 @@ impl ExtractBody {
                 continue;
             }
             let tags = (row.kind == theirs::TALK_TURN).then(|| saved_tags(core, &source, row.place)).flatten();
-            let Some(tags) = tags else {
-                found.unread.push(Unread { source, why: UnreadWhy::NoTags });
+            if let Some(tags) = tags {
+                map_tags(&source, row.place, &texts, &tags, &mut found);
                 continue;
-            };
-            map_tags(&source, row.place, &texts, &tags, &mut found);
+            }
+            let hints = self.setting_int(cx, &crate::keys::HINTS_ASK);
+            match read_by_model(core, &source, row.place, &texts, hints, &admitted) {
+                Reading::Read(candidates, left) => {
+                    found.candidates.extend(candidates);
+                    found.left_out.extend(left);
+                }
+                Reading::Held(held) => return Ok(Answer::waiting_on(held)),
+                Reading::NotRead => found.unread.push(Unread { source, why: UnreadWhy::NotRead }),
+            }
         }
         let answer = done(&found);
         Ok(if found.candidates.is_empty() { answer } else { answer.ending_in(words::READ) })
