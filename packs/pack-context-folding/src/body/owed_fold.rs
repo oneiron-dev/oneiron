@@ -191,6 +191,11 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
             },
         }
     }
+    // The note is the asks' own words: an ask's row gone (an erase of a turn it was asked on, in the span or in the
+    // hot tail) ends the work before the writer's call, and no request carries it.
+    if order.asks.iter().any(|ask| call.view.get(ask).is_none()) {
+        return give_up(words::SOURCE_GONE);
+    }
     let steps: Vec<(u64, &str)> = (order.from..).zip(texts.iter().map(String::as_str)).collect();
     let span_tokens: u64 = steps.iter().map(|(step, text)| summary_checks::step_input_tokens(*step, text, tokens)).sum();
     let share = match call.cx.settings.get(&keys::SUMMARY_SHARE) { Some(Value::Int(percent)) => *percent, _ => crate::declaration::SUMMARY_SHARE_PERCENT };

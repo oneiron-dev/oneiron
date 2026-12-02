@@ -254,6 +254,23 @@ fn a_try_that_cannot_read_a_turn_of_its_span_gives_up_and_the_next_ask_folds() {
     assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "no ask stays in flight");
 }
 
+/// The note does not outlive its row (second reading, MED): the ask's row is written from every turn it was asked
+/// on, so an erase of one in the hot tail, outside the span, takes it; the try then gives up `fold.source_gone`
+/// before the writer's call: no request leaves with the note, and nothing is written.
+#[test]
+fn after_an_erase_of_an_asked_on_turn_in_the_hot_tail_no_request_leaves_and_nothing_is_written() {
+    let (mut vault, heard) = vault_with_a_writer_heard(Replies::Summary);
+    let turns = log(&mut vault, &TEXTS, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    vault.erase_confirmed(&turns[4], home());
+    let _ = vault.ticks_and_refusals(6);
+    assert!(heard.lock().unwrap().is_empty(), "no request left with the note of an erased ask: {:?}", heard.lock().unwrap());
+    assert_eq!(epochs(&mut vault), 0, "no epoch");
+    let tables = vault.tables_holding(b"fold.source_gone");
+    vault.reopen();
+    assert!(tables.iter().any(|table| table == "run.work (run.work)"), "the work ended given up fold.source_gone: {tables:?}");
+}
+
 /// An ask made while a fold is in flight is not lost: the landing deletes only the asks its span answered, and the
 /// longer span is folded next, with the later ask's own note (the order of the fold in flight holds the first note).
 #[test]
