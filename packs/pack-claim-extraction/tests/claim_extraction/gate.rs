@@ -113,9 +113,13 @@ fn after_a_close_a_reopen_and_a_tick_a_span_scored_twice_has_one_row_and_the_flo
     let mut vault = vault();
     let key = note(&mut vault, WORDS);
     vault.ticks(4);
+    let first_scored = page(&mut vault, home()).spans[0].scored_at;
     vault.reopen();
+    vault.machine.later(60_000);
     vault.ticks(4);
     assert_eq!(owed_rows(&mut vault), 1, "one row for the span");
+    // The sweep goes on from its cursor: a later tick, after a close and a reopen, scores no unchanged row again.
+    assert_eq!(page(&mut vault, home()).spans[0].scored_at, first_scored, "the unchanged row is not scored again");
     done(vault.set(None, keys::SCREEN_FLOOR, SettingValue::Int(1000)), &core_pack_api::base::register::Name::new("setting.set"));
     let skipped = page(&mut vault, home());
     assert_eq!(skipped.spans.iter().map(|s| (&s.source.key, s.state)).collect::<Vec<_>>(), vec![(&key, OwedState::Skipped)], "skipped and still listed");
