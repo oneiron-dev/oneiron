@@ -17,9 +17,9 @@
 An outside reader read the pack against the old code and the gate (13 heavy lines, 27 middle, 5 light). This run
 merged the core's newer base and mended in the lead's order. The run was cut once (its machine lost its network)
 and finished by a short second run, which merged the base again, ran every test and check again and mended one
-twin (green's pointer, below). Numbers at this tip: this run +423 -93 lines of code and +372 -54 of tests;
+twin (green's pointer, below). Numbers at this tip: this run +423 -93 lines of code and +391 -54 of tests;
 `body/step.rs` stands at 923 lines (over the guide's 800: not cut, no restructuring was ordered); the check after
-a one-line edit under 1 s; 89 tests (47 beside the code, 42 through the base host), run in 2 to 4 s by
+a one-line edit under 1 s; 90 tests (47 beside the code, 43 through the base host), run in 2 to 4 s by
 `tools/test_change.py` on the builders' machine under load. Files opened outside the crate: about 25, and about
 10 more in the second run (the rules, the core's news pages, the names page of `tasks`, one file of `pack-tasks`).
 
@@ -68,7 +68,7 @@ What changed in the rules:
   after a second merge of the base in this run): an erase of the repository takes the task, its entity and its
   facts (`a_persons_own_queue_drive_hands_a_real_overlap_off_as_one_task_of_the_real_pack_tasks`).
 - A removed public name goes back with a RED change too (old `contract_review.rs`, fix 4365); the survivors hold
-  while a move waits for a person and compare the live head (old `survivors.rs`); a review's count is bound; a
+  while a move waits for a person and compare the live head (old `survivors.rs`); a review's count is bound (proved through the base host by an answer of 65 votes where 64 were asked for); a
   filler's applied act with no answer at hand is could-not-run and waits for a recheck; two outputs under one name
   make an answer could-not-run, and a check that did not decide writes over no named output.
 - The Member's preset: `queue.enter`, `queue.withdraw`, `queue.status`, `queue.contract.output`. The pack's own

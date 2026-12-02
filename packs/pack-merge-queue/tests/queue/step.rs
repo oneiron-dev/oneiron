@@ -541,6 +541,25 @@ fn under_review_a_passed_change_lands_only_when_its_verdict_counts_as_many_accep
     assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: tree, moves: 2 });
 }
 
+/// A review's count is bound: a filler's answer that counts more votes than the request asked for is no verdict
+/// of a review. It is kept as "could not run": nothing lands and nothing goes back, though its count would have
+/// passed the critics' threshold. (Without the bound the answer stood as a pass with 65 accepting votes and the
+/// change landed under `review`.)
+#[test]
+fn a_fillers_answer_with_more_votes_than_the_request_asked_for_is_could_not_run_and_lands_nothing_under_review() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    done(vault.set(None, keys::REVIEW, Value::Text("review".into())), &keys::REVIEW);
+    let tree = commit_id(repository, base(), &[id("change one")]);
+    // The request asks for at most `queue.review.votes` votes (64, the default); this filler answers 65 of 65.
+    let _: () = owner(&mut vault, SET_ACCEPTS, &(tree, 65_u32));
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 8);
+    let seen = status(&mut vault, repository);
+    assert_eq!(seen.verdicts.iter().map(|row| (row.outcome, row.accepts)).collect::<Vec<_>>(), vec![(CheckOutcome::CouldNotRun, 0)], "the answer is not taken: could not run, and none of its count is kept");
+    assert_eq!((seen.batches[0].state, seen.proposals[0].state), (BatchState::Staged, ProposalState::Staged), "nothing lands and nothing goes back");
+    assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "the head did not move");
+}
+
 /// The read a filler of the port leans on: the named output a check of one tree left is kept for that tree and
 /// read back with its status and bytes by `queue.contract.output`. A reader in another place who holds the power
 /// is refused (the repository is not that place's); a name the queue does not hold reads `None`. The Member's
