@@ -12,6 +12,9 @@ The whole workspace checks again in 2.57 s after a one-line edit here (same mach
 Second core wave, after the reader rule of a plain kind and a body's moves entered the seam (`tools/crate_seconds.sh core-rows`,
 the builders' host at 5 jobs, beside other builders): check 0.25 s, tests 0.50 s, 1,958 lines of Rust.
 
+Fan-out, after the stored forms of a claim and of an edge entered the seam (`tools/crate_seconds.sh core-rows`, the builders'
+host at 5 jobs, beside other builders): check 0.51 s, tests 1.17 s, 2,243 lines of Rust; the workspace checks again in 7.66 s.
+
 Second core wave, after the personal line of a kind entered the seam (`KindDecl::personal_export_setting`, the mail pack's
 request R3; `tools/crate_seconds.sh core-rows`, the builders' host at 5 jobs, beside other builders): check 0.32 s, tests
 0.61 s, 2,028 lines of Rust. The whole workspace checks again in 4.35 s after a one-line edit here.
@@ -60,3 +63,6 @@ R02-5 | CROSS-NOTION | medium | `ActParts::signer` is an id, not a key: Secret n
 R02-6 | SILENT | medium | `Change::from_batch` turns `Batch::uses` into `Op::UseBlobFor` with no check of its own. The Gate's `check_batch` refuses a batch with uses until brief 22 checks that the bytes were staged by that act.
 R02-7 | DOCS-DIFFER | light | An archive's open form (JSON) now writes an id as a list of 33 numbers where it wrote a map of rule and bytes; the adapters read a binary and a list. All archive tests pass; a reader outside the engine would see the change.
 R02-8 | CONTRACT-GAP | light | `Op::UseBlob` and `Op::DropBlob` (a use that names no row) stay for the Gate's own bytes; a pack's bytes always name their row.
+- fo-m2-1 | CHOICE | medium | the stored forms of a claim and of an edge (`memory::ClaimBody`, `EdgeBody`, with `BeliefState`, `ApprovalState`, `TABLE_EDGE`, `claim_key`, `edge_key` and the new `claim_of_key`) moved here from `core-memory`, which names them as before: a pack's body decodes a claim or an edge row its view gives (needs SQ-N1 and SQ-N2 of saved-query). A test holds the body bytes and the keys `core-memory` wrote before the move. The forms write nothing: a claim is stated through `MemoryCalls::state_claim`.
+- fo-m2-2 | CHOICE | medium | `MemoryCalls::read_document(view, entity) -> Option<String>` has a body that answers `None`, so a holder of the trait outside Memory compiles unchanged; Memory's two doors and the Gate's door of an act answer it.
+- fo-m4-1 | CHOICE | medium | two more reads on `MemoryCalls`, each with a body that answers nothing (`None`, an empty list), so a holder of the trait outside Memory compiles unchanged: `sources_of(view, row) -> Option<SourcesOf>` (the direct sources of a row the act's view gives: `SourcesOf { shown: Vec<RowKey>, not_shown: usize }`, a source the view does not give is counted and never named) and `rows_written_from(view, source) -> Vec<RowKey>` (the rows of the calling pack's own kinds that name a shown source directly). The fan-out's needs AFFECT-N2 and AFFECT-N3. No signature that stood was changed.

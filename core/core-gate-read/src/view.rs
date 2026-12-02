@@ -37,7 +37,7 @@ use core_rows::scope::{Moment, Place, Window};
 use core_rows::scope::level;
 use core_scope::reader::{Proved, Sources, reader_scope};
 use core_scope::{ScopeValue, Sight};
-use core_rows::store::{Row, RowKey, View};
+use core_rows::store::{Batch, Draft, Expectation, ReaderRule, Row, RowKey, View, Want};
 use core_store::Snapshot;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -119,6 +119,65 @@ pub struct NarrowedView {
     /// The caller first, then each of the audience. Never empty.
     readers: Vec<Reader>,
     served: RefCell<BTreeMap<RowKey, ServedRow>>,
+    made: RefCell<MadeByMemory>,
+    /// The proved writer of the act this view was made for ([`NarrowedView::written_by`]).
+    writer: Option<core_rows::memory::Writer>,
+}
+
+/// What Memory's moves made for the body of one act, kept by the act's own view as its door answers
+/// (`memory_door::ActMemory`): every expectation of the batches the moves answered with, and, whole, the batch of
+/// every move that drafted a row into Memory's claim or edge table. The commit check holds a pack's batch to it:
+/// an expectation the body wrote by hand asks only about the pack's own rows, and a claim or an edge enters only
+/// as a move of Memory's made it, with everything that move answered beside it.
+/// A body can NOT add to it: only the door writes it, with what Memory itself answered.
+#[derive(Clone, Debug, Default)]
+pub struct MadeByMemory {
+    pub expects: Vec<Expectation>,
+    pub moves: Vec<Batch>,
+}
+
+impl MadeByMemory {
+    /// True when `draft` is a row a move of Memory's drafted in this act, byte for byte, and `batch` holds
+    /// everything that move answered beside it: each row it wants written (the lineage row, the index entries) and
+    /// each expectation. A move's draft taken out of its batch is no move of Memory's.
+    pub fn made_whole(&self, draft: &Draft, batch: &Batch) -> bool {
+        let drafted = |made: &Batch| made.wants.iter().any(|want| matches!(want, Want::Put(d) if d == draft));
+        self.moves.iter().any(|made| drafted(made) && made.wants.iter().all(|want| batch.wants.contains(want)) && made.expects.iter().all(|e| batch.expects.contains(e)))
+    }
+
+    /// The first step of `batch` at a key that a move it takes wrote, which is not that move's own step: a row
+    /// drafted by hand in place of the move's lineage row or index entry, a delete of one, or another move's
+    /// different row at the same key. The Store applies a change's steps in order and a later step stands, so a
+    /// batch that holds a move whole and adds to it at the move's keys would land something no move made. A move
+    /// is taken when the batch holds the claim or the edge it drafted. Two moves that write the SAME row at one
+    /// key are no fault: each step there is the other's too.
+    pub fn touched_beside<'b>(&self, batch: &'b Batch) -> Option<&'b Want> {
+        let key_of = |want: &Want| match want {
+            Want::Put(draft) => Some(draft.key.clone()),
+            Want::Delete(key) => Some(key.clone()),
+            Want::Owe { .. } => None,
+        };
+        let made: Vec<(RowKey, &Want)> = self.taken(batch).flat_map(|made| made.wants.iter()).filter_map(|want| key_of(want).map(|key| (key, want))).collect();
+        batch.wants.iter().find(|step| key_of(step).is_some_and(|key| made.iter().any(|(at, want)| *at == key && want != step)))
+    }
+
+    /// The moves `batch` takes: those whose claim or edge, as drafted, it holds.
+    fn taken<'a>(&'a self, batch: &'a Batch) -> impl Iterator<Item = &'a Batch> {
+        self.moves.iter().filter(move |made| made.wants.iter().any(|want| matches!(want, Want::Put(d) if Self::only_by_a_move(&d.key.table)) && batch.wants.contains(want)))
+    }
+
+    /// True when `step` is, as it stands, a step of a move `batch` takes. A side row of a claim or an edge (its
+    /// lineage row, an index entry that names it) enters only so: a move that reads such a row and writes none
+    /// there (`accept_claim`, `withdraw_claim`) leaves no key for [`Self::touched_beside`] to guard.
+    pub fn made_step(&self, step: &Want, batch: &Batch) -> bool {
+        self.taken(batch).any(|made| made.wants.contains(step))
+    }
+
+    /// True for a table whose rows enter only by a move of Memory's: a claim and an edge carry their approval,
+    /// their belief and their writer's class, which the move sets and a draft by hand would choose.
+    pub fn only_by_a_move(table: &Name) -> bool {
+        [core_rows::memory::TABLE_CLAIM, core_rows::memory::TABLE_EDGE].contains(table)
+    }
 }
 
 impl NarrowedView {
@@ -133,6 +192,35 @@ impl NarrowedView {
             body,
             readers,
             served: RefCell::new(BTreeMap::new()),
+            made: RefCell::default(),
+            writer: None,
+        }
+    }
+
+    /// The view with the PROVED writer of its act (persona's need W1): the act's door to Memory puts it into every
+    /// move's context in place of the writer a body wrote, and answers it as `MemoryCalls::writer`. The Gate makes
+    /// it from the act's proved actor (`judge::Judged::view`); no input of the act and no word of a body reaches it.
+    pub fn written_by(mut self, writer: core_rows::memory::Writer) -> NarrowedView {
+        self.writer = Some(writer);
+        self
+    }
+
+    /// The proved writer of this view's act, when the view was made for one.
+    pub(crate) fn writer(&self) -> Option<core_rows::memory::Writer> {
+        self.writer
+    }
+
+    /// What Memory's moves made for this act so far ([`MadeByMemory`]).
+    pub fn made_by_memory(&self) -> MadeByMemory {
+        self.made.borrow().clone()
+    }
+
+    /// Keeps what one move of Memory's answered with. Only the act's door to Memory calls it.
+    pub(crate) fn keep_made(&self, batch: &Batch) {
+        let mut made = self.made.borrow_mut();
+        made.expects.extend(batch.expects.iter().cloned());
+        if batch.wants.iter().any(|want| matches!(want, Want::Put(draft) if MadeByMemory::only_by_a_move(&draft.key.table))) {
+            made.moves.push(batch.clone());
         }
     }
 
@@ -218,11 +306,20 @@ impl NarrowedView {
             BodyOf::Pack(pack) => {
                 if key.table.is_under(&MEMORY) {
                     !self.readers.is_empty() && self.readers.iter().all(|r| self.memory_admits(r, key, row))
-                } else {
+                } else if self.tables.kinds.owner_of(&row.kind) == Some(pack) {
                     // A row of the pack's own plain table. A kind that declares who reads its rows (need G95) is
                     // given only where EVERY reader may read the row by that rule, as Memory judges it; a kind
                     // that declares no rule is given to its pack's body unnarrowed, as before the rule.
-                    self.tables.kinds.owner_of(&row.kind) == Some(pack) && key.table.is_under(pack) && self.tables.kinds.get(&row.kind).is_some_and(|kind| kind.readers.is_undeclared() || self.plain_row_admits(kind, key, row))
+                    key.table.is_under(pack) && self.tables.kinds.get(&row.kind).is_some_and(|kind| kind.readers.is_undeclared() || self.plain_row_admits(kind, key, row))
+                } else {
+                    // A row of ANOTHER pack's plain table (the packs' need C-2): given only of a kind this pack
+                    // lists in `hears`, whose own pack declared "anyone in the place" as its readers, in a table of
+                    // that pack's, and where EVERY reader of this act may read the row by that rule: for the entry
+                    // that hears, the pack's own Grant must reach the row's place. A kind with any other rule, or
+                    // with none, is another pack's alone.
+                    let heard = self.tables.hears.get(pack).is_some_and(|kinds| kinds.contains(&row.kind));
+                    let in_its_packs_table = self.tables.kinds.owner_of(&row.kind).is_some_and(|owner| key.table.is_under(owner));
+                    heard && in_its_packs_table && self.tables.kinds.get(&row.kind).is_some_and(|kind| kind.readers == ReaderRule::AnyoneInThePlace && self.plain_row_admits(kind, key, row))
                 }
             }
         }
@@ -231,8 +328,12 @@ impl NarrowedView {
     /// Memory's rule for a row of a plain table whose kind declares its readers (`core_memory::plain_row_shown_to`),
     /// called with each reader's own value, never one met into one.
     fn plain_row_admits(&self, kind: &core_rows::store::KindDecl, key: &RowKey, row: &Row) -> bool {
-        let values: Vec<ScopeValue> = self.readers.iter().map(|reader| reader.value_over(&self.worlds_of_row(reader, key, row))).collect();
-        core_memory::plain_row_shown_to(&self.base, kind, key, row, &values)
+        core_memory::plain_row_shown_to(&self.base, kind, key, row, &self.values_for_row(key, row))
+    }
+
+    /// Each reader's own scope value for the row at `key`, the caller first: what Memory's rules for one row take.
+    pub(crate) fn values_for_row(&self, key: &RowKey, row: &Row) -> Vec<ScopeValue> {
+        self.readers.iter().map(|reader| reader.value_over(&self.worlds_of_row(reader, key, row))).collect()
     }
 
     /// Memory's read rule for one reader, called, not rewritten. Side rows (a row's lineage, its
@@ -250,12 +351,13 @@ impl NarrowedView {
         let t = &key.table;
         if CONTENT.contains(t) {
             let scope = reader.value_over(&self.worlds_of_row(reader, key, row));
-            return core_memory::read_row(&self.base, &scope, key).is_some();
+            // Each reader is judged alone, with that reader's own value: so the writer of a sealed row opens it.
+            return core_memory::read_row_by_one_reader(&self.base, &scope, key).is_some();
         }
         if *t == core_memory::shapes::TABLE_DOCUMENT {
             let Some(entity) = core_memory::keys::entity_of_document_key(key) else { return false };
             let scope = reader.value_over(&self.worlds_of_document(reader, entity));
-            return core_memory::read_document(&self.base, &scope, entity).is_some();
+            return core_memory::read_document_by_one_reader(&self.base, &scope, entity).is_some();
         }
         if *t == core_memory::shapes::TABLE_LINEAGE || *t == core_memory::shapes::TABLE_MARK || *t == core_memory::shapes::TABLE_ARCHIVED {
             let Some(about) = core_memory::keys::row_of_side_key(key) else { return false };

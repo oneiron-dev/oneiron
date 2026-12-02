@@ -20,7 +20,7 @@ use crate::{EntityBody, EntityId, TABLE_ENTITY};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Register};
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{Batch, Indexed, KindDecl, RowKey, View};
+use core_rows::store::{Batch, Indexed, KindDecl, Row, RowKey, View};
 use std::collections::BTreeSet;
 
 /// True when a kind declares anything indexed.
@@ -50,6 +50,56 @@ fn indexed_before(view: &dyn View, key: &RowKey) -> Option<Indexed> {
 pub(crate) fn reindex_in_place(view: &dyn View, ix: &mut Upkeep<'_>, doc: &IndexDoc) {
     if let Some(indexed) = indexed_before(view, &doc.row) {
         ix.index(doc, &indexed);
+    }
+}
+
+/// The vault as it reads once a batch has taken some rows out: the view without them.
+struct Without<'a> {
+    view: &'a dyn View,
+    gone: &'a BTreeSet<RowKey>,
+}
+
+impl View for Without<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        if self.gone.contains(key) { None } else { self.view.get(key) }
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.view.scan(table, prefix).into_iter().filter(|(key, _)| !self.gone.contains(&RowKey::new(table.clone(), key.clone()))).collect()
+    }
+    fn seq(&self) -> u64 {
+        self.view.seq()
+    }
+}
+
+/// Builds again, under the batch's upkeep, the index entry of every entity that LOSES an edit of its document and
+/// stays (`gone`: the rows the batch takes out or empties; a delete, an erase, or either as it arrives). An edit has
+/// no entry of its own: its words are in its entity's entry (the postings, and the whole text beside the vector),
+/// so without this the words of an erased edit would be found, and kept, until the entity is written again (ME-8).
+/// The entry is made from the document as it reads without those edits, with the parts of the index it had. An
+/// entity with NO entry (it went when an edit was sealed) is owed one once no edit that stays is sealed, so that
+/// a sealed edit that goes does not leave its entity out of the index for good. An entity that is itself going is
+/// left alone, and so is an edit that no longer reads (a second commit of the same erase, a mark heard twice:
+/// nothing changes).
+pub(crate) fn reindex_entities_losing_edits(view: &dyn View, ix: &mut Upkeep<'_>, gone: &[RowKey]) {
+    let gone: BTreeSet<RowKey> = gone.iter().cloned().collect();
+    let reads = |key: &&RowKey| key.table == TABLE_DOCUMENT && view.get(key).is_some_and(|row| row.body::<DocumentEdit>().is_some());
+    let entities: BTreeSet<EntityId> = gone.iter().filter(reads).filter_map(crate::keys::entity_of_document_key).filter(|entity| !gone.contains(&entity_key(*entity))).collect();
+    let left = Without { view, gone: &gone };
+    for id in entities {
+        let entity = entity_key(id);
+        // No entry: an edit of the document was sealed, which took the entry out, or the kind indexes nothing. The
+        // kind is not at hand here, so the entry is owed, and the tick builds it as the kind declares. While
+        // another edit that stays is sealed, the entity stays out as that seal left it: nothing is owed.
+        let Some(indexed) = indexed_before(view, &entity) else {
+            if !document_edits(&left, id).iter().any(|(edit, _, _)| lineage_carried(view, edit).sealed.is_some()) {
+                ix.owe(&entity);
+            }
+            continue;
+        };
+        match stored_doc(&left, &entity) {
+            Some((_, doc)) => ix.index(&doc, &indexed),
+            None => ix.remove(&entity),
+        };
     }
 }
 

@@ -17,6 +17,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Sync, Value};
+use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, Filter, claim_key};
 use core_pack_api::rows::memory::{EntityId, KIND_ARCHIVE_MARK, KIND_LINEAGE, NewClaim, NewEntity, NewRecord, RecordBody, RecordId, Source, Stake, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass, record_key};
 use core_pack_api::rows::scope::{Window, level};
 use core_pack_api::rows::store::{Batch, DocumentForm, Draft, KindDecl, ReaderRule, Row, RowKey, Shape, Stamp, View};
@@ -40,6 +41,8 @@ pub mod kinds {
     pub const TOPIC: Name = Name::new("library.topic");
     /// A fact about a topic: a Claim.
     pub const FACT: Name = Name::new("library.fact");
+    /// A leaflet: an Entity with a text document that is found by its words (the plain search indexes it).
+    pub const LEAFLET: Name = Name::new("library.leaflet");
 }
 
 pub mod verbs {
@@ -50,11 +53,50 @@ pub mod verbs {
     pub const PUT_SHELF: Name = Name::new("library.shelf.put");
     pub const PUT_TOPIC: Name = Name::new("library.topic.put");
     pub const STATE_FACT: Name = Name::new("library.fact.state");
+    /// A card made from a topic (an Entity), kept under the topic's id: a derived row over a row that is put again.
+    pub const CARD_OF_TOPIC: Name = Name::new("library.card.of_topic");
+    /// The read of a topic's whole text.
+    pub const READ_TOPIC: Name = Name::new("library.topic.read");
+    /// The read of a fact, decoded from the Claim's stored form: its predicate, its value, whether it is believed.
+    pub const READ_FACT: Name = Name::new("library.fact.read");
+    /// A fact brought in by an import: a Claim that waits for a person's approval.
+    pub const IMPORT_FACT: Name = Name::new("library.fact.import");
+    /// A person accepts a fact that waits for approval.
+    pub const ACCEPT_FACT: Name = Name::new("library.fact.accept");
+    /// A fact is withdrawn by its key.
+    pub const WITHDRAW_FACT: Name = Name::new("library.fact.withdraw");
+    /// The read of every fact about one topic that the caller is shown: its value and whether it is believed.
+    pub const FACTS_ABOUT: Name = Name::new("library.fact.about");
+    /// The read of how a card's sources stand to the caller: shown, withheld, gone.
+    pub const CARD_SOURCES: Name = Name::new("library.card.sources");
+    /// The read of the rows a card names as its sources: the key of each one the caller's act is given, and how
+    /// many it is not given (`MemoryCalls::sources_of`).
+    pub const CARD_SOURCES_OF: Name = Name::new("library.card.sources_of");
+    /// The read of the pack's own rows that were written from one page (`MemoryCalls::rows_written_from`).
+    pub const CARDS_FROM: Name = Name::new("library.card.from");
+    /// Who writes in this act, as the Gate proved it: the answer of `MemoryCalls::writer`.
+    pub const WHO_WRITES: Name = Name::new("library.who_writes");
     /// For the doors only: a draft of a card the body made by hand, with no move of Memory's.
     pub const BARE_CARD: Name = Name::new("library.card.bare");
     pub const DROP_SHELF: Name = Name::new("library.shelf.drop");
     /// For the doors only: puts a crate, a row of another kind, over a shelf's key.
     pub const CRATE_OVER_SHELF: Name = Name::new("library.shelf.crate_over");
+    /// For the doors only: a topic put from no source at all (`written_from` empty), by its name and its text.
+    pub const PUT_TOPIC_FROM_NOTHING: Name = Name::new("library.topic.put_from_nothing");
+    /// For the doors only: a fact DRAFTED BY HAND, approved and believed as the body wrote it, with no move of Memory's.
+    pub const DRAFT_FACT: Name = Name::new("library.fact.draft");
+    /// For the doors only: a fact stated through Memory's move, whose draft the body then changes by hand.
+    pub const STATE_FACT_CHANGED: Name = Name::new("library.fact.state_changed");
+    /// For the doors only: a fact stated through Memory's move, of whose batch the body keeps the claim's draft
+    /// alone (no lineage row, no index entry, no expectation of the move's).
+    pub const STATE_FACT_ALONE: Name = Name::new("library.fact.state_alone");
+    /// The fault of a body that takes a move's whole batch and adds a step of its own at a key the move wrote.
+    pub const STATE_FACT_TOUCHED: Name = Name::new("library.fact.state_touched");
+    /// The fault of a body that takes a person's accept or a withdrawal whole and adds a lineage row of its own
+    /// making at the claim's lineage key, where those moves read the lineage and write none.
+    pub const SETTLE_FACT_WITH_LINEAGE: Name = Name::new("library.fact.settle_with_lineage");
+    /// A shelf put whose receipt ends in a word: the pack's declared receipt word, or (for the doors) another.
+    pub const PUT_SHELF_SAYING: Name = Name::new("library.shelf.put_saying");
     /// The read of the Setting at one shelf.
     pub const LOAN_DAYS: Name = Name::new("library.shelf.loan_days_of");
     /// The read of ONE PERSON'S own value of the Setting at one shelf: the person is named in the input.
@@ -66,6 +108,8 @@ pub const KEY_LOAN_DAYS: Name = Name::new("library.shelf.loan_days");
 pub const LOAN_DAYS_DEFAULT: i64 = 14;
 
 const UNREADABLE: Name = Name::new("library.unreadable");
+/// The receipt word of a shelf that was put: declared in `words.receipt_words`.
+pub const SHELVED: Name = Name::new("library.shelved");
 const EFFECT_ROWS: Name = Name::new("library.rows");
 const FORM: Name = Name::new("library.form.any");
 
@@ -123,7 +167,9 @@ pub fn declared_kinds() -> Vec<KindDecl> {
     let topic = KindDecl::new(kinds::TOPIC, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     let fact = KindDecl::new(kinds::FACT, TABLE_CLAIM, Shape::Claim);
     let crate_ = KindDecl::new(kinds::CRATE, kinds::SHELF, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
-    vec![page, card, shelf, crate_, topic, fact]
+    let mut leaflet = KindDecl::new(kinds::LEAFLET, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
+    leaflet.indexed.words = true;
+    vec![page, card, shelf, crate_, topic, fact, leaflet]
 }
 
 pub fn declaration() -> Declaration {
@@ -132,13 +178,14 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
-    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF];
-    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON];
+    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT, verbs::SETTLE_FACT_WITH_LINEAGE];
+    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES, verbs::CARD_SOURCES_OF, verbs::CARDS_FROM];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
     // value at a pack's row is kept on the machine it was set on (so is this key's value at the vault).
     d.keys = vec![KeyDecl::new(KEY_LOAN_DAYS, Value::Int(LOAN_DAYS_DEFAULT), Value::Int(0), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Row, PlaceKind::PersonAtRow]).rows_of(&[kinds::SHELF]).sync(Sync::Install)];
     d.words.error_words = vec![UNREADABLE];
+    d.words.receipt_words = vec![SHELVED];
     d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: writes.into_iter().chain(reads).collect() }];
     d
 }
@@ -234,6 +281,12 @@ impl CompiledBody for LibraryBody {
             // A plain row of a kind with no reader rule and no source: a draft of the body's own is enough.
             let shelf: BareArgs = args(input)?;
             done(&(), Batch::new().put(Draft::of(RowKey::new(kinds::SHELF, shelf.key), kinds::SHELF, cx.place, &Card { note: shelf.note })))
+        } else if name == &verbs::PUT_SHELF_SAYING {
+            // A done act names the declared word its receipt ends in. The word is the caller's here, for the doors.
+            let (shelf, word): (BareArgs, String) = args(input)?;
+            let word = Name::parse(&word).map_err(|_| Refusal::new(UNREADABLE, "the word is no name"))?;
+            let batch = Batch::new().put(Draft::of(RowKey::new(kinds::SHELF, shelf.key), kinds::SHELF, cx.place, &Card { note: shelf.note }));
+            done(&(), batch).map(|answer| answer.ending_in(word))
         } else if name == &verbs::PUT_TOPIC {
             // An Entity with a document: the whole text after this write, and the rows its words came from.
             let topic: TopicArgs = args(input)?;
@@ -248,6 +301,114 @@ impl CompiledBody for LibraryBody {
             let new = NewClaim { subject: EntityId(fact.topic), predicate: Name::new("library.says"), value: fact.value, holds: Window::ALWAYS, place: cx.place, source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE, written_from: vec![record_key(RecordId(fact.page))], origin: cx.act.to_stored().to_vec() };
             let (claim, batch) = memory.state_claim(view, self.kind(&kinds::FACT), &writer(cx), new)?;
             done(&claim.0, batch)
+        } else if name == &verbs::PUT_TOPIC_FROM_NOTHING {
+            // An Entity with a document and no source: put again, Memory's move expects the entity's lineage row itself.
+            let (name, text): (String, String) = args(input)?;
+            let new = NewEntity { origin: format!("topic/{name}").into_bytes(), place: cx.place, label: name, fields: Default::default(), level: level::PRIVATE, document: Some(text), source: Source::UserStated, written_from: Vec::new() };
+            let (EntityId(id), batch) = memory.put_entity(view, self.kind(&kinds::TOPIC), &writer(cx), new)?;
+            done(&id, batch)
+        } else if name == &verbs::DRAFT_FACT || name == &verbs::STATE_FACT_CHANGED || name == &verbs::STATE_FACT_ALONE {
+            // The fault of a body that writes a Claim itself: by a draft of its own, by changing the draft a move
+            // made, or by keeping the move's draft and dropping what the move answered beside it.
+            use core_pack_api::rows::store::Want;
+            let (topic, value): (Id, String) = args(input)?;
+            let new = NewClaim { subject: EntityId(topic), predicate: Name::new("library.says"), value: "what the move was told".into(), holds: Window::ALWAYS, place: cx.place, source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
+            let (claim, mut batch) = memory.state_claim(view, self.kind(&kinds::FACT), &writer(cx), new)?;
+            let key = claim_key(EntityId(topic), claim);
+            let made = batch.wants.iter().find_map(|want| match want {
+                Want::Put(draft) if draft.key == key => Some(draft.clone()),
+                _ => None,
+            }).expect("the move drafted the claim");
+            if name == &verbs::STATE_FACT_ALONE {
+                return done(&claim.0, Batch::new().put(made));
+            }
+            let mut body: ClaimBody = postcard::from_bytes(&made.body).expect("the claim's stored form");
+            body.value = value;
+            let by_hand = Draft::of(key.clone(), kinds::FACT, cx.place, &body);
+            if name == &verbs::DRAFT_FACT {
+                return done(&claim.0, Batch::new().put(by_hand));
+            }
+            for want in &mut batch.wants {
+                if matches!(want, Want::Put(draft) if draft.key == key) {
+                    *want = Want::Put(by_hand.clone());
+                }
+            }
+            done(&claim.0, batch)
+        } else if name == &verbs::STATE_FACT_TOUCHED {
+            // The fault of a body that answers with the move's WHOLE batch and, after it, a step of its own at a key
+            // the move wrote beside the claim: a delete of that row, or a row of the body's own making in its place
+            // (the Store applies a change's steps in order, so the later step would stand).
+            use core_pack_api::rows::store::Want;
+            let (topic, page, which, replace): (Id, Id, usize, bool) = args(input)?;
+            let new = NewClaim { subject: EntityId(topic), predicate: Name::new("library.says"), value: "what the move was told".into(), holds: Window::ALWAYS, place: cx.place, source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE, written_from: vec![record_key(RecordId(page))], origin: cx.act.to_stored().to_vec() };
+            let (claim, batch) = memory.state_claim(view, self.kind(&kinds::FACT), &writer(cx), new)?;
+            let key = claim_key(EntityId(topic), claim);
+            let beside = batch.wants.iter().filter_map(|want| match want {
+                Want::Put(draft) if draft.key != key => Some(draft.clone()),
+                _ => None,
+            }).nth(which).ok_or_else(|| Refusal::new(UNREADABLE, "the move wrote no such row beside its claim"))?;
+            let touched = if replace { batch.put(Draft { body: b"a row of the body's own making".to_vec(), ..beside }) } else { batch.delete(beside.key) };
+            done(&claim.0, touched)
+        } else if name == &verbs::IMPORT_FACT {
+            // A Claim that waits for approval at birth: what an import brings is held for a person's look.
+            let fact: FactArgs = args(input)?;
+            let new = NewClaim { subject: EntityId(fact.topic), predicate: Name::new("library.says"), value: fact.value, holds: Window::ALWAYS, place: cx.place, source: Source::Imported, stake: Stake::Ordinary, level: level::PRIVATE, written_from: vec![record_key(RecordId(fact.page))], origin: cx.act.to_stored().to_vec() };
+            let (claim, batch) = memory.state_claim(view, self.kind(&kinds::FACT), &writer(cx), new)?;
+            done(&claim.0, batch)
+        } else if name == &verbs::ACCEPT_FACT {
+            // A person accepts a proposed Claim of my kind: one call, judged over what this act is shown.
+            let (topic, fact): (Id, Id) = args(input)?;
+            done(&(), memory.accept_claim(view, self.kind(&kinds::FACT), &writer(cx), EntityId(topic), ClaimId(fact))?)
+        } else if name == &verbs::SETTLE_FACT_WITH_LINEAGE {
+            // The fault of a body that takes the move's WHOLE batch and drafts, at the claim's lineage key (handed in
+            // as bytes), a lineage that names no source: the claim would then read as ground truth.
+            let (topic, fact, withdraw, lineage_key): (Id, Id, bool, Vec<u8>) = args(input)?;
+            let settled = match withdraw {
+                true => memory.withdraw_claim(view, &writer(cx), &claim_key(EntityId(topic), ClaimId(fact)))?,
+                false => memory.accept_claim(view, self.kind(&kinds::FACT), &writer(cx), EntityId(topic), ClaimId(fact))?,
+            };
+            let no_source = (Vec::<RowKey>::new(), Vec::<(RowKey, u8)>::new(), None::<u8>);
+            done(&(), settled.put(Draft::of(RowKey::new(Name::new("memory.lineage"), lineage_key), KIND_LINEAGE, cx.place, &no_source)))
+        } else if name == &verbs::WITHDRAW_FACT {
+            // A Claim is withdrawn by its key: it is closed and stays as history.
+            let (topic, fact): (Id, Id) = args(input)?;
+            done(&(), memory.withdraw_claim(view, &writer(cx), &claim_key(EntityId(topic), ClaimId(fact)))?)
+        } else if name == &verbs::FACTS_ABOUT {
+            // The claims of my kind about one subject, as this act's view shows them: one read by kind, kept by subject.
+            let topic: Id = args(input)?;
+            let of_my_kind = Filter { kinds: vec![kinds::FACT], ..Filter::default() };
+            let facts = memory.read_rows(view, &TABLE_CLAIM, &of_my_kind, 0).into_iter().filter_map(|seen| seen.row.read::<ClaimBody>());
+            let about: Vec<(String, bool)> = facts.filter(|claim| claim.subject == EntityId(topic)).map(|claim| (claim.value.clone(), claim.believed_at(cx.at))).collect();
+            done(&about, Batch::new())
+        } else if name == &verbs::WHO_WRITES {
+            // The proved writer of this act: what a body puts into a `WriteContext` in place of a class of its choosing.
+            done(&memory.writer(), Batch::new())
+        } else if name == &verbs::CARD_SOURCES {
+            // How the sources of my own row stand to this caller: three counts, so "out of reach" is not "no more".
+            let of: Id = args(input)?;
+            done(&memory.sources_seen(view, &card_key(of)).map(|seen| (seen.shown, seen.withheld, seen.gone)), Batch::new())
+        } else if name == &verbs::CARD_SOURCES_OF {
+            // Which rows my card was written from, as far as this act is given them: keys, and a count of the rest.
+            let of: Id = args(input)?;
+            done(&memory.sources_of(view, &card_key(of)).map(|sources| (sources.shown, sources.not_shown as u64)), Batch::new())
+        } else if name == &verbs::CARDS_FROM {
+            // The other way round: the rows of this pack's own kinds that were written from one page.
+            let page: Id = args(input)?;
+            done(&memory.rows_written_from(view, &record_key(RecordId(page))), Batch::new())
+        } else if name == &verbs::CARD_OF_TOPIC {
+            // A plain row whose source is an Entity: written again whenever the topic was put again.
+            let (topic, note): (Id, String) = args(input)?;
+            let draft = Draft::of(card_key(topic), kinds::CARD, cx.place, &Card { note });
+            done(&(), memory.put_table_row(view, self.kind(&kinds::CARD), &writer(cx), draft, &[RowKey::by_id(TABLE_ENTITY, topic)])?)
+        } else if name == &verbs::READ_TOPIC {
+            // The whole text of an Entity's document, as this act's view shows it: one call.
+            let topic: Id = args(input)?;
+            done(&memory.read_document(view, EntityId(topic)), Batch::new())
+        } else if name == &verbs::READ_FACT {
+            // A Claim read back from a pack's seat: the row by its key, its body by the stored form of the contract.
+            let (topic, fact): (Id, Id) = args(input)?;
+            let claim = memory.read_row(view, &claim_key(EntityId(topic), ClaimId(fact))).and_then(|row| row.read::<ClaimBody>());
+            done(&claim.map(|claim| (claim.predicate.as_str().to_string(), claim.value, claim.belief == BeliefState::Believed)), Batch::new())
         } else if name == &verbs::DROP_SHELF {
             // A delete of the body's own making: the row is read first, since the commit takes a bare delete of a
             // row of a kind with a reader rule only where this act's view gave the row.
