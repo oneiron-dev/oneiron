@@ -743,22 +743,14 @@ fn a_real_overlap_is_handed_off_once_as_one_task_of_the_pack_tasks_and_the_chang
 
     // One request and one answer, byte for byte against the real pack's forms.
     let real = tasks::CreateArgs {
-        line: asked.line.clone(),
-        role: pack_tasks::tree::Role::Task,
         brief: tasks::Brief { objective: asked.brief.objective.clone(), intent: asked.brief.intent.clone(), limits: asked.brief.limits.clone(), read_first: asked.brief.read_first.clone(), done_means: asked.brief.done_means.clone(), ask_when: Vec::new() },
-        parent: None,
-        waits_on: Vec::new(),
-        due: None,
-        type_ref: None,
         assignee: asked.assignee,
-        open_to_take: None,
-        watch: false,
-        origin: None,
         written_from: vec![core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, repository)],
+        ..tasks::CreateArgs::line(&asked.line)
     };
     assert_eq!(postcard::to_allocvec(&asked).expect("plain data"), postcard::to_allocvec(&real).expect("plain data"));
-    let answered = postcard::to_allocvec(&tasks::Created { task, state: pack_tasks::state::TaskState::Assigned }).expect("plain data");
-    assert_eq!(postcard::from_bytes::<overlap::Created>(&answered).expect("the queue reads the real answer"), overlap::Created { task, state: overlap::TaskState::Assigned });
+    let answered = postcard::to_allocvec(&tasks::Created { task, state: pack_tasks::state::TaskState::Assigned, already_stood: false }).expect("plain data");
+    assert_eq!(postcard::from_bytes::<overlap::Created>(&answered).expect("the queue reads the real answer"), overlap::Created { task, state: overlap::TaskState::Assigned, already_stood: false });
 
     // Handed off once: more steps make no second task and change nothing of the two.
     run(&mut vault, 6);

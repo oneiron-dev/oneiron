@@ -62,6 +62,7 @@ pub fn task_for(repository: Id, overlapping: &[ProposalRow]) -> CreateArgs {
         origin: None,
         // The task is made FROM the repository's row: an erase of the repository takes the task with it.
         written_from: vec![RowKey::by_id(TABLE_ENTITY, repository)],
+        caller_key: None,
     }
 }
 
@@ -105,8 +106,12 @@ pub struct CreateArgs {
     pub open_to_take: Option<bool>,
     pub watch: bool,
     pub origin: Option<Id>,
-    /// The rows of Memory the task is made from: it goes with the erase of any of them.
+    /// The rows of Memory the task is made from: it goes with the erase of any of them. Always written, so that the
+    /// field after it reads in its own place.
     pub written_from: Vec<RowKey>,
+    /// A caller's key (the tasks pack's form ends with it; left out when none). The queue sends none yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_key: Option<Vec<u8>>,
 }
 
 /// The state a task reads as.
@@ -131,4 +136,7 @@ pub enum TaskState {
 pub struct Created {
     pub task: Id,
     pub state: TaskState,
+    /// True when a create by a caller's key found its task standing (the end of the tasks pack's answer).
+    #[serde(default)]
+    pub already_stood: bool,
 }
