@@ -65,6 +65,8 @@ pub struct CohortRow {
     pub cut_at: Moment,
     /// The proved actor of the act that cut it: a cohort never serves a candidate its cutter wrote.
     pub cut_by: Id,
+    /// The near-copy audit the cut committed with: counts and the method, no text and no shingle.
+    pub audit: crate::forms::CutAudit,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +74,17 @@ pub struct CaseRow {
     pub source: RowKey,
     pub family: Id,
     pub label: Option<VersionHash>,
+}
+
+/// One pair the near-copy audit of a cut flagged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlagRow {
+    pub member: RowKey,
+    pub other: RowKey,
+    /// The cohort the other case is of: a pair is listed only while that cohort's cases are shown too.
+    pub other_cohort: Id,
+    pub intersection: u64,
+    pub union: u64,
 }
 
 /// The one purpose of a family of sources for one thing.
@@ -224,6 +237,12 @@ pub fn cohort_key(cohort: Id) -> RowKey {
 
 pub fn case_key(cohort: Id, source: &RowKey) -> RowKey {
     under(kinds::CASE, cohort, &[CASES, &row_named(source).to_stored()])
+}
+
+pub const FLAGS: &[u8] = b"/flag/";
+
+pub fn flag_key(cohort: Id, member: &RowKey, other: &RowKey) -> RowKey {
+    under(kinds::FLAG, cohort, &[FLAGS, &row_named(member).to_stored(), &row_named(other).to_stored()])
 }
 
 pub fn exposure_key(cohort: Id, campaign: Id, candidate: &VersionHash) -> RowKey {

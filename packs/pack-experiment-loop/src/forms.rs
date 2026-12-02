@@ -486,6 +486,29 @@ pub struct CaseShown {
     pub labelled: bool,
 }
 
+/// What the near-copy audit of a cut found: counts, never text. A flag is for review; it changes no membership.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CutAudit {
+    /// The pairs scored: each case of the cut with text against each case of another purpose with text.
+    pub comparisons: u64,
+    /// The pairs at or above the threshold.
+    pub flagged: u32,
+    /// The cases whose text could not be read: the audit is incomplete by so many, never clean by them.
+    pub gaps: u32,
+    pub shingle_size: u32,
+    pub threshold_per_mille: u32,
+}
+
+/// One flagged pair: a case of the cut and a case of another purpose, by their sources, and the counts of the
+/// score (shingles in both, shingles in either).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NearCopy {
+    pub member: RowKey,
+    pub other: RowKey,
+    pub intersection: u64,
+    pub union: u64,
+}
+
 /// The output of `experiment.cases.get`. The cases of a SEALED cohort are shown to nobody: `cases` is empty then.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CohortShown {
@@ -493,6 +516,11 @@ pub struct CohortShown {
     pub thing: RowKey,
     pub cut_at: Moment,
     pub cases: Vec<CaseShown>,
+    /// The near-copy audit the cut committed with.
+    pub audit: CutAudit,
+    /// The flagged pairs this reader is shown: a reader of both sources, and only while the cases of both cohorts
+    /// are shown. A pair with a sealed case is listed to nobody; `audit.flagged` says how many wait for a review.
+    pub flags: Vec<NearCopy>,
 }
 
 // ---------------------------------------------------------------------------------------------

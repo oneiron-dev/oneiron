@@ -153,7 +153,7 @@ TradeoffChoice}` (the ladder, with no band and no judgment) and `parent_selectio
 of the list above waits for its verb: the archive, the judge's swap, the sufficiency card, the paired estimate, the
 online axis, the speech scorer, the blind pairs, the writer's brief, the lineage walks, the parent-selection estimator.
 
-## Pure rows still to port (no verb and no row needed): their signatures
+## Pure rows that were still to port when the first build began (ported since by a second run: `case_cut_audit`, `audit_rate`, `campaign_taste`; the cut calls `case_cut_audit::near_copies`)
 
 - `case_cut_audit` | old `skill_optimize/eval_set/cut_audit.rs` 38-43 (the method's pin: `token-5gram-jaccard`,
   revision 1, normaliser `nfkc-casefold-whitespace`, shingle size 5, threshold 0.8), 565-621 and its private

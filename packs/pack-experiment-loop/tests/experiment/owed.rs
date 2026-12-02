@@ -357,3 +357,36 @@ fn a_candidate_heard_ready_is_served_at_the_next_tick_without_waiting_for_the_jo
     bed.vault.tick_after(1_000);
     assert_eq!(bed.verdicts(made.candidate).iter().map(|verdict| (verdict.cohort, verdict.word)).collect::<Vec<_>>(), vec![(made.held_out, VerdictWord::Better)]);
 }
+
+/// The near-copy audit every cut commits with: it flags a pair for review, changes no membership, keeps counts and
+/// refs and no text, lists a pair with a sealed case to nobody, and a flag goes with either source.
+#[test]
+fn a_cut_commits_with_its_near_copy_audit_which_flags_pairs_for_review_changes_no_membership_and_lists_no_pair_with_a_sealed_case() {
+    let mut bed = bed();
+    let family = |tag: &[u8]| Id::of(core_pack_api::base::fingerprint::Purpose::new("experiment.audit_test"), &[tag]);
+    let case = |source: &RowKey, tag: &[u8]| CaseDraft { source: source.clone(), family: family(tag), label: None };
+    let cut = |bed: &mut Bed, purpose, cases: Vec<CaseDraft>| -> CohortState { bed.vault.owner(verbs::CASES_AUTHOR, &AuthorArgs { thing: bed.thing.clone(), purpose, cases }, home()) };
+    const SHOWN: &str = "summarise the meeting notes of the roadmap review for the whole team today";
+    let shown = note(&mut bed.vault, SHOWN, home());
+    let unrelated = note(&mut bed.vault, "translate this short poem about the sea into plain modern english", home());
+    let nearly = note(&mut bed.vault, "summarise the meeting notes of the roadmap review for the whole team now", home());
+    let other = note(&mut bed.vault, "write a polite reply that declines the invitation to the dinner", home());
+    let development = cut(&mut bed, CasePurpose::Development, vec![case(&shown, b"a"), case(&unrelated, b"b")]);
+    let held_out = cut(&mut bed, CasePurpose::HeldOut, vec![case(&nearly, b"c"), case(&other, b"d")]);
+    // Each of the two near texts has nine shingles of five tokens and eight are shared: 8 of 10, at the threshold.
+    assert_eq!(held_out.cases, 2, "a flag changes no membership");
+    let sealed = bed.cohort_shown(held_out.cohort);
+    assert_eq!(sealed.audit, CutAudit { comparisons: 4, flagged: 1, gaps: 0, shingle_size: 5, threshold_per_mille: 800 });
+    assert!(sealed.flags.is_empty() && sealed.cases.is_empty(), "of a held-out cohort the counts are shown, no pair and no case");
+    assert_eq!(bed.cohort_shown(development.cohort).audit.comparisons, 0, "the first cut had no case of another purpose to meet");
+    // A later development cut meets the held-out case: flagged and counted, and the pair is listed to nobody.
+    let again = note(&mut bed.vault, SHOWN, home());
+    let later = cut(&mut bed, CasePurpose::Development, vec![case(&again, b"a")]);
+    let listed = bed.cohort_shown(later.cohort);
+    assert_eq!((listed.audit.flagged, listed.flags.len(), listed.cases.len()), (1, 0, 1), "a pair with a sealed case is listed to nobody");
+    // No row of the pack's holds a word of a case; a flag goes with the erase of either source.
+    assert_eq!((tables_of_the_pack_holding(&mut bed.vault, b"roadmap review"), bed.rows_in(&kinds::FLAG)), (Vec::<String>::new(), 2));
+    switch_the_loop(&mut bed.vault, false);
+    bed.vault.erase(&nearly, home());
+    assert_eq!((bed.rows_in(&kinds::FLAG), tables_of_the_pack_holding(&mut bed.vault, &nearly.key)), (0, Vec::<String>::new()), "both flags named the erased source and went with it");
+}

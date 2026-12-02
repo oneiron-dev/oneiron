@@ -54,6 +54,9 @@ pub mod kinds {
     pub const CASES: Name = Name::new("experiment.cases");
     /// One case of a cohort, keyed under the cohort: its source row, its family, its label's digest.
     pub const CASE: Name = Name::new("experiment.case");
+    /// One pair a cut's near-copy audit flagged for review: a case of the cut and a case of another purpose, with
+    /// the counts of their score. It names both sources and goes with either.
+    pub const FLAG: Name = Name::new("experiment.flag");
     /// The one purpose of a family of sources for one thing.
     pub const FAMILY: Name = Name::new("experiment.family");
     /// One serving of a sealed cohort to a scoring act, written before any case is opened.
@@ -132,6 +135,10 @@ pub mod keys {
     pub const PASS_MAX_ROOTS: Name = Name::new("experiment.pass.max_roots");
     /// The most cases one call of `experiment.cases.author` takes.
     pub const CASES_AUTHORING_MAX_CANDIDATES: Name = Name::new("experiment.cases.authoring_max_candidates");
+    /// The score, in parts per thousand, at or above which the near-copy audit of a cut flags a pair for review.
+    pub const CASES_NEAR_COPY_THRESHOLD: Name = Name::new("experiment.cases.near_copy_threshold");
+    /// The tokens of one shingle of the near-copy audit.
+    pub const CASES_SHINGLE_SIZE: Name = Name::new("experiment.cases.shingle_size");
 }
 
 /// The effects its writes reach: rows of its own kinds. Unguarded.

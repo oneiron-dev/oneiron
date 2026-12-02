@@ -11,8 +11,8 @@ writes a verdict for one candidate hash, one incumbent hash and one revision of 
 
 ## What is built
 
-Twenty verbs on the ported rules, nine kinds: `experiment.open`, `close`, `fork`, `weave` (through the port
-`experiment.target`, operations `make` and `compare`), `cases.author`, `cases.seal`, `cases.retire`, `cases.get`,
+Twenty verbs on the ported rules, ten kinds: `experiment.open`, `close`, `fork`, `weave` (through the port
+`experiment.target`, operations `make` and `compare`), `cases.author` (with the near-copy audit of the cut), `cases.seal`, `cases.retire`, `cases.get`,
 `measure` (operation `run`; the axis port `experiment.axis`), `ready`, `prune`, `mark_invalid`, `expose`, `confirm`,
 `verdict.void`, `verdict.get`, `select`, `tradeoff` (a preference of the goal, then one `tasks.ask` to the Owners),
 `pick.record`, the job `experiment.advance` and the entry that hears (`experiment.heard`). The kinds are all plain
@@ -62,7 +62,7 @@ proposed test of the brief's added designs, where the mechanism exists
 | The declaration, the rows and the verbs (REWRITE) | 4,174 | 1,222 (`declaration.rs`, `forms.rs`, `lib.rs`, `body/rows.rs`) | eight kinds replace the side tables; the verbs are `experiment.*` |
 | One attempt end to end, and the size of a pass (REWRITE, PORT) | 1,488 | 169 (`body/advance.rs`) | the job exposes, then confirms, and hears; a step that waits is asked once; 16 steps over 32 roots, the rest owed; the dial of two accepted edits is not carried (CHOICE[exp-6]) |
 | Expose, then confirm (REWRITE) | 831 | 438 (`body/scoring.rs`, with measure, void, the read, the pick and the trade-off) | two acts, the exposure committed first; one verdict for a candidate and a cohort |
-| Case sets (PORT) | 6,939 | 126 (`body/cases.rs`) and the ported `paired_estimate`, `sufficiency_card` | kept: one purpose for a family, the serving recorded first, a retired cohort serves nothing, an erased source takes its case. Left: the authoring pass over receipts, the near-copy audit, the sufficiency card and the paired interval at a verdict, the label asks |
+| Case sets (PORT) | 6,939 | 197 (`body/cases.rs`) and the ported `case_cut_audit`, `paired_estimate`, `sufficiency_card` | kept: one purpose for a family, the near-copy audit at every cut, the serving recorded first, a retired cohort serves nothing, an erased source takes its case. Left: the authoring pass over receipts, the sufficiency card and the paired interval at a verdict, the label asks |
 | The tree of candidates (PORT) | 4,597 | 211 (`body/campaign.rs`) and the ported `parent_selection` | kept: fork, weave, measure and prune recorded; a lost candidate is a parent. Left: the estimator behind `experiment.select` (it lists, best measured first) |
 | The goal's axes, dominance and the verdict (PORT) | 4,465 (the folder less its files named on other lines) | the ported `goal_vector`, `campaign_verdict`, `campaign_dominance` (1,097) | the spine rules a vector with `rule_on_vector`, in the old order |
 | The trade-off's three steps (PORT) | 2,470 (and 805 of the ask at a project, REWRITE) | the ported `tradeoff_steps` (555), about 110 lines of `body/scoring.rs` and `tasks_forms.rs` (82) | kept: a preference rule first, a person's pick becomes a preference, one ask for a verdict. Left: the typed judgment (G9), the role chain, the band of question classes |
@@ -81,6 +81,7 @@ proposed test of the brief's added designs, where the mechanism exists
   names no candidate, no axis and no case. It stays until its asker withdraws it or `tasks` removes it.
 - `experiment.waiting` (the mark of a step of the job that was held: a step, a row's version, a moment) goes with
   its cohort or its campaign.
+- `experiment.flag` (a pair the near-copy audit flagged) goes with either source and with its cohort.
 - `experiment.family` stays on purpose: two fingerprints and a purpose. A family whose held-out cases were erased
   must not come back as development cases.
 - No row of the pack holds a word of a case, of a candidate or of an output; the ids of erased rows stay in the
@@ -108,10 +109,15 @@ proposed test of the brief's added designs, where the mechanism exists
 - The job does not close a campaign whose goal is met or changed (G149) and asks no stall question. It runs on its
   period and, through the entry that hears, at the tick after a candidate or a verdict was written or changed by an
   act that was not the pack's own.
+- A flagged pair with a sealed case is listed to nobody (it would tell which source is a sealed case): the count
+  on the cohort says a review is due, and a door for that review is not built.
+- The ported `audit_rate` and `campaign_taste` are not called: the audit rate is fitted from the axis filler's
+  seals, which this pack does not read, and the taste judgment is a blind judge's model call (no model is called).
+  Old `autoreason_campaign/config.rs` is not ported: it stands on other packs' types (the lead's ruling).
 - No cut case: a cohort's cases name live source rows. No cut source is built on a read that cannot rewind, and
   none is built at all in this run.
 - The keys of the brief's section 2 that no code reads yet are not declared (a key is offered only where code
-  reads it): six are declared.
+  reads it): eight are declared.
 - A person's `experiment.confirm` scores the cases that person's view gives; the verdict keeps the count it was
   scored on (`scored`). The pack's own act reads every case its Grant reaches.
 - Nothing is bound with an envelope at a fill: a filler's entry that is held is waited on.
@@ -131,7 +137,13 @@ proposed test of the brief's added designs, where the mechanism exists
   already measured" (a later measure stands in place of an earlier one); one held-out for each node (CHOICE[exp-4]);
   the campaign's knob that requests merge crossover (the power `experiment.weave` and the held-out win decide).
 - Not carried, and not decided by the design: the overlap floor of a weave's parents (the rows keep no per-case
-  result); the cut's window and its near-copy audit (the caller names the cases).
+  result); the cut's window (the caller names the cases).
+- The near-copy audit (old `eval_set/cut_audit.rs`, through the ported `case_cut_audit`): each case a cut takes
+  against every case of another purpose for the same thing, retired cohorts too; a flag is for review and changes
+  no membership; a case whose text cannot be read (a source that is neither a record nor an entity with a
+  document) is a gap, never read as clean. A flag is a row written from both sources; the cohort keeps counts and
+  the method; no text and no shingle is kept. Not kept from the old audit's row: the author of the cut, the
+  inventory and membership digests, the list of members (the case rows are that list).
 
 ## Choices
 
