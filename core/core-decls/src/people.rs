@@ -41,6 +41,8 @@ pub struct InviteArgs {
     /// True: an invitation by a link, which the invitee accepts on their own proof with `people.accept_invite`;
     /// the Gate makes the link's secret and hands it to the inviter once, beside the answer, never kept.
     /// False: the first pass's invitation, which a holder of `people.accept` accepts for them.
+    /// NOT for a body: a nested call with `by_link` or `asks_account` set is refused (`gate.not_available_here`),
+    /// so that no body is handed a link's secret.
     pub by_link: bool,
     /// True (card T23): the invitation asks for the invitee's ACCOUNT at the machine that admits it, and no key:
     /// an invitation by a link whose accept that machine signs for the invitee. Refused with no root
