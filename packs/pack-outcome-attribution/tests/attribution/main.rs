@@ -2,6 +2,8 @@
 //! binary. Every row is written through a verb; no test gives a Grant or lifts a hold by hand.
 
 mod gate;
+mod skills;
+mod skills_fixture;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
@@ -36,12 +38,18 @@ pub fn open() -> Vault {
 
 /// A try of `who` (`None`: the Owner) that ends as `failed` or done, through the real pack's verbs.
 pub fn a_try(vault: &mut Vault, who: Option<KeyHandle>, line: &str, failed: bool) -> Id {
+    a_try_riding(vault, who, line, failed, |_, _| {})
+}
+
+/// A try as [`a_try`], with `ride` called once the try is open (to show the run a version) and before it ends.
+pub fn a_try_riding(vault: &mut Vault, who: Option<KeyHandle>, line: &str, failed: bool, ride: impl FnOnce(&mut Vault, Id)) -> Id {
     // The doer makes the task too: `tasks.fail` is its owner's move, and the result names who ended the try.
     let args = pack_tasks::forms::CreateArgs { open_to_take: Some(true), ..pack_tasks::forms::CreateArgs::line(line) };
     let created: pack_tasks::forms::Created = decoded(vault.call(who, pack_tasks::verbs::CREATE, frame(&args), home()), &pack_tasks::verbs::CREATE);
     let task = created.task;
     let taken = vault.call(who, pack_tasks::verbs::TAKE, frame(&pack_tasks::forms::TaskRef { task }), home());
     vault.done_or_confirmed(taken, &pack_tasks::verbs::TAKE);
+    ride(vault, task);
     let ended = if failed {
         vault.call(who, pack_tasks::verbs::FAIL, frame(&pack_tasks::forms::NoteArgs { task, text: format!("{line}: did not hold") }), home())
     } else {

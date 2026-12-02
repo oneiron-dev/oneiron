@@ -114,14 +114,14 @@ pub(super) fn judgments(view: &dyn View, cx: &ActContext) -> Vec<(RowKey, Judgme
 }
 
 /// A judgment as the estimate folds it: a success is a win; a failure weighs the shares that charge `whom`.
-fn outcome_charging(judgment: &JudgmentRow, whom: Charged) -> AttributedOutcome {
+pub(super) fn outcome_charging(judgment: &JudgmentRow, whom: Charged) -> AttributedOutcome {
     let loss: u32 = judgment.shares.iter().filter(|(label, _)| label.charged() == whom).map(|(_, share)| u32::from(*share)).sum();
     AttributedOutcome { win: judgment.succeeded, loss: loss as f32 / 1000.0 }
 }
 
 /// Where an estimate starts: the prior of an origin not known here (`attribution.prior.unvetted`). The origin of a
 /// version is read from `skills` when that pack is on the branch (NAMES[skills]).
-fn prior(cx: &ActContext) -> ReliabilityEstimate {
+pub(super) fn prior(cx: &ActContext) -> ReliabilityEstimate {
     let pair = match cx.settings.get(&keys::PRIOR_UNVETTED) {
         Some(Value::List(values)) => match values.as_slice() {
             [Value::Int(s), Value::Int(f)] => Some([*s, *f]),

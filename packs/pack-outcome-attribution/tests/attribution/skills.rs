@@ -1,0 +1,111 @@
+//! The sentences that lean on the pack `skills` (not on the branch): proved against a fixture of its published forms
+//! (`skills_fixture.rs`); each sentence is reported NOT PASSED "waits for the pack skills" until the real pack lands.
+
+use super::skills_fixture::{self, FIND, LoadSeen, SHOW};
+use super::*;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::scope::Moment;
+use pack_outcome_attribution::forms::{LabelArgs, Judged, RankAnswer, RankCandidate, RankRequest, RetireArgs, UseHow, WitnessArgs, Witnessed};
+use pack_outcome_attribution::keys;
+use pack_outcome_attribution::labels::OutcomeLabel;
+
+fn open_with_skills() -> Vault {
+    let mut vault = Vault::open(
+        Build::default()
+            .with_pack(skills_fixture::declaration(), skills_fixture::SkillsFixture::new())
+            .with_pack(pack_tasks::declaration(), pack_tasks::body())
+            .with_pack(declaration(), body()),
+    );
+    vault.install(&skills_fixture::declaration());
+    vault.install(&pack_tasks::declaration());
+    vault.install(&declaration());
+    vault
+}
+
+fn version(word: &[u8]) -> Id {
+    Id::of(Purpose::new("attribution.tests.skill"), &[word])
+}
+
+fn hash_of(skill: &Id) -> String {
+    format!("{:0>64}", skill.to_stored().iter().take(8).map(|byte| format!("{byte:02x}")).collect::<String>())
+}
+
+/// The run of `task` is shown `skill` (a `skills.load` record) and the Owner witnesses the use.
+fn ride(vault: &mut Vault, task: Id, skill: Id) {
+    let shown: RowKey = vault.owner(SHOW, &LoadSeen { run: task, skill, hash: hash_of(&skill), whole: true, at: Moment(0) }, home());
+    let _: Witnessed = vault.owner(verbs::WITNESS, &WitnessArgs { load: shown, how: UseHow::StepTaken }, home());
+}
+
+fn ranked(answer: &RankAnswer, skill: Id) -> i64 {
+    answer.scores.iter().find(|score| score.skill == skill).expect("every version handed in is scored").score
+}
+
+fn request(skills: &[Id]) -> RankRequest {
+    RankRequest { task_type: None, found: skills.iter().map(|skill| RankCandidate { skill: *skill, name: "a-skill".into(), hash: hash_of(skill) }).collect() }
+}
+
+/// Sentence 3, against the fixture of `skills`: after a judged defect of a skill, the rank through `skills.rank` puts
+/// that version lower for that executor; another executor's rank is unchanged; credit goes to the version the run
+/// used (by its id: one id per hash).
+#[test]
+fn after_a_judged_defect_of_a_skill_the_rank_through_skills_rank_puts_that_version_lower_for_that_executor() {
+    let mut vault = open_with_skills();
+    let doer = vault.let_in("Doer", Some(home()));
+    let (weak, sound) = (version(b"weak"), version(b"sound"));
+    a_try_riding(&mut vault, Some(doer.key), "a try on the weak version", true, |vault, task| ride(vault, task, weak));
+    a_try_riding(&mut vault, Some(doer.key), "a try on the sound version", false, |vault, task| ride(vault, task, sound));
+    vault.ticks(2);
+    let failed = outcomes(&mut vault).into_iter().find(|outcome| !outcome.succeeded).expect("the failed try is judged");
+    let _: Judged = vault.owner(verbs::LABEL, &LabelArgs { judgment: failed.row, label: OutcomeLabel::SkillDefect }, home());
+    // A version no run used scores the prior: the weak one falls under it, the sound one rises over it.
+    let unseen = version(b"unseen");
+    let by_doer: RankAnswer = decoded(vault.call_as(&doer.key, FIND, &request(&[weak, unseen, sound]), home()), &FIND);
+    assert!(ranked(&by_doer, weak) < ranked(&by_doer, unseen), "the defect ranks the weak version lower: {by_doer:?}");
+    assert!(ranked(&by_doer, unseen) < ranked(&by_doer, sound), "the win ranks the sound version higher: {by_doer:?}");
+    let by_owner: RankAnswer = vault.owner(FIND, &request(&[weak, sound]), home());
+    assert_eq!(ranked(&by_owner, weak), ranked(&by_owner, sound), "another executor's rank is not moved: {by_owner:?}");
+}
+
+/// Sentence 9 (second half), against the fixture of `skills`: under the floor ONE question goes to the Owners
+/// through `tasks.ask`, and nothing is archived; with fewer outcomes than `attribution.retire.after` none goes.
+#[test]
+fn under_the_floor_one_question_goes_to_the_owners_and_nothing_is_archived() {
+    let mut vault = open_with_skills();
+    let doer = vault.let_in("Doer", Some(home()));
+    let weak = version(b"weak");
+    a_try_riding(&mut vault, Some(doer.key), "a try on the weak version", true, |vault, task| ride(vault, task, weak));
+    vault.ticks(2);
+    let failed = outcomes(&mut vault).remove(0);
+    let _: Judged = vault.owner(verbs::LABEL, &LabelArgs { judgment: failed.row, label: OutcomeLabel::SkillDefect }, home());
+    let args = RetireArgs { skill: weak, executor: doer.person.into(), work_type: None };
+    let asks_before = asks(&mut vault);
+    let asked: pack_outcome_attribution::forms::RetireAsked = vault.owner(verbs::RETIRE_PROPOSE, &args, home());
+    assert!(!asked.asked, "one outcome is fewer than the five the key asks for");
+    assert_eq!(asks(&mut vault), asks_before);
+    let set = vault.set(None, keys::RETIRE_AFTER, Value::Int(1));
+    assert!(matches!(set, CallAnswer::Done { .. }), "{set:?}");
+    let answer = vault.owner_answer(verbs::RETIRE_PROPOSE, &args, home());
+    vault.done_or_confirmed(answer, &verbs::RETIRE_PROPOSE);
+    assert_eq!(asks(&mut vault), asks_before + 1, "one question to the Owners");
+    assert!(skills_rows_unchanged(&mut vault), "nothing is archived");
+}
+
+/// The asks of `tasks` stored in the vault (entities of `tasks.task` whose role is an ask).
+fn asks(vault: &mut Vault) -> usize {
+    let count = vault
+        .stored_rows()
+        .into_iter()
+        .filter(|(key, row)| key.table == core_pack_api::rows::memory::TABLE_ENTITY && row.kind == Name::new("tasks.task"))
+        .filter(|(_, row)| row.read::<core_pack_api::rows::memory::EntityBody>().is_some_and(|entity| entity.fields.get("role").map(String::as_str) == Some("ask")))
+        .count();
+    vault.reopen();
+    count
+}
+
+/// No row of the fixture's pack but its loads: this pack calls no archive and holds no power to.
+fn skills_rows_unchanged(vault: &mut Vault) -> bool {
+    let rows = vault.stored_rows();
+    vault.reopen();
+    !rows.iter().any(|(_, row)| row.kind.as_str().starts_with("skills.") && row.kind != skills_fixture::LOAD_KIND)
+        && !declaration().grant_asked.powers.iter().any(|power| power.as_str() == "skills.archive")
+}

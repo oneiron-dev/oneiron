@@ -69,7 +69,7 @@ impl AttributionBody {
         }
         let batch = self.judgment_of(cx, view, core, &args.outcome, &row)?;
         let state = if result.outcome == TaskOutcome::Done || rule_settles(view, &result) { OutcomeState::Judged } else { OutcomeState::Unclear };
-        done(&Judged { judgment: key, state }, batch)
+        done(&Judged { judgment: key, state }, batch).map(|answer| answer.ending_in(receipt_of(state)))
     }
 
     /// `attribution.judge.withdraw`: the judgment goes; every estimate is read again without it.
@@ -96,7 +96,7 @@ impl AttributionBody {
         let labelled = JudgmentRow { state, shares: vec![(args.label, 1000)], judge: LABEL_PIN.into(), labelled_by: Some(cx.actor.id), ..judgment.clone() };
         let draft = Draft::in_form(args.judgment.clone(), kinds::JUDGMENT, row.place, &labelled).map_err(|_| unencodable())?;
         let batch = core.memory().put_table_row(view, self.kind(&kinds::JUDGMENT), &writer(cx, core), draft, &[source_of(&judgment.task)])?;
-        done(&Judged { judgment: args.judgment, state }, batch)
+        done(&Judged { judgment: args.judgment, state }, batch).map(|answer| answer.ending_in(receipt_of(state)))
     }
 
     /// One outcome's judgment as a batch, at the outcome row's place, written from the task's entity (Memory's row
@@ -104,7 +104,7 @@ impl AttributionBody {
     fn judgment_of(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, outcome: &RowKey, row: &Row) -> Result<Batch, Refusal> {
         let result: TaskResultRow = row_in_form(row)?;
         let run = result.attempt.unwrap_or(result.task);
-        let skills = skills_used(view, &run);
+        let skills = skills_used(view, &result);
         let floor = floor_from_per_mille(setting_int(cx, &keys::UNCLEAR_UNDER, declaration::UNCLEAR_UNDER));
         let (state, shares) = match result.outcome {
             // A try that succeeded attributes nothing: it is a win of what it rode (the estimate's work).
@@ -150,12 +150,14 @@ fn facts_of(skills: &BTreeSet<Id>) -> RoutingFacts {
 }
 
 fn rule_settles(view: &dyn View, result: &TaskResultRow) -> bool {
-    rule_answers(&facts_of(&skills_used(view, &result.attempt.unwrap_or(result.task))), 1).is_some()
+    rule_answers(&facts_of(&skills_used(view, result)), 1).is_some()
 }
 
-/// The versions a run used, as this pack's witnessed uses the act is shown name them.
-pub(super) fn skills_used(view: &dyn View, run: &Id) -> BTreeSet<Id> {
-    view.scan(&kinds::USE, &[]).into_iter().filter_map(|(_, row)| row.read_in_form::<UseRow>().ok()).filter(|used| &used.run == run).map(|used| used.skill).collect()
+/// The versions a try used, as this pack's witnessed uses the act is shown name them: a load names the run by the
+/// try's id, or by its task's when the result names no try (a failure the task's owner wrote).
+pub(super) fn skills_used(view: &dyn View, result: &TaskResultRow) -> BTreeSet<Id> {
+    let runs: BTreeSet<Id> = result.attempt.into_iter().chain([result.task]).collect();
+    view.scan(&kinds::USE, &[]).into_iter().filter_map(|(_, row)| row.read_in_form::<UseRow>().ok()).filter(|used| runs.contains(&used.run)).map(|used| used.skill).collect()
 }
 
 /// The type of the task, when `task-types` is installed and placed it: `tasktype.of` at the outcome row's place.
@@ -175,6 +177,11 @@ fn refuse_the_doer_of(cx: &ActContext, doer: Id) -> Result<(), Refusal> {
         return Err(Refusal::new(words::DOER_JUDGES, "the doer of a try does not judge, label or withdraw the judgment of its own outcome"));
     }
     Ok(())
+}
+
+/// The receipt word of a judgment by its state.
+fn receipt_of(state: OutcomeState) -> core_pack_api::base::register::Name {
+    if state == OutcomeState::Unclear { crate::receipts::UNCLEAR } else { crate::receipts::JUDGED }
 }
 
 fn unencodable() -> Refusal {

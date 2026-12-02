@@ -6,8 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::schedule::JobDecl;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
-use core_pack_api::rows::memory::TABLE_CLAIM;
-use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
+use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
@@ -20,6 +19,10 @@ pub const UNCLEAR_UNDER: i64 = 600;
 pub const PRIOR_UNVETTED: [i64; 2] = [1, 1];
 /// How much an uncertain skill is preferred when skills are ranked, per mille (`attribution.pick.explore`).
 pub const PICK_EXPLORE: i64 = 250;
+/// When an archive is asked for: under this lower bound, per mille, after this many outcomes; a lower count only
+/// brings the question earlier, and a count below one reads as one (G207).
+pub const RETIRE_UNDER: i64 = 250;
+pub const RETIRE_AFTER: i64 = 5;
 
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
@@ -29,7 +32,9 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    d.hears = vec![others::TASKS_RESULT, others::CORRECTION_RECORD, others::SKILLS_LOAD, others::SKILLS_SKILL];
+    // The end of a try. `correction.record` is a table read by the readers of its sources, which the core tells no
+    // hearer; `skills.load` and `skills.skill` wait for the pack `skills` (NOTES.md).
+    d.hears = vec![others::TASKS_RESULT];
     // The entry that hears judges each ended try in the commit that acknowledges it (G2 has landed), so the brief's
     // daily sweep has nothing left to do; it and the miner are declared with the code that runs them (NOTES.md).
     d.jobs = vec![JobDecl::hearing(verbs::HEARD).under_power(verbs::HEARD)];
@@ -40,32 +45,21 @@ pub fn declaration() -> Declaration {
         error_words: words::ALL.to_vec(),
         role_presets: role_presets(),
     };
-    // The Grant it asks for itself (the brief's section 2): its own writes and jobs at the vault, the entries only the
-    // core calls, the reads its entries make (`memory.read`), and the nested calls of other packs.
-    let own = [
-        verbs::WITNESS,
-        verbs::JUDGE,
-        verbs::LABEL,
-        verbs::PROJECT,
-        verbs::LESSON_PROPOSE,
-        verbs::PROPOSE,
-        verbs::RETIRE_PROPOSE,
-        verbs::RANK,
-        verbs::HEARD,
-    ];
-    let nested = [others::SKILLS_SAVE, others::TASKS_ASK, others::PERSONA_PROPOSE, others::TASKTYPE_OF];
-    d.grant_asked = GrantAsked { powers: own.into_iter().chain(nested).chain([core_pack_api::decls::grant::powers::READ]).collect() };
+    // The Grant it asks for itself: the two entries only the core calls, the read its entry that hears makes
+    // (`memory.read`), and every nested call on the way (`tasktype.of` from the entry that hears, `tasks.ask` from
+    // `attribution.retire.propose`: each holder on the way of a nested call must hold its power).
+    let powers = [verbs::HEARD, verbs::RANK, others::TASKTYPE_OF, others::TASKS_ASK, core_pack_api::decls::grant::powers::READ];
+    d.grant_asked = GrantAsked { powers: powers.into_iter().collect() };
     d
 }
 
-/// Every row is derived: read by the readers of its sources and reached by an erase of any of them. The lesson and the
-/// pattern are Claims in the design (held at birth, G99); a body states a claim through Memory's move.
+/// Every row is derived: read by the readers of its sources and reached by an erase of any of them. The brief's
+/// estimate is no row: it is folded at each read from the judgments the reader is shown, so nothing of it stays
+/// after an erase and no key an erase closed is written again. The lesson and the pattern (Claims) come with the
+/// code that states them (NOTES.md).
 fn declared_kinds() -> Vec<KindDecl> {
     let derived = |name: Name| KindDecl::new(name.clone(), name, Shape::Table).read_by(ReaderRule::ReadersOfSources);
-    let mut lesson = KindDecl::new(kinds::LESSON, TABLE_CLAIM, Shape::Claim);
-    lesson.indexed = Indexed { words: true, vector: false, graph: true };
-    let pattern = KindDecl::new(kinds::PATTERN, TABLE_CLAIM, Shape::Claim);
-    vec![derived(kinds::USE), derived(kinds::JUDGMENT), derived(kinds::RELIABILITY), lesson, pattern]
+    vec![derived(kinds::USE), derived(kinds::JUDGMENT)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -79,9 +73,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::JUDGE, form::JUDGE_ARGS, form::JUDGED, by(verbs::JUDGE_WITHDRAW)),
         write(verbs::JUDGE_WITHDRAW, form::WITHDRAW_ARGS, form::JUDGED, by(verbs::JUDGE)),
         write(verbs::LABEL, form::LABEL_ARGS, form::JUDGED, Undo::Unstated),
-        write(verbs::PROJECT, form::PROJECT_ARGS, form::PROJECTED, by(verbs::PROJECT)),
         write(verbs::LESSON_PROPOSE, form::LESSON_ARGS, form::LESSON_PROPOSED, Undo::Unstated),
-        write(verbs::PROPOSE, form::PROPOSE_ARGS, form::PROPOSED, Undo::Unstated),
         write(verbs::RETIRE_PROPOSE, form::RETIRE_ARGS, form::RETIRE_ASKED, Undo::Unstated),
         VerbDecl::read(verbs::RELIABILITY, form::RELIABILITY_ASKED, form::RELIABILITY_ANSWER),
         VerbDecl::read(verbs::OUTCOMES, form::OUTCOMES_ASKED, form::OUTCOMES_SEEN),
@@ -101,6 +93,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::UNCLEAR_UNDER, UNCLEAR_UNDER),
         KeyDecl::new(keys::PRIOR_UNVETTED, prior.clone(), prior, CompareRule::NotComparable),
         int(keys::PICK_EXPLORE, PICK_EXPLORE),
+        int(keys::RETIRE_UNDER, RETIRE_UNDER),
+        int(keys::RETIRE_AFTER, RETIRE_AFTER),
     ]
 }
 
@@ -109,7 +103,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, MEMBER, STEWARD};
     let reads = [verbs::RELIABILITY, verbs::OUTCOMES, verbs::LESSONS];
-    let steward = [verbs::WITNESS, verbs::WITNESS_RETRACT, verbs::JUDGE, verbs::PROJECT, verbs::LESSON_PROPOSE, verbs::PROPOSE];
+    let steward = [verbs::WITNESS, verbs::WITNESS_RETRACT, verbs::JUDGE, verbs::LESSON_PROPOSE];
     let admin = [verbs::LABEL, verbs::JUDGE_WITHDRAW, verbs::RETIRE_PROPOSE];
     vec![
         RolePreset { role: MEMBER, powers: reads.to_vec() },

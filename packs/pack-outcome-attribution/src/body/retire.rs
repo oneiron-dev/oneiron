@@ -1,0 +1,105 @@
+//! `attribution.retire.propose`: under the floor, ONE question to the Owners through `tasks.ask` (CHOICE attr-7: the
+//! core has no "propose" move yet, G64). The pack holds no power to archive and archives nothing; a high estimate
+//! widens nothing.
+
+use super::read::{judgments, outcome_charging, prior};
+use super::{AttributionBody, counts, done, setting_int};
+use crate::declaration::{RETIRE_AFTER, RETIRE_UNDER};
+use crate::forms::{RetireArgs, RetireAsked};
+use crate::labels::Charged;
+use crate::reliability_estimate::{FloorDecision, floor_decision};
+use crate::{keys, others, verbs};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::{Batch, View};
+use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
+use serde::{Deserialize, Serialize};
+
+/// `tasks`' `AskArgs` with the first form of `AskSpec` (shared/names/tasks.md: an ask with no `about`).
+#[derive(Serialize)]
+struct AskArgs {
+    task: Option<Id>,
+    spec: AskSpec,
+}
+
+#[derive(Serialize)]
+struct AskSpec {
+    what: String,
+    options: Vec<AskOption>,
+    rec: Option<()>,
+    who: Vec<Id>,
+    need: u16,
+    decide: Option<()>,
+    until: Option<Moment>,
+    default: DefaultBranch,
+    consult: bool,
+}
+
+#[derive(Serialize)]
+struct AskOption {
+    id: String,
+    then: String,
+}
+
+/// `tasks`' `DefaultBranch`: `Proceed`, `Hold`, `AskMe`; the ask holds when nobody answers.
+#[derive(Serialize)]
+enum DefaultBranch {
+    #[allow(dead_code)]
+    Proceed,
+    Hold,
+}
+
+/// `tasks`' `Asked` begins with the ask's id.
+#[derive(Deserialize)]
+struct Asked {
+    #[allow(dead_code)]
+    ask: Id,
+}
+
+impl AttributionBody {
+    pub(super) fn retire(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let args: RetireArgs = self.args(&verbs::RETIRE_PROPOSE, cx, input)?;
+        let mut estimate = prior(cx);
+        let mut runs = 0u32;
+        for (_, judgment) in judgments(view, cx) {
+            let of_type = args.work_type.is_none_or(|work| judgment.type_id == Some(work));
+            if judgment.doer == args.executor && judgment.skills.contains(&args.skill) && of_type && counts(&judgment) {
+                runs += 1;
+                estimate.apply_attributed(outcome_charging(&judgment, Charged::Skill));
+            }
+        }
+        let under = setting_int(cx, &keys::RETIRE_UNDER, RETIRE_UNDER);
+        let after = setting_int(cx, &keys::RETIRE_AFTER, RETIRE_AFTER);
+        if floor_decision(&estimate, f64::from(runs), under, after) == FloorDecision::Clear {
+            return done(&RetireAsked { asked: false }, Batch::new());
+        }
+        let ask = AskArgs {
+            task: None,
+            spec: AskSpec {
+                what: format!("A version of a skill is under the reliability floor after {runs} outcomes: archive it? (attribution.retire.under)"),
+                options: vec![
+                    AskOption { id: "archive".into(), then: "a holder of skills.archive archives the version".into() },
+                    AskOption { id: "keep".into(), then: "the version stays in use".into() },
+                ],
+                rec: None,
+                who: core.owners()?,
+                need: 0,
+                decide: None,
+                until: None,
+                default: DefaultBranch::Hold,
+                consult: false,
+            },
+        };
+        let frame = ActInput { args: super::output(&ask), ..ActInput::default() };
+        match core.call_verb(&others::TASKS_ASK, &frame.encode()) {
+            InnerCall::Done(bytes) => {
+                let _: Asked = postcard::from_bytes(&bytes).map_err(|_| Refusal::new(crate::words::ROW_UNREADABLE, "the answer of tasks.ask does not read"))?;
+                done(&RetireAsked { asked: true }, Batch::new())
+            }
+            InnerCall::DoneNotAtHand(_) => done(&RetireAsked { asked: true }, Batch::new()),
+            InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+            InnerCall::Refused(refusal) => Err(refusal),
+        }
+    }
+}

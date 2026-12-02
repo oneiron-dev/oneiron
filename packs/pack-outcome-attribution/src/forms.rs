@@ -19,12 +19,8 @@ pub mod names {
     pub const JUDGED: Name = Name::new("attribution.form.judged");
     pub const WITHDRAW_ARGS: Name = Name::new("attribution.form.withdraw_args");
     pub const LABEL_ARGS: Name = Name::new("attribution.form.label_args");
-    pub const PROJECT_ARGS: Name = Name::new("attribution.form.project_args");
-    pub const PROJECTED: Name = Name::new("attribution.form.projected");
     pub const LESSON_ARGS: Name = Name::new("attribution.form.lesson_args");
     pub const LESSON_PROPOSED: Name = Name::new("attribution.form.lesson_proposed");
-    pub const PROPOSE_ARGS: Name = Name::new("attribution.form.propose_args");
-    pub const PROPOSED: Name = Name::new("attribution.form.proposed");
     pub const RETIRE_ARGS: Name = Name::new("attribution.form.retire_args");
     pub const RETIRE_ASKED: Name = Name::new("attribution.form.retire_asked");
     pub const RELIABILITY_ASKED: Name = Name::new("attribution.form.reliability_asked");
@@ -226,18 +222,6 @@ pub struct LabelArgs {
     pub label: OutcomeLabel,
 }
 
-/// `attribution.project`: rebuild the estimates of one skill's version (`None`: every estimate the act is shown).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProjectArgs {
-    pub skill: Option<Id>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Projected {
-    pub estimates: u32,
-    pub judgments: u32,
-}
-
 /// `attribution.lesson.propose`: a proposed lesson about an agent, from the judgments that show its lapses.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LessonArgs {
@@ -249,18 +233,6 @@ pub struct LessonArgs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LessonProposed {
     pub lesson: Id,
-}
-
-/// `attribution.propose`: a pattern becomes a candidate in its owner pack.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProposeArgs {
-    pub pattern: RowKey,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Proposed {
-    pub skill: Option<Id>,
-    pub persona: Option<Id>,
 }
 
 /// `attribution.retire.propose`: ask the holders of `skills.archive` about a weak version.

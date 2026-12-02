@@ -46,12 +46,6 @@ pub mod kinds {
     pub const USE: Name = Name::new("attribution.use");
     /// For one outcome: the shares over the six labels, the state, the question while it is unclear.
     pub const JUDGMENT: Name = Name::new("attribution.judgment");
-    /// The estimate of one skill's version, executor and type of task, rebuilt from judgments.
-    pub const RELIABILITY: Name = Name::new("attribution.reliability");
-    /// What an agent learned of its own lapses (a proposed claim about that agent).
-    pub const LESSON: Name = Name::new("attribution.lesson");
-    /// A preference seen again in several corrections by one person in one place.
-    pub const PATTERN: Name = Name::new("attribution.pattern");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -62,9 +56,7 @@ pub mod verbs {
     pub const JUDGE: Name = Name::new("attribution.judge");
     pub const JUDGE_WITHDRAW: Name = Name::new("attribution.judge.withdraw");
     pub const LABEL: Name = Name::new("attribution.label");
-    pub const PROJECT: Name = Name::new("attribution.project");
     pub const LESSON_PROPOSE: Name = Name::new("attribution.lesson.propose");
-    pub const PROPOSE: Name = Name::new("attribution.propose");
     pub const RETIRE_PROPOSE: Name = Name::new("attribution.retire.propose");
     pub const RELIABILITY: Name = Name::new("attribution.reliability");
     pub const OUTCOMES: Name = Name::new("attribution.outcomes");
@@ -84,6 +76,9 @@ pub mod keys {
     pub const PRIOR_UNVETTED: Name = Name::new("attribution.prior.unvetted");
     /// How much an uncertain skill is preferred when skills are ranked, per mille.
     pub const PICK_EXPLORE: Name = Name::new("attribution.pick.explore");
+    /// When an archive is asked for: under this lower bound (per mille), after this many outcomes (at least 1).
+    pub const RETIRE_UNDER: Name = Name::new("attribution.retire.under");
+    pub const RETIRE_AFTER: Name = Name::new("attribution.retire.after");
 }
 
 /// The names of other packs and of the core this pack calls, hears or fills.
@@ -95,16 +90,9 @@ pub mod others {
     /// Heard: a run was shown a version (a Record of Memory's, shared/names/skills.md part 4).
     // NAMES[skills]: the lead's order names `skills.load`; the page names the same kind.
     pub const SKILLS_LOAD: Name = Name::new("skills.load");
-    /// Heard: the version itself (an Entity of Memory's).
-    pub const SKILLS_SKILL: Name = Name::new("skills.skill");
     /// Heard: the end of a try (`tasks`' result of a task, read by anyone in its place).
     pub const TASKS_RESULT: Name = Name::new("tasks.result");
-    /// Heard: a correction of changed work (`correction-record`).
-    pub const CORRECTION_RECORD: Name = Name::new("correction.record");
-    pub const SKILLS_SAVE: Name = Name::new("skills.save");
-    pub const SKILLS_ARCHIVE: Name = Name::new("skills.archive");
     pub const TASKS_ASK: Name = Name::new("tasks.ask");
-    pub const PERSONA_PROPOSE: Name = Name::new("persona.expression.propose");
     pub const TASKTYPE_OF: Name = Name::new("tasktype.of");
 }
 
@@ -116,9 +104,7 @@ pub mod receipts {
     use core_pack_api::base::register::Name;
     pub const JUDGED: Name = Name::new("attribution.judged");
     pub const UNCLEAR: Name = Name::new("attribution.unclear");
-    pub const REBUILT: Name = Name::new("attribution.rebuilt");
-    pub const CONVERTED: Name = Name::new("attribution.converted");
-    pub const ALL: &[Name] = &[JUDGED, UNCLEAR, REBUILT, CONVERTED];
+    pub const ALL: &[Name] = &[JUDGED, UNCLEAR];
 }
 
 /// The purposes of the ids the body makes.
@@ -126,10 +112,7 @@ pub mod purposes {
     use core_pack_api::base::register::Name;
     pub const USE_ID: Name = Name::new("attribution.use.id");
     pub const JUDGMENT_ID: Name = Name::new("attribution.judgment.id");
-    pub const RELIABILITY_ID: Name = Name::new("attribution.reliability.id");
-    pub const LESSON_ID: Name = Name::new("attribution.lesson.id");
-    pub const PATTERN_ID: Name = Name::new("attribution.pattern.id");
-    pub const ALL: &[Name] = &[USE_ID, JUDGMENT_ID, RELIABILITY_ID, LESSON_ID, PATTERN_ID];
+    pub const ALL: &[Name] = &[USE_ID, JUDGMENT_ID];
 }
 
 /// The words a refusal of this pack can end in.

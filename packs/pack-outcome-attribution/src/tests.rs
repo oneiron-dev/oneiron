@@ -18,19 +18,29 @@ fn the_declaration_validates_and_its_pin_is_stable() {
     }
 }
 
-/// `attribution.reliability` reads the bytes `critic-review` writes, and answers the bytes it reads: the forms are
-/// spelt again here as that pack spells them (`ReliabilityAsked { executor, work_type }`,
-/// `ReliabilityAnswer { alpha_milli, beta_milli, runs }`).
+fn id(word: &[u8]) -> Id {
+    Id::of(core_pack_api::base::fingerprint::Purpose::new("attribution.test"), &[word])
+}
+
+/// `attribution.reliability` reads the bytes the REAL `critic-review` writes, and answers the bytes it reads.
 #[test]
-fn the_reliability_forms_are_the_bytes_critic_review_writes_and_reads() {
-    let executor = Id::of(core_pack_api::base::fingerprint::Purpose::new("attribution.test"), &[b"critic"]);
-    let asked = ReliabilityAsked { executor, work_type: None };
-    let bytes = postcard::to_allocvec(&asked).unwrap();
-    let mut expected = postcard::to_allocvec(&executor).unwrap();
-    expected.push(0);
-    assert_eq!(bytes, expected);
-    let answer = postcard::to_allocvec(&ReliabilityAnswer { alpha_milli: 3000, beta_milli: 1000, runs: 2 }).unwrap();
-    assert_eq!(postcard::from_bytes::<(u64, u64, u64)>(&answer).unwrap(), (3000, 1000, 2));
+fn the_reliability_forms_are_the_bytes_the_critic_pack_writes_and_reads() {
+    let (executor, work_type) = (id(b"critic"), Some(id(b"type")));
+    let theirs = postcard::to_allocvec(&pack_critic_review::forms::ReliabilityAsked { executor, work_type }).unwrap();
+    assert_eq!(postcard::from_bytes::<ReliabilityAsked>(&theirs).unwrap(), ReliabilityAsked { executor, work_type });
+    let ours = postcard::to_allocvec(&ReliabilityAnswer { alpha_milli: 3000, beta_milli: 1000, runs: 2 }).unwrap();
+    let read: pack_critic_review::forms::ReliabilityAnswer = postcard::from_bytes(&ours).unwrap();
+    assert_eq!((read.alpha_milli, read.beta_milli, read.runs), (3000, 1000, 2));
+}
+
+/// The axis of a winner is `task-types`' own `Axis`, byte for byte, and a judgment's key reads as `task-types`'
+/// `RowKey` in a proposal's `rests_on`.
+#[test]
+fn the_axis_of_a_winner_is_the_bytes_of_the_task_types_axis() {
+    use pack_task_types::forms::Axis as Theirs;
+    for (ours, theirs) in [(Axis::WinningPattern, Theirs::WinningPattern), (Axis::WinningModel, Theirs::WinningModel), (Axis::TrustedCritic, Theirs::TrustedCritic)] {
+        assert_eq!(postcard::to_allocvec(&ours).unwrap(), postcard::to_allocvec(&theirs).unwrap());
+    }
 }
 
 /// The port's request of `skills` (its published form, a fixture) decodes as the filler's form.
