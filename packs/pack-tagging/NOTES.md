@@ -2,9 +2,9 @@
 
 Three numbers, on the builders' machine, after the fourth mend run (one run each, with other builders at work):
 `cargo check -p pack-tagging` after a one-line edit 1.1 s (earlier runs measured 0.36 to 0.87 s);
-the pack's tests 8.1 s, build 1.3 s and run 6.8 s (45 tests: 10 in the crate, 35 through the base host, which now
-installs the real serving pack and its catalogue in every vault); 3,727 lines of Rust, 1,955 of code and
-1,772 of tests (the fourth mend run added 22 of code and took 11 away; in the tests 318 and 195).
+the pack's tests 8.1 s, build 1.3 s and run 6.8 s (46 tests: 10 in the crate, 36 through the base host, which now
+installs the real serving pack and its catalogue in every vault); 3,752 lines of Rust, 1,955 of code and
+1,797 of tests (the fourth mend run added 22 of code and took 11 away; in the tests 343 and 195).
 
 The pack `tag` keeps what a tagger model observed in a turn of talk as the ONE current observation of that turn,
 with the identity of what made it. Design: the pack design "Pack tagging", chapters 1 to 3; brief: `tagging`.
@@ -23,7 +23,7 @@ tagger is a stand-in, a filler of that pack's port `model.slot` (`tests/tagging/
 | 5 | PASSED | a reader who may not read the turn or the talk the tagger was shown gets nothing |
 | 6 | PASSED, under both policies | no reading waits: the observation goes in the erase's own commit. A reading waits for the Owner (default policy): after the erase of the turn and its message NO stored row holds the words (the Gate's row of the held call went too), the ask is withdrawn, the firing ends done with no row, the tagger is never called |
 | 7 | PASSED | no tagger: `tag.no_tagger_here`, the turn stays armed and is tried later; a span outside the text or a label over the bound: `tag.output_refused` by hand, `tag.reading_refused` for the job (TAG-N9). NOT in the sentence and open: once a tagger serves, the SAME act's next try is still answered `model.no_offer` (TAG-N2, pinned in the test) |
-| 8 | NOT PASSED: MW-1 | the data half PASSED (a batch that names a claim, an entity or an edge is refused; the erase half is sentence 6). The money half: no paid offer was put in the catalogue in this run; read in the serving pack, not tried: an offer paid by use is passed over with `model.paid_not_carried` until a paid request can be answered inside its act. What was tried instead: a tagger that answers a rate limit ends the firing `tag.tagger_refused` (`model.all_cooling`), one request, no observation, the turn stays armed |
+| 8 | NOT PASSED: MW-1 | the data half PASSED (a batch that names a claim, an entity or an edge is refused; the erase half is sentence 6). The money half, tried: with the tag slot bound to an offer paid by use alone the firing ends `tag.no_tagger_here` (`model.no_offer`), no request leaves, nothing is saved, the turn stays armed (`with_the_tag_slot_bound_to_an_offer_paid_by_use_...`). No hold is asked, so none is refused: the serving pack passes an offer paid by use over until a paid request can be answered inside its act (its word `model.paid_not_carried`, read in its code) |
 
 ## The gate, sentence by sentence, as the third mend run wrote it (against a stand-in of the serving pack; kept for its detail, the table above holds)
 

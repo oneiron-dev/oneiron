@@ -120,6 +120,8 @@ pub mod tagger {
     /// The two models of the catalogue; the season binds the tag slot's role to the first.
     pub const MODEL: &str = "stand-in/tagger-v1";
     pub const OTHER_MODEL: &str = "stand-in/tagger-v2";
+    /// The offer of the first model that is paid by use.
+    pub const PAID_OFFER: &str = "offer-paid-by-use";
     /// The role the serving pack binds the purpose `tag` to.
     const ROLE: &str = "extraction_encoder";
 
@@ -175,13 +177,20 @@ pub mod tagger {
             put(vault, verbs::MODEL_PUT, bytes(&model));
             put(vault, verbs::OFFER_PUT, bytes(&Offer { name: offer_of(name), model: name.into(), provider: "tagger".into(), wire_model: name.into(), kinds: vec![CallKind::Tag], paid: PaidBy::Free }));
         }
+        // One more offer of the first model, paid by use: bound by a test of the money half only.
+        put(vault, verbs::OFFER_PUT, bytes(&Offer { name: PAID_OFFER.into(), model: MODEL.into(), provider: "tagger".into(), wire_model: MODEL.into(), kinds: vec![CallKind::Tag], paid: PaidBy::Use }));
         put(vault, verbs::SEASON_PUT, bytes(&Season { name: "latest".into(), roles: BTreeMap::from([(ROLE.to_string(), vec![offer_of(MODEL)])]), replaced: None }));
     }
 
     /// The Owner's Setting of the serving pack that binds the tag slot's role to these models' offers, in the
     /// whole vault; none: the role is bound to nothing, and no tagger serves.
     pub fn bind(vault: &mut Vault, models: &[&str]) {
-        let offers = Value::List(models.iter().map(|model| Value::Text(offer_of(model))).collect());
+        bind_offers(vault, &models.iter().map(|model| offer_of(model)).collect::<Vec<_>>());
+    }
+
+    /// The same Setting, by the offers' own names.
+    pub fn bind_offers(vault: &mut Vault, offers: &[String]) {
+        let offers = Value::List(offers.iter().map(|offer| Value::Text(offer.clone())).collect());
         let answer = vault.set(None, pack_model_routing::keys::ROLES, Value::Map([(ROLE.to_string(), offers)].into_iter().collect()));
         vault.done_or_confirmed(answer, &Name::new("setting.set"));
     }

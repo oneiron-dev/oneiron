@@ -428,8 +428,24 @@ fn with_no_tagger_on_this_machine_the_turn_stays_armed_with_a_later_due_time_and
     assert_eq!(tag_now(&mut vault, &first).outcome, Outcome::Saved, "a label of 64 bytes is saved");
 }
 
+/// Sentence 8, the money half, AS THE SERVING PACK STANDS (request MW-1): the tag slot bound to an offer paid by
+/// use alone. The serving pack carries no paid request inside its act yet and passes the offer over, so no hold
+/// is asked and none is refused: what is seen is that no request leaves, nothing is saved and the turn stays armed.
 #[test]
-fn with_a_tag_offer_whose_hold_is_refused_inside_model_tag_no_observation_is_written_and_the_turn_stays_armed() {
+fn with_the_tag_slot_bound_to_an_offer_paid_by_use_no_request_leaves_no_observation_is_written_and_the_turn_stays_armed() {
+    let mut vault = vault();
+    tagger::bind_offers(&mut vault, &[tagger::PAID_OFFER.to_string()]);
+    let first = turn(&mut vault, "t1", None, WORDS);
+    let (_, refusals) = vault.ticks_and_refusals(3);
+    assert!(refusals.iter().any(|refusal| refusal.word == words::NO_TAGGER_HERE && refusal.why.contains("model.no_offer")), "MW-1: the firing ends as with no tagger: {refusals:?}");
+    assert!(observations(&mut vault).is_empty(), "no observation is written");
+    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 0, "no request left, so nothing was spent");
+    assert_eq!(armed(&mut vault).armed.iter().map(|each| each.turn.clone()).collect::<Vec<_>>(), vec![first], "the turn stays armed");
+}
+
+/// The serving pack's `model.all_cooling`: the one offer of the tag slot rests after a rate limit.
+#[test]
+fn when_the_one_offer_of_the_tag_slot_rests_after_a_rate_limit_no_observation_is_written_and_the_turn_stays_armed() {
     let mut vault = vault();
     set(&mut vault, tagger::ANSWER, Value::Text("rate_limited".into()));
     let first = turn(&mut vault, "t1", None, WORDS);
