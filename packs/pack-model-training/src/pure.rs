@@ -29,6 +29,9 @@ pub const LEFT_SEALED: Name = Name::new("train.left.sealed");
 /// A row left out of a cut because its source family cannot be placed: a source the view does not give, or a
 /// chain of sources longer than [`FAMILY_DEPTH_MAX`].
 pub const LEFT_UNPLACED: Name = Name::new("train.left.unplaced");
+/// A row with more than one parent somewhere in its lineage is left out until the cut accounts for every parent: its
+/// words could otherwise enter on one parent's family while another parent's family is off or on the other side.
+pub const LEFT_MANY_PARENTS: Name = Name::new("train.left.many_parents");
 /// The id of a source family in `train.sources.others`: the hex of this purpose's id of the family root's key.
 pub const PURPOSE_SOURCE: Purpose = Purpose::new("train.source");
 /// The most steps a cut walks up a row's sources to find its family's root (rule 5: a ceiling, not a policy).

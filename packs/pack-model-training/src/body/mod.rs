@@ -85,22 +85,26 @@ fn own_words(memory: &dyn MemoryCalls, view: &dyn View, cx: &ActContext, key: &R
     record.is_some_and(|r| r.writer.id == cx.actor.id && matches!(r.source, Source::UserStated | Source::Generated) && r.level != level::SEALED)
 }
 
-/// The root of a row's source family (old `training_pack/export.rs` lines 66 to 95: one turn's amendments are one
-/// family): the row's earliest source, walked up. `None` when a source is not given to this act's view or the
-/// chain is longer than the ceiling: such a row's words cannot be placed.
-fn family_root(memory: &dyn MemoryCalls, view: &dyn View, key: &RowKey) -> Option<RowKey> {
-    let mut at = key.clone();
+/// The lineage of a row's source family (old `training_pack/export.rs` lines 66 to 95: one turn's amendments are
+/// one family): the row, then each source walked up, the root last. A row is left out by its word when a source is
+/// not given to this act's view or the chain is longer than the ceiling (`train.left.unplaced`), and when a row of
+/// the chain has more than one parent (`train.left.many_parents`): the cut cannot yet account for every parent, so
+/// shared ancestry would split across the parts or a second parent's words enter on the first one's family.
+fn lineage(memory: &dyn MemoryCalls, view: &dyn View, key: &RowKey) -> Result<Vec<RowKey>, Name> {
+    let mut chain = vec![key.clone()];
     for _ in 0..pure::FAMILY_DEPTH_MAX {
-        match memory.sources_of(view, &at) {
-            None => return Some(at),
-            Some(seen) if seen.not_shown > 0 => return None,
-            Some(seen) => match seen.shown.into_iter().min() {
-                Some(first) => at = first,
-                None => return Some(at),
+        let at = chain.last().expect("the chain holds the row");
+        match memory.sources_of(view, at) {
+            None => return Ok(chain),
+            Some(seen) if seen.not_shown > 0 => return Err(pure::LEFT_UNPLACED),
+            Some(seen) if seen.shown.len() > 1 => return Err(pure::LEFT_MANY_PARENTS),
+            Some(seen) => match seen.shown.into_iter().next() {
+                Some(parent) => chain.push(parent),
+                None => return Ok(chain),
             },
         }
     }
-    None
+    Err(pure::LEFT_UNPLACED)
 }
 
 fn sealed(memory: &dyn MemoryCalls, view: &dyn View, key: &RowKey) -> bool {
@@ -194,19 +198,24 @@ impl TrainBody {
                 continue;
             };
             // The family the row's words came from decides its side; a row it cannot place stays out.
-            let Some(root) = family_root(memory, view, key) else {
-                *left.entry(pure::LEFT_UNPLACED).or_default() += 1;
-                continue;
+            let chain = match lineage(memory, view, key) {
+                Ok(chain) => chain,
+                Err(word) => {
+                    *left.entry(word).or_default() += 1;
+                    continue;
+                }
             };
-            // A sealed family never trains (old `export.rs`: judge-audit and sealed families never feed training).
-            if sealed(memory, view, key) || sealed(memory, view, &root) {
+            let root = chain.last().expect("a lineage holds its row").clone();
+            // A sealed family never trains (old `export.rs`: judge-audit and sealed families never feed training):
+            // no row of the chain is sealed.
+            if chain.iter().any(|k| sealed(memory, view, k)) {
                 *left.entry(pure::LEFT_SEALED).or_default() += 1;
                 continue;
             }
             let line = if key.table == TABLE_RECORD { row.read::<RecordBody>().map(|r| r.text.into_bytes()).unwrap_or_default() } else { row.body.clone() };
             // Another person's words, or words the pack cannot tell are the actor's own, enter only when the Owner
             // switched their source family on.
-            let own = own_words(memory, view, cx, key) && own_words(memory, view, cx, &root);
+            let own = chain.iter().all(|k| own_words(memory, view, cx, k));
             let others = (!own).then(|| pure::source_id(&root));
             offered.push(CutRow { group: postcard::to_allocvec(&root).expect("a key encodes"), line, others });
             keys_offered.push(key.clone());
