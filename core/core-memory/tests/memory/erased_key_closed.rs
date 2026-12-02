@@ -1,8 +1,8 @@
-//! A key closed by an erase (the packs' SUM-ERASED-KEY, ENTRES-N6 and ENTRES-N7; the lead's ruling of 2 Dec 2026).
-//! The row that was ITSELF erased stays closed at its key for good, and so does every key that hangs on it, with
-//! one word a body can tell from every other refusal (`memory.row_erased`). A derived row that only WENT WITH an
-//! erased source is made again at its own key from sources that stand; its mark still keeps out a copy of the row
-//! written before the erase.
+//! A key closed by an erase (the packs' SUM-ERASED-KEY, ENTRES-N6 and ENTRES-N7; the lead's ruling of 2 Dec 2026, as
+//! taken back the same evening): the key of the erased row AND of every row that went with it stays closed for good.
+//! A put there stores nothing and is answered one word a body can tell from every other refusal
+//! (`memory.row_erased`); no way in lands a row there again. A pack that wants a derived row again writes it at a NEW
+//! key.
 
 use super::body_moves::{Vault, card_kind, human, id, page, page_kind, record, whole, word};
 use core_base::register::{Name, Refusal};
@@ -23,17 +23,13 @@ fn erase(v: &mut Vault, at: u64, key: &RowKey) {
     let (_, batch) = erase_taken(&v.view(), &human(at), key).expect("the erase is taken");
     v.apply(&human(at), batch);
 }
-fn shown(v: &Vault, key: &RowKey) -> bool {
-    presence(&v.view(), key) == Some(PresenceState::Shown)
-}
 
-/// The door of SUM-ERASED-KEY and ENTRES-N7: a summary and a row keyed under it, both written from two turns. One
-/// turn is erased; both go with it. Both are made again at their keys from the turn that stands, and are shown.
-/// One that names the erased turn is refused as before. The copy of the summary written before the erase stays
-/// kept out by its mark (an old copy from a peer, an image); the summary made again is not. When the turn it was
-/// made again from is erased, it goes with that erase too.
+/// The first reader's sequence (the second reading of the run that made such a row again): a summary and a row keyed
+/// under it, both written from two turns; one turn is erased and both go with it. A put at either key, from the turn
+/// that stands, is answered the word and stores nothing; a delete there changes no mark; and the copy of the summary
+/// a backup took before the erase is not restored.
 #[test]
-fn a_derived_row_that_went_with_an_erased_source_is_made_again_at_its_key_from_sources_that_stand() {
+fn a_derived_row_that_went_with_an_erased_source_stays_closed_at_its_key_for_good() {
     let mut v = Vault::new();
     let (gone, stays) = (record(&mut v, 10, "the first turn", "act-1/1"), record(&mut v, 11, "the second turn", "act-1/2"));
     let summary = card(id("summary").to_stored().to_vec());
@@ -42,26 +38,27 @@ fn a_derived_row_that_went_with_an_erased_source_is_made_again_at_its_key_from_s
         let batch = put_card(&v, 20, key, &[gone.clone(), stays.clone()]).expect("the row is put");
         v.apply(&human(20), batch);
     }
-    let written_before = v.view().get(&summary).expect("the summary stands");
     erase(&mut v, 30, &gone);
-    assert!(!shown(&v, &summary) && !shown(&v, &covers), "both went with the erased turn");
 
     for key in [&summary, &covers] {
-        assert_eq!(word(put_card(&v, 40, key, &[gone.clone()])), w::SOURCE_NOT_SHOWN, "nothing of the erased turn is named again");
-        let batch = put_card(&v, 40, key, std::slice::from_ref(&stays)).expect("made again from the turn that stands");
-        v.apply(&human(40), batch);
-        assert!(shown(&v, key), "the row made again is shown");
+        let mark = mark_of(&v.view(), key);
+        assert!(matches!(mark, Some(Mark::Erased { .. })), "it went with the erased turn");
+        let answer = put_card(&v, 40, key, std::slice::from_ref(&stays)).err().expect("refused");
+        assert_eq!((answer.word, answer.why.as_str()), (w::ROW_ERASED, "the key was closed by an erase: no row is made at it again"), "one word, no key and no moment of the erase");
+        assert!(v.view().get(key).is_none(), "nothing is stored");
+        if let Ok(batch) = delete(&v.view(), &human(41), key, DeleteCause::Asked) {
+            v.apply(&human(41), batch);
+        }
+        assert_eq!(mark_of(&v.view(), key), mark, "a delete there changes no mark");
+        assert_eq!(word(admit_way_in(&v.view(), key, WayIn::RestoreFromBackup).map(|()| Batch::new())), w::ROW_ERASED, "a backup taken before the erase brings nothing back");
     }
-    let view = v.view();
-    assert!(kept_out_by_its_mark(&view, &summary, &written_before), "the copy written before the erase stays out");
-    assert!(!kept_out_by_its_mark(&view, &summary, &view.get(&summary).expect("made again")), "the row written after it is taken");
-
-    erase(&mut v, 50, &stays);
-    assert!(!shown(&v, &summary) && !shown(&v, &covers), "the row made again goes with the erase of its own source");
+    // A derived row wanted again is written at a NEW key: here the id of the summary and of the sources it now has.
+    let fresh = card(id(&format!("summary from {:?}", stays.key)).to_stored().to_vec());
+    assert!(put_card(&v, 42, &fresh, std::slice::from_ref(&stays)).is_ok(), "a new key is open");
 }
 
-/// The twin: a row that was ITSELF erased stays closed at its key, and so does a key under it, with the one word.
-/// A key that is closed by a delete, or where a row stands that the reader is not shown, keeps the word of before.
+/// The twin: a row ITSELF erased answers the word at its key, and so does a key of the same table under it; a
+/// deleted key answers the one word of before.
 #[test]
 fn a_row_itself_erased_stays_closed_at_its_key_and_under_it_with_one_word() {
     let mut v = Vault::new();
@@ -100,10 +97,10 @@ impl View for ActView<'_> {
 
 /// The door of ENTRES-N6: an entity put again at the origin of an entity an erase took. Through a view that hides
 /// the mark (the act's), the move read the mark there, saw none, and answered the old id of a row that is not
-/// shown afterwards. Read through the side rows: an entity ITSELF erased answers `memory.row_erased`; an entity
-/// that only went with an erased source is made anew at its id and shown.
+/// shown afterwards. Read through the side rows, an entity erased itself and one that went with an erased source
+/// are both refused `memory.row_erased`, and nothing is stored: never an id of nothing.
 #[test]
-fn an_entity_put_again_at_an_erased_origin_is_refused_with_the_word_or_made_anew() {
+fn an_entity_put_again_at_an_erased_origin_is_refused_with_the_word_never_an_id() {
     let mut v = Vault::new();
     let (gone, stays) = (record(&mut v, 10, "the first turn", "act-1/1"), record(&mut v, 11, "the second turn", "act-1/2"));
     let put = |v: &Vault, at: u64, origin: &str, from: &RowKey| {
@@ -118,9 +115,8 @@ fn an_entity_put_again_at_an_erased_origin_is_refused_with_the_word_or_made_anew
     erase(&mut v, 30, &gone);
     erase(&mut v, 31, &entity_key(asked));
 
-    assert_eq!(word(put(&v, 40, "act-1/other", &stays)), w::ROW_ERASED, "the entity itself erased: refused with the word, no id");
-    let (again, _, batch) = put(&v, 40, "act-1/person", &stays).expect("the entity that went with the erased turn is made anew");
-    v.apply(&human(40), batch);
-    assert_eq!(again, went_with, "at the id its origin gives");
-    assert!(shown(&v, &entity_key(again)), "and it is shown: never an id of nothing");
+    for (origin, id) in [("act-1/other", asked), ("act-1/person", went_with)] {
+        assert_eq!(word(put(&v, 40, origin, &stays)), w::ROW_ERASED, "refused with the word, no id");
+        assert!(v.view().get(&entity_key(id)).is_none(), "nothing is stored");
+    }
 }

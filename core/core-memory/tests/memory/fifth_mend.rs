@@ -23,9 +23,11 @@ fn another_room() -> Place {
 /// The door: whether the body's view "gives the row that stands" was judged by the row's bytes alone. A body that
 /// hands those very bytes (kept from an earlier act, when its reader was shown the row) was answered a batch where
 /// the row stands and its reader is not shown it, and the one word where the row was erased: the two were told
-/// apart. The door judges the row that stands by its reader's sealed scope over the whole view.
+/// apart. The door judges the row that stands by its reader's sealed scope over the whole view. Since a key closed by
+/// an erase is answered its own word (`memory.row_erased`), the row that stands unseen is answered the one word of a
+/// row that cannot be made, and the erased key its word, whatever bytes the body hands.
 #[test]
-fn a_body_that_hands_the_very_row_that_stands_unseen_is_answered_as_for_an_erased_row() {
+fn a_body_that_hands_the_very_row_that_stands_unseen_is_answered_the_one_word_and_an_erased_key_its_own() {
     let mut v = Vault::new();
     let inside = record_at(&mut v, room(), "said in the room", "act-1/1");
     let all = |_: &RowKey| true;
@@ -43,9 +45,9 @@ fn a_body_that_hands_the_very_row_that_stands_unseen_is_answered_as_for_an_erase
     let door = ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(sees(room())), SideRows(&vault), Name::new("test"));
     let asks = |key: &RowKey| door.put_table_row(&hands_the_very_row, &card_kind(), &human(30), card_draft(key), &[inside.clone()]);
     let (for_the_unseen, for_the_erased) = (asks(&unseen).err(), asks(&erased).err());
-    // A key closed by an erase answers its own word (the lead's ruling of 2 Dec 2026); the row that stands unseen is
+    // A key closed by an erase answers its own word, with no byte of the erase; the row that stands unseen is
     // answered as a deleted one is, the one word of a row that cannot be made.
-    assert_eq!(for_the_erased.as_ref().map(|refused| &refused.word), Some(&w::ROW_ERASED));
+    assert_eq!(for_the_erased.as_ref().map(|refused| (&refused.word, refused.why.as_str())), Some((&w::ROW_ERASED, "the key was closed by an erase: no row is made at it again")));
     assert_eq!(for_the_unseen.as_ref().map(|refused| (&refused.word, refused.why.as_str())), Some((&w::NOT_SHOWN, "no row can be made at this key by this reader")));
     // The row its reader is shown is rewritten as before, and the core's own move (no reader) is not narrowed.
     assert!(asks(&seen).is_ok());

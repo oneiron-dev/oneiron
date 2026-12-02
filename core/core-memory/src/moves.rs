@@ -248,7 +248,7 @@ pub(crate) fn put_entity_in(
     writes_content(cx.writer.class)?;
     check_entity_id(kind, id, body)?;
     let key = entity_key(id);
-    if let Some(m) = mark_of(view, &key).filter(|m| m.keeps_out_at(&key, None)) {
+    if let Some(m) = mark_of(view, &key).filter(Mark::keeps_out) {
         return Err(gone(&m));
     }
     let mut lineage = lineage_for(view, written_from)?;
@@ -724,7 +724,7 @@ fn delete_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteCont
     let by_retention = cause == DeleteCause::Retention;
     // What goes with it: its parts and what its kind declares, and theirs; a delete follows no other lineage.
     let mut statement = erase_statement_met(view, kinds, key, Walk::Delete).0;
-    statement.reach.retain(|r| r.key == *key || mark_of(view, &r.key).is_none_or(|m| !m.keeps_out()) || crate::marks::made_again(view, &r.key));
+    statement.reach.retain(|r| r.key == *key || mark_of(view, &r.key).is_none_or(|m| !m.keeps_out()));
     let parts: Vec<RowKey> = statement.keys().into_iter().skip(1).collect();
     let mut ix = Upkeep::new(view);
     // Each mark keeps the name of its row's kind (`mark_draft` reads it from the row): a later erase reads it there.

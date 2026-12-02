@@ -318,11 +318,14 @@ fn a_body_puts_no_row_under_the_key_of_an_erased_row() {
     let (statement, batch) = erase_taken_with(&v.view(), &kinds, &human(30), &r.person).expect("the erase");
     assert!(statement.keys().contains(&r.voiceprint));
     v.apply(&human(30), batch);
+    // The voiceprint went with the person: its own key, and a key of its table under it, answer the word of a key
+    // closed by an erase. A key that only hangs on the erased person (another table) answers the one word of before.
     let erased_itself = refusal(body_puts(&v, &r.voiceprint));
     assert_eq!(erased_itself.word, w::ROW_ERASED);
-    for key in &late {
-        assert_eq!(refusal(body_puts(&v, key)), erased_itself, "one answer, for the erased row and for a row under it");
-    }
+    assert_eq!(refusal(body_puts(&v, &late[1])), erased_itself, "one answer, for the erased row and for a row of its table under it");
+    let under_it = refusal(body_puts(&v, &late[0]));
+    assert_eq!(under_it.word, w::NOT_SHOWN);
+    assert_eq!(refusal(body_puts(&v, &late[2])), under_it, "one answer for every row under the erased person");
     assert!(body_puts(&v, &under(&r.other_person, b"/late")).is_ok(), "a row under another person's key is put as before");
     assert_eq!(word(erase_taken_with(&v.view(), &kinds, &human(50), &r.person)), w::ERASE_BEGUN, "no second erase would have taken a late row");
 
@@ -333,7 +336,25 @@ fn a_body_puts_no_row_under_the_key_of_an_erased_row() {
 
     // Through the door a body is handed, made for the pack of that kind.
     let door = ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(super::body_moves::everyone()), SideRows(&view), Name::new("voice"));
-    assert_eq!(refusal(door.put_table_row(&BodysView(&view, &[]), &voiceprint_kind, &human(51), plain(&late[0]), &[])), erased_itself);
+    assert_eq!(refusal(door.put_table_row(&BodysView(&view, &[]), &voiceprint_kind, &human(51), plain(&late[0]), &[])), under_it);
+}
+
+/// The first reading's last line on the erased key's word: a voiceprint put under an erased person the reader was
+/// NEVER shown was answered `memory.row_erased`, so a body learned that the person was erased. It is answered as for
+/// a row that stands unseen: the one word, and nothing of the person.
+#[test]
+fn a_voiceprint_under_an_erased_person_the_reader_was_never_shown_is_answered_as_unseen() {
+    let kinds = register(declared());
+    let (mut v, r, _, _) = vault();
+    let voiceprint_kind = declared().into_iter().find(|k| k.name == VOICEPRINT).expect("the kind");
+    let (statement, batch) = erase_taken_with(&v.view(), &kinds, &human(30), &r.person).expect("the erase");
+    assert!(statement.keys().contains(&r.voiceprint));
+    v.apply(&human(30), batch);
+    let view = v.view();
+    // A reader shown nobody, through the door made for the voiceprint's pack.
+    let door = ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(ScopeValue { reader: id("reader"), at: Moment(1000), sights: Vec::new() }), SideRows(&view), Name::new("voice"));
+    let answer = refusal(door.put_table_row(&BodysView(&view, &[]), &voiceprint_kind, &human(40), plain(&under(&r.person, b"/late")), &[]));
+    assert_eq!((answer.word, answer.why.as_str()), (w::NOT_SHOWN, "no row can be made at this key by this reader"), "the answer of a row that stands unseen or was deleted");
 }
 
 /// The promise: whose walk it is is the caller's word, never read from the reading of ME-7. Under EITHER reading of

@@ -48,7 +48,7 @@ fn an_erase_of_a_gone_row_takes_what_every_kind_of_its_table_declares_when_its_k
 /// three: the two calls told "stands, not shown to me" from "erased or deleted". Whether a row stands is asked of
 /// the side rows the Gate handed the door, and the body's view counts only where it gives that very row.
 #[test]
-fn two_calls_with_two_views_do_not_tell_a_row_that_stands_unseen_from_an_erased_or_a_deleted_one() {
+fn two_calls_with_two_views_do_not_tell_a_row_that_stands_unseen_from_a_deleted_one_nor_answer_an_erased_key_apart() {
     let mut v = Vault::new();
     let inside = record_at(&mut v, room(), "said in the room", "act-1/1");
     let all = |_: &RowKey| true;
@@ -75,8 +75,8 @@ fn two_calls_with_two_views_do_not_tell_a_row_that_stands_unseen_from_an_erased_
 
     let asks = |view: &dyn View| -> Vec<Refusal> { cards[1..].iter().map(|key| refusal(door.put_table_row(view, &card_kind(), &human(30), card_draft(key), &[inside.clone()]))).collect() };
     let (first_call, second_call) = (asks(&made_up), asks(&true_view));
-    // The erased key (cards[2]) answers its own word in both calls (the lead's ruling of 2 Dec 2026); every other key
-    // answers the one word, whatever view is handed in.
+    // The erased key (cards[2]) answers its own word, the same in both calls; every other key answers the one word,
+    // whatever view is handed in.
     assert_eq!(first_call[0].word, w::NOT_SHOWN);
     assert!(first_call[1].word == w::ROW_ERASED && second_call[1] == first_call[1], "{first_call:?} {second_call:?}");
     let others = |call: &Vec<Refusal>| call.iter().enumerate().filter(|(n, _)| *n != 1).map(|(_, answer)| answer.clone()).collect::<Vec<_>>();

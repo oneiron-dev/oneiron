@@ -34,13 +34,13 @@ pub type IsShown<'a> = &'a dyn Fn(&RowKey) -> bool;
 /// know whether a plain row was erased, deleted or sealed takes this beside the body's view. Only marks, a
 /// lineage row and the row that stands at the key (whether one stands, and whether the door's reader is shown
 /// it) are read through it, and of what is read the body is answered
-/// ONE word ([`cannot_be_made`]) and no byte: it cannot reach a row's content, nor tell an erased row from a
-/// deleted one or from one it is not shown.
+/// ONE word and no byte: [`cannot_be_made`], or `memory.row_erased` at a key of its own table that an erase
+/// closed ([`closed_by_a_mark`]). It cannot reach a row's content, nor tell a deleted row from one it is not shown.
 #[derive(Clone, Copy)]
 pub struct SideRows<'a>(pub &'a dyn View);
 
 /// The ONE answer for a plain row that cannot be made at its key, whatever Memory's side rows say of it: it was
-/// erased, or deleted, or its key hangs on the key of an erased row, or a row stands there that the body's view
+/// deleted, or its key hangs on the key of an erased row, or a row stands there that the body's view
 /// does not give as it stands, or its lineage is sealed or names a row this reader is not shown. A body must not learn which,
 /// so the sentence is one too.
 fn cannot_be_made() -> Refusal {
@@ -55,15 +55,6 @@ pub(crate) fn not_shown() -> Refusal {
 /// body's move: the entity is.
 fn sources_shown(written_from: &[RowKey], shown: IsShown<'_>) -> Result<(), Refusal> {
     if written_from.iter().all(|key| key.table != TABLE_DOCUMENT && shown(key)) { Ok(()) } else { Err(not_shown()) }
-}
-
-/// Refuses a source that an erase or a delete took and that was not made again: its mark, read through the whole
-/// view, keeps it out. A row made again at a key closed this way would name it (the lead's ruling of 2 Dec 2026:
-/// nothing of the erased source is named by the new row), whoever reads; `memory.source_not_shown`, as for a
-/// source the reader is not shown.
-fn sources_not_taken_out(side: SideRows<'_>, written_from: &[RowKey]) -> Result<(), Refusal> {
-    let taken_out = |source: &RowKey| mark_of(side.0, source).is_some_and(|mark| mark.keeps_out()) && !crate::marks::made_again(side.0, source);
-    if written_from.iter().any(taken_out) { Err(not_shown()) } else { Ok(()) }
 }
 
 /// Puts an entity of a kind whose shape is `Entity`, or rewrites its small facts in place, and
@@ -91,9 +82,10 @@ pub fn put_entity_with_claims(
 }
 
 /// [`put_entity_with_claims`] with the side rows handed in (`side`, the Gate's whole view): the mark at the entity's
-/// key is read there, since the body's `view` gives no mark of a row that does not stand (ENTRES-N6). An entity that
-/// was ITSELF erased is refused `memory.row_erased`; one that only went with an erased source is made anew at the id
-/// its origin gives ([`Mark::keeps_out_at`]). It reads nothing else through `side` and answers nothing of it.
+/// key is read there, since the body's `view` gives no mark of a row that does not stand (ENTRES-N6). An entity of
+/// the calling pack's kind that was erased, itself or with a row it went with, is refused `memory.row_erased`: its
+/// key stays closed for good, and no id of a row that is not there is answered. One that was deleted is refused
+/// `memory.row_deleted`. It reads nothing else through `side` and answers nothing of the mark but its word.
 #[allow(clippy::too_many_arguments)]
 pub fn put_entity_with_claims_over(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
     let mut ix = Upkeep::new(view);
@@ -115,12 +107,11 @@ pub fn put_entity_with_claims_over(view: &dyn View, side: SideRows<'_>, shown: I
 /// The entity's part of a body's batch, with the batch's upkeep handed in.
 fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
     sources_shown(&new.written_from, shown)?;
-    sources_not_taken_out(side, &new.written_from)?;
     let content: Vec<&str> = std::iter::once(new.label.as_str()).chain(new.fields.values().map(String::as_str)).chain(new.document.as_deref()).collect();
     check_origin(kind, &new.origin, &content)?;
     let id = entity_id(&kind.name, &new.origin);
     let key = entity_key(id);
-    if let Some(mark) = mark_of(side.0, &key).filter(|mark| mark.keeps_out_at(&key, None)) {
+    if let Some(mark) = mark_of(side.0, &key).filter(Mark::keeps_out) {
         return Err(crate::moves::gone(&mark));
     }
     if view.get(&key).is_some() && !shown(&key) {
@@ -241,48 +232,28 @@ pub fn rows_written_from(side: SideRows<'_>, shown: IsShown<'_>, own_kind: &dyn 
 /// (`memory.erase_begun`): a row put there afterwards would outlive the row it is about.
 /// Found by the rows beside the erase marks ([`erase_marks_at`]): one prefix read at each key `key` hangs on, so
 /// the rows read for a put do not grow with the marks the vault keeps. Where this machine has not written that
-/// those rows are all there, by [`hangs_on_by_scan`]: the answer is the same, and no mark is missed.
+/// those rows are all there, by [`hangs_on_an_erased_row_by_scan`]: the answer is the same, and no mark is missed.
 pub(crate) fn hangs_on_an_erased_row(side: SideRows<'_>, key: &RowKey) -> bool {
-    hangs_on_a_mark(side, key, &|_, _| true)
+    hangs_on_an_erased_row_where(side, key, &|_| true)
 }
 
-/// [`hangs_on_an_erased_row`] where only the erase marks `counts` takes count (the row marked, its mark).
-fn hangs_on_a_mark(side: SideRows<'_>, key: &RowKey, counts: &dyn Fn(&RowKey, &Mark) -> bool) -> bool {
+/// [`hangs_on_an_erased_row`], counting only the erased rows `counts` takes (by the erased row's key).
+fn hangs_on_an_erased_row_where(side: SideRows<'_>, key: &RowKey, counts: &dyn Fn(&RowKey) -> bool) -> bool {
     if subject_of_key(&key.key).is_none() || !erase_marks_all_by_key(side.0) {
-        return hangs_on_by_scan(side, key, counts);
+        return hangs_on_an_erased_row_by_scan(side, key, counts);
     }
     let mut above = (33..=key.key.len()).map(|ends| &key.key[..ends]).filter(|above| hangs_on(above, &key.key));
-    above.any(|above| erase_marks_at(side.0, above).iter().any(|(marked, mark)| marked != key && counts(marked, mark)))
+    above.any(|above| erase_marks_at(side.0, above).iter().any(|marked| marked != key && counts(marked)))
 }
 
-/// [`hangs_on_a_mark`] by a scan of every mark: the cost of one put grows with the marks the vault keeps.
+/// [`hangs_on_an_erased_row_where`] by a scan of every mark: the cost of one put grows with the marks the vault keeps.
 /// The way of a vault whose rows beside the erase marks are not all written (`crate::marks::erase_marks_by_key`).
-pub(crate) fn hangs_on_by_scan(side: SideRows<'_>, key: &RowKey, counts: &dyn Fn(&RowKey, &Mark) -> bool) -> bool {
+pub(crate) fn hangs_on_an_erased_row_by_scan(side: SideRows<'_>, key: &RowKey, counts: &dyn Fn(&RowKey) -> bool) -> bool {
     subject_of_key(&key.key).is_some()
         && side.0.scan(&TABLE_MARK, b"").into_iter().any(|(marked, mark)| {
-            let Some(marked) = key_from_bytes(&marked).filter(|marked| marked != key && subject_of_key(&marked.key).is_some() && hangs_on(&marked.key, &key.key)) else { return false };
-            mark.body::<Mark>().is_some_and(|mark| matches!(mark, Mark::Erased { .. }) && counts(&marked, &mark))
+            let under = key_from_bytes(&marked).is_some_and(|marked| marked != *key && subject_of_key(&marked.key).is_some() && hangs_on(&marked.key, &key.key) && counts(&marked));
+            under && matches!(mark.body::<Mark>(), Some(Mark::Erased { .. }))
         })
-}
-
-/// The one word of a key closed by an erase: the row there, or a row its key hangs on, was ITSELF erased. A body
-/// can tell it from every other refusal and pass that one row over (a hearing entry's stretch goes on).
-fn key_erased() -> Refusal {
-    Refusal::new(words::ROW_ERASED, "the key was closed by an erase: no row is made at it again")
-}
-
-/// Why Memory's marks keep a plain row put NOW out at `key`, if they do: an erase closed the key, the row's own or
-/// one its key hangs on (`memory.row_erased`, [`key_erased`]); or the row there was deleted (`memory.not_shown`,
-/// as before). The erase's mark of a row that only went with another row's erase keeps out no row put now
-/// ([`Mark::keeps_out_at`]). It reads marks only, through the whole view (`side`).
-pub fn closed_by_a_mark(side: SideRows<'_>, key: &RowKey) -> Option<Refusal> {
-    let now = |marked: &RowKey, mark: &Mark| mark.keeps_out_at(marked, None);
-    match mark_of(side.0, key).filter(|mark| now(key, mark)) {
-        _ if hangs_on_a_mark(side, key, &now) => Some(key_erased()),
-        Some(Mark::Erased { .. }) => Some(key_erased()),
-        Some(_) => Some(cannot_be_made()),
-        None => None,
-    }
 }
 
 /// True when Memory's marks keep a plain row from being made at `key`: the row there was erased or deleted, or
@@ -290,16 +261,24 @@ pub fn closed_by_a_mark(side: SideRows<'_>, key: &RowKey) -> Option<Refusal> {
 /// BARE draft of a plain row in a body's batch, which passes no move of Memory's. It reads marks only, through
 /// the whole view, and its answer is for the core's judgement: to a body it is one word and no more.
 pub fn kept_out_by_a_mark(side: SideRows<'_>, key: &RowKey) -> bool {
-    closed_by_a_mark(side, key).is_some()
+    mark_of(side.0, key).is_some_and(|mark| mark.keeps_out()) || hangs_on_an_erased_row(side, key)
 }
 
-/// True when Memory's marks keep `row`, as it was WRITTEN (its stamp), out at `key`: its own mark or the erase mark
-/// of a row its key hangs on, by [`Mark::keeps_out_at`]. So a copy written before an erase that the row only went
-/// with stays out (from a peer, an image, an archive) and the row made again after it is taken, on every machine
-/// alike: the erase's moment travels in its mark. Memory's half for a way in; `view` is the whole view.
-pub fn kept_out_by_its_mark(view: &dyn View, key: &RowKey, row: &Row) -> bool {
-    let written = |marked: &RowKey, mark: &Mark| mark.keeps_out_at(marked, Some(row.stamp.when));
-    mark_of(view, key).is_some_and(|mark| written(key, &mark)) || hangs_on_a_mark(SideRows(view), key, &written)
+/// Why Memory's marks keep a plain row put now out at `key`, if they do ([`kept_out_by_a_mark`]), as one word. `key`
+/// is a key of the calling pack's own table. The row there was erased, itself or with a row it went with, or the key
+/// hangs on an erased row of that same table: the key is closed for good, and the answer is `memory.row_erased`,
+/// which a body can tell from every other refusal and pass over. Its row was deleted, or the key hangs only on an
+/// erased row of another table (a person under whose id it is kept, whom the reader may never have been shown): the
+/// one word of a row that cannot be made ([`cannot_be_made`]), as for a row that stands unseen. Neither answer names
+/// the erased row or the erase's moment.
+pub fn closed_by_a_mark(side: SideRows<'_>, key: &RowKey) -> Option<Refusal> {
+    let erased = || Refusal::new(words::ROW_ERASED, "the key was closed by an erase: no row is made at it again");
+    match mark_of(side.0, key) {
+        Some(Mark::Erased { .. }) => Some(erased()),
+        Some(mark) if mark.keeps_out() => Some(cannot_be_made()),
+        _ if hangs_on_an_erased_row_where(side, key, &|marked| marked.table == key.table) => Some(erased()),
+        _ => hangs_on_an_erased_row(side, key).then(cannot_be_made),
+    }
 }
 
 /// Judges a BARE delete of a row of a plain table in a body's batch (it passes no move of Memory's), beside the
@@ -318,9 +297,9 @@ pub fn delete_of_table_row(side: SideRows<'_>, given: IsShown<'_>, kinds: &Regis
 /// as the body drafted it and its lineage (which only grows), so that the reader rule of its kind
 /// and an erase, a redaction or a retention drop of a source reach it. The row's own mark and lineage
 /// are read through `side`, since the body's `view` does not give them, and what is read there is
-/// answered with one word ([`cannot_be_made`], `memory.not_shown`): a row over a delete or an erase
-/// mark is not made again, nor one whose key hangs on a key that carries an erase mark
-/// ([`kept_out_by_a_mark`]); a row that stands in `side` and that `view` does not give as it stands there (the
+/// answered with one word ([`cannot_be_made`], `memory.not_shown`): a row over a delete mark is not made
+/// again, nor one whose key hangs on a key that carries an erase mark; a row over its own erase mark is
+/// refused `memory.row_erased`, and never made again ([`closed_by_a_mark`]); a row that stands in `side` and that `view` does not give as it stands there (the
 /// view is the body's to hand in: a row of its own making at the key is not that row) is not written over; and
 /// a row whose lineage is sealed, does not read, or names a row the reader is not shown is not
 /// rewritten, so the batch answered holds no byte of a lineage its reader was not shown. A source
@@ -359,7 +338,6 @@ pub(crate) fn put_table_row_read(view: &dyn View, side: SideRows<'_>, shown: IsS
     if kind.readers == ReaderRule::ReadersOfSources && written_from.is_empty() {
         return Err(Refusal::new(words::NO_SOURCE_NAMED, format!("a row of {} is read by the readers of its sources and names none", kind.name)));
     }
-    sources_not_taken_out(side, written_from)?;
     let key = row.key.clone();
     if let Some(closed) = closed_by_a_mark(side, &key) {
         return Err(closed);
