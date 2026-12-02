@@ -1,11 +1,12 @@
 # pack-meetings: notes of the first build
 
-- Lines of Rust: 1,652 of code (tests apart), 657 of tests (166 pure, 491 through the base host with a test pack in
-  the place of `calendar`). The ported pieces stand for 3,406 old lines (table below), the follow-up's 1,113 are not
+- Lines of Rust: 1,658 of code (tests apart), 674 of tests (pure, and through the base host with a test pack
+  in the place of `calendar`). The built pieces stand for 3,406 old lines (table below); the follow-up's 1,113 are not
   built.
-- Seconds on the builders' machine: `cargo check -p pack-meetings` after a one-line edit and `cargo test`: see the
-  measured figures in the hand-in (`tools/crate_seconds.sh`); the tests run in about 1.2 s (19 tests).
-- Files opened outside the crate: counted in the hand-in.
+- Seconds on the builders' machine (`tools/crate_seconds.sh`, the median of three checks, with other builders on the
+  machine): `cargo check -p pack-meetings` after a one-line edit 0.75 s; `cargo test -p pack-meetings` with its build
+  7.9 s; the 20 tests themselves run in about 1 s.
+- Files opened outside the crate: about 60 (counted in the builder's hand-in).
 
 `calendar` has not landed. EVERY test through the base host runs against `tests/meetings/calendar_stand_in.rs`, a test
 pack that writes and answers the PUBLISHED forms of `calendar` (its names at commit 6d3defae: the entity
@@ -27,6 +28,9 @@ with `calendar` as a dev-dependency, comparing one request and one answer byte f
 | 7 | a reader who may not see a note gets a brief without it; a member with no power reads no outcome, brief or draft | NOT PASSED: NAMES[recall-ranking] (the brief reads no note in this build) | `a_member_with_no_power_at_the_events_place_reads_no_outcome_brief_or_draft` proves the second half (no draft exists in this build) |
 | 8 | erase the event: outcome and opt-in go; erase a turn a draft rests on: the draft and a brief citing it go | NOT PASSED: NAMES[source-import] (no draft, no turn) | `erase_the_event_and_its_outcome_and_opt_in_go_in_the_erases_commit` proves the first half by a scan of every stored row |
 | 9 | the losses: the draft held on `model-routing`'s line; the approve held as an outbound send, exactly one message | NOT PASSED: MW-1, NAMES[source-import] (the follow-up is not built) | nothing of the four losses is reached by this build: no verb sends, pays or holds a secret |
+
+A call by hand of either job writes nothing (`a_call_by_hand_of_the_jobs_counts_no_ask_and_delivers_no_brief`): an
+armed job's verb cannot be core-only (MEET-N3), and only the pack's own firing counts an ask.
 
 The four every pack owes: installed and used with no step by hand (every test: `install` and ticks); a close, a reopen
 and a tick give the same result once (sentence 5's test); a second reader who must not see does not see (sentence 7's
@@ -75,9 +79,11 @@ cites as its sources and goes with any of them. The watch row holds ids, times a
 pack stays.
 
 ## Not done, each with its reason
-- The follow-up (draft, discard, approve; the kind `meetings.follow_up`; `meetings.drafted`; the two byte keys): waits
-  for `source-import`'s names (the landed session's turns) and a paid call through `model-routing` (MW-1). Not
-  declared: a verb no code ends in is not declared.
+- The follow-up (draft, discard, approve; the kind `meetings.follow_up`; `meetings.drafted`; the two byte keys): NOT
+  STARTED. The draft reads the landed session's turns through `source-import`'s read verb, whose brief names it
+  (`import.read`) without a form: there is nothing to decode (NAMES[source-import]). Its model call through
+  `model-routing` is held on a payer's line only for a paid offer, which that pack refuses today (MW-1). The approve
+  needs a draft. Not declared: a verb no code ends in is not declared.
 - `meetings.brief.withdraw`: takes back a notice (G84), which does not exist; not declared, and the deliver's undo is
   `Unstated`.
 - The typed question (G9) and the notice of a brief (G84): the jobs count and end in their receipt words.
