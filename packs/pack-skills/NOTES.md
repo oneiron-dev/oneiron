@@ -1,13 +1,13 @@
 # pack-skills: notes after the first build
 
 Three numbers (`tools/crate_seconds.sh pack-skills`, JOBS=4, three runs, each the median of 3 checks, on the builders'
-machine shared with other builders, its load between 15 and 27): check after a one-line edit 0.50 s (0.48 to 0.56);
-tests, build and run, 4.83 s (3.65 to 5.61; three runs an hour earlier gave 3.24 to 3.75; the 17 tests through the
-base host run in 1.3 to 1.8 s); lines of Rust 5,113 (code 3,390, tests 1,723, by `tools/check_budget.py`). The
-estimate of the brief was 8,500 lines for the whole pack; what is built stands for about 5,960 old lines (table
-below). 78 tests: 61 in `src/` (named cases and properties of the pure rules, 18 of the skill file's reader, the
-declaration, the life, the hook and the settle rule on a bench) and 17 through the Gate in ONE binary
-(`tests/real_vault/`).
+machine shared with other builders, its load between 23 and 28): check after a one-line edit 0.42 s (0.39 to 0.44);
+tests, build and run, 2.98 s (2.92 to 3.03; under a heavier load an earlier three gave 3.65 to 5.61; the 18 tests
+through the base host run in 1.2 to 1.8 s); lines of Rust 5,155 (code 3,393, tests 1,762, by
+`tools/check_budget.py`). The estimate of the brief was 8,500 lines for the whole pack; what is built stands for
+about 5,960 old lines (table below). 79 tests: 61 in `src/` (named cases and properties of the pure rules, 18 of the
+skill file's reader, the declaration, the life, the hook and the settle rule on a bench) and 18 through the Gate in
+ONE binary (`tests/real_vault/`).
 
 ## The gate (the brief, section 6)
 | # | sentence | state | test, or the need |
@@ -29,7 +29,9 @@ with the body switched off: sentence 6's test, by a scan of every stored row for
 a file's path and the content hash, after asserting where they sat; and the same for a version an agent saved
 through a held act (an_erase_of_a_version_an_agent_saved_through_a_held_act_leaves_no_word_of_it).
 
-Other doors proved through the base host: design choice 9 on two machines (below); the fork law (a_fork_takes_its_own_name_names_its_parent_keeps_the_text_the_needs_and_the_tier_and_the_parent_stands);
+Other doors proved through the base host: every move of the life in one walk, one version in use at most after each
+(after_every_move_of_a_walk_through_the_life_the_name_has_one_version_in_use_at_most); design choice 9 on two machines
+(below); the fork law (a_fork_takes_its_own_name_names_its_parent_keeps_the_text_the_needs_and_the_tier_and_the_parent_stands);
 the declared undos (archive_and_restore_undo_each_other_and_a_rejected_candidate_is_kept_as_evidence); the risky key of
 the protected tier (an_agents_admit_of_a_protected_skill_is_refused_naming_the_setting_that_would_let_it_through); site
 skills (find_for_a_page_gives_only_the_site_skill_whose_site_json_names_the_exact_origin); and, with two stand-in packs
