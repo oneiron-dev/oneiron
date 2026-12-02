@@ -4,17 +4,17 @@
 //! package with two origin rows.
 
 use super::hub_rows::hub_shown;
-use super::{HubsBody, bound, done, draft, encode, exactly, invalid, no_such_package, origin_key, own_row, own_rows, package_key, ref_key, signal_key, stored, transport_not_built, under_hash};
+use super::{HubsBody, bound, done, draft, encode, exactly, invalid, key_of_this_act, no_such_package, origin_prefix, own_row, own_rows, package_key, ref_key, stored, transport_not_built, under_hash};
 use crate::declaration::defaults;
 use crate::forms::{FetchRequest, FetchedPackage, HubKind, HubPin, OriginRow, PackageArgs, PackageDone, PackageFile, PackageRow, RefArgs, RefRow};
 use crate::package_tree::tree_hash;
 use crate::ref_policy::check_content_hash_hex;
 use crate::skill_archive::{PackageBounds, encoded_file_bytes};
-use crate::{keys, kinds, ports, receipt_words, words};
+use crate::{PACK, keys, kinds, ports, receipt_words, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, ByteRange, Row, RowKey, View};
-use core_pack_api::{ActContext, Answer, CoreCalls, HeldAct, PortAnswer, PortCall};
+use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, HeldAct, PortAnswer, PortCall};
 
 /// The bounds of a package in force for this act.
 pub(super) fn bounds(cx: &ActContext) -> PackageBounds {
@@ -106,7 +106,13 @@ impl HubsBody {
             // A pack that brings a protocol of its own, named by the hub's row.
             (Some(filler), _) => {
                 let request = FetchRequest { hub: hub.clone(), ref_string: followed.ref_string.clone(), pin: followed.pin.clone() };
-                match core.call_port(&PortCall::new(ports::TRANSPORT, ports::TRANSPORT_FETCH).filled_by(filler), &encode(&request), None) {
+                // The request is made from the ref's row: the fill is bound to it at the version read, so a held
+                // entry of the transport ends when the ref (its pin) is changed or erased before its yes. The pack's
+                // own job runs at the vault's level and names the place of the ref it read.
+                let bound_to_the_ref = BoundEnvelope::of_row(ref_key.clone(), ref_row.version(), cx.actor.id);
+                let call = PortCall::new(ports::TRANSPORT, ports::TRANSPORT_FETCH).filled_by(filler);
+                let call = if cx.is_own_act_of(&PACK) { call.at(ref_row.place) } else { call };
+                match core.call_port(&call, &encode(&request), Some(&bound_to_the_ref)) {
                     PortAnswer::Answered(bytes) if bytes.len() > bounds.expanded_max_bytes => return Err(package_invalid(format!("the transport's answer is larger than {} allows ({} bytes)", keys::PACKAGE_EXPANDED_MAX_BYTES, bounds.expanded_max_bytes))),
                     PortAnswer::Answered(bytes) => exactly(&bytes).ok_or_else(|| Refusal::new(words::HUB_ANSWER_UNREADABLE, "the transport's answer does not read as a fetched package"))?,
                     PortAnswer::Held(held) => return Ok(Fetching::Waiting(held)),
@@ -131,11 +137,11 @@ impl HubsBody {
             let row = PackageRow { kind: followed.kind.clone(), taker: followed.taker.clone(), blob, bytes_len: bytes.len() as u64, files: u32::try_from(files.len()).unwrap_or(u32::MAX), hub: hub.hub, ref_string: followed.ref_string.clone() };
             batch = batch.put(draft(package_key.clone(), kinds::PACKAGE, ref_row.place, &row)?).use_blob(package_key, blob);
         }
-        let origin_key = origin_key(&content_hash, &hub.hub, &followed.ref_string);
-        let origin_written = own_row(view, cx, &origin_key).is_none();
+        let origin_prefix = origin_prefix(&content_hash, &hub.hub, &followed.ref_string);
+        let origin_written = own_rows(view, cx, &kinds::ORIGIN, &origin_prefix).is_empty();
         if origin_written {
             let origin = OriginRow { content_hash: content_hash.clone(), hub: hub.hub, ref_string: followed.ref_string.clone(), pin: followed.pin.clone(), revision: fetched.revision };
-            batch = batch.put(draft(origin_key, kinds::ORIGIN, ref_row.place, &origin)?);
+            batch = batch.put(draft(key_of_this_act(kinds::ORIGIN, &origin_prefix, cx), kinds::ORIGIN, ref_row.place, &origin)?);
         }
         let mut followed = followed;
         if followed.latest_seen.as_deref() != Some(content_hash.as_str()) {
@@ -174,9 +180,4 @@ impl HubsBody {
         let origins: Vec<OriginRow> = own_rows(view, cx, &kinds::ORIGIN, &under_hash(&args.content_hash)).iter().filter_map(|(_, row)| stored(row).ok()).collect();
         Ok(Answer { output: encode(&origins), ..Answer::default() })
     }
-}
-
-/// The key of the signal row a scanner's word for a hash is kept at (for the modules beside this one).
-pub(super) fn signal_row_key(content_hash: &str, provider: &str) -> RowKey {
-    signal_key(content_hash, provider)
 }

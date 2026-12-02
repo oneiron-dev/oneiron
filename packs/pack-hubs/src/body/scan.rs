@@ -3,8 +3,8 @@
 //! stamp from the future is clamped (`signal`); the advisory service is asked by dependency name and version
 //! only, and a lookup that failed keeps an unknown, partial signal, never a clean one (`advisory`).
 
-use super::package::{bounds, checked_package, files_of, package_shown, signal_row_key};
-use super::{HubsBody, bound, done, draft, encode, invalid, own_row, own_rows, stored, under_hash};
+use super::package::{bounds, checked_package, files_of, package_shown};
+use super::{HubsBody, bound, done, draft, encode, invalid, key_of_this_act, own_rows, signal_prefix, stored, under_hash};
 use crate::advisory::{ADVISORY_PROVIDER, DependencyCoordinate, advisory_outcome, advisory_request_bodies, dependency_inventory, read_advisory_answer};
 use crate::declaration::defaults;
 use crate::forms::{PackageArgs, PackageFile, ScanRequest, Scanned, Signal, SignalRow};
@@ -62,13 +62,17 @@ pub(super) fn keep(view: &dyn View, cx: &ActContext, place: Place, content_hash:
     check_provider(&receipt.provider).map_err(invalid)?;
     let skew = bound(cx, &keys::SIGNAL_FUTURE_SKEW_SECONDS, defaults::SIGNAL_FUTURE_SKEW_SECONDS) as u64;
     let receipt = receipt_for_keeping(receipt, seconds(cx), skew);
-    let key = signal_row_key(content_hash, &receipt.provider);
-    let earlier: Vec<u64> = own_row(view, cx, &key).and_then(|row| stored::<SignalRow>(&row).ok()).iter().map(|row| row.signal.scanned_at).collect();
-    match standing_after(&earlier, receipt.scanned_at) {
+    let prefix = signal_prefix(content_hash, &receipt.provider);
+    let earlier = own_rows(view, cx, &kinds::SIGNAL, &prefix);
+    let earlier_at: Vec<u64> = earlier.iter().filter_map(|(_, row)| stored::<SignalRow>(row).ok()).map(|row| row.signal.scanned_at).collect();
+    match standing_after(&earlier_at, receipt.scanned_at) {
         SignalStanding::EarlierStands { .. } => Ok((batch, None)),
+        // The new word stands at a key of this act, and the scanner's earlier rows go: one row per scanner.
         SignalStanding::NewStands { .. } => {
             let row = SignalRow::of(receipt, advisory_ids);
-            Ok((batch.put(draft(key, kinds::SIGNAL, place, &row)?), Some(row)))
+            let key = key_of_this_act(kinds::SIGNAL, &prefix, cx);
+            let batch = earlier.into_iter().filter(|(earlier_key, _)| *earlier_key != key).fold(batch.put(draft(key.clone(), kinds::SIGNAL, place, &row)?), |batch, (earlier_key, _)| batch.delete(earlier_key));
+            Ok((batch, Some(row)))
         }
     }
 }

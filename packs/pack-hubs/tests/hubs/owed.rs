@@ -63,3 +63,48 @@ fn an_erase_of_a_hub_reaches_its_name_its_endpoint_its_ref_and_its_update_row_wi
     assert_eq!(vault.origins(&in_use).len(), 1);
     assert_eq!(vault.definitions().len(), 1, "what was taken stays in the taker's rows");
 }
+
+/// A key an erase closed stays shut for good, and an origin, a signal and a proposal are wanted again: the Owner
+/// erases the origin row and the signal rows of a hash; the same bytes fetched again and scanned again write them
+/// at new keys, and nothing is refused. (A proposal: the next test.)
+#[test]
+fn an_origin_and_a_signal_the_owner_erased_are_written_again_at_new_keys() {
+    let mut vault = Vault::installed();
+    let (hub, hash) = vault.hub_following_the_skill();
+    vault.fetch(hub, REF);
+    let package = PackageArgs { content_hash: hash.clone() };
+    let scanned = vault.owner_answer(verbs::SCAN, &package, home());
+    vault.done_or_confirmed(scanned, &verbs::SCAN);
+    let (origins, signals) = (vault.keys_in(&kinds::ORIGIN), vault.keys_in(&kinds::SIGNAL));
+    assert_eq!((origins.len(), signals.len()), (1, 2));
+    for key in origins.iter().chain(&signals) {
+        vault.erase(key, home());
+    }
+    assert_eq!((vault.keys_in(&kinds::ORIGIN).len(), vault.keys_in(&kinds::SIGNAL).len()), (0, 0), "the erase took them");
+
+    assert_eq!(vault.fetch(hub, REF), PackageDone { content_hash: hash.clone(), package_changed: false, origin_written: true });
+    let scanned = vault.owner_answer(verbs::SCAN, &package, home());
+    vault.done_or_confirmed(scanned, &verbs::SCAN);
+    let (origins_again, signals_again) = (vault.keys_in(&kinds::ORIGIN), vault.keys_in(&kinds::SIGNAL));
+    assert_eq!((origins_again.len(), signals_again.len()), (1, 2));
+    assert!(origins_again.iter().chain(&signals_again).all(|key| !origins.contains(key) && !signals.contains(key)), "each stands at a new key");
+    assert_eq!(vault.origins(&hash).len(), 1);
+}
+
+/// The same for a proposed update: the Owner erases the proposal's row; the next look finds the newer hash still
+/// at the hub and proposes it at a new key, so the job is never stopped by a shut key.
+#[test]
+fn a_proposal_the_owner_erased_is_proposed_again_at_a_new_key_by_the_next_look() {
+    let mut vault = Vault::installed();
+    let ref_string = "agents/otter-watcher";
+    let (hub, _) = vault.definition_in_use(ref_string);
+    vault.shelve(ref_string, "rev-8", definition_files("Count the otters at dawn and at dusk and say how many."));
+    let look = RefArgs { hub, ref_string: ref_string.into() };
+    assert_eq!(vault.owner::<_, UpdatesChecked>(verbs::UPDATE_CHECK, &look, home()).proposed, 1);
+    let first = vault.keys_in(&kinds::UPDATE);
+    vault.erase(&first[0], home());
+    assert!(vault.keys_in(&kinds::UPDATE).is_empty());
+    assert_eq!(vault.owner::<_, UpdatesChecked>(pack_hubs::verbs::JOB_UPDATE, &Nothing {}, home()), UpdatesChecked { refs: 1, proposed: 1, refused: 0 });
+    let again = vault.keys_in(&kinds::UPDATE);
+    assert!(again.len() == 1 && again != first, "the proposal stands again, at a new key");
+}

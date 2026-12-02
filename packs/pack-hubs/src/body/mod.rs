@@ -55,15 +55,22 @@ pub fn under_hash(content_hash: &str) -> Vec<u8> {
     [content_hash.as_bytes(), b"/"].concat()
 }
 
-/// The key of an origin row: under its hash, by the fingerprint of the hub and the ref. The same bytes through a
-/// second hub are a second key; the same hub and ref again are the same row.
-pub fn origin_key(content_hash: &str, hub: &Id, ref_string: &str) -> RowKey {
-    RowKey::new(kinds::ORIGIN, [&under_hash(content_hash)[..], &Id::of(purposes::ORIGIN, &[&hub.to_stored(), ref_string.as_bytes()]).to_stored()].concat())
+/// The prefix of the origin rows of one hash from one hub and ref: under the hash, by the fingerprint of the hub
+/// and the ref. The same bytes through a second hub are a second prefix; a row under a prefix is that origin.
+pub fn origin_prefix(content_hash: &str, hub: &Id, ref_string: &str) -> Vec<u8> {
+    [&under_hash(content_hash)[..], &Id::of(purposes::ORIGIN, &[&hub.to_stored(), ref_string.as_bytes()]).to_stored(), b"/"].concat()
 }
 
-/// The key of a signal row: under its hash, by the fingerprint of the scanner's name. One row per scanner.
-pub fn signal_key(content_hash: &str, provider: &str) -> RowKey {
-    RowKey::new(kinds::SIGNAL, [&under_hash(content_hash)[..], &Id::of(purposes::SIGNAL, &[provider.as_bytes()]).to_stored()].concat())
+/// The prefix of the signal rows of one hash from one scanner: under the hash, by the fingerprint of its name.
+pub fn signal_prefix(content_hash: &str, provider: &str) -> Vec<u8> {
+    [&under_hash(content_hash)[..], &Id::of(purposes::SIGNAL, &[provider.as_bytes()]).to_stored(), b"/"].concat()
+}
+
+/// The key of a row this act writes under `prefix`: the prefix, then the act's id. An origin and a signal are
+/// derived rows that are wanted again after an erase (the same bytes fetched again, a scanner asked again), and a
+/// key an erase closed stays shut for good: so each is written at a key of its own act, and read by its prefix.
+fn key_of_this_act(table: Name, prefix: &[u8], cx: &ActContext) -> RowKey {
+    RowKey::new(table, [prefix, &cx.act.to_stored()[..]].concat())
 }
 
 /// The compiled body. It holds its own declaration: the one source of its kinds and its verbs' forms.

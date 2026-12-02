@@ -7,18 +7,25 @@
 
 use super::package::Fetching;
 use super::take::Taking;
-use super::{HubsBody, done, draft, encode, origin_key, own_row, own_rows, stored, under_hash, updates_prefix};
+use super::{HubsBody, done, draft, encode, key_of_this_act, origin_prefix, own_rows, stored, under_hash, updates_prefix};
 use crate::forms::{HubArgs, RefArgs, RefRow, UpdateRow, UpdateSettle, UpdateSettled, UpdateState, UpdatesChecked};
 use crate::update_proposal::{UpdatePlan, plan_update};
 use crate::{kinds, purposes, receipt_words, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::store::{Batch, RowKey, View};
+use core_pack_api::rows::store::{Batch, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls, HeldAct};
 
-/// The key of a ref's update row: under its hub, by the fingerprint of the ref's text. One row per ref.
-fn update_key(hub: &Id, ref_string: &str) -> RowKey {
-    RowKey::new(kinds::UPDATE, [&updates_prefix(hub)[..], &Id::of(purposes::REF, &[ref_string.as_bytes()]).to_stored()].concat())
+/// The prefix of a ref's update rows: under its hub, by the fingerprint of the ref's text. A proposal is written
+/// at a key of its own act under it (a key an erase closed stays shut, and the next newer hash must still find a
+/// place), and the one before it is deleted: one row per ref stands.
+fn update_prefix(hub: &Id, ref_string: &str) -> Vec<u8> {
+    [&updates_prefix(hub)[..], &Id::of(purposes::REF, &[ref_string.as_bytes()]).to_stored(), b"/"].concat()
+}
+
+/// The update row of a ref that stands, as the act may see it.
+fn standing_update(view: &dyn View, cx: &ActContext, hub: &Id, ref_string: &str) -> Option<(RowKey, Row, UpdateRow)> {
+    own_rows(view, cx, &kinds::UPDATE, &update_prefix(hub, ref_string)).into_iter().filter_map(|(key, row)| stored::<UpdateRow>(&row).ok().map(|update| (key, row, update))).next_back()
 }
 
 fn no_such_update() -> Refusal {
@@ -42,19 +49,22 @@ impl HubsBody {
         let nothing = |batch| Ok(Looked::Looked { batch, proposed: false });
         let Some(in_use) = followed.latest_taken.clone().filter(|taken| *taken != kept.content_hash) else { return nothing(batch) };
         // The same hash is proposed once: a proposal that stands, was taken or was declined is not written again.
-        let key = update_key(&args.hub, &followed.ref_string);
-        if own_row(view, cx, &key).and_then(|row| stored::<UpdateRow>(&row).ok()).is_some_and(|row| row.content_hash == kept.content_hash) {
+        let standing = standing_update(view, cx, &args.hub, &followed.ref_string);
+        if standing.as_ref().is_some_and(|(_, _, row)| row.content_hash == kept.content_hash) {
             return nothing(batch);
         }
         // Whether the thing in use came through this hub and ref: none when it has no origin row at all.
         let origins = own_rows(view, cx, &kinds::ORIGIN, &under_hash(&in_use));
-        let origin_matches = (!origins.is_empty()).then(|| origins.iter().any(|(key, _)| *key == origin_key(&in_use, &args.hub, &followed.ref_string)));
+        let from_this_ref = origin_prefix(&in_use, &args.hub, &followed.ref_string);
+        let origin_matches = (!origins.is_empty()).then(|| origins.iter().any(|(key, _)| key.key.starts_with(&from_this_ref)));
         let needs_more = true;
         match plan_update(followed.policy, origin_matches, needs_more, false, false) {
             UpdatePlan::RefusedByPolicy => nothing(batch),
             UpdatePlan::Take { .. } | UpdatePlan::Propose => {
+                let key = key_of_this_act(kinds::UPDATE, &update_prefix(&args.hub, &followed.ref_string), cx);
                 let row = UpdateRow { hub: args.hub, ref_string: followed.ref_string.clone(), in_use, content_hash: kept.content_hash, state: UpdateState::Proposed };
-                Ok(Looked::Looked { batch: batch.put(draft(key, kinds::UPDATE, place, &row)?), proposed: true })
+                let batch = standing.into_iter().filter(|(earlier, _, _)| *earlier != key).fold(batch.put(draft(key.clone(), kinds::UPDATE, place, &row)?), |batch, (earlier, _, _)| batch.delete(earlier));
+                Ok(Looked::Looked { batch, proposed: true })
             }
         }
     }
@@ -94,9 +104,7 @@ impl HubsBody {
     /// `hubs.update.settle`: a person's answer to a proposed update. Taken: the proposed package goes to its
     /// taker as `hubs.take` hands it. Declined: nothing changes; the other answer takes a decline back.
     pub(super) fn update_settle(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: UpdateSettle) -> Result<Answer, Refusal> {
-        let key = update_key(&args.hub, &args.ref_string);
-        let row = own_row(view, cx, &key).ok_or_else(no_such_update)?;
-        let update: UpdateRow = stored(&row)?;
+        let (key, row, update) = standing_update(view, cx, &args.hub, &args.ref_string).ok_or_else(no_such_update)?;
         if update.state == UpdateState::Taken {
             return Err(no_such_update());
         }

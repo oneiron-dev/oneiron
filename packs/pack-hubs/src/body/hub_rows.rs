@@ -11,7 +11,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{EntityBody, EntityId, MemoryCalls, NewEntity, Source, TABLE_ENTITY, WriterClass, read_entity};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Row, View};
-use core_pack_api::{ActContext, Answer, CoreCalls, PortCall};
+use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, PortCall};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -69,7 +69,12 @@ impl HubsBody {
         if let Some(filler) = &args.filler {
             fields.insert(field::FILLER.to_owned(), filler.as_str().to_owned());
         }
-        let source = if who.writer.class == WriterClass::Human { Source::UserStated } else { Source::Imported };
+        // The source is chosen by the proved writer's class: only a human's own act states; an agent's generates.
+        let source = match who.writer.class {
+            WriterClass::Human => Source::UserStated,
+            WriterClass::Agent => Source::Generated,
+            _ => Source::Imported,
+        };
         let new = NewEntity { origin: cx.act.to_stored().to_vec(), place: cx.place, label: args.name, fields, level: level::PRIVATE, document: None, source, written_from: Vec::new() };
         let (EntityId(hub), batch) = memory.put_entity(view, self.kind(&kinds::HUB), &who, new)?;
         done(&HubDone { hub, refs: 0 }, batch)
@@ -117,11 +122,13 @@ impl HubsBody {
     /// `hubs.discover`: what a hub lists, answered and not kept. The words of a search go to the pack the hub's
     /// row names; this pack's own index over HTTP is static, and the words only sift what it lists.
     pub(super) fn discover(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: Discover) -> Result<Answer, Refusal> {
-        let (_, hub) = hub_shown(view, cx, &args.hub)?;
+        let (hub_row, hub) = hub_shown(view, cx, &args.hub)?;
         args.query.iter().try_for_each(|query| check_hub_text(query, "search words must be non-empty")).map_err(invalid)?;
         let listing: Listing = match (hub.filler.clone(), hub.kind) {
             (Some(filler), _) => {
-                let answer = core.call_port(&PortCall::new(ports::TRANSPORT, ports::TRANSPORT_LIST).filled_by(filler), &encode(&ListRequest { hub, query: args.query }), None).answered()?;
+                // The request is made from the hub's row: the fill is bound to it at the version read.
+                let bound_to_the_hub = BoundEnvelope::of_row(hub_key(&args.hub), hub_row.version(), cx.actor.id);
+                let answer = core.call_port(&PortCall::new(ports::TRANSPORT, ports::TRANSPORT_LIST).filled_by(filler), &encode(&ListRequest { hub, query: args.query }), Some(&bound_to_the_hub)).answered()?;
                 let max_bytes = bound(cx, &keys::INDEX_MAX_BYTES, crate::declaration::defaults::INDEX_MAX_BYTES);
                 exactly(&answer).filter(|_| answer.len() <= max_bytes).ok_or_else(|| Refusal::new(words::HUB_ANSWER_UNREADABLE, format!("the transport's listing does not read, or is larger than {} allows ({max_bytes} bytes)", keys::INDEX_MAX_BYTES)))?
             }

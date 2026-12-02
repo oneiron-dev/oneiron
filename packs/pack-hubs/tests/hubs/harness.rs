@@ -179,6 +179,13 @@ impl Vault {
         rows
     }
 
+    /// The keys of the stored rows of one table of the pack, after a close; the vault is opened again.
+    pub fn keys_in(&mut self, table: &Name) -> Vec<core_pack_api::rows::store::RowKey> {
+        let keys = self.stored_rows().into_iter().map(|(key, _)| key).filter(|key| &key.table == table).collect();
+        self.reopen();
+        keys
+    }
+
     /// The tables whose stored rows hold `value`, after a close; the vault is opened again.
     pub fn holding(&mut self, value: &str) -> Vec<String> {
         let tables = self.tables_holding(value.as_bytes());
