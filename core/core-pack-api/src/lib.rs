@@ -37,7 +37,7 @@ pub use declaration::{
     GrantAsked, HookAt, HookDecl, HostMoment, KeyValue, MoneyOut, NameTable, NameTables, NameUsed, OutcomeKind,
     PayerLine, Phase, Pin, PlaceFrom, PortCall, PortDecl, PortOperation, Quote, Reach, RolePreset, ShownTo, RiskyAsked, TrustAsked, Undo, VerbDecl,
     WorkDecl,
-    VerbPattern, VerbSelector, Version, Words,
+    VerbPattern, VerbSelector, Version, Words, run_before, verb_run_before,
 };
 
 #[cfg(test)]

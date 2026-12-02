@@ -353,7 +353,7 @@ impl NameTables for CoreTables {
             NameTable::CheckinClass => name == &n("checkin.outbound_send") || name == &n("checkin.class.reversible_work"),
             NameTable::Power => core_decls::grant::powers::CORE.contains(name) || name == &n("mail.fetch.run"),
             NameTable::SettingKey => name == &n("gate.allow_send_without_undo_window"),
-            NameTable::Effect | NameTable::Port => false,
+            NameTable::Effect | NameTable::Port | NameTable::Verb | NameTable::Kind => false,
         }
     }
 }
