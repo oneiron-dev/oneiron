@@ -291,7 +291,7 @@ pub(super) fn act(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &d
             // Only http and https pages open (the old `BrowserError::Url`).
             let url = parse_address(&address).map_err(|_| too_large("the address"))?.filter(|url| ["http", "https"].contains(&url.scheme()));
             let url = url.ok_or_else(|| Refusal::new(words::INPUT_UNREADABLE, "only http and https pages open"))?;
-("open", json!({ "url": url.as_str() }), origin_of(&address).ok().flatten(), None, None)
+            ("open", json!({ "url": url.as_str() }), origin_of(&address).ok().flatten(), None, None)
         }
         Act::Click { target } => {
             let now = look(core, args.seat)?;
@@ -332,7 +332,7 @@ fn counterparty_unknown() -> Refusal {
 
 /// Whom a click of `row` reaches (PORT of the old `click_row`, FIX 11907 and FIX 12395): the recipient a
 /// `mailto:` or `tel:` link's href names, else the origin of the page it acts on. None: it cannot be resolved.
-pub fn counterparty_of(address: &str, row: &Row) -> Option<String> {
+fn counterparty_of(address: &str, row: &Row) -> Option<String> {
     row.href.as_deref().and_then(href_recipient).or_else(|| origin_of(address).ok().flatten())
 }
 
@@ -369,8 +369,9 @@ fn held_for(quote: Option<RowQuote>, held: u64) -> Result<RowQuote, Refusal> {
 
 /// `browser.press.prepare`: what a press will be about is read and FROZEN before anybody is asked. The step's
 /// record keeps the control (its ref, locator, role and name), the page, the tab and the document, the guest's
-/// generation, whom the press reaches, the class and the press verb of that class; its state is `browser.prepared`. Nothing reaches the
-/// page. The press verb then names this step, and its caller names the step's record in the frame's `binds`.
+/// generation, whom the press reaches, the class and the press verb of that class, and the quote of a control that
+/// pays; its state is `browser.prepared`. Nothing reaches the page. The press verb then names this step, and its
+/// caller names the step's record in the frame's `binds`.
 /// PORT of the old held act (`session/held.rs`, `press_or_hold`): the act an owner's yes may run is the exact act
 /// on the exact row, page, tab, document and generation that was asked about.
 pub(super) fn prepare(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PressArgs) -> Result<Answer, Refusal> {

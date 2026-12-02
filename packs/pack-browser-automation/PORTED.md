@@ -54,6 +54,8 @@ crates: `url` (2.5.9) and `serde_json` (1.0.154), both already in the workspace'
 - `row` | PORT (marked COPY) of `B/row.rs` (1-124) | public: the forms `Row`, `RowFieldGap`, `RowGapField`, `RowGapReason`;
   `href_recipient(href: &str) -> Option<String>` (FIX 12395); `HREF_RECIPIENT_BYTES` (512, the old bound) | not kept:
   `href_recipient` takes the href rather than the row (the caller has `row.href`).
+  Added by the first mend run, not in the old file: `Row::quote` with the form `RowQuote` (the price a control that
+  pays asks for), `Row::item_id` and `Row::item_from` (the id and the sender of the item a row shows).
 - `outline` | PORT (marked COPY) of `B/outline.rs` (1-459) | public: `lines(nodes: &[serde_json::Value], masks: &Masks) ->
   Result<Vec<Line>, OutlineRefused>`; `text_nodes(text: &str) -> Result<Vec<Value>, OutlineRefused>`;
   `has_rows(nodes: &[Value]) -> bool`; `row_key(scopes: &[String], role: &str, name: &str) -> String`;
