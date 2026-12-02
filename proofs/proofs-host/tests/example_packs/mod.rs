@@ -32,7 +32,9 @@
 //! - THE OWNERS, AND THE CORE'S OWN VERBS FROM A BODY: [`usher`] asks who the vault's Owners are, and sets and reads
 //!   another pack's Setting by nested calls with the forms the contract names (`owners_and_the_cores_verbs_from_a_body`);
 //! - THE PACK TAP: [`scouts`] brings two agents; the Owner's install names them, and its body admits them with no key
-//!   of its own (`pack_tap`).
+//!   of its own (`pack_tap`);
+//! - THE ROWS A HELD CALL NAMES, ON ITS ASK: [`relay`] names a row of another pack it cannot read; the ask shows each
+//!   named row as its caller was shown it (`named_rows_on_the_ask`).
 //!
 //! Each test is named as the sentence it proves.
 
@@ -45,6 +47,7 @@ pub mod platforms;
 pub mod shelf_watch;
 pub mod usher;
 pub mod scouts;
+pub mod relay;
 
 mod held_firing_and_refused_work;
 mod job_armed_again_by_its_own_firing;
@@ -90,6 +93,7 @@ mod held_cover_limits;
 mod idle_reader_keeps_its_place;
 mod id_taken_by_a_row_not_given;
 mod pack_tap;
+mod named_rows_on_the_ask;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
