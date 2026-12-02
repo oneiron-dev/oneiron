@@ -1,35 +1,42 @@
-# pack-call-volume: notes at the second mend run's tip
+# pack-call-volume: notes at the third mend run's tip
 
-## The three numbers (on the builders' machine, a shared machine under load near 20)
-- Check after a one-line edit: 0.35 s (4 jobs).
-- Tests: 2.7 s to run 29 tests (1.3 s build, 1.3 s run) (`tools/test_change.py`): 16 pure, 13 through the base host; ONE test
-  binary `tests/call_volume/main.rs`.
-- Lines of Rust: 1,999 by `wc -l`, of them 1,205 code and 794 tests. The code stands for 1,149 old lines; 80 of the
-  1,205 are the forms of `tasks` spelt again (NAMES[tasks]), which a pack cannot name. This run added 76 lines of
-  code for five rules the old code had (the erase guard of a report, the withdrawal of an ask, the folded names and
-  the new check, the lapse of a question nobody answers) and one it did not (the second ask after a "no").
+## The three numbers (on the builders' machine, shared with other builders)
+- Check after a one-line edit: 0.38 s (4 jobs).
+- Tests: 37 tests (18 pure, 19 through the base host), 1.6 s to run the host's; ONE test binary
+  `tests/call_volume/main.rs`. `tools/test_change.py`'s seconds are in the hand-in.
+- Lines of Rust: 2,304 by `wc -l`, of them 1,256 code and 1,048 tests. The code stands for 1,149 old lines; 80 of the
+  1,256 are the forms of `tasks` spelt again (NAMES[tasks]), which a pack cannot name. This run added 51 lines of
+  code: the Owners on the last rung, the owed withdrawal made by the sweep, the kept ask on a new check, the empty
+  sweep place after an erase, and an ask text with no caller's id.
 
 ## The gate (the brief, section 6)
 | # | sentence | result | test or need |
 |---|---|---|---|
-| 1 | a caller's tally crosses `volume.per_caller` and is reported: the call answered, one question open | PART | `s1_a_real_callers_crossing_is_reported_its_own_calls_return_their_answers_and_one_question_is_open` proves: a person let in with a Grant makes its own call through the Gate before the crossing, after the report of a crossing about THAT caller and after a second one; each call is done and the last two show the one open question about the caller. NOT proved: the tally is the reporter's number, not the core's (G189) |
+| 1 | a caller's tally crosses `volume.per_caller` and is reported: the call answered, one question open | PART | `s1_a_real_callers_crossing_is_reported_its_own_calls_return_their_answers_and_one_question_is_open`: a person let in with a Grant makes its own call through the Gate before the crossing, after the report of a crossing about THAT caller and after a second one; each call is done and the last two show the one open question. NOT proved: the tally is the reporter's number, not the core's (G189) |
 | 2 | a known agent under a Grant that covers the verb: "valid burst" by the rule, no model, no person | NOT PASSED | VOL-GRANT-COVERS (a body cannot read a Grant through `core-pack-api`) |
-| 3 | the typed path unsure: one question of `tasks` reaches the role that may answer; its answer written with the answerer as source; no call held | NOT PASSED | G9 (`checkin.decide`), VOL-ROLE-HOLDERS (whom `tasks.ask` asks). Proved beside it, against the real `tasks`: `the_ask_this_pack_sends_is_taken_by_the_real_tasks_and_its_stored_settlement_reads_in_this_packs_form` |
-| 4 | the same kind of crossing while an answer is in force writes no new question and adds a count | NOT PASSED in a vault (no rung can answer today: VOL-GRANT-COVERS, VOL-ROLE-HOLDERS); the rule is a property (`an_answer_covers_the_next_crossing_for_its_seconds_and_is_kept_when_a_new_question_opens`) and the open-question half is in s1 |
-| 5 | after a close and a reopen one tick sweeps the open question again; a replay asks no model again and leaves one question of `tasks` | PART: `a_close_a_reopen_and_ticks_sweep_the_open_question_again_and_leave_one_question` proves the sweep runs once before and once after, with no ask, one question; the `tasks` half is NOT PASSED (VOL-ROLE-HOLDERS) |
+| 3 | the typed path unsure: one question of `tasks` reaches the role that may answer; its answer written with the answerer as source; no call held | PART | `s3_one_question_of_tasks_reaches_the_owners_and_their_answer_is_written_with_the_answerer_as_its_source`, against the real `tasks`, under the Owner's row "reversible work never asks": the sweep asks ONE question of the vault's Owners (`core.owners()`), the Owner answers through `tasks.answer`, the next sweep writes the answer with the Owner as its source, the caller's own calls are done meanwhile. NOT PASSED: the Admin step before the Owners (VOL-ROLE-HOLDERS: the holders of a role are not told to a body); the typed path (G9); under the default policy the sweep's nested `tasks.ask` is held and opens no ask of the Owner's (TAG-N10, the chief's) |
+| 4 | the same kind of crossing while an answer is in force writes no new question and adds a count | PASSED (under the Owner's row, as 3) | `s4_the_same_kind_of_crossing_while_an_answer_is_in_force_writes_no_new_question_and_adds_a_count`; the rule is also a property (`an_answer_covers_the_next_crossing_for_its_seconds_and_is_kept_when_a_new_question_opens`) |
+| 5 | after a close and a reopen one tick sweeps the open question again; a replay asks no model again and leaves one question of `tasks` | PASSED (the `tasks` half under the Owner's row, as 3) | `a_close_a_reopen_and_ticks_sweep_the_open_question_again_and_leave_one_question` (the sweep runs once before and once after, no ask); `s5_after_a_close_and_a_reopen_the_sweep_runs_again_and_leaves_one_question_of_tasks` (asked, closed, reopened, swept twice: the same one ask of `tasks` stands, `asks` 1) |
 | 6 | a Member reads no question; an Admin reads and labels one; the row holds counts and names, no content | PASSED | `s6_a_member_reads_no_question_an_admin_reads_and_labels_one_and_the_row_holds_counts_and_names` (the Member's refusal is the Gate's `grant.missing_power`; out of the question's place it is `volume.no_such_question`) |
-| 7 | an erase of the caller reaches the questions about it | PASSED, four cases: (a) `s7_an_erase_of_the_caller_reaches_every_question_about_it_and_no_other`: the questions ABOUT the caller, of every kind, go in the erase's commit, and after a sweep run BEFORE the erase the sweep's place holds no id: a scan of every stored row of both tables of the pack (keys, bodies as stored and read in their form) finds the id's 33 bytes in no row; (b) `s7_an_erase_of_a_caller_takes_its_id_out_of_another_subjects_question_that_names_it`: another subject's question that NAMES the caller, at two places, by the entry that hears, for a caller let in BEFORE the pack's install (VOL-HEARD-ERASE is mended in the core: the test pinned the gap and is turned round); (c) `a_report_after_the_erase_of_a_caller_opens_no_question_about_it_and_names_it_nowhere`: a later report that still counts the erased caller. NOT PASSED: (d) the withdrawal of a queued ask on an erase waits for VOL-ROLE-HOLDERS (no ask can be made in a vault, so no asked question exists; C-9 is mended in the core and the call names the question's place, but it has run in no vault); the rule which asks go is a pure test (`an_erase_withdraws_the_ask_of_each_asked_question_that_named_the_id_and_no_other`). |
-| 8 | money: the rule rung takes no hold; the typed question takes its hold below the typed path; the line short. Owner locked out: "a bot" changes no Grant; `volume.on` off: no call treated differently | PART: `s8_with_volume_on_off_no_call_is_treated_differently` PASSED; `s8_the_label_a_bot_changes_no_grant_and_the_caller_under_its_grant_calls_again` proves a LABEL "a bot" on a real caller that holds a Grant (no rung answers "a bot" today): `grant.show` answers the same bytes and the caller's next call is done. The money half is NOT PASSED (G9) |
+| 7 | an erase of the caller reaches the questions about it | PART: (a) `s7_an_erase_of_the_caller_reaches_every_question_about_it_and_no_other`: the questions ABOUT the caller, of every kind, go in the erase's commit; after the hearing a scan of every stored row of both tables finds the id's 33 bytes in no row, and the sweep's place is written back to empty; (b) `s7_an_erase_of_a_caller_takes_its_id_out_of_another_subjects_question_that_names_it` (at two places, a caller let in BEFORE the install); (c) `a_report_after_the_erase_of_a_caller_opens_no_question_about_it_and_names_it_nowhere`; (d) PASSED under the Owner's row: `s7_an_erase_marks_the_ask_that_named_the_caller_owed_and_the_sweep_withdraws_it_leaving_one_ask` (the hearing marks the ask owed and calls nothing; the sweep withdraws it, the row no longer says owed, the question is asked again over the scrubbed names, one ask stands, `asks` 2) and `s7_a_held_withdrawal_leaves_the_ask_owed_and_one_ask_standing_and_sends_no_second_ask` (the Owner's row back to "always ask": the sweep's act is held, the question stays owed, one ask stands, two sweeps send no second). NOT PASSED: (e) the ask of a question ABOUT the erased caller stays in `tasks` (its text now names no id): waits for a read verb of tasks: an asker's open asks by a reference |
+| 8 | money: the rule rung takes no hold; the typed question takes its hold below the typed path; the line short. Owner locked out: "a bot" changes no Grant; `volume.on` off: no call treated differently | PART: `s8_with_volume_on_off_no_call_is_treated_differently` PASSED; `s8_the_label_a_bot_changes_no_grant_and_the_caller_under_its_grant_calls_again` (`grant.show` answers the same bytes, the caller's next call is done). The money half is NOT PASSED (G9) |
 | 9 | a flood of plain reads inside one machine opens a question | NOT PASSED | G189 |
 
 Also: `an_erase_of_a_question_leaves_no_row_of_the_pack`;
 `a_label_past_its_horizon_and_a_report_from_another_place_are_refused_by_their_words`;
 `a_report_with_many_names_is_cut_not_refused_and_a_threshold_of_zero_reads_as_the_default`;
-`a_sweep_takes_its_page_from_after_the_last_key_swept_so_that_no_open_question_starves` (and a sweep by hand cut to
-the call's place). Pure: `a_question_asked_with_no_id_lapses_its_seconds_after_its_last_crossing`,
-`a_question_settled_with_no_answer_is_asked_again_once_after_its_seconds_then_left_to_a_label`,
-`a_covered_crossing_folds_its_names_in_and_a_caller_not_named_before_opens_the_question_again`,
-`the_sweep_order_of_a_question_is_a_fingerprint_of_its_whole_key_with_no_byte_of_the_id`.
+`a_sweep_takes_its_page_from_after_the_last_key_swept_so_that_no_open_question_starves`;
+`a_report_naming_a_tasks_id_opens_no_question` (a row of `memory.entity` that is no `people.person` is no caller);
+`the_ask_this_pack_sends_is_taken_by_the_real_tasks_and_its_stored_settlement_reads_in_this_packs_form`. Pure:
+`a_flood_whose_callers_churn_through_the_kept_names_is_asked_at_most_twice_and_never_twice_at_once` and its property
+`under_any_churn_of_callers_a_question_is_asked_at_most_twice_and_never_twice_at_once` (the reader's case as the seed),
+`a_covered_crossing_folds_its_names_in_and_a_caller_not_named_before_opens_the_question_again` (with an ask: kept,
+owed), `an_erase_marks_the_ask_of_each_asked_question_that_named_the_id_owed_a_withdrawal_and_no_other`,
+`the_ask_names_no_callers_id_and_its_forms_are_those_of_tasks_byte_for_byte`.
+
+The rule rung, old and new: old `wire_health.rs:219-225` (`known_under_grant`) took a caller that was authenticated
+and the owner or a live entity. The brief words it stricter, "a known agent under a Grant that covers the verb", so
+it waits for a read of the Grant (VOL-GRANT-COVERS) and the rung answers false until then.
 
 ## The old lines
 | piece | old file (lines) | new | how |
@@ -58,7 +65,10 @@ of caller, so every one is judged, by whether the act's view gives its row of `p
 folds its names in and a caller not named before makes the question a new check, open again, its answer kept as
 `earlier` (old `superseded`, FIX 10868; every caller the crossing keeps is judged, FIX 9531); the queued ask of a
 question an erase scrubbed is withdrawn and the question asked again over the scrubbed row (old `wire_health.rs`
-FIX 3520, through `tasks.ask.withdraw`). NEW, not in the old code (the lead's rule): an ask settled with no answer
+FIX 3520, through `tasks.ask.withdraw`): the entry that hears marks the ask OWED (`QuestionState::Withdrawing`) and
+calls nothing; the sweep withdraws it, counts only a done withdrawal as made and waits on a held one; a caller not
+named before keeps an asked question's ask on the row, owed the same way (old `Superseded { question, unit }`), and
+never resets the count of asks (at most two per question). NEW, not in the old code (the lead's rule): an ask settled with no answer
 of the two is asked again ONCE, `volume.answer.covers_seconds` after the ask (old `poll` left such a check asked for
 good and had no number of its own; `COVER_SECS`, 3,600, is that key's default), then left to a label; a question
 asked with no id, or asked twice with no answer, lapses that many seconds after its last crossing.
@@ -86,24 +96,26 @@ owner's to carry when it reports). `// CHOICE[vol-2]`: the count is the core's a
   question: `volume.report` keeps no caller whose row of `people.person` the act's view does not give.
 - STAYS between the erase and the next tick: the id in other subjects' questions (the entry that hears runs at
   the tick after the erase, not in its commit).
-- STAYS, not reachable today (VOL-ROLE-HOLDERS: nobody can be asked, so no ask exists): (1) the ask of a question
-  that NAMED the caller is withdrawn by the entry that hears through `tasks.ask.withdraw` (a nested call at the
-  question's place), built and proved as a pure rule, run in no vault; (2) the ask of a question ABOUT the caller:
-  that question goes in the erase's commit, so the entry that hears no longer reads its ask's id, and the ask's
-  text (which names the caller's id) stays in the row of `tasks` (a line for the lead: ASK-ABOUT-ERASED).
+- The row `volume.sweep_place` is written back to empty by the entry that hears an erase (its fingerprint may be
+  of a key that began with the id; the next sweep starts at the first question).
+- The ask of a question that NAMED the caller is marked owed by the entry that hears and withdrawn by the next
+  sweep (7 (d)); until that sweep (or while the withdrawal is held) the one ask stands in `tasks`. The ask's text
+  never names a caller's id (only "a caller" with its count, verbs by their names, and where to read the question).
+- STAYS: the ask of a question ABOUT the caller (that question goes in the erase's commit; this pack keeps no row
+  that outlives the caller to find it; `tasks.list` finds no ask by a reference). Its text names no id; its `who`
+  is the Owners. Waits for a read verb of tasks: an asker's open asks by a reference (LEAD line ASK-ABOUT-ERASED).
 
 ## What is NOT done, each with its reason
-- The rule rung never passes (VOL-GRANT-COVERS) and the person rung names nobody (VOL-ROLE-HOLDERS): every open
-  question stays open, the sweep says so in `Swept.left_open`. No stand-in (the lead's ruling).
+- The rule rung never passes (VOL-GRANT-COVERS). The person rung asks the Owners; the Admin step before them waits
+  (VOL-ROLE-HOLDERS). Under the default policy a nested `tasks.ask` from the sweep is held and opens no ask of the
+  Owner's (TAG-N10): the vault doors run under the Owner's row "reversible work never asks".
 - The typed rung (G9) is not built and has no rung in the code: the sweep declares no money loss until it is.
-- The person rung is built and NOT reachable in a vault: what it sends and reads is proved as values and against
-  the real `tasks` (request, answer and stored settlement, byte for byte and by name), but the nested call itself
-  (sent in the core's frame at the question's place) and the sweep's own read of `tasks.settlement` under the
-  pack's Grant have run in no vault.
+- The pack hears `tasks.settlement` so that the sweep's view gives that row (the core gives another pack's row only
+  of a heard kind); its entry that hears is called for each settlement and does nothing with it.
 - An ask that was made and whose id did not read back leaves its question asked with no id: the sweep never asks
   again and cannot find the settlement; a person's label is its later word, and the question lapses
   `volume.answer.covers_seconds` after its last crossing, so the next crossing opens a new one (ASK-NO-ID, its
-  mend for today). Reachable only after VOL-ROLE-HOLDERS.
+  mend for today). Reachable now that the Owners are asked.
 - The verb `volume.answer` is taken out with its form and its two words: nothing called it (the sweep reads the
   settlement row by its key `<ask>/settlement`; `tasks` publishes it as not heard by design). It comes back when a
   heard settlement (G2) calls it.
@@ -124,5 +136,7 @@ None lean on this pack. Its names are in the job folder's `NAMES.md`: `volume.re
 ## Undo and class, as declared
 Every write a person or a job calls is `checkin.class.reversible_work` and `Undo::Unstated`: a report takes back
 no row, and a label replaces a label but cannot be taken back to none. `volume.heard` is the entry that hears:
-standing-grant work, `Undo::Unstated`, called by the core alone, under the power `memory.write` the pack asks; its
-one nested call is `tasks.ask.withdraw`, which the pack asks for itself.
+standing-grant work, `Undo::Unstated`, called by the core alone, under the power `memory.write` the pack asks; it
+makes no nested call. The sweep's nested calls are `tasks.ask` and `tasks.ask.withdraw`, which the pack asks for
+itself. A second ask after a "no" waits `volume.answer.covers_seconds` from the first ask (a deliberate change: the
+old `poll` never asked again).
