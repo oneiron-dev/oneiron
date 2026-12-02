@@ -9,7 +9,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value as SettingValue;
 use core_secret::broker::{Binding, Destination, Placement};
-use pack_linear::forms::{BindArgs, ConnectArgs, Connected, LinkRow, LinkState, MappingSeen, PushArgs, TaskRef};
+use pack_linear::forms::{BindArgs, ConnectArgs, Connected, Field, LinkRow, LinkState, MappingSeen, PushArgs, TaskRef};
 use pack_linear::wire::HOST;
 use pack_linear::{JOB_PULL, account_id, body, declaration, keys, kinds, verbs, words};
 use pack_tasks::forms::{CreateArgs, Created, ReviseArgs};
@@ -74,6 +74,13 @@ fn ticks_waiting_on_the_owner(vault: &mut Vault, n: usize) {
     assert!(refusals.iter().all(|r| r.word.as_str() == "gate.work_entry_guarded"), "{refusals:?}");
 }
 
+/// The task's link as stored, read after a close; the vault is opened again.
+fn stored_link(vault: &mut Vault, task: Id) -> LinkRow {
+    let links: Vec<LinkRow> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::LINK).filter_map(|(_, row)| row.read_in_form::<LinkRow>().ok()).collect();
+    vault.reopen();
+    links.into_iter().find(|link| link.task == Some(task)).expect("the task's link is stored")
+}
+
 /// A task of the Owner's, bound with no issue: its next push creates one.
 fn a_bound_task(vault: &mut Vault, line: &str) -> Id {
     let created: Created = vault.owner(pack_tasks::verbs::CREATE, &CreateArgs::line(line), home());
@@ -115,6 +122,12 @@ fn an_approved_push_leaves_once_with_the_kept_login_and_settles_the_link_with_it
     let seen = mapping(&mut vault, task);
     let issue = seen.link.as_ref().and_then(|link| link.issue.clone()).expect("the outcome settled the link: not left pending");
     assert_eq!((Some(issue.issue_id.as_str()), issue.team_id.as_str(), issue.identifier.as_str()), (made[0]["id"].as_str(), TEAM, "ENG-1"), "settled on the issue the create asked for");
+    // The stored link: both watermarks, the hashes of what Linear holds and agreed, the default state apart.
+    let link = stored_link(&mut vault, task);
+    assert_eq!((link.task_revision, link.issue_updated_at_ms, link.pushed_in), (1, 1_796_256_000_000, None), "the task's and the issue's watermarks; nothing pending");
+    let hashed: Vec<Field> = link.remote.keys().copied().collect();
+    assert_eq!(hashed, vec![Field::AssigneeRef, Field::Description, Field::Priority, Field::Title], "every field Linear holds a mapped value of");
+    assert_eq!((link.base.len(), link.unmapped.as_slice()), (4, &[Field::Status][..]), "the default state holds no hash and is kept apart");
     vault.ticks(4);
     vault.reopen();
     vault.ticks(4);
