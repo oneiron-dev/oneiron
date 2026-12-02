@@ -3,6 +3,7 @@
 //! through a verb; no Grant is given and no hold lifted by hand.
 
 use crate::mail::{KEPT, Mailbox, Vault, done, home, refused};
+use core_gate::core_body::part_a::setting::{self as setting_verbs, ValueInForce};
 use core_gate::types::CallAnswer;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{RecordId, record_key};
@@ -33,7 +34,7 @@ fn judge(vault: &mut Vault, text: &str, about: Option<RowKey>) -> Verdict {
 
 /// The rows of `egress.help` as stored; the scan closes the vault, which is opened again.
 fn help_rows(vault: &mut Vault) -> Vec<HelpRow> {
-    let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::TABLE_HELP).map(|(_, row)| row.read_in_form::<HelpRow>().expect("the stored form")).collect();
+    let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::HELP).map(|(_, row)| row.read_in_form::<HelpRow>().expect("the stored form")).collect();
     vault.reopen();
     rows
 }
@@ -48,10 +49,10 @@ fn with_no_rule_in_force_a_send_of_mail_goes_out_and_no_receipt_shows_a_call_of_
     assert_eq!(vault.sends_seen(), 1, "counted at the service: the send went out once");
     assert!(!vault.tables_holding(b"mail.message.send").is_empty(), "the scan sees the receipts of the send");
     assert!(vault.tables_holding(b"checkin.decide").is_empty(), "no receipt shows a call of the typed decision");
-    // The hook was handed the act (its pack's own Grant reaches the send) and said what it could judge: its note, in
-    // words found nowhere else (the word alone is also in the stored declaration), is on the act's measurement row.
-    let noted = vault.tables_holding(b"the hook was not handed the keys of egress");
-    assert_eq!(noted, ["gate.measurement (gate.measurement)"], "the hook's note is on the act");
+    // TURNED ROUND by the core's landing 22 (a hook reads its own pack's Settings): the note that said the hook was not
+    // handed the keys of egress, in words found nowhere else, stood on the act's measurement row until then and now
+    // stands on no row; with no rule in force the hook adds nothing.
+    assert!(vault.tables_holding(b"the hook was not handed the keys of egress").is_empty(), "the hook was handed its own keys");
     assert!(vault.tables_holding(b"the hook was not run").is_empty());
 }
 
@@ -60,7 +61,7 @@ fn with_no_rule_in_force_a_send_of_mail_goes_out_and_no_receipt_shows_a_call_of_
 fn a_member_cannot_empty_the_rules_set_the_guard_off_or_narrow_its_reach_and_an_owner_can_and_the_change_is_a_row_in_the_list_of_changes() {
     let mut vault = with_egress_beside_mail();
     let rule = entry(&[("name", "no-card-numbers"), ("rule", "No card number leaves the vault."), ("action", "stop")]);
-    done(vault.set(None, keys::RULES, Value::List(vec![rule])), &SET);
+    done(vault.set(None, keys::RULES, Value::List(vec![rule.clone()])), &SET);
     // A member who holds the power to set a Setting, and does change a normal key of this pack with it.
     let member = vault.vault_mut().let_in("bob", Some(home()));
     vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[SET], core_grant::Reach::Vault);
@@ -77,7 +78,8 @@ fn a_member_cannot_empty_the_rules_set_the_guard_off_or_narrow_its_reach_and_an_
         assert_eq!(refusal.word.as_str(), "setting.risky_needs_owner", "{key}: {refusal:?}");
         assert!(refusal.why.contains(key.as_str()), "the refusal names the key: {refusal:?}");
     }
-    assert!(vault.tables_holding(b"no-card-numbers").iter().any(|t| t.starts_with("setting")), "the Owner's rule stands");
+    let in_force: ValueInForce = vault.owner(setting_verbs::READ, &keys::RULES, home());
+    assert_eq!(in_force.value, Value::List(vec![rule]), "the Owner's rule stands: the value in force");
     vault.reopen();
     let before = vault.tables_holding(b"egress.on");
     assert!(!before.iter().any(|t| t == "setting.change (setting.change)"), "no change of the switch before: {before:?}");
