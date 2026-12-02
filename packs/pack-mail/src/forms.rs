@@ -28,6 +28,7 @@ pub mod names {
     pub const ATTACHMENT_BYTES: Name = Name::new("mail.form.attachment_bytes");
     pub const DRAFT_ARGS: Name = Name::new("mail.form.draft_args");
     pub const DRAFT_OUTPUT: Name = Name::new("mail.form.draft_output");
+    pub const DRAFT_PARTS: Name = Name::new("mail.form.draft_parts");
     pub const OUTGOING_REF: Name = Name::new("mail.form.outgoing_ref");
     pub const DRAFT_VIEW: Name = Name::new("mail.form.draft_view");
     pub const SEND_ARGS: Name = Name::new("mail.form.send_args");
@@ -301,6 +302,55 @@ pub struct DraftArgs {
 pub struct DraftOutput {
     pub outgoing: Id,
     pub revision: u32,
+}
+
+/// `mail.draft.put_parts` takes it and `mail.draft.read_parts` answers it: the parts of one revision of a draft.
+/// As an input, `revision` is the revision the caller read (another is refused) and the parts are those of the
+/// NEXT revision, which keeps the words; as an output, it is the current revision and its parts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftParts {
+    pub outgoing: Id,
+    pub revision: u32,
+    pub calendar: Option<CalendarPart>,
+    pub attachments: Vec<AttachedFile>,
+}
+
+/// What an invitation's calendar text asks of the one who reads it (RFC 5546), as the wire's `method` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CalendarMethod {
+    Request,
+    Cancel,
+    Reply,
+}
+
+impl CalendarMethod {
+    const WIRE: [(CalendarMethod, &'static str); 3] = [(CalendarMethod::Request, "REQUEST"), (CalendarMethod::Cancel, "CANCEL"), (CalendarMethod::Reply, "REPLY")];
+
+    /// The method as the `Content-Type` of the part writes it.
+    pub fn wire(self) -> &'static str {
+        Self::WIRE.iter().find(|(method, _)| *method == self).map_or("", |(_, name)| name)
+    }
+
+    pub fn of_wire(name: &str) -> Option<CalendarMethod> {
+        Self::WIRE.iter().find(|(_, wire)| *wire == name).map(|(method, _)| *method)
+    }
+}
+
+/// The one calendar part of a draft: sent as a `text/calendar` alternative beside the text, its bytes as handed in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarPart {
+    pub method: CalendarMethod,
+    /// The calendar text (UTF-8).
+    pub text: Vec<u8>,
+}
+
+/// One attachment of a draft.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachedFile {
+    pub name: String,
+    /// `type/subtype`, no parameter.
+    pub media_type: String,
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

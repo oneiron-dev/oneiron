@@ -479,6 +479,15 @@ impl<'m> MimeMessage<'m> {
         out
     }
 
+    /// The first `text/calendar` part: its `method` in capitals and its bytes as the sender wrote them. (A calendar
+    /// part with no file name is neither text nor an attachment of [`Self::body`].)
+    pub fn calendar(&self) -> Option<(String, Vec<u8>)> {
+        fn find<'p, 'm>(part: &'p MimePart<'m>) -> Option<&'p MimePart<'m>> {
+            if part.is_multipart() { part.children.iter().find_map(|child| find(child)) } else { (part.content_type.value == "text/calendar").then_some(part) }
+        }
+        find(&self.root).map(|part| (part.content_type.param("method").map(|method| method.to_ascii_uppercase()).unwrap_or_default(), part.decoded()))
+    }
+
     /// One part's bytes, by its part id.
     pub fn part_bytes(&self, part_id: &str) -> Option<Vec<u8>> {
         fn find<'p, 'm>(part: &'p MimePart<'m>, id: &str) -> Option<&'p MimePart<'m>> {

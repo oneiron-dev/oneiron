@@ -8,8 +8,8 @@
 //! outcome nobody could confirm is not sent again by the pack: the Gate looks it up, and after that a person decides.
 
 use super::{MailBody, account_row, done, outgoing_key, with_login, write_context};
-use crate::forms::{DraftArgs, DraftOutput, DraftView, OutgoingRef, OutgoingRow, OutgoingState, SendArgs, SendOutput};
-use crate::parse::{self, AddressHeaders, DraftToRender};
+use crate::forms::{AttachedFile, CalendarMethod, CalendarPart, DraftArgs, DraftOutput, DraftParts, DraftView, OutgoingRef, OutgoingRow, OutgoingState, SendArgs, SendOutput};
+use crate::parse::{self, AddressHeaders, DraftToRender, PartBounds, PartRefusal};
 use crate::wire::gmail;
 use crate::{keys, kinds, ports, purposes, words};
 use core_pack_api::base::fingerprint::Id;
@@ -87,6 +87,85 @@ pub(super) fn draft_put(body: &MailBody, cx: &ActContext, view: &dyn View, core:
     done(&DraftOutput { outgoing: id, revision }, put.expect(key.clone(), expected).put(Draft::of(key, kinds::OUTGOING, cx.place, &row)))
 }
 
+/// The fields of a draft revision's record that hold its parts: the calendar's method and its text, the count of
+/// the files, and each file's name, type and bytes. Bytes are written in base64. They are fields of the record
+/// that holds the words, so the version an approval names covers them and an erase of the record takes them.
+fn part_fields(fields: &mut BTreeMap<String, String>, parts: &DraftParts) {
+    fields.retain(|name, _| !name.starts_with("calendar_") && !name.starts_with("attachment"));
+    if let Some(calendar) = &parts.calendar {
+        fields.insert("calendar_method".into(), calendar.method.wire().into());
+        fields.insert("calendar_text".into(), parse::base64_url(&calendar.text));
+    }
+    if !parts.attachments.is_empty() {
+        fields.insert("attachments".into(), parts.attachments.len().to_string());
+    }
+    for (n, file) in parts.attachments.iter().enumerate() {
+        fields.insert(format!("attachment_{n}_name"), file.name.clone());
+        fields.insert(format!("attachment_{n}_type"), file.media_type.clone());
+        fields.insert(format!("attachment_{n}_bytes"), parse::base64_url(&file.bytes));
+    }
+}
+
+/// The parts a draft revision's record holds. `None`: a field of them does not read (no part is ever dropped).
+fn parts_of(draft: &RecordBody) -> Option<(Option<CalendarPart>, Vec<AttachedFile>)> {
+    let field = |name: &str| draft.fields.get(name);
+    let calendar = match field("calendar_method") {
+        None => None,
+        Some(method) => Some(CalendarPart { method: CalendarMethod::of_wire(method)?, text: parse::base64_bytes(field("calendar_text")?)? }),
+    };
+    let count: usize = field("attachments").map_or(Some(0), |count| count.parse().ok())?;
+    let file = |n: usize| Some(AttachedFile { name: field(&format!("attachment_{n}_name"))?.clone(), media_type: field(&format!("attachment_{n}_type"))?.clone(), bytes: parse::base64_bytes(field(&format!("attachment_{n}_bytes"))?)? });
+    Some((calendar, (0..count).map(file).collect::<Option<Vec<_>>>()?))
+}
+
+fn parts_unreadable() -> Refusal {
+    Refusal::new(words::MESSAGE_UNREADABLE, "the parts of the draft do not read: put them again")
+}
+
+/// `mail.draft.put_parts`: the next revision of a draft that has not left, with the words of the revision named
+/// and exactly the parts handed in. Every ceiling and rule of a part refuses before anything is written. It is a
+/// revision like any other: the outgoing row and the record change, so an approval of the earlier one sends nothing.
+pub(super) fn draft_put_parts(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: DraftParts) -> Result<Answer, Refusal> {
+    parse::check_parts(args.calendar.as_ref(), &args.attachments, &PartBounds::DEFAULT).map_err(|refused| {
+        let word = match refused {
+            PartRefusal::TooManyAttachments => words::TOO_MANY_ATTACHMENTS,
+            PartRefusal::PartTooLarge => words::PART_TOO_LARGE,
+            PartRefusal::PartsTooLarge => words::PARTS_TOO_LARGE,
+            PartRefusal::BadFileName => words::BAD_FILE_NAME,
+            PartRefusal::BadMediaType => words::BAD_MEDIA_TYPE,
+            PartRefusal::BadCalendarText => words::BAD_CALENDAR_TEXT,
+        };
+        Refusal::new(word, refused.why())
+    })?;
+    let (stored, old) = outgoing(cx, view, args.outgoing)?;
+    if !matches!(old.state, OutgoingState::Drafted | OutgoingState::Discarded | OutgoingState::Failed) {
+        return Err(Refusal::new(words::WRONG_STATE, "this outgoing message has left, or may have: it takes no new revision"));
+    }
+    if old.revision != args.revision {
+        return Err(Refusal::new(words::DRAFT_CHANGED, "this outgoing message has another revision than the one named: read it again"));
+    }
+    let (_, account) = account_row(cx, view, old.account)?;
+    let current = record_of(view, core, old.draft).ok_or_else(draft_not_shown)?;
+    let revision = old.revision + 1;
+    let mut fields = current.fields;
+    fields.insert("revision".to_string(), revision.to_string());
+    part_fields(&mut fields, &args);
+    let origin = Id::of(purposes::DRAFT, &[&args.outgoing.to_stored(), &revision.to_be_bytes()]).to_stored().to_vec();
+    let new = NewRecord { place: cx.place, text: current.text, fields, source: Source::Generated, level: level::PRIVATE, written_from: Vec::new(), origin };
+    let (RecordId(draft), put) = core.memory().put_record(view, body.kind(&kinds::DRAFT), &write_context(cx, WriterClass::Agent), new)?;
+    let row = OutgoingRow { account: old.account, login: account.login, revision, draft, answers: old.answers, state: OutgoingState::Drafted, sent_under: None, message_id: None, provider_id: None, provider_thread: None, failed_with: None, settled_at: None };
+    let key = outgoing_key(args.outgoing);
+    done(&DraftOutput { outgoing: args.outgoing, revision }, put.expect(key.clone(), Expected::Version(stored.version())).put(Draft::of(key, kinds::OUTGOING, cx.place, &row)))
+}
+
+/// `mail.draft.read_parts`: the parts of the current revision.
+pub(super) fn draft_read_parts(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: OutgoingRef) -> Result<Answer, Refusal> {
+    let (_, row) = outgoing(cx, view, args.outgoing)?;
+    let draft = record_of(view, core, row.draft).ok_or_else(draft_not_shown)?;
+    let (calendar, attachments) = parts_of(&draft).ok_or_else(parts_unreadable)?;
+    done(&DraftParts { outgoing: args.outgoing, revision: row.revision, calendar, attachments }, Batch::new())
+}
+
 fn view_of(view: &dyn View, core: &dyn CoreCalls, id: Id, stored: &Row, row: &OutgoingRow) -> Result<DraftView, Refusal> {
     let record = core.memory().read_row(view, &record_key(RecordId(row.draft))).ok_or_else(draft_not_shown)?;
     let draft: RecordBody = record.read().ok_or_else(draft_not_shown)?;
@@ -156,7 +235,8 @@ pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn
     let message_id = parse::message_id_for_revision(&cx.act.to_stored(), &row.revision.to_be_bytes(), &account.address).ok_or_else(|| Refusal::new(words::BAD_ADDRESS, "the account's address does not read as a mail address"))?;
     let subject = draft.fields.get("subject").map(String::as_str).unwrap_or_default();
     let render = DraftToRender { from: &account.address, recipients: &recipients, subject, text: &draft.text, message_id: &message_id, in_reply_to: in_reply_to.as_deref(), references: &parents, at: cx.at };
-    let raw = parse::draft_bytes_within(&render, &bounds).map_err(|why| Refusal::new(words::MESSAGE_UNREADABLE, format!("the draft does not render as mail: {why}")))?;
+    let (calendar, files) = parts_of(&draft).ok_or_else(parts_unreadable)?;
+    let raw = parse::draft_bytes_with_parts(&render, calendar.as_ref(), &files, &bounds).map_err(|why| Refusal::new(words::MESSAGE_UNREADABLE, format!("the draft does not render as mail: {why}")))?;
     let key = outgoing_key(args.outgoing);
     let envelope = BoundEnvelope { row: record_key(RecordId(row.draft)), revision: args.draft_version, recipients, account: row.account, attachments: Vec::new() };
     // The send carries its look-up (the search of the sent mail for this Message-ID): the Gate asks it, with the

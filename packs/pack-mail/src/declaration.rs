@@ -112,6 +112,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // writes a new revision from the words it is handed, not the one that was discarded.
         write(verbs::DRAFT_PUT, form::DRAFT_ARGS, form::DRAFT_OUTPUT, Undo::Unstated, &[effects::DRAFT_ROWS]),
         VerbDecl::read(verbs::DRAFT_READ, form::OUTGOING_REF, form::DRAFT_VIEW),
+        // The parts of a draft are a revision of their own: the next one, with the words of the one named.
+        write(verbs::DRAFT_PUT_PARTS, form::DRAFT_PARTS, form::DRAFT_OUTPUT, Undo::Unstated, &[effects::DRAFT_ROWS]),
+        VerbDecl::read(verbs::DRAFT_READ_PARTS, form::OUTGOING_REF, form::DRAFT_PARTS),
         write(verbs::DRAFT_DISCARD, form::OUTGOING_REF, form::DRAFT_OUTPUT, Undo::Unstated, &[effects::DRAFT_ROWS]),
         send,
         outcome,
@@ -183,7 +186,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
     use verbs::*;
-    let drafting = vec![ACCOUNT_LIST, THREAD_LIST, THREAD_READ, MESSAGE_FIND, ATTACHMENT_READ, DRAFT_READ, DRAFT_PUT, DRAFT_DISCARD];
+    let drafting = vec![ACCOUNT_LIST, THREAD_LIST, THREAD_READ, MESSAGE_FIND, ATTACHMENT_READ, DRAFT_READ, DRAFT_PUT, DRAFT_DISCARD, DRAFT_PUT_PARTS, DRAFT_READ_PARTS];
     let member: Vec<Name> = drafting.iter().cloned().chain([MESSAGE_SEND, MESSAGE_SEARCH, ARCHIVE_IMPORT]).collect();
     let admin: Vec<Name> = member.iter().cloned().chain([ACCOUNT_CONNECT, ACCOUNT_DISCONNECT, SEARCH_ORGANISATION]).collect();
     vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }, RolePreset { role: DELEGATE, powers: drafting }]

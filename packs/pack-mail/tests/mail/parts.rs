@@ -1,0 +1,109 @@
+//! The parts of a draft (a calendar part, attachments) through the Gate and the base host, against the same
+//! controlled mail service: what the far side gets, what an approval covers, the ceilings at the door, the erase.
+
+use core_gate::types::CallAnswer;
+use core_pack_api::rows::memory::{RecordId, record_key};
+use core_secret::broker::Placement;
+use crate::harness::*;
+use pack_mail::forms::{AttachedFile, CalendarMethod, CalendarPart, DraftOutput, DraftParts, DraftView, OutgoingRef, OutgoingState};
+use pack_mail::parse::{MimeMessage, ParseBounds};
+use pack_mail::{verbs, words};
+
+const INVITE: &[u8] = b"BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nSUMMARY:Heron count \xc3\xa0 la rive\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+/// A vault with the pack installed and the account connected.
+fn connected() -> Vault {
+    let mut vault = Vault::open(Mailbox::with(&[]));
+    vault.install();
+    vault.connect(Placement::BearerHeader, KEPT);
+    vault.fetch();
+    vault
+}
+
+/// The invitation and these files, for the next revision of `draft`.
+fn parts(draft: &DraftView, files: &[(&str, &str, &[u8])]) -> DraftParts {
+    let attachments = files.iter().map(|(name, kind, bytes)| AttachedFile { name: (*name).into(), media_type: (*kind).into(), bytes: bytes.to_vec() }).collect();
+    DraftParts { outgoing: draft.outgoing, revision: draft.revision, calendar: Some(CalendarPart { method: CalendarMethod::Request, text: INVITE.to_vec() }), attachments }
+}
+
+#[test]
+fn a_send_with_parts_reaches_the_far_side_as_one_message_with_its_invitation_and_its_files() {
+    let mut vault = connected();
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday at the lake", "The invitation is attached.");
+    let files: [(&str, &str, &[u8]); 2] = [("map.pdf", "application/pdf", b"%PDF-1.7 \x00\xff the map"), ("r\u{e9}sum\u{e9} \"final\".txt", "text/plain", b"line one\nline two\n")];
+    let handed = parts(&draft, &files);
+    let put: DraftOutput = vault.owner(verbs::DRAFT_PUT_PARTS, &handed, home());
+    assert_eq!(put.revision, 2, "the parts are a revision of their own");
+    let read: DraftParts = vault.owner(verbs::DRAFT_READ_PARTS, &OutgoingRef { outgoing: draft.outgoing }, home());
+    assert_eq!(read, DraftParts { revision: 2, ..handed.clone() }, "a read shows the parts an approval covers");
+    let current = vault.read_draft(draft.outgoing);
+    assert_eq!((current.text.as_str(), current.subject.as_str(), &current.recipients), ("The invitation is attached.", "Sunday at the lake", &draft.recipients), "the words stay");
+    assert!(matches!(vault.send(None, &current), CallAnswer::Done { .. }), "the Owner's own send is journalled");
+    vault.ticks(6);
+    assert_eq!((vault.sends_seen(), vault.far.lock().expect("the mailbox").sent.len()), (1, 1), "exactly one message at the far side");
+    let raw = vault.far.lock().expect("the mailbox").sent[0].clone();
+    let message = MimeMessage::parse(&raw, &ParseBounds::DEFAULT);
+    let body = message.body();
+    assert_eq!(body.plain, vec!["The invitation is attached.".to_owned()]);
+    assert_eq!(message.calendar(), Some(("REQUEST".to_owned(), INVITE.to_vec())), "the calendar text arrives byte for byte, with its method");
+    let got: Vec<(String, String, Vec<u8>)> = body.attachments.iter().map(|a| (a.name.clone(), a.content_type.clone(), message.part_bytes(&a.part_id).unwrap_or_default())).collect();
+    let want: Vec<(String, String, Vec<u8>)> = files.iter().map(|(name, kind, bytes)| (name.to_string(), kind.to_string(), bytes.to_vec())).collect();
+    assert_eq!(got, want, "each file arrives with its name, its type and its bytes");
+    assert_eq!(vault.read_draft(draft.outgoing).state, OutgoingState::Sent);
+}
+
+#[test]
+fn a_part_changed_after_the_approval_stops_the_send() {
+    let mut vault = connected();
+    let mia = vault.let_in("Mia", Some(home()));
+    let draft = vault.draft(Some(mia), None, "bob@example.org", "Sunday at the lake", "The map is attached.");
+    let _: DraftOutput = vault.done_by(Some(mia), verbs::DRAFT_PUT_PARTS, &parts(&draft, &[("map.pdf", "application/pdf", b"the map")]), home());
+    let approved = vault.read_draft(draft.outgoing);
+    assert!(matches!(vault.send(Some(mia), &approved), CallAnswer::Held { .. }), "a member's send asks");
+    let other = DraftParts { revision: approved.revision, ..parts(&draft, &[("map.pdf", "application/pdf", b"another map")]) };
+    let changed: DraftOutput = vault.done_by(Some(mia), verbs::DRAFT_PUT_PARTS, &other, home());
+    assert_eq!(changed.revision, 3, "a change of a part is a new revision");
+    vault.answer_the_one_open_ask();
+    let (_, refused) = vault.ticks_and_refusals(8);
+    assert_eq!(vault.sends_seen(), 0, "the approval covered the earlier part: nothing leaves under it");
+    assert!(refused.iter().any(|refusal| refusal.word == words::DRAFT_CHANGED), "the resumed send is refused: {refused:?}");
+}
+
+#[test]
+fn a_part_past_a_ceiling_or_a_rule_is_refused_by_its_word_before_a_row_is_written() {
+    let mut vault = connected();
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday.");
+    let nine: Vec<(&str, &str, &[u8])> = vec![("a.txt", "text/plain", b"x".as_slice()); 9];
+    let cases = [
+        (parts(&draft, &nine), words::TOO_MANY_ATTACHMENTS),
+        (parts(&draft, &[("a\r\nBcc: evil@example.org", "text/plain", b"x")]), words::BAD_FILE_NAME),
+        (parts(&draft, &[("a.txt", "text/plain; name=x", b"x")]), words::BAD_MEDIA_TYPE),
+        (DraftParts { calendar: Some(CalendarPart { method: CalendarMethod::Cancel, text: Vec::new() }), ..parts(&draft, &[]) }, words::BAD_CALENDAR_TEXT),
+    ];
+    for (handed, word) in cases {
+        let refusal = refused(vault.owner_answer(verbs::DRAFT_PUT_PARTS, &handed, home()));
+        assert_eq!(refusal.word, word, "{}", refusal.why);
+    }
+    let stale = refused(vault.owner_answer(verbs::DRAFT_PUT_PARTS, &DraftParts { revision: 7, ..parts(&draft, &[]) }, home()));
+    assert_eq!(stale.word, words::DRAFT_CHANGED, "a revision that is not the current one is refused: {}", stale.why);
+    let after = vault.read_draft(draft.outgoing);
+    assert_eq!((after.revision, after.version, after.draft_version), (draft.revision, draft.version, draft.draft_version), "no row was written");
+}
+
+#[test]
+fn an_erase_of_the_drafts_record_takes_its_parts() {
+    let mut vault = connected();
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday.");
+    let file = b"the keel plan, in confidence";
+    let _: DraftOutput = vault.owner(verbs::DRAFT_PUT_PARTS, &parts(&draft, &[("plan.txt", "text/plain", file)]), home());
+    let stored = pack_mail::parse::base64_url(file);
+    assert_eq!(vault.tables_holding(stored.as_bytes()), ["memory.record (mail.draft)"], "the part is in the draft revision's record and nowhere else");
+    vault.reopen();
+    let current = vault.read_draft(draft.outgoing);
+    vault.erase_confirmed(&record_key(RecordId(current.draft)));
+    vault.ticks_and_refusals(6);
+    for content in [stored.as_bytes(), file.as_slice()] {
+        let holding = vault.tables_holding(content);
+        assert!(holding.is_empty(), "rows that still hold an erased part: {holding:?}");
+    }
+}
