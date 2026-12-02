@@ -271,3 +271,35 @@ fn of_two_held_proposes_the_second_yes_runs_nothing_once_the_first_ones_question
     assert!(words.contains(&"gate.envelope_changed".to_string()), "the second yes ran nothing: {words:?}");
     assert_eq!(asked, 0, "one question stands");
 }
+
+/// The first reading's MED at retire.rs 60 (one question, and a new one after it is settled): while the stored ask
+/// waits no second question goes out; once its asker withdrew it (an ask that settled reads the same way), the next
+/// propose asks again and the question's row names the new ask.
+#[test]
+fn after_the_stored_ask_is_withdrawn_a_new_propose_asks_a_new_question() {
+    let mut vault = open_with_skills();
+    let doer = vault.let_in("Doer", Some(home()));
+    let weak = version(b"weak");
+    two_judged_defects(&mut vault, &doer.key, weak);
+    let set = vault.set(None, keys::RETIRE_AFTER, Value::Int(1));
+    assert!(matches!(set, CallAnswer::Done { .. }), "{set:?}");
+    let args = RetireArgs { skill: weak, executor: doer.person.into(), work_type: None };
+    let asks_before = asks(&mut vault);
+    let asked: pack_outcome_attribution::forms::RetireAsked = vault.owner(verbs::RETIRE_PROPOSE, &args, home());
+    assert!(asked.asked);
+    let waiting: pack_outcome_attribution::forms::RetireAsked = vault.owner(verbs::RETIRE_PROPOSE, &args, home());
+    assert!(!waiting.asked, "no second question while the stored ask waits");
+    let ask = stored_question(&mut vault).ask.expect("the question's row names its ask");
+    let withdrawn = vault.owner_answer(pack_tasks::verbs::ASK_WITHDRAW, &pack_tasks::forms::TaskRef { task: ask }, home());
+    vault.done_or_confirmed(withdrawn, &pack_tasks::verbs::ASK_WITHDRAW);
+    let again: pack_outcome_attribution::forms::RetireAsked = vault.owner(verbs::RETIRE_PROPOSE, &args, home());
+    assert!(again.asked, "a new question once the stored ask is withdrawn");
+    assert_eq!(asks(&mut vault), asks_before + 2);
+    assert_ne!(stored_question(&mut vault).ask, Some(ask), "the row names the new ask");
+}
+
+fn stored_question(vault: &mut Vault) -> pack_outcome_attribution::forms::RetireRow {
+    let row = vault.stored_rows().into_iter().find(|(key, _)| key.table == pack_outcome_attribution::kinds::RETIRE).expect("the question's row").1;
+    vault.reopen();
+    row.read_in_form().expect("the question's row reads")
+}

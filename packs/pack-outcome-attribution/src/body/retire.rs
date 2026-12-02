@@ -3,9 +3,9 @@
 //! widens nothing.
 
 use super::read::{Seen, judgments, outcome_charging, prior};
-use super::{AttributionBody, counts, done, setting_int, writer};
+use super::{AttributionBody, counts, done, read_of_neighbour, setting_int, writer};
 use crate::declaration::{RETIRE_AFTER, RETIRE_UNDER};
-use crate::forms::{RetireArgs, RetireAsked, RetireRow};
+use crate::forms::{RetireArgs, RetireAsked, RetireRow, TaskRef, TaskSeenHead};
 use crate::labels::Charged;
 use crate::reliability_estimate::{FloorDecision, floor_decision};
 use crate::{keys, kinds, others, verbs};
@@ -64,6 +64,19 @@ fn retire_key(args: &RetireArgs) -> RowKey {
     RowKey::by_id(kinds::RETIRE, id)
 }
 
+/// `tasks`' `TaskState` read as its variant's number (shared/names/tasks.md): an ask settled, or withdrawn.
+const ASK_SETTLED: u32 = 10;
+const ASK_WITHDRAWN: u32 = 11;
+
+/// Whether the question's row stands for an ask that is not settled: an ask `tasks.get` reads as settled or withdrawn
+/// lets a new question go out; one this caller cannot read, or a row with no ask's id, still stands (one question).
+fn still_asked(view: &dyn View, core: &dyn CoreCalls, standing: &RowKey) -> bool {
+    let Some(row) = view.get(standing) else { return false };
+    let Some(ask) = row.read_in_form::<RetireRow>().ok().and_then(|stored| stored.ask) else { return true };
+    let frame = ActInput { args: super::output(&TaskRef { task: ask }), ..ActInput::default() };
+    read_of_neighbour::<TaskSeenHead>(core, &others::TASKS_GET, frame).is_none_or(|seen| !matches!(seen.state, ASK_SETTLED | ASK_WITHDRAWN))
+}
+
 impl AttributionBody {
     pub(super) fn retire(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let args: RetireArgs = self.args(&verbs::RETIRE_PROPOSE, cx, input)?;
@@ -81,9 +94,10 @@ impl AttributionBody {
         let after = setting_int(cx, &keys::RETIRE_AFTER, RETIRE_AFTER);
         // One question while one stands (old `floor.rs`): a row keyed by the version, the executor and the type that
         // holds the ask's id only and is written from NO judgment, so an erase of a judged try never closes its key
-        // (the evidence goes into the request alone).
+        // (the evidence goes into the request alone). Once that ask is settled or withdrawn a new question goes out,
+        // and the row is written again with the new ask's id.
         let standing = retire_key(&args);
-        if floor_decision(&estimate, f64::from(runs), under, after) == FloorDecision::Clear || view.get(&standing).is_some() {
+        if floor_decision(&estimate, f64::from(runs), under, after) == FloorDecision::Clear || still_asked(view, core, &standing) {
             return done(&RetireAsked { asked: false }, Batch::new());
         }
         let ask = AskArgs {
