@@ -23,6 +23,8 @@ core-grant = { workspace = true }
 # The money doors open a line and read it back: Line's own forms.
 core-line = { workspace = true }
 core-pack = { workspace = true }
+# The crossing of two acts on one row is proved on a real store: a stale batch is refused there.
+core-store = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

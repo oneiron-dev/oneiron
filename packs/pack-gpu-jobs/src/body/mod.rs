@@ -6,6 +6,8 @@ mod orders;
 mod placing;
 mod renting;
 mod serving;
+#[cfg(test)]
+mod tests;
 
 use crate::declaration::declaration;
 use crate::forms::{AttemptRow, OrderStateRow, PlacementRow};
@@ -13,7 +15,7 @@ use crate::{jobs, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::store::{Draft, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead, Pin, PortAnswer, PortCall, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -112,6 +114,14 @@ impl Call<'_> {
         let place = self.view.get(beside).map(|row| row.place).unwrap_or(self.cx.place);
         let kind = key.table.clone();
         Draft::in_form(key, kind, place, value).map_err(|_| refuse(words::INPUT_UNREADABLE, "the row has no stored form"))
+    }
+
+    /// `batch` with `draft` put and its row expected exactly as this act read it (its version, or no row). A row
+    /// that two acts write (the two loops; a loop and a person's cancel, write-off or let-go) is written only so:
+    /// a batch built from a row another act changed meanwhile is refused whole as stale, and nothing of it lands.
+    pub fn put_as_read(&self, batch: Batch, draft: Draft) -> Batch {
+        let is = self.view.get(&draft.key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
+        batch.expect(draft.key.clone(), is).put(draft)
     }
 
     pub fn setting(&self, key: &Name) -> Option<&Value> {

@@ -108,8 +108,9 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
 
 /// When a box is let go, for the verb and for the placing loop alike: the outputs of its attempt are held in the
 /// vault, or the attempt ended and the kept time has passed; its attempt never was (its order closed with no
-/// attempt of this number); or the end it was asked with has passed (its provider ended it already). No box is
-/// kept for ever, and none is let go under an attempt that runs.
+/// attempt of this number); or the end it was asked with has passed, whatever its attempt does then: its provider
+/// ended it at that moment by itself, so the request takes nothing from an attempt and only settles the row. No
+/// box is kept for ever, and before that end none is let go under an attempt that runs.
 pub(super) fn may_be_let_go(call: &Call, row: &BoxRow) -> bool {
     let attempt: Option<AttemptRow> = call.row(&numbered(kinds::ATTEMPT, row.order, row.n));
     let ended_at = attempt.as_ref().filter(|attempt| attempt.end.is_some()).map(|attempt| attempt.started_at.0.saturating_add(attempt.end.as_ref().map_or(0, |end| end.occupied_ms)));
@@ -154,6 +155,7 @@ pub(super) fn let_go(call: &Call) -> Result<Answer, Refusal> {
         Ok(state) => state,
         Err(other) => return not_answered(other),
     };
-    let batch = Batch::new().put(call.draft(key, &BoxRow { state, ..row.clone() })?);
+    // The box's row is expected as this call read it: the placing loop writes the same row at its look-up.
+    let batch = call.put_as_read(Batch::new(), call.draft(key, &BoxRow { state, ..row.clone() })?);
     Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state, ends_at: row.ends_at }) })
 }

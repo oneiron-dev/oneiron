@@ -2712,6 +2712,7 @@ dependencies = [
  "core-line",
  "core-pack",
  "core-pack-api",
+ "core-store",
  "core-vault",
  "postcard",
  "proofs-host",

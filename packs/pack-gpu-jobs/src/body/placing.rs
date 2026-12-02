@@ -55,7 +55,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                 Some(attempt) if attempt.phase == AttemptPhase::Unconfirmed && attempt.launch_not_asked && cancelled => {
                     let end = End { cause: words::STOPPED, occupied_ms: 0, exit: None, checkpoint: None };
                     let ended = AttemptRow { phase: AttemptPhase::Ended, end: Some(end), ..attempt };
-                    batch = batch.put(call.draft_beside(&RowKey::by_id(kinds::ORDER, id), numbered(kinds::ATTEMPT, id, n), &ended)?);
+                    batch = call.put_as_read(batch, call.draft_beside(&RowKey::by_id(kinds::ORDER, id), numbered(kinds::ATTEMPT, id, n), &ended)?);
                     close(call, &mut batch, &mut report, id, OrderStateRow { state: OrderState::Cancelled, ..state })?;
                     continue;
                 }
@@ -96,10 +96,11 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                         }
                         // An open attempt on a machine whose offer is old: its machine does not look it up, so the
                         // placing side writes it unconfirmed. The Owner can then write it off; the machine, back,
-                        // takes the state its scope tells.
+                        // takes the state its scope tells. The row is expected as this pass read it: an end the
+                        // serving pass wrote meanwhile is never written over with no end.
                         if offers.iter().find(|(machine, _)| *machine == attempt.machine).is_none_or(|(_, offer)| fit::window_passed(offer.seen_at, now, window_ms)) {
                             let row = AttemptRow { phase: AttemptPhase::Unconfirmed, unconfirmed_since: Some(now), ..attempt };
-                            batch = batch.put(call.draft_beside(&RowKey::by_id(kinds::ORDER, id), numbered(kinds::ATTEMPT, id, n), &row)?);
+                            batch = call.put_as_read(batch, call.draft_beside(&RowKey::by_id(kinds::ORDER, id), numbered(kinds::ATTEMPT, id, n), &row)?);
                         }
                         count(&order);
                         continue;
@@ -219,7 +220,7 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
                 Err(core_pack_api::PortAnswer::Held(_)) => BoxState::LettingGo,
                 Err(_) => continue,
             };
-            *batch = std::mem::take(batch).put(call.draft_beside(&row_key, row_key.clone(), &BoxRow { state, ..row.clone() })?);
+            *batch = call.put_as_read(std::mem::take(batch), call.draft_beside(&row_key, row_key.clone(), &BoxRow { state, ..row.clone() })?);
             continue;
         }
         let Ok(told) = call.ask_port::<_, RentState>(ports::RENT, ports::RENT_LOOK_UP, &row.provider, &RentLookUp { key: box_id, account: row.account }) else { continue };
@@ -232,7 +233,7 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
             RentState::TakenAway | RentState::NotThere | RentState::Refused { .. } => BoxRow { state: BoxState::Lost, ..row.clone() },
             _ => continue,
         };
-        *batch = std::mem::take(batch).put(call.draft_beside(&row_key, row_key.clone(), &after)?);
+        *batch = call.put_as_read(std::mem::take(batch), call.draft_beside(&row_key, row_key.clone(), &after)?);
     }
     Ok(())
 }
@@ -250,10 +251,11 @@ fn decide(call: &Call, slot: Name, rule: Decision) -> Decision {
     decided(&ask, rule, reply.as_ref(), &filler)
 }
 
-/// Writes an order's state where the order lies, when it changed.
+/// Writes an order's state where the order lies, when it changed, expected as this pass read it: a cancel or a
+/// write-off that closed the order meanwhile is not written over.
 fn write_state(call: &Call, batch: &mut Batch, id: Id, state: OrderStateRow) -> Result<(), Refusal> {
     if call.state(id).as_ref() != Some(&state) {
-        *batch = std::mem::take(batch).put(call.draft_beside(&RowKey::by_id(kinds::ORDER, id), part(kinds::ORDER_STATE, id, &[]), &state)?);
+        *batch = call.put_as_read(std::mem::take(batch), call.draft_beside(&RowKey::by_id(kinds::ORDER, id), part(kinds::ORDER_STATE, id, &[]), &state)?);
     }
     Ok(())
 }

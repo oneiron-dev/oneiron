@@ -185,10 +185,9 @@ pub(super) fn write_off(call: &Call) -> Result<Answer, Refusal> {
     let closed = if call.row::<CancelRow>(&super::part(kinds::CANCEL, id, &[])).is_some() { OrderState::Cancelled } else { OrderState::GivenUp { why: words::WRITTEN_OFF } };
     let after = AttemptRow { phase: AttemptPhase::Ended, end: Some(end), ..attempt };
     let order_key = RowKey::by_id(kinds::ORDER, id);
-    let batch = Batch::new()
-        .put(call.draft_beside(&order_key, key, &after)?)
-        .put(call.draft_beside(&order_key, super::part(kinds::ORDER_STATE, id, &[]), &OrderStateRow { state: closed.clone(), ..state })?)
-        .delete(super::part(kinds::OPEN, id, &[]));
+    // Both rows are expected as this call read them: an end or a close a loop wrote meanwhile is not written over.
+    let batch = call.put_as_read(Batch::new(), call.draft_beside(&order_key, key, &after)?);
+    let batch = call.put_as_read(batch, call.draft_beside(&order_key, super::part(kinds::ORDER_STATE, id, &[]), &OrderStateRow { state: closed.clone(), ..state })?).delete(super::part(kinds::OPEN, id, &[]));
     Ok(Answer { batch, ..answer(&OrderOutcome { order: id, state: closed }) })
 }
 
@@ -248,7 +247,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                     after = AttemptRow { phase: AttemptPhase::Unconfirmed, unconfirmed_since: Some(call.cx.at), ..after };
                 }
                 if after != attempt {
-                    batch = batch.put(call.draft_beside(&order_key, attempt_key, &after)?);
+                    batch = call.put_as_read(batch, call.draft_beside(&order_key, attempt_key, &after)?);
                 }
                 continue;
             }
@@ -279,7 +278,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                         report.stopped.push((id, n));
                     }
                     if after != attempt {
-                        batch = batch.put(call.draft_beside(&order_key, attempt_key, &after)?);
+                        batch = call.put_as_read(batch, call.draft_beside(&order_key, attempt_key, &after)?);
                     }
                 }
                 Ok(Err(waits)) => return Ok(waits),
@@ -324,13 +323,15 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             // (`gpu_execution_node/issuer/returns.rs`), so an output never held an order open.
             if owed && !cancelled {
                 if attempt.output_owed_since.is_none() {
-                    batch = batch.put(call.draft_beside(&order_key, attempt_key, &AttemptRow { output_owed_since: Some(call.cx.at), ..attempt.clone() })?);
+                    batch = call.put_as_read(batch, call.draft_beside(&order_key, attempt_key, &AttemptRow { output_owed_since: Some(call.cx.at), ..attempt.clone() })?);
                 }
                 continue;
             }
             report.ended.push((id, n));
         }
-        batch = batch.put(call.draft_beside(&order_key, attempt_key, &after)?);
+        // Every write of an attempt's row in this pass expects the row as the pass read it: the placing loop and the
+        // Owner's write-off write the same row, and a pass that read an old one is refused whole.
+        batch = call.put_as_read(batch, call.draft_beside(&order_key, attempt_key, &after)?);
     }
     // A key this machine runs that no placement knows is stopped. Only the pack's own act reads every placement: a
     // call of this verb by hand is shown the placements of its place alone, and stops and cleans nothing it does

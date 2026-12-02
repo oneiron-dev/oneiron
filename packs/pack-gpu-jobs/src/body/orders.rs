@@ -155,7 +155,8 @@ pub(super) fn cancel(call: &Call) -> Result<Answer, Refusal> {
     if attempt_open {
         return Ok(Answer { batch: recorded, ..answer(&OrderOutcome { order: id, state: state.state }) });
     }
-    let batch = recorded.delete(part(kinds::OPEN, id, &[])).put(call.draft(part(kinds::ORDER_STATE, id, &[]), &OrderStateRow { state: OrderState::Cancelled, ..state })?);
+    // The state is expected as this call read it: a placement the placing loop wrote meanwhile is not closed over.
+    let batch = call.put_as_read(recorded.delete(part(kinds::OPEN, id, &[])), call.draft(part(kinds::ORDER_STATE, id, &[]), &OrderStateRow { state: OrderState::Cancelled, ..state })?);
     Ok(Answer { batch, ..answer(&OrderOutcome { order: id, state: OrderState::Cancelled }) })
 }
 
