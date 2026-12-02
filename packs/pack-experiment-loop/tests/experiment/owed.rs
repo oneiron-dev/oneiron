@@ -3,6 +3,8 @@
 use crate::set_up::*;
 use pack_experiment_loop::forms::*;
 use pack_experiment_loop::{kinds, verbs};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::store::RowKey;
 use proofs_host::refused;
 
 /// The second reader: without the power in the same place, and with it in another place.
@@ -81,4 +83,161 @@ fn a_fork_the_targets_filler_refuses_is_refused_with_the_fillers_word_and_leaves
     let orphan = refused(bed.vault.call_as(&bed.writer.key.clone(), verbs::FORK, &ForkArgs { campaign, parent: [9; 32], change: None }, home()));
     assert_eq!(orphan.word.as_str(), "experiment.no_such_parent", "{orphan}");
     assert_eq!(bed.rows_in(&kinds::CANDIDATE), 0);
+}
+
+/// A campaign under the asking policy a new vault starts with. Wren's fork is held there and the Owner says yes to
+/// it; he cuts the cohorts, measures and readies; then the job is fired once.
+fn a_ready_candidate_the_job_was_fired_for(bed: &mut Bed) -> (CandidateRef, Id, Vec<RowKey>) {
+    few_families_suffice(bed, 2);
+    let campaign = bed.open();
+    let fork = ForkArgs { campaign, parent: INCUMBENT, change: Some(change_row("a change")) };
+    let held = bed.vault.call_as(&bed.writer.key.clone(), verbs::FORK, &fork, home());
+    assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "a member's fork under a Grant by name asks: {held:?}");
+    bed.vault.confirm_the_one_open_ask();
+    let candidate = CandidateRef { campaign, hash: made_hash(&[INCUMBENT], &fork.change) };
+    let (development, shown_cases) = bed.cohort(CasePurpose::Development, "dev", 2);
+    let (held_out, sealed_cases) = bed.cohort(CasePurpose::HeldOut, "held", 2);
+    bed.passes(candidate.hash, &shown_cases);
+    bed.passes(candidate.hash, &sealed_cases);
+    bed.measured_and_ready(candidate, development);
+    bed.vault.tick_after(HOUR_MS);
+    (candidate, held_out, sealed_cases)
+}
+
+/// The asking policy a new vault starts with (the brief's need G10): the job's exposure is one-way, so it waits for
+/// the Owner's yes, and his yes runs the exposure alone. The confirm of the next firing then waits once for each
+/// run of a filler whose entry names no undo (two cases, two versions: four), and writes the verdict after the last.
+#[test]
+fn under_the_default_asking_policy_the_jobs_exposure_and_each_run_of_a_filler_that_names_no_undo_wait_for_the_owners_yes_and_the_verdict_follows_the_last() {
+    let mut bed = bed_asking(true);
+    let (candidate, held_out, sealed_cases) = a_ready_candidate_the_job_was_fired_for(&mut bed);
+    assert_eq!((bed.vault.open_asks().len(), bed.rows_in(&kinds::EXPOSURE), bed.cohort_shown(held_out).state.servings), (1, 0, 0), "the exposure waits for one yes; nothing is served");
+    bed.vault.confirm_the_one_open_ask();
+    assert_eq!((bed.rows_in(&kinds::EXPOSURE), bed.runs(&candidate.hash, &sealed_cases[0]), bed.verdicts(candidate).len()), (1, 0, 0), "his yes ran the exposure alone: no case was read");
+    bed.vault.tick_after(HOUR_MS);
+    let mut yeses = 0;
+    while bed.vault.open_asks().len() == 1 && yeses < 8 {
+        assert!(bed.verdicts(candidate).is_empty(), "no verdict while a run waits");
+        bed.vault.confirm_the_one_open_ask();
+        yeses += 1;
+    }
+    assert_eq!((yeses, bed.vault.open_asks().len()), (4, 0), "one yes for each run of the filler");
+    assert_eq!(bed.verdicts(candidate).iter().map(|verdict| verdict.word).collect::<Vec<_>>(), vec![VerdictWord::Better]);
+    bed.vault.tick_after(HOUR_MS);
+    assert_eq!((bed.rows_in(&kinds::VERDICT), bed.vault.open_asks().len()), (1, 0), "a later firing asks nothing more and writes no second verdict");
+}
+
+/// The held exposure names the rows its request is made from (`ActInput::binds`: the campaign, the candidate, the
+/// cohort), so the yes covers them as they stood at the ask. A candidate measured again between the ask and the
+/// yes is still ready, and the body alone would expose it: under that yes it is not exposed. The next firing asks
+/// again.
+#[test]
+fn a_candidate_that_changed_between_the_jobs_ask_and_the_owners_yes_is_not_exposed_under_that_yes_and_the_next_firing_asks_again() {
+    let mut bed = bed_asking(true);
+    let (candidate, held_out, _) = a_ready_candidate_the_job_was_fired_for(&mut bed);
+    assert_eq!(bed.vault.open_asks().len(), 1);
+    let development = bed.cohort(CasePurpose::Development, "dev again", 1).0;
+    let again: Measured = bed.vault.owner(verbs::MEASURE, &ScoreArgs { candidate, cohort: development }, home());
+    assert_eq!(again.state, CandidateStateWord::Ready, "the candidate is still ready: only its row changed");
+    let (_, refusals) = bed.vault.confirm_every_open_ask();
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert_eq!((bed.rows_in(&kinds::EXPOSURE), bed.cohort_shown(held_out).state.servings, bed.vault.open_asks().len()), (0, 0, 0), "the changed candidate was not exposed under the yes");
+    bed.vault.tick_after(HOUR_MS);
+    assert_eq!((bed.vault.open_asks().len(), bed.rows_in(&kinds::EXPOSURE)), (1, 0), "the next firing asks again");
+}
+
+/// A later act voids one verdict and the row stays; the candidate is then served on a fresh cohort.
+#[test]
+fn a_voided_verdict_stays_as_a_row_and_the_candidate_is_served_again_on_a_fresh_cohort() {
+    let mut bed = bed();
+    few_families_suffice(&mut bed, 2);
+    let made = bed.ready_candidate("a change");
+    owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
+    let first: Confirmed = bed.vault.owner(verbs::CONFIRM, &made.serving(), home());
+    let of = VerdictRef { campaign: made.campaign, verdict: first.verdict };
+    let _: Confirmed = bed.vault.owner(verbs::VERDICT_VOID, &of, home());
+    let twice = refused(bed.vault.owner_answer(verbs::VERDICT_VOID, &of, home()));
+    assert_eq!(twice.word.as_str(), "experiment.verdict_already_void", "{twice}");
+    // A confirm said again for the same candidate and cohort answers the verdict that stands there: no second row.
+    let again: Confirmed = bed.vault.owner(verbs::CONFIRM, &made.serving(), home());
+    assert_eq!((again.verdict, bed.rows_in(&kinds::VERDICT)), (first.verdict, 1));
+    bed.vault.tick_after(1_000);
+    let (fresh, fresh_cases) = bed.cohort(CasePurpose::HeldOut, "fresh", 2);
+    bed.passes(made.candidate.hash, &fresh_cases);
+    bed.vault.tick_after(HOUR_MS);
+    let verdicts = bed.verdicts(made.candidate);
+    assert_eq!(verdicts.iter().map(|verdict| (verdict.cohort, verdict.voided)).collect::<Vec<_>>(), vec![(made.held_out, true), (fresh, false)]);
+}
+
+/// The purpose is given to a whole family of sources first, and one cut takes at most the key's count of cases.
+#[test]
+fn a_family_of_sources_has_one_purpose_and_a_cut_over_the_authoring_count_is_refused_naming_the_key() {
+    let mut bed = bed();
+    let family = core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("experiment.family_test"), &[b"one conversation"]);
+    let (first, second) = (note(&mut bed.vault, "a task of the family", home()), note(&mut bed.vault, "another task of the family", home()));
+    let cut = |source: &core_pack_api::rows::store::RowKey, purpose| AuthorArgs { thing: bed.thing.clone(), purpose, cases: vec![CaseDraft { source: source.clone(), family, label: None }] };
+    let (held_out, as_development, more_held_out) = (cut(&first, CasePurpose::HeldOut), cut(&second, CasePurpose::Development), cut(&second, CasePurpose::HeldOut));
+    let _: CohortState = bed.vault.owner(verbs::CASES_AUTHOR, &held_out, home());
+    let refusal = refused(bed.vault.owner_answer(verbs::CASES_AUTHOR, &as_development, home()));
+    assert_eq!(refusal.word.as_str(), "experiment.family_has_another_purpose", "{refusal}");
+    let _: CohortState = bed.vault.owner(verbs::CASES_AUTHOR, &more_held_out, home());
+    owner_sets(&mut bed.vault, pack_experiment_loop::keys::CASES_AUTHORING_MAX_CANDIDATES, 1);
+    let two = AuthorArgs { cases: [more_held_out.cases.clone(), held_out.cases.clone()].concat(), ..more_held_out };
+    let too_many = refused(bed.vault.owner_answer(verbs::CASES_AUTHOR, &two, home()));
+    assert_eq!(too_many.word.as_str(), "experiment.too_many_cases", "{too_many}");
+    assert!(too_many.why.contains("experiment.cases.authoring_max_candidates"), "the refusal names the key: {too_many}");
+}
+
+/// A close ends a campaign; an open that names it takes the work up again; a prune is taken back by `ready`.
+#[test]
+fn a_closed_campaign_takes_no_fork_and_an_open_that_names_it_is_a_new_campaign_and_ready_takes_a_prune_back() {
+    let mut bed = bed();
+    let campaign = bed.open();
+    let candidate = bed.fork(campaign, INCUMBENT, "a change");
+    // A prune of a candidate that was never measured is taken back to what it was: made.
+    let _: CandidateState = bed.vault.owner(verbs::PRUNE, &CandidateMark { candidate, reason: MarkReason::Withdrawn }, home());
+    let back: CandidateState = bed.vault.owner(verbs::READY, &candidate, home());
+    assert_eq!(back.state, CandidateStateWord::Made);
+    let not_measured = refused(bed.vault.owner_answer(verbs::READY, &candidate, home()));
+    assert_eq!(not_measured.word.as_str(), "experiment.candidate_not_in_state", "{not_measured}");
+    let closed: CampaignState = bed.vault.owner(verbs::CLOSE, &CampaignRef { campaign }, home());
+    assert_eq!(closed.state, CampaignStateWord::Closed);
+    let fork = ForkArgs { campaign, parent: INCUMBENT, change: Some(change_row("too late")) };
+    let refusal = refused(bed.vault.call_as(&bed.writer.key.clone(), verbs::FORK, &fork, home()));
+    assert_eq!(refusal.word.as_str(), "experiment.campaign_closed", "{refusal}");
+    let same_again = refused(bed.vault.owner_answer(verbs::OPEN, &bed.open_args(quality(), None), home()));
+    assert_eq!(same_again.word.as_str(), "experiment.campaign_closed", "{same_again}");
+    let reopened: CampaignState = bed.vault.owner(verbs::OPEN, &OpenArgs { replaces: Some(campaign), ..bed.open_args(quality(), None) }, home());
+    assert!(reopened.campaign != campaign && reopened.state == CampaignStateWord::Running);
+    // A goal with no primary axis, and an axis from a filler with no filler named, are refused.
+    let no_primary = vec![GoalAxis { name: SPEED.into(), kind: AxisKind::Cost, from: AxisFrom::Run }];
+    let from_nobody = vec![GoalAxis { name: QUALITY.into(), kind: AxisKind::Primary, from: AxisFrom::Filler }];
+    for axes in [no_primary, from_nobody] {
+        let invalid = refused(bed.vault.owner_answer(verbs::OPEN, &bed.open_args(axes, None), home()));
+        assert_eq!(invalid.word.as_str(), "experiment.goal_axes_invalid", "{invalid}");
+    }
+}
+
+/// The blind side of the held-out cases: a cohort never serves a candidate whose writer cut it. She chose its
+/// cases, its purpose and its labels; the Owner's exposure on it is refused and the job passes it over.
+#[test]
+fn a_cohort_cut_by_a_candidates_writer_never_serves_that_candidate_and_the_job_serves_it_on_another() {
+    let mut bed = bed();
+    few_families_suffice(&mut bed, 2);
+    let campaign = bed.open();
+    let candidate = bed.fork(campaign, INCUMBENT, "a change");
+    let (development, shown_cases) = bed.cohort(CasePurpose::Development, "dev", 2);
+    bed.passes(candidate.hash, &shown_cases);
+    bed.measured_and_ready(candidate, development);
+    let (hers, her_cases) = bed.cohort_cut_by(true, CasePurpose::HeldOut, "hers", 2);
+    bed.passes(candidate.hash, &her_cases);
+    let refusal = refused(bed.vault.owner_answer(verbs::EXPOSE, &ScoreArgs { candidate, cohort: hers }, home()));
+    assert_eq!(refusal.word.as_str(), "experiment.writer_may_not_score", "{refusal}");
+    bed.vault.tick_after(HOUR_MS);
+    assert_eq!((bed.rows_in(&kinds::EXPOSURE), bed.rows_in(&kinds::VERDICT)), (0, 0), "the job did not serve her candidate on her cohort");
+    // An older cohort of the Owner's would do; here he cuts one, and the next firing serves the candidate on it.
+    let (his, his_cases) = bed.cohort(CasePurpose::HeldOut, "his", 2);
+    bed.passes(candidate.hash, &his_cases);
+    bed.vault.tick_after(HOUR_MS);
+    assert_eq!(bed.verdicts(candidate).iter().map(|verdict| (verdict.cohort, verdict.word)).collect::<Vec<_>>(), vec![(his, VerdictWord::Better)]);
 }

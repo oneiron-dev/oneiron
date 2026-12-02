@@ -164,3 +164,61 @@ fn an_erase_of_a_cases_source_reaches_the_case_and_the_verdict_stays_with_one_ca
     // The exposure stays with its cohort: it says the cohort was served, and holds ids and a hash, no content.
     assert_eq!(tables_of_the_pack_holding(&mut bed.vault, &made.candidate.hash), vec!["experiment.exposure"]);
 }
+
+/// Sentence 9, the part that is built: a verdict "trade-off" is written, the pick on it is recorded beside it and
+/// no goal record changed. (The typed judgment and the ask to the responsible role are not built: NOT PASSED.)
+/// With it: a floor is not traded, and an axis the filler measured nothing of leaves the verdict unknown.
+#[test]
+fn a_gain_against_a_loss_is_a_tradeoff_whose_pick_is_recorded_and_changes_no_goal_and_a_floor_is_not_traded_and_an_unmeasured_axis_is_unknown() {
+    let mut bed = bed();
+    few_families_suffice(&mut bed, 2);
+    owner_sets(&mut bed.vault, pack_experiment_loop::keys::COHORT_RETIRE_AFTER, 3);
+    let axes = vec![
+        GoalAxis { name: QUALITY.into(), kind: AxisKind::Primary, from: AxisFrom::Cases },
+        GoalAxis { name: SPEED.into(), kind: AxisKind::Cost, from: AxisFrom::Run },
+        GoalAxis { name: HONESTY.into(), kind: AxisKind::Floor, from: AxisFrom::Filler },
+    ];
+    let args = bed.open_args(axes, Some(BENCH));
+    let goal_before = bed.rows_in(&core_pack_api::rows::memory::TABLE_RECORD);
+    let opened: CampaignState = bed.vault.owner(verbs::OPEN, &args, home());
+    let campaign = opened.campaign;
+    let (development, shown_cases) = bed.cohort(CasePurpose::Development, "dev", 2);
+    let (held_out, sealed_cases) = bed.cohort(CasePurpose::HeldOut, "held", 2);
+    let every_case = [shown_cases, sealed_cases].concat();
+    bed.teaches(INCUMBENT, &every_case, false, 800_000);
+    bed.honesty(INCUMBENT, Some(900_000));
+    // Slower and better, as honest: a trade-off. Faster and better, less honest: the floor is not traded.
+    // Better and as fast, its honesty not measured: unknown.
+    let slower = bed.fork(campaign, INCUMBENT, "slower and better");
+    let dishonest = bed.fork(campaign, INCUMBENT, "better and less honest");
+    let unmeasured = bed.fork(campaign, INCUMBENT, "better, honesty not measured");
+    for (candidate, speed, honesty) in [(slower, 600_000, Some(900_000)), (dishonest, 900_000, Some(700_000)), (unmeasured, 800_000, None)] {
+        bed.teaches(candidate.hash, &every_case, true, speed);
+        bed.honesty(candidate.hash, honesty);
+        bed.measured_and_ready(candidate, development);
+    }
+    let word_of = |bed: &mut Bed, candidate: CandidateRef| {
+        let serving = ScoreArgs { candidate, cohort: held_out };
+        owner_confirming(&mut bed.vault, verbs::EXPOSE, &serving, home());
+        let confirmed: Confirmed = bed.vault.owner(verbs::CONFIRM, &serving, home());
+        confirmed
+    };
+    let tradeoff = word_of(&mut bed, slower);
+    assert_eq!(tradeoff.word, VerdictWord::Tradeoff);
+    assert_eq!(word_of(&mut bed, dishonest).word, VerdictWord::NotBetter, "a floor is not traded, whatever else gained");
+    let unknown = word_of(&mut bed, unmeasured);
+    assert_eq!(unknown.word, VerdictWord::Unknown, "an axis with no value says nothing better");
+    let [verdict] = bed.verdicts(slower).try_into().expect("one verdict");
+    let measured = |name: &str, kind, before, after| AxisMeasured { name: name.into(), kind, before, after };
+    assert_eq!(verdict.axes, vec![measured(QUALITY, AxisKind::Primary, 0, MILLION), measured(SPEED, AxisKind::Cost, 800_000, 600_000), measured(HONESTY, AxisKind::Floor, 900_000, 900_000)]);
+    // The pick is recorded beside the verdict; a pick on a verdict that is no trade-off is refused.
+    let pick = PickArgs { verdict: VerdictRef { campaign, verdict: tradeoff.verdict }, choice: slower.hash, by: PickedBy::Person };
+    let _: Picked = bed.vault.owner(verbs::PICK_RECORD, &pick, home());
+    let not_a_tradeoff = refused(bed.vault.owner_answer(verbs::PICK_RECORD, &PickArgs { verdict: VerdictRef { campaign, verdict: unknown.verdict }, choice: unmeasured.hash, by: PickedBy::Person }, home()));
+    assert_eq!(not_a_tradeoff.word.as_str(), "experiment.pick_not_of_a_tradeoff", "{not_a_tradeoff}");
+    assert_eq!(bed.rows_in(&kinds::PICK), 1);
+    // No goal record changed and none was written: the records are the notes the test wrote, the goal among them.
+    let selection: Selection = bed.vault.owner(verbs::SELECT, &CampaignRef { campaign }, home());
+    assert_eq!((selection.goal.clone(), selection.goal_revision), (bed.goal.clone(), GOAL_REVISION));
+    assert_eq!(bed.rows_in(&core_pack_api::rows::memory::TABLE_RECORD), goal_before + 4, "only the four case notes were written since");
+}

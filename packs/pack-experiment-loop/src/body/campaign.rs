@@ -134,27 +134,31 @@ pub(crate) fn make(call: &Call, campaign: Id, parents: Vec<VersionHash>, change:
     if compared[0] == compared[1] {
         return not_new("the candidate's bytes equal the incumbent's");
     }
-    let candidate = CandidateRow { hash: made.hash, parents, version: made.version, writer: call.cx.actor.id, state: CandidateStateWord::Made, reason: None, axes: Vec::new(), made_at: call.cx.at };
+    let candidate = CandidateRow { hash: made.hash, parents, version: made.version, writer: call.cx.actor.id, state: CandidateStateWord::Made, reason: None, marked_from: None, axes: Vec::new(), made_at: call.cx.at };
     done(&CandidateState { candidate: of, state: CandidateStateWord::Made }, put_candidate(campaign, row.place, &candidate)?)
 }
 
-/// A candidate that was measured is marked ready for the held-out confirmation; a pruned or an invalid one that
-/// was measured is taken back by the same verb.
+/// A candidate that was measured is marked ready for the held-out confirmation. On a pruned or an invalid candidate
+/// the same verb takes the mark back: the candidate is again what it was before the mark.
 pub(crate) fn ready(call: &Call, of: CandidateRef) -> Result<Answer, Refusal> {
     let (row, _) = running(call, of.campaign)?;
     let mut stored = candidate(call, &of)?;
-    if stored.state == CandidateStateWord::Made || stored.axes.is_empty() {
-        return Err(Refusal::new(words::CANDIDATE_NOT_IN_STATE, "the candidate has no measure on development cases yet: experiment.measure first"));
-    }
-    stored.state = CandidateStateWord::Ready;
+    stored.state = match (stored.state, stored.marked_from.take()) {
+        (CandidateStateWord::Pruned | CandidateStateWord::Invalid, before) => before.unwrap_or(CandidateStateWord::Made),
+        (CandidateStateWord::Made, _) => return Err(Refusal::new(words::CANDIDATE_NOT_IN_STATE, "the candidate has no measure on development cases yet: experiment.measure first")),
+        _ => CandidateStateWord::Ready,
+    };
     stored.reason = None;
-    done(&CandidateState { candidate: of, state: CandidateStateWord::Ready }, put_candidate(of.campaign, row.place, &stored)?)
+    done(&CandidateState { candidate: of, state: stored.state }, put_candidate(of.campaign, row.place, &stored)?)
 }
 
 /// A prune or an invalid mark: the candidate is kept, with the reason, and can still be a parent.
 pub(crate) fn mark(call: &Call, mark: CandidateMark, state: CandidateStateWord) -> Result<Answer, Refusal> {
     let (row, _) = load(call, mark.candidate.campaign)?;
     let mut stored = candidate(call, &mark.candidate)?;
+    if !matches!(stored.state, CandidateStateWord::Pruned | CandidateStateWord::Invalid) {
+        stored.marked_from = Some(stored.state);
+    }
     stored.state = state;
     stored.reason = Some(mark.reason);
     done(&CandidateState { candidate: mark.candidate, state }, put_candidate(mark.candidate.campaign, row.place, &stored)?)

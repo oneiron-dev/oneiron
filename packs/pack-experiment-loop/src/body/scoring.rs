@@ -9,7 +9,7 @@
 use super::rows::{self, CampaignRow, ExposureRow, PickRow, VerdictRow};
 use super::{Call, Step, campaign, cases, done, draft, stored};
 use crate::forms::{AxisFrom, AxisMeasured, AxisRequest, AxisSubject, AxisValue, CandidateStateWord, CasePurpose, Confirmed, Exposed, MILLION, Measured, PartsPerMillion, PickArgs, Picked, Ran, RunRequest, ScoreArgs, Scorer, VerdictAsk, VerdictRef, VerdictShown, VerdictWord, Verdicts, VersionHash};
-use crate::goal_vector::{AxisScore, Disposition, GoalVector, VectorContext, rule_on_vector};
+use crate::goal_vector::{AxisKind, AxisScore, Disposition, GoalVector, VectorContext, rule_on_vector};
 use crate::parent_selection::TREE_NODES_MAX;
 use crate::{axis, keys, kinds, target, words};
 use core_pack_api::base::fingerprint::Id;
@@ -20,12 +20,13 @@ use core_pack_api::Answer;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What one scoring of a candidate against the incumbent on one cohort found.
-struct Scored {
-    cases: u32,
-    families: u32,
-    axes: Vec<AxisMeasured>,
-    /// An axis of the goal has no value: no labelled case, no measure reported, or the axis filler measured nothing.
-    unknown: bool,
+pub(crate) struct Scored {
+    pub cases: u32,
+    pub families: u32,
+    pub axes: Vec<AxisMeasured>,
+    /// The axes of the goal that have no value: no labelled case, no measure reported, or the axis filler
+    /// measured nothing.
+    pub unknown: Vec<(String, AxisKind)>,
 }
 
 fn share(part: u64, of: u64) -> PartsPerMillion {
@@ -60,7 +61,7 @@ fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &
         labelled += u64::from(case.label.is_some());
     }
     let mut axes = Vec::new();
-    let mut unknown = false;
+    let mut unknown = Vec::new();
     for goal_axis in &campaign.axes {
         let pair = match goal_axis.from {
             AxisFrom::Cases => (labelled > 0).then(|| [share(passed[0], labelled), share(passed[1], labelled)]),
@@ -83,21 +84,23 @@ fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &
         };
         match pair {
             Some([before, after]) => axes.push(AxisMeasured { name: goal_axis.name.clone(), kind: goal_axis.kind, before, after }),
-            None => unknown = true,
+            None => unknown.push((goal_axis.name.clone(), goal_axis.kind)),
         }
     }
     let families = found.iter().map(|case| case.family).collect::<BTreeSet<_>>().len() as u32;
     Ok(Step::Got(Scored { cases: found.len() as u32, families, axes, unknown }))
 }
 
-/// The word of a scored vector. Below `min_families` families, or with an axis that has no value, nothing better
-/// is said: the verdict is unknown, unless the vector already shows a floor that got worse, a tie or a loss.
-fn word_of(scored: &Scored, min_families: u64) -> VerdictWord {
-    if scored.axes.is_empty() {
-        return VerdictWord::Unknown;
-    }
-    let vector: GoalVector = scored.axes.iter().map(|axis| (axis.name.clone(), AxisScore { kind: axis.kind, before: axis.before as f32 / MILLION as f32, after: axis.after as f32 / MILLION as f32 })).collect();
-    let context = VectorContext { primary_unknown: scored.unknown || u64::from(scored.families) < min_families, ..VectorContext::default() };
+/// The word of a scored vector, in the old order of the ruling. An axis with no value is carried as a tie (old
+/// `gate/decision/commit.rs`: "an unknown primary axis is carried as a tie, so a vector with no gain on its known
+/// axes still rejects"). Then, with an unknown axis or below `min_families` families, nothing better is said: the
+/// verdict is unknown.
+pub(crate) fn word_of(scored: &Scored, min_families: u64) -> VerdictWord {
+    let score = |ppm: PartsPerMillion| ppm as f32 / MILLION as f32;
+    let measured = scored.axes.iter().map(|axis| (axis.name.clone(), AxisScore { kind: axis.kind, before: score(axis.before), after: score(axis.after) }));
+    let tied = scored.unknown.iter().map(|(name, kind)| (name.clone(), AxisScore { kind: *kind, before: 0.0, after: 0.0 }));
+    let vector: GoalVector = measured.chain(tied).collect();
+    let context = VectorContext { primary_unknown: !scored.unknown.is_empty() || u64::from(scored.families) < min_families, ..VectorContext::default() };
     match rule_on_vector(&vector, context) {
         Disposition::Accepted | Disposition::AcceptedTradeoff => VerdictWord::Better,
         Disposition::Rejected | Disposition::RejectedTradeoff => VerdictWord::NotBetter,
@@ -155,6 +158,11 @@ fn not_by_the_writer(call: &Call, candidate: &rows::CandidateRow) -> Result<(), 
     Ok(())
 }
 
+/// Nor is a candidate served on cases its own writer cut: she chose them, their purpose and their labels.
+pub(crate) fn cut_by_the_writer(cohort: &rows::CohortRow, candidate: &rows::CandidateRow) -> bool {
+    cohort.cut_by == candidate.writer
+}
+
 /// The serving of a sealed cohort to one candidate, recorded before any case is opened. Said again, it is the same
 /// serving. The serving that reaches `experiment.cohort.retire_after` retires a held-out cohort.
 pub(crate) fn expose(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
@@ -169,6 +177,9 @@ pub(crate) fn expose(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
     }
     if candidate.state != CandidateStateWord::Ready {
         return Err(Refusal::new(words::CANDIDATE_NOT_IN_STATE, "only a ready candidate is exposed: experiment.measure, then experiment.ready"));
+    }
+    if cut_by_the_writer(&cohort, &candidate) {
+        return Err(Refusal::new(words::WRITER_MAY_NOT_SCORE, "the candidate's writer cut this cohort: a candidate is not served on cases its writer chose"));
     }
     // CHOICE[exp-4]: no count of held-out tries for a candidate; a served cohort retires.
     if cohort.purpose == CasePurpose::Development || !cohort.sealed || cohort.retired {

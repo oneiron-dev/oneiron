@@ -62,7 +62,7 @@ pub(crate) fn author(call: &Call, args: AuthorArgs) -> Result<Answer, Refusal> {
         let put = call.core.memory().put_table_row(call.view, call.kind(&kinds::CASE), &call.writer(), draft(key, kinds::CASE, place, &row)?, &[case.source.clone()])?;
         batch = batch.and(put);
     }
-    let row = CohortRow { thing: args.thing, purpose: args.purpose, sealed: false, retired: false, cases: cut.len() as u32, servings: 0, cut_at: call.cx.at };
+    let row = CohortRow { thing: args.thing, purpose: args.purpose, sealed: false, retired: false, cases: cut.len() as u32, servings: 0, cut_at: call.cx.at, cut_by: call.cx.actor.id };
     done(&state_of(cohort, &row), batch.put(draft(rows::cohort_key(cohort), kinds::CASES, place, &row)?))
 }
 

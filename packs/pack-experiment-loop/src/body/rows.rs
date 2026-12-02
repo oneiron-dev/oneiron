@@ -46,6 +46,8 @@ pub struct CandidateRow {
     pub writer: Id,
     pub state: CandidateStateWord,
     pub reason: Option<MarkReason>,
+    /// The state a prune or an invalid mark was laid over: `experiment.ready` takes the mark back to it.
+    pub marked_from: Option<CandidateStateWord>,
     /// The last measure on development cases.
     pub axes: Vec<AxisMeasured>,
     pub made_at: Moment,
@@ -61,6 +63,8 @@ pub struct CohortRow {
     pub cases: u32,
     pub servings: u32,
     pub cut_at: Moment,
+    /// The proved actor of the act that cut it: a cohort never serves a candidate its cutter wrote.
+    pub cut_by: Id,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

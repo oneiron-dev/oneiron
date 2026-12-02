@@ -130,23 +130,15 @@ pub mod effects {
     pub const VERDICT_ROWS: Name = Name::new("experiment.verdict_rows");
 }
 
-/// The verbs of other packs and of the core that its body calls, as their owners publish them.
-pub mod others {
-    use core_pack_api::base::register::Name;
-    pub const CHECKIN_DECIDE: Name = Name::new("checkin.decide");
-    pub const TASKS_ASK: Name = Name::new("tasks.ask");
-}
-
 /// The words of its receipts and refusals.
 pub mod words {
     use core_pack_api::base::register::Name;
-    // Receipt words: the four words of a verdict, and a campaign that waits.
+    // Receipt words: the four words of a verdict.
     pub const BETTER: Name = Name::new("experiment.better");
     pub const NOT_BETTER: Name = Name::new("experiment.not_better");
     pub const TRADEOFF: Name = Name::new("experiment.tradeoff");
     pub const UNKNOWN: Name = Name::new("experiment.unknown");
-    pub const HELD: Name = Name::new("experiment.held");
-    pub const RECEIPTS: &[Name] = &[BETTER, NOT_BETTER, TRADEOFF, UNKNOWN, HELD];
+    pub const RECEIPTS: &[Name] = &[BETTER, NOT_BETTER, TRADEOFF, UNKNOWN];
 
     // Refusals.
     /// The input's arguments do not decode as the verb's input form.

@@ -217,7 +217,8 @@ pub struct OpenArgs {
     /// The goal's record, and the revision of it this campaign pins.
     pub goal: RowKey,
     pub goal_revision: u64,
-    /// The goal's axes at that revision: 1 to 64, exactly one of kind `Primary`.
+    /// The goal's axes at that revision: 1 to 64, at least one of kind `Primary`; with an `axis_filler`, also the
+    /// floor `honesty`.
     pub axes: Vec<GoalAxis>,
     /// The hash of the version in use when the campaign opens.
     pub incumbent: VersionHash,
@@ -283,7 +284,8 @@ pub enum CandidateStateWord {
     Invalid,
 }
 
-/// The output of `experiment.fork`, `weave`, `ready`, `prune` and `mark_invalid`.
+/// The output of `experiment.fork`, `weave`, `ready`, `prune` and `mark_invalid`. `ready` on a pruned or an invalid
+/// candidate takes the mark back and answers the state the candidate had before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CandidateState {
     pub candidate: CandidateRef,

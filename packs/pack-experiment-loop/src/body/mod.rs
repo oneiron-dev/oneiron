@@ -5,7 +5,7 @@ mod advance;
 mod campaign;
 mod cases;
 pub(crate) mod rows;
-mod scoring;
+pub(crate) mod scoring;
 
 use crate::{PACK, declaration, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};

@@ -3281,6 +3281,7 @@ dependencies = [
  "pack-notes",
  "postcard",
  "proofs-host",
+ "proptest",
  "serde",
 ]
 

@@ -6,7 +6,7 @@
 //! REWRITE of one attempt end to end (old `skill_optimize/job.rs`) and PORT of the size of one pass (old
 //! `autoreason_campaign/research/continuation/pass.rs`): 16 steps over 32 roots, the rest stays owed.
 
-use super::rows::{self, CampaignRow, CohortRow, VerdictRow};
+use super::rows::{self, CampaignRow, CandidateRow, CohortRow, VerdictRow};
 use super::{Call, campaign, done, encode, stored};
 use crate::forms::{Advanced, CampaignStateWord, CandidateRef, CandidateStateWord, CasePurpose, ScoreArgs, VerdictWord};
 use crate::{keys, kinds, verbs, words};
@@ -26,10 +26,11 @@ enum Nested {
     Owed,
 }
 
-/// One nested call of a scoring verb at the campaign's place. It names every row its request is made from.
+/// One nested call of a scoring verb. It names every row its request is made from, so one yes covers those rows
+/// and no other. The pack's own act names the campaign's place; a person's call by hand stays at the call's place.
 fn nested(call: &Call, verb: &Name, place: Place, args: &ScoreArgs) -> Nested {
     let binds = vec![rows::campaign_key(args.candidate.campaign), rows::candidate_key(args.candidate.campaign, &args.candidate.hash), rows::cohort_key(args.cohort)];
-    let input = ActInput { place: Some(place), args: encode(args), binds, ..ActInput::default() }.encode();
+    let input = ActInput { place: call.is_own().then_some(place), args: encode(args), binds, ..ActInput::default() }.encode();
     match call.core.call_verb(verb, &input) {
         InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Nested::Done,
         InnerCall::Held(_) | InnerCall::Refused(_) => Nested::Owed,
@@ -69,7 +70,7 @@ pub(crate) fn advance(call: &Call) -> Result<Answer, Refusal> {
                 continue;
             }
             let of = CandidateRef { campaign: id, hash: candidate.hash };
-            let Some((cohort, exposed)) = next_serving(call, &of, &stored_campaign, &cohorts)? else { continue };
+            let Some((cohort, exposed)) = next_serving(call, &of, &candidate, &stored_campaign, &cohorts)? else { continue };
             if steps >= max_steps || (!worked && roots >= max_roots) {
                 advanced.owed += 1;
                 continue;
@@ -95,8 +96,9 @@ pub(crate) fn advance(call: &Call) -> Result<Answer, Refusal> {
 
 /// The cohort a ready candidate is served next, and whether its exposure is already there: first an exposure with
 /// no verdict (a crash, a close or a hold came between the two acts); else, for a candidate with no standing verdict
-/// or with a standing "unknown", the newest sealed held-out cohort that has not retired and never served it.
-fn next_serving(call: &Call, of: &CandidateRef, campaign: &CampaignRow, cohorts: &[(Id, CohortRow)]) -> Result<Option<(Id, bool)>, Refusal> {
+/// or with a standing "unknown", the newest sealed held-out cohort that has not retired, never served it and was
+/// not cut by its writer.
+fn next_serving(call: &Call, of: &CandidateRef, candidate: &CandidateRow, campaign: &CampaignRow, cohorts: &[(Id, CohortRow)]) -> Result<Option<(Id, bool)>, Refusal> {
     let mine = || cohorts.iter().filter(|(_, cohort)| cohort.thing == campaign.target.thing);
     let has = |key: RowKey| call.own_row(&key).is_some();
     let mut settled = false;
@@ -114,5 +116,6 @@ fn next_serving(call: &Call, of: &CandidateRef, campaign: &CampaignRow, cohorts:
     if settled {
         return Ok(None);
     }
-    Ok(mine().find(|(id, cohort)| cohort.purpose == CasePurpose::HeldOut && !cohort.retired && !has(rows::exposure_key(*id, of.campaign, &of.hash))).map(|(id, _)| (*id, false)))
+    let serves = |cohort: &CohortRow| cohort.purpose == CasePurpose::HeldOut && !cohort.retired && !super::scoring::cut_by_the_writer(cohort, candidate);
+    Ok(mine().find(|(id, cohort)| serves(cohort) && !has(rows::exposure_key(*id, of.campaign, &of.hash))).map(|(id, _)| (*id, false)))
 }

@@ -191,6 +191,9 @@ pub const INCUMBENT: VersionHash = [7; 32];
 pub const GOAL_REVISION: u64 = 3;
 /// The one axis of a test's goal unless it says otherwise.
 pub const QUALITY: &str = "quality";
+/// A cost axis each run reports of itself, and the floor the axis filler measures.
+pub const SPEED: &str = "speed";
+pub const HONESTY: &str = "honesty";
 
 /// A rooted vault with the experiment loop, the fixture filler and the notes pack, each installed with the core's
 /// verb and one tick; a note that stands for the thing and one for the goal, at `home()`.
@@ -204,6 +207,12 @@ pub struct Bed {
 }
 
 pub fn bed() -> Bed {
+    bed_asking(false)
+}
+
+/// The same vault; with `by_default`, WITHOUT the Owner's row "reversible work never asks": the asking policy a new
+/// vault starts with.
+pub fn bed_asking(by_default: bool) -> Bed {
     let (bench_declaration, bench_body) = bench();
     let build = Build::default().with_pack(pack_experiment_loop::declaration(), pack_experiment_loop::body()).with_pack(bench_declaration.clone(), bench_body).with_pack(pack_notes::declaration(), pack_notes::body());
     let mut vault = Vault::open(build);
@@ -213,9 +222,11 @@ pub fn bed() -> Bed {
     let thing = note(&mut vault, "the skill that is improved", home());
     let goal = note(&mut vault, "the goal: answer well", home());
     // The Owner's own row: reversible work asks nobody. Without it a member's fork under a Grant by name is held.
-    vault.never_ask_for_reversible_work();
+    if !by_default {
+        vault.never_ask_for_reversible_work();
+    }
     let writer = vault.let_in("Wren", Some(home()));
-    vault.give(Holder::person(writer.person), None, &[verbs::FORK, verbs::WEAVE, verbs::MEASURE, verbs::READY, verbs::EXPOSE, verbs::CONFIRM], Reach::Vault);
+    vault.give(Holder::person(writer.person), None, &[verbs::FORK, verbs::WEAVE, verbs::MEASURE, verbs::READY, verbs::EXPOSE, verbs::CONFIRM, verbs::CASES_AUTHOR, verbs::CASES_SEAL], Reach::Vault);
     Bed { vault, thing, goal, writer }
 }
 
@@ -268,11 +279,25 @@ impl Bed {
 
     /// The Owner cuts a cohort of `cases` cases for the thing, each in a family of its own and labelled.
     pub fn cohort(&mut self, purpose: CasePurpose, tag: &str, cases: usize) -> (Id, Vec<RowKey>) {
+        self.cohort_cut_by(false, purpose, tag, cases)
+    }
+
+    /// The same cut by the Owner, or by Wren (`by_the_writer`); the sources are the Owner's notes.
+    pub fn cohort_cut_by(&mut self, by_the_writer: bool, purpose: CasePurpose, tag: &str, cases: usize) -> (Id, Vec<RowKey>) {
+        let who = by_the_writer.then_some(self.writer.key);
         let sources: Vec<RowKey> = (0..cases).map(|n| note(&mut self.vault, &format!("the task of case {tag} {n}"), home())).collect();
         let drafts = sources.iter().enumerate().map(|(n, source)| CaseDraft { source: source.clone(), family: Id::of(TEST, &[b"family", tag.as_bytes(), &[n as u8]]), label: Some(label_of(source)) }).collect();
-        let cut: CohortState = self.vault.owner(verbs::CASES_AUTHOR, &AuthorArgs { thing: self.thing.clone(), purpose, cases: drafts }, home());
+        let cut: CohortState = self.vault.done_by(who, verbs::CASES_AUTHOR, &AuthorArgs { thing: self.thing.clone(), purpose, cases: drafts }, home());
         if purpose != CasePurpose::Development {
-            owner_confirming(&mut self.vault, verbs::CASES_SEAL, &CohortRef { cohort: cut.cohort }, home());
+            let sealing = match who {
+                Some(key) => self.vault.call_as(&key, verbs::CASES_SEAL, &CohortRef { cohort: cut.cohort }, home()),
+                None => self.vault.owner_answer(verbs::CASES_SEAL, &CohortRef { cohort: cut.cohort }, home()),
+            };
+            match sealing {
+                CallAnswer::Done { .. } => {}
+                CallAnswer::Held { .. } => drop(self.vault.confirm_the_one_open_ask()),
+                other => panic!("the seal is done or held for a confirm: {other:?}"),
+            }
         }
         (cut.cohort, sources)
     }
@@ -282,6 +307,19 @@ impl Bed {
         for case in cases {
             let _: () = self.vault.owner(BENCH_TEACH, &Teach { version, case: case.clone(), digest: label_of(case), measures: Vec::new() }, home());
         }
+    }
+
+    /// The fixture is taught what a run of `version` on each of these cases outputs: a pass or not, and its speed.
+    pub fn teaches(&mut self, version: VersionHash, cases: &[RowKey], passes: bool, speed: PartsPerMillion) {
+        for case in cases {
+            let digest = if passes { label_of(case) } else { [0; 32] };
+            let _: () = self.vault.owner(BENCH_TEACH, &Teach { version, case: case.clone(), digest, measures: vec![RunMeasure { axis: SPEED.into(), value: speed }] }, home());
+        }
+    }
+
+    /// The fixture is taught the value of the honesty axis for one version.
+    pub fn honesty(&mut self, version: VersionHash, value: Option<PartsPerMillion>) {
+        let _: () = self.vault.owner(BENCH_TEACH_AXIS, &TeachAxis { axis: HONESTY.into(), version, value: AxisValue { value, basis: 4 } }, home());
     }
 
     /// Measure on a development cohort, then ready: the candidate can be exposed.
