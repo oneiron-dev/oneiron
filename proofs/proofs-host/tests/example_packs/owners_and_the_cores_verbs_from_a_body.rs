@@ -78,11 +78,12 @@ fn a_body_sets_and_reads_another_packs_setting_by_the_forms_the_contract_names()
 /// The door of the forms of `people.invite`, of the accept and of `grant.give`: a body admits an AGENT by nested calls
 /// of the core's own verbs through the real Gate, in a rooted vault. People's roster then holds one more person, an
 /// agent, under the id the body was answered.
-/// As the Gate stands, the body's first nested call is READ (the form is the Gate's own) and then refused with
-/// `gate.no_key_here`: in a rooted vault these three verbs each end in a signed act, and a nested call's act is
-/// given no acting key. The test was run up to that refusal and no further.
+/// As the Gate stands, the body's first nested call, `people.invite`, is READ (its input is of the Gate's own form)
+/// and then refused with `gate.no_key_here`: in a rooted vault the invite ends in a signed act, and a nested call's
+/// act is given no acting key. The test was run up to that refusal and no further: the accept and the give were
+/// not reached.
 #[test]
-#[ignore = "TRIAL[gate-g6-15]: in a rooted vault a nested call's signed act is given no acting key, so people.invite, people.accept and grant.give called from a body end in gate.no_key_here"]
+#[ignore = "TRIAL[gate-g6-15]: in a rooted vault a nested call's signed act is given no acting key, so people.invite called from a body ends in gate.no_key_here"]
 fn a_body_admits_an_agent_by_the_cores_own_verbs_with_the_forms_the_contract_names() {
     let mut vault = vault();
     let roster = |vault: &mut Vault| -> WhoIsIn { vault.owner(Name::new("people.read"), &(), vault_place()) };
