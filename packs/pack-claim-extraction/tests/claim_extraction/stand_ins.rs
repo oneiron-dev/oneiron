@@ -75,12 +75,14 @@ pub mod talk {
     const ROWS: Name = Name::new("talk.rows");
     const FORM: Name = Name::new("talk.form.any");
 
-    /// A turn with one message: its origin, its side, its text.
+    /// A turn with one message: its origin, its side, its text; `also`: keys of other messages (in hex) the turn's
+    /// list names after its own, as a writer may write any list.
     #[derive(Clone, Debug, Serialize, Deserialize)]
     pub struct Post {
         pub origin: String,
         pub side: String,
         pub text: String,
+        pub also: Vec<String>,
     }
 
     fn hex(bytes: &[u8]) -> String {
@@ -122,7 +124,8 @@ pub mod talk {
             let (EntityId(message), more) = core.memory().put_entity(view, kind(&MESSAGE), &writer, entity(format!("{}/0", post.origin), message_fields, Some(post.text)))?;
             let message_key = RowKey::by_id(TABLE_ENTITY, message);
             let _ = read_entity;
-            let fields = [("side".to_string(), post.side), ("messages".to_string(), hex(&message_key.key))].into_iter().collect();
+            let messages = std::iter::once(hex(&message_key.key)).chain(post.also).collect::<Vec<_>>().join(" ");
+            let fields = [("side".to_string(), post.side), ("messages".to_string(), messages)].into_iter().collect();
             let (_, again) = core.memory().put_entity(view, kind(&TURN), &writer, entity(post.origin, fields, None))?;
             Ok(Answer { output: postcard::to_allocvec(&turn_key).expect("plain"), batch: batch.and(more).and(again), ..Answer::default() })
         }

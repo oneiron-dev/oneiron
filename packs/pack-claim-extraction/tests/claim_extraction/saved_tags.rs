@@ -64,7 +64,7 @@ fn tagged_turn(vault: &mut Vault, origin: &str, side: &str, text: &str) -> Sourc
 }
 
 fn tagged_turn_at(vault: &mut Vault, origin: &str, side: &str, text: &str, place: core_pack_api::rows::scope::Place) -> SourceAt {
-    let turn: RowKey = vault.owner(talk::POST, &talk::Post { origin: origin.into(), side: side.into(), text: text.into() }, place);
+    let turn: RowKey = vault.owner(talk::POST, &talk::Post { origin: origin.into(), side: side.into(), text: text.into(), also: Vec::new() }, place);
     // Owed and still queued: tagging's entry that hears armed the turn, and no reading has run.
     vault.tick_after(1_000);
     let held = TurnArgs { turn: turn.clone(), held: Some(HeldTags { model: "import-tagger-v0".into(), answer: SPANS.into(), sent: None }) };
@@ -153,6 +153,28 @@ fn words_of_the_system_a_tool_or_injected_text_give_no_candidate_a_counterpartys
     assert_eq!(candidates(&mut vault, vec![own]).unread[0].why, UnreadWhy::SpeakerNotAdmitted, "the Owner's change is in force");
 }
 
+/// Group A of the second mend (a turn's list is its writer's): a turn at home whose list names a message of a turn
+/// in a room gives nothing, and says so, before any text or tag is read; the sweep lists no span of it.
+#[test]
+fn a_turn_whose_list_names_a_message_of_another_turn_gives_nothing_and_says_so() {
+    let mut vault = vault();
+    let other = tagged_turn_at(&mut vault, "o1", "A", WORDS, room());
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let read = |key: &RowKey| rows.iter().find(|(k, _)| k == key).and_then(|(_, row)| row.read::<core_pack_api::rows::memory::EntityBody>()).expect("stored");
+    let their_message = read(&other.key).fields["messages"].clone();
+    let post = talk::Post { origin: "x1".into(), side: "A".into(), text: "Nothing to read here".into(), also: vec![their_message] };
+    let turn: RowKey = vault.owner(talk::POST, &post, home());
+    vault.ticks(2);
+    let version = vault.stored_rows().into_iter().find(|(key, _)| key == &turn).map(|(_, row)| row.version()).expect("the turn is stored");
+    vault.reopen();
+    let found = candidates(&mut vault, vec![SourceAt { key: turn.clone(), version }]);
+    assert!(found.candidates.is_empty(), "{found:?}");
+    assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![UnreadWhy::NotOfTheTurn], "{found:?}");
+    let listed: pack_claim_extraction::forms::OwedPage = vault.owner(verbs::OWED_PAGE, &pack_claim_extraction::forms::OwedPageAsked { state: None, after: None, limit: 0 }, home());
+    assert!(listed.spans.iter().all(|s| s.source.key != turn), "no span of that turn is owed: {listed:?}");
+}
+
 /// Who spoke is read from proof, never from `side`: a turn a connector writes (a machine acting as itself) under
 /// the person's side gives no candidate as the person's own words.
 #[test]
@@ -163,7 +185,7 @@ fn a_turn_a_connector_writes_under_the_persons_side_gives_no_candidate_as_the_pe
     let machine = second.this_machine();
     vault.give(machine, None, &[talk::POST], core_grant::Reach::At(home()));
     vault.exchange_with(&mut second);
-    let answer = second.as_this_machine(talk::POST, &talk::Post { origin: "m1".into(), side: "A".into(), text: WORDS.into() }, home());
+    let answer = second.as_this_machine(talk::POST, &talk::Post { origin: "m1".into(), side: "A".into(), text: WORDS.into(), also: Vec::new() }, home());
     let (output, _) = proofs_host::done(answer, &talk::POST);
     let turn: RowKey = postcard::from_bytes(&output).expect("the turn's key");
     vault.exchange_with(&mut second);

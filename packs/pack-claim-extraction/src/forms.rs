@@ -123,6 +123,9 @@ pub enum UnreadWhy {
     SpeakerNotAdmitted,
     /// No saved tags, and no reading by a model was served (no offer bound, a refusal, a reply outside its contract).
     NotRead,
+    /// The turn names a message that does not name that turn back, or that lies outside the turn's place: nothing of
+    /// the turn is read (added at the end: the numbers before it stay as published).
+    NotOfTheTurn,
 }
 
 /// Why one relation of a source's saved tags gave no candidate.

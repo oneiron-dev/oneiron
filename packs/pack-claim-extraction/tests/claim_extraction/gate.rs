@@ -208,6 +208,31 @@ fn a_reader_who_may_not_read_a_passage_gets_no_candidate_from_it() {
     assert_eq!(refusal.word.as_str(), "grant.missing_power", "{refusal:?}");
 }
 
+/// Group A of the second mend: a note is a person's own words only when its proved writer is admitted AND its
+/// recorded provenance is that person's own statement. The Owner's notes put as a tool's output and as an import,
+/// by the core's `memory.put_record`, are not his words: not admitted, no reading starts.
+#[test]
+fn a_note_the_owner_writes_as_a_tools_output_or_as_an_import_is_not_his_own_words() {
+    use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+    use core_pack_api::rows::memory::Source;
+    let mut vault = vault();
+    let mut put = |text: &str, source: Source| -> core_pack_api::rows::store::RowKey {
+        let args = PutRecordInput { kind: core_pack_api::base::register::Name::new("notes.note"), text: text.into(), fields: Default::default(), source, level: core_pack_api::rows::scope::level::PRIVATE, written_from: vec![], origin: format!("extract-test-note-{}", text.len()).into_bytes() };
+        let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&args).expect("plain"), ..core_pack_api::ActInput::default() };
+        postcard::from_bytes(&done(vault.owner_frame(PUT_RECORD, frame, home()), &PUT_RECORD).0).expect("the record's key")
+    };
+    let tool = put(WORDS, Source::ToolOutput);
+    let imported = put("Ingrid said the survey moved.", Source::Imported);
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let at = |key: &core_pack_api::rows::store::RowKey| SourceAt { key: key.clone(), version: rows.iter().find(|(k, _)| k == key).map(|(_, row)| row.version()).expect("stored") };
+    let asked = pack_claim_extraction::forms::CandidatesAsked { sources: vec![at(&tool), at(&imported)] };
+    let found: pack_claim_extraction::forms::CandidatesFound = vault.owner(verbs::CANDIDATES, &asked, home());
+    assert!(found.candidates.is_empty(), "{found:?}");
+    let why = pack_claim_extraction::forms::UnreadWhy::SpeakerNotAdmitted;
+    assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![why, why], "{found:?}");
+}
+
 #[test]
 fn extract_phrase_read_answers_a_phrases_range_against_the_reference_handed_in() {
     let mut vault = vault();

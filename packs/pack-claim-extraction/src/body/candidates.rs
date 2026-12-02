@@ -13,7 +13,7 @@ use crate::resolve_forms::{Binding, Link, LinkState, ReadArgs as ResolveArgs, Re
 use crate::tag_forms::{Mention, ReadArgs, ReadOutput};
 use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY};
 use core_pack_api::rows::store::RowKey;
-use crate::talk::{TextSeen, texts_of};
+use crate::talk::{NoText, TextSeen, texts_of};
 use crate::{theirs, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Place;
@@ -46,9 +46,13 @@ impl ExtractBody {
                 found.unread.push(Unread { source, why: UnreadWhy::SourceMoved });
                 continue;
             }
-            let Some(texts) = texts_of(view, core.memory(), &source.key, &row, core.memory().writer()) else {
-                found.unread.push(Unread { source, why: UnreadWhy::NotEligible });
-                continue;
+            let texts = match texts_of(view, core.memory(), &source.key, &row, core.memory().writer()) {
+                Ok(texts) => texts,
+                Err(no_text) => {
+                    let why = if no_text == NoText::NotOfTheTurn { UnreadWhy::NotOfTheTurn } else { UnreadWhy::NotEligible };
+                    found.unread.push(Unread { source, why });
+                    continue;
+                }
             };
             let texts: Vec<TextSeen> = texts.into_iter().filter(|t| admitted.contains(&t.speaker)).collect();
             if texts.is_empty() {
@@ -57,11 +61,11 @@ impl ExtractBody {
             }
             let tags = (row.kind == theirs::TALK_TURN).then(|| saved_tags(core, &source, row.place)).flatten();
             if let Some(tags) = tags {
-                map_tags(&source, row.place, &texts, &tags, &links_of(core, &source), &mut found);
+                map_tags(&source, &texts, &tags, &links_of(core, &source), &mut found);
                 continue;
             }
             let hints = self.setting_int(cx, &crate::keys::HINTS_ASK);
-            match read_by_model(core, &source, row.place, &texts, hints, &admitted) {
+            match read_by_model(core, &source, &texts, hints, &admitted) {
                 Reading::Read(candidates, left) => {
                     found.candidates.extend(candidates);
                     found.left_out.extend(left);
@@ -103,7 +107,7 @@ fn links_of(core: &dyn CoreCalls, source: &SourceAt) -> Vec<Link> {
 /// head mention's words of the kind the label map gives (a label the map does not hold names nothing: no guess
 /// from its spelling), its value the tail's words. The passage is the message's text; the quote runs from the
 /// first mention's start to the last one's end, and must be found exactly once in the passage.
-fn map_tags(source: &SourceAt, place: Place, texts: &[TextSeen], tags: &ReadOutput, links: &[Link], found: &mut CandidatesFound) {
+fn map_tags(source: &SourceAt, texts: &[TextSeen], tags: &ReadOutput, links: &[Link], found: &mut CandidatesFound) {
     let left = |why| LeftOut { source: source.clone(), why };
     for turn in tags.turns.iter().filter(|t| t.turn == source.key) {
         let observation = &turn.observation;
@@ -154,7 +158,7 @@ fn map_tags(source: &SourceAt, place: Place, texts: &[TextSeen], tags: &ReadOutp
             };
             found.candidates.push(Candidate {
                 source: source.clone(),
-                place,
+                place: text.place,
                 text_row: text.text_row.clone(),
                 passage: ByteSpan { start: 0, end: text.text.len() as u32 },
                 quote: span,

@@ -15,7 +15,6 @@ use crate::quote_binding::QuoteBinding;
 use crate::reply_wire::{CandidateSubject, Evidence, ReplyFinish, check_extraction_reply, decode_ref, prospective_queries, resolve_subject};
 use crate::talk::TextSeen;
 use crate::theirs;
-use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::{ActInput, CoreCalls, InnerCall};
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,7 +44,7 @@ fn finish(finish: &Finish) -> ReplyFinish {
 }
 
 /// One reading of `texts` (the pieces of one row the speakers admit).
-pub(super) fn read_by_model(core: &dyn CoreCalls, source: &SourceAt, place: Place, texts: &[TextSeen], hints: i64, admitted: &[Speaker]) -> Reading {
+pub(super) fn read_by_model(core: &dyn CoreCalls, source: &SourceAt, texts: &[TextSeen], hints: i64, admitted: &[Speaker]) -> Reading {
     let mut labels: CallLabelMap<RowKey> = CallLabelMap::default();
     let shown: BTreeMap<RowKey, String> = texts.iter().map(|t| (t.text_row.clone(), t.text.clone())).collect();
     let listed: Vec<serde_json::Value> = texts
@@ -122,7 +121,7 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, source: &SourceAt, place: Plac
         };
         candidates.push(Candidate {
             source: source.clone(),
-            place,
+            place: piece.place,
             text_row,
             passage: ByteSpan { start: 0, end: piece.text.len() as u32 },
             quote: ByteSpan { start: start as u32, end: end as u32 },
