@@ -292,12 +292,19 @@ impl EsignBody {
         if args.originals.len() != args.document.items.len() {
             return Err(refusal(words::REQUEST_INVALID, "one frozen original for each item, in the items' order"));
         }
-        if args.originals.iter().any(|bytes| bytes.len() > ORIGINAL_BYTES_AT_MOST) {
+        if args.originals.iter().any(|original| matches!(original, Original::Pdf(bytes) if bytes.len() > ORIGINAL_BYTES_AT_MOST)) {
             return Err(refusal(words::CEILING, format!("a frozen item holds at most {ORIGINAL_BYTES_AT_MOST} bytes")));
         }
+        // A PDF is taken as it is and never decoded here; a template is written by this pack, the same bytes every
+        // time, and its unsafe content is refused by the template's own rules.
+        let originals = args.originals.into_iter().map(|original| match original {
+            Original::Pdf(bytes) => Ok(bytes),
+            Original::Template { template, values } => crate::html_template::render_html_template(&template, &values).map_err(|why| refusal(words::REQUEST_INVALID, format!("the template is refused: {why:?}"))),
+        });
+        let originals = originals.collect::<Result<Vec<_>, Refusal>>()?;
         let document = self.stamped(cx, &args.document, &self.lifecycle(cx))?;
         let state = EsignState::draft(document.clone(), seconds(cx)).map_err(invalid)?;
-        if let Some(waits) = self.pages_hold(cx, core, &document, || Ok(args.originals.clone()))? {
+        if let Some(waits) = self.pages_hold(cx, core, &document, || Ok(originals.clone()))? {
             return Ok(waits);
         }
         // The id is made from the act: the same call, told again, drafts the same request.
@@ -305,7 +312,7 @@ impl EsignBody {
         let row = RequestRow { status: Status::Draft, events: 0, head: [0; 32], drafted_by: cx.actor.id, frozen: Vec::new() };
         let mut loaded = Loaded { id, row, place: cx.place, events: Vec::new(), state };
         let mut batch = loaded.put_event(cx, EsignEvent::Drafted { document }, Batch::new())?;
-        for (item, bytes) in args.originals.iter().enumerate() {
+        for (item, bytes) in originals.iter().enumerate() {
             let hash = core.stage_blob(bytes)?;
             let key = item_key(id, item as u32);
             let kept = ItemRow { hash: hash.0, len: bytes.len() as u64 };
@@ -619,6 +626,15 @@ impl EsignBody {
         Ok(Answer { output: answer, ..Answer::default() })
     }
 
+    /// `esign.item.read`: a stretch of a frozen item of a request the caller reaches.
+    fn read_item(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ItemRange) -> Result<Answer, Refusal> {
+        let gone = || refusal(words::NO_SUCH_REQUEST, "no such item of a request at this place");
+        let key = item_key(args.request, args.item);
+        let row = view.get(&key).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(gone)?;
+        let kept: ItemRow = row.read_in_form().map_err(|_| unreadable("an item's row"))?;
+        Ok(Answer { output: core.read_blob(view, &key, &BlobHash(kept.hash), ByteRange { from: args.from, len: args.len })?, ..Answer::default() })
+    }
+
     fn read_sealed(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SealedRange) -> Result<Answer, Refusal> {
         let (key, row) = self.sealed_row(cx, view, args.request, args.item, args.event)?;
         Ok(Answer { output: core.read_blob(view, &key, &BlobHash(row.hash), ByteRange { from: args.from, len: args.len })?, ..Answer::default() })
@@ -651,6 +667,7 @@ impl CompiledBody for EsignBody {
             n if n == &verbs::READ => self.read(cx, view, decode(&args, "the request")?),
             n if n == &verbs::LIST => self.list(cx, view),
             n if n == &verbs::VERIFY => self.verify(cx, view, core, decode(&args, "the item")?),
+            n if n == &verbs::ITEM_READ => self.read_item(cx, view, core, decode(&args, "the stretch")?),
             n if n == &verbs::SEALED_READ => self.read_sealed(cx, view, core, decode(&args, "the stretch")?),
             _ => Err(refusal(words::NO_SUCH_ENTRY, format!("the e-sign pack has no entry {name}"))),
         }

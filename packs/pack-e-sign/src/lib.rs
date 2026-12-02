@@ -81,6 +81,8 @@ pub mod verbs {
     pub const LIST: Name = Name::new("esign.list");
     pub const READ: Name = Name::new("esign.read");
     pub const VERIFY: Name = Name::new("esign.verify");
+    /// A stretch of a frozen item's bytes, as the signers see it.
+    pub const ITEM_READ: Name = Name::new("esign.item.read");
     /// A stretch of a sealed copy's bytes.
     pub const SEALED_READ: Name = Name::new("esign.sealed.read");
     pub const DRAFT: Name = Name::new("esign.draft");

@@ -102,7 +102,7 @@ fn sent(vault: &mut Vault, sequential: bool, signers: &[(&str, &LetIn)], window:
 }
 
 fn send_document(vault: &mut Vault, document: EsignDocument) -> Id {
-    let args = DraftArgs { document, originals: vec![ORIGINAL.to_vec()] };
+    let args = DraftArgs { document, originals: vec![Original::Pdf(ORIGINAL.to_vec())] };
     let drafted: RequestState = vault.owner(verbs::DRAFT, &args, home());
     assert_eq!(drafted.status, Status::Draft);
     let state: RequestState = vault.owner(verbs::SEND, &RequestRef { request: drafted.request }, home());
@@ -346,7 +346,7 @@ fn esign_send_by_a_member_is_held_as_an_outbound_send_until_admitted_then_the_ve
     let mut vault = vault();
     let mia = vault.let_in("Mia", Some(home()));
     // `esign.send` is given by name: a member's role does not hold it.
-    let args = DraftArgs { document: document(&vault, false, &[("mia", &mia)], 3_600), originals: vec![ORIGINAL.to_vec()] };
+    let args = DraftArgs { document: document(&vault, false, &[("mia", &mia)], 3_600), originals: vec![Original::Pdf(ORIGINAL.to_vec())] };
     let drafted: RequestState = vault.done_by(Some(mia.key), verbs::DRAFT, &args, home());
     let request = RequestRef { request: drafted.request };
     assert_eq!(refused(vault.call_as(&mia.key, verbs::SEND, &request, home())).word.as_str(), "grant.missing_power");
@@ -491,7 +491,7 @@ fn a_draft_takes_the_vaults_window_and_its_recipients_and_fields_change_until_it
     unwindowed.expires_at = 0;
     unwindowed.recipients[0].expires_at = 0;
     let draft = |vault: &mut Vault, document: &EsignDocument| -> RequestShown {
-        let drafted: RequestState = vault.owner(verbs::DRAFT, &DraftArgs { document: document.clone(), originals: vec![ORIGINAL.to_vec()] }, home());
+        let drafted: RequestState = vault.owner(verbs::DRAFT, &DraftArgs { document: document.clone(), originals: vec![Original::Pdf(ORIGINAL.to_vec())] }, home());
         shown(vault, drafted.request)
     };
     let first = draft(&mut vault, &unwindowed);
@@ -506,7 +506,7 @@ fn a_draft_takes_the_vaults_window_and_its_recipients_and_fields_change_until_it
     assert_eq!(shown(&mut vault, first.state.request).document.expires_at, drafted_at + 90 * DAY);
     // A window shorter than the reminder steps' end is refused, naming the Settings.
     done(vault.set(None, keys::WINDOW, Value::Int(10)), &Name::new("setting.set"));
-    let args = DraftArgs { document: unwindowed.clone(), originals: vec![ORIGINAL.to_vec()] };
+    let args = DraftArgs { document: unwindowed.clone(), originals: vec![Original::Pdf(ORIGINAL.to_vec())] };
     let unfit = refused(vault.owner_answer(verbs::DRAFT, &args, home()));
     assert_eq!(unfit.word, words::REQUEST_INVALID);
     assert!(unfit.why.contains("esign.window") && unfit.why.contains("esign.remind.steps"), "{}", unfit.why);
@@ -537,14 +537,14 @@ fn a_field_on_a_page_its_item_lacks_is_refused_before_anything_is_written() {
     let mia = vault.let_in("Mia", Some(home()));
     let mut on_page_two = document(&vault, false, &[("mia", &mia)], 3_600);
     on_page_two.fields[0].geometry.page = 2;
-    let one_page = DraftArgs { document: on_page_two.clone(), originals: vec![ORIGINAL.to_vec()] };
+    let one_page = DraftArgs { document: on_page_two.clone(), originals: vec![Original::Pdf(ORIGINAL.to_vec())] };
     let lacks = refused(vault.owner_answer(verbs::DRAFT, &one_page, home()));
     assert_eq!((lacks.word, lacks.why.as_str()), (words::REQUEST_INVALID, "a field names a page its item lacks"));
     let listed: Listed = vault.owner(verbs::LIST, &ListArgs {}, home());
     assert!(listed.requests.is_empty(), "the refused draft wrote nothing");
     // The same fields on an item of two pages are taken; a field moved to a third page is not.
     let two_pages = [ORIGINAL, &[PAGE_BREAK], b"second page"].concat();
-    let drafted: RequestState = vault.owner(verbs::DRAFT, &DraftArgs { document: on_page_two.clone(), originals: vec![two_pages] }, home());
+    let drafted: RequestState = vault.owner(verbs::DRAFT, &DraftArgs { document: on_page_two.clone(), originals: vec![Original::Pdf(two_pages)] }, home());
     let mut fields = on_page_two.fields.clone();
     fields[0].geometry.page = 3;
     let moved = refused(vault.owner_answer(verbs::FIELDS_PLACE, &FieldsArgs { request: drafted.request, fields }, home()));
@@ -582,7 +582,7 @@ fn against_a_filler_whose_organ_does_not_run_a_draft_with_fields_is_refused_by_t
     name_the_sealer(&mut vault, NO_ORGAN);
     let mia = vault.let_in("Mia", Some(home()));
     // The pages cannot be read: a draft whose fields would lie on them is refused, with the filler's own word.
-    let with_fields = DraftArgs { document: document(&vault, false, &[("mia", &mia)], 3_600), originals: vec![ORIGINAL.to_vec()] };
+    let with_fields = DraftArgs { document: document(&vault, false, &[("mia", &mia)], 3_600), originals: vec![Original::Pdf(ORIGINAL.to_vec())] };
     assert_eq!(refused(vault.owner_answer(verbs::DRAFT, &with_fields, home())).word.as_str(), "stand-sealer-no-organ.organ_not_here");
     // A request with no field needs no page: it is sent, owes its seal, and waits while the filler cannot seal.
     let mut copies = document(&vault, false, &[("mia", &mia)], 3_600);
@@ -599,4 +599,47 @@ fn against_a_filler_whose_organ_does_not_run_a_draft_with_fields_is_refused_by_t
     vault.tick_after(20_000);
     vault.ticks_and_refusals(3);
     assert_eq!(shown(&mut vault, request).state.status, Status::Completed);
+}
+
+#[test]
+fn a_template_and_its_values_become_the_same_pdf_bytes_every_time_and_unsafe_content_is_refused() {
+    use pack_e_sign::html_template::{HtmlContentTemplate, TemplatePage};
+    let mut vault = vault();
+    let mia = vault.let_in("Mia", Some(home()));
+    let from_template = |vault: &mut Vault, html: &str, tenant: Option<&str>| {
+        let template = HtmlContentTemplate { html: html.to_string(), page: TemplatePage::default() };
+        let values = tenant.map(|name| ("tenant".to_string(), name.to_string())).into_iter().collect();
+        let args = DraftArgs { document: document(vault, false, &[("mia", &mia)], 3_600), originals: vec![Original::Template { template, values }] };
+        vault.owner_answer(verbs::DRAFT, &args, home())
+    };
+    let lease = "<h1>Lease</h1><p>Tenant: {{tenant}}</p>";
+    let bytes_of = |vault: &mut Vault, answer| -> Vec<u8> {
+        let drafted: RequestState = proofs_host::decode(&done(answer, &verbs::DRAFT).0);
+        // A member of the place reads the frozen item as the signers see it.
+        done(vault.call_as(&mia.key, verbs::ITEM_READ, &ItemRange { request: drafted.request, item: 0, from: 0, len: 5 }, home()), &verbs::ITEM_READ);
+        let whole = ItemRange { request: drafted.request, item: 0, from: 0, len: 0 };
+        let len = shown_len(vault, drafted.request);
+        done(vault.owner_answer(verbs::ITEM_READ, &ItemRange { len, ..whole }, home()), &verbs::ITEM_READ).0
+    };
+    let first = from_template(&mut vault, lease, Some("Mia Orchard"));
+    let first = bytes_of(&mut vault, first);
+    let again = from_template(&mut vault, lease, Some("Mia Orchard"));
+    let again = bytes_of(&mut vault, again);
+    let other = from_template(&mut vault, lease, Some("Noa Orchard"));
+    let other = bytes_of(&mut vault, other);
+    assert!(first.starts_with(b"%PDF-"), "the pack wrote a PDF");
+    assert_eq!(first, again, "the same template and values are the same bytes");
+    assert_ne!(first, other);
+    for (html, tenant, why) in [("<script>alert(1)</script>", Some("x"), "UnsupportedHtml"), ("<p onclick='run()'>{{tenant}}</p>", Some("x"), "UnsupportedHtml"), (lease, None, "MergeField")] {
+        let refusal = refused(from_template(&mut vault, html, tenant));
+        assert_eq!((refusal.word, refusal.why.as_str()), (words::REQUEST_INVALID, format!("the template is refused: {why}").as_str()));
+    }
+}
+
+/// The length of the first frozen item of a request, from its stored row.
+fn shown_len(vault: &mut Vault, request: Id) -> u64 {
+    let key = [request.to_stored().as_slice(), b"/item/", &0u32.to_be_bytes()].concat();
+    let rows: Vec<ItemRow> = vault.stored_rows().into_iter().filter(|(row, _)| row.table == kinds::ITEM && row.key == key).filter_map(|(_, row)| row.read_in_form().ok()).collect();
+    vault.reopen();
+    rows[0].len
 }

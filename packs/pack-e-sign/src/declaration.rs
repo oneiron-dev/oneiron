@@ -71,6 +71,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::LISTED),
         VerbDecl::read(verbs::READ, form::REQUEST_REF, form::REQUEST_SHOWN),
         VerbDecl::read(verbs::VERIFY, form::ITEM_REF, port::FORM_VERIFY_ANSWER).calling(port::SEAL, port::VERIFY),
+        VerbDecl::read(verbs::ITEM_READ, form::ITEM_RANGE, form::BYTES),
         VerbDecl::read(verbs::SEALED_READ, form::SEALED_RANGE, form::BYTES),
         // A draft's fields are laid on pages the port's filler read: this pack decodes no PDF.
         write(verbs::DRAFT, form::DRAFT_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }).calling(port::SEAL, port::INSPECT),
@@ -114,6 +115,6 @@ fn declared_keys() -> Vec<KeyDecl> {
 
 /// A member reads, drafts and signs in their own name; `esign.send`, `esign.void` and `esign.extend` are given by name.
 fn role_presets() -> Vec<RolePreset> {
-    let reads = [verbs::LIST, verbs::READ, verbs::VERIFY, verbs::SEALED_READ];
+    let reads = [verbs::LIST, verbs::READ, verbs::VERIFY, verbs::ITEM_READ, verbs::SEALED_READ];
     vec![RolePreset { role: roles::MEMBER, powers: reads.into_iter().chain([verbs::DRAFT, verbs::FIELDS_PLACE, verbs::RECIPIENTS_SET, verbs::DRAFT_DISCARD, verbs::SIGN, verbs::SIGNATURE_PUT]).collect() }]
 }

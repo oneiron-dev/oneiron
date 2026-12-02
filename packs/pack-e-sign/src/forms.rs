@@ -1,9 +1,11 @@
 //! The forms of the pack's verbs and of its stored rows. Postcard, fields in the order written here. A write
 //! answers ids, counts and states; the words of a request are answered by the read alone.
+use crate::html_template::HtmlContentTemplate;
 use crate::request_forms::{EsignDocument, EsignEventRow, EsignField, EsignRecipient, FieldValue, RecipientState, SignatureRow};
 use crate::seal_port::SealProfile;
 use core_pack_api::base::fingerprint::Id;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The names of the forms, as the declaration carries them.
 pub mod names {
@@ -21,6 +23,7 @@ pub mod names {
     pub const LIST_ARGS: Name = Name::new("esign.form.list_args");
     pub const LISTED: Name = Name::new("esign.form.listed");
     pub const ITEM_REF: Name = Name::new("esign.form.item_ref");
+    pub const ITEM_RANGE: Name = Name::new("esign.form.item_range");
     pub const SEALED_RANGE: Name = Name::new("esign.form.sealed_range");
     pub const BYTES: Name = Name::new("esign.form.bytes");
     pub const SIGNATURE_ARGS: Name = Name::new("esign.form.signature_args");
@@ -42,13 +45,21 @@ pub enum Status {
     Expired,
 }
 
-/// `esign.draft`: a new request. Its items name files by id (32 lower-case hex characters) and version.
+/// The frozen bytes of one item: a PDF as it is (the floor: it needs no template), or a template with its values,
+/// which this pack writes as a PDF, the same bytes every time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Original {
+    Pdf(Vec<u8>),
+    Template { template: HtmlContentTemplate, values: BTreeMap<String, String> },
+}
+
+/// `esign.draft`: a new request. Its items name files by id (the hex of a stored id) and version.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DraftArgs {
     pub document: EsignDocument,
-    /// The frozen bytes of each item, in the order of `document.items`: a PDF this pack wrote itself (a template's).
-    // NAMES[artifacts]: the bytes are read with `artifacts.read` once that pack publishes its names.
-    pub originals: Vec<Vec<u8>>,
+    /// The frozen bytes of each item, in the order of `document.items`.
+    // NAMES[artifacts]: a PDF's bytes are read with `artifacts.read` once that pack publishes its names.
+    pub originals: Vec<Original>,
 }
 
 /// One request, by its id.
@@ -188,6 +199,15 @@ pub struct ItemRef {
     pub request: Id,
     pub item: u32,
     pub event: Option<u64>,
+}
+
+/// `esign.item.read`: a stretch of one frozen item, as the signers see it; the answer is the bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemRange {
+    pub request: Id,
+    pub item: u32,
+    pub from: u64,
+    pub len: u64,
 }
 
 /// `esign.sealed.read`: a stretch of one sealed copy; the answer is the bytes.
