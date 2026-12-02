@@ -167,3 +167,30 @@ fn the_firings_own_arming_of_its_moment_fires_once_more_and_no_more() {
     b.apply(finish(&b.view(), &key, m(113)));
     assert!(b.row(&key).is_none(), "two firings, then the one-time row leaves");
 }
+
+/// c-run-5's second reading, MED 9: a disarm that meets the run in flight forgets the arming made meanwhile; an
+/// arming of that same later moment made AFTER the disarm stands, and the run's end leaves the row due then. And the
+/// order of its LOW line: another act's arming of the moment in flight, after an arming of a later moment, replaces
+/// it (an arming again replaces, `ArmMove`): the run's end leaves nothing armed.
+#[test]
+fn an_arming_made_after_a_disarm_in_flight_stands_and_one_of_the_moment_in_flight_replaces_a_later_one() {
+    let job = JobDecl::new(Name::new("reminders.send"), When::PerArming).at_its_subject();
+    let reminder = RowKey::new(Name::new("reminders.reminder"), b"one".to_vec());
+    let key = due_key_about(&job.name, &reminder);
+    let mut b = Bench::new();
+    b.apply(arm_about(&b.view(), &job, &reminder, m(100), &arming(0)));
+    b.apply(start(&b.view(), &key, m(100), &here()));
+    b.apply(arm_about(&b.view(), &job, &reminder, m(900), &arming(101)));
+    b.apply(forget_arming_in_flight(&b.view(), &key, m(102)));
+    b.apply(arm_about(&b.view(), &job, &reminder, m(900), &arming(103)));
+    b.apply(finish(&b.view(), &key, m(110)));
+    assert_eq!(b.row(&key).map(|row| row.due_at()), Some(m(900)), "armed again after the disarm: due at 900");
+
+    let mut b = Bench::new();
+    b.apply(arm_about(&b.view(), &job, &reminder, m(100), &arming(0)));
+    b.apply(start(&b.view(), &key, m(100), &here()));
+    b.apply(arm_about(&b.view(), &job, &reminder, m(900), &arming(101)));
+    b.apply(arm_about(&b.view(), &job, &reminder, m(100), &arming(102)));
+    b.apply(finish(&b.view(), &key, m(110)));
+    assert!(b.row(&key).is_none(), "the arming of the moment in flight replaced the later one: nothing left armed");
+}

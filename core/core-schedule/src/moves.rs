@@ -282,6 +282,9 @@ fn arm_about_as(view: &dyn View, job: &JobDecl, about: &RowKey, due_at: Moment, 
                 Some(row) if in_flight && !own_firing => (row, unmoved && found.due.armed_again_in_flight),
                 Some(row) => (row, true),
                 None if in_flight && own_firing && !found.due.armed_again_in_flight => (found.due.clone(), true),
+                // The same moment armed again after a disarm in flight forgot it (c-run-5's reading, MED 9); a moment at
+                // or before the last run's end fired already.
+                None if !in_flight && !found.due.armed_again_in_flight && found.due.finished_at.is_none_or(|ended| due_at > ended) => (found.due.clone(), true),
                 None => return Ok(Batch::new()),
             };
             found.go(arming.now, Move::Arm, State::Started)?;
