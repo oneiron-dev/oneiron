@@ -23,7 +23,7 @@ fn a_fetch_of_a_pinned_ref_keeps_one_package_and_one_origin_row_and_asks_the_hos
     let seen = vault.market.seen();
     assert_eq!(seen.len(), 1, "one request reached the marketplace");
     assert_eq!((seen[0].method.as_str(), seen[0].path.as_str()), ("GET", "/v1/packages/skills/heron-ledger"));
-    assert!(seen[0].header("host").is_some_and(|host| host.starts_with(market::HOST_A)), "the request names the hub's host: {:?}", seen[0].headers);
+    assert_eq!(seen[0].header("host"), Some(market::HOST_A), "the request names the hub's host: {:?}", seen[0].headers);
 
     let origins = vault.origins(&hash);
     assert_eq!(origins, vec![OriginRow { content_hash: hash.clone(), hub, ref_string: REF.into(), pin: HubPin::ContentHash(hash.clone()), revision: "rev-1".into() }]);
@@ -183,7 +183,7 @@ fn the_same_bytes_fetched_through_a_second_hub_make_no_second_package_and_one_mo
     assert_eq!(vault.fetch(second, REF), PackageDone { content_hash: hash.clone(), package_changed: true, origin_written: true }, "the second source's own row");
 
     let hosts: Vec<String> = vault.market.seen().iter().filter_map(|seen| seen.header("host").map(str::to_owned)).collect();
-    assert!(hosts.len() == 2 && hosts[0].starts_with(market::HOST_A) && hosts[1].starts_with(market::HOST_B), "each hub was asked at its own host: {hosts:?}");
+    assert_eq!(hosts, vec![market::HOST_A.to_string(), market::HOST_B.to_string()], "each hub was asked at its own host, and at no other");
     let mut hubs: Vec<_> = vault.origins(&hash).into_iter().map(|origin| origin.hub).collect();
     hubs.sort();
     let mut both = vec![first, second];
