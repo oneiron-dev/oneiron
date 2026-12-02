@@ -14,6 +14,9 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 /// The rules that come with the pack (version 1): shipped by hash, bytes unchanged. Its rows quote laws.
 pub const RULES_SEED: &[u8] = include_bytes!("../rules_seed_v1.json");
 
+/// The text for models that says what the pack is for. The core stores and hashes it and does not read it.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
 /// The wait before the seal work is tried again: the old seal queue's first retry, 15 seconds.
 pub const SEAL_RETRY_MS: i64 = 15_000;
 
@@ -37,7 +40,7 @@ pub fn declaration() -> Declaration {
     d.words = Words { purposes: crate::purposes::NAMES.to_vec(), receipt_words: Vec::new(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
     // The Grant the pack asks for itself: the seal work and the expiry job, and not `esign.send`.
     d.grant_asked = GrantAsked { powers: [verbs::SEAL_STEP, verbs::EXPIRE, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
-    d.files = vec![FileDecl::of("rules_seed_v1.json", RULES_SEED)];
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("rules_seed_v1.json", RULES_SEED)];
     d
 }
 

@@ -60,7 +60,7 @@ pub mod port {
 pub mod kinds {
     use core_pack_api::base::register::Name;
     /// One signing request: its state, the count of its events and the hash of the last one. Ids, states and
-    /// moments, no word of content. Others hear it.
+    /// moments, no word of content.
     pub const REQUEST: Name = Name::new("esign.request");
     /// One event of a request's chain, written once; it goes with its request.
     pub const EVENT: Name = Name::new("esign.event");
@@ -71,7 +71,7 @@ pub mod kinds {
     /// goes with its request.
     pub const SIGNATURE_IMAGE: Name = Name::new("esign.signature_image");
     /// One sealed copy of one item of a request: its hash, length and level; the row uses the sealed bytes. It
-    /// goes with its request. Others hear it.
+    /// goes with its request.
     pub const SEALED: Name = Name::new("esign.sealed");
 }
 
