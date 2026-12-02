@@ -290,3 +290,28 @@ fn the_claims_decoder_refuses_a_wall_time_out_of_range_and_an_empty_or_unbounded
         assert_eq!(fact.text(), text, "and writes it back word for word");
     }
 }
+
+/// The fifth run's piece B. The brief's row for `calendar.invite.send` says it "calls mail's send verb", and the
+/// Gate asks every holder on the way of a nested call for the verb's power: so the pack's own Grant names mail's
+/// verbs, and of them ONLY the six the invitation's nested calls need. They give the pack's own jobs and work
+/// nothing: the one entry that calls a verb of mail's is the invitation, a verb a person calls (no job, no kind of
+/// work, no entry only the core calls), and no other module of the body names a verb of mail's at all.
+#[test]
+fn the_packs_grant_names_of_mails_verbs_only_the_six_an_invitation_calls_and_no_job_and_no_work_of_the_pack_calls_one() {
+    let decl = declaration();
+    let asked: Vec<&Name> = decl.grant_asked.powers.iter().filter(|power| power.as_str().starts_with("mail.")).collect();
+    let mut six = { use forms::mail::*; [ACCOUNT_LIST, DRAFT_DISCARD, DRAFT_PUT, DRAFT_PUT_PARTS, DRAFT_READ, MESSAGE_SEND] };
+    six.sort();
+    assert_eq!(asked, six.iter().collect::<Vec<_>>(), "of mail's verbs the Grant names the six of the invitation");
+    let own_work: Vec<&Name> = decl.jobs.iter().map(|job| &job.name).chain(decl.work.iter().map(|work| &work.name)).collect();
+    assert_eq!(own_work, vec![&verbs::PULL, &verbs::PUSH_SETTLE, &verbs::PUSH_WRITE, &verbs::PULL_SETTLE], "the pack's jobs and its kinds of work");
+    let invitation = decl.verbs.iter().find(|verb| verb.name == verbs::INVITE_SEND).expect("the invitation is declared");
+    assert!(invitation.callers != core_pack_api::Callers::CoreOnly && !own_work.contains(&&verbs::INVITE_SEND), "a person calls the invitation: it is no job and no work");
+    // The body: mail's verbs are named in the invitation's module alone, and the body reaches that module for the
+    // invitation's verb alone.
+    for (module, source) in [("event", include_str!("body/event.rs")), ("import", include_str!("body/import.rs")), ("push", include_str!("body/push.rs")), ("wire", include_str!("body/wire.rs")), ("window", include_str!("body/window.rs")), ("mod", include_str!("body/mod.rs"))] {
+        assert!(!source.contains("mail::") && !source.contains("\"mail."), "body/{module}.rs names no verb of mail's");
+    }
+    let dispatch = include_str!("body/mod.rs");
+    assert_eq!((dispatch.matches("invite::").count(), dispatch.contains("} else if name == &verbs::INVITE_SEND {\n            invite::send(")), (1, true), "only the invitation's verb reaches the invitation's module");
+}
