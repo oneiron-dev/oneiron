@@ -1,9 +1,21 @@
 use crate::declaration;
+use crate::{lens, verbs};
+use core_pack_api::{Access, Undo};
 
+/// What the declaration promises of an undo, and of the pack's own Grant: a first selection and a first intent have
+/// nothing before them, so they name no undo; the pack asks no power to select.
 #[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
+fn the_declaration_names_an_undo_only_where_one_exists_and_asks_no_power_to_select() {
     let d = declaration();
-    assert_eq!(d.pin(), declaration().pin());
+    let undo = |name| match d.verbs.iter().find(|verb| verb.name == name).map(|verb| verb.access.clone()) {
+        Some(Access::Write { undo, .. }) => undo,
+        other => panic!("a declared write: {other:?}"),
+    };
+    assert_eq!(undo(verbs::SELECT), Undo::Unstated);
+    assert_eq!(undo(verbs::INTENT_SAVE), Undo::Unstated);
+    assert_eq!(undo(verbs::CLEAR), Undo::ByVerb { verb: verbs::SELECT });
+    assert_eq!(undo(verbs::REGEN), Undo::ByVerb { verb: lens::WITHDRAW });
+    assert!(!d.grant_asked.powers.contains(&verbs::SELECT), "no entry of the pack selects");
 }
 
 use crate::compare::{compare, decide};
@@ -63,11 +75,13 @@ proptest! {
         prop_assert_eq!(compare(&checked(0, &r, 3), &checked(0, &r, 4 + kit)), Err(RegenPhase::BehaviorDiff));
     }
 
-    /// A candidate of another kit than the request targeted is rolled back at `Validate`, before any comparison
-    /// (the old "regenerated lens version does not match requested target").
+    /// A candidate of another kit OR another apps contract than the request targeted is rolled back at `Validate`,
+    /// before any comparison (the old "regenerated lens version does not match requested target").
     #[test]
-    fn a_candidate_of_another_kit_than_targeted_rolls_back_at_validate(r in reads(), kit in 4u16..9) {
-        prop_assert_eq!(decide(Some(&checked(0, &r, 3)), &checked(1, &r, kit), Some(3)), Err(RegenPhase::Validate));
+    fn a_candidate_of_another_kit_or_contract_than_targeted_rolls_back_at_validate(r in reads(), kit in 4u16..9, contract in 2u16..9) {
+        prop_assert_eq!(decide(Some(&checked(0, &r, 3)), &checked(1, &r, kit), Some((3, 1))), Err(RegenPhase::Validate));
+        let other_contract = Checked { apps_contract_version: contract, ..checked(1, &r, 3) };
+        prop_assert_eq!(decide(Some(&checked(0, &r, 3)), &other_contract, Some((3, 1))), Err(RegenPhase::Validate));
     }
 }
 

@@ -26,10 +26,10 @@ pub fn compare(from: &Checked, to: &Checked) -> Result<Comparison, RegenPhase> {
 }
 
 /// The decision of a regeneration against the last good version (`None`: the slot has none, so every read is new).
-/// The candidate must be of the kit the request targeted (the old "regenerated lens version does not match requested
-/// target": a roll back at `Validate`, before any comparison).
-pub fn decide(last_good: Option<&Checked>, candidate: &Checked, target_kit: Option<u16>) -> Result<Comparison, RegenPhase> {
-    if target_kit.is_some_and(|kit| kit != candidate.kit_version) {
+/// The candidate must be of the kit AND the apps contract the request targeted (the old "regenerated lens version
+/// does not match requested target": a roll back at `Validate`, before any comparison).
+pub fn decide(last_good: Option<&Checked>, candidate: &Checked, target: Option<(u16, u16)>) -> Result<Comparison, RegenPhase> {
+    if target.is_some_and(|pair| pair != (candidate.kit_version, candidate.apps_contract_version)) {
         return Err(RegenPhase::Validate);
     }
     match last_good {

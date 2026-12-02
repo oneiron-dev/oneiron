@@ -1,9 +1,11 @@
 //! The pack in a real, rooted vault through the base host and the Gate (the set-up of `proofs-host`): one test per
-//! sentence of its gate, named as the sentence. `lens` has not landed: a test pack in its place
-//! (`lens_stand_in.rs`) offers `lens.live` and answers in lens' published forms; the generator is a test filler.
+//! sentence of its gate, named as the sentence, and one per rule a second reading asked for. `lens` has not landed:
+//! a test pack in its place (`lens_stand_in.rs`) answers in lens' published forms; the generator is a test filler,
+//! installed twice under two names.
 
 mod generator;
 mod lens_stand_in;
+mod rules;
 mod sentences;
 
 use core_line::{LineId, LineSpec, Unit, UnitClass};
@@ -12,10 +14,10 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
-use lens_stand_in::{Drawn, RenderArgs, RenderWhat};
-use pack_lens_adoption::forms::{IntentArgs, Live, Proposed, RegenArgs, Regenerated, Slot, SlotArgs};
+use lens_stand_in::{RenderArgs, RenderWhat, Rendered};
+use pack_lens_adoption::forms::{IntentArgs, IntentSaved, LensFile, Live, Offers, Proposed, RegenArgs, Regenerated, SelectArgs, Slot, SlotArgs};
 use pack_lens_adoption::{keys, verbs};
-use proofs_host::{Build, Vault, decode, done};
+use proofs_host::{Build, LetIn, Vault, decode, done};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -31,20 +33,24 @@ pub fn slot() -> Slot {
     Slot { pack: Name::new("notes"), view: "inbox".into() }
 }
 
+fn packs() -> [core_pack_api::Declaration; 4] {
+    [lens_stand_in::declaration(), pack_lens_adoption::declaration(), generator::declaration(generator::PACK), generator::declaration(generator::OTHER_PACK)]
+}
+
 pub fn build() -> Build {
     Build::default()
         .with_pack(lens_stand_in::declaration(), lens_stand_in::body())
         .with_pack(pack_lens_adoption::declaration(), pack_lens_adoption::body())
-        .with_pack(generator::declaration(), generator::body())
+        .with_pack(generator::declaration(generator::PACK), generator::body(generator::PACK))
+        .with_pack(generator::declaration(generator::OTHER_PACK), generator::body(generator::OTHER_PACK))
 }
 
-/// A rooted vault with the three packs installed by the core's verb and a tick, and the generator named.
+/// A rooted vault with the four packs installed by the core's verb and a tick.
 pub fn vault() -> Vault {
     let mut vault = Vault::open(build());
-    for declaration in [lens_stand_in::declaration(), pack_lens_adoption::declaration(), generator::declaration()] {
+    for declaration in packs() {
         vault.install(&declaration);
     }
-    set(&mut vault, keys::GENERATOR_FILLER, Value::Text("lensgen".into()));
     vault
 }
 
@@ -52,9 +58,13 @@ pub fn set(vault: &mut Vault, key: Name, value: Value) {
     done(vault.set(None, key, value), &Name::new("setting.set"));
 }
 
-/// The frame of a call whose place is read from the input: the slot's place.
+/// The frame of a call whose place is read from the input.
+pub fn at_place<T: Serialize>(args: &T, place: Place) -> ActInput {
+    ActInput { place: Some(place), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }
+}
+
 pub fn at<T: Serialize>(args: &T) -> ActInput {
-    ActInput { place: Some(home()), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }
+    at_place(args, home())
 }
 
 /// An Owner's write at the slot's place, done.
@@ -62,7 +72,7 @@ pub fn owner_at<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, verb: Name
     decode(&done(vault.owner_frame(verb.clone(), at(args), home()), &verb).0)
 }
 
-pub fn render(vault: &mut Vault) -> Drawn {
+pub fn render(vault: &mut Vault) -> Rendered {
     vault.owner(lens_stand_in::RENDER, &RenderArgs { what: RenderWhat::Slot(slot()), surface: String::new() }, home())
 }
 
@@ -70,10 +80,30 @@ pub fn live(vault: &mut Vault) -> Live {
     vault.owner(verbs::LIVE, &SlotArgs { slot: slot() }, home())
 }
 
-/// A version proposed to `lens` by the Owner directly (no regeneration, so no offer of this pack's).
-pub fn proposed(vault: &mut Vault, tree: &str) -> Proposed {
-    let file = pack_lens_adoption::forms::LensFile { slot: slot(), tree: tree.into(), reads: vec![generator::notes("a")], actions: Vec::new(), intent: String::new() };
-    owner_at(vault, lens_stand_in::PROPOSE, &file)
+pub fn offers(vault: &mut Vault) -> Offers {
+    vault.owner(verbs::OFFERS, &SlotArgs { slot: slot() }, home())
+}
+
+/// A file with one read of notes.
+pub fn file(tree: String) -> LensFile {
+    LensFile { slot: slot(), tree, reads: vec![generator::notes("a")], actions: Vec::new(), intent: String::new() }
+}
+
+/// A version proposed to `lens` by the Owner directly (no regeneration: this pack holds no proposer of it).
+pub fn proposed(vault: &mut Vault, atoms: &[&str]) -> Proposed {
+    owner_at(vault, lens_stand_in::PROPOSE, &file(lens_stand_in::tree(atoms, "direct")))
+}
+
+pub fn select_args(version: &Proposed, replaces: Option<Id>) -> SelectArgs {
+    SelectArgs { slot: slot(), version: version.version, fingerprint: version.fingerprint, replaces }
+}
+
+/// A second person: a member of the slot's place whom the Owner makes an admin there (the admin's preset of this
+/// pack names `lensadopt.select`).
+pub fn selector(vault: &mut Vault) -> LetIn {
+    let other = vault.let_in("selector", Some(home()));
+    vault.give(core_grant::Holder::person(other.person), Some(core_pack_api::decls::grant::roles::ADMIN), &[], core_grant::Reach::At(home()));
+    other
 }
 
 /// A line of the Owner's in the unit a regeneration is quoted in, issued by this machine.
@@ -84,13 +114,59 @@ pub fn line(vault: &mut Vault) -> LineId {
     vault.owner(Name::new("line.open"), &spec, core_vault::log::log_place())
 }
 
-/// The frame of a regeneration that holds `amount` on `line`.
+/// The read verbs a regeneration of these tests allows its lens to name.
+pub fn allowed() -> Vec<Name> {
+    vec![generator::NOTES_FIND, generator::TASKS_LIST]
+}
+
+/// The frame of a regeneration of `slot` that holds `amount` on `line`.
+pub fn paid_for(slot: Slot, line: Option<LineId>, amount: Option<u64>) -> ActInput {
+    ActInput { payer: line.map(|line| line.0), amount, ..at(&RegenArgs { slot, read_verbs: allowed() }) }
+}
+
 pub fn paid(line: Option<LineId>, amount: Option<u64>) -> ActInput {
-    ActInput { payer: line.map(|line| line.0), amount, ..at(&RegenArgs { slot: slot() }) }
+    paid_for(slot(), line, amount)
+}
+
+/// The Owner saves the intent of a slot and names its generator.
+pub fn intent(vault: &mut Vault, slot: Slot, text: &str, generator: Option<Name>) -> Id {
+    let saved: IntentSaved = owner_at(vault, verbs::INTENT_SAVE, &IntentArgs { slot, text: text.into(), generator });
+    saved.intent
 }
 
 /// The Owner saves an intent and regenerates, paying from `line`.
-pub fn regen(vault: &mut Vault, line: LineId, intent: &str) -> Regenerated {
-    let _: pack_lens_adoption::forms::IntentSaved = owner_at(vault, verbs::INTENT_SAVE, &IntentArgs { slot: slot(), text: intent.into() });
+pub fn regen(vault: &mut Vault, line: LineId, text: &str) -> Regenerated {
+    intent(vault, slot(), text, Some(generator::PACK));
     decode(&done(vault.owner_frame(verbs::REGEN, paid(Some(line), Some(100)), home()), &verbs::REGEN).0)
+}
+
+/// The version a regeneration offered, as `lensadopt.select` names it.
+pub fn offered(vault: &mut Vault, version: Id) -> Proposed {
+    let fingerprint = offers(vault).offers.iter().find(|offer| offer.version == version).expect("an open offer").fingerprint;
+    Proposed { version, fingerprint }
+}
+
+/// How many rows of one table the store holds after a close; the vault is opened again.
+pub fn stored(vault: &mut Vault, table: &Name) -> usize {
+    let count = vault.stored_rows().iter().filter(|(key, _)| &key.table == table).count();
+    vault.reopen();
+    count
+}
+
+/// The rows of one table as they are stored, each read as its form; the vault is opened again.
+pub fn rows<T: DeserializeOwned>(vault: &mut Vault, table: &Name) -> Vec<T> {
+    let rows = vault.rows_of(table);
+    vault.reopen();
+    rows
+}
+
+/// How many versions `lens` keeps (entities of its kind), counted in the stored rows.
+pub fn versions_in_lens(vault: &mut Vault) -> usize {
+    let count = vault.stored_rows().iter().filter(|(_, row)| row.kind == lens_stand_in::KIND_LENS).count();
+    vault.reopen();
+    count
+}
+
+pub fn keys_on(vault: &mut Vault) {
+    set(vault, keys::SELECT_OWN_PROPOSAL, Value::Bool(true));
 }

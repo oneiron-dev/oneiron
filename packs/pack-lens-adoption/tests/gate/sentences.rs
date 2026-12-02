@@ -1,46 +1,47 @@
 //! The sentences of the gate (the brief's section 6), one test each, named as the sentence.
 
+use super::lens_stand_in::RenderSource;
 use super::*;
-use pack_lens_adoption::forms::{ClearArgs, Comparison, Offers, RegenPhase, SelectArgs, SlotWritten};
-use pack_lens_adoption::words;
+use pack_lens_adoption::forms::{ClearArgs, Comparison, RegenPhase, SlotWritten};
+use pack_lens_adoption::{kinds, words};
 use proofs_host::refused;
 
 fn select(vault: &mut Vault, version: &Proposed, replaces: Option<Id>) -> SlotWritten {
-    owner_at(vault, verbs::SELECT, &SelectArgs { slot: slot(), version: version.version, fingerprint: version.fingerprint, replaces })
+    owner_at(vault, verbs::SELECT, &select_args(version, replaces))
 }
 
-fn offers(vault: &mut Vault) -> Offers {
-    vault.owner(verbs::OFFERS, &SlotArgs { slot: slot() }, home())
-}
-
-/// How many versions `lens` keeps, counted in the stored rows after a close; the vault is opened again.
-fn versions_in_lens(vault: &mut Vault) -> usize {
-    let count = vault.stored_rows().iter().filter(|(key, _)| key.table.as_str() == "lens.version").count();
-    vault.reopen();
-    count
+/// What lens drew for the slot: from where, which version, and the tree.
+fn drawn(vault: &mut Vault) -> (RenderSource, Option<Id>, String) {
+    let rendered = render(vault);
+    (rendered.source, rendered.version, rendered.render)
 }
 
 #[test]
 fn after_select_render_draws_the_selected_version_after_clear_the_shipped_file_and_a_member_without_select_is_refused() {
     let mut vault = vault();
-    let first = proposed(&mut vault, "list");
-    assert_eq!(render(&mut vault), Drawn::Shipped, "no selection: lens draws the shipped file");
+    keys_on(&mut vault);
+    let shipped = (RenderSource::Shipped, None, lens_stand_in::shipped(&slot()).expect("a shipped file").tree);
+    let first = proposed(&mut vault, &["ledger_row"]);
+    assert_eq!(drawn(&mut vault), shipped, "no selection: lens draws the file the slot's pack shipped");
     select(&mut vault, &first, None);
-    assert_eq!(render(&mut vault), Drawn::Live(first.version), "lens draws the selected version");
-    // Close, reopen and tick: the same result once.
+    let selected = (RenderSource::Live, Some(first.version), lens_stand_in::tree(&["ledger_row"], "direct"));
+    assert_eq!(drawn(&mut vault), selected, "lens draws the selected version's own tree");
+    // Close, reopen and tick: the same source, version and tree.
     vault.close();
     vault.reopen();
     vault.ticks(2);
-    assert_eq!(render(&mut vault), Drawn::Live(first.version), "after a reopen and a tick the selection stands");
-    // A member holds no `lensadopt.select` (the member's preset); the Gate refuses her before the body runs.
-    let bea = vault.let_in("Bea", Some(home()));
-    let second = proposed(&mut vault, "card");
-    let args = SelectArgs { slot: slot(), version: second.version, fingerprint: second.fingerprint, replaces: Some(first.version) };
-    let refusal = refused(vault.call(Some(bea.key), verbs::SELECT, at(&args), home()));
-    assert!(!refusal.word.is_under(&pack_lens_adoption::PACK), "the Gate refused, not the body: {refusal}");
-    assert_eq!(render(&mut vault), Drawn::Live(first.version), "the member's refused select changed nothing");
+    assert_eq!(drawn(&mut vault), selected, "after a reopen and a tick the selection stands");
+    // A member holds no `lensadopt.select` (the member's preset): the Gate refuses for the missing power.
+    let member = vault.let_in("member", Some(home()));
+    let second = proposed(&mut vault, &["slip"]);
+    let refusal = refused(vault.call(Some(member.key), verbs::SELECT, at(&select_args(&second, Some(first.version))), home()));
+    assert_eq!(refusal.word.as_str(), "grant.missing_power", "the Gate refused for the power: {refusal}");
+    assert_eq!(drawn(&mut vault), selected, "the member's refused select changed nothing");
     let _: SlotWritten = owner_at(&mut vault, verbs::CLEAR, &ClearArgs { slot: slot(), replaces: Some(first.version) });
-    assert_eq!(render(&mut vault), Drawn::Shipped, "after a clear lens draws the shipped file");
+    assert_eq!(drawn(&mut vault), shipped, "after a clear lens draws the shipped file");
+    vault.close();
+    vault.reopen();
+    assert_eq!(drawn(&mut vault), shipped, "and after a reopen too");
     let again = refused(vault.owner_frame(verbs::CLEAR, at(&ClearArgs { slot: slot(), replaces: None }), home()));
     assert_eq!(again.word, words::NOT_EXPECTED, "a slot with no live version is not cleared: {again}");
     assert_eq!(versions_in_lens(&mut vault), 2, "clearing leaves the versions in lens");
@@ -49,100 +50,113 @@ fn after_select_render_draws_the_selected_version_after_clear_the_shipped_file_a
 #[test]
 fn a_regeneration_offers_layout_only_and_reads_changed_with_the_difference_and_an_unknown_atom_rolls_back_with_nothing_kept() {
     let mut vault = vault();
-    set(&mut vault, keys::SELECT_OWN_PROPOSAL, Value::Bool(true));
+    keys_on(&mut vault);
     let line = line(&mut vault);
     let Regenerated::Offered { version: base, layout_only: false, added: 1, removed: 0 } = regen(&mut vault, line, "the base view") else { panic!("a first version is offered with its reads") };
-    let base_fingerprint = offers(&mut vault).offers[0].fingerprint;
-    select(&mut vault, &Proposed { version: base, fingerprint: base_fingerprint }, None);
+    let base = offered(&mut vault, base);
+    select(&mut vault, &base, None);
 
     let Regenerated::Offered { version: layout, layout_only: true, .. } = regen(&mut vault, line, "another layout") else { panic!("another layout with the same reads is an offer, layout only") };
-    assert_eq!(live(&mut vault).version, Some(base), "the old version stays live");
+    assert_eq!(live(&mut vault).version, Some(base.version), "the old version stays live");
 
     let Regenerated::Offered { version: more, layout_only: false, added: 1, removed: 0 } = regen(&mut vault, line, "one more read") else { panic!("one more read verb: reads more") };
     let Regenerated::Offered { version: filter, layout_only: false, added: 1, removed: 1 } = regen(&mut vault, line, "another filter") else { panic!("the same verb with another filter: other rows") };
     let open = offers(&mut vault).offers;
-    let of = |version: Id| open.iter().find(|offer| offer.version == version).map(|offer| offer.comparison.clone()).expect("an open offer");
-    assert_eq!(of(layout), Comparison::LayoutOnly);
-    assert_eq!(of(more), Comparison::ReadsChanged { added: vec![generator::tasks()], removed: Vec::new() });
-    assert_eq!(of(filter), Comparison::ReadsChanged { added: vec![generator::notes("b")], removed: vec![generator::notes("a")] });
+    let of = |version: Id| open.iter().find(|offer| offer.version == version).map(|offer| (offer.layout_only, offer.against, offer.comparison.clone())).expect("an open offer");
+    assert_eq!(of(layout), (true, Some(base.version), Some(Comparison::LayoutOnly)), "the stored label and the comparison made again agree");
+    assert_eq!(of(more), (false, Some(base.version), Some(Comparison::ReadsChanged { added: vec![generator::tasks()], removed: Vec::new() })));
+    assert_eq!(of(filter), (false, Some(base.version), Some(Comparison::ReadsChanged { added: vec![generator::notes("b")], removed: vec![generator::notes("a")] })));
 
-    let (versions, offered) = (versions_in_lens(&mut vault), open.len());
-    assert_eq!(regen(&mut vault, line, "an unknown atom"), Regenerated::RolledBack { phase: RegenPhase::Validate });
-    assert_eq!(versions_in_lens(&mut vault), versions, "no version kept");
-    assert_eq!(offers(&mut vault).offers.len(), offered, "no offer");
-    assert_eq!(live(&mut vault).version, Some(base), "the live version stays");
+    // A roll back keeps nothing: the same versions in lens, the same rows of this pack, the same open offers.
+    let ids = |vault: &mut Vault| offers(vault).offers.iter().map(|offer| offer.version).collect::<Vec<_>>();
+    let before = (versions_in_lens(&mut vault), stored(&mut vault, &kinds::SLOT), stored(&mut vault, &kinds::PROPOSER), ids(&mut vault));
+    assert_eq!((before.0, before.2, before.3.len()), (4, 4, 3), "four versions kept, each with its proposer; three still open");
+    let mut tries = 0;
+    for (intent, phase) in [("an unknown atom", RegenPhase::Validate), ("a verb it may not name", RegenPhase::Validate), ("another apps contract", RegenPhase::Validate), ("no tree", RegenPhase::Compile)] {
+        assert_eq!(regen(&mut vault, line, intent), Regenerated::RolledBack { phase }, "{intent}");
+        assert_eq!((versions_in_lens(&mut vault), stored(&mut vault, &kinds::PROPOSER), ids(&mut vault)), (before.0, before.2, before.3.clone()), "{intent}: no version, no proposer, no offer");
+        // The intent saved for this try is the one new row of the slot's table.
+        tries += 1;
+        assert_eq!(stored(&mut vault, &kinds::SLOT), before.1 + tries, "{intent}: no offer row");
+    }
+    assert_eq!(live(&mut vault).version, Some(base.version), "the live version stays");
 }
 
 #[test]
 fn a_regeneration_that_names_no_payers_line_is_refused() {
     let mut vault = vault();
-    let _: pack_lens_adoption::forms::IntentSaved = owner_at(&mut vault, verbs::INTENT_SAVE, &IntentArgs { slot: slot(), text: "the base view".into() });
+    intent(&mut vault, slot(), "the base view", Some(generator::PACK));
     let refusal = refused(vault.owner_frame(verbs::REGEN, paid(None, Some(100)), home()));
     assert_eq!(refusal.word.as_str(), "pack.input_frame", "{refusal}");
-    assert!(vault.stored_rows().iter().all(|(key, _)| key.table != generator::CALLS), "the generator was not called");
+    assert_eq!(stored(&mut vault, &generator::calls(&generator::PACK)), 0, "the generator was not called");
 }
 
 #[test]
 fn a_reader_with_no_grant_at_the_slots_place_gets_no_selection_and_no_offer() {
     let mut vault = vault();
-    set(&mut vault, keys::SELECT_OWN_PROPOSAL, Value::Bool(true));
+    keys_on(&mut vault);
     let line = line(&mut vault);
     regen(&mut vault, line, "the base view");
-    let first = proposed(&mut vault, "list");
+    let first = proposed(&mut vault, &["ledger_row"]);
     select(&mut vault, &first, None);
     assert_eq!(live(&mut vault).version, Some(first.version), "the Owner sees the selection");
     assert_eq!(offers(&mut vault).offers.len(), 1, "the Owner sees the offer");
     // A member of another place: no Grant at the slot's place.
-    let cid = vault.let_in("Cid", Some(elsewhere()));
+    let reader = vault.let_in("other-place-reader", Some(elsewhere()));
     for verb in [verbs::LIVE, verbs::OFFERS] {
-        let refusal = refused(vault.call_as(&cid.key, verb.clone(), &SlotArgs { slot: slot() }, home()));
+        let refusal = refused(vault.call_as(&reader.key, verb.clone(), &SlotArgs { slot: slot() }, home()));
         assert!(!refusal.word.is_under(&pack_lens_adoption::PACK), "{verb}: the Gate refused: {refusal}");
     }
-    // At his own place he reads the slot there, which holds nothing.
-    let seen: Live = vault.done_by(Some(cid.key), verbs::LIVE, &SlotArgs { slot: slot() }, elsewhere());
+    // At their own place they read the slot there, which holds nothing.
+    let seen: Live = vault.done_by(Some(reader.key), verbs::LIVE, &SlotArgs { slot: slot() }, elsewhere());
     assert_eq!(seen.version, None, "no selection of another place");
-    let seen: Offers = vault.done_by(Some(cid.key), verbs::OFFERS, &SlotArgs { slot: slot() }, elsewhere());
+    let seen: Offers = vault.done_by(Some(reader.key), verbs::OFFERS, &SlotArgs { slot: slot() }, elsewhere());
     assert!(seen.offers.is_empty(), "no offer of another place");
 }
 
 #[test]
-fn with_the_defaults_the_proposer_is_refused_at_select_and_a_layout_only_version_is_not_live_until_switching_adopt_layout_only_on() {
+fn with_the_defaults_the_proposer_is_refused_at_select_and_a_layout_only_version_is_not_live_until_someone_else_selects_it_or_adopt_layout_only_is_on() {
     let mut vault = vault();
     let line = line(&mut vault);
-    let first = proposed(&mut vault, "table");
-    select(&mut vault, &first, None);
-    let _: pack_lens_adoption::forms::IntentSaved = owner_at(&mut vault, verbs::INTENT_SAVE, &IntentArgs { slot: slot(), text: "another layout".into() });
-    let Regenerated::Offered { version, layout_only: true, .. } = decode(&done(vault.owner_frame(verbs::REGEN, paid(Some(line), Some(100)), home()), &verbs::REGEN).0) else {
-        panic!("a layout-only version is offered")
-    };
-    assert_eq!(live(&mut vault).version, Some(first.version), "a layout-only version is not live by default");
-    let fingerprint = offers(&mut vault).offers[0].fingerprint;
-    let args = SelectArgs { slot: slot(), version, fingerprint, replaces: Some(first.version) };
-    let refusal = refused(vault.owner_frame(verbs::SELECT, at(&args), home()));
+    let other = selector(&mut vault);
+    // The defaults: the proposer of a version is refused, and the refusal names the key; another person selects it.
+    let Regenerated::Offered { version: base, .. } = regen(&mut vault, line, "the base view") else { panic!("a first version is offered") };
+    let base = offered(&mut vault, base);
+    let refusal = refused(vault.owner_frame(verbs::SELECT, at(&select_args(&base, None)), home()));
     assert_eq!(refusal.word, words::OWN_PROPOSAL, "{refusal}");
     assert!(refusal.why.contains(keys::SELECT_OWN_PROPOSAL.as_str()), "the refusal names the key that lets it through: {refusal}");
-    // Switched on (a row in the list of changes: the Setting act's receipt changed a row of Setting's): the next
-    // layout-only version goes live in the act that made it.
+    done(vault.call(Some(other.key), verbs::SELECT, at(&select_args(&base, None)), home()), &verbs::SELECT);
+    assert_eq!(live(&mut vault).version, Some(base.version), "someone else selected the default offer");
+
+    // A layout-only version is not live, and its proposer is still refused: the refusal names both keys.
+    let Regenerated::Offered { version: layout, layout_only: true, .. } = regen(&mut vault, line, "another layout") else { panic!("a layout-only version is offered") };
+    let layout = offered(&mut vault, layout);
+    assert_eq!(live(&mut vault).version, Some(base.version), "a layout-only version is not live by default");
+    let refusal = refused(vault.owner_frame(verbs::SELECT, at(&select_args(&layout, Some(base.version))), home()));
+    assert_eq!(refusal.word, words::OWN_PROPOSAL, "{refusal}");
+    assert!(refusal.why.contains(keys::ADOPT_LAYOUT_ONLY.as_str()), "a layout-only version: the refusal names the adopt key too: {refusal}");
+
+    // Switched on: the list of changes holds a row that names THIS key, from its default (off) to on.
     let (_, receipt) = done(vault.set(None, keys::ADOPT_LAYOUT_ONLY, Value::Bool(true)), &Name::new("setting.set"));
-    assert!(receipt.changed.iter().any(|key| key.table.as_str().starts_with("setting.")), "the switch left a row of Setting's: {:?}", receipt.changed);
-    let _: pack_lens_adoption::forms::IntentSaved = owner_at(&mut vault, verbs::INTENT_SAVE, &IntentArgs { slot: slot(), text: "the base view".into() });
-    let next: Regenerated = decode(&done(vault.owner_frame(verbs::REGEN, paid(Some(line), Some(100)), home()), &verbs::REGEN).0);
-    let Regenerated::Adopted { version: adopted } = next else { panic!("the next layout-only version goes live: {next:?}") };
-    assert_eq!(live(&mut vault).version, Some(adopted));
-}
-
-/// The cap of one line: a value of Line's key at the line's own item, set by the Owner at the vault's place.
-fn cap(vault: &mut Vault, line: core_line::LineId, cap: i64) {
-    use core_gate::core_body::part_a::setting::SlotValue;
-    let slot = SlotValue { key: core_line::KEY_CAP, place: core_setting::SettingPlace::Item(line.0), value: Value::Int(cap) };
-    let frame = ActInput { args: postcard::to_allocvec(&slot).expect("plain data"), ..ActInput::default() };
-    done(vault.owner_frame(Name::new("setting.set"), frame, core_vault::log::log_place()), &Name::new("setting.set"));
-}
-
-fn generator_calls(vault: &mut Vault) -> u64 {
-    let calls = vault.stored_rows().into_iter().filter(|(key, _)| key.table == generator::CALLS).find_map(|(_, row)| row.read::<u64>()).unwrap_or(0);
+    let stored_rows = vault.stored_rows();
     vault.reopen();
-    calls
+    let changes: Vec<core_setting::ChangeRow> =
+        stored_rows.iter().filter(|(key, _)| key.table == core_setting::TABLE_CHANGE && receipt.changed.contains(key)).filter_map(|(_, row)| row.read_in_form().ok()).collect();
+    let switched = changes.iter().filter(|change| change.key == keys::ADOPT_LAYOUT_ONLY).collect::<Vec<_>>();
+    let [core_setting::ChangeRow { of: core_setting::ChangeOf::Value { from, to, .. }, .. }] = switched.as_slice() else { panic!("one change of this key: {changes:?}") };
+    assert_eq!((from.clone().unwrap_or(Value::Bool(false)), to.clone()), (Value::Bool(false), Some(Value::Bool(true))), "from off to on");
+    // The key gives no power: a member with no `lensadopt.select` is still refused by the Gate.
+    let member = vault.let_in("member", Some(home()));
+    let refusal = refused(vault.call(Some(member.key), verbs::SELECT, at(&select_args(&layout, Some(base.version))), home()));
+    assert_eq!(refusal.word.as_str(), "grant.missing_power", "{refusal}");
+    // The proposer's own layout-only version goes live at their NEXT call (two calls: not one act).
+    done(vault.owner_frame(verbs::SELECT, at(&select_args(&layout, Some(base.version))), home()), &verbs::SELECT);
+    assert_eq!(live(&mut vault).version, Some(layout.version), "the layout-only version is live");
+    // A version that reads more stays the proposer's to be refused, key on or not.
+    let Regenerated::Offered { version: more, layout_only: false, .. } = regen(&mut vault, line, "one more read") else { panic!("reads more") };
+    let more = offered(&mut vault, more);
+    let refusal = refused(vault.owner_frame(verbs::SELECT, at(&select_args(&more, Some(layout.version))), home()));
+    assert_eq!(refusal.word, words::OWN_PROPOSAL, "{refusal}");
 }
 
 fn spent(vault: &mut Vault, line: core_line::LineId) -> (u64, u64) {
@@ -150,19 +164,24 @@ fn spent(vault: &mut Vault, line: core_line::LineId) -> (u64, u64) {
     (seen.held, seen.spent)
 }
 
+fn generator_calls(vault: &mut Vault, pack: &Name) -> u64 {
+    rows::<u64>(vault, &generator::calls(pack)).first().copied().unwrap_or(0)
+}
+
 #[test]
 fn on_a_line_whose_cap_is_under_the_quoted_maximum_a_regeneration_is_refused_and_the_generator_is_not_called() {
     let mut vault = vault();
-    let line = line(&mut vault);
-    cap(&mut vault, line, 50);
-    let _: pack_lens_adoption::forms::IntentSaved = owner_at(&mut vault, verbs::INTENT_SAVE, &IntentArgs { slot: slot(), text: "the base view".into() });
+    let payer = vault.owner_person();
+    let unit = proofs_host::Unit::new(proofs_host::UnitClass::Credit, pack_lens_adoption::UNIT_MODEL_CREDIT);
+    let line = vault.open_line_with_cap(payer, unit, home(), 50);
+    intent(&mut vault, slot(), "the base view", Some(generator::PACK));
     let refusal = refused(vault.owner_frame(verbs::REGEN, paid(Some(line), Some(100)), home()));
     assert_eq!(refusal.word.as_str(), "line.over_cap", "{refusal}");
-    assert_eq!(generator_calls(&mut vault), 0, "the generator was not called");
+    assert_eq!(generator_calls(&mut vault, &generator::PACK), 0, "the generator was not called");
     assert_eq!(spent(&mut vault, line), (0, 0), "nothing held, nothing spent");
     // Within the cap it runs, once.
     let _: Regenerated = decode(&done(vault.owner_frame(verbs::REGEN, paid(Some(line), Some(40)), home()), &verbs::REGEN).0);
-    assert_eq!(generator_calls(&mut vault), 1);
+    assert_eq!(generator_calls(&mut vault, &generator::PACK), 1);
     assert_eq!(spent(&mut vault, line), (0, 40));
 }
 
@@ -170,40 +189,22 @@ fn on_a_line_whose_cap_is_under_the_quoted_maximum_a_regeneration_is_refused_and
 fn a_replay_of_a_regeneration_pays_once() {
     let mut vault = vault();
     let line = line(&mut vault);
-    let _: pack_lens_adoption::forms::IntentSaved = owner_at(&mut vault, verbs::INTENT_SAVE, &IntentArgs { slot: slot(), text: "the base view".into() });
+    intent(&mut vault, slot(), "the base view", Some(generator::PACK));
     let call = core_gate::types::CallId::of(&[b"lensadopt test", b"one regeneration"]);
     let input = paid(Some(line), Some(40)).encode();
     let first = vault.host().call_with_this_machines_key(call, verbs::REGEN, input.clone(), home()).expect("this machine signs");
     let again = vault.host().call_with_this_machines_key(call, verbs::REGEN, input, home()).expect("this machine signs");
     assert_eq!(done(first, &verbs::REGEN).0, done(again, &verbs::REGEN).0, "the replay answers as the first call did");
     assert_eq!(spent(&mut vault, line), (0, 40), "paid once");
-    assert_eq!(generator_calls(&mut vault), 1, "the generator was called once");
-    let open = offers(&mut vault).offers;
-    assert_eq!(open.len(), 1, "one offer");
-}
-
-fn intent_saved(vault: &mut Vault, text: &str) -> Id {
-    let saved: pack_lens_adoption::forms::IntentSaved = owner_at(vault, verbs::INTENT_SAVE, &IntentArgs { slot: slot(), text: text.into() });
-    saved.intent
-}
-
-#[test]
-fn an_erase_of_an_intent_leaves_no_word_of_it_in_any_stored_row() {
-    let mut vault = vault();
-    let words = b"zebra-quartz lantern intent";
-    let entity = intent_saved(&mut vault, std::str::from_utf8(words).expect("text"));
-    let holding = vault.tables_holding(words);
-    assert!(!holding.is_empty(), "the words are stored before the erase");
-    vault.reopen();
-    vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, entity), home());
-    let holding = vault.tables_holding(words);
-    assert!(holding.is_empty(), "rows that still hold the intent's words: {holding:?}");
+    assert_eq!(generator_calls(&mut vault, &generator::PACK), 1, "the generator was called once");
+    assert_eq!(offers(&mut vault).offers.len(), 1, "one offer");
 }
 
 #[test]
 fn two_selections_written_apart_on_two_machines_both_stand_on_the_first_and_the_newest_by_the_cores_stamp_is_live_there() {
     let mut vault = vault();
-    let first = proposed(&mut vault, "list");
+    keys_on(&mut vault);
+    let first = proposed(&mut vault, &["ledger_row"]);
     // A second machine paired the real way; the Owner gives it the power to select with the core's verb (as mail's
     // tests give theirs the power to fetch).
     let mut other = vault.pair_a_second_machine();
@@ -214,19 +215,12 @@ fn two_selections_written_apart_on_two_machines_both_stand_on_the_first_and_the_
     vault.exchange_with(&mut other);
     // Apart: each machine selects over the empty slot it sees; the second, a version it proposed itself.
     select(&mut vault, &first, None);
-    let second = proposed(&mut other, "card");
-    let args = SelectArgs { slot: slot(), version: second.version, fingerprint: second.fingerprint, replaces: None };
-    done(other.owner_frame(verbs::SELECT, at(&args), home()), &verbs::SELECT);
+    let second = proposed(&mut other, &["slip"]);
+    done(other.owner_frame(verbs::SELECT, at(&select_args(&second, None)), home()), &verbs::SELECT);
     vault.exchange_with(&mut other);
-    let rows = |vault: &mut Vault| {
-        let count = vault.stored_rows().iter().filter(|(key, _)| key.table == pack_lens_adoption::kinds::SLOT).count();
-        vault.reopen();
-        count
-    };
-    assert_eq!(rows(&mut vault), 2, "both selections stay on the first machine");
+    assert_eq!(stored(&mut vault, &kinds::SLOT), 2, "both selections stay on the first machine");
     assert_eq!(live(&mut vault).version, Some(second.version), "the newest by the core's stamp is live");
-    // NOT PROVED HERE (sentence 8 is NOT PASSED, LEAD.md): the second machine does not receive the first machine's
-    // row of this plain table at the exchange (it holds 1 row of 2), so "the same rows give the same state" on both
+    // NOT PROVED HERE (sentence 8 is NOT PASSED, a finding filed with the lead): the second machine does not receive
+    // the first machine's row of this plain table at the exchange, so "the same rows give the same state" on both
     // machines cannot be shown yet.
-    let _ = rows(&mut other);
 }

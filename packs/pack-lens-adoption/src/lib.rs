@@ -21,8 +21,11 @@ pub const PACK: Name = Name::new("lensadopt");
 
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// One row per selection, clear, stale mark or offer of a slot: rows that are not changed and meet as a set.
+    /// One row per selection, clear or offer of a slot, and how its lens is made: rows that are not changed and
+    /// meet as a set.
     pub const SLOT: Name = Name::new("lensadopt.slot");
+    /// Who proposed a version: one row for each version and proposer, written when a regeneration proposes.
+    pub const PROPOSER: Name = Name::new("lensadopt.proposer");
     /// The words a slot's lens is made from: an entity of Memory's with a text document.
     pub const INTENT: Name = Name::new("lensadopt.intent");
 }
@@ -39,8 +42,6 @@ pub mod verbs {
     pub const COMPARE: Name = Name::new("lensadopt.compare");
     /// The entry that fills `lens.live.version` (only the core calls it).
     pub const FILL_LENS_LIVE: Name = Name::new("lensadopt.fill.lens_live");
-    /// The entry of the work a stale mark enqueues (only the core calls it).
-    pub const MARK_STALE_APPLY: Name = Name::new("lensadopt.mark_stale.apply");
 }
 
 /// The port this pack offers: a filler writes a tree from an intent.
@@ -64,18 +65,13 @@ pub mod lens {
 /// Its Setting keys.
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// On: a version with the same reads and another layout goes live in the act that made it.
+    /// On: the proposer of a version with the same reads and another layout may select it (the next call).
     pub const ADOPT_LAYOUT_ONLY: Name = Name::new("lensadopt.adopt_layout_only");
     /// On: the proposer of a version may select it.
     pub const SELECT_OWN_PROPOSAL: Name = Name::new("lensadopt.select_own_proposal");
     /// The most bytes an intent may have (the old `LENS_INTENT_MAX_BYTES`, 16,384).
     pub const INTENT_TEXT_MAX: Name = Name::new("lensadopt.intent_text_max");
-    /// The pack that fills `lensadopt.generator` (empty: no new version is made).
-    pub const GENERATOR_FILLER: Name = Name::new("lensadopt.generator.filler");
 }
-
-/// The hook after an install or an upgrade of a pack: it marks that pack's slots stale.
-pub const HOOK_MARK_STALE: Name = Name::new("lensadopt.mark_stale");
 
 /// The one effect its writes reach: the rows of slots change. Unguarded.
 pub const EFFECT_ROWS: Name = Name::new("lensadopt.rows");
@@ -94,11 +90,13 @@ pub mod words {
     pub const NOT_EXPECTED: Name = Name::new("lensadopt.not_expected");
     /// The version is not a version of `lens` this caller is shown, or its fingerprint is another.
     pub const NO_SUCH_VERSION: Name = Name::new("lensadopt.no_such_version");
+    /// An intent that is empty or only whitespace.
+    pub const INTENT_EMPTY: Name = Name::new("lensadopt.intent_empty");
     /// An intent longer than `lensadopt.intent_text_max`.
     pub const INTENT_TOO_LONG: Name = Name::new("lensadopt.intent_too_long");
     /// No intent was saved for the slot.
     pub const NO_INTENT: Name = Name::new("lensadopt.no_intent");
-    /// `lensadopt.generator.filler` names no pack: no new version is made.
+    /// The slot names no pack that fills the generator: no new version is made.
     pub const NO_GENERATOR: Name = Name::new("lensadopt.no_generator");
     /// A call of another pack answered otherwise than its published form.
     pub const ANSWER_UNREADABLE: Name = Name::new("lensadopt.answer_unreadable");
@@ -108,7 +106,21 @@ pub mod words {
     pub const NO_SUCH_ENTRY: Name = Name::new("lensadopt.no_such_entry");
 
     pub const ALL: &[Name] =
-        &[OWN_PROPOSAL, INPUT_UNREADABLE, NOT_EXPECTED, NO_SUCH_VERSION, INTENT_TOO_LONG, NO_INTENT, NO_GENERATOR, ANSWER_UNREADABLE, NOT_COMPARABLE, NO_SUCH_ENTRY];
+        &[OWN_PROPOSAL, INPUT_UNREADABLE, NOT_EXPECTED, NO_SUCH_VERSION, INTENT_EMPTY, INTENT_TOO_LONG, NO_INTENT, NO_GENERATOR, ANSWER_UNREADABLE, NOT_COMPARABLE, NO_SUCH_ENTRY];
+}
+
+/// The words a done write's receipt ends in.
+pub mod receipts {
+    use core_pack_api::base::register::Name;
+    pub const SELECTED: Name = Name::new("lensadopt.selected");
+    pub const CLEARED: Name = Name::new("lensadopt.cleared");
+    /// A layout-only version was offered.
+    pub const OFFERED: Name = Name::new("lensadopt.offered");
+    /// A version that reads more or other rows was offered.
+    pub const READS_MORE: Name = Name::new("lensadopt.reads_more");
+    pub const ROLLED_BACK: Name = Name::new("lensadopt.rolled_back");
+
+    pub const ALL: &[Name] = &[SELECTED, CLEARED, OFFERED, READS_MORE, ROLLED_BACK];
 }
 
 /// The compiled body a host adds beside [`declaration`].

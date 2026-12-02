@@ -1,7 +1,7 @@
 //! The declaration of the lens-adoption pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{EFFECT_ROWS, PACK, UNIT_MODEL_CREDIT, keys, kinds, lens, port, verbs, words};
+use crate::{EFFECT_ROWS, PACK, UNIT_MODEL_CREDIT, keys, kinds, lens, port, receipts, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
@@ -32,14 +32,14 @@ pub fn declaration() -> Declaration {
     ];
     d.ports_filled = vec![lens::LIVE_PORT];
     d.words.error_words = words::ALL.to_vec();
+    d.words.receipt_words = receipts::ALL.to_vec();
     d.words.role_presets = role_presets();
     // The filler's entry is run under the pack's own Grant: its name is a power the pack asks for itself. The verbs
     // of `lens` its body calls are judged under every holder on the way, the pack too; and `memory.read` for the
-    // intent's document and the slot rows its entries read. `lensadopt.select`: the nested selection of a
-    // regeneration with `lensadopt.adopt_layout_only` on is judged under the caller AND the pack (CHOICE[adopt-key]);
-    // no entry of this pack selects as its own act (it has no job, no hook and no work).
+    // intent's document and the slot rows its entries read. It asks no `lensadopt.select`: no entry of this pack
+    // selects (CHOICE[adopt-key]: an adoption is the proposer's own next call of `lensadopt.select`).
     d.grant_asked = GrantAsked {
-        powers: [verbs::FILL_LENS_LIVE, verbs::SELECT, lens::CHECK, lens::PROPOSE, lens::EXPORT, core_pack_api::decls::grant::powers::READ].into_iter().collect(),
+        powers: [verbs::FILL_LENS_LIVE, lens::CHECK, lens::PROPOSE, lens::EXPORT, core_pack_api::decls::grant::powers::READ].into_iter().collect(),
     };
     d
 }
@@ -50,17 +50,19 @@ fn declared_kinds() -> Vec<KindDecl> {
     let mut intent = KindDecl::new(kinds::INTENT, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     intent.indexed = Indexed { words: true, vector: false, graph: false };
     intent.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    vec![slot, intent]
+    vec![slot, KindDecl::new(kinds::PROPOSER, kinds::PROPOSER, Shape::Table), intent]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [EFFECT_ROWS];
     let at_input = |verb: VerbDecl| VerbDecl { place: PlaceFrom::Input, ..verb };
-    // A selection is undone by selecting the version before; a clear the same way.
-    let select = at_input(VerbDecl::write(verbs::SELECT, form::SELECT_ARGS, form::SLOT_WRITTEN, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::SELECT }, &fx));
+    // A clear is undone by selecting the version before. A selection names no undo: a first one has no version
+    // before it to select again, and a first intent has no text before it.
+    let select = at_input(VerbDecl::write(verbs::SELECT, form::SELECT_ARGS, form::SLOT_WRITTEN, classes::REVERSIBLE_WORK, Undo::Unstated, &fx));
     let clear = at_input(VerbDecl::write(verbs::CLEAR, form::CLEAR_ARGS, form::SLOT_WRITTEN, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::SELECT }, &fx));
     // The regeneration: the model's credit leaves through the generator; the amount held is the input's maximum and
-    // the payer's line is the one the input's frame names. The new version is withdrawn by `lens.withdraw`.
+    // the payer's line is the one the input's frame names. It writes a version and an offer and selects nothing, so
+    // `lens.withdraw` of the new version takes all of it back: a withdrawn version is no longer offered.
     let mut regen = at_input(
         VerbDecl::write(verbs::REGEN, form::REGEN_ARGS, form::REGENERATED, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: lens::WITHDRAW }, &fx)
             .calling(port::GENERATOR, port::GENERATE),
@@ -68,7 +70,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     regen.losses = vec![Loss::MoneyLeaving];
     regen.money = Some(MoneyOut { quote: Quote::Input { unit: UNIT_MODEL_CREDIT }, payer: PayerLine::Input });
     let intent_save =
-        at_input(VerbDecl::write(verbs::INTENT_SAVE, form::INTENT_ARGS, form::INTENT_SAVED, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::INTENT_SAVE }, &fx));
+        at_input(VerbDecl::write(verbs::INTENT_SAVE, form::INTENT_ARGS, form::INTENT_SAVED, classes::REVERSIBLE_WORK, Undo::Unstated, &fx));
     let fill = VerbDecl::read(verbs::FILL_LENS_LIVE, form::LIVE_REQUEST, form::LIVE_ANSWER).filling(lens::LIVE_PORT, lens::LIVE_VERSION);
     vec![
         select,
@@ -84,13 +86,13 @@ fn declared_verbs() -> Vec<VerbDecl> {
 
 fn declared_keys() -> Vec<KeyDecl> {
     let off = || Value::Bool(false);
-    // CHOICE[adopt-key]: off by default, every regenerated version is an offer; on, a layout-only version goes live in
-    // the act that made it, as the caller's own selection (no selection under the pack's own Grant).
+    // CHOICE[adopt-key]: off by default, a regenerated version is selected by another person than its proposer; on,
+    // the proposer's own layout-only version passes at their next `lensadopt.select` (no selection under the pack's
+    // own Grant, and none inside the paid regeneration).
     let adopt = KeyDecl::new(keys::ADOPT_LAYOUT_ONLY, off(), off(), CompareRule::NotComparable);
     let own = KeyDecl::new(keys::SELECT_OWN_PROPOSAL, off(), off(), CompareRule::NotComparable);
     let intent_max = KeyDecl::new(keys::INTENT_TEXT_MAX, Value::Int(INTENT_TEXT_MAX), Value::Int(INTENT_TEXT_MAX), CompareRule::SmallerIsStricter);
-    let generator = KeyDecl::new(keys::GENERATOR_FILLER, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable);
-    vec![adopt, own, intent_max, generator]
+    vec![adopt, own, intent_max]
 }
 
 fn role_presets() -> Vec<RolePreset> {

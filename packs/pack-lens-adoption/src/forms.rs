@@ -23,19 +23,17 @@ pub mod names {
     pub const INTENT_SAVED: Name = Name::new("lensadopt.form.intent_saved");
     pub const GENERATE_REQUEST: Name = Name::new("lensadopt.form.generate_request");
     pub const GENERATED: Name = Name::new("lensadopt.form.generated");
-    pub const MARK_STALE_ARGS: Name = Name::new("lensadopt.form.mark_stale_args");
-    pub const MARKED: Name = Name::new("lensadopt.form.marked");
     // NAMES[lens]: the forms of `lens`, as `shared/names/lens.md` publishes them.
     pub const LENS_FILE: Name = Name::new("lens.form.file");
     pub const LENS_CHECKED: Name = Name::new("lens.form.checked");
     pub const LENS_PROPOSED: Name = Name::new("lens.form.proposed");
-    pub const LENS_VERSION_ARGS: Name = Name::new("lens.form.version_args");
+    pub const LENS_EXPORT_ARGS: Name = Name::new("lens.form.export_args");
     pub const LENS_EXPORTED: Name = Name::new("lens.form.exported");
     pub const LIVE_REQUEST: Name = Name::new("lens.form.live_request");
     pub const LIVE_ANSWER: Name = Name::new("lens.form.live_answer");
 }
 
-// ---- the forms of `lens` (NAMES[lens], as of its NAMES line 6c7f716e) -------------------------------------------------
+// ---- the forms of `lens` (NAMES[lens], as of its forms at c573689f) ---------------------------------------------------
 
 /// One view of one pack: `view` is a wire token (`inbox`) of the pack `pack`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -105,9 +103,11 @@ pub struct Proposed {
     pub fingerprint: Id,
 }
 
+/// The input of `lens.export`: with `with_intent` false the exported file's `intent` is empty.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VersionArgs {
+pub struct ExportArgs {
     pub version: Id,
+    pub with_intent: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,14 +162,12 @@ pub struct SlotArgs {
     pub slot: Slot,
 }
 
-/// What `lensadopt.live` answers: the live version (the newest selection by the core's stamp), and whether the slot
-/// was marked stale since.
+/// What `lensadopt.live` answers: the live version (the newest selection by the core's stamp) and who selected it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Live {
     pub version: Option<Id>,
     pub fingerprint: Option<Id>,
     pub selected_by: Option<Id>,
-    pub stale: bool,
 }
 
 /// How a regenerated version differs from the live one in what it reads.
@@ -183,13 +181,17 @@ pub enum Comparison {
     Same,
 }
 
-/// One open offer of a slot: a version nobody has selected yet, with the comparison against the live one.
+/// One open offer of a slot: a version nobody has selected yet. `layout_only` is the label its regeneration stored.
+/// `against` and `comparison`: the version it was compared with and how it differs, made again for this caller;
+/// both `None` when the caller is not shown that version or the two cannot be compared (a first version has no
+/// `against` and reads all it reads as added).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
     pub version: Id,
     pub fingerprint: Id,
+    pub layout_only: bool,
     pub against: Option<Id>,
-    pub comparison: Comparison,
+    pub comparison: Option<Comparison>,
     pub proposer: Id,
 }
 
@@ -198,11 +200,13 @@ pub struct Offers {
     pub offers: Vec<Offer>,
 }
 
-/// `lensadopt.regen`: the slot. The amount held and the payer's line come in the input's frame (`ActInput::amount`,
+/// `lensadopt.regen`: the slot, and the read verbs the new lens may name (a generated file that names another is
+/// rolled back). The amount held and the payer's line come in the input's frame (`ActInput::amount`,
 /// `ActInput::payer`), never in these bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegenArgs {
     pub slot: Slot,
+    pub read_verbs: Vec<Name>,
 }
 
 /// Where a regeneration stopped (the old `LensRegenFailurePhase`, its phases that remain in this pack).
@@ -210,7 +214,8 @@ pub struct RegenArgs {
 pub enum RegenPhase {
     /// The generator answered no tree.
     Compile,
-    /// `lens.check` refused the tree (an unknown atom, a bound).
+    /// `lens.check` refused the tree (an unknown atom, a bound), it names a read verb the caller did not allow, or
+    /// it is of another kit or apps contract than the request targeted.
     Validate,
     /// The two versions could not be compared.
     BehaviorDiff,
@@ -221,9 +226,7 @@ pub enum RegenPhase {
 pub enum Regenerated {
     /// A new version was offered: `layout_only` or not, with how many reads were added and taken away.
     Offered { version: Id, layout_only: bool, added: u32, removed: u32 },
-    /// A layout-only version went live in this act (`lensadopt.adopt_layout_only` on).
-    Adopted { version: Id },
-    /// The new version was the live one again: nothing was offered.
+    /// The generated file was the live one again, whole: nothing was offered.
     Unchanged { version: Id },
     /// Nothing was kept; the live version stays.
     RolledBack { phase: RegenPhase },
@@ -241,11 +244,13 @@ pub struct Compared {
     pub comparison: Comparison,
 }
 
-/// `lensadopt.intent.save`: the words a slot's lens is made from. Called at the slot's place.
+/// `lensadopt.intent.save`: the words a slot's lens is made from, and the pack that fills `lensadopt.generator` for
+/// THIS slot (`None`: no new version is made). Called at the slot's place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntentArgs {
     pub slot: Slot,
     pub text: String,
+    pub generator: Option<Name>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,12 +258,14 @@ pub struct IntentSaved {
     pub intent: Id,
 }
 
-/// The request of `lensadopt.generator.generate`: the intent, the kit version, and the read verbs the lens may name.
+/// The request of `lensadopt.generator.generate`: the intent, the kit and the apps contract the tree is written for
+/// (both 0: a first version, none targeted), and the read verbs the lens may name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GenerateRequest {
     pub slot: Slot,
     pub intent: String,
     pub kit_version: u16,
+    pub apps_contract_version: u16,
     pub read_verbs: Vec<Name>,
 }
 
@@ -268,15 +275,4 @@ pub struct Generated {
     pub tree: String,
     pub reads: Vec<ReadDecl>,
     pub actions: Vec<ActionDecl>,
-}
-
-/// The work a stale mark is: the pack whose slots are marked.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MarkStaleArgs {
-    pub pack: Name,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Marked {
-    pub slots: u32,
 }

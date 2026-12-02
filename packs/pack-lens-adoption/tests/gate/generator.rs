@@ -1,6 +1,8 @@
-//! A test filler of `lensadopt.generator`: it writes a tree from the intent it is handed, and counts each call in a
-//! row of its own (so a test sees whether it was called). The intents name the cases of the gate's sentence 2.
+//! A test filler of `lensadopt.generator`: it writes a tree from the request it is handed (the intent, the kit and
+//! the apps contract targeted, the read verbs it may name), and counts each call in a row of its own (so a test
+//! sees whether it was called, and which filler). The intents name the cases of the gate's sentence 2.
 
+use super::lens_stand_in::{APPS_CONTRACT_VERSION, KIT_VERSION, tree_of};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
@@ -8,49 +10,66 @@ use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCa
 use pack_lens_adoption::forms::{GenerateRequest, Generated, ReadDecl, ReadRole};
 
 pub const PACK: Name = Name::new("lensgen");
-const ENTRY: Name = Name::new("lensgen.generate");
-pub const CALLS: Name = Name::new("lensgen.calls");
-const ROWS: Name = Name::new("lensgen.rows");
+pub const OTHER_PACK: Name = Name::new("lensgen2");
+pub const NOTES_FIND: Name = Name::new("notes.note.find");
+pub const TASKS_LIST: Name = Name::new("tasks.list");
+
+fn under(pack: &Name, part: &str) -> Name {
+    Name::parse(&format!("{pack}.{part}")).expect("a name")
+}
+
+/// The table a filler counts its calls in.
+pub fn calls(pack: &Name) -> Name {
+    under(pack, "calls")
+}
 
 /// A read of notes with a filter.
 pub fn notes(filter: &str) -> ReadDecl {
-    ReadDecl { handle: "notes".into(), role: ReadRole::EntitySet, verb: Name::new("notes.note.find"), args: filter.as_bytes().to_vec(), place_in_frame: false }
+    ReadDecl { handle: "notes".into(), role: ReadRole::EntitySet, verb: NOTES_FIND, args: filter.as_bytes().to_vec(), place_in_frame: false }
 }
 
 pub fn tasks() -> ReadDecl {
-    ReadDecl { handle: "tasks".into(), role: ReadRole::Timeline, verb: Name::new("tasks.list"), args: Vec::new(), place_in_frame: false }
+    ReadDecl { handle: "tasks".into(), role: ReadRole::Timeline, verb: TASKS_LIST, args: Vec::new(), place_in_frame: false }
 }
 
-/// The tree and the reads for an intent: the cases of the gate's sentence 2.
-pub fn generated_for(intent: &str) -> Generated {
-    let (tree, reads) = match intent {
-        "the base view" => ("list", vec![notes("a")]),
-        "another layout" => ("card list", vec![notes("a")]),
-        "one more read" => ("list", vec![notes("a"), tasks()]),
-        "another filter" => ("list", vec![notes("b")]),
-        "an unknown atom" => ("blink", vec![notes("a")]),
-        _ => ("", Vec::new()),
+/// The tree and the reads for a request: the cases of the gate's sentence 2. The filler writes for the kit and the
+/// contract it is handed (a first version: lens' own pair) and names only the read verbs it may name; the two cases
+/// that break a rule say so.
+pub fn generated_for(request: &GenerateRequest) -> Generated {
+    let (kit, apps) = if request.kit_version == 0 { (KIT_VERSION, APPS_CONTRACT_VERSION) } else { (request.kit_version, request.apps_contract_version) };
+    let allowed = |reads: Vec<ReadDecl>| reads.into_iter().filter(|read| request.read_verbs.contains(&read.verb)).collect::<Vec<_>>();
+    let (tree, reads) = match request.intent.as_str() {
+        "the base view" => (tree_of(kit, apps, &["ledger_row"], "notes", "a"), allowed(vec![notes("a")])),
+        "another layout" => (tree_of(kit, apps, &["slip", "ledger_row"], "notes", "a"), allowed(vec![notes("a")])),
+        "a copy edit" => (tree_of(kit, apps, &["ledger_row"], "notes", "other words"), allowed(vec![notes("a")])),
+        "one more read" => (tree_of(kit, apps, &["ledger_row"], "notes", "a"), allowed(vec![notes("a"), tasks()])),
+        "another filter" => (tree_of(kit, apps, &["ledger_row"], "notes", "a"), allowed(vec![notes("b")])),
+        "an unknown atom" => (tree_of(kit, apps, &["blink"], "notes", "a"), allowed(vec![notes("a")])),
+        "a verb it may not name" => (tree_of(kit, apps, &["ledger_row"], "notes", "a"), vec![notes("a"), ReadDecl { verb: Name::new("mail.message.find"), ..tasks() }]),
+        "another apps contract" => (tree_of(kit, apps + 1, &["ledger_row"], "notes", "a"), allowed(vec![notes("a")])),
+        _ => (String::new(), Vec::new()),
     };
-    Generated { tree: tree.into(), reads, actions: Vec::new() }
+    Generated { tree, reads, actions: Vec::new() }
 }
 
-pub fn declaration() -> Declaration {
-    let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
+pub fn declaration(pack: Name) -> Declaration {
+    let (entry, calls, rows) = (under(&pack, "generate"), calls(&pack), under(&pack, "rows"));
+    let mut d = Declaration::new(pack.clone(), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(CALLS, CALLS, Shape::Table)];
-    d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
-    let entry = VerbDecl::write(ENTRY, Name::new("lensadopt.form.generate_request"), Name::new("lensadopt.form.generated"), classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
-    d.verbs = vec![entry.filling(Name::new("lensadopt.generator"), Name::new("lensadopt.generator.generate"))];
+    d.kinds = vec![KindDecl::new(calls.clone(), calls, Shape::Table)];
+    d.effects = vec![EffectDecl { name: rows.clone(), guarded: false }];
+    let verb = VerbDecl::write(entry.clone(), Name::new("lensadopt.form.generate_request"), Name::new("lensadopt.form.generated"), classes::REVERSIBLE_WORK, Undo::Unstated, &[rows]);
+    d.verbs = vec![verb.filling(Name::new("lensadopt.generator"), Name::new("lensadopt.generator.generate"))];
     d.ports_filled = vec![Name::new("lensadopt.generator")];
-    d.grant_asked.powers = [ENTRY].into_iter().collect();
-    d.words.error_words = vec![Name::new("lensgen.unreadable")];
+    d.grant_asked.powers = [entry].into_iter().collect();
+    d.words.error_words = vec![under(&pack, "unreadable")];
     d
 }
 
 pub struct Generator(Declaration);
 
-pub fn body() -> Generator {
-    Generator(declaration())
+pub fn body(pack: Name) -> Generator {
+    Generator(declaration(pack))
 }
 
 impl CompiledBody for Generator {
@@ -59,14 +78,15 @@ impl CompiledBody for Generator {
     }
 
     fn call(&self, _: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let unreadable = || Refusal::new(Name::new("lensgen.unreadable"), "the request does not read as the port's form");
+        let unreadable = || Refusal::new(under(&self.0.name, "unreadable"), "the request does not read as the port's form");
         let request: GenerateRequest = postcard::from_bytes(&postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args).map_err(|_| unreadable())?;
-        let key = RowKey::new(CALLS, b"count".to_vec());
+        let table = calls(&self.0.name);
+        let key = RowKey::new(table.clone(), b"count".to_vec());
         let before = view.get(&key);
         let count = before.as_ref().and_then(|row| row.read::<u64>()).unwrap_or(0) + 1;
         let expected = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
-        let batch = Batch::new().expect(key.clone(), expected).put(Draft::of(key, CALLS, cx.place, &count));
-        Ok(Answer { output: postcard::to_allocvec(&generated_for(&request.intent)).expect("plain data"), batch, ..Answer::default() })
+        let batch = Batch::new().expect(key.clone(), expected).put(Draft::of(key, table, cx.place, &count));
+        Ok(Answer { output: postcard::to_allocvec(&generated_for(&request)).expect("plain data"), batch, ..Answer::default() })
     }
 
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
