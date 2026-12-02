@@ -197,7 +197,9 @@ pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
     let (mut output, mut batch) = (SettleOutput::default(), Batch::new());
     for event in load_all(call) {
         let of_system = event.claims.iter().any(|claim| claim.stands() && matches!(&claim.fact, Fact::Passport(value) if value.system == args.system));
-        let waiting: Vec<&ClaimSeen> = event.claims.iter().filter(|claim| claim.proposed).collect();
+        // Only what an import stated: a claim that waits for another reason (an agent's word beside a person's) is
+        // not this review's to answer.
+        let waiting: Vec<&ClaimSeen> = event.claims.iter().filter(|claim| claim.proposed && claim.imported).collect();
         if !of_system || waiting.is_empty() {
             continue;
         }

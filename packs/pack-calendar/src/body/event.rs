@@ -36,6 +36,11 @@ pub(crate) struct ClaimSeen {
     pub believed: bool,
     /// Waits for approval: read for review and not built on.
     pub proposed: bool,
+    /// Stated as an import: what `calendar.review.settle` answers for.
+    pub imported: bool,
+    /// Stated by a person as their own word: only a person's act closes it (Memory's rule for a claim that is
+    /// replaced, kept here for a claim that a write closes).
+    pub persons: bool,
 }
 
 impl ClaimSeen {
@@ -147,7 +152,8 @@ pub(crate) fn claims_by_subject(call: &Call) -> BTreeMap<EntityId, Vec<ClaimSeen
         // A claim whose text does not read as its predicate's form carries no fact a read may build on.
         let Some(fact) = Fact::read(&claim.predicate, &claim.value) else { continue };
         let open = claim.belief == BeliefState::Believed;
-        by_subject.entry(claim.subject).or_default().push(ClaimSeen { id, fact, believed: open && claim.believed_at(call.cx.at), proposed: open && claim.approval == ApprovalState::Proposed });
+        let (imported, persons) = (claim.source == Source::Imported, claim.writer.class == WriterClass::Human && claim.source == Source::UserStated);
+        by_subject.entry(claim.subject).or_default().push(ClaimSeen { id, fact, believed: open && claim.believed_at(call.cx.at), proposed: open && claim.approval == ApprovalState::Proposed, imported, persons });
     }
     by_subject
 }
@@ -347,6 +353,12 @@ pub(crate) fn write_event(call: &Call, existing: Option<&EventState>, uid: &str,
         return Ok(Written { id, revision, created: false, batch: Batch::new() });
     }
     let writer = call.writer();
+    // What a person stated is closed only by a person's act: a write by an agent or by the pack's own job leaves
+    // it standing, and Memory holds the new claim beside it for approval.
+    if writer.writer.class != WriterClass::Human {
+        let persons: Vec<ClaimId> = existing.map_or(Vec::new(), |event| event.claims.iter().filter(|claim| claim.persons).map(|claim| claim.id).collect());
+        withdraw.retain(|claim| !persons.contains(claim));
+    }
     // A claim's origin is the event's revision and the claim's number in it: never its value.
     let claims: Vec<(&core_pack_api::rows::store::KindDecl, NewClaim)> = to_state
         .iter()

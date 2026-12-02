@@ -19,6 +19,12 @@ words (its summary, its description) wait in its kept calendar text and are writ
 `calendar.review.settle`, in the commit that accepts the claims. The review is Memory's hold at birth and one settle
 for a system: the pack keeps no review rows of its own.
 
+Two rules of who may close a fact, kept in the body: what a person stated as their own word is closed only by a
+person's act (a put by an agent or by the pack's own job leaves it standing, and Memory holds the new claim beside
+it); and `calendar.review.settle` answers only for claims an import stated, never for a claim that waits for
+another reason. Both are read off the claims' stored writer and source; neither has a test of its own through the
+base host yet (an agent's put is held for a person's confirm there).
+
 ## The gate (the brief `calendar.md`, section 6), sentence by sentence
 
 | # | Result | Test (in `tests/calendar/`) or the reason |
