@@ -3284,6 +3284,7 @@ dependencies = [
  "proofs-host",
  "proptest",
  "serde",
+ "unicode-normalization",
 ]
 
 [[package]]

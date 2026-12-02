@@ -10,9 +10,12 @@ mod body;
 mod declaration;
 pub mod forms;
 
+pub mod audit_rate;
 pub mod blind_pairs;
 pub mod campaign_dominance;
+pub mod campaign_taste;
 pub mod campaign_verdict;
+pub mod case_cut_audit;
 pub mod goal_vector;
 pub mod honesty_audit;
 pub mod judge_statistics;

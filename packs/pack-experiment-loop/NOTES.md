@@ -152,3 +152,15 @@ filler (`OpenArgs::target.filler`, `OpenArgs::axis_filler`). A target's admit re
 kinds `experiment.verdict` and `experiment.candidate` are told to a pack that hears them. The stand-in of the tests
 (`bench`, in `tests/experiment/set_up.rs`) fills both ports as a filler is told to; it is a fixture, not a provider:
 its `run` names no undo, which is why a new vault asks once for each run.
+
+## New limits of the ports run (`case_cut_audit`)
+
+- `COMPARISONS_MAX` = 1,000,000 pairs scored by one near-copy audit (members with text times compared cases with
+  text; a case without text counts for nothing, FIX 10144). The old code took any count. The number lets the 256
+  members of one authoring pass (the default of `experiment.cases.authoring_max_candidates`) meet about 3,900 cases
+  of other purposes, and holds one audit to a few seconds: a million pairs of about 300 shingles each took 4.3 s on
+  one core of the builders' machine. Above it the audit is refused (`CutAuditRefusal::TooManyComparisons`, naming
+  both counts and the ceiling) before any pair is scored; a larger cut is audited in parts.
+- `SHINGLE_SIZE_MAX` = 32 tokens. The old size was the constant 5; as a Setting it could grow until the shingling
+  is quadratic in a text's tokens (each window is joined once). A size of 0 or above 32 is refused
+  (`ShingleSizeOutOfRange`), as is a threshold above 1000 per mille, which could flag no pair (`ThresholdAboveWhole`).

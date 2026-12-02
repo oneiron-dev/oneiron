@@ -67,6 +67,10 @@ pub enum CampaignVerdictRefusal {
     NotFiniteNonNegative(&'static str),
     /// A stored field does not match what the two results derive.
     DerivedFieldMismatch(&'static str),
+    /// A taste's score is NaN, infinite or outside `[0, 1]` (`campaign_taste`).
+    TasteScoreOutsideUnit,
+    /// A taste names no external anchor digest (`campaign_taste`).
+    TasteWithoutAnchor,
 }
 
 fn finite_non_negative(value: f64, field: &'static str) -> Result<f64, CampaignVerdictRefusal> {
