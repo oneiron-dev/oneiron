@@ -232,6 +232,8 @@ mod tests {
     fn row(target: &str, locator: &str) -> Row {
         Row {
             quote: None,
+            item_id: None,
+            item_from: None,
             target: target.to_owned(),
             locator: locator.to_owned(),
             role: "button".to_owned(),

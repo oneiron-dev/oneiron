@@ -382,6 +382,26 @@ fn a_press_names_whom_it_reaches_before_the_ask_and_one_whose_destination_cannot
     assert_eq!(vault.presses_seen(), 0);
 }
 
+/// A row of an observation carries the identity of the item it shows: the id the page gives it and who it is from.
+/// It is what a caller reads back to prove that what it sent is there. Both are bounded, and masked by the rule of
+/// a field's value.
+#[test]
+fn an_observed_row_carries_the_items_id_and_its_sender_bounded_and_masked_as_text_is() {
+    let mut vault = Vault::installed();
+    let seat = vault.open_seat(None).seat;
+    let page = vault.observed(None, seat);
+    let message = row(&page, "Thanks for your order");
+    assert_eq!((message.item_id.as_deref(), message.item_from.as_deref()), (Some("msg-0001"), Some("Orders at the shop")));
+    assert_eq!((row(&page, "Help").item_id.clone(), row(&page, "Help").item_from.clone()), (None, None), "a row of no item carries none");
+    // A sender that reads as a card number is masked like a field's value.
+    vault.guest.lock().expect("the guest").rows[10]["item_from"] = CARD.into();
+    let page = vault.observed(None, seat);
+    assert_eq!((row(&page, "Thanks for your order").item_from.as_deref(), page.masked_here), (Some("[secret]"), 2));
+    // An attribute past its ceiling refuses the observation.
+    vault.guest.lock().expect("the guest").rows[10]["item_id"] = "m".repeat(pack_browser_automation::forms::ITEM_ATTRIBUTE_BYTES_CEILING + 1).into();
+    assert_eq!(refused(vault.observe(None, seat)).word, words::TOO_LARGE);
+}
+
 /// The first reading's HIGH lines on the seat's guard. A SEAT IS ITS RUN'S: a member at the same place with every
 /// power of the seat who is not of the run is answered, by every verb, exactly as for a seat that is not there, and
 /// changes nothing. While a person holds the guest, every other caller of the run is refused by every verb, the

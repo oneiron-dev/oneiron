@@ -8,7 +8,8 @@
 
 //!
 //! Changes against the old file: the forms derive no JSON schema; `href_recipient` is public and takes the href; a
-//! row carries the quote of a control that pays (`quote`, new with this pack: the old driver read no price).
+//! row carries the quote of a control that pays (`quote`) and the id and the sender of the item it shows (`item_id`,
+//! `item_from`): the three are new with this pack.
 
 use crate::secret_fields::RowSecret;
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,13 @@ pub struct Row {
     /// without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quote: Option<RowQuote>,
+    /// The id the page gives the item this row shows (a message's, a post's), as the driver read it from the
+    /// element; absent where the page gives none. New with this pack: a caller proves a send by reading it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    /// Who the item is from, as the page names them (a sender's name or address); absent where it names nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_from: Option<String>,
 }
 
 /// A price as a page shows it: the amount in the smallest unit of its currency, and the currency's code.

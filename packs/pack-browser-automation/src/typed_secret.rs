@@ -46,6 +46,8 @@ mod tests {
     fn field(role: &str, name: &str, secret: Option<SecretKind>) -> Row {
         Row {
             quote: None,
+            item_id: None,
+            item_from: None,
             target: "h1:1".to_owned(),
             locator: "e0".to_owned(),
             role: role.to_owned(),

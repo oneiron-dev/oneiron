@@ -11,7 +11,7 @@ use super::{BrowserBody, agent_has, done, seat_key, seat_row, step_state_key, st
 use crate::effect_class::ControlTextTooLong;
 use crate::forms::driver::{DriverAct, DriverFailure, EffectReceipt, Frozen, HOST, Observation, PATH_ACT, PATH_IMAGE, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER, PATH_SCREENSHOT, RecordedTrail, RenderedPage, Screenshot};
 use crate::forms::web::{RenderAnswer, RenderFailure, RenderRequest, Rendered};
-use crate::forms::{Act, ActArgs, FillArgs, ObserveArgs, Observed, ObservedRow, Picture, PictureArgs, Pictured, PressArgs, PressStep, Recorded, ScrollDirection, SeatHolder, SeatRef, SeatRow, StepStarted, StepStateRow};
+use crate::forms::{Act, ActArgs, FillArgs, ITEM_ATTRIBUTE_BYTES_CEILING, ObserveArgs, Observed, ObservedRow, Picture, PictureArgs, Pictured, PressArgs, PressStep, Recorded, ScrollDirection, SeatHolder, SeatRef, SeatRow, StepStarted, StepStateRow};
 use crate::outline::is_control;
 use crate::page_origin::{origin_of, parse_address};
 use crate::press::{Control, class_of_click, press_verb_of};
@@ -167,7 +167,20 @@ fn shown(row: Row, page: &PageKnown<'_>, mask: bool, masked_here: &mut u32) -> R
             *masked_here += 1;
         }
     }
-    Ok(ObservedRow { target: row.target, locator: row.locator, role: row.role, name: row.name, value, states: row.states, depth: row.depth, href: row.href, secret: secret.map(kind_word), press })
+    // The item's id and its sender: bounded, and masked by the rule of a field's value.
+    let mut attribute = |text: Option<&String>| -> Result<Option<String>, Refusal> {
+        let Some(text) = text else { return Ok(None) };
+        if text.len() > ITEM_ATTRIBUTE_BYTES_CEILING {
+            return Err(too_large("an item's id or sender"));
+        }
+        if mask && !masked(text) && typed_secret_kind(&row, text).map_err(|_| too_large("an item's id or sender"))?.is_some() {
+            *masked_here += 1;
+            return Ok(Some(SECRET_MARK.to_string()));
+        }
+        Ok(Some(text.clone()))
+    };
+    let (item_id, item_from) = (attribute(row.item_id.as_ref())?, attribute(row.item_from.as_ref())?);
+    Ok(ObservedRow { target: row.target, locator: row.locator, role: row.role, name: row.name, value, states: row.states, depth: row.depth, href: row.href, secret: secret.map(kind_word), press, item_id, item_from })
 }
 
 /// `browser.observe`: the page as rows. Nothing is written.

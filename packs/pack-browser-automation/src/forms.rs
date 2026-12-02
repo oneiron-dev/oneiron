@@ -113,7 +113,17 @@ pub struct ObservedRow {
     pub secret: Option<Name>,
     /// The verb a click of this row goes under: `None` is `browser.act`.
     pub press: Option<Name>,
+    /// The id the page gives the item this row shows (a message's, a post's); none where the page gives none. At
+    /// most `ITEM_ATTRIBUTE_BYTES_CEILING` bytes, and masked by the rule of a field's value. With `item_from` it
+    /// is what a caller reads back to prove that what it sent is there.
+    pub item_id: Option<String>,
+    /// Who the item is from, as the page names them; the same bounds and the same mask.
+    pub item_from: Option<String>,
 }
+
+/// The most bytes of an item's id and of its sender in an observed row. Set high: it keeps a row small; an
+/// attribute past it refuses the observation with `browser.too_large`.
+pub const ITEM_ATTRIBUTE_BYTES_CEILING: usize = 512;
 
 /// What `browser.observe` answers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

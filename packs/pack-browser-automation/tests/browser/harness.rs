@@ -101,6 +101,9 @@ impl Guest {
         // A link that sends a mail: whom it reaches is in its href.
         let mut mail = row("e10", "link", "Send email to the shop", None);
         mail["href"] = Value::from("mailto:orders@shop.example?subject=An%20order");
+        // A message the page shows: the id the page gives it, and who it is from.
+        let mut message = row("e11", "article", "Thanks for your order", None);
+        (message["item_id"], message["item_from"]) = (Value::from("msg-0001"), Value::from("Orders at the shop"));
         let rows = vec![
             row("e1", "link", "Help", None),
             row("e2", "textbox", "Email", Some("ann@example.com")),
@@ -112,6 +115,7 @@ impl Guest {
             pay,
             row("e9", "button", "Publish post", None),
             mail,
+            message,
         ];
         Arc::new(Mutex::new(Guest { url: format!("{SITE}/account"), title: "Account".into(), rows, seq: 0, receipts: Vec::new(), acts: Vec::new(), presses: Vec::new(), images: BTreeMap::new(), next_effect_fails: None, scope: "page:s1:t1:d1".into(), generation: 1, quote_at_dispatch: None, answered: BTreeMap::new(), receipts_unavailable: false, receipt_of_another_act: false, images_break: false, cookie_carried: 0 }))
     }

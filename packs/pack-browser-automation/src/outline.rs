@@ -421,6 +421,8 @@ impl<'a> Walk<'a> {
         };
         let row = Row {
             quote: None,
+            item_id: None,
+            item_from: None,
             target: String::new(),
             locator,
             role: node.role.to_owned(),
