@@ -176,8 +176,10 @@ fn look(provider: &Provider) -> TargetLook {
     TargetLook { voice: "narrator".into(), provider: Name::new(provider.name) }
 }
 
+/// The make's end, told: the core tells this wire's outcome entry how the make's request ended, and the entry tells
+/// the offerer by `agentvoice.cloner.told` under the make's act id; the look then settles the voice with no request.
 #[test]
-fn the_offering_packs_make_reaches_the_make_entry_with_one_request_and_the_look_settles_the_voice_still_making() {
+fn the_offering_packs_make_reaches_the_make_entry_with_one_request_and_its_told_end_settles_the_voice_with_no_look() {
     let service = elevenlabs();
     let (mut vault, login) = vault_reaching(&service, &[ELEVENLABS], &ELEVENLABS_PROVIDER);
     let made: TargetStateSeen = decode(&done(vault.owner_frame(verbs::TARGET_MAKE, make(&ELEVENLABS_PROVIDER, ELEVENLABS, login), home()), &verbs::TARGET_MAKE).0);
@@ -187,10 +189,52 @@ fn the_offering_packs_make_reaches_the_make_entry_with_one_request_and_the_look_
     // The login is named by its handle in the route; the broker placed its value, as ElevenLabs takes it.
     assert!(service.seen().iter().all(|seen| seen.header("xi-api-key") == Some("stand-in-token-0001")), "every request carries the kept login");
     let looked: TargetLooked = vault.owner(verbs::TARGET_LOOK, &look(&ELEVENLABS_PROVIDER), home());
-    assert_eq!(looked, TargetLooked::Stands { state: TargetState::Verified, crossed: Vec::new() }, "the look finds the voice by the make's act");
+    assert_eq!(looked, TargetLooked::Stands { state: TargetState::Verified, crossed: Vec::new() }, "the told end settles the voice");
     let pointer = pointers(&mut vault);
     assert_eq!(pointer.iter().map(|row| row.provider_voice_id.as_deref()).collect::<Vec<_>>(), vec![Some(VOICE_ID)]);
-    assert_eq!((seen(&service, "POST", "/v1/voices/add"), seen(&service, "GET", "/v1/voices")), (1, 1), "no second make; one look");
+    assert_eq!((seen(&service, "POST", "/v1/voices/add"), seen(&service, "GET", "/v1/voices")), (1, 0), "no second make; no look request");
+    assert!(sent_rows(&mut vault).is_empty(), "the row that kept the make's act id went with the told end");
+}
+
+/// The rows of this wire that keep an offerer's act id until the end of its request is told.
+fn sent_rows(vault: &mut Vault) -> Vec<(core_pack_api::rows::store::RowKey, core_pack_api::rows::store::Row)> {
+    vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_model_wire::kinds::CLONE_SENT).collect()
+}
+
+/// ElevenLabs on loopback refusing the FIRST make (400, as it answers a voice it will not make) and taking the next.
+fn elevenlabs_refusing_the_first_make() -> Service {
+    let tries: Arc<Mutex<u32>> = Arc::default();
+    Service::start(vec![ServiceRoute::new("POST", "/v1/voices/add", move |_: &Seen| {
+        let mut tries = tries.lock().unwrap();
+        *tries += 1;
+        match *tries {
+            1 => Answer::new(400, r#"{"detail":{"status":"voice_not_made","message":"the stand-in refuses the first make"}}"#),
+            _ => Answer::new(200, format!(r#"{{"voice_id":"{VOICE_ID}","requires_verification":false}}"#)),
+        }
+    })])
+}
+
+/// A make the provider refuses after the commit: this wire tells the offerer "not done" with its word, the pointer
+/// is cleared at the offerer's next act (a look, with no request), and the voice can be made again.
+#[test]
+fn a_make_the_provider_refuses_after_the_commit_is_told_not_done_and_the_voice_can_be_made_again() {
+    let service = elevenlabs_refusing_the_first_make();
+    let (mut vault, login) = vault_reaching(&service, &[ELEVENLABS], &ELEVENLABS_PROVIDER);
+    let made: TargetStateSeen = decode(&done(vault.owner_frame(verbs::TARGET_MAKE, make(&ELEVENLABS_PROVIDER, ELEVENLABS, login), home()), &verbs::TARGET_MAKE).0);
+    assert_eq!(made.state, TargetState::Making);
+    vault.ticks(6);
+    assert_eq!(seen(&service, "POST", "/v1/voices/add"), 1);
+    assert_eq!(pointers(&mut vault).len(), 1, "until the offerer's next act, the pointer stands");
+    vault.reopen();
+    let looked: TargetLooked = vault.owner(verbs::TARGET_LOOK, &look(&ELEVENLABS_PROVIDER), home());
+    assert_eq!(looked, TargetLooked::Failed, "the told end clears the pointer");
+    assert!(pointers(&mut vault).is_empty() && seen(&service, "GET", "/v1/voices") == 0, "cleared with no request");
+    vault.reopen();
+    let again: TargetStateSeen = decode(&done(vault.owner_frame(verbs::TARGET_MAKE, make(&ELEVENLABS_PROVIDER, ELEVENLABS, login), home()), &verbs::TARGET_MAKE).0);
+    assert_eq!(again.state, TargetState::Making, "the voice can be made again");
+    vault.ticks(6);
+    assert_eq!(seen(&service, "POST", "/v1/voices/add"), 2);
+    assert!(sent_rows(&mut vault).is_empty(), "every kept act id went with its told end");
 }
 
 /// Gate 8: the drop's DELETE leaves under the delete entry, of class destructive, once, and only after a yes:
@@ -232,10 +276,10 @@ fn a_deputys_drop_is_asked_as_a_delete_and_after_the_yes_deletes_the_voice_once_
     let verbs_seen: Vec<String> = ticked.iter().map(|receipt| receipt.verb.as_str().to_string()).collect();
     let of_delete: Vec<_> = ticked.iter().filter(|receipt| receipt.verb == delete_entry).collect();
     assert!(!of_delete.is_empty(), "a receipt after the yes names the delete entry: {verbs_seen:?}");
-    // Under the delete entry the core keeps only its own record of the request (`gate.*`, `run.*`): no row of a
-    // pack's table, the offerer's or this wire's, changes.
+    // Under the delete entry the core keeps its own record of the request (`gate.*`, `run.*`) and this wire keeps
+    // the drop's act id until the end is told (`clone_sent`, no content): no other row of a pack's table changes.
     let packs = [pack_agent_voices::PACK, Wire::SpeechHosted.pack()];
-    let of_packs: Vec<_> = of_delete.iter().flat_map(|receipt| &receipt.changed).filter(|key| packs.iter().any(|pack| key.table.is_under(pack))).collect();
+    let of_packs: Vec<_> = of_delete.iter().flat_map(|receipt| &receipt.changed).filter(|key| packs.iter().any(|pack| key.table.is_under(pack)) && key.table != pack_model_wire::kinds::CLONE_SENT).collect();
     assert!(of_packs.is_empty(), "the delete entry changed no row of a pack: {of_packs:?}");
     // The rows: the pointer is the one that went; every row stored before the drop but the pointer stands, unchanged.
     let after = vault.stored_rows();
@@ -245,6 +289,11 @@ fn a_deputys_drop_is_asked_as_a_delete_and_after_the_yes_deletes_the_voice_once_
         assert_eq!(after.iter().find(|(kept, _)| kept == key).map(|(_, kept)| kept), Some(row), "the row {key:?} stands unchanged");
     }
     assert!(before.iter().any(|(key, _)| key.table == kinds::DESIGNED_REF), "the designed clips were there before and stand");
+    // The delete's end, told by this wire's outcome entry: the drop now reads deleted.
+    vault.reopen();
+    let looked: TargetLooked = vault.owner(verbs::TARGET_LOOK, &look(&ELEVENLABS_PROVIDER), home());
+    assert_eq!(looked, TargetLooked::Dropped { dropped: TargetDropped { asked_provider: true, deleted: Some(true), word: String::new() } });
+    assert!(sent_rows(&mut vault).is_empty(), "the row that kept the drop's act id went with the told end");
 }
 
 /// Cartesia through the base host: every call names `cartesia-version` (old `design/cartesia.rs` lines 3-4); the

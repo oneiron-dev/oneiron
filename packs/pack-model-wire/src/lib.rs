@@ -167,6 +167,11 @@ impl Wire {
         self.name(last)
     }
 
+    /// The entry only the core calls with the end of the cloner entry `last` (`clone_make`, `clone_delete`).
+    pub fn clone_end_entry(self, last: &str) -> Name {
+        self.name(&format!("{last}_end"))
+    }
+
     /// True for the wire that also fills `agentvoice.cloner`.
     pub fn fills_cloner(self) -> bool {
         self == Wire::SpeechHosted
@@ -187,6 +192,11 @@ pub mod ports {
     pub const CLONE_MAKE: Name = Name::new("agentvoice.cloner.make");
     pub const CLONE_LOOK: Name = Name::new("agentvoice.cloner.look");
     pub const CLONE_DELETE: Name = Name::new("agentvoice.cloner.delete");
+    /// The fourth operation, filled by the offerer itself: this wire calls it from its make's and its delete's
+    /// outcome entries with the end the core told.
+    pub const CLONE_TOLD: Name = Name::new("agentvoice.cloner.told");
+    /// The pack that fills `agentvoice.cloner.told`.
+    pub const CLONE_TOLD_FILLER: Name = Name::new("agentvoice");
 
     /// The last segment of each operation of a wire's own outside port (`<pack>.provider.<last>`).
     pub const OP_READ: &str = "read";
@@ -202,6 +212,11 @@ pub mod kinds {
     pub const TABLE_RESPONSES_CHAIN: Name = Name::new("wire_responses.chain");
     /// The effect of a write of the chain row.
     pub const RESPONSES_CHAIN_ROWS: Name = Name::new("wire_responses.chain_rows");
+    /// The offerer's act id of a cloner's make or delete journalled to leave at the commit, keyed by the request key
+    /// the core tells its end under; the outcome entry reads it, tells the offerer, and deletes it. No content.
+    pub const CLONE_SENT: Name = Name::new("wire_speech_hosted.clone_sent");
+    /// The effect of a write of that table.
+    pub const CLONE_SENT_ROWS: Name = Name::new("wire_speech_hosted.clone_sent_rows");
 }
 
 /// The Setting keys, each with today's value as its default (`declaration.rs`). All NORMAL (ruling (a)).

@@ -377,6 +377,13 @@ pub struct CloneDeleted {
     pub deleted: bool,
 }
 
+/// A row of `wire_speech_hosted.clone_sent`: the offerer's act id of a make or a delete journalled to leave at the
+/// commit, until the core tells its end. No content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneSent {
+    pub act: Id,
+}
+
 /// Which request of this filler a told end is of (`agentvoice.cloner.told`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToldOf {

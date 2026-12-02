@@ -4,11 +4,11 @@ use crate::forms::names as form;
 use crate::requests::{has_class, requests};
 use crate::{Wire, keys, kinds, ports, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::secret::RequestClass;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape, Travel};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
 
@@ -58,6 +58,11 @@ pub fn declaration(wire: Wire) -> Declaration {
     if wire.fills_cloner() {
         d.verbs.extend(cloner_entries(wire));
         d.ports_filled.push(ports::CLONER);
+        // CHOICE[WIRE-I2]: the offerer's act id waits in a plain row of this wire until the core tells the end of
+        // the request it was sent with; it stays on the machine whose Gate journalled that request.
+        let reason = "the end of a request is told on the machine that journalled it".to_string();
+        d.kinds.push(KindDecl { travel: Travel::StaysOnOneMachine { reason }, ..KindDecl::new(kinds::CLONE_SENT, kinds::CLONE_SENT, Shape::Table) });
+        effects.push(kinds::CLONE_SENT_ROWS);
     }
     if wire == Wire::Responses {
         // CHOICE[WIRE-I1]: the chain is one plain row keyed by run and provider; it holds no content and stays on
@@ -107,7 +112,7 @@ fn provider_port(wire: Wire) -> PortDecl {
 /// is an outbound send that spends (undo one-way), the look a read that changes nothing at the provider, the delete
 /// a delete of items (undo one-way: the provider's copy is gone), the class of `agentvoice.target.drop`.
 fn cloner_entries(wire: Wire) -> Vec<VerbDecl> {
-    let effect = [wire.request_effect()];
+    let effect = [wire.request_effect(), kinds::CLONE_SENT_ROWS];
     let make = VerbDecl::write(wire.name("clone_make"), form::CLONE_MAKE, form::CLONE_MADE, OUTBOUND_SEND, Undo::OneWay, &effect)
         .calling(wire.provider_port(), operation(wire, ports::OP_SEND))
         .filling(ports::CLONER, ports::CLONE_MAKE);
@@ -118,7 +123,17 @@ fn cloner_entries(wire: Wire) -> Vec<VerbDecl> {
         .calling(wire.provider_port(), operation(wire, ports::OP_DELETE))
         .filling(ports::CLONER, ports::CLONE_DELETE);
     delete.losses = vec![Loss::DataWithNoCopy];
-    vec![make, look, delete]
+    // The make's and the delete's request leaves after the commit: the core tells its end at an entry only it calls
+    // (no guarded effect, never held), which tells the offerer by `agentvoice.cloner.told` (NAMES[agent-voices]).
+    let mut make = make;
+    let ends = ["clone_make", "clone_delete"].map(|last| {
+        let end = VerbDecl::write(wire.clone_end_entry(last), wire.name("form.outcome_told"), form::NOTHING, STANDING_GRANT_WORK, Undo::OneWay, &[kinds::CLONE_SENT_ROWS]);
+        VerbDecl { callers: Callers::CoreOnly, ..end }.calling(ports::CLONER, ports::CLONE_TOLD)
+    });
+    make.on_outcome = Some(wire.clone_end_entry("clone_make"));
+    delete.on_outcome = Some(wire.clone_end_entry("clone_delete"));
+    let [make_end, delete_end] = ends;
+    vec![make, look, delete, make_end, delete_end]
 }
 
 /// Today's values of the numbers the old code held as constants; the file each comes from is in `NOTES.md`.
