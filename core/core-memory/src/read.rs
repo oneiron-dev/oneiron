@@ -251,6 +251,13 @@ fn document_where(view: &dyn View, entity: EntityId, given: Option<Row>, admitte
     Some(text)
 }
 
+/// [`read_document`] with the archive mark ignored, as [`read_row_ignoring_archive`] is to [`read_row`]: the
+/// document of an ARCHIVED entity the reader would be given but for its archive. It can NOT reach more than those
+/// two reads: one edit not shown withholds the document whole.
+pub fn read_document_ignoring_archive(view: &dyn View, scope: &ScopeValue, entity: EntityId) -> Option<String> {
+    document_where(view, entity, read_row_ignoring_archive(view, scope, &crate::entity_key(entity)), &|edit, level, lineage| admits(scope, edit, level, lineage))
+}
+
 /// [`read_document`] for ONE reader's own value, as [`read_row_by_one_reader`] is to [`read_row`]: the document of
 /// an entity that reader is given, a sealed entity of their own writing included, where every edit admits them.
 /// It can NOT reach more than that read: an edit of a sealed entity that ANOTHER person wrote withholds the
