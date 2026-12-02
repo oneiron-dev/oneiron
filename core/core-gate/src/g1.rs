@@ -757,9 +757,9 @@ impl crate::effect::OutsidePort for Wire {
             let wire = crate::effect::WireRequest::read(request).expect("the port is handed a wire request");
             let placed = wire.header.map(|(_, value)| value).unwrap_or_default();
             let body = [&b"you sent "[..], &placed, b" to ", wire.path.as_bytes()].concat();
-            return crate::effect::SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body }.encode() };
+            return crate::effect::SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body, ..Default::default() }.encode() };
         }
-        crate::effect::SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: b"taken".to_vec() }.encode() }
+        crate::effect::SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: b"taken".to_vec(), ..Default::default() }.encode() }
     }
     fn look_up(&self, _act: Id, _request: &[u8]) -> crate::effect::LookUp {
         crate::effect::LookUp::CannotTell

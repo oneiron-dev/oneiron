@@ -74,3 +74,11 @@ fn a_delete_or_an_erase_asked_for_a_row_of_another_notion_is_refused_and_the_row
         assert!(after.contains(key), "the row in {} stands", key.table);
     }
 }
+
+/// The fence of both tests above asks which tables are another notion's (`core_rows::store::core_only_table`), by
+/// the notions' names. The list stands a second time in the Pack notion until that constant is a re-export of the
+/// one below Memory: the two are the same names in the same order. When it is a re-export, this test goes.
+#[test]
+fn the_notions_names_are_one_list() {
+    assert_eq!(core_pack_api::rows::store::CORE_PREFIXES, core_pack::CORE_PREFIXES);
+}

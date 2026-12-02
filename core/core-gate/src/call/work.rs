@@ -28,7 +28,7 @@ pub(super) fn batch_of(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judge
         return Err(Refusal::new(words::ENQUEUE_REFUSED, format!("the read {} answered with work to enqueue; a read enqueues nothing", judged.verb.name)));
     }
     for piece in enqueued {
-        out = out.and(enqueue_one(gate, read, &here, &judged.owner, piece, judged.input.place, StartedUnder { act: f.call.0, grant: under.first().copied() })?);
+        out = out.and(enqueue_one(gate, read, &here, &judged.owner, piece, judged.input.place, StartedUnder { act: f.call.0, grant: under.first().copied() }, Some(core_run::Asker::Person(f.actor.holder().id)))?);
     }
     let Origin::Work { work, .. } = &f.origin else { return Ok(out) };
     let work = WorkId(*work);
@@ -45,7 +45,7 @@ pub(super) fn batch_of(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judge
 }
 
 /// Run's batch for one piece of work of a kind that `pack` itself declared, made at `place`.
-fn enqueue_one(gate: &Gate, read: &ReadState, here: &core_run::Here, pack: &Name, piece: &EnqueueWork, place: core_rows::scope::Place, started_under: StartedUnder) -> Result<Batch, Refusal> {
+fn enqueue_one(gate: &Gate, read: &ReadState, here: &core_run::Here, pack: &Name, piece: &EnqueueWork, place: core_rows::scope::Place, started_under: StartedUnder, asker: Option<core_run::Asker>) -> Result<Batch, Refusal> {
     let Some((_, decl)) = read.tables.work.get(&piece.kind).filter(|(owner, _)| owner == pack) else {
         return Err(Refusal::new(words::ENQUEUE_REFUSED, format!("the pack {pack} declares no kind of work {}: a body enqueues only a kind its own pack declared", piece.kind)));
     };
@@ -58,6 +58,7 @@ fn enqueue_one(gate: &Gate, read: &ReadState, here: &core_run::Here, pack: &Name
         bytes: &piece.bytes,
         place,
         started_under,
+        asker,
     };
     core_run::enqueue_pack_work(&read.snapshot, here, new, crate::tick::lease_ms(gate)?)
 }
@@ -71,7 +72,9 @@ pub(super) fn batch_of_hooks(gate: &Gate, read: &ReadState, f: &Flight, judged: 
     let mut out = Batch::new();
     for work in owed {
         let made = if judged.verb.is_write() {
-            enqueue_one(gate, read, &here, &work.pack, &work.piece, judged.input.place, StartedUnder { act: f.call.0, grant: None })
+            // No Grant is recorded as the start's: the act that started it ran under its CALLER's Grant, which is
+            // not the hook's pack's, and each try of the work is judged anew under the pack's own Grant at the tick.
+            enqueue_one(gate, read, &here, &work.pack, &work.piece, judged.input.place, StartedUnder { act: f.call.0, grant: None }, None)
         } else {
             Err(Refusal::new(words::ENQUEUE_REFUSED, format!("a hook after the read {} enqueues nothing", judged.verb.name)))
         };
