@@ -173,6 +173,20 @@ fn a_contact_not_shown_and_an_agent_as_contact_are_refused_with_one_word() {
     assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "no relation with someone who cannot be a contact");
 }
 
+/// MED relation.rs:37, its twin: a person the Owner puts out of the vault keeps a `people.person` row (standing
+/// out) that he is still shown; naming that person is refused with the same word, and no relation is written.
+#[test]
+fn a_person_put_out_of_the_vault_is_refused_as_a_contact_with_the_same_word() {
+    use core_gate::core_body::part_b::people as people_verbs;
+    let mut vault = vault();
+    let contact = vault.let_in("contact-b", Some(home())).person;
+    let put_out = vault.owner_answer(people_verbs::PUT_OUT, &people_verbs::PutOutArgs { person: contact, how: core_people::acts::PutOutHow::Remove }, core_vault::log::log_place());
+    vault.done_or_confirmed(put_out, &people_verbs::PUT_OUT);
+    let refusal = refused(vault.owner_answer(verbs::NAME, &NameArgs { contact: contact.0, reach: None }, home()));
+    assert_eq!(refusal.word.as_str(), "trust.no_such_contact");
+    assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "no relation with a person who is out");
+}
+
 /// Sentence 4, the relation's part: closed, reopened and ticked, the list gives the one relation at its version.
 #[test]
 fn close_reopen_and_tick_list_the_same_relation_once_at_its_version() {

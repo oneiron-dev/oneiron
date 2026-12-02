@@ -1,9 +1,9 @@
 # pack-trusted-contact (`trust`): notes after the second mend run
 
 Three numbers, on the builders' machine: 633 lines of Rust, tests apart (1,055 before this run; about 40 copy other
-packs' published forms field by field; 363 lines of tests, 677 before), against 2,258 old lines of the row; `cargo
+packs' published forms field by field; 377 lines of tests, 677 before), against 2,258 old lines of the row; `cargo
 check -p pack-trusted-contact` after a one-line edit 0.16 s, 0.16 s; its tests: build 0.2 s, run 0.4 s by `test_change.py`
-(18 tests: 5 unit, 13 through the base host, one binary).
+(19 tests: 5 unit, 14 through the base host, one binary).
 
 THE PACK IS CLOSED WHERE A CHECK CANNOT BE MADE, AND THE CLOSED PART IS NOT IN THE TREE. Nothing about a person
 leaves, and no code that would send stands in the crate: the entry that hears a route to help stages nothing and
@@ -19,7 +19,7 @@ PASSED is written only for a test through the base host and the real Gate that a
 
 | # | result | through the base host | why not |
 |---|---|---|---|
-| 1 | PART: NOT PASSED with G16 and the missing read of `channels` (below) | `installed_beside_egress_policy_a_naming_is_listed_named_at_version_one` (shipped defaults); `the_contact_accepts_the_shown_version_a_new_naming_voids_it_and_the_contact_ends_it` (Named to Live, version 2 Named, version 1 and "not adult" refused, Ended by the contact; parties at the vault's level, under the Owner's row "reversible work never asks", the power to accept given by `grant.give`); `a_person_who_is_not_the_owner_names_lists_and_ends_their_own_relation` (shipped defaults); `a_reach_is_refused_unchecked_and_no_stored_row_holds_a_text_handed_in_as_one`; `a_contact_not_shown_and_an_agent_as_contact_are_refused_with_one_word`; `today_a_contact_at_another_place_is_not_given_the_relation_and_cannot_accept_it` (TRUST-N1, today's answer) | the contact accepts under a Grant, not through a link bound to the one row (G16); "with a reach": no published read of `channels` answers which contact a thread is bound to, so a reach is refused |
+| 1 | PART: NOT PASSED with G16 and the missing read of `channels` (below) | `installed_beside_egress_policy_a_naming_is_listed_named_at_version_one` (shipped defaults); `the_contact_accepts_the_shown_version_a_new_naming_voids_it_and_the_contact_ends_it` (Named to Live, version 2 Named, version 1 and "not adult" refused, Ended by the contact; parties at the vault's level, under the Owner's row "reversible work never asks", the power to accept given by `grant.give`); `a_person_who_is_not_the_owner_names_lists_and_ends_their_own_relation` (shipped defaults); `a_reach_is_refused_unchecked_and_no_stored_row_holds_a_text_handed_in_as_one`; `a_contact_not_shown_and_an_agent_as_contact_are_refused_with_one_word`; `a_person_put_out_of_the_vault_is_refused_as_a_contact_with_the_same_word`; `today_a_contact_at_another_place_is_not_given_the_relation_and_cannot_accept_it` (TRUST-N1, today's answer) | the contact accepts under a Grant, not through a link bound to the one row (G16); "with a reach": no published read of `channels` answers which contact a thread is bound to, so a reach is refused |
 | 2 | NOT PASSED (C-2, G116, G10, TRUST-N2) | none | the send is closed and not in the tree; `egress.help` is read by the readers of its sources and such a row is not told to a hearer (C-2); a nested `egress.help.read` answers a second pack no row (EGRESS-CR-4) |
 | 3 | NOT PASSED (C-2, G146, G29, G10, TRUST-N3, TRUST-N4, EGRESS-CR-4) | none | as 2; and "What the open send must do" |
 | 4 | NOT PASSED (C-2) for the notice | `close_reopen_and_tick_list_the_same_relation_once_at_its_version` (the relation alone) | no notice is staged |
