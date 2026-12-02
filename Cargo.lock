@@ -2376,10 +2376,14 @@ name = "pack-calendar"
 version = "0.0.1"
 dependencies = [
  "chrono",
+ "core-pack",
  "core-pack-api",
  "icalendar",
  "jiff-tzdb",
+ "pack-mail",
  "postcard",
+ "proofs-host",
+ "proptest",
  "rrule",
  "serde",
  "tz-rs",

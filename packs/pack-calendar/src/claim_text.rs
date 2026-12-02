@@ -1,0 +1,197 @@
+//! The text of each claim of an event: a claim's value is one string, and this is how each predicate writes and
+//! reads it. Another pack that reads a claim of `calendar.*` reads these forms. Time is kept as it was said: the
+//! wall time, the zone and the rule stand word for word (the design's CAL-I7).
+//!
+//! Old code: `crates/oneiron/src/calendar/claims/codec.rs` (the msgpack maps of each predicate). The fields and
+//! their checks are kept (`claim_checks`); the carrier is a line of text instead of a map.
+
+use crate::claim_values::{
+    CalendarAttendeeValue, CalendarBusyTransparency, CalendarOrigin, CalendarSeriesExceptionValue, CalendarSeriesMasterValue, CalendarStatus, CalendarStatusBasis, CalendarStatusValue, CalendarSuccessorValue, CalendarTimeKind,
+    CalendarTimeKindValue, CalendarWallTimeValue,
+};
+use crate::event_facts::CalendarClaimValue;
+use crate::kinds;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::memory::EntityId;
+
+/// How one system knows an event. Whether it is admitted or waits is the claim's own approval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassportValue {
+    pub system: String,
+    pub uid: String,
+    pub revision: u32,
+    pub content_hash: [u8; 32],
+    /// True: this vault sent the revision.
+    pub outbound: bool,
+    pub seen_at: u64,
+    pub present: bool,
+}
+
+/// One fact of an event, as its claim carries it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fact {
+    Origin(CalendarOrigin),
+    TimeKind(CalendarTimeKindValue),
+    WallTime(CalendarWallTimeValue, Option<CalendarWallTimeValue>),
+    Tz(String),
+    Rrule(String),
+    SeriesMaster(CalendarSeriesMasterValue),
+    SeriesException(CalendarSeriesExceptionValue),
+    Successor(CalendarSuccessorValue),
+    Attendee(CalendarAttendeeValue),
+    MeetingLink(String),
+    Status(CalendarStatusValue),
+    Passport(PassportValue),
+}
+
+fn wall(w: &CalendarWallTimeValue) -> String {
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", w.y, w.mo, w.d, w.h, w.mi, w.s)
+}
+
+fn read_wall(text: &str) -> Option<CalendarWallTimeValue> {
+    let (date, time) = text.split_once('T')?;
+    // The year may be negative: split the date from its end.
+    let mut date = date.rsplitn(3, '-');
+    let (d, mo, y) = (date.next()?.parse().ok()?, date.next()?.parse().ok()?, date.next()?.parse().ok()?);
+    let mut time = time.splitn(3, ':');
+    let (h, mi, s) = (time.next()?.parse().ok()?, time.next()?.parse().ok()?, time.next()?.parse().ok()?);
+    Some(CalendarWallTimeValue { y, mo, d, h, mi, s })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 || !text.is_ascii() {
+        return None;
+    }
+    (0..text.len() / 2).map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).ok()).collect()
+}
+
+fn read_id(text: &str) -> Option<EntityId> {
+    Id::from_stored(&unhex(text)?).map(EntityId)
+}
+
+impl Fact {
+    /// The kind of the claim, which is its predicate.
+    pub fn predicate(&self) -> Name {
+        match self {
+            Fact::Origin(_) => kinds::ORIGIN,
+            Fact::TimeKind(_) => kinds::TIME_KIND,
+            Fact::WallTime(..) => kinds::WALL_TIME,
+            Fact::Tz(_) => kinds::TZ,
+            Fact::Rrule(_) => kinds::RRULE,
+            Fact::SeriesMaster(_) => kinds::SERIES_MASTER,
+            Fact::SeriesException(_) => kinds::SERIES_EXCEPTION,
+            Fact::Successor(_) => kinds::SUCCESSOR,
+            Fact::Attendee(_) => kinds::ATTENDEE,
+            Fact::MeetingLink(_) => kinds::MEETING_LINK,
+            Fact::Status(_) => kinds::STATUS,
+            Fact::Passport(_) => kinds::PASSPORT,
+        }
+    }
+
+    /// The claim's value.
+    pub fn text(&self) -> String {
+        match self {
+            Fact::Origin(origin) => origin.as_str().to_owned(),
+            Fact::TimeKind(value) => format!("{};{}", value.kind.as_str(), value.busy_transparency.as_str()),
+            Fact::WallTime(start, None) => wall(start),
+            Fact::WallTime(start, Some(end)) => format!("{}/{}", wall(start), wall(end)),
+            Fact::Tz(zone) => zone.clone(),
+            Fact::Rrule(rule) => rule.clone(),
+            Fact::SeriesMaster(value) => format!("{};{};{}", value.dtstart_utc, value.tz, value.rrule),
+            Fact::SeriesException(value) => format!("{};{};{}", hex(&value.master_ref.0.to_stored()), value.original_start_utc, value.uid),
+            Fact::Successor(value) => hex(&value.predecessor_ref.0.to_stored()),
+            Fact::Attendee(value) => format!("{};{};{}", value.role, value.partstat, value.who),
+            Fact::MeetingLink(link) => link.clone(),
+            Fact::Status(value) => format!("{};{};{}", value.status.as_str(), value.basis.as_str(), value.recorded_at),
+            Fact::Passport(value) => format!(
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                value.system,
+                value.uid,
+                value.revision,
+                hex(&value.content_hash),
+                if value.outbound { "out" } else { "in" },
+                value.seen_at,
+                if value.present { "present" } else { "absent" }
+            ),
+        }
+    }
+
+    /// Reads the value of a claim of `predicate`; `None` for a predicate that is not an event's or a text that
+    /// is not its form (a reader then treats the fact as unreadable, never as absent).
+    pub fn read(predicate: &Name, text: &str) -> Option<Fact> {
+        let three = || {
+            let mut parts = text.splitn(3, ';');
+            Some((parts.next()?, parts.next()?, parts.next()?))
+        };
+        Some(if predicate == &kinds::ORIGIN {
+            Fact::Origin(CalendarOrigin::parse(text)?)
+        } else if predicate == &kinds::TIME_KIND {
+            let (kind, transparency) = text.split_once(';')?;
+            Fact::TimeKind(CalendarTimeKindValue { kind: CalendarTimeKind::parse(kind)?, busy_transparency: CalendarBusyTransparency::parse(transparency)? })
+        } else if predicate == &kinds::WALL_TIME {
+            match text.split_once('/') {
+                Some((start, end)) => Fact::WallTime(read_wall(start)?, Some(read_wall(end)?)),
+                None => Fact::WallTime(read_wall(text)?, None),
+            }
+        } else if predicate == &kinds::TZ {
+            Fact::Tz(text.to_owned())
+        } else if predicate == &kinds::RRULE {
+            Fact::Rrule(text.to_owned())
+        } else if predicate == &kinds::SERIES_MASTER {
+            let (dtstart, tz, rrule) = three()?;
+            Fact::SeriesMaster(CalendarSeriesMasterValue { rrule: rrule.to_owned(), dtstart_utc: dtstart.parse().ok()?, tz: tz.to_owned() })
+        } else if predicate == &kinds::SERIES_EXCEPTION {
+            let (master, original, uid) = three()?;
+            Fact::SeriesException(CalendarSeriesExceptionValue { master_ref: read_id(master)?, uid: uid.to_owned(), original_start_utc: original.parse().ok()? })
+        } else if predicate == &kinds::SUCCESSOR {
+            Fact::Successor(CalendarSuccessorValue { predecessor_ref: read_id(text)? })
+        } else if predicate == &kinds::ATTENDEE {
+            let (role, partstat, who) = three()?;
+            Fact::Attendee(CalendarAttendeeValue { who: who.to_owned(), role: role.to_owned(), partstat: partstat.to_owned() })
+        } else if predicate == &kinds::MEETING_LINK {
+            Fact::MeetingLink(text.to_owned())
+        } else if predicate == &kinds::STATUS {
+            let (status, basis, recorded_at) = three()?;
+            Fact::Status(CalendarStatusValue { status: CalendarStatus::parse(status)?, basis: CalendarStatusBasis::parse(basis)?, recorded_at: recorded_at.parse().ok()? })
+        } else if predicate == &kinds::PASSPORT {
+            let lines: Vec<&str> = text.split('\n').collect();
+            let [system, uid, revision, hash, direction, seen_at, present] = lines.as_slice() else { return None };
+            let outbound = match *direction {
+                "out" => true,
+                "in" => false,
+                _ => return None,
+            };
+            let present = match *present {
+                "present" => true,
+                "absent" => false,
+                _ => return None,
+            };
+            Fact::Passport(PassportValue { system: (*system).to_owned(), uid: (*uid).to_owned(), revision: revision.parse().ok()?, content_hash: unhex(hash)?.try_into().ok()?, outbound, seen_at: seen_at.parse().ok()?, present })
+        } else {
+            return None;
+        })
+    }
+
+    /// The fact as the reduction of an event's claims reads it (`event_facts`).
+    pub fn projected(&self) -> CalendarClaimValue {
+        match self.clone() {
+            Fact::Origin(origin) => CalendarClaimValue::Origin(origin),
+            Fact::TimeKind(value) => CalendarClaimValue::TimeKind(value),
+            Fact::WallTime(start, end) => CalendarClaimValue::WallTime(start, end),
+            Fact::Tz(zone) => CalendarClaimValue::Tz(zone),
+            Fact::Rrule(rule) => CalendarClaimValue::Rrule(rule),
+            Fact::SeriesMaster(value) => CalendarClaimValue::SeriesMaster(value),
+            Fact::SeriesException(value) => CalendarClaimValue::SeriesException(value),
+            Fact::Successor(_) => CalendarClaimValue::Other,
+            Fact::Attendee(value) => CalendarClaimValue::Attendee(value),
+            Fact::MeetingLink(link) => CalendarClaimValue::MeetingLink(link),
+            Fact::Status(value) => CalendarClaimValue::Status(value.status),
+            Fact::Passport(value) => CalendarClaimValue::Passport { system: value.system, uid: value.uid, live: value.present },
+        }
+    }
+}

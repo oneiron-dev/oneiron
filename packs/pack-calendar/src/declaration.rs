@@ -1,0 +1,122 @@
+//! The declaration of the calendar pack: everything the core carries it by. Data only.
+
+use crate::forms::names as form;
+use crate::{PACK, effects, keys, kinds, ports, purposes, verbs, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::schedule::{JobDecl, When};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY};
+use core_pack_api::rows::store::{DocumentForm, KindDecl, Shape};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The text for models that says what the pack is for.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// Today's values of the numbers the old code held as constants.
+pub mod defaults {
+    /// Old `crates/oneiron/src/calendar/setting_keys.rs`: a pull every ten to fifteen minutes.
+    pub const PULL_EVERY_SECS_MIN: i64 = 600;
+    pub const PULL_EVERY_SECS_MAX: i64 = 900;
+    /// Old `crates/oneiron/src/calendar/query/requests.rs`: the rows of one page.
+    pub const SEARCH_PAGE_SIZE: i64 = 200;
+}
+
+/// The pack's declaration.
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.kinds = declared_kinds();
+    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }];
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    // One pull for each attached account, armed by the attach and armed again by each pull (need G81).
+    d.jobs = vec![JobDecl::new(verbs::PULL, When::PerArming).at_its_subject().under_power(verbs::PULL)];
+    d.ports_offered = vec![wire_port()];
+    d.words = Words {
+        purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
+        receipt_words: Vec::new(),
+        error_words: words::ERROR_WORDS.to_vec(),
+        role_presets: role_presets(),
+    };
+    // The work no person starts: the pull of an attached account. Nothing that sends.
+    d.grant_asked = GrantAsked { powers: [verbs::PULL, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d
+}
+
+/// The kinds. An event is an Entity with a document; each fact of it is a Claim whose kind is its predicate. The
+/// event's erase takes its claims, its kept calendar text, its invitation rows, its lineage and its archive mark.
+fn declared_kinds() -> Vec<KindDecl> {
+    let mut event = KindDecl::new(kinds::EVENT, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
+    event.indexed.words = true;
+    event.erased_with = kinds::CLAIMS.iter().cloned().chain([kinds::SOURCE_TEXT, kinds::INVITE, KIND_LINEAGE, KIND_ARCHIVE_MARK]).collect();
+    let claim = |name: &Name| KindDecl::new(name.clone(), TABLE_CLAIM, Shape::Claim);
+    let table = |name: Name| KindDecl::new(name.clone(), name, Shape::Table);
+    std::iter::once(event).chain(kinds::CLAIMS.iter().map(claim)).chain([table(kinds::SOURCE_TEXT), table(kinds::INVITE), table(kinds::ACCOUNT)]).collect()
+}
+
+/// The port a connector pack fills. Every member answers inside the vault, while the caller's body runs; the
+/// connector's own entry is what leaves (its declared requests, its login). `list`, `fetch`, `discover` and
+/// `look_up` read; `put` and `remove` change the service.
+fn wire_port() -> PortDecl {
+    let member = |name: Name, request: Name, answer: Name| PortOperation::new(name, Reach::Inside, request, answer);
+    PortDecl::new(ports::WIRE, form::WIRE_LIST, form::WIRE_LISTING)
+        .with(member(ports::DISCOVER, form::WIRE_DISCOVER, form::WIRE_CALENDARS))
+        .with(member(ports::LIST, form::WIRE_LIST, form::WIRE_LISTING))
+        .with(member(ports::FETCH, form::WIRE_FETCH, form::WIRE_FETCHED))
+        .with(member(ports::PUT, form::WIRE_PUT, form::WIRE_PUT_ANSWER))
+        .with(member(ports::REMOVE, form::WIRE_REMOVE, form::WIRE_REMOVED))
+        .with(member(ports::LOOK_UP, form::WIRE_LOOK_UP, form::WIRE_LOOKED_UP))
+}
+
+/// The verbs. Every one acts at the call's place.
+fn declared_verbs() -> Vec<VerbDecl> {
+    let write = |name: Name, input: Name, output: Name, undo: Undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &[effects::ROWS]);
+    // An invitation that left cannot be taken back: a later cancel is a new send.
+    let mut invite = VerbDecl::write(verbs::INVITE_SEND, form::INVITE_ARGS, form::INVITE_OUTPUT, OUTBOUND_SEND, Undo::OneWay, &[effects::ROWS]);
+    invite.reads_recipients = true;
+    vec![
+        VerbDecl::read(verbs::READ, form::EVENT_REF, form::EVENT_SEEN),
+        VerbDecl::read(verbs::OCCURRENCES, form::OCCURRENCES_QUERY, form::OCCURRENCES),
+        VerbDecl::read(verbs::BUSY, form::BUSY_QUERY, form::BUSY),
+        // A put of the revision before writes the event back: the verb is its own undo.
+        write(verbs::EVENT_PUT, form::EVENT_PUT, form::EVENT_PUT_OUTPUT, Undo::ByVerb { verb: verbs::EVENT_PUT }),
+        // A cancel is a status claim and the row stays: a put writes the event confirmed again.
+        write(verbs::EVENT_CANCEL, form::EVENT_REF, form::EVENT_PUT_OUTPUT, Undo::ByVerb { verb: verbs::EVENT_PUT }),
+        // No verb takes an import back yet: the undo is not stated.
+        write(verbs::IMPORT, form::IMPORT_ARGS, form::IMPORT_OUTPUT, Undo::Unstated),
+        write(verbs::REVIEW_SETTLE, form::SETTLE_ARGS, form::SETTLE_OUTPUT, Undo::OneWay),
+        write(verbs::ACCOUNT_ATTACH, form::ACCOUNT_ARGS, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_DETACH }),
+        write(verbs::ACCOUNT_DETACH, form::ACCOUNT_REF, form::ACCOUNT_SEEN, Undo::Unstated),
+        write(verbs::PULL, form::ACCOUNT_REF, form::PULL_OUTPUT, Undo::Unstated).calling(ports::WIRE, ports::LIST).calling(ports::WIRE, ports::FETCH),
+        invite,
+    ]
+}
+
+/// The Setting keys, each with its default and its mark.
+fn declared_keys() -> Vec<KeyDecl> {
+    use defaults::*;
+    let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
+    vec![
+        int(keys::PULL_EVERY_SECS_MIN, PULL_EVERY_SECS_MIN),
+        int(keys::PULL_EVERY_SECS_MAX, PULL_EVERY_SECS_MAX),
+        // Outside text steering an agent: off, a new source's events land admitted with their descriptions.
+        KeyDecl::new(keys::FIRST_IMPORT_REVIEW, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
+        KeyDecl::new(keys::SEARCH_PAGE_SIZE, Value::Int(SEARCH_PAGE_SIZE), Value::Int(1), CompareRule::SmallerIsStricter),
+        // The owner's rule: no calendar file goes to someone who did not agree. A default with its key, NORMAL.
+        KeyDecl::new(keys::INVITE_REQUIRES_AGREEMENT, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter),
+    ]
+}
+
+/// Who may do what by default: a member reads, puts, cancels and imports; an admin also holds the accounts and
+/// the review. The invitation is given by a Grant.
+fn role_presets() -> Vec<RolePreset> {
+    use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
+    use verbs::*;
+    let member = vec![READ, OCCURRENCES, BUSY, EVENT_PUT, EVENT_CANCEL, IMPORT];
+    let admin: Vec<Name> = member.iter().cloned().chain([REVIEW_SETTLE, ACCOUNT_ATTACH, ACCOUNT_DETACH]).collect();
+    vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }]
+}

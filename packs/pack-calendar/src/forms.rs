@@ -1,0 +1,531 @@
+//! Every form of the pack: the inputs and outputs of its verbs, the requests and answers of the port
+//! `calendar.wire`, and the rows of its own tables. All are postcard, fields in the order written here.
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the declaration carries them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const NOTHING: Name = Name::new("calendar.form.nothing");
+    pub const EVENT_REF: Name = Name::new("calendar.form.event_ref");
+    pub const EVENT_SEEN: Name = Name::new("calendar.form.event_seen");
+    pub const EVENT_PUT: Name = Name::new("calendar.form.event_put");
+    pub const EVENT_PUT_OUTPUT: Name = Name::new("calendar.form.event_put_output");
+    pub const OCCURRENCES_QUERY: Name = Name::new("calendar.form.occurrences_query");
+    pub const OCCURRENCES: Name = Name::new("calendar.form.occurrences");
+    pub const BUSY_QUERY: Name = Name::new("calendar.form.busy_query");
+    pub const BUSY: Name = Name::new("calendar.form.busy");
+    pub const IMPORT_ARGS: Name = Name::new("calendar.form.import_args");
+    pub const IMPORT_OUTPUT: Name = Name::new("calendar.form.import_output");
+    pub const SETTLE_ARGS: Name = Name::new("calendar.form.settle_args");
+    pub const SETTLE_OUTPUT: Name = Name::new("calendar.form.settle_output");
+    pub const ACCOUNT_ARGS: Name = Name::new("calendar.form.account_args");
+    pub const ACCOUNT_REF: Name = Name::new("calendar.form.account_ref");
+    pub const ACCOUNT_SEEN: Name = Name::new("calendar.form.account_seen");
+    pub const PULL_OUTPUT: Name = Name::new("calendar.form.pull_output");
+    pub const INVITE_ARGS: Name = Name::new("calendar.form.invite_args");
+    pub const INVITE_OUTPUT: Name = Name::new("calendar.form.invite_output");
+    pub const WIRE_DISCOVER: Name = Name::new("calendar.form.wire_discover");
+    pub const WIRE_CALENDARS: Name = Name::new("calendar.form.wire_calendars");
+    pub const WIRE_LIST: Name = Name::new("calendar.form.wire_list");
+    pub const WIRE_LISTING: Name = Name::new("calendar.form.wire_listing");
+    pub const WIRE_FETCH: Name = Name::new("calendar.form.wire_fetch");
+    pub const WIRE_FETCHED: Name = Name::new("calendar.form.wire_fetched");
+    pub const WIRE_PUT: Name = Name::new("calendar.form.wire_put");
+    pub const WIRE_PUT_ANSWER: Name = Name::new("calendar.form.wire_put_answer");
+    pub const WIRE_REMOVE: Name = Name::new("calendar.form.wire_remove");
+    pub const WIRE_REMOVED: Name = Name::new("calendar.form.wire_removed");
+    pub const WIRE_LOOK_UP: Name = Name::new("calendar.form.wire_look_up");
+    pub const WIRE_LOOKED_UP: Name = Name::new("calendar.form.wire_looked_up");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shared values
+// ---------------------------------------------------------------------------------------------
+
+/// A civil date and time as it was said: no zone, no offset, no instant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WallClock {
+    pub y: i32,
+    pub mo: u8,
+    pub d: u8,
+    pub h: u8,
+    pub mi: u8,
+    pub s: u8,
+}
+
+/// One instant of an answer: UNIX seconds, and the same instant on the wall of the zone the caller named, with
+/// that zone's offset from UTC at the instant, in minutes east. A caller needs no zone data of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstantSeen {
+    pub utc: u64,
+    pub wall: WallClock,
+    pub offset_minutes: i16,
+}
+
+/// Where an event came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OriginSaid {
+    /// Found in talk: the put names its evidence.
+    Dreamer,
+    /// Made by hand, here.
+    Native,
+    /// Read from a calendar service or a calendar file.
+    Imported,
+}
+
+/// How the time of an event was said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TimeKindSaid {
+    /// A UTC instant.
+    Absolute,
+    /// A wall time in a named zone.
+    Zoned,
+    /// A wall time in no zone: the reader's.
+    Floating,
+    /// Whole days.
+    AllDay,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttendeeSaid {
+    /// The address as it was said (`mailto:` or bare).
+    pub who: String,
+    pub role: String,
+    pub partstat: String,
+}
+
+/// One occurrence of a series that an event replaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExceptionOf {
+    pub master: Id,
+    pub original_start_utc: u64,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The event
+// ---------------------------------------------------------------------------------------------
+
+/// `calendar.event.put`: an event at the call's place. The same UID at the same place is the same event, written
+/// again as its next revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventPut {
+    /// The UID. `None`: one is made from the act.
+    pub uid: Option<String>,
+    /// Required: a put with `None` is refused (`calendar.origin_required`).
+    pub origin: Option<OriginSaid>,
+    pub summary: String,
+    pub description: String,
+    pub time_kind: TimeKindSaid,
+    /// True: the event does not block time (iCalendar `TRANSP:TRANSPARENT`).
+    pub free: bool,
+    pub start: WallClock,
+    pub end: Option<WallClock>,
+    /// The IANA zone, for a zoned time and for a series.
+    pub zone: Option<String>,
+    /// The recurrence rule, word for word (`FREQ=WEEKLY;BYDAY=MO`).
+    pub rrule: Option<String>,
+    pub exception_of: Option<ExceptionOf>,
+    pub attendees: Vec<AttendeeSaid>,
+    pub meeting_link: Option<String>,
+    /// For `Dreamer`: the records the event was found in.
+    pub evidence: Vec<Id>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventPutOutput {
+    pub event: Id,
+    pub revision: u32,
+    pub created: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventRef {
+    pub event: Id,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusSaid {
+    Confirmed,
+    Cancelled,
+}
+
+/// Why an event has its status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusBasis {
+    /// Said by the organiser (a cancel in the calendar text).
+    ImportedCancel,
+    /// Absent from a whole view of its calendar.
+    ImportedAbsence,
+    /// Changed here, by a person.
+    Owner,
+    /// Changed here, by a booking.
+    Booking,
+}
+
+/// One passport as a read gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassportSeen {
+    pub system: String,
+    pub uid: String,
+    pub revision: u32,
+    pub content_hash: [u8; 32],
+    /// True: this vault sent the revision; false: it was read from the system.
+    pub outbound: bool,
+    pub seen_at: u64,
+    pub present: bool,
+    /// False: the passport waits for approval and is ground for no effect.
+    pub admitted: bool,
+}
+
+/// `calendar.read`: one event as it stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventSeen {
+    pub event: Id,
+    /// The version of the event's row: an invitation names it.
+    pub version: Id,
+    pub uid: String,
+    pub revision: u32,
+    pub origin: OriginSaid,
+    pub summary: String,
+    pub description: String,
+    pub time_kind: TimeKindSaid,
+    pub free: bool,
+    pub start: WallClock,
+    pub end: Option<WallClock>,
+    pub zone: Option<String>,
+    pub rrule: Option<String>,
+    pub exception_of: Option<ExceptionOf>,
+    pub attendees: Vec<AttendeeSaid>,
+    pub meeting_link: Option<String>,
+    pub status: StatusSaid,
+    pub status_basis: Option<StatusBasis>,
+    /// True: at least one fact of the event waits for approval and is not built on.
+    pub proposed: bool,
+    pub passports: Vec<PassportSeen>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The reads over a window
+// ---------------------------------------------------------------------------------------------
+
+/// `calendar.occurrences`: what lies in a window, at the call's place. The window is in UNIX seconds, both ends
+/// inside it. The answer is in the zone the caller names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OccurrencesQuery {
+    /// One event; `None`: every event the caller is shown at the place.
+    pub event: Option<Id>,
+    pub from_utc: u64,
+    pub to_utc: u64,
+    /// The IANA zone of the answer's wall times, and of a floating event.
+    pub zone: String,
+    /// `Occurrences::next` of the page before; `None`: the first page.
+    pub cursor: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OccurrenceSeen {
+    pub event: Id,
+    pub start: InstantSeen,
+    /// The last second of the occurrence.
+    pub end: InstantSeen,
+    pub all_day: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Occurrences {
+    pub zone: String,
+    /// In order of start, then of event.
+    pub items: Vec<OccurrenceSeen>,
+    /// `Some`: the window is not walked to its end; ask again with it.
+    pub next: Option<Vec<u8>>,
+}
+
+/// `calendar.busy`: the merged busy spans in a window, at the call's place. No id and no title.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BusyQuery {
+    pub from_utc: u64,
+    pub to_utc: u64,
+    pub zone: String,
+    /// Only events these accounts hold a passport of; empty: every event at the place.
+    pub accounts: Vec<Id>,
+    pub cursor: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BusySpan {
+    pub start: InstantSeen,
+    /// The last busy second of the span.
+    pub end: InstantSeen,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Busy {
+    pub zone: String,
+    /// Merged, in order; no two touch or overlap.
+    pub spans: Vec<BusySpan>,
+    pub next: Option<Vec<u8>>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The import, the review, the accounts, the pull
+// ---------------------------------------------------------------------------------------------
+
+/// `calendar.import`: calendar text for the call's place, read under one system's name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportArgs {
+    /// The system the text comes from (a file's name of the caller's choosing, or an account's system).
+    pub system: String,
+    pub text: Vec<u8>,
+    /// True: the text is a whole view of the system's calendar, so an event absent from it is cancelled with the
+    /// basis "absent".
+    pub whole_view: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ImportOutput {
+    pub landed: u32,
+    pub proposed: u32,
+    pub updated: u32,
+    pub unchanged: u32,
+    pub cancelled: u32,
+    pub restored: u32,
+    pub refused: u32,
+}
+
+/// `calendar.review.settle`: one answer for every proposed fact of one system's events at the call's place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettleArgs {
+    pub system: String,
+    pub accept: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SettleOutput {
+    pub events: u32,
+    pub claims: u32,
+}
+
+/// `calendar.account.attach`: one calendar at one service, at the call's place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountArgs {
+    /// The connector pack that fills `calendar.wire` for this account.
+    pub connector: Name,
+    /// The system its events are imported under.
+    pub system: String,
+    /// The calendar at the service, as the connector's `discover` names it.
+    pub calendar: String,
+    pub read_only: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountRef {
+    pub account: Id,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSeen {
+    pub account: Id,
+    pub attached: bool,
+    pub paused: bool,
+}
+
+/// What one pull of one account did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PullOutput {
+    pub listed: u32,
+    pub fetched: u32,
+    pub import: ImportOutput,
+    pub paused: bool,
+}
+
+/// `calendar.invite.send`: one revision of one event to the recipients the frame names (`ActInput::recipients`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteArgs {
+    pub event: Id,
+    /// The version of the event's row that is approved (`EventSeen::version`).
+    pub version: Id,
+    /// The mail account the invitation leaves from.
+    pub mail_account: Id,
+    /// True: the invitation takes the event back (iTIP `CANCEL`).
+    pub cancel: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteOutput {
+    pub event: Id,
+    /// The SEQUENCE of the text that was rendered.
+    pub sequence: u32,
+    /// Mail's outgoing message.
+    pub outgoing: Id,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The port `calendar.wire`: the requests and the answers of its six members
+// ---------------------------------------------------------------------------------------------
+
+/// How a member of the port ended at the service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WireEnd {
+    Done,
+    /// The service refused the kept login (CalDAV and the provider wires: a 401 or a 403).
+    LoginRefused,
+    /// The resource is not there (a 404, a 410).
+    NotThere,
+    /// The condition "unchanged since I read it" did not hold (a 412).
+    Changed,
+    /// The service answered an error of its own or too many requests: ask again later.
+    Later,
+}
+
+/// `calendar.wire.discover`: which calendars the account's login reaches.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireDiscover {
+    pub account: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireCalendar {
+    /// The calendar at the service: a collection's path or the provider's calendar id.
+    pub calendar: String,
+    pub read_only: bool,
+    /// The calendar's own zone, when the service names one.
+    pub zone: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireCalendars {
+    pub end: WireEnd,
+    pub calendars: Vec<WireCalendar>,
+}
+
+/// `calendar.wire.list`: the resources of one calendar from a cursor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireList {
+    pub account: Id,
+    pub calendar: String,
+    /// `WireListing::cursor` of the listing before (a sync token); `None`: a whole view.
+    pub cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireListed {
+    /// One resource for each UID: its path or id at the service.
+    pub resource: String,
+    /// The service's revision of the resource (an ETag).
+    pub revision: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireListing {
+    pub end: WireEnd,
+    /// True: `resources` is every resource of the calendar, so one that is absent is gone at the service.
+    pub whole_view: bool,
+    pub resources: Vec<WireListed>,
+    /// Resources the service says are gone since the cursor.
+    pub gone: Vec<String>,
+    pub cursor: Option<String>,
+}
+
+/// `calendar.wire.fetch`: the calendar text of named resources.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireFetch {
+    pub account: Id,
+    pub calendar: String,
+    pub resources: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireResource {
+    pub resource: String,
+    pub revision: String,
+    /// The calendar text, byte for byte: one VCALENDAR with the VEVENTs of one UID.
+    pub text: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireFetched {
+    pub end: WireEnd,
+    pub resources: Vec<WireResource>,
+}
+
+/// `calendar.wire.put`: the calendar text of one UID, with a condition.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WirePut {
+    pub account: Id,
+    pub calendar: String,
+    pub uid: String,
+    /// The resource as a listing named it; `None`: the UID has none yet, and the put makes it only if none is there.
+    pub resource: Option<String>,
+    /// The revision the text was read at: the put lands only if the resource is unchanged since.
+    pub unchanged_since: Option<String>,
+    pub text: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WirePutAnswer {
+    pub end: WireEnd,
+    pub resource: Option<String>,
+    /// The service's revision after the put. `None` with `Done`: the service named none; look it up.
+    pub revision: Option<String>,
+}
+
+/// `calendar.wire.remove`: one resource, with a condition.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireRemove {
+    pub account: Id,
+    pub calendar: String,
+    pub resource: String,
+    pub unchanged_since: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireRemoved {
+    pub end: WireEnd,
+}
+
+/// `calendar.wire.look_up`: what the service holds under one UID, asked after a put whose outcome is unknown.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireLookUp {
+    pub account: Id,
+    pub calendar: String,
+    pub uid: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireLookedUp {
+    /// `Done`: `found` says what is there (`None`: the service holds nothing under the UID). Any other end: the
+    /// service could not tell.
+    pub end: WireEnd,
+    pub found: Option<WireResource>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rows of the pack's own tables. None holds a word of an event.
+// ---------------------------------------------------------------------------------------------
+
+/// `calendar.account`: keyed by the account's id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountRow {
+    pub connector: Name,
+    pub system: String,
+    pub calendar: String,
+    pub read_only: bool,
+    pub attached: bool,
+    pub paused: bool,
+    /// The word the last pull ended in, when it was refused.
+    pub paused_by: Option<Name>,
+    /// The connector's cursor after the last listing.
+    pub cursor: Option<String>,
+}
+
+/// `calendar.invite`: keyed by the event's stored id, then `/invite`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteRow {
+    pub sequence: u32,
+    pub content_hash: [u8; 32],
+    pub outgoing: Id,
+    pub cancelled: bool,
+}

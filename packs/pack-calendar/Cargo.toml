@@ -5,8 +5,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this). This run ports
-# only the pure modules (values in, values out); the declaration and the body come with the pack's first build.
+# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this).
 
 [package.metadata.order]
 layer = "pack"
@@ -22,3 +21,11 @@ icalendar = "0.17"
 jiff-tzdb = "=0.1.8"
 rrule = "0.14"
 tz-rs = "0.7.3"
+
+# The pack's tests: the declaration and the pure parts on their own (`src/tests.rs`), and the pack in a real vault
+# through the base host (`tests/`). Only the tests see these crates.
+[dev-dependencies]
+core-pack = { workspace = true }
+proofs-host = { workspace = true }
+pack-mail = { path = "../pack-mail" }
+proptest = { workspace = true }
