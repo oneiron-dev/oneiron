@@ -495,6 +495,9 @@ mod bench {
             let scripted = self.answers.iter().find(|(v, _)| v == verb).map(|(_, a)| a.clone());
             scripted.unwrap_or_else(|| InnerCall::Refused(Refusal::new(Name::new("bench.no_such_verb"), format!("the bench answers no {verb}"))))
         }
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+            None
+        }
         fn call_port(&self, call: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
             PortAnswer::Refused(Refusal::new(Name::new("bench.no_such_port"), format!("the bench answers no {}", call.port)))
         }
