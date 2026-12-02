@@ -6,11 +6,15 @@
 //! declared list lifted from today's engine (NOTES.md, "Lifted"). [`lift`] puts each found value
 //! into custody (or finds it already kept, by the index of known values) and gives back the text
 //! with each span replaced by its handle. The scan never refuses a write: [`lift`] fails only when
-//! the keystore cannot be written.
+//! the keystore cannot be written. On a pack's put the Gate refuses instead (need SKILL-N4):
+//! [`first_pattern_in`] names the first pattern of the content, and [`refused_for_pattern`] refuses it.
 
 mod assignment;
+mod on_put;
 mod recovery_phrase;
 mod wordlist;
+
+pub use on_put::{KEY_SCAN_ALLOWS_PATTERN, SCAN_WINDOW_BYTES, SCAN_WINDOW_OVERLAP_BYTES, allowed_pattern_in_force, first_pattern_in, refused_for_pattern, scan_allows_pattern_key};
 
 use crate::broker::Placement;
 use crate::custody::{Handle, Kept, PutAsk, PutBy, SecretValue, put};
