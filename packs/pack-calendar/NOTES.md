@@ -29,12 +29,13 @@ What it mended (each with a door in `tests/calendar/mends.rs` unless named other
 - Four tests of the gate assert their sentence (3, 4's name, 7 on an imported event, 8 key by key).
 
 NOT DONE in this run (the next run's):
-- THE WALL (the reading's first line): the kept calendar text still stands in the pack's plain table
+- THE WALL (the reading's first line), need CAL-N3: the kept calendar text still stands in the pack's plain table
   `calendar.source_text` (under the event's key, so the event's erase takes it; no reader rule, no redaction). It
-  is to stand in Memory as a Record with a document that goes with its event. Not started: three things were not
-  settled in the time of this run (whether a Record can name as its source an event put in the same batch; how a
-  Record of a declined or replaced revision is taken away, since a record is put once; and the text is bytes while a
-  record's text is a string). No way round was built.
+  is to stand in Memory as a Record with a document that goes with its event. A trial at the base host (not
+  committed) showed where that stops today: a Record that names its event as its source is taken, also when the
+  event is put in the same batch; after the event's erase a later act is refused `gate.source_unproved`; a Record
+  put again at its origin is refused `gate.stale`; and no call lets a body take away the Record of a declined
+  revision. No way round was built. Also open: a calendar text is bytes and a record's text is a string.
 - An approval of source B still closes the believed time and attendee facts that source A's admitted revision
   stated (one believed set of facts for each event): the reading's line on body/import.rs:149-156, second half.
 - A counted rule far from its start still ends a read in `calendar.series_too_dense` (the budget ends before the
