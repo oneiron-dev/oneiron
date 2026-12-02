@@ -94,6 +94,13 @@ fn an_account_is_named_by_an_opaque_id_and_a_link_a_login_a_handles_spelling_and
         assert_eq!(refused(vault.owner_answer(verbs::ACCOUNT_ATTACH, &named(system, calendar), home())).word, words::BAD_VALUE, "{system} {calendar}");
     }
     assert_eq!(account_rows(&mut vault).len(), 1, "no refused name left a row");
+    // Sentence 9, a secret leaving: what was refused is in NO stored row, the pack's, Memory's or the Gate's (no
+    // row of an account, no kept input of the refused call, no receipt).
+    for secret_shaped in [&b"stand-in-token-0001"[..], b"stand-in-password-0001", b"calendar.example.com/feeds"] {
+        let holding = vault.tables_holding(secret_shaped);
+        vault.reopen();
+        assert!(holding.is_empty(), "{:?} of a refused attach is stored in {holding:?}", String::from_utf8_lossy(secret_shaped));
+    }
     // A calendar id shaped like an address is an opaque id and is taken.
     let taken: pack_calendar::forms::AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &named("caldav:group-0001", "group-0001@group.calendar.example.com"));
     assert!(taken.attached);
