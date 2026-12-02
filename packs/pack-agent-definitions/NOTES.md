@@ -1,19 +1,26 @@
-# pack-agent-definitions: notes of the first build
+# pack-agent-definitions: notes (third run: the mend of the second reading)
 
-- Lines of Rust: 1,051 of code (`src/` without `src/tests.rs`), 407 of tests; the pieces marked DONE below stand for
+- Lines of Rust: 1,181 of code (`src/` without `src/tests.rs`), 524 of tests. The pieces marked DONE below stand for
   2,939 old lines, the pieces marked PART for 3,202 more; 11,821 old lines for the whole brief.
-- `cargo check -p pack-agent-definitions` after a one-line edit: 0.50, 0.78, 1.24 s; `cargo test -p
-  pack-agent-definitions` after a one-line edit (build and run): 3.34, 3.58, 3.61 s. Three runs each on the builders'
-  machine, shared with other builders (load about 39 on 32 threads).
-- Tests: 16 (7 of the declaration and the pure rules, 4 of them properties; 9 through the base host in a rooted vault).
+- `cargo check -p pack-agent-definitions` and `cargo test -p pack-agent-definitions` after a one-line edit: in
+  `HAND-IN.md` of the run (measured on the builders' machine, shared with other builders).
+- Tests: 18 (5 of the pure rules, 3 of them properties; 13 through the base host in a rooted vault).
 
 ## What the pack is
 A definition is a saved recipe for an agent (the pack brief, section 1). Each version is an entity of Memory's
-(`agentdef.definition`, in Memory's entity table, its instructions as the text document, indexed by words). A new save
-makes a new version that names the version before as its source, so an erase of earlier words reaches the later ones
-(the chief's rule 1); no version is changed in place (ADEF-I4). Beside each version, a derived row `agentdef.form`
-(keyed `<the version's stored id>/form`, in the version kind's `erased_with`) holds its fields. One row per definition in
-`agentdef.state` holds ids, numbers and states only: the newest version, on or off, retired, the origin of a fork.
+(`agentdef.definition`, in Memory's entity table, indexed by words): its name is the entity's label, its description,
+voice and persona hole are the entity's fields, its instructions are the entity's text document and stand nowhere else
+(`get` reads them back with `MemoryCalls::read_document`). A new save makes a new version that names the version
+before as its source, so an erase of earlier words reaches the later ones (the chief's rule 1); no version is changed
+in place (ADEF-I4). Beside each version, a row `agentdef.form` (keyed `<the version's stored id>/form`, in the version
+kind's `erased_with`) holds its references only: skills, connectors, models, seat, bound, dials. One row per
+definition in `agentdef.state` holds ids, numbers and states only: the newest version's number, on or off, retired,
+the origin of a fork.
+
+A definition lives at its own place: the place of the call that first saved it. Save, fork, set_off, set_on and
+retire are called at that place; from any other place, a wider one too, they are refused `agentdef.not_at_its_place`
+with the place to call at, and no write moves a row (the chief's rule 4; the lead's ruling 1). `get` answers the
+definition's own place. A read from a wider place sees it.
 
 CHOICE[ADEF-Q1] A is built: the Gate reads no row of this pack; the bound is to become a Grant at an admit and a run's
 narrowing at a spawn. Neither is built yet (see the gate below).
@@ -21,82 +28,133 @@ narrowing at a spawn. Neither is built yet (see the gate below).
 ## The gate (the pack brief, section 6)
 | # | sentence | state | test or need |
 |---|----------|-------|--------------|
-| 1 | save and admit a resident; its Grant is the bound cut to the giver's; one `made` row | NOT PASSED | ADEF-NEW-2 (People's forms from a pack); G140 |
-| 2 | with the hold not lifted, the Gate judges the resident as before | NOT PASSED | ADEF-NEW-2 (no resident can be admitted) |
+| 1 | save and admit a resident; its Grant is the bound cut to the giver's; one `made` row | NOT PASSED | G6-15 (a body's nested `people.invite`, `people.accept`, `grant.give`; the forms of ADEF-NEW-2 landed in `core_pack_api::decls`); G140 |
+| 2 | with the hold not lifted, the Gate judges the resident as before | NOT PASSED | G6-15 (no resident can be admitted) |
 | 3 | a child spawned from a definition is refused a verb its bound leaves out | NOT PASSED | G31 |
 | 4 | a tightening save narrows the resident's Grant in the same act, once | NOT PASSED | ADEF-NEW-1 (a Grant's narrow), G31 |
-| 5 | spawn from an off definition refused `agentdef.off`; Member cannot switch on, Owner can; an arriving copy leaves it off | NOT PASSED (part proved) | the spawn: G31; the arriving copy: not provable without a row written by hand. Proved: `a_member_cannot_switch_a_definition_on_and_an_owner_can` |
-| 6 | a second reader with no Grant at the place gets nothing from get, list, made_from | PASSED | `a_second_reader_with_no_grant_at_the_definitions_place_gets_nothing_from_get_list_or_made_from` |
-| 7 | erasing a version erases its document; agents made from it keep their rows; removing a resident erases its `made` row | NOT PASSED (first half proved) | the second half: ADEF-NEW-2. Proved: `erasing_a_version_erases_its_instructions_document_with_the_pack_switched_off` |
-| 8 | an admit over the caller's reach is cut or asked once; the last Owner stays | NOT PASSED | ADEF-NEW-2 |
-| 9 | no verb leaves the Store, no money, no secret, no Grant asked for itself | PASSED (with a note) | `the_declaration_has_no_verb_that_leaves_the_store_no_money_no_secret_and_asks_no_grant_but_its_fillers_entry`: the one power asked is the filler entry's, which the guide (part 3, THE FILLER) requires; a line for the lead |
+| 5 | spawn from an off definition refused `agentdef.off`; Member cannot switch on, Owner can; an arriving copy leaves it off | PART | PROVED: a Member cannot switch on and the Owner can (`a_member_cannot_switch_a_definition_on_and_an_owner_can`); the arriving copy as far as the set-up carries it: a second machine given save and not set_on is refused set_on for that power, and after the exchange the definition is off on the first machine and not on at the second (`a_second_machine_without_the_power_to_switch_on_is_refused_and_it_stays_off_on_both`; the second machine is not shown the row after the exchange, so "off on both" reads "not on" there). NOT PASSED: a forged arriving row that says on (no test door writes one), the spawn's `agentdef.off` (G31, `agent-dispatch`'s) |
+| 6 | a second reader with no Grant at the place gets nothing from get, list, made_from | PART | PROVED for get and list (`a_second_reader_with_no_grant_at_the_definitions_place_gets_nothing_from_get_list_or_made_from`). NOT PASSED for `made_from`: no verb writes a `made` row (G6-15), so the test has none in the vault and its refusals come from the Gate and the state row; not counted as proved |
+| 7 | erasing a version erases its document; agents made from it keep their rows; removing a resident erases its `made` row | PART | PROVED, the first half: `erasing_a_version_erases_its_instructions_document_with_the_pack_switched_off` (a scan of every stored row for the instructions, the name and the persona hole, and before the erase: no copy in a table of the pack's own). NOT PASSED, the second half: G6-15 |
+| 8 | an admit over the caller's reach is cut or asked once; the last Owner stays | NOT PASSED | G6-15 |
+| 9 | no verb leaves the Store, no money, no secret, no Grant asked for itself | PASSED | `the_installed_declaration_asks_nothing_but_the_entry_power_of_the_port_it_fills`, on the declaration the vault holds installed (its pin is the shipped one). RULING (the chief, 04:29, LEAD-RULING-FILLER-GRANT): a filler's entry power, which the port mechanism makes every filler declare, is not "a Grant for itself"; the test asserts the pack asks nothing but the entry power of the port it fills |
 
 The four every pack owes: installed and used with no step by hand
 (`installed_and_used_with_no_step_by_hand_a_saved_definition_reads_back_whole`); close, reopen and tick
 (`close_reopen_and_tick_give_the_same_definition_once`); a second reader (sentence 6); an erase with the body switched
-off, proved by a scan of every stored row for the instructions, the name and the persona hole's name, after asserting
-where the instructions sat before (sentence 7's test).
+off (sentence 7's test).
+
+The mends of the second reading, each proved through the base host: a write from the world on a definition saved in a
+project (`a_write_called_from_the_world_on_a_definition_saved_in_a_project_changes_no_row`); the state after the
+newest version is erased (`after_the_newest_version_is_erased_get_list_and_save_go_on_from_the_one_before`); an
+agent's save (`an_agent_saves_a_new_definition_and_neither_a_new_version_nor_a_fork`); the Owner's widening
+(`a_save_makes_a_new_version_and_a_members_widened_model_list_switches_it_off_the_owners_does_not`).
 
 ## The old code, piece by piece
 | piece (brief, section 3) | mark | old lines | new | state |
 |---|---|---|---|---|
-| save, fork, what a save may change (`agent_def/doors.rs`, `widening.rs`) | PORT | 1,579 | `body/write.rs`, `rules.rs` | DONE for save and fork; the check of the author's slice moves to the give (not built, ADEF-NEW-2) |
-| three powers (`powers.rs`) | PORT | 432 | the declaration's powers and presets | DONE; powers are verb names (`agentdef.set_on` is the brief's enable, `agentdef.get` its read): the core resolves a power only to a verb |
-| the models a definition may use (`models.rs`) | PORT | 313 | `rules.rs::models_within`, `compare` | DONE: checked at a save; a list that leaves the one before (FIX 4472, 9558) switches the definition off until `set_on` (#8850) |
-| whether its writes land or wait (`plan_mode.rs`) | PORT | 292 | `Bound::propose_only` | PART: carried as the bound's line; applied by the Gate through a Grant or a run's narrowing (G31, ADEF-NEW-2) |
-| the portable form (`portable.rs`, `portable_knowledge.rs`, `agent_facets.rs`) | PORT | 557 | `take_fetched` | PART: fetched bytes land as a definition that is off; they are read as this pack's own `Definition` form, NOT yet the old canonical facets |
+| save, fork, what a save may change (`agent_def/doors.rs`, `widening.rs`) | PORT | 1,579 | `body/write.rs`, `rules.rs` | DONE for save and fork, with the refusals listed below |
+| three powers (`powers.rs`) | PORT | 432 | the declaration's powers and presets | DONE; read line by line in the third run: see "Rules kept" |
+| the models a definition may use (`models.rs`) | PORT | 313 | `rules.rs::models_within`, `compare` | DONE (FIX 4472, 9558 as properties) |
+| whether its writes land or wait (`plan_mode.rs`) | PORT | 292 | `Bound::propose_only` | PART: read line by line; see "Rules kept" and the line for the lead |
+| the portable form (`portable.rs`, `portable_knowledge.rs`, `agent_facets.rs`) | PORT | 557 | `portable.rs`, `take_fetched` | PART: a pure module with a ceiling on the bytes it takes in; it reads this pack's own encoding, NOT yet the old facets (see "What is NOT done") |
 | the declaration and the fields (`store/agent_definition.rs`, `types.rs`, `tables.rs`, `mod.rs`) | REWRITE | 615 | `lib.rs`, `forms.rs`, `declaration.rs` | DONE |
-| admit a resident (`setup_plan.rs`) | REWRITE | 324 | `agentdef.admit` refuses `agentdef.not_built` | NOT STARTED: ADEF-NEW-2 |
-| who was made from what, a fork's origin (`made_by.rs`, `creating_*.rs`, `portable_binding.rs`, `portable_source.rs`) | REWRITE | 1,274 | `MadeSeen`, `made_from`, `forked_from` | PART: the fork's origin and the read are built; no verb writes a `made` row yet (admit: ADEF-NEW-2; spawn: agent-dispatch's, a line for the lead) |
-| off, a tightening and the living (`tree_pause.rs`) | REWRITE | 686 | `set_off`, `Saved::still_to_narrow` | PART: the answer names those made from it as still to narrow; the narrowing itself is ADEF-NEW-1 and G31 |
+| admit a resident (`setup_plan.rs`) | REWRITE | 324 | `agentdef.admit` refuses `agentdef.not_built` | NOT STARTED: G6-15 |
+| who was made from what, a fork's origin (`made_by.rs`, `creating_*.rs`, `portable_binding.rs`, `portable_source.rs`) | REWRITE | 1,274 | `MadeSeen`, `made_from`, `forked_from` | PART: the fork's origin and the read are built, `made` keyed by the definition first; no verb writes a `made` row yet (admit: G6-15; spawn: `agent-dispatch`'s) |
+| off, a tightening and the living (`tree_pause.rs`) | REWRITE | 686 | `set_off`, `Saved::still_to_narrow` | PART: the answer names those made from it as still to narrow; the narrowing is ADEF-NEW-1 and G31 |
 | shipped definitions as files (`manifest.rs`) | REWRITE | 385 | none | NOT STARTED: G14 |
-| a fetched definition taken in (`agent_admission.rs`, `import_notice.rs`) | REWRITE | 393 | `take_fetched` | PART: lands off; the notice of a place that does not cover the install's machine is not built; built against the brief of `hubs` (NAMES[hubs]) |
+| a fetched definition taken in (`agent_admission.rs`, `import_notice.rs`) | REWRITE | 393 | `take_fetched` | PART: lands off, written as imported; the notice of a place that does not cover the install's machine is not built; built against the brief of `hubs` (NAMES[hubs]) |
 
 ## Rules kept, and rules changed by a ruling
-- The byte bounds of the old agent record (`crates/oneiron-store/src/agent_record.rs`: 256, 4,096, 128, 16,384, 256,
-  256 and 64 entries) are NORMAL keys at the vault and a project. The old record ASKED past a bound and kept any
-  length; the lead's ruling refuses, naming the key (`agentdef.over_bound`).
+- A model list that leaves the version before (a model it did not name, or a cleared list) is the Owner's, and
+  applies when he makes it (old `agent_def/widening.rs`, FIX 4472): the Owner's own save keeps the definition as it
+  was; anyone else's switches it off until `agentdef.set_on` (#8850), and `Saved::on` says so. A narrowed list (FIX
+  9558) is anyone's. The old compaction model, model tier and dreaming model held inside the same choice are not
+  fields of this pack's `Definition`: they are the model routing's (`model-routing`) and are not carried here.
+- After an erase of the newest version, the state row keeps its count: get and list read the newest version still
+  shown, a save goes on after the count, and since the erased version's models are not known that save counts as one
+  that leaves them (off, unless the Owner saves).
 - A save names the newest version it read (`after`); a save after another save is refused `agentdef.not_the_newest`.
-- A fork starts as its origin stands (off if the origin is off); a fetched definition lands off.
-- Retire is Memory's archive of every version; a retired definition is not saved again and not switched on.
+- A fork starts as its origin stands (off if the origin is off); a fetched definition lands off, written as imported.
+- Retire is Memory's archive of every version; nothing brings a retired definition back (the old code has no
+  un-retire; a restore of Memory's archive brings versions back, not the state row's mark), so it is declared ONE-WAY;
+  a retired definition is not saved again and not switched on.
+- Each field a caller writes has one ceiling in code (`rules::ceilings`: 4,096 bytes for the name and each reference,
+  65,536 for the description, 1 MiB for the instructions, 4,096 entries per list), named in the refusal
+  `agentdef.over_ceiling` (the chief's rule 5). The fetched bytes of a take: 4 MiB (`portable::FETCHED_BYTES`).
+- `powers.rs` (read line by line): the two powers an agent holds beside its definition (`spawn`, `save_agent`) are
+  Grant powers now (`agentdef.save` in the presets; a spawn is `agent-dispatch`'s); "a definition carries none, so it
+  can neither grant one nor clear an owner's OFF" is kept by the Grant's give, which cuts a bound's verbs to what the
+  giver holds (G6-15 for the admit); "a parent switches a power off for a child; only the owner switches it back on
+  above the parent's" is the core's narrowing (ADEF-NEW-1, G31); "an authored definition by a holder whose
+  `save_agent` is off is refused" is the Gate's power check of `agentdef.save`.
+- `plan_mode.rs` (read line by line): the plan mode (required, optional, off) is "the owner's authority over one agent,
+  not part of its definition: a saved, travelling or packed definition carries none". This pack carries only
+  `Bound::propose_only`, a narrowing a definition asks for (it can only narrow at the give); the plan mode itself is
+  not this pack's: a line for the lead.
 
 ## The refusals of the old `agent_def/doors.rs`, one by one
-- "agents.put creates a new definition; use the update door for an existing row", "agent definition id is already
-  occupied": KEPT. A new definition's id is made from the act; the state row is put expecting it absent.
+- "agents.put creates a new definition; use the update door for an existing row", "agent-authored definitions cannot
+  assert fork lineage or a reserved logical id": KEPT. An agent's save (Memory's writer of the act says Agent) makes a
+  new definition only; its save of a new version and its fork are refused `agentdef.agent_creates_only`.
+- "author cannot replace its own definition through agents.put": KEPT. A save by an actor whose `made` row names the
+  definition is refused `agentdef.own_definition`. No verb writes a `made` row yet (G6-15), so its test waits for one.
+- "agent definition id is already occupied": KEPT. A new definition's id is made from the act; the state row is put
+  expecting it absent.
 - "agent definition revision changed" (a concurrent write): KEPT as `after` (`agentdef.not_the_newest`) and the batch's
   expectation of the state row's version.
-- "author cannot replace its own definition through agents.put": KEPT BY THE DESIGN, no code. Under ADEF-Q1 A a save
-  gives nobody anything; an agent that saves the definition it was made from changes no Grant of its own. Its powers
-  are the Gate's to judge. A second reader should check this reading against the old intent.
 - "agent authoring requires a leased attempt", "authoring lease is no longer held by this worker": DROPPED (the brief:
   the author's lease is one place, a1 and a20, the core's).
 - "setup requires the author's live credential", "author definition is not active and approved": the Gate's judgement
   of the caller's Grant; under A an off definition's residents are narrowed (ADEF-NEW-1, not built).
 - "only the vault owner brings back a proposed change it answered", the charter revision: DROPPED with
   `proposed_change.rs` and the acting revisions of another pack.
-- A version's fields are read only when the view gives the version itself (its place and its level), because the form
-  row has no reader rule of its own (ADEF-NEW-4).
+- A version's references are read only when the view gives the version itself (its place and its level), since the
+  form row has no reader rule of its own yet.
+
+## The writer and the source
+Every row is written with Memory's writer of the act (`MemoryCalls::writer()`: a human, an agent, or outside the
+vault's people), never a class the body picks; the version's source follows it (a person's statement, a model's
+output, an import), and a fetched definition is `Source::Imported`.
 
 ## What stays after an erase, and why
-- An erase of a version takes its entity, its document, its index entries, its lineage and its `agentdef.form` row, and
-  every later version that names it as a source.
-- The `agentdef.state` row of the definition stays: it holds ids, numbers and states only (no word). A read of the
-  definition after its versions are erased answers `agentdef.no_such_definition`.
+- An erase of a version takes its entity (its label and fields: the name, description, voice, persona hole), its
+  document (the instructions), its index entries, its lineage and its `agentdef.form` row, and every later version
+  that names it as a source.
+- The `agentdef.state` row of the definition stays: ids, numbers and states only (no word). Reads go on from the newest
+  version still shown; a definition whose every version is erased reads `agentdef.no_such_definition` and is not listed.
 - `agentdef.made` rows stay (agents keep their rows, the brief's sentence 7); they hold ids and a moment only.
-- The instructions are kept a second time in the form row (ADEF-NEW-3: a pack cannot read an entity's document). The
-  row is erased with its version. It goes when `MemoryCalls::read_document` exists.
+
+## For the next run: the rows to be written with the core's page 14
+When the Gate opens the door of `put_table_row_in_batch` (the core's page 14 says it answers `memory.move_not_made`
+through the Gate today; nothing is changed to it in this run): the row `agentdef.form` at `form_key(made)` names as
+its SOURCE the version's entity at `version_key(made)` (put in the same batch), and is looked up by `form_key(made)`.
+Its readers are then the version's, and the body's own sight check of the version (in `version_of`) goes. This answers
+ADEF-NEW-4 ("answered by the core's page 14, waits for the Gate's door").
 
 ## What is NOT done
-- The admit (ADEF-NEW-2), the narrowing of the living at `set_off` and a tightening save (ADEF-NEW-1, G31), the spawn's
+- The admit (G6-15), the narrowing of the living at `set_off` and a tightening save (ADEF-NEW-1, G31), the spawn's
   narrowing (G31), shipped definitions as files (G14), dial values at the new person (G140, G80).
+- The old shared form is not ported: the folder of facets (`identity.md`, `policy.md`, `skills.json`,
+  `knowledge/*.json`) with its rules (the closed facet paths; the policy schema `oneiron.agent-policy.v1` and a
+  canonical entity id; identity, name, description and version agreeing with the policy and the manifest; one pinned
+  skill reference per dependency, unique, version at most 128 bytes; knowledge with no foreign rows; the travel form,
+  FIX 2041; each travelling skill revalidated, FIX 3276). Its input is the `hubs` pack's common source path and the
+  forms of `hubs.taker`, which `hubs` has not published: the lead's ruling forbids guessing them. `take_fetched` reads
+  this pack's own encoding behind the ceiling until then.
+- The old record ASKED past a byte bound and kept any length; that ask is not carried: a body asks nobody, so the
+  bounds are ceilings in code, set high, and no Setting refuses a length.
+- The brief's error words `agentdef.off` (a spawn from an off definition, `agent-dispatch`'s) and
+  `agentdef.unknown_skill` (a check against the skills pack's names), and its receipt words `admitted` and `narrowed`,
+  are not declared: no code says them yet. They come with the spawn, the skills check, the admit and the narrowing.
 - No count of definitions or of versions is carried (the design's choice 4; the lead's ruling).
 - Two machines that each save the same definition before an exchange make two versions of one number with one entity
   key (the origin `<definition>/v<n>`); the version number is a count. To be settled with the second machine's tests.
-- The chief's rule 5 asks a ceiling in code no NORMAL Setting lifts; the bounds are NORMAL Settings by the lead's ruling.
-- `agentdef.made` is written by no verb yet: a spawn is `agent-dispatch`'s act.
+- `agentdef.made` is written by no verb yet: the admit (G6-15) and the spawn (`agent-dispatch`).
 
 ## Names other packs lean on
-`agentdef.get` answers `DefinitionSeen` (in `src/forms.rs`, field order fixed); the ids: a definition's is
+`agentdef.get` answers `DefinitionSeen` (in `src/forms.rs`, field order fixed; `place` is the definition's own place,
+`fields.seat` the default seat in force when the definition names none). The ids: a definition's is
 `Id::of(Purpose "agentdef.definition", &[the first act's stored id])`, a version's is Memory's entity id of the kind
 `agentdef.definition` with the origin `<definition id, hex>/v<number>`. Powers: `agentdef.save`, `agentdef.set_on`,
 `agentdef.admit`, `agentdef.get`. It fills `hubs.taker` (operation `hubs.taker.take`) with `agentdef.take_fetched`.
+The whole list: `NAMES.md` of the run.

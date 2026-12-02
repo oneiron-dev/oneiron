@@ -2,10 +2,10 @@
 
 `id | the signature or behaviour you need | why, in ten words | which sentence it blocks`
 
-The needs the pack brief lists by id (G31, G140, G80, G145, G14, G1) are not filed again; the sentences they block are
-NOT PASSED with that id in `NOTES.md`.
+The needs the pack brief lists by id (G31, G140, G80, G145, G14, G1) and the ids the core named since (G6-15) are not
+filed again; the sentences they block are NOT PASSED with that id in `NOTES.md`.
 
 - ADEF-NEW-1 | a core verb `grant.narrow`, its input in `core_pack_api::decls::grant`: `NarrowArgs { grant: Id, powers_kept: BTreeSet<Name>, reach_kept: Option<Reach>, propose_only: bool }`, called by a body as `core.call_verb(&Name::new("grant.narrow"), &frame)`, judged for the giver, the holder or the holder's parent, a signed act; held (asked) when the caller is none of them | a tightening save narrows the living residents' Grants | sentence 4 (and the narrowing half of `set_off`)
-- ADEF-NEW-2 | the input and output forms of `people.invite` (with `PersonKind::Agent`, the admitting `machine: Id` and the Grants to give), `people.accept` and `grant.give` named in `core_pack_api` (`decls::people::{InviteArgs, Invited, InvitationArgs}`, `decls::grant::Give`), so a body calls `core.call_verb(&people::INVITE, &frame)` | an admit is People's invitation of an agent with Grants | sentences 1, 2, 7 (its second half), 8
-- ADEF-NEW-3 | `MemoryCalls::read_document(&self, view: &dyn View, entity: EntityId) -> Option<String>` (the core has `core_memory::narrowed::read_document`; a pack cannot reach it) | `get` reads instructions from the version's own document | none: the form row, erased with the version, carries the text meanwhile (a stand-in shaped to fit, so filed)
-- ADEF-NEW-4 | `MemoryCalls::put_table_row` (or a derived row's draft) that may name as its source a row the same batch puts | a version's form row cannot take the reader rule of its version | none: the form row has no reader rule and is cut to the call's place by the body
+- ADEF-NEW-2 | ANSWERED in part by the core's landing 31 (the forms of `people.invite`, `people.accept`, `grant.give` in `core_pack_api::decls`); the nested calls themselves are G6-15 (`gate.no_key_here`) | an admit is People's invitation of an agent with Grants | sentences 1, 2, 7 (its second half), 8: now NOT PASSED with G6-15
+- ADEF-NEW-3 | ANSWERED by the core's landing 4 (`MemoryCalls::read_document`): the instructions stand in the version's document only | — | none
+- ADEF-NEW-4 | ANSWERED by the core's page 14 (`MemoryCalls::put_table_row_in_batch`), which waits for the Gate's door (`memory.move_not_made` through the Gate today): the form row will name its version as its source; NOTES.md says which row | a version's form row takes the reader rule of its version | none
