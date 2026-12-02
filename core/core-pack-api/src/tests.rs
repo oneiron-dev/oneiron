@@ -5,6 +5,7 @@ use crate::*;
 
 mod look_up;
 mod one_row_and_goes_with;
+mod owners_and_verb_forms;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::hex;
 use core_base::register::{Name, Refusal};
