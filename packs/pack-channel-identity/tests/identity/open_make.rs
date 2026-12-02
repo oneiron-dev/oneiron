@@ -64,7 +64,7 @@ fn a_withdraw_of_a_reservation_whose_make_was_opened_is_settled_by_prove_not_hel
     assert_eq!(free.state, StateSeen::Requested, "the text of a make that never left is free");
 
     // Held: the make's answer was lost after the provider made the account; the row kept the provider's reference.
-    let mut vault = open(Provides::WithNoAnswer);
+    let mut vault = open_releasing(Provides::WithNoAnswer);
     let scout = id_of(&vault.let_in_agent("Scout", Some(home())));
     let asked: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
     assert_eq!(asked.state, StateSeen::Requested);

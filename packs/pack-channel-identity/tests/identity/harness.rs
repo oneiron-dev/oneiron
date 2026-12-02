@@ -3,8 +3,10 @@
 //! rows of its own how often it was asked to make or release an address. It answers as the mailbox provider's
 //! names page says a filler does: its make is a send with no way back, it answers a reference of its own (its
 //! instance and its account, no secret), its `prove` answers "held" only when it is handed that reference back,
-//! and in one mode it offers no release (a read entry that refuses with `identity.not_offered`). It takes the name
-//! it is asked for (the mailbox provider itself derives the local part: that door is `real_filler.rs`).
+//! and it offers no release, as the mailbox provider does today (a read entry that refuses with
+//! `identity.not_offered`); a test of what a release hands over opens one that closes accounts
+//! ([`open_releasing`]). It takes the name it is asked for (the mailbox provider itself derives the local part:
+//! that door is `real_filler.rs`).
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -43,8 +45,6 @@ pub enum Provides {
     NeverTells,
     /// It makes the address and answers bytes that are not the port's form.
     AnswersUnreadably,
-    /// It holds the address at once and offers no release: its server closes no account.
-    AtOnceAndNoRelease,
     /// Its make makes nothing, and its own act says so later (`identity.provider.make_told`).
     NothingAndTellsSo,
     /// Its make's answer is lost, and its own act says later that the address was made.
@@ -86,9 +86,11 @@ pub fn login_handle(of: &str) -> Id {
     Id::of(Purpose::new("tests.stand_in_login_handle"), &[of.as_bytes()])
 }
 
-pub struct Provider(Declaration, Provides);
+/// The pack, how it answers `provision`, and whether it closes an account at a release (the mailbox provider's
+/// server closes none: that is how this one answers unless a test says otherwise).
+pub struct Provider(Declaration, Provides, bool);
 
-pub fn provider(provides: Provides) -> (Declaration, Provider) {
+pub fn provider(provides: Provides, releases: bool) -> (Declaration, Provider) {
     let mut d = Declaration::new(PROVIDER, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(MADE, MADE, Shape::Table)];
@@ -96,7 +98,7 @@ pub fn provider(provides: Provides) -> (Declaration, Provider) {
     let entry = |last: &str| Name::parse(&format!("mailboxes.{last}")).expect("a name under the pack's own");
     // A mailbox made has no way back: the make is a send, one-way, as the mailbox provider declares its own.
     let make = VerbDecl::write(entry("provision"), form::PROVISION_REQUEST, form::PROVISIONED, classes::OUTBOUND_SEND, Undo::OneWay, &[EFFECT]).filling(port::PROVIDER, port::PROVISION);
-    let release = if provides == Provides::AtOnceAndNoRelease {
+    let release = if !releases {
         VerbDecl::read(entry("release"), form::RELEASE_REQUEST, form::RELEASED).filling(port::PROVIDER, port::RELEASE)
     } else {
         VerbDecl::write(entry("release"), form::RELEASE_REQUEST, form::RELEASED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]).filling(port::PROVIDER, port::RELEASE)
@@ -118,7 +120,7 @@ pub fn provider(provides: Provides) -> (Declaration, Provider) {
     d.ports_filled = vec![port::PROVIDER];
     d.grant_asked.powers = d.verbs.iter().map(|verb| verb.name.clone()).collect();
     d.words.error_words = vec![UNREADABLE];
-    (d.clone(), Provider(d, provides))
+    (d.clone(), Provider(d, provides, releases))
 }
 
 /// A firing of a job armed for a row whose key is a request's key: the pack tells the identity pack what became of
@@ -236,7 +238,7 @@ impl CompiledBody for Provider {
                 }
                 let batch = counted(view, cx, "attempts", counted(view, cx, "provisions", Batch::new().put(Draft::of(made_key(asked.key), MADE, cx.place, &login))));
                 match self.1 {
-                    Provides::AtOnce | Provides::Priced | Provides::PricedLater | Provides::AtOnceAndNoRelease | Provides::AtOnceAndProvesNotHeld => out(&Provisioned::Held { login: Some(login), reference }, batch),
+                    Provides::AtOnce | Provides::Priced | Provides::PricedLater | Provides::AtOnceAndProvesNotHeld => out(&Provisioned::Held { login: Some(login), reference }, batch),
                     Provides::WithNoAnswer | Provides::NeverTells => out(&Provisioned::Unknown { reference }, batch),
                     // Variant 0 (`Held`), a login that is none, and a reference said to be nine bytes long with none after it.
                     Provides::AnswersUnreadably => Ok(Answer { output: vec![0, 0, 9], batch, ..Answer::default() }),
@@ -253,7 +255,7 @@ impl CompiledBody for Provider {
                 }
                 out(&made.filter(|_| its_own).map_or(Proved::CannotTell, |login| Proved::Held { login: Some(login), reference: asked.reference }), Batch::new())
             }
-            "mailboxes.release" if self.1 == Provides::AtOnceAndNoRelease => Err(Refusal::new(Name::new("identity.not_offered"), "this server closes no account")),
+            "mailboxes.release" if !self.2 => Err(Refusal::new(Name::new("identity.not_offered"), "this server closes no account")),
             "mailboxes.release" => {
                 let asked: ReleaseRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
                 // What it was handed, kept for the test to compare with what it answered at the make.
@@ -282,17 +284,22 @@ pub fn elsewhere() -> Place {
 /// A rooted vault with the identity pack, the notes pack and the test provider, each installed with the core's
 /// verb and one tick.
 pub fn open(provides: Provides) -> Vault {
-    open_beside(provides, None)
+    open_beside(provides, None, false)
+}
+
+/// [`open`], with a test provider that closes the account at a release and answers that it is done.
+pub fn open_releasing(provides: Provides) -> Vault {
+    open_beside(provides, None, true)
 }
 
 /// [`open`], with the pack `meddler` installed beside the three.
 pub fn open_beside_a_meddler(provides: Provides) -> Vault {
-    open_beside(provides, Some(false))
+    open_beside(provides, Some(false), false)
 }
 
 /// [`open`], with the pack `rearm` installed beside the three.
 pub fn open_beside_rearm() -> Vault {
-    open_beside(Provides::AtOnce, Some(true))
+    open_beside(Provides::AtOnce, Some(true), false)
 }
 
 /// A pack whose armed job arms itself again for the moment of its own firing: today's truth of the core (need
@@ -353,8 +360,8 @@ pub fn rearm_fired(vault: &mut Vault) -> u64 {
 }
 
 /// `beside`: none, the pack `meddler` (false) or the pack `rearm` (true).
-fn open_beside(provides: Provides, beside: Option<bool>) -> Vault {
-    let (provider_declaration, provider_body) = provider(provides);
+fn open_beside(provides: Provides, beside: Option<bool>, releases: bool) -> Vault {
+    let (provider_declaration, provider_body) = provider(provides, releases);
     let mut build = Build::default()
         .with_pack(pack_channel_identity::declaration(), pack_channel_identity::body())
         .with_pack(pack_notes::declaration(), pack_notes::body())

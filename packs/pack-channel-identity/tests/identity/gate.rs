@@ -165,7 +165,7 @@ fn a_request_makes_one_request_at_the_provider_the_address_is_requested_then_pro
 /// an agent cannot shorten the hold, the Owner can, and the change is in the list of changes.
 #[test]
 fn a_released_address_of_the_vaults_own_is_held_back_a_request_for_it_for_another_agent_inside_the_hold_answers_identity_held_back_the_route_read_still_names_its_last_holder_an_agent_cannot_shorten_the_hold_the_owner_can_and_the_change_is_in_the_list_of_changes() {
-    let mut vault = open(Provides::AtOnce);
+    let mut vault = open_releasing(Provides::AtOnce);
     let scout = vault.let_in_agent("Scout", Some(home()));
     let other = vault.let_in_agent("Courier", Some(home()));
     let asked: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(id_of(&scout), "scout@example.net"));
@@ -323,7 +323,7 @@ fn an_address_that_speaks_for_another_person_is_never_selected_for_a_caller_and_
 /// close and a reopen. (The test provider's `prove` answers "held" only when it is handed its own reference back.)
 #[test]
 fn what_provision_answered_is_what_prove_and_release_are_handed_byte_for_byte_after_a_close_and_a_reopen() {
-    let mut vault = open(Provides::WithNoAnswer);
+    let mut vault = open_releasing(Provides::WithNoAnswer);
     let scout = id_of(&vault.let_in_agent("Scout", Some(home())));
     let asked: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
     let rows: Vec<AddressRow> = stored(&mut vault, &kinds::ADDRESS);
@@ -371,7 +371,7 @@ fn an_address_of_the_vaults_own_for_anyone_who_is_not_an_agent_of_the_vault_is_r
 /// and neither the row nor the receipt says that the provider gave it back.
 #[test]
 fn a_release_the_provider_does_not_offer_holds_the_address_back_here_and_neither_the_row_nor_the_receipt_says_the_provider_gave_it_back() {
-    let mut vault = open(Provides::AtOnceAndNoRelease);
+    let mut vault = open(Provides::AtOnce);
     let (scout, other) = (id_of(&vault.let_in_agent("Scout", Some(home()))), id_of(&vault.let_in_agent("Courier", Some(home()))));
     let asked: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
     vault.ticks(3);
@@ -478,7 +478,7 @@ fn while_a_make_is_open_under_a_key_a_second_request_makes_no_second_provision_a
 /// is open.
 #[test]
 fn a_new_address_for_the_same_agent_is_a_separate_address_old_threads_keep_the_old_one_and_a_release_is_refused_while_a_make_is_open() {
-    let mut vault = open(Provides::WithNoAnswer);
+    let mut vault = open_releasing(Provides::WithNoAnswer);
     let scout = vault.let_in_agent("Scout", Some(home()));
     let old: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(id_of(&scout), "scout@example.net"));
     let unresolved = refusal(&mut vault, None, verbs::RELEASE, &AddressRef { identity: old.identity });
