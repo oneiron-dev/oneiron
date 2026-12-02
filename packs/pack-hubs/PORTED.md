@@ -65,15 +65,20 @@ a refusal is `Err(&'static str)` with the old file's words. No clock, random num
 - `adapter.rs`: the trait is the port `hubs.transport` (operations `fetch` and `list`, filled by the pack a hub's row
   names); the pack's own index over HTTP is `body/http_index.rs`, on the functions of `hub_index`.
 - `http_fetch.rs`: `fetch_tree` and `well_known_files` are `body/http_index.rs`; `discover` lists a discovery index by
-  name alone; `check_identity` is the taker's to call: what the index says is handed on as `Fetched::expected`.
+  name alone and sifts every listing in the pack (the words of `hubs.search` alone go to a filler); `check_identity` is the taker's to call: what the index says is handed on as `Fetched::expected`.
 - `ref_sync.rs`: the row `hubs.ref` and the verb `hubs.ref.set` (`body/hub_rows.rs`); "seen" and "taken" hold content
   hashes. `HubPin` became a plain enum: a port's form is postcard, which reads no tag by name.
-- `index.rs`, `source_carrier.rs`, `source_custody.rs`: the keys of `hubs.package` (by hash) and `hubs.origin` (by hash,
-  hub and ref) in `body/mod.rs`, written by `body/package.rs`; the bytes are the core's large bytes.
+- `index.rs`, `source_carrier.rs`, `source_custody.rs`: the keys of `hubs.package` (under its hub, by ref and hash) and
+  `hubs.origin` (by hash, hub and ref) in `body/mod.rs`, written by `body/package.rs`; the bytes are the core's large
+  bytes, shared by their hash; a take writes its holder on the origin row (`body/take.rs`).
+- `git_fetch.rs` (`normalize_endpoint`, `github_shorthand`, `normalize_local_endpoint`): the endpoint rules alone, as
+  `hub_index::checked_git_endpoint` and `checked_local_endpoint`, called by `hubs.put`. Not kept: making a path
+  canonical and asking whether the folder exists (a pack opens no file: the host's reader, when it is built).
 - `verdict.rs`: the keeping of a receipt (`body/scan.rs`, `keep`), one row per hash and scanner.
 - `package_codec.rs`: a package's stored form is the postcard of its files in large bytes; its content hash is the old
   tree hash (`package_tree::tree_hash`, pinned by the old kept vectors).
-- `doors/update_settlement.rs`: `body/update.rs`. `check_refetched_package` is not called: the proposed package is kept
-  by its hash at the look.
+- `doors/update_settlement.rs`: `body/update.rs`. The settlement names its proposal and its ref and is refused when
+  either changed (the old door's "proposal pin changed", "proposal changed during its fetch", "ref policy changed").
+  `check_refetched_package` is not called: the proposed package is kept, for its ref, at the look.
 - `archive.rs`, `store/default_skill_hub.rs`: not started (the first hub; NOTES.md).
 - `static_scan`: the credential detector is the core's, in a crate a pack cannot name: need HUB-N1.

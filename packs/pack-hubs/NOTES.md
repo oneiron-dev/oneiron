@@ -1,24 +1,56 @@
-# pack-hubs: notes of the first build
+# pack-hubs: notes of the first build and of its first mend
 
-`cargo check -p pack-hubs` after a one-line edit: 0.40 to 0.78 s (0.40 to 0.52 in eight of nine runs). `cargo test
--p pack-hubs`: 2.9 to 3.9 s (57 unit tests, 19 doors through the base host). Lines of Rust: 5,042, of which code 3,295 and tests 1,747. Measured on the
-builders' machine with `tools/crate_seconds.sh pack-hubs`, nine times, while other builds ran (its load went from
-20 to 90). Files opened outside
-the crate: about 90 (the rules, the guide, the brief, three names pages, fifteen pages of the core's news, the
-contract and its rows, the test set-up and five of its example packs, files of seven landed packs, ten files of
-the old repository).
+`cargo check -p pack-hubs` after a one-line edit: 0.45 s (the median of three; with the workspace 0.53 s). `cargo
+test -p pack-hubs`, build and run after such an edit: 3.5 s; the run alone 2.3 s (61 unit tests, 30 doors through
+the base host). Lines of Rust: 5,781, of which code 3,491 and tests 2,290. Measured once on the builders' machine
+with `tools/crate_seconds.sh pack-hubs` while other builds ran (its load was 58). The first build stood at 5,042
+lines (code 3,295, tests 1,747; 57 unit tests, 19 doors). Files opened outside the crate in the first build:
+about 90; in the first mend about 30 more (the reading, the rules, the brief, the guide, two pages of the core's
+news, the contract's declaration and outside calls, the test set-up's vault, people, second machine and large
+bytes, the taker pack's forms and declaration, seven files of the old repository).
+
+## The first mend (after a second reader's static reading of the first build: 11 heavy, 25 middle, 12 light lines)
+
+Each mend has a test that was red before it, named here; the hand-in of the run lists all 48 lines one by one.
+- WHAT LEAVES IS DECLARED AS LEAVING. `hubs.discover` stays a read and sifts a hub's listing HERE by its words: no
+  word a person typed leaves. The new verb `hubs.search` sends the words to the pack the hub's row names: a write
+  under the guarded effect `hubs.search_request`, with the loss "a secret leaving" and an answer that is not kept.
+  `hubs.scan` names the same loss. Tests: `a_listing_sifted_by_words_asks_the_hub_what_it_lists_and_sends_none_of_the_words`,
+  `the_words_of_a_search_reach_the_hub_only_after_the_gates_judgement_of_the_declared_effect`.
+- A FETCHED PACKAGE STAYS ON ITS MACHINE (`stays_on_one_machine`):
+  `a_fetched_package_stays_on_the_machine_that_fetched_it_and_neither_its_row_nor_its_bytes_reach_a_second_machine`.
+- A SETTLEMENT NAMES WHAT IT SETTLES: `hubs.update.settle` carries the version of the proposal's row and of the
+  followed ref's row, as `hubs.updates` shows them (`UpdateSeen`); both are checked, and the hash in use today,
+  before the taker is called; the refusal is `hubs.update_changed`. Test:
+  `a_settlement_of_a_proposal_that_was_replaced_or_whose_refs_pin_changed_is_refused_and_nothing_is_taken`.
+- A TAKE BELONGS TO ITS SOURCE. A package's row is keyed under its hub, by the ref and the hash; the bytes are
+  shared by their hash in the Store. `hubs.take`, `hubs.drop` and `hubs.scan` name the package by hub, ref and hash
+  (`PackageOfRef`). A take writes a durable holder link (the taker, its version) on its origin row; a drop deletes
+  only its own source's origin, and only one with no holder. Tests:
+  `two_refs_with_the_same_bytes_and_different_takers_are_each_taken_by_their_own_taker`,
+  `a_fetch_at_a_second_place_of_bytes_already_held_keeps_its_own_package_and_tells_nothing_of_the_first`,
+  `after_a_take_from_one_hub_and_its_removal_a_drop_of_the_same_bytes_from_another_leaves_the_first_origin`.
+- A GIT ENDPOINT CARRIES NO LOGIN (the old git fetcher's `normalize_endpoint`, the old local folder rule):
+  `a_git_endpoint_that_carries_a_login_is_refused_before_a_row_is_written_and_none_is_stored_or_shown`.
+- THE ROWS A HELD CALL NAMES (`ActInput::binds`): a fetch and a look name `hub_key` and `ref_key`; a take and a scan
+  name `package_key`; a search names `hub_key`. Test:
+  `a_held_fetch_names_the_hubs_row_and_the_refs_row_and_a_pin_moved_before_the_yes_sends_nothing`.
+- ALSO: no undo is named that does not undo (`hubs.fetch`, `hubs.drop`, `hubs.update.settle`: not stated); a Member
+  holds the brief's three reads; the raw bytes of a package stay under `hubs.package.max_bytes` for every transport;
+  a ref of a local folder hub follows a pinned commit only; a paged advisory result is a failed lookup; a hub's
+  removal and its erase take the packages fetched from it and never taken; the default cadence fires at no tick.
 
 ## The gate, sentence by sentence (the brief, section 6)
 
 | # | Sentence | Result | Test, or the need |
 | --- | --- | --- | --- |
 | 1 | a hub over HTTP, a ref with a pin; `hubs.fetch` through the broker keeps one package and one origin row; the request's host is the endpoint of the hub's row | NOT PASSED for the pack's own index over HTTP: G19 | Built, and refused by the Gate today: `a_hub_over_http_with_no_filler_is_refused_by_the_gate_for_its_undeclared_host_and_nothing_leaves` (`gate.read_outside_not_a_read`). Its flow is proved against a stand-in of the core's calls (seven unit tests, `tests::index_over_http`): every request names the host of the hub's row. The same sentence PASSES through a filled transport: `a_fetch_of_a_pinned_ref_keeps_one_package_and_one_origin_row_and_asks_the_host_of_the_hubs_row` |
-| 2 | bytes whose hash is not the pin are dropped with `hubs.pin_mismatch` before anything reads them; no package row | PASSED (through a filled transport) | `bytes_whose_hash_is_not_the_pin_are_dropped_with_pin_mismatch_and_no_package_row_is_written` |
+| 2 | bytes whose hash is not the pin are dropped with `hubs.pin_mismatch` before anything reads them; no package row | PASSED (through a filled transport) | `bytes_whose_hash_is_not_the_pin_are_dropped_with_pin_mismatch_and_no_package_row_is_written`: the CALLS are asserted (a recording taker's entry was not called, no lookup left for the advisory stand-in, no signal, no row, no large bytes), and the same vault then shows a scan's lookup and a take's call where they happen. The native archive path (unpack before the pin) waits for G19 with sentence 1 |
 | 3 | `hubs.take` of a clean text skill hands it to the filler of `hubs.taker` as the caller; in use in `skills` after the fit step; its origin names hub and ref; nothing the hub says changes that state | NOT PASSED for a skill: waits for the pack `skills` (it declares no entry for `hubs.taker` yet) | PASSED for an agent definition against the REAL `agent-definitions` pack: `a_take_hands_the_package_to_the_filler_of_the_taker_and_its_origin_names_hub_and_ref` (a verified hub's definition lands off, by the taker's rule) and `a_take_by_an_admin_lands_in_the_takers_rows_as_that_caller_at_the_place_of_the_call` ("as the caller": the taker's row names the Admin who took, at the place of the call) |
-| 4 | the same bytes through a second hub: no second package, one more origin row | PASSED | `the_same_bytes_fetched_through_a_second_hub_make_no_second_package_and_one_more_origin_row` |
-| 5 | with `hubs.update.every` set, after a close and a reopen one tick writes one proposed `hubs.update` and a second tick none; an update that needs more changes nothing until its ask is answered | PASSED, in the stricter form: EVERY update counts as needing more (see "Not done", the taker's needs) | `with_the_cadence_set_one_tick_after_a_reopen_writes_one_proposed_update_and_a_second_tick_writes_none` |
-| 6 | a person with no Grant reads no hub, origin or signal; a Member reads them and is refused at `hubs.put` | PASSED | `a_person_with_no_grant_reads_no_hub_origin_or_signal_and_a_member_reads_them_and_is_refused_at_put` (also: the same power in another place shows nothing of this one) |
-| 7 | `hubs.remove` and then an erase of the hub's row reach its refs and their update rows; what was taken stays in use with its origin row | PASSED | `a_remove_and_then_an_erase_of_the_hubs_row_reach_its_refs_and_their_update_rows_and_what_was_taken_stays` |
+| 4 | the same bytes through a second hub: no second package, one more origin row | PASSED, read as the first mend's piece D rules it: the package is its bytes, kept ONCE by their hash in the Store; each source (hub and ref) has its own row of them, with its own kind and taker | `the_same_bytes_fetched_through_a_second_hub_make_no_second_package_and_one_more_origin_row` (two rows, two origins, ONE set of large bytes) |
+| 5 | with `hubs.update.every` set, after a close and a reopen one tick writes one proposed `hubs.update` and a second tick none; an update that needs more changes nothing until its ask is answered | PASSED as worded: the version in use is switched ON in the taker's rows, the ref opted in (`take_updates`), the newer definition is wider (its bound names a verb); each tick is checked for its one request and the exact rows on both sides; the approval names the proposal shown. Beyond the sentence: EVERY update is proposed, a narrower one too (see "Not done", the taker's needs) | `with_the_cadence_set_one_tick_after_a_reopen_writes_one_proposed_update_and_a_second_tick_writes_none` |
+| 6 | a person with no Grant reads no hub, origin or signal; a Member reads them and is refused at `hubs.put` | PASSED | `a_person_with_no_grant_reads_no_hub_origin_or_signal_and_a_member_reads_them_and_is_refused_at_put`: two signals seeded through `hubs.scan`; the stranger, the Member and a Member of another place are each checked for exactly what they are shown of hubs, origins and signals |
+| 7 | `hubs.remove` and then an erase of the hub's row reach its refs and their update rows; what was taken stays in use with its origin row | PASSED | `a_remove_and_then_an_erase_of_the_hubs_row_reach_its_refs_and_their_update_rows_and_what_was_taken_stays`: the SAME active version (on) and the exact origin row are read before, after the remove and after the erase |
 | 8 | the Owner deletes the first hub; after a reopen it is not back; `hubs.restore_defaults` brings back what is missing and leaves a fork | NOT PASSED: NOT STARTED | The first hub is a hub over git (the brief's NEW need: a git read with no process), and its address is not in this repository (line L1 for the lead). The pure rules are ported (`first_hub`) |
 | 9 | the request `hubs.scan` makes holds names and versions of dependencies and no row of the vault; with the route of the caller's place closed the Gate refuses it before the broker makes it | First half PASSED; second half NOT PASSED: G35 (a route of the caller's place is not judged before a request leaves) | `the_request_a_scan_makes_holds_names_and_versions_of_dependencies_and_no_row_of_the_vault`. What the Gate does stand before today: `a_held_scan_names_the_packages_row_and_leaves_once_under_the_yes_and_not_at_all_once_the_package_is_gone` |
 
@@ -35,18 +67,18 @@ from another pack's seat), `a_discover_lists_what_the_hub_holds_through_its_tran
 
 | Piece | Mark | Old lines | New code | State |
 | --- | --- | --- | --- | --- |
-| the adapter's shape and the index over HTTP (`adapter.rs`, `http_fetch.rs`) | PORT | 596 | 409 (`hub_index.rs`, `body/http_index.rs`) | DONE as code; sentence 1 waits for G19 |
+| the adapter's shape and the index over HTTP (`adapter.rs`, `http_fetch.rs`) | PORT | 596 | 455 (`hub_index.rs`, `body/http_index.rs`; about 40 of them the endpoint rules of the git fetcher and the local folder) | DONE as code; sentence 1 waits for G19 |
 | pins and the policy of each ref (`ref_sync.rs`) | PORT | 317 | 177 (`ref_policy.rs`) and `ref_set` | DONE; a mirror of the hub has no ref row and is not fetched yet |
-| origin rows and source custody (`index.rs`, `source_carrier.rs`, `source_custody.rs`) | PORT | 951 | 189 (`body/package.rs`) | DONE: the keys carry the rule (a package by its hash; an origin by hash, hub and ref); custody is the core's large bytes |
-| signals by hash (`verdict.rs`, `../skill_scan.rs`, `osv.rs`) | PORT | 1,516 | 626 (`signal.rs`, `static_scan.rs`, `advisory.rs`, `body/scan.rs`) | PART: the credential check waits for HUB-N1 |
+| origin rows and source custody (`index.rs`, `source_carrier.rs`, `source_custody.rs`) | PORT | 951 | 200 (`body/package.rs`) | DONE: the keys carry the rule (a package under its hub, by ref and hash; an origin by hash, hub and ref); a take leaves its holder on the origin row; custody of the bytes is the core's large bytes; deleting with the last holder is G85 |
+| signals by hash (`verdict.rs`, `../skill_scan.rs`, `osv.rs`) | PORT | 1,516 | 628 (`signal.rs`, `static_scan.rs`, `advisory.rs`, `body/scan.rs`) | PART: the credential check waits for HUB-N1 |
 | the package: an archive under its bounds (`skill_archive.rs`, `package_codec.rs`, `package_work.rs`) | PORT | 667 | 368 (`skill_archive.rs`, `package_tree.rs`) | DONE; the tree hash is the old one, pinned by the old kept vectors |
-| the proposal of an update and its answer (`doors/update_settlement.rs`, `doors/sync_query.rs`) | PORT | 510 | 251 (`update_proposal.rs`, `body/update.rs`) | PART: the job proposes and takes nothing by itself |
+| the proposal of an update and its answer (`doors/update_settlement.rs`, `doors/sync_query.rs`) | PORT | 510 | 272 (`update_proposal.rs`, `body/update.rs`) | PART: the settlement names its proposal and its ref (the old door's three refusals); the job proposes and takes nothing by itself |
 | the first hub and the restore of defaults (`default_hub.rs`, `archive.rs`, the store's seed) | PORT | 879 | 60 (`first_hub.rs`, pure rules) | NOT STARTED (sentence 8) |
-| the declaration and the rows (`tables.rs`, `mod.rs`, `import_rows.rs`, the verb wire) | REWRITE | 1,139 | 725 (`lib.rs`, `declaration.rs`, `forms.rs`) | DONE for what is built |
-| the verbs (`doors.rs`, `hub_owner.rs`) | REWRITE | 1,104 | 490 (`body/mod.rs`, `body/hub_rows.rs`, `body/take.rs`) | DONE but `hubs.restore_defaults` |
-| the git transport and the local folder (`git_fetch.rs`, `git_process.rs`, `local_dir.rs`) | REWRITE | 590 | 0 | NOT STARTED: the brief's NEW need; such a hub is refused `hubs.transport_not_built` |
-| its sentences in a real vault | REWRITE | 0 | 844 lines of tests under `tests/hubs/` | 19 doors |
-| Sum | | 8,269 | 3,295 | |
+| the declaration and the rows (`tables.rs`, `mod.rs`, `import_rows.rs`, the verb wire) | REWRITE | 1,139 | 805 (`lib.rs`, `declaration.rs`, `forms.rs`) | DONE for what is built |
+| the verbs (`doors.rs`, `hub_owner.rs`) | REWRITE | 1,104 | 526 (`body/mod.rs`, `body/hub_rows.rs`, `body/take.rs`) | DONE but `hubs.restore_defaults` |
+| the git transport and the local folder (`git_fetch.rs`, `git_process.rs`, `local_dir.rs`) | REWRITE | 590 | 0 (their endpoint rules are ported, in `hub_index.rs`) | NOT STARTED: the brief's NEW need; such a hub is refused `hubs.transport_not_built` |
+| its sentences in a real vault | REWRITE | 0 | 1,318 lines of tests under `tests/hubs/` | 30 doors |
+| Sum | | 8,269 | 3,491 | |
 
 Rules of the old files that this build does NOT keep, each with its reason (the second reader's first question):
 - `skill_scan.rs`, the credential check of the static pass: the detector is the core's own write-time scan and no
@@ -69,21 +101,24 @@ Rules of the old files that this build does NOT keep, each with its reason (the 
 
 ## What stays after an erase, and why
 
-- An erase of a hub's row takes the hub (an Entity of Memory's: its name, its endpoint), its followed refs and
-  their update rows (keyed under the hub's stored id), with the body switched off.
-- IT DOES NOT TAKE the origin rows, the signal rows and the fetched packages that came through that hub: the gate's
-  seventh sentence keeps "what was taken ... with its origin row". An origin row holds a content hash, the hub's
-  id, the ref's text, its pin and the revision; a package row holds the ref's text and uses the fetched bytes. So
-  the ref's text, and a package fetched and never taken, outlive their hub until `hubs.drop` or an erase of their
-  own row (line L3 for the lead: the stricter reading would key them out with the hub).
+- An erase of a hub's row takes the hub (an Entity of Memory's: its name, its endpoint), its followed refs, their
+  update rows and the packages fetched from it and never taken, with their large bytes (all keyed under the hub's
+  stored id), with the body switched off.
+- IT DOES NOT TAKE the origin rows and the signal rows of what came through that hub: the gate's seventh sentence
+  keeps "what was taken ... with its origin row". An origin row holds a content hash, the hub's id, the ref's
+  text, its pin, the revision and, once taken, its holder (the taker's pack and version id). So the ref's text
+  outlives its hub in the origin rows, also of a hash that was fetched and never taken, until `hubs.drop` or an
+  erase of that row. Deleting an origin and its signals with their LAST holder is the core's (need G85): this pack
+  cannot see whether a taker's version still lives.
 - A signal row holds a scanner's name, enums, times and advisory ids; no word of a package.
 - A KEY AN ERASE CLOSED STAYS SHUT. An origin, a signal and a proposed update are written at a key of their own
   act, under a prefix they are read by: after an erase the same bytes fetched again, a scanner asked again and the
   job's next look write at a new key and nothing is refused. A hub's id is made from the act that put it, so no
-  hub is written at an erased key. Fixed keys that stay: a package (its hash: an erased package's bytes cannot be
-  fetched into this vault again) and a followed ref (the hub's id and the ref's text: an erased ref is followed
-  again only under a hub put anew). Both are the thing an Owner erased, not rows made from it (line L4).
-- No verb's kept answer holds content: writes answer ids, hashes, counts and states. `hubs.discover` is a read.
+  hub is written at an erased key. Fixed keys that stay: a package (its hub, its ref and its hash: the same bytes
+  are fetched again from that ref only under a hub put anew) and a followed ref (the hub's id and the ref's text).
+  Both are the thing an Owner erased, not rows made from it.
+- No verb's kept answer holds content: writes answer ids, hashes, counts and states. `hubs.discover` is a read;
+  `hubs.search` is a write whose listing is not kept (`answer_not_kept`).
 
 ## Not done, each with its reason
 
@@ -101,18 +136,28 @@ Rules of the old files that this build does NOT keep, each with its reason (the 
 - A mirror of the hub (`MirrorOfHub`): the old rule gives it no ref row; `hubs.fetch` reads a ref's row.
 - A hub's row is not changed in place: `hubs.put` makes a new hub; change is `hubs.remove` and `hubs.put`.
 - The maker of a package ("published by this maker") is in no origin row: no transport tells it yet.
-- `hubs.update.every` not set arms nothing only with G193: a period of a hundred years stands in, so the job fires
-  once at the install (it finds no ref) and then waits for the key.
+- `hubs.update.every` not set arms nothing only with G193: a period of a hundred years, first due at the end of
+  the year 9999, stands in, so the default fires at no tick; an Owner's value takes its place.
 - `hubs.list` scans Memory's entity table for the pack's kind: a cost for the tuning after the move.
-- A package's key is its hash alone. A fetch of the same bytes at a second, separate place is refused by the Gate
-  (a row stands at that key outside the act's place): one package per hash per vault, kept beside the first ref's row.
+- The second reading's lines that are NOT mended, each with its reason: the first hub (its lines on a seed and a
+  restore: sentence 8, not started); the taker's needs (below: no operation tells them); the credential check and
+  the declared surface of the static pass (HUB-N1); the per-request byte limit handed to the host (the contract's
+  request has no such field: the answer is checked after the broker read it under its own ceiling); the identity
+  comparison (the taker's); an advisory lookup before a take (the brief gives a take no loss of its own); a partial
+  signal when a LATER batch of a lookup is refused (no door found that makes the Gate refuse a later batch);
+  origins and signals as records of Memory's with a maker (a larger change; G85); late and superseded scans kept
+  as closed evidence; a signal stamped too far in the future (clamped, as the old code did; the brief says not
+  kept). OPEN FOR A RULING: the old archive reader refused no count of files and read a link inside the folder as
+  a copy (its fix 10100); the brief makes the count a key with 4096 and says "no symlink". This build keeps the
+  brief's key and the old code's link rule.
 - A take at a place NARROWER than the package's (a project, for a package kept at its world) answers
   `hubs.no_such_package`: a row at a wider place is not in a call's reach (the stop SKILL-L5).
-- NOT PROVED through a hold: the take's fill is bound to the package's row (`BoundEnvelope::of_row`), but no take
-  was held in any door (the Owner's and an Admin's go at once with the taker that has landed). The rule of a held
-  call's named rows is proved on `hubs.scan`.
-- Role presets: Admin is given every verb, but no role gives the power of `hubs.scan`: it reaches a guarded effect
-  (names of dependencies leave), so a Grant of the Owner's names it, and such a scan is held for him.
+- NOT PROVED through a hold: the take's fill is bound to the package's row (`BoundEnvelope::of_row`) and every
+  take of the tests names that row, but no take was held in any door. The rule of a held call's named rows is
+  proved on `hubs.scan`, `hubs.search` and `hubs.fetch`. The advisory lookup itself carries no envelope: it is a
+  read outside, and the scan that makes it names the package's row.
+- Role presets: a Member holds `hubs.list`, `hubs.origin`, `hubs.signals`; an Admin the rest, but `hubs.scan` and
+  `hubs.search`: each reaches a guarded effect, so a Grant of the Owner's names the verb, and the act is held.
 
 ## Stand-ins of the tests
 
@@ -121,6 +166,8 @@ Rules of the old files that this build does NOT keep, each with its reason (the 
   answer shapes are the ported ones of the old `osv.rs`.
 - The marketplace (`tests/hubs/market.rs`) is a made-up pack that FILLS `hubs.transport`, with its own declared
   hosts and a made-up JSON: it stands for no real provider, and proves the port, not a provider's shape.
+- The recording taker (`tests/hubs/keeper.rs`) is a made-up pack that FILLS `hubs.taker` and keeps every request
+  its entry was handed, outside the vault: what lets a test say that a taker was NOT called.
 - No request leaves the machine: every host is led to a service on loopback.
 
 ## The old files with no place (the brief, section 9); none is ported here
@@ -147,8 +194,14 @@ Three ports, each with its operations and forms, in `src/forms.rs` (postcard, fi
   advisory_ids }`. It names no hub and no hash: a save by hand is scanned the same way.
 - `hubs.transport` / `hubs.transport.fetch` and `.list` (Inside; a hub's row names the filler):
   `FetchRequest { hub, ref_string, pin }` -> `FetchedPackage { files, revision, expected }`; `ListRequest { hub, query }` ->
-  `Listing { entries }`.
-- Read verbs for other packs: `hubs.origin` (`PackageArgs` -> `Vec<OriginRow>`), `hubs.signals`, `hubs.list`,
-  `hubs.updates`. A caller of `hubs.take` or `hubs.scan` that may be held names the package's row in its frame:
-  `pack_hubs::package_key(<hash>)` (table `hubs.package`, key the 64 hex bytes of the hash).
+  `Listing { entries }`. `query` is `None` from `hubs.discover` (the listing is sifted in this pack) and the
+  caller's words from `hubs.search` alone. The forms of the three ports did not change in the first mend.
+- Read verbs for other packs: `hubs.origin` (`PackageArgs { content_hash }` -> `Vec<OriginRow>`, unchanged),
+  `hubs.signals`, `hubs.list`, `hubs.updates` (`Vec<UpdateSeen>` since the first mend).
+- Changed by the first mend: `hubs.take`, `hubs.drop` and `hubs.scan` take `PackageOfRef { hub, ref_string,
+  content_hash }`; `hubs.update.settle` takes `UpdateSettle { hub, ref_string, take, proposal, ref_version }`;
+  the new verb `hubs.search` (`Discover` -> `Listing`); the new refusal `hubs.update_changed`.
+- A call that may be held names its rows in its frame (`ActInput::binds`): `pack_hubs::hub_key(<hub>)` (Memory's
+  entity table), `pack_hubs::ref_key(<hub>, <ref>)` (table `hubs.ref`), `pack_hubs::package_key(<hash>, <hub>, <ref>)`
+  (table `hubs.package`, key `<the hub's stored id>/package/<the ref's fingerprint>/<the 64 hex bytes>`).
 - The content hash of a package is the old tree hash: `package_tree::tree_hash`.
