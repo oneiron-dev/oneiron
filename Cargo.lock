@@ -2297,6 +2297,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-code-workspace"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "serde",
+]
+
+[[package]]
 name = "pack-compliance"
 version = "0.0.1"
 dependencies = [

@@ -1,0 +1,17 @@
+[package]
+name = "pack-code-workspace"
+description = "Code work areas: a folder of real files made from stored code. This first part holds the pure rules only."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this). This crate holds,
+# for now, the pure rules ported ahead of the pack's first build (PORTED.md): values in, values out.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
