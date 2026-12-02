@@ -1,5 +1,6 @@
 //! The writes of a claim on `calendar`'s event: a machine's outcome, the owner's answer, the opt-in. Each is
-//! stated with Memory's move at the call's place, about an event the act's view shows (`calendar.read` answers it).
+//! stated with Memory's move at the place of the row it cites (the status claim, the event), never at the caller's,
+//! about an event the act's view shows (`calendar.read` answers it).
 
 use super::{MeetingsBody, done, event_key, facts_of, machine_writer, no_such_event, outcomes, own_claims, owner_in_person, publisher_stamp, read_event, read_watch, watch_key, writer};
 use crate::calendar_forms::EventSeen;
@@ -61,7 +62,11 @@ impl MeetingsBody {
             earned = Some(cancel_earned(cx, view, core, key, args.event, start)?);
         }
         let value = earned.ok_or_else(|| Refusal::new(words::NO_EVIDENCE, "no evidence row"))?;
-        self.state_outcome(cx, view, core, &seen, value, args.sources, super::derived_source(&writer(cx, core)?), receipts::EARNED, cx.place)
+        // Stated at the FIRST cited status row's place, never at the caller's: the claim's id holds no place, so it is
+        // the id the hearing states at the heard row's place, and the row is shown only to readers of the evidence.
+        // A caller judged at a place that does not hold it is refused by the Gate (`gate.outside_the_place`).
+        let place = args.sources.first().and_then(|key| view.get(key)).map(|row| row.place).ok_or_else(no_such_event)?;
+        self.state_outcome(cx, view, core, &seen, value, args.sources, super::derived_source(&writer(cx, core)?), receipts::EARNED, place)
     }
 
     /// The owner's answer: owner-attested, it stands over every machine claim; his newest answer withdraws his earlier

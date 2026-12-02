@@ -14,3 +14,7 @@ refuses a pack's declared Claim kind, or a read claim tells which pack's verb st
 Not of the core, for `calendar`'s builder (lines in the builder's hand-in): MEET-N4 (`calendar.read` names no fact that an
 attendee is the vault's own: sentence 1), MEET-N5 (`EventSeen` carries no moment of its status; it is read from the cited
 status claim).
+
+ANSWERED: TAKEN-ID-NOT-GIVEN (filed by the lead: a body's `state_claim` at an id that a row the act's view does not
+give has taken hears it before anything is drafted). Landed (landing 60): `memory.id_taken`, or `memory.not_shown`
+where the view could not see the row; the hearing passes over both (body/jobs.rs, `TAKEN_ID`).

@@ -204,10 +204,22 @@ The watch row holds ids, times and counts: no word. Nothing of this pack stays.
   `memory.restore` and an entity's delete pass the core's claim door (page 22, OPEN), but a restore needs an archived
   claim no person can now make, and a deleted or erased claim is passed over by the hearing (`memory.row_deleted`,
   `memory.row_erased`, `memory.not_shown`). What stays OPEN is only a row of the PACK'S OWN at the id that the hearing's
-  view does not give (a claim the pack's own verb or job stated and then archived, or one at a band the hearing's
-  readers are not admitted to): Memory's `state_claim` expects the id Absent in the act's view and the commit refuses
-  it as stale, outside the body, so the stretch is told again. That is the need TAKEN-ID-NOT-GIVEN (filed by the lead):
-  nothing is built round it.
+  view does not give: since TAKEN-ID-NOT-GIVEN landed (landing 60), Memory's `state_claim` answers such an id
+  `memory.id_taken` (or `memory.not_shown`) to the body before anything is drafted, and the hearing passes over both
+  words as it passes over the three above: it is done once with nothing stated and the stretch is not told again.
+  The pack's own route to such a row is closed too: `meetings.outcome.record` is stated at the FIRST CITED status
+  row's place (the place the hearing states the same id at), never at the caller's place; a record called at a place
+  that does not hold that row is refused by the Gate itself, `gate.outside_the_place`, before anything is written
+  (`an_owners_record_at_another_place_leaves_the_hearing_done_once_and_its_stretch_not_told_again`). Of the two mends
+  the brief allowed, this one: the Gate already judges whether the caller may write at that place (page 02, rule 1),
+  so the pack adds no second judgement and no word of its own. A reader of the caller's place who is not shown the
+  event reads no outcome (`a_reader_of_the_callers_place_not_shown_the_event_reads_no_recorded_outcome`).
+  WHAT A PERSON CAN STILL REACH: nothing at the hearing's id through the core's verbs or the pack's own; an Owner's
+  record at the event's place before the hearing states the SAME claim the hearing would, and the hearing then sees it
+  as live and states nothing. No test makes a row of the pack's own at the hearing's id that the hearing's view does
+  not give: in this build no verb of the pack's makes one (a record at a started project, before this mend, was given
+  to the hearing's view; tried on the builders' machine), so the passed-over words have no door test of the pack's.
+  `meetings.watch` still writes its watch at the caller's place (body/jobs.rs 35): a twin, not mended in this run.
 - The same status heard twice has no test: an archive and a restore of the status claim is not told to the hearing in
   this build, and no other route was found; the code path is the same match.
 - The follow-up (draft, discard, approve; the kind `meetings.follow_up`; `meetings.drafted`): NOT STARTED

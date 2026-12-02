@@ -3,6 +3,7 @@
 //! Every test runs against a test pack IN THE PLACE OF `calendar` (`calendar_stand_in`), which has not landed.
 
 mod calendar_stand_in;
+mod record_place;
 
 use calendar_stand_in::{AttendeeSaid, EventPut, EventPutOutput};
 use pack_meetings::calendar_forms::{OriginSaid, TimeKindSaid};

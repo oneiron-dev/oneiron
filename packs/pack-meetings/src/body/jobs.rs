@@ -266,7 +266,8 @@ impl MeetingsBody {
         let beside_owner = |value: &OutcomeValue| ladder::head(&live).is_some_and(|(_, head)| ladder::is_owner_answer(&head)) && !live.iter().any(|(_, v)| v == value);
         if let Some((key, value)) = earned.filter(|(_, value)| beside_owner(value) || ladder::lifecycle_may_state(&live, value)) {
             // Memory looks up the key the origin gives before the birth: a row standing there (whoever wrote it: an
-            // uncounted claim at that id, the pack's own proposed one, MEET-N1) or its mark refuses it. The hearing then
+            // uncounted claim at that id, the pack's own proposed one, MEET-N1), its mark, or a row the view does not
+            // give (TAKEN-ID-NOT-GIVEN, landed) refuses it. The hearing then
             // states nothing and keeps no word of that row; the head stays as it is, and the change is acknowledged:
             // one such row would otherwise refuse the stretch for good. The earned cancel is lost until CLAIM-KIND-DOOR.
             match self.state_outcome(cx, view, core, &seen, value, vec![key], derived_source(&writer(cx, core)?), receipts::EARNED, heard.place) {
@@ -279,8 +280,9 @@ impl MeetingsBody {
     }
 }
 
-/// Memory's words for a claim's id that is taken: a row stands at it, or the mark of a deleted or erased one.
-const TAKEN_ID: [&str; 3] = ["memory.row_exists", "memory.row_deleted", "memory.row_erased"];
+/// Memory's words for a claim's id that is taken: a row stands at it, or the mark of a deleted or erased one, or a
+/// row the act's view does not give (`memory.id_taken`; `memory.not_shown` where the view could not see it).
+const TAKEN_ID: [&str; 5] = ["memory.row_exists", "memory.row_deleted", "memory.row_erased", "memory.id_taken", "memory.not_shown"];
 
 /// One event of a heard stretch: the place of the first heard row about it and the status claims heard about it.
 struct HeardEvent {
