@@ -117,6 +117,9 @@ core's own rows keep the request's id. A row that `esign.draft.discard` deleted 
   called by nothing yet.
 - `esign.sign_as`, `esign.principal.set` and the principal a request acts for: G212. The dial
   `esign.agent_may_sign` is one switch for the vault (the request's form has no class of document).
+  A READING OF THIS BUILD: `EsignRecipient.principal_ref` (the old "subject or principal the recipient signs
+  for") is read as the id of the person of the vault who may act as that recipient through `esign.sign`; a
+  recipient that names nobody is acted for by nobody until a link's holder can call.
 - `esign.rule.set` and the active rules: the rules that come with the pack are shipped as a declared file by
   their hash, bytes unchanged; `rule_pack` is ported and no verb reads the file yet.
 - The promises of `commitments` (`commitments.make` not yet open, `commitments.open` at completion,
