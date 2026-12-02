@@ -77,9 +77,13 @@ fn a_body_reads_the_signed_acts_that_set_a_value_in_force_and_the_keys_mark() {
     fold(&mut part, &act("the wait, on one machine", vec![SlotWrite::set(WAIT, SettingPlace::Vault, &Value::Int(90), vec![])]), &owner_proofs(), &keys).unwrap();
     fold(&mut part, &act("the wait, on another", vec![SlotWrite::set(WAIT, SettingPlace::Vault, &Value::Int(120), vec![])]), &owner_proofs(), &keys).unwrap();
     apply(&mut w, projection(&store.snapshot(), &part, &keys), "the fold's step");
-    apply(&mut w, move_mark(&store.snapshot(), &keys, &SWITCH, SetBy::Risky, &owner()).unwrap(), "the Owner marks the switch risky");
+    // The Owner's signed move of a mark, folded by the one fold rule.
+    let (proofs, none_before, no_rows) = (owner_proofs(), BTreeSet::new(), std::collections::BTreeMap::new());
+    let handed = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &no_rows, rootings_batch: false };
+    core_rows::act::FoldRule::fold_act(&SettingFold, &mut part, &parts("the Owner marks the switch risky", ACT_MOVE_MARK, MarkMove { key: SWITCH, to: SetBy::Risky }.encode()), &handed).unwrap();
+    apply(&mut w, projection(&store.snapshot(), &part, &keys), "the mark's row");
     let view = store.snapshot();
-    let ask = |key: &Name, at: &ReadAt| value_with_origin(&view, &part, &keys, &CORE, key, at).map(|o| (o.in_force.value, o.mark, o.acts));
+    let ask = |key: &Name, at: &ReadAt| value_with_origin(&view, &part, &keys, &CORE, key, at, true).map(|o| (o.in_force.value, o.mark, o.acts));
     assert_eq!(ask(&CAP, &ReadAt::vault()), Ok((Value::Int(4), SetBy::Normal, vec![id("the Owner sets the cap")])));
     assert_eq!(ask(&CAP, &ReadAt { person: Some(id("ana")), ..ReadAt::vault() }), Ok((Value::Int(1), SetBy::Normal, vec![id("ana narrows her own")])), "the narrower row decided: its act is named");
     assert_eq!(ask(&SWITCH, &ReadAt::vault()), Ok((Value::Bool(true), SetBy::Risky, vec![])), "the default decided: no act; the mark as the Owner moved it");
@@ -87,4 +91,9 @@ fn a_body_reads_the_signed_acts_that_set_a_value_in_force_and_the_keys_mark() {
     let (_, _, both) = ask(&WAIT, &ReadAt::vault()).unwrap();
     assert_eq!(both.iter().collect::<BTreeSet<_>>(), [id("the wait, on one machine"), id("the wait, on another")].iter().collect(), "two acts made apart are both named");
     assert_eq!(refused(ask(&ROLES, &ReadAt::vault())), words::UNKNOWN_KEY, "a key of another pack");
+    // With no root the rows are the state: the stored mark, and no act is named.
+    apply(&mut w, move_mark(&store.snapshot(), &keys, &CAP, SetBy::Risky, &owner()).unwrap(), "a mark's row with no move behind it");
+    let unrooted = value_with_origin(&store.snapshot(), &part, &keys, &CORE, &CAP, &ReadAt::vault(), false).unwrap();
+    assert_eq!((unrooted.in_force.value, unrooted.mark, unrooted.acts), (Value::Int(4), SetBy::Risky, vec![]));
+    assert_eq!(value_with_origin(&store.snapshot(), &part, &keys, &CORE, &CAP, &ReadAt::vault(), true).unwrap().mark, SetBy::Normal, "rooted: a row no move backs is nobody's word");
 }

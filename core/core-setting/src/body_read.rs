@@ -68,7 +68,7 @@ pub fn value_of_person(view: &dyn View, keys: &KeyTable, owner: &Name, key: &Nam
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Origin {
     pub in_force: InForce,
-    /// The key's mark in force ([`crate::mark_in_force`]).
+    /// The key's mark in force, as the Gate judges a change of the key by it.
     pub mark: SetBy,
     /// The heads of the slot that decided the value (`in_force.source`): the signed acts no later act on that slot
     /// saw. Empty where no signed act decided: the accepted default, a lost default, a conflict between two
@@ -77,14 +77,17 @@ pub struct Origin {
 }
 
 /// The value in force of `key`, a key of the pack `owner`, for the reader `at`, with its [`Origin`]. `part`: the
-/// folded acts of Setting the Gate holds. The Gate names each act's moment and signer from its own log of acts.
+/// folded acts of Setting the Gate holds; `rooted`: the Gate's word that the vault has its root. The mark is the one
+/// the Gate judges a change by: in a rooted vault the Owner's signed moves, else the declared mark; with no root the
+/// stored mark, and no act is named. The Gate names each act's moment and signer from the vault's log of acts.
 /// Refused: a key of another pack (`setting.unknown_key`).
-pub fn value_with_origin(view: &dyn View, part: &SettingPart, keys: &KeyTable, owner: &Name, key: &Name, at: &ReadAt) -> Result<Origin, Refusal> {
+pub fn value_with_origin(view: &dyn View, part: &SettingPart, keys: &KeyTable, owner: &Name, key: &Name, at: &ReadAt, rooted: bool) -> Result<Origin, Refusal> {
     let decl = own_key(keys, owner, key)?;
     let in_force = value_in_force(view, keys, key, at)?;
     let acts = match in_force.source {
-        Source::Row(place) | Source::Unreadable(Some(place)) => part.heads(&SlotId { key: key.clone(), place }),
+        Source::Row(place) | Source::Unreadable(Some(place)) if rooted => part.heads(&SlotId { key: key.clone(), place }),
         _ => Vec::new(),
     };
-    Ok(Origin { in_force, mark: read_mark(view, decl), acts })
+    let mark = if rooted { part.mark(key).unwrap_or(decl.set_by) } else { read_mark(view, decl) };
+    Ok(Origin { in_force, mark, acts })
 }
