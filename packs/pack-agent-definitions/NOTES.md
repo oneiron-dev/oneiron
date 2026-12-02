@@ -32,15 +32,20 @@ narrowing at a spawn. Neither is built yet (see the gate below).
 ## The gate (the pack brief, section 6)
 | # | sentence | state | test or need |
 |---|----------|-------|--------------|
-| 1 | save and admit a resident; its Grant is the bound cut to the giver's; one `made` row | NOT PASSED | G6-15 (a body's nested `people.invite`, `people.accept`, `grant.give`; the forms of ADEF-NEW-2 landed in `core_pack_api::decls`); G140 |
-| 2 | with the hold not lifted, the Gate judges the resident as before | NOT PASSED | G6-15 (no resident can be admitted) |
+| 1 | save and admit a resident; its Grant is the bound cut to the giver's; one `made` row | NOT PASSED | PACK-TAP (ADEF-NEW-2, the owner's ruling: one Owner act at the pack's admission admits its agents); G6-15 (a body's nested `people.invite`, `people.accept`, `grant.give`; the forms of ADEF-NEW-2 landed in `core_pack_api::decls`); G140 |
+| 2 | with the hold not lifted, the Gate judges the resident as before | NOT PASSED | PACK-TAP (ADEF-NEW-2); G6-15 (no resident can be admitted) |
 | 3 | a child spawned from a definition is refused a verb its bound leaves out | NOT PASSED | G31 |
 | 4 | a tightening save narrows the resident's Grant in the same act, once | NOT PASSED | ADEF-NEW-1 (a Grant's narrow), G31 |
 | 5 | spawn from an off definition refused `agentdef.off`; Member cannot switch on, Owner can; an arriving copy leaves it off | PART | PROVED: a Member cannot switch on and the Owner can (`a_member_cannot_switch_a_definition_on_and_an_owner_can`); the arriving copy as far as the set-up carries it: a second machine given save and not set_on is refused set_on for that power, and after the exchange the definition is off on the first machine and not on at the second (`a_second_machine_without_the_set_on_power_is_refused_and_nothing_is_on_after_the_exchange`, kept out of the proved part: the second machine is not shown the row after the exchange, so it proves no arriving copy). NOT PASSED: a forged arriving row that says on (no test door writes one), the spawn's `agentdef.off` (G31, `agent-dispatch`'s) |
 | 6 | a second reader with no Grant at the place gets nothing from get, list, made_from | PART | PROVED for get and list (`a_second_reader_with_no_grant_at_the_definitions_place_gets_nothing_from_get_list_or_made_from`). NOT PASSED for `made_from`: no verb writes a `made` row (G6-15), so the test has none in the vault and its refusals come from the Gate and the state row; not counted as proved |
-| 7 | erasing a version erases its document; agents made from it keep their rows; removing a resident erases its `made` row | PART | PROVED, the first half: `erasing_a_version_erases_its_instructions_document_with_the_pack_switched_off` (a scan of every stored row for the instructions, the name and the persona hole, and before the erase: no copy in a table of the pack's own). NOT PASSED, the second half: G6-15 |
-| 8 | an admit over the caller's reach is cut or asked once; the last Owner stays | NOT PASSED | G6-15 |
+| 7 | erasing a version erases its document; agents made from it keep their rows; removing a resident erases its `made` row | PART | PROVED, the first half: `erasing_a_version_erases_its_instructions_document_with_the_pack_switched_off` (a scan of every stored row for the instructions, the name and the persona hole, and before the erase: no copy in a table of the pack's own). NOT PASSED, the second half: PACK-TAP (ADEF-NEW-2); G6-15 |
+| 8 | an admit over the caller's reach is cut or asked once; the last Owner stays | NOT PASSED | PACK-TAP (ADEF-NEW-2); G6-15 |
 | 9 | no verb leaves the Store, no money, no secret, no Grant asked for itself | PASSED | `the_installed_declaration_asks_nothing_but_the_entry_power_of_the_port_it_fills`, on the declaration the vault holds installed (its pin is the shipped one). RULING (the chief, 04:29, LEAD-RULING-FILLER-GRANT): a filler's entry power, which the port mechanism makes every filler declare, is not "a Grant for itself"; the test asserts the pack asks nothing but the entry power of the port it fills |
+
+ADEF-NEW-2 (the nested signed acts of an admit) is answered by THE OWNER'S RULING, the PACK TAP: one Owner act at a
+pack's admission names every agent the pack brings, and its one signature admits them; the Gate builds it (the need's
+id PACK-TAP). Until it lands, the sentences ADEF-NEW-2 blocks (1, 2, 7's second half, 8) stay NOT PASSED with
+PACK-TAP, and no code is changed for it.
 
 The four every pack owes: installed and used with no step by hand
 (`installed_and_used_with_no_step_by_hand_a_saved_definition_reads_back_whole`); close, reopen and tick
