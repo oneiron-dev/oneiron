@@ -62,7 +62,8 @@ impl Claims<'_> {
     }
 
     /// The card of the act's own caller, compiled now from the live claims about them at the place of the act.
-    fn compile(&self, args: &CardArgs) -> Result<Compiled, Refusal> {
+    /// `of_a_live_owner`: the card's person is one of the Owners who are in (`CoreCalls::owners`).
+    fn compile(&self, args: &CardArgs, of_a_live_owner: bool) -> Result<Compiled, Refusal> {
         // NEED[G116]: an act cannot name the person it is about and wait for that person's own yes; until it can, a
         // card is previewed and exported by the person it is of.
         if self.cx.actor.id != args.subject {
@@ -89,9 +90,8 @@ impl Claims<'_> {
             .iter()
             .map(|r| Candidate { claim: r.key.clone(), version: r.version, predicate: r.claim.predicate.clone(), value: r.claim.value.clone(), sources: sources(&r.key), level: BANDS.contains(&r.claim.level).then_some(r.claim.level), third_person: None })
             .collect();
-        // NEED[CARD-1]: a pack is not told whether a person is a live Owner: until it is, the clamp reads "no", and
-        // no claim of the restricted band or above enters a card, whatever the two keys say.
-        let clamp = Clamp { of_a_live_owner: false, restricted: on(&keys::SNAPSHOT_RESTRICTED), top_band: on(&keys::SNAPSHOT_TOP_BAND) };
+        // Old `compile.rs` lines 24 to 34: the restricted band only for a live Owner, told by the core (landing 31).
+        let clamp = Clamp { of_a_live_owner, restricted: on(&keys::SNAPSHOT_RESTRICTED), top_band: on(&keys::SNAPSHOT_TOP_BAND) };
         let caps = Caps { claims: cap(&keys::SNAPSHOT_CLAIMS, declaration::SNAPSHOT_CLAIMS), per_relation: cap(&keys::SNAPSHOT_PER_RELATION, declaration::SNAPSHOT_PER_RELATION) };
         let rows: Vec<(CardRow, Id)> = card::rows(&candidates, clamp, caps, &args.add, &args.strike).into_iter().filter_map(|row| Some((candidates.iter().find(|c| c.claim == row.claim)?.version, row))).map(|(version, row)| (row, version)).collect();
         // NEED[CARD-1]: a pack is not told a person's name either: the identity line names the person by id. Struck,
@@ -103,16 +103,16 @@ impl Claims<'_> {
     }
 
     /// `persona.snapshot.preview`: the rows with their sources, the default strikes and the stamp a yes is given to.
-    pub fn card_preview(&self, args: CardArgs) -> Result<Answer, Refusal> {
-        let compiled = self.compile(&args)?;
+    pub fn card_preview(&self, args: CardArgs, of_a_live_owner: bool) -> Result<Answer, Refusal> {
+        let compiled = self.compile(&args, of_a_live_owner)?;
         super::read(&CardPreview { rows: compiled.rows.into_iter().map(|(row, _)| row).collect(), stamp: compiled.stamp, copy_line: card::COPY_LINE.to_string() })
     }
 
     /// `persona.snapshot.export`: the same compile; a stamp that is not the stamp of the sources now is refused
     /// (`persona.stale_stamp`: make a new preview). Else ONE record of the card, written from every claim a row of
     /// it holds, so an erase of a source reaches it; its id is made from the act, so a replay writes no second one.
-    pub fn card_export(&self, kind: &KindDecl, writer: WriteContext, args: CardExportArgs) -> Result<Answer, Refusal> {
-        let compiled = self.compile(&args.card)?;
+    pub fn card_export(&self, kind: &KindDecl, writer: WriteContext, args: CardExportArgs, of_a_live_owner: bool) -> Result<Answer, Refusal> {
+        let compiled = self.compile(&args.card, of_a_live_owner)?;
         if compiled.stamp != args.stamp {
             return Err(Refusal::new(words::STALE_STAMP, "a source of the card changed since the preview this stamp was given to: make a new preview"));
         }

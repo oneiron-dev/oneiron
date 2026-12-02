@@ -4,8 +4,11 @@
 
 ## Open
 
-P1-CLAIM | a Claim (and the Entity it is about) that goes with the erase of the person it is about: `goes_with` reaches a row keyed under the person's stored id or a row that names the person's row as a source; a claim's key is Memory's (its entity, its id) and the person's row is not shown to a member, so naming it as a source refuses the member's own write (`memory.source_not_shown`) | an erase of the person must reach their preferences | 8 (its second part)
-CARD-1 | a body is told two facts of a person the act is for: whether they are a live Owner, and the label People holds for them (`MemoryCalls` or `ActContext`), under the act's own view | the card's clamp and its identity line read both | 9 (its first part, the restricted band for a live Owner); 5 (a changed name makes the export stale)
+P1-CLAIM | THREE rows go with the erase of the person they are about: the Claim, the Entity it is about (`persona.subject`, keyed by Memory from the person's id and the place), and the card's Record (`persona.snapshot`, keyed by Memory; it holds the subject's id, the identity line and the values). `goes_with` reaches a row keyed under the person's stored id or one that names the person's row as a source; Memory keys all three itself, and naming the person's row as a source refuses a member's own write (`memory.source_not_shown`: a member is not shown a person's row) | an erase of the person must reach their preferences and cards | 8 (its second part)
+CARD-1 | a body is told the label People holds for a person the act is for, under the act's own view (`MemoryCalls` or `ActContext`). Its other half, whether the person is a live Owner, is answered by landing 31 (`CoreCalls::owners`) and built on | the card's identity line reads the label | 5 (a changed name makes the export stale)
+BAND-UNSTAMPED | a claim's band tells "no band was stamped" from "stamped SENSITIVE" (both read 2 today, `core-rows` scope.rs) | an unclear band must never enter a card | 9 (a) in part
+CONTACT-SCOPE | a declared read that answers a contact's Scope to a body (Memory's contact row, or a verb of the pack that holds contacts) | a card for a contact holds what its Scope admits | the card for a contact (refused `persona.contact_card_not_built` until then)
+SEALED-OPEN | the Owner's read of a Record sealed by its lineage (a source erased) through a pack's own read verb: `persona.snapshot.get` run for the Owner is not shown it | the Owner opens a sealed card (ruling e) | 8 (first part, the Owner's side)
 G116 | (known by its id in the pack's brief) an act names the person it is about and waits for that person's own yes | a Member's export of another Member's card must wait | 6
 
 ## Answered by the core since the first build (kept for the record)

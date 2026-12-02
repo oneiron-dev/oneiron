@@ -44,6 +44,12 @@ impl PersonaBody {
     }
 }
 
+/// True when the act's person is one of the Owners who are in; a card is of its caller (G116), so this is the card's
+/// person. A core that tells of no Owner (a stand-in) reads "no".
+fn of_a_live_owner(cx: &ActContext, core: &dyn CoreCalls) -> bool {
+    core.owners().map(|owners| owners.contains(&cx.actor.id)).unwrap_or(false)
+}
+
 /// A read's answer.
 pub(super) fn read<T: Serialize>(output: &T) -> Result<Answer, Refusal> {
     Ok(Answer { output: postcard::to_allocvec(output).expect("plain data encodes"), ..Answer::default() })
@@ -169,9 +175,9 @@ impl CompiledBody for PersonaBody {
         } else if name == &verbs::STANDING_COMPILE {
             self.standing_block(&claims, self.args(name, cx, input)?)
         } else if name == &verbs::SNAPSHOT_PREVIEW {
-            claims.card_preview(self.args(name, cx, input)?)
+            claims.card_preview(self.args(name, cx, input)?, of_a_live_owner(cx, core))
         } else if name == &verbs::SNAPSHOT_EXPORT {
-            claims.card_export(self.kind(&kinds::SNAPSHOT), write.write_context(), self.args(name, cx, input)?)
+            claims.card_export(self.kind(&kinds::SNAPSHOT), write.write_context(), self.args(name, cx, input)?, of_a_live_owner(cx, core))
         } else if name == &verbs::SNAPSHOT_GET {
             claims.card_get(self.args(name, cx, input)?)
         } else if name == &verbs::BOARD_SECTION {
