@@ -97,9 +97,13 @@ fn calendar_import_of_a_file_from_a_new_source_lands_its_events_proposed_review_
 
     // A second import of the same text writes nothing.
     let before = stored_content(&mut vault);
-    let again = import(&mut vault, team_file(0, "quarterly review"), false);
+    let replay = vault.owner_answer(verbs::IMPORT, &pack_calendar::forms::ImportArgs { system: FILE.to_owned(), text: team_file(0, "quarterly review"), whole_view: false }, home());
+    let core_gate::CallAnswer::Done { output, receipt } = replay else { panic!("the replay was not applied: {replay:?}") };
+    let again: pack_calendar::forms::ImportOutput = proofs_host::decode(&output);
     assert_eq!((again.landed, again.updated, again.proposed, again.unchanged), (0, 0, 0, 2), "{again:?}");
-    assert_eq!(stored_content(&mut vault), before, "no row of the pack's and none of Memory's changed");
+    let written: Vec<_> = receipt.changed.iter().filter(|key| is_content(key)).collect();
+    assert!(written.is_empty(), "the replay's receipt names no row of the pack's and none of Memory's: {written:?}");
+    assert_eq!(stored_content(&mut vault), before, "no row's body and no row's version changed");
 
     // A newer revision waits beside the admitted one and leaves the event as it was, until it is settled.
     let newer = import(&mut vault, team_file(1, "quarterly review, moved to the large room"), false);
@@ -126,16 +130,22 @@ fn erase_an_event_its_claims_its_passports_and_its_kept_calendar_text_are_gone_i
     assert!(of_review(&rows, "memory.entity") == 1 && of_review(&rows, "memory.claim") >= 5 && of_review(&rows, "calendar.source_text") == 1, "the event, its claims and its kept text are stored");
     assert!(rows.iter().any(|(key, row)| key.table == TABLE_CLAIM && row.kind == kinds::PASSPORT && key.key.starts_with(&review.to_stored())), "its passport is a claim about it");
 
-    let receipts = vault.erase(&entity_key(review), home());
-    let in_one_commit = receipts.iter().any(|receipt| {
-        let changed = |table: &str| receipt.changed.iter().any(|key| key.table.as_str() == table && key.key.starts_with(&review.to_stored()));
-        changed("memory.entity") && changed("memory.claim") && changed("calendar.source_text")
-    });
-    assert!(in_one_commit, "one commit took the event, its claims and its kept text: {receipts:?}");
+    // EVERY key that stood under the event before the erase: its row, each claim (the passport among them), its
+    // kept text, its document, its lineage.
+    let before: Vec<_> = rows.iter().map(|(key, _)| key.clone()).filter(|key| is_content(key) && key.key.starts_with(&review.to_stored())).collect();
+    assert!(before.len() >= 8 && before.iter().any(|key| key.table.as_str() == "calendar.source_text"), "{before:?}");
+    vault.erase_confirmed(&entity_key(review), home());
+    // Tick by tick until the erase's commit; then the store is read right after that commit, before any other tick.
+    let erase = (0..8).find_map(|_| vault.ticks(1).into_iter().find(|receipt| receipt.changed.contains(&entity_key(review)))).expect("the erase is committed within eight ticks");
+    let missed: Vec<_> = before.iter().filter(|key| !erase.changed.contains(key)).collect();
+    assert!(missed.is_empty(), "the ONE receipt of the erase names every key that stood under the event; it missed {missed:?}");
     let rows = stored(&mut vault);
+    let left: Vec<_> = rows.iter().map(|(key, _)| key).filter(|key| before.contains(key)).collect();
+    assert!(left.is_empty(), "right after the erase's commit none of them is stored: {left:?}");
     for table in ["memory.entity", "memory.claim", "calendar.source_text", "memory.document", "memory.lineage"] {
         assert_eq!(of_review(&rows, table), 0, "no row of {table} is left under the erased event");
     }
+    vault.ticks(8);
     for words in [&b"quarterly review"[..], b"bring the figures of the quarter", REVIEW_UID.as_bytes()] {
         let left = vault.tables_holding(words);
         vault.reopen();
@@ -158,9 +168,11 @@ fn erase_an_event_its_claims_its_passports_and_its_kept_calendar_text_are_gone_i
     assert_eq!(refused(gone).word, words::NO_SUCH_EVENT);
 }
 
-/// Sentence 4. The review is on (the default), so the Owner settles what each pull brought.
+/// Sentence 4 is NOT PASSED (need CAL-N1): a pull alone does not enact it. What a pull brings is stated as an
+/// import, Memory holds an imported claim for approval at its birth, and the pack builds no way round that; so
+/// each step below stands only after the Owner's settle. What this test proves is in its name.
 #[test]
-fn through_a_test_filler_of_calendar_wire_a_pull_lands_an_event_with_its_passport_the_event_absent_from_the_next_whole_view_is_cancelled_with_the_basis_absent_and_not_said_by_the_organiser_seen_again_it_is_live_and_a_refused_login_pauses_the_account_and_cancels_nothing() {
+fn with_the_owners_settle_after_each_pull_an_event_lands_with_its_passport_is_ended_on_the_basis_absent_when_the_next_whole_view_omits_it_is_live_when_seen_again_and_a_refused_login_pauses_the_account_and_ends_nothing() {
     use pack_calendar::forms::{StatusBasis, StatusSaid};
     let (mut vault, account) = opened_with_an_account();
     let (kept, lost) = ("kept-0001@example.com", "lost-0001@example.com");

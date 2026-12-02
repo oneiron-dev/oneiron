@@ -163,9 +163,15 @@ pub fn event_of(uid: &str) -> Id {
     core_pack_api::rows::memory::EntityId::of(&[kinds::EVENT.as_str().as_bytes(), &origin]).0
 }
 
-/// The keys and bodies of every stored row of the pack's tables and of Memory's.
-pub fn stored_content(vault: &mut Vault) -> Vec<(RowKey, Vec<u8>)> {
-    stored(vault).into_iter().filter(|(key, _)| key.table.as_str().starts_with("calendar.") || key.table.as_str().starts_with("memory.")).map(|(key, row)| (key, row.body.clone())).collect()
+/// True for a key of the pack's tables or of Memory's.
+pub fn is_content(key: &RowKey) -> bool {
+    key.table.as_str().starts_with("calendar.") || key.table.as_str().starts_with("memory.")
+}
+
+/// The key, the body and the version of every stored row of the pack's tables and of Memory's: a row written
+/// again with the same bytes has another version.
+pub fn stored_content(vault: &mut Vault) -> Vec<(RowKey, Vec<u8>, Id)> {
+    stored(vault).into_iter().filter(|(key, _)| is_content(key)).map(|(key, row)| (key, row.body.clone(), row.version())).collect()
 }
 
 /// The system the test's account imports under, and its calendar at the service.

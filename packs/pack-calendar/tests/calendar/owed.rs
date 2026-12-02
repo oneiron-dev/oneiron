@@ -48,6 +48,43 @@ fn a_second_reader_without_the_power_or_in_another_place_does_not_see_the_event(
     assert_eq!(read(&mut vault, event).uid, STANDUP_UID);
 }
 
+/// The non-disclosure of sentence 7 on an IMPORTED event with its passport, by what MEMORY'S OWN reads give: a
+/// member of another place is given no row of the event, of its claims or of its passport, and a person with no
+/// Grant is refused. (The release to a contact is not built: need G36.)
+#[test]
+fn memorys_own_reads_give_a_member_of_another_place_no_row_of_an_imported_event_and_none_of_its_passport() {
+    use core_gate::core_body::part_a::memory::{KindSelection, READ_BY_KIND, READ_ROW, SeenRow};
+    let (mut vault, account) = opened_with_an_account();
+    far_holds(&mut vault, false, &["kept-0001@example.com"]);
+    pull(&mut vault, account);
+    settle_system(&mut vault, TEAM);
+    let event = entity_key(event_of("kept-0001@example.com"));
+    let of_kind = |kind: &core_pack_api::base::register::Name| KindSelection { kind: kind.clone(), limit: 0 };
+    let owners: Vec<SeenRow> = done_as(vault.owner_answer(READ_BY_KIND, &of_kind(&pack_calendar::kinds::PASSPORT), home()));
+    assert_eq!(owners.len(), 1, "the Owner's own read gives the passport: the rows are there to be seen");
+    // Refused, or an answer that holds nothing: either way no row is disclosed.
+    let nothing = |answer: CallAnswer| match answer {
+        CallAnswer::Refused { .. } => true,
+        CallAnswer::Done { output, .. } => proofs_host::decode::<Vec<SeenRow>>(&output).is_empty(),
+        CallAnswer::Held { .. } => false,
+    };
+    let member = vault.let_in("dee", Some(elsewhere()));
+    for kind in pack_calendar::kinds::CLAIMS.iter().chain([&pack_calendar::kinds::EVENT]) {
+        for place in [elsewhere(), home()] {
+            assert!(nothing(vault.call_as(&member.key, READ_BY_KIND, &of_kind(kind), place)), "{kind} at {place:?}");
+        }
+    }
+    let by_key = |answer: CallAnswer| match answer {
+        CallAnswer::Refused { .. } => true,
+        CallAnswer::Done { output, .. } => proofs_host::decode::<Option<SeenRow>>(&output).is_none(),
+        CallAnswer::Held { .. } => false,
+    };
+    assert!(by_key(vault.call_as(&member.key, READ_ROW, &event, elsewhere())) && by_key(vault.call_as(&member.key, READ_ROW, &event, home())), "the event's row by its key");
+    let stranger = vault.let_in("cal", None);
+    assert!(matches!(vault.call_as(&stranger.key, READ_ROW, &event, home()), CallAnswer::Refused { .. }), "no Grant, no read");
+    assert!(matches!(vault.call_as(&stranger.key, READ_BY_KIND, &of_kind(&pack_calendar::kinds::PASSPORT), home()), CallAnswer::Refused { .. }));
+}
+
 #[test]
 fn an_erase_reaches_everything_with_the_body_switched_off() {
     let mut vault = opened();
