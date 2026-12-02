@@ -2536,6 +2536,7 @@ dependencies = [
  "core-pack-api",
  "core-secret",
  "core-vault",
+ "pack-context-board",
  "postcard",
  "proofs-host",
  "proptest",
