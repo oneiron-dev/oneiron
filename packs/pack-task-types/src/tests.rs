@@ -3,7 +3,7 @@
 //! 9053), is a case a property can produce.
 
 use crate::declaration;
-use crate::forms::{AuthoredType, Axis, PlacedBy, Promotion, Scope, Seed, Tree, Version};
+use crate::forms::{AuthoredType, Axis, PlacedBy, PlacementRow, Promotion, Scope, Seed, Tree, Version};
 use crate::placement::{self, Request};
 use crate::tree::{self, ROOT, Wins};
 use crate::{keys, kinds, words};
@@ -43,12 +43,16 @@ impl View for Rows {
 /// One version as a stored row: under the key of the tree kept at `keyed_for`, under the name `name`, sitting at
 /// `at` (the three agree in a row the pack wrote; a row another machine sent is data and may say anything).
 fn stored_row(keyed_for: &Place, at: Place, name: &Version, tree: &Tree) -> (RowKey, Row) {
-    let stamp = Stamp { who: Id::of(tree::TYPE_PURPOSE, &[b"who"]), when: Moment(1), basis: Id::of(tree::TYPE_PURPOSE, &[b"basis"]), machine: Id::of(tree::TYPE_PURPOSE, &[b"machine"]) };
+    let stamp = stamp();
     let mut key = vec![if matches!(keyed_for.project, PlaceAxis::One(_)) { b'p' } else { b'v' }];
     key.extend(postcard::to_allocvec(keyed_for).unwrap());
     key.extend_from_slice(&(!name.number).to_be_bytes());
     key.extend_from_slice(&name.mark.to_stored());
     Draft::in_form(RowKey::new(kinds::TREE, key), kinds::TREE, at, tree).unwrap().stamped(&stamp)
+}
+
+fn stamp() -> Stamp {
+    Stamp { who: Id::of(tree::TYPE_PURPOSE, &[b"who"]), when: Moment(1), basis: Id::of(tree::TYPE_PURPOSE, &[b"basis"]), machine: Id::of(tree::TYPE_PURPOSE, &[b"machine"]) }
 }
 
 fn split_solve(tree: &mut Tree, a: u64, b: u64, min: u64) -> Result<Vec<crate::forms::TypeRef>, tree::Refused> {
@@ -155,6 +159,45 @@ fn a_forks_versions_are_read_inside_its_project_only_in_their_own_counting_and_t
 }
 
 #[test]
+fn the_children_of_one_split_in_two_worlds_trees_have_two_ids_and_the_root_and_the_seven_seeded_types_one_each() {
+    let world = |name: &[u8]| Id::of(tree::TYPE_PURPOSE, &[name]);
+    let (one, other) = (world(b"one world"), world(b"another world"));
+    let (mut in_one, mut in_other) = (Tree::seeded(), Tree::seeded());
+    let children = split_solve(&mut in_one, 3, 3, 3).unwrap();
+    assert_eq!(split_solve(&mut in_other, 3, 3, 3).unwrap(), children, "the same split spells the same children");
+    for child in &children {
+        assert_ne!(tree::type_id(one, &child.node), tree::type_id(other, &child.node));
+    }
+    let seeded: Vec<&str> = in_one.nodes.iter().map(|n| n.node.as_str()).filter(|node| tree::is_seeded(node)).collect();
+    assert_eq!(seeded.len(), 8, "the root and the seven");
+    assert!(seeded.iter().all(|node| tree::type_id(one, node) == tree::type_id(other, node)));
+}
+
+#[test]
+fn a_fork_that_does_not_read_answers_tasktype_of_with_the_refusal_of_that_read_and_not_as_no_fork() {
+    // On rows: through the host a fork waits for a set-up that starts a project (SETUP-PROJECT).
+    let id = |name: &[u8]| Id::of(tree::TYPE_PURPOSE, &[name]);
+    let home = Place::whole_world(id(b"a world"));
+    let project = Place { project: PlaceAxis::One(id(b"a project")), ..home };
+    let placed = RowKey::new(Name::new("memory.record"), b"a task".to_vec());
+    let judged = Tree::seeded().type_ref("solve");
+    let key = [placed.table.as_str().as_bytes(), &[0u8], &placed.key, b"/judged/", &judged.version.number.to_be_bytes(), b"v", &id(b"an act").to_stored()].concat();
+    let row = PlacementRow { placed: placed.clone(), type_ref: Some(judged), forked: false, by: PlacedBy::Rule };
+    let mut view = Rows(BTreeMap::from([Draft::in_form(RowKey::new(kinds::PLACEMENT, key), kinds::PLACEMENT, project, &row).unwrap().stamped(&stamp())]));
+    assert_eq!(crate::body::type_of(&view, &project, &placed).unwrap().map(|p| p.type_ref.node), Some("solve".to_owned()), "first: the judgment reads");
+    // As many rows as a read passes over stand first under the project's fork's keys, and none is a version of it
+    // (each sits outside the project, under a name its tree does not bear): the fork does not read.
+    let fork = Tree::seeded().fork(false);
+    for n in 0..crate::body::MAX_PASSED_OVER as u64 {
+        let (key, row) = stored_row(&project, home, &Version { number: 1000 + n, mark: fork.version.mark }, &fork);
+        view.0.insert(key, row);
+    }
+    assert_eq!(crate::body::asked_tree(&view, &project, None).unwrap_err().word, words::ROW_UNREADABLE);
+    let read = crate::body::type_of(&view, &project, &placed);
+    assert_eq!(read.map_err(|refusal| refusal.word), Err(words::ROW_UNREADABLE), "the read's own refusal, not the judgment read as if no fork held the place");
+}
+
+#[test]
 fn a_split_needs_a_disagreement_not_a_topic() {
     let mut tree = Tree::seeded();
     assert!(tree.split("solve", Axis::WinningModel, &Wins::default(), 3).is_err());
@@ -190,12 +233,12 @@ fn siblings_merge_only_when_they_agree() {
 
 #[test]
 fn a_fork_names_the_version_it_left() {
-    let mut vault = Tree::seeded();
-    split_solve(&mut vault, 3, 3, 3).unwrap();
-    let fork = vault.fork(false);
-    assert_eq!(fork.scope, Scope::Project { forked_from_version: vault.version, seeded_at_birth: false });
-    assert_eq!((vault.version.number, fork.version.number), (2, 3));
-    assert_eq!(fork.nodes, vault.nodes);
+    let mut worlds_tree = Tree::seeded();
+    split_solve(&mut worlds_tree, 3, 3, 3).unwrap();
+    let fork = worlds_tree.fork(false);
+    assert_eq!(fork.scope, Scope::Project { forked_from_version: worlds_tree.version, seeded_at_birth: false });
+    assert_eq!((worlds_tree.version.number, fork.version.number), (2, 3));
+    assert_eq!(fork.nodes, worlds_tree.nodes);
 }
 
 #[test]
