@@ -110,8 +110,14 @@ pub mod defaults {
     pub const PRICE_MILLIONTHS: i64 = 8_000;
     /// The provider of the hosted service today.
     pub const SEARCH_PROVIDER: &str = "tavily";
-    /// The addresses no request may reach on any machine: a cloud's metadata services hand out its credentials.
-    pub const FLOOR: &[&str] = &["169.254.169.254", "fd00:ec2::254", "100.100.100.200", "metadata.google.internal"];
+    /// The addresses no request reaches by default (the lead's ruling until WEB-N5: one default, the stricter list
+    /// of the pack's brief): the machine's own addresses, the loopback, link-local addresses, a cloud's metadata
+    /// services (they hand out its credentials) and the private networks. The Owner of an own machine shortens it.
+    pub const FLOOR: &[&str] = &[
+        "0.0.0.0/8", "::/128", "localhost", "127.0.0.0/8", "::1/128", "169.254.0.0/16", "fe80::/10",
+        "169.254.169.254", "fd00:ec2::254", "100.100.100.200", "metadata.google.internal",
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",
+    ];
 }
 
 /// The Setting keys, each with its default and its mark. Only the floor on destinations is RISKY.
@@ -122,7 +128,7 @@ fn declared_keys() -> Vec<KeyDecl> {
     let order = list(&[RENDERER_PLAIN.as_str(), "rendered", "outside"]);
     let provider = Value::Text(SEARCH_PROVIDER.into());
     vec![
-        // A secret leaving: those addresses hand out the machine's own credentials. Larger is stricter.
+        // A secret leaving: those addresses reach the machine itself and its network. Larger is stricter.
         KeyDecl::new(keys::DESTINATIONS_FLOOR, list(FLOOR), list(FLOOR), CompareRule::SupersetIsStricter).risky(),
         KeyDecl::new(keys::SEARCH_PROVIDER, provider.clone(), provider, CompareRule::NotComparable),
         int(keys::PRICE, PRICE_MILLIONTHS),

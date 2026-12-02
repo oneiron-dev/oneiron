@@ -4,16 +4,19 @@
 //! Kept: the renderers are tried one after another in the order of `web.render.order`, never two at once; the next
 //! runs only on a typed failure, a renderer that is not installed, or text under `web.fetch.min_text_bytes`; the
 //! first success stops; a failure that ends the ladder (the floor, another site, an unsafe hop) stops it with its
-//! word. The plain read follows each redirect itself, one request through `web.exit.page` a hop.
+//! word. The plain read follows each redirect itself, one request through `web.exit.page` a hop. A refusal of the
+//! host ends the ladder too (old `ladder_end`, FIX 6101): only a transport failure lets the next renderer try. A
+//! filler whose act is held is waited on, and one that is done with no answer at hand ends the ladder: neither is a
+//! failed renderer.
 
-use crate::address::{HopRules, HopRefused, is_followed_redirect, origin, parse_web_address, redact, validated};
+use crate::address::{HopRules, HopRefused, is_followed_redirect, parse_web_address, redact, validated};
 use crate::forms::{Page, RenderAnswer, RenderFailure, RenderRequest, Rendered};
 use crate::render::{Unread, decode, extract, within_ceiling};
 use crate::{RENDERER_PLAIN, ports, purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::{CoreCalls, FarAnswer, PortAnswer, PortCall, RequestFrame};
+use core_pack_api::{Answer, CoreCalls, FarAnswer, HeldAct, PortAnswer, PortCall, RequestFrame};
 use std::collections::BTreeSet;
 use url::Url;
 
@@ -44,16 +47,48 @@ pub fn text_hash(text: &str) -> String {
     Id::of(purposes::TEXT, &[text.as_bytes()]).to_hex()
 }
 
-/// One renderer's failure: what it was, the word it ends in, and a line that names no login.
+/// Why a page was not read: a refusal with its word, or a filler's held act the act waits on.
+pub enum NotRead {
+    Refused(Refusal),
+    Waits(HeldAct),
+}
+
+impl From<Refusal> for NotRead {
+    fn from(refusal: Refusal) -> NotRead {
+        NotRead::Refused(refusal)
+    }
+}
+
+impl NotRead {
+    /// The act's answer: it waits on the held act (the body runs again after the yes), or it is refused.
+    pub fn answer(self) -> Result<Answer, Refusal> {
+        match self {
+            NotRead::Waits(held) => Ok(Answer::waiting_on(held)),
+            NotRead::Refused(refusal) => Err(refusal),
+        }
+    }
+}
+
+/// The host's words of a read outside that are a transport failure (the request left or tried to and no page came
+/// back): the next renderer may try. Every other refusal of the host is of the destination or the request, and ends
+/// the ladder.
+const TRANSPORT_WORDS: &[&str] = &["gate.send_failed", "gate.read_outcome_unknown"];
+
+/// The host's word for a machine that fills no `web.exit`: the plain read is not installed here, like a renderer.
+const NO_EXIT_HERE: &str = "gate.not_available_here";
+
+/// One renderer's failure: what it was, the word it ends in, a line that names no login, and whether no next
+/// renderer may be asked for the same address.
 struct Failed {
     failure: RenderFailure,
     word: Name,
     detail: String,
+    ends: bool,
 }
 
 impl Failed {
     fn ends_ladder(&self) -> bool {
-        matches!(self.failure, RenderFailure::DestinationRefused | RenderFailure::OtherSite)
+        self.ends || matches!(self.failure, RenderFailure::DestinationRefused | RenderFailure::OtherSite)
     }
     fn refusal(&self) -> Refusal {
         Refusal::new(self.word.clone(), self.detail.clone())
@@ -61,7 +96,21 @@ impl Failed {
 }
 
 fn failed(failure: RenderFailure, word: Name, detail: impl Into<String>) -> Failed {
-    Failed { failure, word, detail: detail.into() }
+    Failed { failure, word, detail: detail.into(), ends: false }
+}
+
+/// The ladder ends with the core's own refusal (a host's refusal of the destination, a done act with no answer at
+/// hand, an answer of another reach).
+fn ended(refusal: Refusal) -> Failed {
+    Failed { failure: RenderFailure::DestinationRefused, word: refusal.word.clone(), detail: refusal.to_string(), ends: true }
+}
+
+/// One renderer's try: a page, a failure, a held act to wait on, or no such renderer here.
+enum Tried {
+    Page(Rendered),
+    Failed(Failed),
+    Waits(HeldAct),
+    Missing,
 }
 
 impl From<HopRefused> for Failed {
@@ -73,7 +122,7 @@ impl From<HopRefused> for Failed {
             HopRefused::NoLocation | HopRefused::TooMany(_) => RenderFailure::Transport,
         };
         let detail = format!("{refused:?}");
-        Failed { failure, word: refused.word(), detail }
+        Failed { failure, word: refused.word(), detail, ends: false }
     }
 }
 
@@ -90,7 +139,7 @@ impl From<Unread> for Failed {
 /// One page through the ladder. `walking`: a page of a walk, its seed included (a renderer must witness where it
 /// landed, and the entry `outside`, whose redirects run on a far service, is not used); `pinned_origin`: a walk's
 /// page after its seed (every hop stays inside it); `None`: a single page or a walk's seed.
-pub fn read_page(core: &dyn CoreCalls, rules: &Rules, address: &str, walking: bool, pinned_origin: Option<&str>) -> Result<ReadPage, Refusal> {
+pub fn read_page(core: &dyn CoreCalls, rules: &Rules, address: &str, walking: bool, pinned_origin: Option<&str>) -> Result<ReadPage, NotRead> {
     let target = parse_web_address(address).map_err(|(word, detail)| Refusal::new(word, detail))?;
     let hop_rules = HopRules { floor: &rules.floor, pinned_origin, hops: rules.hops };
     // The floor and the pin are judged before any renderer is asked.
@@ -100,20 +149,21 @@ pub fn read_page(core: &dyn CoreCalls, rules: &Rules, address: &str, walking: bo
         if walking && entry == "outside" {
             continue;
         }
-        let tried = if entry == RENDERER_PLAIN.as_str() { plain_read(core, rules, &hop_rules, &target) } else { filled_read(core, rules, entry, &target, walking, pinned_origin) };
+        let tried = if entry == RENDERER_PLAIN.as_str() { plain_read(core, rules, &hop_rules, &target) } else { filled_read(core, rules, &hop_rules, entry, &target, walking) };
         match tried {
             // The old minimum is of the trimmed text.
-            Some(Ok(page)) if page.text.trim().len() >= rules.min_text_bytes => {
+            Tried::Page(page) if page.text.trim().len() >= rules.min_text_bytes => {
                 let renderer = Name::parse(entry).unwrap_or(RENDERER_PLAIN);
                 return Ok(ReadPage { page, renderer });
             }
-            Some(Ok(page)) => trace.push(format!("{entry}: {} bytes of text, under web.fetch.min_text_bytes", page.text.len())),
-            Some(Err(failure)) if failure.ends_ladder() => return Err(failure.refusal()),
-            Some(Err(failure)) => trace.push(format!("{entry}: {}", failure.detail)),
-            None => trace.push(format!("{entry}: not installed")),
+            Tried::Page(page) => trace.push(format!("{entry}: {} bytes of text, under web.fetch.min_text_bytes", page.text.len())),
+            Tried::Failed(failure) if failure.ends_ladder() => return Err(failure.refusal().into()),
+            Tried::Failed(failure) => trace.push(format!("{entry}: {}", failure.detail)),
+            Tried::Waits(held) => return Err(NotRead::Waits(held)),
+            Tried::Missing => trace.push(format!("{entry}: not installed")),
         }
     }
-    Err(Refusal::new(words::NO_RENDERER_SUCCEEDED, format!("no renderer read {}: {}", redact(target.as_str()), trace.join("; "))))
+    Err(Refusal::new(words::NO_RENDERER_SUCCEEDED, format!("no renderer read {}: {}", redact(target.as_str()), trace.join("; "))).into())
 }
 
 /// The request of one hop: a GET, the host (with its port when it is not the scheme's own), path and query; no
@@ -129,23 +179,26 @@ pub fn hop_request(target: &Url) -> RequestFrame {
 }
 
 /// The plain read: one request a hop through `web.exit.page`; each redirect checked here before it leaves.
-fn plain_read(core: &dyn CoreCalls, rules: &Rules, hop_rules: &HopRules<'_>, first: &Url) -> Option<Result<Rendered, Failed>> {
+fn plain_read(core: &dyn CoreCalls, rules: &Rules, hop_rules: &HopRules<'_>, first: &Url) -> Tried {
     let mut target = first.clone();
     let mut chain = BTreeSet::from([target.to_string()]);
-    Some(loop {
+    let read = loop {
         let sent = core.call_port(&PortCall::new(ports::EXIT, ports::EXIT_PAGE), &hop_request(&target).encode(), None);
         let far = match sent {
             PortAnswer::Answered(bytes) => match FarAnswer::read(&bytes) {
                 Some(far) => far,
                 None => break Err(failed(RenderFailure::InvalidResponse, words::ANSWER_UNREADABLE, "the host's answer does not read as a far answer")),
             },
-            PortAnswer::Refused(refusal) => break Err(failed(RenderFailure::Transport, refusal.word.clone(), refusal.to_string())),
-            _ => break Err(failed(RenderFailure::Transport, words::STATUS_REFUSED, "the host's transport gave no answer inside the act")),
+            // No exit on this machine: no request was made and no destination judged; the plain read is missing.
+            PortAnswer::Refused(refusal) if refusal.word.as_str() == NO_EXIT_HERE => return Tried::Missing,
+            // A transport failure lets the next renderer try; any other refusal of the host ends the ladder.
+            PortAnswer::Refused(refusal) if TRANSPORT_WORDS.contains(&refusal.word.as_str()) => break Err(failed(RenderFailure::Transport, refusal.word.clone(), refusal.to_string())),
+            PortAnswer::Refused(refusal) => break Err(ended(refusal)),
+            other => break Err(ended(other.answered().err().unwrap_or_else(|| Refusal::new(words::ANSWER_UNREADABLE, "the host's answer")))),
         };
         if is_followed_redirect(far.status) {
-            // The far answer carries no header, so a redirect's `Location` is not at hand: the old rule for a
-            // redirect with no `Location` holds (not followed). Need WEB-N1.
-            match hop_rules.next_hop(&target, None, &mut chain) {
+            // Each hop is a request of its own, judged again here before it leaves (old `next_hop`, FIX 4734).
+            match hop_rules.next_hop(&target, header(&far, "location").map(str::as_bytes), &mut chain) {
                 Ok(next) => {
                     target = next;
                     continue;
@@ -154,7 +207,16 @@ fn plain_read(core: &dyn CoreCalls, rules: &Rules, hop_rules: &HopRules<'_>, fir
             }
         }
         break read_answer(&far, rules, &target);
-    })
+    };
+    match read {
+        Ok(page) => Tried::Page(page),
+        Err(failure) => Tried::Failed(failure),
+    }
+}
+
+/// A header of a far answer by its name, whatever its case.
+fn header<'a>(far: &'a FarAnswer, name: &str) -> Option<&'a str> {
+    far.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
 }
 
 /// The page a far answer that is no followed redirect carries: refused unless 2xx, then its bytes under the
@@ -167,31 +229,39 @@ fn read_answer(far: &FarAnswer, rules: &Rules, target: &Url) -> Result<Rendered,
         status => return Err(failed(RenderFailure::Transport, words::STATUS_REFUSED, format!("{} answered {status}", redact(target.as_str())))),
     }
     within_ceiling(&far.body, rules.max_bytes)?;
-    // The far answer carries no `Content-Type` (need WEB-N1): UTF-8 is read, and bytes that are not are no page.
-    let html = decode(&far.body, None)?;
+    let html = decode(&far.body, header(far, "content-type"))?;
     Ok(extract(&html, target)?)
 }
 
 /// A renderer of another pack, named by its entry of `web.render.order`. `None`: no such pack fills the port here.
-fn filled_read(core: &dyn CoreCalls, rules: &Rules, entry: &str, target: &Url, walking: bool, pinned_origin: Option<&str>) -> Option<Result<Rendered, Failed>> {
-    let pack = Name::parse(entry).ok()?;
-    let request = RenderRequest { address: target.to_string(), pinned_origin: pinned_origin.map(str::to_string), max_bytes: rules.max_bytes };
+fn filled_read(core: &dyn CoreCalls, rules: &Rules, hop_rules: &HopRules<'_>, entry: &str, target: &Url, walking: bool) -> Tried {
+    let Ok(pack) = Name::parse(entry) else { return Tried::Missing };
+    let request = RenderRequest { address: target.to_string(), pinned_origin: hop_rules.pinned_origin.map(str::to_string), max_bytes: rules.max_bytes };
     let bytes = match core.call_port(&PortCall::new(ports::RENDER, ports::RENDER_RENDER).filled_by(pack), &crate::body::encode(&request), None) {
         PortAnswer::Answered(bytes) => bytes,
         // Not installed, off, or no filler: the renderer is missing, and the ladder goes on.
-        PortAnswer::Refused(_) | PortAnswer::Held(_) | PortAnswer::DoneNotAtHand(_) | PortAnswer::Journalled(_) => return None,
+        PortAnswer::Refused(_) => return Tried::Missing,
+        // The filler's act waits on an ask: the act waits on it, and no next renderer is handed the address.
+        PortAnswer::Held(held) => return Tried::Waits(held),
+        // Done once with no answer at hand, or an answer of another reach: never "try the next".
+        other => return Tried::Failed(ended(other.answered().err().unwrap_or_else(|| Refusal::new(words::ANSWER_UNREADABLE, "the filler's answer")))),
     };
-    Some(match postcard::from_bytes::<RenderAnswer>(&bytes) {
-        Ok(RenderAnswer::Rendered(page)) => checked_rendered(page, rules, walking, pinned_origin),
+    let read = match postcard::from_bytes::<RenderAnswer>(&bytes) {
+        Ok(RenderAnswer::Rendered(page)) => checked_rendered(page, rules, hop_rules, walking),
         Ok(RenderAnswer::Failed { failure, word }) => Err(failed(failure, word, format!("{entry} failed"))),
         Err(_) => Err(failed(RenderFailure::InvalidResponse, words::ANSWER_UNREADABLE, format!("{entry}'s answer does not read as a rendered page"))),
-    })
+    };
+    match read {
+        Ok(page) => Tried::Page(page),
+        Err(failure) => Tried::Failed(failure),
+    }
 }
 
 /// A filler's page, checked as the old ladder checked a rung's: its own address and the address it landed on are
 /// web addresses; on a walk's page the landing is witnessed, and inside the pin after the seed; its text is under
-/// the ceiling; its links are joined to where it landed, else to its own address.
-fn checked_rendered(mut page: Rendered, rules: &Rules, walking: bool, pinned_origin: Option<&str>) -> Result<Rendered, Failed> {
+/// the ceiling; its links are joined to where it landed, else to its own address. Its landing is judged by the same
+/// hop rules as a plain read's (the floor, the pin).
+fn checked_rendered(mut page: Rendered, rules: &Rules, hop_rules: &HopRules<'_>, walking: bool) -> Result<Rendered, Failed> {
     let address = validated(&page.address).ok_or_else(|| failed(RenderFailure::InvalidResponse, words::NOT_A_WEB_ADDRESS, "a renderer named an own address that is no web address"))?;
     page.address = address.to_string();
     let landed = match page.final_address.as_deref().map(validated) {
@@ -202,10 +272,8 @@ fn checked_rendered(mut page: Rendered, rules: &Rules, walking: bool, pinned_ori
     if walking && landed.is_none() {
         return Err(failed(RenderFailure::InvalidResponse, words::ANSWER_UNREADABLE, "a renderer did not witness where it landed"));
     }
-    if let (Some(pinned), Some(landed)) = (pinned_origin, &landed)
-        && origin(landed) != pinned
-    {
-        return Err(failed(RenderFailure::OtherSite, words::OTHER_SITE, "a renderer landed outside the walk's origin"));
+    if let Some(landed) = &landed {
+        hop_rules.admit(landed)?;
     }
     if page.text.len() as u64 > rules.max_bytes {
         return Err(Unread::TooLarge(rules.max_bytes).into());

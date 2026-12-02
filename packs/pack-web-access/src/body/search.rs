@@ -9,12 +9,16 @@ use crate::{keys, ports, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::decls::secret::Destination;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{ActContext, CoreCalls, FarAnswer, LoginUse, PortCall};
 
-/// The key of a provider's account row: its account id.
-pub fn account_key(provider: &str) -> RowKey {
-    RowKey::by_id(crate::kinds::PROVIDER_ACCOUNT, crate::provider_account_id(provider))
+/// The key of a provider's account row: the provider and the place it is connected at (as `page_origin` names
+/// the place), so that a connect at a second place leaves the first place's row.
+pub(crate) fn account_key(provider: &str, place: &Place) -> RowKey {
+    let place = postcard::to_allocvec(place).expect("a place is plain data");
+    RowKey::by_id(crate::kinds::PROVIDER_ACCOUNT, Id::of(crate::purposes::ACCOUNT, &[provider.as_bytes(), &place]))
 }
 
 /// The provider `web.search.provider` names: `None` when it names none.
@@ -44,7 +48,7 @@ pub fn search(body: &WebBody, cx: &ActContext, view: &dyn View, core: &dyn CoreC
         return postcard::from_bytes(&bytes).map_err(|_| Refusal::new(words::ANSWER_UNREADABLE, format!("{provider}'s answer does not read as hits")));
     };
     // The account connected at the call's place: a row out of reach is one that is not there.
-    let account = view.get(&account_key(&provider)).filter(|row| row.place.is_inside(&cx.place)).and_then(|row| row.read_in_form::<crate::forms::ProviderAccount>().ok());
+    let account = view.get(&account_key(&provider, &cx.place)).filter(|row| row.place.is_inside(&cx.place)).and_then(|row| row.read_in_form::<crate::forms::ProviderAccount>().ok());
     let Some(account) = account else { return Err(Refusal::new(words::NOT_CONNECTED, format!("no {provider} account is connected here: {} first", crate::verbs::PROVIDER_CONNECT))) };
     let mut frame = shipped.search_request(&asked.query, count);
     // The broker places the key where its custody says (the provider's own header); the frame names its handle.

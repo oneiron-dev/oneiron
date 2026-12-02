@@ -3,7 +3,7 @@
 
 mod ladder;
 mod land;
-mod search;
+pub(crate) mod search;
 
 use crate::forms::Nothing;
 use crate::{PACK, keys, verbs, words};
@@ -56,12 +56,6 @@ impl Default for WebBody {
     }
 }
 
-/// The key of a provider's account row (for the pack's own tests).
-#[cfg(test)]
-pub(crate) fn account_key_of(provider: &str) -> core_pack_api::rows::store::RowKey {
-    search::account_key(provider)
-}
-
 /// The arguments as the verb's input form.
 pub(crate) fn args<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
     postcard::from_bytes(bytes).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the arguments do not read as the verb's input form"))
@@ -85,24 +79,30 @@ impl CompiledBody for WebBody {
         let input = read_input(verb, &cx.place, input)?.args;
         if name == &verbs::FETCH {
             let asked: crate::forms::FetchArgs = args(&input)?;
-            let page = ladder::read_page(core, &self.ladder_rules(cx), &asked.address, false, None)?;
-            answer(&page.six_fields(cx.at), Batch::new())
+            match ladder::read_page(core, &self.ladder_rules(cx), &asked.address, false, None) {
+                Ok(page) => answer(&page.six_fields(cx.at), Batch::new()),
+                Err(not_read) => not_read.answer(),
+            }
         } else if name == &verbs::KEEP {
             let asked: crate::forms::KeepArgs = args(&input)?;
             let rules = self.ladder_rules(cx);
-            let (kept, batch) = land::keep(self, cx, view, core, &rules, &asked.address)?;
-            answer(&kept, batch)
+            match land::keep(self, cx, view, core, &rules, &asked.address) {
+                Ok((kept, batch)) => answer(&kept, batch),
+                Err(not_read) => not_read.answer(),
+            }
         } else if name == &verbs::CRAWL {
             let asked: crate::forms::CrawlArgs = args(&input)?;
             let other_sites = asked.other_sites && matches!(self.setting(cx, &keys::CRAWL_OTHER_SITES), Value::Bool(true));
-            let (walked, batch) = land::walk(self, cx, view, core, &self.ladder_rules(cx), &asked.seed, asked.tries, other_sites)?;
-            answer(&walked, batch)
+            match land::walk(self, cx, view, core, &self.ladder_rules(cx), &asked.seed, asked.tries, other_sites) {
+                Ok((walked, batch)) => answer(&walked, batch),
+                Err(not_read) => not_read.answer(),
+            }
         } else if name == &verbs::PROVIDER_CONNECT {
             let account: crate::forms::ProviderAccount = args(&input)?;
             if crate::providers::Provider::by_name(account.provider.as_str()).is_none() {
                 return Err(Refusal::new(words::NO_PROVIDER, format!("{} is not a shipped provider", account.provider)));
             }
-            let key = search::account_key(account.provider.as_str());
+            let key = search::account_key(account.provider.as_str(), &cx.place);
             let row = core_pack_api::rows::store::Draft::in_form(key, crate::kinds::PROVIDER_ACCOUNT, cx.place, &account).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the account row"))?;
             answer(&account, Batch::new().put(row))
         } else if name == &verbs::SEARCH {

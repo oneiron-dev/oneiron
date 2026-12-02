@@ -230,10 +230,3 @@ fn prefix_holds(net: u128, ip: u128, bits: u32, width: u32) -> bool {
     shift >= width || (net >> shift) == (ip >> shift)
 }
 
-impl HopRefused {
-    /// Whether the refusal ends the page's ladder (an unsafe hop, the floor, another site) or lets the next
-    /// renderer try (a redirect with no `Location`, too many redirects: the old transport errors).
-    pub fn ends_ladder(&self) -> bool {
-        matches!(self, HopRefused::Unsafe(_) | HopRefused::Floor(_) | HopRefused::OtherSite(_))
-    }
-}

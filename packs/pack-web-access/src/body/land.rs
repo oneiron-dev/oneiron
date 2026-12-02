@@ -4,7 +4,7 @@
 //! `crates/oneiron-web-fetch/src/web_fetch.rs` with `web_fetch/ladder.rs` (`crawl`, `CrawlWalk`: the walk).
 
 use super::WebBody;
-use super::ladder::{ReadPage, Rules, read_page};
+use super::ladder::{NotRead, ReadPage, Rules, read_page};
 use crate::address::{origin, parse_web_address};
 use crate::forms::{Kept, PageFailed, Walked};
 use crate::{kinds, purposes, words};
@@ -51,10 +51,10 @@ fn land(body: &WebBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, 
 }
 
 /// `web.keep`: one page fetched and landed at the call's place.
-pub fn keep(body: &WebBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, rules: &Rules, address: &str) -> Result<(Kept, Batch), Refusal> {
+pub fn keep(body: &WebBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, rules: &Rules, address: &str) -> Result<(Kept, Batch), NotRead> {
     let asked = parse_web_address(address).map_err(|(word, detail)| Refusal::new(word, detail))?.to_string();
     let read = read_page(core, rules, &asked, false, None)?;
-    land(body, cx, view, core, &asked, &read)
+    Ok(land(body, cx, view, core, &asked, &read)?)
 }
 
 /// The most pages one walk may try: a ceiling in code, set high, on a count the caller chooses (the chief's word of
@@ -65,28 +65,33 @@ pub const MAX_WALK_TRIES: u32 = 10_000;
 /// `web.crawl`: a breadth-first walk under the caller's number of tries. A try is counted per page attempted, not
 /// per success; an address already reached is skipped and costs no try. The seed is read with no pin; its landing
 /// pins the walk (scheme, host and port) unless the walk may leave it. A failed seed ends the walk with its word; a
-/// later page's failure is listed and the walk goes on. Every page read lands in this one commit.
+/// later page's failure is listed and the walk goes on. A page whose renderer's act is held makes the walk wait on
+/// it. Every page read lands in this one commit. Beside the queue a set of the queued addresses (old `CrawlWalk`
+/// `queued`); a page that lands on a final address already landed is not landed twice (old `completed_finals`).
 #[allow(clippy::too_many_arguments)]
-pub fn walk(body: &WebBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, rules: &Rules, seed: &str, tries: u32, other_sites: bool) -> Result<(Walked, Batch), Refusal> {
+pub fn walk(body: &WebBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, rules: &Rules, seed: &str, tries: u32, other_sites: bool) -> Result<(Walked, Batch), NotRead> {
     // The old `CrawlPageBudget::new`: a walk of no try is refused; there is no default number of tries.
     if tries == 0 {
-        return Err(Refusal::new(words::INPUT_UNREADABLE, "a walk names at least one try"));
+        return Err(Refusal::new(words::INPUT_UNREADABLE, "a walk names at least one try").into());
     }
     let seed = parse_web_address(seed).map_err(|(word, detail)| Refusal::new(word, detail))?.to_string();
     if tries > MAX_WALK_TRIES {
-        return Err(Refusal::new(words::INPUT_UNREADABLE, format!("a walk tries at most {MAX_WALK_TRIES} pages (MAX_WALK_TRIES); {tries} were asked")));
+        return Err(Refusal::new(words::INPUT_UNREADABLE, format!("a walk tries at most {MAX_WALK_TRIES} pages (MAX_WALK_TRIES); {tries} were asked")).into());
     }
+    let mut queued = BTreeSet::from([seed.clone()]);
     let mut frontier = VecDeque::from([seed]);
-    let mut visited = BTreeSet::new();
+    let (mut visited, mut completed) = (BTreeSet::new(), BTreeSet::new());
     let mut left = tries;
     let mut pinned: Option<String> = None;
     let (mut landed, mut failed, mut batch) = (Vec::new(), Vec::new(), Batch::new());
     let mut first = true;
     while let Some(current) = frontier.pop_front() {
+        queued.remove(&current);
         if visited.contains(&current) {
             continue;
         }
         if left == 0 {
+            queued.insert(current.clone());
             frontier.push_front(current);
             break;
         }
@@ -99,10 +104,15 @@ pub fn walk(body: &WebBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCal
                 if first && !other_sites {
                     pinned = parse_web_address(&landing).ok().map(|u| origin(&u));
                 }
-                visited.insert(landing);
+                visited.insert(landing.clone());
+                // A later alias that landed on a page this walk already landed: the try is spent, the copy is no page.
+                if !completed.insert(landing) {
+                    first = false;
+                    continue;
+                }
                 for link in &read.page.links {
                     let inside = other_sites || parse_web_address(link).ok().map(|u| origin(&u)) == pinned;
-                    if inside && !visited.contains(link) && !frontier.contains(link) {
+                    if inside && !visited.contains(link) && queued.insert(link.clone()) {
                         frontier.push_back(link.clone());
                     }
                 }
@@ -110,8 +120,9 @@ pub fn walk(body: &WebBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCal
                 landed.push(kept);
                 batch = batch.and(more);
             }
-            Err(refusal) if first => return Err(refusal),
-            Err(refusal) => failed.push(PageFailed { address: crate::address::redact(&current), word: refusal.word.clone() }),
+            Err(NotRead::Waits(held)) => return Err(NotRead::Waits(held)),
+            Err(NotRead::Refused(refusal)) if first => return Err(refusal.into()),
+            Err(NotRead::Refused(refusal)) => failed.push(PageFailed { address: crate::address::redact(&current), word: refusal.word.clone() }),
         }
         first = false;
     }

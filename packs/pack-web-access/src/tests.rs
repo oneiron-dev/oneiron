@@ -108,7 +108,6 @@ mod address_rules {
         assert!(matches!(rules.next_hop(&from, Some(b"/d"), &mut chain), Err(HopRefused::TooMany(_))), "a third hop of two");
         let pinned = HopRules { floor: &f, pinned_origin: Some("https://example.com:443"), hops: 10 };
         assert!(matches!(pinned.next_hop(&from, Some(b"https://other.example/"), &mut BTreeSet::new()), Err(HopRefused::OtherSite(_))));
-        assert!(HopRefused::Floor(String::new()).ends_ladder() && !HopRefused::NoLocation.ends_ladder() && !HopRefused::TooMany(String::new()).ends_ladder());
     }
 
     proptest! {
@@ -236,8 +235,9 @@ mod declared_keys {
 /// of the floor, a login). The bench stands where the Gate and the host stand; the real vault cannot send the plain
 /// read yet (need G26).
 mod plain_read_on_a_bench {
-    use crate::forms::{FetchArgs, Page};
+    use crate::forms::{FetchArgs, Page, RenderAnswer, Rendered};
     use crate::*;
+    use core_pack_api::decls::setting::Value;
     use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::base::register::{Name, Refusal};
     use core_pack_api::decls::grant::Holder;
@@ -252,7 +252,7 @@ mod plain_read_on_a_bench {
         fn get(&self, key: &RowKey) -> Option<Row> {
             let account = crate::forms::ProviderAccount { provider: Name::new("tavily"), login: Id::of(Purpose::new("web.bench"), &[b"a kept key"]) };
             let stamp = core_pack_api::rows::store::Stamp { who: person(), when: Moment(1), basis: person(), machine: person() };
-            (key == &crate::body::account_key_of("tavily")).then(|| Row::new(kinds::PROVIDER_ACCOUNT, place(), stamp, core_pack_api::rows::form::encode(&account).expect("plain data")))
+            (key == &crate::body::search::account_key("tavily", &place())).then(|| Row::new(kinds::PROVIDER_ACCOUNT, place(), stamp, core_pack_api::rows::form::encode(&account).expect("plain data")))
         }
         fn scan(&self, _table: &Name, _prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
             Vec::new()
@@ -262,10 +262,15 @@ mod plain_read_on_a_bench {
         }
     }
 
-    /// The exit answers each GET with the next far answer; a filler of `web.render` is not installed.
+    /// The exit answers each GET with the next far answer, or refuses each with `refuse`; a filler of `web.render`
+    /// answers with `render` (not installed when `None`), and the times it was asked are counted.
+    #[derive(Default)]
     struct Exit {
         answers: RefCell<Vec<FarAnswer>>,
         sent: RefCell<Vec<RequestFrame>>,
+        refuse: Option<Name>,
+        render: Option<fn() -> PortAnswer>,
+        rendered: std::cell::Cell<usize>,
     }
 
     impl CoreCalls for Exit {
@@ -279,10 +284,17 @@ mod plain_read_on_a_bench {
             Err(Refusal::new(words::NO_SUCH_ENTRY, "no bytes here"))
         }
         fn call_port(&self, call: &PortCall, request: &[u8], _bound: Option<&core_pack_api::BoundEnvelope>) -> PortAnswer {
+            if let (true, Some(render)) = (call.port == ports::RENDER, self.render) {
+                self.rendered.set(self.rendered.get() + 1);
+                return render();
+            }
             if call.port != ports::EXIT {
                 return PortAnswer::Refused(Refusal::new(Name::new("pack.route_halted"), "not installed"));
             }
             self.sent.borrow_mut().push(RequestFrame::read(request).expect("the pack sends the contract's frame"));
+            if let Some(word) = &self.refuse {
+                return PortAnswer::Refused(Refusal::new(word.clone(), "the host refused the request"));
+            }
             let mut answers = self.answers.borrow_mut();
             if answers.is_empty() { PortAnswer::Refused(Refusal::new(words::NO_SUCH_ENTRY, "no more answers")) } else { PortAnswer::Answered(answers.remove(0).encode()) }
         }
@@ -295,14 +307,61 @@ mod plain_read_on_a_bench {
 
     /// The body called as the Gate calls it, at the declared defaults but for `changed`.
     fn call<A: serde::Serialize, O: serde::de::DeserializeOwned>(verb: &Name, args: &A, changed: &[(Name, core_pack_api::decls::setting::Value)], answers: Vec<FarAnswer>) -> (Result<O, Refusal>, Vec<RequestFrame>) {
-        let exit = Exit { answers: RefCell::new(answers), sent: RefCell::new(Vec::new()) };
+        let exit = Exit { answers: RefCell::new(answers), ..Exit::default() };
+        let (out, exit) = call_on(exit, verb, args, changed);
+        (out.map(|answer| postcard::from_bytes::<O>(&answer.output).expect("the verb's output form")), exit.sent.into_inner())
+    }
+
+    /// The body called as the Gate calls it, on a given exit: its whole answer, and the exit after the call.
+    fn call_on<A: serde::Serialize>(exit: Exit, verb: &Name, args: &A, changed: &[(Name, core_pack_api::decls::setting::Value)]) -> (Result<core_pack_api::Answer, Refusal>, Exit) {
         let (person, place) = (person(), place());
         let mut settings: core_pack_api::SettingsInForce = declaration().keys.into_iter().map(|k| (k.name, k.default)).collect();
         settings.extend(changed.iter().cloned());
         let cx = ActContext { actor: Holder::person(person), for_whom: Holder::person(person), place, settings, at: Moment(7), act: person, scope: ScopeValue::nothing(person, Moment(7)) };
         let input = ActInput { args: postcard::to_allocvec(args).unwrap(), ..ActInput::default() }.encode();
-        let out = body().call(verb, &cx, &NoRows, &input, &exit).map(|answer| postcard::from_bytes::<O>(&answer.output).expect("the verb's output form"));
-        (out, exit.sent.into_inner())
+        let out = body().call(verb, &cx, &NoRows, &input, &exit);
+        (out, exit)
+    }
+
+    fn served() -> PortAnswer {
+        let text = format!("The grey heronry stands by the weir. {}", "and more words of the page ".repeat(12));
+        let page = Rendered { text, title: "Herons".into(), address: "https://pages.example.com/heron".into(), final_address: Some("https://pages.example.com/heron".into()), links: Vec::new() };
+        PortAnswer::Answered(postcard::to_allocvec(&RenderAnswer::Rendered(page)).unwrap())
+    }
+
+    fn held() -> PortAnswer {
+        PortAnswer::Held(core_pack_api::HeldAct(Id::of(Purpose::new("web.bench"), &[b"a held render"])))
+    }
+
+    /// HIGH 1 of the second reading (old `ladder_end`, FIX 6101): a refusal of the host ends the ladder for the
+    /// address with the host's own word, and the filler of `web.render`, which would have served the page, is never
+    /// handed it; only a transport failure, or a machine with no exit, lets the filler try.
+    #[test]
+    fn a_hosts_refusal_of_the_destination_ends_the_ladder_before_a_filler_that_would_serve_it() {
+        let order = (keys::RENDER_ORDER, Value::List(vec![Value::Text("plain".into()), Value::Text("renderer".into())]));
+        let fetch = FetchArgs { address: "https://pages.example.com/heron".into() };
+        for (word, ends) in [("secret.wrong_destination", true), ("gate.request_not_declared", true), ("gate.no_outside_requests", true), ("gate.send_failed", false), ("gate.not_available_here", false)] {
+            let exit = Exit { refuse: Some(Name::new(word)), render: Some(served), ..Exit::default() };
+            let (answer, exit) = call_on(exit, &verbs::FETCH, &fetch, std::slice::from_ref(&order));
+            if ends {
+                assert_eq!((answer.unwrap_err().word.as_str(), exit.rendered.get()), (word, 0), "{word} ends the ladder");
+            } else {
+                let page: Page = postcard::from_bytes(&answer.expect("served").output).unwrap();
+                assert_eq!((page.renderer.as_str(), exit.rendered.get()), ("renderer", 1), "{word} lets the filler try");
+            }
+        }
+    }
+
+    /// MED of the second reading (the guide's part 4): a filler whose act is held is waited on (`Answer::waiting_on`),
+    /// and the next filler is not handed the address.
+    #[test]
+    fn a_held_filler_is_waited_on_and_the_next_is_not_tried() {
+        let order = (keys::RENDER_ORDER, Value::List(vec![Value::Text("renderer".into()), Value::Text("another".into())]));
+        let exit = Exit { render: Some(held), ..Exit::default() };
+        let (answer, exit) = call_on(exit, &verbs::FETCH, &FetchArgs { address: "https://pages.example.com/heron".into() }, &[order]);
+        let answer = answer.expect("the act waits, it is not refused");
+        assert!(answer.waits_on.is_some() && answer.output.is_empty(), "{answer:?}");
+        assert_eq!(exit.rendered.get(), 1, "one filler asked, the next never");
     }
 
     fn person() -> Id {
@@ -327,7 +386,7 @@ mod plain_read_on_a_bench {
         use core_pack_api::decls::setting::Value;
         let reply = br#"{"results":[{"title":"Herons","url":"https://example.com/herons","content":"grey herons"}],"usage":{"credits":1}}"#;
         let asked = SearchArgs { query: "grey herons".into(), results: None };
-        let (hits, sent) = call::<_, Hits>(&verbs::SEARCH, &asked, &[], vec![FarAnswer { status: 200, body: reply.to_vec() }]);
+        let (hits, sent) = call::<_, Hits>(&verbs::SEARCH, &asked, &[], vec![FarAnswer { status: 200, body: reply.to_vec(), ..Default::default() }]);
         let hits = hits.expect("hits");
         assert_eq!((hits.provider.as_str(), hits.hits.len(), hits.cost_millionths), ("tavily", 1, Some(8_000)));
         let [post] = sent.as_slice() else { panic!("one request: {sent:?}") };
@@ -338,7 +397,7 @@ mod plain_read_on_a_bench {
         assert!(post.headers.iter().all(|(name, _)| ["authorization", "x-api-key", "x-subscription-token"].iter().all(|h| !name.eq_ignore_ascii_case(h))));
         let (unconnected, sent) = call::<_, Hits>(&verbs::SEARCH, &asked, &[(keys::SEARCH_PROVIDER, Value::Text("exa".into()))], vec![]);
         assert_eq!((unconnected.unwrap_err().word, sent.len()), (words::NOT_CONNECTED, 0), "no Exa account here: nothing leaves");
-        let (limited, _) = call::<_, Hits>(&verbs::SEARCH, &asked, &[], vec![FarAnswer { status: 429, body: Vec::new() }]);
+        let (limited, _) = call::<_, Hits>(&verbs::SEARCH, &asked, &[], vec![FarAnswer { status: 429, body: Vec::new(), ..Default::default() }]);
         assert_eq!(limited.unwrap_err().word, words::RATE_LIMITED);
         let (none, sent) = call::<_, Hits>(&verbs::SEARCH, &asked, &[(keys::SEARCH_PROVIDER, Value::Text(String::new()))], vec![]);
         let none = none.unwrap_err();
@@ -346,7 +405,7 @@ mod plain_read_on_a_bench {
     }
 
     fn ok(html: &str) -> FarAnswer {
-        FarAnswer { status: 200, body: html.as_bytes().to_vec() }
+        FarAnswer { status: 200, body: html.as_bytes().to_vec(), ..Default::default() }
     }
 
     /// A 200 page: six fields from the plain read, one GET with the host's port, path and query, no login, no header.
@@ -366,7 +425,7 @@ mod plain_read_on_a_bench {
     #[test]
     fn a_redirect_without_location_a_404_a_429_and_a_body_over_the_ceiling_are_no_page() {
         let over = "a".repeat(8 * 1024 * 1024 + 1);
-        for (answer, says) in [(FarAnswer { status: 301, body: Vec::new() }, "NoLocation"), (FarAnswer { status: 404, body: Vec::new() }, "404"), (FarAnswer { status: 429, body: Vec::new() }, "429"), (ok(&over), "web.fetch.max_bytes")] {
+        for (answer, says) in [(FarAnswer { status: 301, body: Vec::new(), ..Default::default() }, "NoLocation"), (FarAnswer { status: 404, body: Vec::new(), ..Default::default() }, "404"), (FarAnswer { status: 429, body: Vec::new(), ..Default::default() }, "429"), (ok(&over), "web.fetch.max_bytes")] {
             let (page, sent) = fetch("https://pages.example.com/heron", vec![answer]);
             let refusal = page.expect_err("no page");
             assert_eq!(refusal.word, words::NO_RENDERER_SUCCEEDED);
