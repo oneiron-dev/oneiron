@@ -146,13 +146,27 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
     if ended(&mut row, fetched.end).is_some() {
         return stopped(&row, listed);
     }
+    // A text that does not read, or a value out of bounds, fails the pull whole: nothing lands, nothing is read as
+    // removed, the word is kept on the account's row for its reader, and the next pull is armed.
     let mut events = Vec::new();
     for resource in &fetched.resources {
-        events.extend(parsed(&resource.text)?);
+        match parsed(&resource.text) {
+            Ok(of_resource) => events.extend(of_resource),
+            Err(refusal) => {
+                row.paused_by = Some(refusal.word);
+                return stopped(&row, listed);
+            }
+        }
     }
     // Absence means something only when the listing was whole AND every listed resource came.
     let whole = listing.whole_view && resources.iter().all(|listed| fetched.resources.iter().any(|resource| &resource.resource == listed));
-    let (import, batch) = import_events(call, &row.system, &events, whole)?;
+    let (import, batch) = match import_events(call, &row.system, &events, whole) {
+        Ok(landed) => landed,
+        Err(refusal) => {
+            row.paused_by = Some(refusal.word);
+            return stopped(&row, listed);
+        }
+    };
     row.paused = false;
     row.paused_by = None;
     row.cursor = listing.cursor.clone();

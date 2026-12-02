@@ -2,7 +2,7 @@
 
 Three numbers, from `tools/crate_seconds.sh pack-calendar`, three runs on the builders' machine (shared, load 41 to 55):
 `cargo check -p pack-calendar` after a warm one-line edit 0.60, 0.88 and 0.95 s; `cargo test -p pack-calendar` 4.5, 4.7
-and 6.3 s (50 tests: 35 in the crate, 15 through the base host; the first three runs of this build, at load 35 to
+and 6.3 s (the 50 tests of that commit; 51 at the tip: 35 in the crate, 16 through the base host; the first three runs of this build, at load 35 to
 45 and 135 lines fewer, gave 0.37 to 0.55 s and 2.5 to 3.0 s); 8,696 lines of Rust in the crate, tests and the pure modules
 of the earlier port included (`PORTED.md` lists those modules; this build added 2,274 lines of code and 830 of tests).
 
@@ -44,8 +44,8 @@ The four every pack owes, in `tests/calendar/owed.rs`: `installed_and_used_with_
 `close_reopen_and_tick_give_the_same_result_once`;
 `a_second_reader_without_the_power_or_in_another_place_does_not_see_the_event`;
 `an_erase_reaches_everything_with_the_body_switched_off`. Beside them: the armed pull fires as the pack's own act;
-the cases of an account; the rules of a put by origin; an agent's put over a person's event; the ceiling of a
-window read (in `gate.rs`).
+the cases of an account; the rules of a put by origin; an agent's put over a person's event; the old import's
+rules of absence and of a bad value; the ceiling of a window read (in `gate.rs`).
 
 ## Old lines each piece stands for
 
@@ -56,7 +56,7 @@ Old paths are relative to the old repository at fc850abbb26; `C/` is `crates/one
 | `body/event.rs` (542) | `C/origin.rs` (635), `C/door.rs` (91), the two read lanes of `C/query/facts.rs` (about 360), `C/query/passport.rs` (116) | `origin.rs`: its `validate` and its list of refusals; the others not opened |
 | `claim_text.rs` (198) | the encode and decode of `C/claims/codec.rs` (about 450 of 645), `C/claims/predicates.rs` (161) | not opened: the fields are those of the ported value forms |
 | `body/window.rs` (188) | `C/query/service.rs` (398), `window.rs` (357), `pages.rs` (267), `mod.rs` (61), `requests.rs` (10) | not opened |
-| `body/import.rs` (250) | `C/ingest/admission.rs` (774), `admission/absence_sweep.rs` (122), `recurrence.rs` (151), `source_events.rs` (144), `import_claim.rs` (191), the reconcile half of `property_claims.rs` (about 120), the old file of the first import's review under `C/ingest/` (679), `C/ingest/door.rs` (307), the index and revise half of `C/passport/feed_diff.rs` (about 280) | `absence_sweep.rs` and `recurrence.rs` whole; of `admission.rs` only its list of numbered fixes |
+| `body/import.rs` (250) | `C/ingest/admission.rs` (774), `admission/absence_sweep.rs` (122), `recurrence.rs` (151), `source_events.rs` (144), `import_claim.rs` (191), the reconcile half of `property_claims.rs` (about 120), the old file of the first import's review under `C/ingest/` (679), `C/ingest/door.rs` (307), the index and revise half of `C/passport/feed_diff.rs` (about 280) | `absence_sweep.rs`, `recurrence.rs` and `preflight.rs` whole; of `admission.rs` the comments that state its rules, to line 562, and of `host_cancel.rs` the imported cancel's; the rest not opened |
 | `body/wire.rs` (162) | `C/ingest/poll.rs` (726), `calendar_source.rs` (315), `feed_door.rs` (525), `fetch.rs` (244), `C/setting_keys.rs` (243), and the dropped server loops (878) | not opened (REWRITE: the brief's cases) |
 | `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` (934) | `C/mod.rs` (443), the old verb forms (1,155) and record forms (343) of the calendar | not opened (REWRITE) |
 
@@ -69,7 +69,19 @@ a recurrence, a hand-made event with evidence, an imported event with no source,
 recurrence id and UID (`absence_sweep.rs`): each event is keyed by its own UID, a detached occurrence by its series'
 UID and the start it replaces, and the sweep compares those keys.
 
+Rules of the old import (`C/ingest/admission.rs`, its comments at lines 97, 178, 415, 456 and 547; `preflight.rs`;
+`host_cancel.rs` line 21) kept as one test, `owed::an_absence_is_the_weakest_evidence_and_one_bad_value_refuses_the_whole_text`:
+a whole view flips only the omitting system's passport, and the event is cancelled only when every inbound passport
+that stands reports absence; an absence replaces no cancel of another basis; a live revision ends an absence's
+cancel and no other, and nothing writes "confirmed" over an organiser's or an owner's cancel; a value out of
+bounds in any event refuses the whole text before anything is written. A pull whose text does not read or holds
+such a value changes nothing, keeps the word on the account's row and arms the next pull.
+
 Rules NOT carried, each with its reason:
+- `admission.rs` line 469, "claims owned by other sources are untouched": the facts of an event are one set, not one
+  for each source. Where two systems carry one event, the revision settled last says its facts.
+- `admission.rs` lines 215 to 260, a provider's tombstones: the port's listing has `gone`, and no pull reads it
+  (every pull asks a whole view). The dating of a cancel by the source's first report (`cancelled_since`) is not kept.
 - `absence_sweep.rs`, `only_uids` (a sweep that names some UIDs) and the pack-source branch: no caller of this
   build names UIDs; the old "pack calendar source" is a connector pack now.
 - `recurrence.rs`, "a recurrence exception has no master" as a refusal: a detached occurrence whose master the text

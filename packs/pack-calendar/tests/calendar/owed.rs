@@ -151,3 +151,66 @@ fn an_agents_put_over_an_event_a_person_wrote_is_refused_and_the_event_stands() 
     assert_eq!(read(&mut vault, event), before, "nothing of the agent's put landed");
     assert_eq!(occurrences(&mut vault, BERLIN).items[0].start.wall, clock(2026, 3, 2, 9, 0));
 }
+
+/// The rules of the old import kept as doors: the event is cancelled by absence only when every inbound source
+/// that carries it reports absence; an absence replaces no cancel of another basis and a live revision ends an
+/// absence's cancel and no other (never "confirmed" over an organiser's or an owner's cancel); one value out of
+/// bounds in any event refuses the whole text and leaves nothing behind.
+#[test]
+fn an_absence_is_the_weakest_evidence_and_one_bad_value_refuses_the_whole_text() {
+    use pack_calendar::forms::{EventPutOutput, EventRef, ImportArgs, ImportOutput, SettleArgs, SettleOutput, StatusBasis, StatusSaid};
+    let mut vault = opened();
+    let (two, own) = ("two-sources-0001@example.com", "owner-cancelled-0001@example.com");
+    let text = |uid: &str, extra: &str| format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//rules//EN\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260312T090000Z\r\nDTEND:20260312T100000Z\r\nSUMMARY:event {uid}\r\n{extra}END:VEVENT\r\nEND:VCALENDAR\r\n").into_bytes();
+    let both = |extra: &str| [text(two, extra), text(own, "")].concat();
+    let whole = |vault: &mut proofs_host::Vault, system: &str, text: Vec<u8>| -> ImportOutput {
+        let landed = owner(vault, verbs::IMPORT, &ImportArgs { system: system.to_owned(), text, whole_view: true });
+        let _: SettleOutput = owner(vault, verbs::REVIEW_SETTLE, &SettleArgs { system: system.to_owned(), accept: true });
+        landed
+    };
+    // Two texts in one import are two calendars' worth: import each event's own calendar text.
+    let other = "file:other-0001.ics";
+    for uid in [two, own] {
+        let _: ImportOutput = owner(&mut vault, verbs::IMPORT, &ImportArgs { system: FILE.to_owned(), text: text(uid, ""), whole_view: false });
+    }
+    let _: ImportOutput = owner(&mut vault, verbs::IMPORT, &ImportArgs { system: other.to_owned(), text: text(two, ""), whole_view: false });
+    settle(&mut vault, true);
+    let _: SettleOutput = owner(&mut vault, verbs::REVIEW_SETTLE, &SettleArgs { system: other.to_owned(), accept: true });
+    assert_eq!(read(&mut vault, event_of(two)).passports.len(), 2, "one event, known by two systems");
+    let _ = both;
+
+    // The Owner cancels one event; then a whole view of the file carries neither.
+    let _: EventPutOutput = owner(&mut vault, verbs::EVENT_CANCEL, &EventRef { event: event_of(own) });
+    let empty_view = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//rules//EN\r\nEND:VCALENDAR\r\n".to_vec();
+    let swept = whole(&mut vault, FILE, empty_view);
+    assert_eq!(swept.cancelled, 0, "neither is cancelled by this absence: {swept:?}");
+    let carried = read(&mut vault, event_of(two));
+    assert_eq!(carried.status, StatusSaid::Confirmed, "another source still carries it");
+    assert_eq!(carried.passports.iter().map(|passport| (passport.system.as_str(), passport.present)).collect::<Vec<_>>().len(), 2);
+    assert!(carried.passports.iter().any(|passport| passport.system == FILE && !passport.present) && carried.passports.iter().any(|passport| passport.system == other && passport.present), "only the omitting system's passport flipped: {carried:?}");
+    let owners = read(&mut vault, event_of(own));
+    assert_eq!((owners.status, owners.status_basis), (StatusSaid::Cancelled, Some(StatusBasis::Owner)), "the absence did not replace the owner's cancel");
+    // Seen again: live for the system, and the owner's cancel stands.
+    whole(&mut vault, FILE, text(own, ""));
+    let owners = read(&mut vault, event_of(own));
+    assert_eq!((owners.status, owners.status_basis, owners.passports[0].present), (StatusSaid::Cancelled, Some(StatusBasis::Owner), true));
+
+    // The organiser's cancel in the text, then a later live revision: the cancel stands (never "confirmed").
+    let _: ImportOutput = owner(&mut vault, verbs::IMPORT, &ImportArgs { system: other.to_owned(), text: text(two, "SEQUENCE:1\r\nSTATUS:CANCELLED\r\n"), whole_view: false });
+    let _: SettleOutput = owner(&mut vault, verbs::REVIEW_SETTLE, &SettleArgs { system: other.to_owned(), accept: true });
+    let said = read(&mut vault, event_of(two));
+    assert_eq!((said.status, said.status_basis), (StatusSaid::Cancelled, Some(StatusBasis::ImportedCancel)));
+    let _: ImportOutput = owner(&mut vault, verbs::IMPORT, &ImportArgs { system: other.to_owned(), text: text(two, "SEQUENCE:2\r\n"), whole_view: false });
+    let _: SettleOutput = owner(&mut vault, verbs::REVIEW_SETTLE, &SettleArgs { system: other.to_owned(), accept: true });
+    let later = read(&mut vault, event_of(two));
+    assert_eq!((later.status, later.status_basis), (StatusSaid::Cancelled, Some(StatusBasis::ImportedCancel)), "a later live revision does not end the organiser's cancel");
+
+    // One value out of bounds (a rule of more than 2,048 bytes) in the second event refuses the whole text.
+    let events = stored_events(&mut vault);
+    let good = "BEGIN:VEVENT\r\nUID:good-0001@example.com\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260312T090000Z\r\nSUMMARY:good\r\nEND:VEVENT\r\n";
+    let bad = format!("BEGIN:VEVENT\r\nUID:bad-0001@example.com\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260312T090000Z\r\nRRULE:FREQ=DAILY;BYHOUR=9{}\r\nSUMMARY:bad\r\nEND:VEVENT\r\n", ",9".repeat(1_100));
+    let mixed = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//rules//EN\r\n{good}{bad}END:VCALENDAR\r\n").into_bytes();
+    let answer = vault.owner_answer(verbs::IMPORT, &ImportArgs { system: FILE.to_owned(), text: mixed, whole_view: false }, home());
+    assert_eq!(refused(answer).word, words::BAD_VALUE, "the text is refused whole by the value's own bound");
+    assert_eq!(stored_events(&mut vault), events, "nothing of the refused text was left behind, also not its good event");
+}

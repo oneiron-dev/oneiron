@@ -11,14 +11,18 @@
 //!   waits leaves the event as the admitted revision set it, and the approval moves the event in the same write
 //!   (CAL-I4, the old pull request 10371);
 //! - absence from a WHOLE view ends an event here with the basis "absent", never as the organiser's cancel; an
-//!   event seen again is live (CAL-I5);
+//!   event seen again is live (CAL-I5). Only the passport of the system that omitted it flips; the event is
+//!   cancelled only when EVERY inbound passport that stands reports absence; an absence is the weakest
+//!   evidence and replaces no cancel of another basis; a live revision ends an absence's cancel and no other;
+//! - a value out of bounds in ANY event of a text refuses the whole text before anything is written: no event
+//!   and no claim is left behind by a value refusal, also when a later detached occurrence is the invalid one;
 //! - an event with a very large attendee set lands whole or not at all (the old cap of 500 for each pass and its
 //!   queue are not carried).
 //! What an import brings is stated as an import, so Memory holds every claim of it for approval: the review is
 //! Memory's hold at birth and one `calendar.review.settle` for the system, not rows of the pack's own.
 
 use super::event::{ClaimSeen, EventState, Land, SAID_WHOLE, Said, anchored_span, check_uid, claims_by_subject, event_id, fields_of, load, load_all, write_event};
-use super::{Call, done, refuse};
+use super::{Call, bad_value, done, refuse};
 use crate::claim_checks::check_series_exception;
 use crate::claim_text::{Fact, PassportValue};
 use crate::claim_values::{CalendarOrigin, CalendarSeriesExceptionValue, CalendarStatus, CalendarStatusBasis, CalendarStatusValue};
@@ -101,13 +105,21 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[ParsedVEvent], 
     let mut claims = claims_by_subject(call);
     let (mut output, mut batch) = (ImportOutput::default(), Batch::new());
     let mut carried: BTreeSet<EntityId> = BTreeSet::new();
+    // Every event's values are checked before anything is written: one value out of bounds refuses the text.
+    for parsed in events {
+        let exception = parsed.properties.recurrence_id_utc.map(|original| CalendarSeriesExceptionValue { master_ref: event_id(&place, &parsed.uid).1, uid: parsed.uid.clone(), original_start_utc: original });
+        check_uid(&parsed.uid)?;
+        check_import_values(&import_claim_values(parsed)).map_err(bad_value)?;
+        exception.as_ref().map_or(Ok(()), check_series_exception).map_err(bad_value)?;
+    }
     // A master before its detached occurrences, in the text's order within each.
     let (masters, detached): (Vec<&ParsedVEvent>, Vec<&ParsedVEvent>) = events.iter().partition(|event| event.properties.recurrence_id_utc.is_none());
     for parsed in masters.into_iter().chain(detached) {
         // A detached occurrence is an event of its own, keyed by its series and the start it replaces.
         let exception = parsed.properties.recurrence_id_utc.map(|original| CalendarSeriesExceptionValue { master_ref: event_id(&place, &parsed.uid).1, uid: parsed.uid.clone(), original_start_utc: original });
         let own_uid = exception.as_ref().map_or(parsed.uid.clone(), |exception| format!("{}/{}", parsed.uid, exception.original_start_utc));
-        if check_uid(&own_uid).is_err() || !carried.insert(event_id(&place, &own_uid).1) {
+        // A second event of one UID and one start in the same text adds nothing to the first.
+        if !carried.insert(event_id(&place, &own_uid).1) {
             output.refused += 1;
             continue;
         }
@@ -118,17 +130,8 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[ParsedVEvent], 
             output.unchanged += 1;
             continue;
         }
-        // CAL-I3: a revision does not go back.
-        if head.is_some_and(|head| head.present && parsed.sequence < head.last_sequence) {
-            output.refused += 1;
-            continue;
-        }
-        // One value out of bounds refuses the event, before anything of it is written.
+        // (CAL-I3: a revision that is older is "unchanged" above: a revision does not go back.)
         let values = import_claim_values(parsed);
-        if check_import_values(&values).is_err() || exception.as_ref().is_some_and(|exception| check_series_exception(exception).is_err()) {
-            output.refused += 1;
-            continue;
-        }
         let mut facts: Vec<Fact> = Vec::new();
         for fact in values.into_iter().filter_map(fact_of).chain(exception.map(Fact::SeriesException)) {
             if !facts.contains(&fact) {
@@ -138,7 +141,9 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[ParsedVEvent], 
         let span = parsed.starts_at_utc.map_or((0, 0), |start| anchored_span(start, parsed.ends_at_utc));
         let said = Said { summary: parsed.summary.clone().unwrap_or_default(), description: parsed.description.clone().unwrap_or_default(), facts, span };
         let mut state = vec![Fact::Passport(PassportValue { system: system.to_owned(), uid: parsed.uid.clone(), revision: parsed.sequence, content_hash: parsed.content_hash, outbound: false, seen_at: now, present: true })];
-        if parsed.cancelled {
+        // An explicit cancel in the text, unless a believed claim already says exactly that. Never "confirmed".
+        let said_already = existing.as_ref().is_some_and(|event| event.claims.iter().any(|claim| claim.believed && matches!(&claim.fact, Fact::Status(value) if value.status == CalendarStatus::Cancelled && value.basis == CalendarStatusBasis::ImportedCancel)));
+        if parsed.cancelled && !said_already {
             state.push(Fact::Status(CalendarStatusValue { status: CalendarStatus::Cancelled, basis: CalendarStatusBasis::ImportedCancel, recorded_at: now }));
         }
         // A revision that still waits is replaced by this one: its passport and its status are closed.
@@ -168,14 +173,19 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[ParsedVEvent], 
             if carried.contains(&event.id) {
                 continue;
             }
-            let state = vec![
-                Fact::Passport(PassportValue { present: false, seen_at: now, ..value }),
-                Fact::Status(CalendarStatusValue { status: CalendarStatus::Cancelled, basis: CalendarStatusBasis::ImportedAbsence, recorded_at: now }),
-            ];
+            // Only this system's passport flips. The event is cancelled only when no other inbound passport that
+            // stands still carries it, and never over a cancel that already stands: an absence is the weakest evidence.
+            let carried_elsewhere = event.claims.iter().any(|claim| claim.stands() && matches!(&claim.fact, Fact::Passport(other) if other.system != system && other.present && !other.outbound));
+            let cancelled_already = event.claims.iter().any(|claim| claim.believed && matches!(&claim.fact, Fact::Status(status) if status.status == CalendarStatus::Cancelled));
+            let mut state = vec![Fact::Passport(PassportValue { present: false, seen_at: now, ..value })];
+            if !carried_elsewhere && !cancelled_already {
+                state.push(Fact::Status(CalendarStatusValue { status: CalendarStatus::Cancelled, basis: CalendarStatusBasis::ImportedAbsence, recorded_at: now }));
+            }
+            let ended = state.len() == 2;
             let withdraw = if passport.proposed { vec![passport.id] } else { Vec::new() };
             let origin = event.origin().unwrap_or(CalendarOrigin::Imported);
             batch = batch.and(write_event(call, Some(&event), event.uid(), origin, None, state, withdraw, Source::Imported, Vec::new(), Land::Proposed)?.batch);
-            output.cancelled += 1;
+            output.cancelled += u32::from(ended);
             output.proposed += 1;
         }
     }
@@ -221,11 +231,15 @@ pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
         // A waiting revision says the event whole: what it replaces is every believed fact a write decides.
         // Each imported revision states its passport as present; an absence states it as absent.
         let revision_waits = waiting.iter().any(|claim| matches!(&claim.fact, Fact::Passport(value) if value.system == args.system && value.present && !value.outbound));
-        let status_waits = waiting.iter().any(|claim| matches!(claim.fact, Fact::Status(_)));
+        // A cancel said in the text replaces the status that stands. An absence replaces none: where a cancel of
+        // another basis was written since the import, the waiting absence is closed and that cancel stays.
+        let cancel_waits = waiting.iter().any(|claim| matches!(&claim.fact, Fact::Status(value) if value.basis == CalendarStatusBasis::ImportedCancel));
+        let stronger_stands = event.claims.iter().any(|claim| claim.believed && matches!(&claim.fact, Fact::Status(value) if value.status == CalendarStatus::Cancelled && value.basis != CalendarStatusBasis::ImportedAbsence));
+        let (weak, waiting): (Vec<&ClaimSeen>, Vec<&ClaimSeen>) = waiting.into_iter().partition(|claim| stronger_stands && matches!(&claim.fact, Fact::Status(value) if value.basis == CalendarStatusBasis::ImportedAbsence));
         let replaced = |claim: &&ClaimSeen| match &claim.fact {
             Fact::Passport(value) => waiting.iter().any(|other| matches!(&other.fact, Fact::Passport(new) if new.system == value.system && new.uid == value.uid)),
-            // Seen again, an event that was ended by a cancel or an absence in the text is live.
-            Fact::Status(value) => status_waits || (revision_waits && matches!(value.basis, CalendarStatusBasis::ImportedCancel | CalendarStatusBasis::ImportedAbsence)),
+            // Seen again, an event an absence ended is live: a live revision ends an absence's cancel and no other.
+            Fact::Status(value) => cancel_waits || (revision_waits && value.basis == CalendarStatusBasis::ImportedAbsence),
             fact => revision_waits && SAID_WHOLE.contains(&fact.predicate()),
         };
         let closed: Vec<ClaimId> = event.claims.iter().filter(|claim| claim.believed).filter(replaced).map(|claim| claim.id).collect();
@@ -242,7 +256,7 @@ pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
         for claim in &waiting {
             batch = batch.and(memory.accept_claim(call.view, call.kind(&claim.fact.predicate()), &writer, event.id, claim.id)?);
         }
-        for claim in closed {
+        for claim in closed.into_iter().chain(weak.iter().map(|claim| claim.id)) {
             batch = batch.and(memory.withdraw_claim(call.view, &writer, &claim_key(event.id, claim))?);
         }
     }
