@@ -89,7 +89,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let asks = |name: Name, input: Name| VerbDecl { losses: vec![Loss::SecretLeaving], ..write(name, input, form::ASKED, by(verbs::ASK_WITHDRAW)) };
     vec![
         write(verbs::CREATE, form::CREATE_ARGS, form::CREATED, by(verbs::CANCEL)),
-        write(verbs::ASSIGN, form::ASSIGN_ARGS, form::MOVED, by(verbs::CANCEL)),
+        // An assignment is taken back by naming someone else (`tasks.reassign`); a cancel ends the task, it undoes none.
+        write(verbs::ASSIGN, form::ASSIGN_ARGS, form::MOVED, by(verbs::REASSIGN)),
         // CHOICE[S3-Q2]: answer A built: the owner and the project's lead may give a task to someone else.
         write(verbs::REASSIGN, form::ASSIGN_ARGS, form::MOVED, by(verbs::REASSIGN)),
         write(verbs::ACCEPT, form::TASK_REF, form::MOVED, by(verbs::GIVE_BACK)),

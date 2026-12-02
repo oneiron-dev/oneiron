@@ -7,22 +7,22 @@ at the end of the second run, while many other builds ran (load about 45).
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
 ask), the facts of who owns it, who it is assigned to and who holds it, its results, and its questions to people. A
-task's state is READ from its facts, its results and its reports; it is stored nowhere. Built in two runs: the first build, then a mend run after a second reader read
-it (its lines and what became of each are in that run's hand-in). Every declared verb runs.
+task's state is READ from its facts, its results and its reports; it is stored nowhere. Built in three runs: the first build, then two mend runs, each after a second reader read
+it (the readings' lines and what became of each are in those runs' hand-ins). Every declared verb runs.
 
 ## Its gate, sentence by sentence
 
 | # | Sentence | State | Test (`tests/tasks/`) |
 | --- | --- | --- | --- |
 | 1 | Create, assign, accept by a person and finish: `tasks.get` reads done, the result names its try, and the try is closed in the commit of the result | PASSED IN PART. Passed, on the STORED rows as well as on the read: one stored result that names the try, the one stored Accepted fact it names, no other row that closes it. NOT PASSED: "the try is closed in the commit of the result" as a try of the core's. The core's declared work is run by the core alone (its entry is `Callers::CoreOnly`, with tries and a back-off) and cannot carry a try a PERSON holds (G4), so the try is this pack's own fact and is closed BECAUSE a result names it: true by the pack's own rule, not counted | `gate::create_assign_accept_by_a_person_and_finish_get_reads_done_the_result_names_its_try_and_the_try_is_closed_with_the_result` |
-| 2 | Two members take one open task: one holds it, the other is refused and told who holds it | PASSED, on one machine and on two that have not met: when the two takes meet, the first by the Gate's stamp (then the fact's id) holds on both machines, the other reads "held by", nothing forks, and the owner's Assigned stands over a take | `gate::two_members_take_one_open_task_one_holds_it_and_the_other_is_refused_and_told_who_holds_it`, `two_machines::two_takes_on_two_machines_that_have_not_met_are_told_apart_by_the_stamp_one_holds_the_other_reads_held_by_and_the_owners_assigned_stands_over_a_take` |
-| 3 | An ask to two people under "first" settles once at the first answer; a later word is kept and changes nothing; after a close, a reopen and a tick past "until" there is still one settlement | PASSED, on one machine and on two that settled the same ask apart (two answers; an answer here and the cutoff there): after the exchange both read the ONE settlement the stamped words give and each holds one settlement row, the same on both | `gate::an_ask_to_two_people_under_first_settles_once_at_the_first_answer_a_later_word_is_kept_and_changes_nothing_and_after_a_reopen_and_a_tick_past_until_there_is_still_one_settlement`, `two_machines::an_ask_settled_apart_on_two_machines_reads_one_settlement_of_one_body_on_both_once_they_have_exchanged` |
+| 2 | Two members take one open task: one holds it, the other is refused and told who holds it | PASSED on one machine. Two machines that have not met each let their member take: when the two takes meet they are a FORK that is said, as the old fold had it (sentence 7's rule): the state names both, nobody is picked by a stamp, the work one of them finished before they met is kept and shown, and the owner's `assign` or `reassign` resolves it. A take that is given back is spent: the task is open again for another taker | `gate::two_members_take_one_open_task_one_holds_it_and_the_other_is_refused_and_told_who_holds_it`, `gate::a_take_that_is_given_back_opens_the_task_again_and_another_member_takes_it`, `two_machines::two_takes_on_two_machines_that_have_not_met_are_a_fork_that_names_both_the_work_one_finished_before_they_met_is_kept_and_shown_and_the_owners_assign_resolves_it` |
+| 3 | An ask to two people under "first" settles once at the first answer; a later word is kept and changes nothing; after a close, a reopen and a tick past "until" there is still one settlement | PASSED on one machine: the one settlement is its stored row, written once, and no read works it out again (the stored row is the same bytes after the later word, the reopen and the tick). On two machines, PASSED where the settlement one machine wrote reached the other (a word given there later changes nothing; its cutoff writes nothing) and where words only meet at the exchange (answered and not yet settled on both, until one act settles). NOT PASSED, need TASK-ONE-SETTLER: two machines that have NOT met and each settle the same ask each write the row, and one of the two readings then changes | `gate::an_ask_to_two_people_under_first_settles_once_at_the_first_answer_a_later_word_is_kept_and_changes_nothing_and_after_a_reopen_and_a_tick_past_until_there_is_still_one_settlement`, `two_machines::a_settlement_that_arrived_is_the_state_a_word_given_later_on_the_other_machine_changes_nothing_and_words_that_only_meet_leave_the_ask_answered_and_not_yet_settled_until_one_act_settles_it` |
 | 4 | An ask nobody answers settles once by the asker's `default` at the first tick past "until", also when the vault was closed at that moment; a second tick writes nothing | PASSED: the settlement is written by the pack's own armed job with no ask. It is the pack's own act, not "the asker's own act": the mode such an act meets is G10. The set clock of the test set-up moves only with a tick, so "closed at that moment" is a close and a reopen before the first tick past "until" | `gate::an_ask_nobody_answers_settles_once_by_the_askers_default_at_the_first_tick_past_until_also_when_the_vault_was_closed_at_that_moment_and_a_second_tick_writes_nothing` |
-| 5 | A reader with no Grant at the project sees neither the task nor its ask in `tasks.list`, `tasks.tree` or the rows given to `board.section` | PASSED for the list, the tree and the rows this pack's entry answers through the port. The board's half is asked as the port is called, by a fixture of the tests that offers `board.section` with the board pack's published forms (`tests/tasks/board_caller.rs`), AT the project, for a reader NAMED on both rows who holds the fixture's one power (given by hand) and no read at the project: no row, no count. The control is the same reader once he is a member: both rows. RESERVE: the board pack itself has not landed; its own second read of each row's key is not walked | `gate::a_reader_with_no_grant_at_the_project_sees_neither_the_task_nor_its_ask_in_list_or_tree`, `gate::a_reader_with_no_grant_at_the_project_is_given_no_row_of_the_task_or_its_ask_by_the_boards_section` |
+| 5 | A reader with no Grant at the project sees neither the task nor its ask in `tasks.list`, `tasks.tree` or the rows given to `board.section` | PASSED IN PART. Passed for the list, the tree and `tasks.get`. The board's half is asked as the port is called, by a fixture of the tests that offers `board.section` with the board pack's published forms (`tests/tasks/board_caller.rs`), AT the project, for a reader NAMED on both rows who holds the fixture's one power (GIVEN BY HAND) and no read at the project: no row, no count; the control is the same reader once he is a member: both rows. NOT counted as passed until the board pack itself calls the entry: its own caller and its second read of each row's key are not walked | `gate::a_reader_with_no_grant_at_the_project_sees_neither_the_task_nor_its_ask_in_list_or_tree`, `gate::a_reader_with_no_grant_at_the_project_is_given_no_row_of_the_task_or_its_ask_by_the_boards_section` |
 | 6 | Memory's delete of a task with "cascade" removes its children, facts, results, reports, answers and settlement; with "promote" the children stay under its parent | PART. PASSED for the task's facts, results and reports and an ask's answers and settlement. NOT PASSED for the children: the core's delete takes no pick for them (TASK-DEL) | `gate::memorys_delete_of_a_task_removes_its_facts_results_and_reports_and_of_an_ask_its_answers_and_settlement` |
-| 7 | Two Assigned facts that name different people close the task, and the refusal names the task and both assignees | PASSED, both ways: two paired machines that had not met, and a second assignment refused before it commits on one machine | `gate::two_assigned_facts_that_name_different_people_close_the_task_and_the_refusal_names_the_task_and_both_assignees`, `gate::a_second_assignment_to_a_different_person_is_refused_and_the_refusal_names_the_task_and_both_assignees` |
+| 7 | Two Assigned facts that name different people close the task, and the refusal names the task and both assignees | PASSED, both ways: two paired machines that had not met (the fork names both, no move but the owner's goes on, and the owner's `reassign` writes on the fork and resolves it), and a second assignment refused before it commits on one machine | `gate::two_assigned_facts_that_name_different_people_close_the_task_and_the_refusal_names_the_task_and_both_assignees`, `gate::a_second_assignment_to_a_different_person_is_refused_and_the_refusal_names_the_task_and_both_assignees` |
 | 8 | With the key at its default, `tasks.ask` whose text asks for a password is refused and names the key; a Member cannot switch the key, the Owner can, and the switch leaves a row in the list of changes | PASSED. The member is first given the power to set Settings and changes a normal key, so the refusal is the risky mark's (`setting.risky_needs_owner`), not a missing power | `gate::with_the_key_at_its_default_an_ask_whose_text_asks_for_a_password_is_refused_and_names_the_key_a_member_cannot_switch_the_key_and_the_owner_can` |
-| 9 | A whole-vault archive and restore brings back a settled ask with its answers and its settlement | PASSED: the Owner's archive is brought in on a new machine; the ask's entity, its facts, both answers and the one settlement come back byte for byte (read by the scan: the restored copy keeps no key of the Owner's) | `gate::a_whole_vault_archive_and_restore_brings_back_a_settled_ask_with_its_answers_and_its_settlement` |
+| 9 | A whole-vault archive and restore brings back a settled ask with its answers and its settlement | PASSED, by what the pack's OWN READS answer on the restored vault: `tasks.get` and the ask's read give the state, the asker, the form, how it settled and both words with their writers and which counted, the same as before the archive; `tasks.list` gives it as settled. Read by members with their own keys on the device (the restored copy keeps no key of the Owner's) | `gate::a_whole_vault_archive_and_restore_brings_back_a_settled_ask_with_its_answers_and_its_settlement` |
 
 The four every pack owes: installed and used with no step by hand (every test: open, the core's install, one tick);
 close, reopen and tick with the same result once (`owed::after_a_close_a_reopen_and_a_tick_a_task_reads_the_same_state_and_holds_the_same_rows`,
@@ -99,44 +99,67 @@ words with the body switched off. What does stay:
   a personal vault and in a bond the default is veto, so an agent's refusal gives the task back. The kind of the
   vault and the domain of a task are no values a body can read (TASK-VAULT-KIND, filed). A level the key holds is
   obeyed: until the need lands the Owner of a personal vault sets `tasks.refusal` to `veto`.
-- THE SECOND READING OF THE PORTS against the old files, as far as it came in the second run. Compared to the end:
-  `TV/ask_settlement/reducers.rs` (269 lines) and `TV/ask_label_guard.rs` (205). Read in part: `TV/ask_settlement.rs`
-  (lines 226 to 428 and 652 to 707 of 707: when a cut is made, what it records, and the check of a stored
-  settlement, which the old code made by reducing its evidence AGAIN, as the fold here does at every read) and
-  `task_authority/mod.rs` (the fold itself:
-  lines 1 to 43, 196 to 300, 339 to 463 and 884 to 1,014 of 1,016) beside `src/facts.rs`. NOT REACHED: the rest of
-  `ask_settlement.rs`, `TV/ask_guard.rs` (517; its header and its list of functions only), the rest of
-  `task_authority/mod.rs` (the fact's stored form and its writing door, the suppressed and removed carriers), and
-  `state`, `tree`. The next reader starts with those.
-  FOUND IN THE OLD FOLD AND NOT MENDED (a ruling is asked, L35): the old read of a task's facts was STRICT: a row
-  that claims to be a fact and is malformed, or whose body names another task, FAILED THE READ CLOSED, and a fact
-  this vault never admitted was "not a fact never made". Here such a row is skipped ("a row that proves nothing
-  moves nothing"): it gives nobody a power, but a Cancelled fact that does not read is not seen, and a build that
-  does not know a later fact reads another state than one that does. Also different, by the lead's ruling: of two
-  ACCEPTS the old fold let the latest stand; of two TAKES the first by the stamp holds here (within one assignee
-  the latest try still stands).
-  Found and mended: WHEN an ask settles (only "first" at the first word; every other rule when all asked have
-  spoken, or at "until"), so a tie is a tie whichever word came first.
-  Found and NOT carried, each for want of a place in the published form of an ask (a line for the lead, L28): the
-  electorate `of` (a subset of those asked that a rule or a need counts); `on_disagree` (the branch and the surface
-  a tie or a split "no" takes: here the settlement says `Conflict` or `No` and the asker's `default` is in the form);
-  a confirmation's "reject" read as `No`; a STALE ask (its basis changed: it closed as hold). Not carried, on purpose
-  or for want of a carrier, as the first run said: ask CLASSES (`TaskAskClass`: governance, allowed and required
-  people, required sources, disclosure, fallback; with them the old rule that a governance ask cannot default to
-  "proceed"); the sources of a word (human over companion over executor: here a word is its proved writer's); an
-  acknowledgement's "answered heads" (no verb writes an acknowledgement yet, the time rule is kept).
-  REPLACED BY THE LEAD'S RULING: the old code let ONE machine settle an ask ("one admission node closes a revision",
-  `ask_record::owns_revision`); here every machine reads the settlement from the stamped words, so two machines
-  that settled apart agree once they hold the same rows. A machine's reading can therefore CHANGE when a word with
-  an earlier stamp arrives from another machine. The binding generations of a consult's parties were dead code
-  and are out until a verb reads them.
+- TWO MACHINES THAT HAVE NOT MET AND EACH SETTLE ONE ASK (open, need TASK-ONE-SETTLER). The old code let ONE machine
+  settle an ask: the one that admitted it ("only the admission node settles the ask", `TV/ask_guard.rs`,
+  `admit_word_in`; `ask_record::owns_revision`), and it refused a word given elsewhere. A body here cannot tell
+  which machine it runs on, the core runs a piece of declared work on the machine that enqueued it, and no entry
+  runs when rows arrive. So the settlement is written in the commit of the act that meets the rule (an answer, the
+  cutoff), once, expecting none; on every machine that holds the row it IS the state and no read works it out
+  again. Two machines that have not met can each write it: after their exchange one row stands, and the machine
+  whose row did not stand reads another settlement than it showed. Also from this: words that only MEET at an
+  exchange and together meet the rule settle nothing by themselves; the ask reads answered and not yet settled on
+  both machines until the next act on it (an answer, its cutoff). An ask with no "until" then waits for a word.
+- THE READING OF THE PORTS against the old files, after the third run. Compared to the end:
+  `TV/ask_settlement/reducers.rs` (269 lines), `TV/ask_label_guard.rs` (205), `TV/ask_settlement.rs` (707),
+  `TV/terminal_state.rs` (205) and `TV/scheduling.rs` (98; the last two by every comment and function, not every
+  line). Read in part: `TV/ask_guard.rs` (517: its header, `admit_word_in` and `may_cut_in` whole; the seven kinds
+  of ask and their routers, lines 160 to 261, and the two "approved act" reads, lines 355 to 467, by their
+  comments only); `task_authority/mod.rs` (1,016: lines 44 to 87 not read; the writing door, the strict decoder
+  and the marks of a suppressed fact, lines 464 to 883, by their comments and refusals only);
+  `agent_def/refusal.rs` (88: its table of defaults is the same) and `TV/refusal.rs` (247: its header only).
+  NOT REACHED: `TV/consult_result.rs` and `TV/consult_payload.rs` beside `src/consult.rs`; `habit.rs`,
+  `memory/structural/productivity.rs` and the store's `write_envelope/task_body.rs` beside `src/tree.rs`.
+  MENDED IN THE THIRD RUN from that reading: the old read of a task's facts was STRICT (a row that claims to be a
+  fact and is malformed, or names another task, failed the read closed): here a row under a task's prefix in the
+  facts, the results, the reports, the answers or the settlement that does not read, or names another task, now
+  FAILS the read of the task (`tasks.row_unreadable`; in a list it is counted as unreadable), and is never
+  skipped. Two Assigned facts that name different people were a refusal of the old fold ("task assignment fork"):
+  two TAKES that meet are that fork here too, said and resolved by the owner. Who may answer a consult is the party
+  the asker's ConsultAssignee fact proves; the entity's own field is display (the old note on that fact).
+  Found and mended in the second run: WHEN an ask settles (only "first" at the first word; every other rule when
+  all asked have spoken, or at "until"), so a tie is a tie whichever word came first.
+  FOUND IN THE THIRD RUN AND NOT CARRIED (lines for the lead): a STALE ask (`TV/ask_settlement.rs`, `is_stale`,
+  lines 489 to 572): an ask whose task is gone or cancelled, or whose asker is no longer that task's owner or
+  assignee, was cut as stale on its next word and decided nothing (hold); here a word on such an ask still settles
+  it. The old fold's facts `HumanAssigned` and `ConsentRequired` have no fact here: no verb of this pack writes
+  them (an interruption that asks for a person is the core's hold). The old self-refusal at veto or full settled
+  the task as rejected with the reason (`TV/refusal.rs`, its header); here it gives the task back, as the pack's
+  brief has it. The old terminal record of a task merged by the later finish time, a decision before an expiry on a
+  tie, then the bytes (`TV/terminal_state.rs`, `merge_task_terminal_register`); here of several closing results the
+  newest by the stamp and then the id stands, which is the same kind of rule and can change after an exchange.
+  Found and NOT carried, each for want of a place in the published form of an ask: the electorate `of` (a subset
+  of those asked that a rule or a need counts); `on_disagree` (the branch and the surface a tie or a split "no"
+  takes: here the settlement says `Conflict` or `No` and the asker's `default` is in the form); a confirmation's
+  "reject" read as `No`. Not carried, on purpose or for want of a carrier, as the first run said: ask CLASSES
+  (`TaskAskClass`: governance, allowed and required people, required sources, disclosure, fallback; with them the
+  old rule that a governance ask cannot default to "proceed"); the sources of a word (human over companion over
+  executor: here a word is its proved writer's); an acknowledgement's "answered heads" (no verb writes an
+  acknowledgement yet, the time rule is kept). The binding generations of a consult's parties were dead code and
+  are out until a verb reads them.
+- NOT PROVED BY A TEST, mended in code only: the strict read of a task's rows and the consult's party read from
+  the fold. No door of the Gate writes a row of this pack that does not read, or an entity whose field differs
+  from its fact, so no test through the Gate can show either; the pack has no stand-in of a view to show them alone.
+- THREE OR MORE TAKES THAT MEET: the fork names two of them (the first two by their ids); the others' tries count
+  as well and the owner's word resolves all of them at once.
+- The walk of a place's tasks asks Memory's filtered read, which takes no cursor (TASK-READ-AFTER): a walk that
+  goes on after a cursor asks for the tasks of the place from the first (at most 1,048,576) and passes those before
+  the cursor unloaded.
 - The old files of the moves (9,101 lines) were not compared line by line: the moves are built from the design's
   table. The cases of `TV/tests/cancel.rs`, `board_ack.rs` and `create_admission.rs` are not walked.
 - The roster: "only someone on the project's roster is named or holds" is not checked at assign, accept and finish,
   only the task's owner manages it (not the project's lead), and no partner is written (TASK-ROSTER).
 - A person's hold is not a try of Run's (G4), and the Accepted fact names no machine (TASK-MACHINE).
-- `tasks.wait` records the block and parks no run (TASK-PARK). After a give-back of a TAKEN task the task reads as
-  assigned to the one who took it, not as open (the take's own Assigned fact stands).
+- `tasks.wait` records the block and parks no run (TASK-PARK). 
 - The hook `tasks.rehang` is not built: it leans on Project's confirm, whose names are not published.
 - Three declared keys are read by no code yet: `tasks.partner` (TASK-ROSTER), `tasks.ask.remind_after` (a notice
   that is no ask: G84), `tasks.consult.expiry_recovery` (what a lapsed consult offers its asker is a notice too).
@@ -198,6 +221,17 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   `tasks.no_such_revision`. The task's kind now declares a text document. A try's fact is keyed by what it says.
 - The stand-in of the tests: none of an outside service (the pack makes no request outside). `board_caller` is a
   pack-shaped fixture for the board's port, spelt from that pack's published names.
+
+- ADDED IN THE THIRD RUN, each at an end, with a new NAMES line: `TreeArgs.after` (the first form, which ends at
+  `depth`, still reads: `TreeArgsFirst`), and `TasksSeen.next` is now also what `tasks.tree` answers with `more`.
+  NO form changed for these two readings: A FORK reads `state: forked`, `fork: Some((one, other))`, `assignee: None`,
+  `holder: None`, and `result` the newest result either of them wrote (kept and shown); a forked task is LIVE
+  (`TaskState::is_end` is false for it; it is in a list with `live_only` and on the board of its owner and of both
+  people), and `tasks.assign` or `tasks.reassign` by its owner resolves it. AN ASK THAT IS ANSWERED AND NOT YET
+  SETTLED reads `state: asked` with `ask.settlement: None` and its words with `counted` as the open rule counts
+  them; `settled` comes only with a stored settlement, which then never changes. After `tasks.give_back` of a TAKE
+  the answer's state is `open`. The board's section says a walk cut at its ceiling as one more count, labelled
+  `cut_after`, whose one row is the last task walked.
 
 ## Points (`id | kind | weight | one line`)
 

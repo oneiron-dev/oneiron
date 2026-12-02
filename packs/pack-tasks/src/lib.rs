@@ -192,7 +192,8 @@ pub mod words {
     pub const NOT_HOLDER: Name = Name::new("tasks.not_holder");
     /// The try named is closed, or is not the try that stands.
     pub const CLOSED_TRY: Name = Name::new("tasks.closed_try");
-    /// Two Assigned facts name different people: the task is closed. The refusal names the task and both.
+    /// Two Assigned facts name different people: nobody is picked and no move but the owner's goes on (his
+    /// `tasks.assign` or `tasks.reassign` resolves it). The refusal names the task and both.
     pub const ASSIGNMENT_FORK: Name = Name::new("tasks.assignment_fork");
     /// The person named is not on the project's roster.
     pub const NOT_ON_ROSTER: Name = Name::new("tasks.not_on_roster");

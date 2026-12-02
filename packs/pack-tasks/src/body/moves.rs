@@ -474,8 +474,11 @@ impl Act<'_> {
     pub fn watch(&self, input: &[u8]) -> Result<Answer, Refusal> {
         let task = self.own_job_task(&jobs::WATCH, input)?;
         let Some(task) = task.filter(|task| task.meta.watch && !task.state.is_end() && task.meta.due.is_some_and(|due| due <= self.cx.at)) else { return done(&false, Batch::new()) };
-        let (own, draft) = self.result(task.id, task.place, None, Outcome::Done, String::new(), None)?;
-        done(&true, Batch::new().expect(id_key(&kinds::RESULT, task.id, own), Expected::Absent).put(draft))
+        // The watcher's one result is keyed by the TASK, so a second firing (on another machine too) meets the
+        // first one's key and writes no second result.
+        let key = id_key(&kinds::RESULT, task.id, Id::of(purposes::ROW, &[&task.id.to_stored(), b"watch"]));
+        let row = ResultRow { task: task.id, attempt: None, outcome: Outcome::Done, text: String::new(), by: self.me(), behind: None, judged: None };
+        done(&true, Batch::new().expect(key.clone(), Expected::Absent).put(self.draft(&kinds::RESULT, key, task.place, &row)?))
     }
 
     /// The task a firing of one of the pack's armed jobs is about. Only the pack's own act is trusted with the key:
