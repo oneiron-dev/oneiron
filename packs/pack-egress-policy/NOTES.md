@@ -1,9 +1,10 @@
-# pack-egress-policy: notes of the first build
+# pack-egress-policy: notes of the first build and of mend run 2
 
-`cargo check -p pack-egress-policy` after a one-line edit: 0.23 to 0.25 s; `cargo test -p pack-egress-policy`: 2.5 to
-3.0 s (18 tests: 14 of the pure parts, 4 through the base host in one binary). Lines of Rust: 1,168, of which tests 455
-and code 713 (`tools/check_budget.py`; the table below counts files with `wc -l`). Measured with
-`tools/crate_seconds.sh pack-egress-policy`, three times, on the builders' machine while other builds ran.
+`cargo check -p pack-egress-policy` after a one-line edit: 0.38 s; `cargo test -p pack-egress-policy`: 3.16 s (19
+tests: 15 of the pure parts, 4 through the base host in one binary). Lines of Rust: 1,212, of which tests 492 and code
+720 (`tools/check_budget.py`; the table below counts files with `wc -l` as of the first build). Measured with
+`tools/crate_seconds.sh pack-egress-policy` on the builders' machine while other builds ran (mend run 2; the first
+build measured 0.23 to 0.25 s and 2.5 to 3.0 s for 18 tests).
 
 The pack `egress`: the owner's own rules where content leaves the vault. It ships no rule; with no rule in force
 nothing runs. A verdict only narrows. Built from the brief of the pack (`egress-policy`) and the design's chapter on
@@ -63,8 +64,9 @@ and an erase with the body switched off (the route-to-help test).
 Every rule of the old files kept, and where: the ladder allow 0, warn 1, reword 2, route to help 3, block 4, hold 5
 (`Action::strictness`); a later rule replaces only when strictly stricter, so of equals the first written stands
 (property `the_strictest_stands_and_the_first_written_of_equals`); a `decide` hit is the verdict and spares the scorer,
-`escalate` (the default) asks it, `log` records only; FIX 10033, a hold or a block never turned into an allow (property
-`no_entry_added_beside_the_others_loosens_the_verdict`: a decide hit spares the scorer only when it is a hold, so a
+`escalate` (the default) asks it, `log` records only; FIX 10033's kin (the old fix, `classify.rs`'s stateless owner
+classification: an ordinary hold or block is never turned into an allow while the policy moves; here, as the rules
+move by an added entry, property `no_entry_added_beside_the_others_loosens_the_verdict`: a decide hit spares the scorer only when it is a hold, so a
 weaker hit never hides a rule that holds); FIX 8774, a set never refused for how many it carries (property
 `every_entry_is_read_however_many`); the name's checks (not blank, at most 64 bytes, ASCII letters, digits, `_`, `-`,
 `.`, unique) and the expression's (not blank, at most 512 bytes, compiles), now the keys `egress.name_max_bytes` and
@@ -72,8 +74,45 @@ weaker hit never hides a rule that holds); FIX 8774, a set never refused for how
 nothing runs; on with no rule, nothing runs. The scorer's fixes (7803, 1202, 1203, 10034) wait for G9. "Rule order"
 is the order of the value in force: a list key's meet is a set in canonical order, so the same rows give the same order.
 
-The regular expressions are read with the `regex` crate, the library of the old pattern rules, at the version already
-in the workspace's lock file (no new first build).
+The regular expressions are read with the `regex` crate. The old code used it for these same patterns
+(`crates/oneiron-policy-vocabulary/src/policy_model/pattern.rs`: `regex::Regex`, compiled once per rule and tried with
+`is_match`; the old workspace named `regex = "1"`), at 1.13.1 in the old repository's lock file (commit 72581153d85).
+The pack pins `=1.13.1` in its own manifest; the workspace's lock file already held it. Its first build, measured with
+`cargo check -p regex` into an empty target folder on the build host with 4 jobs: 4.98 s (regex-syntax, memchr,
+aho-corasick, regex-automata, regex).
+
+The bounds of a name (64 bytes) and of an expression (512 bytes) were constants in the old code
+(`POLICY_PATTERN_ID_MAX_LEN`, `POLICY_PATTERN_MAX_LEN` in `pattern.rs`). They are the NORMAL keys
+`egress.name_max_bytes` and `egress.pattern_max_bytes` with today's values, as the guide's part 3 says of a bound the
+old code held as a constant; this is not a fault (the lead's ruling on the second reading). Set below a standing
+rule's length, every judgement is refused `egress.rule_unreadable`: it fails closed.
+
+Lines kept on purpose, each from the second reading of the first build:
+- THE ORDER OF `decide` HITS CHANGED. Old `pattern.rs` (the evaluation over the compiled rules) lets the FIRST written
+  `decide` hit act: a later hit replaces it only for a stricter role, never for a stricter action. Here the strictest
+  ACTION of all `decide` hits stands, and of equals the first written (`verdict.rs`, `stricter`): stricter than the old
+  code, and what the brief's first PORT row asks.
+- THE HOOK DOES NOT READ ITS INPUT FRAME. The hook is handed the verb's input frame (`HookPoint::args`) and reads none
+  of it. G33 holds for a send whose input is an id (`mail.message.send` takes the draft's id: the text the send will
+  show is not in the frame); it does not hold for a verb whose input carries the text itself. Reading the frame of
+  such a verb waits for the hook's next run (the hook is not changed in this run).
+- THE RULE'S UNUSED FIELDS. `Rule::rule` (the rule in words), `Rule::person` and `Rule::why` are read and checked
+  (`rules.rs`) and used by nothing: the rule in words and its why go to the scorer (G9); the person a hold asks first
+  is G168. They stay read, so that a value the Owner writes today is refused today when it does not read.
+- THE POWER TO SEND IT ASKS. The declaration asks, in its own Grant, the powers `mail.message.send` and
+  `channels.send`: the Gate runs a hook on another pack's verb only where its pack's Grant reaches that verb. A guard
+  thus holds the power to send. The brief names only its nested calls. Filed for the lead under G33; the core's
+  landing 22 offers `run_before(&VERB)`, the power of no verb (shared core page 13, line 2): the hook's next run takes
+  it (a change of what the hook stands on, outside this run).
+- `Tier` (`forms.rs`) is this pack's form of the tier of a route to help; `trusted-contact` reads it from `egress.help`
+  by this form and builds no second type for it (a NAMES line for the lead).
+
+After the merge of the core's landing 25 (with landing 22; mend run 2): a hook is handed its own pack's Settings
+(shared core page 13, line 1). The pin of sentence 1's test, the note "the hook was not handed the keys of egress",
+went red and is turned round: that note now stands on no row. EGRESS-CR-1 looks answered; what the hook judges with
+its keys (sentences 2 to 6) is for the hook's next run, and the lines above that say the hook is handed the verb's
+pack's Settings are read as of the first build. `egress.judge` handed no key of the pack is refused
+`egress.rules_not_handed`, never judged as "no rule".
 
 ## What stays after an erase, and why
 
@@ -98,7 +137,8 @@ they are his, not the judged content.
 ## The names others lean on
 
 `egress.judge` with `JudgeArgs { text, about }` and `Verdict { word, rule, deliver, matched, not_judged, help }`; the
-words `egress.passed`, `.warned`, `.write_again`, `.route_to_help`, `.stopped`, `.held`, `.not_judged`; the kind
+words `egress.passed`, `.warned`, `.write_again`, `.route_to_help`, `.stopped`, `.held`, `.not_judged`, and its refusals `egress.rule_unreadable`, `.text_too_long`, `.no_such_entry`,
+`.rules_not_handed`; the kind
 `egress.help` (`HelpRow { act, rule, tier, person }`, `Tier { Concern, Imminent }`, key `RowKey::by_id(egress.help,
 <act>)`, stored by name); the keys `egress.on`, `egress.rules`, `egress.patterns`, `egress.reach` (RISKY) and the form of
 one entry (`src/rules.rs`, its header). A `voice` that calls `egress.judge` asks its power in its own Grant; the verb's
