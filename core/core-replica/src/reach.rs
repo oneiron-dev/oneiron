@@ -11,23 +11,22 @@
 //! stamp and its merge rule (`MarkLanding::ByCaller`), and judges around the move what only it and
 //! the Gate know (a hold, a protected row). The second pass's copy of Memory's rule (the reach and
 //! Memory's mark drafts written by Replica, replica-18) is gone. Replica keeps: the removal of its
-//! own rows ([`Removal`]), the chain of many marks in one batch ([`MarkChain`]), and the seal of
-//! what a redaction that arrives reaches here (Memory gives no move for it).
+//! own rows ([`Removal`]) and the chain of many marks in one batch ([`MarkChain`]). A redaction
+//! that arrives is Memory's own move too (`redaction_arrived`, called by `receive`; replica-23 gone).
 
 use crate::TABLE_DELETE_MARK;
 use crate::copies::pending::Pending;
 use crate::unit::mark_key_in;
 use core_base::fingerprint::{Id, Purpose};
 use core_memory::index::Upkeep;
-use core_rows::memory::KIND_LINEAGE;
 use core_memory::shapes::TABLE_MARK;
 use core_memory::{
-    Arrived, Lineage, Mark, MarkLanding, PresenceState, SealCause, WayIn, admit_way_in, archive_key_of, delete_arrived, delete_arrived_with,
-    derived_from, erase_arrived, erase_arrived_with, lineage_key, mark_key_of, mark_of, presence,
+    Arrived, Mark, MarkLanding, WayIn, admit_way_in, archive_key_of, delete_arrived, delete_arrived_with, erase_arrived, erase_arrived_with,
+    lineage_key, mark_key_of, mark_of,
 };
 use core_base::register::{Refusal, Register};
 use core_rows::scope::Moment;
-use core_rows::store::{Batch, Draft, Expected, KindDecl, Op, Row, RowKey, Stamp, View, Want};
+use core_rows::store::{Batch, Expected, KindDecl, Op, Row, RowKey, Stamp, View, Want};
 use std::collections::BTreeSet;
 
 // ---------------------------------------------------------------------------------------------
@@ -237,9 +236,9 @@ impl<'v> MarkChain<'v> {
 
 /// The removal of rows from this machine's live vault in ONE batch, with ONE index upkeep, so the
 /// counts the indexes share are taken back once for all the rows (Memory's second pass: per-row
-/// `remove_entries` joined in one batch leaves counts behind). For Replica's own rows, an
-/// eviction, and the seals of a redaction; a mark of Memory's that keeps a row out goes through
-/// Memory's own move ([`memory_mark_arrived`], [`MarkChain`]).
+/// `remove_entries` joined in one batch leaves counts behind). For Replica's own rows and an
+/// eviction; a mark of Memory's that keeps a row out goes through Memory's own move
+/// ([`memory_mark_arrived`], [`MarkChain`]).
 pub(crate) struct Removal<'v> {
     view: &'v dyn View,
     ix: Upkeep<'v>,
@@ -281,31 +280,9 @@ impl<'v> Removal<'v> {
         self.ix.remove(key);
     }
 
-    /// Seals a derived row: its lineage is rewritten sealed and its index entries go (ME-7, ME-13).
-    // TRIAL[replica-23]: Memory gives no move for a redaction that arrives (its third pass: "nobody asked"), so Replica still seals what was derived here with Memory's public lineage type.
-    pub(crate) fn seal(&mut self, key: &RowKey, cause: SealCause) {
-        let lk = lineage_key(key);
-        if self.touched.contains(&lk) || !matches!(presence(self.view, key), Some(PresenceState::Shown | PresenceState::Archived)) {
-            return;
-        }
-        let Some(row) = self.view.get(&lk) else { return };
-        let Some(mut lineage) = row.read::<Lineage>() else { return };
-        lineage.sealed = lineage.sealed.max(Some(cause));
-        self.touched.insert(lk.clone());
-        self.batch = std::mem::take(&mut self.batch).expect(lk.clone(), Expected::Version(row.version())).put(Draft::of(lk, KIND_LINEAGE, row.place, &lineage));
-        self.ix.remove(key);
-    }
-
     pub(crate) fn finish(self) -> Batch {
         self.batch.and(self.ix.finish())
     }
-}
-
-/// What a redaction that came in for `marked` seals here: every row derived here from it (R5;
-/// ME-13). The sender's own seals do not name rows derived on this machine.
-pub(crate) fn redaction_reach(view: &dyn View, marked: &RowKey) -> Vec<RowKey> {
-    let source = BTreeSet::from([marked.clone()]);
-    derived_from(view, &source).into_iter().filter(|d| d != marked).collect()
 }
 
 /// True when `key` is a row of a mark's table.

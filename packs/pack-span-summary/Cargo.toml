@@ -1,0 +1,29 @@
+[package]
+name = "pack-span-summary"
+description = "Summaries of a named span, tied to the exact records they were written from."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-memory = { workspace = true }
+core-secret = { workspace = true }
+core-pack = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
+
+[[test]]
+name = "span_summary"
+path = "tests/span_summary/main.rs"

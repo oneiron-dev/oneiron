@@ -50,6 +50,10 @@ pub const NOT_A_MARK: Name = Name::new("memory.not_a_mark");
 pub const SOURCE_NOT_SHOWN: Name = Name::new("memory.source_not_shown");
 /// A row of a kind read by the readers of its sources (`ReaderRule::ReadersOfSources`) names none.
 pub const NO_SOURCE_NAMED: Name = Name::new("memory.no_source_named");
+/// The id a body's move would write at is taken by a row the act's view does not give (archived, withheld, not
+/// shown): the move drafts nothing, so the body may choose another id or none. It tells nothing of that row: no
+/// kind, value, writer or moment (needs TAKEN-ID-NOT-GIVEN, P2-ENTITY-WITHHELD; `crate::body_moves`).
+pub const ID_TAKEN: Name = Name::new("memory.id_taken");
 pub use core_rows::memory::MOVE_NOT_MADE;
 
 /// Work owed: the purge of an erase that has begun. Its key is the encoded [`core_rows::store::RowKey`] of

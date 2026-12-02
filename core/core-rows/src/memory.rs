@@ -262,7 +262,48 @@ pub fn claim_of_key(key: &RowKey) -> Option<(EntityId, ClaimId)> {
     if key.table != TABLE_CLAIM || key.key.len() != 66 {
         return None;
     }
-    Some((EntityId(Id::from_stored(&key.key[..33])?), ClaimId(Id::from_stored(&key.key[33..])?)))
+    Some((EntityId(crate::store::subject_of_key(&key.key)?), ClaimId(Id::from_stored(&key.key[33..])?)))
+}
+
+/// One claim named by its subject and its id: the input of the core's verbs on a claim that stands
+/// (`memory.withdraw_claim`), written as a body writes any input. It names a claim and reaches none: the verb is
+/// judged by the Gate for its caller like any other call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimRef {
+    pub subject: EntityId,
+    pub id: ClaimId,
+}
+
+impl ClaimRef {
+    /// The claim at `key`; `None` for a key that is not a claim's ([`claim_of_key`]).
+    pub fn of_key(key: &RowKey) -> Option<ClaimRef> {
+        claim_of_key(key).map(|(subject, id)| ClaimRef { subject, id })
+    }
+}
+
+/// What a body is told of the rows ITS OWN row names as its sources, as three counts and nothing else
+/// ([`MemoryCalls::sources_seen`]): no key, no row, no place and no band of a source, and nothing of any row the
+/// body's row does not itself name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SourcesSeen {
+    /// Sources this act's view gives.
+    pub shown: usize,
+    /// Sources that stand in the vault and that this act's view does not give: another place, a higher band, a
+    /// moment outside the reader's window, or sealed.
+    pub withheld: usize,
+    /// Sources that do not stand on this machine: deleted, erased, or never held here.
+    pub gone: usize,
+}
+
+/// The rows a row names as its sources, as far as an act's view gives each ([`MemoryCalls::sources_of`]): a source
+/// the view gives is named by its key, one it does not give is counted and nothing more.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourcesOf {
+    /// The keys of the sources this act's view gives, in key order.
+    pub shown: Vec<RowKey>,
+    /// How many of the row's sources this act's view does not give: withheld from this act, or gone. Which of the
+    /// two is not said here ([`MemoryCalls::sources_seen`] says it of a row of the pack's own kind).
+    pub not_shown: usize,
 }
 
 /// The table edges between entities live in.
@@ -382,6 +423,29 @@ pub trait MemoryCalls {
     fn put_record(&self, view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord) -> Result<(RecordId, Batch), Refusal>;
     /// Archives the row at `key`: a mark of this machine.
     fn archive(&self, view: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal>;
+    /// Restores an ARCHIVED row of the calling pack's own kind (an entity or a record it put and archived): the
+    /// archive mark goes and the row is shown again; its index entries are owed (needs ENTRES-N5, LENS-N5). One
+    /// answer, `memory.not_shown`, where no archived row of the pack's kind stands at `key` that the act's reader
+    /// would be given but for its archive. It can NOT reach: a row of another kind, a row its reader would not be
+    /// given, a deleted or an erased row; a sealed row stays sealed, for the Owner to open. A Memory that restores
+    /// nothing answers `memory.move_not_made`.
+    fn restore(&self, _view: &dyn View, _cx: &WriteContext, _key: &RowKey) -> Result<Batch, Refusal> {
+        move_not_made("restore")
+    }
+    /// One ARCHIVED row of the calling pack's own kind by its key, as [`MemoryCalls::read_row`] would give it were it
+    /// not archived; `None` when it is not there, not archived, of another kind, or not a row the act's reader would
+    /// be given (one answer). It can NOT reach what `read_row` does not reach but for the archive: no deleted or
+    /// erased row, no side row, no row another pack's kind holds. A Memory that reads no archive answers `None`.
+    fn read_archived_row(&self, _view: &dyn View, _key: &RowKey) -> Option<Row> {
+        None
+    }
+    /// The whole text document of an ARCHIVED entity of the calling pack's own kind, as
+    /// [`MemoryCalls::read_document`] gives it for an entity that is shown; `None` where
+    /// [`MemoryCalls::read_archived_row`] gives no entity, and where an edit is not shown to the reader. It can NOT
+    /// reach more than those two reads. A Memory that reads no archive answers `None`.
+    fn read_archived_document(&self, _view: &dyn View, _entity: EntityId) -> Option<String> {
+        None
+    }
     /// Puts an entity of a kind whose shape is `Entity`, or rewrites its small facts in place, and with
     /// `new.document` writes its text document, in ONE batch (the entity, the edit, their lineage and index
     /// entries). It reaches no row the reader is not shown: a source named in `new.written_from` that the
@@ -411,6 +475,19 @@ pub trait MemoryCalls {
     fn put_table_row(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _row: Draft, _written_from: &[RowKey]) -> Result<Batch, Refusal> {
         move_not_made("put_table_row")
     }
+    /// [`MemoryCalls::put_table_row`] for a row written in the SAME batch as a source it names, and for a source that
+    /// is a row of the calling pack's own plain table. `batch` is what the act's body has so far, the source's put
+    /// in it (an empty batch where every source already stands); the answer is the row and its lineage, to join to
+    /// `batch`. The readers of the row are judged from each such source as `batch` writes it (its place, this act's
+    /// moment, its band) and from that source's own sources, and an erase of a source takes the row, across one
+    /// step or two. Refused: a source that `batch` does not put and the reader is not shown, a source `batch`
+    /// deletes, a ring (the row and a source of one batch that name each other), all `memory.source_not_shown`; a
+    /// source of a plain table that is not of the calling pack's own kind (`memory.source_not_memory`). It can NOT
+    /// reach: a row the reader is not shown, a row of another pack's kind, a table of Memory's for the row itself,
+    /// a looser reading of a source than `batch` writes. A Memory that does not make it: `memory.move_not_made`.
+    fn put_table_row_in_batch(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _row: Draft, _written_from: &[RowKey], _batch: &Batch) -> Result<Batch, Refusal> {
+        move_not_made("put_table_row_in_batch")
+    }
     /// The whole text document of an entity the act's view shows: its edits folded in order (`""` for an entity
     /// with no edit). `None` when the entity is not there, withheld or not shown, the same as a read of the
     /// entity, and when the document has an edit this reader is not shown. It reaches no entity and no edit
@@ -419,10 +496,85 @@ pub trait MemoryCalls {
     fn read_document(&self, _view: &dyn View, _entity: EntityId) -> Option<String> {
         None
     }
+    /// Accepts the claim `id` about `subject`, of a kind whose shape is `Claim`, that waits for approval: it is
+    /// believed from this act's moment and indexed, and the claim it replaces is closed. For the verb of a pack
+    /// that a PERSON calls to approve: a writer who is not a person is refused (`memory.model_over_person`), since
+    /// a claim is held so that a person looks at it. It reaches no claim the act's view does not give (one that is
+    /// not there and one that is not shown answer the same, `memory.not_shown`), no claim of another kind than
+    /// `kind`, and it changes no word of the claim. Whether `kind` is the pack's own is the Gate's to judge.
+    fn accept_claim(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _subject: EntityId, _id: ClaimId) -> Result<Batch, Refusal> {
+        move_not_made("accept_claim")
+    }
+    /// Withdraws the believed claim at `key` ([`claim_key`]): it is closed at this act's moment and stays as
+    /// history; nothing is deleted. It reaches no claim the act's view does not give (`memory.not_shown`, the same
+    /// for a key where nothing stands and for a key that is not a claim's), and through the Gate's door no claim
+    /// of a kind the calling pack did not declare.
+    fn withdraw_claim(&self, _view: &dyn View, _cx: &WriteContext, _key: &RowKey) -> Result<Batch, Refusal> {
+        move_not_made("withdraw_claim")
+    }
+    /// The proved writer of the act this door was made for, as Memory's content trust reads it: the act's actor,
+    /// with its class from the vault's own row of that person (a human, an agent; a machine or a pack under its
+    /// own Grant writes as outside the vault's people). A body puts it into the [`WriteContext`] of its moves
+    /// instead of choosing a class. It reads no input of the act and tells nothing of any other person. `None`
+    /// from a Memory that was made for no act (a stand-in of a test).
+    fn writer(&self) -> Option<Writer> {
+        None
+    }
+    /// How this act's view stands to the rows that the row at `row` names as its sources (the keys it was written
+    /// from, by `put_table_row`, `put_entity`, `state_claim` or `put_record`): how many the view gives, how many
+    /// stand and are withheld from this act, how many are gone. So a body tells "its evidence is out of this
+    /// reader's reach" from "its evidence is no more". `None` when no row of the calling pack's own kind stands at
+    /// `row`, when that row sits where this act's reader does not reach (its own place, moment or band: only its
+    /// sources may be what withholds it), when it names no source, and from a Memory that holds no view but the
+    /// body's (a stand-in of a test). It can NOT reach: a source's key, row, place or band; a row of another
+    /// pack's kind or of the core's; any row the row at `row` does not itself name; whether a row stands at a
+    /// place the reader does not reach; how many rows of any kind the vault holds.
+    fn sources_seen(&self, _view: &dyn View, _row: &RowKey) -> Option<SourcesSeen> {
+        None
+    }
+    /// The rows that the row at `row` names as its sources (the keys it was written from, by `put_table_row`,
+    /// `put_entity`, `state_claim` or `put_record`): the key of each source this act's view gives, and how many it
+    /// does not give. For a row of ANY kind that this act's view gives; a body reads each named source with
+    /// [`MemoryCalls::read_row`]. `None` when the act's view does not give the row at `row` (not there, withheld
+    /// and not shown are one answer), when the row names no source, and from a Memory that holds no view but the
+    /// body's (a stand-in of a test). It can NOT reach: the key, row, place or band of a source the view does not
+    /// give (it is counted, and whether it stands is not said); a source of a source (ask again with the source's
+    /// key); the sources of a row the view does not give; an edit of a document; how the row's writer read a source.
+    fn sources_of(&self, _view: &dyn View, _row: &RowKey) -> Option<SourcesOf> {
+        None
+    }
+    /// The rows of the calling pack's OWN kinds that were written from `source`: the key of every row this act's
+    /// view gives that names `source` among the rows it was written from, in key order (the other way round from
+    /// [`MemoryCalls::sources_of`]). Empty when the act's view does not give `source`, when no such row is given,
+    /// and from a Memory that holds no view but the body's (a stand-in of a test). It can NOT reach: a row of
+    /// another pack's kind or of a kind of the core's; a row this act's view does not give (it is not counted
+    /// either, so the answer never tells that one stands); a row that came from `source` only through another row
+    /// (ask again with that row's key); any byte of a row (read each with [`MemoryCalls::read_row`]). It reads
+    /// every lineage row of the vault once: ask it for the one source at hand, not in a loop over a table.
+    fn rows_written_from(&self, _view: &dyn View, _source: &RowKey) -> Vec<RowKey> {
+        Vec::new()
+    }
     /// One row by its key, as the narrowed view gives it; `None` when it is not there, withheld or not shown.
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row>;
     /// The rows of a table the filter selects, in key order, cut at `limit` (0: no cut).
     fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen>;
+    /// One page of [`MemoryCalls::read_rows`]: of the rows of `table` the filter selects, those whose key starts with
+    /// `prefix` (empty: every key) and sorts after `after` (`None`: from the first), in key order, at most `limit`
+    /// (0: no cut). A list goes on by handing the key of the last row it was given as `after`; one kind's rows are
+    /// asked with `Filter::kinds`. The narrowing comes before the cut: a page is short only where the rows end. It
+    /// can NOT reach a row `read_rows` does not give, and it tells nothing of a row before `after` or outside
+    /// `prefix`. For Memory's own tables, as `read_rows` is: a claim's, an edge's and an edit's key starts with its
+    /// entity's id, so that id is the prefix worth asking; a record's and an entity's key is a hash of its origin
+    /// and has none. A pack's plain table is read through the view (`View::scan_range`, `View::scan`): a pack that
+    /// looks rows up by a prefix of their origin keeps a row of its own plain table under that origin.
+    /// The body given here reads the table whole through `read_rows` and cuts, so every Memory answers it; a Memory
+    /// over a range read replaces it and reads no row past the page.
+    fn read_rows_after(&self, view: &dyn View, table: &Name, filter: &Filter, prefix: &[u8], after: Option<&[u8]>, limit: usize) -> Vec<Seen> {
+        let mut rows = self.read_rows(view, table, filter, 0);
+        rows.retain(|seen| seen.key.key.starts_with(prefix) && after.is_none_or(|after| seen.key.key.as_slice() > after));
+        rows.truncate(if limit == 0 { usize::MAX } else { limit });
+        rows
+    }
     /// The one plain search over the index rows the view gives, each hit read back through the view.
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found>;
 }

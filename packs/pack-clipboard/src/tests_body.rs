@@ -61,6 +61,9 @@ impl CoreCalls for Deleting {
     fn read_blob(&self, _view: &dyn View, _row: &RowKey, _hash: &BlobHash, _range: ByteRange) -> Result<Vec<u8>, Refusal> {
         Err(Refusal::new(words::NO_SUCH_ENTRY, "no core in this test reads bytes"))
     }
+    fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+        None
+    }
     fn call_port(&self, call: &PortCall, _request: &[u8], _bound: Option<&BoundEnvelope>) -> PortAnswer {
         PortAnswer::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("no core in this test answers {}", call.port)))
     }
