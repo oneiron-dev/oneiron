@@ -37,6 +37,7 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     // The one job: armed for one requested address, it asks the provider's `prove` and settles the row.
+    // CHOICE[chid-settle]: an armed job of the pack's own, not a verb the Gate calls with a request's outcome.
     d.jobs = vec![JobDecl::new(verbs::SETTLE, When::PerArming).at_its_subject().under_power(verbs::SETTLE)];
     d.ports_offered = vec![provider_port()];
     d.ports_filled = vec![port::PROVIDER];
@@ -54,6 +55,8 @@ fn declared_kinds() -> Vec<KindDecl> {
     address.erased_with = vec![kinds::SIGNAL];
     // The passport is written from the thread's row: it is read by who reads the thread, and an erase of the
     // thread takes it. One row per thread, under a key made from the thread's key.
+    // CHOICE[chid-passport-row]: a row of a table, not a Claim: a thread is another pack's row, and one key per
+    // thread is what makes "one passport" hold when two machines write first.
     let passport = KindDecl::new(kinds::PASSPORT, kinds::PASSPORT, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     let signal = KindDecl::new(kinds::SIGNAL, kinds::SIGNAL, Shape::Table);
     vec![address, passport, signal]
