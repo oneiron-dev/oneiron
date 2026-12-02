@@ -58,8 +58,9 @@ pub const WORK_OUTCOME_OWED: Name = Name::new("gate.outcome_owed");
 /// is the inner act's held id; `tick` runs the outer act's body again and the act's commit clears it.
 pub const WORK_INNER_DECIDED: Name = Name::new("gate.inner_decided");
 /// A redaction landed on a row that a held or waiting act of this machine names (the fan-out's ruling
-/// REDACTION-SWEEP): `tick` ends those acts, as the sweep of an erase does, and clears the marker. One marker,
-/// with no key: the sweep reads every held and waiting act.
+/// REDACTION-SWEEP): `tick` ends those acts, as the sweep of an erase does, and clears the marker. One marker
+/// for each redacted row that a held, waiting or measured act names, keyed by the row: the sweep reads every held
+/// and waiting act, and takes what the Gate kept of the acts that are done and had read that row.
 pub const WORK_REDACTION_SWEEP: Name = Name::new("gate.redaction_sweep");
 
 pub fn kinds() -> Vec<KindDecl> {

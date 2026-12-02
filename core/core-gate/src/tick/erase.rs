@@ -250,6 +250,11 @@ pub(super) fn sweep(gate: &mut Gate, item: &DueItem, times: Times) -> Result<Cor
 /// whose request may have been made from a row that was redacted since, ends in the commit of its own drop; the
 /// log is compacted, so the old carriers of what the Gate kept of them leave as they do after an erase; then the
 /// marker is cleared. A drop that refuses keeps the marker: the sweep is tried again at the next tick.
+/// The same for what the Gate kept of an act that is DONE and had read the redacted row (the marker's key): its
+/// measurement row, with the hooks' notes, and the answer kept for a repeat of its call leave in a commit of
+/// their own before the compaction, as after an erase ([`crate::call::drop_kept_of_rows_read`]). The limit: an act
+/// that read the row AFTER its redaction and before this sweep loses its kept answer too; a repeat of it is
+/// answered "done, the answer is not kept".
 pub(super) fn sweep_after_redactions(gate: &mut Gate, pass: &mut Pass<'_>) {
     let work = crate::kinds::WORK_REDACTION_SWEEP;
     for marker in gate.store.markers(&work) {
@@ -257,6 +262,12 @@ pub(super) fn sweep_after_redactions(gate: &mut Gate, pass: &mut Pass<'_>) {
             return;
         }
         let swept = crate::call::drop_acts_of_rows_gone(gate, pass.times).and_then(|receipts| {
+            if let Ok(redacted) = row_key_of(&marker) {
+                let read = crate::call::drop_kept_of_rows_read(&gate.store.snapshot(), std::slice::from_ref(&redacted));
+                if !read.is_empty() {
+                    land(gate, CoreCommit::new(gate, work.clone(), &marker.key).batch(read), pass.times)?;
+                }
+            }
             crate::commit::compact_when_larger(gate, 0)?;
             let c = CoreCommit::new(gate, work.clone(), &marker.key).clear(marker.clone());
             Ok((receipts, land(gate, c, pass.times)?))

@@ -186,6 +186,8 @@ pub(crate) fn stands_at(view: &dyn View, row: &RowKey, revision: &Id) -> bool {
 /// The one judgement of a row an act's request may have been made from: it was not erased, and not redacted since
 /// it was served at `revision`. Memory's mark says which: a row with no mark, or one that was only deleted, stands
 /// however it changed, so an act ends for the two moves that take words back and for no other change.
+/// The limit: the mark does not say which version it was written beside, so a row that was redacted BEFORE it was
+/// served, and changed since for another reason, ends the act too (the safe side: the act is asked for again).
 pub(crate) fn read_stands(view: &dyn View, row: &RowKey, revision: &Id) -> bool {
     match core_memory::mark_of(view, row) {
         Some(core_memory::Mark::Erased { .. }) => false,
@@ -195,8 +197,10 @@ pub(crate) fn read_stands(view: &dyn View, row: &RowKey, revision: &Id) -> bool 
 }
 
 /// The fan-out's ruling REDACTION-SWEEP: the commit by which a redaction lands, made here or arrived, owes the
-/// sweep an erase makes ([`crate::kinds::WORK_REDACTION_SWEEP`]) when a held or waiting act of this machine names
-/// the redacted row. A redaction of a row no such act names owes nothing.
+/// sweep an erase makes ([`crate::kinds::WORK_REDACTION_SWEEP`]), one marker for each redacted row that an act of
+/// this machine names: a held or waiting act (its origin), or an act that is done and whose measurement row says
+/// it read the row (its kept answer and its hooks' notes may hold the words). The marker's key is the row's. A
+/// redaction of a row no such act names owes nothing.
 pub(crate) fn owed_by_a_redaction(view: &dyn View, batch: &Batch, arrived: &[core_rows::store::Op]) -> Batch {
     use core_rows::store::{Op, Want};
     let redacted = |key: &RowKey, kind: &Name| Some(key).filter(|_| *kind == core_memory::shapes::KIND_REDACTION_MARK).and_then(core_memory::row_of_mark_key);
@@ -214,10 +218,10 @@ pub(crate) fn owed_by_a_redaction(view: &dyn View, batch: &Batch, arrived: &[cor
     }
     let held = view.scan(&TABLE_HELD, &[]).into_iter().filter_map(|(_, row)| row.read::<HeldAct>()).map(|act| act.origin);
     let waiting = view.scan(&crate::kinds::TABLE_WAITING, &[]).into_iter().filter_map(|(_, row)| row.read::<super::WaitingAct>()).map(|act| act.origin);
-    match held.chain(waiting).any(|origin| rows.iter().any(|row| origin.names_row(row))) {
-        true => Batch::new().owe(crate::kinds::WORK_REDACTION_SWEEP, Vec::new()),
-        false => Batch::new(),
-    }
+    let origins: Vec<FrozenOrigin> = held.chain(waiting).collect();
+    let read: Vec<RowKey> = view.scan(&crate::kinds::TABLE_MEASUREMENT, &[]).into_iter().filter_map(|(_, row)| row.read::<super::Measurement>()).flat_map(|measured| measured.served).collect();
+    let named = rows.into_iter().filter(|row| read.contains(row) || origins.iter().any(|origin| origin.names_row(row)));
+    named.fold(Batch::new(), |batch, row| batch.owe(crate::kinds::WORK_REDACTION_SWEEP, postcard::to_allocvec(&row).expect("a row's key encodes")))
 }
 
 /// A row of `gate.held`, keyed by the held id. It stays on this machine (CK-11).

@@ -60,7 +60,7 @@ pub(crate) const MARKERS: &[MarkerDrain] = &[
     },
     MarkerDrain {
         work: crate::kinds::WORK_REDACTION_SWEEP,
-        what: "Gate: a redaction landed on a row a held or waiting act names; call::drop_acts_of_rows_gone ends those acts, the log is compacted, cleared",
+        what: "Gate: a redaction landed on a row a held, waiting or measured act names; call::drop_acts_of_rows_gone ends those acts, call::drop_kept_of_rows_read takes the kept answers and notes of the acts that read it, the log is compacted, cleared",
         drain: super::erase::sweep_after_redactions,
     },
     MarkerDrain {
@@ -303,7 +303,10 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
             pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "a decided inner act's marker names no held act"));
             continue;
         };
-        let firing = crate::call::read_waiting(&gate.store.snapshot(), &inner).and_then(|(row, _)| match row.origin {
+        let waiting = crate::call::read_waiting(&gate.store.snapshot(), &inner).map(|(row, _)| row);
+        // An answer its verb keeps nowhere stood on the row for this one hand-over (`WaitingAct::handed`).
+        let handed_over = waiting.as_ref().is_some_and(|row| row.handed.is_some());
+        let firing = waiting.and_then(|row| match row.origin {
             crate::call::FrozenOrigin::Job { work, .. } => Some((core_run::WorkId(work), crate::judge::held_of(row.call))),
             _ => None,
         });
@@ -331,6 +334,10 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
             continue;
         }
         let (answer, told) = crate::call::run_again(gate, inner, vec![marker.clone()], pass.times);
+        // The row left with the commit that ended the wait: the log's old carrier of the handed answer leaves here.
+        if handed_over && let Err(r) = crate::commit::compact_when_larger(gate, 0) {
+            pass.refuse(r);
+        }
         let how = match answer {
             CallAnswer::Done { receipt, .. } => {
                 pass.receipt(receipt);
