@@ -54,6 +54,17 @@ holder named by the result, and no fork) on what `tasks.get` answers.
   occurrence, which reads as kept and names those records, and a pack that hears `commitments.due` was told a lapse
   (`a_task_done_before_the_due_moment_and_heard_after_it_keeps_the_occurrence_and_a_later_tick_changes_nothing`
   asserts the three rows after the late tick and the same three after a later one).
+- A REDO, AND A KEEP JUDGED AGAIN (the sixth run). The entry hears `tasks.fact` as well as `tasks.result`: the
+  owner's `tasks.redo` writes an Assigned fact that sets the closing result aside. Whenever a stretch tells a fact or
+  a result of a task a promise names, every keep that rests on that task (the evidence records written from its
+  entity, `rows_written_from`) is judged again from the task as it stands: it stays only while the task reads as
+  done by its holder AND the evidence was written at or after the result that now closes the task. Otherwise the
+  occurrence is open again, by the same code as an erased evidence (written without it, its phases armed for now),
+  and is then judged as open for this stretch's result. So a keep told in one stretch and set aside in a later one
+  is undone (`a_result_the_owner_sets_aside_by_a_redo_after_a_tick_keeps_nothing_and_a_second_finish_after_the_lapse_does_not_keep_the_promise`),
+  which is what the same rows told in one stretch already gave. The old code is silent: a fulfilled promise never
+  reopened, and nothing in it set a brief's completion aside (old `commitment_lifecycle.rs`, 270 to 320). The
+  evidence record that no longer keeps stays, as a row of what was once said.
 - IN WHICH ORDER. The entry reads the view after the whole stretch. A stretch that tells a result and the erase of
   the old evidence of the same occurrence used to put the occurrence row twice (settled, then open again): the last
   put won and the keep was undone (seen in the test with the skip removed). An occurrence a result of the stretch has

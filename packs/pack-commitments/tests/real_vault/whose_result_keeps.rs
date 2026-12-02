@@ -118,6 +118,33 @@ fn a_try_set_aside_before_the_due_moment_and_the_done_one_after_the_lapse_told_i
     assert_eq!(state_of(&mut vault, made.promise).state, Stated::Open);
 }
 
+/// A redo across a tick. Ben finishes before the due moment and a tick keeps the occurrence; the owner's redo
+/// (`tasks.redo`: the closing result is set aside, the task is assigned again) is heard at the next tick, and the
+/// promise is open again; Ben's second finish, after the lapse moment, keeps nothing of the lapsed occurrence.
+#[test]
+fn a_result_the_owner_sets_aside_by_a_redo_after_a_tick_keeps_nothing_and_a_second_finish_after_the_lapse_does_not_keep_the_promise() {
+    let mut vault = vault();
+    let ben = vault.let_in("Ben", Some(home()));
+    let task = a_task(&mut vault, "a task", Some(&ben));
+    let made = names_a_task(&mut vault, &ben, task);
+    finish(&mut vault, Some(&ben), task);
+    vault.tick_after(1_000);
+    vault.ticks(8);
+    assert_eq!(kept_and_state(&mut vault, made.promise), (vec![true], Stated::Kept), "the done result keeps the open occurrence");
+    let _: TaskMoved = vault.owner(task_verbs::REDO, &NoteArgs { task, text: String::new() }, home());
+    vault.tick_after(1_000);
+    vault.ticks(8);
+    assert_eq!(kept_and_state(&mut vault, made.promise), (vec![false], Stated::Open), "the result set aside keeps nothing: the promise is open again");
+    let _: TaskMoved = vault.done_by(Some(ben.key), task_verbs::ACCEPT, &TaskRef { task }, home());
+    vault.machine.later(3 * DAY);
+    finish(&mut vault, Some(&ben), task);
+    vault.tick_after(1_000);
+    vault.ticks(8);
+    let seen = occurrences(&mut vault, made.promise);
+    assert_eq!(seen.iter().map(|o| (o.kept, o.phases.contains(&Phase::Lapsed))).collect::<Vec<_>>(), vec![(false, true)], "the second finish came after the lapse: the occurrence lapsed, not kept");
+    assert_eq!(state_of(&mut vault, made.promise).state, Stated::Open);
+}
+
 #[test]
 fn over_a_close_and_a_reopen_across_the_due_moment_a_result_written_before_it_keeps_and_one_written_after_the_lapse_does_not() {
     let mut vault = vault();
