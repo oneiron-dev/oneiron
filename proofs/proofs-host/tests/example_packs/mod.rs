@@ -69,6 +69,7 @@ mod sources_door_and_own_sealed_row;
 mod owners_and_the_cores_verbs_from_a_body;
 pub mod shelf_reader;
 mod heard_row_asked_for_at_its_place;
+mod erase_of_a_row_never_told;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
