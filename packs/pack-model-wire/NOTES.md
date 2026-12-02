@@ -1,8 +1,8 @@
 # pack-model-wire: notes after the third mend run (the second reader's second reading)
 
-The three numbers, on the builders' machine while other builds ran (load 16 to 32): `cargo check` after a one-line
-edit 0.5 and 1.7 s; `cargo test` 3.7 s after an edit and 7.6 s at its first run (113 tests: 104 in the crate, 9
-through the base host); 8,701 lines of Rust, of which 6,296 code and 2,405 tests (`tools/check_budget.py`). The third
+The three numbers, on the builders' machine while other builds ran (load 31 to 46): `cargo check` after a one-line
+edit 0.5 and 1.2 s; `cargo test` 4.1 s after an edit and 2.8 s warm (113 tests: 104 in the crate, 9 through the
+base host); 8,701 lines of Rust, of which 6,296 code and 2,405 tests (`tools/check_budget.py`). The third
 mend run added 146 lines of code and 381 of tests.
 
 ## What this build is
