@@ -373,8 +373,21 @@ fn an_agents_own_standing_claim_waits_its_own_accept_is_refused_and_an_owners_ac
 
     let block = |vault: &mut Vault| -> StandingBlock { did(vault, Some(scout), verbs::STANDING_COMPILE, &StandingCompileArgs { agent, room_tokens: None }) };
     assert_eq!(block(&mut vault).text, "", "a claim that waits is not in the block");
-    let own_accept = refused(vault.call(Some(scout.key), verbs::STANDING_ACCEPT, framed(&StandingRef { claim: claim.clone() }, home()), home()));
-    assert_eq!(own_accept.word, Name::new("grant.missing_power"), "the agent's own accept is refused: {own_accept:?}");
+    // The agent is given the accept's power by hand: what refuses its own accept is then Memory's door (a claim held
+    // for approval is accepted by a person), not a power the agent lacks.
+    vault.give(Holder::person(scout.person), None, &[verbs::STANDING_ACCEPT], Reach::At(home()));
+    let own_accept = match vault.call(Some(scout.key), verbs::STANDING_ACCEPT, framed(&StandingRef { claim: claim.clone() }, home()), home()) {
+        core_gate::types::CallAnswer::Held { held, .. } => {
+            if vault.open_asks().is_empty() {
+                vault.tick_after(86_400_001);
+            }
+            vault.answer_the_ask_of(held);
+            let (_, refusals) = vault.ticks_and_refusals(8);
+            refusals.into_iter().next().expect("the agent's own accept is refused when it is applied")
+        }
+        answer => refused(answer),
+    };
+    assert_eq!(own_accept.word, Name::new("memory.model_over_person"), "the agent's own accept is refused by Memory: {own_accept:?}");
     assert_eq!(block(&mut vault).text, "");
 
     let accepted: StandingWritten = did(&mut vault, None, verbs::STANDING_ACCEPT, &StandingRef { claim: claim.clone() });
