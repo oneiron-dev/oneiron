@@ -17,8 +17,8 @@
 An outside reader read the pack against the old code and the gate (13 heavy lines, 27 middle, 5 light). This run
 merged the core's newer base and mended in the lead's order. The run was cut once (its machine lost its network)
 and finished by a short second run, which merged the base again, ran every test and check again and mended one
-twin (green's pointer, below). Numbers at this tip: this run +423 -93 lines of code and +391 -54 of tests;
-`body/step.rs` stands at 923 lines (over the guide's 800: not cut, no restructuring was ordered); the check after
+twin (green's pointer, below). Numbers at this tip: this run +433 -99 lines of code and +391 -54 of tests;
+`body/step.rs` stands at 926 lines (over the guide's 800: not cut, no restructuring was ordered); the check after
 a one-line edit under 1 s; 90 tests (47 beside the code, 43 through the base host), run in 2 to 4 s by
 `tools/test_change.py` on the builders' machine under load. Files opened outside the crate: about 25, and about
 10 more in the second run (the rules, the core's news pages, the names page of `tasks`, one file of `pack-tasks`).
