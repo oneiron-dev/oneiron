@@ -261,8 +261,8 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     // this place, the row its walk's attempt binds its fill to. The note is the order's own bytes, copied from the
     // ask's row when the work was enqueued. NEED[FOLD-BINDS-ASK]: naming that row too is refused
     // `gate.named_row_not_seen` though this body's view gives it (a row of `fold.pending`, read by the readers of
-    // its sources). NEED[FOLD-HUB-BOUND-ROW]: one yes covers the call once the hub's run model-routing-12 binds
-    // every attempt under a walk to the fill turn; until then a second ask opens.
+    // its sources), also after the Gate's run c-gate-15. The hub's run model-routing-12 binds every rung of a walk to
+    // the fill turn (FOLD-HUB-BOUND-ROW, met): one yes covers the walk and the fill.
     let binds = span.iter().cloned().chain([crate::hub::fill_turn(&call.cx.place)]).collect();
     let answered = match call.core.call_verb(&crate::hub::GENERATE_UNKEPT, &ActInput { args: output(&asked), binds, ..ActInput::default() }.encode()) {
         InnerCall::Done(bytes) => postcard::from_bytes::<CallAnsweredHead>(&bytes).map_err(|_| unreadable("the writer's answer"))?,
