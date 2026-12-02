@@ -11,8 +11,8 @@ use pack_self_heal::{PACK, case_of_try, declaration, kinds, verbs, words};
 use pack_tasks::forms::{TaskRef, TaskSeen};
 use proofs_host::done;
 
-/// Sentence 1, but its last clause: whether the agent's next act is held is Check-in's ladder for agents, not this
-/// pack's (HEAL-AGENT-ASK, NOTES.md).
+/// Sentence 1 IN PART: its last clause, "the agent's next act is not held", is NOT PASSED: on this vault every act of
+/// an agent is held for the Owner (HEAL-AGENT-ASK, NOTES.md), the second filing too.
 #[test]
 fn an_agent_files_a_diagnostic_saying_tier_1_and_the_stored_row_is_tier_2_with_no_text_and_the_same_content_is_one_row() {
     let mut heal = Heal::open();
@@ -23,11 +23,20 @@ fn an_agent_files_a_diagnostic_saying_tier_1_and_the_stored_row_is_tier_2_with_n
     assert_eq!(first, Some(pack_self_heal::receipts::OBSERVED), "the diagnostic is filed");
     let seen: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert_eq!(seen.diagnostics.iter().map(|seen| (seen.tier, seen.state, seen.writer)).collect::<Vec<_>>(), vec![(2, DiagnosticState::Proposed, agent.id)], "tier 1 is the pack's own job's alone; a model's finding lands as proposed");
-    heal.agent_act(&agent, verbs::OBSERVE, &a_finding(3, None));
+    // The second filing of the same content by the agent: it ends done and writes no row (its answer, already
+    // stood, reaches no one after an ask; its end is read from its receipt).
+    let second = heal.agent_act_ended(&agent, verbs::OBSERVE, &a_finding(3, None)).expect("the second filing ends");
+    assert_eq!(second.word, Some(pack_self_heal::receipts::OBSERVED), "the second filing is done, not refused");
+    let written: Vec<_> = second.changed.iter().filter(|key| key.table == core_pack_api::rows::memory::TABLE_RECORD).collect();
+    assert!(written.is_empty(), "the second filing wrote no row: {written:?}");
     let again: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert_eq!(again, seen, "the same content filed twice is one row, its tier as first written");
     let rows = heal.memory_rows_of(&kinds::DIAGNOSTIC);
     assert_eq!(rows.len(), 1);
+    // The answer of a filing of the same content where no ask stands between (the Owner's): it already stood.
+    let answered: Observed = heal.done(None, verbs::OBSERVE, &a_finding(3, None));
+    assert_eq!((answered.diagnostic, answered.already_stood, answered.tier, answered.state), (seen.diagnostics[0].diagnostic, true, 2, DiagnosticState::Proposed), "one row, already stood");
+    assert_eq!(heal.memory_rows_of(&kinds::DIAGNOSTIC).len(), 1);
     let stored: DiagnosticRow = field(&rows[0].0, &rows[0].1, "diagnostic").expect("the record holds its form");
     assert_eq!(stored.tier, 2);
     // No text field: a detector or a coordinate that carries words is refused by the body's own check (G71).
