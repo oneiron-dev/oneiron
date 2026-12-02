@@ -53,20 +53,6 @@ pub enum DeliveryState {
 }
 
 impl DeliveryState {
-    /// The word of the state, as the pack's words name it (`unsend_acknowledged` and so on).
-    #[must_use]
-    pub const fn word(self) -> &'static str {
-        match self {
-            Self::Queued => "unsend_queued",
-            Self::Sent => "unsend_sent",
-            Self::Delivered => "unsend_delivered",
-            Self::Acknowledged => "unsend_acknowledged",
-            Self::Declined => "unsend_declined",
-            Self::Unreachable => "unsend_unreachable",
-            Self::Unknown => "unsend_unknown",
-        }
-    }
-
     /// The state `next` leaves this one in, or `None` when the move is not one the ledger makes:
     /// an answer is final, nothing goes back to `queued`, a try starts only from `queued` or
     /// `sent`, and a try's result lands only on `sent`.

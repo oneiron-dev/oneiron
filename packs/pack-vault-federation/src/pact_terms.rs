@@ -38,18 +38,6 @@ impl PactState {
         matches!(self, Self::Active)
     }
 
-    /// The pack's word for the state.
-    #[must_use]
-    pub const fn word(self) -> &'static str {
-        match self {
-            Self::Active => "connected",
-            Self::Suspended => "suspended",
-            Self::Promoted => "promoted",
-            Self::Disconnected => "disconnected",
-            Self::Dissolved => "dissolved",
-        }
-    }
-
     /// The state a move to `next` leaves: an ended state outranks any other and stays.
     #[must_use]
     pub const fn after(self, next: Self) -> Self {
