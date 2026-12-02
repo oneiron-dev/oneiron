@@ -1,7 +1,7 @@
-# pack-claim-extraction: the pure modules ported ahead of the first build
+# pack-claim-extraction: the pure modules the body calls
 
-This crate holds, for now, only modules that take values and give values: no declaration, body, verb, job or
-test through the Gate. The spine builder adds those and calls these functions. Old paths are relative to the old
+The modules below take values and give values; the declaration, the body, its verbs and the doors through the Gate
+call them (`NOTES.md`). Old paths are relative to the old
 repository at commit fc850abbb26; line counts are the old file's lines each module stands for. `Id` is the row key
 the spine shows (any `Ord + Clone` value).
 
