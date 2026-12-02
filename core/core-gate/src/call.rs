@@ -1013,9 +1013,12 @@ fn to_the_hold(gate: &Gate, read: &ReadState, f: &mut Flight) -> Result<(Judged,
     Ok((judged, notes))
 }
 
-/// From the judgement to the end ([`to_the_end`]), and then what an act that ENDED owes the inner acts its body
-/// left held (the packs' need SUM-HELD-ORPHAN): an inner held act ends with its outer act, whatever way the outer
-/// act ends. An act that is itself held, or kept waiting, has not ended.
+/// From the judgement to the end ([`to_the_end`]), and then what an act that ended REFUSED owes the inner acts its
+/// body left held (the packs' need SUM-HELD-ORPHAN): nothing of such an act landed, so nobody waits for them and
+/// they end with it. An act that is itself held, or kept waiting, has not ended.
+/// CHOICE[held-inner-of-a-done-act]: an act that ends DONE and was told that an inner act of its own is held chose
+/// to go on without it: its own rows landed, and the held inner act stands for the person who is asked (a pack's
+/// job that asks for a one-way delete and goes on is the case that is built on it). It is not dropped.
 fn go_on(gate: &mut Gate, f: Flight, times: Times, asked: &mut Vec<AskedToRead>) -> CallAnswer {
     let (call, waited) = (f.call, f.waited.is_some());
     // CHOICE[held-inner-of-a-told-entry]: an entry that hears and a try of a pack's work cannot wait (they end in
@@ -1025,20 +1028,19 @@ fn go_on(gate: &mut Gate, f: Flight, times: Times, asked: &mut Vec<AskedToRead>)
     let told_again_by_the_core = f.heard.is_some() || matches!(f.origin, Origin::Work { .. });
     let answer = to_the_end(gate, f, times, asked);
     let told = gate.told_held.remove(&call) && !told_again_by_the_core;
-    let ended = match &answer {
-        CallAnswer::Held { .. } => false,
-        CallAnswer::Done { .. } => true,
+    let ended_refused = match &answer {
+        CallAnswer::Held { .. } | CallAnswer::Done { .. } => false,
         // A resumed act that is refused stays held (`refuse`): it has not ended.
         CallAnswer::Refused { .. } => read_held(&gate.store.snapshot(), &judge::held_of(call)).is_none(),
     };
-    if ended && (told || waited) {
+    if ended_refused && (told || waited) {
         end_inner_acts_of(gate, call, times);
     }
     answer
 }
 
-/// Every held or waiting act that the body of the act `outer` started ends, now that `outer` ended without waiting
-/// on it: a held act is dropped with its receipt and its ask withdrawn ([`drop_held_clearing`]); an act that waits
+/// Every held or waiting act that the body of the act `outer` started ends, now that `outer` ended refused or
+/// dropped without waiting on it: a held act is dropped with its receipt and its ask withdrawn ([`drop_held_clearing`]); an act that waits
 /// is dropped from its row, and its own inner acts end with it in turn ([`drop_waiting`]). So the Owner's later yes
 /// runs nothing for an act nobody waits for. A drop that refuses leaves that one act as it was.
 pub(crate) fn end_inner_acts_of(gate: &mut Gate, outer: CallId, times: Times) {

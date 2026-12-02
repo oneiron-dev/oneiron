@@ -1,7 +1,7 @@
 //! A held inner act ends with its outer act (the packs' need SUM-HELD-ORPHAN: money left for an act nobody waited
-//! for). A body whose inner call is held for an ask and that does NOT wait on it leaves no held act and no ask
-//! behind, whichever way its own act ends: the Owner's later yes runs nothing. Through the base host in a rooted
-//! vault: install, call, the Owner's answers, ticks.
+//! for). A body whose inner call is held for an ask, that does NOT wait on it and ends REFUSED, leaves no held act
+//! and no ask behind: the Owner's later yes runs nothing. A body that ends DONE left the held act to the Owner on
+//! purpose, and it stands. Through the base host in a rooted vault: install, call, the Owner's answers, ticks.
 
 use super::home;
 use super::platform_filler::{Encodes, filler, table_encoded};
@@ -38,7 +38,7 @@ fn nothing_is_left_of_the_held_entry(vault: &mut Vault) {
 }
 
 /// The body ends REFUSED after its inner call was held: the member's send-now is refused with the pack's own word,
-/// and the held entry of the platform ends with it.
+/// nothing of it landed, and the held entry of the platform ends with it.
 #[test]
 fn a_held_inner_act_is_dropped_and_its_ask_withdrawn_when_its_outer_act_ends_refused() {
     let (mut vault, bea) = vault();
@@ -47,14 +47,18 @@ fn a_held_inner_act_is_dropped_and_its_ask_withdrawn_when_its_outer_act_ends_ref
     nothing_is_left_of_the_held_entry(&mut vault);
 }
 
-/// The body ends DONE after its inner call was held: the member's act is applied and says nothing was framed, and
-/// the held entry of the platform ends with it all the same.
+/// The other way to end: the body ends DONE after its inner call was held. Its own act landed and it chose to go
+/// on without the platform, so the held entry is NOT an orphan: it stands for the Owner, whose yes runs it once
+/// (a pack's job that asks for a one-way act and goes on is built on this).
 #[test]
-fn a_held_inner_act_is_dropped_and_its_ask_withdrawn_when_its_outer_act_ends_done_without_it() {
+fn a_held_inner_act_stands_for_the_owner_when_its_outer_act_ends_done_without_waiting() {
     let (mut vault, bea) = vault();
     let sent: Sent = vault.done_by(Some(bea.key), verbs::SEND_IF_FREE, &Text { text: "the owl said zebra-quartz".into() }, home());
     assert_eq!(sent.frame_bytes, 0, "the verb went on without the platform");
-    nothing_is_left_of_the_held_entry(&mut vault);
+    assert_eq!(vault.open_asks().len(), 1, "the ask of the held entry stands");
+    let receipts = vault.confirm_the_one_open_ask();
+    assert_eq!(receipts.iter().filter(|receipt| receipt.verb == Name::new("platform-a.encode") && receipt.end == ReceiptEnd::Applied).count(), 1, "the Owner's yes runs the entry once: {receipts:?}");
+    assert_eq!(vault.rows_of::<u64>(&table_encoded("platform-a")), vec![1], "the platform was reached once");
 }
 
 /// The other side: an outer act that WAITS keeps its held inner act, and the Owner's yes runs both, once.

@@ -7,7 +7,8 @@
 //! - a HELD ACT THAT READ A ROW: [`platforms`] quotes a page's words and names no row; the page's erase or
 //!   redaction still ends the held fill at every depth (`held_act_that_read_an_erased_row`);
 //! - a HELD INNER ACT ENDS WITH ITS OUTER ACT: [`platforms`] has two verbs that do not wait on a held filler; the
-//!   held entry and its ask go when the verb ends, refused or done (`held_inner_act_ends_with_its_outer_act`);
+//!   held entry and its ask go when the verb ends refused, and stand for the Owner when it ends done
+//!   (`held_inner_act_ends_with_its_outer_act`);
 //! - A PACK'S ROWS GO BY ITS OWN VERBS: the core's delete, delete of one's own and archive leave a row of the
 //!   [`library`]'s kinds alone (`packs_row_and_the_cores_delete`);
 //! - THE SOURCES OF A ROW AND THE ROWS WRITTEN FROM ONE, and A PERSON OPENS THEIR OWN SEALED ROW: [`library`] reads

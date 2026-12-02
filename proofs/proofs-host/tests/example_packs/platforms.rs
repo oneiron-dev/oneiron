@@ -54,7 +54,7 @@ pub mod verbs {
     /// wait on it, it ends refused with the pack's own word.
     pub const SEND_NOW: Name = Name::new("platforms.send_now");
     /// A text that is sent if the platform takes it now: when the platform's entry is held for an ask, this verb
-    /// does not wait on it, it ends done and says that nothing was framed.
+    /// does not wait on it, it ends done and says that nothing was framed. The held entry is left to the Owner.
     pub const SEND_IF_FREE: Name = Name::new("platforms.send_if_free");
 }
 

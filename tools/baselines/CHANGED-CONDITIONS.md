@@ -243,9 +243,9 @@ of card T15 do: the hearing tells nothing and the hook stays idle until that pac
 
 ## The packs' needs SUM-HELD-ORPHAN and MR-5: an inner held act ends with its outer act (the fan-out, Dec 2026)
 
-A held or waiting act that a body started ends when the act of that body ends without waiting on it (refused, done or
-dropped): it is dropped with `gate.outer_act_ended` and its ask is withdrawn. Before, it stood on alone and the Owner's
-yes ran it for an act nobody waited for. And an act may now wait on an inner act that itself waits (a wait two deep):
+A held or waiting act that a body started ends when the act of that body ends REFUSED or dropped without waiting on
+it: it is dropped with `gate.outer_act_ended` and its ask is withdrawn. Before, it stood on alone and the Owner's yes
+ran it for an act nobody waited for. An act that ends done and left its inner act held keeps it, as before. And an act may now wait on an inner act that itself waits (a wait two deep):
 it is kept waiting where it was refused `gate.nested_act_held` while its inner acts stood on. An entry that hears and
 a try of a pack's work, which the core tells again under the same call, keep their held inner acts as before.
 
