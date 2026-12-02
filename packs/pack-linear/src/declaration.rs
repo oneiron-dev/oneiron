@@ -65,11 +65,13 @@ fn declared_kinds() -> Vec<KindDecl> {
     ]
 }
 
-/// The port a request to Linear leaves through: a query is a read outside, a mutation an effect outside that can be
-/// looked up.
+/// The port a request to Linear leaves through: a query is a read outside, a mutation an effect outside. The mutation
+/// declares NO look-up: Linear's look-up is a GraphQL query with a body, a look-up frame carries none (need
+/// LOOKUP-BODY), and the host's fallback (a GET that reads any 404 as "not there") is no proof of Linear's: an unknown
+/// outcome stays unknown and the Owner is asked.
 fn api_port() -> PortDecl {
     let query = PortOperation::new(ports::QUERY, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER);
-    let mutate = PortOperation { look_up: true, ..PortOperation::new(ports::MUTATE, Reach::EffectOutside, form::REQUEST_FRAME, form::FAR_ANSWER) };
+    let mutate = PortOperation::new(ports::MUTATE, Reach::EffectOutside, form::REQUEST_FRAME, form::FAR_ANSWER);
     PortDecl::new(ports::API, form::REQUEST_FRAME, form::FAR_ANSWER).with(query).with(mutate)
 }
 

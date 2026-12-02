@@ -139,10 +139,18 @@ pub mod words {
     pub const ROW_UNREADABLE: Name = Name::new("linear.row_unreadable");
     /// A delivery id that was recorded with another content (old OF-427 C4).
     pub const DELIVERY_REUSED: Name = Name::new("linear.delivery_reused");
+    /// A push of the link has not settled: its mapping does not change meanwhile.
+    pub const PUSH_PENDING: Name = Name::new("linear.push_pending");
+    /// Linear compares nothing before an update: a linked issue is not written over (old `RemoteChanged`).
+    pub const NO_ATOMIC_COMPARE: Name = Name::new("linear.no_atomic_compare");
+    /// A field still clashes with Linear: no push before it is settled.
+    pub const CLASH_OPEN: Name = Name::new("linear.clash_open");
+    /// `linear.apply` is the entry of the pack's own pull: no other act reaches it.
+    pub const NOT_OWN_PULL: Name = Name::new("linear.not_own_pull");
     pub const ERROR_WORDS: &[Name] = &[
         NOT_BOUND, MAPPING_STALE, INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_TASK, NOT_OWNER, ISSUE_TAKEN, ALREADY_BOUND,
         NOT_CONNECTED, ANSWER_UNREADABLE, SERVICE_ERROR, RATE_LIMITED, LOGIN_REFUSED, SENT_NOT_PROVED, ROW_UNREADABLE,
-        DELIVERY_REUSED,
+        DELIVERY_REUSED, PUSH_PENDING, NO_ATOMIC_COMPARE, CLASH_OPEN, NOT_OWN_PULL,
     ];
 }
 

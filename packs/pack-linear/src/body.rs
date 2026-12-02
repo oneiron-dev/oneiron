@@ -8,7 +8,7 @@
 
 use crate::declaration::declaration;
 use crate::forms::*;
-use crate::merge::{self, PushPlan};
+use crate::merge;
 use crate::tasks_forms::{AssignArgs, NoteArgs, TaskSeen, TaskState, TrackerChanged, TrackerHow, TrackerTold};
 use crate::wire::{self, Mapping};
 use crate::{JOB_PULL, PACK, keys, kinds, ports, verbs, words};
@@ -17,7 +17,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, InnerCall, OutcomeTold, OutsideOutcome, Pin, PortAnswer, PortCall, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, OutcomeTold, OutsideOutcome, Pin, PortAnswer, PortCall, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -163,15 +163,17 @@ impl LinearBody {
 
     fn bind(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: BindArgs) -> Result<Answer, Refusal> {
         let task_row = self.shown_task(cx, view, &args.task)?;
-        if let Some((_, link)) = self.link(cx, view, &args.task)?
-            && !link.opted_out
-        {
+        let before = self.link(cx, view, &args.task)?.map(|(_, link)| link);
+        if before.as_ref().is_some_and(|link| !link.opted_out) {
             return Err(Refusal::new(words::ALREADY_BOUND, "the task is bound already: unbind it first"));
         }
         if let Some(issue) = &args.issue {
             self.issue_free(cx, view, issue)?;
         }
-        let link = LinkRow { task: Some(args.task), issue: args.issue, mapping_revision: 1, owed: true, ..LinkRow::default() };
+        // The link's generation only goes up (an unbind keeps the row): an old expected revision never reads as
+        // current again, and a create of this generation is a new operation.
+        let generation = before.map_or(1, |link| link.mapping_revision.saturating_add(1));
+        let link = LinkRow { task: Some(args.task), issue: args.issue, mapping_revision: generation, owed: true, ..LinkRow::default() };
         let batch = self.put_link(cx, view, core, &args.task, task_row.place, &link)?;
         done(&Self::state(args.task, &link), batch)
     }
@@ -197,9 +199,17 @@ impl LinearBody {
         })
     }
 
-    fn unbind(&self, cx: &ActContext, view: &dyn View, args: TaskRef) -> Result<Answer, Refusal> {
-        let (_, link) = self.link(cx, view, &args.task)?.ok_or_else(|| Refusal::new(words::NOT_BOUND, "the task has no link"))?;
-        done(&LinkState { bound: false, ..Self::state(args.task, &link) }, Batch::new().delete(link_key(&args.task)))
+    /// An unbind keeps the link's row with a state that says unbound (a plain delete of a row that travels comes
+    /// back from another machine): no issue, no watermark, no hash; its generation goes up.
+    fn unbind(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: TaskRef) -> Result<Answer, Refusal> {
+        let (row, link) = self.link(cx, view, &args.task)?.filter(|(_, link)| !link.opted_out).ok_or_else(|| Refusal::new(words::NOT_BOUND, "the task has no link"))?;
+        merge::refuse_while_pending(&link)?;
+        let unbound = Self::unbound(args.task, &link);
+        done(&Self::state(args.task, &unbound), self.put_link(cx, view, core, &args.task, row.place, &unbound)?)
+    }
+
+    fn unbound(task: Id, link: &LinkRow) -> LinkRow {
+        LinkRow { task: Some(task), opted_out: true, mapping_revision: link.mapping_revision.saturating_add(1), ..LinkRow::default() }
     }
 
     fn read_mapping(&self, cx: &ActContext, view: &dyn View, args: TaskRef) -> Result<Answer, Refusal> {
@@ -225,6 +235,7 @@ impl LinearBody {
             return Err(Refusal::new(words::NOT_OWNER, "only the task's owner edits its mapping"));
         }
         let current = self.link(cx, view, &args.task)?.map(|(_, link)| link).unwrap_or_default();
+        merge::refuse_while_pending(&current)?;
         if current.mapping_revision != args.expected_mapping_revision {
             return Err(Refusal::new(words::MAPPING_STALE, format!("the mapping is at revision {}", current.mapping_revision)));
         }
@@ -278,12 +289,15 @@ impl LinearBody {
 
     fn task_changed(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, told: TrackerChanged) -> Result<Answer, Refusal> {
         if told.how == TrackerHow::Gone {
-            // Nothing of the task may stay: its link (an unbind may have taken it already) and its events go, each
-            // read through the view first.
-            let prefix = [&told.task.to_stored()[..], b"/"].concat();
-            let events = view.scan(&kinds::EVENT, &prefix).into_iter().map(|(key, _)| RowKey::new(kinds::EVENT, key));
-            let link = view.get(&link_key(&told.task)).map(|_| link_key(&told.task));
-            return done(&TrackerTold { mirrored: false }, link.into_iter().chain(events).fold(Batch::new(), Batch::delete));
+            // The link and the events name the task as their source: the task's erase takes them. A task archived or
+            // deleted leaves its link unbound, by a put (a plain delete of a travelling row comes back); a pending
+            // push keeps its link until its outcome settles.
+            return match self.link(cx, view, &told.task)? {
+                Some((row, link)) if !link.opted_out && link.pushed_in.is_none() => {
+                    done(&TrackerTold { mirrored: false }, self.put_link(cx, view, core, &told.task, row.place, &Self::unbound(told.task, &link))?)
+                }
+                _ => done(&TrackerTold { mirrored: false }, Batch::new()),
+            };
         }
         match self.link(cx, view, &told.task)? {
             Some((row, link)) if !link.opted_out => {
@@ -319,15 +333,24 @@ impl LinearBody {
     // Inbound: one issue change through the merge
     // ---------------------------------------------------------------------------------------------
 
+    /// The entry of the pack's own pull (what arrives is data, not proof): no other act reaches it with a change of
+    /// its own making. A delivery from outside comes in only through a door whose origin the host proves (G5).
     fn apply(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, change: IssueChange) -> Result<Answer, Refusal> {
+        if !cx.is_own_act_of(&PACK) {
+            return Err(Refusal::new(words::NOT_OWN_PULL, "linear.apply is the entry of the pack's own pull: a change is pulled, not handed in"));
+        }
         if change.event_id.trim().is_empty() {
             return Err(Refusal::new(words::INPUT_UNREADABLE, "a change with a blank event id has no replay identity"));
         }
-        let Some((task, row, link)) = self.task_of_issue(view, &change.issue.issue_id) else {
-            return done(&Applied { task: None, how: ApplyHow::Ignored }, Batch::new());
-        };
-        if !cx.is_own_act_of(&PACK) && !row.place.is_inside(&cx.place) {
-            return done(&Applied { task: None, how: ApplyHow::Ignored }, Batch::new());
+        let ignored = || done(&Applied { task: None, how: ApplyHow::Ignored }, Batch::new());
+        // The configured team and the linked issue's identity are compared before a merge: a change of another
+        // team, or one whose team or identifier differs from the link's, merges nothing.
+        if change.issue.team_id != self.mapping(cx)?.team {
+            return ignored();
+        }
+        let Some((task, row, link)) = self.task_of_issue(view, &change.issue.issue_id) else { return ignored() };
+        if link.issue.as_ref() != Some(&change.issue) {
+            return ignored();
         }
         let digest = merge::event_digest(&change.issue.issue_id, &change.event_id);
         let content = merge::content_digest(&change);
@@ -336,7 +359,10 @@ impl LinearBody {
             return Err(Refusal::new(words::DELIVERY_REUSED, "this delivery id was recorded with another content"));
         }
         let seen_before = recorded.is_some();
-        let seen = self.task_seen(core, &task)?;
+        let seen = match self.task_seen(core, &task) {
+            Err(refusal) if refusal.word == words::NO_SUCH_TASK => return ignored(),
+            other => other?,
+        };
         let fields = Self::task_fields(&seen);
         let revision = link.task_revision;
         let mut inbound = merge::inbound(&link, &task, &fields, revision, &change, seen_before);
@@ -362,8 +388,7 @@ impl LinearBody {
             }
         }
         let mut batch = self.put_link(cx, view, core, &task, row.place, &next)?;
-        let kind = if cx.is_own_act_of(&PACK) { EventKind::Pull } else { EventKind::Delivery };
-        let event = EventRow { task, kind, direction: Direction::IssueToTask, digest, how, at: cx.at, content: Some(content) };
+        let event = EventRow { task, kind: EventKind::Pull, direction: Direction::IssueToTask, digest, how, at: cx.at, content: Some(content) };
         if let Some(more) = self.put_event(cx, view, core, row.place, &event)? {
             batch = batch.and(more);
         }
@@ -426,23 +451,20 @@ impl LinearBody {
         if link.pushed_in.is_some() {
             return done(&Pushed { task: args.task, how: PushHow::Unchanged }, Batch::new());
         }
+        let task_row = self.shown_task(cx, view, &args.task)?;
         let seen = self.task_seen(core, &args.task)?;
         let fields = Self::task_fields(&seen);
         let revision = link.task_revision.saturating_add(u64::from(link.owed));
-        let (frame, operation) = match merge::plan_push(&link, &args.task, &fields, revision) {
-            PushPlan::Blocked(_) | PushPlan::Unchanged => return done(&Pushed { task: args.task, how: PushHow::Unchanged }, Batch::new()),
-            PushPlan::Create { operation } => (mapping.create(&fields, &wire::issue_id_of(&cx.act)), operation),
-            PushPlan::Update { operation, issue } => (mapping.update(&issue, &fields)?, operation),
+        let Some(operation) = merge::sendable(merge::plan_push(&link, &args.task, &fields, revision))? else {
+            return done(&Pushed { task: args.task, how: PushHow::Unchanged }, Batch::new());
         };
-        // An unknown outcome is not looked up by the pack: Linear's look-up is a GraphQL query, a POST with a body,
-        // and a look-up frame carries none (need LOOKUP-BODY). The host's own question by the act's id answers, and
-        // with no verdict of ours the Owner is asked: nothing is sent again blindly.
-        let frame = self.with_login(view, frame)?;
-        match core.call_port(&PortCall::new(ports::API, ports::MUTATE), &frame.encode(), None) {
-            PortAnswer::Journalled(_) => {}
-            PortAnswer::Refused(refusal) => return Err(refusal),
-            _ => return Err(Refusal::new(words::SERVICE_ERROR, "a mutation answered inside the act")),
-        }
+        // The issue id is the link's create operation's, never the call's. An unknown outcome is not looked up: the
+        // port declares no look-up (need LOOKUP-BODY), so it stays unknown and the Owner is asked.
+        let frame = self.with_login(view, mapping.create(&fields, &wire::issue_id_of(&operation)))?;
+        // The fill is bound to the task's row as this act read it: an erase or an edit of the task between the ask
+        // and the send stops it (a second ask), so the request never leaves with words changed since the ask.
+        let bound = core_pack_api::BoundEnvelope::of_row(task_key(&args.task), task_row.version(), cx.actor.id);
+        core.call_port(&PortCall::new(ports::API, ports::MUTATE), &frame.encode(), Some(&bound)).journalled()?;
         // The link records the operation now and is settled by the outcome on Linear's answer only.
         let pending = LinkRow { last_operation: Some(operation), last_direction: Some(Direction::TaskToIssue), task_revision: revision, owed: false, pushed_in: Some(cx.act), ..link };
         let batch = self.put_link(cx, view, core, &args.task, row.place, &pending)?;
@@ -468,15 +490,14 @@ impl LinearBody {
             // Nobody could confirm it: the Gate looks it up; nothing changes here and nothing is sent again.
             OutsideOutcome::NotConfirmed => return done(&(), Batch::new()),
         };
-        let answer: FarAnswer = postcard::from_bytes(&answer).map_err(|_| Refusal::new(words::ANSWER_UNREADABLE, "the far answer"))?;
-        let body = wire::read_answer(&answer)?;
+        let body = wire::read_answer(&wire::far_answer(&answer)?)?;
         let mapping = self.mapping(cx)?;
-        let field = if body.pointer("/data/issueCreate").is_some() { "issueCreate" } else { "issueUpdate" };
-        let issued = mapping.read_mutation(&body, field).map_err(|_| Refusal::new(words::SENT_NOT_PROVED, "Linear's answer names no issue"))?;
-        if link.issue.as_ref().is_some_and(|issue| issue.issue_id != issued.issue.issue_id) {
-            return Err(Refusal::new(words::SENT_NOT_PROVED, "Linear's answer names another issue"));
+        let issued = mapping.read_mutation(&body, "issueCreate").map_err(|_| Refusal::new(words::SENT_NOT_PROVED, "Linear's answer names no issue"))?;
+        // The push sent a create of this link's operation: the answer must name the issue id it asked for.
+        let operation = link.last_operation.unwrap_or_else(|| merge::create_operation(&task, &link));
+        if link.issue.is_some() || issued.issue.issue_id != wire::issue_id_of(&operation) {
+            return Err(Refusal::new(words::SENT_NOT_PROVED, "Linear's answer names another issue than the create asked for"));
         }
-        let operation = link.last_operation.unwrap_or(told.act);
         let next = merge::settled_push(&link, &issued, operation, link.task_revision);
         let mut batch = self.put_link(cx, view, core, &task, row.place, &next)?;
         // Our own write's event: a pull that reads it back finds its digest and does nothing.
@@ -505,7 +526,7 @@ impl LinearBody {
         let last = self.int(cx, &keys::PAGE_SIZE).clamp(1, crate::defaults::PAGE_SIZE_MOST) as u32;
         let frame = self.with_login(view, wire::page(&mapping.team, before.as_deref(), last))?;
         let answer = match core.call_port(&PortCall::new(ports::API, ports::QUERY), &frame.encode(), None) {
-            PortAnswer::Answered(bytes) => postcard::from_bytes::<FarAnswer>(&bytes).map_err(|_| Refusal::new(words::ANSWER_UNREADABLE, "the far answer"))?,
+            PortAnswer::Answered(bytes) => wire::far_answer(&bytes)?,
             PortAnswer::Refused(refusal) => return Err(refusal),
             _ => return Err(Refusal::new(words::SERVICE_ERROR, "a query was not answered inside the act")),
         };
@@ -576,7 +597,7 @@ impl CompiledBody for LinearBody {
         } else if name == &verbs::BIND {
             self.bind(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::UNBIND {
-            self.unbind(cx, view, self.args(name, cx, input)?)
+            self.unbind(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::MAPPING {
             self.read_mapping(cx, view, self.args(name, cx, input)?)
         } else if name == &verbs::MAPPING_EDIT {
@@ -600,9 +621,5 @@ impl CompiledBody for LinearBody {
 
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Err(no_such_entry(hook))
-    }
-
-    fn read_look_up(&self, operation: &Name, answer: &FarAnswer) -> core_pack_api::LookUpVerdict {
-        if operation == &ports::MUTATE { wire::read_look_up(answer) } else { core_pack_api::LookUpVerdict::CannotTell }
     }
 }

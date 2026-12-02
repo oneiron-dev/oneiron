@@ -53,6 +53,16 @@ fn no_verb_spends_deletes_a_task_or_touches_a_grant() {
     assert_eq!(sends, vec![(verbs::PUSH, Undo::OneWay)]);
 }
 
+/// Ruling 1(c) of the mend run: no operation of the port declares a look-up or a safe repeat until Linear's own
+/// answer can prove "taken" or "not there" (need LOOKUP-BODY): the host's fallback GET, which reads any 404 as
+/// "not there", is not reachable from this pack, and an unknown outcome stays unknown.
+#[test]
+fn no_operation_declares_a_look_up_or_a_safe_repeat() {
+    let decl = declaration();
+    let operations: Vec<_> = decl.ports_offered.iter().flat_map(|p| p.operations.iter()).map(|o| (o.name.clone(), o.look_up, o.safe_to_repeat)).collect();
+    assert_eq!(operations, vec![(ports::QUERY, false, false), (ports::MUTATE, false, false)]);
+}
+
 // ---------------------------------------------------------------------------------------------
 // The merge (old `crates/oneiron/src/linear_sync/tests.rs`, its cases as tests and properties)
 // ---------------------------------------------------------------------------------------------
@@ -192,6 +202,44 @@ mod merge_rules {
             prop_assert_eq!(r.link, None);
         }
     }
+
+    /// Ruling 3 (old `linear_sync/engine.rs` lines 379 to 386, `model.rs` lines 472 to 503): a linked issue is never
+    /// written over unconditionally: Linear compares nothing, so the update is refused with no write; a held clash is
+    /// refused too, never rounded down to "unchanged".
+    #[test]
+    fn an_update_over_a_linked_issue_is_never_sent_and_a_clash_is_never_unchanged() {
+        let base = fields("base", None);
+        let update = merge::plan_push(&agreed(&base), &task(), &fields("ours", None), 2);
+        assert!(matches!(update, PushPlan::Update { .. }));
+        assert_eq!(merge::sendable(update).expect_err("refused").word, crate::words::NO_ATOMIC_COMPARE);
+        let clashed = merge::inbound(&agreed(&base), &task(), &fields("ours", None), 1, &change("e1", 200, fields("theirs", None)), false).link.expect("a link");
+        assert_eq!(merge::sendable(merge::plan_push(&clashed, &task(), &fields("ours", None), 2)).expect_err("refused").word, crate::words::CLASH_OPEN);
+        assert_eq!(merge::sendable(merge::plan_push(&agreed(&base), &task(), &base, 1)), Ok(None));
+    }
+
+    /// Ruling 2: a late push answer settles the push but never overwrites the hashes of a newer inbound event nor
+    /// clears its clash; and an inbound change never replaces the linked issue's team or identifier.
+    #[test]
+    fn a_late_push_answer_keeps_a_newer_inbound_state_and_a_change_moves_no_identity() {
+        let base = fields("base", None);
+        let newer = merge::inbound(&agreed(&base), &task(), &fields("ours", None), 1, &change("e1", 500, fields("theirs", None)), false).link.expect("a link");
+        assert_eq!(newer.clashes.len(), 1);
+        let late = merge::settled_push(&newer, &change("e-push", 300, fields("ours", None)), Id::of(Purpose::new("linear.test"), &[b"op"]), 2);
+        assert_eq!((late.remote.clone(), late.base.clone(), late.clashes.clone(), late.issue_updated_at_ms), (newer.remote.clone(), newer.base.clone(), newer.clashes.clone(), 500));
+        assert_eq!(late.pushed_in, None);
+        let moved = IssueChange { issue: IssueRef { team_id: "team-2".into(), identifier: "OPS-9".into(), ..issue() }, ..change("e2", 600, fields("base", Some("d"))) };
+        let after = merge::inbound(&agreed(&base), &task(), &base, 1, &moved, false).link.expect("a link");
+        assert_eq!(after.issue, Some(issue()), "the link's identity stands");
+    }
+
+    /// Ruling 1(b): while a push's outcome has not come, an unbind and a mapping edit are refused with a word that
+    /// says so: the pending create's identity is never dropped.
+    #[test]
+    fn a_pending_push_refuses_an_unbind_and_a_mapping_edit() {
+        let pending = LinkRow { pushed_in: Some(Id::of(Purpose::new("linear.test"), &[b"act"])), ..agreed(&fields("t", None)) };
+        assert_eq!(merge::refuse_while_pending(&pending).expect_err("refused").word, crate::words::PUSH_PENDING);
+        assert_eq!(merge::refuse_while_pending(&agreed(&fields("t", None))), Ok(()));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -269,26 +317,31 @@ mod wire_shapes {
         assert_eq!(word(503, json!({})), words::SERVICE_ERROR);
     }
 
-    /// An unknown outcome is looked up, never sent again blindly: the issue found under the id the create was sent
-    /// under is "taken" and reads as the create's answer; an update's look-up, a not-found and a failure cannot tell.
+    /// Ruling 1(a) and 4 of the mend run: a create is asked under the id of the link's create operation, the same
+    /// for a retry (the task's revision moved), a second call or a second machine; and a port's answer is read in the
+    /// Gate's own frame (`FarAnswer::encode`), while bytes in the pack's own form are refused.
     #[test]
-    fn a_look_up_proves_a_create_by_its_own_id_and_never_reads_not_there() {
-        use core_pack_api::LookUpVerdict;
-        let id = wire::issue_id_of(&core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("linear.test"), &[b"act"]));
+    fn a_create_asks_for_one_issue_per_link_and_the_answer_is_read_in_the_gates_frame() {
+        use crate::forms::LinkRow;
+        use crate::merge::{self, PushPlan};
+        use core_pack_api::base::fingerprint::{Id, Purpose};
+        let task = Id::of(Purpose::new("linear.test"), &[b"task"]);
+        let link = LinkRow { task: Some(task), mapping_revision: 3, owed: true, ..LinkRow::default() };
+        let fields = Fields { title: "t".into(), status: "open".into(), ..Fields::default() };
+        let op = |revision: u64| match merge::plan_push(&link, &task, &fields, revision) {
+            PushPlan::Create { operation } => operation,
+            other => panic!("a create: {other:?}"),
+        };
+        assert_eq!(op(1), op(2), "a retry after a failure moved the task's revision: still ONE issue id");
+        let id = wire::issue_id_of(&op(1));
         assert!(id.len() == 36 && id.as_bytes()[14] == b'4', "a UUID of version 4 form: {id}");
-        let create: Value = serde_json::from_slice(&mapping().create(&Fields { title: "t".into(), status: "open".into(), ..Fields::default() }, &id).body).expect("JSON");
+        let create: Value = serde_json::from_slice(&mapping().create(&fields, &id).body).expect("JSON");
         assert_eq!(create["variables"]["input"]["id"], json!(id));
-        let asked: Value = serde_json::from_slice(&wire::look_up_body(&id, true)).expect("JSON");
-        assert_eq!(asked["variables"]["id"], json!(id));
-        let answer = |status: u16, body: Value| FarAnswer { status, body: serde_json::to_vec(&body).expect("JSON"), ..Default::default() };
-        let mut found = node(&id, "2026-01-01T00:00:00Z", "t");
-        found["identifier"] = json!("ENG-2");
-        let LookUpVerdict::Taken(taken) = wire::read_look_up(&answer(200, json!({ "data": { "created": found } }))) else { panic!("taken") };
-        let read = mapping().read_mutation(&serde_json::from_slice(&taken.body).expect("JSON"), "issueCreate").expect("the create's answer");
-        assert_eq!(read.issue.issue_id, id);
-        assert_eq!(wire::read_look_up(&answer(200, json!({ "data": { "updated": node("i1", "2026-01-01T00:00:00Z", "t") } }))), LookUpVerdict::CannotTell);
-        assert_eq!(wire::read_look_up(&answer(200, json!({ "data": null, "errors": [{ "message": "Entity not found" }] }))), LookUpVerdict::CannotTell);
-        assert_eq!(wire::read_look_up(&answer(503, json!({}))), LookUpVerdict::CannotTell);
+        let rebound = LinkRow { mapping_revision: 4, ..link.clone() };
+        assert_ne!(merge::create_operation(&task, &rebound), op(1), "a new generation of the link is a new issue");
+        let answer = FarAnswer { status: 200, body: br#"{"data":{}}"#.to_vec(), ..Default::default() };
+        assert_eq!(wire::far_answer(&answer.encode()), Ok(answer.clone()));
+        assert_eq!(wire::far_answer(&postcard::to_allocvec(&answer).expect("bytes")).expect_err("refused").word, words::ANSWER_UNREADABLE);
     }
 
     #[test]

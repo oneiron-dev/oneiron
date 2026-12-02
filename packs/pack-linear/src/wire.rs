@@ -9,7 +9,7 @@ use crate::{keys, purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
-use core_pack_api::{FarAnswer, LookUpVerdict, RequestFrame};
+use core_pack_api::{FarAnswer, RequestFrame};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,7 +19,6 @@ pub const PATH: &str = "/graphql";
 
 pub const PAGE_QUERY: &str = "query OneironLinearChanges($team: ID!, $before: String, $last: Int!) { issues(filter: { team: { id: { eq: $team } } }, orderBy: updatedAt, last: $last, before: $before) { nodes { id identifier updatedAt title description priority team { id } state { id } assignee { id } } pageInfo { hasPreviousPage startCursor } } }";
 pub const CREATE: &str = "mutation OneironCreateIssue($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { id identifier updatedAt title description priority team { id } state { id } assignee { id } } } }";
-pub const UPDATE: &str = "mutation OneironUpdateIssue($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success issue { id identifier updatedAt title description priority team { id } state { id } assignee { id } } } }";
 
 /// The table of outside requests (D10). One path carries a query (a read) and a mutation (a send); the core cannot
 /// tell them apart by the body yet (need G27), so the one row is sorted as a SEND, the stricter of the two.
@@ -86,14 +85,6 @@ impl Mapping {
         input["teamId"] = json!(self.team);
         input["id"] = json!(issue_id);
         post(CREATE, json!({ "input": input }))
-    }
-
-    /// The mutation that updates a linked issue. Refused when it targets another team or no id (old `update_issue`).
-    pub fn update(&self, issue: &IssueRef, fields: &Fields) -> Result<RequestFrame, Refusal> {
-        if issue.team_id != self.team || issue.issue_id.trim().is_empty() {
-            return Err(unreadable("the update targets an issue of another team or with no id"));
-        }
-        Ok(post(UPDATE, json!({ "id": issue.issue_id, "input": self.input(fields) })))
     }
 
     fn reverse(map: &BTreeMap<String, String>, id: &str, key: core_pack_api::base::register::Name) -> Result<String, Refusal> {
@@ -196,39 +187,15 @@ impl Mapping {
     }
 }
 
-/// The issue id a create is sent under: a UUID of version 4 form (Linear's `IssueCreateInput.id`) made from the act
-/// of the push, so the same act always names the same issue.
-pub fn issue_id_of(act: &Id) -> String {
-    let mut b: [u8; 16] = act.as_bytes()[..16].try_into().expect("an id holds 32 bytes");
+/// The issue id a create is sent under: a UUID of version 4 form (Linear's `IssueCreateInput.id`) made from the
+/// link's create operation (`merge::create_operation`: the task and the link's generation), never from the call: two
+/// machines, two calls or a retry after a failure that push the same unpushed link ask Linear for ONE issue.
+pub fn issue_id_of(operation: &Id) -> String {
+    let mut b: [u8; 16] = operation.as_bytes()[..16].try_into().expect("an id holds 32 bytes");
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
     format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
-}
-
-pub const LOOK_UP_CREATED: &str = "query OneironLinearLookUp($id: String!) { created: issue(id: $id) { id identifier updatedAt title description priority team { id } state { id } assignee { id } } }";
-pub const LOOK_UP_UPDATED: &str = "query OneironLinearLookUp($id: String!) { updated: issue(id: $id) { id identifier updatedAt title description priority team { id } state { id } assignee { id } } }";
-
-/// The body of the look-up of a push whose outcome is unknown: the issue by its id, under the alias that says which
-/// mutation it asks about. It waits for a look-up frame that carries a body (need LOOKUP-BODY).
-pub fn look_up_body(issue_id: &str, created: bool) -> Vec<u8> {
-    let query = if created { LOOK_UP_CREATED } else { LOOK_UP_UPDATED };
-    serde_json::to_vec(&json!({ "query": query, "variables": { "id": issue_id } })).expect("a JSON value encodes")
-}
-
-/// The reading of a look-up's answer (`CompiledBody::read_look_up`). The issue found under the id a create was sent
-/// under proves the create was taken: its node stands as the mutation's answer. An update's issue exists whatever
-/// became of the update, and Linear documents no "not found" as proof that a create never lands: both are "cannot
-/// tell" (the Owner is asked); nothing is ever read as "not there", so nothing is sent again.
-pub fn read_look_up(answer: &FarAnswer) -> LookUpVerdict {
-    let Ok(body) = read_answer(answer) else { return LookUpVerdict::CannotTell };
-    match body.pointer("/data/created") {
-        Some(node) if node.get("id").and_then(Value::as_str).is_some() => {
-            let taken = json!({ "data": { "issueCreate": { "success": true, "issue": node } } });
-            LookUpVerdict::Taken(FarAnswer { status: answer.status, body: serde_json::to_vec(&taken).expect("a JSON value encodes"), ..Default::default() })
-        }
-        _ => LookUpVerdict::CannotTell,
-    }
 }
 
 fn nest(data: &mut Map<String, Value>, nested: &str, flat: &str) {
@@ -251,6 +218,12 @@ fn fill_absent(data: &mut Map<String, Value>) {
     if let (Some(key), Some(number)) = (key, number) {
         data.insert("identifier".to_owned(), Value::String(format!("{key}-{number}")));
     }
+}
+
+/// The bytes a port gives back for a sent request, read in the Gate's own frame (`FarAnswer::read`, the core's
+/// stored form with its version byte), never as a form of the pack's.
+pub fn far_answer(bytes: &[u8]) -> Result<FarAnswer, Refusal> {
+    FarAnswer::read(bytes).ok_or_else(|| unreadable("the port's answer is not the Gate's frame of a far answer"))
 }
 
 /// The far side's answer, read by its status first (old `http.rs`): 401 is a refused login and nothing ran (FIX

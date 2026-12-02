@@ -8,8 +8,9 @@
 //! known to hold (`remote`); never a value only written here (ONE-1959).
 
 use crate::forms::{ApplyHow, Direction, Field, FieldClash, Fields, IssueChange, IssueRef, LinkRow};
-use crate::purposes;
+use crate::{purposes, words};
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
 use std::collections::{BTreeMap, BTreeSet};
 
 impl Fields {
@@ -172,8 +173,8 @@ pub fn inbound(link: &LinkRow, task: &Id, task_fields: &Fields, task_revision: u
     } else {
         ApplyHow::NoopEcho
     };
+    // The linked issue's identity is the link's, never the input's: a change moves no team and no identifier.
     let updated = LinkRow {
-        issue: Some(change.issue.clone()),
         task_revision,
         issue_updated_at_ms: change.updated_at_ms.max(link.issue_updated_at_ms),
         base: rebased(&link.base, &change.fields, &held),
@@ -203,8 +204,8 @@ pub enum PushPlan {
 
 pub fn plan_push(link: &LinkRow, task: &Id, task_fields: &Fields, task_revision: u64) -> PushPlan {
     let Some(issue) = &link.issue else {
-        let operation = operation_id(Direction::TaskToIssue, task, task_revision, None, None, None);
-        // A create already journalled for this revision waits for its outcome: it is not sent twice.
+        // A create already journalled for this link waits for its outcome: it is not sent twice.
+        let operation = create_operation(task, link);
         return if link.last_operation == Some(operation) { PushPlan::Unchanged } else { PushPlan::Create { operation } };
     };
     let operation = operation_id(Direction::TaskToIssue, task, task_revision, Some(&issue.issue_id), None, None);
@@ -221,16 +222,49 @@ pub fn plan_push(link: &LinkRow, task: &Id, task_fields: &Fields, task_revision:
     PushPlan::Update { operation, issue: issue.clone() }
 }
 
+/// The create of a link's issue is ONE mirror operation: the task and the link's generation (its mapping revision,
+/// which only goes up, across an unbind too). Neither the call's act nor the task's revision is in it, so a retry,
+/// a second call and a second machine that push the same unpushed link ask for the same issue id.
+pub fn create_operation(task: &Id, link: &LinkRow) -> Id {
+    Id::of(purposes::OPERATION, &[b"create", &task.to_stored(), &link.mapping_revision.to_le_bytes()])
+}
+
+/// What a planned push may send (old `linear_sync/engine.rs` lines 379 to 386 and `model.rs` lines 472 to 503): a
+/// create, or nothing. A linked issue is updated only by a conditional write that compares the recorded remote
+/// hashes atomically at the provider; Linear's `issueUpdate` compares nothing, so the update is refused with no
+/// write, as the old engine refused it (`RemoteChanged`). A held clash is reported, never rounded to "unchanged".
+pub fn sendable(plan: PushPlan) -> Result<Option<Id>, Refusal> {
+    match plan {
+        PushPlan::Unchanged => Ok(None),
+        PushPlan::Create { operation } => Ok(Some(operation)),
+        PushPlan::Blocked(clashes) => Err(Refusal::new(words::CLASH_OPEN, format!("{} field(s) clash with Linear: settle them before a push", clashes.len()))),
+        PushPlan::Update { .. } => Err(Refusal::new(words::NO_ATOMIC_COMPARE, "Linear compares nothing before an update: a linked issue is not written over (edit it in Linear, or unlink)")),
+    }
+}
+
+/// While a push's outcome has not come, the link's mapping does not change: an unbind or an edit would drop the
+/// pending create's identity, and a later bind would ask for a second issue.
+pub fn refuse_while_pending(link: &LinkRow) -> Result<(), Refusal> {
+    match link.pushed_in {
+        Some(_) => Err(Refusal::new(words::PUSH_PENDING, "a push of this link has not settled: wait for its outcome")),
+        None => Ok(()),
+    }
+}
+
 /// The link after Linear answered a push with the issue as it now stands: both watermarks move, the base and the
 /// remote are what Linear holds, and every clash is settled (the push republished every field).
+/// A late answer (an inbound change newer than it was applied meanwhile) settles the push and names the issue, but
+/// keeps the newer hashes and clashes: it never overwrites what a newer event recorded.
 pub fn settled_push(link: &LinkRow, answered: &IssueChange, operation: Id, task_revision: u64) -> LinkRow {
+    let newer_seen = link.issue_updated_at_ms > answered.updated_at_ms;
+    let pick = |newer: &BTreeMap<Field, Id>| if newer_seen { newer.clone() } else { answered.fields.hashes() };
     LinkRow {
-        issue: Some(answered.issue.clone()),
+        issue: Some(link.issue.clone().unwrap_or_else(|| answered.issue.clone())),
         task_revision,
         issue_updated_at_ms: answered.updated_at_ms.max(link.issue_updated_at_ms),
-        base: answered.fields.hashes(),
-        remote: answered.fields.hashes(),
-        clashes: Vec::new(),
+        base: pick(&link.base),
+        remote: pick(&link.remote),
+        clashes: if newer_seen { link.clashes.clone() } else { Vec::new() },
         last_operation: Some(operation),
         last_direction: Some(Direction::TaskToIssue),
         link_revision: link.link_revision.saturating_add(1),
