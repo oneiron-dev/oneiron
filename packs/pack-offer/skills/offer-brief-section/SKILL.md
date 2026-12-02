@@ -6,9 +6,8 @@ allowed-tools: ["notes.note.find", "notes.note.list", "notes.note.put"]
 ---
 # The offer section of a brief
 
-The brief is a note of the project, written with the verb notes.note.put at the project's place. The packs that
-plan ads and campaigns read it there. Write it once; a later change is a new note that says which note it
-follows.
+The brief is a note of the project, written with the verb notes.note.put at the project's place; ads and
+campaigns are planned from it. Write it once; a later change is a new note that says which note it follows.
 
 1. Find what is already written for the product: positioning, price and tiers, guarantee and trial, paywall. A
    part that is missing: use its skill first, or write "not decided" for it.
@@ -18,5 +17,5 @@ follows.
 4. Write no name of a person, no account, no address and nothing private about a buyer.
 5. Put it as one note with notes.note.put. Answer with the note's id; the text is read from the note.
 
-You need the power notes.note.put at the project's place; the owner gives it through the core's grant verb. If
+You need the power notes.note.put at the project's place; the owner gives it with the core's verb grant.give. If
 the put is refused or waits for his word, stop and tell him; do not try another way.

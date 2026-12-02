@@ -17,4 +17,5 @@ the owner through a payment connector.
 ## What an agent that uses them needs
 The skills read and write notes of the `notes` pack at the project's place. The agent needs, at that place:
 `notes.note.find` and `notes.note.list` to read, and `notes.note.put` to write the brief. This pack asks for no
-power itself; the owner gives these through the core's grant verb.
+power itself; the owner gives these with the core's verb
+`grant.give`.
