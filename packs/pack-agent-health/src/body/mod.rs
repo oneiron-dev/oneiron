@@ -149,13 +149,21 @@ impl HealthBody {
         let cause = Cause { kind: kinds::CARD, row: card_key(&card, row.place) };
         let from = stored.seals.first().map(|&seal| record_key(RecordId(seal)));
         let wake = WakeArgs { agent, cause, line: None, class: None, job: None, from };
-        let input = ActInput { args: encode(&wake), ..ActInput::default() }.encode();
-        match core.call_verb(&others::DISPATCH_WAKE, &input) {
+        match core.call_verb(&others::DISPATCH_WAKE, &wake_frame(&wake).encode()) {
             InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => answer(&CardAsked { card, woken: true }, Batch::new()),
             InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
             InnerCall::Refused(inner) => Err(Refusal::new(words::NESTED_CALL_REFUSED, format!("dispatch.wake refused: {}", inner.word))),
         }
     }
+}
+
+/// The frame of the nested `dispatch.wake`, a call that may be held: it names in `binds` every row of this pack's
+/// whose content goes into the wake (the core's landing 61): the card (its key is the cause, its first seal the
+/// source) and that seal's record. The agent woken is read from rows of `agent-definitions` whose keys that pack
+/// does not publish: those rows are owed (NOTES.md).
+pub(crate) fn wake_frame(wake: &WakeArgs) -> ActInput {
+    let binds = std::iter::once(wake.cause.row.clone()).chain(wake.from.clone()).collect();
+    ActInput { args: encode(wake), binds, ..ActInput::default() }
 }
 
 /// A concern opened (or opened again) is asked of the vault's Owners through `tasks.ask`, AT THE CARD'S PLACE: the

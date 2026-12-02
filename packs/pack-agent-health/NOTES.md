@@ -52,9 +52,11 @@ a second reader (`a_reader_without_the_power_or_at_another_place_reads_no_findin
   merge of evidence already on the card writes nothing.
 - A card's task: the try's task (now read through `tasks`) is not put on the card yet; a misalignment card is one per agent,
   sign and PLACE (`task: None`). Its key is `<agent>/card/<sign>/<the place's id>/<task>`: a card sits at the place of the
-  seals it is made from (the job at the vault writes each at its rows' place); `health.card.get`, `.settle` and `.ask` find
-  it from that place or any place it is inside, and `CardSeen::place` says where it sits. Cards of one reference at
-  several places inside the call's place are refused `health.card_at_several_places`, never picked between.
+  seals it is made from (the job at the vault writes each at its rows' place); `health.card.get`, `.settle` and `.ask` take
+  the card AT the call's own place; a card of the same reference at a place inside it is another card and stands untouched
+  (the third reading's line 1). With none at the call's place they take the one inside it, and `CardSeen::place` says where
+  it sits; cards of one reference at several places inside the call's place, none at it, are refused
+  `health.card_at_several_places`, never picked between.
 - THE DRAW'S NEXT FIRING: after the first firing of the one-way draw was held for the Owner and answered (G10), the firing a
   period later did not ask again in the base host (the answer's tick reports `run.lease_over` twice). A line for the lead.
 - THE RANDOM DRAW (HEALTH-RANDOM): with no random value the draw draws NOTHING and stamps nothing, so no seal is closed to a
@@ -103,6 +105,18 @@ a second reader (`a_reader_without_the_power_or_at_another_place_reads_no_findin
 - Old constants not carried, as the brief rules: the escalation after 24 hours (`health.escalate.ttl_hours`) and the card floor
   (`health.card.floor`): the brief names no such key; a concern always reaches an Owner at once.
 - Keys sit at the vault alone (the guide: a job reads the values of its one act), where the brief said "vault, project".
+
+## Calls that may be held, and the rows each names (the core's landing 61)
+- `dispatch.wake`, from `health.card.ask` (`body::wake_frame`): names the card (its key is the wake's cause, its first seal
+  the wake's source) and that seal's record. OWED: the agent woken is read through `agentdef.list` and `agentdef.made_from`
+  from rows of `agent-definitions` whose keys that pack does not publish (the core's page 23, limit 11); they are not named
+  until it does. NOT PROVED through the base host: `agent-dispatch` has not landed and no verb makes an agent from a
+  definition (G6-15), so the ask ends `health.no_drafter` before the wake; a pure test proves the frame.
+- `tasks.ask`, from the review (a concern asked of the Owners): names NO row, because no row's content goes into its request:
+  the question is fixed text, the asked are the Owners as the core answers them (`owners()`), and the place is the frame's.
+  The card it is about is written in the same act after the call: naming it would freeze it as absent and the review's own
+  put would end every yes `gate.envelope_changed`. So nothing of this call can be proved changed between the ask and the yes.
+- `agentdef.list` and `agentdef.made_from` are reads: their requests carry their arguments alone, no row.
 
 ## Names other packs lean on
 See `NAMES.md` in the job folder: the verbs, the forms in `src/forms.rs`, and for the honesty axis `health.findings`
