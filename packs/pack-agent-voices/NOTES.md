@@ -3,7 +3,7 @@
 - Lines of Rust (`tools/check_budget.py`): see the hand-in for the last count (code and tests apart).
   The old code it stands for: 1,288 lines of the row, plus the bank's sub-folder (1,141) the brief gives it.
 - Seconds, on the builders' machine: `cargo check -p pack-agent-voices` after a one-line edit 0.28 s; `test_change.py`:
-  38 tests (31 doors, 7 unit), built and run in about 3 s.
+  41 tests (34 doors, 7 unit), built and run in about 3 s.
 - One test binary (`tests/agent_voices/main.rs`); the crate names `core-pack-api` and no other crate of the core.
 
 ## The gate (the brief's section 6)
@@ -31,8 +31,10 @@
 | ruling | state | test or need |
 |--------|-------|--------------|
 | (a) the port gains `agentvoice.cloner.told`, filled by this pack, called from the filler's own act at the place of its make or delete | BUILT (the stand-in's job tells from its own act, `PortCall::at` the end's place) | the four `told::` doors below |
-| (b) a make told not done: the pointer goes, the hold is given back, the voice is made again | NOT PASSED: the told entry, reached from the filler's own act, is shown no row of the pointer tables (they carry a reader rule) (AV-5); the hold half needs AV-4. The code that clears the pointer is in `target_told` | AV-5, AV-4 |
-| (b) a make told done with an id: the id is kept through the look's rule | BUILT, not proved through the host (AV-5) | AV-5 |
+| (b) a make told not done: the pointer goes and the voice can be made again (by the plain row `agentvoice.told_make`, the lead's ruling on AV-5) | PASSED: the next make settles the pointer in its own act and its told row goes in the same batch | `told::a_make_told_not_done_lets_the_voice_be_made_again_and_its_told_row_goes_in_that_act` |
+| (b) the hold of a make told not done is given back | NOT PASSED: the Gate settles the hold in the make's own commit | AV-4 |
+| (b) a make told done with an id: the pointer is verified at the next look, by the look's rule, with no request to the provider | PASSED | `told::a_make_told_done_is_verified_at_the_next_look_with_no_request_to_the_provider` |
+| TODAY'S TRUTH: the told entry, reached from the filler's own act, is shown no pointer (a table under a reader rule), so the end waits in a told row; it turns round when the core gives AV-5 | PINNED | `told::todays_truth_av5_the_told_entry_from_the_fillers_own_act_is_shown_no_pointer_so_the_end_waits_in_a_told_row` |
 | (c) the drop's answer reads not known yet; a later look reads deleted, not deleted with its word, or not known yet | PASSED | `told::a_delete_told_done_reads_deleted_and_the_answer_inside_the_act_reads_not_known_yet`, `told::a_delete_told_not_done_reads_not_deleted_with_its_word`, `told::a_delete_never_told_reads_not_known_yet` |
 | a told for an act no row waits for changes nothing | PASSED | `told::a_told_for_an_act_no_pointer_waits_for_changes_nothing` |
 | (d) a pointer `Making` with no id that is never told: a steward's drop is refused `cannot_tell`; the Owner's own drop clears it, nothing sent | PASSED | `owed::a_stewards_drop_whose_look_cannot_tell_is_refused_and_the_owners_own_drop_clears_it_with_nothing_sent` |
@@ -133,17 +135,24 @@ A designed pack belongs to no person and is removed by `agentvoice.ref.remove`. 
 (`agentvoice.target_drop`) stays: it holds the filler's name, the drop's act id and the end told (a word, no content),
 under a key made of the voice's fingerprint and the provider's name; no label and no person. The provider keeps its copy of a voice made
 from the erased person's clips: `agentvoice.target.drop` before the erase is the only way to remove it today (AV-2).
+A told make (`agentvoice.told_make`) can stand after an erase until an act shown its pointer meets it: it holds the
+make's act id, the teller's holder id, done or not, the provider's voice id, the bounded word (a name of at most 128
+bytes) and the moment it was told; no voice label, no person, no address. Why: the told entry, reached from the
+filler's own act, is shown no pointer (AV-5), so the end waits in a plain row, and an erased pointer leaves no act that
+meets it by its key. A make, look or drop that settles or removes a pointer deletes its told row in the same batch;
+`voice_for` is a read and only counts it. A told row for a pointer out of an act's reach is left for the act that reaches it.
 
 ## NOT done
 - The route check of `voice_for` and of the make (G35) and the word `agentvoice.not_allowed` (not declared until code ends
   in it). The receipt word `agentvoice.made` of the brief is not declared: no code gives a receipt word.
 - The outcome of the filler's send (G7): the row settles at the look, not at the outcome.
 - The subject's own removal (G95); the provider's copy after an erase (AV-2); the record of the confirmation (AV-3).
-- The told make (AV-5) and the hold it gives back (AV-4). Without AV-5 a way inside the pack is a plain row keyed by the
-  make's act id that the told end writes and the make, look and drop read beside the pointer (a line for the lead).
+- The hold of a make told not done is not given back (AV-4). A told row whose pointer was erased, or that names an act
+  no pointer was made by, is never met and stands (above); the told entry settles a pointer itself once AV-5 is given.
 
 ## Names others lean on
-The port `agentvoice.cloner` (operations `make`, `look`, `delete`, and `told`, which this pack fills), the verbs `agentvoice.voice_for` and
+The plain table `agentvoice.told_make` (form `ToldMakeRow` { act, teller, done, provider_voice_id, word, at }), written
+only by `agentvoice.target.told`. The port `agentvoice.cloner` (operations `make`, `look`, `delete`, and `told`, which this pack fills), the verbs `agentvoice.voice_for` and
 `agentvoice.target.look`, with their forms field by field: `src/forms.rs` and the names file of this pack. The unit a
 voice's price is quoted in is `agentvoice.unit.price_minor`: a payer line in that unit at the place, or the make is refused
 `gate.no_line_of_place`.
