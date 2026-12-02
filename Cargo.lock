@@ -3274,6 +3274,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-rented-machine-providers"
+version = "0.0.1"
+dependencies = [
+ "chrono",
+ "core-gate",
+ "core-grant",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-gpu-jobs",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-saved-query"
 version = "0.0.1"
 dependencies = [
@@ -3361,6 +3381,21 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-standing-questions"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-typed-judgments",
  "postcard",
  "proofs-host",
  "proptest",
