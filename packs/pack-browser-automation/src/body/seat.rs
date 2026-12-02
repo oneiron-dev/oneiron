@@ -30,7 +30,8 @@ pub const SITE_ACTIONS_READ_AT_MOST: usize = 4_096;
 
 fn seen(view: &dyn View, seat: Id, row: &SeatRow) -> SeatSeen {
     let steps = view.scan(&kinds::TABLE_STEP_STATE, &step_state_prefix(seat)).len() as u64;
-    SeatSeen { seat, state: row.state.clone(), holder: row.holder, engine: row.engine.clone(), steps }
+    // No guest is started here, so no seat is promised a fresh one (`SeatSeen::guest_fresh`).
+    SeatSeen { seat, state: row.state.clone(), holder: row.holder, engine: row.engine.clone(), steps, guest_fresh: false }
 }
 
 /// The seat's row, written from its run's opening step: its readers are the run's readers (the kind's reader

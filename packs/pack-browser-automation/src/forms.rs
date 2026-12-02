@@ -86,6 +86,11 @@ pub struct SeatSeen {
     pub engine: Name,
     /// How many steps the seat has.
     pub steps: u64,
+    /// Whether the seat's guest is PROMISED to hold no cookie and no storage of an earlier run. `false` for every
+    /// seat today: `browser.open` writes the seat's rows and starts no guest (the guest's start and end are the
+    /// driver's host's), so nothing here can promise it. A caller that needs a fresh guest reads this and does
+    /// not take a new seat for one.
+    pub guest_fresh: bool,
 }
 
 /// `browser.observe`: the page of a seat. `full` asks for every row; `cursor` reads on where `Observed::next` ended.

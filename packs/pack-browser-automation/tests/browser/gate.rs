@@ -962,7 +962,9 @@ fn the_owner_lists_a_control_as_pay_and_a_members_later_listing_of_no_class_does
 fn the_recorded_trail_carries_each_acts_operands_and_never_the_text_of_a_typed_secret() {
     use serde_json::{Value as Json, json};
     let mut vault = Vault::installed();
-    let seat = vault.open_seat(None).seat;
+    let opened = vault.open_seat(None);
+    assert!(!opened.guest_fresh, "a new seat does not say that its guest is fresh: the open starts no guest and cannot promise it");
+    let seat = opened.seat;
     for act in [Act::Click { target: "e1".into() }, Act::Type { target: "e2".into(), text: "bob@example.org".into(), clear: true }, Act::Select { target: "e2".into(), option: "one".into() }] {
         started(vault.act(None, seat, act), &verbs::ACT);
         vault.ticks(4);
