@@ -35,12 +35,18 @@
   request is made from the provider's and the model's rows: when those changed during the hold the Gate refuses the
   call (`gate.fill_changed`) and the answer is not at hand (need MR-9; pinned as today's behaviour by
   `held_fill::today_an_attempt_whose_models_row_lost_an_ability_…_at_a_filler_whose_entry_read_a_row_…`, which MR-9
-  turns round; the door of the handed answer has a filler that read no row at its first request); (3) the offer's row or its provider's is gone, so the
-  answer has no offer to be told as (when the fill was dropped with an erased offer, nothing was sent: the truer
-  word would be `model.offer_changed`; the door of the erased offer still reads `model.not_confirmed`, not changed
-  in this run); (4) the held fill has not run and the deadline has passed; (5) a RUNG OF A WALK whose offer was
+  turns round; the door of the handed answer has a filler that read no row at its first request); (3) the offer's row or its provider's is gone while the fill STANDS (held or done), so the
+  answer has no offer to be told as; (4) the held fill has not run and the deadline has passed; (5) a RUNG OF A WALK whose offer was
   marked as an outside agent while it waited: a walk takes no answer of an offer marked now, and its request may
-  have left. (5) is a rule of the mark, not a lack of knowledge: the lead's to rule.
+  have left. (5) is a rule of the mark, not a lack of knowledge: the lead's to rule. (6) THE ELEVENTH RUN: the fill
+  comes back REFUSED with a word that does not say whether it ran (`pack.route_halted`: the filler's route was shut
+  since, and the core checks the route before it looks at the fill; `gate.nested_too_deep`; any other word): no
+  failure rest, no word a walk hands on for, no second request. NO DOOR YET: no way was found, from a test, to shut
+  the filler's route between its fill's run and the attempt's run again (one tick runs both).
+- A FILL THE GATE DROPPED before its entry ran is read BEFORE any row check, by its word alone (the eleventh run):
+  `gate.envelope_changed` (the bound offer's row changed OR erased during the hold) ends `model.offer_changed` in
+  both cases, and a walk may hand on; a person's no is handed as it is. Door: `gate::the_offer_erased_or_changed_…`
+  (it asserts `model.offer_changed` and that no `model.not_confirmed` is said, beside its 0 requests).
 - NOT ASKED OF `fill_outcome`: a try of a pack's work (the core answers `gate.not_available_here` there). An attempt
   verb is always a call's act or a nested one, never a work try itself.
 - NO PUBLISHED NAME OR FORM CHANGED: `Bound`, `AttemptAsked` and every verb stand as they were.
