@@ -115,6 +115,16 @@ fn a_member_with_the_read_power_who_did_not_start_the_run_does_not_see_it_and_it
     let own: pack_model_training::forms::Prepared = proofs_host::decode(&crate::harness::done(vault.call_as(&member.key, verbs::PREPARE, &args, home()), &verbs::PREPARE).0);
     let seen: RunSeen = proofs_host::decode(&crate::harness::done(vault.call_as(&member.key, verbs::READ, &RunRef { run: own.run }, home()), &verbs::READ).0);
     assert_eq!(seen.row.started_by, member.person.0);
+    // A SECOND member at the same place, with the read power and Memory's read: the first member's run is not there
+    // for her, and the core's own read gives her neither of its two parts (the parts are written SEALED).
+    let other = vault.let_in("another member at home", Some(home()));
+    assert_eq!(refused(vault.call_as(&other.key, verbs::READ, &RunRef { run: own.run }, home())).word, words::NO_SUCH_RUN);
+    for id in &seen.row.sets {
+        let key = core_pack_api::rows::memory::record_key(core_pack_api::rows::memory::RecordId(*id));
+        let answer = vault.call_as(&other.key, core_pack_api::base::register::Name::new("memory.read_row"), &key, home());
+        let (output, _) = crate::harness::done(answer, &core_pack_api::base::register::Name::new("memory.read_row"));
+        assert_eq!(output, vec![0], "another member is given no part of a member's set");
+    }
     let both: Runs = vault.owner(verbs::LIST, &(), home());
     assert_eq!(both.runs.len(), 2, "the Owner is shown both runs");
 }

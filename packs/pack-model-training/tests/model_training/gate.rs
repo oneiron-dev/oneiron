@@ -5,7 +5,7 @@ use crate::harness::{done, home, note, notes, open, prepare, refused};
 use core_gate::core_body::part_a::setting::SET;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
-use pack_model_training::{keys, words};
+use pack_model_training::{keys, pure, words};
 
 /// `train.sources.others` with one source family switched on: the family whose root is `root`.
 fn others_on(root: &core_pack_api::rows::store::RowKey) -> Value {
@@ -28,10 +28,12 @@ fn a_set_cut_from_twenty_rows_names_twenty_sources_its_parts_share_no_item_and_n
     assert!(cut.training.rows > 0 && cut.held_out.rows > 0);
     assert_eq!(cut.exact_overlaps, 0, "the two parts share no item");
     assert_eq!(cut.left_out, vec![(words::SOURCE_OFF, 2)], "the member's rows are left out while their sources are off");
-    // From storage: each sampled line of the Owner's sits in exactly one stored part; no part holds the member's words.
-    for i in [0, 7, 13, 19] {
+    // From storage, by the parts' pins: EVERY line of the Owner's sits in exactly one stored part, the one whose hash
+    // the run pins for the side its source (here the row itself) hashes to; no part holds the member's words.
+    let side_of = |key: &core_pack_api::rows::store::RowKey| if pure::held_out(&postcard::to_allocvec(key).expect("a key encodes"), 300) { cut.held_out.hash.to_hex() } else { cut.training.hash.to_hex() };
+    for (i, key) in rows.iter().take(20).enumerate() {
         let holding = vault.large_bytes_holding(format!("the owner's own words {i}\n").as_bytes());
-        assert_eq!(holding.len(), 1, "line {i} is in one stored part: {holding:?}");
+        assert!(matches!(holding.as_slice(), [one] if one.contains(&side_of(key))), "line {i} is in the stored part of its source's side: {holding:?}");
         vault.reopen();
     }
     assert!(vault.large_bytes_holding(b"a member's words").is_empty(), "no stored part holds the member's words");
@@ -46,6 +48,22 @@ fn a_set_cut_from_twenty_rows_names_twenty_sources_its_parts_share_no_item_and_n
     assert_eq!(seen.row.others_joined, vec![pack_model_training::pure::source_id(&theirs)]);
     assert!(!vault.large_bytes_holding(b"a member's words").is_empty(), "the switched-on source's words are in a part");
     assert!(vault.large_bytes_holding(b"another source of the same kind").is_empty(), "one allowed kind allows no other source");
+    vault.reopen();
+
+    // Two rows derived from ONE real source (the core's `memory.put_record` with `written_from`): the source and both
+    // rows are one family, so all three lines sit in the one stored part its side names; the parts share no source.
+    let shared = note(&mut vault, None, "osprey-teal-3301 a shared source");
+    let first = crate::lineage::derived(&mut vault, "osprey-teal-3302 drawn from it", vec![shared.clone()]);
+    let second = crate::lineage::derived(&mut vault, "osprey-teal-3303 drawn from it too", vec![shared.clone()]);
+    let mut more = notes(&mut vault, 12, "more of the owner's words");
+    more.extend([shared.clone(), first, second]);
+    let family = prepare(&mut vault, more);
+    let side = if pure::held_out(&postcard::to_allocvec(&shared).expect("a key encodes"), 300) { family.held_out.hash.to_hex() } else { family.training.hash.to_hex() };
+    for line in ["osprey-teal-3301", "osprey-teal-3302", "osprey-teal-3303"] {
+        let holding = vault.large_bytes_holding(line.as_bytes());
+        assert!(matches!(holding.as_slice(), [one] if one.contains(&side)), "{line} is in the part of its family's side: {holding:?}");
+        vault.reopen();
+    }
 }
 
 /// The stored entries of the list of changes for `train.sources.others`: (who, the change, the Grant it was under).
