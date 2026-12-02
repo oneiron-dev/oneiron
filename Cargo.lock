@@ -2346,6 +2346,7 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-people",
+ "core-setting",
  "core-vault",
  "postcard",
  "proofs-host",
