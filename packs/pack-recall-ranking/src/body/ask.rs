@@ -17,7 +17,7 @@ use crate::linear_blend::{candidates_from_ranked_lists, linear_log_blend};
 use core_pack_api::base::Id;
 use core_pack_api::base::register::Refusal;
 use crate::claim_decay::access_factor;
-use core_pack_api::rows::memory::{BeliefState, ClaimBody, EntityBody, EntityId, Filter, Query, RecordBody, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, EntityBody, EntityId, Filter, Query, RecordBody, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::scope::{Moment, Window};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{ActContext, CoreCalls};
@@ -74,13 +74,15 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let mut why = Vec::new();
     let mut reads = Vec::new();
     let mut found: BTreeMap<RowKey, Candidate> = BTreeMap::new();
+    // The claims the status gate kept out of every read, each with its reason (`status_cut`).
+    let mut gated: BTreeMap<RowKey, CutWhy> = BTreeMap::new();
     let wants = |row: &Row| args.kinds.is_empty() || args.kinds.contains(&row.kind);
     let limit = fusion_fetch_limit(rows_wanted.saturating_add(skip.as_ref().map_or(0, |s| s.0)), keys.list_depth);
 
     // (2) The first reads: words, then the vector, each asked again doubled while the kinds asked for left too few.
     let question = args.question.trim();
     if !question.is_empty() {
-        let hits = read_until_enough(core, view, Query { words: Some(question.to_owned()), limit, ..Query::default() }, rows_wanted, &wants);
+        let hits = read_until_enough(core, view, Query { words: Some(question.to_owned()), limit, ..Query::default() }, rows_wanted, &wants, &mut gated);
         reads.push(ReadMade { read: Read::Words, hits: hits.len() as u32 });
         for (row, score) in hits {
             found.entry(row.0).or_insert(Candidate { row: row.1, words: 0.0, vector: 0.0, time: 0.0 }).words = score;
@@ -88,7 +90,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     }
     if let Some(vector) = &args.vector {
         let query = Query { vector: Some(vector.clone()), vector_space: args.vector_space, limit, ..Query::default() };
-        let hits = read_until_enough(core, view, query, rows_wanted, &wants);
+        let hits = read_until_enough(core, view, query, rows_wanted, &wants, &mut gated);
         reads.push(ReadMade { read: Read::Vector, hits: hits.len() as u32 });
         for (row, score) in hits {
             found.entry(row.0).or_insert(Candidate { row: row.1, words: 0.0, vector: 0.0, time: 0.0 }).vector = score;
@@ -100,7 +102,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     match (&args.window, plan.now_anchor) {
         (Some(window), _) if window.clock == Clock::Learned => {
             time_is_question = true;
-            let hits = read_by_learned_time(core, view, window.from_ms, window.until_ms, cx.at.0, &args.kinds, &wants, limit);
+            let hits = read_by_learned_time(core, view, window.from_ms, window.until_ms, cx.at.0, &args.kinds, &wants, limit, &mut gated);
             reads.push(ReadMade { read: Read::Time, hits: hits.len() as u32 });
             for (key, row, score) in hits {
                 found.entry(key).or_insert(Candidate { row, words: 0.0, vector: 0.0, time: 0.0 }).time = score;
@@ -135,7 +137,8 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let abstain_question = AbstainQuestion { text: (!question.is_empty()).then_some(question), has_vector: args.vector.is_some(), space: &space, anomalous_repeat_run: ANOMALOUS_REPEAT_RUN, min_gap_ratio: MIN_VECTOR_SCORE_GAP_RATIO };
     let kinds_of: HashMap<&RowKey, &str> = found.iter().map(|(key, c)| (key, c.row.kind.as_str())).collect();
     if reply_abstains(&candidates, &raw_scores, &SpaceEvidence::default(), abstain_question, &keys.floors, |key| kinds_of.get(key).copied()) {
-        return Ok(Reply { mark: Mark::Abstained, why: vec![Why::NoEvidence], effort: effort.name().into(), reads, run: Some(run_id(cx)), empty: Some(empty_of(EmptyReason::BelowThreshold)), ..Reply::default() });
+        let cut = gated.into_iter().map(|(key, why)| Cut { key, why }).collect();
+        return Ok(Reply { mark: Mark::Abstained, why: vec![Why::NoEvidence], effort: effort.name().into(), reads, cut, run: Some(run_id(cx)), empty: Some(empty_of(EmptyReason::BelowThreshold)), ..Reply::default() });
     }
     let mut withheld = 0_u32;
     found.retain(|_, c| {
@@ -188,7 +191,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let considered = order.len();
     let pass_over = skip.map_or(0, |s| s.0);
     let mut served = Vec::new();
-    let mut cut = Vec::new();
+    let mut cut: Vec<Cut> = gated.into_iter().map(|(key, why)| Cut { key, why }).collect();
     for (place, m) in order.iter().enumerate().skip(pass_over) {
         let (key, c, signals, _) = &ranked[m.row];
         if place - pass_over >= rows_wanted && rows_wanted != 0 {
@@ -222,13 +225,14 @@ fn check_ceilings(args: &AskArgs) -> Result<(), Refusal> {
 
 /// One index read, asked again with twice the limit while it came back full and the kinds asked for left fewer
 /// rows than wanted (the old word read's rule: it asks again, doubled, until enough). Rows of other kinds are
-/// passed over before they count, so they never fill the list (#10363).
-fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wanted: usize, wants: &dyn Fn(&Row) -> bool) -> Vec<((RowKey, Row), f32)> {
+/// passed over before they count, so they never fill the list (#10363); so are the claims the status gate keeps out,
+/// which go to `gated` with their reason.
+fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wanted: usize, wants: &dyn Fn(&Row) -> bool, gated: &mut BTreeMap<RowKey, CutWhy>) -> Vec<((RowKey, Row), f32)> {
     let mut rounds = 0;
     loop {
         let found = core.memory().plain_search(view, &query);
         let full = query.limit != 0 && found.len() >= query.limit;
-        let kept: Vec<((RowKey, Row), f32)> = found.into_iter().filter(|f| wants(&f.row)).map(|f| ((f.hit.row, f.row), f.hit.score)).collect();
+        let kept: Vec<((RowKey, Row), f32)> = found.into_iter().filter(|f| wants(&f.row)).filter(|f| passes_status_gate(&f.hit.row, &f.row, gated)).map(|f| ((f.hit.row, f.row), f.hit.score)).collect();
         if !full || kept.len() >= wanted || rounds >= READ_DOUBLINGS_AT_MOST {
             return kept;
         }
@@ -241,7 +245,7 @@ fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wa
 /// by time scores them: `alpha × proximity + (1 − alpha) × recency`, alpha by the age of the window's end
 /// (`proximity_weights`), ties by the distance from the window's middle, then by key; the best `limit` are kept.
 /// Every row inside the window is read: a read ordered by time, nearest first, is not a read of the core (G11).
-fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u64>, until_ms: Option<u64>, now_ms: u64, kinds: &[core_pack_api::base::register::Name], wants: &dyn Fn(&Row) -> bool, limit: usize) -> Vec<(RowKey, Row, f32)> {
+fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u64>, until_ms: Option<u64>, now_ms: u64, kinds: &[core_pack_api::base::register::Name], wants: &dyn Fn(&Row) -> bool, limit: usize, gated: &mut BTreeMap<RowKey, CutWhy>) -> Vec<(RowKey, Row, f32)> {
     let filter = Filter { kinds: kinds.to_vec(), inside: None, written: Window { from: from_ms.map(Moment), until: until_ms.map(Moment) } };
     let now = now_ms / 1000;
     let anchor = (from_ms.unwrap_or(0) / 1000, until_ms.map_or(now, |until| until / 1000));
@@ -250,7 +254,7 @@ fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u
     let mut rows: BTreeMap<RowKey, Row> = BTreeMap::new();
     let mut scores = Vec::new();
     for table in [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM] {
-        for seen in core.memory().read_rows(view, &table, &filter, 0).into_iter().filter(|seen| wants(&seen.row)) {
+        for seen in core.memory().read_rows(view, &table, &filter, 0).into_iter().filter(|seen| wants(&seen.row) && passes_status_gate(&seen.key, &seen.row, gated)) {
             let learned = seen.row.stamp.when.0 / 1000;
             scores.push(score_by_time(seen.key.clone(), RowClocks { occurred_start: learned, occurred_end: learned, learned_at: learned }, &scoring));
             rows.insert(seen.key, seen.row);
@@ -259,6 +263,30 @@ fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u
     sort_time_scores(&mut scores);
     scores.truncate(limit);
     scores.into_iter().filter_map(|scored| rows.remove(&scored.row).map(|row| (scored.row, row, scored.score))).collect()
+}
+
+/// The status gate (old `crates/oneiron/src/pipeline/filters.rs` 23 to 156 and `claim/source_trust.rs`
+/// `claim_surfaceable`): a claim the vault no longer believes (replaced or withdrawn) or has not approved is never
+/// served. It is judged as each read hands it in, before any floor, blend or limit, so it takes no row's place; its
+/// key goes to `cut` with its reason. A row that is no claim passes, and so does a claim body that does not decode
+/// (a row out of the scope fails no read, #10363).
+pub(super) fn status_cut(key: &RowKey, row: &Row) -> Option<CutWhy> {
+    if key.table != TABLE_CLAIM {
+        return None;
+    }
+    let claim = row.read::<ClaimBody>()?;
+    match (claim.belief, claim.approval) {
+        (BeliefState::Replaced, _) => Some(CutWhy::Replaced),
+        (BeliefState::Withdrawn, _) => Some(CutWhy::Withdrawn),
+        (BeliefState::Believed, ApprovalState::Approved) => None,
+        (BeliefState::Believed, _) => Some(CutWhy::NotApproved),
+    }
+}
+
+fn passes_status_gate(key: &RowKey, row: &Row, gated: &mut BTreeMap<RowKey, CutWhy>) -> bool {
+    let Some(why) = status_cut(key, row) else { return true };
+    gated.insert(key.clone(), why);
+    false
 }
 
 /// A served row: its key, version, kind, place, sources and words as the reader is given them.

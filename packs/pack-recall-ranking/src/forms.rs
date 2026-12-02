@@ -230,6 +230,12 @@ pub enum CutWhy {
     Rows,
     /// Past the reader's budget.
     ReaderBudget,
+    /// A claim another claim replaced: the vault no longer believes it (the status gate).
+    Replaced,
+    /// A claim withdrawn: the vault no longer believes it (the status gate).
+    Withdrawn,
+    /// A claim not approved: proposed for review or rejected (the status gate).
+    NotApproved,
 }
 
 /// Nothing served: why, and a hint for the reader.

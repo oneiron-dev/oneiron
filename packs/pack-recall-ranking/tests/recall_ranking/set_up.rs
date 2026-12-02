@@ -106,3 +106,32 @@ pub fn claim(vault: &mut Vault, subject: Id, predicate: &'static str, value: &st
     let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&new).expect("plain data"), ..ActInput::default() };
     decode(&done(vault.call(None, STATE_CLAIM, frame, home()), &STATE_CLAIM).0)
 }
+
+/// The claim at `old` replaced by a new one with the core's own verb: the new claim's key.
+pub fn supersede(vault: &mut Vault, subject: Id, old: &RowKey, predicate: &'static str, value: &str, origin: &str) -> RowKey {
+    use core_gate::core_body::part_a::memory::{SUPERSEDE_CLAIM, StateClaimInput, SupersedeClaimInput};
+    use core_pack_api::rows::memory::{EntityId, Stake, claim_of_key};
+    let (_, old) = claim_of_key(old).expect("a claim's key");
+    let claim = StateClaimInput {
+        kind: core_memory::shapes::KIND_CLAIM,
+        subject: EntityId(subject),
+        predicate: core_pack_api::base::register::Name::new(predicate),
+        value: value.into(),
+        holds: core_pack_api::rows::scope::Window::ALWAYS,
+        source: Source::UserStated,
+        stake: Stake::Ordinary,
+        level: level::PRIVATE,
+        written_from: Vec::new(),
+        origin: origin.as_bytes().to_vec(),
+    };
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&SupersedeClaimInput { old, claim }).expect("plain data"), ..ActInput::default() };
+    decode(&done(vault.call(None, SUPERSEDE_CLAIM, frame, home()), &SUPERSEDE_CLAIM).0)
+}
+
+/// The claim at `key` withdrawn with the core's own verb.
+pub fn withdraw(vault: &mut Vault, key: &RowKey) {
+    use core_gate::core_body::part_a::memory::{ClaimRef, WITHDRAW_CLAIM};
+    let (subject, id) = core_pack_api::rows::memory::claim_of_key(key).expect("a claim's key");
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&ClaimRef { subject, id }).expect("plain data"), ..ActInput::default() };
+    done(vault.call(None, WITHDRAW_CLAIM, frame, home()), &WITHDRAW_CLAIM);
+}

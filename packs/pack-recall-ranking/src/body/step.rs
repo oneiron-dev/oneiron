@@ -2,9 +2,9 @@
 //! how many rows it was served); it gives no power: every step reads again through the act's view, so a row the
 //! reader lost since is not served, and a forged handle reaches nothing a fresh ask would not.
 
-use super::ask::{Skip, ask};
+use super::ask::{Skip, ask, status_cut};
 use super::refused;
-use crate::forms::{AskArgs, Mark, Read, Reply, Served, Step, StepArgs, Why};
+use crate::forms::{AskArgs, Cut, Mark, Read, Reply, Served, Step, StepArgs, Why};
 use crate::words;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::View;
@@ -55,21 +55,27 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
     Ok(reply)
 }
 
-/// The rows a row was written from, as the reader is shown them: each source the view gives, read through it.
+/// The rows a row was written from, as the reader is shown them: each source the view gives, read through it. A
+/// source claim the status gate keeps out is not served: it goes to `cut` with its reason.
 fn drill(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, row: &core_pack_api::rows::store::RowKey, h: Handle) -> Result<Reply, Refusal> {
     let memory = core.memory();
     let sources = memory.sources_of(view, row).unwrap_or_default();
+    let mut cut = Vec::new();
     let rows: Vec<Served> = sources
         .shown
         .iter()
         .filter_map(|key| {
             let source = memory.read_row(view, key)?;
+            if let Some(why) = status_cut(key, &source) {
+                cut.push(Cut { key: key.clone(), why });
+                return None;
+            }
             let of = memory.sources_of(view, key).unwrap_or_default();
             Some(Served { key: key.clone(), version: source.version(), kind: source.kind.clone(), place: source.place, sources: of.shown, sources_not_shown: of.not_shown as u32, score: 0.0, parts: Vec::new(), text: String::new() })
         })
         .collect();
     let reads = vec![crate::forms::ReadMade { read: Read::Sources, hits: rows.len() as u32 }];
-    Ok(Reply { effort: String::new(), rows, reads, run: Some(super::ask::run_id(cx)), handle: Some(encode(&h)?), ..Reply::default() })
+    Ok(Reply { effort: String::new(), rows, cut, reads, run: Some(super::ask::run_id(cx)), handle: Some(encode(&h)?), ..Reply::default() })
 }
 
 fn encode(h: &Handle) -> Result<Vec<u8>, Refusal> {
