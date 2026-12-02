@@ -250,6 +250,35 @@ fn a_reader_who_may_not_read_one_turn_of_the_span_gets_neither_the_epoch_nor_a_h
     assert!(hits.iter().all(|hit| hit.key != epoch.key), "and no hit on its words: {:?}", hits.iter().map(|hit| &hit.key).collect::<Vec<_>>());
 }
 
+/// Sentence 5, the epoch by the source rule: the reader is AT HOME, where the epoch is, and one turn of the span is
+/// in a world it is not let into (as tests/fold/gate.rs does for the stub). Its window names no epoch and its search
+/// finds no hit on the summary's words. The control: the same reader at the same place, with every turn of the span
+/// at home, is shown the epoch and finds it. The epoch is written from its turns (`written_from`), so Memory judges it.
+#[test]
+fn a_reader_at_home_who_may_not_read_one_turn_of_the_span_is_shown_no_epoch_and_no_hit_on_its_words() {
+    use core_gate::core_body::part_a::memory::{SEARCH, SearchHit, SearchQuery};
+    use crate::set_up::{elsewhere, turn};
+    let query = SearchQuery { words: Some("heirloom".into()), vector: None, tables: vec![TABLE_ENTITY], limit: 0 };
+    let args = |turns: &[core_pack_api::rows::store::RowKey]| WindowArgs { run: run(), turns: turns.to_vec(), step: 5, used_tokens: 10, window_tokens: 1000 };
+    for turn_one_at in [home(), elsewhere()] {
+        let mut vault = vault_with_a_writer(Replies::Summary);
+        let reader = vault.let_in("Ada", Some(home()));
+        let turns = vec![turn(&mut vault, TEXTS[0], home()), turn(&mut vault, TEXTS[1], turn_one_at), turn(&mut vault, TEXTS[2], home()), turn(&mut vault, TEXTS[3], home()), turn(&mut vault, TEXTS[4], home())];
+        let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+        vault.ticks(6);
+        let epoch = window_of(&mut vault, &turns).epoch.expect("the Owner is shown the epoch");
+        let seen: Window = postcard::from_bytes(&proofs_host::done(vault.call_as(&reader.key, verbs::WINDOW, &args(&turns), home()), &verbs::WINDOW).0).expect("a window");
+        let hits: Vec<SearchHit> = postcard::from_bytes(&proofs_host::done(vault.call_as(&reader.key, SEARCH, &query, home()), &SEARCH).0).expect("hits");
+        let hit = hits.iter().any(|hit| hit.key == epoch.key);
+        if turn_one_at == home() {
+            assert!(seen.epoch.as_ref() == Some(&epoch) && hit, "the control: a reader of every turn is shown the epoch and finds it: {seen:?}");
+        } else {
+            assert!(seen.epoch.is_none() && seen.stubs.is_empty() && seen.raw_from == 0, "no epoch and no stub at home: {seen:?}");
+            assert!(!hit, "and no hit on its words at home: {:?}", hits.iter().map(|hit| &hit.key).collect::<Vec<_>>());
+        }
+    }
+}
+
 /// Sentence 7, without money (the writer here is a free offer: a paid one is MW-1).
 #[test]
 fn after_fold_tries_failed_summaries_no_further_call_is_made_the_raw_window_stays_with_fold_kept_raw_and_nothing_is_dropped() {
