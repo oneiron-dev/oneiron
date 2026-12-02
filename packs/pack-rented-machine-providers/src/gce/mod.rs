@@ -31,6 +31,8 @@ pub mod verbs {
     pub const BOX_OUTCOME: Name = Name::new("rented.gce.box.outcome");
     /// The Owner names a GCE project and the handle of its kept login.
     pub const ACCOUNT_CONNECT: Name = Name::new("rented.gce.account.connect");
+    /// The boxes at GCE under the vault's tag for an account: the sweep's half that needs nothing of gpu-jobs.
+    pub const BOX_LIST: Name = Name::new("rented.gce.box.list");
     /// The accounts inside the call's place.
     pub const ACCOUNT_LIST: Name = Name::new("rented.gce.account.list");
 }

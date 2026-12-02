@@ -8,7 +8,7 @@
 
 use super::classes::{self, ClassRow};
 use super::declaration::declaration;
-use super::forms::{AccountRow, AccountSeen, ConnectArgs, CreateRow};
+use super::forms::{AccountRow, AccountSeen, BoxesSeen, ConnectArgs, CreateRow};
 use super::wire::{self, Labels, Operation, Seen, Status};
 use super::{PACK, keys, kinds, ports, purposes, verbs, words};
 use crate::rent_port::{self as rent, BOX_HAS_NO_END, RentDown, RentLookUp, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold};
@@ -365,6 +365,14 @@ fn connect(cx: &ActContext, view: &dyn View, args: ConnectArgs) -> Result<Answer
     answer(&AccountSeen { account, project: args.project }, Batch::new().expect(key, expected).put(draft))
 }
 
+/// The boxes at GCE under the vault's tag for the account: a listing that is not whole says so.
+fn boxes(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, account: Id) -> Result<Answer, Refusal> {
+    let gce = Gce::of(cx, view, account, &account)?;
+    let far = read_outside(core, ports::FIND, gce.login(wire::find_tagged(&gce.row.project, &gce.labels.tag)))?;
+    let (whole, boxes) = wire::read_tagged(&far, &gce.labels.tag).unwrap_or((false, Vec::new()));
+    answer(&BoxesSeen { whole, boxes }, Batch::new())
+}
+
 fn list(cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
     let accounts: Vec<AccountSeen> = view
         .scan(&kinds::ACCOUNT, b"")
@@ -392,6 +400,7 @@ impl CompiledBody for GceBody {
             n if n == &verbs::BOX_OUTCOME => outcome(cx, view, core, read(&args, "the outcome told")?),
             n if n == &verbs::ACCOUNT_CONNECT => connect(cx, view, read(&args, "the connect's ask")?),
             n if n == &verbs::ACCOUNT_LIST => list(cx, view),
+            n if n == &verbs::BOX_LIST => boxes(cx, view, core, read(&args, "the account asked")?),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the pack {PACK} has no entry {name}"))),
         }
     }

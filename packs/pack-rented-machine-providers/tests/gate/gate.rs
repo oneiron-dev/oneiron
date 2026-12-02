@@ -323,3 +323,24 @@ fn a_failed_delete_is_told_by_its_word_and_the_next_takes_a_new_id() {
     assert_eq!(deletes_and_boxes(&vault), (2, 0), "the second delete deleted the box");
     assert!(matches!(look_up(&mut vault, "attempt 1"), RentState::Gone { billed_ms: Some(_) }), "gone, with its billed time");
 }
+
+/// The lead's ruling of 3 Dec (line 8), the pack's half of sentence 4: the boxes under the vault's tag are listed
+/// through the declared find route, a box under the tag that no key of ours names among them, another vault's box
+/// not; nothing is deleted. Reporting them to gpu-jobs needs an operation its port does not have (NAMES-GAP).
+#[test]
+fn the_boxes_under_the_vaults_tag_are_listed_and_none_is_deleted() {
+    use pack_rented_machine_providers::gce::{forms::BoxesSeen, verbs};
+    let mut vault = with_a_box_standing();
+    let tag = wire::account_tag(&home().world, &Vault::account());
+    vault.far.lock().unwrap().holds("oneiron-unknown-1", serde_json::json!({ wire::VAULT_LABEL: tag }));
+    vault.far.lock().unwrap().holds("oneiron-other-vault-1", serde_json::json!({ wire::VAULT_LABEL: "0000000000000000000000000000000000000000" }));
+    let seen: BoxesSeen = vault.owner(verbs::BOX_LIST, &Vault::account(), home());
+    let mut resources: Vec<String> = seen.boxes.iter().map(|b| b.resource.clone()).collect();
+    resources.sort();
+    let ours = wire::box_name(&a_key("attempt 1"));
+    assert!(seen.whole, "the stand-in's listing is whole");
+    assert_eq!(resources, vec![format!("{ZONE}/{ours}"), format!("{ZONE}/oneiron-unknown-1")], "ours and the unknown box under our tag; not another vault's");
+    vault.ticks(3);
+    let far = vault.far.lock().unwrap();
+    assert_eq!((far.deletes, far.instances.len()), (0, 3), "the listing deletes nothing");
+}

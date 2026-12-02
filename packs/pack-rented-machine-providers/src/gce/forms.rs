@@ -10,6 +10,8 @@ pub mod names {
     pub const CONNECT_ARGS: Name = Name::new("rented.gce.form.connect_args");
     pub const ACCOUNT_SEEN: Name = Name::new("rented.gce.form.account_seen");
     pub const ACCOUNTS: Name = Name::new("rented.gce.form.accounts");
+    pub const ACCOUNT_ASK: Name = Name::new("rented.gce.form.account_ask");
+    pub const BOXES_SEEN: Name = Name::new("rented.gce.form.boxes_seen");
     pub const OUTCOME_TOLD: Name = Name::new("rented.gce.form.outcome_told");
     pub const REQUEST_FRAME: Name = Name::new("rented.gce.form.request_frame");
     pub const FAR_ANSWER: Name = Name::new("rented.gce.form.far_answer");
@@ -41,4 +43,12 @@ pub struct AccountRow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateRow {
     pub key: Id,
+}
+
+/// `rented.gce.box.list`'s answer: the boxes under the vault's tag, and whether GCE's listing was whole (a listing
+/// that is not whole proves no box absent).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxesSeen {
+    pub whole: bool,
+    pub boxes: Vec<super::wire::TaggedBox>,
 }

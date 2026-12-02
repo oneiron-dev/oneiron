@@ -79,7 +79,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // A connect again replaces the login's handle; no verb takes the first connect back.
     let connect = VerbDecl::write(verbs::ACCOUNT_CONNECT, form::CONNECT_ARGS, form::ACCOUNT_SEEN, REVERSIBLE_WORK, Undo::Unstated, &[effects::ACCOUNT_ROWS]);
     let list = VerbDecl::read(verbs::ACCOUNT_LIST, form::NOTHING, form::ACCOUNTS);
-    vec![quote, up, down, look_up, outcome, connect, list]
+    // The sweep's half: list the boxes under the vault's tag. NAMES-GAP[gpu-jobs]: the port has no operation to
+    // report them to, so no job runs it yet (sentence 4 NOT PASSED).
+    let boxes = VerbDecl::read(verbs::BOX_LIST, form::ACCOUNT_ASK, form::BOXES_SEEN).calling(ports::COMPUTE, ports::FIND);
+    vec![quote, up, down, look_up, outcome, connect, list, boxes]
 }
 
 /// The Setting keys. CHOICE[price-rows]: the price is answered from rows of `rented.gce.classes`, not read from

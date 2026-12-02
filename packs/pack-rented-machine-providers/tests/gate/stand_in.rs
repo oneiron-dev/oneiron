@@ -187,7 +187,10 @@ pub fn routes(far: &Arc<Mutex<Gce>>) -> Vec<Route> {
             }
             if seen.path.contains("/aggregated/instances") {
                 let wanted = query(seen, "filter").and_then(|filter| filter.split('"').nth(1).map(str::to_string)).unwrap_or_default();
-                let found: Vec<&Value> = far.instances.values().filter(|instance| instance["name"] == json!(wanted)).collect();
+                // GCE's filter: by the name, or by a label (`labels.<key> = "<value>"`).
+                let filter = query(seen, "filter").unwrap_or_default();
+                let by_label = filter.strip_prefix("labels.").and_then(|rest| rest.split(' ').next()).map(str::to_string);
+                let found: Vec<&Value> = far.instances.values().filter(|instance| match &by_label { Some(label) => instance["labels"][label.as_str()] == json!(wanted), None => instance["name"] == json!(wanted) }).collect();
                 let items = if found.is_empty() { json!({ format!("zones/{ZONE}"): { "warning": { "code": "NO_RESULTS_ON_PAGE" } } }) } else { json!({ format!("zones/{ZONE}"): { "instances": found } }) };
                 return Answer::new(200, json!({ "kind": "compute#instanceAggregatedList", "items": items }).to_string());
             }
@@ -274,7 +277,7 @@ impl Vault {
     /// GCE's compute host for the three entries that use it, and connects the account at the home world.
     pub fn connect(&mut self) -> AccountSeen {
         let account = Vault::account();
-        let bindings = [verbs::UP, verbs::DOWN, verbs::LOOK_UP].map(|purpose| Binding { account, destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
+        let bindings = [verbs::UP, verbs::DOWN, verbs::LOOK_UP, verbs::BOX_LIST].map(|purpose| Binding { account, destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
         let issuer = Destination { host: ISSUER.into(), subdomains: false };
         let client: PutDone = self.owner(Name::new("secret.put"), &PutArgs { bindings: Vec::new(), placement: Placement::ClientSecret { issuer: issuer.clone() }, paid: false, value: CLIENT_SECRET.to_vec() }, core_vault::log::log_place());
         let client = RenewalClient::Confidential { id: CLIENT_ID.into(), secret: Handle(client.secret) };
