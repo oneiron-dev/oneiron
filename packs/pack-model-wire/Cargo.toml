@@ -23,3 +23,5 @@ base64 = "=0.22.1"
 [dev-dependencies]
 proofs-host = { workspace = true }
 proptest = { workspace = true }
+# The offering pack of `model.slot`, for ONE test: this crate's spelling of the port's forms is byte for byte its own.
+pack-model-routing = { path = "../pack-model-routing" }
