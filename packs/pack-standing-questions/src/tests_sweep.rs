@@ -356,3 +356,24 @@ fn only_a_failed_refresh_holds_its_question() {
     let failed = head_after_refresh(head, true, Moment(5_000), 300);
     assert_eq!((failed.last_refresh, failed.retry_at), (None, Some(Moment(305_000))));
 }
+
+/// G, the claim read of the sweep: a unit with more claims than one page (`FACTS_PAGE`) is read page after page until
+/// its prefix ends, so a bound fact that sorts after the first page still labels the answer (no cut that would
+/// close the window by silence and write a wrong label).
+#[test]
+fn a_fact_past_the_first_page_of_a_units_claims_still_labels_the_answer() {
+    use crate::body::labels::FACTS_PAGE;
+    let mut rows = standing(owner());
+    let mut keys: Vec<(RowKey, u64)> = (0..=FACTS_PAGE as u64).map(|n| (claim_key(unit(), ClaimId(id(1_000_000 + n))), n)).collect();
+    keys.sort();
+    let (last, _) = keys.pop().expect("one more than a page");
+    for (key, _) in keys {
+        rows.put(Draft::of(key, FACT, place(), &claim("deal.note", "a note", 30_000)), &());
+    }
+    rows.put(Draft::of(last.clone(), FACT, place(), &claim("deal.result", "won", 30_000)), &());
+    let stand = stand(vec![owner()]);
+    refresh(&mut rows, &stand, &own_job(70_000));
+    let closed = window(&rows);
+    assert!(closed.fact_came, "the fact past the first page labelled the answer");
+    assert_eq!(labels(&rows).len(), 1, "and no label by silence was written");
+}

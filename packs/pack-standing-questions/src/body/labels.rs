@@ -188,8 +188,8 @@ pub(super) fn sweep(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &
     Ok((labelled, closed, batch))
 }
 
-/// The most claims about one unit the sweep reads for one window. A ceiling that keeps one act bounded, set high.
-pub const FACTS_READ_AT_MOST: usize = 65_536;
+/// The claims about one unit one page of the sweep's read holds; the read goes on page after page to the prefix's end.
+pub const FACTS_PAGE: usize = 65_536;
 
 /// A claim as the label rule reads it: a fact about a row, its value as its text, when it holds (else when it was
 /// written), and `question` when it is an answer of that question (an answer never labels its own question).
@@ -213,25 +213,34 @@ fn label_by_facts(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dy
     let answered_at = core_pack_api::rows::scope::Moment(window.ends_at.0.saturating_sub(binding.horizon.saturating_mul(1_000)));
     let answer_key = claim_key(window.unit, ClaimId(window.answer));
     let filter = Filter { kinds: Vec::new(), inside: Some(cx.place), ..Filter::default() };
-    let facts = core.memory().read_rows_after(view, &TABLE_CLAIM, &filter, &window.unit.id().to_stored(), None, FACTS_READ_AT_MOST);
+    let prefix = window.unit.id().to_stored();
     let writer = writer(cx, core);
     let mut batch = Batch::new();
     let mut written = 0u32;
     let mut labelled = Vec::new();
-    for seen in facts {
-        let (Some(claim), Some((subject, fact))) = (seen.row.read::<ClaimBody>(), claim_of_key(&seen.key)) else { continue };
-        if subject != window.unit || fact.0 == window.answer || claim.belief != BeliefState::Believed {
-            continue;
+    let mut after: Option<Vec<u8>> = None;
+    loop {
+        let page = core.memory().read_rows_after(view, &TABLE_CLAIM, &filter, &prefix, after.as_deref(), FACTS_PAGE);
+        let last_page = page.len() < FACTS_PAGE;
+        after = page.last().map(|seen| seen.key.key.clone());
+        for seen in page {
+            let (Some(claim), Some((subject, fact))) = (seen.row.read::<ClaimBody>(), claim_of_key(&seen.key)) else { continue };
+            if subject != window.unit || fact.0 == window.answer || claim.belief != BeliefState::Believed {
+                continue;
+            }
+            let Some(label) = label_for_fact(window.question, binding, answered_at, &fact_of_claim(&claim, &seen.row.kind, seen.row.stamp.when, &window.question)) else { continue };
+            let key = label_key(&window.question, window.version, &window.answer, &fact.0);
+            if view.get(&key).is_some() {
+                continue;
+            }
+            let row = label_of(window, fact.0, label, binding.weight_permille);
+            batch = batch.and(core.memory().put_table_row(view, body.kind(&kinds::LABEL), &writer, in_form(key, kinds::LABEL, place, &row)?, &[answer_key.clone(), seen.key.clone()])?);
+            labelled.push(seen.key);
+            written += 1;
         }
-        let Some(label) = label_for_fact(window.question, binding, answered_at, &fact_of_claim(&claim, &seen.row.kind, seen.row.stamp.when, &window.question)) else { continue };
-        let key = label_key(&window.question, window.version, &window.answer, &fact.0);
-        if view.get(&key).is_some() {
-            continue;
+        if last_page {
+            break;
         }
-        let row = label_of(window, fact.0, label, binding.weight_permille);
-        batch = batch.and(core.memory().put_table_row(view, body.kind(&kinds::LABEL), &writer, in_form(key, kinds::LABEL, place, &row)?, &[answer_key.clone(), seen.key.clone()])?);
-        labelled.push(seen.key);
-        written += 1;
     }
     Ok((written, batch, labelled))
 }
