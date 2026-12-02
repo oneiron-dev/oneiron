@@ -29,6 +29,8 @@ pub mod names {
     pub const ACCOUNT_REF: Name = Name::new("calendar.form.account_ref");
     pub const ACCOUNT_SEEN: Name = Name::new("calendar.form.account_seen");
     pub const PULL_OUTPUT: Name = Name::new("calendar.form.pull_output");
+    pub const PUSH_ARGS: Name = Name::new("calendar.form.push_args");
+    pub const PUSH_OUTPUT: Name = Name::new("calendar.form.push_output");
     pub const INVITE_ARGS: Name = Name::new("calendar.form.invite_args");
     pub const INVITE_OUTPUT: Name = Name::new("calendar.form.invite_output");
     pub const WIRE_DISCOVER: Name = Name::new("calendar.form.wire_discover");
@@ -446,6 +448,35 @@ pub struct PullOutput {
     pub erased_here: u32,
 }
 
+/// `calendar.push` and `calendar.push.settle`: one event and the account whose calendar it is written to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushArgs {
+    pub event: Id,
+    pub account: Id,
+}
+
+/// Where one push stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PushState {
+    /// The connector was asked to write the text; what the service holds is not known yet.
+    Asked,
+    /// A look-up found the pushed text at the service: the passport is stated.
+    Settled,
+    /// A look-up found nothing under the UID: the write did not land, or the event was removed there since.
+    NotThere,
+    /// A look-up found another text under the UID: the write did not land, or it was written over since.
+    Differs,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushOutput {
+    pub event: Id,
+    pub account: Id,
+    /// The SEQUENCE of the text that was pushed.
+    pub sequence: u32,
+    pub state: PushState,
+}
+
 /// `calendar.invite.send`: one revision of one event to the recipients the frame names (`ActInput::recipients`).
 /// The form is named for the packs that will call the verb; the verb is not declared in this build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -629,6 +660,21 @@ pub struct AccountRow {
     /// of the bare address in lower case. Never the address: no erase reaches this row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_address: Option<Id>,
+}
+
+/// `calendar.push_state`: keyed by the event's stored id, then the account's. Written from the event (its readers
+/// are the event's, and the event's erase takes it). The SEQUENCE and the content hash are those of the text that
+/// was pushed, as the pack's own parser reads it: a text that comes back with both is the echo of this push.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushRow {
+    pub event: Id,
+    pub account: Id,
+    pub sequence: u32,
+    pub content_hash: [u8; 32],
+    pub state: PushState,
+    /// The moment of the act that asked the connector, and of the look-up that settled it (milliseconds).
+    pub asked_at: u64,
+    pub settled_at: Option<u64>,
 }
 
 /// `calendar.source_text`: keyed by the event's stored id, then `/text/`, then a fingerprint of the system: the calendar

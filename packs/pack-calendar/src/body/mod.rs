@@ -3,6 +3,7 @@
 
 mod event;
 mod import;
+mod push;
 pub(crate) mod window;
 mod wire;
 
@@ -104,6 +105,10 @@ impl CompiledBody for CalendarBody {
             wire::pause(&call, args(&frame.args)?)
         } else if name == &verbs::PULL {
             wire::pull(&call, input, &frame.args)
+        } else if name == &verbs::PUSH {
+            push::push(&call, args(&frame.args)?)
+        } else if name == &verbs::PUSH_SETTLE {
+            push::settle(&call, input, &frame.args)
         } else if name == &verbs::OCCURRENCES {
             window::occurrences_in(&call, args(&frame.args)?)
         } else if name == &verbs::BUSY {

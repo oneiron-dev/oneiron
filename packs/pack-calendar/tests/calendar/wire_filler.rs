@@ -5,12 +5,20 @@
 //! named hrefs, one VCALENDAR for each UID; a login the service refuses (a 401) ends `LoginRefused` and names no
 //! resource. It speaks no HTTP: what the far calendar holds is a row of its own that a test sets. A connector
 //! pack declares its own requests and its login; this stand-in has neither.
+//!
+//! A put and a look-up answer as the old CalDAV wire read them (old `crates/oneiron-server/src/calendar_host/
+//! caldav.rs`, `put_vevent` and `receipt`): a put that names no resource is sent with "only if none is there" to a
+//! name the wire makes from the UID, and ends `Changed` (a 412) when the collection holds the UID already; a put
+//! that names a resource carries the revision it was read at and ends `Changed` when the resource has another; a
+//! put that lands answers its resource and NO revision (a service that keeps a text its own way sends no ETag
+//! with the answer, RFC 4791 section 5.3.4), so what it holds is looked up. A look-up answers the resource that
+//! holds the UID, with its ETag and its text, or none.
 
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
-use pack_calendar::forms::{WireEnd, WireFetch, WireFetched, WireList, WireListed, WireListing, WireResource, names as form};
+use pack_calendar::forms::{WireEnd, WireFetch, WireFetched, WireList, WireListed, WireListing, WireLookUp, WireLookedUp, WirePut, WirePutAnswer, WireResource, names as form};
 use pack_calendar::ports;
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +26,10 @@ pub const FILLER: Name = Name::new("caldavstandin");
 pub const FAR: Name = Name::new("caldavstandin.far");
 pub const SET: Name = Name::new("caldavstandin.set");
 const LIST: Name = Name::new("caldavstandin.list");
+const PUT: Name = Name::new("caldavstandin.put");
+const LOOK_UP: Name = Name::new("caldavstandin.look_up");
+/// How many puts the far calendar took: one row, a count.
+pub const PUTS: Name = Name::new("caldavstandin.puts");
 const FETCH: Name = Name::new("caldavstandin.fetch");
 const ROWS: Name = Name::new("caldavstandin.rows");
 const UNREADABLE: Name = Name::new("caldavstandin.unreadable");
@@ -43,15 +55,18 @@ impl Far {
 pub fn filler() -> (Declaration, Filler) {
     let mut d = Declaration::new(FILLER, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(FAR, FAR, Shape::Table)];
+    d.kinds = vec![KindDecl::new(FAR, FAR, Shape::Table), KindDecl::new(PUTS, PUTS, Shape::Table)];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     d.verbs = vec![
         VerbDecl::write(SET, FORM_FAR, FORM_FAR, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
         VerbDecl::read(LIST, form::WIRE_LIST, form::WIRE_LISTING).filling(ports::WIRE, ports::LIST),
         VerbDecl::read(FETCH, form::WIRE_FETCH, form::WIRE_FETCHED).filling(ports::WIRE, ports::FETCH),
+        // A put changes what the far calendar holds and counts itself: a write, done once for each call of it.
+        VerbDecl::write(PUT, form::WIRE_PUT, form::WIRE_PUT_ANSWER, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]).filling(ports::WIRE, ports::PUT),
+        VerbDecl::read(LOOK_UP, form::WIRE_LOOK_UP, form::WIRE_LOOKED_UP).filling(ports::WIRE, ports::LOOK_UP),
     ];
     d.ports_filled = vec![ports::WIRE];
-    d.grant_asked.powers = [LIST, FETCH].into_iter().collect();
+    d.grant_asked.powers = [LIST, FETCH, PUT, LOOK_UP].into_iter().collect();
     d.words.error_words = vec![UNREADABLE];
     (d.clone(), Filler(d))
 }
@@ -60,6 +75,15 @@ pub struct Filler(Declaration);
 
 fn far_key() -> RowKey {
     RowKey::new(FAR, b"far".to_vec())
+}
+
+fn puts_key() -> RowKey {
+    RowKey::new(PUTS, b"puts".to_vec())
+}
+
+/// True when the calendar text holds an event of `uid`.
+fn holds_uid(text: &[u8], uid: &str) -> bool {
+    String::from_utf8_lossy(text).lines().any(|line| line.strip_prefix("UID:") == Some(uid))
 }
 
 impl CompiledBody for Filler {
@@ -89,6 +113,42 @@ impl CompiledBody for Filler {
                 WireListing { end: WireEnd::Done, whole_view: asked.cursor.is_none(), resources, gone: Vec::new(), cursor: Some("sync-token-0001".into()) }
             };
             return answer(postcard::to_allocvec(&listing).expect("plain data"));
+        }
+        if name == &LOOK_UP {
+            let asked: WireLookUp = postcard::from_bytes(&request).map_err(|_| unreadable())?;
+            let looked = if !far.holds(&asked.calendar) {
+                WireLookedUp { end: WireEnd::NotThere, found: None }
+            } else if far.login_refused {
+                WireLookedUp { end: WireEnd::LoginRefused, found: None }
+            } else {
+                let found = far.resources.iter().find(|(href, _, text)| href.starts_with(&asked.calendar) && holds_uid(text, &asked.uid));
+                WireLookedUp { end: WireEnd::Done, found: found.map(|(href, etag, text)| WireResource { resource: href.clone(), revision: etag.clone(), text: text.clone() }) }
+            };
+            return answer(postcard::to_allocvec(&looked).expect("plain data"));
+        }
+        if name == &PUT {
+            let asked: WirePut = postcard::from_bytes(&request).map_err(|_| unreadable())?;
+            let ended = |end: WireEnd| answer(postcard::to_allocvec(&WirePutAnswer { end, resource: None, revision: None }).expect("plain data"));
+            if !far.holds(&asked.calendar) {
+                return ended(WireEnd::NotThere);
+            }
+            if far.login_refused {
+                return ended(WireEnd::LoginRefused);
+            }
+            let puts = view.get(&puts_key()).and_then(|row| row.read::<u32>()).unwrap_or(0) + 1;
+            let mut far = far;
+            let href = match &asked.resource {
+                // "Only if none is there": the collection holds the UID already.
+                None if far.resources.iter().any(|(href, _, text)| href.starts_with(&asked.calendar) && holds_uid(text, &asked.uid)) => return ended(WireEnd::Changed),
+                None => format!("{}{}.ics", asked.calendar, core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("caldavstandin.resource"), &[asked.uid.as_bytes()]).to_hex()),
+                // "Only if unchanged": the resource has another revision than the one the text was read at.
+                Some(href) if !far.resources.iter().any(|(held, etag, _)| held == href && Some(etag) == asked.unchanged_since.as_ref()) => return ended(WireEnd::Changed),
+                Some(href) => href.clone(),
+            };
+            far.resources.retain(|(held, _, _)| held != &href);
+            far.resources.push((href.clone(), format!("\"etag-after-put-{puts}\""), asked.text));
+            let batch = Batch::new().put(Draft::of(far_key(), FAR, cx.place, &far)).put(Draft::of(puts_key(), PUTS, cx.place, &puts));
+            return Ok(Answer { output: postcard::to_allocvec(&WirePutAnswer { end: WireEnd::Done, resource: Some(href), revision: None }).expect("plain data"), batch, ..Answer::default() });
         }
         let asked: WireFetch = postcard::from_bytes(&request).map_err(|_| unreadable())?;
         let fetched = if !far.holds(&asked.calendar) {

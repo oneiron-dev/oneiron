@@ -203,7 +203,7 @@ pub fn emit_imip_ics_with_organizer_zones(
 
 /// `YYYYMMDDTHHMMSSZ`, through the CAL-01 border rather than a second
 /// datetime implementation.
-fn ics_utc_timestamp(utc: u64) -> Result<String, CalendarError> {
+pub(crate) fn ics_utc_timestamp(utc: u64) -> Result<String, CalendarError> {
     let wall = crate::tz::utc_to_wall(utc, "UTC")?;
     Ok(format!(
         "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
@@ -212,7 +212,7 @@ fn ics_utc_timestamp(utc: u64) -> Result<String, CalendarError> {
 }
 
 /// RFC 5545 TEXT escaping: backslash, semicolon, comma, and newlines.
-fn escape_ics_text(value: &str) -> String {
+pub(crate) fn escape_ics_text(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
         match ch {

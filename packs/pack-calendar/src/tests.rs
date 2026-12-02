@@ -34,11 +34,13 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
     }
 }
 
-/// What the declaration promises of the pack's doors: the pull is the one job, armed for a row, reversible work
-/// that is not one-way (so it fires with no ask) and calls only members the port offers; every member of the
-/// port answers inside the vault; no verb is a send and no key is declared that no code reads.
+/// What the declaration promises of the pack's doors: the pull and the look-up of a push are the two jobs, each
+/// armed for a row, reversible work that is not one-way and reaches no guarded effect (so it fires with no ask),
+/// and each calls only members the port offers; every member of the port answers inside the vault; the push is
+/// the one send, with the guarded effect, and the pack asks for no power that sends; no key is declared that no
+/// code reads.
 #[test]
-fn the_port_its_six_members_and_the_one_job_are_declared_as_the_gate_reads_them() {
+fn the_port_its_six_members_and_the_two_jobs_are_declared_as_the_gate_reads_them_and_the_push_is_the_one_send() {
     use core_pack_api::{Access, Reach, Undo};
     let decl = declaration();
     let port = &decl.ports_offered[0];
@@ -50,8 +52,18 @@ fn the_port_its_six_members_and_the_one_job_are_declared_as_the_gate_reads_them(
     // The pull reads the far calendar through the port: its effects say so (the reading's line 30), and the effect
     // is not guarded, so the job still fires with no ask.
     assert!(pull.effects.contains(&effects::WIRE_READ) && decl.effects.iter().any(|effect| effect.name == effects::WIRE_READ && !effect.guarded));
-    assert!(decl.jobs.len() == 1 && decl.jobs[0].name == verbs::PULL && decl.grant_asked.powers.contains(&verbs::PULL));
-    assert!(decl.verbs.iter().all(|verb| !matches!(&verb.access, Access::Write { class, .. } if class == &classes::OUTBOUND_SEND)), "nothing of this build sends");
+    let guarded = |verb: &core_pack_api::VerbDecl| verb.effects.iter().any(|effect| decl.effects.iter().any(|declared| &declared.name == effect && declared.guarded));
+    let jobs: Vec<_> = decl.jobs.iter().map(|job| job.name.clone()).collect();
+    assert_eq!(jobs, vec![verbs::PULL, verbs::PUSH_SETTLE]);
+    for job in &jobs {
+        let verb = decl.verbs.iter().find(|verb| &verb.name == job).expect("a job's verb is declared");
+        assert!(matches!(&verb.access, Access::Write { class, undo } if class == &classes::REVERSIBLE_WORK && *undo != Undo::OneWay) && !guarded(verb) && decl.grant_asked.powers.contains(job), "{job} fires with no ask");
+        assert!(verb.ports.iter().all(|call| call.port == ports::WIRE && port.operation(&call.operation).is_some()));
+    }
+    let sends: Vec<_> = decl.verbs.iter().filter(|verb| matches!(&verb.access, Access::Write { class, .. } if class == &classes::OUTBOUND_SEND)).map(|verb| verb.name.clone()).collect();
+    assert_eq!(sends, vec![verbs::PUSH], "the push is the one send of this build");
+    let push = decl.verbs.iter().find(|verb| verb.name == verbs::PUSH).expect("declared");
+    assert!(guarded(push) && !decl.grant_asked.powers.contains(&verbs::PUSH) && decl.words.role_presets.iter().all(|preset| !preset.powers.contains(&verbs::PUSH)), "a push is held by a Grant that names it");
     let keys: Vec<_> = decl.keys.iter().map(|key| key.name.clone()).collect();
     assert_eq!(keys, vec![keys::PULL_EVERY_SECS_MIN, keys::PULL_EVERY_SECS_MAX]);
 }

@@ -20,7 +20,7 @@ use core_pack_api::{Answer, PortAnswer, PortCall, armed_about};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-fn account_key(account: Id) -> RowKey {
+pub(super) fn account_key(account: Id) -> RowKey {
     RowKey::by_id(kinds::ACCOUNT, account)
 }
 
@@ -31,7 +31,7 @@ fn account_id(call: &Call, row: &AccountArgs) -> Id {
 }
 
 /// The account's row when it sits inside the call's place; one out of reach reads as none.
-fn account(call: &Call, account: Id) -> Result<(core_pack_api::rows::store::Row, AccountRow), Refusal> {
+pub(super) fn account(call: &Call, account: Id) -> Result<(core_pack_api::rows::store::Row, AccountRow), Refusal> {
     let row = call.view.get(&account_key(account)).filter(|row| row.place.is_inside(&call.cx.place));
     row.and_then(|row| row.read_in_form::<AccountRow>().ok().map(|form| (row, form))).ok_or_else(|| refuse(words::NO_SUCH_ACCOUNT, "no calendar account with that id is shown here"))
 }
@@ -43,7 +43,7 @@ fn draft(key: RowKey, place: core_pack_api::rows::scope::Place, row: &AccountRow
 /// The seconds until the account's next pull: between the two Settings as they stand for THIS account, the same for
 /// the same account and act
 /// (the old code drew them at random; a body has no random number).
-fn next_pull_secs(call: &Call, account: Id) -> u64 {
+pub(super) fn next_pull_secs(call: &Call, account: Id) -> u64 {
     // The value at the account's own row where one is set (and the row is there: not yet at its attach), else the
     // value in force for the act.
     let setting = |key: &Name, default: i64| {
@@ -145,7 +145,7 @@ pub(crate) fn pause(call: &Call, named: AccountRef) -> Result<Answer, Refusal> {
     done(&AccountSeen { account: named.account, attached: true, paused: true }, batch).map(|answer| answer.disarming(verbs::PULL, key))
 }
 
-fn asked<Q: Serialize, A: DeserializeOwned>(call: &Call, connector: &Name, member: Name, request: &Q) -> Result<Result<A, Answer>, Refusal> {
+pub(super) fn asked<Q: Serialize, A: DeserializeOwned>(call: &Call, connector: &Name, member: Name, request: &Q) -> Result<Result<A, Answer>, Refusal> {
     let to = PortCall::new(ports::WIRE, member).filled_by(connector.clone());
     match call.core.call_port(&to, &postcard::to_allocvec(request).expect("plain data"), None) {
         PortAnswer::Answered(bytes) => postcard::from_bytes(&bytes).map(Ok).map_err(|_| refuse(words::WIRE_UNREADABLE, "the connector's answer does not read as the port's form")),

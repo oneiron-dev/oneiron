@@ -70,6 +70,9 @@ pub mod kinds {
     pub const SOURCE_TEXT: Name = Name::new("calendar.source_text");
     /// One calendar at one service: the connector pack that speaks to it, its mode, its cursor.
     pub const ACCOUNT: Name = Name::new("calendar.account");
+    /// One push of one event to one account's calendar: ids, a state and moments, no word of the event. Keyed by
+    /// the event's stored id, then the account's; written from the event, so it goes with the event's erase.
+    pub const PUSH_STATE: Name = Name::new("calendar.push_state");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -94,18 +97,26 @@ pub mod verbs {
     pub const ACCOUNT_PAUSE: Name = Name::new("calendar.account.pause");
     /// One pull of one attached account through its connector. Also the job armed for each account.
     pub const PULL: Name = Name::new("calendar.pull");
+    /// The event as it stands, written to the calendar of one account that is attached both ways: a send.
+    pub const PUSH: Name = Name::new("calendar.push");
+    /// The look-up that settles a push whose outcome is not known. Also the job armed for each push.
+    pub const PUSH_SETTLE: Name = Name::new("calendar.push.settle");
     /// The send verb of an invitation: one revision of one event to the recipients its frame names. NAMED for the
     /// packs that will call it, with its forms (`forms::InviteArgs`, `InviteOutput`); NOT DECLARED in this build:
     /// the invitation is not built yet (the pack's notes say what it waits for).
     pub const INVITE_SEND: Name = Name::new("calendar.invite.send");
 }
 
-/// Its one effect: the rows of the pack. What leaves the vault leaves through mail's send verb or a connector.
+/// Its effects: the rows of the pack, a read of a far calendar, and a text handed to a connector to write there.
+/// What leaves the vault leaves through mail's send verb or a connector.
 pub mod effects {
     use core_pack_api::base::register::Name;
     pub const ROWS: Name = Name::new("calendar.rows");
     /// A read of the far calendar through the port `calendar.wire`: what a pull does beside writing rows.
     pub const WIRE_READ: Name = Name::new("calendar.wire_read");
+    /// What a push hands to the connector to write at the service: the text of an event, shown to whoever reads
+    /// that calendar there. Guarded: a push is a send.
+    pub const SENT_OUTSIDE: Name = Name::new("calendar.sent_outside");
 }
 
 /// The port a connector pack fills, one pack for each account (the account's row names it), and its six members.
@@ -185,10 +196,25 @@ pub mod words {
     pub const ACCOUNT_ELSEWHERE: Name = Name::new("calendar.account_elsewhere");
     /// The list a settle names changed since it was read: nothing moves; the caller reads the list again.
     pub const REVIEW_CHANGED: Name = Name::new("calendar.review_changed");
+    /// The account is attached read only: nothing is pushed to its calendar.
+    pub const ACCOUNT_READ_ONLY: Name = Name::new("calendar.account_read_only");
+    /// The account is paused: nothing is pushed to its calendar until its attach takes it up again.
+    pub const ACCOUNT_PAUSED: Name = Name::new("calendar.account_paused");
+    /// The outcome of the push before is not known yet: `calendar.push.settle` looks it up first. Nothing is sent
+    /// a second time on a guess.
+    pub const PUSH_PENDING: Name = Name::new("calendar.push_pending");
+    /// The service holds a text of the event that the vault has not read (or holds none where the vault read one):
+    /// the push would write over it. Pull first.
+    pub const REVISION_BEHIND: Name = Name::new("calendar.revision_behind");
+    pub const NO_SUCH_PUSH: Name = Name::new("calendar.no_such_push");
     /// The word a pull's receipt ends in when the connector refused the kept login and the account is paused.
     pub const PAUSED_LOGIN_REFUSED: Name = Name::new("calendar.paused_login_refused");
-    pub const RECEIPT_WORDS: &[Name] = &[PAUSED_LOGIN_REFUSED];
-    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, SYSTEM_TAKEN_WIDER, SYSTEM_TAKEN_NARROWER, ACCOUNT_EXISTS, WIRE_LATER, SERIES_TOO_DENSE, PERSONS_WORD, ACCOUNT_ELSEWHERE, REVIEW_CHANGED];
+    /// The word a settle's receipt ends in when the service holds the text that was pushed.
+    pub const PUSHED: Name = Name::new("calendar.pushed");
+    /// The word a settle's receipt ends in when the service holds another text of the event, or none.
+    pub const CONFLICT: Name = Name::new("calendar.conflict");
+    pub const RECEIPT_WORDS: &[Name] = &[PAUSED_LOGIN_REFUSED, PUSHED, CONFLICT];
+    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, SYSTEM_TAKEN_WIDER, SYSTEM_TAKEN_NARROWER, ACCOUNT_EXISTS, WIRE_LATER, SERIES_TOO_DENSE, PERSONS_WORD, ACCOUNT_ELSEWHERE, REVIEW_CHANGED, ACCOUNT_READ_ONLY, ACCOUNT_PAUSED, PUSH_PENDING, REVISION_BEHIND, NO_SUCH_PUSH];
 }
 
 /// The compiled body a host adds beside [`declaration`].

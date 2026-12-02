@@ -59,7 +59,7 @@ pub(crate) fn waiting_key(event: EntityId, system: &str) -> RowKey {
 }
 
 /// The revision of `system` that waits on the event, as the act's view gives it inside the call's place.
-fn waiting_row(call: &Call, event: EntityId, system: &str) -> Option<SourceTextRow> {
+pub(crate) fn waiting_row(call: &Call, event: EntityId, system: &str) -> Option<SourceTextRow> {
     call.view.get(&waiting_key(event, system)).filter(|row| row.place.is_inside(&call.cx.place)).and_then(|row| row.read_in_form().ok())
 }
 
@@ -74,13 +74,30 @@ fn ids(claims: &[&ClaimSeen]) -> Vec<ClaimId> {
     claims.iter().map(|claim| claim.id).collect()
 }
 
-/// Puts one revision's row FROM its event, through Memory's move for a source the same batch may put: the row's
-/// readers are the event's, and the event's erase takes it. `batch` is the act's batch so far, the event's own put
-/// in it where this act writes the event; the row's large bytes are bound in the same batch.
-fn put_text_row(call: &Call, key: RowKey, event: EntityId, place: Place, row: &SourceTextRow, batch: Batch) -> Result<Batch, Refusal> {
-    let draft = Draft::in_form(key.clone(), kinds::SOURCE_TEXT, place, row).map_err(|_| text_unreadable("the kept text does not write as its form"))?;
-    let beside = call.core.memory().put_table_row_in_batch(call.view, call.kind(&kinds::SOURCE_TEXT), &call.writer(), draft, &[event_key(event)], &batch)?;
-    let batch = batch.and(beside);
+/// What the waiting revision of `system` stated on the event and that still waits: the one thing a newer word of
+/// that system replaces.
+pub(crate) fn waiting_stated(call: &Call, event: &EventState, system: &str) -> Vec<ClaimId> {
+    waiting_row(call, event.id, system).map_or(Vec::new(), |row| ids(&waiting_claims(event, &row)))
+}
+
+/// True when the waiting row states a revision of the event as its system holds it (a passport that is present and
+/// inbound): it says the event whole. An absence and the passport of a push state none.
+pub(crate) fn states_revision(event: &EventState, row: &SourceTextRow) -> bool {
+    waiting_claims(event, row).iter().any(|claim| matches!(&claim.fact, Fact::Passport(value) if value.present && !value.outbound))
+}
+
+/// Puts one row of a table of the pack's FROM its event, through Memory's move for a source the same batch may
+/// put: the row's readers are the event's, and the event's erase takes it. `batch` is the act's batch so far (the
+/// event's own put in it where this act writes the event); it comes back with the row's put in it.
+pub(crate) fn put_from_event<R: serde::Serialize>(call: &Call, kind: &core_pack_api::base::register::Name, key: RowKey, event: EntityId, place: Place, row: &R, batch: Batch) -> Result<Batch, Refusal> {
+    let draft = Draft::in_form(key, kind.clone(), place, row).map_err(|_| text_unreadable("the row does not write as its form"))?;
+    let beside = call.core.memory().put_table_row_in_batch(call.view, call.kind(kind), &call.writer(), draft, &[event_key(event)], &batch)?;
+    Ok(batch.and(beside))
+}
+
+/// Puts one revision's row FROM its event ([`put_from_event`]); the row's large bytes are bound in the same batch.
+pub(crate) fn put_text_row(call: &Call, key: RowKey, event: EntityId, place: Place, row: &SourceTextRow, batch: Batch) -> Result<Batch, Refusal> {
+    let batch = put_from_event(call, &kinds::SOURCE_TEXT, key.clone(), event, place, row, batch)?;
     Ok(match row.kept {
         Some((bytes, _)) => batch.use_blob(key, bytes),
         None => batch,
@@ -242,6 +259,12 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[Came], whole_vi
         let (admitted, waiting) = existing.as_ref().map_or((None, None), |event| passports_of(call, event, system, Some(&parsed.uid)));
         // What this system's waiting revision stated on the event: the one thing an import of this system replaces.
         let waits = existing.as_ref().and_then(|event| waiting_row(call, event.id, system).map(|row| ids(&waiting_claims(event, &row))));
+        // The echo of a push of the pack's own to this system, settled or still waiting for its look-up, is the text
+        // the pack wrote there: nothing moves (the old pull request 10364).
+        if existing.is_some() && super::push::is_echo_of_a_push(call, id, system, parsed.sequence, parsed.content_hash) {
+            output.unchanged += 1;
+            continue;
+        }
         if let PassportDecision::SkipUnchanged { .. } = classify_against_admitted(existing.as_ref().map(|event| event.id), admitted.map(head_of), waiting.map(head_of), parsed.sequence, parsed.content_hash) {
             match (existing.as_ref(), waiting, waits) {
                 // The system carries the event again as its admitted revision says it: the absence that still
@@ -411,7 +434,10 @@ pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
         }
         // A waiting revision says the event whole: what it replaces is every believed fact a write decides.
         // Each imported revision states its passport as present; an absence states it as absent.
-        let revision_waits = waiting.iter().any(|claim| matches!(&claim.fact, Fact::Passport(value) if value.present && !value.outbound));
+        let revision_waits = states_revision(event, row);
+        // The passport of a push waits with the text the service holds: no word of the event moves with its
+        // approval, and that text becomes the admitted one of its system.
+        let text_waits = revision_waits || waiting.iter().any(|claim| matches!(&claim.fact, Fact::Passport(value) if value.present && value.outbound));
         // A cancel said in the text replaces the status that stands. An absence replaces none: where a cancel of
         // another basis was written since the import, the waiting absence is closed and that cancel stays.
         let cancel_waits = waiting.iter().any(|claim| matches!(&claim.fact, Fact::Status(value) if value.basis == CalendarStatusBasis::ImportedCancel));
@@ -438,7 +464,7 @@ pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
         let stands: Vec<ClaimId> = own_claims.iter().copied().filter(|claim| !closed.contains(claim)).chain(ids(&waiting)).collect();
         // The row is put again by this act, so its large bytes are staged again by this act: the waiting text's when
         // it becomes the admitted one, else the admitted text's own.
-        let admitted = if revision_waits {
+        let admitted = if text_waits {
             SourceTextRow { kept: staged_again(call, &waiting_key(event.id, &args.system), row.kept)?, ..row.clone() }
         } else {
             match own {

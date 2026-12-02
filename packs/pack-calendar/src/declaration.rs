@@ -3,7 +3,7 @@
 use crate::forms::names as form;
 use crate::{PACK, effects, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Sync, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY};
@@ -28,11 +28,13 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
     // The rows of the pack, and the read of a far calendar through the port (the pull's): neither is guarded.
-    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::WIRE_READ, guarded: false }];
+    // A text handed to a connector to write at the service is a send: guarded.
+    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::WIRE_READ, guarded: false }, EffectDecl { name: effects::SENT_OUTSIDE, guarded: true }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     // One pull for each attached account, armed by the attach and armed again by each pull (need G81).
-    d.jobs = vec![JobDecl::new(verbs::PULL, When::PerArming).at_its_subject().under_power(verbs::PULL)];
+    // One look-up for each push whose outcome is not known, armed by the push for its own row.
+    d.jobs = vec![JobDecl::new(verbs::PULL, When::PerArming).at_its_subject().under_power(verbs::PULL), JobDecl::new(verbs::PUSH_SETTLE, When::PerArming).at_its_subject().under_power(verbs::PUSH_SETTLE)];
     d.ports_offered = vec![wire_port()];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
@@ -40,8 +42,8 @@ pub fn declaration() -> Declaration {
         error_words: words::ERROR_WORDS.to_vec(),
         role_presets: role_presets(),
     };
-    // The work no person starts: the pull of an attached account. Nothing that sends.
-    d.grant_asked = GrantAsked { powers: [verbs::PULL, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    // The work no person starts: the pull of an attached account, the look-up of a push. Nothing that sends.
+    d.grant_asked = GrantAsked { powers: [verbs::PULL, verbs::PUSH_SETTLE, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -54,11 +56,11 @@ pub fn declaration() -> Declaration {
 fn declared_kinds() -> Vec<KindDecl> {
     let mut event = KindDecl::new(kinds::EVENT, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     event.indexed.words = true;
-    event.erased_with = kinds::CLAIMS.iter().cloned().chain([kinds::SOURCE_TEXT, KIND_LINEAGE, KIND_ARCHIVE_MARK]).collect();
+    event.erased_with = kinds::CLAIMS.iter().cloned().chain([kinds::SOURCE_TEXT, kinds::PUSH_STATE, KIND_LINEAGE, KIND_ARCHIVE_MARK]).collect();
     let claim = |name: &Name| KindDecl::new(name.clone(), TABLE_CLAIM, Shape::Claim);
     let table = |name: Name| KindDecl::new(name.clone(), name, Shape::Table);
-    let kept_text = table(kinds::SOURCE_TEXT).read_by(ReaderRule::ReadersOfSources);
-    std::iter::once(event).chain(kinds::CLAIMS.iter().map(claim)).chain([kept_text, table(kinds::ACCOUNT)]).collect()
+    let from_its_event = |name: Name| table(name).read_by(ReaderRule::ReadersOfSources);
+    std::iter::once(event).chain(kinds::CLAIMS.iter().map(claim)).chain([from_its_event(kinds::SOURCE_TEXT), from_its_event(kinds::PUSH_STATE), table(kinds::ACCOUNT)]).collect()
 }
 
 /// The port a connector pack fills. Every member answers inside the vault, while the caller's body runs; the
@@ -99,6 +101,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::ACCOUNT_PAUSE, form::ACCOUNT_REF, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_ATTACH }),
         // The pull writes rows and reads the far calendar through the port's `list` and `fetch`.
         VerbDecl::write(verbs::PULL, form::ACCOUNT_REF, form::PULL_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::ROWS, effects::WIRE_READ]).calling(ports::WIRE, ports::LIST).calling(ports::WIRE, ports::FETCH),
+        // A push is a send: the event's text is written to a calendar that people outside read. It asks the wire
+        // what the service holds, then hands the text over with the condition "unchanged since it was read". A
+        // push of the revision before writes the event back.
+        VerbDecl::write(verbs::PUSH, form::PUSH_ARGS, form::PUSH_OUTPUT, OUTBOUND_SEND, Undo::ByVerb { verb: verbs::PUSH }, &[effects::ROWS, effects::SENT_OUTSIDE]).calling(ports::WIRE, ports::LOOK_UP).calling(ports::WIRE, ports::PUT),
+        // The look-up of a push: it reads the far calendar and writes rows. Nothing leaves with it.
+        VerbDecl::write(verbs::PUSH_SETTLE, form::PUSH_ARGS, form::PUSH_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::ROWS, effects::WIRE_READ]).calling(ports::WIRE, ports::LOOK_UP),
     ]
 }
 
@@ -119,6 +127,7 @@ fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
     use verbs::*;
     let member = vec![READ, PASSPORT_READ, OCCURRENCES, BUSY, TITLES, EVENT_PUT, EVENT_CANCEL, IMPORT];
-    let admin: Vec<Name> = member.iter().cloned().chain([REVIEW_LIST, REVIEW_SETTLE, ACCOUNT_ATTACH, ACCOUNT_DETACH, ACCOUNT_PAUSE, PULL]).collect();
+    // `calendar.push` is in no preset: a send is held by a Grant that names it.
+    let admin: Vec<Name> = member.iter().cloned().chain([REVIEW_LIST, REVIEW_SETTLE, ACCOUNT_ATTACH, ACCOUNT_DETACH, ACCOUNT_PAUSE, PULL, PUSH_SETTLE]).collect();
     vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }]
 }

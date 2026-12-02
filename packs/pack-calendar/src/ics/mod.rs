@@ -49,3 +49,5 @@ pub use self::parse::{
     InviteIcsIdentity, ics_calendar_property_values, ics_calendar_timezone, invite_identity, plain_zone_name,
     push_collection_zone_line,
 };
+// The escaping and the UTC stamp of a rendered text, for the push's own renderer (`body/push.rs`).
+pub(crate) use emit::{escape_ics_text, ics_utc_timestamp};
