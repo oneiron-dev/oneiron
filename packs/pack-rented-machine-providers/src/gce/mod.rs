@@ -101,6 +101,8 @@ pub mod words {
     pub const NO_SUCH_CLASS: Name = Name::new("rented.gce.no_such_class");
     /// `rented.gce.boot_image` is not set: no box is asked for.
     pub const NO_BOOT_IMAGE: Name = Name::new("rented.gce.no_boot_image");
+    /// The start carries no terms of a quote, or terms of another class or zone than it asks: no box is asked for.
+    pub const TERMS_NOT_HANDED: Name = Name::new("rented.gce.terms_not_handed");
     /// GCE answered the create with its quota refusal (403 `quotaExceeded`, or the operation's `QUOTA_EXCEEDED`).
     pub const QUOTA: Name = Name::new("rented.gce.quota");
     /// GCE refused the request for another reason; the box was not made.
@@ -109,7 +111,7 @@ pub mod words {
     pub const LOGIN_REFUSED: Name = Name::new("rented.gce.login_refused");
     /// A box of the key's name stands at GCE without this account's tag and the key's label: not ours.
     pub const UNKNOWN_BOX: Name = Name::new("rented.gce.unknown_box");
-    pub const ERROR_WORDS: [Name; 6] = [UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ACCOUNT, BAD_PROJECT, NO_SUCH_CLASS, NO_BOOT_IMAGE];
+    pub const ERROR_WORDS: [Name; 7] = [UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ACCOUNT, BAD_PROJECT, NO_SUCH_CLASS, NO_BOOT_IMAGE, TERMS_NOT_HANDED];
     /// Words an answer carries in `RentState::Refused`, not a refusal of the act.
     pub const STATE_WORDS: [Name; 4] = [QUOTA, PROVIDER_REFUSED, LOGIN_REFUSED, UNKNOWN_BOX];
 }

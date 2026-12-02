@@ -95,7 +95,7 @@ proptest! {
 
 #[test]
 fn a_quote_picks_the_row_asked_for_or_the_cheapest_that_meets_the_request() {
-    let row = |class: &str, rate: u64, devices: u32| ClassRow { class: class.into(), region: "us-central1".into(), rate, zone: "us-central1-a".into(), spot: true, ends: true, startup_ms: 0, teardown_ms: 0, rounding_ms: 0, threads: 8, memory_mib: 1024, device_kind: "gpu.l4".into(), devices, reason: "list".into() };
+    let row = |class: &str, rate: u64, devices: u32| ClassRow { class: class.into(), region: "us-central1".into(), rate, zone: "us-central1-a".into(), spot: true, ends: true, startup_ms: 0, teardown_ms: 0, rounding_ms: 0, disk_rate: 0, threads: 8, memory_mib: 1024, device_kind: "gpu.l4".into(), devices, reason: "list".into() };
     let rows = vec![row("g2-standard-8", 5, 1), row("g2-standard-24", 9, 2), row("n1-cheap", 1, 0)];
     let two_gpus = Request { devices: vec![crate::rent_port::DeviceClaim { kind: core_pack_api::base::register::Name::new("gpu.l4"), count: 2, memory_mib: 0, features: vec![], sharing: crate::rent_port::Sharing::Exclusive }], ..Request::default() };
     assert_eq!(class_rows::pick(&rows, "", "", &Request::default()).map(|r| r.class.as_str()), Some("n1-cheap"));
@@ -147,6 +147,26 @@ fn an_end_gce_cannot_take_is_not_asked() {
     assert!(!wire::end_is_enforceable(Moment(1_000_500), Moment(1_030_900)), "rounded down below 30 s");
     assert!(wire::end_is_enforceable(now, Moment(1_000_000 + 120 * 24 * 3_600_000)));
     assert!(!wire::end_is_enforceable(now, Moment(1_000_000 + 120 * 24 * 3_600_000 + 1000)), "over 120 days");
+}
+
+/// NAMES[gpu-jobs]: the terms in `RentUp` and the kept disk's rate in `RentTerms` stand at the END of their forms
+/// and are left out of the bytes when absent: the bytes without them are the earlier issue's, and read so.
+#[test]
+fn the_handed_terms_are_left_out_of_the_bytes_when_absent() {
+    use crate::rent_port::{RentTerms, RentUp};
+    use core_pack_api::base::fingerprint::Purpose;
+    let id = Id::of(Purpose::new("rented.gce.test"), &[b"k"]);
+    let terms = RentTerms { class: "g2-standard-8".into(), region: "us-central1-a".into(), rate: 3, startup_ms: 1, teardown_ms: 2, rounding_ms: 3, provider_ends_box: true, quoted_at: Moment(9), kept_disk_rate: None };
+    let up = RentUp { key: id, account: id, class: "g2-standard-8".into(), region: "us-central1-a".into(), ends_at: Moment(10), link: b"l".to_vec(), terms: None };
+    let earlier = postcard::to_allocvec(&(id, id, "g2-standard-8", "us-central1-a", Moment(10), b"l".to_vec())).expect("bytes");
+    assert_eq!(postcard::to_allocvec(&up).expect("bytes"), earlier, "no terms: the earlier issue's bytes");
+    assert_eq!(RentUp::read(&earlier), Some(up.clone()));
+    for kept_disk_rate in [None, Some(7)] {
+        let with = RentUp { terms: Some(RentTerms { kept_disk_rate, ..terms.clone() }), ..up.clone() };
+        assert_eq!(RentUp::read(&postcard::to_allocvec(&with).expect("bytes")), Some(with.clone()));
+        let terms = with.terms.expect("terms");
+        assert_eq!(RentTerms::read(&postcard::to_allocvec(&terms).expect("bytes")), Some(terms));
+    }
 }
 
 /// The lead's ruling 4: Up sends the pairing link off the vault and Down deletes a disk; neither is undone.

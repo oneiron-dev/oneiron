@@ -144,20 +144,25 @@ fn quote(cx: &ActContext, view: &dyn View, ask: RentQuoteAsk) -> Result<Answer, 
     account(cx, view, ask.account)?;
     let rows = class_rows(cx);
     let row = classes::pick(&rows, &ask.class, &ask.region, &ask.request).ok_or_else(|| Refusal::new(words::NO_SUCH_CLASS, format!("no row of {} offers that class at that region", keys::CLASSES)))?;
-    let terms = RentTerms { class: row.class.clone(), region: row.zone.clone(), rate: row.rate, startup_ms: row.startup_ms, teardown_ms: row.teardown_ms, rounding_ms: row.rounding_ms, provider_ends_box: row.ends, quoted_at: cx.at };
+    let kept_disk_rate = Some(row.disk_rate).filter(|rate| *rate > 0);
+    let terms = RentTerms { class: row.class.clone(), region: row.zone.clone(), rate: row.rate, startup_ms: row.startup_ms, teardown_ms: row.teardown_ms, rounding_ms: row.rounding_ms, provider_ends_box: row.ends, quoted_at: cx.at, kept_disk_rate };
     answer(&terms, Batch::new())
 }
 
 fn up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentUp) -> Result<Answer, Refusal> {
     let gce = Gce::of(cx, view, ask.account, &ask.key)?;
     let name = wire::box_name(&ask.key);
-    // The class and the zone the quote bound (the terms' region is a zone). NAMES-GAP[gpu-jobs]: spot, the end and
-    // the rate are read from the row of exactly that class and zone until `RentUp` carries the quoted terms.
+    // NAMES[gpu-jobs]: Up rents by the terms the quote answered, handed in `RentUp.terms`: their class and zone, their
+    // rate, their end. Without them, or with terms of another class or zone, no box is asked for.
+    let terms = ask.terms.as_ref().filter(|terms| terms.class == ask.class && terms.region == ask.region);
+    let terms = terms.ok_or_else(|| Refusal::new(words::TERMS_NOT_HANDED, "the start carries no terms of a quote for its class and zone"))?;
+    // The provisioning model is the Owner's row of exactly that class and zone, and only while it still offers the
+    // quoted rate: a row changed since the quote rents nothing.
     let rows = class_rows(cx);
-    let class = rows.iter().find(|row| row.class == ask.class && row.zone == ask.region);
-    let class = class.ok_or_else(|| Refusal::new(words::NO_SUCH_CLASS, format!("no row of {} offers {} at the zone {}", keys::CLASSES, ask.class, ask.region)))?;
-    // CHOICE[GQ-4]: every create names an end GCE enforces; a class that cannot end a box creates nothing.
-    let ends_at = wire::termination_time(ask.ends_at).filter(|_| class.ends && wire::end_is_enforceable(cx.at, ask.ends_at));
+    let class = rows.iter().find(|row| row.class == terms.class && row.zone == terms.region && row.rate == terms.rate);
+    let class = class.ok_or_else(|| Refusal::new(words::NO_SUCH_CLASS, format!("no row of {} offers {} at the zone {} at the quoted rate", keys::CLASSES, terms.class, terms.region)))?;
+    // CHOICE[GQ-4]: every create names an end GCE enforces; terms that cannot end a box create nothing.
+    let ends_at = wire::termination_time(ask.ends_at).filter(|_| terms.provider_ends_box && wire::end_is_enforceable(cx.at, ask.ends_at));
     let Some(ends_at) = ends_at else { return answer(&RentState::Refused { word: BOX_HAS_NO_END }, Batch::new()) };
     let image = match cx.settings.get(&keys::BOOT_IMAGE) {
         Some(Value::Text(image)) if !image.trim().is_empty() => image.clone(),
@@ -166,7 +171,8 @@ fn up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentUp) -> Re
     let link = String::from_utf8(ask.link.clone()).map_err(|_| unreadable("the pairing link"))?;
     // Find before create, by the name AND our labels: a box of the key may stand from an earlier act.
     let state = match seen_at_gce(core, &gce, &name, Some(&class.zone))? {
-        Seen::Box { zone, class, running } => state_of_box(cx, &name, &zone, &class, running),
+        Seen::Box { zone, running: true, .. } => RentState::Up { resource: format!("{zone}/{name}"), rate: terms.rate, machine: None },
+        Seen::Box { .. } => RentState::TakenAway,
         Seen::NotOurs => UNKNOWN_BOX,
         Seen::CannotTell => RentState::CannotTell,
         // No box: our create may be out, done or refused; only no operation of the key's id lets a create leave.
@@ -297,7 +303,7 @@ impl CompiledBody for GceBody {
         let args = read_input(verb, &cx.place, input)?.args;
         match name {
             n if n == &verbs::QUOTE => quote(cx, view, read(&args, "the quote's ask")?),
-            n if n == &verbs::UP => up(cx, view, core, read(&args, "the start's ask")?),
+            n if n == &verbs::UP => up(cx, view, core, RentUp::read(&args).ok_or_else(|| unreadable("the start's ask"))?),
             n if n == &verbs::DOWN => down(cx, view, core, read(&args, "the end's ask")?),
             n if n == &verbs::LOOK_UP => look_up(cx, view, core, read(&args, "the look-up's ask")?),
             n if n == &verbs::BOX_OUTCOME => outcome(read(&args, "the outcome told")?),

@@ -76,6 +76,26 @@ pub struct RentTerms {
     pub rounding_ms: u64,
     pub provider_ends_box: bool,
     pub quoted_at: Moment,
+    /// NAMES[gpu-jobs] (the lead's ruling of 3 Dec, at the END, left out of the bytes when absent): the rate per
+    /// second of the disk a stop keeps (CHOICE[GQ-4]): it bills at the provider until the vault lets it go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_disk_rate: Option<u64>,
+}
+
+/// Reads a form whose LAST field is an `Option` left out of the bytes when absent (postcard is positional): the head
+/// is read as its tuple, then the rest, if any, as the `Option`.
+fn with_tail<H: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<(H, Option<T>)> {
+    let (head, rest) = postcard::take_from_bytes::<H>(bytes).ok()?;
+    let tail = if rest.is_empty() { None } else { postcard::from_bytes::<Option<T>>(rest).ok()? };
+    Some((head, tail))
+}
+
+impl RentTerms {
+    /// The bytes of the form, with or without `kept_disk_rate`.
+    pub fn read(bytes: &[u8]) -> Option<RentTerms> {
+        let ((class, region, rate, startup_ms, teardown_ms, rounding_ms, provider_ends_box, quoted_at), kept_disk_rate) = with_tail::<(String, String, u64, u64, u64, u64, bool, Moment), u64>(bytes)?;
+        Some(RentTerms { class, region, rate, startup_ms, teardown_ms, rounding_ms, provider_ends_box, quoted_at, kept_disk_rate })
+    }
 }
 
 /// `gpu.rent.up`'s request: one key makes at most one box.
@@ -87,6 +107,25 @@ pub struct RentUp {
     pub region: String,
     pub ends_at: Moment,
     pub link: Vec<u8>,
+    /// NAMES[gpu-jobs] (the lead's ruling of 3 Dec, at the END, left out of the bytes when absent): the terms the
+    /// quote answered. Up rents by them; without them it refuses `rented.gce.terms_not_handed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terms: Option<RentTerms>,
+}
+
+impl RentUp {
+    /// The bytes of the form, with or without `terms` (and the terms with or without their own last field).
+    pub fn read(bytes: &[u8]) -> Option<RentUp> {
+        let (head, rest) = postcard::take_from_bytes::<(Id, Id, String, String, Moment, Vec<u8>)>(bytes).ok()?;
+        let (key, account, class, region, ends_at, link) = head;
+        let terms = match rest {
+            [] => None,
+            [0] => None,
+            [1, terms @ ..] => Some(RentTerms::read(terms)?),
+            _ => return None,
+        };
+        Some(RentUp { key, account, class, region, ends_at, link, terms })
+    }
 }
 
 /// `gpu.rent.down`'s request.

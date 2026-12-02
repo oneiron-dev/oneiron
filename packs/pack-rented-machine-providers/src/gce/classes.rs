@@ -25,6 +25,8 @@ pub struct ClassRow {
     pub startup_ms: u64,
     pub teardown_ms: u64,
     pub rounding_ms: u64,
+    /// Per second, the disk a stop keeps (CHOICE[GQ-4]); 0 when the row names none.
+    pub disk_rate: u64,
     /// What the machine type holds, read against an order's request.
     pub threads: u32,
     pub memory_mib: u64,
@@ -65,6 +67,7 @@ fn row(class: &str, region: &str, fields: &BTreeMap<String, Value>) -> Option<Cl
         startup_ms: int("startup_ms")?,
         teardown_ms: int("teardown_ms")?,
         rounding_ms: int("rounding_ms")?,
+        disk_rate: int("disk_rate")?,
         threads: u32::try_from(int("threads")?).ok()?,
         memory_mib: int("memory_mib")?,
         device_kind: text("device_kind")?,

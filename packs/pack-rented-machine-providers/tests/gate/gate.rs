@@ -11,8 +11,13 @@ use proofs_host::refused;
 
 const HOUR_MS: u64 = 3_600_000;
 
+/// The terms the quote answers for the one class the stand-in vault offers.
+fn quoted(vault: &Vault) -> RentTerms {
+    RentTerms { class: "g2-standard-8".into(), region: ZONE.into(), rate: 3, startup_ms: 60_000, teardown_ms: 30_000, rounding_ms: 60_000, provider_ends_box: true, quoted_at: Moment(vault.now()), kept_disk_rate: None }
+}
+
 fn up_ask(vault: &Vault, key: &str) -> RentUp {
-    RentUp { key: a_key(key), account: Vault::account(), class: "g2-standard-8".into(), region: ZONE.into(), ends_at: Moment(vault.now() + HOUR_MS), link: b"pair:stand-in-link-0001".to_vec() }
+    RentUp { key: a_key(key), account: Vault::account(), class: "g2-standard-8".into(), region: ZONE.into(), ends_at: Moment(vault.now() + HOUR_MS), link: b"pair:stand-in-link-0001".to_vec(), terms: Some(quoted(vault)) }
 }
 
 fn up(vault: &mut Vault, key: &str) -> RentState {
@@ -153,10 +158,27 @@ fn a_box_the_provider_takes_away_is_told_by_look_up() {
     assert_eq!(vault.far.lock().unwrap().deletes, 0, "the look-up deletes nothing");
 }
 
+/// The lead's ruling 5: Up rents by the terms it is handed, never by a fresh read of the key. Without them, or with a
+/// row changed since the quote, no request leaves.
+#[test]
+fn a_start_without_its_quoted_terms_asks_for_no_box() {
+    let mut vault = offered(true);
+    let mut ask = up_ask(&vault, "attempt 1");
+    ask.terms = None;
+    assert_eq!(refused(vault.owner_answer(CALL_UP, &ask, home())).word, words::TERMS_NOT_HANDED);
+    let mut ask = up_ask(&vault, "attempt 1");
+    ask.terms.as_mut().expect("terms").rate = 2;
+    assert_eq!(refused(vault.owner_answer(CALL_UP, &ask, home())).word, words::NO_SUCH_CLASS, "the row no longer offers the quoted rate");
+    vault.ticks(3);
+    assert!(vault.compute_requests().is_empty(), "no request left for the provider");
+}
+
 #[test]
 fn a_provider_that_cannot_enforce_an_end_creates_nothing() {
     let mut vault = offered(false);
-    assert_eq!(up(&mut vault, "attempt 1"), RentState::Refused { word: BOX_HAS_NO_END });
+    let mut ask = up_ask(&vault, "attempt 1");
+    ask.terms.as_mut().expect("terms").provider_ends_box = false;
+    assert_eq!(vault.owner::<_, RentState>(CALL_UP, &ask, home()), RentState::Refused { word: BOX_HAS_NO_END });
     vault.ticks(3);
     assert!(vault.far.lock().unwrap().inserts.is_empty(), "no create left");
 }
