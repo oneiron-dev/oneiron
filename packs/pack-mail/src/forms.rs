@@ -352,6 +352,7 @@ pub struct CalendarPart {
     pub text: Vec<u8>,
     /// The rows the caller made the text from (rows its act is shown); empty for text that came from no row of
     /// the vault. The erase of one of them takes the draft's parts, and a send approved with them does not leave.
+    /// It is the caller's word: nothing checks it against the bytes (NOTES.md, "The sources of a part").
     pub written_from: Vec<RowKey>,
 }
 
