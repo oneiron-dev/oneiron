@@ -90,10 +90,13 @@ pub mod member_words {
     /// A state that is not one of `busy`, `focus`, `driving`, `asleep`.
     pub const UNKNOWN_STATE: Name = Name::new("delivery.window_member.unknown_state");
     /// Any other fault: not a Map, a field of another form, one of `from` and `to` alone, neither a span nor a
-    /// state, a zone's name with no `offset`.
+    /// state.
     pub const UNREADABLE: Name = Name::new("delivery.window_member.unreadable");
+    /// The span reads and its zone resolves to no minute (a zone's name with no `offset`): the member HOLDS an
+    /// interrupt, with no known end, and is named.
+    pub const ZONE_NOT_RESOLVED: Name = Name::new("delivery.window_member.zone_not_resolved");
 
-    pub const ALL: &[Name] = &[MINUTE_OUT_OF_RANGE, EMPTY_SPAN, UNKNOWN_STATE, UNREADABLE];
+    pub const ALL: &[Name] = &[MINUTE_OUT_OF_RANGE, EMPTY_SPAN, UNKNOWN_STATE, UNREADABLE, ZONE_NOT_RESOLVED];
 }
 
 /// The words a refusal of this pack can end in.

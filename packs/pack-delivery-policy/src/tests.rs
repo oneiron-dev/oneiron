@@ -6,7 +6,8 @@ use crate::forms::{Unread, WaitBand, pace_fields as pf, window_fields as wf};
 use crate::ladder::{Decision, Send, Span, Window, Zone, local_minute, members_of, more_restrictive, resolve};
 use crate::pace::{PacedSend, rows_of};
 use crate::repeat::{Earlier, RepeatKey, is_repeat};
-use crate::{declaration, keys, member_words};
+use crate::{declaration, keys, member_words, sends};
+use core_pack_api::{OutcomeKind, run_before};
 use core_pack_api::decls::setting::{SetBy, Value};
 use proptest::prelude::*;
 
@@ -45,6 +46,27 @@ fn the_declaration_has_five_normal_keys_one_read_verb_and_one_hook() {
     assert!(d.effects.is_empty(), "gate sentence 8: the pack declares no effect, so it reaches none of the four losses");
     let cooldown = d.keys.iter().find(|k| k.name == keys::REPEAT_COOLDOWN).unwrap();
     assert_eq!(cooldown.default, Value::Int(86_400), "CHOICE[deliv-5]: 24 hours");
+}
+
+/// The pack asks the power to run before each send verb it judges and nothing else: no verb's own power, no read.
+#[test]
+fn the_pack_asks_only_to_run_before_the_two_send_verbs_and_its_hook_never_rewrites() {
+    let d = declaration();
+    let expected: std::collections::BTreeSet<_> = [run_before(&sends::CHANNELS_SEND), run_before(&sends::MAIL_SEND)].into_iter().collect();
+    assert_eq!(d.grant_asked.powers.iter().cloned().collect::<std::collections::BTreeSet<_>>(), expected);
+    assert_eq!(d.hooks[0].outcomes, vec![OutcomeKind::Continue, OutcomeKind::Skip, OutcomeKind::AddNote]);
+}
+
+/// The strictest value of `delivery.window` (in force for a row that cannot be read and for a conflict) holds an
+/// interrupt at every minute of the day: never "no window".
+#[test]
+fn the_strictest_window_holds_an_interrupt_at_every_minute() {
+    let d = declaration();
+    let window = d.keys.iter().find(|k| k.name == keys::WINDOW).unwrap();
+    let windows = windows_of(Some(&window.strictest));
+    for minute in 0..1440 {
+        assert!(matches!(resolve(&interrupt_at(at_minute(minute) + 7), &windows).effective, Decision::Held { until_s: Some(_), .. }), "minute {minute}");
+    }
 }
 
 #[test]
@@ -140,19 +162,39 @@ fn a_named_zone_is_read_at_its_carried_offset_with_the_nominal_end() {
     let w = map_of(&[(wf::FROM, int(22 * 60)), (wf::TO, int(6 * 60)), (wf::ZONE, text("Asia/Tokyo")), (wf::OFFSET, int(540))]);
     let windows = windows_of(Some(&Value::List(vec![w])));
     let now = at_minute(13 * 60 + 30) + 30;
-    match resolve(&interrupt_at(now), &windows).effective {
-        Decision::Held { until_s: Some(end), .. } => assert_eq!(end, now + 7 * 3_600 + 30 * 60, "the nominal end"),
+    let end = |windows: &[Window]| match resolve(&interrupt_at(now), windows).effective {
+        Decision::Held { until_s: Some(end), .. } => end,
         other => panic!("held to a known end expected: {other:?}"),
-    }
+    };
+    assert_eq!(end(&windows), now - 30 + 7 * 3_600 + 30 * 60, "the nominal end, at the minute's edge");
+    // One end for one window whatever the zone's form: the same window at the fixed offset ends at the same edge.
+    let fixed = map_of(&[(wf::FROM, int(22 * 60)), (wf::TO, int(6 * 60)), (wf::ZONE, text("+09:00"))]);
+    assert_eq!(end(&windows_of(Some(&Value::List(vec![fixed])))), end(&windows));
     assert_eq!(resolve(&interrupt_at(at_minute(3 * 60)), &windows).effective, Decision::Now, "12:00 there");
 }
 
+/// Old `outbound/window_door.rs`: with no usable local minute an interrupt is held, fail closed. A span whose zone
+/// is a name with no `offset` holds with no known end, and the answer still names the member.
 #[test]
-fn a_named_zone_with_no_offset_does_not_read_and_holds_nothing() {
-    let w = map_of(&[(wf::FROM, int(0)), (wf::TO, int(60)), (wf::ZONE, text("Europe/Somewhere"))]);
+fn a_span_whose_zone_resolves_to_no_minute_holds_an_interrupt_with_no_known_end_and_is_named() {
+    let w = map_of(&[(wf::FROM, int(0)), (wf::TO, int(60)), (wf::ZONE, text("Europe/Somewhere")), (wf::REASON, text("night"))]);
     let (windows, unread) = members_of(Some(&Value::List(vec![w])));
-    assert_eq!(unread, vec![Unread { position: 0, word: member_words::UNREADABLE }]);
-    assert_eq!(resolve(&interrupt_at(0), &windows).effective, Decision::Now, "never every interrupt held with no known end");
+    assert_eq!(unread, vec![Unread { from: Some(0), to: Some(60), reason: Some("night".into()), word: member_words::ZONE_NOT_RESOLVED }]);
+    for now in [0, at_minute(600)] {
+        assert_eq!(resolve(&interrupt_at(now), &windows).effective, Decision::Held { until_s: None, reason: "night".into() }, "at {now}");
+    }
+    let ambient = Send { interrupts: false, ..interrupt_at(0) };
+    assert_eq!(resolve(&ambient, &windows).effective, Decision::Now, "an ambient send is never held");
+}
+
+/// A member that holds by a state alone needs no zone: a zone's name with no offset does not lose it.
+#[test]
+fn a_member_that_holds_by_a_state_alone_needs_no_zone_and_holds() {
+    let w = map_of(&[(wf::STATES, Value::List(vec![text("asleep")])), (wf::ZONE, text("Europe/Somewhere"))]);
+    let (windows, unread) = members_of(Some(&Value::List(vec![w])));
+    assert!(unread.is_empty(), "{unread:?}");
+    let asleep = Send { active_states: vec!["asleep".into()], ..interrupt_at(0) };
+    assert!(matches!(resolve(&asleep, &windows).effective, Decision::Held { until_s: None, .. }));
 }
 
 #[test]
@@ -177,13 +219,13 @@ fn a_member_that_does_not_read_restricts_nothing_and_is_named_with_its_word() {
     ]);
     let (windows, unread) = members_of(Some(&list));
     assert_eq!(windows.len(), 1);
-    let words: Vec<_> = unread.iter().map(|u| (u.position, u.word.clone())).collect();
-    assert_eq!(words, vec![
-        (1, member_words::EMPTY_SPAN),
-        (2, member_words::MINUTE_OUT_OF_RANGE),
-        (3, member_words::UNREADABLE),
-        (4, member_words::UNKNOWN_STATE),
-        (5, member_words::UNREADABLE),
+    let named: Vec<_> = unread.iter().map(|u| (u.from, u.to, u.word.clone())).collect();
+    assert_eq!(named, vec![
+        (Some(10), Some(10), member_words::EMPTY_SPAN),
+        (Some(1440), Some(5), member_words::MINUTE_OUT_OF_RANGE),
+        (Some(5), None, member_words::UNREADABLE),
+        (None, None, member_words::UNKNOWN_STATE),
+        (None, None, member_words::UNREADABLE),
     ]);
 }
 
@@ -191,6 +233,10 @@ fn a_member_that_does_not_read_restricts_nothing_and_is_named_with_its_word() {
 fn a_fixed_offset_moves_the_local_minute() {
     assert_eq!(Zone::parse("+09:00", None), Some(Zone::Fixed(540)));
     assert_eq!(Zone::parse("-05:30", Some(60)), Some(Zone::Fixed(-330)), "a fixed offset is read as it is");
+    assert_eq!(Zone::parse("+14:00", None), Some(Zone::Fixed(840)));
+    for mistyped in ["+-9:00", "+09:-5", "+14:59", "+15:00", "+0a:00", "+9:00"] {
+        assert_eq!(Zone::parse(mistyped, None), None, "{mistyped} reads as no offset");
+    }
     assert_eq!(local_minute(0, 540), 540);
     assert_eq!(local_minute(0, -330), 1440 - 330);
 }

@@ -2,7 +2,7 @@
 
 use crate::forms::{JudgeArgs, JudgeEnd, Judged, WaitBand, window_closed};
 use crate::ladder::{self, Decision, Send};
-use crate::{HOOK_BEFORE_SEND, PACK, VERB_JUDGE, declaration, keys, words};
+use crate::{HOOK_BEFORE_SEND, PACK, VERB_JUDGE, declaration, keys, notes, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::decls::setting::Value;
@@ -31,24 +31,37 @@ impl CompiledBody for DeliveryBody {
         Ok(Answer { output: postcard::to_allocvec(&judged).expect("a form encodes"), ..Answer::default() })
     }
 
-    /// The hook before a send. On the core as it stands it is handed the Settings of the SEND verb's pack, not its
-    /// own keys (`DELIV-N1`), nor the receiver's window (G182), nor the delay ask (G181): it applies no key it was
-    /// not handed (a default in place of the Owner's value would drop or hold what he let go), so it adds one note
-    /// naming what it lacks and the send goes on as the Gate allowed. It never grants: it has no outcome that does.
-    fn hook(&self, hook: &Name, cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+    /// The hook before a send. It judges with its OWN keys, handed at the act's place for the person the act is
+    /// for (the sender: the receiver's window is not handed, G182). A send that would interrupt is judged on the
+    /// sender's window on the verb's platform; with no quiet form named in the send. Under `run_before` it may go
+    /// on, drop or note: a window that holds the send adds the note `delivery.held_until` with its edge and the key,
+    /// and the send goes on as the Gate allowed (a hold is the Gate's ask with a delay, G181). It never grants.
+    fn hook(&self, hook: &Name, cx: &ActContext, _view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         if hook != &HOOK_BEFORE_SEND {
             return Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{PACK} has no hook {hook}")));
         }
-        let handed = [keys::WINDOW, keys::REPEAT_COOLDOWN, keys::PACE].iter().all(|k| cx.settings.contains_key(k));
-        if !handed {
-            return Ok(vec![HookOutcome::AddNote(format!(
-                "{PACK}: not judged; this hook is not handed its own keys"
-            ))]);
-        }
-        // NOT BUILT: with its keys handed, the hook reads the receiver's window (G182), the earlier deliveries of the
-        // address (`channels.delivery`, `mail.outgoing`) for a repeat and a pace row, and asks with a delay (G181).
-        Ok(vec![HookOutcome::AddNote(format!("{PACK}: not judged; the receiver's window is not handed to this hook"))])
+        let platform = point.verb.as_str().split('.').next().unwrap_or_default();
+        let send = Send { platform: Some(ladder::normalize_platform(platform)), interrupts: true, ..send_of(cx) };
+        let (windows, _) = ladder::members_of(cx.settings.get(&keys::WINDOW));
+        let outcome = match ladder::resolve(&send, &windows).effective {
+            Decision::Now => HookOutcome::Continue,
+            // No send names a quiet form here, so the ladder answers a hold or now.
+            Decision::Quiet { reason } | Decision::Held { until_s: None, reason } => {
+                HookOutcome::AddNote(format!("{}: the window {reason} of {} holds this send with no known end; it went on", notes::HELD_UNTIL, keys::WINDOW))
+            }
+            Decision::Held { until_s: Some(until), reason } => {
+                HookOutcome::AddNote(format!("{}: the window {reason} of {} holds this send until {until}; it went on", notes::HELD_UNTIL, keys::WINDOW))
+            }
+        };
+        Ok(vec![outcome])
     }
+}
+
+/// The parts of a send every judgement takes from the act: its moment and `delivery.window.closed`.
+fn send_of(cx: &ActContext) -> Send {
+    let wait_only = matches!(cx.settings.get(&keys::WINDOW_CLOSED), Some(Value::Name(n)) if n.as_str() == window_closed::WAIT);
+    // No source of a person's active states is handed (see NOTES.md, DELIV-N4).
+    Send { now_s: cx.at.0 / 1000, wait_only, ..Send::default() }
 }
 
 /// `delivery.judge`: the ladder over the caller's own windows. About another person their window is not readable
@@ -61,17 +74,12 @@ fn judge(cx: &ActContext, args: &JudgeArgs) -> Result<Judged, Refusal> {
             format!("the window of another person is not readable by this pack yet (need G182); {} is answered for oneself", VERB_JUDGE),
         ));
     }
-    let now_s = cx.at.0 / 1000;
-    let wait_only = matches!(cx.settings.get(&keys::WINDOW_CLOSED), Some(Value::Name(n)) if n.as_str() == window_closed::WAIT);
     let send = Send {
-        now_s,
         platform: Some(ladder::normalize_platform(args.platform.as_str())),
         interrupts: args.interrupts,
         quiet_form: args.quiet_form,
-        // No source of a person's active states is handed (see NOTES.md, DELIV-N4).
-        active_states: Vec::new(),
         picked_by_sender: args.picked_by_sender,
-        wait_only,
+        ..send_of(cx)
     };
     let (windows, unread) = ladder::members_of(cx.settings.get(&keys::WINDOW));
     let resolution = ladder::resolve(&send, &windows);

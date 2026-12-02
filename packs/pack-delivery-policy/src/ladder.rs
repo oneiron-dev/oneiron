@@ -6,7 +6,8 @@
 //! reason); an interrupt becomes the quiet form where one exists and is held to the window's edge where none does; an
 //! ambient send is never held; a window is minutes of the day in the person's zone and may wrap over midnight; a zone
 //! named by a name falls back to the offset the member carries and keeps the nominal end (old
-//! `outbound/window_door.rs`, `DoorClock::sample`; old `window.rs`, `retry_at_after_zoned`); a send a person picked
+//! `outbound/window_door.rs`, `DoorClock::sample`; old `window.rs`, `retry_at_after_zoned`); with no usable local
+//! minute (a name with no offset) an interrupt is held with no known end (old `window_door.rs`); a send a person picked
 //! is judged on the interrupt rung so that its row stays as evidence, and is not held (old `window_door.rs`,
 //! `evaluation_verb_class`). Dropped: the APNs levels (a platform says its quiet form in its own `describe`).
 
@@ -19,8 +20,6 @@ use core_pack_api::decls::setting::Value;
 pub const MINUTES_PER_DAY: u16 = 1440;
 /// The widest offset east or west of UTC a member may carry, in minutes (14 hours).
 const MAX_OFFSET_MINUTES: i64 = 14 * 60;
-/// The most minute edges the walk to a window's end takes (a window is shorter than a day; a fold adds an hour).
-const WALK_LIMIT_MINUTES: u64 = 2 * 1440;
 
 /// A span of minutes of the day, `from != to`, both below 1440; `to < from` wraps over midnight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +57,8 @@ impl Span {
 }
 
 /// A zone: a fixed offset east of UTC in minutes, or a name with the offset the member carries for it. This build
-/// walks no named zone's own offsets (DELIV-N3): a name is read at its carried offset, with the nominal end.
+/// walks no named zone's own offsets (DELIV-N3): a name is read at its carried offset, with the nominal end (an
+/// hour off across summer time).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Zone {
     Fixed(i32),
@@ -79,11 +79,10 @@ impl Zone {
                 _ => return None,
             };
             let (h, m) = rest.split_once(':')?;
-            if h.len() != 2 || m.len() != 2 {
-                return None;
-            }
-            let (h, m): (i32, i32) = (h.parse().ok()?, m.parse().ok()?);
-            (h <= 14 && m < 60).then_some(sign * (h * 60 + m))
+            let two_digits = |part: &str| (part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit())).then(|| part.parse::<i32>().ok()).flatten();
+            let (h, m) = (two_digits(h)?, two_digits(m)?);
+            let minutes = h * 60 + m;
+            (m < 60 && i64::from(minutes) <= MAX_OFFSET_MINUTES).then_some(sign * minutes)
         })();
         match fixed {
             Some(minutes) => Some(Zone::Fixed(minutes)),
@@ -91,8 +90,8 @@ impl Zone {
         }
     }
 
-    /// The offset in minutes at `at_s` (a name: its carried offset, at every moment).
-    pub fn offset_at(&self, _at_s: u64) -> i32 {
+    /// The offset in minutes (a name: its carried offset, at every moment, until DELIV-N3).
+    pub fn offset(&self) -> i32 {
         match self {
             Zone::Fixed(minutes) | Zone::Named { carried: minutes, .. } => *minutes,
         }
@@ -109,7 +108,8 @@ pub fn local_minute(at_s: u64, offset: i32) -> u16 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Window {
     pub span: Option<Span>,
-    pub zone: Zone,
+    /// `None`: the zone resolves to no minute (a name with no `offset`); a span then holds with no known end.
+    pub zone: Option<Zone>,
     pub states: Vec<String>,
     pub platform: Option<String>,
     pub stated: bool,
@@ -164,7 +164,8 @@ impl Window {
             Some(Value::Int(n)) if n.abs() <= MAX_OFFSET_MINUTES => Some(*n as i32),
             Some(_) => return Err(w::UNREADABLE),
         };
-        let zone = Zone::parse(&text(f::ZONE)?.unwrap_or_else(|| "UTC".to_owned()), carried).ok_or(w::UNREADABLE)?;
+        // No zone: UTC (PACK.md). A name with no `offset` resolves to no minute: the member still holds (below).
+        let zone = Zone::parse(&text(f::ZONE)?.unwrap_or_else(|| "UTC".to_owned()), carried);
         let platform = text(f::PLATFORM)?.map(|p| normalize_platform(&p));
         let kind = default_reason(span.is_some(), !states.is_empty(), platform.is_some());
         let reason = text(f::REASON)?.unwrap_or_else(|| kind.to_owned());
@@ -185,30 +186,21 @@ impl Window {
         if !self.states.is_empty() && !self.states.iter().any(|s| send.active_states.contains(s)) {
             return None;
         }
-        let end = match self.span {
-            None => None,
-            Some(span) => Some(end_of(span, &self.zone, send.now_s, local_minute(send.now_s, self.zone.offset_at(send.now_s)))?),
+        // With no usable local minute an interrupt is held, with no known end (old `outbound/window_door.rs`, fail
+        // closed; old `delivery_window/evaluate.rs`).
+        let end = match (self.span, &self.zone) {
+            (None, _) | (Some(_), None) => None,
+            (Some(span), Some(zone)) => Some(end_of(span, send.now_s, local_minute(send.now_s, zone.offset()))?),
         };
         Some(Restriction { end, stated: self.stated, kind: self.kind, reason: self.reason.clone() })
     }
 }
 
-/// The old `retry_at_after_zoned`: the first UTC minute edge after `now_s` that is outside the span under the zone's
-/// offset at that edge (a fold can leave a window before its nominal end; a gap can skip it). The nominal end when
-/// the walk finds none, and for a name, whose own offsets this build does not walk.
-fn end_of(span: Span, zone: &Zone, now_s: u64, minute: u16) -> Option<u64> {
-    let nominal = span.nominal_end(now_s, minute)?;
-    if matches!(zone, Zone::Named { .. }) {
-        return Some(nominal);
-    }
-    let mut at = (now_s / 60).checked_add(1).and_then(|m| m.checked_mul(60))?;
-    for _ in 0..WALK_LIMIT_MINUTES {
-        if !span.contains(local_minute(at, zone.offset_at(at))) {
-            return Some(at);
-        }
-        at = at.checked_add(60)?;
-    }
-    Some(nominal)
+/// The window's end: its nominal end cut to the minute edge, one end for every zone form. No offset changes inside a
+/// window this build walks (a name keeps its carried offset until DELIV-N3), so the old `retry_at_after_zoned`
+/// walk over minute edges would find the same edge.
+fn end_of(span: Span, now_s: u64, minute: u16) -> Option<u64> {
+    Some(span.nominal_end(now_s, minute)? - now_s % 60)
 }
 
 /// The old `default_reason`.
@@ -281,18 +273,24 @@ pub fn resolve(send: &Send, windows: &[Window]) -> Resolution {
     Resolution { observed, effective, matched: !restrictions.is_empty() }
 }
 
-/// The members of `delivery.window` as handed (a `Value::List`): those that read, and each that does not, by its
-/// position and the word that says why (it restricts nothing, and the answer names it).
+/// The members of `delivery.window` as handed (a `Value::List`): those that read, and each that does not, by its own
+/// `from`, `to` and `reason` and the word that says why (it restricts nothing, and the answer names it). A member
+/// whose span reads and whose zone resolves to no minute is both: it holds, and the answer names it.
 pub fn members_of(value: Option<&Value>) -> (Vec<Window>, Vec<Unread>) {
     let (mut windows, mut unread) = (Vec::new(), Vec::new());
     let items = match value {
         Some(Value::List(items)) => items.as_slice(),
         _ => &[],
     };
-    for (position, item) in items.iter().enumerate() {
+    for item in items {
         match Window::read(item) {
-            Ok(window) => windows.push(window),
-            Err(word) => unread.push(Unread { position: position as u32, word }),
+            Ok(window) => {
+                if window.span.is_some() && window.zone.is_none() {
+                    unread.push(Unread::of(item, w::ZONE_NOT_RESOLVED));
+                }
+                windows.push(window);
+            }
+            Err(word) => unread.push(Unread::of(item, word)),
         }
     }
     (windows, unread)

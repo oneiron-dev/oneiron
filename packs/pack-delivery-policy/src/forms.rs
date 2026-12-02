@@ -3,6 +3,7 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 
@@ -73,12 +74,34 @@ pub enum Judged {
     Banded { end: JudgeEnd, key: Option<Name>, band: Option<WaitBand> },
 }
 
-/// A member of `delivery.window` that does not read: its position in the list as the core hands it (first = 0; the
-/// core keeps the members as a set, in its own order) and the word that says why (`delivery.window_member.*`).
+/// A member of `delivery.window` that does not read, or whose zone resolves to no minute: the member's own `from`,
+/// `to` and `reason` as written (each `None` when absent or of another form), so that its writer finds it in the
+/// vault's list or their own, and the word that says why (`delivery.window_member.*`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unread {
-    pub position: u32,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    pub reason: Option<String>,
     pub word: Name,
+}
+
+impl Unread {
+    /// The member `item` named by its own fields, with `word`.
+    pub fn of(item: &Value, word: Name) -> Unread {
+        let field = |key: &str| match item {
+            Value::Map(map) => map.get(key),
+            _ => None,
+        };
+        let int = |key: &str| match field(key) {
+            Some(Value::Int(n)) => Some(*n),
+            _ => None,
+        };
+        let reason = match field(window_fields::REASON) {
+            Some(Value::Text(t)) => Some(t.clone()),
+            _ => None,
+        };
+        Unread { from: int(window_fields::FROM), to: int(window_fields::TO), reason, word }
+    }
 }
 
 /// The field names of one member of `delivery.window` (a `Value::Map`).
@@ -86,7 +109,8 @@ pub struct Unread {
 /// Both absent: the member holds while one of its states is active, with no known end.
 /// `zone`: Text, a fixed offset (`+09:00`, `-05:30`) or `UTC`, read as it is; absent: `UTC`. Another text is a zone's name
 /// (`Asia/Tokyo`): its own offsets are not walked yet (DELIV-N3); it is read at `offset`, with the window's nominal end,
-/// and without `offset` the member does not read. `offset`: Int, minutes east of UTC, -840 to 840, the zone's offset
+/// and without `offset` it resolves to no minute: the span then holds an interrupt with no known end (the old door's
+/// rule) and `delivery.judge` names the member. `offset`: Int, minutes east of UTC, -840 to 840, the zone's offset
 /// when the member was written; read only for a name. `states`: List of Text, any of
 /// `busy`, `focus`, `driving`, `asleep`; empty: by the clock alone. `platform`: Text, optional: the member holds
 /// only sends on that platform. `stated`: Bool, default true; false: an inferred row. `reason`: Text, optional.

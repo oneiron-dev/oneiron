@@ -1,7 +1,10 @@
 //! The delivery pack in a real, rooted vault through the base host and the real Gate (the set-up of `proofs-host`):
 //! the four doors every pack owes, and the sentences of its gate that the core as it stands lets it prove.
 
-mod channels_stand_in;
+// The mail pack's own set-up: a rooted vault beside a Gmail-shaped mail service on this machine's loopback.
+#[path = "../../../pack-mail/tests/mail/harness.rs"]
+mod mail_harness;
+mod through_mail;
 
 use core_gate::CallAnswer;
 use core_gate::core_body::part_a::setting::{SET, SlotValue};
@@ -19,12 +22,9 @@ fn home() -> Place {
     Place::whole_world(Id::of(TEST, &[b"home world"]))
 }
 
-/// A build with the packs whose send verbs the hook names: mail (landed) and the stand-in of channels.
+/// A build with the pack and mail, whose send verb the hook names (`channels.send` waits: that pack is not built).
 fn build() -> Build {
-    Build::default()
-        .with_pack(pack_mail::declaration(), pack_mail::body())
-        .with_pack(channels_stand_in::declaration(), channels_stand_in::StandInBody)
-        .with_pack(declaration(), body())
+    Build::default().with_pack(pack_mail::declaration(), pack_mail::body()).with_pack(declaration(), body())
 }
 
 fn installed() -> Vault {
@@ -55,7 +55,7 @@ fn map_of(fields: &[(&str, Value)]) -> Value {
 }
 
 /// Two members that together cover every minute of the day, so that "now" is inside one, whatever the machine's time.
-fn all_day_members() -> Vec<Value> {
+pub(crate) fn all_day_members() -> Vec<Value> {
     vec![
         map_of(&[(wf::FROM, Value::Int(0)), (wf::TO, Value::Int(720)), (wf::ZONE, Value::Text("UTC".into()))]),
         map_of(&[(wf::FROM, Value::Int(720)), (wf::TO, Value::Int(0)), (wf::ZONE, Value::Text("UTC".into()))]),
@@ -63,7 +63,7 @@ fn all_day_members() -> Vec<Value> {
 }
 
 /// The Owner sets `delivery.window` at the place of `person` with the core's own verb.
-fn set_window_at(vault: &mut Vault, person: Id, members: Vec<Value>) {
+pub(crate) fn set_window_at(vault: &mut Vault, person: Id, members: Vec<Value>) {
     let slot = SlotValue { key: keys::WINDOW, place: SettingPlace::Person(person), value: Value::List(members) };
     done(vault.owner_answer(SET, &slot, core_vault::log::log_place()), &SET);
 }
@@ -127,15 +127,18 @@ fn a_member_of_the_list_that_does_not_read_is_named_in_the_answer() {
     members.push(map_of(&[(wf::FROM, Value::Int(60)), (wf::TO, Value::Int(60))]));
     members.push(map_of(&[(wf::STATES, Value::List(vec![Value::Text("dreaming".into())]))]));
     set_window_at(&mut vault, owner, members);
-    // The core keeps a List key's members as a set, in its own order: a position counts in the list as handed.
+    // The core keeps a List key's members as a set, in its own order: each is named by its own fields.
     match judged(vault.owner_answer(VERB_JUDGE, &args_for(owner), home())) {
         Judged::Own { end: JudgeEnd::HeldUntil, unread, .. } => {
-            let mut words: Vec<_> = unread.iter().map(|Unread { word, .. }| word.clone()).collect();
-            words.sort();
-            let mut expected = vec![member_words::MINUTE_OUT_OF_RANGE, member_words::EMPTY_SPAN, member_words::UNKNOWN_STATE];
+            let mut named: Vec<_> = unread.into_iter().map(|Unread { from, to, word, .. }| (from, to, word)).collect();
+            named.sort();
+            let mut expected = vec![
+                (Some(1440), Some(60), member_words::MINUTE_OUT_OF_RANGE),
+                (Some(60), Some(60), member_words::EMPTY_SPAN),
+                (None, None, member_words::UNKNOWN_STATE),
+            ];
             expected.sort();
-            assert_eq!(words, expected);
-            assert!(unread.iter().all(|u| u.position < 5), "{unread:?}");
+            assert_eq!(named, expected);
         }
         other => panic!("held, with the three members named: {other:?}"),
     }
@@ -182,29 +185,4 @@ fn an_erase_reaches_everything_the_pack_keeps_none() {
     let rows = vault.stored_rows();
     assert!(rows.iter().all(|(key, _)| !key.table.as_str().starts_with("delivery.")), "the pack keeps no table");
     assert!(vault.tables_holding(address).is_empty(), "a read keeps no answer: the address it was asked about is in no row");
-}
-
-/// Gate sentence 8: the hook grants nothing. A send the Gate refused stays refused with the pack installed; with
-/// the pack switched off a send goes as the Gate allows (here the Owner's own send, which goes with no ask).
-#[test]
-fn the_hook_grants_nothing_a_refused_send_stays_refused_and_with_the_pack_off_a_send_goes_as_the_gate_allows() {
-    let mut vault = installed();
-    vault.install(&channels_stand_in::declaration());
-    let thread = home();
-    let stranger = vault.let_in("stranger", None);
-    let refusal = refused(vault.call_as(&stranger.key, channels_stand_in::SEND, &(), thread));
-    assert!(!refusal.word.as_str().starts_with("delivery."), "refused by the Gate, not by this pack: {refusal:?}");
-    // With the pack on, the Owner's own send goes as the Gate allows (the hook holds nothing it is not handed).
-    done(vault.owner_answer(channels_stand_in::SEND, &(), thread), &channels_stand_in::SEND);
-    // The hook RAN before that send (its note is on the act's measurement row), and stopped nothing.
-    // Turned round by the core's landing 22 (a hook reads its own pack's Settings): its keys are handed now, and its
-    // note is a plain sentence that names no build ticket.
-    let ran = vault.tables_holding(b"the receiver's window is not handed to this hook");
-    let not_reached = [vault.tables_holding(b"the hook was not run"), vault.tables_holding(b"(G182)")].concat();
-    vault.reopen();
-    assert!(!ran.is_empty() && not_reached.is_empty(), "the hook ran: {ran:?}; not reached: {not_reached:?}");
-    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_delivery_policy::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
-    let refusal = refused(vault.call_as(&stranger.key, channels_stand_in::SEND, &(), thread));
-    assert!(!refusal.word.as_str().starts_with("delivery."), "{refusal:?}");
-    done(vault.owner_answer(channels_stand_in::SEND, &(), thread), &channels_stand_in::SEND);
 }
