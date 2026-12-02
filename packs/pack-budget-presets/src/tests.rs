@@ -1,7 +1,7 @@
 //! The pure parts, the declaration, and the body on a bench over the real store (the Gate's place taken by `apply`).
 
 use crate::forms::{BudgetHit, Passed, Said, TellArgs, TellRow, Told, cap_prefix, told_key};
-use crate::ladder::{Level, Tells, default_levels, levels_value, percent_used, read_levels, step};
+use crate::ladder::{Level, Tells, default_levels, levels_in_force, levels_value, percent_used, read_levels, step};
 use crate::*;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -199,12 +199,14 @@ struct Bench {
     acts: u64,
     /// The word the receipt of the last tell would end in.
     ended_in: Option<Name>,
+    /// A value of `budget.levels` in force in place of the default.
+    levels: Option<Value>,
 }
 
 impl Bench {
     fn new() -> Bench {
         let (store, write) = Store::open_in_memory();
-        Bench { store, write, body: body(), acts: 0, ended_in: None }
+        Bench { store, write, body: body(), acts: 0, ended_in: None, levels: None }
     }
 
     fn place() -> Place {
@@ -213,7 +215,7 @@ impl Bench {
 
     fn cx(&mut self, actor: Holder) -> ActContext {
         self.acts += 1;
-        let settings: SettingsInForce = declaration().keys.into_iter().map(|k| (k.name, k.default)).collect();
+        let settings: SettingsInForce = declaration().keys.into_iter().map(|k| (k.name, self.levels.clone().unwrap_or(k.default))).collect();
         let at = Moment(1_000 + self.acts);
         ActContext { actor, for_whom: actor, place: Bench::place(), settings, at, act: id(&format!("act-{}", self.acts)), scope: ScopeValue::nothing(actor.id, at) }
     }
@@ -349,4 +351,20 @@ fn a_telling_with_a_share_over_100_out_of_order_twice_or_too_long_is_refused_and
     let by_hand = ActInput { args: telling(LINE, &[50]), ..ActInput::default() }.encode();
     assert!(b.body.call(&verbs::TELL, &cx, &b.store.snapshot(), &by_hand, &NoCalls).is_err());
     assert!(b.store.snapshot().scan(&kinds::TABLE_TOLD, &[]).is_empty());
+}
+
+#[test]
+fn an_empty_or_unreadable_list_of_levels_still_tells_at_the_default_last_level() {
+    let last = vec![Level::new(95, "land", Tells::AgentAndPayer)];
+    assert_eq!(levels_in_force(None), last);
+    for slip in [Value::List(vec![]), Value::Int(3), Value::List(vec![Value::Text("eighty".into())])] {
+        assert_eq!(levels_in_force(Some(&slip)), last);
+        // Through the hook and the entry: no word of `plan` at 90, and at 96 the payer is owed his notice.
+        let mut b = Bench::new();
+        b.levels = Some(slip);
+        assert!(b.moment(90, 0, 100, 1).is_empty());
+        assert_eq!(b.moment(96, 0, 100, 1), [texts::LAND]);
+        assert!(b.mark(1, 100, 95).payer_owed);
+    }
+    assert_eq!(levels_in_force(Some(&levels_value(&default_levels()))), default_levels(), "a list that reads stands as it is");
 }

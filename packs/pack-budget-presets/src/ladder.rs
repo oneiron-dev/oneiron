@@ -111,6 +111,18 @@ pub fn read_levels(value: &Value) -> Result<Vec<Level>, String> {
     Ok(by_share.into_values().collect())
 }
 
+/// The levels in force for one moment. A value that cannot be read, an empty list and no value at all still tell
+/// the payer: they read as the default's last level alone, so that a slip in the list at any place, a person's too,
+/// does not end the payer's telling.
+// NEED[BUDGET-N5]: the payer's level is the LINE's; a hook reads its Settings at the act's place only, so a list
+// that reads well at a person's place still moves it.
+pub fn levels_in_force(value: Option<&Value>) -> Vec<Level> {
+    match value.map(read_levels) {
+        Some(Ok(levels)) if !levels.is_empty() => levels,
+        _ => default_levels().into_iter().filter(|l| l.tells == Tells::AgentAndPayer).collect(),
+    }
+}
+
 /// Held plus spent as a share of the cap: whole percent, rounded down, at most 100; a cap of zero is 100.
 pub fn percent_used(used: u64, cap: u64) -> u8 {
     if cap == 0 {

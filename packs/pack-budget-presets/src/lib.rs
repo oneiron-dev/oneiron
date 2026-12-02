@@ -67,13 +67,11 @@ pub mod words {
     use core_pack_api::base::register::Name;
     /// The bytes handed to `budget.tell` are not a telling the hook made.
     pub const INPUT_UNREADABLE: Name = Name::new("budget.input_unreadable");
-    /// The value of `budget.levels` in force is not a list of levels.
-    pub const LEVELS_UNREADABLE: Name = Name::new("budget.levels_unreadable");
     /// The hook was handed a point that is not the moment `BudgetHit` with a line's numbers.
     pub const HOOK_POINT_UNREADABLE: Name = Name::new("budget.hook_point_unreadable");
     /// The body was called with a name that is not one of its verbs or hooks.
     pub const NO_SUCH_ENTRY: Name = Name::new("budget.no_such_entry");
-    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, LEVELS_UNREADABLE, HOOK_POINT_UNREADABLE, NO_SUCH_ENTRY];
+    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, HOOK_POINT_UNREADABLE, NO_SUCH_ENTRY];
 }
 
 /// The pack's files, word for word from the old templates (COPY of `crates/oneiron-model/src/llm/budget/templates.rs`).

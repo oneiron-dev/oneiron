@@ -3,7 +3,7 @@
 
 use crate::declaration::declaration;
 use crate::forms::{BudgetHit, TellArgs, TellRow, Told, cap_prefix, told_key};
-use crate::ladder::{read_levels, step};
+use crate::ladder::{levels_in_force, step};
 use crate::{HOOK_LEVEL, keys, kinds, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Draft, View};
@@ -79,8 +79,7 @@ impl BudgetBody {
         if hit.line.len() > MOST_LINE_KEY_BYTES {
             return Err(unreadable());
         }
-        let value = cx.settings.get(&keys::LEVELS).ok_or_else(|| Refusal::new(words::LEVELS_UNREADABLE, "budget.levels has no value in force"))?;
-        let levels = read_levels(value).map_err(|why| Refusal::new(words::LEVELS_UNREADABLE, format!("budget.levels: {why}")))?;
+        let levels = levels_in_force(cx.settings.get(&keys::LEVELS));
         let step = step(&levels, hit.held, hit.spent, hit.cap, &Self::told(view, &hit.line, hit.period, hit.cap));
         let mut out = Vec::new();
         // NEED[BUDGET-N4]: the mark lands when the core runs the entry, after this act: a second moment before
