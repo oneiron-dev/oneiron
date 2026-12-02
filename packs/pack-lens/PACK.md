@@ -48,7 +48,9 @@ network call, and a leaf whose text holds one is refused while the Setting `lens
 The refusal names the word it refused (its first 40 bytes, as the guard read it) beside the Setting. A word shaped
 `letters:rest` is read as an address whatever its scheme: `Q3:revenue` is refused, `Q3: revenue` passes, and a
 double colon (`std::fmt`) passes. A host with a path or a port (`host.example/x`, `10.0.0.1:8080`, `localhost/x`)
-is refused with or without a scheme.
+is refused with or without a scheme. A tab or a line break ends a word, and a text is read a second time without
+them, as a parser of addresses reads it: a listed mark that stands across one (`javascript`, a tab, `:alert(1)`)
+is refused; two plain lines whose words only meet (`Summary:`, a line break, `revenue`) pass.
 
 ## Bounds
 
@@ -63,7 +65,16 @@ its turn is erased.
 
 A card's parts are taken only from its emitter: the writer of its first `card_start`. A part by anyone else is
 refused `lens.not_the_emitter` and nothing is stored; anyone who holds the verbs may still patch the card's state
-and respond to it. A part is stored only when the card's stream takes it after the emitter's parts already stored:
+and respond to it. A card is archived by its emitter alone: an archive is for good (no verb opens a card again),
+so `lens.card.archive` by anyone else, the Owner too, is refused `lens.not_the_emitter` and nothing is stored. An
+Owner ends another writer's card by erasing its turn: the erase takes the turn's cards with it.
+
+Whose a card is, on two machines: on ONE machine the first `card_start` is the emitter's, since a later start by
+anyone else is refused. Between two machines that each started the same card id of one turn before they exchanged
+rows, the card's order is read from what each writer's machine stamped on its rows (the count of rows its write
+read, then the moment), as for every plain row of a pack today: the start that comes first in that order names
+the emitter on both machines, and a machine whose clock is slow can come first. The other writer's parts and
+archive stay stored and count for nothing; they go with the turn. A part is stored only when the card's stream takes it after the emitter's parts already stored:
 a second `card_start`, a part out of order and a part for an archived card are refused and nothing is stored, and
 one act writes one part. A card is whole, and `active`, from the part that makes its stream whole. Its rows are
 read in the order their writes were accepted. A card holds at most 4,096 rows and 64 MiB of parts and patches.

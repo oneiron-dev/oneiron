@@ -173,6 +173,9 @@ cases) are 3,969 lines here.
 - The atoms: `pack_lens::wire`.
 - `Exported.proposer` (the last field of what `lens.export` answers): who proposed a version, as the Gate proved
   them. The pack that fills `lens.live` reads it.
+- `Checked.kit_version` and `Checked.apps_contract_version`: the pair the checked file's own tree states.
+  `Checked.current_kit_version` and `Checked.current_apps_contract_version` (the two last fields of what
+  `lens.check` answers): the pair of the installed pack itself. A pack that regenerates a file targets the second.
 
 ## The mend run after the second reading
 
@@ -277,4 +280,65 @@ Open after this run, for a later one (lines of the second reading that this run 
 - The row-id assertion on the JSON text, the scan of the surface for each atom, three reads of one document for a
   drawing of the default view.
 - The guard reads white space as the end of a word: an address split by a tab or a line break inside itself is not
-  joined before it is read.
+  joined before it is read. (The third mend run reads a text a second time without them, for the listed marks.)
+
+## The third mend run
+
+A second reader read the second mend run: every earlier line mended, no line of the highest weight, three of the
+middle weight. This run, a short one, mended two of them, wrote the third down as a limit, and added one name.
+On the builders' machine with four jobs: 162 tests pass (136 in the crate, 26 through the base host); the crate is
+15,012 lines of Rust, 4,582 of them tests (as `tools/check_budget.py` counts them): 58 lines of code and 110 of tests more than the second mend
+run. `cargo check -p pack-lens` after a one-line edit: 1.22 and 1.28 s; its tests: 4.9 and 6.1 s. No old code was
+ported in this run.
+
+Mended, each with a test that was seen failing before its mend or with its mend switched off:
+- The address guard reads a text a second time as a parser of addresses reads it, without tab, line feed and
+  carriage return (`src/file.rs`, `mark_across_a_break`). A mark of the two lists is refused there only where it
+  stands ACROSS one of the three: `javascript`, a tab, `:alert(1)`; `data`, a line feed, `:text/html`; `mailto`, a
+  carriage return, `:a@b.example`; `/`, a line feed, `/host.example/x`. Two plain lines whose words only meet
+  (`Summary:`, then `revenue`; `we meet`, then `12:30`) pass. The refusal names the word without its breaks
+  (`tests::file::the_guard_refuses_a_listed_mark_split_by_a_tab_a_line_feed_or_a_carriage_return_and_two_plain_lines_stay_plain`).
+  A mark that stands whole on one side of a break is the first reading's, as before: a word that STARTS with a
+  listed scheme is refused whatever follows, so `Data:` at a line's end was and is refused, as `Data: 3 rows` is.
+- A card is archived by its emitter alone, the writer of its first `card_start` as the Gate proved them. Any holder
+  of the verb could end another writer's card for good. `lens.card.archive` refuses anyone else
+  (`lens.not_the_emitter`), the Owner too, before a row is written; and at every read an archive row of another
+  writer ends nothing, as a part of another writer takes no slot
+  (`cards::an_archive_by_another_holder_of_the_verb_is_refused_and_the_card_still_takes_a_part_a_patch_and_a_response_and_its_emitters_archive_ends_it`,
+  `body::cards::tests::a_stored_archive_by_another_writer_than_the_cards_emitter_ends_nothing_and_the_emitters_ends_the_card`).
+  An Owner ends another writer's card by erasing its turn: the erase takes the turn's cards (sentence 7, first
+  part). A card with no `card_start` has no emitter and is archived by nobody.
+
+Added: what `lens.check` answers ends in the pair of the installed pack, `current_kit_version` and
+`current_apps_contract_version`, beside the pair the file's own tree states
+(`versions::a_checked_file_of_an_older_kit_answers_its_own_pair_beside_the_pair_of_the_installed_pack`; this test
+does not compile without the two fields, so it was not seen failing).
+
+A LIMIT, written down and not built: whose a card is, between two machines. On ONE machine the first `card_start`
+is the emitter's: a later start by anyone else is refused before a row is written. Between two machines that each
+started one card id of one turn before they exchanged rows, the card's order is read from what each writer's
+machine stamped on its rows (the count of rows its write read, then the moment), as for every plain row of a pack
+today. The start that comes first in that order names the emitter on both machines; a machine with a slow clock can
+come first, and then the first writer's parts are the ones left out. Mending it means the emitter in the key of a
+part, which changes that key: not done in this run.
+
+Open after this run:
+- `src/file.rs`: the second reading is for the listed marks only. A word shaped `scheme:rest` or a host with a path
+  that is split by a tab or a line break is not joined (`file`, a tab, `:/etc/hosts` passes): joined, two plain
+  lines (`thanks`, then `:D`) would read as a scheme.
+- `src/file.rs`: the second reading counts the listed calls too: a line that ends in `import`, `fetch` or `eval`
+  before a line that starts with `(` is refused.
+- `src/body/cards.rs`: the read side of the emitter rule (a stored part or archive of another writer counts for
+  nothing) is proved by unit tests over hand-made rows; no door with two machines reaches it.
+- `src/body/cards.rs`: a holder who sends a `card_start` for a card id before its maker owns that id on the turn.
+- `src/body/cards.rs`: the emitter's own new act with an element of an unused id while a slot is free is stored
+  (G42).
+- `src/body/cards.rs`: a patch is taken from any holder shown the turn, and a response's `saw` leaves `$state` out.
+- `src/body/cards.rs`: a writer's later response replaces the earlier one (one response row for each writer).
+- `src/body/cards.rs`: a second part under one act is refused with `lens.tree_refused`, a word that tells its
+  caller to change the tree.
+- `src/file.rs`: a numbered host is four labels of digits only (`127.1:8080/x` and `0x7f000001/x` pass).
+- `src/body/versions.rs`: `proposer` is always `Some`; its comment names a case the code cannot give.
+- `src/wire/generated_ui/genui_card.rs` and its neighbours: the lines of the earlier readings that stay not done
+  (four files over 800 lines, `carry_state` reached by no door, `lens.list` reading every version for each page,
+  `DoneNotAtHand` with no word of its own, the three small ones).
