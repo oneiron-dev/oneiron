@@ -271,3 +271,45 @@ fn the_list_answers_in_pages_a_count_over_its_ceiling_and_a_file_with_no_name_ar
     let unnamed = Upload { name: String::new(), ..text_file(Some(first.file), "no name") };
     assert_eq!(word(vault.owner_answer(verbs::UPLOAD, &unnamed, home())), words::FORM_REFUSED);
 }
+
+/// What a filler answers is data, not proof: a pointer is written only when the file the filler made is the one
+/// it pins, by hash and by length.
+#[test]
+fn a_publish_is_refused_and_writes_no_pointer_when_the_file_a_filler_made_is_not_the_one_it_pins() {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(sketches::declaration(), sketches::body()));
+    vault.install(&declaration());
+    vault.install(&sketches::declaration());
+    let fillers = Value::Map(BTreeMap::from([(kinds::FILE.as_str().to_owned(), Value::Name(PACK)), (sketches::SKETCH.as_str().to_owned(), Value::Name(sketches::PACK))]));
+    done(vault.set(None, keys::KIND_FILLERS, fillers), &Name::new("setting.set"));
+    let forged = sketches::key_of(vault.owner(sketches::DRAW, &format!("{} heron", sketches::FORGED), home()));
+    let publish = Publish { artifact: forged.clone(), version: 1, pointer: Pointer::Published, tier: Some(Tier::PlaceMembers) };
+    let refused = vault.owner_frame(verbs::PUBLISH, ActInput { binds: vec![forged.clone()], ..frame_of(&publish) }, home());
+    assert_eq!(word(refused), words::FILLER_UNREADABLE);
+    let honest = sketches::key_of(vault.owner(sketches::DRAW, &"a heron".to_string(), home()));
+    self::publish(&mut vault, &honest, vec![honest.clone()]);
+    let served: BytesRead = vault.owner(verbs::SERVE, &Serve { artifact: honest, pointer: Pointer::Published, link: None, path: String::new(), from: 0, len: None }, home());
+    assert_eq!(served.bytes, sketches::svg("a heron"), "an honest filler's file is pinned and served");
+    let pointers = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::POINTER).count();
+    assert_eq!(pointers, 1, "the forged sketch has no pointer");
+}
+
+/// A resolved thread is opened again by the verb its resolve names as its undo; a thread that is not there is
+/// refused by name, for a comment, a resolve and a carry alike.
+#[test]
+fn a_resolved_thread_is_reopened_and_a_thread_that_is_not_there_is_refused_by_name() {
+    let mut vault = vault();
+    let (file, _) = uploaded(&mut vault, None, &format!("{FILE_WORDS}\n"));
+    let commented = comment(&mut vault, &file);
+    let named = ThreadNamed { artifact: file.clone(), thread: commented.thread };
+    let resolved: ThreadState = vault.owner(verbs::THREAD_RESOLVE, &named, home());
+    let reopened: ThreadState = vault.owner(verbs::THREAD_REOPEN, &named, home());
+    assert_eq!((resolved.status, reopened.status), (ThreadStatus::Resolved, ThreadStatus::Open));
+    let threads: Vec<ThreadSeen> = vault.owner(verbs::THREADS, &ArtifactAsked { artifact: file.clone() }, home());
+    assert_eq!(threads[0].status, ThreadStatus::Open);
+    let missing = Id::of(TEST, &[b"no such thread"]);
+    let nowhere = ThreadNamed { artifact: file.clone(), thread: missing };
+    assert_eq!(word(vault.owner_answer(verbs::THREAD_RESOLVE, &nowhere, home())), words::NO_SUCH_THREAD);
+    assert_eq!(word(vault.owner_answer(verbs::COMMENT, &CommentAsked { artifact: file.clone(), on: CommentOn::Thread(missing), text: "to nobody".into() }, home())), words::NO_SUCH_THREAD);
+    assert_eq!(word(vault.owner_answer(verbs::THREAD_CARRY, &CarryThread { artifact: file.clone(), thread: missing, to: 1, pick: None }, home())), words::NO_SUCH_THREAD);
+    assert_eq!(word(vault.owner_answer(verbs::COMMENT, &CommentAsked { artifact: file, on: CommentOn::Thread(commented.thread), text: String::new() }, home())), words::FORM_REFUSED, "an empty comment");
+}

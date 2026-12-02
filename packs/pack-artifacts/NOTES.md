@@ -2,9 +2,9 @@
 
 The three numbers, measured on the builders' machine (three runs each, load about 7 of 30 threads):
 `cargo check -p pack-artifacts` after a one-line edit 0.36 to 0.37 s; `cargo test -p pack-artifacts` after a one-line
-edit (build and run) 1.7 to 1.9 s, with 93 of today's 95 tests (the hand-in run of all 95 took 5.2 s while the
-machine's load was 50); 2,940 lines of Rust, tests apart (1,717 written in this build, 1,223 in the pure modules
-ported ahead of it), and 1,603 lines of tests.
+edit (build and run) 1.7 to 1.9 s, with 93 of today's 97 tests (a hand-in run of 95 took 1.1 s at a load of 37 and
+5.2 s at a load of 50); 2,943 lines of Rust, tests apart (1,720 written in this build, 1,223 in the pure modules
+ported ahead of it), and 1,651 lines of tests.
 
 What it is: the brief's section 1. An artifact is the row of its own kind; this pack gives every kind numbered
 versions (for plain files), threads of review, an export and a published pointer, and asks the kind's own pack for
@@ -36,7 +36,9 @@ that yes (`owed::a_version_changed_between_the_ask_and_the_yes_...`; the call na
 `ActInput::binds`); a member's reads survive a source written again (`owed::a_member_still_reads_...`); a thread's
 briefing within its bound (`gate::a_threads_briefing_...`); a fork keeps the head it replaced
 (`owed::a_version_forked_from_an_older_one_...`); the list's pages and ceiling, and a copy's `made_from`
-(`owed::the_list_answers_in_pages_...`).
+(`owed::the_list_answers_in_pages_...`); a publish refused when the file a filler made is not the one it pins
+(`owed::a_publish_is_refused_and_writes_no_pointer_...`, with a test filler that lies); a thread reopened, and the
+refusals for a thread that is not there (`owed::a_resolved_thread_is_reopened_...`).
 
 ## What the proving showed (read these before trusting the table)
 
@@ -92,10 +94,10 @@ build; `PORTED.md` lists each with its old lines and what it did not keep. Lines
 | --- | --- | --- | --- |
 | The published and the preview pointer (PORT) | 1,338 | `body/pointers.rs`, half of `serve_check.rs` | 296 |
 | The check at each serve (PORT) | 993 | half of `serve_check.rs` (the serve itself is in `body/pointers.rs`) | 114 |
-| Numbered versions and the family of kinds (PORT) | 1,492 | `body/files.rs`, `version_numbering.rs` | 399 |
+| Numbered versions and the family of kinds (PORT) | 1,492 | `body/files.rs`, `version_numbering.rs` | 402 |
 | Threads and the recovery of a detached comment (PORT) | 3,040, and 425 of `anchor_text` | `body/threads.rs`, `thread_text.rs`, `reattach_rules.rs`, `restored_anchor.rs`, `anchor_text.rs`, `anchor_text/text.rs`, `block_pairing.rs` | 1,130 |
 | The declaration, the rows and the verbs (REWRITE) | 4,645 | `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` | 1,001 |
-| All | 11,933 | | 2,940 |
+| All | 11,933 | | 2,943 |
 
 Changed in a ported module by this build: `serve_check::export_presentation_well_formed` takes its two bounds as
 values (they are Setting keys now); `serve_check::LINK_TOKEN_PURPOSE` is `purposes::LINK_TOKEN` of `lib.rs`.

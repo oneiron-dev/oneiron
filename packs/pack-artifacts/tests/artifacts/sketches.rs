@@ -19,6 +19,8 @@ pub const SKETCH: Name = Name::new("sketches.sketch");
 pub const DOODLE: Name = Name::new("sketches.doodle");
 pub const DRAW: Name = Name::new("sketches.draw");
 pub const DOODLE_ONE: Name = Name::new("sketches.doodle_one");
+/// The start of a label whose sketch pins bytes that are not its file's.
+pub const FORGED: &str = "forged";
 const EFFECT: Name = Name::new("sketches.rows");
 const FORM: Name = Name::new("sketches.form.any");
 const UNREADABLE: Name = Name::new("sketches.unreadable");
@@ -104,8 +106,10 @@ impl CompiledBody for Sketches {
             }
             "file" => done(out(&FileMade { name: "sketch.svg".into(), media_type: "image/svg+xml".into(), bytes: svg(&label_of(&version_asked()?.artifact)?) }), Batch::new()),
             "pin" => {
-                let bytes = svg(&label_of(&version_asked()?.artifact)?);
-                done(out(&Pinned::File { hash: BlobHash::of(&bytes), bytes: bytes.len() as u64 }), Batch::new())
+                // A sketch labelled as forged pins the hash of other bytes than its file's: a filler that lies.
+                let label = label_of(&version_asked()?.artifact)?;
+                let (bytes, pinned) = (svg(&label), if label.starts_with(FORGED) { svg("another sketch") } else { svg(&label) });
+                done(out(&Pinned::File { hash: BlobHash::of(&pinned), bytes: bytes.len() as u64 }), Batch::new())
             }
             _ => Err(unreadable()),
         }
