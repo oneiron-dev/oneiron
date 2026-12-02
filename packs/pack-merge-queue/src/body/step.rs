@@ -681,7 +681,15 @@ fn find_the_bad_change(act: &Act, batch: &BatchRow, owed: &[OwedCheck], verdicts
             let tree_of = |mask: u64| batch.paths.iter().find(|path| path.mask == mask).map(|path| path.tree);
             let decisions = decisions.iter().filter_map(|made| tree_of(made.checked_mask).map(|tree| Decision { parent_mask: made.parent_mask, checked_mask: made.checked_mask, tree, verdict: made.verdict })).collect();
             let row = BatchRow { state: BatchState::Quarantined, decisions, quarantine: Some(Quarantine { proposals: returned.clone(), failing_mask, verdict }), ..batch.clone() };
-            let rows = put_batch_as_read(act, &row)?.and(move_proposals(act, batch.repository, &returned, |row| ProposalRow { state: ProposalState::Returned, returned_with: Some(verdict), held_for: Vec::new(), ..row })?);
+            // A removed public name is routed to a person on a RED verdict too (the old `contract_review.rs`, fix
+            // 4365: "the verdict stays red"): the returned change carries the reason beside its failing verdict,
+            // while the Setting says a person sees it. Nothing of the red result changes.
+            let sees_removed = act.cx.settings.get(&keys::PERSON_SEES_REMOVED_PUBLIC_NAME).and_then(|value| value.as_bool()) != Some(false);
+            let failing_tree = tree_of(failing_mask);
+            let mut removed: Vec<String> = verdicts.iter().filter(|row| sees_removed && row.stands && Some(row.tree) == failing_tree).flat_map(|row| row.person_sees.iter().filter(|reason| reason.starts_with(REASON_REMOVED_PUBLIC_NAME)).cloned()).collect();
+            removed.sort();
+            removed.dedup();
+            let rows = put_batch_as_read(act, &row)?.and(move_proposals(act, batch.repository, &returned, |row| ProposalRow { state: ProposalState::Returned, returned_with: Some(verdict), held_for: removed.clone(), ..row })?);
             did(Step::Diagnosed, Some(batch.batch), rows, true)
         }
         Diagnosis::PathNotStaged { mask } => Err(Refusal::new(words::NOT_READY, format!("the path {mask} of the batch is not staged"))),
@@ -707,8 +715,10 @@ fn queue_survivors(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Op
     // green, the one its members were reviewed on, while green moves on.
     let reviewed_green: Vec<Id> = batch.proposals.iter().filter_map(|id| act.row::<ProposalRow>(&proposal_key(repository, *id))).map(|proposal| proposal.base).collect();
     let pinned_green = batch.follows.and(reviewed_green.first().copied());
-    let source = QuarantinedSource { state: batch.state, base: batch.base, pinned_green, proposals: batch.proposals.clone(), reviewed_green: reviewed_green.clone(), quarantined, disposition: None, effect_in_flight: false };
-    let head = newest_landed(batches, &[BatchState::Landed, BatchState::Green]).unwrap_or(batch.base);
+    let source = QuarantinedSource { state: batch.state, base: batch.base, pinned_green, proposals: batch.proposals.clone(), reviewed_green: reviewed_green.clone(), quarantined, disposition: None, effect_in_flight: batches.iter().any(|other| other.asked > 0) };
+    // The old `survivors.rs` held while a landing's intent was open and compared the LIVE head: a move of the head
+    // that waits for a person is such an intent (`BatchRow::asked`), and the head is read from `code-history`.
+    let head = pointer(act, repository, POINTER_HEAD).unwrap_or(batch.base);
     // Until green names a tree the queue knows no pin of its own: the first member's reviewed green stands for it.
     let green = newest_landed(batches, &[BatchState::Green]).or(reviewed_green.first().copied()).unwrap_or(batch.base);
     let survivors_batch = Id::of(purposes::BATCH, &[&repository.to_stored(), b"survivors", &batch.batch.to_stored()]);

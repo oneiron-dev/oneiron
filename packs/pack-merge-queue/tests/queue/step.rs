@@ -880,3 +880,21 @@ fn a_head_that_already_carries_a_prefix_the_rows_do_not_know_is_settled_from_the
     assert!(after.proposals.iter().all(|row| row.state == ProposalState::Green));
     assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: full, moves: 3 }, "the set-up, the move the rows did not know, the second prefix: no prefix moved twice");
 }
+
+/// The old rule of the contract review (old `merge_queue/contract_review.rs`, fix 4365): a removed public name is
+/// routed to a person on a RED verdict too, and the verdict stays red. The bad change goes back to its writer with
+/// its failing verdict AND with the reason a person must see; nothing lands.
+#[test]
+fn a_removed_public_name_on_a_red_verdict_goes_back_with_the_returned_change_for_a_person_and_the_verdict_stays_red() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let tree = commit_id(repository, base(), &[id("a bad change")]);
+    let _: () = owner(&mut vault, MARK_RED, &tree);
+    let _: () = owner(&mut vault, MARK_FOR_A_PERSON, &tree);
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "a bad change", &[], None));
+    run(&mut vault, 8);
+    let seen = status(&mut vault, repository);
+    let returned = &seen.proposals[0];
+    assert_eq!((returned.state, returned.held_for.clone(), returned.returned_with.is_some()), (ProposalState::Returned, vec![REMOVED_NAME.to_owned()], true));
+    assert_eq!(seen.verdicts.iter().map(|row| row.outcome).collect::<Vec<_>>(), vec![CheckOutcome::Fail], "the verdict stays red");
+    assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "nothing landed");
+}
