@@ -9,7 +9,7 @@
 use super::rows::{self, CampaignRow, ExposureRow, PickRow, VerdictRow};
 use super::{Call, Step, campaign, cases, done, draft, stored};
 use crate::forms::{AxisFrom, AxisMeasured, AxisRequest, AxisSubject, AxisValue, CandidateStateWord, CasePurpose, Confirmed, Exposed, MILLION, Measured, PartsPerMillion, PickArgs, Picked, PickedBy, Ran, RunRequest, ScoreArgs, Scorer, TradeoffSettled, VerdictAsk, VerdictRef, VerdictShown, VerdictWord, Verdicts, VersionHash};
-use crate::goal_vector::{AxisKind, AxisScore, Disposition, GoalVector, VectorContext, gains_and_losses, rule_on_vector};
+use crate::goal_vector::{AxisKind, AxisScore, Disposition, GOAL_AXES_MAX, GoalVector, VectorContext, gains_and_losses, rule_on_vector};
 use crate::tradeoff_steps::{TradeoffChoice, TradeoffInputs, TradeoffPlan, TradeoffRule, plan_tradeoff};
 use crate::parent_selection::TREE_NODES_MAX;
 use crate::{axis, keys, kinds, target, words};
@@ -62,6 +62,10 @@ fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &
             };
             if case.label.is_some_and(|label| label == ran.digest) {
                 passed[arm] += 1;
+            }
+            // A run reports at most one measure for each axis a goal may have.
+            if ran.measures.len() > GOAL_AXES_MAX {
+                return Err(Refusal::new(words::CEILING_REACHED, format!("{filler} reported more than {GOAL_AXES_MAX} measures of one run (GOAL_AXES_MAX)")));
             }
             for measure in ran.measures {
                 in_range(measure.value, filler)?;

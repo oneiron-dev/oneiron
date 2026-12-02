@@ -146,10 +146,14 @@ fn an_erase_of_a_cases_source_reaches_the_case_and_the_verdict_stays_with_one_ca
     owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
     let _: Confirmed = bed.vault.owner(verbs::CONFIRM, &made.serving(), home());
     assert_eq!((bed.verdicts(made.candidate)[0].cases, bed.rows_in(&kinds::CASE)), (2, 4));
+    // The source's own key sits in the case's row before the erase, and in no row of the pack's after it.
+    let erased_source = made.sealed_cases[0].key.clone();
+    assert_eq!(tables_of_the_pack_holding(&mut bed.vault, &erased_source), vec!["experiment.case"]);
     // With the body switched off, the Owner erases the source of one sealed case.
     switch_the_loop(&mut bed.vault, false);
     bed.vault.erase(&made.sealed_cases[0], home());
     assert_eq!((bed.rows_in(&kinds::CASE), bed.rows_in(&kinds::VERDICT)), (3, 1), "the case went with its source; the verdict stays");
+    assert_eq!(tables_of_the_pack_holding(&mut bed.vault, &erased_source), Vec::<String>::new(), "no row of the pack's holds the erased source's key");
     switch_the_loop(&mut bed.vault, true);
     let [verdict] = bed.verdicts(made.candidate).try_into().expect("the verdict stays");
     assert_eq!((verdict.cases, verdict.scored, verdict.word), (1, 2, VerdictWord::Better), "the verdict names one case fewer than it was scored on");

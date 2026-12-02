@@ -53,7 +53,7 @@ fn walked<T>(found: Vec<T>, what: &str) -> Result<Vec<T>, Refusal> {
 pub(crate) fn advance(call: &Call) -> Result<Answer, Refusal> {
     let (max_steps, max_roots) = (call.int(&keys::PASS_MAX_STEPS), call.int(&keys::PASS_MAX_ROOTS));
     // The sealed cohorts within reach, the newest first.
-    let mut cohorts: Vec<(Id, CohortRow)> = super::cases::cohorts(call)?.into_iter().filter(|(_, cohort)| cohort.sealed).collect();
+    let mut cohorts: Vec<(Id, CohortRow, Place)> = super::cases::cohorts_placed(call)?.into_iter().filter(|(_, cohort, _)| cohort.sealed).collect();
     cohorts.sort_by(|a, b| b.1.cut_at.cmp(&a.1.cut_at).then(a.0.cmp(&b.0)));
     let mut advanced = Advanced::default();
     let (mut steps, mut roots) = (0u64, 0u64);
@@ -69,7 +69,7 @@ pub(crate) fn advance(call: &Call) -> Result<Answer, Refusal> {
                 continue;
             }
             let of = CandidateRef { campaign: id, hash: candidate.hash };
-            let Some((cohort, exposed)) = next_serving(call, &of, &candidate, &stored_campaign, &cohorts)? else { continue };
+            let Some((cohort, exposed)) = next_serving(call, &of, &candidate, &stored_campaign, row.place, &cohorts)? else { continue };
             if steps >= max_steps || (!worked && roots >= max_roots) {
                 advanced.owed += 1;
                 continue;
@@ -105,8 +105,9 @@ pub(crate) fn advance(call: &Call) -> Result<Answer, Refusal> {
 /// no verdict (a crash, a close or a hold came between the two acts); else, for a candidate with no standing verdict
 /// or with a standing "unknown", the newest sealed held-out cohort that has not retired, never served it and was
 /// not cut by its writer.
-fn next_serving(call: &Call, of: &CandidateRef, candidate: &CandidateRow, campaign: &CampaignRow, cohorts: &[(Id, CohortRow)]) -> Result<Option<(Id, bool)>, Refusal> {
-    let mine = || cohorts.iter().filter(|(_, cohort)| cohort.thing == campaign.target.thing);
+fn next_serving(call: &Call, of: &CandidateRef, candidate: &CandidateRow, campaign: &CampaignRow, place: Place, cohorts: &[(Id, CohortRow, Place)]) -> Result<Option<(Id, bool)>, Refusal> {
+    // A cohort of the thing that stands inside the campaign's place: the serving is an act at that place.
+    let mine = || cohorts.iter().filter(|(_, cohort, at)| cohort.thing == campaign.target.thing && at.is_inside(&place)).map(|(id, cohort, _)| (id, cohort));
     let has = |key: RowKey| call.own_row(&key).is_some();
     let mut settled = false;
     for (id, _) in mine() {
@@ -124,5 +125,5 @@ fn next_serving(call: &Call, of: &CandidateRef, candidate: &CandidateRow, campai
         return Ok(None);
     }
     let serves = |cohort: &CohortRow| cohort.purpose == CasePurpose::HeldOut && !cohort.retired && !super::scoring::cut_by_the_writer(cohort, candidate);
-    Ok(mine().find(|(id, cohort)| serves(cohort) && !has(rows::exposure_key(*id, of.campaign, &of.hash))).map(|(id, _)| (*id, false)))
+    Ok(mine().find(|(id, cohort)| serves(cohort) && !has(rows::exposure_key(**id, of.campaign, &of.hash))).map(|(id, _)| (*id, false)))
 }

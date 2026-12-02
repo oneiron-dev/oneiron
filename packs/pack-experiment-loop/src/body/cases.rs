@@ -83,13 +83,17 @@ pub(crate) fn seal(call: &Call, of: CohortRef) -> Result<Answer, Refusal> {
     put(of.cohort, row.place, &cohort)
 }
 
-/// Every cohort row within reach, by its id. Bounded in code.
-pub(crate) fn cohorts(call: &Call) -> Result<Vec<(Id, CohortRow)>, Refusal> {
+/// Every cohort row within reach, by its id, with the place it stands at. Bounded in code.
+pub(crate) fn cohorts_placed(call: &Call) -> Result<Vec<(Id, CohortRow, core_pack_api::rows::scope::Place)>, Refusal> {
     let found = call.own_rows(&kinds::CASES, &[]);
     if found.len() > COHORTS_WALKED_MAX {
         return Err(Refusal::new(words::CEILING_REACHED, format!("more than {COHORTS_WALKED_MAX} cohorts (COHORTS_WALKED_MAX)")));
     }
-    Ok(found.iter().filter_map(|(key, row)| Id::from_stored(key).zip(stored::<CohortRow>(row, "a cohort's row").ok())).collect())
+    Ok(found.iter().filter_map(|(key, row)| Id::from_stored(key).zip(stored::<CohortRow>(row, "a cohort's row").ok()).map(|(id, cohort)| (id, cohort, row.place))).collect())
+}
+
+pub(crate) fn cohorts(call: &Call) -> Result<Vec<(Id, CohortRow)>, Refusal> {
+    Ok(cohorts_placed(call)?.into_iter().map(|(id, cohort, _)| (id, cohort)).collect())
 }
 
 /// The most cohort rows one act reads to find those of a thing. A ceiling that keeps the process alive, no policy.
