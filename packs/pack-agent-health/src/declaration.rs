@@ -55,10 +55,10 @@ pub fn declaration() -> Declaration {
         role_presets: role_presets(),
     };
     // The two jobs' acts at the vault, the read of its own rows, and the nested calls its verbs make (the brief's
-    // section 2): `heal.observe` and `tasks.ask` from the review once their packs answer, `dispatch.wake` from
-    // `health.card.ask`.
+    // section 2): `heal.observe` and `tasks.ask` from the review once their packs answer, `tasks.get` from
+    // `health.seal.confess` (the try's doer), `dispatch.wake` from `health.card.ask`.
     d.grant_asked = GrantAsked {
-        powers: [verbs::REVIEW, verbs::SEAL_DRAW, core_pack_api::decls::grant::powers::READ, others::HEAL_OBSERVE, others::TASKS_ASK, others::DISPATCH_WAKE]
+        powers: [verbs::REVIEW, verbs::SEAL_DRAW, core_pack_api::decls::grant::powers::READ, others::HEAL_OBSERVE, others::TASKS_ASK, others::TASKS_GET, others::DISPATCH_WAKE]
             .into_iter()
             .collect(),
     };

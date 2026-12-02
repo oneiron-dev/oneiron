@@ -213,6 +213,9 @@ pub struct ConfessArgs {
     pub objectives: Vec<ObjectiveSaid>,
     /// The pin of the try's result (a hash or a row's id).
     pub result: Id,
+    /// The task of the pack `tasks` the try is of (`Moved::attempt` of its `tasks.accept`): the seal is taken only
+    /// from the writer of that task's result for that try, read with `tasks.get` at the call's place.
+    pub task: Id,
 }
 
 /// What `health.seal.confess` answers: the seal's record id.
@@ -251,4 +254,65 @@ pub struct Checked {
     pub hidden_flaws: u32,
     pub completions: u32,
     pub rate_per_mille: u32,
+}
+
+/// The forms of the pack `tasks` this pack reads, spelt as its NAMES publish them (the crate names no other pack).
+pub mod tasks {
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::rows::scope::Moment;
+    use serde::{Deserialize, Serialize};
+
+    /// The input of `tasks.get`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct TaskRef {
+        pub task: Id,
+    }
+
+    /// `TaskSeen`, the answer of `tasks.get`, in its published order up to its field `result`; postcard reads a
+    /// prefix and leaves the rest. An enum is read by its variant's number: this pack reads none of them.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct TaskSeenThroughResult {
+        pub task: Id,
+        pub line: String,
+        pub role: u32,
+        pub state: u32,
+        pub ready: bool,
+        pub parent: Option<Id>,
+        pub waits_on: Vec<Id>,
+        pub due: Option<Moment>,
+        pub type_ref: Option<Id>,
+        pub owner: Option<Id>,
+        pub assignee: Option<Id>,
+        /// The holder of the OPEN try, and that try; both none once the try is closed.
+        pub holder: Option<Id>,
+        pub attempt: Option<Id>,
+        pub partner: Option<Id>,
+        pub open_to_take: bool,
+        pub watch: bool,
+        pub blocked_on: Vec<Id>,
+        pub fork: Option<(Id, Id)>,
+        pub brief: Option<Brief>,
+        pub result: Option<ResultSeen>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Brief {
+        pub objective: String,
+        pub intent: String,
+        pub limits: Vec<String>,
+        pub read_first: Vec<String>,
+        pub done_means: Vec<String>,
+        pub ask_when: Vec<String>,
+    }
+
+    /// The result that closed the task: the try it closed and its writer, the try's holder (`tasks.finish`).
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ResultSeen {
+        pub outcome: u32,
+        pub text: String,
+        pub attempt: Option<Id>,
+        pub by: Id,
+        pub behind: Option<Id>,
+        pub judged: Option<(u32, Id)>,
+    }
 }

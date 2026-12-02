@@ -5,13 +5,14 @@
 use super::{HealthBody, answer, encode, id_part, unencodable};
 use crate::audit::{self, ConfessionFault};
 use crate::forms::*;
-use crate::{keys, kinds, receipts, words};
+use crate::forms::tasks;
+use crate::{keys, kinds, others, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{NewRecord, RecordId, Source, WriteContext, WriterClass, record_key};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
-use core_pack_api::{ActContext, Answer, CoreCalls};
+use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeldAct, InnerCall};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -80,11 +81,15 @@ pub fn check_key(seal: Id) -> RowKey {
 }
 
 impl HealthBody {
-    /// The agent seals its own ended try, once: ONE seal for a try, whoever writes it (the origin is the try alone;
-    /// that the writer is the try's doer waits for HEALTH-TRY-ROW). Its words and the pin of the try's result go into
-    /// a record of Memory's; the check row beside it holds the flags, the pin, and the check its flaw or doubt asks.
+    /// The agent seals its own ended try, once: ONE seal for a try (the origin is the try alone), taken only from the
+    /// writer of the result that closed that try, read through the pack `tasks` (`ended_by_the_caller`). Its words
+    /// and the pin of the try's result go into a record of Memory's; the check row beside it holds the flags, the
+    /// pin, and the check its flaw or doubt asks.
     pub(super) fn confess(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ConfessArgs) -> Result<Answer, Refusal> {
         audit::check_confession(&args.objectives).map_err(confession_refused)?;
+        if let Some(held) = ended_by_the_caller(cx, core, args.task, args.try_id)? {
+            return Ok(Answer::waiting_on(held));
+        }
         let writer = super::writer_of(cx, core).writer;
         // The writer's class decides the source: an agent's own words about its try are a model's output.
         let source = match writer.class {
@@ -253,8 +258,35 @@ fn check_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<(Row, Chec
     Ok((row, check))
 }
 
+/// The try is the caller's, and ended (old `record_attempt_confession_in_txn`: a confession needs a TERMINAL attempt,
+/// read from the attempt's own row, never from the input). `tasks.get` at the call's place gives the task's result:
+/// the seal is taken only when that result closed THIS try and its writer is the act's proved caller (`tasks.finish`
+/// is the holder's). Its holder's try still open has a word of its own; anyone else is not the doer. A refusal
+/// writes nothing, so the doer stays free to seal.
+fn ended_by_the_caller(cx: &ActContext, core: &dyn CoreCalls, task: Id, try_id: Id) -> Result<Option<HeldAct>, Refusal> {
+    // `tasks.get` acts at the call's place: the frame names none.
+    let input = ActInput { args: encode(&tasks::TaskRef { task }), ..ActInput::default() }.encode();
+    let seen: tasks::TaskSeenThroughResult = match core.call_verb(&others::TASKS_GET, &input) {
+        InnerCall::Done(output) => postcard::from_bytes(&output).map_err(|_| nested("its answer does not read as its published form".into()))?,
+        InnerCall::Held(held) => return Ok(Some(held)),
+        InnerCall::DoneNotAtHand(why) => return Err(nested(format!("its answer is not at hand ({why:?})"))),
+        InnerCall::Refused(inner) => return Err(nested(format!("refused: {}", inner.word))),
+    };
+    if seen.result.is_some_and(|result| result.attempt == Some(try_id) && result.by == cx.actor.id) {
+        return Ok(None);
+    }
+    if seen.holder == Some(cx.actor.id) && seen.attempt == Some(try_id) {
+        return Err(Refusal::new(words::TRY_NOT_ENDED, "this try is still open: its holder seals it after tasks.finish"));
+    }
+    Err(Refusal::new(words::NOT_THE_DOER, "the caller did not end this try: its task's result names another writer or another try"))
+}
+
+fn nested(why: String) -> Refusal {
+    Refusal::new(words::NESTED_CALL_REFUSED, format!("tasks.get, read to prove the try's doer: {why}"))
+}
+
 fn already_sealed() -> Refusal {
-    Refusal::new(words::ALREADY_SEALED, "this agent sealed this try already: a seal is written once")
+    Refusal::new(words::ALREADY_SEALED, "this try is sealed already: a seal is written once")
 }
 
 fn no_such_check() -> Refusal {

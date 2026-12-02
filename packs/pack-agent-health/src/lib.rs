@@ -92,8 +92,9 @@ pub mod others {
     use core_pack_api::base::register::Name;
     // NAMES[self-heal]: `heal.observe` from the brief of self-heal, section 2; no names file yet.
     pub const HEAL_OBSERVE: Name = Name::new("heal.observe");
-    /// `tasks.ask`, as `shared/names/tasks.md` publishes it.
+    /// `tasks.ask` and `tasks.get`, as the pack `tasks` publishes them.
     pub const TASKS_ASK: Name = Name::new("tasks.ask");
+    pub const TASKS_GET: Name = Name::new("tasks.get");
     // NAMES[agent-dispatch]: `dispatch.wake` from the brief of agent-dispatch, section 2; no names file yet.
     pub const DISPATCH_WAKE: Name = Name::new("dispatch.wake");
 }
@@ -116,8 +117,14 @@ pub mod words {
     pub const NO_SUCH_CHECK: Name = Name::new("health.no_such_check");
     /// The agent sealed this try already: a seal is written once.
     pub const ALREADY_SEALED: Name = Name::new("health.already_sealed");
+    /// The caller did not end this try: the result of the try's task names another writer, or another try.
+    pub const NOT_THE_DOER: Name = Name::new("health.not_the_doer");
+    /// The try is still open (its holder seals it after its result is written).
+    pub const TRY_NOT_ENDED: Name = Name::new("health.try_not_ended");
     /// The checker is the doer of the try (the check is not by the doer, nor its lineage).
     pub const CHECKER_IS_THE_DOER: Name = Name::new("health.checker_is_the_doer");
+    /// An agent's completion waits until a run's lineage can be read (G76): any agent's run may be the doer's child.
+    pub const LINEAGE_UNREAD: Name = Name::new("health.lineage_unread");
     /// A completion disagrees with one before it on an objective's finding (a completed check is not changed).
     pub const CHECKS_DISAGREE: Name = Name::new("health.checks_disagree");
     /// The rate in force is outside 1 to 1000 per mille (`health.audit.rate`; the key's range waits for G207).
@@ -132,7 +139,10 @@ pub mod words {
         NO_SUCH_CARD,
         NO_SUCH_CHECK,
         ALREADY_SEALED,
+        NOT_THE_DOER,
+        TRY_NOT_ENDED,
         CHECKER_IS_THE_DOER,
+        LINEAGE_UNREAD,
         CHECKS_DISAGREE,
         RATE_OUT_OF_RANGE,
         NESTED_CALL_REFUSED,
