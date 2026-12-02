@@ -42,7 +42,7 @@ pub fn declaration() -> Declaration {
     // claim's sources cannot be read (NEED[AFFECT-N2], NEED[AFFECT-N3]), and an entry that acknowledges a stretch
     // without doing its work loses that stretch for good. Nor the state (`affect.state`, its verbs, keys and job).
     d.jobs = vec![JobDecl::new(verbs::RATE_PAY, When::PerArming).at_its_subject().under_power(verbs::RATE_PAY).on_the_home_machine().may_be_taken_again()];
-    d.words.receipt_words = vec![receipts::CLEARED];
+    d.words.receipt_words = vec![receipts::CLEARED, receipts::RATED, receipts::NO_EVIDENCE];
     d.words.error_words = words::ALL.to_vec();
     d.words.role_presets = vec![RolePreset {
         role: MEMBER,

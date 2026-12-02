@@ -135,9 +135,11 @@ fn declared_jobs() -> Vec<JobDecl> {
     vec![armed(jobs::PROJECT), armed(jobs::PHASE), JobDecl::hearing(jobs::HEARD).under_power(jobs::HEARD)]
 }
 
-/// Who may make, move and read promises: an admin, a member, and an agent's Grant (`delegate`).
+/// Who may make, move and read promises: an admin, a member, and an agent's Grant (`delegate`), which holds every
+/// power but `commitments.keep`: the body refuses a keep by hand to every caller who is not a person.
 fn role_presets() -> Vec<RolePreset> {
     let all: Vec<Name> =
         [verbs::MAKE, verbs::OPEN, verbs::REPLACE, verbs::KEEP, verbs::RELEASE, verbs::LINK, verbs::GET, verbs::OCCURRENCES, verbs::LEDGER, verbs::GET_DUE].to_vec();
-    [ADMIN, MEMBER, DELEGATE].into_iter().map(|role| RolePreset { role, powers: all.iter().cloned().collect() }).collect()
+    let powers = |role: &Name| all.iter().filter(|verb| *role != DELEGATE || **verb != verbs::KEEP).cloned().collect();
+    [ADMIN, MEMBER, DELEGATE].into_iter().map(|role| RolePreset { powers: powers(&role), role }).collect()
 }

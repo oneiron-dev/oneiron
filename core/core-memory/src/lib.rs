@@ -78,7 +78,7 @@ mod tests_marks_by_key;
 mod tests_second_pass;
 
 pub use arrived::{Arrived, MarkLanding, delete_arrived, delete_arrived_with, erase_arrived, erase_arrived_with, redaction_arrived};
-pub use body_moves::{SideRows, accept_claim_shown, delete_of_table_row, kept_out_by_a_mark, put_entity_with_claims, put_entity_with_document, put_table_row, rows_written_from, sources_of, sources_seen, state_claim_from_shown, withdraw_claim_shown};
+pub use body_moves::{SideRows, accept_claim_shown, closed_by_a_mark, delete_of_table_row, kept_out_by_a_mark, put_entity_with_claims, put_entity_with_claims_over, put_entity_with_document, put_table_row, rows_written_from, sources_of, sources_seen, state_claim_from_shown, withdraw_claim_shown};
 pub use belief::{approval_at_birth, may_replace, source_fits_writer, states_beliefs, writes_content};
 pub use contact::{KIND_CONTACT, NewContact, PREDICATE_ADDRESS, add_contact, contact_id, contacts_for_address};
 pub use erase_steps::{EraseProgress, EraseStep, Erased, HolderFacts, Needs, carry_step, erase_progress, purge_step, sweep_step, sweep_step_scrubbed};
