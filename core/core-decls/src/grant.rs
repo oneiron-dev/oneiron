@@ -117,10 +117,9 @@ impl GrantKind {
 /// sends it as the arguments of an input frame (`core_pack_api::ActInput::args`, encoded with `postcard`); the verb
 /// answers nothing.
 /// It can NOT give what the giver does not hold: the Gate asks the power `grant.give` of everyone the call
-/// travels under and Grant's own rule judges each power, the reach and the kind (a give by a pack's own act is
-/// judged under the pack's own Grant, which holds `grant.give` only when the Owner gave it). It can NOT give the
-/// Owner role (`grant.make_owner` is a verb of its own), narrow or take back a Grant, or go with no ask where a
-/// give by hand would wait for one.
+/// travels under, and Grant's own rule judges each power, the reach and the kind. It can NOT give the Owner role
+/// (`grant.make_owner` is a verb of its own), narrow or take back a Grant, or go with no ask where a give by hand
+/// would wait for one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Give {
     pub holder: Holder,
