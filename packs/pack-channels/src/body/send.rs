@@ -9,9 +9,9 @@
 
 use super::{ChannelsBody, decode, deliveries_under, delivery_at, delivery_key, describe, done, encode, no_platform, platform_call, send_key, speaker, thread_at, unreadable, writer};
 use crate::event_check::MAX_OUTSIDE_ID_BYTES;
-use crate::forms::{Delivery, DeliveryState, EncodeRequest, Encoded, LookedUp, LookupRequest, Selected, SendArgs, Sent, Thread, WordCarried};
+use crate::forms::{Delivery, DeliveryState, EncodeRequest, Encoded, LookedUp, LookupRequest, Route, Selected, SendArgs, Sent, Thread, WordCarried};
 use crate::{keys, kinds, port, verbs, vocabulary, words};
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{RecordBody, TABLE_RECORD};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::{Moment, Place};
@@ -82,10 +82,18 @@ fn audience_is_the_threads(thread: &Thread, recipients: &[Recipient]) -> Result<
 /// twice). The id a service gave for a reaction, an edit or a retraction is never a message's; a message of
 /// another thread is another service's. Read by the key's prefix: only the deliveries of this turn into this
 /// thread are visited.
-fn service_id_of(place: &Place, view: &dyn View, thread: &RowKey, about: &RowKey) -> Option<String> {
+/// A DELIVERY KEEPS ITS ROUTE: the id is taken only from a delivery whose platform and route are the thread's
+/// binding as this act reads it NOW (`platform`, `route`). A message that was delivered before the thread was
+/// bound again, or by another account, is at another conversation: its id means nothing where the word would go
+/// now, and the word is refused with `channels.target_elsewhere`.
+fn target_of(place: &Place, view: &dyn View, thread: &RowKey, about: &RowKey, platform: &Name, route: &Route, word: &str) -> Result<String, Refusal> {
     let rows = view.scan(&kinds::TABLE_DELIVERY, &deliveries_under(about, Some(thread))).into_iter().filter(|(_, row)| row.place.is_inside(place));
-    let created = rows.filter_map(|(key, row)| Some((key, row.read_in_form::<Delivery>().ok()?))).filter(|(_, delivery)| &delivery.turn == about && &delivery.thread == thread && delivery.created_a_message && delivery.state == DeliveryState::Delivered);
-    created.max_by_key(|(key, delivery)| (delivery.made_at, key.clone())).and_then(|(_, delivery)| delivery.service_id)
+    let created: Vec<_> = rows.filter_map(|(key, row)| Some((key, row.read_in_form::<Delivery>().ok()?))).filter(|(_, delivery)| &delivery.turn == about && &delivery.thread == thread && delivery.created_a_message && delivery.state == DeliveryState::Delivered).collect();
+    if created.is_empty() {
+        return Err(Refusal::new(words::NO_SUCH_DELIVERY, format!("the turn the word {word:?} is about was not delivered into this thread")));
+    }
+    let here = created.into_iter().filter(|(_, delivery)| &delivery.platform == platform && &delivery.route == route);
+    here.max_by_key(|(key, delivery)| (delivery.made_at, key.clone())).and_then(|(_, delivery)| delivery.service_id).ok_or_else(|| Refusal::new(words::TARGET_ELSEWHERE, format!("the message the word {word:?} is about was delivered under another binding of this thread, or by another account, than the one in force now: nothing is sent")))
 }
 
 /// What one word asks of a send, checked before anything is written or sent: a word about a message names the
@@ -109,33 +117,40 @@ fn fits_the_word(carried: &WordCarried, args: &SendArgs) -> Result<(), Refusal> 
     }
 }
 
-/// The delivery row, written again whole: the row and its lineage to its turn in one batch, so the turn's
-/// readers read it and the turn's erase takes it.
+/// The delivery row, written again whole: the row and its lineage to its turn and to its thread in one batch, so
+/// their readers read it and the erase of either takes it (the row holds its route: the conversation's id, and a
+/// service's id of a message that may hold it).
 /// `was` is what the row must still be when the batch is applied (absent for a new send, else the version this
 /// act read): two acts that both read one state of a delivery do not both move it.
 /// `place`: the thread's own place for a new send, the row's own place for a row written again.
 fn put_delivery(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, place: Place, key: &RowKey, delivery: &Delivery, was: Expected) -> Result<Batch, Refusal> {
     let draft = Draft::in_form(key.clone(), kinds::DELIVERY, place, delivery).map_err(|_| unreadable("the delivery row"))?;
-    Ok(core.memory().put_table_row(view, body.kind(&kinds::DELIVERY), &writer(cx, core), draft, std::slice::from_ref(&delivery.turn))?.expect(key.clone(), was))
+    Ok(core.memory().put_table_row(view, body.kind(&kinds::DELIVERY), &writer(cx, core), draft, &[delivery.turn.clone(), delivery.thread.clone()])?.expect(key.clone(), was))
 }
 
-/// Hands the word to the thread's platform, once for this act, and reads what became of it. The fill is BOUND TO
-/// THE TURN'S ROW at the version this act read: a fill that is held (the platform pack's own entry asks) ends
-/// refused when the turn is erased or changed meanwhile, and the erase takes what the Gate kept of the request.
-fn carry(cx: &ActContext, core: &dyn CoreCalls, thread: &Thread, request: &EncodeRequest) -> Result<Outcome, Refusal> {
-    let bound = BoundEnvelope::of_row(request.source.clone(), request.source_revision, cx.actor.id);
-    Ok(match core.call_port(&platform_call(port::ENCODE, &thread.platform), &encode(request), Some(&bound)) {
-        PortAnswer::Answered(bytes) => match decode::<Encoded>(&bytes, "the platform's answer to a send")? {
+/// Hands the word to the thread's platform, once for this act, and reads what became of it.
+///
+/// The fill is BOUND TO THE THREAD'S BINDING ROW at the version this act read (`bound`): what the Owner says yes
+/// to is these words to this destination. A bind again, an unbind or an erase of the thread while an ask stands
+/// ends a held fill (`gate.envelope_changed`), and a yes given for the binding as it stood before does not cover
+/// a fill bound to the binding as it stands after. The turn needs no envelope for its erase or its redaction:
+/// this act read the turn's row before this call, and the Gate ends a held fill whose act read an erased row.
+///
+/// ONCE THE FILLER'S ACT IS DONE, THIS ACT DOES NOT END REFUSED BY ITS ANSWER: an answer that does not read as the
+/// port's form proves nothing about what left, so it is a delivery in the unknown state, settled by the look-up.
+fn carry(core: &dyn CoreCalls, thread: &Thread, request: &EncodeRequest, bound: &BoundEnvelope) -> Result<Outcome, Refusal> {
+    Ok(match core.call_port(&platform_call(port::ENCODE, &thread.platform), &encode(request), Some(bound)) {
+        PortAnswer::Answered(bytes) => match postcard::from_bytes::<Encoded>(&bytes) {
             // "Delivered" only from the platform's answer with the service's id of the message.
-            Encoded::Delivered { service_id } if proves(&service_id) => Outcome::Is(DeliveryState::Delivered, Some(service_id), None),
-            Encoded::Delivered { .. } | Encoded::Unknown => Outcome::Is(DeliveryState::Unknown, None, None),
-            Encoded::Leaving => Outcome::Is(DeliveryState::Sending, None, None),
-            Encoded::Failed { reason } => Outcome::Is(DeliveryState::Failed, None, Some(reason_of(reason))),
+            Ok(Encoded::Delivered { service_id }) if proves(&service_id) => Outcome::Is(DeliveryState::Delivered, Some(service_id), None),
+            Ok(Encoded::Delivered { .. } | Encoded::Unknown) | Err(_) => Outcome::Is(DeliveryState::Unknown, None, None),
+            Ok(Encoded::Leaving) => Outcome::Is(DeliveryState::Sending, None, None),
+            Ok(Encoded::Failed { reason }) => Outcome::Is(DeliveryState::Failed, None, Some(reason_of(reason))),
         },
         PortAnswer::Held(held) => Outcome::Waits(Answer::waiting_on(held)),
         // The platform's act was applied before and its answer is not at hand: it is looked up, never sent again.
         PortAnswer::DoneNotAtHand(_) | PortAnswer::Journalled(_) => Outcome::Is(DeliveryState::Unknown, None, None),
-        // The turn went or changed while the fill was held: the refusal is the Gate's own word, as it is.
+        // The binding or the turn went or changed while the fill was held: the refusal is the Gate's own word.
         PortAnswer::Refused(refusal) if refusal.word.as_str() == ENVELOPE_CHANGED => return Err(refusal),
         PortAnswer::Refused(refusal) => return Err(no_platform(&thread.platform, Some(refusal))),
     })
@@ -149,7 +164,7 @@ fn settled(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn Cor
     };
     let delivery = Delivery { state, service_id, reason, changed_at: cx.at, ..delivery };
     let batch = put_delivery(body, cx, view, core, place, key, &delivery, was)?;
-    let answer = done(&Sent { delivery: key.clone(), state, service_id: delivery.service_id }, batch);
+    let answer = done(&Sent { delivery: key.clone(), state }, batch);
     // The receipt of the act that proves a delivery says so in its word.
     Ok(if state == DeliveryState::Delivered { answer.ending_in(words::DELIVERED_TO_CHANNEL) } else { answer })
 }
@@ -169,22 +184,23 @@ fn carried(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn Cor
 
 /// The request of the word for the platform, from the delivery and what this act's view gives inside `place`,
 /// the thread's own. It names the turn's row and the version read here: what the word was made from.
-fn request_of(place: &Place, view: &dyn View, key: &RowKey, thread: &Thread, speaks: Selected, carries_text: bool, delivery: &Delivery, mark: Option<String>, take_back: bool) -> Result<EncodeRequest, Refusal> {
+fn request_of(place: &Place, view: &dyn View, key: &RowKey, speaks: Selected, carries_text: bool, delivery: &Delivery, mark: Option<String>, take_back: bool) -> Result<EncodeRequest, Refusal> {
     let (words, source_revision) = turn_at(place, view, &delivery.turn)?;
     // A word that carries no text is handed none: the platform's own entry for the word says which.
     let text = if carries_text { words } else { String::new() };
-    // A word about a message names the service's id of that message in this thread. A message the platform was
-    // never given cannot be answered, marked, edited or taken back there: the word is refused, not sent bare.
+    // A word about a message names the service's id of that message in this thread, under the route in force. A
+    // message the platform was never given cannot be answered, marked, edited or taken back there: the word is
+    // refused, not sent bare.
     let about = match &delivery.about {
         None => None,
-        Some(about) => Some(service_id_of(place, view, &delivery.thread, about).ok_or_else(|| Refusal::new(words::NO_SUCH_DELIVERY, format!("the turn the word {:?} is about was not delivered into this thread", delivery.word)))?),
+        Some(about) => Some(target_of(place, view, &delivery.thread, about, &delivery.platform, &delivery.route, &delivery.word)?),
     };
     Ok(EncodeRequest {
         word: delivery.word.clone(),
         key: send_key(key)?,
         identity: speaks.identity,
         from: speaks.address,
-        thread: thread.outside.clone(),
+        thread: delivery.route.outside.clone(),
         text,
         about,
         mark,
@@ -201,7 +217,7 @@ pub(super) fn send(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: 
     }
     // An act stays where it was judged. The thread's own place is resolved first, and the turn (and below,
     // the message a word is about) is cut to it.
-    let (thread, place) = thread_at(cx, view, &args.thread)?;
+    let (thread, place, binding) = thread_at(cx, view, &args.thread)?;
     audience_is_the_threads(&thread, recipients)?;
     turn_at(&place, view, &args.turn)?;
     // A word the platform does not carry is refused with the words it offers, before anything is written.
@@ -220,9 +236,12 @@ pub(super) fn send(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: 
     let key = delivery_key(&args.turn, &args.thread, cx.act);
     // A reply, an edit and a retraction name the turn they are about; a reaction is about its own turn.
     let about = if args.word == vocabulary::REACT { Some(args.turn.clone()) } else { args.about };
-    let delivery = Delivery { turn: args.turn, thread: args.thread, identity: speaks.identity, platform: thread.platform.clone(), word: args.word, state: DeliveryState::Sending, service_id: None, reason: None, sender: cx.actor.id, made_at: cx.at, changed_at: cx.at, about, created_a_message };
-    let request = request_of(&place, view, &key, &thread, speaks, carries_text, &delivery, args.mark, args.take_back)?;
-    let outcome = carry(cx, core, &thread, &request)?;
+    // The route: the binding as this act read it and the account that speaks. The fill is bound to that row.
+    let route = Route { binding, outside: thread.outside.clone(), from: speaks.address.clone() };
+    let bound = BoundEnvelope::of_row(super::read::binding_key(&args.thread), binding, cx.actor.id);
+    let delivery = Delivery { turn: args.turn, thread: args.thread, identity: speaks.identity, platform: thread.platform.clone(), word: args.word, state: DeliveryState::Sending, service_id: None, reason: None, route, made_at: cx.at, changed_at: cx.at, about, created_a_message };
+    let request = request_of(&place, view, &key, speaks, carries_text, &delivery, args.mark, args.take_back)?;
+    let outcome = carry(core, &thread, &request, &bound)?;
     carried(body, cx, view, core, place, key, delivery, Expected::Absent, outcome)
 }
 
@@ -235,7 +254,7 @@ fn armed_delivery(cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<(Row
 }
 
 fn unchanged(key: RowKey, delivery: &Delivery) -> Answer {
-    done(&Sent { delivery: key, state: delivery.state, service_id: delivery.service_id.clone() }, Batch::new())
+    done(&Sent { delivery: key, state: delivery.state }, Batch::new())
 }
 
 /// `channels.look_up`: asks the platform what became of one send whose outcome is not known, by the send's key,

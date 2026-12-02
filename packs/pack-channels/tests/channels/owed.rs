@@ -62,23 +62,34 @@ fn an_erase_of_the_turn_removes_its_delivery_row_with_the_body_switched_off_and_
     assert!(deliveries(&mut vault).is_empty(), "the delivery row went with its turn");
 }
 
-/// An erase of a thread takes its binding row (the conversation's id) and its contacts' addresses with it: after it
-/// they stand in no row of this pack and in no row of Memory's. (The far side keeps its own rows: the test platform's table.)
+/// An erase of a thread takes its binding row (the conversation's id), its contacts' addresses and THE DELIVERIES
+/// MADE INTO IT with it: a delivery holds its route and the platform's id of the message, and that id holds the
+/// conversation's id (`<platform>:<conversation>:<number>`). Before the erase those bytes stand in the binding row
+/// and the delivery row and in NO table of the Gate's: the answer of `channels.send`, which the Gate keeps for a
+/// repeat of the call, names the delivery row's key and no id of the platform. After the erase they stand in no
+/// stored row. (The far side keeps its own rows: the test platform's table.)
 #[test]
-fn an_erase_of_a_thread_leaves_its_conversations_id_and_its_address_in_no_row_of_the_pack_or_of_memory() {
+fn an_erase_of_a_thread_leaves_its_conversations_id_and_its_address_in_no_row_of_the_pack_or_of_memory_or_of_the_gate() {
     let mut vault = vault_with(&[("test-platform", Service::Answers)]);
     let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42-of-the-heron", home()));
-    done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home()), &verbs::SEND);
+    let (answer, _) = done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home()), &verbs::SEND);
+    assert!(!answer.windows(b"chat-42".len()).any(|bytes| bytes == b"chat-42"), "the answer of the send holds no id of the platform");
     let far_side = |tables: Vec<String>| tables.into_iter().filter(|table| !table.starts_with("test-platform.")).collect::<Vec<_>>();
+    let rows = deliveries(&mut vault);
+    assert!(rows[0].service_id.as_deref().is_some_and(|id| id.contains("chat-42-of-the-heron")), "the platform's id of the message holds the conversation's id: {rows:?}");
     let before = far_side(vault.tables_holding(b"chat-42-of-the-heron"));
-    assert_eq!(before, vec!["channels.binding (channels.binding)".to_string()], "the conversation's id sits in the thread's binding row and nowhere else");
+    // No table of the Gate's: the send's own answer names no id, and the platform pack's entry that fills `encode`
+    // declares its answer as not kept (the port's rule for a platform pack: its answer holds its id of the message).
+    assert_eq!(before, ["channels.binding (channels.binding)", "channels.delivery (channels.delivery)"].map(str::to_string).to_vec(), "the conversation's id sits in the thread's binding row and in the delivery made into it, and in no kept answer");
     let contact_before = far_side(vault.tables_holding(CONTACT.as_bytes()));
     assert!(contact_before.iter().any(|table| table.starts_with("memory.record")), "the contact's address sits in the thread's record: {contact_before:?}");
     vault.reopen();
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_channels::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
-    vault.erase(&thread, home());
+    vault.erase_confirmed(&thread, home());
+    vault.ticks_and_refusals(8);
     assert_eq!(far_side(vault.tables_holding(b"chat-42-of-the-heron")), Vec::<String>::new(), "before the erase: {before:?}");
     assert_eq!(far_side(vault.tables_holding(CONTACT.as_bytes())), Vec::<String>::new(), "before the erase: {contact_before:?}");
+    assert!(deliveries(&mut vault).is_empty(), "the delivery went with its thread");
 }
 
 /// A turn erased while its send waits for the Owner's answer is not sent: after his yes the send ends refused,
@@ -106,34 +117,88 @@ fn a_turn_erased_while_its_send_waits_for_the_owners_answer_is_not_sent_and_no_r
     assert!(deliveries(&mut vault).is_empty(), "and no delivery claims a send");
 }
 
-/// An erase of a turn whose send is held at the platform pack's OWN ask (the second ask of a member's send, request
-/// CHAN-R1) leaves no word of the turn in any stored row, and after the Owner's yes nothing reaches the platform:
-/// the fill is bound to the turn's row at the version the send read (the core's mend of request CHAN-R5).
-#[test]
-fn an_erase_of_a_turn_whose_send_is_held_at_the_platforms_own_ask_leaves_no_word_and_nothing_is_sent() {
-    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
+/// A member's send into a thread bound to `platform-a`, held for the Owner's answer. The vault, the turn, the thread.
+fn a_members_send_that_waits_for_the_owner() -> (Vault, RowKey, RowKey) {
+    let mut vault = vault_with(&[("platform-a", Service::Answers), ("platform-b", Service::Answers)]);
     let member = vault.let_in("a member", Some(home()));
-    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "platform-a", "chat-42", home()));
     let held = vault.call(Some(member.key), verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home());
     assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "{held:?}");
-    // The Owner's first yes: the send's own ask. The platform pack's entry is then held with its request.
+    (vault, turn, thread)
+}
+
+/// The Owner binds `thread` again to `to`, or to nothing.
+fn bind_again(vault: &mut Vault, thread: &RowKey, to: Option<(&str, &str)>) {
+    let to = to.map(|(pack, outside)| Binding { platform: name(pack), outside: outside.to_string() });
+    let _: Bound = vault.owner(verbs::THREAD_BIND, &BindArgs { thread: Some(thread.clone()), to, contacts: Vec::new() }, home());
+}
+
+/// The requests that reached the two platforms.
+fn reached(vault: &mut Vault) -> (usize, usize) {
+    let at = |vault: &mut Vault, pack: &str| vault.rows_of::<super::platform::Taken>(&super::platform::table_taken(pack)).len();
+    (at(vault, "platform-a"), at(vault, "platform-b"))
+}
+
+/// What the Owner says yes to is the turn's words TO THE DESTINATION THE THREAD HAD, or nothing leaves (the second
+/// reading's line on a bind again while a send waits). The fill of a send is bound to the thread's binding row at
+/// the version the send read. A thread bound to another destination while a member's send waits for the Owner:
+/// his yes sends nothing, to the old destination or to the new one, and no delivery claims a send.
+#[test]
+fn a_thread_bound_to_another_destination_while_a_send_waits_for_the_owner_sends_nothing_on_his_yes() {
+    let (mut vault, _, thread) = a_members_send_that_waits_for_the_owner();
+    bind_again(&mut vault, &thread, Some(("platform-b", "room-7")));
+    vault.answer_the_one_open_ask();
+    let (_, refusals) = vault.ticks_and_refusals(4);
+    assert_eq!(reached(&mut vault), (0, 0), "the yes was for the binding as it stood: nothing leaves under it ({refusals:?})");
+    assert!(deliveries(&mut vault).is_empty(), "no delivery claims a send");
+}
+
+/// A thread UNBOUND while a member's send waits for the Owner: his yes sends nothing. And unbound while the fill
+/// of a send waits (the fill that asks again after a bind to another destination): every yes after it sends
+/// nothing, at either platform.
+#[test]
+fn a_thread_unbound_while_a_send_or_its_fill_waits_for_the_owner_sends_nothing_on_his_yes() {
+    let (mut vault, _, thread) = a_members_send_that_waits_for_the_owner();
+    bind_again(&mut vault, &thread, None);
+    vault.answer_the_one_open_ask();
+    let (_, refusals) = vault.ticks_and_refusals(4);
+    assert!(refusals.iter().any(|refusal| refusal.word == pack_channels::words::NOT_BOUND), "after the yes the send ends refused, its thread is bound to nothing: {refusals:?}");
+    assert_eq!(reached(&mut vault), (0, 0), "nothing reached a platform");
+
+    let (mut vault, _, thread) = a_members_send_that_waits_for_the_owner();
+    bind_again(&mut vault, &thread, Some(("platform-b", "room-7")));
     vault.answer_the_one_open_ask();
     vault.ticks_and_refusals(4);
-    assert_eq!(vault.open_asks().len(), 1, "the platform pack's own send entry asks (request CHAN-R1)");
-    let while_held = vault.tables_holding(WORDS.as_bytes());
-    assert!(while_held.iter().any(|table| table.starts_with("gate.held")), "the held fill's request holds the turn's words: {while_held:?}");
-    vault.reopen();
-    // The erase drops the held fill (`gate.envelope_changed` for the fill; the send's own act then runs again and
-    // ends refused: its turn is gone).
-    vault.erase_confirmed(&turn, home());
-    let (_, at_the_erase) = vault.ticks_and_refusals(8);
-    assert!(at_the_erase.iter().any(|refusal| refusal.word == pack_channels::words::NO_SUCH_TURN), "the send ends refused, its turn is gone: {at_the_erase:?}");
-    assert_eq!(vault.tables_holding(WORDS.as_bytes()), Vec::<String>::new(), "the erase leaves no word of the turn, also in the held fill's request");
-    vault.reopen();
-    // The Owner's second yes, where the ask still stands: nothing may leave.
+    bind_again(&mut vault, &thread, None);
+    vault.ticks_and_refusals(4);
     let (_, refusals) = vault.confirm_every_open_ask();
     let (_, later) = vault.ticks_and_refusals(4);
-    assert!(vault.rows_of::<super::platform::Taken>(&super::platform::table_taken("test-platform")).is_empty(), "nothing reached the platform (refusals: {refusals:?} {later:?})");
+    assert_eq!(reached(&mut vault), (0, 0), "nothing reached a platform ({refusals:?} {later:?})");
+    assert!(deliveries(&mut vault).is_empty(), "no delivery claims a send");
+}
+
+/// An erase of a turn while the FILL of its send waits for the Owner (the fill that asks again after a bind to
+/// another destination) leaves no word of the turn in any stored row, the Gate's own tables included, and every
+/// yes after it sends nothing: this act read the turn's row before it called the port, and the Gate ends a held
+/// fill whose act read an erased row. (Turned round: until the core's held acts in depth this test reached the
+/// held fill through the platform pack's own second ask, request CHAN-R1; one yes now covers that entry.)
+#[test]
+fn an_erase_of_a_turn_whose_sends_fill_waits_for_the_owner_leaves_no_word_and_nothing_is_sent() {
+    let (mut vault, turn, thread) = a_members_send_that_waits_for_the_owner();
+    bind_again(&mut vault, &thread, Some(("platform-b", "room-7")));
+    vault.answer_the_one_open_ask();
+    vault.ticks_and_refusals(4);
+    assert_eq!(vault.open_asks().len(), 1, "the fill bound to the binding as it stands now asks again");
+    let while_held = vault.tables_holding(WORDS.as_bytes());
+    assert!(while_held.iter().any(|table| table.starts_with("gate.")), "the held fill's request holds the turn's words: {while_held:?}");
+    vault.reopen();
+    vault.erase_confirmed(&turn, home());
+    let (_, at_the_erase) = vault.ticks_and_refusals(8);
+    assert_eq!(vault.tables_holding(WORDS.as_bytes()), Vec::<String>::new(), "the erase leaves no word of the turn, also in the held fill's request ({at_the_erase:?})");
+    vault.reopen();
+    let (_, refusals) = vault.confirm_every_open_ask();
+    let (_, later) = vault.ticks_and_refusals(4);
+    assert_eq!(reached(&mut vault), (0, 0), "nothing reached a platform ({refusals:?} {later:?})");
     assert!(deliveries(&mut vault).is_empty(), "no delivery claims a send");
 }
 

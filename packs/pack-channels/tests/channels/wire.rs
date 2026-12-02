@@ -360,7 +360,7 @@ fn a_platform_that_owns_its_wire_sends_one_request_after_the_commit_and_the_look
         decode(&done(answer, &verbs::SEND).0)
     };
     let sent = call(&mut vault);
-    assert_eq!((sent.state, &sent.service_id), (DeliveryState::Sending, &None), "journalled is not delivered");
+    assert_eq!(sent.state, DeliveryState::Sending, "journalled is not delivered");
     assert!(service.seen().is_empty(), "nothing leaves inside the call");
     // The ticks send the request once and tell the platform pack its outcome.
     vault.ticks(4);

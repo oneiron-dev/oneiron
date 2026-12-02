@@ -292,14 +292,29 @@ pub enum DeliveryState {
     Suppressed,
 }
 
-/// The output of `channels.send` and of the look-up of its outcome: ids and states, no words.
+/// The output of `channels.send` and of the look-up of its outcome: the delivery row's key and its state. No
+/// words and NO ID OF THE PLATFORM: the Gate keeps an answer for a repeat of the call, and a service's id of a
+/// message may hold its conversation's id. The id stands in the delivery row alone and is read with
+/// `channels.read`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sent {
     /// The key of the delivery row.
     pub delivery: RowKey,
     pub state: DeliveryState,
-    /// The service's id of the message, when the delivery is `Delivered`.
-    pub service_id: Option<String>,
+}
+
+/// The route of a delivery: the binding of its thread as the act of the send read it. A delivery keeps its route.
+/// A later word about the delivery's message (an edit, a reply, a reaction) is taken only while the thread's
+/// binding still reads as this route; a thread bound again since is another conversation, and the word is refused
+/// with `channels.target_elsewhere`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Route {
+    /// The version of the thread's `channels.binding` row as the send read it.
+    pub binding: Id,
+    /// The platform's own id of the conversation the words went to.
+    pub outside: String,
+    /// The address at the platform of the account that spoke.
+    pub from: String,
 }
 
 /// The body of a `channels.delivery` row. Its key is three stored ids in a row: the fingerprint of its
@@ -319,8 +334,9 @@ pub struct Delivery {
     pub service_id: Option<String>,
     /// Why it failed, as one word.
     pub reason: Option<String>,
-    /// The person who sent it.
-    pub sender: Id,
+    /// The route it was made under. With it the row holds the conversation's id: the row names its thread as a
+    /// source beside its turn, so the erase of either takes it.
+    pub route: Route,
     /// When the send was made, and when its state last changed.
     pub made_at: Moment,
     pub changed_at: Moment,

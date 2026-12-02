@@ -3,8 +3,10 @@
 //! second request under the same send's key is a second row and a count sees it. It keeps no word of a message.
 //!
 //! The words it carries and their facts are those of the old Telegram manifest (old
-//! `crates/oneiron/src/outbound/manifests/channels.rs`, `telegram_manifest`); the service's id of a message is a
-//! number, as that service's `sendMessage` answers a `message_id`. Its look-up has the two shapes the old code
+//! `crates/oneiron/src/outbound/manifests/channels.rs`, `telegram_manifest`). The id it answers for a message is
+//! `<pack>:<conversation>:<number>`: that service's `sendMessage` answers a `message_id` that names a message only
+//! together with its chat, so a platform pack's id of a message HOLDS THE CONVERSATION'S ID (the old Slack adapter's
+//! does too: channel and `ts`). Its look-up has the two shapes the old code
 //! names (old `crates/oneiron/src/outbound/send_lookup.rs`): a service that keeps an id of the sender's own
 //! finds the message by the send's key or proves it holds none; one that keeps none cannot tell.
 
@@ -29,6 +31,8 @@ pub enum Service {
     TakesAndCannotTell,
     /// It refuses the message.
     Refuses,
+    /// It takes the message, and the platform pack's entry, done, answers bytes that are not the port's form.
+    TakesAndAnswersWhatDoesNotRead,
 }
 
 /// One send the service took: the far side's own row.
@@ -100,8 +104,11 @@ pub fn platform(pack: &'static str, service: Service) -> (Declaration, Platform)
     d.effects = vec![EffectDecl { name: effect.clone(), guarded: false }];
     d.verbs = vec![
         VerbDecl::read(describe.clone(), form::NOTHING, form::DESCRIBED).filling(port::PLATFORM, port::DESCRIBE),
-        // The entry that fills `encode` is the send at the platform: a write of the class of a send, one-way.
-        VerbDecl::write(encode.clone(), form::ENCODE_REQUEST, form::ENCODED, classes::OUTBOUND_SEND, Undo::OneWay, &[effect]).filling(port::PLATFORM, port::ENCODE),
+        // The entry that fills `encode` is the send at the platform: a write of the class of a send, one-way. ITS
+        // ANSWER IS NOT KEPT (the port's rule for a platform pack): it holds the platform's id of the message, and
+        // an answer the Gate keeps for a repeat is not taken by the erase of the thread. A repeat of the fill is
+        // told "done, not at hand", and `channels.send` then looks the send up; nothing is sent twice.
+        VerbDecl { answer_not_kept: true, ..VerbDecl::write(encode.clone(), form::ENCODE_REQUEST, form::ENCODED, classes::OUTBOUND_SEND, Undo::OneWay, &[effect]).filling(port::PLATFORM, port::ENCODE) },
         VerbDecl::read(lookup.clone(), form::LOOKUP_REQUEST, form::LOOKED_UP).filling(port::PLATFORM, port::LOOKUP),
     ];
     d.ports_filled = vec![port::PLATFORM];
@@ -140,10 +147,14 @@ impl CompiledBody for Platform {
         if self.service == Service::Refuses {
             return answer(postcard::to_allocvec(&Encoded::Failed { reason: "chat_not_found".to_string() }).expect("plain data"), Batch::new());
         }
-        // The service's id of the message: a number, made from the send's key so that the same rows give the same id.
-        let service_id = u32::from_be_bytes(send.key.as_bytes()[..4].try_into().expect("four bytes")).to_string();
+        // The id of the message: the conversation and a number made from the send's key, so that the same rows give
+        // the same id.
+        let service_id = format!("{pack}:{}:{}", send.thread, u32::from_be_bytes(send.key.as_bytes()[..4].try_into().expect("four bytes")));
         let taken = Taken { key: send.key, word: send.word, conversation: send.thread, from: send.from, text_bytes: send.text.len() as u64, about: send.about, mark: send.mark, service_id: service_id.clone() };
         let batch = Batch::new().put(Draft::of(RowKey::by_id(table_taken(&pack), cx.act), table_taken(&pack), cx.place, &taken));
+        if self.service == Service::TakesAndAnswersWhatDoesNotRead {
+            return answer(vec![0xff; 12], batch);
+        }
         let encoded = if self.service == Service::Answers { Encoded::Delivered { service_id } } else { Encoded::Unknown };
         answer(postcard::to_allocvec(&encoded).expect("plain data"), batch)
     }

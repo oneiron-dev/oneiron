@@ -181,6 +181,9 @@ pub mod words {
     pub const REACTION_OUT_OF_SKEW: Name = Name::new("channels.reaction_out_of_skew");
     /// The word is about an earlier message and names none; or it names one, or a mark, and carries none.
     pub const NO_TARGET: Name = Name::new("channels.no_target");
+    /// The message a word is about was delivered under another route than the thread's binding as it reads now
+    /// (the thread was bound again, or another account speaks in it): nothing is sent.
+    pub const TARGET_ELSEWHERE: Name = Name::new("channels.target_elsewhere");
     /// The recipients the send's frame names are not exactly the thread's contacts.
     pub const RECIPIENTS_DIFFER: Name = Name::new("channels.recipients_differ");
     /// An input, a row or a filler's answer does not read as its form.
@@ -188,7 +191,7 @@ pub mod words {
     /// The pack has no verb of that name.
     pub const NO_SUCH_ENTRY: Name = Name::new("channels.no_such_entry");
     /// The words the declaration names: every one is a word some code of the body ends in.
-    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, NO_IDENTITY, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NO_SUCH_DELIVERY, NO_TARGET, RECIPIENTS_DIFFER, UNREADABLE, NO_SUCH_ENTRY];
+    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, NO_IDENTITY, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NO_SUCH_DELIVERY, NO_TARGET, TARGET_ELSEWHERE, RECIPIENTS_DIFFER, UNREADABLE, NO_SUCH_ENTRY];
 
 }
 

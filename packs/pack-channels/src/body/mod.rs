@@ -117,12 +117,14 @@ fn speaker(core: &dyn CoreCalls, place: Place, key: &RowKey, thread: &Thread) ->
 /// there (it was unbound), answers as a thread that is not bound.
 /// Everything a send reads and writes is cut to the thread's own place, not to the call's: a call judged at a
 /// place that holds two rooms does not carry a turn of one room into the thread of the other.
-fn thread_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<(Thread, Place), Refusal> {
+/// The third answer is the version of the binding row as this act reads it: what a send's fill is bound to and
+/// what its delivery keeps as its route.
+fn thread_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<(Thread, Place, Id), Refusal> {
     let not_bound = || Refusal::new(words::NOT_BOUND, format!("no outside conversation is bound here under that key: call {} first", verbs::THREAD_BIND));
     let row = view.get(key).filter(|row| row.kind == kinds::THREAD && row.place.is_inside(&cx.place)).ok_or_else(not_bound)?;
     let contacts = read::contacts_of(&row.read::<RecordBody>().ok_or_else(not_bound)?.fields).ok_or_else(not_bound)?;
-    let (to, _) = read::binding_at(view, key, &row.place).ok_or_else(not_bound)?;
-    Ok((Thread { platform: to.platform, outside: to.outside, contacts }, row.place))
+    let (to, binding) = read::binding_at(view, key, &row.place).ok_or_else(not_bound)?;
+    Ok((Thread { platform: to.platform, outside: to.outside, contacts }, row.place, binding))
 }
 
 /// The delivery at `key` with the version it was read at and the place its row sits at, cut to the call's place:

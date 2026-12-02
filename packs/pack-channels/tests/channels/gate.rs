@@ -39,7 +39,6 @@ fn a_send_makes_one_request_at_the_platform_its_delivery_is_delivered_with_the_s
     let at_the_service = taken(&mut vault, "test-platform");
     assert_eq!(at_the_service.len(), 1, "one request reached the platform: {at_the_service:?}");
     assert_eq!((at_the_service[0].word.as_str(), at_the_service[0].conversation.as_str(), at_the_service[0].text_bytes), ("send", "chat-42", WORDS.len() as u64), "it carried the word, the conversation and the turn's words");
-    assert_eq!(sent.service_id.as_deref(), Some(at_the_service[0].service_id.as_str()), "delivered with the id the service gave");
     // After a close and a reopen: the same call gives the same answer, a tick sends nothing, one row stands.
     vault.reopen();
     assert_eq!(send_under(&mut vault, "one send", &args), sent);
@@ -48,7 +47,8 @@ fn a_send_makes_one_request_at_the_platform_its_delivery_is_delivered_with_the_s
     assert_eq!(super::platform::calls("test-platform", "encode"), 1, "the platform's send entry ran once for three calls of the same act, before the close and after the reopen");
     let rows = deliveries(&mut vault);
     assert_eq!(rows.len(), 1, "one delivery row for one send: {rows:?}");
-    assert_eq!((rows[0].state, &rows[0].service_id, &rows[0].turn, rows[0].platform.as_str()), (DeliveryState::Delivered, &sent.service_id, &turn, "test-platform"));
+    assert_eq!((rows[0].state, rows[0].service_id.as_deref(), &rows[0].turn, rows[0].platform.as_str()), (DeliveryState::Delivered, Some(at_the_service[0].service_id.as_str()), &turn, "test-platform"), "delivered with the id the service gave");
+    assert_eq!((rows[0].route.outside.as_str(), sent.delivery.table.as_str()), ("chat-42", "channels.delivery"), "the row keeps its route; the answer names the row");
 }
 
 /// Sentence 3, its send half: a send whose service gave no answer is unknown; after a close and a reopen one tick
@@ -58,7 +58,7 @@ fn a_send_whose_service_gave_no_answer_is_unknown_and_after_a_reopen_one_tick_lo
     let mut vault = vault_with(&[("test-platform", Service::TakesAndGivesNoAnswer)]);
     let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
     let sent = send_under(&mut vault, "one send", &send_args("send", &thread, &turn));
-    assert_eq!((sent.state, &sent.service_id), (DeliveryState::Unknown, &None), "no answer proves no delivery");
+    assert_eq!(sent.state, DeliveryState::Unknown, "no answer proves no delivery");
     let at_the_service = taken(&mut vault, "test-platform");
     assert_eq!(at_the_service.len(), 1, "the service did take the message");
     assert_eq!(deliveries(&mut vault)[0].state, DeliveryState::Unknown);
@@ -144,11 +144,11 @@ fn a_send_in_a_thread_whose_platform_is_not_installed_is_refused_with_no_platfor
 }
 
 /// A member's send asks every time. She holds what the install gave her role and nothing given by hand; her send
-/// is held for the Owner, nothing reaches the platform before his yes, and after it the send leaves once. As the
-/// core stands the Owner is asked EXACTLY TWICE for one send: for `channels.send`, and again for the platform
-/// pack's own send entry (request CHAN-R1). When that is mended this test asserts one.
+/// is held for the Owner, nothing reaches the platform before his yes, and after it the send leaves once. The
+/// Owner is asked EXACTLY ONCE for one send: his yes to `channels.send` covers the platform pack's own send entry
+/// below it. (Turned round: until the core's held acts in depth this test pinned two asks, request CHAN-R1.)
 #[test]
-fn a_members_send_is_held_for_the_owner_and_leaves_once_after_his_two_yeses_with_no_power_given_by_hand() {
+fn a_members_send_is_held_for_the_owner_and_leaves_once_after_his_one_yes_with_no_power_given_by_hand() {
     let mut vault = vault_with(&[("test-platform", Service::Answers)]);
     let member = vault.let_in("a member", Some(home()));
     let thread = a_thread(&mut vault, "test-platform", "chat-42", home());
@@ -164,11 +164,11 @@ fn a_members_send_is_held_for_the_owner_and_leaves_once_after_his_two_yeses_with
         vault.ticks(4);
         asks += 1;
     }
-    assert_eq!((asks, vault.open_asks().len()), (2, 0), "the Owner was asked exactly twice for one send (request CHAN-R1), and no ask is left open");
-    assert_eq!(taken(&mut vault, "test-platform").len(), 1, "the send left once after the yeses");
+    assert_eq!((asks, vault.open_asks().len()), (1, 0), "the Owner was asked exactly once for one send, and no ask is left open");
+    assert_eq!(taken(&mut vault, "test-platform").len(), 1, "the send left once after the yes");
     assert_eq!(super::platform::calls("test-platform", "encode"), 1, "the platform's send entry ran once");
     let rows = deliveries(&mut vault);
-    assert_eq!((rows.len(), rows[0].state, rows[0].sender), (1, DeliveryState::Delivered, member.person.0), "{rows:?}");
+    assert_eq!((rows.len(), rows[0].state), (1, DeliveryState::Delivered), "{rows:?}");
     // She is in the thread's place and reads her turn: the delivery of it is hers to read.
     vault.reopen();
     let pack_channels::forms::ReadAnswer::Deliveries(seen) = vault.done_by(Some(member.key), verbs::READ, &pack_channels::forms::ReadArgs::Deliveries { turn: turn.clone() }, home()) else { panic!("deliveries") };
@@ -198,7 +198,7 @@ fn an_edit_names_the_services_id_of_the_message_its_turn_became_in_the_same_thre
     let mut vault = vault_with(&[("test-platform", Service::Answers)]);
     let turn = a_turn(&mut vault, home());
     let (thread, other) = (a_thread(&mut vault, "test-platform", "chat-42", home()), a_thread(&mut vault, "test-platform", "chat-43", home()));
-    let first = send_under(&mut vault, "the message", &send_args("send", &thread, &turn));
+    send_under(&mut vault, "the message", &send_args("send", &thread, &turn));
     let edit = |thread: &RowKey| SendArgs { about: Some(turn.clone()), ..send_args("edit", thread, &turn) };
     send_under(&mut vault, "its edit", &edit(&thread));
     // The same turn was never delivered into the other thread: an edit there has no message to name. It is
@@ -207,7 +207,8 @@ fn an_edit_names_the_services_id_of_the_message_its_turn_became_in_the_same_thre
     assert_eq!(refusal.word, words::NO_SUCH_DELIVERY, "{refusal}");
     let at_the_service = taken(&mut vault, "test-platform");
     let edits: Vec<_> = at_the_service.iter().filter(|taken| taken.word == "edit").collect();
-    assert_eq!((edits.len(), edits[0].conversation.as_str(), &edits[0].about), (1, "chat-42", &first.service_id), "one edit left, into the message's own conversation, naming the message");
+    let message = at_the_service.iter().find(|taken| taken.word == "send").map(|taken| taken.service_id.clone());
+    assert_eq!((edits.len(), edits[0].conversation.as_str(), &edits[0].about), (1, "chat-42", &message), "one edit left, into the message's own conversation, naming the message");
 }
 
 /// Nothing waits in a row of the pack to be released: a release or a cancel called by hand finds no verb, also by
@@ -278,10 +279,9 @@ fn who_speaks_in_a_thread_is_the_answer_of_identity_select_and_where_none_fits_n
 fn a_word_about_a_message_names_the_delivery_that_created_it_and_a_bare_or_misfit_word_is_refused_before_it_leaves() {
     let mut vault = vault_with(&[("test-platform", Service::Answers)]);
     let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
-    let message = send_under(&mut vault, "the message", &send_args("send", &thread, &turn));
+    send_under(&mut vault, "the message", &send_args("send", &thread, &turn));
     let reaction = send_under(&mut vault, "a reaction", &SendArgs { mark: Some("+1".to_string()), ..send_args("react", &thread, &turn) });
     assert_eq!(reaction.state, DeliveryState::Delivered);
-    assert_ne!(reaction.service_id, message.service_id, "the service gave the reaction an id of its own");
     send_under(&mut vault, "its edit", &SendArgs { about: Some(turn.clone()), ..send_args("edit", &thread, &turn) });
     let bare_edit = send_args("edit", &thread, &turn);
     let send_about = SendArgs { about: Some(turn.clone()), ..send_args("send", &thread, &turn) };
@@ -295,8 +295,10 @@ fn a_word_about_a_message_names_the_delivery_that_created_it_and_a_bare_or_misfi
     let at_the_service = taken(&mut vault, "test-platform");
     assert_eq!(at_the_service.len(), 3, "the message, the reaction and the edit left; no misfit word did: {at_the_service:?}");
     let by_word = |word: &str| at_the_service.iter().find(|taken| taken.word == word).expect("it left");
-    assert_eq!((by_word("react").text_bytes, by_word("react").mark.as_deref(), &by_word("react").about), (0, Some("+1"), &message.service_id), "a reaction is handed no text, its mark and the message");
-    assert_eq!(&by_word("edit").about, &message.service_id, "the edit names the message, not the reaction that was delivered after it");
+    let message = Some(by_word("send").service_id.clone());
+    assert_ne!(Some(by_word("react").service_id.clone()), message, "the service gave the reaction an id of its own");
+    assert_eq!((by_word("react").text_bytes, by_word("react").mark.as_deref(), &by_word("react").about), (0, Some("+1"), &message), "a reaction is handed no text, its mark and the message");
+    assert_eq!(&by_word("edit").about, &message, "the edit names the message, not the reaction that was delivered after it");
 }
 
 /// A thread's binding is a row under the thread's stored id that changes in place (the lead's ruling on the second
@@ -316,7 +318,8 @@ fn a_thread_is_bound_again_to_another_platform_and_unbound_in_place_and_its_eras
         vault.owner(verbs::THREAD_BIND, &BindArgs { thread: Some(thread.clone()), to, contacts: Vec::new() }, home())
     };
     let ours = |tables: Vec<String>| tables.into_iter().filter(|table| !table.starts_with("platform-a.") && !table.starts_with("platform-b.")).collect::<Vec<_>>();
-    let binding_row = vec!["channels.binding (channels.binding)".to_string()];
+    // A delivery keeps its route. No kept answer holds a conversation's id.
+    let (binding_row, delivery_row) = (vec!["channels.binding (channels.binding)".to_string()], vec!["channels.delivery (channels.delivery)".to_string()]);
     assert_eq!(send(&mut vault, "the first send"), DeliveryState::Delivered);
     // The thread's record is written by the act's PROVED writer, the Owner, and labelled as a person's statement.
     use core_pack_api::rows::memory::{RecordBody, Source, WriterClass};
@@ -328,8 +331,8 @@ fn a_thread_is_bound_again_to_another_platform_and_unbound_in_place_and_its_eras
     assert_eq!(bind(&mut vault, Some(("platform-b", "room-7-of-the-crane"))).thread, thread);
     assert_eq!(send(&mut vault, "the second send"), DeliveryState::Delivered);
     assert_eq!((taken(&mut vault, "platform-a").len(), taken(&mut vault, "platform-b").len()), (1, 1), "the second send went to the platform the thread is bound to now");
-    assert_eq!(ours(vault.tables_holding(b"chat-42-of-the-heron")), Vec::<String>::new(), "the first conversation's id is in no row: the binding was written again in place");
-    assert_eq!(ours(vault.tables_holding(b"room-7-of-the-crane")), binding_row);
+    assert_eq!(ours(vault.tables_holding(b"chat-42-of-the-heron")), delivery_row, "the binding was written again in place: the first conversation's id stands only in the route of the delivery made under it");
+    assert_eq!(ours(vault.tables_holding(b"room-7-of-the-crane")), [binding_row.clone(), delivery_row.clone()].concat());
     vault.reopen();
 
     // Unbound: the thread stays with its contacts, is listed by no read and takes no send.
@@ -338,7 +341,7 @@ fn a_thread_is_bound_again_to_another_platform_and_unbound_in_place_and_its_eras
     assert_eq!(refused(unbound).word, words::NOT_BOUND);
     let listed: ReadAnswer = vault.done_by(None, verbs::READ, &ReadArgs::Threads, home());
     assert_eq!(listed, ReadAnswer::Threads(Vec::new()));
-    assert_eq!(ours(vault.tables_holding(b"room-7-of-the-crane")), Vec::<String>::new(), "the binding row is deleted");
+    assert_eq!(ours(vault.tables_holding(b"room-7-of-the-crane")), delivery_row, "the binding row is deleted; the delivery made under it keeps its route");
     assert!(ours(vault.tables_holding(CONTACT.as_bytes())).iter().any(|table| table.starts_with("memory.record")), "the thread's record stays");
     assert_eq!((taken(&mut vault, "platform-a").len(), taken(&mut vault, "platform-b").len()), (1, 1), "nothing left while it was unbound");
     vault.reopen();
@@ -346,11 +349,62 @@ fn a_thread_is_bound_again_to_another_platform_and_unbound_in_place_and_its_eras
     // Bound once more it sends again; then the erase of the thread takes the binding with it.
     bind(&mut vault, Some(("platform-a", "chat-99-of-the-wren")));
     assert_eq!(send(&mut vault, "the third send"), DeliveryState::Delivered);
-    assert_eq!(ours(vault.tables_holding(b"chat-99-of-the-wren")), binding_row);
+    assert_eq!(ours(vault.tables_holding(b"chat-99-of-the-wren")), [binding_row.clone(), delivery_row.clone()].concat());
     vault.reopen();
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_channels::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&thread, home());
     for gone in ["chat-99-of-the-wren", "room-7-of-the-crane", "chat-42-of-the-heron", CONTACT] {
         assert_eq!(ours(vault.tables_holding(gone.as_bytes())), Vec::<String>::new(), "{gone} after the erase of the thread");
     }
+}
+
+/// A DELIVERY KEEPS ITS ROUTE (the second reading's line on the target of a word): a message delivered under one
+/// binding of a thread is not what an edit or a reaction names after the thread was bound again, to another
+/// platform or to another conversation of the same platform. The word is refused with `channels.target_elsewhere`
+/// and nothing is sent: no id of one conversation is handed to another. The turn sent again under the binding in
+/// force is a message there, and a word about it names that one.
+#[test]
+fn a_word_about_a_message_delivered_before_the_thread_was_bound_again_is_refused_and_nothing_is_sent() {
+    let mut vault = vault_with(&[("platform-a", Service::Answers), ("platform-b", Service::Answers)]);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "platform-a", "chat-42", home()));
+    send_under(&mut vault, "the message", &send_args("send", &thread, &turn));
+    let edit = SendArgs { about: Some(turn.clone()), ..send_args("edit", &thread, &turn) };
+    let react = SendArgs { mark: Some("+1".to_string()), ..send_args("react", &thread, &turn) };
+    for (pack, outside) in [("platform-b", "room-7"), ("platform-a", "chat-43")] {
+        let _: Bound = vault.owner(verbs::THREAD_BIND, &BindArgs { thread: Some(thread.clone()), to: Some(Binding { platform: name(pack), outside: outside.to_string() }), contacts: Vec::new() }, home());
+        for word in [&edit, &react] {
+            let refusal = refused(vault.owner_frame(verbs::SEND, frame_at(word, home()), home()));
+            assert_eq!(refusal.word, words::TARGET_ELSEWHERE, "{} after a bind to {pack} {outside}: {refusal}", word.word);
+        }
+    }
+    assert_eq!((taken(&mut vault, "platform-a").len(), taken(&mut vault, "platform-b").len()), (1, 0), "only the message left; no word about it reached either platform");
+    vault.reopen();
+    send_under(&mut vault, "the message again", &send_args("send", &thread, &turn));
+    send_under(&mut vault, "its edit", &edit);
+    let at_a = taken(&mut vault, "platform-a");
+    let (again, edited) = (at_a.iter().find(|taken| taken.word == "send" && taken.conversation == "chat-43").expect("the message, sent again"), at_a.iter().find(|taken| taken.word == "edit").expect("the edit"));
+    assert_eq!((edited.conversation.as_str(), edited.about.as_deref()), ("chat-43", Some(again.service_id.as_str())), "the edit names the message of the binding in force");
+}
+
+/// Once the platform pack's own act is DONE, the send does not end refused (the second reading's line on a
+/// filler's inner act): a filler that took the message and answers bytes that are not the port's form leaves ONE
+/// delivery, in the unknown state, with its route; the caller is told so, not "refused"; the look-up settles it by
+/// the send's key, and nothing is sent twice.
+#[test]
+fn a_filler_that_took_the_send_and_answers_what_does_not_read_leaves_one_unknown_delivery_that_the_look_up_settles() {
+    let mut vault = vault_with(&[("test-platform", Service::TakesAndAnswersWhatDoesNotRead)]);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
+    let sent = send_under(&mut vault, "one send", &send_args("send", &thread, &turn));
+    assert_eq!(sent.state, DeliveryState::Unknown, "an answer that does not read proves nothing: unknown, not refused");
+    let at_the_service = taken(&mut vault, "test-platform");
+    assert_eq!(at_the_service.len(), 1, "the service did take the message");
+    let rows = deliveries(&mut vault);
+    assert_eq!((rows.len(), rows[0].state, &rows[0].service_id, rows[0].route.outside.as_str()), (1, DeliveryState::Unknown, &None, "chat-42"), "one delivery stands, unknown, with its route: {rows:?}");
+    vault.reopen();
+    vault.tick_after(pack_channels::defaults::LOOKUP_AFTER_MS as u64);
+    let rows = deliveries(&mut vault);
+    assert_eq!((rows.len(), rows[0].state, rows[0].service_id.as_deref()), (1, DeliveryState::Delivered, Some(at_the_service[0].service_id.as_str())), "settled by the look-up: {rows:?}");
+    vault.reopen();
+    vault.ticks(3);
+    assert_eq!(taken(&mut vault, "test-platform").len(), 1, "nothing was sent twice");
 }
