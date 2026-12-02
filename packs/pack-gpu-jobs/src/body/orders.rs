@@ -85,6 +85,12 @@ pub(super) fn place(call: &Call, open_network: bool) -> Result<Answer, Refusal> 
     // The same act again, or the same caller's key again, answers the order that stands, as it is now, whatever
     // changed since (a withdraw, its `Until` moment, a cancel): nothing is written.
     if let Some(state) = call.state(id) {
+        // A key answers its own order only: the same key with another workload, request or limits is a caller's
+        // mistake, and is told so instead of being answered an order it did not ask for.
+        let differs = |standing: OrderRow| standing.workload != args.workload || standing.limits != args.limits || args.request.as_ref().is_some_and(|request| request != &standing.request);
+        if caller_key.is_some() && call.row::<OrderRow>(&RowKey::by_id(kinds::ORDER, id)).is_some_and(differs) {
+            return Err(refuse(words::KEY_OF_ANOTHER_ORDER, "the caller's key names an order that stands with another workload, request or limits: a new order takes a new key"));
+        }
         return Ok(answer(&OrderOutcome { order: id, state: state.state }));
     }
     let pinned = workload(call, args.workload)?;

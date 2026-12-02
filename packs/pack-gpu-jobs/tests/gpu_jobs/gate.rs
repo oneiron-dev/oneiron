@@ -732,6 +732,10 @@ fn the_same_callers_key_under_two_acts_places_one_order_another_member_with_that
     assert_eq!(closed.state, OrderState::Cancelled);
     let third: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &keyed, home());
     assert_eq!((third.order, third.state), (first.order, OrderState::Cancelled), "no new order is placed over a standing one");
+    // The same key with another workload is refused with a word, and places nothing.
+    let WorkloadRef { workload: other } = vault.owner(verbs::WORKLOAD_PIN, &WorkloadPin { spec: b"another workload's text".to_vec(), ..pin(NETWORK_NONE) }, home());
+    assert_eq!(refused(vault.owner_answer(verbs::ORDER_PLACE, &(order_of(other), b"run-0001".to_vec()), home())).word, words::KEY_OF_ANOTHER_ORDER);
+    assert_eq!(stored::<pack_gpu_jobs::forms::OrderRow>(&mut vault, &kinds::ORDER).len(), 4, "the refused call placed no order");
     let too_long = (order_of(workload), vec![7u8; 257]);
     assert_eq!(refused(vault.owner_answer(verbs::ORDER_PLACE, &too_long, home())).word, words::INPUT_UNREADABLE, "a key above the ceiling is refused");
 }
