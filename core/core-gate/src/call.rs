@@ -165,8 +165,8 @@ pub mod words {
     /// on an inner act that is held. A try is run with no ask and ended in one commit, so this try fails.
     pub const WORK_ENTRY_GUARDED: Name = Name::new("gate.work_entry_guarded");
     /// A body's call of another pack's verb names among the rows its run binds (`ActInput::binds`) a row of that
-    /// pack's own kind that the pack does not declare nameable by its callers (`Declaration::named_by_callers`), or
-    /// one the vault holds and the called verb's view does not give: the act is not held with it (need MR-11).
+    /// pack's own kind that the pack does not declare nameable by its callers (`Declaration::named_by_callers`): the
+    /// act is not held with it (need MR-11).
     pub const NAMED_ROW_NOT_NAMEABLE: Name = Name::new("gate.named_row_not_nameable");
 
     pub fn words() -> Vec<Name> {
@@ -2022,7 +2022,7 @@ pub(crate) fn held_rows_stand(gate: &Gate, read: &ReadState, row: &HeldAct) -> b
         from_outer: FromOuter { by_pack: row.origin.called_by(), ..FromOuter::default() },
         heard: None,
     };
-    judge_flight(gate, read, &flight, false).map_or(true, |judged| row.origin.named_rows_stand(&judged.callers_view(read, flight.from_outer.by_pack.as_ref()), &judged.view(read), &read.snapshot))
+    judge_flight(gate, read, &flight, false).map_or(true, |judged| row.origin.named_rows_stand(&judged.callers_view(read, flight.from_outer.by_pack.as_ref()), &judged.view(read)))
 }
 
 fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: Times, asked: &mut Vec<AskedToRead>) -> CallAnswer {
