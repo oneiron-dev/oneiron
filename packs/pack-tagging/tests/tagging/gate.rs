@@ -628,16 +628,13 @@ fn with_no_row_of_the_owners_a_reading_waits_for_his_yes_at_model_tag_and_after_
     assert_eq!(vault.open_asks().len(), 1, "one ask on the Owner's list for the one reading");
     assert_eq!(armed(&mut vault).armed.len(), 1, "the turn stays armed while it waits");
     vault.answer_the_one_open_ask();
-    // NOT PASSED under the default asking policy against the real serving pack (requests G10 and TAG-N10),
-    // ASSERTED AS THE CORE STANDS: his yes runs the held model.tag; the attempt its body makes is a one-way verb
-    // of that pack, held for an ask of its own; the Gate keeps no wait two deep, model.tag ends refused, and no
-    // request reaches the tagger. The day the core is mended these assertions fail, and are rewritten as: after
-    // the yes, one observation by one call.
+    // TAG-N10, MENDED in the core: his yes runs the held model.tag, and the one-way attempt its body makes goes
+    // under the same yes: after the yes, one observation by one call.
     let (_, refusals) = vault.ticks_and_refusals(8);
-    assert!(refusals.iter().any(|refusal| refusal.word.as_str() == "gate.nested_act_held"), "TAG-N10: model.tag ends refused after the yes: {refusals:?}");
-    assert!(observations(&mut vault).is_empty(), "TAG-N10: nothing is saved after the yes");
-    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 0, "TAG-N10: no request reached the tagger");
-    assert_eq!(armed(&mut vault).armed.len(), 1, "the turn stays armed");
+    assert!(refusals.iter().all(|refusal| refusal.word.as_str() != "gate.nested_act_held"), "TAG-N10: model.tag is not refused after the yes: {refusals:?}");
+    assert_eq!(observations(&mut vault).len(), 1, "TAG-N10: the turn is observed once after the yes");
+    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1, "TAG-N10: one request reached the tagger");
+    assert_eq!(armed(&mut vault).armed.len(), 0, "the turn is no longer armed");
 }
 
 /// The old rule of the settle: an answer settles against the text it tagged. A turn edited while its reading
@@ -655,10 +652,9 @@ fn a_turn_edited_while_its_reading_waits_gets_no_observation_of_its_earlier_text
     vault.answer_the_one_open_ask();
     vault.ticks_and_refusals(8);
     assert!(read(&mut vault, &first).turns.is_empty(), "nothing is saved of an answer made for the earlier text");
-    // TAG-N10, as the core stands against the real serving pack: after the yes no request reaches the tagger at
-    // all, so how the job recovers by the sweep (proved before against a stand-in of the serving pack) has no
-    // proof under the default asking policy.
-    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 0, "TAG-N10: no request reached the tagger after the yes");
+    // TAG-N10, mended in the core: the yes pays the one request the Owner was shown (the earlier text), once;
+    // nothing of its answer is saved (above).
+    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1, "TAG-N10: the one request the yes covered reached the tagger once");
 }
 
 /// Sentence 4 for a turn that still WAITS for its first reading when it is edited: the entry that hears writes

@@ -31,13 +31,11 @@ fn remark(vault: &mut Vault) -> Marked {
     vault.owner(verbs::REMARK, &(), home())
 }
 
-/// What is open under the default asking policy against the real serving pack (requests G10 and TAG-N10): the
-/// Owner's yes runs the held `model.tag`; the attempt its body makes is a one-way verb of that pack, held for an
-/// ask of its own; the Gate keeps no wait two deep, so `model.tag` ends refused (`gate.nested_act_held`) and no
-/// request reaches the tagger. In the doors below his yes therefore pays for nothing, for THAT reason: whether
-/// the Gate still runs a held call whose reading a verb of this pack ended (the old pin TAG-N8 of these doors)
-/// cannot be seen until a reading can be paid after a yes.
-const NOT_PAID_AFTER_THE_YES: &str = "TAG-N10: after the Owner's yes model.tag ends gate.nested_act_held and no request reaches the tagger";
+/// Under the default asking policy against the real serving pack (requests G10 and TAG-N10, mended in the core):
+/// the Owner's yes runs the held `model.tag`, and the one-way attempt its body makes goes under the same yes, so
+/// the ONE request he was shown reaches the tagger once, also when a verb of this pack ended the reading or an edit
+/// changed the turn meanwhile: what is saved of it is what each door says.
+const PAID_ONCE_AFTER_THE_YES: &str = "TAG-N10: after the Owner's yes model.tag runs and its attempt goes under the same yes: one request reaches the tagger";
 
 /// Request TAG-N7, as the core stands: a row armed again while its firing waits for a person never fires again.
 /// So `tag.remark` arms only a turn that has no row; a turn that waits is left as it is and counted.
@@ -58,7 +56,7 @@ fn tag_remark_changes_nothing_of_a_turn_whose_firing_waits_for_a_person() {
     assert_eq!(stored_in(&mut vault, &tagger::CALLS), 0, "nothing was read");
     vault.answer_the_one_open_ask();
     vault.ticks_and_refusals(8);
-    assert_eq!((observations(&mut vault).len(), stored_in(&mut vault, &tagger::CALLS)), (0, 0), "{NOT_PAID_AFTER_THE_YES}");
+    assert_eq!((observations(&mut vault).len(), stored_in(&mut vault, &tagger::CALLS)), (1, 1), "{PAID_ONCE_AFTER_THE_YES}");
 }
 
 /// The rule of the old `tagging/reconciler/older_sets.rs` ("a turn already owed a pass is left as it is"), and a
@@ -217,7 +215,7 @@ fn while_a_firing_waits_for_a_person_tag_turn_by_hand_marks_its_row_and_an_edit_
     vault.answer_the_one_open_ask();
     vault.ticks_and_refusals(8);
     assert_eq!(states(&mut vault, &first), vec![Freshness::Stale], "the observation of the earlier text stands in the reads, stale");
-    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1, "the one call by hand. {NOT_PAID_AFTER_THE_YES}");
+    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 2, "the one call by hand, and the one request the yes paid. {PAID_ONCE_AFTER_THE_YES}");
 }
 
 /// Request TAG-N7, second door, and the old refusal `WorkerOwned` of `tagging/held.rs` as far as the row tells
@@ -235,7 +233,7 @@ fn while_a_firing_waits_for_a_person_held_tags_land_once_and_mark_its_row_and_th
     let (receipts, _) = vault.ticks_and_refusals(8);
     assert!(receipts.iter().any(|receipt| receipt.verb == verbs::PAY) && pay_words(&receipts).is_empty(), "the firing ran and ended with no word: {receipts:?}");
     assert_eq!(stored_in(&mut vault, &kinds::ARMED), 0, "the firing took its row");
-    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 0, "{NOT_PAID_AFTER_THE_YES}");
+    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1, "{PAID_ONCE_AFTER_THE_YES}");
     let envelope = read(&mut vault, &first).turns.remove(0).observation.envelope;
     assert_eq!((envelope.made_by, envelope.model.as_str()), (MadeBy::Held, "import-tagger-v0"), "the held tags stand");
 }
@@ -258,7 +256,7 @@ fn tag_forget_while_a_firing_waits_marks_its_row_and_tag_remark_never_arms_the_f
     let (receipts, _) = vault.ticks_and_refusals(8);
     assert!(receipts.iter().any(|receipt| receipt.verb == verbs::PAY) && pay_words(&receipts).is_empty(), "the firing ran and ended with no word: {receipts:?}");
     assert_eq!(stored_in(&mut vault, &kinds::ARMED), 0, "the firing took its row");
-    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 0, "{NOT_PAID_AFTER_THE_YES}");
+    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1, "{PAID_ONCE_AFTER_THE_YES}");
     vault.machine.later(86_400_000);
     vault.ticks_and_refusals(4);
     assert!(observations(&mut vault).is_empty() && armed(&mut vault).armed.is_empty() && vault.open_asks().is_empty(), "a day later tag.remark has not undone tag.forget");
@@ -280,7 +278,7 @@ fn while_a_firing_waits_for_a_person_a_turn_found_with_no_text_keeps_its_row_mar
     vault.answer_the_one_open_ask();
     vault.ticks_and_refusals(8);
     assert_eq!((stored_in(&mut vault, &kinds::ARMED), stored_in(&mut vault, &kinds::PASSED_OVER)), (0, 1), "the firing took its row, and the turn is passed over");
-    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 0, "{NOT_PAID_AFTER_THE_YES}");
+    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1, "{PAID_ONCE_AFTER_THE_YES}");
     assert!(observations(&mut vault).is_empty() && vault.open_asks().is_empty());
 }
 
