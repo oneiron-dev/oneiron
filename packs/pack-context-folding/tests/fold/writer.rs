@@ -117,7 +117,7 @@ fn fold_write_lands_the_epoch_and_its_stub_in_one_batch_and_the_window_names_the
     let turns = log(&mut vault, &texts, home());
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: None }, home());
     let landed: Vec<_> = vault.ticks(6).into_iter().filter(|receipt| receipt.verb == verbs::WRITE && receipt.actor.kind == HolderKind::Pack).collect();
-    assert_eq!(landed.len(), 1, "one try of the work: {landed:?}");
+    assert_eq!(landed.len(), 2, "two tries of the work: the landing, then the owed board fold: {landed:?}");
     assert_eq!(epochs(&mut vault), 1, "one epoch landed");
     let window: Window = vault.owner(verbs::WINDOW, &WindowArgs { run: run(), turns: turns.clone(), step: 5, used_tokens: 10, window_tokens: 1000 }, home());
     let epoch = window.epoch.clone().expect("the window names the standing epoch");
