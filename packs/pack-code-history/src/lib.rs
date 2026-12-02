@@ -11,3 +11,4 @@ pub mod line_index;
 pub mod repository_path;
 pub mod rust_symbols;
 pub mod semantic_diff;
+pub mod tree_partition;
