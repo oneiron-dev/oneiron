@@ -4,12 +4,11 @@ Built on Opus by the chief's leave of Thu 3 Dec 02:25: the pack has no wire to a
 no money guard of its own and offers no port that other packs fill.
 
 ## The three numbers (on the builders' machine, three runs of `tools/crate_seconds.sh`, the median given)
-- Lines of Rust: 5,767 in the crate. This build added 1,706 of code (the declaration, the forms, the body, the copy of
+- Lines of Rust: 6,019 in the crate. This build added 1,706 of code (the declaration, the forms, the body, the copy of
   the hub's call forms) and 744 of tests; the pre-port before it holds 2,584 of code and 992 of tests (`PORTED.md`).
-- `cargo check -p pack-context-folding` after a one-line edit: see the hand-in for the last three runs (0.41 to 1.07 s
-  before the writer's path was added).
-- `cargo test -p pack-context-folding` after a one-line edit: see the hand-in (75 unit tests and 23 through the base
-  host, which run in about 2.4 s).
+- `cargo check -p pack-context-folding` after a one-line edit: 0.61 s (runs 0.76, 0.61, 0.60 on a loaded machine).
+- `cargo test -p pack-context-folding` after a one-line edit: 3.53 s (runs 5.08, 3.46, 3.53; 75 unit tests and 23
+  through the base host, which run in about 2.6 s).
 
 ## The gate, sentence by sentence (the brief's section 6)
 The log's turns are notes of the notes pack, rows of the test set-up's kind: `talk` has published no names (every
