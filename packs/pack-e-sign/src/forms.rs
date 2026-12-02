@@ -56,12 +56,15 @@ pub enum Original {
     Template { template: HtmlContentTemplate, values: BTreeMap<String, String> },
 }
 
-/// `esign.draft`: a new request. Its items name files by id (the hex of a stored id) and version.
+/// `esign.draft`: a new request. The caller hands the BYTES of each item and names no item: `document.items` is
+/// empty, and the request's items are made here from the bytes (their hash and length). A field names its item by
+/// its place in `originals`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DraftArgs {
     pub document: EsignDocument,
-    /// The frozen bytes of each item, in the order of `document.items`.
-    // NAMES[artifacts]: a PDF's bytes are read with `artifacts.read` once that pack publishes its names.
+    /// The frozen bytes of each item, in order.
+    // NAMES[artifacts]: an item names a file of `artifacts` by id and version, and its bytes are read with
+    // `artifacts.read`, once that pack publishes its names. Until then no file is claimed.
     pub originals: Vec<Original>,
 }
 

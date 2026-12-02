@@ -24,7 +24,7 @@ fn two_machines_that_each_append_at_the_same_place_both_keep_their_event_and_the
     let mut second = vault.pair_a_second_machine();
     vault.give_a_full_copy(&mut second);
     second.reopen();
-    // Apart: one signer signs on the first machine, the other on the second. Each machine appends after "sent".
+    // Apart: one signer signs on the first machine, the other on the second. Each machine appends after "frozen".
     assert_eq!(signs(&mut vault, &first_signer, request, "signer-a").state.status, Status::Pending);
     assert_eq!(signs(&mut second, &second_signer, request, "signer-b").state.status, Status::Pending);
     vault.exchange_with(&mut second);

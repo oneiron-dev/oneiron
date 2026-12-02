@@ -41,8 +41,8 @@ fn request(sequential: bool, automated: bool) -> EsignState {
         expires_at: 1_000,
         token_expires_at: None,
         items: vec![EsignItem {
-            artifact_ref: id(900),
-            original_version: 1,
+            sha256: [9; 32],
+            len: 4,
         }],
         recipients: vec![recipient(1, 1), recipient(2, 2)],
         fields: vec![date],
@@ -50,7 +50,7 @@ fn request(sequential: bool, automated: bool) -> EsignState {
         lifecycle: None,
     };
     let mut state = EsignState::draft(doc, 0).unwrap();
-    state.apply(&EsignEvent::Sent, 1).unwrap();
+    state.apply(&EsignEvent::Frozen, 1).unwrap();
     state
 }
 

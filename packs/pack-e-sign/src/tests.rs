@@ -165,7 +165,7 @@ const GOLDEN_SEAL_ANSWER: &str = "0005255044462b0100010100000000010001000000";
 
 #[test]
 fn every_event_the_body_writes_has_a_declared_receipt_word_and_none_is_an_error_word() {
-    for word in ["drafted", "sent", "viewed", "access_verified", "field_saved", "reviewed", "signed", "declined", "voided", "expired", "extended", "completed", "rejected", "reseal_requested", "seal_failed"] {
+    for word in ["drafted", "frozen", "viewed", "access_verified", "field_saved", "reviewed", "signed", "declined", "voided", "expired", "extended", "completed", "rejected", "reseal_requested", "seal_failed"] {
         let name = receipts::of(word).unwrap_or_else(|| panic!("{word} is a declared receipt word"));
         assert!(declaration().words.receipt_words.contains(&name) && !words::ALL.contains(&name));
     }
@@ -180,9 +180,9 @@ fn every_event_the_body_writes_has_a_declared_receipt_word_and_none_is_an_error_
 fn an_event_earlier_than_the_last_one_is_refused_before_a_row_is_made() {
     let rows = chain(3);
     let actor = rows[0].actor.clone();
-    let early = next_event_row(&rows, EsignEvent::Sent, actor.clone(), rows[2].at - 1, event_hash);
+    let early = next_event_row(&rows, EsignEvent::Frozen, actor.clone(), rows[2].at - 1, event_hash);
     assert_eq!(early, Err(Refused("event clock moved backwards")));
-    let at_the_same_moment = next_event_row(&rows, EsignEvent::Sent, actor, rows[2].at, event_hash).expect("the same second follows");
+    let at_the_same_moment = next_event_row(&rows, EsignEvent::Frozen, actor, rows[2].at, event_hash).expect("the same second follows");
     assert_eq!(at_the_same_moment.sequence, 3);
 }
 
@@ -202,7 +202,7 @@ fn the_ceiling_of_a_chain_refuses_the_append_and_keeps_places_free_for_the_event
     let long: Vec<EsignEventRow> = (0..EVENTS_AT_MOST as u64 + 2).map(|sequence| {
         let mut previous = [0; 32];
         previous[..8].copy_from_slice(&sequence.to_be_bytes());
-        EsignEventRow { sequence, previous_sha256: if sequence == 0 { [0; 32] } else { previous }, event: EsignEvent::Sent, actor: actor.clone(), at: 1 }
+        EsignEventRow { sequence, previous_sha256: if sequence == 0 { [0; 32] } else { previous }, event: EsignEvent::Frozen, actor: actor.clone(), at: 1 }
     }).collect();
     assert_eq!(check_event_chain(&long, cheap), Ok(()));
 }
@@ -213,7 +213,7 @@ fn two_events_that_name_the_same_event_before_them_are_a_fork() {
     let mut rows = chain(4);
     assert!(!forked(&rows));
     let mut other = rows[3].clone();
-    other.event = EsignEvent::Sent;
+    other.event = EsignEvent::Frozen;
     rows.push(other);
     assert!(forked(&rows));
 }

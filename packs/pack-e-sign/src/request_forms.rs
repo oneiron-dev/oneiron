@@ -77,11 +77,12 @@ pub enum AccessStatus {
     Verified,
 }
 
-/// One frozen file of a request: the artifact and the version that was sent.
+/// One frozen file of a request: the hash and the length of its bytes, as the draft was handed them. The request,
+/// its evidence and its sealed copies are bound to this hash; no file of another pack is claimed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EsignItem {
-    pub artifact_ref: String,
-    pub original_version: u64,
+    pub sha256: [u8; 32],
+    pub len: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -278,7 +279,9 @@ pub enum EsignEvent {
     Drafted {
         document: EsignDocument,
     },
-    Sent,
+    /// The version is fixed and the request is open to its signers. It says nothing of a notice: none has left
+    /// by it, and a recipient's delivery state moves only with the outcome of a send that names them.
+    Frozen,
     Viewed {
         recipient: String,
     },
@@ -345,7 +348,7 @@ impl EsignEvent {
     pub fn receipt_word(&self) -> &'static str {
         match self {
             Self::Drafted { .. } => "drafted",
-            Self::Sent => "sent",
+            Self::Frozen => "frozen",
             Self::Viewed { .. } => "viewed",
             Self::AccessVerified { .. } => "access_verified",
             Self::FieldSaved { .. } => "field_saved",
@@ -415,8 +418,7 @@ pub fn validate_document(doc: &EsignDocument, now: u64) -> Checked<()> {
     }
     let mut items = BTreeSet::new();
     for item in &doc.items {
-        canonical_reference(&item.artifact_ref)?;
-        if item.original_version == 0 || !items.insert(&item.artifact_ref) {
+        if item.len == 0 || item.sha256 == [0; 32] || !items.insert(item.sha256) {
             return Err(Refused("invalid item"));
         }
     }

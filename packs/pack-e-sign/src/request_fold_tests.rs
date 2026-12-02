@@ -52,8 +52,8 @@ fn document(
         expires_at: 1_000,
         token_expires_at: None,
         items: vec![EsignItem {
-            artifact_ref: id(900),
-            original_version: 1,
+            sha256: [9; 32],
+            len: 4,
         }],
         recipients,
         fields,
@@ -80,7 +80,7 @@ fn two_signers_in_order() -> EsignState {
     ];
     let fields = vec![field(11, 1, FieldMeta::Name), field(12, 2, FieldMeta::Name)];
     let mut state = EsignState::draft(document(true, signers, fields), 0).unwrap();
-    state.apply(&EsignEvent::Sent, 10).unwrap();
+    state.apply(&EsignEvent::Frozen, 10).unwrap();
     state
 }
 
@@ -134,7 +134,7 @@ fn fix_9607_a_request_of_copies_only_is_ready_to_seal() {
         0,
     )
     .unwrap();
-    state.apply(&EsignEvent::Sent, 1).unwrap();
+    state.apply(&EsignEvent::Frozen, 1).unwrap();
     assert!(state.ready_to_seal());
 }
 
@@ -145,7 +145,7 @@ fn fix_9608_a_void_lands_while_ready_to_seal_and_not_after_the_seal() {
         0,
     )
     .unwrap();
-    state.apply(&EsignEvent::Sent, 1).unwrap();
+    state.apply(&EsignEvent::Frozen, 1).unwrap();
     let mut voided = state.clone();
     voided
         .apply(
@@ -182,7 +182,7 @@ fn fix_7855_an_agents_proven_access_writes_no_view() {
         .apply(&EsignEvent::AccessVerified { recipient: id(1) }, 11)
         .unwrap();
     assert_eq!(state.recipients[&id(1)].access, AccessStatus::Verified);
-    assert_eq!(state.recipients[&id(1)].delivery, DeliveryStatus::Sent);
+    assert_eq!(state.recipients[&id(1)].delivery, DeliveryStatus::Unsent, "nothing left: no recipient is marked sent");
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn a_dictated_next_signer_must_be_waiting_and_in_a_sequential_request() {
     );
     let people = vec![recipient(1, RecipientRole::Signer, 1)];
     let mut parallel = EsignState::draft(document(false, people, vec![]), 0).unwrap();
-    parallel.apply(&EsignEvent::Sent, 1).unwrap();
+    parallel.apply(&EsignEvent::Frozen, 1).unwrap();
     parallel.apply(&view(1), 2).unwrap();
     let mut dictated = signed(1);
     if let EsignEvent::Signed { next, .. } = &mut dictated {
@@ -325,7 +325,7 @@ fn fix_6424_reminders_come_in_rungs_and_none_after_a_void() {
     doc.lifecycle = Some(rules());
     let mut state = EsignState::draft(doc, 0).unwrap();
     assert_eq!(state.next_reminder(&id(1), 500), Ok(None));
-    state.apply(&EsignEvent::Sent, 10).unwrap();
+    state.apply(&EsignEvent::Frozen, 10).unwrap();
     assert_eq!(state.next_reminder(&id(1), 109), Ok(None));
     assert_eq!(state.next_reminder(&id(1), 110), Ok(Some(0)));
     assert!(
@@ -561,7 +561,7 @@ fn the_events_are_one_chain_and_the_state_is_read_from_it() {
     let first = row(0, [0; 32], EsignEvent::Drafted { document: doc }, 5);
     let second = next_event_row(
         std::slice::from_ref(&first),
-        EsignEvent::Sent,
+        EsignEvent::Frozen,
         first.actor.clone(),
         6,
         stand_in_hash,
@@ -652,7 +652,7 @@ fn fields_are_placed_only_on_a_draft_and_as_a_draft_is_checked() {
             .is_err(),
         "no such recipient"
     );
-    state.apply(&EsignEvent::Sent, 2).unwrap();
+    state.apply(&EsignEvent::Frozen, 2).unwrap();
     assert_eq!(
         state.placed_fields_draft(&[], 3),
         Err(Refused("sent content is frozen"))

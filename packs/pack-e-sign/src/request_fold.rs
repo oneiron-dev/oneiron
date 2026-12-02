@@ -29,7 +29,7 @@ pub struct EsignState {
     pub reseal_pending: bool,
     /// The filler's code for a seal it said will not be made; until the Owner asks for the seal again.
     pub seal_failed: Option<String>,
-    sent_at: Option<u64>,
+    frozen_at: Option<u64>,
     /// Reminders sent to each recipient: their rungs are 0 to the count less one, in order.
     reminders_sent: BTreeMap<String, u32>,
     reminder_at: BTreeMap<String, u64>,
@@ -85,7 +85,7 @@ impl EsignState {
             sealed_sha256: vec![],
             reseal_pending: false,
             seal_failed: None,
-            sent_at: None,
+            frozen_at: None,
             reminders_sent: BTreeMap::new(),
             reminder_at: BTreeMap::new(),
             reviews: BTreeMap::new(),
@@ -95,8 +95,8 @@ impl EsignState {
     }
 
     /// The moment the request was sent, once it was.
-    pub fn sent_at(&self) -> Option<u64> {
-        self.sent_at
+    pub fn frozen_at(&self) -> Option<u64> {
+        self.frozen_at
     }
 
     /// How many reminders `recipient` was sent.
@@ -273,7 +273,7 @@ impl EsignState {
             return Ok(None);
         }
         let sent = self
-            .sent_at
+            .frozen_at
             .ok_or(Refused("pending document has no send claim"))?;
         if now > sent.saturating_add(rules.reminder_cap_seconds) {
             return Ok(None);
@@ -347,7 +347,7 @@ impl EsignState {
                 }
                 *self = Self::draft(document.clone(), now)?;
             }
-            EsignEvent::Sent => {
+            EsignEvent::Frozen => {
                 if self.status != DocumentStatus::Draft
                     || self.document.kind != DocumentKind::Document
                     || now >= self.document.expires_at
@@ -355,10 +355,9 @@ impl EsignState {
                     return Err(Refused("document cannot be sent"));
                 }
                 self.status = DocumentStatus::Pending;
-                self.sent_at = Some(now);
-                for r in self.recipients.values_mut() {
-                    r.delivery = DeliveryStatus::Sent;
-                }
+                self.frozen_at = Some(now);
+                // No recipient is marked "sent" here: nothing has left. A delivery state moves with the outcome
+                // of a send that names the recipient, and with their own first act ("viewed").
                 self.promote(None)?;
             }
             EsignEvent::Viewed { recipient } => {

@@ -150,7 +150,7 @@ pub mod receipts {
     use core_pack_api::base::register::Name;
     pub const ALL: &[Name] = &[
         Name::new("esign.drafted"),
-        Name::new("esign.sent"),
+        Name::new("esign.frozen"),
         Name::new("esign.viewed"),
         Name::new("esign.access_verified"),
         Name::new("esign.field_saved"),

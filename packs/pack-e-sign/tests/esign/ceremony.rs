@@ -37,7 +37,7 @@ fn a_pack_that_holds_esign_sign_cannot_review_complete_or_decline_in_a_persons_n
         let called = through_the_pack(&mut vault, action.clone());
         assert_eq!(called.refused.as_deref(), Some("esign.not_a_direct_act"), "{action:?} through another pack: {called:?}");
     }
-    assert_eq!(words_of(&shown(&mut vault, request)), ["drafted", "sent"], "nothing was reviewed, signed or declined in the signer's name");
+    assert_eq!(words_of(&shown(&mut vault, request)), ["drafted", "frozen"], "nothing was reviewed, signed or declined in the signer's name");
     // The signer's own direct calls land.
     let saved = SignAction::SaveField { field: reference("signer-a/place"), value: FieldValue::Text("Orchard Lane".to_string()) };
     assert_eq!(step(&mut vault, &signer, request, "signer-a", saved).step, Step::Page);

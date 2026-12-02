@@ -390,8 +390,9 @@ impl EsignBody {
 
     /// `esign.draft`: the request's row, its first event and one row for each frozen item, which uses the bytes.
     fn draft(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: DraftArgs) -> Result<Answer, Refusal> {
-        if args.originals.len() != args.document.items.len() {
-            return Err(refusal(words::REQUEST_INVALID, "one frozen original for each item, in the items' order"));
+        // No file is claimed: the caller names no item. The items are made from the bytes handed in.
+        if !args.document.items.is_empty() {
+            return Err(refusal(words::REQUEST_INVALID, "a draft names no item: its items are made from the bytes handed in"));
         }
         if args.originals.iter().any(|original| matches!(original, Original::Pdf(bytes) if bytes.len() > ORIGINAL_BYTES_AT_MOST)) {
             return Err(refusal(words::CEILING, format!("a frozen item holds at most {ORIGINAL_BYTES_AT_MOST} bytes")));
@@ -403,7 +404,14 @@ impl EsignBody {
             Original::Template { template, values } => crate::html_template::render_html_template(&template, &values).map_err(|why| refusal(words::REQUEST_INVALID, format!("the template is refused: {why:?}"))),
         });
         let originals = originals.collect::<Result<Vec<_>, Refusal>>()?;
-        let document = self.stamped(cx, &args.document, &self.lifecycle(cx))?;
+        // What a body can check of a PDF without a reader of one (the old check of the pinned file, as far as it
+        // reaches here): the bytes are there and begin as a PDF does. The pages are the filler's to read.
+        if originals.iter().any(|bytes| !bytes.starts_with(b"%PDF-")) {
+            return Err(refusal(words::REQUEST_INVALID, "signing item is not a PDF"));
+        }
+        let mut named = args.document;
+        named.items = originals.iter().map(|bytes| EsignItem { sha256: BlobHash::of(bytes).0, len: bytes.len() as u64 }).collect();
+        let document = self.stamped(cx, &named, &self.lifecycle(cx))?;
         let state = EsignState::draft(document.clone(), seconds(cx)).map_err(invalid)?;
         if let Some(waits) = self.pages_hold(cx, core, &document, || Ok(originals.clone()))? {
             return Ok(waits);
@@ -452,20 +460,23 @@ impl EsignBody {
         Ok(Answer { output: encode(&request.shown()), batch, ..Answer::default() })
     }
 
-    /// `esign.send`: the version is fixed (each item's hash in the request's row), "sent" is written, and the
-    /// expiry is armed for the end of the request's window.
+    /// `esign.send`: the version is fixed (each item's hash in the request's row), "frozen" is written, and the
+    /// expiry is armed for the end of the request's window. No notice leaves by it today, and it marks no
+    /// recipient "sent".
     fn send(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RequestRef) -> Result<Answer, Refusal> {
         let mut request = Loaded::read(cx, view, core, args.request)?;
         // The pages are read once more at the send: a sealer named after the draft has not read them yet.
         if let Some(waits) = self.pages_hold(cx, core, &request.state.document, || self.originals(view, core, &request))? {
             return Ok(waits);
         }
+        // The version is fixed: each item's stored bytes are still the bytes the draft was bound to.
         let mut frozen = Vec::new();
-        for item in 0..request.state.document.items.len() as u32 {
-            let row = view.get(&item_key(request.id, item)).and_then(|row| row.read_in_form::<ItemRow>().ok());
-            frozen.push(row.ok_or_else(|| refusal(words::VERSION_CHANGED, "a frozen item of the request is gone"))?.hash);
+        for (item, named) in request.state.document.items.iter().enumerate() {
+            let row = view.get(&item_key(request.id, item as u32)).and_then(|row| row.read_in_form::<ItemRow>().ok());
+            let kept = row.filter(|kept| kept.hash == named.sha256 && kept.len == named.len).ok_or_else(|| refusal(words::VERSION_CHANGED, "a frozen item of the request is gone or is not the bytes the draft named"))?;
+            frozen.push(kept.hash);
         }
-        let batch = request.append(cx, view, core, self.event_kind(), EsignEvent::Sent, Batch::new())?;
+        let batch = request.append(cx, view, core, self.event_kind(), EsignEvent::Frozen, Batch::new())?;
         request.row.frozen = frozen;
         // A request with only copies and viewers owes its seal at once: no signer is invented (the old fix 9607).
         let (id, owed) = (request.id, request.state.ready_to_seal());

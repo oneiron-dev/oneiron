@@ -56,6 +56,6 @@ mod tests {
             promise_move(&EsignEvent::Expired { recipient: None }, 2),
             Some(PromiseMove::Release)
         );
-        assert_eq!(promise_move(&EsignEvent::Sent, 1), None);
+        assert_eq!(promise_move(&EsignEvent::Frozen, 1), None);
     }
 }

@@ -3,6 +3,7 @@
 //! is filled by the test filler `stand_sealer`.
 
 mod ceremony;
+mod draft_and_send;
 mod event_records;
 mod seal_work;
 mod stand_sealer;
@@ -114,7 +115,7 @@ fn document(vault: &Vault, sequential: bool, signers: &[(&str, &LetIn)], window:
         sequential,
         expires_at: now + window + 86_400,
         token_expires_at: None,
-        items: vec![EsignItem { artifact_ref: reference("the lease"), original_version: 1 }],
+        items: Vec::new(),
         recipients: recipients.collect(),
         fields: fields.collect(),
         full_trail_appendix: false,
@@ -135,14 +136,15 @@ fn send_document(vault: &mut Vault, document: EsignDocument) -> Id {
     let (answer, receipt) = done(vault.owner_answer(verbs::SEND, &RequestRef { request: drafted.request }, home()), &verbs::SEND);
     let state: RequestState = proofs_host::decode(&answer);
     assert!(matches!(state.status, Status::Pending | Status::AwaitingSeal), "a sent request waits for its signers or its seal: {state:?}");
-    assert_eq!(receipt.word, Some(Name::new("esign.sent")), "the receipt of a write ends in the word of the event it wrote");
+    assert_eq!(receipt.word, Some(Name::new("esign.frozen")), "the receipt of a write ends in the word of the event it wrote");
     drafted.request
 }
 
 /// What the signer was shown before a review: the signer READS the frozen item (`esign.item.read`) and hands in
 /// the hash of the bytes that came back, their own field and the version of the rules' text.
 fn shown_to(vault: &mut Vault, who: &LetIn, request: Id, label: &str) -> ReviewShown {
-    let read: Vec<u8> = done(vault.call_as(&who.key, verbs::ITEM_READ, &ItemRange { request, item: 0, from: 0, len: ORIGINAL.len() as u64 }, home()), &verbs::ITEM_READ).0;
+    let seen: RequestShown = vault.done_by(Some(who.key), verbs::READ, &RequestRef { request }, home());
+    let read: Vec<u8> = done(vault.call_as(&who.key, verbs::ITEM_READ, &ItemRange { request, item: 0, from: 0, len: seen.document.items[0].len }, home()), &verbs::ITEM_READ).0;
     ReviewShown { item_sha256: vec![BlobHash::of(&read).0], fields: vec![reference(&format!("{label}/place"))], disclosure_version: pack_e_sign::disclosure_version() }
 }
 
@@ -196,7 +198,7 @@ fn the_seal_through_the_port_the_sealed_version_completed_and_the_newer_status_a
     assert!(vault.open_asks().is_empty(), "the seal asks nobody");
     let after = shown(&mut vault, request);
     assert_eq!(after.state.status, Status::Completed);
-    assert_eq!(words_of(&after), ["drafted", "sent", "viewed", "field_saved", "reviewed", "signed", "completed"]);
+    assert_eq!(words_of(&after), ["drafted", "frozen", "viewed", "field_saved", "reviewed", "signed", "completed"]);
     let [copy] = after.sealed.as_slice() else { panic!("one sealed copy of the one item: {:?}", after.sealed) };
     // The sealed version stands beside the original: it begins with the frozen bytes and none is written over.
     let bytes: Vec<u8> = done(vault.owner_answer(verbs::SEALED_READ, &SealedRange { request, item: 0, event: None, from: 0, len: copy.len }, home()), &verbs::SEALED_READ).0;
@@ -249,7 +251,7 @@ fn two_signers_in_order_a_signer_out_of_turn_gets_esign_not_your_turn_and_after_
     let request = sent(&mut vault, true, &[("mia", &mia), ("noa", &noa)], 600);
     let early = SignArgs { request, recipient: reference("noa"), action: SignAction::Review, shown: None };
     assert_eq!(refused(vault.call_as(&noa.key, verbs::SIGN, &early, home())).word, words::NOT_YOUR_TURN);
-    assert_eq!(words_of(&shown(&mut vault, request)), ["drafted", "sent"], "a signer out of turn writes nothing, not even viewed");
+    assert_eq!(words_of(&shown(&mut vault, request)), ["drafted", "frozen"], "a signer out of turn writes nothing, not even viewed");
     // Mia is not Noa: the recipient names the person who may act for it.
     let as_noa = SignArgs { request, recipient: reference("noa"), action: SignAction::Load, shown: None };
     assert_eq!(refused(vault.call_as(&mia.key, verbs::SIGN, &as_noa, home())).word, words::NO_SUCH_REQUEST, "the same word as for a request that does not stand");
@@ -301,7 +303,7 @@ fn at_the_end_of_its_window_a_request_nobody_signed_is_expired_once_with_no_seal
     assert!(vault.open_asks().is_empty(), "the expiry asks nobody");
     let after = shown(&mut vault, request);
     assert_eq!(after.state.status, Status::Expired);
-    assert_eq!(words_of(&after), ["drafted", "sent", "expired"], "expired is written once, by the armed job");
+    assert_eq!(words_of(&after), ["drafted", "frozen", "expired"], "expired is written once, by the armed job");
     assert!(after.sealed.is_empty());
     let late = SignArgs { request, recipient: reference("noa"), action: SignAction::Review, shown: None };
     assert_eq!(refused(vault.call_as(&noa.key, verbs::SIGN, &late, home())).word, words::WINDOW_ENDED);
@@ -396,7 +398,7 @@ fn erase_the_request_its_events_items_and_sealed_copies_are_gone_in_the_erases_c
 }
 
 #[test]
-fn esign_send_by_a_member_is_held_as_an_outbound_send_until_admitted_then_the_version_is_fixed_and_sent_is_written() {
+fn esign_send_by_a_member_is_held_as_an_outbound_send_until_admitted_then_the_version_is_fixed_and_nothing_is_called_sent() {
     let mut vault = vault();
     let mia = vault.let_in("Mia", Some(home()));
     // `esign.send` is given by name: a member's role does not hold it.
@@ -411,7 +413,7 @@ fn esign_send_by_a_member_is_held_as_an_outbound_send_until_admitted_then_the_ve
     assert_eq!((before.state.status, words_of(&before)), (Status::Draft, vec!["drafted"]), "nothing is written while the send is held");
     vault.done_or_confirmed(held, &verbs::SEND);
     let after = shown(&mut vault, drafted.request);
-    assert_eq!((after.state.status, words_of(&after)), (Status::Pending, vec!["drafted", "sent"]));
+    assert_eq!((after.state.status, words_of(&after)), (Status::Pending, vec!["drafted", "frozen"]));
     let rows: Vec<RequestRow> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::REQUEST).filter_map(|(_, row)| row.read_in_form().ok()).collect();
     let [row] = rows.as_slice() else { panic!("one request row: {rows:?}") };
     assert_eq!(row.frozen, [BlobHash::of(ORIGINAL).0], "the version is fixed: its hash is in the request");
@@ -435,7 +437,7 @@ fn an_agents_esign_sign_ends_in_an_ask_to_a_human_and_with_the_dial_closed_in_es
     assert!(agent_step(&mut vault, &scout, request, "scout", saved).is_empty());
     assert!(agent_step(&mut vault, &scout, request, "scout", SignAction::Review).is_empty());
     // An agent's act is never "viewed" (the old fix 7855): its access is proven, and the chain says so.
-    assert_eq!(words_of(&shown(&mut vault, request)), ["drafted", "sent", "access_verified", "field_saved", "reviewed"]);
+    assert_eq!(words_of(&shown(&mut vault, request)), ["drafted", "frozen", "access_verified", "field_saved", "reviewed"]);
     // The dial is closed: the yes to the Gate's ask does not make the agent's act a person's, and nothing is signed.
     let refused_with = agent_step(&mut vault, &scout, request, "scout", YES);
     assert_eq!(refused_with, [words::NEEDS_A_HUMAN.as_str()]);
@@ -501,7 +503,7 @@ fn a_request_with_only_copies_is_sealed_after_the_send_and_no_signer_is_invented
     let request = send_document(&mut vault, document);
     vault.ticks(4);
     let after = shown(&mut vault, request);
-    assert_eq!((after.state.status, words_of(&after)), (Status::Completed, vec!["drafted", "sent", "completed"]));
+    assert_eq!((after.state.status, words_of(&after)), (Status::Completed, vec!["drafted", "frozen", "completed"]));
 }
 
 #[test]
