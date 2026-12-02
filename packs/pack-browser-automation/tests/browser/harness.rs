@@ -15,7 +15,8 @@ use core_pack_api::rows::scope::Place;
 use core_secret::KeyHandle;
 use pack_browser_automation::effect_class::effect_class_on;
 use pack_browser_automation::forms::driver::HOST;
-use pack_browser_automation::forms::{Act, ActArgs, ObserveArgs, Observed, OpenArgs, PressArgs, SeatRef, SeatSeen, StepSeen, StepStarted, Steps};
+use core_pack_api::rows::memory::{RecordId, record_key};
+use pack_browser_automation::forms::{Act, ActArgs, ObserveArgs, Observed, OpenArgs, PressArgs, PressStep, SeatRef, SeatSeen, StepSeen, StepStarted, Steps};
 use pack_browser_automation::{body, declaration, verbs};
 pub use proofs_host::{Build, decode, done, refused};
 use proofs_host::{Answer, Route, Seen, Service};
@@ -61,6 +62,10 @@ pub struct Guest {
     pub images: BTreeMap<String, Vec<u8>>,
     /// The code the next effect fails with before any input is sent (old `BrowserError::code`).
     pub next_effect_fails: Option<&'static str>,
+    /// What its rows are read from (old `Observation::scope`): the session, the tab and the document.
+    pub scope: String,
+    /// The guest's generation.
+    pub generation: u64,
     /// How many of its answers carried the cookie it keeps.
     pub cookie_carried: usize,
 }
@@ -90,12 +95,12 @@ impl Guest {
             row("e8", "button", "Pay now", None),
             row("e9", "button", "Publish post", None),
         ];
-        Arc::new(Mutex::new(Guest { url: format!("{SITE}/account"), title: "Account".into(), rows, seq: 0, receipts: Vec::new(), acts: Vec::new(), presses: Vec::new(), images: BTreeMap::new(), next_effect_fails: None, cookie_carried: 0 }))
+        Arc::new(Mutex::new(Guest { url: format!("{SITE}/account"), title: "Account".into(), rows, seq: 0, receipts: Vec::new(), acts: Vec::new(), presses: Vec::new(), images: BTreeMap::new(), next_effect_fails: None, scope: "page:s1:t1:d1".into(), generation: 1, cookie_carried: 0 }))
     }
 
     fn observation(&mut self, receipt: Option<Value>) -> Value {
         self.seq += 1;
-        let mut observation = self.with_cookie(json!({ "seq": self.seq, "scope": "page:s1:t1", "url": self.url, "title": self.title, "full": true, "rows": self.rows }));
+        let mut observation = self.with_cookie(json!({ "seq": self.seq, "scope": self.scope, "generation": self.generation, "url": self.url, "title": self.title, "full": true, "rows": self.rows }));
         if let Some(receipt) = receipt {
             observation["receipt"] = receipt;
         }
@@ -120,6 +125,16 @@ impl Guest {
         let failure = |status: u16, code: &str, message: &str| Answer::new(status, json!({ "code": code, "message": message }).to_string());
         if let Some(code) = self.next_effect_fails.take() {
             return failure(409, code, "the act was not made");
+        }
+        // A press carries what it was admitted for, and the driver compares it with the page as it is at dispatch:
+        // on any change no input is sent (the contract of `DriverAct::frozen`).
+        if press {
+            let frozen = &asked["frozen"];
+            let row = self.rows.iter().find(|row| row["ref"] == frozen["ref"]);
+            let same_control = row.is_some_and(|row| row["role"] == frozen["role"] && row["name"] == frozen["name"] && row["locator"] == frozen["locator"]);
+            if !(same_control && frozen["url"] == self.url.as_str() && frozen["scope"] == self.scope.as_str() && frozen["generation"] == self.generation) {
+                return failure(409, "browser_stale_ref", "the page is not the one the press was admitted for; observe again");
+            }
         }
         let verb = asked["verb"].as_str().unwrap_or_default().to_string();
         let target = asked["input"]["ref"].as_str().map(str::to_string);
@@ -278,11 +293,33 @@ impl Vault {
         self.call_with(who, verbs::ACT, &ActArgs { seat, act }, home())
     }
 
-    pub fn press(&mut self, who: Option<KeyHandle>, verb: core_pack_api::base::register::Name, seat: Id, target: &str) -> CallAnswer {
-        self.call_with(who, verb, &PressArgs { seat, target: target.into() }, home())
+    /// `browser.press.prepare`: what a press will be about is frozen in a step.
+    pub fn prepare(&mut self, who: Option<KeyHandle>, seat: Id, target: &str) -> CallAnswer {
+        self.call_with(who, verbs::PRESS_PREPARE, &PressArgs { seat, target: target.into() }, home())
     }
 
+    /// A press of a prepared step, as a caller makes it: the frame names the step's record in `binds`.
+    pub fn press_step(&mut self, who: Option<KeyHandle>, verb: core_pack_api::base::register::Name, seat: Id, step: Id) -> CallAnswer {
+        let frame = ActInput { args: postcard::to_allocvec(&PressStep { seat, step }).expect("a test's arguments encode"), binds: vec![record_key(RecordId(step))], ..ActInput::default() };
+        self.vault.call(who, verb, frame, home())
+    }
+
+    /// A press as a caller makes it: the same caller prepares it, then presses the prepared step. A refusal of
+    /// the preparation is answered as it is.
+    pub fn press(&mut self, who: Option<KeyHandle>, verb: core_pack_api::base::register::Name, seat: Id, target: &str) -> CallAnswer {
+        let prepared = self.prepare(who, seat, target);
+        let CallAnswer::Done { output, .. } = &prepared else { return prepared };
+        let step = decode::<StepStarted>(output).step;
+        self.press_step(who, verb, seat, step)
+    }
+
+    /// The steps of a seat that left for the page, oldest first: a step that was prepared and never pressed is
+    /// not among them.
     pub fn steps(&mut self, who: Option<KeyHandle>, seat: Id) -> Vec<StepSeen> {
+        self.all_steps(who, seat).into_iter().filter(|step| step.state != pack_browser_automation::words::PREPARED).collect()
+    }
+
+    pub fn all_steps(&mut self, who: Option<KeyHandle>, seat: Id) -> Vec<StepSeen> {
         let steps: Steps = self.vault.done_by(who, verbs::STEP_LIST, &SeatRef { seat }, home());
         steps.steps
     }

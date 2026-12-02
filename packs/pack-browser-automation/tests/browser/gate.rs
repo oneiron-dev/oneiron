@@ -157,6 +157,55 @@ fn a_member_who_is_not_of_the_run_reads_neither_the_seat_nor_its_steps_and_no_ve
     assert_eq!(vault.tables_holding(COOKIE.as_bytes()), Vec::<String>::new(), "no stored row holds the cookie");
 }
 
+/// The first reading's HIGH line on what a yes binds (the old held act, `session/held.rs`): what the person is
+/// asked about is frozen in the step before the ask, and a yes is for that and nothing else. The page changes
+/// between the ask and the yes (the control under the same ref, the document, the tab, the guest's generation): the
+/// press does not leave. It changes after the press was admitted and before it is dispatched: the driver, which is
+/// handed the frozen identity, sends no input.
+#[test]
+fn a_yes_is_for_what_was_seen_when_the_page_changed_between_the_ask_and_the_yes_nothing_is_pressed() {
+    let mut vault = Vault::installed();
+    let member = vault.let_in("member-a", Some(home())).key;
+    let seat = vault.open_seat(Some(member)).seat;
+    let posts = |vault: &Vault| vault.service.seen().iter().filter(|seen| seen.method == "POST").count();
+    let changes: [(&str, fn(&mut Guest)); 4] = [
+        ("the control under the same ref", |guest| guest.rows[4]["name"] = "Send message to everyone".into()),
+        ("the document", |guest| guest.scope = "page:s1:t1:d2".into()),
+        ("the tab", |guest| guest.scope = "page:s1:t2:d2".into()),
+        ("the guest's generation", |guest| guest.generation += 1),
+    ];
+    for (what, change) in changes {
+        let held = vault.press(Some(member), verbs::PRESS_SEND, seat, "e5");
+        assert!(matches!(held, CallAnswer::Held { .. }), "a member's send asks: {held:?}");
+        change(&mut vault.guest.lock().expect("the guest"));
+        vault.answer_the_one_open_ask();
+        vault.ticks_and_refusals(8);
+        assert_eq!((vault.presses_seen(), posts(&vault)), (0, 0), "{what} changed between the ask and the yes: nothing left and nothing is pressed");
+        assert!(vault.open_asks().is_empty(), "{what}: the ask is closed");
+    }
+    let trail = vault.all_steps(Some(member), seat);
+    assert!(trail.len() == 4 && trail.iter().all(|step| step.state == words::PREPARED), "each step stays prepared: {trail:?}");
+    // The same change met by a press that is not held is refused in one word.
+    let step = started(vault.prepare(None, seat, "e5"), &verbs::PRESS_PREPARE);
+    assert_eq!(step.state, words::PREPARED);
+    vault.guest.lock().expect("the guest").generation += 1;
+    assert_eq!(refused(vault.press_step(None, verbs::PRESS_SEND, seat, step.step)).word, words::PAGE_CHANGED);
+    // A prepared step is pressed under the verb of its class and no other, and once.
+    let step = started(vault.prepare(None, seat, "e5"), &verbs::PRESS_PREPARE).step;
+    let weaker = refused(vault.press_step(None, verbs::PRESS_PUBLISH, seat, step));
+    assert!(weaker.word == words::USE_PRESS_VERB && weaker.why.contains(verbs::PRESS_SEND.as_str()), "{}", weaker.why);
+    let nowhere = Id::of(Purpose::new("browser.gate_test"), &[b"no step has this id"]);
+    assert_eq!(refused(vault.press_step(None, verbs::PRESS_SEND, seat, nowhere)).word, words::NO_SUCH_STEP);
+    // The page changes after the press was admitted and before it is dispatched: the driver compares and sends no
+    // input. (The step stays unknown: the driver's code of the failure is not handed on, the pack's need BROWSER-N2.)
+    started(vault.press_step(None, verbs::PRESS_SEND, seat, step), &verbs::PRESS_SEND);
+    assert_eq!(refused(vault.press_step(None, verbs::PRESS_SEND, seat, step)).word, words::NO_SUCH_STEP, "a step is pressed once");
+    vault.guest.lock().expect("the guest").scope = "page:s1:t1:d3".into();
+    vault.ticks_and_refusals(6);
+    assert_eq!((vault.presses_seen(), posts(&vault)), (0, 1), "the press reached the driver once and the driver pressed nothing");
+    assert_eq!(vault.steps(None, seat).iter().map(|step| step.state.clone()).collect::<Vec<_>>(), [words::UNKNOWN]);
+}
+
 /// The first reading's HIGH lines on the seat's guard. A SEAT IS ITS RUN'S: a member at the same place with every
 /// power of the seat who is not of the run is answered, by every verb, exactly as for a seat that is not there, and
 /// changes nothing. While a person holds the guest, every other caller of the run is refused by every verb, the
@@ -241,8 +290,9 @@ fn a_pay_button_no_agent_can_press_it_the_guest_goes_to_a_person_and_the_release
     // The pay press names its amount and its payer in the frame; without them the frame itself is refused.
     assert_eq!(refused(vault.press(Some(mia), verbs::PRESS_PAY, seat, "e8")).word.as_str(), "pack.input_frame");
     let payer = core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("browser.gate_test"), &[b"a payer's line"]);
+    let prepared = started(vault.prepare(Some(mia), seat, "e8"), &verbs::PRESS_PREPARE).step;
     for who in [agent, mia] {
-        let frame = core_pack_api::ActInput { args: postcard::to_allocvec(&pack_browser_automation::forms::PressArgs { seat, target: "e8".into() }).expect("plain data"), amount: Some(1_999), payer: Some(payer), ..Default::default() };
+        let frame = core_pack_api::ActInput { args: postcard::to_allocvec(&pack_browser_automation::forms::PressStep { seat, step: prepared }).expect("plain data"), amount: Some(1_999), payer: Some(payer), ..Default::default() };
         let pay = refused(vault.call(Some(who), verbs::PRESS_PAY, frame, home()));
         assert_eq!(pay.word.as_str(), "grant.missing_power", "no role holds the pay press: {}", pay.why);
     }

@@ -9,19 +9,19 @@
 use super::seat::{control_words, listed_at, origin_mark};
 use super::{BrowserBody, agent_has, done, seat_key, seat_row, step_state_key, step_state_prefix, write_context};
 use crate::effect_class::ControlTextTooLong;
-use crate::forms::driver::{DriverAct, DriverFailure, EffectReceipt, HOST, Observation, PATH_ACT, PATH_IMAGE, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER, PATH_SCREENSHOT, RecordedTrail, RenderedPage, Screenshot};
+use crate::forms::driver::{DriverAct, DriverFailure, EffectReceipt, Frozen, HOST, Observation, PATH_ACT, PATH_IMAGE, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER, PATH_SCREENSHOT, RecordedTrail, RenderedPage, Screenshot};
 use crate::forms::web::{RenderAnswer, RenderFailure, RenderRequest, Rendered};
-use crate::forms::{Act, ActArgs, FillArgs, ObserveArgs, Observed, ObservedRow, Picture, PictureArgs, Pictured, PressArgs, Recorded, ScrollDirection, SeatHolder, SeatRef, SeatRow, StepStarted, StepStateRow};
+use crate::forms::{Act, ActArgs, FillArgs, ObserveArgs, Observed, ObservedRow, Picture, PictureArgs, Pictured, PressArgs, PressStep, Recorded, ScrollDirection, SeatHolder, SeatRef, SeatRow, StepStarted, StepStateRow};
 use crate::outline::is_control;
 use crate::page_origin::{origin_of, parse_address};
-use crate::press::{Control, class_of_click, class_of_press_verb, press_verb_of};
+use crate::press::{Control, class_of_click, press_verb_of};
 use crate::row::Row;
 use crate::secret_fields::{RowSecret, SECRET_MARK, SecretKind, masked};
 use crate::typed_secret::typed_secret_kind;
 use crate::{keys, kinds, ports, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{NewRecord, RecordId, Source, record_key};
+use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, record_key};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Draft, Expected, View};
 use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, FarAnswer, LookUpFrame, OutcomeTold, OutsideOutcome, PortCall, RequestFrame};
@@ -207,41 +207,53 @@ fn use_press_verb(class: &str) -> Refusal {
 /// What one step is, before it leaves.
 struct StepStart {
     verb: Name,
-    operation: Name,
-    path: &'static str,
     driver_verb: &'static str,
     input: serde_json::Value,
-    class: Option<&'static str>,
     origin: Option<String>,
     control: Option<String>,
 }
 
-/// Journals the act for the driver and writes the step: its record (what was pressed, where, its class and the
-/// verb it ran under, which is what set its press) and its state, `browser.unknown` until the outcome is told.
-/// The request leaves after this act's commit, once. It is bound to the seat's row as this act read it: an act
-/// that was held, or has not left yet, does not leave once the seat changed (a person took the guest, the seat
-/// ended): the old rule that a held act is the exact act an owner's press may run.
-fn start_step(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, seat: Id, step: StepStart) -> Result<Answer, Refusal> {
-    let stored = view.get(&seat_key(seat)).ok_or_else(|| Refusal::new(words::NO_SUCH_SEAT, "no browser seat with that id is shown here"))?;
-    let sequence = view.scan(&kinds::TABLE_STEP_STATE, &step_state_prefix(seat)).len() as u64 + 1;
-    let press = step.operation == ports::DRIVER_PRESS;
-    let asked = DriverAct { seat: seat.to_hex(), act: cx.act.to_hex(), verb: step.driver_verb.into(), input: step.input, effect_class: step.class.map(str::to_string), screenshot: body.switch(cx, &keys::STEP_PICTURE) };
+/// The next place in the seat's one sequence, from 1.
+fn next_sequence(view: &dyn View, seat: Id) -> u64 {
+    view.scan(&kinds::TABLE_STEP_STATE, &step_state_prefix(seat)).len() as u64 + 1
+}
+
+/// Journals one request of an act or a press for the driver. It leaves after this act's commit, once, with the
+/// look-up of its own receipt. It is bound to the seat's row as this act read it: an act that was held, or has not
+/// left yet, does not leave once the seat changed (a person took the guest, the seat ended).
+fn journal(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, seat: Id, operation: Name, path: &str, asked: &DriverAct) -> Result<(core_pack_api::rows::store::Row, core_pack_api::RequestKey), Refusal> {
+    let stored = view.get(&seat_key(seat)).ok_or_else(super::no_such_seat)?;
     let look_up = LookUpFrame { method: "GET".into(), path: PATH_RECEIPT.into(), query: text(vec![("seat", seat.to_hex()), ("act", cx.act.to_hex())]), headers: Vec::new() };
-    let frame = RequestFrame { host: HOST.into(), method: "POST".into(), path: step.path.into(), headers: text(vec![("content-type", "application/json".to_string())]), body: serde_json::to_vec(&asked).expect("plain data"), look_up: Some(look_up), ..RequestFrame::default() };
+    let frame = RequestFrame { host: HOST.into(), method: "POST".into(), path: path.into(), headers: text(vec![("content-type", "application/json".to_string())]), body: serde_json::to_vec(asked).expect("plain data"), look_up: Some(look_up), ..RequestFrame::default() };
     let bound = BoundEnvelope::of_row(seat_key(seat), stored.version(), cx.actor.id);
-    let journalled = core.call_port(&PortCall::new(ports::DRIVER, step.operation), &frame.encode(), Some(&bound)).journalled()?;
-    let mut fields = BTreeMap::from([("sequence".to_string(), sequence.to_string()), ("verb".to_string(), step.verb.as_str().to_string())]);
-    fields.extend(step.class.map(|class| ("class".to_string(), class.to_string())));
-    fields.extend(step.origin.map(|origin| ("origin".to_string(), origin)));
-    fields.extend(step.control.map(|control| ("control".to_string(), control)));
-    let record = NewRecord { place: stored.place, text: format!("{} on a browser page", step.driver_verb), fields, source: Source::Observed, level: level::PRIVATE, written_from: vec![record_key(RecordId(seat))], origin: cx.act.to_stored().to_vec() };
+    let journalled = core.call_port(&PortCall::new(ports::DRIVER, operation), &frame.encode(), Some(&bound)).journalled()?;
+    Ok((stored, journalled))
+}
+
+/// The record of a step (what was acted on, where, its class and the verb it runs under, which is what sets its
+/// press) and its state, written from that record, in one batch.
+fn step_rows(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, seat: Id, place: core_pack_api::rows::scope::Place, about: &str, mut fields: BTreeMap<String, String>, state: impl FnOnce(Id) -> StepStateRow) -> Result<(Id, u64, Batch), Refusal> {
+    let sequence = next_sequence(view, seat);
+    fields.insert("sequence".to_string(), sequence.to_string());
+    let record = NewRecord { place, text: format!("{about} on a browser page"), fields, source: Source::Observed, level: level::PRIVATE, written_from: vec![record_key(RecordId(seat))], origin: cx.act.to_stored().to_vec() };
     let (RecordId(id), batch) = core.memory().put_record(view, body.kind(&kinds::STEP), &write_context(cx, core), record)?;
-    let state = StepStateRow { step: id, press, state: words::UNKNOWN, sent_under: Some((journalled.act, journalled.number)), picture: None, at: cx.at, settled_at: None };
     let key = step_state_key(seat, sequence);
-    let draft = Draft::in_form(key.clone(), kinds::STEP_STATE, stored.place, &state).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the step's state does not encode"))?;
+    let draft = Draft::in_form(key.clone(), kinds::STEP_STATE, place, &state(id)).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the step's state does not encode"))?;
     // The state is written from its step's record: its readers are the step's readers, the run's.
     let state_put = core.memory().put_table_row_in_batch(view, body.kind(&kinds::STEP_STATE), &write_context(cx, core), draft, &[record_key(RecordId(id))], &batch)?;
-    done(&StepStarted { step: id, seat, sequence, state: words::UNKNOWN }, batch.and(state_put.expect(key, Expected::Absent)))
+    Ok((id, sequence, batch.and(state_put.expect(key, Expected::Absent))))
+}
+
+/// An act of no class: journalled for the driver, with its step, `browser.unknown` until the outcome is told.
+fn start_step(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, seat: Id, step: StepStart) -> Result<Answer, Refusal> {
+    let asked = DriverAct { seat: seat.to_hex(), act: cx.act.to_hex(), verb: step.driver_verb.into(), input: step.input, effect_class: None, screenshot: body.switch(cx, &keys::STEP_PICTURE), frozen: None };
+    let (stored, journalled) = journal(cx, view, core, seat, ports::DRIVER_ACT, PATH_ACT, &asked)?;
+    let mut fields = BTreeMap::from([("verb".to_string(), step.verb.as_str().to_string())]);
+    fields.extend(step.origin.map(|origin| ("origin".to_string(), origin)));
+    fields.extend(step.control.map(|control| ("control".to_string(), control)));
+    let state = |step| StepStateRow { step, press: false, state: words::UNKNOWN, sent_under: Some((journalled.act, journalled.number)), picture: None, at: cx.at, settled_at: None };
+    let (id, sequence, batch) = step_rows(body, cx, view, core, seat, stored.place, step.driver_verb, fields, state)?;
+    done(&StepStarted { step: id, seat, sequence, state: words::UNKNOWN }, batch)
 }
 
 /// `browser.act`: an act of no class. A click of a classed row is refused with the class and its verb; text that
@@ -284,26 +296,82 @@ pub(super) fn act(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &d
             ("scroll", json!({ "direction": direction, "amount": amount, "ref": target }), None, None)
         }
     };
-    start_step(body, cx, view, core, args.seat, StepStart { verb: verbs::ACT, operation: ports::DRIVER_ACT, path: PATH_ACT, driver_verb, input, class: None, origin, control })
+    start_step(body, cx, view, core, args.seat, StepStart { verb: verbs::ACT, driver_verb, input, origin, control })
 }
 
-/// A press verb: a click of a classed row, under the verb of THAT class and no other.
-pub(super) fn press(body: &BrowserBody, verb: &Name, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PressArgs, names_money: bool) -> Result<Answer, Refusal> {
+/// What a press is admitted for, as the page showed it when the press was prepared: the control, the page, the
+/// tab and the document (the observation's scope) and the guest's generation.
+fn frozen_of(page: &Observation, row: &Row) -> Frozen {
+    Frozen { target: row.target.clone(), locator: row.locator.clone(), role: row.role.clone(), name: row.name.clone(), url: page.url.clone(), scope: page.scope.clone(), generation: page.generation }
+}
+
+/// The names of the frozen identity's fields in a step's record.
+const FROZEN_FIELDS: [&str; 6] = ["ref", "locator", "role", "page", "scope", "generation"];
+
+/// `browser.press.prepare`: what a press will be about is read and FROZEN before anybody is asked. The step's
+/// record keeps the control (its ref, locator, role and name), the page, the tab and the document, the guest's
+/// generation, the class and the press verb of that class; its state is `browser.prepared`. Nothing reaches the
+/// page. The press verb then names this step, and its caller names the step's record in the frame's `binds`.
+/// PORT of the old held act (`session/held.rs`, `press_or_hold`): the act an owner's yes may run is the exact act
+/// on the exact row, page, tab, document and generation that was asked about.
+pub(super) fn prepare(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PressArgs) -> Result<Answer, Refusal> {
+    let (stored, seat) = seat_row(cx, view, core, args.seat)?;
+    agent_has(cx, &seat)?;
+    let now = look(core, args.seat)?;
+    let page = PageKnown::of(body, cx, view, core, &seat, &now.url)?;
+    let row = target_row(&now, &args.target)?;
+    let class = page.class_of(row)?.ok_or_else(|| Refusal::new(words::USE_PRESS_VERB, format!("the control is of no class: a click of it goes under {}", verbs::ACT)))?;
+    let frozen = frozen_of(&now, row);
+    let mut fields = BTreeMap::from([("verb".to_string(), press_verb_of(class).as_str().to_string()), ("class".to_string(), class.to_string()), ("control".to_string(), frozen.name)]);
+    fields.extend(page.origin.clone().map(|origin| ("origin".to_string(), origin)));
+    fields.extend(FROZEN_FIELDS.into_iter().zip([frozen.target, frozen.locator, frozen.role, frozen.url, frozen.scope, frozen.generation.to_string()]).map(|(name, value)| (name.to_string(), value)));
+    let state = |step| StepStateRow { step, press: true, state: words::PREPARED, sent_under: None, picture: None, at: cx.at, settled_at: None };
+    let (id, sequence, batch) = step_rows(body, cx, view, core, args.seat, stored.place, "click", fields, state)?;
+    Ok(done(&StepStarted { step: id, seat: args.seat, sequence, state: words::PREPARED }, batch)?.ending_in(words::PREPARED))
+}
+
+/// A press verb: the click of a prepared step, under the verb of ITS class and no other. The page is read again
+/// and compared with what was frozen (any change: `browser.page_changed`, nothing leaves); the request carries
+/// the frozen identity, and the driver compares it once more at dispatch. A step is pressed once.
+pub(super) fn press(body: &BrowserBody, verb: &Name, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PressStep, names_money: bool) -> Result<Answer, Refusal> {
     let (_, seat) = seat_row(cx, view, core, args.seat)?;
     agent_has(cx, &seat)?;
     if verb == &verbs::PRESS_PAY && !names_money {
         return Err(Refusal::new(words::AMOUNT_NOT_NAMED, "a pay press names its amount and its payer in the frame of the call"));
     }
+    let no_such_step = || Refusal::new(words::NO_SUCH_STEP, format!("the seat has no prepared step with that id that was not pressed yet: prepare the press with {}", verbs::PRESS_PREPARE));
+    let prefix = step_state_prefix(args.seat);
+    let prepared = view.scan(&kinds::TABLE_STEP_STATE, &prefix).into_iter().find_map(|(key, stored)| {
+        let state = stored.read_in_form::<StepStateRow>().ok().filter(|state| state.step == args.step && state.state == words::PREPARED)?;
+        Some((key, stored, state))
+    });
+    let (key, stored, mut state) = prepared.ok_or_else(no_such_step)?;
+    let sequence = key.get(prefix.len()..).and_then(|n| n.try_into().ok()).map(u64::from_be_bytes).ok_or_else(no_such_step)?;
+    let record = core.memory().read_row(view, &record_key(RecordId(args.step))).and_then(|row| row.read::<RecordBody>()).ok_or_else(no_such_step)?;
+    let field = |name: &str| record.fields.get(name).cloned().unwrap_or_default();
+    let class = field("class");
+    if field("verb") != verb.as_str() {
+        return Err(Refusal::new(words::USE_PRESS_VERB, format!("the control is of the class {class}: a click of it goes under {}", field("verb"))));
+    }
+    let frozen = Frozen { target: field("ref"), locator: field("locator"), role: field("role"), name: field("control"), url: field("page"), scope: field("scope"), generation: field("generation").parse().map_err(|_| no_such_step())? };
+    // The page as it is now against what was frozen, and the class the control has now against the step's.
     let now = look(core, args.seat)?;
     let page = PageKnown::of(body, cx, view, core, &seat, &now.url)?;
-    let row = target_row(&now, &args.target)?;
-    let class = page.class_of(row)?.ok_or_else(|| Refusal::new(words::USE_PRESS_VERB, format!("the control is of no class: a click of it goes under {}", verbs::ACT)))?;
-    if &press_verb_of(class) != verb {
-        return Err(use_press_verb(class));
+    let same = match target_row(&now, &frozen.target) {
+        Ok(row) => frozen_of(&now, row) == frozen && page.class_of(row)? == Some(class.as_str()),
+        Err(_) => false,
+    };
+    if !same {
+        return Err(Refusal::new(words::PAGE_CHANGED, "the page, the tab, the document, the guest or the control is not what the step was prepared for: nothing was pressed; observe and prepare again"));
     }
-    // The class on the step is the verb's own: an unclassable control is kept as `browser.unknown`.
-    let class = class_of_press_verb(verb).filter(|of_verb| *of_verb == class).unwrap_or(class);
-    start_step(body, cx, view, core, args.seat, StepStart { verb: verb.clone(), operation: ports::DRIVER_PRESS, path: PATH_PRESS, driver_verb: "click", input: json!({ "ref": args.target }), class: Some(class), origin: page.origin.clone(), control: Some(row.name.clone()) })
+    let input = json!({ "ref": frozen.target });
+    let asked = DriverAct { seat: args.seat.to_hex(), act: cx.act.to_hex(), verb: "click".into(), input, effect_class: Some(class), screenshot: body.switch(cx, &keys::STEP_PICTURE), frozen: Some(frozen) };
+    let (_, journalled) = journal(cx, view, core, args.seat, ports::DRIVER_PRESS, PATH_PRESS, &asked)?;
+    (state.state, state.sent_under, state.at) = (words::UNKNOWN, Some((journalled.act, journalled.number)), cx.at);
+    let key = core_pack_api::rows::store::RowKey::new(kinds::TABLE_STEP_STATE, key);
+    let draft = Draft::in_form(key.clone(), kinds::STEP_STATE, stored.place, &state).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the step's state does not encode"))?;
+    let state_put = core.memory().put_table_row(view, body.kind(&kinds::STEP_STATE), &write_context(cx, core), draft, &[record_key(RecordId(args.step))])?;
+    done(&StepStarted { step: args.step, seat: args.seat, sequence, state: words::UNKNOWN }, state_put.expect(key, Expected::Version(stored.version())))
 }
 
 /// `browser.fill_secret`: the origin's check, then nothing is typed: the core's use `fill` is not built (G5).

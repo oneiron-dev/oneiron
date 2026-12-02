@@ -26,6 +26,7 @@ pub mod names {
     pub const PICTURED: Name = Name::new("browser.form.pictured");
     pub const ACT_ARGS: Name = Name::new("browser.form.act_args");
     pub const PRESS_ARGS: Name = Name::new("browser.form.press_args");
+    pub const PRESS_STEP: Name = Name::new("browser.form.press_step");
     pub const FILL_ARGS: Name = Name::new("browser.form.fill_args");
     pub const STEP_STARTED: Name = Name::new("browser.form.step_started");
     pub const OFFER_ARGS: Name = Name::new("browser.form.offer_args");
@@ -200,12 +201,21 @@ pub struct ActArgs {
     pub act: Act,
 }
 
-/// The five press verbs: the row to click. `browser.press.pay` names its amount and its payer in the frame of
-/// the call (`ActInput::amount`, in the smallest unit of the page's currency, and `ActInput::payer`).
+/// `browser.press.prepare`: the row a press will click. The answer names the step that froze what was seen.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PressArgs {
     pub seat: Id,
     pub target: String,
+}
+
+/// The five press verbs: the prepared step to press. The caller names the step's record in the frame of the call,
+/// `ActInput::binds = vec![record_key(RecordId(step))]`: an ask then freezes it, and a yes is for that step as it
+/// was. `browser.press.pay` names its amount and its payer in the frame as well (`ActInput::amount`, in the
+/// smallest unit of the page's currency, and `ActInput::payer`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PressStep {
+    pub seat: Id,
+    pub step: Id,
 }
 
 /// `browser.fill_secret`: the kept login by its handle, the field, and the origin the login is bound to.
@@ -226,7 +236,8 @@ pub struct StepStarted {
     pub seat: Id,
     /// The step's place in the seat's one sequence, from 1.
     pub sequence: u64,
-    /// `browser.unknown` until the outcome is told.
+    /// `browser.prepared` for a press that was prepared and has not left; `browser.unknown` once it left, until
+    /// the outcome is told.
     pub state: Name,
 }
 
@@ -280,7 +291,7 @@ pub struct StepSeen {
     pub origin: Option<String>,
     /// The control's name; none for an act with no target.
     pub control: Option<String>,
-    /// `browser.unknown`, `browser.acted`, `browser.pressed`, `browser.not_made` or `browser.opened`.
+    /// `browser.prepared`, `browser.unknown`, `browser.acted`, `browser.pressed` or `browser.not_made`.
     pub state: Name,
     pub picture: Option<Picture>,
     pub at: Moment,
@@ -433,6 +444,13 @@ pub mod driver {
         pub full: bool,
         #[serde(default)]
         pub rows: Vec<Row>,
+        /// What the rows were read from (old `Observation::scope`): `page:` and the session, the tab and the
+        /// documents they came from.
+        #[serde(default)]
+        pub scope: String,
+        /// The guest's generation (the old manifest's): it changes when the guest was started again or restored.
+        #[serde(default)]
+        pub generation: u64,
         /// The cursor of the next page (old `ObservationPage::next`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub next: Option<String>,
@@ -483,6 +501,25 @@ pub mod driver {
         /// Whether a picture is taken as the effect's evidence (`browser.step.picture`).
         #[serde(default)]
         pub screenshot: bool,
+        /// A press carries what it was admitted for. THE DRIVER COMPARES IT AT DISPATCH with the page as it is
+        /// (old `press_or_hold`: the same role, name and locator under the same ref, on the same page, tab,
+        /// document and generation) and on ANY change sends no input and answers `browser_stale_ref`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub frozen: Option<Frozen>,
+    }
+
+    /// What a press was prepared for and admitted for: the control, the page, the tab and the document (the
+    /// observation's scope) and the guest's generation.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Frozen {
+        #[serde(rename = "ref")]
+        pub target: String,
+        pub locator: String,
+        pub role: String,
+        pub name: String,
+        pub url: String,
+        pub scope: String,
+        pub generation: u64,
     }
 
     /// A screenshot the driver holds (old `ScreenshotOutput`, the fields the client reads): `image` names its bytes

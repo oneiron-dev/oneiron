@@ -91,6 +91,8 @@ impl CompiledBody for BrowserBody {
             page::picture(cx, view, core, self.args(name, cx, input)?)
         } else if name == &ACT {
             page::act(self, cx, view, core, self.args(name, cx, input)?)
+        } else if name == &PRESS_PREPARE {
+            page::prepare(self, cx, view, core, self.args(name, cx, input)?)
         } else if PRESSES.contains(name) {
             let frame = self.frame(name, cx, input)?;
             page::press(self, name, cx, view, core, decode(name, &frame.args)?, frame.money.is_some())

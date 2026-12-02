@@ -70,6 +70,8 @@ pub mod verbs {
     pub const PICTURE_READ: Name = Name::new("browser.picture.read");
     /// An act of no class: open an address, scroll, type plain text, click a target of no class.
     pub const ACT: Name = Name::new("browser.act");
+    /// What a press will be about is read and frozen in a step, before anybody is asked. Nothing reaches the page.
+    pub const PRESS_PREPARE: Name = Name::new("browser.press.prepare");
     pub const PRESS_SEND: Name = Name::new("browser.press.send");
     pub const PRESS_PUBLISH: Name = Name::new("browser.press.publish");
     pub const PRESS_ACCOUNT: Name = Name::new("browser.press.account");
@@ -178,6 +180,8 @@ pub mod words {
     pub const RELEASED: Name = Name::new("browser.released");
     pub const ENDED: Name = Name::new("browser.ended");
     // The states of a step (`browser.step`'s field `state`).
+    /// A press was prepared: what it is about is frozen in the step, and nothing has left.
+    pub const PREPARED: Name = Name::new("browser.prepared");
     /// The act left for the driver and its outcome is not known yet.
     pub const UNKNOWN: Name = Name::new("browser.unknown");
     pub const ACTED: Name = Name::new("browser.acted");
@@ -185,7 +189,7 @@ pub mod words {
     /// The driver answered that the act was not made.
     pub const NOT_MADE: Name = Name::new("browser.not_made");
 
-    pub const RECEIPT_WORDS: &[Name] = &[OPENED, NEEDS_PERSON, TAKEN_OVER, RELEASED, ENDED, UNKNOWN, ACTED, PRESSED, NOT_MADE];
+    pub const RECEIPT_WORDS: &[Name] = &[OPENED, NEEDS_PERSON, TAKEN_OVER, RELEASED, ENDED, PREPARED, UNKNOWN, ACTED, PRESSED, NOT_MADE];
 
     /// The target is a classed control: the text names its class and the press verb of that class.
     pub const USE_PRESS_VERB: Name = Name::new("browser.use_press_verb");
@@ -213,9 +217,14 @@ pub mod words {
     /// A person takes a guest and hands it back; an agent, a machine or a pack does neither.
     pub const PERSON_ONLY: Name = Name::new("browser.person_only");
 
+    /// A press names a prepared step of its seat that was not pressed yet.
+    pub const NO_SUCH_STEP: Name = Name::new("browser.no_such_step");
+    /// The page, the tab, the document, the guest or the control is not what the step was prepared for.
+    pub const PAGE_CHANGED: Name = Name::new("browser.page_changed");
+
     pub const ERROR_WORDS: &[Name] = &[
         USE_PRESS_VERB, USE_FILL_SECRET, HELD_BY_PERSON, ORIGIN_DIFFERS, FILL_NOT_BUILT, INPUT_UNREADABLE, NO_SUCH_SEAT, SEAT_ENDED, NO_SUCH_TARGET,
-        NO_SUCH_ENTRY, DRIVER_FAILED, TOO_LARGE, AGENT_HAS_IT, AMOUNT_NOT_NAMED, PERSON_ONLY,
+        NO_SUCH_ENTRY, DRIVER_FAILED, TOO_LARGE, AGENT_HAS_IT, AMOUNT_NOT_NAMED, PERSON_ONLY, NO_SUCH_STEP, PAGE_CHANGED,
     ];
 }
 

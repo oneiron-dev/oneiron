@@ -120,7 +120,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // A press: the client reads the row first (a read of the driver), then the press leaves once and its outcome
     // reaches `browser.step.settle`.
     let press = |name: Name, class: Name, undo: Undo, losses: &[Loss]| {
-        let mut verb = VerbDecl::write(name, form::PRESS_ARGS, form::STEP_STARTED, class, undo, &[effects::PAGE_PRESS, effects::STEP_ROWS]).calling(ports::DRIVER, ports::DRIVER_OBSERVE).calling(ports::DRIVER, ports::DRIVER_PRESS);
+        let mut verb = VerbDecl::write(name, form::PRESS_STEP, form::STEP_STARTED, class, undo, &[effects::PAGE_PRESS, effects::STEP_ROWS]).calling(ports::DRIVER, ports::DRIVER_OBSERVE).calling(ports::DRIVER, ports::DRIVER_PRESS);
         verb.losses = losses.to_vec();
         verb.on_outcome = Some(verbs::STEP_SETTLE);
         verb
@@ -147,6 +147,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::OBSERVE, form::OBSERVE_ARGS, form::OBSERVED).calling(ports::DRIVER, ports::DRIVER_OBSERVE),
         VerbDecl::read(verbs::PICTURE_READ, form::PICTURE_ARGS, form::PICTURED).calling(ports::DRIVER, ports::DRIVER_SCREENSHOT).calling(ports::DRIVER, ports::DRIVER_IMAGE),
         act,
+        // What a press will be about is frozen in a step before anybody is asked: a read of the page and rows of the
+        // pack's own. A prepared step that is never pressed stays as it is, as evidence of what was seen.
+        work(verbs::PRESS_PREPARE, form::PRESS_ARGS, form::STEP_STARTED, Undo::Unstated, &[effects::STEP_ROWS]).calling(ports::DRIVER, ports::DRIVER_OBSERVE),
         press(verbs::PRESS_SEND, OUTBOUND_SEND, Undo::Unstated, &[Loss::SecretLeaving]),
         press(verbs::PRESS_PUBLISH, OUTBOUND_SEND, Undo::Unstated, &[Loss::SecretLeaving]),
         // CHOICE[account-class]: a pack cannot declare a check-in class of its own, so a change of an account at a
@@ -199,7 +202,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{DELEGATE, MEMBER};
     use verbs::*;
-    let agent = vec![OPEN, CLOSE, SEAT_READ, OBSERVE, PICTURE_READ, ACT, PRESS_SEND, PRESS_PUBLISH, PRESS_ACCOUNT, PRESS_DESTRUCTIVE, FILL_SECRET, TAKEOVER_OFFER, STEP_LIST, RECORDED_READ];
+    let agent = vec![OPEN, CLOSE, SEAT_READ, OBSERVE, PICTURE_READ, ACT, PRESS_PREPARE, PRESS_SEND, PRESS_PUBLISH, PRESS_ACCOUNT, PRESS_DESTRUCTIVE, FILL_SECRET, TAKEOVER_OFFER, STEP_LIST, RECORDED_READ];
     let member: Vec<Name> = agent.iter().cloned().chain([TAKEOVER_TAKE, TAKEOVER_RELEASE, SITE_ACTION_PUT]).collect();
     vec![RolePreset { role: MEMBER, powers: member }, RolePreset { role: DELEGATE, powers: agent }]
 }
