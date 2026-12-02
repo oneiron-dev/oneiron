@@ -162,6 +162,10 @@ pub mod words {
     /// The entry of a kind of work would be held: it reaches a guarded effect, declares itself one-way, or waits
     /// on an inner act that is held. A try is run with no ask and ended in one commit, so this try fails.
     pub const WORK_ENTRY_GUARDED: Name = Name::new("gate.work_entry_guarded");
+    /// A body's call of another pack's verb names among the rows its run binds (`ActInput::binds`) a row of that
+    /// pack's own kind that the pack does not declare nameable by its callers (`Declaration::named_by_callers`), or
+    /// one the vault holds and the called verb's view does not give: the act is not held with it (need MR-11).
+    pub const NAMED_ROW_NOT_NAMEABLE: Name = Name::new("gate.named_row_not_nameable");
 
     pub fn words() -> Vec<Name> {
         vec![
@@ -186,6 +190,7 @@ pub mod words {
             ARM_REFUSED,
             ENQUEUE_REFUSED,
             WORK_ENTRY_GUARDED,
+            NAMED_ROW_NOT_NAMEABLE,
         ]
     }
 }
@@ -1945,7 +1950,7 @@ pub(crate) fn held_rows_stand(gate: &Gate, read: &ReadState, row: &HeldAct) -> b
     if !row.origin.rows_stand(&read.snapshot) {
         return false;
     }
-    let Some(verb) = read.verbs.get(&row.verb).filter(|_| !row.origin.named_rows().is_empty()) else {
+    let Some(verb) = read.verbs.get(&row.verb).filter(|_| !row.origin.named_rows().is_empty() || row.origin.callee_rows().is_some()) else {
         return true;
     };
     let flight = Flight {
@@ -1965,7 +1970,7 @@ pub(crate) fn held_rows_stand(gate: &Gate, read: &ReadState, row: &HeldAct) -> b
         from_outer: FromOuter { by_pack: row.origin.called_by(), ..FromOuter::default() },
         heard: None,
     };
-    judge_flight(gate, read, &flight, false).map_or(true, |judged| row.origin.named_rows_stand(&judged.callers_view(read, flight.from_outer.by_pack.as_ref())))
+    judge_flight(gate, read, &flight, false).map_or(true, |judged| row.origin.named_rows_stand(&judged.callers_view(read, flight.from_outer.by_pack.as_ref()), &judged.view(read), &read.snapshot))
 }
 
 fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: Times, asked: &mut Vec<AskedToRead>) -> CallAnswer {

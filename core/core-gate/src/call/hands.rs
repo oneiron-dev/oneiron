@@ -467,8 +467,11 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             let mut seen = part_b::checkin::open_asks_seen(&cx, &view)?;
             let held: Vec<super::HeldAct> = read.snapshot.scan(&crate::kinds::TABLE_HELD, b"").into_iter().filter_map(|(_, row)| row.read()).collect();
             for ask in &mut seen {
-                let rows = held.iter().find(|h| h.ask == ask.ask).map(|h| h.origin.named_rows()).unwrap_or_default();
-                ask.named = rows.into_iter().map(|(key, shown)| part_b::checkin::NamedRowShown { key, shown }).collect();
+                let Some(origin) = held.iter().find(|h| h.ask == ask.ask).map(|h| &h.origin) else { continue };
+                let callers = origin.named_rows().into_iter().map(|(key, shown)| part_b::checkin::NamedRowShown { key, shown, through: None });
+                // A row of the called pack's nameable kind shows its key and that pack only (need MR-11).
+                let theirs = origin.callee_rows().map(|(pack, rows)| rows.iter().map(|(key, _)| part_b::checkin::NamedRowShown { key: key.clone(), shown: None, through: Some(pack.clone()) }).collect()).unwrap_or_else(Vec::new);
+                ask.named = callers.chain(theirs).collect();
             }
             Ok(plain(part_b::output(&seen), Batch::new(), &view))
         }
