@@ -3,6 +3,7 @@
 use crate::set_up::*;
 use pack_experiment_loop::forms::*;
 use pack_experiment_loop::{kinds, verbs};
+use proofs_host::refused;
 
 /// Sentence 1, with the fixture filler in the place of `skills`: one verdict for the three keys.
 #[test]
@@ -27,4 +28,139 @@ fn a_campaign_through_the_target_port_forks_measures_readies_exposes_and_confirm
     assert_eq!((verdict.candidate, verdict.incumbent, verdict.goal_revision, verdict.word, verdict.voided), (candidate.hash, INCUMBENT, GOAL_REVISION, VerdictWord::Better, false));
     assert_eq!((verdict.cases, verdict.families, verdict.cohort, verdict.axes), (2, 2, held_out, vec![AxisMeasured { name: QUALITY.into(), kind: AxisKind::Primary, before: MILLION / 2, after: MILLION }]));
     assert_eq!(bed.rows_in(&kinds::VERDICT), 1, "one verdict row");
+}
+
+/// Sentence 2. The lineage of the writer's run is the Gate's to know (the brief's need G76): here the writer herself.
+#[test]
+fn the_writer_of_a_candidate_is_shown_no_sealed_case_and_her_own_expose_and_confirm_of_it_are_refused_and_the_packs_scoring_act_reads_the_case() {
+    let mut bed = bed();
+    few_families_suffice(&mut bed, 2);
+    let made = bed.ready_candidate("a change");
+    let wren = bed.writer.key;
+    // She holds the power to read cohorts: the development cases are shown to her, of the sealed cohort nothing.
+    let shown: CohortShown = bed.vault.done_by(Some(wren), verbs::CASES_GET, &CohortRef { cohort: made.development }, home());
+    assert_eq!(shown.cases.len(), 2, "the development cases are shown");
+    let sealed: CohortShown = bed.vault.done_by(Some(wren), verbs::CASES_GET, &CohortRef { cohort: made.held_out }, home());
+    assert_eq!((sealed.cases.len(), sealed.state.cases, sealed.state.sealed), (0, 2, true), "of a sealed cohort she is shown the counts and no case");
+    // She holds the powers of both scoring verbs, and is refused by what she is: the candidate's writer.
+    let exposing = refused(bed.vault.call_as(&wren, verbs::EXPOSE, &made.serving(), home()));
+    assert_eq!(exposing.word.as_str(), "experiment.writer_may_not_score", "{exposing}");
+    owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
+    let confirming = refused(bed.vault.call_as(&wren, verbs::CONFIRM, &made.serving(), home()));
+    assert_eq!(confirming.word.as_str(), "experiment.writer_may_not_score", "{confirming}");
+    assert_eq!(bed.runs(&made.candidate.hash, &made.sealed_cases[0]), 0, "no sealed case was run for her");
+    // The pack's own scoring act, at the job's next firing, reads the case.
+    bed.vault.tick_after(HOUR_MS);
+    assert_eq!(bed.runs(&made.candidate.hash, &made.sealed_cases[0]), 1, "the pack's scoring act ran the sealed case");
+    assert_eq!(bed.verdicts(made.candidate).iter().map(|verdict| verdict.word).collect::<Vec<_>>(), vec![VerdictWord::Better]);
+}
+
+/// Sentence 3.
+#[test]
+fn after_a_close_between_the_exposure_and_the_verdict_one_tick_after_the_reopen_writes_one_verdict_and_the_cohort_counts_as_served_and_no_sealed_case_was_read_before_the_exposure_was_committed() {
+    let mut bed = bed();
+    few_families_suffice(&mut bed, 2);
+    let made = bed.ready_candidate("a change");
+    owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
+    // The exposure's row is stored, and neither version was run on a sealed case.
+    assert_eq!(bed.rows_in(&kinds::EXPOSURE), 1, "the exposure is committed");
+    for version in [INCUMBENT, made.candidate.hash] {
+        for case in &made.sealed_cases {
+            assert_eq!(bed.runs(&version, case), 0, "no sealed case was read before the exposure was committed");
+        }
+    }
+    bed.vault.close();
+    bed.vault.reopen();
+    bed.vault.tick_after(HOUR_MS);
+    assert_eq!(bed.cohort_shown(made.held_out).state.servings, 1, "the cohort counts as served");
+    assert_eq!(bed.verdicts(made.candidate).len(), 1, "one verdict after the reopen and one tick");
+    // A later firing writes no second verdict and runs no case again.
+    bed.vault.tick_after(HOUR_MS);
+    assert_eq!((bed.rows_in(&kinds::VERDICT), bed.runs(&made.candidate.hash, &made.sealed_cases[0])), (1, 1));
+}
+
+/// Sentence 4.
+#[test]
+fn a_cohort_that_reached_its_servings_is_not_served_as_held_out_again_and_a_candidate_whose_verdict_was_unknown_is_exposed_on_a_newer_cohort_and_the_reference_cohort_is_still_there() {
+    let mut bed = bed();
+    // With the default of `experiment.confirm.min_families` (10) two families say nothing better: unknown.
+    let made = bed.ready_candidate("a change");
+    let second = bed.fork(made.campaign, INCUMBENT, "another change");
+    bed.measured_and_ready(second, made.development);
+    owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
+    let first: Confirmed = bed.vault.owner(verbs::CONFIRM, &made.serving(), home());
+    assert_eq!(first.word, VerdictWord::Unknown);
+    // One serving retired the cohort (`experiment.cohort.retire_after` is 1): it serves no second candidate.
+    let served = bed.cohort_shown(made.held_out);
+    assert_eq!((served.state.servings, served.state.retired), (1, true));
+    let again = refused(bed.vault.owner_answer(verbs::EXPOSE, &ScoreArgs { candidate: second, cohort: made.held_out }, home()));
+    assert_eq!(again.word.as_str(), "experiment.cohort_not_in_state", "{again}");
+    assert!(again.why.contains("experiment.cohort.retire_after"), "the refusal names the key: {again}");
+    // A reference cohort and, later, a newer held-out cohort; two families now suffice.
+    let (reference, _) = bed.cohort(CasePurpose::Reference, "reference", 2);
+    bed.vault.tick_after(1_000);
+    let (newer, newer_cases) = bed.cohort(CasePurpose::HeldOut, "newer", 2);
+    bed.passes(made.candidate.hash, &newer_cases);
+    few_families_suffice(&mut bed, 2);
+    bed.vault.tick_after(HOUR_MS);
+    let verdicts = bed.verdicts(made.candidate);
+    assert_eq!(verdicts.iter().map(|verdict| (verdict.cohort, verdict.word)).collect::<Vec<_>>(), vec![(made.held_out, VerdictWord::Unknown), (newer, VerdictWord::Better)], "the unknown candidate was served on the newer cohort");
+    let kept = bed.cohort_shown(reference);
+    assert_eq!((kept.state.sealed, kept.state.retired, kept.state.servings, kept.state.cases), (true, false, 0, 2), "the reference cohort is still there, unserved");
+    let retire = refused(bed.vault.owner_answer(verbs::CASES_RETIRE, &CohortRef { cohort: reference }, home()));
+    assert_eq!(retire.word.as_str(), "experiment.cohort_not_in_state", "the reference cohort does not retire: {retire}");
+}
+
+/// Sentence 5.
+#[test]
+fn a_tie_on_every_axis_writes_not_better_and_a_candidate_that_lost_was_pruned_or_was_invalid_is_still_a_row_and_can_be_a_parent() {
+    let mut bed = bed();
+    few_families_suffice(&mut bed, 2);
+    let made = bed.ready_candidate("a change");
+    // The incumbent passes every sealed case too: a tie on the one axis.
+    bed.passes(INCUMBENT, &made.sealed_cases);
+    owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
+    let tie: Confirmed = bed.vault.owner(verbs::CONFIRM, &made.serving(), home());
+    assert_eq!(tie.word, VerdictWord::NotBetter, "a tie is not better");
+    // The candidate that lost is pruned, and is a parent; its child is marked invalid, and is a parent; both weave.
+    let pruned: CandidateState = bed.vault.owner(verbs::PRUNE, &CandidateMark { candidate: made.candidate, reason: MarkReason::Lost }, home());
+    assert_eq!(pruned.state, CandidateStateWord::Pruned);
+    let child = bed.fork(made.campaign, made.candidate.hash, "a child of the one that lost");
+    let invalid: CandidateState = bed.vault.owner(verbs::MARK_INVALID, &CandidateMark { candidate: child, reason: MarkReason::Broken }, home());
+    assert_eq!(invalid.state, CandidateStateWord::Invalid);
+    let grandchild = bed.fork(made.campaign, child.hash, "a child of the invalid one");
+    let woven: CandidateState = bed.vault.done_by(Some(bed.writer.key), verbs::WEAVE, &WeaveArgs { campaign: made.campaign, parents: [made.candidate.hash, child.hash], change: Some(change_row("both")) }, home());
+    let selection: Selection = bed.vault.owner(verbs::SELECT, &CampaignRef { campaign: made.campaign }, home());
+    let state_of = |hash: VersionHash| selection.candidates.iter().find(|candidate| candidate.hash == hash).map(|candidate| (candidate.state, candidate.reason, candidate.parents.clone()));
+    assert_eq!(state_of(made.candidate.hash), Some((CandidateStateWord::Pruned, Some(MarkReason::Lost), vec![INCUMBENT])));
+    assert_eq!(state_of(child.hash), Some((CandidateStateWord::Invalid, Some(MarkReason::Broken), vec![made.candidate.hash])));
+    assert_eq!(state_of(grandchild.hash), Some((CandidateStateWord::Made, None, vec![child.hash])));
+    assert_eq!(state_of(woven.candidate.hash), Some((CandidateStateWord::Made, None, vec![made.candidate.hash, child.hash])));
+    assert_eq!((bed.rows_in(&kinds::CANDIDATE), bed.verdicts(made.candidate).len()), (4, 1), "every candidate is still a row, and the verdict that lost is kept");
+}
+
+/// Sentence 8.
+#[test]
+fn an_erase_of_a_cases_source_reaches_the_case_and_the_verdict_stays_with_one_case_fewer_named_and_an_erase_of_a_campaign_reaches_its_candidates_and_verdicts() {
+    let mut bed = bed();
+    few_families_suffice(&mut bed, 2);
+    let made = bed.ready_candidate("a change");
+    owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
+    let _: Confirmed = bed.vault.owner(verbs::CONFIRM, &made.serving(), home());
+    assert_eq!((bed.verdicts(made.candidate)[0].cases, bed.rows_in(&kinds::CASE)), (2, 4));
+    // With the body switched off, the Owner erases the source of one sealed case.
+    switch_the_loop(&mut bed.vault, false);
+    bed.vault.erase(&made.sealed_cases[0], home());
+    assert_eq!((bed.rows_in(&kinds::CASE), bed.rows_in(&kinds::VERDICT)), (3, 1), "the case went with its source; the verdict stays");
+    switch_the_loop(&mut bed.vault, true);
+    let [verdict] = bed.verdicts(made.candidate).try_into().expect("the verdict stays");
+    assert_eq!((verdict.cases, verdict.word), (1, VerdictWord::Better), "the verdict names one case fewer");
+    // The candidate's hash sits in the candidate's row, the verdict's and the exposure's before the campaign goes.
+    let before = tables_of_the_pack_holding(&mut bed.vault, &made.candidate.hash);
+    assert_eq!(before, vec!["experiment.candidate", "experiment.exposure", "experiment.verdict"]);
+    switch_the_loop(&mut bed.vault, false);
+    bed.vault.erase(&core_pack_api::rows::store::RowKey::by_id(kinds::CAMPAIGN, made.campaign), home());
+    assert_eq!((bed.rows_in(&kinds::CAMPAIGN), bed.rows_in(&kinds::CANDIDATE), bed.rows_in(&kinds::VERDICT)), (0, 0, 0), "the campaign's erase reached its candidates and verdicts");
+    // The exposure stays with its cohort: it says the cohort was served, and holds ids and a hash, no content.
+    assert_eq!(tables_of_the_pack_holding(&mut bed.vault, &made.candidate.hash), vec!["experiment.exposure"]);
 }

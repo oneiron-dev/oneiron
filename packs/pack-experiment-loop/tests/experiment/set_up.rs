@@ -134,8 +134,8 @@ impl CompiledBody for Bench {
         match name.as_str() {
             "bench.make" => {
                 let make: MakeRequest = read(&request)?;
-                // A thing the filler protects is no target.
-                if make.thing.table == BENCH_PROTECTED {
+                // What the filler protects is no target: here, a change that names the protected part.
+                if make.change.as_ref().is_some_and(|change| change.key == b"the protected part") {
                     return Err(Refusal::new(BENCH_PROTECTED, "this thing is protected: it is no target"));
                 }
                 let hash = made_hash(&make.parents, &make.change);
@@ -291,6 +291,24 @@ impl Bed {
         measured
     }
 
+    /// A campaign with one candidate that Wren forked, a development cohort and a sealed held-out cohort of two
+    /// cases each; the candidate passes every case, the incumbent none; the candidate is measured and ready.
+    pub fn ready_candidate(&mut self, change: &str) -> Ready {
+        let campaign = self.open();
+        let candidate = self.fork(campaign, INCUMBENT, change);
+        let (development, shown_cases) = self.cohort(CasePurpose::Development, &format!("dev {change}"), 2);
+        let (held_out, sealed_cases) = self.cohort(CasePurpose::HeldOut, &format!("held {change}"), 2);
+        self.passes(candidate.hash, &shown_cases);
+        self.passes(candidate.hash, &sealed_cases);
+        self.measured_and_ready(candidate, development);
+        Ready { campaign, candidate, development, held_out, sealed_cases }
+    }
+
+    /// The state of a cohort, as `experiment.cases.get` shows it to the Owner.
+    pub fn cohort_shown(&mut self, cohort: Id) -> CohortShown {
+        self.vault.owner(verbs::CASES_GET, &CohortRef { cohort }, home())
+    }
+
     /// The verdicts of one candidate, as `experiment.verdict.get` shows them to the Owner.
     pub fn verdicts(&mut self, candidate: CandidateRef) -> Vec<VerdictShown> {
         let shown: Verdicts = self.vault.owner(verbs::VERDICT_GET, &VerdictAsk::OfCandidate(candidate), home());
@@ -313,6 +331,22 @@ impl Bed {
     }
 }
 
+/// What [`Bed::ready_candidate`] made.
+pub struct Ready {
+    pub campaign: Id,
+    pub candidate: CandidateRef,
+    pub development: Id,
+    pub held_out: Id,
+    pub sealed_cases: Vec<RowKey>,
+}
+
+impl Ready {
+    /// The arguments of the exposure and of the confirm on the held-out cohort.
+    pub fn serving(&self) -> ScoreArgs {
+        ScoreArgs { candidate: self.candidate, cohort: self.held_out }
+    }
+}
+
 /// The row a test names as the change of a fork: the fixture reads nothing of it.
 pub fn change_row(change: &str) -> RowKey {
     RowKey::new(Name::new("bench.change"), change.as_bytes().to_vec())
@@ -322,6 +356,25 @@ pub fn change_row(change: &str) -> RowKey {
 pub fn label_of(case: &RowKey) -> VersionHash {
     *Id::of(TEST, &[b"label", &bytes(case)]).as_bytes()
 }
+
+/// The Owner switches the experiment loop off, or on again, with the core's own verb: off, its body runs no more
+/// and its rows stay.
+pub fn switch_the_loop(vault: &mut Vault, on: bool) {
+    let verb = if on { core_pack::verbs::SWITCH_ON } else { core_pack::verbs::SWITCH_OFF };
+    let switched = vault.owner_answer(verb.clone(), &pack_experiment_loop::PACK, core_vault::log::log_place());
+    proofs_host::done(switched, &verb);
+}
+
+/// The tables of the pack whose stored rows hold `value` in a body or a key; the vault is opened again.
+pub fn tables_of_the_pack_holding(vault: &mut Vault, value: &[u8]) -> Vec<String> {
+    // Each is told as `table (kind)`; the pack's kinds sit in tables of the same name.
+    let tables = vault.tables_holding(value).into_iter().filter(|table| table.starts_with("experiment.")).map(|table| table.split(' ').next().unwrap_or_default().to_string()).collect();
+    vault.reopen();
+    tables
+}
+
+/// One hour: the default cadence of the pack's job.
+pub const HOUR_MS: u64 = 3_600_000;
 
 /// The Owner sets the families a verdict needs to `families`, so a small cohort can say "better".
 pub fn few_families_suffice(bed: &mut Bed, families: i64) {
