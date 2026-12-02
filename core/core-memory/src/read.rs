@@ -70,7 +70,8 @@ pub fn read_row_by_one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey) -
 /// "Would this reader be given the row but for its archive?" [`read_row`] with ONE thing ignored, the archive
 /// mark: the row is judged by the same rule (its place, moment and level, every source, a seal at the sealed
 /// band) as if it were not archived, and given as it stands. For the core's judgement of an ARCHIVED row (what a
-/// pack is told of it); no door a body is handed asks it. It can NOT reach: a row that is deleted or erased at any
+/// pack is told of it), and for a pack's archived reads and restore of a row of its own kind (`ScopedMemory`, the
+/// Gate's door), for every reader of the act. It can NOT reach: a row that is deleted or erased at any
 /// stage of its erase, an edit of a document, a side row, or a row the scope does not admit; it lifts no mark.
 pub fn read_row_ignoring_archive(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row> {
     let row = view.get(key)?;

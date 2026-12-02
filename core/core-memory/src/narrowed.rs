@@ -339,10 +339,13 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         crate::moves::archive(view, cx, key)
     }
     fn put_entity(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity) -> Result<(crate::EntityId, core_rows::store::Batch), core_base::register::Refusal> {
-        crate::body_moves::put_entity_with_document(view, &|key| self.shows(view, key), kind, cx, new)
+        self.put_entity_with_claims(view, kind, cx, new, Vec::new()).map(|(id, _, batch)| (id, batch))
     }
     fn put_entity_with_claims(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity, claims: Vec<(&KindDecl, crate::NewClaim)>) -> Result<(crate::EntityId, Vec<crate::ClaimId>, core_rows::store::Batch), core_base::register::Refusal> {
-        crate::body_moves::put_entity_with_claims(view, &|key| self.shows(view, key), kind, cx, new, claims)
+        // The entity's mark is read through the side rows where this door holds them: the body's view gives no mark
+        // of a row that does not stand (ENTRES-N6).
+        let side = self.side.as_ref().map_or(SideRows(view), |(side, _)| *side);
+        crate::body_moves::put_entity_with_claims_over(view, side, &|key| self.shows(view, key), kind, cx, new, claims)
     }
     fn state_claim(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewClaim) -> Result<(crate::ClaimId, core_rows::store::Batch), core_base::register::Refusal> {
         crate::body_moves::state_claim_from_shown(view, &|key| self.shows(view, key), kind, cx, new)
