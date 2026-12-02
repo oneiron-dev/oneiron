@@ -324,3 +324,8 @@ Everything that leaves under one yes, the held act's own hold with every act bel
   its band, so the erase's word goes only to a reader one of whose sights holds the place from the start through the
   ask at the sealed band (`could_see_erased`). Their whole-world reader's floor was RESTRICTED: the first now asserts
   the one word for it and the erase's word for the Owner's sight; the second's reader is the Owner's sight.
+- core-memory `source_lineage_not_shown::a_plain_source_hands_no_stored_reading_the_act_does_not_show_whatever_the_batch_puts`
+  (c-memory-9, PIECE 3 of c-memory-8's order; needs CRIT-DERIVED-SOURCE, SKILL-N1, BCACHE-N6): a plain source whose
+  own source was written again IN PLACE (a later moment, the same place, a band no higher) is shown as the act's view
+  gives it now, so the row derived from it is made; before, every derived-from-derived row stopped at the first edit
+  of its root. Its last assert now proves that, and that the same row moved to another place still refuses.

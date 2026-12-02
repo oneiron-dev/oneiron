@@ -24,6 +24,7 @@ mod own_sealed_row;
 mod pages_after_a_key;
 mod paging;
 mod restore_sealed;
+mod root_edited;
 mod rows;
 mod second_pass;
 mod second_reading;

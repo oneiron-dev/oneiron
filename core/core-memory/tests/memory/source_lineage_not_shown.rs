@@ -72,10 +72,15 @@ fn a_plain_source_hands_no_stored_reading_the_act_does_not_show_whatever_the_bat
     let refused = put(&v, &|key| view.get(key).is_some() && *key != unseen, &over_the_unseen).expect_err("no reading of the evidence withheld");
     assert_eq!((refused.word, refused.why.as_str()), (w::SOURCE_NOT_SHOWN, "a source in a plain table was written from 1 row(s) this reader is not shown"));
 
-    // The evidence shown is written again (its row, at a later moment): the finding's lineage holds the reading of
-    // the version before.
+    // The evidence shown is written again in place (its row, at a later moment, same place and band): the finding's
+    // lineage holds the reading of the version before, and a reader the view gives the row now is shown it (PIECE 3
+    // of c-memory-8's order). The same row moved to another place is no reading of it, and refuses.
     let before = v.view().get(&seen).expect("the evidence");
-    v.apply(&human(40), Batch::new().put(Draft::new(seen.clone(), before.kind, before.place, before.body)));
+    v.apply(&human(40), Batch::new().put(Draft::new(seen.clone(), before.kind.clone(), before.place, before.body.clone())));
     let view = v.view();
-    assert_eq!(word(put(&v, &|key| view.get(key).is_some(), &Batch::new())), w::SOURCE_NOT_SHOWN, "no reading of a version the view does not give");
+    assert!(put(&v, &|key| view.get(key).is_some(), &Batch::new()).is_ok(), "a source written again in place is shown as it stands");
+    let elsewhere = core_rows::scope::Place { relationship: core_rows::scope::Axis::One(super::body_moves::id("another room")), ..before.place };
+    v.apply(&human(41), Batch::new().put(Draft::new(seen.clone(), before.kind, elsewhere, before.body)));
+    let view = v.view();
+    assert_eq!(word(put(&v, &|key| view.get(key).is_some(), &Batch::new())), w::SOURCE_NOT_SHOWN, "no reading of a row the view gives at another place");
 }

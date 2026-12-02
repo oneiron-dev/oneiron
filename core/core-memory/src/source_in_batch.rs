@@ -134,7 +134,9 @@ pub fn put_table_row_in_batch_for(
     // it with its STORED reading (its place, moment and band). Each is handed only where the act's view shows that
     // row as the reading says, whatever the handed batch puts at its key (the batch is the body's choice): a plain
     // source shown without its own sources hands none of theirs. Of the rest the body is answered only how many.
-    let handed_unshown = |(key, mark): &(RowKey, SourceMark)| !shown(key) || (*mark != SourceMark::Unknown && !view.get(key).is_some_and(|row| is_reading_of(view, key, &row, row.stamp.when, mark)));
+    // A source written again in place since the reading (an entity's facts changed) counts as shown when the act's
+    // view gives it now at that place and band; one deleted or erased stands no more and refuses.
+    let handed_unshown = |(key, mark): &(RowKey, SourceMark)| !shown(key) || (*mark != SourceMark::Unknown && !view.get(key).is_some_and(|row| reads_now(view, key, &row, mark)));
     let withheld = plain.iter().flat_map(|source| lineage_carried(&reading, source).sources).filter(handed_unshown).map(|(key, _)| key).collect::<BTreeSet<RowKey>>().len();
     if withheld > 0 {
         return Err(Refusal::new(words::SOURCE_NOT_SHOWN, format!("a source in a plain table was written from {withheld} row(s) this reader is not shown")));
@@ -158,6 +160,12 @@ fn is_reading_of(view: &dyn View, source: &RowKey, row: &Row, at: Moment, mark: 
     let SourceMark::Seen { place, written, level: read_band } = mark else { return false };
     let band = if is_content_table(&source.table) { level_of(view, source, row) } else { Some(level::UNSTAMPED) };
     row.place == *place && at == *written && band.is_some_and(|band| *read_band >= band)
+}
+
+/// True when `mark` reads the row that stands at `source` now: [`is_reading_of`] at the reading's own moment, for a
+/// row written then or again in place since (its moment no earlier). The place and the band are judged as they are.
+fn reads_now(view: &dyn View, source: &RowKey, row: &Row, mark: &SourceMark) -> bool {
+    matches!(mark, SourceMark::Seen { written, .. } if row.stamp.when >= *written && is_reading_of(view, source, row, *written, mark))
 }
 
 /// For the Gate's commit check, over the batch an act ANSWERED with: every lineage row `batch` puts reads each
