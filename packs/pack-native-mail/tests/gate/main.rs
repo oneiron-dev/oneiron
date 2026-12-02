@@ -69,9 +69,9 @@ fn sentence_5_with_the_server_empty_the_pack_offers_no_address_and_describe_says
 
 #[test]
 /// An agent with no power to set a key is refused; the Owner's value is in force at once (the risky mark itself:
-/// `sentence_5_an_agent_holding_setting_set_is_refused_the_risky_key`). The change row is found by the host's bytes,
-/// not decoded; the routing of requests to that host is not reached (G19).
-fn an_agent_without_the_power_is_refused_the_key_and_the_owners_value_is_in_force() {
+/// `sentence_5_an_agent_holding_setting_set_is_refused_the_risky_key`); the list of changes holds the Owner's change
+/// of this key to that host, read from its row. The routing of requests to that host is not reached (G19).
+fn sentence_5_an_agent_is_refused_the_key_and_the_owners_change_is_in_the_list_of_changes() {
     let mut vault = vault_reaching(None);
     let agent = vault.let_in_agent("Scout", Some(home()));
     let by_agent = vault.set_signed(Some(agent.key), SERVER, Value::Text(server_stand_in::HOST.into()));
@@ -86,8 +86,10 @@ fn an_agent_without_the_power_is_refused_the_key_and_the_owners_value_is_in_forc
     done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
     let described: Described = answer_of(ask(&mut vault, port::DESCRIBE, &()));
     assert_eq!(described.shapes, vec![AddressShape::OwnAddress]);
-    // The Owner's change is in the list of changes.
-    assert!(vault.tables_holding(server_stand_in::HOST.as_bytes()).iter().any(|table| table.starts_with("setting.change")));
+    // The Owner's change is in the list of changes: this key, to this host, under no Grant (the Owner's own).
+    let changes: Vec<core_setting::ChangeRow> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == core_setting::TABLE_CHANGE).map(|(_, row)| row.read_in_form().expect("a row of the list of changes")).collect();
+    let owners = |c: &core_setting::ChangeRow| c.key == SERVER && c.under.is_none() && matches!(&c.of, core_setting::ChangeOf::Value { to: Some(Value::Text(host)), .. } if host == server_stand_in::HOST);
+    assert_eq!(changes.iter().filter(|c| owners(c)).count(), 1, "{changes:?}");
 }
 
 /// G19: the host of every request is the value of `nativemail.server`, which no row of the declared requests can
