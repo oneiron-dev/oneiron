@@ -239,6 +239,26 @@ fn has_consecutive_loop(words: &[&str], repeats: usize) -> bool {
     false
 }
 
+/// The engine-authored first words of a failed step's console (old `engine_executor/compaction.rs`).
+pub const FAILED_STEP_PREFIXES: [&str; 3] = ["Runtime error after host bridge calls: ", "Host bridge call failed: ", "Runtime output recording failed after host bridge calls: "];
+
+/// A failed step's first console line, whole and verbatim: failures are never compacted away (old `failure_pin`).
+pub fn failure_pin(content: &str) -> Option<String> {
+    content.lines().find(|line| FAILED_STEP_PREFIXES.iter().any(|prefix| line.starts_with(prefix))).map(str::to_owned)
+}
+
+/// Every pin the steps hold, a step at a time, in order: a line several steps fail with is one pin, kept once (old
+/// `window_pins` and `step_pins`; the agent profile's literal pins have no source in this pack yet).
+pub fn window_pins<'a>(steps: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut pins: Vec<String> = Vec::new();
+    for pin in steps.into_iter().filter_map(failure_pin) {
+        if !pins.contains(&pin) {
+            pins.push(pin);
+        }
+    }
+    pins
+}
+
 /// What a writer reads, as one JSON document: the span to cover (`from`, `through`), the summary's token ceiling,
 /// the lines it must keep word for word, what the agent asked it to keep (`note`, or null), the check the last try
 /// failed, and the window's steps (`(step, text)`). The writer's instructions explain these keys; no prose lives here.

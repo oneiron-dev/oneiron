@@ -186,7 +186,10 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     // earlier call again instead of asking the writer anew.
     let failed = tried.left.as_deref().and_then(|left| SummaryCheck::ALL.iter().copied().find(|check| check.as_str().as_bytes() == left));
     // The agent's note of its asks to fold goes to the writer (old `driver/request.rs`), as the order holds it.
-    let mut request = summary_checks::request_input(order.from, &steps, &[], order.note.as_deref(), budget, failed);
+    // The pins: each failed turn's first console line, kept word for word (old `compaction_host/pending.rs`); the
+    // request carries them and the check fails a summary that drops one (old `compaction/gate.rs`).
+    let pins = summary_checks::window_pins(texts.iter().map(String::as_str));
+    let mut request = summary_checks::request_input(order.from, &steps, &pins, order.note.as_deref(), budget, failed);
     if failed.is_some() {
         request["try"] = serde_json::Value::from(tried.number);
     }
@@ -217,7 +220,7 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
         InnerCall::DoneNotAtHand(_) | InnerCall::Refused(_) => return give_up(words::WRITER_UNREACHABLE),
     };
     let reply: String = answered.parts.iter().filter_map(|part| if let Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect();
-    let sealed = SealedSpan { turn_start: order.from, last_turn: Some(order.through), watermark_turn: None, pins: &[], summary_token_budget: budget, window_tokens: span_tokens };
+    let sealed = SealedSpan { turn_start: order.from, last_turn: Some(order.through), watermark_turn: None, pins: &pins, summary_token_budget: budget, window_tokens: span_tokens };
     let policy = CheckPolicy { tries, ..CheckPolicy::default() };
     let summary = match summary_checks::check_summary(&sealed, &reply, answered.finish == Finish::Stop, &policy, tokens) {
         Ok(summary) => summary,

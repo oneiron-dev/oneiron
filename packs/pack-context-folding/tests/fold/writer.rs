@@ -37,6 +37,8 @@ enum Replies {
     TooShort,
     /// Too short for the first three calls (one fold's tries), then a summary that passes.
     TooShortThenSummary,
+    /// The summary that passes, but without the pins it was asked to keep.
+    DropsPins,
 }
 
 fn writer(replies: Replies, heard: Heard) -> (Declaration, Writer) {
@@ -77,10 +79,13 @@ impl CompiledBody for Writer {
             heard.push(note.to_owned());
             heard.len()
         };
+        // A writer keeps the request's pins word for word, as its instructions ask.
+        let pins: Vec<&str> = asked["pins"].as_array().map(|pins| pins.iter().filter_map(serde_json::Value::as_str).collect()).unwrap_or_default();
         let summary = match self.1 {
-            Replies::Summary => SUMMARY,
-            Replies::TooShortThenSummary if calls > 3 => SUMMARY,
-            _ => "beds",
+            Replies::Summary => [SUMMARY].into_iter().chain(pins).collect::<Vec<_>>().join("\n"),
+            Replies::TooShortThenSummary if calls > 3 => SUMMARY.to_string(),
+            Replies::DropsPins => SUMMARY.to_string(),
+            _ => "beds".to_string(),
         };
         let reply = serde_json::json!({ "from": asked["from"], "through": asked["through"], "summary": summary }).to_string();
         let usage = Usage { input: InputUsage { total: 12, cache_read: 0, cache_write: 0 }, output: OutputUsage { total: 5, text: 5, reasoning: 0 } };
@@ -387,6 +392,28 @@ fn an_epoch_over_257_turns_folds_the_kept_frame_of_every_folded_turn_in_pieces_o
     for frame in frames {
         let beyond = proofs_host::refused(vault.owner_answer(pack_context_board::verbs::FRAME_READ, &board::FrameRef { run: run(), frame }, home()));
         assert_eq!(beyond.word.as_str(), "board.beyond_fold", "the board refuses the folded turn's frame: {beyond}");
+    }
+}
+
+/// The pins (old `compaction/gate.rs`, "every verbatim pin survives"): a failed turn's first console line goes to
+/// the writer as a pin, a summary that keeps it lands with it, and one that drops it fails until `fold.kept_raw`.
+#[test]
+fn a_failed_turns_line_is_a_pin_the_writer_is_asked_to_keep_and_a_summary_that_drops_it_does_not_land() {
+    const FAILED: &str = "Host bridge call failed: the soil sensor of bed two timed out";
+    for replies in [Replies::Summary, Replies::DropsPins] {
+        let mut vault = vault_with_a_writer(replies);
+        let failed = format!("{}\n{FAILED}\nretried the reading by hand", TEXTS[1]);
+        let texts: Vec<&str> = [TEXTS[0], failed.as_str(), TEXTS[2], TEXTS[3], TEXTS[4]].into_iter().chain(MORE).collect();
+        let turns = log(&mut vault, &texts, home());
+        let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+        let receipts = vault.ticks(10);
+        if replies == Replies::Summary {
+            assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 7)], "the summary keeping the pin landed");
+            assert!(holding(&mut vault, FAILED.as_bytes()).contains(&"memory.document (memory.document_edit)".to_string()), "the epoch's words keep the failure line");
+        } else {
+            assert_eq!(tries_of_the_work(&receipts), 3, "every try's summary dropped the pin");
+            assert_eq!(epochs(&mut vault), 0, "no epoch without the pin");
+        }
     }
 }
 
