@@ -1,10 +1,10 @@
 # pack-claim-extraction (`extract`): notes of the first build
 
 Three numbers, on the builders' machine (shared with other builders; `tools/crate_seconds.sh`, the median of three):
-`cargo check -p pack-claim-extraction` after a one-line edit 0.80 s (the workspace's check after it
-0.89 s); the pack's tests 5.13 s (2.55 s at an earlier, less loaded measurement), build and run (71 tests: 58 in the crate, 13 through the base host);
-7,830 lines of Rust in the crate, of which 6,313 are code (1,842 of them this build's spine, the rest the pure
-modules ported before it, `PORTED.md`) and 1,517 tests (758 of them this build's).
+`cargo check -p pack-claim-extraction` after a one-line edit 0.73 s (the workspace's check after it 0.93 s); the
+pack's tests 6.07 s, build and run (2.55 s at an earlier, less loaded measurement with fewer doors; 73 tests: 58 in
+the crate, 15 through the base host); 7,998 lines of Rust in the crate, of which 6,405 are code (1,935 of them this
+build's spine, the rest the pure modules ported before it, `PORTED.md`) and 1,593 tests (834 of them this build's).
 
 The pack reads someone's own words and answers candidates (subject, predicate, value, confidence), each bound by
 code to its passage and a quote found exactly once; it stores no candidate and changes no belief. It keeps the list
@@ -29,7 +29,8 @@ The four every pack owes: installed and used with no step by hand (`gate::instal
 close, reopen and tick with the same result once (sentence 4); a second reader who must not see does not see
 (sentence 7); an erase reaches everything with the body switched off (sentence 6). Byte for byte with the landed
 packs: `saved_tags::the_forms_of_tag_read_are_byte_for_byte_the_landed_tagging_packs`,
-`model::the_forms_of_model_generate_are_byte_for_byte_the_landed_model_routing_packs`. The reading by a model:
+`model::the_forms_of_model_generate_are_byte_for_byte_the_landed_model_routing_packs`,
+`saved_tags::the_forms_of_resolve_read_are_byte_for_byte_the_landed_entity_resolution_packs`. The reading by a model:
 `model::a_row_with_no_saved_tags_is_read_by_a_model_whose_quotes_and_people_are_bound_by_code`, against the landed
 `model-routing` and a stand-in provider behind its port `model.slot` (its shapes copied from that pack's own test
 filler, `packs/pack-model-routing/tests/model_routing/fillers.rs`), under the Owner's row "reversible work never
@@ -41,7 +42,7 @@ asks"; no kept answer and no row of the pack holds the passage's words after it.
 |---|---|---|---|
 | the declaration, names, forms | `declaration.rs`, `lib.rs`, `forms.rs` | 545 | none (trial `extraction/src/declaration.rs` for the screen's key only) |
 | the owed list and the entry that hears (REWRITE) | `body/owed.rs` | 162 | `dreamer_prefilter/` screen.rs, receipts.rs, supersession.rs, mod.rs, config.rs, setting_keys.rs, tables.rs (1,043) |
-| candidates from saved tags (PORT) | `body/candidates.rs`, `talk.rs`, `tag_forms.rs` | 347 | `dreamer_consolidation/relation_extraction.rs` 1 to 268 (268); the tag forms are `tagging`'s, spelled again |
+| candidates from saved tags (PORT) | `body/candidates.rs`, `talk.rs`, `tag_forms.rs`, `resolve_forms.rs` | 450 | `dreamer_consolidation/relation_extraction.rs` 1 to 268 (268); the tag and link forms are `tagging`'s and `entity-resolution`'s, spelled again |
 | hints (PORT) | `body/hints.rs` | 103 | `batch/lexical_query_hints.rs` (705) |
 | the reading by a model: the request and the reply's binding, people (PORT) | `body/model_reading.rs`, `model_forms.rs`, `EXTRACTOR.md` | 327 | `executor/extraction.rs` (743), `executor/extraction/wire.rs` (703), `extracted_people.rs` (301): the binding rules are the ported modules' |
 | the sieve's flags in the owed row | in `body/owed.rs` | 41 | `dreamer_wake/sieve/rules.rs` use (the rules are ported) |
@@ -51,7 +52,7 @@ asks"; no kept answer and no row of the pack holds the passage's words after it.
 ## Rules of the old files left out, one line each
 - `dreamer_prefilter/mod.rs` 27 to 29: a skip was final; now a skipped span stays listed and its state is read against the floor in force (CHOICE[EXTR-3]).
 - `dreamer_prefilter/score.rs`: the novelty axis read a window of the turns before it in one batch; the sweep scores each row with an empty window, because a stretch's boundaries are the order of arrival (the same rows must give the same state).
-- `dreamer_consolidation/relation_extraction.rs`: a relation's subject was a listed entity or a person the save minted (`linked`, `minted_person_by_own_words`); `tagging`'s observation carries no links, so the subject is the head mention's words, of the kind the label map in force gives; a label not in it names nothing. The ported `relation_candidates.rs` is therefore not called by the body; it waits for links (entity resolution).
+- `dreamer_consolidation/relation_extraction.rs`: a relation's subject was a listed entity or a person the save minted (`linked`, `minted_person_by_own_words`). Kept in the new form: the head's link in `entity-resolution` (`resolve.read`) gives the entity when it knows one and is not unsure (door `saved_tags::a_head_whose_link_knows_an_entity_names_that_entity_as_the_candidates_subject`); else the subject is the head mention's words, of the kind the label map in force gives (a label not in it names nothing), where the old code filed nothing (`no_subject`). The ported `relation_candidates.rs` is not called by the body: its inputs (`SavedMention.linked`) are the old tag rows' and the new reads give the same rule directly; a next run may cut it.
 - `batch/lexical_query_hints.rs`: the silent stop at eight hints (brief); a hint's id is no longer derived from its text (Memory refuses an id made from content): it is made from the claim and the act, and a hint put twice is found by reading the claim's hints.
 
 ## What stays after an erase, and why
@@ -87,6 +88,6 @@ asks"; no kept answer and no row of the pack holds the passage's words after it.
 `NAMES.md` in the job folder is the whole page: the verbs `extract.candidates`, `extract.screen`, `extract.phrase.read`
 (the workspace's one temporal phrase reader), `extract.owed.page`, `extract.owed.done`, `extract.owed.reopen`,
 `extract.hint.put`, `extract.hint.drop`; the kinds `extract.owed` and `extract.hint`; the words. A caller of
-`extract.candidates` needs `tag.read`, `model.generate.unkept`, `model.bind` and `model.attempt.free.unkept` too
+`extract.candidates` needs `tag.read`, `resolve.read`, `model.generate.unkept`, `model.bind` and `model.attempt.free.unkept` too
 (a nested verb needs the first caller's power).
 NAMES[talk]: a turn's `side` reads `A` as the person, `B` as the agent, a word of `extract.speakers` as that speaker.
