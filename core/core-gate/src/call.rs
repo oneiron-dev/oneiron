@@ -1161,7 +1161,6 @@ fn to_the_end(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<Aske
         Ok(Ran::WaitsOn(inner)) => return waiting::keep(gate, &f, &judged, inner, times),
         Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Body, times),
     };
-    out.batch = with_erase_entry(out.batch, &judged, &read.snapshot);
     // Need G4: nor from a try of a pack's work, which is run with no ask; its entry calls the verb that sends, and that verb asks.
     if matches!(f.origin, Origin::Work { .. }) && !out.outside.is_empty() {
         let r = Refusal::new(words::WORK_ENTRY_GUARDED, format!("the entry {} of a kind of work called an operation that leaves the vault as an effect; a try is run with no ask, and a send asks", judged.verb.name));
@@ -1512,6 +1511,8 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     if let Err(r) = commit::check_side_rows_over(&seen, within, &judged.owner, &judged.verb, &out.batch, &gate.tables, &|key| out.served.iter().any(|served| served.key == *key), &out.made, times.recording) {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
+    // The Gate's own row, after the check of what the body wrote: a pack writes no row of Check-in's.
+    out.batch = with_erase_entry(out.batch, judged, &seen);
     if !judged.verb.is_write() && !out.outside.is_empty() {
         let r = Refusal::new(crate::words::READ_WROTE, format!("the read {} asked for a request that leaves the vault", judged.verb.name));
         return refuse(gate, f, Some(judged), r, Stage::Body, times);

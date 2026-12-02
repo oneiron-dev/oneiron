@@ -3,6 +3,7 @@
 //! act's receipt (who, what, when) is the entry of the vault's activity that every Owner reads. The 7-day wait is
 //! the Setting `checkin.veto_window_ms`, off (0) by default; a vault that gives it a length waits it out again.
 
+use crate::example_packs::library;
 use crate::vault_place;
 use core_gate::core_body::part_a::memory as memory_verbs;
 use core_gate::core_body::part_a::setting as setting_verbs;
@@ -26,9 +27,35 @@ fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("proofs.erase_wait"), &[b"home"]))
 }
 
-/// The build of these doors: the core and the notes pack.
+/// The example library pack with its drop of a shelf declared of the class `checkin.class.erase`: a pack's verb of
+/// the class, whose body writes no entry of its own.
+fn library_that_erases() -> core_pack_api::Declaration {
+    let mut declaration = library::declaration();
+    for verb in declaration.verbs.iter_mut().filter(|v| v.name == library::verbs::DROP_SHELF) {
+        verb.access = core_pack_api::Access::Write { class: core_checkin::classes::ERASE, undo: core_pack_api::Undo::OneWay };
+    }
+    declaration
+}
+
+/// The library's body under the pin of [`library_that_erases`]: the same answers.
+struct LibraryThatErases(library::LibraryBody);
+
+impl core_pack_api::CompiledBody for LibraryThatErases {
+    fn pin(&self) -> core_pack_api::Pin {
+        library_that_erases().pin()
+    }
+    fn call(&self, name: &Name, cx: &core_pack_api::ActContext, view: &dyn core_pack_api::rows::store::View, input: &[u8], core: &dyn core_pack_api::CoreCalls) -> Result<core_pack_api::Answer, core_pack_api::base::register::Refusal> {
+        self.0.call(name, cx, view, input, core)
+    }
+    fn hook(&self, hook: &Name, cx: &core_pack_api::ActContext, view: &dyn core_pack_api::rows::store::View, point: &core_pack_api::HookPoint) -> Result<Vec<core_pack_api::HookOutcome>, core_pack_api::base::register::Refusal> {
+        self.0.hook(hook, cx, view, point)
+    }
+}
+
+/// The build of these doors: the core, the notes pack, and the library pack whose drop of a shelf erases (installed
+/// only by the walk).
 fn erase_build() -> Build {
-    Build::default().with_pack(pack_notes::declaration(), pack_notes::body())
+    Build::default().with_pack(pack_notes::declaration(), pack_notes::body()).with_pack(library_that_erases(), LibraryThatErases(library::body()))
 }
 
 /// A rooted vault with the notes pack, a second Owner made with the core's own verb, and one note of the first
@@ -173,6 +200,13 @@ fn every_erase_class_verb_of_the_register_writes_its_entry_that_the_other_owner_
             "vault.erase" => {
                 let asked = vault.owner_answer(vault_verbs::ERASE, &(), vault_place());
                 vault.done_or_confirmed(asked, &vault_verbs::ERASE);
+            }
+            "library.shelf.drop" => {
+                vault.install(&library_that_erases());
+                let shelf = library::BareArgs { key: b"old".to_vec(), note: "books".into() };
+                let () = vault.owner(library::verbs::PUT_SHELF, &shelf, home());
+                let asked = vault.owner_answer(library::verbs::DROP_SHELF, &shelf, home());
+                vault.done_or_confirmed(asked, &library::verbs::DROP_SHELF);
             }
             other => panic!("the verb {other} is of the class erase: drive it in this walk"),
         }
