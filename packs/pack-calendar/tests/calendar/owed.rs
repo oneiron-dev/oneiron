@@ -83,10 +83,11 @@ fn the_pull_armed_for_an_attached_account_fires_as_the_packs_own_act_and_lands_w
 }
 
 /// The cases of an account kept from the old code: a configuration does not change under an attached account, a
-/// second account does not take a system another imports under, and a detach deletes the row and leaves the events.
+/// second account does not take a system another imports under, and a detach is a state of the row: the row
+/// stays and says detached, the events stay, and an attach after it is the same row attached again.
 #[test]
-fn an_attached_accounts_configuration_does_not_change_its_system_is_not_taken_twice_and_a_detach_deletes_its_row() {
-    use pack_calendar::forms::{AccountArgs, AccountRef, AccountSeen};
+fn an_attached_accounts_configuration_does_not_change_its_system_is_not_taken_twice_and_a_detach_is_a_state_of_its_row() {
+    use pack_calendar::forms::{AccountArgs, AccountRef, AccountRow, AccountSeen};
     let (mut vault, account) = opened_with_an_account();
     far_holds(&mut vault, false, &["stays-0001@example.com"]);
     pull(&mut vault, account);
@@ -98,11 +99,16 @@ fn an_attached_accounts_configuration_does_not_change_its_system_is_not_taken_tw
     assert_eq!(refused(taken).word, words::SYSTEM_TAKEN);
     let detached: AccountSeen = owner(&mut vault, verbs::ACCOUNT_DETACH, &AccountRef { account });
     assert!(!detached.attached);
-    let left = vault.tables_holding(TEAM.as_bytes());
-    vault.reopen();
-    assert!(left.iter().all(|table| !table.starts_with("calendar.account")), "the account's row is gone: {left:?}");
+    let rows = |vault: &mut proofs_host::Vault| -> Vec<AccountRow> { stored(vault).into_iter().filter(|(key, _)| key.table == pack_calendar::kinds::ACCOUNT).filter_map(|(_, row)| row.read_in_form().ok()).collect() };
+    let left = rows(&mut vault);
+    assert!(left.len() == 1 && !left[0].attached && left[0].cursor.is_none(), "the row stays and says detached: {left:?}");
     assert_eq!(read(&mut vault, event_of("stays-0001@example.com")).passports.len(), 1, "its events stay, with their passports");
-    assert_eq!(refused(vault.owner_answer(verbs::PULL, &AccountRef { account }, home())).word, words::NO_SUCH_ACCOUNT);
+    assert_eq!(refused(vault.owner_answer(verbs::PULL, &AccountRef { account }, home())).word, words::NO_SUCH_ACCOUNT, "a pull of a detached account does nothing");
+    let again: AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &same);
+    assert_eq!((again.account, again.attached), (account, true), "an attach after the detach is the same row again");
+    let now = rows(&mut vault);
+    assert!(now.len() == 1 && now[0].attached, "{now:?}");
+    assert_eq!(pull(&mut vault, account).listed, 1, "and it is pulled again");
 }
 
 /// The rules of the old typed creation of an event, each kept as a refusal that writes nothing: a name that is
@@ -159,39 +165,35 @@ fn an_agents_put_over_an_event_a_person_wrote_is_refused_and_the_event_stands() 
 #[test]
 fn an_absence_is_the_weakest_evidence_and_one_bad_value_refuses_the_whole_text() {
     use pack_calendar::forms::{EventPutOutput, EventRef, ImportArgs, ImportOutput, SettleArgs, SettleOutput, StatusBasis, StatusSaid};
-    let mut vault = opened();
+    let (mut vault, account) = opened_with_an_account();
     let (two, own) = ("two-sources-0001@example.com", "owner-cancelled-0001@example.com");
     let text = |uid: &str, extra: &str| format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//rules//EN\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260312T090000Z\r\nDTEND:20260312T100000Z\r\nSUMMARY:event {uid}\r\n{extra}END:VEVENT\r\nEND:VCALENDAR\r\n").into_bytes();
-    let both = |extra: &str| [text(two, extra), text(own, "")].concat();
-    let whole = |vault: &mut proofs_host::Vault, system: &str, text: Vec<u8>| -> ImportOutput {
-        let landed = owner(vault, verbs::IMPORT, &ImportArgs { system: system.to_owned(), text, whole_view: true });
-        let _: SettleOutput = owner(vault, verbs::REVIEW_SETTLE, &SettleArgs { system: system.to_owned(), accept: true });
-        landed
+    // A whole view is the pull of the attached account (a file never says one): what the far calendar holds, then
+    // the pull, then the Owner's answer for what it brought.
+    let whole = |vault: &mut proofs_host::Vault, uids: &[&str]| -> ImportOutput {
+        far_holds(vault, false, uids);
+        let pulled = pull(vault, account);
+        settle_system(vault, TEAM);
+        pulled.import
     };
-    // Two texts in one import are two calendars' worth: import each event's own calendar text.
     let other = "file:other-0001.ics";
-    for uid in [two, own] {
-        let _: ImportOutput = owner(&mut vault, verbs::IMPORT, &ImportArgs { system: FILE.to_owned(), text: text(uid, ""), whole_view: false });
-    }
+    whole(&mut vault, &[two, own]);
     let _: ImportOutput = owner(&mut vault, verbs::IMPORT, &ImportArgs { system: other.to_owned(), text: text(two, ""), whole_view: false });
-    settle(&mut vault, true);
     let _: SettleOutput = owner(&mut vault, verbs::REVIEW_SETTLE, &SettleArgs { system: other.to_owned(), accept: true });
     assert_eq!(read(&mut vault, event_of(two)).passports.len(), 2, "one event, known by two systems");
-    let _ = both;
 
-    // The Owner cancels one event; then a whole view of the file carries neither.
+    // The Owner cancels one event; then a whole view of the account carries neither.
     let _: EventPutOutput = owner(&mut vault, verbs::EVENT_CANCEL, &EventRef { event: event_of(own) });
-    let empty_view = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//rules//EN\r\nEND:VCALENDAR\r\n".to_vec();
-    let swept = whole(&mut vault, FILE, empty_view);
+    let swept = whole(&mut vault, &[]);
     assert_eq!(swept.cancelled, 0, "neither is cancelled by this absence: {swept:?}");
     let carried = read(&mut vault, event_of(two));
     assert_eq!(carried.status, StatusSaid::Confirmed, "another source still carries it");
     assert_eq!(carried.passports.iter().map(|passport| (passport.system.as_str(), passport.present)).collect::<Vec<_>>().len(), 2);
-    assert!(carried.passports.iter().any(|passport| passport.system == FILE && !passport.present) && carried.passports.iter().any(|passport| passport.system == other && passport.present), "only the omitting system's passport flipped: {carried:?}");
+    assert!(carried.passports.iter().any(|passport| passport.system == TEAM && !passport.present) && carried.passports.iter().any(|passport| passport.system == other && passport.present), "only the omitting system's passport flipped: {carried:?}");
     let owners = read(&mut vault, event_of(own));
     assert_eq!((owners.status, owners.status_basis), (StatusSaid::Cancelled, Some(StatusBasis::Owner)), "the absence did not replace the owner's cancel");
     // Seen again: live for the system, and the owner's cancel stands.
-    whole(&mut vault, FILE, text(own, ""));
+    whole(&mut vault, &[own]);
     let owners = read(&mut vault, event_of(own));
     assert_eq!((owners.status, owners.status_basis, owners.passports[0].present), (StatusSaid::Cancelled, Some(StatusBasis::Owner), true));
 

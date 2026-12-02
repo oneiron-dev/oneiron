@@ -61,6 +61,19 @@ pub fn classify_passport(
     PassportDecision::SkipUnchanged { event_ref }
 }
 
+/// The verdict for one row against the ADMITTED head of its system and UID, with the revision that still waits
+/// compared apart (old `passport/feed_diff.rs`, `supersede_passport`: only an admitted passport carries authority,
+/// and a revision that waits can neither block a revision nor steer it). The same revision as the one that waits
+/// is a replay and moves nothing; every other row is judged by the admitted head alone, so with 1 admitted and 3
+/// waiting, 2 is a newer revision and takes the place of the one that waits.
+#[must_use]
+pub fn classify_against_admitted(event_ref: Option<EntityId>, admitted: Option<PassportHead>, waiting: Option<PassportHead>, sequence: u32, content_hash: [u8; 32]) -> PassportDecision {
+    match (event_ref, waiting) {
+        (Some(event_ref), Some(waiting)) if waiting.present && waiting.last_sequence == sequence && waiting.content_hash == content_hash => PassportDecision::SkipUnchanged { event_ref },
+        _ => classify_passport(event_ref, admitted, sequence, content_hash),
+    }
+}
+
 /// How one outbound invitation moves its UID (old `CalendarInviteStateChange`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InviteRevision {

@@ -51,10 +51,27 @@ fn next_pull_secs(call: &Call, account: Id) -> u64 {
     min + spread % (max - min + 1)
 }
 
-/// `calendar.account.attach`: the row that names the connector, and the first pull armed.
+/// A system and a calendar are named by the connector's opaque id. Refused: a link (a feed's link is a login,
+/// and the row would keep it), a name with a login in it, a name spelled as a handle of custody (old
+/// `passport/masked_key.rs`: a masked name is read as the name of another source, so one calendar's pull would
+/// sweep another's passports), and the namespace of a file's source.
+pub(crate) fn check_opaque_id(id: &str) -> Result<(), Refusal> {
+    super::event::check_uid(id)?;
+    let lower = id.to_ascii_lowercase();
+    let link = lower.contains("://") || ["http:", "https:", "webcal:", "webcals:"].iter().any(|scheme| lower.starts_with(scheme));
+    // `user:password@host`: a colon before an at sign, with no slash between them.
+    let login = lower.split('@').next().filter(|_| lower.contains('@')).is_some_and(|before| before.rsplit('/').next().is_some_and(|user| user.contains(':')));
+    if link || login || lower.contains("[secret") || lower.starts_with(super::import::FILE_SOURCE) {
+        return Err(refuse(words::BAD_VALUE, "a system and a calendar are named by the connector's opaque id: not by a link, not with a login in it, not as a handle of custody and not as a file's source"));
+    }
+    Ok(())
+}
+
+/// `calendar.account.attach`: the row that names the connector, and the first pull armed. An attach of a detached
+/// account writes its row again, attached: a new revision of the same row.
 pub(crate) fn attach(call: &Call, new: AccountArgs) -> Result<Answer, Refusal> {
-    super::event::check_uid(&new.system)?;
-    super::event::check_uid(&new.calendar)?;
+    check_opaque_id(&new.system)?;
+    check_opaque_id(&new.calendar)?;
     let id = account_id(call, &new);
     let key = account_key(id);
     let row = AccountRow { connector: new.connector.clone(), system: new.system.clone(), calendar: new.calendar.clone(), read_only: new.read_only, attached: true, paused: false, paused_by: None, cursor: None };
@@ -74,12 +91,16 @@ pub(crate) fn attach(call: &Call, new: AccountArgs) -> Result<Answer, Refusal> {
     done(&AccountSeen { account: id, attached: true, paused: false }, batch).map(|answer| answer.arming(verbs::PULL, key, due))
 }
 
-/// `calendar.account.detach`: the account's row is deleted (it names a system and a calendar at a service, and no
-/// erase reaches a row of this table) and its pull is disarmed. Its events stay, with their passports.
+/// `calendar.account.detach`: a STATE of the account's row, not a delete: the row says "detached", its cursor is
+/// dropped and its pull is disarmed. A plain delete does not travel between machines, so a deleted row would come
+/// back from another machine attached; a detached row that comes back is still detached. Its events stay, with
+/// their passports.
 pub(crate) fn detach(call: &Call, named: AccountRef) -> Result<Answer, Refusal> {
-    let (_, row) = account(call, named.account)?;
+    let (stored, row) = account(call, named.account)?;
     let key = account_key(named.account);
-    done(&AccountSeen { account: named.account, attached: false, paused: row.paused }, Batch::new().delete(key.clone())).map(|answer| answer.disarming(verbs::PULL, key))
+    let detached = AccountRow { attached: false, paused: false, paused_by: None, cursor: None, ..row };
+    let batch = Batch::new().put(draft(key.clone(), stored.place, &detached)?);
+    done(&AccountSeen { account: named.account, attached: false, paused: false }, batch).map(|answer| answer.disarming(verbs::PULL, key))
 }
 
 fn asked<Q: Serialize, A: DeserializeOwned>(call: &Call, connector: &Name, member: Name, request: &Q) -> Result<Result<A, Answer>, Refusal> {
@@ -104,7 +125,17 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
     let (stored, mut row) = account(call, id)?;
     let key = account_key(id);
     if !row.attached {
+        // A firing that outlived the detach (armed on another machine) does nothing and is not armed again.
+        if call.cx.is_own_act_of(&PACK) {
+            return done(&PullOutput::default(), Batch::new()).map(|answer| answer.disarming(verbs::PULL, key));
+        }
         return Err(refuse(words::NO_SUCH_ACCOUNT, "the account is detached"));
+    }
+    // A pull runs at the account's own place and nowhere else: its import and its sweep read and write at the
+    // call's place, and from a wider place they would make the account's events there a second time and reach
+    // the events of other places that share the system's name.
+    if stored.place != call.cx.place {
+        return Err(refuse(words::ACCOUNT_ELSEWHERE, "the account sits at another place inside this one: pull it at its own place"));
     }
     let again = core_pack_api::rows::scope::Moment(call.cx.at.0 + next_pull_secs(call, id) * 1000);
     let listing: WireListing = match asked(call, &row.connector, ports::LIST, &WireList { account: id, calendar: row.calendar.clone(), cursor: None })? {
@@ -171,6 +202,6 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
     row.paused_by = None;
     row.cursor = listing.cursor.clone();
     let batch = batch.put(draft(key.clone(), stored.place, &row)?);
-    let output = PullOutput { listed, fetched: u32::try_from(fetched.resources.len()).unwrap_or(u32::MAX), import, paused: false };
+    let output = PullOutput { listed, fetched: u32::try_from(fetched.resources.len()).unwrap_or(u32::MAX), import: import.counts, paused: false, erased_here: import.erased_here };
     done(&output, batch).map(|answer| answer.arming(verbs::PULL, key, again))
 }

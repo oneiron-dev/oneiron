@@ -87,8 +87,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::IMPORT, form::IMPORT_ARGS, form::IMPORT_OUTPUT, Undo::Unstated),
         write(verbs::REVIEW_SETTLE, form::SETTLE_ARGS, form::SETTLE_OUTPUT, Undo::OneWay),
         write(verbs::ACCOUNT_ATTACH, form::ACCOUNT_ARGS, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_DETACH }),
-        // A detach deletes the account's row and its cursor; an attach after it starts a new row.
-        write(verbs::ACCOUNT_DETACH, form::ACCOUNT_REF, form::ACCOUNT_SEEN, Undo::Unstated),
+        // A detach writes the row detached and drops its cursor; an attach after it writes the row attached again.
+        write(verbs::ACCOUNT_DETACH, form::ACCOUNT_REF, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_ATTACH }),
         write(verbs::PULL, form::ACCOUNT_REF, form::PULL_OUTPUT, Undo::Unstated).calling(ports::WIRE, ports::LIST).calling(ports::WIRE, ports::FETCH),
     ]
 }

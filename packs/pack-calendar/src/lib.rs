@@ -158,7 +158,9 @@ pub mod words {
     /// The event was written by a person, and the caller is none: what a person stated is replaced only by a
     /// person's act. An agent proposes the change to its person, or puts an event of its own.
     pub const PERSONS_WORD: Name = Name::new("calendar.persons_word");
-    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, ACCOUNT_EXISTS, WIRE_LATER, SERIES_TOO_DENSE, PERSONS_WORD];
+    /// The account sits at a place inside the call's place: a pull runs at the account's own place.
+    pub const ACCOUNT_ELSEWHERE: Name = Name::new("calendar.account_elsewhere");
+    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, ACCOUNT_EXISTS, WIRE_LATER, SERIES_TOO_DENSE, PERSONS_WORD, ACCOUNT_ELSEWHERE];
 }
 
 /// The compiled body a host adds beside [`declaration`].

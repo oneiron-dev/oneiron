@@ -157,14 +157,18 @@ pub(crate) fn busy_in(call: &Call, query: BusyQuery) -> Result<Answer, Refusal> 
     let zone = AnswerZone::new(&query.zone)?;
     let (slices, next) = page(query.from_utc, query.to_utc, query.cursor.as_deref())?;
     let selectors = super::event::systems_of(call, &query.accounts)?.into_iter().map(|system| CalendarSel { system: Some(system) }).collect::<Vec<_>>();
-    let all = rows(call);
+    // The calendars the caller named, before any expansion and before any ceiling: a calendar that was not asked
+    // for never refuses the answer.
+    let all = rows(call).into_iter().filter(|(_, row)| crate::busy::matches_selectors(row.facts.systems(), &selectors));
+    // Every interval is cut to the page being answered, so a resumed page repeats nothing of the page before.
+    let (page_start, page_end) = (slices.first().map_or(query.from_utc, |slice| slice.start), slices.last().map_or(query.to_utc, |slice| slice.end));
     let mut civil: Vec<BusyInterval> = Vec::new();
     let mut written = Vec::new();
     for (event, row) in all {
         match civil_in_zone(&event, &query.zone) {
             // A lone event in civil time is busy where it falls in the caller's zone.
-            Some(span) if row.facts.blocks_time() && !row.facts.is_cancelled() && crate::busy::matches_selectors(row.facts.systems(), &selectors) => {
-                let (first, last) = (span.start.max(query.from_utc), span.end.min(query.to_utc));
+            Some(span) if row.facts.blocks_time() && !row.facts.is_cancelled() => {
+                let (first, last) = (span.start.max(page_start), span.end.min(page_end));
                 if first <= last {
                     civil.push(BusyInterval { start_utc: first, end_utc: last + 1, source: row.id });
                 }
@@ -182,7 +186,6 @@ pub(crate) fn busy_in(call: &Call, query: BusyQuery) -> Result<Answer, Refusal> 
         }
         intervals.extend(busy_union(&busy_rows, &selectors, *slice, None, &mut cursors).map_err(bad_value)?);
     }
-    let last = slices.last().map_or(query.to_utc, |slice| slice.end);
-    let spans = normalize_busy(intervals).into_iter().filter(|interval| interval.start_utc <= last).map(|interval| Ok(BusySpan { start: zone.instant(interval.start_utc)?, end: zone.instant((interval.end_utc - 1).min(last))? })).collect::<Result<Vec<_>, Refusal>>()?;
+    let spans = normalize_busy(intervals).into_iter().filter(|interval| interval.start_utc <= page_end).map(|interval| Ok(BusySpan { start: zone.instant(interval.start_utc)?, end: zone.instant((interval.end_utc - 1).min(page_end))? })).collect::<Result<Vec<_>, Refusal>>()?;
     done(&Busy { zone: query.zone.clone(), spans, next }, Batch::new())
 }

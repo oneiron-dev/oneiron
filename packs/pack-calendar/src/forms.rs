@@ -281,11 +281,12 @@ pub struct Busy {
 /// `calendar.import`: calendar text for the call's place, read under one system's name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportArgs {
-    /// The system the text comes from (a file's name of the caller's choosing, or an account's system).
+    /// The file's name, of the caller's choosing. A file is a source of its own: its passports stand under
+    /// `file:<name>` (a name that already begins with `file:` is kept), never under an attached account's system.
     pub system: String,
     pub text: Vec<u8>,
-    /// True: the text is a whole view of the system's calendar, so an event absent from it is cancelled with the
-    /// basis "absent".
+    /// Always false: a file is never the whole view of a calendar, and `true` is refused. What a calendar no longer
+    /// carries is said only by the pull of its attached account.
     pub whole_view: bool,
 }
 
@@ -298,6 +299,16 @@ pub struct ImportOutput {
     pub cancelled: u32,
     pub restored: u32,
     pub refused: u32,
+}
+
+/// The answer of `calendar.import`: the counts as they were first published, then what was added since (a reader
+/// that holds the first form reads its prefix).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ImportAnswer {
+    pub counts: ImportOutput,
+    /// Events of the text that were not imported because they were erased here: an erased event stays erased,
+    /// and the rest of the text is imported.
+    pub erased_here: u32,
 }
 
 /// `calendar.review.settle`: one answer for every proposed fact of one system's events at the call's place.
@@ -344,6 +355,8 @@ pub struct PullOutput {
     pub fetched: u32,
     pub import: ImportOutput,
     pub paused: bool,
+    /// Listed events that were not imported because they were erased here (added at the end of the form).
+    pub erased_here: u32,
 }
 
 /// `calendar.invite.send`: one revision of one event to the recipients the frame names (`ActInput::recipients`).
