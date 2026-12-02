@@ -201,7 +201,8 @@ fn delete_arrived_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, mark_k
     }
     let goes_with = erase_statement_met(view, kinds, &marked, Walk::Delete).0.keys();
     let here: Vec<RowKey> = goes_with.into_iter().skip(1).filter(|p| mark_of(view, p).is_none_or(|m| !m.keeps_out())).collect();
-    let mut parts: BTreeSet<RowKey> = sent.iter().cloned().collect();
+    // The parts the sender named pass the fence of the marked row itself before the mark lands with them.
+    let mut parts: BTreeSet<RowKey> = sent.iter().filter(|part| is_taken_by_key(&part.table)).cloned().collect();
     parts.extend(here.iter().cloned());
     // The kind's name as the sender kept it; a mark that kept none takes it from the row where it is held here (`mark_draft`).
     let mark = Mark::Deleted { at: *at, by_retention: *by_retention, parts: parts.into_iter().collect(), kind: sent_kind.clone() };

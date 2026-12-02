@@ -86,7 +86,7 @@ pub use owed::{
     outcome_no_longer_owed, outcomes_owed, owe_outcome, owed_work,
 };
 pub use paid::{PaidTry, hold_for, may_claim_paid};
-pub use pack_work::{CAUSE_TRY_AGAIN, KIND_PACK_WORK, NewPackWork, PackTryEnd, PackWorkRow, TABLE_PACK_WORK, enqueue_pack_work, pack_try_ended, pack_work_ended, pack_work_id, pack_work_left_behind, pack_work_queued};
+pub use pack_work::{CAUSE_TRY_AGAIN, KIND_PACK_WORK, NewPackWork, PackTryEnd, PackWorkRow, TABLE_PACK_WORK, enqueue_pack_work, pack_try_ended, pack_work_ended, pack_work_id, pack_work_left_behind, pack_work_not_asked_again, pack_work_queued};
 pub use read_coverage::{Asked, Parts, ReadCoverage, ReadUnit, close_read, read_coverage_key, read_coverage_of};
 pub use recovery::{reclaim_unstarted, recover_after_restart, take_again_unconfirmed};
 pub use settings::{
@@ -285,6 +285,10 @@ pub mod words {
     pub const OUTCOME_UNKNOWN: Name = Name::new("run.outcome_unknown");
     /// The batch does not leave the try closed: read coverage is written only at the close.
     pub const NOT_A_CLOSE: Name = Name::new("run.not_a_close");
+    /// A try of this work of a pack landed and asked for a next one, which its kind (not taken again) does not
+    /// allow: the work keeps what that try left, and its kind and key enqueue nothing. A reason given as a value
+    /// (`pack_work_not_asked_again`), never the refusal of the act that enqueues.
+    pub const NOT_SAFE_TO_REPEAT: Name = Name::new("run.not_safe_to_repeat");
 }
 
 /// Every word a refusal of the Run can end in.
@@ -330,6 +334,7 @@ pub fn words() -> Vec<Name> {
         ANOTHER_KIND,
         OUTCOME_UNKNOWN,
         NOT_A_CLOSE,
+        NOT_SAFE_TO_REPEAT,
     ]
 }
 

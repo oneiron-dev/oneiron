@@ -17,16 +17,29 @@ use core_base::register::{Name, Refusal};
 use core_memory::read::{Filter, Found, Seen};
 use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::{SideRows, narrowed, words};
-use core_rows::memory::{ClaimId, EntityId, MemoryCalls, NewClaim, NewEntity, NewRecord, Query, RecordId, SourcesSeen, WriteContext, Writer, WriterClass};
-use core_rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
+use core_rows::memory::{ClaimId, EntityId, MemoryCalls, NewClaim, NewEntity, NewRecord, Query, RecordId, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass};
+use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, Row, RowKey, View};
 
-/// Memory's moves for the body of one act, over the view the Gate made for it.
-pub struct ActMemory<'a>(&'a NarrowedView);
+/// Memory's moves for the body of one act, over the view the Gate made for it, with what the Gate read of the act
+/// to judge an import admission ([`ImportFacts`]; none: every imported claim is held, as by default).
+pub struct ActMemory<'a>(&'a NarrowedView, Option<ImportFacts>);
+
+/// What the door is handed of the act to judge the Owner's import admission (need CAL-N1): the machine the act
+/// runs on, and the vault's Owners who are in, as the fold this act was judged on reads them.
+pub struct ImportFacts {
+    pub machine: core_base::fingerprint::Id,
+    pub owners: Vec<core_base::fingerprint::Id>,
+}
 
 impl NarrowedView {
-    /// The door to Memory for the body this view was made for.
+    /// The door to Memory for the body this view was made for; it admits no import.
     pub fn memory(&self) -> ActMemory<'_> {
-        ActMemory(self)
+        ActMemory(self, None)
+    }
+
+    /// [`Self::memory`] with what an import admission is judged on.
+    pub fn memory_admitting(&self, facts: ImportFacts) -> ActMemory<'_> {
+        ActMemory(self, Some(facts))
     }
 }
 
@@ -53,10 +66,51 @@ impl ActMemory<'_> {
         matches!(self.0.body(), BodyOf::Pack(pack) if self.0.tables().kinds.owner_of(kind) == Some(pack))
     }
 
+    /// Need CAL-N1 (the Owner's ruling of 2 Dec 2026 on a connected calendar): true when the Owner, in his own act,
+    /// set the calling pack's import Setting `<pack>.import.settles` (declared by that pack exactly as
+    /// `core_decls::setting::import_settles_key` declares it) to `true` at the row `source`, a row the act's view
+    /// gives, the slot stands settled, and that value is in force there on this machine.
+    /// It can NOT admit by a declared default, by a key declared in any other shape or by another pack, by a value
+    /// set under a Grant or by anyone but an Owner, by a pack's own write (a `setting.*` row is the core's alone), by
+    /// a value written inside an act a body carries (the core's Setting verbs refuse a body's call at such a key, so
+    /// a value there was written by its stamp's actor directly), by a slot that waits or conflicts, or for a row the
+    /// act is not shown.
+    fn import_admitted(&self, source: &RowKey) -> bool {
+        let (BodyOf::Pack(pack), Some(facts)) = (self.0.body(), &self.1) else { return false };
+        let Ok(key) = Name::parse(&format!("{pack}.{}", core_decls::setting::IMPORT_SETTLES)) else { return false };
+        let keys = &self.0.tables().keys;
+        let declared_as_admission = keys.owner_of(&key) == Some(pack) && keys.require(&key).is_ok_and(core_decls::setting::is_import_settles_key);
+        let Some(row) = self.0.get(source).filter(|_| declared_as_admission) else { return false };
+        let Ok((_, slot)) = core_setting::slot_at_row(keys, &key, &row.kind, source, Some(&row), None, None) else { return false };
+        let set_by_an_owner = self.0.whole().get(&core_setting::value_row_key(&key, &slot)).is_some_and(|set| {
+            let read = set.read::<core_setting::ValueRow>();
+            facts.owners.contains(&set.stamp.who)
+                && read.is_some_and(|v| v.key == key && v.place == slot && v.value == core_setting::RowValue::Set(core_setting::Value::Bool(true)) && v.standing == core_decls::setting::SlotStanding::Settled)
+        });
+        set_by_an_owner && crate::judge::setting_at_row(self.0, facts.machine, pack, &key, &row.kind, source, None, &|_, _| Ok(())) == Ok(core_setting::Value::Bool(true))
+    }
+
+    /// The erase's word at a key an erase closed is told only for a row of the calling pack's own kind that every
+    /// reader of the act could have been shown (`view::erase_word_seen`); else the one word.
+    fn erase_word_seen(&self, kind: Option<&Name>, place: &core_rows::scope::Place) -> bool {
+        matches!(self.0.body(), BodyOf::Pack(pack) if kind.is_some_and(|kind| self.own_kind_named(kind)) && self.0.erase_word_seen(pack, kind, place))
+    }
+
     /// True when the act's own view gives the row at `key`. Asking serves the row: it counts among what the act
     /// was shown.
     fn shown(&self, key: &RowKey) -> bool {
         self.0.get(key).is_some()
+    }
+
+    /// The ARCHIVED row at `key` of the calling pack's own kind that EVERY reader of the act would be given but for
+    /// its archive, each with that reader's own value (`core_memory::read::read_row_ignoring_archive`), read from the
+    /// whole view: the act's view gives no archived row (needs ENTRES-N5, LENS-N5).
+    fn archived_of_own_kind(&self, key: &RowKey) -> Option<(Row, Vec<core_rows::scope::ScopeValue>)> {
+        let whole = self.0.whole();
+        let row = whole.get(key)?;
+        let values = self.0.values_for_row(key, &row);
+        let given = !values.is_empty() && values.iter().all(|scope| core_memory::read::read_row_ignoring_archive(whole, scope, key).is_some());
+        (given && core_memory::is_archived(whole, key) && self.own_kind_named(&row.kind)).then_some((row, values))
     }
 
     /// What a move of Memory's answered, kept by the act's view before the body is handed it
@@ -102,17 +156,36 @@ impl MemoryCalls for ActMemory<'_> {
     fn put_entity(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
         self.put_entity_with_claims(_handed, kind, cx, new, Vec::new()).map(|(id, _, batch)| (id, batch))
     }
+    /// At an entity's key an erase closed: the erase's word only where [`Self::erase_word_seen`] holds, else the one word.
     fn put_entity_with_claims(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
         let kind = self.own_kind(kind)?;
         self.document_shown(kind, &new)?;
         let claims = claims.into_iter().map(|(kind, claim)| Ok((self.own_kind(kind)?, claim))).collect::<Result<Vec<_>, Refusal>>()?;
-        self.kept(core_memory::put_entity_with_claims(self.0, &|key| self.shown(key), kind, &self.proved(cx), new, claims), |(_, _, batch)| batch)
+        self.kept(core_memory::put_entity_with_claims_admitted(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), &|key| self.import_admitted(key), kind, &self.proved(cx), new, claims), |(_, _, batch)| batch)
     }
     fn state_claim(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
-        self.kept(core_memory::state_claim_from_shown(self.0, &|key| self.shown(key), self.own_kind(kind)?, &self.proved(cx), new), |(_, batch)| batch)
+        self.kept(core_memory::state_claim_from_shown_admitted(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|key| self.import_admitted(key), self.own_kind(kind)?, &self.proved(cx), new), |(_, batch)| batch)
     }
+    /// At a key an erase closed: the erase's word only for a row of the pack's own kind that every reader of the act
+    /// could have been shown ([`Self::erase_word_seen`]), else the one word.
     fn put_table_row(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
-        self.kept(core_memory::put_table_row(self.0, SideRows(self.0.whole()), &|key| self.shown(key), self.own_kind(kind)?, &self.proved(cx), row, written_from), |batch| batch)
+        self.kept(core_memory::put_table_row_for(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), self.own_kind(kind)?, &self.proved(cx), row, written_from), |batch| batch)
+    }
+    /// Over the act's own view. A source the batch puts, and one in a plain table, is taken only of a kind the calling
+    /// pack declared, and never of a kind read by its subject and the Owner: a source's reading carries no subject,
+    /// so the row written from it would be read more widely than its source. The handed batch is kept beside the
+    /// answer: the commit takes the act's batch only where it holds the handed one as the move read it, and reads
+    /// every source the batch puts at the moment the Gate stamps (`core_memory::sources_read_as_the_batch_writes`).
+    fn put_table_row_in_batch(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey], batch: &Batch) -> Result<Batch, Refusal> {
+        let kinds = &self.0.tables().kinds;
+        let own = |name: &Name| self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner);
+        // An older reading of a source written again in place since is handed only to readers shown it as written.
+        let sees_reading = |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
+        let answered = core_memory::put_table_row_in_batch_judged(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|_| true, &|kind, place| self.erase_word_seen(kind, place), &sees_reading, &own, self.own_kind(kind)?, &self.proved(cx), row, written_from, batch);
+        if answered.is_ok() {
+            self.0.keep_handed(batch);
+        }
+        self.kept(answered, |batch| batch)
     }
     /// Over the act's own view, never the view handed in. That view gives every edit of a document or none, so a
     /// document with an edit its readers are not shown is answered `None`, not as an empty text.
@@ -141,11 +214,37 @@ impl MemoryCalls for ActMemory<'_> {
         let stands = self.0.whole().get(row).filter(|stands| self.own_kind_named(&stands.kind))?;
         core_memory::sources_seen(SideRows(self.0.whole()), &|key| self.shown(key), &self.0.values_for_row(row, &stands), row)
     }
+    /// The sources of a row the act's own view gives, read through the act's whole shown view: each by its key
+    /// where the act's view gives it, counted where not.
+    fn sources_of(&self, _handed: &dyn View, row: &RowKey) -> Option<SourcesOf> {
+        core_memory::sources_of(SideRows(self.0.whole()), &|key| self.shown(key), row)
+    }
+    /// The rows of a kind the calling pack declared that the act's own view gives and that were written from a
+    /// source it gives.
+    fn rows_written_from(&self, _handed: &dyn View, source: &RowKey) -> Vec<RowKey> {
+        core_memory::rows_written_from(SideRows(self.0.whole()), &|key| self.shown(key), &|kind| self.own_kind_named(kind), source)
+    }
+    fn restore(&self, _handed: &dyn View, _cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
+        self.archived_of_own_kind(key).ok_or_else(|| Refusal::new(words::NOT_SHOWN, "no archived row of this pack's kind that this act's readers are shown stands at this key"))?;
+        self.kept(core_memory::restore(self.0.whole(), key), |batch| batch)
+    }
+    fn read_archived_row(&self, _handed: &dyn View, key: &RowKey) -> Option<Row> {
+        self.archived_of_own_kind(key).map(|(row, _)| row)
+    }
+    fn read_archived_document(&self, _handed: &dyn View, entity: EntityId) -> Option<String> {
+        let (_, values) = self.archived_of_own_kind(&core_memory::entity_key(entity))?;
+        // As `read_document`: every reader of the act reads the same text, or the act is answered none.
+        let texts = values.iter().map(|scope| core_memory::read::read_document_ignoring_archive(self.0.whole(), scope, entity)).collect::<Option<Vec<String>>>()?;
+        texts.windows(2).all(|pair| pair[0] == pair[1]).then(|| texts.into_iter().next()).flatten()
+    }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         narrowed::read_row(view, key)
     }
     fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
         narrowed::read_rows(view, table, filter, limit)
+    }
+    fn read_rows_after(&self, view: &dyn View, table: &Name, filter: &Filter, prefix: &[u8], after: Option<&[u8]>, limit: usize) -> Vec<Seen> {
+        narrowed::read_rows_after(view, table, filter, prefix, after, limit)
     }
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
         narrowed::plain_search(view, query)
