@@ -693,6 +693,15 @@ pub struct ActInput {
     /// The addresses the act reaches, for a verb that reads them (`VerbDecl::reads_recipients`).
     #[serde(default)]
     pub recipients: Vec<Recipient>,
+    /// The rows this act's run will bind (need BOUND-KEYS, MQ-N9): when the act is held, its ask freezes each named
+    /// row as the caller's view gives it then (absent from the vault included), and the Owner's yes is a yes to them; a
+    /// named row the vault holds and the caller's view does not give is refused at the ask (`gate.named_row_not_seen`),
+    /// never frozen. A yes runs the act only while every named row still stands as at the ask; below the act, an act
+    /// bound to a row goes with no second ask only when the ask carried that row or this list names it. It can NOT reach a row: naming one binds nothing, shows
+    /// nothing and gives the body no view it did not have; a row the body's view does not give is still not bound.
+    /// Empty for a call that names none (every frame written before it).
+    #[serde(default)]
+    pub binds: Vec<RowKey>,
 }
 
 /// How an address is named on what is sent.

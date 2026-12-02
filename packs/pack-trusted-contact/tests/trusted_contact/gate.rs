@@ -402,11 +402,11 @@ fn held_rows(vault: &mut Vault) -> usize {
 /// Sentence 8's held half (TRUST-N7, landing 53): an agent's stale `trust.name` frame that carries a text where the
 /// reach stands is refused `gate.input_unreadable` BEFORE any hold (the body's `reads_input` reads the arguments as
 /// the verb's form whole); no ask opens, and a scan of EVERY stored row, the Gate's tables included, finds the text
-/// nowhere. TODAY (TRUST-N8): a well-formed naming of the agent's (an id as its reach) is held, and after the
-/// Owner's yes its body refuses it at the resume (`trust.reach_not_checked`); its row of `gate.held` stays and keeps
-/// the frame.
+/// nowhere. TRUST-N8: a well-formed naming of the agent's (an id as its reach) is held, and after the Owner's yes its
+/// body refuses it at the resume (`trust.reach_not_checked`); the refusal ends the act: its row of `gate.held` leaves
+/// with the frame, and no ask stays open.
 #[test]
-fn an_agents_stale_name_frame_is_refused_before_any_hold_and_today_a_refused_held_one_keeps_its_frame() {
+fn an_agents_stale_name_frame_is_refused_before_any_hold_and_a_refused_held_one_keeps_no_frame() {
     let mut vault = vault();
     let level = core_vault::log::log_place();
     let contact = vault.let_in("contact-b", Some(home())).person.0;
@@ -422,8 +422,11 @@ fn an_agents_stale_name_frame_is_refused_before_any_hold_and_today_a_refused_hel
     vault.answer_the_ask_of(held);
     let words: Vec<String> = vault.ticks_and_refusals(8).1.into_iter().map(|refusal| refusal.word.to_string()).collect();
     assert_eq!(words, vec!["trust.reach_not_checked".to_string()]);
-    let after = vault.tables_holding(&reach.to_stored()[1..]);
-    assert!(!after.is_empty() && after.iter().all(|table| table.starts_with("gate.held")), "TODAY (TRUST-N8): the refused act's held row keeps its frame: {after:?}");
+    assert_eq!(vault.open_asks().len(), 0, "the refused act's ask does not stay open");
+    assert_eq!(vault.tables_holding(&reach.to_stored()[1..]), Vec::<String>::new(), "TRUST-N8: no row of any table keeps the refused act's frame");
+    assert_eq!(held_rows(&mut vault), 0, "the refused act is no longer held");
+    vault.reopen();
+    assert_eq!(vault.ticks_and_refusals(8).1.len(), 0, "nothing of it runs again after a close and an open");
 }
 
 /// Sentence 8's held half, a write that ends DONE: the contact's accept, held on the shipped defaults (the power to

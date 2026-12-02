@@ -338,7 +338,11 @@ impl Act<'_> {
         };
         let for_good = |word: Name, why: String| Unsaved { refusal: Refusal::new(word, why), ends: Ends::ForGood };
         let unread = || for_good(words::OUTPUT_REFUSED, "the answer of model.tag does not read as the tag slot's answer; nothing was saved".into());
-        match self.core.call_verb(&theirs::MODEL_TAG, &ActInput { args: postcard::to_allocvec(&asked).expect("plain data"), ..ActInput::default() }.encode()) {
+        // Need BOUND-KEYS: under the Owner's one yes, a row the run binds goes with no second ask only when this call
+        // names it. The serving pack's attempt binds its fill turn at this place (`model.fill`, keyed by the place's
+        // encoding), so the call names that row; if another act puts it between the ask and the yes, the yes runs nothing.
+        let fill_turn = RowKey::new(Name::new("model.fill"), postcard::to_allocvec(&self.cx.place).expect("plain data"));
+        match self.core.call_verb(&theirs::MODEL_TAG, &ActInput { args: postcard::to_allocvec(&asked).expect("plain data"), binds: vec![fill_turn], ..ActInput::default() }.encode()) {
             InnerCall::Done(bytes) => {
                 let (head, _) = postcard::take_from_bytes::<CallAnsweredHead>(&bytes).map_err(|_| unread())?;
                 let Some(Part::Text { text, .. }) = head.parts.first() else { return Err(unread()) };
