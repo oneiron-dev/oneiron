@@ -136,8 +136,17 @@ fn answered_and_next(call: &Call<'_>, order: &WriteOrder, from: u64, landed: Opt
     for (key, _) in asks.iter().filter(|(key, _)| order.asks.contains(key)) {
         answer.batch = std::mem::take(&mut answer.batch).delete(key.clone());
     }
-    let Some((key, ask)) = asks.into_iter().find(|(key, ask)| !ask.in_flight && !order.asks.contains(key)) else {
-        return Ok(answer);
+    let Some((key, ask)) = asks.iter().find(|(key, ask)| !ask.in_flight && !order.asks.contains(key)).cloned() else {
+        // At a landing cut before the end of its ask's span, the rest is owed next under the same ask, at a new row
+        // (old `compaction_host/pending.rs` left it for the next pass): the work in flight is open, so its own key
+        // would make nothing. A landing at the span's end leaves nothing to fold, and the ask goes.
+        let Some((_, ask)) = asks.into_iter().find(|(key, _)| landed.is_some() && order.asks.first() == Some(key)) else { return Ok(answer) };
+        let key = new_key(kinds::PENDING, order.run, call.cx.act);
+        let Ok(Some(next)) = order_over(call, order.run, ask.asked_on.clone(), from, (key.clone(), ask.asked_note.clone()), ask.asker.or(order.reader)) else {
+            return Ok(answer);
+        };
+        answer.batch = std::mem::take(&mut answer.batch).and(put_ask(call, key, call.cx.place, &CompactAsk { in_flight: true, ..ask })?);
+        return Ok(owing(answer, &next));
     };
     if landed.is_some_and(|span| super::ledger_rows::span_sources(&ask.asked_on, order.from, order.through).ok().as_deref() != Some(span)) {
         return Ok(answer);

@@ -515,10 +515,28 @@ fn a_step_whose_failure_line_overflows_the_summarys_budget_ends_the_span_before_
     let turns = log(&mut vault, &texts, home());
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
     vault.ticks(10);
-    assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 4)], "the span ended before the step whose pin overflows the budget");
+    assert_eq!(epoch_spans(&mut vault).first(), Some(&(1, 0, 4)), "the span ended before the step whose pin overflows the budget");
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns, note: Some(NOTE.into()) }, home());
     vault.ticks(10);
     assert_eq!(epoch_spans(&mut vault).get(1), Some(&(2, 5, 5)), "the step whose pin passes its span's budget lands alone, never a cut of zero steps");
+}
+
+/// The rest of a cut span (third reading, LOW owed_fold.rs 139 and 306): after a cut lands and no ask waits, the part
+/// of the asked span past the cut is owed as the next fold under the same ask, as old `compaction_host/pending.rs`
+/// left it for the next pass; it does not wait for another `fold.compact`.
+#[test]
+fn after_a_cut_lands_the_rest_of_the_asked_span_is_folded_next_with_no_second_ask() {
+    let (mut vault, heard) = vault_with_a_writer_heard(Replies::Summary);
+    let silent: Vec<String> = (1..=60).map(|probe| format!("probe{probe}")).collect();
+    let failed = format!("{}\nHost bridge call failed: no answer from {}\nretried the reading by hand and wrote the moisture down", TEXTS[2], silent.join(" "));
+    let texts: Vec<&str> = [TEXTS[0], TEXTS[1], TEXTS[2], MORE[0], MORE[1], failed.as_str(), MORE[2], MORE[3], MORE[4], TEXTS[4]].into_iter().collect();
+    let turns = log(&mut vault, &texts, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns, note: Some(NOTE.into()) }, home());
+    vault.ticks(16);
+    let spans = epoch_spans(&mut vault);
+    assert_eq!(spans.get(..2), Some(&[(1, 0, 4), (2, 5, 5)][..]), "the rest past the cut folded next from the one ask: {spans:?}");
+    assert!(heard.lock().unwrap().iter().all(|note| note == NOTE), "every fold of the rest carries the ask's note");
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "no ask stays in flight once the span is folded or given up");
 }
 
 /// The third reading's MED (owed_fold.rs 185): a board step whose try finds no epoch (an erase took it after the
