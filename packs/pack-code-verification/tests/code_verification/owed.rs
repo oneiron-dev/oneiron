@@ -209,10 +209,10 @@ fn an_erase_reaches_everything_with_the_body_switched_off() {
 }
 
 /// What a caller hands is data, not proof. A member who holds `verification.list` at one project and names a
-/// repository of another project is refused: the nested read is judged at the act's place (the Gate refuses
-/// `queue.contract.output` there, and the queue's read refuses the repository in `queue.status`). Even the Owner, who holds every power at that place, is refused by the queue's
-/// read itself (the act's place is not the repository's). No row of the queue is read in either case; the Owner at
-/// the repository's project reads it.
+/// repository of another project is refused: the nested read is judged at the act's place, and the queue's read
+/// refuses the repository there (`queue.no_such_row`, read as "not this place's repository", never as "no earlier
+/// list"). The Owner, who holds every power at that place, is refused the same way. No row of the queue is read in
+/// either case; the Owner at the repository's project reads it.
 #[test]
 fn a_repository_of_another_project_is_refused_with_no_row_read() {
     let reads = queue_reads::body(repository(), repository_project(), green(), vec![(green(), encode(&green_list()))]);
@@ -222,18 +222,31 @@ fn a_repository_of_another_project_is_refused_with_no_row_read() {
     for args in [list_args(), ListArgs { tree: None, ..list_args() }] {
         let member = refused(vault.call(Some(mia), verbs::LIST, at(&args, elsewhere()), elsewhere()));
         assert_eq!(member.word, words::NOT_CHECKED_HERE, "{member:?}");
-        // `queue.contract.output` (in no preset) is refused by the Gate at her place; `queue.status` (in the member's
-        // preset) reaches the queue's read, which refuses the repository.
-        let expected = if args.tree.is_some() { core_grant::words::MISSING_POWER } else { queue_reads::REPOSITORY_NOT_HERE };
-        assert!(member.why.contains(expected.as_str()), "the nested read is judged at her place: {member:?}");
+        assert!(member.why.contains(queue_reads::NO_SUCH_ROW.as_str()), "the nested read is judged at her place: {member:?}");
+        assert!(member.why.contains("the repository is not this place's"), "never \"no earlier list\": {member:?}");
         let owner = refused(vault.owner_frame(verbs::LIST, at(&args, elsewhere()), elsewhere()));
         assert_eq!(owner.word, words::NOT_CHECKED_HERE, "{owner:?}");
-        assert!(owner.why.contains(queue_reads::REPOSITORY_NOT_HERE.as_str()), "refused by the queue's read: {owner:?}");
+        assert!(owner.why.contains(queue_reads::NO_SUCH_ROW.as_str()), "refused by the queue's read: {owner:?}");
     }
     assert_eq!(rows_read.load(std::sync::atomic::Ordering::SeqCst), 0, "no row of the queue was read");
     let place = repository_project();
     done(vault.owner_frame(verbs::LIST, at(&list_args(), place), place), &verbs::LIST);
     assert_eq!(rows_read.load(std::sync::atomic::Ordering::SeqCst), 1, "the repository's own project reads it");
+}
+
+/// A member who holds `verification.list` at the repository's own project lists: the nested
+/// `queue.contract.output` is judged under her audience, and the queue's member preset holds it (the lead's ruling
+/// for merge-queue's next run; the stand-in holds it now). One row of the queue is read.
+#[test]
+fn a_member_at_the_repositorys_own_project_lists() {
+    let reads = queue_reads::body(repository(), repository_project(), green(), vec![(green(), encode(&green_list()))]);
+    let rows_read = std::sync::Arc::clone(&reads.rows_read);
+    let mut vault = installed_with_reads(reads);
+    let place = repository_project();
+    let ned = vault.let_in("Ned", Some(place)).key;
+    let listed: Listing = postcard::from_bytes(&done(vault.call(Some(ned), verbs::LIST, at(&list_args(), place), place), &verbs::LIST).0).expect("the listing's form");
+    assert_eq!(listed.statements.iter().map(|s| s.statement.symbol.as_str()).collect::<Vec<_>>(), ["tests::merge_rows_commute"]);
+    assert_eq!(rows_read.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 fn candidate() -> Id {

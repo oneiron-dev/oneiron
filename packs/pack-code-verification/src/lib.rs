@@ -133,8 +133,11 @@ pub mod leaned {
     /// `merge-queue`'s verbs (section 2).
     pub const QUEUE_ENTER: Name = Name::new("queue.enter");
     pub const QUEUE_STATUS: Name = Name::new("queue.status");
-    /// The read of a tree's named contract output (section 0, point 1): in no preset, so the pack's Grant asks it.
+    /// The read of a tree's named contract output (section 0b, point 1): the pack's Grant asks it.
     pub const QUEUE_CONTRACT_OUTPUT: Name = Name::new("queue.contract.output");
+    /// The queue's refusal of a repository that is not the act's place's (section 0, point 3): read as "not this
+    /// place's repository", never as "no earlier list".
+    pub const QUEUE_NO_SUCH_ROW: Name = Name::new("queue.no_such_row");
     /// `tasks`' verbs (`shared/names/tasks.md`, section 2).
     pub const TASKS_CREATE: Name = Name::new("tasks.create");
     // NAMES[code-history]: not published yet; the brief's section 2.

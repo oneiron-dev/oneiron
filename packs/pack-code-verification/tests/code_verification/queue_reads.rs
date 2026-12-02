@@ -2,9 +2,12 @@
 //! under that pack's published names and forms (its names, section 0 point 1 and section 2), and answers them from
 //! what the test hands it: green's tree, and the statement list the last check of that tree left as the contract
 //! output `statements`. It keeps no row. When `merge-queue` has landed it replaces this file as a dev-dependency.
-//! As the real read verbs will (the lead's ruling for merge-queue, mend run 3): a read names a `repository`, the
+//! As the real read verbs do (merge-queue's names at 2429186e, section 0 point 3): a read names a `repository`, the
 //! act's place must be that repository's project, and a repository that is not this place's is refused
-//! (`queue.repository_not_here`) before any row is read. What the caller hands is data, not proof.
+//! `queue.no_such_row` before any row is read. What the caller hands is data, not proof.
+//! Ahead of the real pack (the lead's ruling, mend run 4): the member's preset holds `queue.contract.output`, as
+//! merge-queue's next run puts it there. The real queue's Grant also asks `tasks.create`: the run that swaps this
+//! fixture for the real pack installs `pack-tasks` in every build that holds it (all of them do today).
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -29,7 +32,7 @@ pub const CHECK_BY_HAND: Name = Name::new("queue.fixture_check");
 pub const PORT_CHECK: Name = Name::new("queue.check");
 pub const OP_CHECK_RUN: Name = Name::new("queue.check.run");
 
-pub const REPOSITORY_NOT_HERE: Name = Name::new("queue.repository_not_here");
+pub const NO_SUCH_ROW: Name = Name::new("queue.no_such_row");
 
 /// `queue.contract.output`'s input as published: `ContractOutputArgs { repository, tree, name }`.
 #[derive(Deserialize)]
@@ -58,9 +61,9 @@ pub fn declaration() -> Declaration {
     // The port the pack under test fills, as published (section 1): one operation, inside the vault.
     let (request, answer) = (pack_code_verification::forms::names::CHECK_REQUEST, pack_code_verification::forms::names::CHECK_ANSWER);
     d.ports_offered = vec![PortDecl::new(Name::new("queue.check"), request.clone(), answer.clone()).with(PortOperation::new(Name::new("queue.check.run"), Reach::Inside, request, answer))];
-    d.words.error_words = vec![Name::new("queue.input_unreadable"), REPOSITORY_NOT_HERE];
-    // As published: the member's preset holds `queue.status`; `queue.contract.output` is in no preset.
-    d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: [STATUS].into_iter().collect() }];
+    d.words.error_words = vec![Name::new("queue.input_unreadable"), NO_SUCH_ROW];
+    // The member's preset: `queue.status` as published, and `queue.contract.output` as the queue's next run puts it.
+    d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: [STATUS, CONTRACT_OUTPUT].into_iter().collect() }];
     // The filler of `queue.check.run` reads the lists back through `queue.contract.output` inside the fill.
     d.grant_asked.powers = [CONTRACT_OUTPUT].into_iter().collect();
     d
@@ -102,7 +105,7 @@ impl CompiledBody for QueueReads {
         // Both reads name the repository first (`StatusArgs { repository }`, `ContractOutputArgs { repository, .. }`).
         let (repository, _) = postcard::take_from_bytes::<Id>(&args).map_err(|_| unreadable())?;
         if repository != self.repository || cx.place != self.home {
-            return Err(Refusal::new(REPOSITORY_NOT_HERE, "the repository named is not this place's"));
+            return Err(Refusal::new(NO_SUCH_ROW, "the repository named is not this place's"));
         }
         self.rows_read.fetch_add(1, Ordering::SeqCst);
         let output = if name == &STATUS {

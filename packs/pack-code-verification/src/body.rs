@@ -139,7 +139,7 @@ fn green_of(core: &dyn CoreCalls, place: Place, repository: Id) -> Result<Read<I
         Ok(Nested::Done(s)) => s.green.map(Read::Got).ok_or_else(|| not_checked("green names no tree".to_owned())),
         Ok(Nested::Held(held)) => Ok(Read::Waits(held)),
         Ok(Nested::DoneBefore) => Err(not_checked("the queue's status was read before and is not at hand: ask again".to_owned())),
-        Err(r) => Err(not_checked(format!("the queue's status could not be read: {}", r.word))),
+        Err(r) => Err(not_checked(format!("the queue's status could not be read: {}", refused_read(&r)))),
     }
 }
 
@@ -214,6 +214,12 @@ fn start_task(core: &dyn CoreCalls, args: &TaskCreateArgs, word: Name) -> Result
     Ok(Answer { output: encode(&Started { task }), ..Answer::default() }.ending_in(word))
 }
 
+/// Why a read of the queue was refused, in words: `queue.no_such_row` is a repository that is not this place's
+/// (never "no earlier list", which is an answer of `None`).
+fn refused_read(r: &Refusal) -> String {
+    if r.word == leaned::QUEUE_NO_SUCH_ROW { format!("the repository is not this place's ({})", r.word) } else { r.word.to_string() }
+}
+
 /// Reads a tree's statement list through `merge-queue`'s read verb, nested, under the caller's audience. `Err`: the
 /// read is held; a verb waits on it (an act that ends refused would end the held read: nobody would be asked for
 /// an act nobody waits for).
@@ -223,7 +229,7 @@ fn read_list_or_wait(core: &dyn CoreCalls, place: Option<Place>, repository: Id,
         Ok(Nested::Done(o)) => o,
         Ok(Nested::Held(held)) => return Err(held),
         Ok(Nested::DoneBefore) => return Ok(ListRead::Waits("the statement list was read before and is not at hand".to_owned())),
-        Err(r) => return Ok(ListRead::Unreadable(format!("the statement list of the tree could not be read: {}", r.word))),
+        Err(r) => return Ok(ListRead::Unreadable(format!("the statement list of the tree could not be read: {}", refused_read(&r)))),
     };
     let Some(output) = output else { return Ok(ListRead::Absent) };
     Ok(match direction::read_list(&output.bytes) {
