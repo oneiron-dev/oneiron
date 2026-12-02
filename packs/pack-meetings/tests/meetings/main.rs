@@ -10,6 +10,7 @@ mod outcomes;
 mod hearing;
 mod doors;
 mod readers;
+mod real_calendar;
 
 use calendar_stand_in::{AttendeeSaid, EventPut, EventPutOutput};
 use pack_meetings::calendar_forms::{OriginSaid, TimeKindSaid};
@@ -31,8 +32,18 @@ fn home() -> Place {
     Place::whole_world(Id::of(TEST, &[b"home"]))
 }
 
-/// A rooted vault with the stand-in of `calendar` and the pack, each installed by the core's verb and one tick.
+/// A rooted vault with the REAL pack `calendar` and this pack, each installed by the core's verb and one tick.
 fn vault() -> Vault {
+    let build = Build::default().with_pack(pack_calendar::declaration(), pack_calendar::body()).with_pack(declaration(), pack_meetings::body());
+    let mut vault = Vault::open(build);
+    vault.install(&pack_calendar::declaration());
+    vault.install(&declaration());
+    vault
+}
+
+/// A rooted vault with the test pack in the place of `calendar`: only where the real pack cannot make the case (each
+/// use says why).
+fn stand_in_vault() -> Vault {
     let build = Build::default().with_pack(calendar_stand_in::declaration(), calendar_stand_in::body()).with_pack(declaration(), pack_meetings::body());
     let mut vault = Vault::open(build);
     vault.install(&calendar_stand_in::declaration());

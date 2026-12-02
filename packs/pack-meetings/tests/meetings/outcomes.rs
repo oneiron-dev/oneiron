@@ -27,7 +27,7 @@ fn the_owners_newest_answer_is_his_answer_and_his_unknown_after_his_no_show_clea
 /// event, and works the outcome out from the row: a believed explicit `calendar.status` cancel said before the start.
 #[test]
 fn a_machines_outcome_is_earned_only_by_a_row_that_is_evidence_of_it_about_this_event() {
-    let mut vault = vault();
+    let mut vault = stand_in_vault(); // an imported absence needs a pull through `calendar.wire`: no filler is shared yet
     let event = meeting(&mut vault, "uid-evidence", 2 * HOUR, &["ada@example.com"]);
     let other = meeting(&mut vault, "uid-other", 2 * HOUR, &[]);
     let record = |vault: &mut Vault, evidence, sources| vault.owner_answer(verbs::OUTCOME_RECORD, &OutcomeEvidence { event, evidence, sources }, home());
@@ -82,7 +82,7 @@ fn a_record_by_a_writer_whose_claim_counts_at_no_head_is_refused_before_anything
     let event = meeting(&mut vault, "uid-admin-record", 2 * HOUR, &["ada@example.com"]);
     let admin = vault.let_in("admin", Some(home()));
     vault.give(core_pack_api::decls::grant::Holder::person(admin.person), Some(core_pack_api::decls::grant::roles::ADMIN), &[verbs::OUTCOME_RECORD, calendar_stand_in::READ], core_grant::Reach::At(home()));
-    cancel(&mut vault, calendar_stand_in::CANCEL, event);
+    cancel(&mut vault, pack_calendar::verbs::EVENT_CANCEL, event);
     let status = status_claim(&mut vault, event);
     let answer = vault.call_as(&admin.key, verbs::OUTCOME_RECORD, &OutcomeEvidence { event, evidence: Evidence::CancelReceived, sources: vec![status] }, home());
     assert_eq!(refused(answer).word, words::RECORD_NOT_COUNTED, "an Admin's record would count at no head");
