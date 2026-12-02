@@ -220,6 +220,19 @@ pub struct WithdrawArgs {
 pub struct LabelArgs {
     pub judgment: RowKey,
     pub label: OutcomeLabel,
+    /// A split labelled by hand: each label of the try's lane once, with its share per mille, summing to 1,000.
+    /// Empty: the whole outcome is `label`. When it is not empty it is the outcome's split and `label` is not read.
+    /// (Added at the end of the form after its first publication; the first form, which ends at `label`, still
+    /// calls.)
+    #[serde(default)]
+    pub shares: Vec<(OutcomeLabel, u16)>,
+}
+
+/// The first form of [`LabelArgs`], which ends at `label`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelArgsFirst {
+    pub judgment: RowKey,
+    pub label: OutcomeLabel,
 }
 
 /// `attribution.lesson.propose`: a proposed lesson about an agent, from the judgments that show its lapses.

@@ -192,3 +192,46 @@ fn outcome_seen(view: &dyn View, Seen { key: row, judgment, skills }: Seen) -> O
 pub(super) fn hex(id: &Id) -> String {
     id.to_stored().iter().map(|byte| format!("{byte:02x}")).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::outcome_charging;
+    use crate::forms::{JudgmentRow, OutcomeState};
+    use crate::labels::{Charged, OutcomeLabel};
+    use crate::reliability_estimate::{ReliabilityEstimate, SkillOrigin};
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::rows::store::RowKey;
+
+    /// A share "changed preference" changes no estimate (the brief's section 3): a judged failure whose shares are a
+    /// changed preference and an environment folds into the agent's and the skill's estimates as nothing, and the
+    /// same split with a lapse in place of the preference moves the agent's alone, by that share.
+    #[test]
+    fn a_changed_preference_share_moves_no_estimate_and_a_lapse_share_moves_the_agents_alone() {
+        let id = Id::of(Purpose::new("attribution.tests"), &[b"try"]);
+        let judged = |shares: Vec<(OutcomeLabel, u16)>| JudgmentRow {
+            outcome: RowKey::by_id(crate::kinds::JUDGMENT, id),
+            run: id,
+            task: id,
+            doer: id,
+            ended_by: id,
+            type_id: None,
+            succeeded: false,
+            state: OutcomeState::Judged,
+            shares,
+            judge: "label".into(),
+            labelled_by: None,
+        };
+        let folded = |judgment: &JudgmentRow, whom: Charged| {
+            let mut estimate = ReliabilityEstimate::from_prior(SkillOrigin::Unvetted, Some([1, 1]));
+            estimate.apply_attributed(outcome_charging(judgment, whom));
+            (estimate.alpha, estimate.beta)
+        };
+        let prior = (1.0, 1.0);
+        let preference = judged(vec![(OutcomeLabel::Environment, 400), (OutcomeLabel::PreferenceShift, 600)]);
+        assert_eq!(folded(&preference, Charged::Agent), prior);
+        assert_eq!(folded(&preference, Charged::Skill), prior);
+        let lapse = judged(vec![(OutcomeLabel::ExecutionLapse, 600), (OutcomeLabel::Environment, 400)]);
+        assert_eq!(folded(&lapse, Charged::Agent), (1.0, 1.6));
+        assert_eq!(folded(&lapse, Charged::Skill), prior);
+    }
+}

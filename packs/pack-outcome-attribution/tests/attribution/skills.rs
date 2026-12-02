@@ -5,7 +5,7 @@ use super::skills_fixture::{self, FIND, LoadSeen, SHOW};
 use super::*;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
-use pack_outcome_attribution::forms::{LabelArgs, Judged, RankAnswer, RankCandidate, RankRequest, RetireArgs, UseHow, WitnessArgs, Witnessed};
+use pack_outcome_attribution::forms::{LabelArgsFirst, Judged, RankAnswer, RankCandidate, RankRequest, RetireArgs, UseHow, WitnessArgs, Witnessed};
 use pack_outcome_attribution::keys;
 use pack_outcome_attribution::labels::OutcomeLabel;
 
@@ -61,7 +61,7 @@ fn after_a_judged_defect_of_a_skill_the_rank_through_skills_rank_puts_that_versi
     });
     vault.ticks(2);
     let failed = outcomes(&mut vault).into_iter().find(|outcome| !outcome.succeeded).expect("the failed try is judged");
-    let _: Judged = vault.owner(verbs::LABEL, &LabelArgs { judgment: failed.row, label: OutcomeLabel::SkillDefect }, home());
+    let _: Judged = vault.owner(verbs::LABEL, &LabelArgsFirst { judgment: failed.row, label: OutcomeLabel::SkillDefect }, home());
     // A version no run used scores the prior: the weak one falls under it, the sound one rises over it.
     let unseen = version(b"unseen");
     let by_doer: RankAnswer = decoded(vault.call_as(&doer.key, FIND, &request(&[weak, unseen, sound]), home()), &FIND);
@@ -103,7 +103,7 @@ fn under_the_floor_one_question_goes_to_the_owners_and_nothing_is_archived() {
     });
     vault.ticks(2);
     let failed = outcomes(&mut vault).remove(0);
-    let _: Judged = vault.owner(verbs::LABEL, &LabelArgs { judgment: failed.row, label: OutcomeLabel::SkillDefect }, home());
+    let _: Judged = vault.owner(verbs::LABEL, &LabelArgsFirst { judgment: failed.row, label: OutcomeLabel::SkillDefect }, home());
     let args = RetireArgs { skill: weak, executor: doer.person.into(), work_type: None };
     let asks_before = asks(&mut vault);
     let asked: pack_outcome_attribution::forms::RetireAsked = vault.owner(verbs::RETIRE_PROPOSE, &args, home());
@@ -124,7 +124,7 @@ fn under_the_floor_one_question_goes_to_the_owners_and_nothing_is_archived() {
     });
     vault.ticks(2);
     let second = outcomes(&mut vault).into_iter().find(|outcome| outcome.state == pack_outcome_attribution::forms::OutcomeState::Unclear).expect("the second failure is held unclear");
-    let _: Judged = vault.owner(verbs::LABEL, &LabelArgs { judgment: second.row, label: OutcomeLabel::SkillDefect }, home());
+    let _: Judged = vault.owner(verbs::LABEL, &LabelArgsFirst { judgment: second.row, label: OutcomeLabel::SkillDefect }, home());
     let grown = vault.owner_answer(verbs::RETIRE_PROPOSE, &args, home());
     vault.done_or_confirmed(grown, &verbs::RETIRE_PROPOSE);
     assert_eq!(asks(&mut vault), asks_before + 1, "no second question while the first is open");

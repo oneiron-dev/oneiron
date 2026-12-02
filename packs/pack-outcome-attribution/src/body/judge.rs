@@ -4,7 +4,7 @@
 //! and waits for a person's label, the ladder's last rung).
 
 use super::{AttributionBody, done, judgment_at, judgment_key, outcome_at, per_mille_shares, read_of_neighbour, row_in_form, setting_int, writer};
-use crate::forms::{Heard, JudgeArgs, Judged, JudgmentRow, LabelArgs, OutcomeState, PlacedRef, TaskOutcome, TaskRef, TaskResultRow, TaskSeenHead, UseRow, WithdrawArgs};
+use crate::forms::{Heard, JudgeArgs, Judged, JudgmentRow, LabelArgs, LabelArgsFirst, OutcomeState, PlacedRef, TaskOutcome, TaskRef, TaskResultRow, TaskSeenHead, UseRow, WithdrawArgs};
 use crate::labels::{JudgedLane, OutcomeLabel, RoutingFacts, TryEnded};
 use crate::rule_tier::{RULE_TIER_PIN, rule_answers};
 use crate::split::{floor_from_per_mille, split_from_answers};
@@ -85,17 +85,18 @@ impl AttributionBody {
     /// `attribution.label`: a person settles a judgment the rule tier held unclear (or labels again what a person
     /// labelled); the label is the whole outcome, and the person is its source.
     pub(super) fn label(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let args: LabelArgs = self.args(&verbs::LABEL, cx, input)?;
+        // The first form, which ends at `label`, still calls.
+        let args: LabelArgs = self.args(&verbs::LABEL, cx, input).or_else(|_| {
+            self.args::<LabelArgsFirst>(&verbs::LABEL, cx, input).map(|first| LabelArgs { judgment: first.judgment, label: first.label, shares: Vec::new() })
+        })?;
         let (row, judgment) = judgment_at(view, cx, &args.judgment)?;
         refuse_the_doer_of_judged(cx, view, core, &judgment)?;
         if judgment.succeeded || (judgment.state != OutcomeState::Unclear && judgment.labelled_by.is_none()) {
             return Err(Refusal::new(words::NOT_UNCLEAR, "only a judgment held unclear, or one a person labelled, takes a label"));
         }
-        if !args.label.admitted_in(JudgedLane::Attempt) {
-            return Err(Refusal::new(words::LABEL_OUTSIDE_LANE, format!("the label {} does not judge the end of a try", args.label.word())));
-        }
-        let state = if args.label == OutcomeLabel::Unclear { OutcomeState::Unclear } else { OutcomeState::Judged };
-        let labelled = JudgmentRow { state, shares: vec![(args.label, 1000)], judge: LABEL_PIN.into(), labelled_by: Some(cx.actor.id), ..judgment.clone() };
+        let shares = shares_labelled(&args)?;
+        let state = if shares.iter().all(|(label, _)| *label == OutcomeLabel::Unclear) { OutcomeState::Unclear } else { OutcomeState::Judged };
+        let labelled = JudgmentRow { state, shares, judge: LABEL_PIN.into(), labelled_by: Some(cx.actor.id), ..judgment.clone() };
         let draft = Draft::in_form(args.judgment.clone(), kinds::JUDGMENT, row.place, &labelled).map_err(|_| unencodable())?;
         let batch = core.memory().put_table_row(view, self.kind(&kinds::JUDGMENT), &writer(cx, core), draft, &[source_of(&judgment.task)])?;
         done(&Judged { judgment: args.judgment, state }, batch).map(|answer| answer.ending_in(receipt_of(state)))
@@ -141,6 +142,21 @@ impl AttributionBody {
         let draft = Draft::in_form(judgment_key(outcome), kinds::JUDGMENT, row.place, &body).map_err(|_| unencodable())?;
         core.memory().put_table_row(view, self.kind(&kinds::JUDGMENT), &writer(cx, core), draft, &[source_of(&body.task)])
     }
+}
+
+/// The shares a person's label gives, in label order: the whole outcome to `label`, or the split by hand, each label
+/// of the try's lane once with a share above zero, summing to 1,000 (the brief's section 3, "the six labels").
+fn shares_labelled(args: &LabelArgs) -> Result<Vec<(OutcomeLabel, u16)>, Refusal> {
+    let mut shares = if args.shares.is_empty() { vec![(args.label, 1000)] } else { args.shares.clone() };
+    shares.sort_by_key(|(label, _)| *label);
+    if let Some((label, _)) = shares.iter().find(|(label, _)| !label.admitted_in(JudgedLane::Attempt)) {
+        return Err(Refusal::new(words::LABEL_OUTSIDE_LANE, format!("the label {} does not judge the end of a try", label.word())));
+    }
+    let sum: u32 = shares.iter().map(|(_, share)| u32::from(*share)).sum();
+    if sum != 1000 || shares.iter().any(|(_, share)| *share == 0) || shares.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(Refusal::new(words::SHARES_NOT_ONE, "the shares of a split name each label once, above zero, and sum to 1,000"));
+    }
+    Ok(shares)
 }
 
 /// The row a judgment is read by and goes with: the task's entity (its result's readers are the task's).

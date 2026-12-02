@@ -144,6 +144,19 @@ pub mod words {
     /// The holder of a failed try cannot be read with `tasks.get` by the caller: the doer is not known, so the
     /// judgment of that try is not judged, labelled or withdrawn by hand.
     pub const DOER_UNKNOWN: Name = Name::new("attribution.doer_unknown");
-    pub const ALL: &[Name] =
-        &[INPUT_UNREADABLE, INPUT_TOO_LARGE, NO_SUCH_ROW, ROW_UNREADABLE, NOT_BUILT, NO_SUCH_ENTRY, DOER_JUDGES, NOT_UNCLEAR, LABEL_OUTSIDE_LANE, DOER_UNKNOWN];
+    /// A split labelled by hand that names a label twice, a share of zero, or shares that do not sum to 1,000.
+    pub const SHARES_NOT_ONE: Name = Name::new("attribution.shares_not_one");
+    pub const ALL: &[Name] = &[
+        INPUT_UNREADABLE,
+        INPUT_TOO_LARGE,
+        NO_SUCH_ROW,
+        ROW_UNREADABLE,
+        NOT_BUILT,
+        NO_SUCH_ENTRY,
+        DOER_JUDGES,
+        NOT_UNCLEAR,
+        LABEL_OUTSIDE_LANE,
+        DOER_UNKNOWN,
+        SHARES_NOT_ONE,
+    ];
 }
