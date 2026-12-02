@@ -1,3 +1,5 @@
+// PORTED FROM crates/oneiron/src/lens/activation.rs @ fc850abbb26
+// PORTED FROM crates/oneiron/src/lens/intent.rs @ fc850abbb26
 //! The body: select, clear, the intent, the regeneration, the reads and the filler of `lens.live`.
 //!
 //! PORT of `crates/oneiron/src/lens/activation.rs` and `intent.rs`, REWRITE of `regen.rs` (the old repository).

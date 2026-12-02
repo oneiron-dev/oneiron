@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron-lens-wire/src/lens/generated_ui/genui_regen.rs @ fc850abbb26
 //! The decision over two checked versions of a lens (PORT of the old `genui_regen.rs`, `regenerate_lens` and
 //! `LensBehaviorDiff::between`): the same reads and another layout, reads added or taken away, or could not be
 //! compared. The fingerprints and their parts are what `lens.check` answers; this module computes no id.
