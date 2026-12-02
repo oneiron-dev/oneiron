@@ -162,6 +162,9 @@ pub mod words {
     /// The entry of a kind of work would be held: it reaches a guarded effect, declares itself one-way, or waits
     /// on an inner act that is held. A try is run with no ask and ended in one commit, so this try fails.
     pub const WORK_ENTRY_GUARDED: Name = Name::new("gate.work_entry_guarded");
+    /// A call names among the rows its run binds (`ActInput::binds`) a row the vault holds and the caller's view
+    /// does not give: the act is not held with it, and no yes is asked for a row the caller cannot see.
+    pub const NAMED_ROW_NOT_SEEN: Name = Name::new("gate.named_row_not_seen");
 
     pub fn words() -> Vec<Name> {
         vec![
@@ -186,6 +189,7 @@ pub mod words {
             ARM_REFUSED,
             ENQUEUE_REFUSED,
             WORK_ENTRY_GUARDED,
+            NAMED_ROW_NOT_SEEN,
         ]
     }
 }

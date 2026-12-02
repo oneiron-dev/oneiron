@@ -173,16 +173,26 @@ impl FrozenOrigin {
         }
     }
 
-    /// The held act's origin with the rows its call `input` names (`ActInput::binds`), each as `view` holds it at the
-    /// ask; the origin as it is when the call names none (or its frame is not the core's).
-    pub(crate) fn naming(self, input: &[u8], view: &dyn View) -> FrozenOrigin {
+    /// The held act's origin with the rows its call `input` names (`ActInput::binds`), each as the caller's `view`
+    /// gives it at the ask (`None`: absent from the vault then); the origin as it is when the call names none (or its
+    /// frame is not the core's). A named row the vault holds and the caller's view does not give is refused
+    /// ([`super::words::NAMED_ROW_NOT_SEEN`]), never frozen: the yes is not given to a row the caller cannot see.
+    pub(crate) fn naming(self, input: &[u8], vault: &dyn View, view: &dyn View) -> Result<FrozenOrigin, Refusal> {
         let mut named = postcard::from_bytes::<core_pack_api::ActInput>(input).map(|frame| frame.binds).unwrap_or_default();
         named.sort();
         named.dedup();
-        match named.is_empty() {
-            true => self,
-            false => FrozenOrigin::NamedRows { act: Box::new(self), rows: named.into_iter().map(|row| (row.clone(), view.get(&row).map(|stands| stands.version()))).collect() },
+        let mut rows = Vec::with_capacity(named.len());
+        for row in named {
+            let given = view.get(&row).map(|stands| stands.version());
+            if given.is_none() && vault.get(&row).is_some() {
+                return Err(Refusal::new(super::words::NAMED_ROW_NOT_SEEN, format!("the call names a row of {} among the rows its run binds, and the caller's view does not give it", row.table)));
+            }
+            rows.push((row, given));
         }
+        Ok(match rows.is_empty() {
+            true => self,
+            false => FrozenOrigin::NamedRows { act: Box::new(self), rows },
+        })
     }
 
     /// The rows the held act's call named, by key.
@@ -421,6 +431,10 @@ pub(super) fn hold_act(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &J
         Ok(facts) => facts,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
+    let origin = match FrozenOrigin::freeze(&f.origin).calling(f.from_outer.by_pack.as_ref()).naming(&f.input, &read.snapshot, &judged.view(read)) {
+        Ok(origin) => origin,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
+    };
     let pack = match &f.actor {
         ProvedActor::Pack(name) => Some(judge::pack_holder(name).id),
         _ => None,
@@ -449,7 +463,7 @@ pub(super) fn hold_act(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &J
         place: f.place,
         actor: FrozenActor::freeze(&f.actor),
         for_whom: f.for_whom,
-        origin: FrozenOrigin::freeze(&f.origin).calling(f.from_outer.by_pack.as_ref()).naming(&f.input, &read.snapshot),
+        origin,
         request: f.request,
         effect: facts.act.effect,
         ask: ask.id,
