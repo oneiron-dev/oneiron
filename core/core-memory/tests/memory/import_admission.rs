@@ -39,7 +39,7 @@ fn an_admitted_accounts_ordinary_imported_claim_lands_settled_and_nothing_else_d
     let admits = |key: &RowKey| key == &admitted;
     let all = |_: &RowKey| true;
     let stated = |v: &mut Vault, new: NewClaim| {
-        let (claim, batch) = state_claim_from_shown_admitted(&v.view(), &all, &admits, &fact_kind(), &outside(20), new).expect("stated");
+        let (claim, batch) = state_claim_from_shown_admitted(&v.view(), SideRows(&v.view()), &all, &admits, &fact_kind(), &outside(20), new).expect("stated");
         v.apply(&outside(20), batch);
         approval(v, event, claim)
     };
@@ -51,7 +51,7 @@ fn an_admitted_accounts_ordinary_imported_claim_lands_settled_and_nothing_else_d
     let person = claim(event, "10:00", Source::UserStated, Stake::Ordinary, &admitted, "e");
     let (_, batch) = state_claim(&v.view(), &fact_kind(), &human(30), person).expect("a person's word");
     v.apply(&human(30), batch);
-    let (claim_id, batch) = state_claim_from_shown_admitted(&v.view(), &all, &admits, &fact_kind(), &outside(40), claim(event, "11:00", Source::Imported, Stake::Ordinary, &admitted, "f")).expect("stated");
+    let (claim_id, batch) = state_claim_from_shown_admitted(&v.view(), SideRows(&v.view()), &all, &admits, &fact_kind(), &outside(40), claim(event, "11:00", Source::Imported, Stake::Ordinary, &admitted, "f")).expect("stated");
     v.apply(&outside(40), batch);
     assert_eq!(approval(&v, event, claim_id), ApprovalState::Proposed, "it waits beside the person's word it disagrees with");
 

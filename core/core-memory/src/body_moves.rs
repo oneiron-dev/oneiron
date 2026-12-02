@@ -14,6 +14,7 @@ use crate::index::Upkeep;
 use crate::lineage::{Held, Lineage, hangs_on, lineage_draft, lineage_for, lineage_held, lineage_key};
 use crate::marks::{Mark, erase_marks_all_by_key, erase_marks_at, mark_of};
 use crate::moves::{AdmitsImport, admits_none, claim_batch_for_new_subject, document_edits, document_text, put_entity_in};
+use crate::source_in_batch::claim_sources;
 use crate::life::PresenceState;
 use crate::shapes::{ClaimId, DocumentEdit, MEMORY, TABLE_DOCUMENT, TABLE_MARK, WriteContext, WriterClass, check_origin, claim_key, entity_id, entity_key, key_from_bytes};
 use crate::stored::Body;
@@ -88,7 +89,7 @@ pub fn put_entity_with_claims(
 /// `memory.row_deleted`. It reads nothing else through `side` and answers nothing of the mark but its word.
 #[allow(clippy::too_many_arguments)]
 pub fn put_entity_with_claims_over(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
-    put_entity_with_claims_admitted(view, side, shown, &admits_none, kind, cx, new, claims)
+    entity_with_claims(view, side, None, shown, &admits_none, kind, cx, new, claims)
 }
 
 /// [`put_entity_with_claims_over`] under the import Setting (`core_decls::setting::import_settles_key`): each claim
@@ -96,14 +97,25 @@ pub fn put_entity_with_claims_over(view: &dyn View, side: SideRows<'_>, shown: I
 /// standing admission), and on which nothing critical hangs, is approved at birth. It can NOT settle a claim whose
 /// admitted source the reader is not shown (the move refuses it), a critical claim, or a claim of another label.
 #[allow(clippy::too_many_arguments)]
+///
+/// A claim may name as its source an account the pack keeps as a row of its own plain table, read in `side`
+/// (`crate::source_in_batch::claim_sources` says which rows it takes).
 pub fn put_entity_with_claims_admitted(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
+    entity_with_claims(view, side, Some(side), shown, admits, kind, cx, new, claims)
+}
+
+/// The two entity doors above; `accounts` holds the side rows an account row of the pack is read in (`None` for
+/// the door without the import Setting, which takes no source outside Memory's tables, as before).
+#[allow(clippy::too_many_arguments)]
+fn entity_with_claims(view: &dyn View, side: SideRows<'_>, accounts: Option<SideRows<'_>>, shown: IsShown<'_>, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
     let mut ix = Upkeep::new(view);
     let (id, mut batch) = entity_in(view, side, &mut ix, shown, kind, cx, new)?;
     let mut stated = Vec::new();
     for (claim_kind, mut claim) in claims {
         sources_shown(&claim.written_from, shown)?;
         claim.subject = id;
-        let (claim_id, _, claim_batch) = claim_batch_for_new_subject(view, &mut ix, claim_kind, cx, claim, admits)?;
+        let (reading, plain) = claim_sources(view, accounts, &claim_kind.name, &claim.written_from)?;
+        let (claim_id, _, claim_batch) = claim_batch_for_new_subject(&reading, &mut ix, claim_kind, cx, claim, admits, &plain)?;
         if stated.contains(&claim_id) {
             return Err(Refusal::new(words::ROW_EXISTS, "two claims of one batch have one id: give each its own origin"));
         }
@@ -150,18 +162,26 @@ fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: Is
 /// reader is shown. A subject or a source that is not shown refuses the move; the claim's own
 /// rules (who states, what waits for approval, an origin outside its content) are `state_claim`'s.
 pub fn state_claim_from_shown(view: &dyn View, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
-    state_claim_from_shown_admitted(view, shown, &admits_none, kind, cx, new)
+    claim_from_shown(view, None, shown, &admits_none, kind, cx, new)
 }
 
 /// [`state_claim_from_shown`] under the import Setting: an ordinary claim labelled imported that names among its
 /// (shown) sources a row `admits` holds is approved at birth (`crate::approval_at_birth_admitted`). It can NOT settle
 /// a critical claim, a claim of another label, or one that disagrees with a person's word.
-pub fn state_claim_from_shown_admitted(view: &dyn View, shown: IsShown<'_>, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+///
+/// A source may be an account the pack keeps as a row of its own plain table, read in `side` (the Gate's whole
+/// view; `crate::source_in_batch::claim_sources` says which rows it takes).
+pub fn state_claim_from_shown_admitted(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+    claim_from_shown(view, Some(side), shown, admits, kind, cx, new)
+}
+
+fn claim_from_shown(view: &dyn View, accounts: Option<SideRows<'_>>, shown: IsShown<'_>, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
     sources_shown(&new.written_from, shown)?;
     if !shown(&entity_key(new.subject)) {
         return Err(not_shown());
     }
-    crate::moves::state_claim_admitted(view, kind, cx, new, admits)
+    let (reading, plain) = claim_sources(view, accounts, &kind.name, &new.written_from)?;
+    crate::moves::state_claim_admitted(&reading, kind, cx, new, admits, &plain)
 }
 
 /// The ONE answer for a claim a body's move may not change: none stands at the key, the key is no claim's, or the

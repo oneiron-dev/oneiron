@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The vault as the writer of a row reads its sources: the rows `known` beyond the body's view (a source the batch
 /// puts, as it will stand; a source in a plain table; Memory's side rows of either), then the body's view.
-struct Reading<'a> {
+pub(crate) struct Reading<'a> {
     view: &'a dyn View,
     known: BTreeMap<RowKey, Row>,
 }
@@ -166,6 +166,34 @@ fn is_reading_of(view: &dyn View, source: &RowKey, row: &Row, at: Moment, mark: 
 /// row written then or again in place since (its moment no earlier). The place and the band are judged as they are.
 fn reads_now(view: &dyn View, source: &RowKey, row: &Row, mark: &SourceMark) -> bool {
     matches!(mark, SourceMark::Seen { written, .. } if row.stamp.when >= *written && is_reading_of(view, source, row, *written, mark))
+}
+
+/// The reading of a claim's sources where some are rows of the claiming pack's own plain table: an account the pack
+/// keeps there, as pack-mail keeps `mail.account` (MED 14 of the reading of c-memory-9; need CAL-N1). Such a row is
+/// taken only from `accounts` (the Gate's whole view; `None` takes none, as before) where it stands, is of a kind
+/// under the claim kind's pack (the first segment of both names), sits in a table taken by key, and names no source
+/// of its own (a row written from other rows is refused, so no lineage of it is dropped or handed out). It is read
+/// as every plain row is (`level::UNSTAMPED`), with the mark that stands at it. It can NOT make a row of another
+/// pack, a derived plain row, or a row the caller is not shown (the moves ask `shown` first) a claim's source.
+pub(crate) fn claim_sources<'a>(view: &'a dyn View, accounts: Option<SideRows<'_>>, claim_kind: &Name, written_from: &[RowKey]) -> Result<(Reading<'a>, BTreeSet<RowKey>), Refusal> {
+    let mut reading = Reading { view, known: BTreeMap::new() };
+    let mut plain = BTreeSet::new();
+    for source in written_from.iter().filter(|source| !is_content_table(&source.table)) {
+        let account = |side: SideRows<'_>| {
+            let row = side.0.get(source)?;
+            let ground = side.0.get(&lineage_key(source)).is_none();
+            (crate::shapes::is_taken_by_key(&source.table) && row.kind.first_segment() == claim_kind.first_segment() && ground).then_some(row)
+        };
+        let Some((side, row)) = accounts.and_then(|side| Some((side, account(side)?))) else {
+            return Err(Refusal::new(words::SOURCE_NOT_MEMORY, format!("a source in {} is no row of Memory and no account row of the claiming pack", source.table)));
+        };
+        if let Some(mark) = side.0.get(&mark_key(source)) {
+            reading.known.insert(mark_key(source), mark);
+        }
+        reading.known.insert(source.clone(), row);
+        plain.insert(source.clone());
+    }
+    Ok((reading, plain))
 }
 
 /// For the Gate's commit check, over the batch an act ANSWERED with: every lineage row `batch` puts reads each

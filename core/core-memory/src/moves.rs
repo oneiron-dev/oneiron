@@ -18,7 +18,7 @@ use crate::life::{
 };
 use crate::lineage::{
     DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, Lineage, SealCause, Walk, derived_from, erase_statement_met, lineage_draft,
-    lineage_carried, lineage_for, lineage_key, lineage_of,
+    lineage_carried, lineage_for, lineage_key, lineage_of, lineage_read,
 };
 use crate::marks::{
     EraseCase, Mark, archive_draft, archive_key, erase_case, is_archived, erase_marks_by_key_once, mark_batch, mark_draft, mark_key, mark_of, mark_row, presence,
@@ -420,6 +420,7 @@ fn claim_batch(
     supersedes: Option<ClaimId>,
     subject_must_exist: bool,
     admits: AdmitsImport<'_>,
+    accounts: &BTreeSet<RowKey>,
 ) -> Result<(ClaimId, ClaimBody, Batch), Refusal> {
     check_shape(kind, &TABLE_CLAIM, kind.shape == Shape::Claim)?;
     states_beliefs(cx.writer.class)?;
@@ -431,9 +432,10 @@ fn claim_batch(
     let id = claim_id(new.subject, &new.predicate, &new.origin);
     let key = claim_key(new.subject, id);
     refuse_if_there(view, &key)?;
-    let lineage = lineage_for(view, &new.written_from)?;
+    let lineage = lineage_read(view, &new.written_from, accounts)?;
     let state = birth(&lineage)?;
-    let admitted = supersedes.is_none() && new.written_from.iter().any(|source| admits(source));
+    // Settled only when what the claim is drawn from IS the admitted account: every source it names is admitted.
+    let admitted = supersedes.is_none() && !new.written_from.is_empty() && new.written_from.iter().all(|source| admits(source));
     let mut how = approval_at_birth_admitted(cx.writer.class, new.source, new.stake, admitted);
     if supersedes.is_none()
         && waits_beside_a_persons_word(persons_word(view, new.subject, &new.predicate).as_deref(), &new.value, cx.writer.class)
@@ -464,7 +466,8 @@ fn claim_batch(
     Ok((id, body, batch))
 }
 
-/// A claim whose subject is written in the same batch (a contact and its first address).
+/// A claim whose subject is written in the same batch (a contact and its first address). `accounts`: the sources
+/// that are account rows of the pack's plain table (`crate::source_in_batch::claim_sources`), read from `view`.
 pub(crate) fn claim_batch_for_new_subject(
     view: &dyn View,
     ix: &mut Upkeep<'_>,
@@ -472,12 +475,14 @@ pub(crate) fn claim_batch_for_new_subject(
     cx: &WriteContext,
     new: NewClaim,
     admits: AdmitsImport<'_>,
+    accounts: &BTreeSet<RowKey>,
 ) -> Result<(ClaimId, ClaimBody, Batch), Refusal> {
-    claim_batch(view, ix, kind, cx, new, None, false, admits)
+    claim_batch(view, ix, kind, cx, new, None, false, admits, accounts)
 }
 
 /// True when the import Setting in force at a source row (a connected account) is the Owner's standing admission of
-/// its imported claims (`core_decls::setting::import_settles_key`). The Gate reads the Setting; Memory only asks.
+/// its imported claims (`core_decls::setting::import_settles_key`). The Gate reads the Setting; Memory only asks,
+/// for EVERY source a claim names: a claim drawn from an admitted account beside any other source is held.
 pub type AdmitsImport<'a> = &'a dyn Fn(&RowKey) -> bool;
 
 /// Admits no source: every imported claim is held for approval, as the design has it by default.
@@ -488,16 +493,15 @@ pub(crate) fn admits_none(_: &RowKey) -> bool {
 /// States a claim about an entity. Approved at birth or held for approval by
 /// [`approval_at_birth`]; held as well when it disagrees with a person's word (ARCH-0040).
 pub fn state_claim(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
-    let mut ix = Upkeep::new(view);
-    let (id, _, batch) = claim_batch(view, &mut ix, kind, cx, new, None, true, &admits_none)?;
-    Ok((id, batch.and(ix.finish())))
+    state_claim_admitted(view, kind, cx, new, &admits_none, &BTreeSet::new())
 }
 
-/// [`state_claim`] under the import Setting: an ordinary claim labelled imported that names an admitted source
-/// (`admits`) is approved at birth ([`crate::belief::approval_at_birth_admitted`]).
-pub(crate) fn state_claim_admitted(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim, admits: AdmitsImport<'_>) -> Result<(ClaimId, Batch), Refusal> {
+/// [`state_claim`] under the import Setting: an ordinary claim labelled imported whose every source is admitted
+/// (`admits`) is approved at birth ([`crate::belief::approval_at_birth_admitted`]). `accounts` as for
+/// [`claim_batch_for_new_subject`].
+pub(crate) fn state_claim_admitted(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim, admits: AdmitsImport<'_>, accounts: &BTreeSet<RowKey>) -> Result<(ClaimId, Batch), Refusal> {
     let mut ix = Upkeep::new(view);
-    let (id, _, batch) = claim_batch(view, &mut ix, kind, cx, new, None, true, admits)?;
+    let (id, _, batch) = claim_batch(view, &mut ix, kind, cx, new, None, true, admits, accounts)?;
     Ok((id, batch.and(ix.finish())))
 }
 
@@ -538,7 +542,7 @@ pub fn supersede_claim(view: &dyn View, kind: &KindDecl, cx: &WriteContext, old:
     BELIEF_LIFE.go(old_body.belief, BeliefMove::Replace, BeliefState::Replaced)?;
     may_replace(old_body.writer.class, old_body.source, cx.writer.class)?;
     let mut ix = Upkeep::new(view);
-    let (id, body, mut batch) = claim_batch(view, &mut ix, kind, cx, new, Some(old), true, &admits_none)?;
+    let (id, body, mut batch) = claim_batch(view, &mut ix, kind, cx, new, Some(old), true, &admits_none, &BTreeSet::new())?;
     if body.approval == ApprovalState::Approved {
         batch = batch.and(close_claim(view, &mut ix, old_key, old_row, old_body, BeliefState::Replaced, Some(id), cx.at));
     }
