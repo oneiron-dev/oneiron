@@ -239,9 +239,10 @@ fn erasing_the_row_an_item_is_about_removes_the_item_erasing_a_reader_removes_th
 }
 
 /// A person or an agent named in the input of `views.agent_inbox` is a wish of the caller, not a right. A member
-/// holds no power of it and is answered the Gate's one word whoever he names (the Owner, another member, an
-/// agent); an agent the Owner gave the power reads its own inbox, and for every other id it names an empty page,
-/// as if that reader had no items; the Owner reads an agent's slice with the agent's marks.
+/// reads their own inbox and is refused `views.not_your_mark` whoever else they name (the Owner, another member, an
+/// agent), though the power is in their role; an agent the Owner gave the power reads its own inbox and is refused
+/// the same for every other id; the Owner reads an agent's slice with the agent's marks (landing 31's Owner check:
+/// the open half of the second reading, a human holder who names a human, is closed).
 #[test]
 fn a_caller_who_names_another_reader_in_agent_inbox_reads_no_mark_and_no_items_state_of_them() {
     let mut v = vault();
@@ -273,27 +274,32 @@ fn a_caller_who_names_another_reader_in_agent_inbox_reads_no_mark_and_no_items_s
         let _: Marked = v.owner(verbs::MARK, &args, home());
     }
     let inbox = |agent: Id| AgentInboxArgs { agent, page: None, after: None };
-
-    // A member holds no power of an agent's inbox: the same word whoever he names, and no page.
-    for named in [owner, cleo_id, scout_id] {
-        let read = outcome::<ViewPage>(v.call_as(&ben.key, verbs::AGENT_INBOX, &inbox(named), home()));
-        assert_eq!(read, Err("grant.missing_power".to_string()), "a member reads no agent's inbox and no other reader's marks");
-    }
-
-    // An agent the Owner gave the power: its own inbox, and an empty page for the Owner's id, a member's and
-    // another agent's (each of whom keeps a seen and a done that the page would tell).
-    v.give(Holder::person(rover.person), None, &[verbs::AGENT_INBOX], Reach::At(home()));
-    for named in [owner, cleo_id, scout_id] {
-        let page: ViewPage = outcome(v.call_as(&rover.key, verbs::AGENT_INBOX, &inbox(named), home())).expect("the agent holds the power");
-        assert_eq!(page, ViewPage::default(), "as if the reader named had no items: no mark, no item's state");
-    }
-    let own: ViewPage = outcome(v.call_as(&rover.key, verbs::AGENT_INBOX, &inbox(rover_id), home())).expect("the agent reads its own inbox");
-    let mut own_keys = keys_of(&own);
-    own_keys.sort();
     let mut both = vec![seen.clone(), hidden.clone()];
     both.sort();
-    assert_eq!(own_keys, both, "its own inbox: both items");
+    let sorted = |page: ViewPage| {
+        let mut keys = keys_of(&page);
+        keys.sort();
+        keys
+    };
+
+    // A member holds the power by her role: her own inbox, and the one word whoever else she names.
+    for named in [owner, cleo_id, scout_id] {
+        let read = outcome::<ViewPage>(v.call_as(&ben.key, verbs::AGENT_INBOX, &inbox(named), home()));
+        assert_eq!(read, Err(pack_vault_views::words::NOT_YOUR_MARK.as_str().to_string()), "a member reads no other reader's inbox and no other reader's marks");
+    }
+    let bens = outcome::<ViewPage>(v.call_as(&ben.key, verbs::AGENT_INBOX, &inbox(ben.person.into()), home())).expect("a member reads her own inbox");
+    assert_eq!(sorted(bens), both, "his own inbox: both items, unmarked");
+
+    // An agent the Owner gave the power: its own inbox, and the same word for the Owner's id, a member's and
+    // another agent's (each of whom keeps a seen and a done that a page would tell).
+    v.give(Holder::person(rover.person), None, &[verbs::AGENT_INBOX], Reach::At(home()));
+    for named in [owner, cleo_id, scout_id] {
+        let read = outcome::<ViewPage>(v.call_as(&rover.key, verbs::AGENT_INBOX, &inbox(named), home()));
+        assert_eq!(read, Err(pack_vault_views::words::NOT_YOUR_MARK.as_str().to_string()), "no mark and no item's state of the reader named");
+    }
+    let own: ViewPage = outcome(v.call_as(&rover.key, verbs::AGENT_INBOX, &inbox(rover_id), home())).expect("the agent reads its own inbox");
     assert!(own.groups.iter().all(|g| g.items.iter().all(|i| i.mark.is_none())), "with its own marks: it set none");
+    assert_eq!(sorted(own), both, "its own inbox: both items");
 
     // The Owner reads an agent's slice, with the agent's marks.
     let slice: ViewPage = v.owner(verbs::AGENT_INBOX, &inbox(scout_id), home());

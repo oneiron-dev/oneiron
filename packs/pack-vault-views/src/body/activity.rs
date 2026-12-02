@@ -8,10 +8,10 @@ use crate::order::{Line, PageFill, delivered_to, grouped, hides};
 use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{MemoryCalls, WriterClass};
+use core_pack_api::rows::memory::MemoryCalls;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
-use core_pack_api::{ActContext, Answer};
+use core_pack_api::{ActContext, Answer, CoreCalls};
 use std::collections::BTreeMap;
 
 /// One event of the calling pack as one item. Its key holds what makes it this item (the act's place, the row it is
@@ -147,18 +147,19 @@ pub(super) fn read_activity(cx: &ActContext, view: &dyn View, args: ActivityArgs
 /// `views.agent_inbox`: the caller's rows cut to one agent, in the same order; the read state is the AGENT's marks
 /// (old `agent_inbox_lens.rs`), so the caller's own marks neither hide nor label a line here.
 ///
-/// The id in the input is a wish of the caller, not a right. An agent's inbox is read by that agent (the one the
-/// act is for, as the Gate proved it) and by a HUMAN the Gate judged to hold this power, which no role preset
-/// gives: the Owner, or a person his Grant names for it. Every other caller (an agent, a machine or a pack that
-/// names an id not its own) is answered an empty page, as if that reader had no items.
-// NEED[VIEWS-N6]: the class of the id NAMED (a human or an agent) is not readable by a pack, so a human who holds
-// this power and names a human's id is not answered an empty page yet.
+/// The id in the input is a wish of the caller, not a right. A reader reads their own inbox (the one the act is for,
+/// as the Gate proved it); another reader's is read by the Owner alone, in an act he started himself (not a body's
+/// call inside it). Every other caller is refused with one word whoever they name: it tells no more than an empty
+/// page, and it is not mistaken for one.
+// NEED[VIEWS-N6]: the class of the id NAMED (a human or an agent) is not readable by a pack, so the Owner who names
+// a person's id is answered that person's slice (he opens every row of the vault).
 // CHOICE[agent-inbox]: an agent's inbox is one view here; the events of its identity from `channels` are not read yet.
-pub(super) fn read_agent_inbox(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: AgentInboxArgs) -> Result<Answer, Refusal> {
-    let own = args.agent == cx.for_whom.id;
-    let human = memory.writer().is_some_and(|writer| matches!(writer.class, WriterClass::Human));
-    if !own && !human {
-        return done(&ViewPage::default(), Batch::new());
+pub(super) fn read_agent_inbox(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AgentInboxArgs) -> Result<Answer, Refusal> {
+    if args.agent != cx.for_whom.id {
+        let by_the_owner = cx.actor_is_owner(&core.owners()?) && !core.called_by_a_body();
+        if !by_the_owner {
+            return Err(Refusal::new(words::NOT_YOUR_MARK, "an inbox is read by its own reader, and another reader's by the Owner alone"));
+        }
     }
     answer_page(cx, view, &args.agent, args.after, args.page, false)
 }
