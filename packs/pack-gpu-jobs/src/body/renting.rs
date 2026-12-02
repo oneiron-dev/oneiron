@@ -3,7 +3,7 @@
 //! `gpu.rent.accounts` names for the paying line, and only when it ends a box by itself.
 
 use super::{Call, answer, encode, not_answered, numbered, part, refuse};
-use crate::forms::{AttemptRow, OpenRow, BoxOutcome, BoxQuote, BoxRef, BoxRow, BoxState, OrderRow, OutputRow, RentArgs, RentDown, RentQuoteAsk, RentState, RentTerms, RentUp, WorkloadRow};
+use crate::forms::{AttemptRow, OpenRow, BoxOutcome, BoxQuote, BoxRef, BoxRow, BoxState, OrderRow, OutputRow, RentArgs, RentDown, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold, WorkloadRow};
 use crate::{keys, kinds, ports, purposes, quote, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -104,7 +104,7 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
         Err(other) => return not_answered(other),
     };
     // CHOICE[GQ-3]: a box goes with its job: it is for one attempt, and is let go after it.
-    let row = BoxRow { provider: args.provider, account: args.account, line: *line, order: args.order, n: args.n, state, resource, machine, ends_at: quoted.ends_at, keep_until: None, rate: terms.rate, quote: quoted.amount, hold: None };
+    let row = BoxRow { provider: args.provider, account: args.account, line: *line, order: args.order, n: args.n, state, resource, machine, ends_at: quoted.ends_at, keep_until: None, rate: terms.rate, quote: quoted.amount, hold: None, up_told: None, let_go_owed: false, rented_at: Some(call.cx.at) };
     let batch = Batch::new().put(call.draft(RowKey::by_id(kinds::BOX, box_id), &row)?);
     Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state, ends_at: quoted.ends_at }) })
 }
@@ -134,7 +134,7 @@ pub(super) fn taken_down(call: &Call, box_id: Id, row: &BoxRow) -> Result<BoxSta
         Some(stands) if call.own => down.at(stands.place),
         _ => down,
     };
-    match call.core.call_port(&down, &encode(&RentDown { key: box_id, account: row.account, resource: row.resource.clone() }), None) {
+    match call.core.call_port(&down, &encode(&RentDown { key: box_id, account: row.account, resource: row.resource.clone(), up_told: row.up_told }), None) {
         PortAnswer::Answered(bytes) if matches!(postcard::from_bytes::<RentState>(&bytes), Ok(RentState::Gone { .. } | RentState::NotThere)) => Ok(BoxState::Gone),
         // The request was made and its outcome is not known: the look-up of a later pass settles the box.
         PortAnswer::Answered(_) | PortAnswer::DoneNotAtHand(_) => Ok(BoxState::LettingGo),
@@ -161,4 +161,24 @@ pub(super) fn let_go(call: &Call) -> Result<Answer, Refusal> {
     // The box's row is expected as this call read it: the placing loop writes the same row at its look-up.
     let batch = call.put_as_read(Batch::new(), call.draft(key, &BoxRow { state, ..row.clone() })?);
     Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state, ends_at: row.ends_at }) })
+}
+
+/// `gpu.box.up_told`, the entry that fills `gpu.rent.up_told`: the box's provider hands on, from the outcome entry
+/// of its create, what the core told it. The word is written on the box's row, expected as read, and nothing else
+/// is done here: the placing loop's next pass sends an owed let-go or ends a box that was never made. Only the
+/// provider of the box is heard, in an act of its own, and only for a box that waits for the word: a second word
+/// changes nothing.
+pub(super) fn up_told(call: &Call) -> Result<Answer, Refusal> {
+    let UpTold { key: box_id, sent, .. } = call.args()?;
+    let key = RowKey::by_id(kinds::BOX, box_id);
+    let none = || refuse(words::NO_SUCH_BOX, "no box of this key waits here for the word on its create");
+    let row: BoxRow = call.row(&key).ok_or_else(none)?;
+    if !call.cx.is_own_act_of(&row.provider) {
+        return Err(none());
+    }
+    if row.up_told.is_some() {
+        return Ok(Answer::default());
+    }
+    let batch = call.put_as_read(Batch::new(), call.draft_beside(&key, key.clone(), &BoxRow { up_told: Some(sent), ..row })?);
+    Ok(Answer { batch, ..Answer::default() })
 }

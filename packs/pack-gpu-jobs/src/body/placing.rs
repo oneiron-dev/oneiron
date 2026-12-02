@@ -223,7 +223,7 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
             *batch = call.put_as_read(std::mem::take(batch), call.draft_beside(&row_key, row_key.clone(), &BoxRow { state, ..row.clone() })?);
             continue;
         }
-        let Ok(told) = call.ask_port::<_, RentState>(ports::RENT, ports::RENT_LOOK_UP, &row.provider, &RentLookUp { key: box_id, account: row.account }) else { continue };
+        let Ok(told) = call.ask_port::<_, RentState>(ports::RENT, ports::RENT_LOOK_UP, &row.provider, &RentLookUp { key: box_id, account: row.account, up_told: row.up_told }) else { continue };
         let after = match told {
             RentState::Up { resource, machine, .. } if row.state == BoxState::Asked => BoxRow { state: BoxState::Up, resource: Some(resource), machine, ..row.clone() },
             RentState::Gone { .. } => BoxRow { state: BoxState::Gone, ..row.clone() },

@@ -53,6 +53,8 @@ pub fn declaration() -> Declaration {
         JobDecl::new(jobs::LOOP_SERVE, When::Setting(keys::LOOP_SERVE_EVERY)).may_be_taken_again().under_power(jobs::LOOP_SERVE),
     ];
     d.ports_offered = vec![scope_port(), rent_port(), decide_port()];
+    // One operation of its own port `gpu.rent` is filled here: `gpu.rent.up_told`.
+    d.ports_filled = vec![ports::RENT];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
         // A body cannot end a receipt in a word of its own: none is declared.
@@ -61,7 +63,7 @@ pub fn declaration() -> Declaration {
         role_presets: role_presets(),
     };
     // The work no person starts: the two loops.
-    d.grant_asked = GrantAsked { powers: [jobs::LOOP_PLACE, jobs::LOOP_SERVE].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [jobs::LOOP_PLACE, jobs::LOOP_SERVE, verbs::BOX_UP_TOLD].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -99,6 +101,8 @@ fn rent_port() -> PortDecl {
         .with(op(ports::RENT_UP, form::RENT_UP, form::RENT_STATE))
         .with(op(ports::RENT_DOWN, form::RENT_DOWN, form::RENT_STATE))
         .with(op(ports::RENT_LOOK_UP, form::RENT_LOOK_UP, form::RENT_STATE))
+        // Filled by this pack itself: a provider hands on the core's word on its create.
+        .with(op(ports::RENT_UP_TOLD, form::UP_TOLD, form::NOTHING))
 }
 
 /// A model that may choose among the lawful options of a slot.
@@ -153,6 +157,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         rent_port(VerbDecl::read(verbs::BOX_QUOTE, form::RENT_ARGS, form::BOX_QUOTE), &[ports::RENT_QUOTE]),
         rent,
         let_go,
+        // The word on a create settles nothing at a provider and writes the box's row alone: it asks nobody.
+        write(verbs::BOX_UP_TOLD, form::UP_TOLD, form::NOTHING, Undo::Unstated, &rows).filling(ports::RENT, ports::RENT_UP_TOLD),
         // One write clears a machine's drain and records the moment: a refused call clears neither half.
         write(verbs::MACHINE_CLEAR_DRAIN, form::MACHINE_REF, form::MACHINE_REF, Undo::OneWay, &rows),
         place_loop,

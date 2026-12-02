@@ -96,6 +96,8 @@ pub mod verbs {
     pub const BOX_QUOTE: Name = Name::new("gpu.box.quote");
     pub const BOX_RENT: Name = Name::new("gpu.box.rent");
     pub const BOX_LET_GO: Name = Name::new("gpu.box.let_go");
+    /// The entry that fills `gpu.rent.up_told`: only the core calls it, for a provider's own act.
+    pub const BOX_UP_TOLD: Name = Name::new("gpu.box.up_told");
     pub const MACHINE_CLEAR_DRAIN: Name = Name::new("gpu.machine.clear_drain");
 }
 
@@ -191,6 +193,9 @@ pub mod ports {
     pub const RENT_DOWN: Name = Name::new("gpu.rent.down");
     /// What became of a key at the provider: request `forms::RentLookUp`, answer `forms::RentState`. A read.
     pub const RENT_LOOK_UP: Name = Name::new("gpu.rent.look_up");
+    /// The core's word on a create, handed on by the provider's pack from its outcome entry: request
+    /// `forms::UpTold`, no answer bytes. THIS pack fills it (entry `gpu.box.up_told`); a provider calls it.
+    pub const RENT_UP_TOLD: Name = Name::new("gpu.rent.up_told");
 
     /// A model that may choose among the lawful options of a slot. Filled by the pack `gpu.decide.filled_by` names.
     pub const DECIDE: Name = Name::new("gpu.decide");

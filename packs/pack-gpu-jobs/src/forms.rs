@@ -46,6 +46,7 @@ pub mod names {
     pub const RENT_UP: Name = Name::new("gpu.form.rent_up");
     pub const RENT_DOWN: Name = Name::new("gpu.form.rent_down");
     pub const RENT_LOOK_UP: Name = Name::new("gpu.form.rent_look_up");
+    pub const UP_TOLD: Name = Name::new("gpu.form.up_told");
     pub const RENT_STATE: Name = Name::new("gpu.form.rent_state");
     pub const SLOT_ASK: Name = Name::new("gpu.form.slot_ask");
     pub const SLOT_ANSWER: Name = Name::new("gpu.form.slot_answer");
@@ -428,6 +429,9 @@ pub enum BoxState {
     Gone,
     /// The provider refused or took it away.
     Lost,
+    /// The word on the box's create (`gpu.rent.up_told`) did not come within the offer's stale time: nothing is
+    /// known of the box, nothing is asked of its provider, and silence settles nothing.
+    UpNotTold,
 }
 
 /// A `gpu.box` row.
@@ -448,6 +452,17 @@ pub struct BoxRow {
     pub rate: u64,
     pub quote: u64,
     pub hold: Option<Id>,
+    /// The core's word on the box's create, as its provider's pack handed it on (`gpu.rent.up_told`): `None` until
+    /// it came, `Some(true)` the create was sent, `Some(false)` it was not and no box was made. Until it came no
+    /// let-go is sent and no look-up settles the box as gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_told: Option<bool>,
+    /// A let-go was asked before the create's word came: it is owed, and is sent in the pass after the word.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub let_go_owed: bool,
+    /// The moment of the rent: the wait for the create's word counts from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rented_at: Option<Moment>,
 }
 
 // ---- Inputs and outputs of the verbs ----
@@ -734,6 +749,11 @@ pub struct RentDown {
     pub key: Id,
     pub account: Id,
     pub resource: Option<String>,
+    /// The core's word on the box's create, from the box's row: `Some(true)` it was sent, `Some(false)` it was not.
+    /// Only on this word may a provider answer `Gone` or `NotThere` for a key it finds nothing under. At the end of
+    /// the form and left out of the bytes when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "absent_at_the_end")]
+    pub up_told: Option<bool>,
 }
 
 /// The request of `gpu.rent.look_up`.
@@ -741,6 +761,21 @@ pub struct RentDown {
 pub struct RentLookUp {
     pub key: Id,
     pub account: Id,
+    /// As `RentDown::up_told`. At the end of the form and left out of the bytes when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "absent_at_the_end")]
+    pub up_told: Option<bool>,
+}
+
+/// The request of `gpu.rent.up_told`, which this pack fills itself: the provider's pack hands on, from the outcome
+/// entry of its create, what the core told it. No answer bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpTold {
+    /// The key of the rent, as in `RentUp`.
+    pub key: Id,
+    /// The create was sent to the provider.
+    pub sent: bool,
+    /// The core's word when the create failed or is not confirmed; empty when it was sent.
+    pub word: String,
 }
 
 /// What a provider answers about one key (`up`, `down`, `look_up`).
