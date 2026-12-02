@@ -4,7 +4,7 @@
 //! package with two origin rows.
 
 use super::hub_rows::hub_shown;
-use super::{HubsBody, bound, done, draft, encode, exactly, invalid, no_such_package, origin_key, own_row, own_rows, package_key, ref_key, signal_key, stored, under_hash};
+use super::{HubsBody, bound, done, draft, encode, exactly, invalid, no_such_package, origin_key, own_row, own_rows, package_key, ref_key, signal_key, stored, transport_not_built, under_hash};
 use crate::declaration::defaults;
 use crate::forms::{FetchRequest, FetchedPackage, HubKind, HubPin, OriginRow, PackageArgs, PackageDone, PackageFile, PackageRow, RefArgs, RefRow};
 use crate::package_tree::tree_hash;
@@ -12,8 +12,9 @@ use crate::ref_policy::check_content_hash_hex;
 use crate::skill_archive::{PackageBounds, encoded_file_bytes};
 use crate::{keys, kinds, ports, receipt_words, words};
 use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, ByteRange, Row, RowKey, View};
-use core_pack_api::{ActContext, Answer, CoreCalls, PortAnswer, PortCall};
+use core_pack_api::{ActContext, Answer, CoreCalls, HeldAct, PortAnswer, PortCall};
 
 /// The bounds of a package in force for this act.
 pub(super) fn bounds(cx: &ActContext) -> PackageBounds {
@@ -65,7 +66,7 @@ fn check_pin(pin: &HubPin, content_hash: &str, revision: &str) -> Result<(), Ref
 pub(super) fn package_shown(view: &dyn View, cx: &ActContext, content_hash: &str) -> Result<(RowKey, Row, PackageRow), Refusal> {
     check_content_hash_hex(content_hash).map_err(invalid)?;
     let key = package_key(content_hash);
-    let row = own_row(view, &cx.place, &key).ok_or_else(|| no_such_package(content_hash))?;
+    let row = own_row(view, cx, &key).ok_or_else(|| no_such_package(content_hash))?;
     let package = stored(&row)?;
     Ok((key, row, package))
 }
@@ -76,57 +77,72 @@ pub(super) fn files_of(view: &dyn View, core: &dyn CoreCalls, key: &RowKey, pack
     exactly(&bytes).ok_or_else(|| package_invalid("the package's kept bytes do not read as its files"))
 }
 
+/// What a fetch of one followed ref comes to, before its verb answers.
+pub(super) enum Fetching {
+    /// The transport's entry waits for an ask: the act waits on it.
+    Waiting(HeldAct),
+    /// What was kept: the answer, the batch, and the ref's row as it stands after the batch, with its place.
+    Kept { kept: PackageDone, batch: Batch, followed: RefRow, place: Place },
+}
+
 impl HubsBody {
     /// `hubs.fetch`: one followed ref, through the hub's transport. It keeps one package by its hash (none when
     /// the hash is held already), one origin row for this hub and ref, and what the ref's row saw.
     pub(super) fn fetch(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RefArgs) -> Result<Answer, Refusal> {
+        match self.fetch_ref(cx, view, core, &args)? {
+            Fetching::Waiting(held) => Ok(Answer::waiting_on(held)),
+            Fetching::Kept { kept, batch, .. } => Ok(done(&kept, batch)?.ending_in(receipt_words::FETCHED)),
+        }
+    }
+
+    /// The fetch itself, for `hubs.fetch` and for a look for updates.
+    pub(super) fn fetch_ref(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &RefArgs) -> Result<Fetching, Refusal> {
         let (_, hub) = hub_shown(view, cx, &args.hub)?;
         let ref_key = ref_key(&args.hub, &args.ref_string);
-        let ref_row = own_row(view, &cx.place, &ref_key).ok_or_else(|| Refusal::new(words::NO_SUCH_REF, format!("the hub {} follows no ref of that name: hubs.ref.set first", hub.hub.short())))?;
+        let ref_row = own_row(view, cx, &ref_key).ok_or_else(|| Refusal::new(words::NO_SUCH_REF, format!("the hub {} follows no ref of that name: hubs.ref.set first", hub.hub.short())))?;
         let followed: RefRow = stored(&ref_row)?;
         let bounds = bounds(cx);
-        let request = FetchRequest { hub: hub.clone(), ref_string: followed.ref_string.clone(), pin: followed.pin.clone() };
-        let Some(filler) = hub.filler.clone() else {
-            // This pack's own transports. The index over HTTP sends its requests to the host of the hub's row, and
-            // no row of a pack's declared requests can name a host an Owner adds later (the core's need G19); git
-            // and a local folder wait for a read with no process and a bounded reader of a folder (the brief's NEW).
-            let need = match hub.kind {
-                HubKind::HttpIndex => "a request whose host comes from the hub's row (G19)",
-                HubKind::Git | HubKind::LocalDir => "a git read with no process, or a bounded reader of a local folder",
-            };
-            return Err(Refusal::new(words::TRANSPORT_NOT_BUILT, format!("this hub's own transport waits for the core: {need}; a hub whose row names a pack that fills {} is fetched today", ports::TRANSPORT)));
-        };
-        let fetched: FetchedPackage = match core.call_port(&PortCall::new(ports::TRANSPORT, ports::TRANSPORT_FETCH).filled_by(filler), &encode(&request), None) {
-            PortAnswer::Answered(bytes) if bytes.len() > bounds.expanded_max_bytes => return Err(package_invalid(format!("the transport's answer is larger than {} allows ({} bytes)", keys::PACKAGE_EXPANDED_MAX_BYTES, bounds.expanded_max_bytes))),
-            PortAnswer::Answered(bytes) => exactly(&bytes).ok_or_else(|| Refusal::new(words::HUB_ANSWER_UNREADABLE, "the transport's answer does not read as a fetched package"))?,
-            PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
-            PortAnswer::Refused(refusal) => return Err(refusal),
-            PortAnswer::DoneNotAtHand(_) | PortAnswer::Journalled(_) => return Err(Refusal::new(words::HUB_ANSWER_UNREADABLE, "the transport's answer is not at hand: fetch again")),
+        let fetched: FetchedPackage = match (hub.filler.clone(), hub.kind) {
+            // A pack that brings a protocol of its own, named by the hub's row.
+            (Some(filler), _) => {
+                let request = FetchRequest { hub: hub.clone(), ref_string: followed.ref_string.clone(), pin: followed.pin.clone() };
+                match core.call_port(&PortCall::new(ports::TRANSPORT, ports::TRANSPORT_FETCH).filled_by(filler), &encode(&request), None) {
+                    PortAnswer::Answered(bytes) if bytes.len() > bounds.expanded_max_bytes => return Err(package_invalid(format!("the transport's answer is larger than {} allows ({} bytes)", keys::PACKAGE_EXPANDED_MAX_BYTES, bounds.expanded_max_bytes))),
+                    PortAnswer::Answered(bytes) => exactly(&bytes).ok_or_else(|| Refusal::new(words::HUB_ANSWER_UNREADABLE, "the transport's answer does not read as a fetched package"))?,
+                    PortAnswer::Held(held) => return Ok(Fetching::Waiting(held)),
+                    PortAnswer::Refused(refusal) => return Err(refusal),
+                    PortAnswer::DoneNotAtHand(_) | PortAnswer::Journalled(_) => return Err(Refusal::new(words::HUB_ANSWER_UNREADABLE, "the transport's answer is not at hand: fetch again")),
+                }
+            }
+            (None, HubKind::HttpIndex) => super::http_index::fetch(cx, core, &hub, &followed, &bounds)?,
+            (None, HubKind::Git | HubKind::LocalDir) => return Err(transport_not_built()),
         };
         crate::ref_policy::check_hub_text(&fetched.revision, "latest seen revision must be non-empty").map_err(|why| Refusal::new(words::HUB_ANSWER_UNREADABLE, why))?;
         let (files, content_hash) = checked_package(fetched.files, &bounds)?;
         check_pin(&followed.pin, &content_hash, &fetched.revision)?;
 
+        // What a fetch keeps lands at the place of the ref's row: where the hub lives, whoever asked.
         let mut batch = Batch::new();
         let package_key = package_key(&content_hash);
-        let package_changed = own_row(view, &cx.place, &package_key).is_none();
+        let package_changed = own_row(view, cx, &package_key).is_none();
         if package_changed {
             let bytes = encode(&files);
             let blob = core.stage_blob(&bytes)?;
             let row = PackageRow { kind: followed.kind.clone(), taker: followed.taker.clone(), blob, bytes_len: bytes.len() as u64, files: u32::try_from(files.len()).unwrap_or(u32::MAX), hub: hub.hub, ref_string: followed.ref_string.clone() };
-            batch = batch.put(draft(package_key.clone(), kinds::PACKAGE, cx.place, &row)?).use_blob(package_key, blob);
+            batch = batch.put(draft(package_key.clone(), kinds::PACKAGE, ref_row.place, &row)?).use_blob(package_key, blob);
         }
         let origin_key = origin_key(&content_hash, &hub.hub, &followed.ref_string);
-        let origin_written = own_row(view, &cx.place, &origin_key).is_none();
+        let origin_written = own_row(view, cx, &origin_key).is_none();
         if origin_written {
             let origin = OriginRow { content_hash: content_hash.clone(), hub: hub.hub, ref_string: followed.ref_string.clone(), pin: followed.pin.clone(), revision: fetched.revision };
-            batch = batch.put(draft(origin_key, kinds::ORIGIN, cx.place, &origin)?);
+            batch = batch.put(draft(origin_key, kinds::ORIGIN, ref_row.place, &origin)?);
         }
+        let mut followed = followed;
         if followed.latest_seen.as_deref() != Some(content_hash.as_str()) {
-            let seen = followed.followed().after_seen(&content_hash).map_err(invalid)?;
-            batch = batch.put(draft(ref_key, kinds::REF, ref_row.place, &RefRow { latest_seen: seen.latest_seen, ..followed })?);
+            followed.latest_seen = followed.followed().after_seen(&content_hash).map_err(invalid)?.latest_seen;
+            batch = batch.put(draft(ref_key, kinds::REF, ref_row.place, &followed)?);
         }
-        Ok(done(&PackageDone { content_hash, package_changed, origin_written }, batch)?.ending_in(receipt_words::FETCHED))
+        Ok(Fetching::Kept { kept: PackageDone { content_hash, package_changed, origin_written }, batch, followed, place: ref_row.place })
     }
 
     /// `hubs.drop`: the package's row goes, and its bytes with it. An origin row stays only where its ref says
@@ -135,9 +151,9 @@ impl HubsBody {
         let (key, _, _) = package_shown(view, cx, &args.content_hash)?;
         let mut batch = Batch::new().delete(key);
         let mut origin_stays = false;
-        for (origin_key, row) in own_rows(view, &cx.place, &kinds::ORIGIN, &under_hash(&args.content_hash)) {
+        for (origin_key, row) in own_rows(view, cx, &kinds::ORIGIN, &under_hash(&args.content_hash)) {
             let origin: OriginRow = stored(&row)?;
-            let taken = own_row(view, &cx.place, &ref_key(&origin.hub, &origin.ref_string)).and_then(|row| stored::<RefRow>(&row).ok()).is_some_and(|followed| followed.latest_taken.as_deref() == Some(args.content_hash.as_str()));
+            let taken = own_row(view, cx, &ref_key(&origin.hub, &origin.ref_string)).and_then(|row| stored::<RefRow>(&row).ok()).is_some_and(|followed| followed.latest_taken.as_deref() == Some(args.content_hash.as_str()));
             if taken {
                 origin_stays = true;
             } else {
@@ -145,7 +161,7 @@ impl HubsBody {
             }
         }
         if !origin_stays {
-            for (signal_key, _) in own_rows(view, &cx.place, &kinds::SIGNAL, &under_hash(&args.content_hash)) {
+            for (signal_key, _) in own_rows(view, cx, &kinds::SIGNAL, &under_hash(&args.content_hash)) {
                 batch = batch.delete(signal_key);
             }
         }
@@ -155,7 +171,7 @@ impl HubsBody {
     /// `hubs.origin`: where a hash came from, one row per hub and ref.
     pub(super) fn origins(&self, cx: &ActContext, view: &dyn View, args: PackageArgs) -> Result<Answer, Refusal> {
         check_content_hash_hex(&args.content_hash).map_err(invalid)?;
-        let origins: Vec<OriginRow> = own_rows(view, &cx.place, &kinds::ORIGIN, &under_hash(&args.content_hash)).iter().filter_map(|(_, row)| stored(row).ok()).collect();
+        let origins: Vec<OriginRow> = own_rows(view, cx, &kinds::ORIGIN, &under_hash(&args.content_hash)).iter().filter_map(|(_, row)| stored(row).ok()).collect();
         Ok(Answer { output: encode(&origins), ..Answer::default() })
     }
 }

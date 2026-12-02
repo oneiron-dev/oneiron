@@ -77,6 +77,12 @@ pub mod verbs {
     pub const LIST: Name = Name::new("hubs.list");
     pub const ORIGIN: Name = Name::new("hubs.origin");
     pub const SIGNALS: Name = Name::new("hubs.signals");
+    pub const DISCOVER: Name = Name::new("hubs.discover");
+    pub const UPDATES: Name = Name::new("hubs.updates");
+    pub const UPDATE_CHECK: Name = Name::new("hubs.update.check");
+    pub const UPDATE_SETTLE: Name = Name::new("hubs.update.settle");
+    /// The job that looks for updates of every followed ref, and its verb.
+    pub const JOB_UPDATE: Name = Name::new("hubs.update");
     /// The entry that fills `hubs.scanner` / `hubs.scanner.scan` with the static pass: a read only the core calls.
     pub const STATIC_SCAN: Name = Name::new("hubs.static_scan");
 }
@@ -84,6 +90,8 @@ pub mod verbs {
 /// Its Setting keys: every bound the old code held as a constant, with that number as the default.
 pub mod keys {
     use core_pack_api::base::register::Name;
+    /// When updates are looked for without being asked: the cadence of the job `hubs.update`.
+    pub const UPDATE_EVERY: Name = Name::new("hubs.update.every");
     pub const PACKAGE_MAX_BYTES: Name = Name::new("hubs.package.max_bytes");
     pub const PACKAGE_FILE_MAX_BYTES: Name = Name::new("hubs.package.file_max_bytes");
     pub const PACKAGE_EXPANDED_MAX_BYTES: Name = Name::new("hubs.package.expanded_max_bytes");
@@ -123,7 +131,8 @@ pub mod receipt_words {
     use core_pack_api::base::register::Name;
     pub const FETCHED: Name = Name::new("hubs.fetched");
     pub const TAKEN: Name = Name::new("hubs.taken");
-    pub const ALL: &[Name] = &[FETCHED, TAKEN];
+    pub const UPDATE_PROPOSED: Name = Name::new("hubs.update_proposed");
+    pub const ALL: &[Name] = &[FETCHED, TAKEN, UPDATE_PROPOSED];
 }
 
 /// The words a refusal of this pack can end in.
@@ -150,7 +159,9 @@ pub mod words {
     pub const TRANSPORT_NOT_BUILT: Name = Name::new("hubs.transport_not_built");
     /// The advisory service's answer could not be read.
     pub const ADVISORY_UNREADABLE: Name = Name::new("hubs.advisory_unreadable");
-    pub const ALL: &[Name] = &[UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_HUB, NO_SUCH_REF, NO_SUCH_PACKAGE, ROW_INVALID, PIN_MISMATCH, HUB_ANSWER_UNREADABLE, PACKAGE_INVALID, TRANSPORT_NOT_BUILT, ADVISORY_UNREADABLE];
+    /// No update of that ref is proposed, or it was taken already.
+    pub const NO_SUCH_UPDATE: Name = Name::new("hubs.no_such_update");
+    pub const ALL: &[Name] = &[UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_HUB, NO_SUCH_REF, NO_SUCH_PACKAGE, ROW_INVALID, PIN_MISMATCH, HUB_ANSWER_UNREADABLE, PACKAGE_INVALID, TRANSPORT_NOT_BUILT, ADVISORY_UNREADABLE, NO_SUCH_UPDATE];
 }
 
 /// The host of the advisory service: the one outside host the pack names itself.

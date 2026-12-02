@@ -1,17 +1,17 @@
 //! The hub and its followed refs: `hubs.put`, `hubs.remove`, `hubs.ref.set`, `hubs.list`. Old rules: the text
 //! checks of a hub's fields and of a ref (`ref_policy`), the URL rule of a hub over HTTP (`hub_index`).
 
-use super::{HubsBody, done, draft, encode, hub_key, invalid, no_such_hub, own_row, own_rows, ref_key, refs_prefix, stored, updates_prefix, writer};
-use crate::forms::{HubArgs, HubDone, HubKind, HubListed, HubPut, HubSeen, HubTrust, RefRow, RefSet};
+use super::{HubsBody, bound, in_reach, done, draft, encode, exactly, hub_key, http_index, invalid, no_such_hub, own_row, own_rows, ref_key, refs_prefix, stored, transport_not_built, updates_prefix, writer};
+use crate::forms::{Discover, HubArgs, HubDone, HubKind, HubListed, HubPut, HubSeen, HubTrust, ListRequest, Listing, RefRow, RefSet};
 use crate::hub_index::checked_hub_url;
-use crate::kinds;
+use crate::{keys, kinds, ports, words};
 use crate::ref_policy::check_hub_text;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{EntityBody, EntityId, MemoryCalls, NewEntity, Source, TABLE_ENTITY, WriterClass, read_entity};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Row, View};
-use core_pack_api::{ActContext, Answer};
+use core_pack_api::{ActContext, Answer, CoreCalls, PortCall};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -45,14 +45,14 @@ fn seen(hub: Id, entity: EntityBody) -> Option<HubSeen> {
 
 /// The hub as the call may see it: its row and what it says. A hub out of reach is one that is not there.
 pub(super) fn hub_shown(view: &dyn View, cx: &ActContext, hub: &Id) -> Result<(Row, HubSeen), Refusal> {
-    let (row, entity) = read_entity(view, &EntityId(*hub)).filter(|(row, _)| row.kind == kinds::HUB && row.place.is_inside(&cx.place)).ok_or_else(|| no_such_hub(hub))?;
+    let (row, entity) = read_entity(view, &EntityId(*hub)).filter(|(row, _)| row.kind == kinds::HUB && in_reach(cx, &row.place)).ok_or_else(|| no_such_hub(hub))?;
     let seen = seen(*hub, entity).ok_or_else(|| invalid("the hub's row does not read as a hub".to_string()))?;
     Ok((row, seen))
 }
 
 /// The followed refs of a hub that the call may see, in key order.
 pub(super) fn refs_of(view: &dyn View, cx: &ActContext, hub: &Id) -> Vec<RefRow> {
-    own_rows(view, &cx.place, &kinds::REF, &refs_prefix(hub)).iter().filter_map(|(_, row)| stored(row).ok()).collect()
+    own_rows(view, cx, &kinds::REF, &refs_prefix(hub)).iter().filter_map(|(_, row)| stored(row).ok()).collect()
 }
 
 impl HubsBody {
@@ -81,7 +81,7 @@ impl HubsBody {
         hub_shown(view, cx, &args.hub)?;
         let mut batch = memory.archive(view, &writer(cx, memory), &hub_key(&args.hub))?;
         for (table, prefix) in [(kinds::REF, refs_prefix(&args.hub)), (kinds::UPDATE, updates_prefix(&args.hub))] {
-            for (key, _) in own_rows(view, &cx.place, &table, &prefix) {
+            for (key, _) in own_rows(view, cx, &table, &prefix) {
                 batch = batch.delete(key);
             }
         }
@@ -93,7 +93,7 @@ impl HubsBody {
     pub(super) fn ref_set(&self, cx: &ActContext, view: &dyn View, args: RefSet) -> Result<Answer, Refusal> {
         let (hub_row, _) = hub_shown(view, cx, &args.hub)?;
         let key = ref_key(&args.hub, &args.ref_string);
-        let earlier: Option<RefRow> = own_row(view, &cx.place, &key).map(|row| stored(&row)).transpose()?;
+        let earlier: Option<RefRow> = own_row(view, cx, &key).map(|row| stored(&row)).transpose()?;
         let (latest_seen, latest_taken) = earlier.as_ref().map(|e| (e.latest_seen.clone(), e.latest_taken.clone())).unwrap_or_default();
         let row = RefRow { ref_string: args.ref_string, pin: args.pin, policy: args.policy, take_updates: args.take_updates, kind: args.kind, taker: args.taker, latest_seen, latest_taken };
         row.followed().check().map_err(invalid)?;
@@ -107,10 +107,27 @@ impl HubsBody {
         let hubs: Vec<HubListed> = view
             .scan(&TABLE_ENTITY, &[])
             .into_iter()
-            .filter(|(_, row)| row.kind == kinds::HUB && row.place.is_inside(&cx.place))
+            .filter(|(_, row)| row.kind == kinds::HUB && in_reach(cx, &row.place))
             .filter_map(|(key, row)| seen(Id::from_stored(&key)?, row.read::<EntityBody>()?))
             .map(|hub| HubListed { refs: refs_of(view, cx, &hub.hub), hub })
             .collect();
         Ok(Answer { output: encode(&hubs), ..Answer::default() })
+    }
+
+    /// `hubs.discover`: what a hub lists, answered and not kept. The words of a search go to the pack the hub's
+    /// row names; this pack's own index over HTTP is static, and the words only sift what it lists.
+    pub(super) fn discover(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: Discover) -> Result<Answer, Refusal> {
+        let (_, hub) = hub_shown(view, cx, &args.hub)?;
+        args.query.iter().try_for_each(|query| check_hub_text(query, "search words must be non-empty")).map_err(invalid)?;
+        let listing: Listing = match (hub.filler.clone(), hub.kind) {
+            (Some(filler), _) => {
+                let answer = core.call_port(&PortCall::new(ports::TRANSPORT, ports::TRANSPORT_LIST).filled_by(filler), &encode(&ListRequest { hub, query: args.query }), None).answered()?;
+                let max_bytes = bound(cx, &keys::INDEX_MAX_BYTES, crate::declaration::defaults::INDEX_MAX_BYTES);
+                exactly(&answer).filter(|_| answer.len() <= max_bytes).ok_or_else(|| Refusal::new(words::HUB_ANSWER_UNREADABLE, format!("the transport's listing does not read, or is larger than {} allows ({max_bytes} bytes)", keys::INDEX_MAX_BYTES)))?
+            }
+            (None, HubKind::HttpIndex) => http_index::list(cx, core, &hub, args.query.as_deref())?,
+            (None, HubKind::Git | HubKind::LocalDir) => return Err(transport_not_built()),
+        };
+        Ok(Answer { output: encode(&listing), ..Answer::default() })
     }
 }

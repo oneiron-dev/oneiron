@@ -22,6 +22,11 @@ pub mod names {
     pub const PACKAGE_DONE: Name = Name::new("hubs.form.package_done");
     pub const SCANNED: Name = Name::new("hubs.form.scanned");
     pub const TAKE_DONE: Name = Name::new("hubs.form.take_done");
+    pub const DISCOVER: Name = Name::new("hubs.form.discover");
+    pub const UPDATE_SETTLE: Name = Name::new("hubs.form.update_settle");
+    pub const UPDATE_SETTLED: Name = Name::new("hubs.form.update_settled");
+    pub const UPDATES_CHECKED: Name = Name::new("hubs.form.updates_checked");
+    pub const UPDATES: Name = Name::new("hubs.form.updates");
     pub const NOTHING: Name = Name::new("hubs.form.nothing");
     pub const HUBS: Name = Name::new("hubs.form.hubs");
     pub const ORIGINS: Name = Name::new("hubs.form.origins");
@@ -204,7 +209,7 @@ pub struct RefSet {
     pub taker: Name,
 }
 
-/// The input of `hubs.fetch`: one followed ref.
+/// The input of `hubs.fetch` and `hubs.update.check`: one followed ref.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefArgs {
     pub hub: Id,
@@ -249,6 +254,58 @@ pub struct TakeDone {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scanned {
     pub signals: u32,
+}
+
+/// The input of `hubs.discover`: a hub and, for a search, the words the caller typed. The output is a [`Listing`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Discover {
+    pub hub: Id,
+    pub query: Option<String>,
+}
+
+/// Where a proposed update stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpdateState {
+    Proposed,
+    Taken,
+    Declined,
+}
+
+/// The body of a `hubs.update` row, and one entry of the output of `hubs.updates` (`Vec<UpdateRow>`): a newer
+/// hash seen at a followed ref for something that was taken from it. One row per ref.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateRow {
+    pub hub: Id,
+    pub ref_string: String,
+    /// The hash in use (the latest taken) when the newer one was seen, and the newer one.
+    pub in_use: String,
+    pub content_hash: String,
+    pub state: UpdateState,
+}
+
+/// The input of `hubs.update.settle`: the answer to one proposed update.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateSettle {
+    pub hub: Id,
+    pub ref_string: String,
+    pub take: bool,
+}
+
+/// The output of `hubs.update.settle`: where the update stands, and the taker's answer when it was taken.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateSettled {
+    pub state: UpdateState,
+    pub taken: Option<Taken>,
+}
+
+/// The output of `hubs.update.check` (one ref) and of the job `hubs.update` (every followed ref the act may see).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatesChecked {
+    /// The refs looked at, the proposals written, and the refs whose look was refused (a hub that did not
+    /// answer, a pin the bytes did not match).
+    pub refs: u32,
+    pub proposed: u32,
+    pub refused: u32,
 }
 
 /// The input of `hubs.list`.

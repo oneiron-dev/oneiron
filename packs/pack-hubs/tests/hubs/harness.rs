@@ -40,6 +40,25 @@ pub fn skill_files() -> Vec<PackageFile> {
     vec![PackageFile { path: "SKILL.md".into(), content: SKILL_TEXT.as_bytes().to_vec() }, PackageFile { path: "package-lock.json".into(), content: LOCK.as_bytes().to_vec() }]
 }
 
+/// A package of one file: an agent definition in the taker's own portable form.
+pub fn definition_files(instructions: &str) -> Vec<PackageFile> {
+    use pack_agent_definitions::forms::{Bound, Definition};
+    let definition = Definition {
+        name: "Otter watcher".into(),
+        description: "Watches the river bank".into(),
+        instructions: instructions.into(),
+        skills: Vec::new(),
+        connectors: Vec::new(),
+        models: Vec::new(),
+        voice: None,
+        persona_hole: None,
+        seat: None,
+        bound: Bound { verbs: Vec::new(), places: Vec::new(), propose_only: false },
+        dials: Vec::new(),
+    };
+    vec![PackageFile { path: "definition.bin".into(), content: postcard::to_allocvec(&definition).expect("plain data") }]
+}
+
 pub fn hash_of(files: &[PackageFile]) -> String {
     pack_hubs::package_tree::tree_hash(files.iter().map(|file| (file.path.as_str(), file.content.as_slice()))).expect("a tree")
 }
@@ -114,6 +133,25 @@ impl Vault {
         let hub = self.put_hub(HUB_NAME, market::HOST_A, HubTrust::Community);
         self.follow(hub, REF, &hash, Name::new("skills.skill"), Name::new("skills"));
         (hub, hash)
+    }
+
+    /// An agent definition taken from a ref that follows a tag: something in use that an update can be for. The
+    /// hub, and the hash that was taken.
+    pub fn definition_in_use(&mut self, ref_string: &str) -> (Id, String) {
+        let files = definition_files("Count the otters at dusk and say how many.");
+        let hash = hash_of(&files);
+        self.shelve(ref_string, "rev-7", files);
+        let hub = self.put_hub(HUB_NAME, market::HOST_A, HubTrust::Verified);
+        let set = RefSet { hub, ref_string: ref_string.into(), pin: HubPin::Tag("stable".into()), policy: HubSyncPolicy::PinnedRef, take_updates: false, kind: Name::new("agentdef.definition"), taker: pack_agent_definitions::PACK };
+        self.owner::<_, HubDone>(verbs::REF_SET, &set, home());
+        self.fetch(hub, ref_string);
+        done(self.take_at(&hash, home()), &verbs::TAKE);
+        (hub, hash)
+    }
+
+    /// The definitions that stand in the taker's rows, as the Owner lists them.
+    pub fn definitions(&mut self) -> Vec<pack_agent_definitions::forms::DefinitionListed> {
+        self.owner(pack_agent_definitions::verbs::LIST, &pack_agent_definitions::forms::ListArgs { words: None, with_retired: false }, home())
     }
 
     pub fn fetch(&mut self, hub: Id, ref_string: &str) -> PackageDone {

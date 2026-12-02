@@ -5,9 +5,9 @@ use crate::harness::*;
 use crate::{market, saver};
 use core_gate::types::CallAnswer;
 use core_pack_api::base::register::Name;
-use pack_agent_definitions::forms::{Bound, Definition, DefinitionListed, ListArgs};
+use core_pack_api::decls::schedule::Trigger;
 use pack_hubs::forms::*;
-use pack_hubs::{hub_key, kinds, verbs, words};
+use pack_hubs::{hub_key, keys, kinds, verbs, words};
 use proofs_host::{decode, done};
 
 /// Sentence 1, through a filled transport: an Owner puts a hub and follows a ref with a pin; `hubs.fetch` keeps
@@ -32,17 +32,25 @@ fn a_fetch_of_a_pinned_ref_keeps_one_package_and_one_origin_row_and_asks_the_hos
     assert_eq!((vault.stored_in(&kinds::PACKAGE), vault.stored_in(&kinds::ORIGIN)), (1, 1));
 }
 
-/// Sentence 1, the pack's own index over HTTP: NOT PASSED (G19). What stands today is said by the verb itself: a
-/// hub with no filler is refused with the word that names the need, and no request leaves.
+/// Sentence 1, the pack's own index over HTTP: NOT PASSED (G19). The transport is built on the ported rules, and
+/// its first request names the host of the hub's row; no row of a pack's declared requests can name a host an
+/// Owner adds later, so the Gate refuses it before the broker makes it, and nothing leaves. A hub over git waits
+/// for its own need and says so.
 #[test]
-fn a_hub_over_http_with_no_filler_is_refused_with_the_need_it_waits_for_and_nothing_leaves() {
+fn a_hub_over_http_with_no_filler_is_refused_by_the_gate_for_its_undeclared_host_and_nothing_leaves() {
     let mut vault = Vault::installed();
     let put = HubPut { name: HUB_NAME.into(), kind: HubKind::HttpIndex, endpoint: endpoint(market::HOST_A), trust: HubTrust::Community, filler: None };
     let hub = vault.owner::<_, HubDone>(verbs::PUT, &put, home()).hub;
     vault.follow(hub, REF, &"a".repeat(64), Name::new("skills.skill"), Name::new("skills"));
     let refused = vault.owner_answer(verbs::FETCH, &RefArgs { hub, ref_string: REF.into() }, home());
-    assert_eq!(word_of(refused), words::TRANSPORT_NOT_BUILT.to_string());
+    assert_eq!(word_of(refused), "gate.read_outside_not_a_read", "no declared row sorts a request to this host as a read");
     assert!(vault.market.seen().is_empty());
+
+    let git = HubPut { name: "A git shelf".into(), kind: HubKind::Git, endpoint: "https://git.example/shelf.git".into(), trust: HubTrust::Community, filler: None };
+    let hub = vault.owner::<_, HubDone>(verbs::PUT, &git, home()).hub;
+    let set = RefSet { hub, ref_string: REF.into(), pin: HubPin::Commit("c".repeat(40)), policy: HubSyncPolicy::PinnedCommit, take_updates: false, kind: Name::new("skills.skill"), taker: Name::new("skills") };
+    vault.owner::<_, HubDone>(verbs::REF_SET, &set, home());
+    assert_eq!(word_of(vault.owner_answer(verbs::FETCH, &RefArgs { hub, ref_string: REF.into() }, home())), words::TRANSPORT_NOT_BUILT.to_string());
 }
 
 /// Sentence 2: bytes whose hash is not the pin are dropped with `hubs.pin_mismatch` before anything reads them,
@@ -69,20 +77,7 @@ fn bytes_whose_hash_is_not_the_pin_are_dropped_with_pin_mismatch_and_no_package_
 #[test]
 fn a_take_hands_the_package_to_the_filler_of_the_taker_and_its_origin_names_hub_and_ref() {
     let mut vault = Vault::installed();
-    let definition = Definition {
-        name: "Otter watcher".into(),
-        description: "Watches the river bank".into(),
-        instructions: "Count the otters at dusk and say how many.".into(),
-        skills: Vec::new(),
-        connectors: Vec::new(),
-        models: Vec::new(),
-        voice: None,
-        persona_hole: None,
-        seat: None,
-        bound: Bound { verbs: Vec::new(), places: Vec::new(), propose_only: false },
-        dials: Vec::new(),
-    };
-    let files = vec![PackageFile { path: "definition.bin".into(), content: postcard::to_allocvec(&definition).expect("plain data") }];
+    let files = definition_files("Count the otters at dusk and say how many.");
     let (ref_string, hash) = ("agents/otter-watcher", hash_of(&files));
     vault.shelve(ref_string, "rev-7", files);
     let hub = vault.put_hub(HUB_NAME, market::HOST_A, HubTrust::Verified);
@@ -94,7 +89,7 @@ fn a_take_hands_the_package_to_the_filler_of_the_taker_and_its_origin_names_hub_
     let taken = took.taken.expect("the taker's answer is at hand");
     assert_eq!(taken.state, Name::new("agentdef.receipt.off"), "the taker's own rule: a fetched definition lands off");
 
-    let listed: Vec<DefinitionListed> = vault.owner(pack_agent_definitions::verbs::LIST, &ListArgs { words: None, with_retired: false }, home());
+    let listed = vault.definitions();
     assert!(listed.iter().any(|d| d.name == "Otter watcher" && !d.on), "it stands in the taker's rows, off: {listed:?}");
     let origins = vault.origins(&hash);
     assert_eq!((origins.len(), origins[0].hub, origins[0].ref_string.as_str(), origins[0].revision.as_str()), (1, hub, ref_string, "rev-7"));
@@ -121,6 +116,60 @@ fn the_same_bytes_fetched_through_a_second_hub_make_no_second_package_and_one_mo
     both.sort();
     assert_eq!(hubs, both);
     assert_eq!((vault.stored_in(&kinds::PACKAGE), vault.stored_in(&kinds::ORIGIN)), (1, 2));
+}
+
+/// Sentence 5: with `hubs.update.every` set, after a close and a reopen one tick writes one proposed
+/// `hubs.update` for a newer hash and a second tick writes none; the update changes nothing until its ask is
+/// answered (here every update counts as needing more: what a package needs is its taker's to read), and the
+/// answer takes it.
+#[test]
+fn with_the_cadence_set_one_tick_after_a_reopen_writes_one_proposed_update_and_a_second_tick_writes_none() {
+    const HOUR: u64 = 3_600_000;
+    let mut vault = Vault::installed();
+    let ref_string = "agents/otter-watcher";
+    let (hub, in_use) = vault.definition_in_use(ref_string);
+    // The marketplace now serves newer bytes under the tag.
+    let newer = definition_files("Count the otters at dawn and at dusk and say how many.");
+    let newer_hash = hash_of(&newer);
+    vault.shelve(ref_string, "rev-8", newer);
+    let set = vault.set(None, keys::UPDATE_EVERY, Trigger::Every { period_ms: HOUR, first: None }.to_value());
+    vault.done_or_confirmed(set, &Name::new("setting.set"));
+    vault.close();
+    vault.reopen();
+
+    vault.tick_after(HOUR);
+    let proposed = vec![UpdateRow { hub, ref_string: ref_string.into(), in_use: in_use.clone(), content_hash: newer_hash.clone(), state: UpdateState::Proposed }];
+    assert_eq!(vault.owner::<_, Vec<UpdateRow>>(verbs::UPDATES, &HubArgs { hub }, home()), proposed, "one tick, one proposal");
+    vault.tick_after(HOUR);
+    vault.tick_after(HOUR);
+    assert_eq!(vault.owner::<_, Vec<UpdateRow>>(verbs::UPDATES, &HubArgs { hub }, home()), proposed, "a second tick writes none");
+    assert_eq!(vault.stored_in(&kinds::UPDATE), 1);
+
+    // Nothing changed until the answer: one definition in the taker's rows, and the ref says what is in use.
+    assert_eq!(vault.definitions().len(), 1);
+    let refs = vault.list().remove(0).refs;
+    assert_eq!((refs[0].latest_seen.as_deref(), refs[0].latest_taken.as_deref()), (Some(newer_hash.as_str()), Some(in_use.as_str())));
+
+    let settled: UpdateSettled = vault.owner(verbs::UPDATE_SETTLE, &UpdateSettle { hub, ref_string: ref_string.into(), take: true }, home());
+    assert_eq!(settled.state, UpdateState::Taken);
+    assert_eq!(vault.definitions().len(), 2, "the answer took it: the taker's rows hold the newer one too");
+    assert_eq!(vault.list().remove(0).refs[0].latest_taken.as_deref(), Some(newer_hash.as_str()));
+    assert_eq!(word_of(vault.owner_answer(verbs::UPDATE_SETTLE, &UpdateSettle { hub, ref_string: ref_string.into(), take: true }, home())), words::NO_SUCH_UPDATE.to_string());
+}
+
+/// What a hub lists, through the pack its row names: the words of a search reach that pack's own service, and
+/// the listing is answered and kept nowhere.
+#[test]
+fn a_discover_lists_what_the_hub_holds_through_its_transport_and_keeps_no_row() {
+    let mut vault = Vault::installed();
+    let (hub, _) = vault.hub_following_the_skill();
+    vault.shelve("skills/reed-warbler", "rev-3", skill_files());
+    let all: Listing = vault.owner(verbs::DISCOVER, &Discover { hub, query: None }, home());
+    assert_eq!(all.entries.iter().map(|entry| entry.ref_string.as_str()).collect::<Vec<_>>(), vec![REF, "skills/reed-warbler"]);
+    let found: Listing = vault.owner(verbs::DISCOVER, &Discover { hub, query: Some("warbler".into()) }, home());
+    assert_eq!(found.entries, vec![ListedEntry { ref_string: "skills/reed-warbler".into(), name: "reed-warbler".into(), version: "rev-3".into(), content_hash: None }]);
+    assert!(vault.market.seen().iter().any(|seen| seen.path.ends_with("?q=warbler")), "the search words went to the marketplace's own service");
+    assert!(vault.holding("reed-warbler").is_empty(), "a listing is kept in no row");
 }
 
 /// Sentence 6, and the second reader every pack owes: a person with no Grant at the vault reads no hub, origin or

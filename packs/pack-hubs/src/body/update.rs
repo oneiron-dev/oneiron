@@ -1,0 +1,126 @@
+//! Updates: `hubs.update.check`, the job `hubs.update`, `hubs.update.settle`, `hubs.updates`. Old rules
+//! (`update_proposal`): the policy of the ref decides first; an update for something that came through another
+//! ref changes nothing; an update that needs more than the version in use changes nothing until its ask is
+//! answered. What a package needs is read by its taker, and no operation of `hubs.taker` tells this pack yet: so
+//! every newer hash counts as needing more, it is PROPOSED, and a person's `hubs.update.settle` is the answer.
+//! The package of a proposal is kept by its hash at the look, so the bytes that are taken are the bytes proposed.
+
+use super::package::Fetching;
+use super::take::Taking;
+use super::{HubsBody, done, draft, encode, origin_key, own_row, own_rows, stored, under_hash, updates_prefix};
+use crate::forms::{HubArgs, RefArgs, RefRow, UpdateRow, UpdateSettle, UpdateSettled, UpdateState, UpdatesChecked};
+use crate::update_proposal::{UpdatePlan, plan_update};
+use crate::{kinds, purposes, receipt_words, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::store::{Batch, RowKey, View};
+use core_pack_api::{ActContext, Answer, CoreCalls, HeldAct};
+
+/// The key of a ref's update row: under its hub, by the fingerprint of the ref's text. One row per ref.
+fn update_key(hub: &Id, ref_string: &str) -> RowKey {
+    RowKey::new(kinds::UPDATE, [&updates_prefix(hub)[..], &Id::of(purposes::REF, &[ref_string.as_bytes()]).to_stored()].concat())
+}
+
+fn no_such_update() -> Refusal {
+    Refusal::new(words::NO_SUCH_UPDATE, "no update of that ref is proposed here, or it was taken already")
+}
+
+/// What one look for an update comes to.
+enum Looked {
+    Waiting(HeldAct),
+    Looked { batch: Batch, proposed: bool },
+}
+
+impl HubsBody {
+    /// One look: the ref is fetched as `hubs.fetch` fetches it; a hash that is not the one taken from this ref
+    /// is an update, proposed once. A ref nothing was taken from has nothing to update.
+    fn look(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &RefArgs) -> Result<Looked, Refusal> {
+        let (kept, batch, followed, place) = match self.fetch_ref(cx, view, core, args)? {
+            Fetching::Waiting(held) => return Ok(Looked::Waiting(held)),
+            Fetching::Kept { kept, batch, followed, place } => (kept, batch, followed, place),
+        };
+        let nothing = |batch| Ok(Looked::Looked { batch, proposed: false });
+        let Some(in_use) = followed.latest_taken.clone().filter(|taken| *taken != kept.content_hash) else { return nothing(batch) };
+        // The same hash is proposed once: a proposal that stands, was taken or was declined is not written again.
+        let key = update_key(&args.hub, &followed.ref_string);
+        if own_row(view, cx, &key).and_then(|row| stored::<UpdateRow>(&row).ok()).is_some_and(|row| row.content_hash == kept.content_hash) {
+            return nothing(batch);
+        }
+        // Whether the thing in use came through this hub and ref: none when it has no origin row at all.
+        let origins = own_rows(view, cx, &kinds::ORIGIN, &under_hash(&in_use));
+        let origin_matches = (!origins.is_empty()).then(|| origins.iter().any(|(key, _)| *key == origin_key(&in_use, &args.hub, &followed.ref_string)));
+        let needs_more = true;
+        match plan_update(followed.policy, origin_matches, needs_more, false, false) {
+            UpdatePlan::RefusedByPolicy => nothing(batch),
+            UpdatePlan::Take { .. } | UpdatePlan::Propose => {
+                let row = UpdateRow { hub: args.hub, ref_string: followed.ref_string.clone(), in_use, content_hash: kept.content_hash, state: UpdateState::Proposed };
+                Ok(Looked::Looked { batch: batch.put(draft(key, kinds::UPDATE, place, &row)?), proposed: true })
+            }
+        }
+    }
+
+    /// `hubs.update.check`: one followed ref.
+    pub(super) fn update_check(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RefArgs) -> Result<Answer, Refusal> {
+        match self.look(cx, view, core, &args)? {
+            Looked::Waiting(held) => Ok(Answer::waiting_on(held)),
+            Looked::Looked { batch, proposed } => checked(UpdatesChecked { refs: 1, proposed: u32::from(proposed), refused: 0 }, batch),
+        }
+    }
+
+    /// The job `hubs.update`, and the same verb by hand: every followed ref the act may see from which something
+    /// was taken, in key order. A ref whose look is refused (its hub did not answer, the bytes are not the pin)
+    /// is counted and the others go on.
+    pub(super) fn update_job(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let mut out = UpdatesChecked { refs: 0, proposed: 0, refused: 0 };
+        let mut batch = Batch::new();
+        for (key, row) in own_rows(view, cx, &kinds::REF, &[]) {
+            let (Some(hub), Ok(followed)) = (key.key.get(..33).and_then(Id::from_stored), stored::<RefRow>(&row)) else { continue };
+            if followed.latest_taken.is_none() {
+                continue;
+            }
+            out.refs += 1;
+            match self.look(cx, view, core, &RefArgs { hub, ref_string: followed.ref_string }) {
+                Ok(Looked::Waiting(held)) => return Ok(Answer::waiting_on(held)),
+                Ok(Looked::Looked { batch: looked, proposed }) => {
+                    batch = batch.and(looked);
+                    out.proposed += u32::from(proposed);
+                }
+                Err(_) => out.refused += 1,
+            }
+        }
+        checked(out, batch)
+    }
+
+    /// `hubs.update.settle`: a person's answer to a proposed update. Taken: the proposed package goes to its
+    /// taker as `hubs.take` hands it. Declined: nothing changes; the other answer takes a decline back.
+    pub(super) fn update_settle(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: UpdateSettle) -> Result<Answer, Refusal> {
+        let key = update_key(&args.hub, &args.ref_string);
+        let row = own_row(view, cx, &key).ok_or_else(no_such_update)?;
+        let update: UpdateRow = stored(&row)?;
+        if update.state == UpdateState::Taken {
+            return Err(no_such_update());
+        }
+        if !args.take {
+            let declined = UpdateRow { state: UpdateState::Declined, ..update };
+            return done(&UpdateSettled { state: UpdateState::Declined, taken: None }, Batch::new().put(draft(key, kinds::UPDATE, row.place, &declined)?));
+        }
+        match self.take_package(cx, view, core, &update.content_hash)? {
+            Taking::Waiting(held) => Ok(Answer::waiting_on(held)),
+            Taking::Taken { taken, batch } => {
+                let settled = UpdateRow { state: UpdateState::Taken, ..update };
+                Ok(done(&UpdateSettled { state: UpdateState::Taken, taken }, batch.put(draft(key, kinds::UPDATE, row.place, &settled)?))?.ending_in(receipt_words::TAKEN))
+            }
+        }
+    }
+
+    /// `hubs.updates`: the update rows of one hub.
+    pub(super) fn updates(&self, cx: &ActContext, view: &dyn View, args: HubArgs) -> Result<Answer, Refusal> {
+        let updates: Vec<UpdateRow> = own_rows(view, cx, &kinds::UPDATE, &updates_prefix(&args.hub)).iter().filter_map(|(_, row)| stored(row).ok()).collect();
+        Ok(Answer { output: encode(&updates), ..Answer::default() })
+    }
+}
+
+fn checked(out: UpdatesChecked, batch: Batch) -> Result<Answer, Refusal> {
+    let answer = done(&out, batch)?;
+    Ok(if out.proposed > 0 { answer.ending_in(receipt_words::UPDATE_PROPOSED) } else { answer })
+}

@@ -2,10 +2,12 @@
 //! bytes and a batch. A row of its own tables is read through the view and cut to the call's place: a row out of
 //! reach reads as one that is not there. Every write lands at the call's place or inside it.
 
+mod http_index;
 mod hub_rows;
 mod package;
 mod scan;
 mod take;
+mod update;
 
 use crate::{PACK, kinds, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
@@ -14,7 +16,8 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{MemoryCalls, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use crate::forms::{Discover, HubArgs, HubPut, Nothing, PackageArgs, RefArgs, RefSet, ScanRequest, UpdateSettle};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -81,12 +84,56 @@ impl HubsBody {
         self.declaration.kinds.iter().find(|k| &k.name == name).expect("the body names only kinds its declaration declares")
     }
 
-    /// The verb's own form: the frame read as the verb's declaration says, then its `args`, in exactly its bytes.
-    fn args_of<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+    /// The frame's arguments, read as the verb's declaration says (a place where the verb acts at the call's own
+    /// place is refused by the core's word).
+    fn args_of(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<Vec<u8>, Refusal> {
         let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
-        let frame = read_input(decl, &cx.place, input)?;
-        exactly(&frame.args).ok_or_else(|| Refusal::new(words::UNREADABLE, format!("the arguments of {verb} do not read as its input form")))
+        Ok(read_input(decl, &cx.place, input)?.args)
     }
+}
+
+/// One call of the body, its arguments read as the verb's input form.
+enum Asked {
+    Put(HubPut),
+    Remove(HubArgs),
+    RefSet(RefSet),
+    List,
+    Discover(Discover),
+    Fetch(RefArgs),
+    Drop(PackageArgs),
+    Origin(PackageArgs),
+    Scan(PackageArgs),
+    Signals(PackageArgs),
+    StaticScan(ScanRequest),
+    Take(PackageArgs),
+    UpdateCheck(RefArgs),
+    UpdateJob,
+    UpdateSettle(UpdateSettle),
+    Updates(HubArgs),
+}
+
+/// The ONE table of verb and input form: `call` runs what it reads, and `reads_input` asks it before a hold. A
+/// form is read in exactly its bytes; none when the bytes are not the verb's form.
+fn asked(verb: &Name, args: &[u8]) -> Result<Option<Asked>, Refusal> {
+    Ok(match verb {
+        v if *v == verbs::PUT => exactly(args).map(Asked::Put),
+        v if *v == verbs::REMOVE => exactly(args).map(Asked::Remove),
+        v if *v == verbs::REF_SET => exactly(args).map(Asked::RefSet),
+        v if *v == verbs::LIST => exactly::<Nothing>(args).map(|_| Asked::List),
+        v if *v == verbs::DISCOVER => exactly(args).map(Asked::Discover),
+        v if *v == verbs::FETCH => exactly(args).map(Asked::Fetch),
+        v if *v == verbs::DROP => exactly(args).map(Asked::Drop),
+        v if *v == verbs::ORIGIN => exactly(args).map(Asked::Origin),
+        v if *v == verbs::SCAN => exactly(args).map(Asked::Scan),
+        v if *v == verbs::SIGNALS => exactly(args).map(Asked::Signals),
+        v if *v == verbs::STATIC_SCAN => exactly(args).map(Asked::StaticScan),
+        v if *v == verbs::TAKE => exactly(args).map(Asked::Take),
+        v if *v == verbs::UPDATE_CHECK => exactly(args).map(Asked::UpdateCheck),
+        v if *v == verbs::JOB_UPDATE => exactly::<Nothing>(args).map(|_| Asked::UpdateJob),
+        v if *v == verbs::UPDATE_SETTLE => exactly(args).map(Asked::UpdateSettle),
+        v if *v == verbs::UPDATES => exactly(args).map(Asked::Updates),
+        _ => return Err(no_such_entry(verb)),
+    })
 }
 
 impl Default for HubsBody {
@@ -102,32 +149,30 @@ impl CompiledBody for HubsBody {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let memory = core.memory();
-        if name == &verbs::PUT {
-            self.put(cx, view, memory, self.args_of(name, cx, input)?)
-        } else if name == &verbs::REMOVE {
-            self.remove(cx, view, memory, self.args_of(name, cx, input)?)
-        } else if name == &verbs::REF_SET {
-            self.ref_set(cx, view, self.args_of(name, cx, input)?)
-        } else if name == &verbs::LIST {
-            let _: crate::forms::Nothing = self.args_of(name, cx, input)?;
-            self.list(cx, view)
-        } else if name == &verbs::FETCH {
-            self.fetch(cx, view, core, self.args_of(name, cx, input)?)
-        } else if name == &verbs::DROP {
-            self.drop_package(cx, view, self.args_of(name, cx, input)?)
-        } else if name == &verbs::ORIGIN {
-            self.origins(cx, view, self.args_of(name, cx, input)?)
-        } else if name == &verbs::SCAN {
-            self.scan(cx, view, core, self.args_of(name, cx, input)?)
-        } else if name == &verbs::SIGNALS {
-            self.signals(cx, view, self.args_of(name, cx, input)?)
-        } else if name == &verbs::STATIC_SCAN {
-            self.static_scan_entry(cx, self.args_of(name, cx, input)?)
-        } else if name == &verbs::TAKE {
-            self.take(cx, view, core, self.args_of(name, cx, input)?)
-        } else {
-            Err(no_such_entry(name))
+        let unreadable = || Refusal::new(words::UNREADABLE, format!("the arguments of {name} do not read as its input form"));
+        match asked(name, &self.args_of(name, cx, input)?)?.ok_or_else(unreadable)? {
+            Asked::Put(args) => self.put(cx, view, memory, args),
+            Asked::Remove(args) => self.remove(cx, view, memory, args),
+            Asked::RefSet(args) => self.ref_set(cx, view, args),
+            Asked::List => self.list(cx, view),
+            Asked::Discover(args) => self.discover(cx, view, core, args),
+            Asked::Fetch(args) => self.fetch(cx, view, core, args),
+            Asked::Drop(args) => self.drop_package(cx, view, args),
+            Asked::Origin(args) => self.origins(cx, view, args),
+            Asked::Scan(args) => self.scan(cx, view, core, args),
+            Asked::Signals(args) => self.signals(cx, view, args),
+            Asked::StaticScan(args) => self.static_scan_entry(cx, args),
+            Asked::Take(args) => self.take(cx, view, core, args),
+            Asked::UpdateCheck(args) => self.update_check(cx, view, core, args),
+            Asked::UpdateJob => self.update_job(cx, view, core),
+            Asked::UpdateSettle(args) => self.update_settle(cx, view, core, args),
+            Asked::Updates(args) => self.updates(cx, view, args),
         }
+    }
+
+    /// A frame whose arguments do not read whole as the verb's form is refused before any hold.
+    fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
+        postcard::from_bytes::<ActInput>(input).is_ok_and(|frame| !matches!(asked(verb, &frame.args), Ok(None)))
     }
 
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
@@ -153,14 +198,21 @@ fn writer(cx: &ActContext, memory: &dyn MemoryCalls) -> WriteContext {
     WriteContext { writer: memory.writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Outside }), at: cx.at }
 }
 
-/// A row of the pack's own table as the call may see it: through the view, cut to the call's place.
-fn own_row(view: &dyn View, place: &Place, key: &RowKey) -> Option<Row> {
-    view.get(key).filter(|row| row.place.is_inside(place))
+/// Whether a row at `place` is in this act's reach. A call is cut to its own place: a row outside it reads as
+/// one that is not there. The pack's own act (its job's firing) is judged for the whole vault under the pack's
+/// own Grant, and walks the rows its view gives at the place of each.
+fn in_reach(cx: &ActContext, place: &Place) -> bool {
+    cx.is_own_act_of(&PACK) || place.is_inside(&cx.place)
 }
 
-/// The rows of a table of the pack's own under a key prefix, cut to the call's place, with their keys.
-fn own_rows(view: &dyn View, place: &Place, table: &Name, prefix: &[u8]) -> Vec<(RowKey, Row)> {
-    view.scan(table, prefix).into_iter().filter(|(_, row)| row.place.is_inside(place)).map(|(key, row)| (RowKey::new(table.clone(), key), row)).collect()
+/// A row of the pack's own table as the act may see it: through the view, cut to the act's reach.
+fn own_row(view: &dyn View, cx: &ActContext, key: &RowKey) -> Option<Row> {
+    view.get(key).filter(|row| in_reach(cx, &row.place))
+}
+
+/// The rows of a table of the pack's own under a key prefix, cut to the act's reach, with their keys.
+fn own_rows(view: &dyn View, cx: &ActContext, table: &Name, prefix: &[u8]) -> Vec<(RowKey, Row)> {
+    view.scan(table, prefix).into_iter().filter(|(_, row)| in_reach(cx, &row.place)).map(|(key, row)| (RowKey::new(table.clone(), key), row)).collect()
 }
 
 fn stored<T: Serialize + DeserializeOwned>(row: &Row) -> Result<T, Refusal> {
@@ -187,6 +239,11 @@ fn invalid(why: impl Into<String>) -> Refusal {
 
 fn no_such_entry(name: &Name) -> Refusal {
     Refusal::new(words::NO_SUCH_ENTRY, format!("the pack {PACK} has no verb, job or hook {name}"))
+}
+
+/// The two transports of this pack's own that wait for the core.
+fn transport_not_built() -> Refusal {
+    Refusal::new(words::TRANSPORT_NOT_BUILT, "a hub over git or in a local folder waits for the core (a git read with no process, a bounded reader of a folder); a hub over HTTP, or one whose row names a pack that fills hubs.transport, is read today")
 }
 
 fn no_such_hub(hub: &Id) -> Refusal {

@@ -14,6 +14,7 @@ use crate::skill_archive::PackageBounds;
 use crate::static_scan::{DeclaredSurface, ScanBudget, static_pack_scan, static_skill_scan};
 use crate::{ADVISORY_HOST, ADVISORY_PATH, keys, kinds, ports, words};
 use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, View};
 use core_pack_api::{ActContext, Answer, CoreCalls, FarAnswer, PortCall, RequestFrame};
 
@@ -50,23 +51,24 @@ pub(super) fn static_receipt(files: &[PackageFile], bounds: &PackageBounds, scan
 
 /// The signals that stand for a hash, as the call may see them: one row per scanner.
 pub(super) fn standing(view: &dyn View, cx: &ActContext, content_hash: &str) -> Vec<SignalRow> {
-    own_rows(view, &cx.place, &kinds::SIGNAL, &under_hash(content_hash)).iter().filter_map(|(_, row)| stored(row).ok()).collect()
+    own_rows(view, cx, &kinds::SIGNAL, &under_hash(content_hash)).iter().filter_map(|(_, row)| stored(row).ok()).collect()
 }
 
 /// Keeps a scanner's receipt for a hash by the old rules: a stamp further in the future than
 /// `hubs.signal.future_skew_seconds` is clamped to the act's moment and the declared stamp kept beside it; the
-/// newer scan of the same scanner stands, and a tie goes to the later call. Answers whether the new one stands.
-pub(super) fn keep(view: &dyn View, cx: &ActContext, content_hash: &str, receipt: SignalReceipt, advisory_ids: Vec<String>, batch: Batch) -> Result<(Batch, Option<SignalRow>), Refusal> {
+/// newer scan of the same scanner stands, and a tie goes to the later call. The row lands at `place`, the place of
+/// the package it is about. Answers the row when the new one stands.
+pub(super) fn keep(view: &dyn View, cx: &ActContext, place: Place, content_hash: &str, receipt: SignalReceipt, advisory_ids: Vec<String>, batch: Batch) -> Result<(Batch, Option<SignalRow>), Refusal> {
     check_provider(&receipt.provider).map_err(invalid)?;
     let skew = bound(cx, &keys::SIGNAL_FUTURE_SKEW_SECONDS, defaults::SIGNAL_FUTURE_SKEW_SECONDS) as u64;
     let receipt = receipt_for_keeping(receipt, seconds(cx), skew);
     let key = signal_row_key(content_hash, &receipt.provider);
-    let earlier: Vec<u64> = own_row(view, &cx.place, &key).and_then(|row| stored::<SignalRow>(&row).ok()).iter().map(|row| row.signal.scanned_at).collect();
+    let earlier: Vec<u64> = own_row(view, cx, &key).and_then(|row| stored::<SignalRow>(&row).ok()).iter().map(|row| row.signal.scanned_at).collect();
     match standing_after(&earlier, receipt.scanned_at) {
         SignalStanding::EarlierStands { .. } => Ok((batch, None)),
         SignalStanding::NewStands { .. } => {
             let row = SignalRow::of(receipt, advisory_ids);
-            Ok((batch.put(draft(key, kinds::SIGNAL, cx.place, &row)?), Some(row)))
+            Ok((batch.put(draft(key, kinds::SIGNAL, place, &row)?), Some(row)))
         }
     }
 }
@@ -75,10 +77,10 @@ impl HubsBody {
     /// `hubs.scan`: the static pass over the package's bytes, and the advisory lookup for the dependencies its
     /// lock files name. The request holds names and versions of dependencies and nothing else of the vault.
     pub(super) fn scan(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PackageArgs) -> Result<Answer, Refusal> {
-        let (key, _, package) = package_shown(view, cx, &args.content_hash)?;
+        let (key, package_row, package) = package_shown(view, cx, &args.content_hash)?;
         let files = files_of(view, core, &key, &package)?;
         let mut providers: std::collections::BTreeSet<String> = standing(view, cx, &args.content_hash).into_iter().map(|row| row.signal.provider).collect();
-        let (mut batch, kept) = keep(view, cx, &args.content_hash, static_receipt(&files, &bounds(cx), seconds(cx)), Vec::new(), Batch::new())?;
+        let (mut batch, kept) = keep(view, cx, package_row.place, &args.content_hash, static_receipt(&files, &bounds(cx), seconds(cx)), Vec::new(), Batch::new())?;
         providers.extend(kept.map(|row| row.signal.provider));
 
         let listed: Vec<(&str, &[u8])> = files.iter().map(|file| (file.path.as_str(), file.content.as_slice())).collect();
@@ -87,7 +89,7 @@ impl HubsBody {
         let kept_before = providers.contains(ADVISORY_PROVIDER);
         let (_, ids, receipt) = advisory_outcome(coordinates.len(), answers, kept_before, seconds(cx));
         if let Some(receipt) = receipt {
-            let (with_advisory, kept) = keep(view, cx, &args.content_hash, receipt, ids, batch)?;
+            let (with_advisory, kept) = keep(view, cx, package_row.place, &args.content_hash, receipt, ids, batch)?;
             batch = with_advisory;
             providers.extend(kept.map(|row| row.signal.provider));
         }

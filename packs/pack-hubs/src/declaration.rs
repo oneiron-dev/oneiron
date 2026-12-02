@@ -7,7 +7,8 @@ use crate::{ADVISORY_HOST, ADVISORY_PATH, PACK, effects, keys, kinds, ports, pur
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
+use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
+use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
@@ -28,6 +29,9 @@ pub mod defaults {
     pub const SCAN_ADVISORY_BATCH: i64 = 256;
     pub const SCAN_ADVISORY_ANSWER_MAX_BYTES: i64 = 1024 * 1024;
     pub const SIGNAL_FUTURE_SKEW_SECONDS: i64 = 300;
+    /// Today no clock looks for updates. A cadence key that is not set arms nothing only once the core has it
+    /// (need G193): until then a period of a hundred years stands in.
+    pub const UPDATE_EVERY_MS: u64 = 100 * 365 * 86_400_000;
 }
 
 /// The pack's declaration.
@@ -42,6 +46,7 @@ pub fn declaration() -> Declaration {
     ];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.jobs = vec![JobDecl::new(verbs::JOB_UPDATE, When::Setting(keys::UPDATE_EVERY)).on_the_home_machine().may_be_taken_again().under_power(verbs::JOB_UPDATE)];
     d.ports_offered = declared_ports();
     d.ports_filled = vec![ports::SCANNER];
     // The table of outside requests (D10). The advisory lookup is the one host the pack names itself. A hub's own
@@ -49,7 +54,8 @@ pub fn declaration() -> Declaration {
     d.requests = RequestTable { shapes: vec![RequestShape { host: ADVISORY_HOST.into(), method: "POST".into(), path: ADVISORY_PATH.into(), class: RequestClass::Read }] };
     d.words = Words { purposes: purposes::ALL.to_vec(), receipt_words: receipt_words::ALL.to_vec(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
     // The entry that fills its own port runs under a power the pack asks for itself, as every filler's does.
-    d.grant_asked.powers = [verbs::STATIC_SCAN].into_iter().collect();
+    // The job runs under the pack's own Grant: its own name, and Memory's read for the hubs' rows it walks.
+    d.grant_asked.powers = [verbs::STATIC_SCAN, verbs::JOB_UPDATE, core_pack_api::decls::grant::powers::READ].into_iter().collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -85,6 +91,7 @@ fn declared_ports() -> Vec<PortDecl> {
 
 fn declared_verbs() -> Vec<VerbDecl> {
     let rows = [effects::ROWS];
+    let hub_rows = [effects::ROWS, effects::HUB_REQUEST];
     let write = |name, input, output, undo, fx: &[_]| VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, undo, fx);
     // A take writes where its caller says: the taker's rows land at the place of the call (a project, a person).
     // Its undo is the taker's own verb, which this pack cannot name: not stated.
@@ -99,7 +106,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::REMOVE, form::HUB_ARGS, form::HUB_DONE, Undo::Unstated, &rows),
         // The same verb with the earlier value takes a change back.
         write(verbs::REF_SET, form::REF_SET, form::HUB_DONE, Undo::ByVerb { verb: verbs::REF_SET }, &rows),
-        write(verbs::FETCH, form::REF_ARGS, form::PACKAGE_DONE, Undo::ByVerb { verb: verbs::DROP }, &[effects::ROWS, effects::HUB_REQUEST])
+        write(verbs::FETCH, form::REF_ARGS, form::PACKAGE_DONE, Undo::ByVerb { verb: verbs::DROP }, &hub_rows)
             .calling(ports::TRANSPORT, ports::TRANSPORT_GET)
             .calling(ports::TRANSPORT, ports::TRANSPORT_FETCH),
         write(verbs::DROP, form::PACKAGE_ARGS, form::PACKAGE_DONE, Undo::ByVerb { verb: verbs::FETCH }, &rows),
@@ -107,6 +114,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::SCAN, form::PACKAGE_ARGS, form::SCANNED, Undo::Unstated, &[effects::ROWS, effects::ADVISORY_REQUEST])
             .calling(ports::SCANNER, ports::SCANNER_ADVISORY),
         take,
+        // A look for updates fetches as `hubs.fetch` does and writes at most one proposal; it takes nothing.
+        write(verbs::UPDATE_CHECK, form::REF_ARGS, form::UPDATES_CHECKED, Undo::Unstated, &hub_rows).calling(ports::TRANSPORT, ports::TRANSPORT_GET).calling(ports::TRANSPORT, ports::TRANSPORT_FETCH),
+        // The job's verb: the same look, for every followed ref the act may see.
+        write(verbs::JOB_UPDATE, form::NOTHING, form::UPDATES_CHECKED, Undo::Unstated, &hub_rows).calling(ports::TRANSPORT, ports::TRANSPORT_GET).calling(ports::TRANSPORT, ports::TRANSPORT_FETCH),
+        // The other answer takes a decline back; a taken update is undone by the taker's own verb.
+        write(verbs::UPDATE_SETTLE, form::UPDATE_SETTLE, form::UPDATE_SETTLED, Undo::ByVerb { verb: verbs::UPDATE_SETTLE }, &rows).calling(ports::TAKER, ports::TAKER_TAKE),
+        // A listing is answered and not kept: a read. The words of a search go to the pack the hub's row names.
+        VerbDecl::read(verbs::DISCOVER, form::DISCOVER, form::LISTING).calling(ports::TRANSPORT, ports::TRANSPORT_GET).calling(ports::TRANSPORT, ports::TRANSPORT_LIST),
+        VerbDecl::read(verbs::UPDATES, form::HUB_ARGS, form::UPDATES),
         VerbDecl::read(verbs::LIST, form::NOTHING, form::HUBS),
         VerbDecl::read(verbs::ORIGIN, form::PACKAGE_ARGS, form::ORIGINS),
         VerbDecl::read(verbs::SIGNALS, form::PACKAGE_ARGS, form::SIGNALS),
@@ -117,7 +133,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
 /// Every key is NORMAL and sits at the vault: none stands before one of the four losses (the brief's ruling a).
 fn declared_keys() -> Vec<KeyDecl> {
     let cap = |name, default: i64| KeyDecl::new(name, Value::Int(default), Value::Int(1), CompareRule::SmallerIsStricter);
+    let never = Trigger::Every { period_ms: defaults::UPDATE_EVERY_MS, first: None }.to_value();
     vec![
+        KeyDecl::new(keys::UPDATE_EVERY, never.clone(), never, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![verbs::JOB_UPDATE], waits_cleared: Vec::new() }),
         cap(keys::PACKAGE_MAX_BYTES, defaults::PACKAGE_MAX_BYTES),
         cap(keys::PACKAGE_FILE_MAX_BYTES, defaults::PACKAGE_FILE_MAX_BYTES),
         cap(keys::PACKAGE_EXPANDED_MAX_BYTES, defaults::PACKAGE_EXPANDED_MAX_BYTES),
@@ -133,7 +151,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 
 /// A Member reads; an Admin (and the Owner, by his own proof) holds the rest.
 fn role_presets() -> Vec<RolePreset> {
-    let reads = [verbs::LIST, verbs::ORIGIN, verbs::SIGNALS];
-    let admin = [verbs::PUT, verbs::REMOVE, verbs::REF_SET, verbs::FETCH, verbs::DROP, verbs::SCAN, verbs::TAKE];
+    let reads = [verbs::LIST, verbs::ORIGIN, verbs::SIGNALS, verbs::UPDATES];
+    let admin = [verbs::PUT, verbs::REMOVE, verbs::REF_SET, verbs::FETCH, verbs::DROP, verbs::SCAN, verbs::TAKE, verbs::DISCOVER, verbs::UPDATE_CHECK, verbs::UPDATE_SETTLE, verbs::JOB_UPDATE];
     vec![RolePreset { role: roles::ADMIN, powers: admin.into_iter().chain(reads.clone()).collect() }, RolePreset { role: roles::MEMBER, powers: reads.to_vec() }]
 }
