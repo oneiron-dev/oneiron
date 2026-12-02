@@ -114,6 +114,19 @@ impl QuoteAnchor {
         }
     }
 
+    /// Whether this is the body anchor the scalars `start..end` of `message`'s current `text` select: a kept body
+    /// anchor that a retry quotes again keeps it (FIX 7743). Another span, text or message reads as a changed quote.
+    pub fn is_body_quote_of(&self, message: Id, text: &str, start: u32, end: u32) -> bool {
+        let Self::Body { message: quoted, body_hash, start: kept_start, end: kept_end, quote_hash } = *self else {
+            return false;
+        };
+        quoted == message
+            && (kept_start, kept_end) == (start, end)
+            && file_hash(text.as_bytes()) == body_hash
+            && scalar_slice(text, start as usize, end as usize)
+                .is_some_and(|quote| file_hash(quote.as_bytes()) == quote_hash)
+    }
+
     /// A stored anchor as read: a body anchor's span is nonempty and ordered.
     pub fn checked(self) -> Result<Self, QuoteRefused> {
         match self {
@@ -238,6 +251,16 @@ mod tests {
         assert_eq!(anchor, QuoteAnchor::Document { message: id(1), citation: id(2) });
         assert_eq!(anchor.reference(), format!("{}:{}", id(1).to_hex(), id(2).to_hex()));
         assert_eq!(anchor_quote(id(1), id(2), 0, 9, births), Err(QuoteRefused::OutsideText));
+    }
+
+    #[test]
+    fn fix_7743_a_retry_that_quotes_the_same_span_of_the_same_text_keeps_its_body_anchor() {
+        let anchor = body("one two", 4, 7);
+        assert!(anchor.is_body_quote_of(id(1), "one two", 4, 7));
+        assert!(!anchor.is_body_quote_of(id(1), "one two", 3, 7));
+        assert!(!anchor.is_body_quote_of(id(1), "one tw0", 4, 7));
+        assert!(!anchor.is_body_quote_of(id(3), "one two", 4, 7));
+        assert!(!QuoteAnchor::Document { message: id(1), citation: id(2) }.is_body_quote_of(id(1), "one two", 4, 7));
     }
 
     #[test]
