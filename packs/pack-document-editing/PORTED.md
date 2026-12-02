@@ -51,6 +51,14 @@ function allocates more than its input holds.
   `ChangeAuthor::{Stamped, Registered, NamesNoOne, DevicePeer}`. Not kept: reading the stamp out of a commit
   message and resolving its token: the stamp is the operation's, from the core's handle (REWRITE row).
 
+## The numbered fixes of the ported lines
+- Tested as named cases: FIX 1227 (`anchored_edit`), FIX 853 and FIX 3464 (`anchor_resolution`), FIX 8822
+  (`fork_settlement`), FIX 10930, FIX 10933 and FIX 11350 (`change_attribution`).
+- FIX 3520 (`pins.rs` line 34, a pin whose actor was erased is whole): an anchor carries no actor, so no erase can
+  make it less than whole; `anchor_is_whole` takes none.
+- FIX 5132 (`forks.rs` line 760, a switched head reaches the other machines after the commit): the Replica's, not a
+  rule over values.
+
 ## Left for the spine
 
 - `verbs.rs` lines 99 to 347 (`edit_entity_text`, `update_entity_text`): the transaction, the registry, the actor's
