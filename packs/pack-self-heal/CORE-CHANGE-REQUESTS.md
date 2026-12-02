@@ -1,0 +1,16 @@
+# Requests to the core from the heal pack
+
+`id | the signature or behaviour needed | why, in ten words | which sentence it blocks`
+
+HEAL-ENTITY-ID | `MemoryCalls::entity_id(&self, kind: &KindDecl, origin: &[u8]) -> EntityId` (or a pure `entity_id` in the contract) | the case's id is Memory's rule, spelt again by the pack | none (sentences 2 and 4 pass on the spelt rule; it breaks if Memory's rule changes)
+
+Known by the brief's ids and not filed again (each blocks what `NOTES.md` says): G15 (the Gate's receipts and a run's
+record: sentences 3, 4 in part, 5 in part, 7), G76 (the lineage of a run: sentence 5 in part), G77 and G91 (an act
+that names its ground, and a hook's ask: sentence 6), G82 (a reader rule "its writer and the Owner" for a row of
+Memory: sentence 8 in part), G164 (one receipt for a run's take-back: sentence 7), G9 (`checkin.decide`: the typed
+question), G215 (another pack's class of diagnostic), G136 (the critical mark), G14 (the lens file of a failure card).
+
+Built since the brief and used here: an Entity with a document and `read_document` (the issue); a heard row of
+another pack's plain table read through its read verb at its place (C-9: `tasks.result`, `tasks.get`); a kind's
+`goes_with(people.person)` (a diagnostic about an agent); `Answer::ending_in` (`heal.observed`, `heal.case_opened`);
+`KeyDecl::risky()` (`heal.auto`); `MemoryCalls::writer()` (a model's finding lands as proposed).
