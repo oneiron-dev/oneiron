@@ -327,7 +327,10 @@ pub struct Delivery {
     /// The turn a reply, an edit or a retraction is about.
     pub about: Option<RowKey>,
     /// True when this send created a message of its own at the platform (its word's `creates_a_message`): only
-    /// such a delivery is what a later word about its turn names.
+    /// such a delivery is what a later word about its turn names. Added after the first build, so it carries a
+    /// default (absent means false: no target). It is always WRITTEN, never skipped: the same form travels as
+    /// postcard in the answer of `channels.read`, which reads by position.
+    #[serde(default)]
     pub created_a_message: bool,
 }
 
