@@ -57,7 +57,10 @@ fn declared_kinds() -> Vec<KindDecl> {
         record(kinds::MESSAGE, vec![KIND_LINEAGE, KIND_ARCHIVE_MARK]),
         table(kinds::MESSAGE_STATE, kinds::TABLE_MESSAGE_STATE),
         record(kinds::DRAFT, vec![KIND_LINEAGE, KIND_ARCHIVE_MARK]),
-        table(kinds::OUTGOING, kinds::TABLE_OUTGOING),
+        // The parts of a draft stand once, beside its outgoing row and at the same id: the erase and the delete of
+        // the outgoing row take them, and so does the erase of a row they were written from (their lineage).
+        KindDecl { erased_with: vec![kinds::DRAFT_PARTS], ..table(kinds::OUTGOING, kinds::TABLE_OUTGOING) },
+        table(kinds::DRAFT_PARTS, kinds::TABLE_DRAFT_PARTS),
         table(kinds::IMPORT, kinds::TABLE_IMPORT),
         table(kinds::SEARCH_LOG, kinds::TABLE_SEARCH_LOG),
     ]

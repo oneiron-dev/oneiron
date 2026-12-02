@@ -73,16 +73,18 @@ impl PartRefusal {
             PartRefusal::TooManyAttachments => "the draft names more attachments than one draft carries",
             PartRefusal::PartTooLarge => "one part is larger than one part may be",
             PartRefusal::PartsTooLarge => "the parts are together larger than one draft carries",
-            PartRefusal::BadFileName => "a file name is empty, too long, or holds a control character or a path separator",
-            PartRefusal::BadMediaType => "a media type is not type/subtype in ASCII and nothing more",
+            PartRefusal::BadFileName => "a file name is empty, only dots or spaces, too long, or holds a control character, a character that turns the writing direction or a path separator",
+            PartRefusal::BadMediaType => "a media type is not type/subtype in ASCII and nothing more, or is a multipart or a message type",
             PartRefusal::BadCalendarText => "the calendar text is empty or not UTF-8",
         }
     }
 }
 
-/// The rules of a draft's parts, the ceilings first. A file name holds no control character (so no line break)
-/// and no path separator; a media type is two RFC 6838 names around one `/`, no parameter, and no `multipart`
-/// (a part of parts is not sent in base64); the calendar text is UTF-8, as its part says.
+/// The rules of a draft's parts, the ceilings first. A file name holds no control character (so no line break),
+/// no character that turns the writing direction (a name must not show another ending than it has), no path
+/// separator, and is more than dots and spaces; a media type is two RFC 6838 names around one `/`, no parameter,
+/// and neither `multipart` nor `message` (RFC 2046 5.2.1 and 5.1: neither is sent in base64); the calendar text
+/// is UTF-8, as its part says.
 pub fn check_parts(calendar: Option<&CalendarPart>, files: &[AttachedFile], bounds: &PartBounds) -> Result<(), PartRefusal> {
     if files.len() > bounds.attachments {
         return Err(PartRefusal::TooManyAttachments);
@@ -97,9 +99,11 @@ pub fn check_parts(calendar: Option<&CalendarPart>, files: &[AttachedFile], boun
     if calendar.is_some_and(|c| c.text.is_empty() || std::str::from_utf8(&c.text).is_err()) {
         return Err(PartRefusal::BadCalendarText);
     }
-    let name_ok = |name: &str| !name.is_empty() && name.len() <= bounds.file_name && !name.chars().any(|c| c.is_control() || c == '/' || c == '\\');
+    // U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069: the marks, embeddings, overrides and isolates of direction.
+    let turns = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let name_ok = |name: &str| name.len() <= bounds.file_name && name.chars().any(|c| c != '.' && c != ' ') && !name.chars().any(|c| c.is_control() || turns(c) || c == '/' || c == '\\');
     let token = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(&b));
-    let type_ok = |kind: &str| kind.len() <= bounds.media_type && kind.split_once('/').is_some_and(|(top, sub)| token(top) && token(sub) && !top.eq_ignore_ascii_case("multipart"));
+    let type_ok = |kind: &str| kind.len() <= bounds.media_type && kind.split_once('/').is_some_and(|(top, sub)| token(top) && token(sub) && !top.eq_ignore_ascii_case("multipart") && !top.eq_ignore_ascii_case("message"));
     for file in files {
         if !name_ok(&file.name) {
             return Err(PartRefusal::BadFileName);
@@ -292,18 +296,27 @@ pub fn render_parts(draft: &DraftToRender<'_>, html: Option<&str>, calendar: Opt
     }
     if let Some(mixed) = &mixed {
         for file in files {
-            // A name that is not plain ASCII, or that would end its quotes, is written as encoded words.
+            // A plain ASCII name stands as it is. Any other is written as the standard's extended parameter
+            // (RFC 2231: `filename*=UTF-8''...`, percent-encoded) on a line of its own, with a plain ASCII
+            // `filename=` beside it for a reader that knows no extended form; never as encoded words in quotes.
             let plain = file.name.is_ascii() && !file.name.contains('"') && !file.name.contains("=?");
-            let name = if plain { file.name.clone() } else { encoded_words(&file.name) };
+            let ascii: String = file.name.chars().map(|c| if c.is_ascii() && c != '"' && c != '?' { c } else { '_' }).collect();
+            let extended = |parameter: &str| if plain { String::new() } else { format!(";\r\n {parameter}*=UTF-8''{}", percent_encoded(&file.name)) };
             out.push_str(&format!("--{mixed}\r\n"));
-            push_header(&mut out, "Content-Type", &format!("{}; name=\"{name}\"", file.media_type))?;
-            push_header(&mut out, "Content-Disposition", &format!("attachment; filename=\"{name}\""))?;
+            push_header(&mut out, "Content-Type", &format!("{}; name=\"{ascii}\"{}", file.media_type, extended("name")))?;
+            push_header(&mut out, "Content-Disposition", &format!("attachment; filename=\"{ascii}\"{}", extended("filename")))?;
             out.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
             push_base64(&mut out, &file.bytes);
         }
         out.push_str(&format!("--{mixed}--\r\n"));
     }
     Ok(out.into_bytes())
+}
+
+/// `text` as the value of an extended parameter (RFC 2231 with RFC 5987's characters): every byte that is no
+/// letter, digit or one of ``!#$&+-.^_`|~`` is written as `%` and two hex digits.
+fn percent_encoded(text: &str) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 /// Writes one body part: its type, then its bytes as UTF-8 in base64, [`LINE_CHARS`] characters a line, so no line
@@ -422,26 +435,40 @@ mod tests {
     }
 
     fn file(name: &str, kind: &str, bytes: &[u8]) -> AttachedFile {
-        AttachedFile { name: name.into(), media_type: kind.into(), bytes: bytes.to_vec() }
+        AttachedFile { name: name.into(), media_type: kind.into(), bytes: bytes.to_vec(), written_from: Vec::new() }
     }
 
     fn read(bytes: &[u8]) -> (crate::parse::MimeBody, Option<(String, Vec<u8>)>, Vec<AttachedFile>) {
         let message = crate::parse::MimeMessage::parse(bytes, &crate::parse::ParseBounds::DEFAULT);
         let body = message.body();
-        let files = body.attachments.iter().map(|a| AttachedFile { name: a.name.clone(), media_type: a.content_type.clone(), bytes: message.part_bytes(&a.part_id).unwrap() }).collect();
+        let files = body.attachments.iter().map(|a| AttachedFile { name: a.name.clone(), media_type: a.content_type.clone(), bytes: message.part_bytes(&a.part_id).unwrap(), written_from: Vec::new() }).collect();
         (body, message.calendar(), files)
     }
 
-    /// A draft with no part renders to the bytes of today. A calendar part is the last alternative beside the text
-    /// and the HTML, with its method, and reads back byte for byte: no line end of it is rewritten.
+    /// A draft with no part renders to the bytes it rendered to before a draft could carry parts: the length and
+    /// the hash of a text render and of a text and HTML render, recorded once from the renderer at df54e13a.
+    #[test]
+    fn a_draft_with_no_part_renders_the_bytes_recorded_before_parts() {
+        let bob = to(&["bob@example.org"]);
+        let d = draft(&bob, "m1@example.org", None, &[]);
+        let digest = |bytes: Vec<u8>| (bytes.len(), core_pack_api::base::hex::encode(&core_pack_api::rows::store::BlobHash::of(&bytes).0));
+        let text = "b8babef14ec55600f14e43041414c70d1d9529d2d8465d9c80438715793b2caf";
+        let both = "fa3a460e078bffbd6dbb43ab53a29da76c8df0eebc0c95321834decbaec12da1";
+        assert_eq!(digest(render(&d, &SendBounds::DEFAULT).unwrap()), (227, text.to_owned()));
+        assert_eq!(digest(render_parts(&d, None, None, &[], &SendBounds::DEFAULT).unwrap()), (227, text.to_owned()));
+        assert_eq!(digest(render_with(&d, Some("<p>t</p>"), &SendBounds::DEFAULT).unwrap()), (552, both.to_owned()));
+        assert_eq!(digest(render_parts(&d, Some("<p>t</p>"), None, &[], &SendBounds::DEFAULT).unwrap()), (552, both.to_owned()));
+    }
+
+    /// A calendar part is the last alternative beside the text and the HTML, with its method, and reads back byte
+    /// for byte: no line end of it is rewritten.
     #[test]
     fn a_calendar_part_is_an_alternative_with_its_method_and_its_exact_bytes() {
         use crate::forms::CalendarMethod;
         let bob = to(&["bob@example.org"]);
         let d = draft(&bob, "m1@example.org", None, &[]);
-        assert_eq!(render_parts(&d, None, None, &[], &SendBounds::DEFAULT), render(&d, &SendBounds::DEFAULT));
         for (method, name) in [(CalendarMethod::Request, "REQUEST"), (CalendarMethod::Cancel, "CANCEL"), (CalendarMethod::Reply, "REPLY")] {
-            let calendar = CalendarPart { method, text: b"BEGIN:VCALENDAR\r\nSUMMARY:caf\xc3\xa9\nEND:VCALENDAR".to_vec() };
+            let calendar = CalendarPart { method, text: b"BEGIN:VCALENDAR\r\nSUMMARY:caf\xc3\xa9\nEND:VCALENDAR".to_vec(), written_from: Vec::new() };
             let bytes = render_parts(&d, Some("<p>t</p>"), Some(&calendar), &[], &SendBounds::DEFAULT).unwrap();
             assert!(String::from_utf8_lossy(&bytes).contains(&format!("Content-Type: text/calendar; method={name}; charset=UTF-8\r\n")));
             let (body, read_calendar, files) = read(&bytes);
@@ -458,12 +485,22 @@ mod tests {
         let d = draft(&bob, "m1@example.org", None, &[]);
         let long = "\u{e9}".repeat(120);
         let files = [file("map.pdf", "application/pdf", b"%PDF \x00\xff"), file("r\u{e9}sum\u{e9} \"final\".txt", "text/plain", b"one\ntwo\n"), file(&long, "application/vnd.example+json", b"{}"), file("=?utf-8?q?x?=", "image/png", b"")];
-        let calendar = CalendarPart { method: crate::forms::CalendarMethod::Request, text: b"BEGIN:VCALENDAR".to_vec() };
+        let calendar = CalendarPart { method: crate::forms::CalendarMethod::Request, text: b"BEGIN:VCALENDAR".to_vec(), written_from: Vec::new() };
         let bytes = render_parts(&d, None, Some(&calendar), &files, &SendBounds::DEFAULT).unwrap();
-        assert!(String::from_utf8_lossy(&bytes).contains("Content-Type: multipart/mixed; boundary="));
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("Content-Type: multipart/mixed; boundary="));
+        // A name that is not plain ASCII stands as RFC 2231's extended parameter beside a plain ASCII one, and never
+        // as encoded words inside quotes (RFC 2047 5 forbids them in a parameter value).
+        assert!(text.contains("attachment; filename=\"r_sum_ _final_.txt\";\r\n filename*=UTF-8''r%C3%A9sum%C3%A9%20%22final%22.txt\r\n"), "{text}");
+        assert!(text.contains("text/plain; name=\"r_sum_ _final_.txt\";\r\n name*=UTF-8''r%C3%A9sum%C3%A9%20%22final%22.txt\r\n"), "{text}");
+        assert!(text.contains("filename=\"map.pdf\"\r\n") && !text.contains("?B?") && !text.contains("?Q?") && !text.contains("?b?"), "{text}");
         let (body, read_calendar, read_files) = read(&bytes);
         assert_eq!((body.plain, read_calendar.map(|c| c.1)), (vec!["t".to_owned()], Some(calendar.text.clone())));
-        assert_eq!(read_files, files);
+        // A name that holds encoded-word marks is sent as itself in the extended form; the pack's own reader
+        // decodes encoded words in every file name it reads (`collect` in mime.rs), so that one is checked on the wire.
+        assert!(text.contains("filename*=UTF-8''%3D%3Futf-8%3Fq%3Fx%3F%3D\r\n"), "{text}");
+        assert_eq!(read_files[..3], files[..3]);
+        assert_eq!((&read_files[3].media_type, &read_files[3].bytes), (&files[3].media_type, &files[3].bytes));
     }
 
     /// Each ceiling and each rule of a part refuses with its own case, and a name or a type that would open a
@@ -472,7 +509,7 @@ mod tests {
     fn each_ceiling_and_each_rule_of_a_part_refuses_with_its_own_word() {
         let b = PartBounds::DEFAULT;
         let ok = file("a.txt", "text/plain", b"x");
-        let calendar = |text: &[u8]| CalendarPart { method: crate::forms::CalendarMethod::Request, text: text.to_vec() };
+        let calendar = |text: &[u8]| CalendarPart { method: crate::forms::CalendarMethod::Request, text: text.to_vec(), written_from: Vec::new() };
         assert_eq!(check_parts(Some(&calendar(b"BEGIN:VCALENDAR")), &vec![ok.clone(); b.attachments], &b), Ok(()));
         assert_eq!(check_parts(None, &vec![ok.clone(); b.attachments + 1], &b), Err(PartRefusal::TooManyAttachments));
         assert_eq!(check_parts(None, &[file("a.bin", "application/octet-stream", &vec![0; b.part + 1])], &b), Err(PartRefusal::PartTooLarge));
@@ -483,12 +520,13 @@ mod tests {
         }
         let bob = to(&["bob@example.org"]);
         let long = "n".repeat(b.file_name + 1);
-        for name in ["", "a\r\nBcc: evil@example.org", "a\nb", "a\u{0}b", "a\u{7f}", "../a", "a\\b", long.as_str()] {
+        let turned: Vec<String> = ['\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}'].iter().map(|c| format!("invoice{c}fdp.exe")).collect();
+        for name in ["", "a\r\nBcc: evil@example.org", "a\nb", "a\u{0}b", "a\u{7f}", "../a", "a\\b", ".", "..", "   ", ". .", long.as_str()].into_iter().chain(turned.iter().map(String::as_str)) {
             assert_eq!(check_parts(None, &[file(name, "text/plain", b"x")], &b), Err(PartRefusal::BadFileName), "{name:?}");
             assert!(render_parts(&draft(&bob, "m1@example.org", None, &[]), None, None, &[file(name, "text/plain", b"x")], &SendBounds::DEFAULT).is_err(), "{name:?}");
         }
         let long = format!("text/{}", "n".repeat(b.media_type));
-        for kind in ["", "text", "text/", "/plain", "text/plain; charset=x", "text/plain\r\nBcc: evil@example.org", "text/pl ain", "t\u{e9}xt/plain", "a/b/c", "multipart/mixed", long.as_str()] {
+        for kind in ["", "text", "text/", "/plain", "text/plain; charset=x", "text/plain\r\nBcc: evil@example.org", "text/pl ain", "t\u{e9}xt/plain", "a/b/c", "multipart/mixed", "message/rfc822", "Message/partial", long.as_str()] {
             assert_eq!(check_parts(None, &[file("a.txt", kind, b"x")], &b), Err(PartRefusal::BadMediaType), "{kind:?}");
         }
     }

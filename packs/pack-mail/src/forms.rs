@@ -6,6 +6,7 @@ use core_pack_api::Recipient;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the declaration gives them.
@@ -324,15 +325,22 @@ pub enum CalendarMethod {
 }
 
 impl CalendarMethod {
-    const WIRE: [(CalendarMethod, &'static str); 3] = [(CalendarMethod::Request, "REQUEST"), (CalendarMethod::Cancel, "CANCEL"), (CalendarMethod::Reply, "REPLY")];
-
     /// The method as the `Content-Type` of the part writes it.
     pub fn wire(self) -> &'static str {
-        Self::WIRE.iter().find(|(method, _)| *method == self).map_or("", |(_, name)| name)
+        match self {
+            CalendarMethod::Request => "REQUEST",
+            CalendarMethod::Cancel => "CANCEL",
+            CalendarMethod::Reply => "REPLY",
+        }
     }
 
     pub fn of_wire(name: &str) -> Option<CalendarMethod> {
-        Self::WIRE.iter().find(|(_, wire)| *wire == name).map(|(method, _)| *method)
+        match name {
+            "REQUEST" => Some(CalendarMethod::Request),
+            "CANCEL" => Some(CalendarMethod::Cancel),
+            "REPLY" => Some(CalendarMethod::Reply),
+            _ => None,
+        }
     }
 }
 
@@ -342,6 +350,9 @@ pub struct CalendarPart {
     pub method: CalendarMethod,
     /// The calendar text (UTF-8).
     pub text: Vec<u8>,
+    /// The rows the caller made the text from (rows its act is shown); empty for text that came from no row of
+    /// the vault. The erase of one of them takes the draft's parts, and a send approved with them does not leave.
+    pub written_from: Vec<RowKey>,
 }
 
 /// One attachment of a draft.
@@ -351,6 +362,27 @@ pub struct AttachedFile {
     /// `type/subtype`, no parameter.
     pub media_type: String,
     pub bytes: Vec<u8>,
+    /// The rows the caller made the bytes from, as [`CalendarPart::written_from`].
+    pub written_from: Vec<RowKey>,
+}
+
+/// The parts of one draft as they are stored: ONE row for the draft, whatever the count of its revisions, at the
+/// outgoing message's id in the table `mail.draft_parts`. A revision's record names it by [`PartsRow::hash`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PartsRow {
+    pub calendar: Option<CalendarPart>,
+    pub attachments: Vec<AttachedFile>,
+}
+
+impl PartsRow {
+    pub fn is_empty(&self) -> bool {
+        self.calendar.is_none() && self.attachments.is_empty()
+    }
+
+    /// The hash a revision names its parts by: of every byte, name, type, method and source of them.
+    pub fn hash(&self) -> Id {
+        Id::of(crate::purposes::DRAFT, &[b"parts", &postcard::to_allocvec(self).unwrap_or_default()])
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

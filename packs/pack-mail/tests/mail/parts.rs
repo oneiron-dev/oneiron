@@ -22,8 +22,8 @@ fn connected() -> Vault {
 
 /// The invitation and these files, for the next revision of `draft`.
 fn parts(draft: &DraftView, files: &[(&str, &str, &[u8])]) -> DraftParts {
-    let attachments = files.iter().map(|(name, kind, bytes)| AttachedFile { name: (*name).into(), media_type: (*kind).into(), bytes: bytes.to_vec() }).collect();
-    DraftParts { outgoing: draft.outgoing, revision: draft.revision, calendar: Some(CalendarPart { method: CalendarMethod::Request, text: INVITE.to_vec() }), attachments }
+    let attachments = files.iter().map(|(name, kind, bytes)| AttachedFile { name: (*name).into(), media_type: (*kind).into(), bytes: bytes.to_vec(), written_from: Vec::new() }).collect();
+    DraftParts { outgoing: draft.outgoing, revision: draft.revision, calendar: Some(CalendarPart { method: CalendarMethod::Request, text: INVITE.to_vec(), written_from: Vec::new() }), attachments }
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn a_part_past_a_ceiling_or_a_rule_is_refused_by_its_word_before_a_row_is_writte
         (parts(&draft, &nine), words::TOO_MANY_ATTACHMENTS),
         (parts(&draft, &[("a\r\nBcc: evil@example.org", "text/plain", b"x")]), words::BAD_FILE_NAME),
         (parts(&draft, &[("a.txt", "text/plain; name=x", b"x")]), words::BAD_MEDIA_TYPE),
-        (DraftParts { calendar: Some(CalendarPart { method: CalendarMethod::Cancel, text: Vec::new() }), ..parts(&draft, &[]) }, words::BAD_CALENDAR_TEXT),
+        (DraftParts { calendar: Some(CalendarPart { method: CalendarMethod::Cancel, text: Vec::new(), written_from: Vec::new() }), ..parts(&draft, &[]) }, words::BAD_CALENDAR_TEXT),
     ];
     for (handed, word) in cases {
         let refusal = refused(vault.owner_answer(verbs::DRAFT_PUT_PARTS, &handed, home()));
@@ -90,22 +90,92 @@ fn a_part_past_a_ceiling_or_a_rule_is_refused_by_its_word_before_a_row_is_writte
     assert_eq!((after.revision, after.version, after.draft_version), (draft.revision, draft.version, draft.draft_version), "no row was written");
 }
 
+/// A draft's parts stand ONCE, whatever the count of its revisions: the same file through three revisions is in
+/// one row of one table, and the erase of the draft (its outgoing row) takes that row, so no table holds the bytes.
 #[test]
-fn an_erase_of_the_drafts_record_takes_its_parts() {
+fn a_drafts_parts_stand_once_through_its_revisions_and_its_erase_takes_them() {
     let mut vault = connected();
     let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday.");
     let file = b"the keel plan, in confidence";
     let _: DraftOutput = vault.owner(verbs::DRAFT_PUT_PARTS, &parts(&draft, &[("plan.txt", "text/plain", file)]), home());
-    let stored = pack_mail::parse::base64_url(file);
-    assert_eq!(vault.tables_holding(stored.as_bytes()), ["memory.record (mail.draft)"], "the part is in the draft revision's record and nowhere else");
-    vault.reopen();
-    let current = vault.read_draft(draft.outgoing);
-    vault.erase_confirmed(&record_key(RecordId(current.draft)));
-    vault.ticks_and_refusals(6);
-    for content in [stored.as_bytes(), file.as_slice()] {
-        let holding = vault.tables_holding(content);
-        assert!(holding.is_empty(), "rows that still hold an erased part: {holding:?}");
+    for text in ["Until Sunday, then.", "Until Sunday, at nine."] {
+        let _ = vault.draft(None, Some(draft.outgoing), "bob@example.org", "Sunday", text);
     }
+    assert_eq!(vault.read_draft(draft.outgoing).revision, 4, "three revisions carry the file");
+    assert_eq!(vault.tables_holding(file), ["mail.draft_parts (mail.draft_parts)"], "the file stands once, in the parts' one row");
+    vault.reopen();
+    vault.erase_confirmed(&core_pack_api::rows::store::RowKey::by_id(pack_mail::kinds::TABLE_OUTGOING, draft.outgoing));
+    vault.ticks_and_refusals(6);
+    let holding = vault.tables_holding(file);
+    assert!(holding.is_empty(), "rows that still hold an erased part: {holding:?}");
+}
+
+/// A put of new words carries the parts forward: the far side gets the new words AND the parts.
+#[test]
+fn a_put_of_new_words_after_the_parts_sends_the_new_words_with_the_parts() {
+    let mut vault = connected();
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday at the lake", "Draft words.");
+    let handed = parts(&draft, &[("map.pdf", "application/pdf", b"the map")]);
+    let _: DraftOutput = vault.owner(verbs::DRAFT_PUT_PARTS, &handed, home());
+    let current = vault.draft(None, Some(draft.outgoing), "bob@example.org", "Sunday at the lake", "The new words.");
+    assert_eq!(current.revision, 3);
+    let read: DraftParts = vault.owner(verbs::DRAFT_READ_PARTS, &OutgoingRef { outgoing: draft.outgoing }, home());
+    assert_eq!((read.calendar, read.attachments), (handed.calendar, handed.attachments), "the new revision names the same parts");
+    assert!(matches!(vault.send(None, &current), CallAnswer::Done { .. }), "the Owner's own send is journalled");
+    vault.ticks(6);
+    let raw = vault.far.lock().expect("the mailbox").sent[0].clone();
+    let message = MimeMessage::parse(&raw, &ParseBounds::DEFAULT);
+    assert_eq!(message.body().plain, vec!["The new words.".to_owned()]);
+    assert_eq!(message.calendar(), Some(("REQUEST".to_owned(), INVITE.to_vec())), "the invitation went with the new words");
+    assert_eq!(message.body().attachments.len(), 1, "and the file");
+}
+
+/// A put of parts takes a Drafted and a Failed draft; a Discarded one is taken up again by a put of words only.
+#[test]
+fn a_put_of_parts_takes_a_drafted_and_a_failed_draft_and_refuses_a_discarded_one() {
+    let mut vault = connected();
+    let drafted = vault.draft(None, None, "bob@example.org", "One", "One.");
+    let _: DraftOutput = vault.owner(verbs::DRAFT_PUT_PARTS, &parts(&drafted, &[]), home());
+    let discarded = vault.draft(None, None, "bob@example.org", "Two", "Two.");
+    let _: DraftOutput = vault.owner(verbs::DRAFT_DISCARD, &OutgoingRef { outgoing: discarded.outgoing }, home());
+    let set_aside = vault.read_draft(discarded.outgoing);
+    assert_eq!(set_aside.state, OutgoingState::Discarded);
+    let refusal = refused(vault.owner_answer(verbs::DRAFT_PUT_PARTS, &parts(&set_aside, &[]), home()));
+    assert_eq!(refusal.word, words::WRONG_STATE, "{}", refusal.why);
+    assert_eq!(vault.read_draft(discarded.outgoing).revision, set_aside.revision, "no revision was written");
+    vault.far.lock().expect("the mailbox").refuses_sends = true;
+    let failing = vault.draft(None, None, "bob@example.org", "Three", "Three.");
+    assert!(matches!(vault.send(None, &failing), CallAnswer::Done { .. }));
+    vault.ticks_and_refusals(6);
+    let failed = vault.read_draft(failing.outgoing);
+    assert_eq!(failed.state, OutgoingState::Failed);
+    let put: DraftOutput = vault.owner(verbs::DRAFT_PUT_PARTS, &parts(&failed, &[]), home());
+    assert_eq!((put.revision, vault.read_draft(failing.outgoing).state), (failed.revision + 1, OutgoingState::Drafted));
+}
+
+/// A file written from a row of the vault goes with that row: the erase of the message it was made from takes the
+/// draft's parts, and the draft's send is refused; it never leaves WITH the file.
+#[test]
+fn the_erase_of_the_row_a_file_was_written_from_stops_the_send() {
+    let mut vault = Vault::open(Mailbox::with(&[("m1", "INBOX", "From: ann@example.org\r\nTo: me@example.org\r\nSubject: The keel plan\r\nMessage-ID: <k1@example.org>\r\nDate: Mon, 30 Nov 2026 10:00:00 +0000\r\n\r\nKeel plan inside.\r\n")]));
+    vault.install();
+    vault.connect(Placement::BearerHeader, KEPT);
+    vault.fetch();
+    let source = vault.find("keel").remove(0).message.message;
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "The plan is attached.");
+    let file = b"the keel plan, copied from the message";
+    let mut handed = DraftParts { calendar: None, ..parts(&draft, &[("plan.txt", "text/plain", file)]) };
+    handed.attachments[0].written_from = vec![record_key(RecordId(source))];
+    let _: DraftOutput = vault.owner(verbs::DRAFT_PUT_PARTS, &handed, home());
+    let current = vault.read_draft(draft.outgoing);
+    vault.erase_confirmed(&record_key(RecordId(source)));
+    vault.ticks_and_refusals(6);
+    assert!(vault.tables_holding(file).is_empty(), "the copy went with its source");
+    vault.reopen();
+    let refusal = refused(vault.send(None, &current));
+    assert_eq!(refusal.word, words::DRAFT_CHANGED, "{}", refusal.why);
+    vault.ticks(4);
+    assert_eq!(vault.sends_seen(), 0, "the draft never leaves with a file whose source was erased");
 }
 
 /// `mail.draft.put` reads the bytes it read before a draft could carry parts: its form did not change. The bytes

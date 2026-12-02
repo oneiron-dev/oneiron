@@ -47,6 +47,9 @@ pub mod kinds {
     pub const DRAFT: Name = Name::new("mail.draft");
     /// An outgoing message: its current revision, its recipients, its send and the send's settlement.
     pub const OUTGOING: Name = Name::new("mail.outgoing");
+    /// The parts of one draft (its calendar part, its files): one row for the draft, at the outgoing message's id,
+    /// whatever the count of its revisions. It goes with the erase of the outgoing row and of a row it was written from.
+    pub const DRAFT_PARTS: Name = Name::new("mail.draft_parts");
     /// How far the import of one mail archive has come.
     pub const IMPORT: Name = Name::new("mail.import");
     /// One use of the search across every mailbox: who, when and how many hits. No word of the query.
@@ -56,6 +59,7 @@ pub mod kinds {
     pub const TABLE_CURSOR: Name = Name::new("mail.cursor");
     pub const TABLE_MESSAGE_STATE: Name = Name::new("mail.message_state");
     pub const TABLE_OUTGOING: Name = Name::new("mail.outgoing");
+    pub const TABLE_DRAFT_PARTS: Name = Name::new("mail.draft_parts");
     pub const TABLE_IMPORT: Name = Name::new("mail.import");
     pub const TABLE_SEARCH_LOG: Name = Name::new("mail.search_log");
 }
