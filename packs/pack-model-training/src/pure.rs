@@ -183,6 +183,15 @@ pub fn checkpoint_well_formed(pin: &CheckpointPin) -> Result<(), String> {
     Ok(())
 }
 
+/// A base model names its source as `<repository>@<revision>` with an immutable revision (ported from old
+/// `training_pack/custody.rs` `SourcePin::validate`): a blank part, or a moving name, is refused.
+pub fn source_immutable(model: &str) -> Result<(), String> {
+    match model.rsplit_once('@') {
+        Some((repository, revision)) if !repository.trim().is_empty() && !revision.trim().is_empty() && !matches!(revision, "main" | "master" | "latest" | "HEAD") => Ok(()),
+        _ => Err(format!("a base names a repository and an immutable revision (`<repository>@<revision>`): {model:?}")),
+    }
+}
+
 /// The digest of a checkpoint: its model and every file's name, length and hash, sorted by name (old
 /// `PinnedCheckpoint::content_hash` pinned the complete load set the same way).
 pub fn checkpoint_digest(pin: &CheckpointPin) -> Id {

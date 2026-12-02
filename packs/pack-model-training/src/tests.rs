@@ -68,6 +68,15 @@ fn the_same_base_files_in_another_order_give_the_same_spec() {
     assert_eq!(TrainBody::spec_of(&run, &base, "lora-small"), TrainBody::spec_of(&run, &reordered, "lora-small"));
 }
 
+/// custody.rs `SourcePin::validate`: a base's revision is immutable and neither part is blank.
+#[test]
+fn a_base_with_a_moving_or_blank_revision_is_refused() {
+    assert!(pure::source_immutable("base/small@1").is_ok());
+    for model in ["base/small@main", "base/small@HEAD", "base/small@latest", "base/small@", "@1", "base/small"] {
+        assert!(pure::source_immutable(model).is_err(), "{model}");
+    }
+}
+
 fn row(group: &str, line: &str) -> CutRow {
     CutRow { group: group.as_bytes().to_vec(), line: line.as_bytes().to_vec(), others: None }
 }

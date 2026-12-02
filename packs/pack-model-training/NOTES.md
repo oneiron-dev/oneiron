@@ -116,6 +116,10 @@ erase with the body switched off is not tried yet).
   outside request leaves after that commit, so the pin is committed before the service is contacted (old `connector.rs`
   lines 231 to 269 and 303). No start sends it again; `train.take` polls by the same key and writes `SentOut` or takes
   it: `take::a_service_that_cannot_tell_leaves_the_run_sent_unconfirmed_and_no_second_start_sends_it_again`.
+- A start's base names its source as `<repository>@<revision>` with an immutable revision (`pure::source_immutable`, old
+  `custody.rs` `SourcePin::validate`): a moving name (`main`, `master`, `latest`, `HEAD`) or a blank part is refused
+  `train.input_unreadable` (`tests::a_base_with_a_moving_or_blank_revision_is_refused`). The old file kinds are not
+  carried: a `.safetensors` name is a weight shard.
 - Probes: `pure::probes_matched` asks EXACT coverage (no probe missed, none read twice, none the reference lacks) and
   indexes both sets once (`tests::a_flipped_or_missing_probe_does_not_match`). A role's score refuses finite margins
   whose sum overflows (`tests::scoring::finite_margins_whose_sum_overflows_are_not_scored`). The spec names the base

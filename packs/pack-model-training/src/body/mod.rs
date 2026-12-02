@@ -279,7 +279,7 @@ impl TrainBody {
             return refuse(words::WRONG_STATE, "only a prepared run starts");
         }
         self.parts_stand(view, core, &body)?;
-        pure::checkpoint_well_formed(&args.base).or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
+        pure::checkpoint_well_formed(&args.base).and_then(|()| pure::source_immutable(&args.base.model)).or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
         let spec = Self::spec_of(&body, &args.base, &args.recipe);
         let pin = gpu::WorkloadPin {
             spec: spec.to_stored().to_vec(),
@@ -332,7 +332,7 @@ impl TrainBody {
             return refuse(words::WRONG_STATE, "only a prepared run starts");
         }
         self.parts_stand(view, core, &body)?;
-        pure::checkpoint_well_formed(&args.base).or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
+        pure::checkpoint_well_formed(&args.base).and_then(|()| pure::source_immutable(&args.base.model)).or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
         let spec = Self::spec_of(&body, &args.base, &args.recipe);
         let ask = ComputeAsk { key: args.run, spec, training: body.training.clone(), base: args.base.clone(), recipe: args.recipe.clone() };
         let call = PortCall::new(ports::COMPUTE, ports::COMPUTE_TRAIN).filled_by(args.filler.clone());
