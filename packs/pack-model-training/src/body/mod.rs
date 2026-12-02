@@ -108,8 +108,19 @@ fn lineage(memory: &dyn MemoryCalls, view: &dyn View, key: &RowKey) -> Result<Ve
     Err(pure::LEFT_UNPLACED)
 }
 
+/// True when a row of the family is sealed: its level is read whatever its table among Memory's (a record, an
+/// entity, a claim, an edge), so a record derived from a sealed entity, claim or edge never enters.
 fn sealed(memory: &dyn MemoryCalls, view: &dyn View, key: &RowKey) -> bool {
-    key.table == TABLE_RECORD && memory.read_row(view, key).and_then(|row| row.read::<RecordBody>()).is_some_and(|r| r.level == level::SEALED)
+    use core_pack_api::rows::memory::{ClaimBody, EdgeBody, EntityBody, TABLE_CLAIM, TABLE_EDGE, TABLE_ENTITY};
+    let Some(row) = memory.read_row(view, key) else { return false };
+    let level = match &key.table {
+        t if *t == TABLE_RECORD => row.read::<RecordBody>().map(|b| b.level),
+        t if *t == TABLE_ENTITY => row.read::<EntityBody>().map(|b| b.level),
+        t if *t == TABLE_CLAIM => row.read::<ClaimBody>().map(|b| b.level),
+        t if *t == TABLE_EDGE => row.read::<EdgeBody>().map(|b| b.level),
+        _ => None,
+    };
+    level == Some(level::SEALED)
 }
 
 fn writer(cx: &ActContext) -> WriteContext {
