@@ -246,6 +246,15 @@ fn two_versions_of_one_number_made_on_two_machines_read_in_one_order_on_both_and
     // Every name a read has shown still reads the structure it was shown with.
     let old: TreeSeen = done_as(here(&mut second, None, &verbs::TREE_READ, &TreeArgs { version: Some(lost) }, home()), &verbs::TREE_READ);
     assert_eq!(old.tree.version, lost);
+    // One version proposed on both machines apart is one version: the same name, one row on each after they meet.
+    let now = tree_here(&mut first, home()).tree;
+    let (here_too, there_too) = (propose(&mut first, &authored(&now, "weave"), home()).version, propose(&mut second, &authored(&now, "weave"), home()).version);
+    assert_eq!(here_too, there_too);
+    first.exchange_with(&mut second);
+    assert_eq!((Some(tree_here(&mut first, home()).tree.version), Some(tree_here(&mut second, home()).tree.version)), (here_too, there_too));
+    let tree_rows = |vault: &mut Vault| pack_rows(vault).into_iter().filter(|(key, _)| key.table == kinds::TREE).map(|(key, _)| key).collect::<Vec<_>>();
+    assert_eq!(tree_rows(&mut first), tree_rows(&mut second));
+    assert_eq!(tree_rows(&mut first).len(), 5, "two of number 2, then 3, 4 and 5");
 }
 
 /// The Gate's word for a caller whose Grants do not name the verb's power at the call's place.
@@ -272,6 +281,12 @@ fn a_reader_with_no_grant_at_the_tasks_place_gets_no_placement_of_that_task() {
     // Nor may the member place the other place's task from their own.
     let args = PlaceArgs { placed: task, label: Some("build".into()), spec_text: None, kind_hint: None };
     assert_eq!(refused(at(&mut vault, Some(member.key), &verbs::PLACE, &args, orchard)).word, words::NO_SUCH_ROW);
+    // A reader who holds the power AT the task's place and is not shown the task (the Owner's sealed row) gets no
+    // placement of it: a placement is read by the readers of the row it is about.
+    let sealed = crate::a_task_at_level(&mut vault, "build the vault door", orchard, core_pack_api::rows::scope::level::SEALED);
+    let placed = place_it(&mut vault, &sealed, "build the vault door", orchard);
+    assert_eq!(of(&mut vault, None, &sealed, orchard).placed, Some(placed), "first: the Owner reads it");
+    assert_eq!(of(&mut vault, Some(member.key), &sealed, orchard).placed, None);
 }
 
 #[test]

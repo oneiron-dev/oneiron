@@ -393,15 +393,20 @@ fn project_of(place: &Place) -> Option<Place> {
     matches!(place.project, scope::Axis::One(_)).then(|| Place { project: place.project, ..Place::whole_world(place.world) })
 }
 
-/// The tree in force at a place: the newest version of the fork of the project the place sits in, else the newest
-/// version of the vault's tree, else the seed. With the fork's place (`None` for the vault's tree).
+/// The fork a place belongs to: the newest version of the fork of the project the place sits in, with the
+/// project's place. A place in no project reads nothing.
+fn fork_in_force(view: &dyn View, place: &Place) -> Result<Option<(Tree, Place)>, Refusal> {
+    let Some(project) = project_of(place) else { return Ok(None) };
+    Ok(newest(view, Some(&project))?.map(|tree| (tree, project)))
+}
+
+/// The tree in force at a place: the fork the place belongs to, else the newest version of the vault's tree, else
+/// the seed. With the fork's place (`None` for the vault's tree).
 fn tree_in_force(view: &dyn View, place: &Place) -> Result<(Tree, Option<Place>), Refusal> {
-    if let Some(project) = project_of(place) {
-        if let Some(tree) = newest(view, Some(&project))? {
-            return Ok((tree, Some(project)));
-        }
+    match fork_in_force(view, place)? {
+        Some((tree, at)) => Ok((tree, Some(at))),
+        None => Ok((newest(view, None)?.unwrap_or_else(Tree::seeded), None)),
     }
-    Ok((newest(view, None)?.unwrap_or_else(Tree::seeded), None))
 }
 
 /// The tree in force at the place, or the version of that same tree under the name asked, read by its key (the
@@ -455,7 +460,7 @@ fn newest_judgment(view: &dyn View, cx: &ActContext, placed: &RowKey) -> Option<
         .into_iter()
         .filter_map(|(end, row, p)| {
             let stamp = p.type_ref.filter(|_| p.by != PlacedBy::Pin)?;
-            let fork_holds = *forked_now.entry(row.place).or_insert_with(|| matches!(tree_in_force(view, &row.place), Ok((_, Some(_)))));
+            let fork_holds = *forked_now.entry(row.place).or_insert_with(|| matches!(fork_in_force(view, &row.place), Ok(Some(_))));
             Some(((p.forked == fork_holds, stamp.version.number, row.stamp.when, end), placed_of(stamp, p.forked, p.by)))
         })
         .max_by(|a, b| a.0.cmp(&b.0))

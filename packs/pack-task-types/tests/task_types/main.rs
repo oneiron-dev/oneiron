@@ -59,12 +59,17 @@ pub fn done_as<O: DeserializeOwned>(answer: CallAnswer, verb: &Name) -> O {
 
 /// A row to place: a record put by the Owner with Memory's own verb at `place`; its key.
 pub fn a_task(vault: &mut Vault, text: &str, place: Place) -> RowKey {
+    a_task_at_level(vault, text, place, 0)
+}
+
+/// The same at a level of its own (a sealed row is read by the Owner alone).
+pub fn a_task_at_level(vault: &mut Vault, text: &str, place: Place, level: u8) -> RowKey {
     let input = PutRecordInput {
         kind: Name::new("memory.record"),
         text: text.into(),
         fields: Default::default(),
         source: Source::UserStated,
-        level: 0,
+        level,
         written_from: Vec::new(),
         // An origin of its own, never the content (Memory's rule of ids).
         origin: Id::of(TEST, &[text.as_bytes(), b"origin"]).to_stored().to_vec(),

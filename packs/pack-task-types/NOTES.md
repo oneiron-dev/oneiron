@@ -26,7 +26,7 @@ from by that name (`ProposeArgs::based_on`), a placement's stamp (`TypeRef::vers
 | 3 | a pin stands over a judgment; after `tasktype.unpin` the judgment's type is read again | PASSED; the "judgment" is the rule rung's (a scored one: G9) | `a_pin_stands_over_a_judgment_and_after_unpin_the_judgments_type_is_read_again` |
 | 4 | after a new version, old placements name the old version; close, reopen and tick change no row | PASSED (the new version is a person's authored tree) | `after_a_new_version_old_placements_name_the_old_version_and_a_close_reopen_and_tick_change_no_row` |
 | 4 | a project's fork names the version it left | NOT PASSED: SETUP-PROJECT (the test set-up starts no project). A fork is a project's: asked for at any other place it is refused, proved by `a_fork_asked_for_at_a_place_that_is_not_a_project_is_refused_and_writes_nothing`. The rule "a fork names the version it left" is proved on values (`src/tests.rs`, `a_fork_names_the_version_it_left`) | |
-| 5 | a reader with no Grant at the task's place gets no placement of that task from `tasktype.of` | PASSED (the Gate's word `grant.missing_power` asserted; a reader who holds the power in another place gets none) | `a_reader_with_no_grant_at_the_tasks_place_gets_no_placement_of_that_task` |
+| 5 | a reader with no Grant at the task's place gets no placement of that task from `tasktype.of` | PASSED (the Gate's word `grant.missing_power` asserted; a reader who holds the power in another place gets none; a reader who holds it AT the task's place and is not shown the task, a sealed row of the Owner's, gets none) | `a_reader_with_no_grant_at_the_tasks_place_gets_no_placement_of_that_task` |
 | 6 | erasing a task removes its placement | PASSED (the pack switched off by the core's own verb during the erase) | `erasing_a_task_removes_its_placement` |
 | 7 | money leaving: a place on a spent line is refused by the judgment's hold; a replay pays once | NOT PASSED: G83, G9 (no nested judgment exists to hold or pay) | none |
 | 8 | a split with fewer than 3 runs for one winner is refused and names the key | PASSED through the host for a proposal with no run; on the rule with values handed in for 2 runs against 3 (`src/tests.rs`, `a_split_with_fewer_runs_than_the_key_is_refused_and_names_the_key`) | `a_proposed_split_with_fewer_than_3_runs_for_one_winner_is_refused_and_names_the_key_and_rows_that_are_no_runs_outcome_count_for_nothing` |
@@ -34,7 +34,8 @@ from by that name (`ProposeArgs::based_on`), a placement's stamp (`TypeRef::vers
 
 Also proved through the host:
 `two_versions_of_one_number_made_on_two_machines_read_in_one_order_on_both_and_a_third_proposal_comes_into_force_on_both`
-(two paired machines; old FIX 5216),
+(two paired machines; old FIX 5216; it also proves that one version proposed on both machines apart is one name
+and one row on each after they meet),
 `a_placement_a_pin_and_an_unpin_made_from_the_vaults_level_sit_at_the_tasks_place_and_a_reader_there_reads_them`
 (a caller at the whole of the world, a task at a narrower place, a member of that place reads all three),
 `a_proposal_read_from_an_old_version_is_refused_and_restore_proposes_the_version_before`. The receipt words asserted
@@ -45,7 +46,8 @@ its rule is proved on values (`a_promotion_needs_enough_held_out_runs_that_held_
 
 The four every pack owes: installed and used with no step by hand (every test: `installed()` is the core's install and
 one tick); close, reopen and tick change nothing (sentence 4); a second reader (sentence 5: without the power at the
-task's place, with no Grant at all, and with the power at another place); an erase reaches the placement and the
+task's place, with no Grant at all, with the power at another place, and with the power at the task's place for a
+row the reader is not shown); an erase reaches the placement and the
 words with the pack switched off (sentence 6, a scan of every stored row).
 
 ## The old lines each piece stands for
@@ -150,7 +152,6 @@ version, is no version (`Tree::check_whole`, `body::read_version`). FIX 4432 (a 
   was written later (the old code let the later one stand). Open for the lead if the later one should win.
 - `tasktype.unpin` lifts the newest pin the caller is shown, whoever set it (a LOW line of the second reading: the
   input does not name one pin). Not built.
-- Sentence 5 with a reader who holds the power at the task's place and is not shown the task: not tried.
 - The writer's class is not proved through the host: the set-up has no read of the class a row was written under.
 - The placement as a record of Memory's: see CHOICE[placement-rows].
 - A change that ends a fork (so that a forked place returns to the vault's tree): not built; the verb names no undo.
