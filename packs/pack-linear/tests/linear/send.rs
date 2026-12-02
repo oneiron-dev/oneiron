@@ -9,9 +9,9 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value as SettingValue;
 use core_secret::broker::{Binding, Destination, Placement};
-use pack_linear::forms::{BindArgs, ConnectArgs, Connected, LinkState, MappingSeen, PushArgs, TaskRef};
+use pack_linear::forms::{BindArgs, ConnectArgs, Connected, LinkRow, LinkState, MappingSeen, PushArgs, TaskRef};
 use pack_linear::wire::HOST;
-use pack_linear::{JOB_PULL, account_id, body, declaration, keys, verbs, words};
+use pack_linear::{JOB_PULL, account_id, body, declaration, keys, kinds, verbs, words};
 use pack_tasks::forms::{CreateArgs, Created, ReviseArgs};
 use proofs_host::{Answer, Build, Route, Seen, Service, Vault};
 use serde_json::{Value, json};
@@ -53,6 +53,9 @@ fn connected(service: &Service) -> Vault {
     vault.install(&declaration());
     vault.install(&pack_tasks::declaration());
     proofs_host::done(vault.set(None, keys::TEAM, SettingValue::Text(TEAM.into())), &Name::new("setting.set"));
+    // `tasks` tells the filler its key names (a risky key: the Owner's own act).
+    let filler = vault.set(None, Name::new("tasks.tracker.filler"), SettingValue::Text("linear".into()));
+    vault.done_or_confirmed(filler, &Name::new("setting.set"));
     let bindings = [verbs::PUSH, JOB_PULL].map(|purpose| Binding { account: account_id(), destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
     let kept: PutDone = vault.owner(Name::new("secret.put"), &PutArgs { bindings, placement: Placement::Header("authorization".into()), paid: false, value: KEPT.as_bytes().to_vec() }, core_vault::log::log_place());
     let _: Connected = vault.owner(verbs::CONNECT, &ConnectArgs { login: kept.secret.0 }, home());
@@ -153,4 +156,33 @@ fn a_push_under_another_login_team_or_link_generation_is_refused_and_nothing_lea
     assert_eq!(proofs_host::refused(vault_push(&mut vault, &args)).word, words::ACCOUNT_CHANGED, "another login");
     vault.ticks(4);
     assert_eq!(created.lock().expect("list").len(), 0, "nothing left");
+}
+
+/// The reading's HIGH 8, its first half, against the real `tasks` (its port filled at the task's place, landing 51):
+/// after a push settled the link (nothing owed), the task's owner revises the task; `tasks` tells this pack's entry,
+/// which reads the link at the task's place and marks the push owed. Nothing leaves by itself.
+#[test]
+fn a_real_task_edit_after_a_settled_push_marks_the_push_owed_at_the_tasks_place() {
+    let created = Arc::new(Mutex::new(Vec::new()));
+    let service = linear(created.clone());
+    let mut vault = connected(&service);
+    let task = a_bound_task(&mut vault, "mirror me");
+    // `tasks` tells the task's making first: a change told while a push is out stays owed.
+    vault.ticks(4);
+    let args = push_args(&mut vault, task);
+    let answer = vault_push(&mut vault, &args);
+    vault.done_or_confirmed(answer, &verbs::PUSH);
+    vault.ticks(4);
+    let owed = |vault: &mut Vault| {
+        // The scan closes the vault; it is opened again for the next step.
+        let links: Vec<LinkRow> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::LINK).filter_map(|(_, row)| row.read_in_form::<LinkRow>().ok()).collect();
+        vault.reopen();
+        links.into_iter().find(|link| link.task == Some(task)).map(|link| (link.owed, link.issue.is_some()))
+    };
+    assert_eq!(owed(&mut vault), Some((false, true)), "settled: nothing owed");
+    let revise = ReviseArgs { line: Some("an edit after the push".into()), ..ReviseArgs::of(task) };
+    proofs_host::done(vault.owner_answer(pack_tasks::verbs::REVISE, &revise, home()), &pack_tasks::verbs::REVISE);
+    vault.ticks(2);
+    assert_eq!(owed(&mut vault), Some((true, true)), "the real edit marked the push owed");
+    assert_eq!(created.lock().expect("list").len(), 1, "and sent nothing by itself");
 }
