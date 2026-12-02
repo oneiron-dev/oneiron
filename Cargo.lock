@@ -3696,6 +3696,7 @@ dependencies = [
  "core-pack-api",
  "core-setting",
  "core-store",
+ "core-vault",
  "pack-agent-voices",
  "pack-egress-policy",
  "pack-model-routing",

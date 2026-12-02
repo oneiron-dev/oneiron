@@ -5,9 +5,9 @@
 | what | figure |
 |---|---|
 | lines of Rust, tests apart | 4,547 (the 14 modules ported before the spine: 2,378; the spine: 1,791; the mend run: 378) |
-| lines of tests | 2,673 (1,999 beside the code, 674 under `tests/voice/`); the mend run added 677 |
+| lines of tests | 2,699 (1,999 beside the code, 700 under `tests/voice/`); the mend run added 703 |
 | `cargo check -p pack-voice` after a one-line edit | 0.71 s, 0.82 s, 0.79 s |
-| `cargo test -p pack-voice` after a one-line edit, build and run | 4.5 s, 4.1 s, 4.8 s (109 tests: 98 beside the code in 0.7 s, 11 doors in 1.1 s) |
+| `cargo test -p pack-voice` after a one-line edit, build and run | 4.5 s, 4.1 s, 4.8 s (110 tests: 98 beside the code in 0.7 s, 12 doors in 2.1 s) |
 | old lines the pack stands for | 21,190 (3,328 of them tests read as cases, 6,956 dropped) |
 
 `tools/crate_seconds.sh` was not run: it checks the whole workspace, on a machine shared with eleven builders.
@@ -159,8 +159,10 @@ outside the vault.
 The four every pack owes: installed and used with no step by hand (every door test: the core's verb and one tick); a
 close, a reopen and a tick (sentence 5's test); a second reader who must not see (sentence 7's test: the same place
 without the power, and another place with the role's powers; another actor and another place with a call's state:
-the test of the state); an erase with the body switched off: the call's row goes with its person by the declaration
-(`goes_with`), which no door of this pack proves by an erase (below).
+the test of the state); an erase: the Owner erases the person whose call it is and the call's row goes with them,
+`an_erase_of_the_person_whose_call_it_is_takes_the_calls_row_and_no_row_of_the_pack_is_left` (the row is taken by
+the core's erase through the declaration's `goes_with`, with no code of this body; the door fails when the
+declaration does not say it).
 
 ## What stays after an erase, and why
 
@@ -168,8 +170,8 @@ Of this pack: one small row for each call that was started and not ended, `voice
 of the last state handed out and a digest of it. No word, no sound, no name, no address. It is keyed by the person
 whose call it is and declared to go with that person (`goes_with` the core's `people.person`), it stays on the
 machine the call runs on, and the part that ends the call deletes it. A caller who never hangs up leaves it until
-the person goes. NOT PROVED by a door: that an erase of the person takes it (the declaration says so; no test of
-this pack erases a person). The answers of `voice.say` and `voice.session` are not kept; no refusal carries a word
+the person goes: the Owner's erase of the person takes it (the door
+`an_erase_of_the_person_whose_call_it_is_takes_the_calls_row_and_no_row_of_the_pack_is_left`). The answers of `voice.say` and `voice.session` are not kept; no refusal carries a word
 of content. The state of a call is handed to the caller.
 
 Not of this pack, and still there: with keeping on, the Gate's kept answers of two of the hub's verbs this body calls

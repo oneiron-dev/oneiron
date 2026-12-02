@@ -78,7 +78,7 @@ fn voice_say_with_a_filler_of_the_speech_slot_returns_sound_in_parts_and_no_row_
     assert!(speech.iter().all(|stored| stored.outer == Some(receipt.call)), "each names the act as its outer act");
     assert_eq!(asked(&mut vault).iter().map(|asked| (asked.kind, asked.bytes)).collect::<Vec<_>>(), PIECES.map(|piece| (CallKind::Speak, piece.len() as u64)), "the filler was handed each piece once");
     // No stored row holds the sound as this pack handed it out, nor a word of the text: the answer of `voice.say`
-    // is kept nowhere, and the pack has no row.
+    // is kept nowhere, and `voice.say` puts no row.
     for piece in PIECES {
         assert_eq!(vault.tables_holding(&handed_out(piece)), Vec::<String>::new());
         assert_eq!(vault.tables_holding(&piece.as_bytes()[..19]), Vec::<String>::new());
@@ -277,4 +277,31 @@ fn an_exchange_the_player_confirmed_is_two_turns_each_posted_once_under_its_own_
     kept.sort_by_key(|turn| turn.text != HEARD_WORDS);
     assert_eq!(kept.iter().map(|turn| (turn.text.as_str(), turn.complete)).collect::<Vec<_>>(), [(HEARD_WORDS, true), (REPLY_WORDS, true)], "the person's turn and the agent's, once each");
     assert!(kept[0].once_for.is_some() && kept[1].once_for.is_some() && kept[0].once_for != kept[1].once_for, "{kept:?}");
+}
+
+// The fourth of the four every pack owes, for the pack's one row: a member starts a call under a Grant of the
+// Owner's that names `voice.session`; the call's row is keyed by that member and goes with them. The Owner erases
+// the person: no row of the pack is left, and the state the member holds finds no call.
+#[test]
+fn an_erase_of_the_person_whose_call_it_is_takes_the_calls_row_and_no_row_of_the_pack_is_left() {
+    let mut vault = vault();
+    let member = vault.let_in("member-c", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[verbs::SESSION], core_grant::Reach::At(home()));
+    vault.never_ask_for_reversible_work();
+    let first = SessionPart { state: None, at_ms: 0, part: PartIn::Start(start()) };
+    let answer = vault.call_as(&member.key, verbs::SESSION, &first, home());
+    let CallAnswer::Done { output, .. } = answer else { panic!("the member's call starts: {answer:?}") };
+    let started: SessionParts = proofs_host::decode(&output);
+    let person: core_pack_api::base::fingerprint::Id = member.person.into();
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let of_the_member = |rows: &[(core_pack_api::rows::store::RowKey, core_pack_api::rows::store::Row)]| rows.iter().filter(|(key, row)| key.table == kinds::CALL && key.key.starts_with(&person.to_stored()) && !row.body.is_empty()).count();
+    assert_eq!(of_the_member(&rows), 1, "the call's row is keyed by the member whose call it is");
+    // A person's row sits at the vault's own place: the Owner erases it there.
+    vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, person), core_vault::log::log_place());
+    let rows = vault.stored_rows();
+    vault.reopen();
+    assert_eq!(of_the_member(&rows), 0, "the erase of the person took the call's row");
+    assert!(rows.iter().all(|(key, row)| key.table != kinds::CALL || row.body.is_empty()), "no row of the pack is left");
+    let _ = started;
 }
