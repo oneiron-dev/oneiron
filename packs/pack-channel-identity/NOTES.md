@@ -209,6 +209,12 @@ binding is an agent's, by the shown row of the person or the act's proved writer
   took. This is stricter than before the second mend run (a line for the lead).
 - "An agent" is read from the field words of `people.person` that this body spells itself (`kind`, `standing`,
   `agent`, `in`): a typed reader is asked of the core (CHID-N9); one test breaks if a word is renamed.
+- A PROVISION THAT IS ITSELF HELD, AND A WITHDRAW MEANWHILE (not mended, no door for it): when the filler's
+  `provision` waits on an ask of its own after the make was opened, nothing has left yet; a provider whose `prove`
+  can say "not held" then lets a withdraw free the row, and the held `provision` can still go out when its ask is
+  answered: an account that no row knows. The real filler and the test provider's usual modes never say "not
+  held", so there the withdraw is refused. The mend that fits: the `provision` is bound to the row's version when
+  it is admitted, so a held one does not leave over a row that changed (the core binds a send to people that way).
 - THE TEST PROVIDER STILL TAKES ANY NAME: the real filler refuses a local part that is not the derived one. 67
   places of the tests name an address whole; they were not turned in the minutes of the second mend run.
 - Hearing the deliveries of `channels` and `mail` (sentence 6), and the signals of a bound account: above.
