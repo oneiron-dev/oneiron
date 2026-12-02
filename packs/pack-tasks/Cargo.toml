@@ -1,0 +1,28 @@
+[package]
+name = "pack-tasks"
+description = "The tasks pack: a piece of work kept as a promise (task, goal, milestone, habit, check-in, ask), its facts, results and questions to people."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this). The Gate is reached
+# only at run time, through the contract.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+# The pack's tests: the declaration and the pure parts on their own (`src/tests.rs`), and the pack in a real, rooted
+# vault through the base host (`tests/`, one binary). Only the tests see these crates.
+[dev-dependencies]
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-pack = { workspace = true }
+core-secret = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
