@@ -115,8 +115,9 @@ impl Lexer {
                     self.literal = Some(Literal::Text);
                     (i, out) = (i + 1, out + " ");
                 }
-                // `r"`, `r#"`, `br##"`: a raw string; the `b` before it is a word character and so is never read.
-                (Some('r'), Some('"' | '#')) if !word_before || (i == 1 || !c[i - 2].is_alphanumeric()) && c[i - 1] == 'b' => {
+                // `r"`, `r#"`, `br##"`, `cr"`: a raw string; the `b` or `c` before it is a word character and so is
+                // never read.
+                (Some('r'), Some('"' | '#')) if !word_before || (i == 1 || !c[i - 2].is_alphanumeric()) && matches!(c[i - 1], 'b' | 'c') => {
                     let hashes = c[i + 1..].iter().take_while(|h| **h == '#').count();
                     if c.get(i + 1 + hashes) == Some(&'"') {
                         self.literal = Some(Literal::Raw(hashes));
@@ -152,14 +153,27 @@ impl Lexer {
     }
 }
 
-/// The depth after a line of code and the deepest it reached inside the line (a function on one line opens and
-/// closes its body there).
-fn depth_after(depth: i64, code: &str) -> (i64, i64) {
-    code.bytes().fold((depth, depth), |(d, peak), b| match b {
-        b'{' => (d + 1, peak.max(d + 1)),
-        b'}' => (d - 1, peak),
-        _ => (d, peak),
+/// The depth after a line of code.
+fn depth_after(depth: i64, code: &str) -> i64 {
+    code.bytes().fold(depth, |d, b| match b {
+        b'{' => d + 1,
+        b'}' => d - 1,
+        _ => d,
     })
+}
+
+/// True when the line opens the statement's body: a `{` outside the signature's parentheses. A brace inside a
+/// parameter (`x in { 0..3 },` on a line of its own) opens none. `parens` carries the count from line to line.
+fn body_opens(parens: &mut i64, code: &str) -> bool {
+    for b in code.bytes() {
+        match b {
+            b'(' => *parens += 1,
+            b')' => *parens -= 1,
+            b'{' if *parens <= 0 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The files a `mod name;` line may name, from the file it stands in and the inline modules around it: both the
@@ -189,10 +203,12 @@ fn files_named(path: &str, inline: &[&str], name: &str, header_raw: &str) -> Vec
     out
 }
 
-/// A statement being read: its entry, the depth it opened at, whether its body opened, its text.
+/// A statement being read: its entry, the depth it opened at, the parentheses of its signature still open, whether
+/// its body opened, its text.
 struct Open {
     entry: ListedEntry,
     depth: i64,
+    parens: i64,
     opened: bool,
     text: String,
     kani: bool,
@@ -331,7 +347,7 @@ pub(super) fn list(path: &str, text: &str, inherited: &str) -> Option<FileListin
                     let mut text = file_proves.clone();
                     scopes.iter().for_each(|s| text.push_str(&s.proves));
                     text.push_str(&head.text);
-                    open = Some(Open { entry: e, depth, opened: false, text, kani });
+                    open = Some(Open { entry: e, depth, parens: 0, opened: false, text, kani });
                 }
             } else if let Some(name) = name_after(line, "mod ") {
                 let head = std::mem::take(&mut header);
@@ -371,13 +387,12 @@ pub(super) fn list(path: &str, text: &str, inherited: &str) -> Option<FileListin
                 o.entry.assumptions.extend(kani::assumptions(&code));
             }
         }
-        let peak;
-        (depth, peak) = depth_after(depth, &code);
+        depth = depth_after(depth, &code);
         if depth < 0 {
             return None;
         }
         if let Some(o) = open.as_mut() {
-            o.opened |= peak > o.depth;
+            o.opened = o.opened || body_opens(&mut o.parens, &code);
             if o.opened && depth <= o.depth {
                 finish(open.take().expect("open"), &mut found);
             }

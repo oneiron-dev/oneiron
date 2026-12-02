@@ -132,6 +132,21 @@ fn a_cargo_file_that_differs_from_greens_is_held_whatever_the_setting() {
     assert!(adopted.person_sees.is_empty(), "a first adoption");
 }
 
+/// A property whose signature runs over several lines, with a brace inside a parameter on a line of its own: the
+/// statement runs to the body's closing brace, so a change at the body's end changes its digest (a LOW line).
+/// A C raw string (`cr"a\"`, `cr#"{"#`) ends at its own quote: the file reads (a LOW line).
+#[test]
+fn a_brace_inside_a_multi_line_signature_and_a_c_raw_string_do_not_end_a_statement() {
+    let property = |last: &str| format!("proptest! {{\n    #[test]\n    fn bounded(\n        x in {{ 0..3u8 }},\n    ) {{\n        prop_assert!(x < 3);\n        {last}\n    }}\n}}\n");
+    let green = list_of(&[("tests/p.rs", &property("check(x);"))]);
+    assert_eq!(green.entries.len(), 1);
+    assert_eq!(judged(&green, &list_of(&[("tests/p.rs", &property("let _ = x;"))])), text_changed());
+    let c_raw = "const A: &CStr = cr\"a\\\";\nconst B: &CStr = cr#\"{\"#;\n#[test]\nfn reads() {}\n";
+    let list = list_of(&[("tests/c.rs", c_raw)]);
+    assert!(list.unread_files.is_empty(), "{c_raw}");
+    assert_eq!(list.entries.len(), 1);
+}
+
 /// Braces inside strings (raw ones with hashes too), char literals, line comments and nested block comments are not
 /// counted: the statement ends at its own closing brace, so an assertion after them is inside its digest.
 #[test]
