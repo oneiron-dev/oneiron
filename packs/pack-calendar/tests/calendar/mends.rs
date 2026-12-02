@@ -404,7 +404,7 @@ fn an_event_found_in_talk_with_no_uid_is_named_by_its_evidence_and_found_again_i
     use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
     use core_pack_api::rows::memory::Source;
     let mut vault = opened();
-    let mut talk = |vault: &mut proofs_host::Vault, origin: &[u8]| -> core_pack_api::base::fingerprint::Id {
+    let talk = |vault: &mut proofs_host::Vault, origin: &[u8]| -> core_pack_api::base::fingerprint::Id {
         let said = PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "lunch on the ninth, then".into(), fields: Default::default(), source: Source::UserStated, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: origin.to_vec() };
         let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&said).expect("plain data"), ..Default::default() };
         let key: core_pack_api::rows::store::RowKey = done_as(vault.owner_frame(PUT_RECORD, frame, home()));
@@ -508,4 +508,20 @@ fn the_cadence_set_at_an_accounts_row_arms_that_accounts_next_pull() {
     pull(&mut vault, account);
     let own = |receipt: &&core_gate::types::Receipt| receipt.verb == verbs::PULL && receipt.actor.kind == core_pack_api::decls::grant::HolderKind::Pack;
     assert_eq!(vault.tick_after(61_000).receipts.iter().filter(own).count(), 1, "the next pull fires a minute later, by the value at the account's row");
+}
+
+/// The reading's line 42, one of its doors: `calendar.titles` tells each occurrence of a window with its event's
+/// title and its times, as `calendar.occurrences` walks them, and no other word of an event.
+#[test]
+fn calendar_titles_tells_each_occurrence_with_its_title_and_times_and_no_other_word_of_the_event() {
+    use pack_calendar::forms::{OccurrencesQuery, Titles};
+    let mut vault = opened();
+    let (master, moved, _dropped) = standup_with_one_exception_and_one_cancelled_occurrence(&mut vault);
+    let query = OccurrencesQuery { event: None, from_utc: MARCH.0, to_utc: MARCH.1, zone: BERLIN.to_owned(), cursor: None };
+    let titles: Titles = owner(&mut vault, verbs::TITLES, &query);
+    let walked = occurrences(&mut vault, BERLIN);
+    assert_eq!(titles.items.iter().map(|item| (item.event, item.start, item.end, item.all_day)).collect::<Vec<_>>(), walked.items.iter().map(|item| (item.event, item.start, item.end, item.all_day)).collect::<Vec<_>>(), "the same occurrences as calendar.occurrences");
+    assert_eq!(titles.items.iter().map(|item| (item.event, item.title.as_str())).collect::<Vec<_>>(), vec![(master, "weekly stand-up"), (moved, "stand-up, moved"), (master, "weekly stand-up"), (master, "weekly stand-up")]);
+    let bytes = postcard::to_allocvec(&titles).expect("plain data");
+    assert!(!proofs_host::holds(&bytes, b"what each of us does this week"), "the answer holds no description");
 }

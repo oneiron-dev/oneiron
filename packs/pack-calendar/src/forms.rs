@@ -15,6 +15,7 @@ pub mod names {
     pub const EVENT_PUT_OUTPUT: Name = Name::new("calendar.form.event_put_output");
     pub const OCCURRENCES_QUERY: Name = Name::new("calendar.form.occurrences_query");
     pub const OCCURRENCES: Name = Name::new("calendar.form.occurrences");
+    pub const TITLES: Name = Name::new("calendar.form.titles");
     pub const BUSY_QUERY: Name = Name::new("calendar.form.busy_query");
     pub const BUSY: Name = Name::new("calendar.form.busy");
     pub const IMPORT_ARGS: Name = Name::new("calendar.form.import_args");
@@ -257,6 +258,28 @@ pub struct Occurrences {
     pub zone: String,
     /// In order of start, then of event.
     pub items: Vec<OccurrenceSeen>,
+    /// `Some`: the window is not walked to its end; ask again with it.
+    pub next: Option<Vec<u8>>,
+}
+
+/// One occurrence as `calendar.titles` tells it: what `OccurrenceSeen` says, and its event's title.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TitleSeen {
+    pub event: Id,
+    pub start: InstantSeen,
+    /// The last second of the occurrence.
+    pub end: InstantSeen,
+    pub all_day: bool,
+    pub title: String,
+}
+
+/// `calendar.titles`: input `OccurrencesQuery`; the occurrences of a window with their titles and times. No
+/// description, no attendee and no link of any event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Titles {
+    pub zone: String,
+    /// In order of start, then of event.
+    pub items: Vec<TitleSeen>,
     /// `Some`: the window is not walked to its end; ask again with it.
     pub next: Option<Vec<u8>>,
 }

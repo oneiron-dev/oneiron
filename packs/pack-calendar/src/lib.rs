@@ -78,6 +78,8 @@ pub mod verbs {
     pub const READ: Name = Name::new("calendar.read");
     pub const OCCURRENCES: Name = Name::new("calendar.occurrences");
     pub const BUSY: Name = Name::new("calendar.busy");
+    /// The occurrences of a window with their titles and times, and nothing else of an event.
+    pub const TITLES: Name = Name::new("calendar.titles");
     pub const EVENT_PUT: Name = Name::new("calendar.event.put");
     pub const EVENT_CANCEL: Name = Name::new("calendar.event.cancel");
     pub const IMPORT: Name = Name::new("calendar.import");

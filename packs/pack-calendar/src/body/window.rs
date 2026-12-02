@@ -12,7 +12,7 @@ use super::{Call, bad_value, done, refuse};
 use crate::busy::{BusyInterval, BusyRows, CalendarSel, busy_union, normalize_busy};
 use crate::claim_values::{CalendarSeriesExceptionValue, CalendarTimeKind};
 use crate::event_facts::CalendarEventRow;
-use crate::forms::{Busy, BusyQuery, BusySpan, InstantSeen, OccurrenceSeen, Occurrences, OccurrencesQuery, WallClock};
+use crate::forms::{Busy, BusyQuery, BusySpan, InstantSeen, OccurrenceSeen, Occurrences, OccurrencesQuery, TitleSeen, Titles, WallClock};
 use crate::occurrences::{SeriesCursors, occurrences, walked_range};
 use crate::series::{EXPANSION_SCAN_CHECK_STEPS, TimeRange, expand_window_page};
 use crate::tz::{MAX_SUPPORTED_UTC, ResolvedTimeZone, WallTime, utc_to_wall, wall_to_utc};
@@ -138,8 +138,27 @@ fn civil_in_zone(event: &EventState, zone: &str) -> Option<TimeRange> {
     Some(TimeRange { start: first, end: last })
 }
 
+/// One occurrence a page of a window holds: its start, its event, its last second, whether it is all day.
+type Found = (u64, EntityId, u64, bool);
+
 /// `calendar.occurrences`.
 pub(crate) fn occurrences_in(call: &Call, query: OccurrencesQuery) -> Result<Answer, Refusal> {
+    let (zone, found, next, _) = walked(call, &query)?;
+    let items = found.into_iter().map(|(start, event, end, all_day)| Ok(OccurrenceSeen { event: event.0, start: zone.instant(start)?, end: zone.instant(end)?, all_day })).collect::<Result<Vec<_>, Refusal>>()?;
+    done(&Occurrences { zone: query.zone.clone(), items, next }, Batch::new())
+}
+
+/// `calendar.titles`: the occurrences of a window, each with its event's title and its times; no description, no
+/// attendee, no link. The same walk and the same pages as `calendar.occurrences`.
+pub(crate) fn titles_in(call: &Call, query: OccurrencesQuery) -> Result<Answer, Refusal> {
+    let (zone, found, next, titles) = walked(call, &query)?;
+    let items = found.into_iter().map(|(start, event, end, all_day)| Ok(TitleSeen { event: event.0, start: zone.instant(start)?, end: zone.instant(end)?, all_day, title: titles.get(&event).cloned().unwrap_or_default() })).collect::<Result<Vec<_>, Refusal>>()?;
+    done(&Titles { zone: query.zone.clone(), items, next }, Batch::new())
+}
+
+/// One page of the occurrences of a window, in order of start and then of event, with the cursor of the next page
+/// and the title of each event that has one on the page.
+fn walked<'q>(call: &Call, query: &'q OccurrencesQuery) -> Result<(AnswerZone<'q>, Vec<Found>, Option<Vec<u8>>, std::collections::BTreeMap<EntityId, String>), Refusal> {
     let zone = AnswerZone::new(&query.zone)?;
     let (slices, mut next) = page(query.from_utc, query.to_utc, query.cursor.as_deref())?;
     let rows = rows(call);
@@ -177,8 +196,8 @@ pub(crate) fn occurrences_in(call: &Call, query: OccurrencesQuery) -> Result<Ans
     }
     found.sort_unstable();
     found.dedup();
-    let items = found.into_iter().map(|(start, event, end, all_day)| Ok(OccurrenceSeen { event: event.0, start: zone.instant(start)?, end: zone.instant(end)?, all_day })).collect::<Result<Vec<_>, Refusal>>()?;
-    done(&Occurrences { zone: query.zone.clone(), items, next }, Batch::new())
+    let titles = rows.iter().filter(|(event, _)| found.iter().any(|(_, id, _, _)| *id == event.id)).map(|(event, _)| (event.id, event.body.label.clone())).collect();
+    Ok((zone, found, next, titles))
 }
 
 /// The event as each revision of it that waits for the review would set it. An absence that waits says no time: it

@@ -106,6 +106,8 @@ impl CompiledBody for CalendarBody {
             window::occurrences_in(&call, args(&frame.args)?)
         } else if name == &verbs::BUSY {
             window::busy_in(&call, args(&frame.args)?)
+        } else if name == &verbs::TITLES {
+            window::titles_in(&call, args(&frame.args)?)
         } else {
             Err(refuse(words::NO_SUCH_ENTRY, format!("the calendar pack has no entry {name} yet")))
         }
