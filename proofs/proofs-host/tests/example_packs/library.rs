@@ -69,6 +69,11 @@ pub mod verbs {
     pub const FACTS_ABOUT: Name = Name::new("library.fact.about");
     /// The read of how a card's sources stand to the caller: shown, withheld, gone.
     pub const CARD_SOURCES: Name = Name::new("library.card.sources");
+    /// The read of the rows a card names as its sources: the key of each one the caller's act is given, and how
+    /// many it is not given (`MemoryCalls::sources_of`).
+    pub const CARD_SOURCES_OF: Name = Name::new("library.card.sources_of");
+    /// The read of the pack's own rows that were written from one page (`MemoryCalls::rows_written_from`).
+    pub const CARDS_FROM: Name = Name::new("library.card.from");
     /// Who writes in this act, as the Gate proved it: the answer of `MemoryCalls::writer`.
     pub const WHO_WRITES: Name = Name::new("library.who_writes");
     /// For the doors only: a draft of a card the body made by hand, with no move of Memory's.
@@ -87,6 +92,9 @@ pub mod verbs {
     pub const STATE_FACT_ALONE: Name = Name::new("library.fact.state_alone");
     /// The fault of a body that takes a move's whole batch and adds a step of its own at a key the move wrote.
     pub const STATE_FACT_TOUCHED: Name = Name::new("library.fact.state_touched");
+    /// The fault of a body that takes a person's accept or a withdrawal whole and adds a lineage row of its own
+    /// making at the claim's lineage key, where those moves read the lineage and write none.
+    pub const SETTLE_FACT_WITH_LINEAGE: Name = Name::new("library.fact.settle_with_lineage");
     /// A shelf put whose receipt ends in a word: the pack's declared receipt word, or (for the doors) another.
     pub const PUT_SHELF_SAYING: Name = Name::new("library.shelf.put_saying");
     /// The read of the Setting at one shelf.
@@ -170,8 +178,8 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
-    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT];
-    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES];
+    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT, verbs::SETTLE_FACT_WITH_LINEAGE];
+    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES, verbs::CARD_SOURCES_OF, verbs::CARDS_FROM];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
     // value at a pack's row is kept on the machine it was set on (so is this key's value at the vault).
@@ -351,6 +359,16 @@ impl CompiledBody for LibraryBody {
             // A person accepts a proposed Claim of my kind: one call, judged over what this act is shown.
             let (topic, fact): (Id, Id) = args(input)?;
             done(&(), memory.accept_claim(view, self.kind(&kinds::FACT), &writer(cx), EntityId(topic), ClaimId(fact))?)
+        } else if name == &verbs::SETTLE_FACT_WITH_LINEAGE {
+            // The fault of a body that takes the move's WHOLE batch and drafts, at the claim's lineage key (handed in
+            // as bytes), a lineage that names no source: the claim would then read as ground truth.
+            let (topic, fact, withdraw, lineage_key): (Id, Id, bool, Vec<u8>) = args(input)?;
+            let settled = match withdraw {
+                true => memory.withdraw_claim(view, &writer(cx), &claim_key(EntityId(topic), ClaimId(fact)))?,
+                false => memory.accept_claim(view, self.kind(&kinds::FACT), &writer(cx), EntityId(topic), ClaimId(fact))?,
+            };
+            let no_source = (Vec::<RowKey>::new(), Vec::<(RowKey, u8)>::new(), None::<u8>);
+            done(&(), settled.put(Draft::of(RowKey::new(Name::new("memory.lineage"), lineage_key), KIND_LINEAGE, cx.place, &no_source)))
         } else if name == &verbs::WITHDRAW_FACT {
             // A Claim is withdrawn by its key: it is closed and stays as history.
             let (topic, fact): (Id, Id) = args(input)?;
@@ -369,6 +387,14 @@ impl CompiledBody for LibraryBody {
             // How the sources of my own row stand to this caller: three counts, so "out of reach" is not "no more".
             let of: Id = args(input)?;
             done(&memory.sources_seen(view, &card_key(of)).map(|seen| (seen.shown, seen.withheld, seen.gone)), Batch::new())
+        } else if name == &verbs::CARD_SOURCES_OF {
+            // Which rows my card was written from, as far as this act is given them: keys, and a count of the rest.
+            let of: Id = args(input)?;
+            done(&memory.sources_of(view, &card_key(of)).map(|sources| (sources.shown, sources.not_shown as u64)), Batch::new())
+        } else if name == &verbs::CARDS_FROM {
+            // The other way round: the rows of this pack's own kinds that were written from one page.
+            let page: Id = args(input)?;
+            done(&memory.rows_written_from(view, &record_key(RecordId(page))), Batch::new())
         } else if name == &verbs::CARD_OF_TOPIC {
             // A plain row whose source is an Entity: written again whenever the topic was put again.
             let (topic, note): (Id, String) = args(input)?;

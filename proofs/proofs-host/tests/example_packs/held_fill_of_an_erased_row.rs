@@ -92,12 +92,10 @@ fn a_held_fill_whose_page_was_redacted_ends_at_the_owners_yes_and_reaches_no_pla
     assert!(!vault.tables_holding(b"zebra-quartz").iter().any(|table| table.starts_with("gate.held")), "and the held act's kept request is gone");
 }
 
-/// The twin in what the Gate keeps of an act that WAITS. The member's platform is a relay: its entry, the fill
-/// bound to the page, hands the text on to a second platform, whose entry is a send and is held; the relay waits
-/// on it. Both rows hold the page's words: the relay's in `gate.waiting`, the held fill's in `gate.held`. After the
-/// Owner's erase and the ticks no table holds them, no ask is open and no platform was reached.
-#[test]
-fn the_words_of_an_erased_page_leave_a_fill_that_waits_and_the_held_fill_it_waits_on() {
+/// A rooted vault whose member's platform is a relay: Bea's send of a page is filled by the relay's entry, BOUND to
+/// the page, which hands the text on to a second platform (its entry a send, held for the Owner) and waits on it.
+/// The answer: the vault with the relay waiting and the inner fill held, each with the page's words, and the page.
+fn relay_waits_on_a_held_send() -> (Vault, Id) {
     let (relay, relay_body) = filler("platform-a", Encodes::RelayingTo("platform-b"));
     let (last, last_body) = filler("platform-b", Encodes::Sending);
     let build = Build::default().with_pack(platforms::declaration(), platforms::body()).with_pack(relay.clone(), relay_body).with_pack(last.clone(), last_body).with_pack(library::declaration(), library::body());
@@ -112,6 +110,16 @@ fn the_words_of_an_erased_page_leave_a_fill_that_waits_and_the_held_fill_it_wait
     let kept = vault.tables_holding(b"zebra-quartz");
     vault.reopen();
     assert!(kept.iter().any(|table| table.starts_with("gate.waiting")) && kept.iter().any(|table| table.starts_with("gate.held")), "the relay waits and the fill it waits on is held, each with the words: {kept:?}; the member was answered {answer:?}");
+    (vault, page)
+}
+
+/// The twin in what the Gate keeps of an act that WAITS. The member's platform is a relay: its entry, the fill
+/// bound to the page, hands the text on to a second platform, whose entry is a send and is held; the relay waits
+/// on it. Both rows hold the page's words: the relay's in `gate.waiting`, the held fill's in `gate.held`. After the
+/// Owner's erase and the ticks no table holds them, no ask is open and no platform was reached.
+#[test]
+fn the_words_of_an_erased_page_leave_a_fill_that_waits_and_the_held_fill_it_waits_on() {
+    let (mut vault, page) = relay_waits_on_a_held_send();
     vault.erase_confirmed(&record_key(RecordId(page)), home());
     vault.ticks_and_refusals(8);
     let kept = vault.tables_holding(b"zebra-quartz");
@@ -122,3 +130,23 @@ fn the_words_of_an_erased_page_leave_a_fill_that_waits_and_the_held_fill_it_wait
     assert!(vault.rows_of::<u64>(&table_encoded("platform-b")).is_empty(), "no platform was reached");
 }
 
+
+/// The same relay with NO erase and so no sweep (the second reading of the run that bound a fill): the inner held
+/// act was started under the relay's bound fill, so it carries the page as its own bound row. The Owner redacts
+/// the page, then says yes to the ask of the inner send: it is not resumed, it ends dropped with the word of a
+/// changed envelope, the second platform is never reached, and neither table of the Gate keeps the words.
+#[test]
+fn a_held_act_under_a_fill_that_waits_ends_at_the_owners_yes_once_the_page_was_redacted() {
+    let (mut vault, page) = relay_waits_on_a_held_send();
+    let redaction = Redaction { key: record_key(RecordId(page)), text: "taken back".into() };
+    let redacted = vault.owner_frame(REDACT, ActInput { place: Some(home()), args: postcard::to_allocvec(&redaction).expect("plain data"), ..ActInput::default() }, home());
+    vault.done_or_confirmed(redacted, &REDACT);
+    let (after_the_yes, _) = vault.confirm_every_open_ask();
+    vault.ticks_and_refusals(8);
+    let inner = Name::new("platform-b.encode");
+    let ended: Vec<_> = after_the_yes.iter().filter(|receipt| receipt.verb == inner).map(|receipt| (receipt.end, receipt.word.as_ref().map(|word| word.as_str().to_string()))).collect();
+    assert_eq!(ended, vec![(ReceiptEnd::Dropped, Some("gate.envelope_changed".to_string()))], "the inner held act ends once, dropped, and is not applied");
+    assert!(vault.rows_of::<u64>(&table_encoded("platform-b")).is_empty(), "the second platform was not reached with the redacted page's words");
+    let kept: Vec<String> = vault.tables_holding(b"zebra-quartz").into_iter().filter(|table| table.starts_with("gate.held") || table.starts_with("gate.waiting")).collect();
+    assert_eq!(kept, Vec::<String>::new(), "what the Gate kept of the two acts is gone");
+}
