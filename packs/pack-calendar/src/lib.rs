@@ -155,7 +155,10 @@ pub mod words {
     /// One series takes more recurrence steps in one slice of a window than a read walks: the read names the
     /// ceiling and walks nothing, never a cut answer.
     pub const SERIES_TOO_DENSE: Name = Name::new("calendar.series_too_dense");
-    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, ACCOUNT_EXISTS, WIRE_LATER, SERIES_TOO_DENSE];
+    /// The event was written by a person, and the caller is none: what a person stated is replaced only by a
+    /// person's act. An agent proposes the change to its person, or puts an event of its own.
+    pub const PERSONS_WORD: Name = Name::new("calendar.persons_word");
+    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, ACCOUNT_EXISTS, WIRE_LATER, SERIES_TOO_DENSE, PERSONS_WORD];
 }
 
 /// The compiled body a host adds beside [`declaration`].

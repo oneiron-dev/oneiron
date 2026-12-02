@@ -131,3 +131,23 @@ fn a_put_keeps_the_rules_of_its_origin_and_refuses_an_empty_name_and_a_reversed_
     assert_eq!(stored_events(&mut vault), 0, "a refused put makes no event");
     assert!(put(&mut vault, &lunch()).created);
 }
+
+/// What a person stated is replaced only by a person's act: an agent's put over an event a person wrote is refused
+/// whole, also after its person confirmed the agent's call, and the event stands as the person wrote it.
+#[test]
+fn an_agents_put_over_an_event_a_person_wrote_is_refused_and_the_event_stands() {
+    use pack_calendar::forms::EventPut;
+    let mut vault = opened();
+    let event = put(&mut vault, &standup()).event;
+    let before = read(&mut vault, event);
+    let scout = vault.let_in_agent("scout", Some(home()));
+    let moved = EventPut { summary: "moved by an agent".into(), start: clock(2026, 3, 2, 15, 0), end: Some(clock(2026, 3, 2, 15, 30)), ..standup() };
+    let word = match vault.call_as(&scout.key, verbs::EVENT_PUT, &moved, home()) {
+        CallAnswer::Refused { refusal, .. } => refusal.word,
+        // An agent's write is held for a person's confirm: the body runs after the yes, and refuses.
+        _held => vault.confirm_every_open_ask().1.first().map(|refusal| refusal.word.clone()).expect("the confirmed act was refused"),
+    };
+    assert_eq!(word, words::PERSONS_WORD);
+    assert_eq!(read(&mut vault, event), before, "nothing of the agent's put landed");
+    assert_eq!(occurrences(&mut vault, BERLIN).items[0].start.wall, clock(2026, 3, 2, 9, 0));
+}

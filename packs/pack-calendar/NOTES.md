@@ -2,7 +2,7 @@
 
 Three numbers, from `tools/crate_seconds.sh pack-calendar`, three runs on the builders' machine (shared, load 35 to 45):
 `cargo check -p pack-calendar` after a warm one-line edit 0.59, 0.61 and 1.13 s; `cargo test -p pack-calendar` 3.3, 3.5
-and 4.1 s (49 tests: 35 in the crate, 14 through the base host); 8,653 lines of Rust in the crate, tests and the pure
+and 4.1 s (50 tests: 35 in the crate, 15 through the base host); 8,653 lines of Rust in the crate, tests and the pure
 modules of the earlier port included (`PORTED.md` lists those modules; this build added 2,251 lines of code and 810
 of tests).
 
@@ -19,11 +19,12 @@ words (its summary, its description) wait in its kept calendar text and are writ
 `calendar.review.settle`, in the commit that accepts the claims. The review is Memory's hold at birth and one settle
 for a system: the pack keeps no review rows of its own.
 
-Two rules of who may close a fact, kept in the body: what a person stated as their own word is closed only by a
-person's act (a put by an agent or by the pack's own job leaves it standing, and Memory holds the new claim beside
-it); and `calendar.review.settle` answers only for claims an import stated, never for a claim that waits for
-another reason. Both are read off the claims' stored writer and source; neither has a test of its own through the
-base host yet (an agent's put is held for a person's confirm there).
+Who may replace what a person stated, kept in the body: a put by an agent over an event a person wrote is refused
+whole (`calendar.persons_word`; `owed::an_agents_put_over_an_event_a_person_wrote_is_refused_and_the_event_stands`),
+because the event's row carries its words and its span, which no claim's approval holds back; a status or a
+passport written by an agent or by the pack's own job closes no claim a person stated; and
+`calendar.review.settle` answers only for claims an import stated, never for a claim that waits for another
+reason. The last two are read off the claims' stored writer and source and have no test of their own yet.
 
 ## The gate (the brief `calendar.md`, section 6), sentence by sentence
 
@@ -43,7 +44,8 @@ The four every pack owes, in `tests/calendar/owed.rs`: `installed_and_used_with_
 `close_reopen_and_tick_give_the_same_result_once`;
 `a_second_reader_without_the_power_or_in_another_place_does_not_see_the_event`;
 `an_erase_reaches_everything_with_the_body_switched_off`. Beside them: the armed pull fires as the pack's own act;
-the cases of an account; the rules of a put by origin; the ceiling of a window read.
+the cases of an account; the rules of a put by origin; an agent's put over a person's event; the ceiling of a
+window read (in `gate.rs`).
 
 ## Old lines each piece stands for
 

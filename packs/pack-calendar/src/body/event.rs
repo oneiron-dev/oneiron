@@ -353,8 +353,14 @@ pub(crate) fn write_event(call: &Call, existing: Option<&EventState>, uid: &str,
         return Ok(Written { id, revision, created: false, batch: Batch::new() });
     }
     let writer = call.writer();
-    // What a person stated is closed only by a person's act: a write by an agent or by the pack's own job leaves
-    // it standing, and Memory holds the new claim beside it for approval.
+    // What a person stated is replaced only by a person's act (Memory's rule for a claim, kept here for the whole
+    // event: its row carries the words and the span, which no claim's approval holds back). A put by an agent over
+    // an event a person wrote is refused whole; nothing of it lands.
+    if land == Land::Now && said.is_some() && writer.writer.class != WriterClass::Human && existing.is_some_and(|event| event.claims.iter().any(|claim| claim.persons)) {
+        return Err(refuse(words::PERSONS_WORD, "the event was written by a person: only a person's act replaces what it says"));
+    }
+    // Beside a put: a status or a passport written by an agent or by the pack's own job closes no claim a person
+    // stated; Memory holds the new claim beside it for approval.
     if writer.writer.class != WriterClass::Human {
         let persons: Vec<ClaimId> = existing.map_or(Vec::new(), |event| event.claims.iter().filter(|claim| claim.persons).map(|claim| claim.id).collect());
         withdraw.retain(|claim| !persons.contains(claim));
