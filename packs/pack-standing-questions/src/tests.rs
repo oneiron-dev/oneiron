@@ -56,7 +56,8 @@ fn the_declaration_is_true_and_its_pin_is_stable() {
     }
     assert!(d.effects.iter().all(|e| !e.guarded) && d.effects.iter().any(|e| e.name == effects::ANSWERS));
     assert!(d.requests.shapes.is_empty() && d.ports_offered.is_empty() && d.ports_filled.is_empty(), "no outside request and no port");
-    assert!(d.words.error_words.contains(&words::NOT_A_UNIT) && d.words.receipt_words.contains(&words::DECISION_NOT_SERVED));
+    assert!(d.words.error_words.contains(&words::NOT_A_UNIT) && d.words.receipt_words.contains(&words::NOT_EVALUATED));
+    assert!(d.words.receipt_words.iter().all(|w| w.as_str() != "standq.decision_not_served"), "a unit not evaluated ends in the sentence's own word");
 }
 
 #[test]

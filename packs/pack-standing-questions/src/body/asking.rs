@@ -4,8 +4,9 @@
 //!
 //! The typed decision is the core's `checkin.decide` (need G9), which the core does not offer yet: no unit can be
 //! evaluated, so an ask lands nothing, counts every unit as not evaluated (never as a no, fix 2383) and ends in
-//! `standq.decision_not_served`; a refresh that asked a unit holds its question for `standq.refresh.retry` seconds
-//! (the old `FAILED_REFRESH_HOLD_SECS`).
+//! `standq.not_evaluated`. A question whose decision cannot be made fails, as the old refresh failed a question whose
+//! answerer could not be made, and only a failed question is held for `standq.refresh.retry` seconds (the old
+//! `FAILED_REFRESH_HOLD_SECS`, `hold_failed`); a unit not evaluated is left for the next run.
 
 use super::{StandqBody, encode, head_key, in_form, owned, reached, runs_for, schedule_head, version_of, writer};
 use crate::forms::{AnswerShown, AnswerType, AnswerValue, AskAsked, AskDone, HeadRow, QuestionRow, QuestionState, RefreshDone, WithdrawAsked, Withdrawn, question_name};
@@ -13,6 +14,7 @@ use crate::refresh_plan::{RefreshInputs, RefreshTrigger, held_at, retry_at_after
 use crate::{keys, kinds, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{ClaimBody, EntityId, Filter, TABLE_CLAIM, claim_of_key};
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 use std::collections::BTreeSet;
@@ -32,19 +34,30 @@ fn decide(_question: &QuestionRow, _unit: &EntityId) -> UnitOutcome {
     UnitOutcome::NotServed
 }
 
-/// Asks `units` of `question` and counts what came of each.
-fn ask_units(question: &QuestionRow, units: &[EntityId]) -> AskDone {
+/// Asks `units` of `question` and counts what came of each; beside it, whether the question failed (its decision
+/// could not be made: the unit is not evaluated, and the question is held).
+fn ask_units(question: &QuestionRow, units: &[EntityId]) -> (AskDone, bool) {
     let mut done = AskDone::default();
+    let mut failed = false;
     for unit in units {
         match decide(question, unit) {
-            UnitOutcome::NotServed => done.not_evaluated = done.not_evaluated.saturating_add(1),
+            UnitOutcome::NotServed => {
+                done.not_evaluated = done.not_evaluated.saturating_add(1);
+                failed = true;
+            }
         }
     }
-    done
+    (done, failed)
 }
 
+/// A unit not evaluated ends the receipt in the sentence's own word.
 fn ended_in(done: &AskDone) -> Option<Name> {
-    (done.not_evaluated > 0).then_some(words::DECISION_NOT_SERVED)
+    (done.not_evaluated > 0).then_some(words::NOT_EVALUATED)
+}
+
+/// The head after a refresh of its question: a failed one waits `retry_seconds`; any other is a refresh done.
+pub(crate) fn head_after_refresh(head: HeadRow, failed: bool, at: Moment, retry_seconds: u64) -> HeadRow {
+    if failed { HeadRow { retry_at: Some(retry_at_after_failure(at, retry_seconds)), ..head } } else { HeadRow { last_refresh: Some(at), retry_at: None, ..head } }
 }
 
 pub(super) fn ask(_body: &StandqBody, cx: &ActContext, view: &dyn View, asked: AskAsked) -> Result<Answer, Refusal> {
@@ -63,7 +76,7 @@ pub(super) fn ask(_body: &StandqBody, cx: &ActContext, view: &dyn View, asked: A
             units
         }
     };
-    let done = ask_units(&question, &units);
+    let (done, _) = ask_units(&question, &units);
     Ok(Answer { output: encode(&done), ends_in: ended_in(&done), ..Answer::default() })
 }
 
@@ -155,12 +168,11 @@ pub(super) fn refresh(body: &StandqBody, cx: &ActContext, view: &dyn View, core:
         if units.is_empty() {
             continue;
         }
-        let asked = ask_units(&question, &units);
+        let (asked, failed) = ask_units(&question, &units);
         done.questions = done.questions.saturating_add(1);
         done.units.landed = done.units.landed.saturating_add(asked.landed);
         done.units.not_evaluated = done.units.not_evaluated.saturating_add(asked.not_evaluated);
-        // A refresh that landed nothing it asked failed: the question waits `standq.refresh.retry` seconds.
-        let next = if asked.landed == 0 { HeadRow { retry_at: Some(retry_at_after_failure(cx.at, retry_seconds)), ..head } } else { HeadRow { last_refresh: Some(cx.at), retry_at: None, ..head } };
+        let next = head_after_refresh(head, failed, cx.at, retry_seconds);
         batch = batch.put(in_form(head_key(&head.question), kinds::HEAD, row.place, &next)?);
     }
     let (_labelled, closed, close_batch) = super::labels::sweep(body, cx, view, core, &owners)?;

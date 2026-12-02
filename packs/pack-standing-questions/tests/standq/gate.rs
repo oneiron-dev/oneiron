@@ -42,7 +42,7 @@ fn an_ask_of_ten_units_lands_nothing_and_counts_each_unit_as_not_evaluated_while
     let (output, receipt) = done(vault.owner_answer(verbs::ASK, &AskAsked { question: written.question, units: None }, home()), &verbs::ASK);
     let asked: AskDone = proofs_host::decode(&output);
     assert_eq!((asked.landed, asked.not_evaluated, asked.unchanged), (0, 10, 0));
-    assert_eq!(receipt.word.as_ref().map(|w| w.as_str()), Some("standq.decision_not_served"));
+    assert_eq!(receipt.word.as_ref().map(|w| w.as_str()), Some("standq.not_evaluated"), "the sentence's own word");
     let stray = refused(vault.owner_answer(verbs::ASK, &AskAsked { question: written.question, units: Some(vec![unit(99)]) }, home()));
     assert_eq!(stray.word.as_str(), "standq.not_a_unit");
     let twice = refused(vault.owner_answer(verbs::ASK, &AskAsked { question: written.question, units: Some(vec![unit(3), unit(4), unit(3)]) }, home()));
@@ -88,7 +88,7 @@ fn a_paused_question_is_not_refreshed_by_the_job_and_a_resumed_one_is() {
     };
     assert_eq!(refreshes(&mut vault), vec![None], "the job ran and asked no unit of the paused question");
     let _: QuestionWritten = vault.owner(verbs::RESUME, &QuestionNamed { question: written.question }, home());
-    assert_eq!(refreshes(&mut vault), vec![Some("standq.decision_not_served".to_string())], "the job asked the resumed question's units");
+    assert_eq!(refreshes(&mut vault), vec![Some("standq.not_evaluated".to_string())], "the job asked the resumed question's units");
 }
 
 /// Owed 2: close, reopen and tick: the question reads as it did, and one row stands for each version and the head.

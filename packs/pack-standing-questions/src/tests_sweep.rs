@@ -342,3 +342,17 @@ fn a_question_that_names_a_unit_twice_is_refused() {
     authored.units.pop();
     assert!(crate::body::question::check(&authored).is_ok());
 }
+
+/// G, the old hold (`Q/refresh.rs` `refresh_due_questions_with`, `Q/refresh/pump.rs` `hold_failed`): only a question
+/// whose refresh FAILED waits `standq.refresh.retry` seconds; a refresh whose units were not evaluated, with no
+/// failure, is a refresh done (the units wait for the next run).
+#[test]
+fn only_a_failed_refresh_holds_its_question() {
+    use crate::body::asking::head_after_refresh;
+    use crate::forms::{HeadRow, QuestionState};
+    let head = HeadRow { question: question(), version: 1, state: QuestionState::Running, last_refresh: None, retry_at: None };
+    let done = head_after_refresh(head, false, Moment(5_000), 300);
+    assert_eq!((done.last_refresh, done.retry_at), (Some(Moment(5_000)), None), "not evaluated is no failure");
+    let failed = head_after_refresh(head, true, Moment(5_000), 300);
+    assert_eq!((failed.last_refresh, failed.retry_at), (None, Some(Moment(305_000))));
+}

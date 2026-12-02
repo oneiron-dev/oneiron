@@ -173,9 +173,7 @@ pub mod words {
     pub const WINDOW_NOT_DUE: Name = Name::new("standq.window_not_due");
     /// A question or an ask names one unit twice: each unit is asked once.
     pub const UNIT_NAMED_TWICE: Name = Name::new("standq.unit_named_twice");
-    /// No typed decision a pack can call for its own question (need G9): no unit is asked.
-    pub const DECISION_NOT_SERVED: Name = Name::new("standq.decision_not_served");
-    pub const RECEIPTS: &[Name] = &[LANDED, LABELLED, CLOSED_NO_FACT, STALE_UNIT, NOT_EVALUATED, DECISION_NOT_SERVED];
+    pub const RECEIPTS: &[Name] = &[LANDED, LABELLED, CLOSED_NO_FACT, STALE_UNIT, NOT_EVALUATED];
     pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, DEFINITION_REFUSED, NO_SUCH_QUESTION, NOT_CURRENT, NOT_A_UNIT, ROW_UNREADABLE, NO_SUCH_ENTRY, WINDOW_NOT_DUE, UNIT_NAMED_TWICE];
 }
 
