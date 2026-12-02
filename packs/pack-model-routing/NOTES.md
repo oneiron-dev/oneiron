@@ -40,7 +40,8 @@
   so a nested form would have changed the stored bytes. A row or an attempt with no mark has the bytes of the
   published form, stored and in a call (`tests::unable_has_eleven_variants_…` pins both encodings).
 - THE DOORS. Green again with the bytes the landing has: the Gate builder's two doors in `held_first_caller.rs`.
-  New, red before this run: `held_fill::a_providers_a_models_or_an_offers_row_put_or_removed_while_a_walks_fill_is_held_…`
+  New (not run against the earlier code in this short run; under it a provider's or a model's row changed during
+  the hold left the yes its request): `held_fill::a_providers_a_models_or_an_offers_row_put_or_removed_while_a_walks_fill_is_held_…`
   (four changes, each: no request after the yes, the rung ends `model.offer_changed`) and
   `held_fill::a_fillers_report_that_says_something_else_while_a_walks_fill_is_held_…` (both halves: a report that
   turned ends the fill with no request; one that says the same leaves the yes its one request). SHAPED AGAIN:
