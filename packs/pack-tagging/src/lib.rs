@@ -129,6 +129,10 @@ pub mod theirs {
     /// The read that says which model the tag slot would be served by now.
     pub const MODEL_OFFERS: Name = Name::new("model.offers");
     pub const TAG_PURPOSE: &str = "tag";
+    /// The verbs the serving pack's `model.tag` calls inside the caller's act (it binds the walk, then tries
+    /// an offer that is free or paid by use): a nested verb needs the first caller's power too, so this pack's
+    /// Grant asks them beside `model.tag`. Without them every reading ends `grant.missing_power`.
+    pub const MODEL_INSIDE_TAG: [Name; 3] = [Name::new("model.bind"), Name::new("model.attempt.free"), Name::new("model.attempt.paid")];
     // NAMES[talk]: the kinds of a turn and of one of its messages, which this pack hears and reads.
     pub const TURN: Name = Name::new("talk.turn");
     pub const MESSAGE: Name = Name::new("talk.message");

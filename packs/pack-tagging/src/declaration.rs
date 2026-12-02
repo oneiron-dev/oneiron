@@ -61,8 +61,9 @@ pub fn declaration() -> Declaration {
         error_words: words::ERRORS.to_vec(),
         role_presets: vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::READ, verbs::STATUS, verbs::TURN, verbs::FORGET] }],
     };
-    // The Grant the pack asks for itself: its three entries, the read that shows it the talk, the tag slot.
-    d.grant_asked.powers = [verbs::MARK, verbs::PAY, verbs::REMARK, powers::READ, theirs::MODEL_TAG, theirs::MODEL_OFFERS].into_iter().collect();
+    // The Grant the pack asks for itself: its three entries, the read that shows it the talk, the tag slot, and
+    // the verbs the serving pack calls inside `model.tag`.
+    d.grant_asked.powers = [verbs::MARK, verbs::PAY, verbs::REMARK, powers::READ, theirs::MODEL_TAG, theirs::MODEL_OFFERS].into_iter().chain(theirs::MODEL_INSIDE_TAG).collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("TAG-SLOT.md", TAG_SLOT_TEXT)];
     d
 }
