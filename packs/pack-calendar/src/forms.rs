@@ -261,6 +261,22 @@ pub struct Occurrences {
     pub items: Vec<OccurrenceSeen>,
     /// `Some`: the window is not walked to its end; ask again with it.
     pub next: Option<Vec<u8>>,
+    /// AT THE END (added after the form was published): the civil time of each of `items` that is in civil time, as
+    /// it was said. For such an occurrence the instants of its item are only the span it can cover.
+    pub civil: Vec<CivilSeen>,
+}
+
+/// The civil time of one occurrence of `Occurrences::items` (the old read's rule: days or wall times, no instant).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CivilSeen {
+    /// Which of `items` it tells: its place in that list.
+    pub item: u32,
+    /// `all_day` (days) or `floating` (wall times in any zone).
+    pub time_kind: String,
+    /// The first day (`2026-11-06`), or the wall time it starts (`2026-11-06T09:00:00`).
+    pub start: String,
+    /// The day, or the wall time, it ends before; the start itself for a floating occurrence that names no end.
+    pub end: String,
 }
 
 /// `calendar.passport.read`: input `EventRef`; the passports that stand on one event, admitted or waiting.

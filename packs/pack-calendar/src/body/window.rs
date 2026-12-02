@@ -12,8 +12,8 @@ use super::{Call, bad_value, done, refuse};
 use crate::busy::{BusyInterval, BusyRows, CalendarSel, busy_union, normalize_busy};
 use crate::claim_values::{CalendarSeriesExceptionValue, CalendarTimeKind};
 use crate::event_facts::CalendarEventRow;
-use crate::forms::{Busy, BusyQuery, BusySpan, InstantSeen, OccurrenceSeen, Occurrences, OccurrencesQuery, TitleSeen, Titles, WallClock};
-use crate::occurrences::{SeriesCursors, occurrences, walked_range};
+use crate::forms::{Busy, BusyQuery, BusySpan, CivilSeen, InstantSeen, OccurrenceSeen, Occurrences, OccurrencesQuery, TitleSeen, Titles, WallClock};
+use crate::occurrences::{CalendarCivilSpan, SeriesCursors, civil_occurrences_named, occurrences, walked_range};
 use crate::series::{EXPANSION_SCAN_CHECK_STEPS, TimeRange, expand_window_page};
 use crate::tz::{MAX_SUPPORTED_UTC, ResolvedTimeZone, WallTime, utc_to_wall, wall_to_utc};
 use crate::words;
@@ -143,22 +143,28 @@ type Found = (u64, EntityId, u64, bool);
 
 /// `calendar.occurrences`.
 pub(crate) fn occurrences_in(call: &Call, query: OccurrencesQuery) -> Result<Answer, Refusal> {
-    let (zone, found, next, _) = walked(call, &query)?;
+    let (zone, found, next, _, said) = walked(call, &query)?;
+    // The old read's rule (FIX 17869): an occurrence in civil time is told with its days or its wall times.
+    let civil = found.iter().enumerate().filter_map(|(item, (start, event, _, _))| said.get(&(*event, *start)).map(|civil| CivilSeen { item: u32::try_from(item).unwrap_or(u32::MAX), time_kind: civil.time_kind.clone(), start: civil.start.clone(), end: civil.end.clone() })).collect();
     let items = found.into_iter().map(|(start, event, end, all_day)| Ok(OccurrenceSeen { event: event.0, start: zone.instant(start)?, end: zone.instant(end)?, all_day })).collect::<Result<Vec<_>, Refusal>>()?;
-    done(&Occurrences { zone: query.zone.clone(), items, next }, Batch::new())
+    done(&Occurrences { zone: query.zone.clone(), items, next, civil }, Batch::new())
 }
 
 /// `calendar.titles`: the occurrences of a window, each with its event's title and its times; no description, no
 /// attendee, no link. The same walk and the same pages as `calendar.occurrences`.
 pub(crate) fn titles_in(call: &Call, query: OccurrencesQuery) -> Result<Answer, Refusal> {
-    let (zone, found, next, titles) = walked(call, &query)?;
+    let (zone, found, next, titles, _) = walked(call, &query)?;
     let items = found.into_iter().map(|(start, event, end, all_day)| Ok(TitleSeen { event: event.0, start: zone.instant(start)?, end: zone.instant(end)?, all_day, title: titles.get(&event).cloned().unwrap_or_default() })).collect::<Result<Vec<_>, Refusal>>()?;
     done(&Titles { zone: query.zone.clone(), items, next }, Batch::new())
 }
 
-/// One page of the occurrences of a window, in order of start and then of event, with the cursor of the next page
-/// and the title of each event that has one on the page.
-fn walked<'q>(call: &Call, query: &'q OccurrencesQuery) -> Result<(AnswerZone<'q>, Vec<Found>, Option<Vec<u8>>, std::collections::BTreeMap<EntityId, String>), Refusal> {
+/// The civil time of the occurrences of a page, by event and by the first second of the span that tells it.
+type CivilSaid = std::collections::BTreeMap<(EntityId, u64), CalendarCivilSpan>;
+
+/// One page of the occurrences of a window, in order of start and then of event, with the cursor of the next page,
+/// the title of each event that has one on the page, and the civil time of each occurrence that is in civil time.
+#[allow(clippy::type_complexity)]
+fn walked<'q>(call: &Call, query: &'q OccurrencesQuery) -> Result<(AnswerZone<'q>, Vec<Found>, Option<Vec<u8>>, std::collections::BTreeMap<EntityId, String>, CivilSaid), Refusal> {
     let zone = AnswerZone::new(&query.zone)?;
     let (slices, mut next) = page(query.from_utc, query.to_utc, query.cursor.as_deref())?;
     let rows = rows(call);
@@ -167,7 +173,8 @@ fn walked<'q>(call: &Call, query: &'q OccurrencesQuery) -> Result<(AnswerZone<'q
     // The one event asked for, and nothing cancelled, before any expansion and any budget.
     let rows: Vec<(EventState, CalendarEventRow)> = rows.into_iter().filter(|(_, row)| !(query.event.is_some_and(|only| only != row.id.0) || row.facts.is_cancelled())).collect();
     let nothing_withheld = BTreeSet::new();
-    let mut cursors = SeriesCursors::default();
+    let (mut cursors, mut civil_cursors) = (SeriesCursors::default(), SeriesCursors::default());
+    let mut said = CivilSaid::new();
     let mut found: Vec<(u64, EntityId, u64, bool)> = Vec::new();
     let first_start = slices.first().map_or(query.from_utc, |slice| slice.start);
     for slice in &slices {
@@ -175,9 +182,17 @@ fn walked<'q>(call: &Call, query: &'q OccurrencesQuery) -> Result<(AnswerZone<'q
         let slice = &slice;
         for (event, row) in &rows {
             let all_day = event.time_kind().is_some_and(|kind| kind.kind == CalendarTimeKind::AllDay);
+            // The civil time as it was said: of the one occurrence of a lone event, of each occurrence of a series.
+            let named = civil_occurrences_named(row, *slice, &exceptions, &nothing_withheld, &mut civil_cursors).map_err(bad_value)?.unwrap_or_default();
             let spans = match civil_in_zone(event, &query.zone) {
-                Some(span) => vec![span],
-                None => occurrences(row, *slice, &exceptions, &nothing_withheld, &mut cursors).map_err(bad_value)?,
+                Some(span) => {
+                    said.extend(named.first().map(|(_, civil)| ((row.id, span.start), civil.clone())));
+                    vec![span]
+                }
+                None => {
+                    said.extend(named.into_iter().map(|(span, civil)| ((row.id, span.start), civil)));
+                    occurrences(row, *slice, &exceptions, &nothing_withheld, &mut cursors).map_err(bad_value)?
+                }
             };
             for span in spans {
                 // An occurrence is told in the slice its start lies in; one that began before the page, in its first.
@@ -197,7 +212,7 @@ fn walked<'q>(call: &Call, query: &'q OccurrencesQuery) -> Result<(AnswerZone<'q
     found.sort_unstable();
     found.dedup();
     let titles = rows.iter().filter(|(event, _)| found.iter().any(|(_, id, _, _)| *id == event.id)).map(|(event, _)| (event.id, event.body.label.clone())).collect();
-    Ok((zone, found, next, titles))
+    Ok((zone, found, next, titles, said))
 }
 
 /// The event as each revision of it that waits for the review would set it. An absence that waits says no time: it

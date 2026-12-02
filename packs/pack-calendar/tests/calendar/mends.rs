@@ -567,3 +567,23 @@ fn calendar_passport_read_tells_the_admitted_and_the_waiting_passport_of_an_even
     let elsewhere_asked = vault.owner_answer(verbs::PASSPORT_READ, &EventRef { event: event_of(KEPT) }, elsewhere());
     assert_eq!(refused(elsewhere_asked).word, words::NO_SUCH_EVENT, "an event of another place reads as none");
 }
+
+/// The reading's line 23 (the old read service, FIX 17869): an occurrence in civil time is told with its days or
+/// its wall times as they were said, at the END of the answer; its instants beside them are only the span it can
+/// cover. An occurrence anchored at an instant has no such line.
+#[test]
+fn calendar_occurrences_names_the_days_of_an_all_day_series_and_the_wall_time_of_a_floating_event() {
+    let mut vault = opened();
+    let all_day = put(&mut vault, &EventPut { time_kind: TimeKindSaid::AllDay, zone: None, rrule: Some(WEEKLY_ON_MONDAY.to_owned()), ..timed("allday-0001@example.com", "a day off each Monday", clock(2026, 3, 2, 0, 0), clock(2026, 3, 3, 0, 0)) }).event;
+    let floating = put(&mut vault, &EventPut { time_kind: TimeKindSaid::Floating, zone: None, ..timed("floating-0001@example.com", "a floating hour", clock(2026, 3, 4, 10, 0), clock(2026, 3, 4, 11, 0)) }).event;
+    let anchored = put(&mut vault, &timed("anchored-0001@example.com", "an hour in Berlin", clock(2026, 3, 5, 10, 0), clock(2026, 3, 5, 11, 0))).event;
+    let found = occurrences(&mut vault, BERLIN);
+    let said: Vec<(core_pack_api::base::fingerprint::Id, &str, &str, &str)> = found.civil.iter().map(|civil| (found.items[civil.item as usize].event, civil.time_kind.as_str(), civil.start.as_str(), civil.end.as_str())).collect();
+    let mondays = ["2026-03-02", "2026-03-09", "2026-03-16", "2026-03-23", "2026-03-30"];
+    for (day, next) in mondays.iter().zip(["2026-03-03", "2026-03-10", "2026-03-17", "2026-03-24", "2026-03-31"]) {
+        assert!(said.contains(&(all_day, "all_day", day, next)), "the day {day} is named: {said:?}");
+    }
+    assert!(said.contains(&(floating, "floating", "2026-03-04T10:00:00", "2026-03-04T11:00:00")), "{said:?}");
+    assert!(said.iter().all(|(event, ..)| *event != anchored) && found.items.iter().any(|item| item.event == anchored), "an anchored occurrence has instants and no civil line");
+    assert_eq!(said.len(), 6, "{said:?}");
+}

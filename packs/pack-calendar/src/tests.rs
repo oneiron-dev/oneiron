@@ -132,6 +132,27 @@ mod properties {
         }
     }
 
+    /// What was added to the answer of `calendar.occurrences` stands at its end: the bytes of the answer as it is now
+    /// read as the form that was first published (another pack holds a copy of that form).
+    #[test]
+    fn the_answer_of_calendar_occurrences_still_reads_as_the_form_first_published() {
+        use crate::forms::*;
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        struct OccurrencesFirstPublished {
+            zone: String,
+            items: Vec<OccurrenceSeen>,
+            next: Option<Vec<u8>>,
+        }
+        let id = Id::of(Purpose::new("calendar.property_test"), &[b"an event"]);
+        let instant = |utc: u64| InstantSeen { utc, wall: WallClock { y: 2026, mo: 3, d: 2, h: 0, mi: 0, s: 0 }, offset_minutes: 60 };
+        let item = OccurrenceSeen { event: id, start: instant(1_772_406_000), end: instant(1_772_492_399), all_day: true };
+        let now = Occurrences { zone: "Europe/Berlin".into(), items: vec![item], next: Some(vec![1, 2, 3]), civil: vec![CivilSeen { item: 0, time_kind: "all_day".into(), start: "2026-03-02".into(), end: "2026-03-03".into() }] };
+        let bytes = postcard::to_allocvec(&now).expect("plain data");
+        let (first, rest): (OccurrencesFirstPublished, &[u8]) = postcard::take_from_bytes(&bytes).expect("the first form reads the new bytes");
+        assert_eq!((first.zone.as_str(), &first.items, &first.next), (now.zone.as_str(), &now.items, &now.next));
+        assert!(!rest.is_empty(), "what was added follows the first form");
+    }
+
     /// What was added to the answer of `calendar.read` stands at its end: the bytes of the answer as it is now
     /// read as the form that was first published, field for field (another pack holds a copy of that form).
     #[test]
