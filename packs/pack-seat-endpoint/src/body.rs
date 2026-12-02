@@ -1,0 +1,176 @@
+//! The body: one read of the endpoints, and the three entries of `dispatch.seat`.
+//!
+//! A try (old `dispatch_byoa/dispatcher/execution.rs`, the endpoint arm) is: read the agent's definition
+//! (`agentdef.get`), take the ONE slug it names, read whether that slug is an offer bound to the role
+//! [`crate::ROLE`] here (`model.offers`), and make ONE attempt at that offer (`model.attempt.free`, or its paid twin
+//! for an offer paid by use). What the endpoint answered is handed back as the try's exhaust, bytes as they came: the
+//! seat runs nothing and calls no verb for the agent (DISP-I7).
+
+use crate::forms::*;
+use crate::{PACK, ROLE, STREAM_ANSWER, outside, verbs, words};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::store::View;
+use core_pack_api::{ActContext, ActInput, Answer, AnswerNotAtHand, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
+
+pub struct SeatEndpoint {
+    declaration: Declaration,
+}
+
+pub fn body() -> SeatEndpoint {
+    SeatEndpoint { declaration: crate::declaration() }
+}
+
+fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("plain data encodes")
+}
+
+fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
+    postcard::from_bytes(bytes).map_err(|_| Refusal::new(words::UNREADABLE, format!("{what} does not read as its form")))
+}
+
+/// The frame of a nested call: the arguments alone, at the act's own place.
+fn frame<T: Serialize>(args: &T) -> Vec<u8> {
+    ActInput { args: encode(args), ..ActInput::default() }.encode()
+}
+
+/// A try that ends with `word` and leaves nothing: no request left.
+fn failed(word: Name) -> Answer {
+    Answer { output: encode(&SeatEnded { end: SeatEnd::Failed { word }, undone: Vec::new(), streams: Vec::new() }), ..Answer::default() }
+}
+
+/// What a nested call ended in, when it did not end done.
+enum NotDone {
+    Waits(Answer),
+    Ends(Name),
+}
+
+fn done_bytes(answer: InnerCall) -> Result<Vec<u8>, NotDone> {
+    match answer {
+        InnerCall::Done(bytes) => Ok(bytes),
+        // Page 13, line 7: the act waits on the held inner act and is handed its answer once.
+        InnerCall::Held(held) => Err(NotDone::Waits(Answer::waiting_on(held))),
+        // The inner act ran before and its answer is not kept, or not handed over (two deep): nothing is sent again.
+        InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept | AnswerNotAtHand::Withheld) => Err(NotDone::Ends(words::ANSWER_NOT_AT_HAND)),
+        InnerCall::Refused(refusal) => Err(NotDone::Ends(refusal.word)),
+    }
+}
+
+/// The offers bound to the role of outside agents at the act's place, as `model-routing` shows them.
+fn offers(core: &dyn CoreCalls) -> Result<OffersShown, Refusal> {
+    let asked = OffersAsked { bind: Bind::Role(ROLE.to_string()), kind: CallKind::Generate };
+    match core.call_verb(&outside::MODEL_OFFERS, &frame(&asked)) {
+        InnerCall::Done(bytes) => decode(&bytes, "the answer of model.offers"),
+        InnerCall::Refused(refusal) => Err(refusal),
+        _ => Err(Refusal::new(words::ANSWER_NOT_AT_HAND, "model.offers, a read, answered nothing at hand")),
+    }
+}
+
+/// `seatendpoint.describe`: every slug bound to the role, ready or not, and why not.
+pub fn endpoints(shown: OffersShown) -> EndpointsSeen {
+    let able = shown.able.into_iter().map(|offer| EndpointSeen { slug: offer.offer, provider: Some(offer.provider), ready: true, why_not: None });
+    let unable = shown.unable.into_iter().map(|passed| EndpointSeen { slug: passed.offer, provider: None, ready: false, why_not: Some(passed.why) });
+    EndpointsSeen { endpoints: able.chain(unable).collect() }
+}
+
+/// Which attempt verb a slug goes to, or None when the role does not bind it here (a slug the map does not bind is
+/// refused, not passed on: old `dispatch_byoa/connector.rs`). An offer paid by use goes to the paid twin, which
+/// carries the money through the Gate (and refuses `model.paid_not_carried` until the core's piece MW-1).
+pub fn attempt_verb(shown: &OffersShown, slug: &str) -> Option<Name> {
+    if shown.able.iter().any(|offer| offer.offer == slug) {
+        return Some(outside::MODEL_ATTEMPT_FREE);
+    }
+    match shown.unable.iter().find(|passed| passed.offer == slug) {
+        Some(PassedOver { why: Unable::PaidNotCarried, .. }) => Some(outside::MODEL_ATTEMPT_PAID),
+        // Bound but resting, retired, not ready: model-routing's own attempt says why, with its own word.
+        Some(_) => Some(outside::MODEL_ATTEMPT_FREE),
+        None => None,
+    }
+}
+
+/// The one request of a try: the definition's instructions, then the try's wakes and its child's prompt BY
+/// REFERENCE (kind and key), never a row's words: the seat reads no other pack's rows (JUDGE-N1).
+pub fn request(definition: &Definition, run: &SeatRun) -> Vec<Message> {
+    let text = |text: String| Part::Text { text, signature: None };
+    let key = |row: &core_pack_api::rows::store::RowKey| format!("{}/{}", row.table.as_str(), row.key.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let mut references: Vec<String> = run.wakes.iter().map(|wake| format!("{{\"wake\":\"{}\",\"kind\":\"{}\",\"row\":\"{}\",\"class\":\"{:?}\"}}", wake.wake.to_hex(), wake.cause.kind.as_str(), key(&wake.cause.row), wake.class)).collect();
+    references.extend(run.child.iter().map(|child| format!("{{\"prompt\":\"{}\",\"need\":\"{}\"}}", key(&child.prompt), child.need.as_str())));
+    let mut messages = Vec::new();
+    if !definition.instructions.is_empty() {
+        messages.push(Message { role: Role::System, parts: vec![text(definition.instructions.clone())] });
+    }
+    messages.push(Message { role: Role::User, parts: vec![text(format!("[{}]", references.join(",")))] });
+    messages
+}
+
+impl SeatEndpoint {
+    fn run(&self, core: &dyn CoreCalls, args: &[u8]) -> Result<Answer, Refusal> {
+        let run: SeatRun = decode(args, "the request of dispatch.seat.run")?;
+        // NAMES[agentdef]: a child names its definition and version; a resident agent's id is read as its
+        // definition's id (`agentdef.seat_of` of agent-dispatch's names is not published yet: LEAD.md).
+        let asked = match &run.child {
+            Some(child) => GetArgs { definition: child.definition, version: Some(child.version) },
+            None => GetArgs { definition: run.agent, version: None },
+        };
+        let seen: DefinitionSeen = match done_bytes(core.call_verb(&outside::AGENTDEF_GET, &frame(&asked))) {
+            Ok(bytes) => decode(&bytes, "the answer of agentdef.get")?,
+            Err(NotDone::Waits(answer)) => return Ok(answer),
+            Err(NotDone::Ends(word)) => return Ok(failed(word)),
+        };
+        if seen.fields.seat.as_ref() != Some(&PACK) {
+            return Ok(failed(words::NOT_THIS_SEAT));
+        }
+        if !seen.on || seen.retired {
+            return Ok(failed(words::AGENT_OFF));
+        }
+        let Some(slug) = seen.fields.models.first() else { return Ok(failed(words::NO_ENDPOINT_NAMED)) };
+        // NAMES-GAP[model-routing]: the role binds the endpoint; no mark keeps it out of another role's walk.
+        let Some(verb) = attempt_verb(&offers(core)?, slug) else { return Ok(failed(words::SLUG_NOT_BOUND)) };
+        let call = CallAsked { bind: Bind::Role(ROLE.to_string()), messages: request(&seen.fields, &run), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
+        let asked = AttemptAsked { offer: slug.clone(), kind: CallKind::Generate, call, ends_when_held: false };
+        let bytes = match done_bytes(core.call_verb(&verb, &frame(&asked))) {
+            Ok(bytes) => bytes,
+            Err(NotDone::Waits(answer)) => return Ok(answer),
+            Err(NotDone::Ends(word)) => return Ok(failed(word)),
+        };
+        let answered: AttemptAnswered = decode(&bytes, "the answer of the attempt")?;
+        let (end, receipt) = match &answered.answer {
+            SlotAnswer::Served { .. } => (SeatEnd::Ended, words::ANSWERED),
+            SlotAnswer::Failed(failure) => (SeatEnd::Failed { word: failure.class.word() }, words::REFUSED_BY_ENDPOINT),
+        };
+        // The answer is data: its bytes as model-routing handed them, for the try's exhaust. A provider with a host
+        // is reached with the login the broker places (the seat cannot see whether its row names one: the safe side).
+        let stream = StreamLeft { label: STREAM_ANSWER, used_a_secret: answered.locality != Locality::OnDevice, bytes };
+        Ok(Answer { output: encode(&SeatEnded { end, undone: Vec::new(), streams: vec![stream] }), ..Answer::default() }.ending_in(receipt))
+    }
+}
+
+impl CompiledBody for SeatEndpoint {
+    fn pin(&self) -> Pin {
+        self.declaration.pin()
+    }
+
+    fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let verb = self.declaration.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| Refusal::new(words::UNREADABLE, format!("{name} is no verb of this pack")))?;
+        let args = read_input(verb, &cx.place, input)?.args;
+        let output = if name == &verbs::DESCRIBE {
+            encode(&endpoints(offers(core)?))
+        } else if name == &verbs::SEAT_DESCRIBE {
+            // An outside seat: its run has tools of its own and is not taken again.
+            encode(&SeatDescribed { outside: true })
+        } else if name == &verbs::SEAT_NOTE {
+            let _: SeatNote = decode(&args, "the request of dispatch.seat.note")?;
+            // Every try is one request: no run stands between two tries to take a note.
+            encode(&SeatNoted { taken: false })
+        } else {
+            return self.run(core, &args);
+        };
+        Ok(Answer { output, ..Answer::default() })
+    }
+
+    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(vec![HookOutcome::Continue])
+    }
+}

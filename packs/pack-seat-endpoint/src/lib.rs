@@ -1,0 +1,73 @@
+//! The pack `seatendpoint`: a seat of `agent-dispatch` for an agent behind a model endpoint the Owner configured.
+//!
+//! The endpoint is a `model.provider` row of `model-routing`, its slug a `model.offer` row there, bound to the role
+//! [`ROLE`]. One try of the agent is ONE attempt at the one offer its definition names; what comes back is data,
+//! handed to `agent-dispatch` as the try's exhaust. `// CHOICE[endpoint-through-model-routing]` (the brief, part 9):
+//! no codec, no table of outside requests, no key, no kind and no Setting of this pack's own.
+
+pub mod body;
+pub mod declaration;
+pub mod forms;
+
+pub use body::{SeatEndpoint, body};
+pub use declaration::declaration;
+
+use core_pack_api::base::register::Name;
+
+pub const PACK: Name = Name::new("seatendpoint");
+
+/// The role of `model-routing` an Owner binds the endpoints of outside agents to (`model.roles` or a season's role).
+/// `// NAMES-GAP[model-routing]`: a role is all the names file gives; nothing keeps an Owner from binding an agent's
+/// offer under an ordinary role as well, or another pack from walking this role (LEAD.md).
+pub const ROLE: &str = "seat_endpoint";
+
+/// The verbs: one read of this pack's own, and one entry per operation of `dispatch.seat`.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    /// The endpoints this seat can reach here, read through `model.offers`.
+    pub const DESCRIBE: Name = Name::new("seatendpoint.describe");
+    /// The entry of `dispatch.seat.describe`.
+    pub const SEAT_DESCRIBE: Name = Name::new("seatendpoint.seat.describe");
+    /// The entry of `dispatch.seat.run`: one try, one attempt.
+    pub const SEAT_RUN: Name = Name::new("seatendpoint.seat.run");
+    /// The entry of `dispatch.seat.note`.
+    pub const SEAT_NOTE: Name = Name::new("seatendpoint.seat.note");
+}
+
+/// The names of the other packs this pack calls or fills, spelt as their names files write them.
+pub mod outside {
+    use core_pack_api::base::register::Name;
+    // NAMES[agent-dispatch]
+    pub const DISPATCH_SEAT: Name = Name::new("dispatch.seat");
+    pub const DISPATCH_SEAT_DESCRIBE: Name = Name::new("dispatch.seat.describe");
+    pub const DISPATCH_SEAT_RUN: Name = Name::new("dispatch.seat.run");
+    pub const DISPATCH_SEAT_NOTE: Name = Name::new("dispatch.seat.note");
+    // NAMES[agentdef]
+    pub const AGENTDEF_GET: Name = Name::new("agentdef.get");
+    // model-routing (landed)
+    pub const MODEL_OFFERS: Name = Name::new("model.offers");
+    pub const MODEL_ATTEMPT_FREE: Name = Name::new("model.attempt.free");
+    pub const MODEL_ATTEMPT_PAID: Name = Name::new("model.attempt.paid");
+}
+
+/// The words the pack answers with: receipt words, and the words a try ends `Failed` with.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    pub const ANSWERED: Name = Name::new("seatendpoint.answered");
+    pub const REFUSED_BY_ENDPOINT: Name = Name::new("seatendpoint.refused_by_endpoint");
+    /// The request bytes do not read as the port's form.
+    pub const UNREADABLE: Name = Name::new("seatendpoint.unreadable");
+    /// The agent's definition names another seat.
+    pub const NOT_THIS_SEAT: Name = Name::new("seatendpoint.not_this_seat");
+    /// The definition is off or retired.
+    pub const AGENT_OFF: Name = Name::new("seatendpoint.agent_off");
+    /// The definition names no endpoint (its `models` is empty).
+    pub const NO_ENDPOINT_NAMED: Name = Name::new("seatendpoint.no_endpoint_named");
+    /// The slug the definition names is no offer bound to the role [`crate::ROLE`] here: nothing was sent.
+    pub const SLUG_NOT_BOUND: Name = Name::new("seatendpoint.slug_not_bound");
+    /// The attempt was done before and its answer is not at hand (it is not kept): nothing is sent again.
+    pub const ANSWER_NOT_AT_HAND: Name = Name::new("seatendpoint.answer_not_at_hand");
+}
+
+/// The label of the one stream a try leaves: the endpoint's answer as `model-routing` handed it.
+pub const STREAM_ANSWER: Name = Name::new("seatendpoint.answer");

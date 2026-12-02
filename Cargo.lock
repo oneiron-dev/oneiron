@@ -2464,6 +2464,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-seat-endpoint"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-model-routing",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "serde",
+]
+
+[[package]]
 name = "pack-span-summary"
 version = "0.0.1"
 dependencies = [
