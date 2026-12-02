@@ -8,12 +8,15 @@ is proved here is the client's side of each sentence, through the base host and 
 stand-in of the driver's contract.
 
 ## The three numbers (on the builders' machine)
-1. Lines: 3,225 lines of Rust, tests apart (1,781 of them the pure modules of the run before, `PORTED.md`; 1,444
-   added by this run), and 1,468 lines of tests (917 added). The old lines they stand for are in the table below.
-2. Seconds: see `HAND-IN.md` of the run for the three measurements; `cargo test -p pack-browser-automation`: 37 unit
-   tests in 0.5 to 0.7 s, 15 tests in a vault in 11 s (two of them wait about 5 s each for an answer that is never
-   heard).
-3. Order, lint, budget: see the hand-in. Outside crates: `url` and `serde_json`, as the run before brought them.
+1. Lines: 3,480 lines of Rust, tests apart (1,781 of them the pure modules of the run before, `PORTED.md`; 1,699
+   added by this run), and 1,333 lines of tests (782 added). The old lines they stand for are in the table below.
+2. Seconds, `tools/crate_seconds.sh` six times on a loaded machine: the check after a one-line edit 0.4 to 1.5 s; the tests
+   13 to 16.5 s for 52 tests (37 unit tests in 0.5 to 0.7 s; 15 tests in a vault in 11 s, two of which wait about
+   5 s each for an answer that is never heard). The first build of the tests with the two neighbour packs: 35 s.
+3. `check_order.py`: 0 faults. `lint_boundaries.py`: no line names a file of this pack. `check_budget.py`: ok
+   (4,813 lines, budget 40,000). Outside crates: `url` and `serde_json`, as the run before brought them. Files
+   opened outside the crate's folder: about 75 (the contract and its values 12, the Gate's tables and words 7, the
+   guide and four example and landed packs 26, the test set-up 8, the old repository 9, the fan-out's pages 13).
 
 ## The gate, sentence by sentence (the brief's section 6)
 Every sentence says "with a real guest": that half is NOT PASSED with G32 for all nine. The column says what the
@@ -83,9 +86,9 @@ The stand-in makes no page and runs no browser: it keeps a page as rows and coun
 ## The old lines (old paths in the old repository, `B/` is `crates/oneiron-browser/src/`)
 | New | Lines | Old (the brief's section 3) | Old lines | What of it is carried |
 |---|---|---|---|---|
-| `lib.rs`, `declaration.rs`, `forms.rs`, `press.rs` | 904 | REWRITE: `B/lib.rs`, `B/secret.rs`, `B/site.rs`, `B/session/site.rs`; forms of `B/contract.rs`, `B/verbs.rs`, `B/fact.rs`, `B/engine.rs` | 1,518 + 1,394 | the declaration, the verbs' forms, the site actions as rows, the subset of the driver's forms the client reads |
-| `body/seat.rs` | 205 | PORT: `B/session/lifecycle.rs`, `B/session/held.rs`, `B/session/guest.rs`, `B/session/request.rs`, `B/answer.rs`, `B/press_answer.rs`, `crates/oneiron/src/inbox/takeover_ask.rs` | 1,460 | who has the browser (`take_over`, `hand_back`, `agent_has`: every case), the held act as a bound envelope, the ask's reason |
-| `body/page.rs`, `body/mod.rs` | 539 | PORT: the rest of `B/session.rs`, `B/session/press.rs`, `B/programs.rs`; `B/session/trail.rs`, `B/stop.rs`, `B/receipt_evidence.rs` | 1,428 + 703 | a click classed before it leaves; one sequence of steps; the unknown outcome never sent again (FIX 8010, 10426); a typed secret never in the trail; a picture only with its step |
+| `lib.rs`, `declaration.rs`, `forms.rs`, `press.rs` | 968 | REWRITE: `B/lib.rs`, `B/secret.rs`, `B/site.rs`, `B/session/site.rs`; forms of `B/contract.rs`, `B/verbs.rs`, `B/fact.rs`, `B/engine.rs` | 1,518 + 1,394 | the declaration, the verbs' forms, the site actions as rows, the subset of the driver's forms the client reads |
+| `body/seat.rs` | 218 | PORT: `B/session/lifecycle.rs`, `B/session/held.rs`, `B/session/guest.rs`, `B/session/request.rs`, `B/answer.rs`, `B/press_answer.rs`, `crates/oneiron/src/inbox/takeover_ask.rs` | 1,460 | who has the browser (`take_over`, `hand_back`, `agent_has`: every case), the held act as a bound envelope, the ask's reason |
+| `body/page.rs`, `body/mod.rs` | 541 | PORT: the rest of `B/session.rs`, `B/session/press.rs`, `B/programs.rs`; `B/session/trail.rs`, `B/stop.rs`, `B/receipt_evidence.rs` | 1,428 + 703 | a click classed before it leaves; one sequence of steps; the unknown outcome never sent again (FIX 8010, 10426); a typed secret never in the trail; a picture only with its step |
 | the eight pure modules (the run before) | 1,781 | see `PORTED.md` | 1,574 | see `PORTED.md` |
 | not in this crate | 0 | COPY: the page driver, the desktop driver; PORT: the switch of engines | about 14,000 + 1,825 | a leaf crate started by the organ host (G32) |
 
