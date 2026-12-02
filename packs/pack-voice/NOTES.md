@@ -145,6 +145,14 @@ words are in no stored row (proved by a scan in the test of the whole path).
   for: a voice that is withdrawn, evicted or stale (`agentvoice.no_voice`) refuses too, before the reply's model is
   asked (the old render bound the voice before the first word). Only with the pack `agent-voices` not installed
   does the speech offer's own voice speak.
+- **A voice's id and the offer that speaks**: the id `agentvoice.voice_for` hands out is the provider's own, and the
+  hub's walk may serve a speech call by an offer of ANOTHER provider, where that id names nothing or another voice.
+  This pack cannot name the offer of the voice's provider: it would read the hub's offers and make one attempt at
+  the right one. Until then a voice is right only where the role for speech is bound to offers of its provider.
+  (The old code let a voice made from the owner's clips fall back to other speech routes only where its consent
+  reached, FIX 3195; that rule is the binding's, in the pack `agent-voices`.) The voice is bound once for each
+  reply; the old render checked it again before each sentence, and here all clauses of a reply are rendered by one
+  act.
 - **The offer to say more than a listener may hear** (the old `genui/voice_offer.rs`): not started.
 - **Live words while the person speaks** (`live_words`), the stream meter of `pcm`, the playout queue and the render
   buffer: ported and not called; they belong to an act that stays open.
