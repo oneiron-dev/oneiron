@@ -196,7 +196,7 @@ fn a_pointer_whose_clips_were_removed_or_changed_is_evicted_or_stale_and_not_han
 }
 
 #[test]
-fn the_subject_of_a_captured_clip_is_not_shown_its_row_today_so_their_own_removal_waits_for_need_avoice_n1() {
+fn the_subject_of_a_captured_clip_is_not_shown_its_row_today_so_their_own_removal_waits_for_need_g95() {
     let mut vault = vault_with(Answers::AtOnce(TargetState::Verified));
     delete_items_mode(&mut vault, false);
     let subject = vault.let_in("member-1", Some(home()));
