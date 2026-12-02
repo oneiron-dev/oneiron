@@ -43,13 +43,13 @@ pinned_words!(
 );
 pinned_words!(
     /// The governance axis, kept apart from the scanner's signal.
-    SkillGovernance { Recommended = "recommended", Discouraged = "discouraged", Prohibited = "prohibited" }
+    ScanGovernance { Recommended = "recommended", Discouraged = "discouraged", Prohibited = "prohibited" }
 );
 pinned_words!(
     /// The risk a scanner reports, least to most severe: the derived order IS that severity order, so the
     /// sequence of the variants is a decision of the wire, not of style.
     #[derive(PartialOrd, Ord)]
-    ScanRiskLevel { None = "none", Low = "low", Medium = "medium", High = "high", Critical = "critical" }
+    ScanRisk { None = "none", Low = "low", Medium = "medium", High = "high", Critical = "critical" }
 );
 
 /// One scanner's receipt for one content hash.
@@ -59,9 +59,9 @@ pub struct SignalReceipt {
     /// The scan time a comparison uses (already clamped when kept).
     pub scanned_at: u64,
     pub verdict: ScanVerdict,
-    pub risk: ScanRiskLevel,
+    pub risk: ScanRisk,
     pub completeness: ScanCompleteness,
-    pub governance: SkillGovernance,
+    pub governance: ScanGovernance,
     /// What the scanner declared when the clamp changed it: a skewed scanner is seen from the row alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scanned_at_declared: Option<u64>,
@@ -79,9 +79,9 @@ impl SignalReceipt {
         provider: &str,
         scanned_at: u64,
         verdict: ScanVerdict,
-        risk: ScanRiskLevel,
+        risk: ScanRisk,
         completeness: ScanCompleteness,
-        governance: SkillGovernance,
+        governance: ScanGovernance,
     ) -> Result<Self, &'static str> {
         check_provider(provider)?;
         Ok(Self {
@@ -180,27 +180,27 @@ mod tests {
             provider,
             scanned_at,
             ScanVerdict::Unknown,
-            ScanRiskLevel::None,
+            ScanRisk::None,
             ScanCompleteness::Complete,
-            SkillGovernance::Recommended,
+            ScanGovernance::Recommended,
         )
         .unwrap()
     }
 
     #[test]
     fn risk_order_is_the_severity_order_and_words_are_pinned() {
-        let all = [ScanRiskLevel::None, ScanRiskLevel::Low, ScanRiskLevel::Medium, ScanRiskLevel::High, ScanRiskLevel::Critical];
+        let all = [ScanRisk::None, ScanRisk::Low, ScanRisk::Medium, ScanRisk::High, ScanRisk::Critical];
         assert!(all.windows(2).all(|pair| pair[0] < pair[1]));
         for level in all {
-            assert_eq!(ScanRiskLevel::parse(level.as_str()), Some(level));
+            assert_eq!(ScanRisk::parse(level.as_str()), Some(level));
         }
-        assert_eq!(ScanRiskLevel::parse("High"), None);
+        assert_eq!(ScanRisk::parse("High"), None);
         assert_eq!(ScanVerdict::parse("clean"), Some(ScanVerdict::Clean));
     }
 
     #[test]
     fn a_blank_or_oversized_provider_is_refused() {
-        assert!(SignalReceipt::new(" ", 1, ScanVerdict::Unknown, ScanRiskLevel::None, ScanCompleteness::Partial, SkillGovernance::Recommended).is_err());
+        assert!(SignalReceipt::new(" ", 1, ScanVerdict::Unknown, ScanRisk::None, ScanCompleteness::Partial, ScanGovernance::Recommended).is_err());
         assert!(check_provider(&"p".repeat(PROVIDER_MAX_BYTES + 1)).is_err());
         assert!(check_provider(&"p".repeat(PROVIDER_MAX_BYTES)).is_ok());
     }

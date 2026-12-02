@@ -7,8 +7,8 @@ a refusal is `Err(&'static str)` with the old file's words. No clock, random num
 
 - `signal` <- `crates/oneiron/src/skill_hub/verdict.rs` (769; lines 26-186 the axes and the receipt, 254-370 clamp and
   newest-wins, 371-435 when the static pass is current, 586-598 the clamp, 741-769 the check and the input digest) |
-  `ScanVerdict`, `ScanRiskLevel`, `ScanCompleteness`, `SkillGovernance` (`as_str`, `parse`); `SignalReceipt::new(&str, u64,
-  ScanVerdict, ScanRiskLevel, ScanCompleteness, SkillGovernance) -> Result<SignalReceipt>`; `check_provider(&str) -> Result<()>`;
+  `ScanVerdict`, `ScanRisk`, `ScanCompleteness`, `ScanGovernance` (`as_str`, `parse`); `SignalReceipt::new(&str, u64,
+  ScanVerdict, ScanRisk, ScanCompleteness, ScanGovernance) -> Result<SignalReceipt>`; `check_provider(&str) -> Result<()>`;
   `receipt_for_keeping(SignalReceipt, kept_at: u64, future_skew_seconds: u64) -> SignalReceipt`;
   `standing_after(&[u64], u64) -> SignalStanding`; `static_scan_is_current(impl IntoIterator<Item=&SignalReceipt>, &str,
   Option<&str>) -> bool`; `static_input_digest(&[&[u8]]) -> String` | not kept: the switch `RESCAN_RECORD_CHANGES` (its `true`

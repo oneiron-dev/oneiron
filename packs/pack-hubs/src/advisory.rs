@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::signal::{ScanCompleteness, ScanRiskLevel, ScanVerdict, SignalReceipt, SkillGovernance};
+use crate::signal::{ScanCompleteness, ScanRisk, ScanVerdict, SignalReceipt, ScanGovernance};
 
 /// The provider of the advisory signal.
 pub const ADVISORY_PROVIDER: &str = "oneiron.osv.v1";
@@ -201,14 +201,14 @@ pub fn advisory_outcome(
         verdict,
         risk,
         completeness,
-        governance: SkillGovernance::Recommended,
+        governance: ScanGovernance::Recommended,
         scanned_at_declared: None,
         static_input_digest: None,
     };
     let receipt = match status {
-        DependencyScanStatus::Unavailable => Some(signal(ScanVerdict::Unknown, ScanRiskLevel::None, ScanCompleteness::Partial)),
-        DependencyScanStatus::Complete if !ids.is_empty() => Some(signal(ScanVerdict::Suspicious, ScanRiskLevel::High, ScanCompleteness::Complete)),
-        DependencyScanStatus::Complete if advisory_signal_kept_before => Some(signal(ScanVerdict::Clean, ScanRiskLevel::None, ScanCompleteness::Complete)),
+        DependencyScanStatus::Unavailable => Some(signal(ScanVerdict::Unknown, ScanRisk::None, ScanCompleteness::Partial)),
+        DependencyScanStatus::Complete if !ids.is_empty() => Some(signal(ScanVerdict::Suspicious, ScanRisk::High, ScanCompleteness::Complete)),
+        DependencyScanStatus::Complete if advisory_signal_kept_before => Some(signal(ScanVerdict::Clean, ScanRisk::None, ScanCompleteness::Complete)),
         _ => None,
     };
     (status, ids, receipt)
@@ -290,7 +290,7 @@ mod tests {
         let lists = vec![vec!["B-2".to_owned(), "A-1".to_owned()], vec!["A-1".to_owned()]];
         let (_, ids, signal) = advisory_outcome(2, Some(Ok(lists)), false, 9);
         assert_eq!(ids, ["A-1", "B-2"]);
-        assert_eq!(signal.unwrap().risk, ScanRiskLevel::High);
+        assert_eq!(signal.unwrap().risk, ScanRisk::High);
         assert_eq!(advisory_outcome(1, Some(Ok(vec![vec![]])), false, 9).2, None);
         assert_eq!(advisory_outcome(1, Some(Ok(vec![vec![]])), true, 9).2.unwrap().verdict, ScanVerdict::Clean);
         assert_eq!(advisory_outcome(2, Some(Ok(vec![vec![]])), false, 9).0, DependencyScanStatus::Unavailable);

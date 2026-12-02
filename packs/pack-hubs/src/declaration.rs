@@ -1,0 +1,139 @@
+//! The declaration of the pack `hubs`: data only. The core installs it, shows its verbs and judges every call
+//! from it. It declares what this build's code ends in; `NOTES.md` lists the verbs, the job and the keys of the
+//! brief that a later run adds.
+
+use crate::forms::names as form;
+use crate::{ADVISORY_HOST, ADVISORY_PATH, PACK, effects, keys, kinds, ports, purposes, receipt_words, verbs, words};
+use core_pack_api::decls::checkin::classes;
+use core_pack_api::decls::grant::roles;
+use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
+use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+
+/// The version of this pack's declaration.
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The text for models that says what the pack is for.
+const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// The defaults of the keys: today's numbers, from the old fetcher, the old archive reader and the old scanners.
+pub mod defaults {
+    pub const PACKAGE_MAX_BYTES: i64 = 32 * 1024 * 1024;
+    pub const PACKAGE_FILE_MAX_BYTES: i64 = 16 * 1024 * 1024;
+    pub const PACKAGE_EXPANDED_MAX_BYTES: i64 = 40 * 1024 * 1024;
+    pub const PACKAGE_MAX_FILES: i64 = 4096;
+    pub const INDEX_MAX_BYTES: i64 = 2 * 1024 * 1024;
+    pub const SCAN_ADVISORY_BATCH: i64 = 256;
+    pub const SCAN_ADVISORY_ANSWER_MAX_BYTES: i64 = 1024 * 1024;
+    pub const SIGNAL_FUTURE_SKEW_SECONDS: i64 = 300;
+}
+
+/// The pack's declaration.
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.kinds = declared_kinds();
+    d.effects = vec![
+        EffectDecl { name: effects::ROWS, guarded: false },
+        EffectDecl { name: effects::HUB_REQUEST, guarded: false },
+        EffectDecl { name: effects::ADVISORY_REQUEST, guarded: true },
+    ];
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    d.ports_offered = declared_ports();
+    d.ports_filled = vec![ports::SCANNER];
+    // The table of outside requests (D10). The advisory lookup is the one host the pack names itself. A hub's own
+    // host comes from a row an Owner writes, and no row of this table can name it yet (need G19).
+    d.requests = RequestTable { shapes: vec![RequestShape { host: ADVISORY_HOST.into(), method: "POST".into(), path: ADVISORY_PATH.into(), class: RequestClass::Read }] };
+    d.words = Words { purposes: purposes::ALL.to_vec(), receipt_words: receipt_words::ALL.to_vec(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
+    // The entry that fills its own port runs under a power the pack asks for itself, as every filler's does.
+    d.grant_asked.powers = [verbs::STATIC_SCAN].into_iter().collect();
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d
+}
+
+fn declared_kinds() -> Vec<KindDecl> {
+    // A hub is an Entity of Memory's with no document: its label is the name an Owner gave it, found by words. Its
+    // refs and their update rows are keyed under its stored id, so its erase and its delete take them.
+    let mut hub = KindDecl::new(kinds::HUB, TABLE_ENTITY, Shape::Entity { document: None });
+    hub.indexed = Indexed { words: true, vector: false, graph: false };
+    hub.erased_with = vec![kinds::REF, kinds::UPDATE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    vec![
+        hub,
+        KindDecl::new(kinds::REF, kinds::REF, Shape::Table),
+        KindDecl::new(kinds::UPDATE, kinds::UPDATE, Shape::Table),
+        KindDecl::new(kinds::ORIGIN, kinds::ORIGIN, Shape::Table),
+        KindDecl::new(kinds::SIGNAL, kinds::SIGNAL, Shape::Table),
+        KindDecl::new(kinds::PACKAGE, kinds::PACKAGE, Shape::Table),
+    ]
+}
+
+fn declared_ports() -> Vec<PortDecl> {
+    vec![
+        PortDecl::new(ports::TRANSPORT, form::FETCH_REQUEST, form::FETCHED_PACKAGE)
+            .with(PortOperation::new(ports::TRANSPORT_GET, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER))
+            .with(PortOperation::new(ports::TRANSPORT_LIST, Reach::Inside, form::LIST_REQUEST, form::LISTING))
+            .with(PortOperation::new(ports::TRANSPORT_FETCH, Reach::Inside, form::FETCH_REQUEST, form::FETCHED_PACKAGE)),
+        PortDecl::new(ports::SCANNER, form::SCAN_REQUEST, form::SIGNAL)
+            .with(PortOperation::new(ports::SCANNER_SCAN, Reach::Inside, form::SCAN_REQUEST, form::SIGNAL))
+            .with(PortOperation::new(ports::SCANNER_ADVISORY, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER)),
+        PortDecl::new(ports::TAKER, form::FETCHED, form::TAKEN).with(PortOperation::new(ports::TAKER_TAKE, Reach::Inside, form::FETCHED, form::TAKEN)),
+    ]
+}
+
+fn declared_verbs() -> Vec<VerbDecl> {
+    let rows = [effects::ROWS];
+    let write = |name, input, output, undo, fx: &[_]| VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, undo, fx);
+    // A take writes where its caller says: the taker's rows land at the place of the call (a project, a person).
+    let mut take = write(verbs::TAKE, form::TAKE, form::TAKEN, Undo::Unstated, &rows).calling(ports::TAKER, ports::TAKER_TAKE).calling(ports::SCANNER, ports::SCANNER_SCAN);
+    take.place = PlaceFrom::Input;
+    // The first filler of `hubs.scanner`: the static pass. A read: it keeps nothing and may run twice.
+    let mut static_scan = VerbDecl::read(verbs::STATIC_SCAN, form::SCAN_REQUEST, form::SIGNAL).filling(ports::SCANNER, ports::SCANNER_SCAN);
+    static_scan.callers = Callers::CoreOnly;
+    vec![
+        write(verbs::PUT, form::HUB_PUT, form::HUB_DONE, Undo::ByVerb { verb: verbs::REMOVE }, &rows),
+        // A removed hub is put again by `hubs.put`, as a new hub: the refs are followed again by hand.
+        write(verbs::REMOVE, form::HUB_ARGS, form::HUB_DONE, Undo::Unstated, &rows),
+        // The same verb with the earlier value takes a change back.
+        write(verbs::REF_SET, form::REF_SET, form::HUB_DONE, Undo::ByVerb { verb: verbs::REF_SET }, &rows),
+        write(verbs::FETCH, form::REF_ARGS, form::PACKAGE_DONE, Undo::ByVerb { verb: verbs::DROP }, &[effects::ROWS, effects::HUB_REQUEST])
+            .calling(ports::TRANSPORT, ports::TRANSPORT_GET)
+            .calling(ports::TRANSPORT, ports::TRANSPORT_FETCH),
+        write(verbs::DROP, form::PACKAGE_ARGS, form::PACKAGE_DONE, Undo::ByVerb { verb: verbs::FETCH }, &rows),
+        // A signal is a record of what a scanner said: no verb takes it back.
+        write(verbs::SCAN, form::PACKAGE_ARGS, form::SCANNED, Undo::Unstated, &[effects::ROWS, effects::ADVISORY_REQUEST])
+            .calling(ports::SCANNER, ports::SCANNER_SCAN)
+            .calling(ports::SCANNER, ports::SCANNER_ADVISORY),
+        take,
+        VerbDecl::read(verbs::LIST, form::NOTHING, form::HUBS),
+        VerbDecl::read(verbs::ORIGIN, form::PACKAGE_ARGS, form::ORIGINS),
+        VerbDecl::read(verbs::SIGNALS, form::PACKAGE_ARGS, form::SIGNALS),
+        static_scan,
+    ]
+}
+
+/// Every key is NORMAL and sits at the vault: none stands before one of the four losses (the brief's ruling a).
+fn declared_keys() -> Vec<KeyDecl> {
+    let cap = |name, default: i64| KeyDecl::new(name, Value::Int(default), Value::Int(1), CompareRule::SmallerIsStricter);
+    vec![
+        cap(keys::PACKAGE_MAX_BYTES, defaults::PACKAGE_MAX_BYTES),
+        cap(keys::PACKAGE_FILE_MAX_BYTES, defaults::PACKAGE_FILE_MAX_BYTES),
+        cap(keys::PACKAGE_EXPANDED_MAX_BYTES, defaults::PACKAGE_EXPANDED_MAX_BYTES),
+        cap(keys::PACKAGE_MAX_FILES, defaults::PACKAGE_MAX_FILES),
+        cap(keys::INDEX_MAX_BYTES, defaults::INDEX_MAX_BYTES),
+        // Scan before a take; a signal is shown and holds nothing. Off: no scan and no lookup outside.
+        KeyDecl::new(keys::SCAN_ON_TAKE, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable),
+        cap(keys::SCAN_ADVISORY_BATCH, defaults::SCAN_ADVISORY_BATCH),
+        cap(keys::SCAN_ADVISORY_ANSWER_MAX_BYTES, defaults::SCAN_ADVISORY_ANSWER_MAX_BYTES),
+        KeyDecl::new(keys::SIGNAL_FUTURE_SKEW_SECONDS, Value::Int(defaults::SIGNAL_FUTURE_SKEW_SECONDS), Value::Int(0), CompareRule::SmallerIsStricter),
+    ]
+}
+
+/// A Member reads; an Admin (and the Owner, by his own proof) holds the rest.
+fn role_presets() -> Vec<RolePreset> {
+    let reads = [verbs::LIST, verbs::ORIGIN, verbs::SIGNALS];
+    let admin = [verbs::PUT, verbs::REMOVE, verbs::REF_SET, verbs::FETCH, verbs::DROP, verbs::SCAN, verbs::TAKE];
+    vec![RolePreset { role: roles::ADMIN, powers: admin.into_iter().chain(reads.clone()).collect() }, RolePreset { role: roles::MEMBER, powers: reads.to_vec() }]
+}

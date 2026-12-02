@@ -36,8 +36,8 @@ impl PackageBounds {
     };
 }
 
-/// One file of a package.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One file of a package: its path inside the tree and its bytes. A form of the ports (postcard, in this order).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PackageFile {
     pub path: String,
     pub content: Vec<u8>,

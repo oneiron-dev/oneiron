@@ -1,0 +1,284 @@
+//! The pack's forms: the arguments inside the core's frame, the output bytes of each verb, the request and the
+//! answer of each port's operation, and the bodies of its rows. Postcard, fields in the order written here. A
+//! filler of a port spells the port's forms again in its own crate and compares the bytes.
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use serde::{Deserialize, Serialize};
+
+pub use crate::ref_policy::{HubKind, HubPin, HubSyncPolicy};
+pub use crate::signal::{ScanCompleteness, ScanGovernance, ScanRisk, ScanVerdict};
+pub use crate::skill_archive::PackageFile;
+
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const HUB_PUT: Name = Name::new("hubs.form.hub_put");
+    pub const HUB_ARGS: Name = Name::new("hubs.form.hub_args");
+    pub const HUB_DONE: Name = Name::new("hubs.form.hub_done");
+    pub const REF_SET: Name = Name::new("hubs.form.ref_set");
+    pub const REF_ARGS: Name = Name::new("hubs.form.ref_args");
+    pub const PACKAGE_ARGS: Name = Name::new("hubs.form.package_args");
+    pub const PACKAGE_DONE: Name = Name::new("hubs.form.package_done");
+    pub const TAKE: Name = Name::new("hubs.form.take");
+    pub const SCANNED: Name = Name::new("hubs.form.scanned");
+    pub const NOTHING: Name = Name::new("hubs.form.nothing");
+    pub const HUBS: Name = Name::new("hubs.form.hubs");
+    pub const ORIGINS: Name = Name::new("hubs.form.origins");
+    pub const SIGNALS: Name = Name::new("hubs.form.signals");
+    /// The port `hubs.transport`.
+    pub const LIST_REQUEST: Name = Name::new("hubs.form.list_request");
+    pub const LISTING: Name = Name::new("hubs.form.listing");
+    pub const FETCH_REQUEST: Name = Name::new("hubs.form.fetch_request");
+    pub const FETCHED_PACKAGE: Name = Name::new("hubs.form.fetched_package");
+    /// The port `hubs.scanner`.
+    pub const SCAN_REQUEST: Name = Name::new("hubs.form.scan_request");
+    pub const SIGNAL: Name = Name::new("hubs.form.signal");
+    /// The port `hubs.taker`.
+    pub const FETCHED: Name = Name::new("hubs.form.fetched");
+    pub const TAKEN: Name = Name::new("hubs.form.taken");
+    /// A request that leaves the vault and its answer: the contract's `RequestFrame` and `FarAnswer`.
+    pub const REQUEST_FRAME: Name = Name::new("hubs.form.request_frame");
+    pub const FAR_ANSWER: Name = Name::new("hubs.form.far_answer");
+}
+
+/// The label an Owner gave a hub. It changes how a card reads and decides nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HubTrust {
+    Verified,
+    Community,
+    Untrusted,
+}
+
+/// What the static pass says of a package: three of a signal's axes, as a taker's fit step reads them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaticScan {
+    pub verdict: ScanVerdict,
+    pub risk: ScanRisk,
+    pub governance: ScanGovernance,
+}
+
+/// What a hub's row says, as a transport is handed it. The body of a `hubs.hub` row's fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubSeen {
+    pub hub: Id,
+    pub name: String,
+    pub kind: HubKind,
+    pub endpoint: String,
+    pub trust: HubTrust,
+    /// The pack that fills `hubs.transport` for this hub; none: this pack's own transport of `kind`.
+    pub filler: Option<Name>,
+}
+
+// ---- the port `hubs.transport` (operations `list` and `fetch`, filled by the pack a hub's row names) ----
+
+/// The request of `hubs.transport.list`: the hub and, for a search, the words the caller typed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListRequest {
+    pub hub: HubSeen,
+    pub query: Option<String>,
+}
+
+/// One entry a hub lists: a locator, not a pinned package.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedEntry {
+    pub ref_string: String,
+    pub name: String,
+    pub version: String,
+    /// The lowercase hex of the content hash the hub states for it, when it states one.
+    pub content_hash: Option<String>,
+}
+
+/// The answer of `hubs.transport.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listing {
+    pub entries: Vec<ListedEntry>,
+}
+
+/// The request of `hubs.transport.fetch`: one ref of the hub, with the pin the ref's row holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchRequest {
+    pub hub: HubSeen,
+    pub ref_string: String,
+    pub pin: HubPin,
+}
+
+/// The answer of `hubs.transport.fetch`: the package's files, each path once, and the commit or hash the hub
+/// resolved the ref to. What a transport answers is data: this pack checks the paths, the bounds and the pin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchedPackage {
+    pub files: Vec<PackageFile>,
+    pub revision: String,
+}
+
+// ---- the port `hubs.scanner` (operation `scan`) ----
+
+/// The request of `hubs.scanner.scan`: a package's kind and files. It names no hub and no hash, so bytes saved by
+/// hand are scanned the same way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanRequest {
+    pub kind: Name,
+    pub files: Vec<PackageFile>,
+}
+
+/// The answer of `hubs.scanner.scan`, and the body of a `hubs.signal` row: what one scanner said.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Signal {
+    /// The scanner's own name.
+    pub provider: String,
+    /// The scan's time in seconds since 1 January 1970, as the scanner states it.
+    pub scanned_at: u64,
+    pub verdict: ScanVerdict,
+    pub risk: ScanRisk,
+    pub completeness: ScanCompleteness,
+    pub governance: ScanGovernance,
+    /// The ids of the advisories found for the package's dependencies; empty for a scanner that looks up none.
+    pub advisory_ids: Vec<String>,
+}
+
+// ---- the port `hubs.taker` (operation `take`, filled by the pack whose rows the package becomes) ----
+
+/// The request of `hubs.taker.take`: fetched bytes of one kind, with what this pack knows of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fetched {
+    /// The kind of the taker's rows the package becomes (`skills.skill`, `agentdef.definition`).
+    pub kind: Name,
+    /// The package's main file: `SKILL.md` of a skill, the one file of a definition.
+    pub bytes: Vec<u8>,
+    /// Every other file of the package, in path order; empty for a package of one file.
+    pub files: Vec<PackageFile>,
+    /// The lowercase hex of the package's content hash.
+    pub content_hash: String,
+    /// Where the bytes came from, `<the hub's name>:<the ref>`.
+    pub hub_ref: String,
+    pub trust: HubTrust,
+    /// The static pass's word that stands for this hash; none when no scan ran (`hubs.scan.on_take` off).
+    pub scan: Option<StaticScan>,
+    /// The ids of the advisories that stand for this hash.
+    pub advisory_ids: Vec<String>,
+}
+
+/// The answer of `hubs.taker.take`: the taker's new version and the state it landed in, by the taker's own word.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Taken {
+    pub version: Id,
+    pub state: Name,
+}
+
+// ---- the verbs ----
+
+/// The input of `hubs.put`: a hub by the name an Owner gives it. The same name again changes that hub's row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubPut {
+    pub name: String,
+    pub kind: HubKind,
+    pub endpoint: String,
+    pub trust: HubTrust,
+    pub filler: Option<Name>,
+}
+
+/// The input of `hubs.remove`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubArgs {
+    pub hub: Id,
+}
+
+/// The output of `hubs.put`, `hubs.remove` and `hubs.ref.set`: the hub and how many refs it has after the act.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubDone {
+    pub hub: Id,
+    pub refs: u32,
+}
+
+/// The input of `hubs.ref.set`: what is followed and how. `kind` is the kind of the taker's rows it becomes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefSet {
+    pub hub: Id,
+    pub ref_string: String,
+    pub pin: HubPin,
+    pub policy: HubSyncPolicy,
+    /// Whether an update that needs nothing more is taken without a person.
+    pub take_updates: bool,
+    pub kind: Name,
+}
+
+/// The input of `hubs.fetch`: one followed ref.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefArgs {
+    pub hub: Id,
+    pub ref_string: String,
+}
+
+/// The input of `hubs.drop`, `hubs.scan`, `hubs.origin` and `hubs.signals`: a package by its hash, lowercase hex.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageArgs {
+    pub content_hash: String,
+}
+
+/// The output of `hubs.fetch` and `hubs.drop`: the hash, and what the act changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageDone {
+    pub content_hash: String,
+    /// `fetch`: a package row was written (false: the bytes were held already). `drop`: a row was dropped.
+    pub package_changed: bool,
+    /// `fetch`: an origin row was written (false: this hub and ref were known for the hash).
+    pub origin_written: bool,
+}
+
+/// The input of `hubs.take`: a fetched package and the pack that takes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Take {
+    pub content_hash: String,
+    pub taker: Name,
+}
+
+/// The output of `hubs.scan`: how many signals stand for the hash after the act.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scanned {
+    pub signals: u32,
+}
+
+/// The input of `hubs.list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Nothing {}
+
+/// One hub in the output of `hubs.list` (`Vec<HubListed>`), with the refs followed under it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubListed {
+    pub hub: HubSeen,
+    pub refs: Vec<RefRow>,
+}
+
+/// The body of a `hubs.ref` row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefRow {
+    pub ref_string: String,
+    pub pin: HubPin,
+    pub policy: HubSyncPolicy,
+    pub take_updates: bool,
+    pub kind: Name,
+    /// The latest revision a fetch saw, and the latest one taken: kept apart.
+    pub latest_seen: Option<String>,
+    pub latest_taken: Option<String>,
+}
+
+/// The body of a `hubs.origin` row, and one entry of the output of `hubs.origin` (`Vec<OriginRow>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OriginRow {
+    pub content_hash: String,
+    pub hub: Id,
+    pub ref_string: String,
+    pub pin: HubPin,
+    /// The commit or hash the hub resolved the ref to at the fetch.
+    pub revision: String,
+}
+
+/// The body of a `hubs.package` row: what the large bytes hold. The bytes are the postcard of `Vec<PackageFile>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageRow {
+    pub kind: Name,
+    pub bytes_len: u64,
+    pub files: u32,
+    /// The hub and ref of the fetch that wrote the row: what a take names as the origin.
+    pub hub: Id,
+    pub ref_string: String,
+}

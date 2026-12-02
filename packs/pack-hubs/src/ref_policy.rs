@@ -42,7 +42,7 @@ pub enum HubKind {
 
 /// The pin of a ref.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(tag = "type", content = "value", rename_all = "snake_case", deny_unknown_fields)]
+// A plain enum: a port's form is postcard, which reads no tag by name.
 pub enum HubPin {
     Semver(String),
     Tag(String),
@@ -215,8 +215,8 @@ mod tests {
     #[test]
     fn pins_and_kinds_keep_their_wire_words() {
         let pin = HubPin::ContentHash(HASH.into());
-        let json = serde_json::to_string(&pin).unwrap();
-        assert_eq!(json, format!(r#"{{"type":"content_hash","value":"{HASH}"}}"#));
+        // The pin is a port's form: postcard reads it back (the old tagged form by name does not read there).
+        assert_eq!(postcard::from_bytes::<HubPin>(&postcard::to_allocvec(&pin).unwrap()).unwrap(), pin);
         assert_eq!(serde_json::to_string(&HubSyncPolicy::ContentHashFrozen).unwrap(), r#""content-hash-frozen""#);
         assert_eq!(serde_json::to_string(&HubKind::HttpIndex).unwrap(), r#""http-index""#);
         assert_eq!(pin.pin_type(), "content_hash");
