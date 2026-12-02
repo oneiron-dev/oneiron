@@ -76,7 +76,7 @@ fn a_persons_ordinary_grant_with_an_end_binds_at_that_end() {
     assert!(matches!(after, CallAnswer::Refused { .. }), "the end the giver wrote binds: {after:?}");
 }
 
-/// Hunk 8 of Grant's GATE-LINES (S19-PERSON and S19-DELEGATE), through the door: the end a give leaves to the vault
+/// S19-PERSON and S19-DELEGATE, through the door: the end a give leaves to the vault
 /// is written at the give from the Setting in force. With `grant.person_access_ends_after_ms` set to 30 days a
 /// person's ordinary Grant reads on day 29 and is refused on day 30; a Delegate whose end is left to the vault ends
 /// at the default 90 days.
@@ -103,7 +103,7 @@ fn the_end_a_give_leaves_to_the_vault_is_the_setting_in_force_at_the_give() {
     assert!(!reads(&mut vault, &dana), "the Delegate's ends at the default 90 days");
 }
 
-/// MED 9 of the second reading of c-grant-2, through the door: a widening keeps the end of the Grant it widens. Ben's
+/// Through the door: a widening keeps the end of the Grant it widens. Ben's
 /// read was given before `grant.person_access_ends_after_ms` was set, with no end; once the key says 30 days, the
 /// Owner widens it with `memory.write`, and on day 31 Ben still reads under it.
 #[test]

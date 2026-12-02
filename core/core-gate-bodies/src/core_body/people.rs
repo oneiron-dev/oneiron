@@ -594,7 +594,7 @@ mod tests {
         assert!(verb("people.cancel_way_back").decl.effects.contains(&guarded::KEYS_OR_RECOVERY_CHANGE), "the cancel stays guarded");
     }
 
-    /// MED 24 of the readings of c-gate-12: on one machine with no root, the put-out ends the yeses over someone's
+    /// On one machine with no root, the put-out ends the yeses over someone's
     /// own data that the person held, as the rooted fold's `holder_went_out` does; let back in, they stay ended.
     #[test]
     fn with_no_root_a_put_out_ends_the_own_data_yeses_the_person_held() {

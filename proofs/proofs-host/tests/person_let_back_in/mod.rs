@@ -84,7 +84,7 @@ fn standing_grants_of(vault: &mut Vault, person: PersonId) -> Vec<core_grant::Gr
     shown.grants.into_iter().filter(|(g, s)| g.holder == Holder::person(person) && *s == core_grant::GrantState::Standing).map(|(g, _)| g).collect()
 }
 
-/// The two HIGH lines of the second reading of c-people-4, through the door: give, put out, let back in; the Grant
+/// The ruling on a let-back-in, through the door: give, put out, let back in; the Grant
 /// given before the put-out stays ended, she holds the role the Owner gives back and nothing of before, after a close
 /// and an open too. (The give the fold meets BEFORE a put-out that names no take-back of it: core-gate-read's fold test
 /// `a_grant_the_fold_met_before_a_put_out_is_ended_by_it_and_a_let_back_in_revives_none`.)

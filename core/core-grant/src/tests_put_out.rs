@@ -1,7 +1,7 @@
 //! The lead's ruling on a let-back-in: every Grant whose holder was put out ends with the put-out, whatever comes
 //! later; a person let back in holds only what is given after it. People's put-out and let-back-in are folded by
-//! People's own fold; the Gate's call of Grant at the put-out's fold is made here by hand, as hunk 7 of the Gate's
-//! lines (GATE-LINES.patch of builder c-grant-1) will make it: the Gate does not make it yet.
+//! People's own fold; the Gate calls Grant's `holder_went_out` at the put-out's fold (`grants_end_with_a_put_out`),
+//! and this test makes that call by hand.
 
 use super::*;
 use crate::ends::EndCause;

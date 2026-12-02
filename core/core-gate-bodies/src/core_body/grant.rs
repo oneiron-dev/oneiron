@@ -277,7 +277,7 @@ mod tests {
         RoleArgs { holder, role: core_decls::grant::roles::MEMBER, reach: Reach::Vault }
     }
 
-    /// MED 26 of the readings of c-gate-12: on one machine with no root the give of an agent's Grant writes its last
+    /// On one machine with no root the give of an agent's Grant writes its last
     /// use at the give, so an agent's Grant never used is paused counted from its give, as with a root.
     #[test]
     fn with_no_root_the_give_of_an_agents_grant_writes_its_last_use() {

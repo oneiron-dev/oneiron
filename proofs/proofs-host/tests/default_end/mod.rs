@@ -29,7 +29,7 @@ fn ends_of(vault: &mut Vault, person: core_people::PersonId) -> Vec<Option<Momen
     shown.grants.iter().filter(|(g, _)| g.holder == Holder::person(person)).map(|(g, _)| g.kind.ends()).collect()
 }
 
-/// MED 27 of the readings of c-gate-12: an Admin on a 30-day Grant gives a role on day 10 with no end of their own;
+/// An Admin on a 30-day Grant gives a role on day 10 with no end of their own;
 /// the give is not refused, and the role ends with the Admin's Grant, not 30 days after the give.
 #[test]
 fn a_giver_who_is_no_owner_gives_a_role_whose_default_end_is_capped_at_their_own() {
@@ -47,7 +47,7 @@ fn a_giver_who_is_no_owner_gives_a_role_whose_default_end_is_capped_at_their_own
     assert!(end <= Moment(admin_ends.0 + DAY_MS) && end > Moment(vault.now()), "capped at the Admin's end: {end:?} against {admin_ends:?}");
 }
 
-/// MED 29 of the readings of c-gate-12: with `grant.person_access_ends_after_ms` set, the Grant a let-back-in gives
+/// With `grant.person_access_ends_after_ms` set, the Grant a let-back-in gives
 /// has the vault's end for a person, as a `grant.give` to that person would.
 #[test]
 fn a_person_let_back_in_gets_the_vaults_end_for_a_person() {

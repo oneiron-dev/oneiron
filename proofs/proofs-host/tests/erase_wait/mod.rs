@@ -70,7 +70,7 @@ fn two_owners_and_a_note() -> (Vault, RowKey, LetIn) {
     (vault, record_key(RecordId(put.note)), second)
 }
 
-/// The Gate's read of the erase entries (the ruling ERASE-WAIT; GATE-LINES.patch of builder c-checkin-4).
+/// The Gate's read of the erase entries (the ruling ERASE-WAIT).
 const ERASE_ENTRIES: Name = Name::new("checkin.erase_entries");
 
 /// The erase entries as a person of the vault reads them through the Gate's door.
@@ -176,7 +176,7 @@ fn a_secret(vault: &mut Vault) -> core_secret::SecretId {
     }
 }
 
-/// The HIGH of the second reading of c-checkin-4, through the door: EVERY verb of the build's register whose class
+/// Through the door: EVERY verb of the build's register whose class
 /// is `checkin.class.erase` (the core's and each installed pack's) writes its entry in the act's own commit, and the
 /// other Owner reads it. A verb of that class this walk does not drive fails it: its case is written here.
 #[test]

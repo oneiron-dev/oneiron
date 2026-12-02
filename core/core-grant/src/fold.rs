@@ -846,7 +846,7 @@ fn first_grants(part: &mut GrantPart, p: FirstGrants, d: &Decided, people: &Peop
 
 // PORTED FROM crates/oneiron/src/authority/support_grant.rs and crates/oneiron/src/authority/support_admission.rs (a support Grant is an Owner's give and ends at its deadline; a host credential gives no Owner power, GR19).
 fn check_kind(kind: &GrantKind, at: Moment, by: PersonId, part: &GrantPart, people: &PeoplePart) -> Result<(), Refusal> {
-    // MED 7 of the second reading of c-grant-2: an end left to the vault is resolved at the give and never folds as
+    // An end left to the vault is resolved at the give and never folds as
     // "no end".
     if matches!(kind, GrantKind::OrdinaryEnding { end: EndChoice::Default } | GrantKind::DelegateEnding { end: EndChoice::Default }) {
         return Err(refuse(
@@ -965,7 +965,7 @@ fn give(
         bases.push(basis.grant());
         merge_min(&mut giver_maxima, m);
     }
-    // MED 8 of the second reading of c-grant-2: a Grant given under a Grant that ends ends no later than it, as a
+    // A Grant given under a Grant that ends ends no later than it, as a
     // Delegate's parent bounds it; with no such end the giver's Grants bound nothing.
     let bound = bases.into_iter().flatten().filter_map(|g| auth.grant(&g).and_then(|(grant, _)| grant.kind.ends())).min();
     if let Some(bound) = bound

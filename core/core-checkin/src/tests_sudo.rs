@@ -78,7 +78,7 @@ fn an_erased_persons_sudo_mode_is_deleted() {
     assert!(erase_person(&v.view(), owner).is_empty(), "the erase applied again where it arrives writes nothing more");
 }
 
-/// The ruling on the sudo mode's HIGH line: a fresh login is our host's attestation of a moment, and it opens the
+/// Card T23-FIRST-KEY: a fresh login is our host's attestation of a moment, and it opens the
 /// mode only within five minutes after that moment and only once; no attestation opens nothing.
 #[test]
 fn a_fresh_login_opens_the_mode_once_and_only_within_five_minutes_of_its_moment() {

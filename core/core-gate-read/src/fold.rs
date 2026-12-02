@@ -1771,7 +1771,7 @@ mod tests {
         Second { m, a, p2, k2, acts, g2 }
     }
 
-    /// The two HIGH lines of the second reading of c-people-4, at the fold: a Grant the fold met BEFORE a put-out (here
+    /// The ruling on a let-back-in, at the fold: a Grant the fold met BEFORE a put-out (here
     /// a put-out with no take-back after it, as one comes from a machine that had not seen the give) is ended by the
     /// put-out's own fold, and a let-back-in revives none of it.
     #[test]
@@ -1786,7 +1786,7 @@ mod tests {
         assert!(m.folded.grant.standing_of(&Holder::person(p2)).is_empty(), "no Grant of before stands");
     }
 
-    /// MED 6 of the second reading of c-people-4: a key put out, let back in and put out again reports the SECOND
+    /// A key put out, let back in and put out again reports the SECOND
     /// put-out as its end, and none while its person is in.
     #[test]
     fn a_keys_standing_ends_at_the_put_out_that_holds_not_at_a_lifted_one() {

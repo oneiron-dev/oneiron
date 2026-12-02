@@ -58,7 +58,7 @@ fn an_erased_persons_id_is_nowhere_in_the_erase_entries_and_their_entries_stay()
     assert!(erase_person(&v.view(), eraser).is_empty(), "a second erase writes nothing");
 }
 
-/// MED 15 and MED 16 of the second reading of c-checkin-4: an entry's key is made from its act alone, so no key of
+/// An entry's key is made from its act alone, so no key of
 /// the table can be recomputed from a person's id; and when the person erased is the actor, the entry written in
 /// the same commit names a stand-in as `by`, never them.
 #[test]

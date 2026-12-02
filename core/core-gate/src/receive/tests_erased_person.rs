@@ -1,4 +1,4 @@
-//! MED 11 of the second reading of c-checkin-4, on two machines: the erase of a person that ARRIVES from another
+//! On two machines: the erase of a person that ARRIVES from another
 //! machine takes Check-in's rows of that person on this machine too (CK23), in the commit that takes the erase in.
 //! Check-in's sudo row stays on the machine that judged the login: no other machine's erase reaches it otherwise.
 

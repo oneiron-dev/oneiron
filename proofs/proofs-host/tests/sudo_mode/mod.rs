@@ -65,7 +65,7 @@ fn a_sudo_mode_is_not_opened_by_a_key_the_caller_did_not_present() {
     assert_eq!(refused(vault.set(None, RECOVERY_WAIT_MS, Value::Int(0))).word, core_checkin::words::SUDO_LAPSED);
 }
 
-/// The ruling on the sudo mode's HIGH line: a session's ordinary sign-in is no fresh login. An Owner's call proved by
+/// Card T23-FIRST-KEY: a session's ordinary sign-in is no fresh login. An Owner's call proved by
 /// the host's word for the session, naming a fresh login with no attestation of one, opens nothing, and the next
 /// risky change still asks for a fresh login.
 #[test]
@@ -76,7 +76,7 @@ fn an_ordinary_sign_in_does_not_open_a_sudo_mode() {
     assert_eq!(refused(vault.set(None, RECOVERY_WAIT_MS, Value::Int(0))).word, core_checkin::words::SUDO_LAPSED);
 }
 
-/// The door of the HIGH line's ruling: the host's attestation of a fresh login opens the mode once and only within
+/// Card T23-FIRST-KEY through the door: the host's attestation of a fresh login opens the mode once and only within
 /// five minutes of the login's moment; the same attestation again, a stale one, or another person's opens nothing.
 #[test]
 fn a_fresh_login_the_host_attests_opens_the_sudo_mode_once_and_only_while_it_is_new() {
