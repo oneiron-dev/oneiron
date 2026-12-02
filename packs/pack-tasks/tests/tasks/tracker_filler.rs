@@ -36,7 +36,9 @@ pub fn told_key(task: Id) -> RowKey {
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(TOLD, TOLD, Shape::Table)];
+    // Its row about a task sits at the task's place, keyed by the task's id, and goes with the task's erase: a
+    // "gone" telling after an erase names no place (the task's row is not there to read it from).
+    d.kinds = vec![KindDecl::new(TOLD, TOLD, Shape::Table).goes_with(&[pack_tasks::kinds::TASK])];
     d.effects = vec![EffectDecl { name: EFFECT, guarded: false }];
     d.verbs = vec![VerbDecl::write(ENTRY, forms::names::TRACKER_CHANGED, forms::names::TRACKER_TOLD, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]).filling(ports::TRACKER, ports::TRACKER_CHANGED)];
     d.ports_filled = vec![ports::TRACKER];
@@ -71,9 +73,8 @@ impl CompiledBody for Tracker {
         let times = before.and_then(|row| row.read::<Told>()).map_or(0, |told| told.times) + 1;
         let seen = changed.seen.as_ref();
         let told = Told { times, gone: changed.how == TrackerHow::Gone, state: seen.map(|seen| seen.state), assignee: seen.and_then(|seen| seen.assignee), with_the_brief: seen.is_some_and(|seen| seen.brief.is_some()), place: changed.place };
-        // The row is written at the place the FILL was judged at (the vault's level, where the hearing job runs). The
-        // request names the task's place, and the row keeps it; a put AT that place from this entry is refused today
-        // (`gate.outside_the_place`: a port call cannot name the place of its fill, need TASK-FILL-PLACE).
+        // The row is written at the place the FILL was judged at: the task's place, which the tasks pack names in
+        // the fill (`PortCall::at`); a task told as gone is filled at the vault's level.
         Ok(Answer { output, batch: Batch::new().put(Draft::of(key, TOLD, cx.place, &told)), ..Answer::default() })
     }
 

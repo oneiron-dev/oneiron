@@ -39,7 +39,14 @@ impl Act<'_> {
             let loaded = if gone { None } else { self.try_load(task) };
             let (place, seen) = (loaded.as_ref().map(|task| task.place), loaded.as_ref().map(|task| self.seen(task, true, &BTreeMap::new())));
             let request = TrackerChanged { task, how: if seen.is_some() { TrackerHow::Changed } else { TrackerHow::Gone }, seen, place };
+            // The fill is judged AT the task's place, read from the task's row this act's view gave (TASKS-FILL-AT):
+            // the filler's entry reads and writes its own rows there. A task told as gone names no place: its fill
+            // runs at the vault's level, where this job runs.
             let to = PortCall::new(ports::TRACKER, ports::TRACKER_CHANGED).filled_by(filler.clone());
+            let to = match place {
+                Some(place) => to.at(place),
+                None => to,
+            };
             // A filler that is held, switched off or refuses stops nothing here: the stretch is acknowledged, and
             // the filler reads the task again when it next changes. Refusing would have the whole stretch told again.
             if let PortAnswer::Answered(_) | PortAnswer::DoneNotAtHand(_) = self.core.call_port(&to, &postcard::to_allocvec(&request).expect("the port's request encodes: plain data"), None) {
