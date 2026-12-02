@@ -1,7 +1,7 @@
 # pack-rented-machine-providers: notes of the GCE pack, `rented.gce` (the first build and its mend run)
 
-The three numbers, on the builders' machine, after the mend run: lines of Rust 1,111 (tests apart; tests 756);
-`cargo check -p pack-rented-machine-providers` after a one-line edit 0.22 s; its tests: 22 tests (10 pure, 12 through
+The three numbers, on the builders' machine, after the mend run: lines of Rust 1,161 (tests apart; tests 798);
+`cargo check -p pack-rented-machine-providers` after a one-line edit 0.22 s; its tests: 24 tests (11 pure, 13 through
 the Gate), 2.0 s by `tools/test_change.py`.
 
 ## The mend run, in short (the second reading and the lead's five rulings)
@@ -67,7 +67,7 @@ never makes a second resource; find before create; termination asked again until
 | Piece | Old | New |
 | --- | --- | --- |
 | class rows and their rules (REWRITE) | offer half of `crates/oneiron-server/src/config/gpu_jobs.rs`: about 150 of its 665 lines | `src/gce/classes.rs` 110 |
-| the GCE wire, the body, the port forms | none (no provider shipped) | 1,003 |
+| the GCE wire, the body, the port forms | none (no provider shipped) | 1051 |
 
 ## Choices to confirm (the lead's rulings stand in for a design)
 - `CHOICE[first-provider]`: one crate, one module tree per provider; GCE first; the pack is named `rented.gce`.
@@ -86,12 +86,15 @@ never makes a second resource; find before create; termination asked again until
 - No row of a box (ruling 1). READER'S POINT (HIGH 1, 2, 11): a row of the box could disagree with the account, hide
   behind a place, and come back from another machine. A failed create's word is now read from GCE's operation, not
   kept; the core's own word (`secret.paid_without_hold`) is not remembered (GCE holds no operation: `NotThere`).
-- The quote binds the class and the zone; NAMES-GAP[gpu-jobs]: `RentUp` carries no rate, no `quoted_at`, no spot, so
-  Up reads spot, the end and the rate from the row of EXACTLY the handed class and zone (no pick, no other zone).
-  READER'S POINT (HIGH 10): the held quote and the spend can differ if the row changes between the quote and the up.
+- The quote binds the class and the zone (ruling 5). NAMES[gpu-jobs] (the lead's answer of 3 Dec 00:03): `RentUp` ends
+  with `terms: Option<RentTerms>` (the terms the quote answered), left out of the bytes when absent; Up refuses
+  `rented.gce.terms_not_handed` without terms of its own class and zone, rents by their rate and end, and reads the
+  Owner's row of exactly that class and zone only for its provisioning model (spot), and only while it still offers
+  the quoted rate (else `rented.gce.no_such_class`). NOT PASSED until gpu-jobs' page shows the field: a real start
+  from gpu-jobs. READER'S POINT (HIGH 10): the held quote and the spend could differ; now they cannot.
 - `CHOICE[GQ-4]` stands (the owner's card, HIGH 9): the end STOPS the box and keeps its disk; PACK.md says that a disk
-  kept by a stop bills at the provider until the vault lets it go; the disk's rate for the kept time has no field in
-  `RentTerms` (NAMES-GAP).
+  kept by a stop bills at the provider until the vault lets it go; the quote says that rate: `RentTerms` ends with
+  `kept_disk_rate: Option<u64>` (NAMES[gpu-jobs], left out when absent), from the row's `disk_rate`.
 - Request ids: one create and one delete per KEY (`insert`/`delete` and the key), the same at every repeat of every act.
 - The account row (`rented.gce.account`) is the pack's only row (the lead's ruling on the login).
 
@@ -104,7 +107,7 @@ reached by no erase, on purpose: nothing of a person's words is in it.
   (the trait hands it no key); the next Up, LookUp or Down then reports `rented.gce.unknown_box`.
 - A direct 4xx to the create (a 403 quota answered at once, not as an operation) leaves no operation: the next Up
   sends the create again with the same request id (RP-1).
-- Up's rate, spot and end are read from the classes row of the handed class and zone (NAMES-GAP above).
+- Up reads spot from the classes row of the handed class and zone, at the quoted rate (no field carries spot).
 
 ## NOT done, with the reason
 - The sweep that lists the boxes under the tag and reports an unknown one: gpu-jobs has no report verb, and the tag
