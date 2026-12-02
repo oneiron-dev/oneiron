@@ -152,7 +152,8 @@ impl CompiledBody for Connector {
                     pins.push(pins[1].clone());
                 }
                 if self.faults.extra_file {
-                    pins.push(FilePin { name: "notes.txt".into(), bytes: 1, hash: BlobHash::of(b"x") });
+                    // Its pin matches what a fetch of it answers (no bytes): only its name is wrong.
+                    pins.push(FilePin { name: "notes.txt".into(), bytes: 0, hash: BlobHash::of(b"") });
                 }
                 let spec = if self.faults.other_spec { core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("trainshop.spec"), &[b"another"]) } else { asked.spec };
                 let mut probes = vec![ProbeOutcome { probe: "probe-1".into(), training_argmax: 3, export_argmax: if self.faults.flipped_probe { 4 } else { 3 }, max_logit_difference: 0.001 }];
