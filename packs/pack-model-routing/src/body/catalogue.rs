@@ -147,9 +147,15 @@ impl Act<'_> {
     /// (the places a row of this place is in force at), and for the pack's own job every turn. A fill bound to a turn
     /// and held is refused by the Gate from then on (`gate.envelope_changed`) and sends nothing: every verb that
     /// changes or removes a row a request is made from calls this.
+    /// The turn of the act's own place is put where none stands yet too: a place whose catalogue a person keeps has
+    /// its turn before any call there, so a caller that is held first there names a row that stands (a named row that
+    /// does not stand at the ask covers no fill: the fill asks again).
     pub(super) fn with_turns_put_again(&self, batch: Batch) -> Batch {
         let mine = |row: &Row| self.cx.is_own_act_of(&PACK) || row.place.is_inside(&self.cx.place);
-        self.view.scan(&kinds::FILL, &[]).into_iter().filter(|(_, row)| mine(row)).fold(batch, |batch, (key, row)| batch.put(Draft::of(RowKey::new(kinds::FILL, key), kinds::FILL, row.place, &self.cx.act)))
+        let here = fill_turn_key(&self.cx.place);
+        let first = self.view.get(&here).is_none() && !self.cx.is_own_act_of(&PACK);
+        let batch = self.view.scan(&kinds::FILL, &[]).into_iter().filter(|(_, row)| mine(row)).fold(batch, |batch, (key, row)| batch.put(Draft::of(RowKey::new(kinds::FILL, key), kinds::FILL, row.place, &self.cx.act)));
+        if first { batch.put(Draft::of(here, kinds::FILL, self.cx.place, &self.cx.act)) } else { batch }
     }
 
     /// The row of an offer that is in force for this act (the nearest place's), by its key and the version read: what
