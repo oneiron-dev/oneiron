@@ -3,6 +3,7 @@
 //! on the core as it is has a test named as the sentence; the others are NOT PASSED in NOTES.md with their need.
 
 mod gate;
+mod other_offer;
 mod runtime;
 mod scope;
 mod slot;

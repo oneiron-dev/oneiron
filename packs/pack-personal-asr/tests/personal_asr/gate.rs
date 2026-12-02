@@ -166,3 +166,4 @@ fn s9_with_no_local_teacher_the_clips_wait_unlabelled_and_the_pack_says_so() {
     assert_eq!((mine.unlabelled, mine.clips.len()), (1, 1), "the clip waits unlabelled and the list says so");
     assert!(rows_in(&mut vault, &kinds::LABEL).is_empty(), "no label row");
 }
+

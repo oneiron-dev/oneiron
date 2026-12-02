@@ -1,7 +1,7 @@
 //! A tuning run through the real `gpu-jobs`: one order, local only, and a run that waits while no GPU of the vault
 //! is ready.
 
-use super::{place, rows_in, runtime, scope};
+use super::{other_offer, place, rows_in, runtime, scope};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use pack_gpu_jobs::forms::{DeviceClaim, OrderRow, Request, Sharing, WorkloadPin, WorkloadRef};
@@ -62,9 +62,10 @@ fn serving() -> Vault {
         .with_pack(pack_personal_asr::declaration(), pack_personal_asr::body())
         .with_pack(runtime::declaration(), runtime::body())
         .with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body())
-        .with_pack(scope::declaration(), scope::body());
+        .with_pack(scope::declaration(), scope::body())
+        .with_pack(other_offer::declaration(), other_offer::body());
     let mut vault = Vault::open(build);
-    for d in [pack_model_routing::declaration(), pack_personal_asr::declaration(), runtime::declaration(), pack_gpu_jobs::declaration(), scope::declaration()] {
+    for d in [pack_model_routing::declaration(), pack_personal_asr::declaration(), runtime::declaration(), pack_gpu_jobs::declaration(), scope::declaration(), other_offer::declaration()] {
         vault.install(&d);
     }
     for (key, value) in [
@@ -172,16 +173,22 @@ fn the_offer_in_the_catalogue(vault: &mut Vault) {
     };
     let model = Model { id: "family/asr".into(), kinds: vec![CallKind::Transcribe], takes_images: false, takes_audio: true, context_tokens: 0, max_output_tokens: 0, prices: Prices::default(), descriptions: ["a speech model on this machine".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
     let offer = Offer { name: "offer-asr".into(), model: model.id.clone(), provider: "asr".into(), wire_model: runtime::BASE.into(), kinds: vec![CallKind::Transcribe], paid: PaidBy::Free };
-    let _: RowsChanged = vault.owner(pack_model_routing::verbs::PROVIDER_PUT, &provider, place());
-    let _: RowsChanged = vault.owner(pack_model_routing::verbs::MODEL_PUT, &model, place());
-    let _: RowsChanged = vault.owner(pack_model_routing::verbs::OFFER_PUT, &offer, place());
-    let roles = Value::Map(BTreeMap::from([("asr".to_string(), Value::List(vec![Value::Text("offer-asr".into())]))]));
+    let other_provider = Provider { name: "other".into(), filler: other_offer::PACK, ..provider.clone() };
+    let other_model = Model { id: "family/other".into(), ..model.clone() };
+    let other = Offer { name: "offer-other".into(), model: other_model.id.clone(), provider: "other".into(), wire_model: other_offer::MODEL.into(), ..offer.clone() };
+    for (provider, model, offer) in [(provider, model, offer), (other_provider, other_model, other)] {
+        let _: RowsChanged = vault.owner(pack_model_routing::verbs::PROVIDER_PUT, &provider, place());
+        let _: RowsChanged = vault.owner(pack_model_routing::verbs::MODEL_PUT, &model, place());
+        let _: RowsChanged = vault.owner(pack_model_routing::verbs::OFFER_PUT, &offer, place());
+    }
+    // This pack's offer first, then the other one.
+    let roles = Value::Map(BTreeMap::from([("asr".to_string(), Value::List(vec![Value::Text("offer-asr".into()), Value::Text("offer-other".into())]))]));
     super::set_own(vault, None, pack_model_routing::keys::ROLES, roles);
     let _: RowsChanged = vault.owner(pack_model_routing::verbs::HERE_REPORT, &(), place());
 }
 
-/// The Owner's own `model.transcribe` of one made-up clip: the name the answer is served by.
-fn transcribed(vault: &mut Vault) -> Option<String> {
+/// `who`'s own `model.transcribe` of one made-up clip (`None`: the Owner's): the offer and the name it was served by.
+fn transcribed_by(vault: &mut Vault, who: Option<&core_secret::KeyHandle>) -> (String, Option<String>) {
     use pack_model_routing::forms::{Bind, CallAnswered, CallAsked, Message, Part, Role};
     let asked = CallAsked {
         bind: Bind::Role("asr".into()),
@@ -193,18 +200,29 @@ fn transcribed(vault: &mut Vault) -> Option<String> {
         nobody_waits: false,
         voice: None,
     };
-    let answered: CallAnswered = vault.owner(pack_model_routing::verbs::TRANSCRIBE, &asked, place());
-    assert_eq!(answered.served.offer, "offer-asr", "served by this pack's offer");
-    answered.served.model_answered
+    let answered: CallAnswered = match who {
+        None => vault.owner(pack_model_routing::verbs::TRANSCRIBE, &asked, place()),
+        Some(key) => proofs_host::decode(&done(vault.call_as(key, pack_model_routing::verbs::TRANSCRIBE, &asked, place()), &pack_model_routing::verbs::TRANSCRIBE).0),
+    };
+    (answered.served.offer, answered.served.model_answered)
+}
+
+/// The Owner's own transcription, served by this pack's offer: the name it was served by.
+fn transcribed(vault: &mut Vault) -> Option<String> {
+    let (offer, named) = transcribed_by(vault, None);
+    assert_eq!(offer, "offer-asr", "served by this pack's offer");
+    named
 }
 
 #[test]
 fn s1_with_an_adapter_in_force_the_persons_transcription_is_served_by_this_packs_offer_and_names_the_adapters_version_and_s6_the_next_names_the_earlier_one_after_back() {
     let mut vault = serving();
     let _ = a_held_out_clip(&mut vault);
+    // With no adapter in force this pack's offer hands the call on, and the hub serves it from its other offer.
+    the_offer_in_the_catalogue(&mut vault);
+    assert_eq!(transcribed_by(&mut vault, None).0, "offer-other");
     let one = a_run_that_returns(&mut vault, runtime::ADAPTER_ONE);
     let _: InForce = vault.owner(verbs::ADAPTER_PROMOTE, &AdapterRef { version: one }, place());
-    the_offer_in_the_catalogue(&mut vault);
     let named = |version: u32| Some(format!("{}+asr.v{version}", runtime::BASE));
     assert_eq!(transcribed(&mut vault), named(one));
     let two = a_run_that_returns(&mut vault, runtime::ADAPTER_TWO);
@@ -212,4 +230,22 @@ fn s1_with_an_adapter_in_force_the_persons_transcription_is_served_by_this_packs
     assert_eq!(transcribed(&mut vault), named(two));
     let _: InForce = vault.owner(verbs::ADAPTER_BACK, &(), place());
     assert_eq!(transcribed(&mut vault), named(one), "the next transcription names the earlier version");
+}
+
+#[test]
+fn s2_another_member_who_binds_their_role_to_this_packs_offer_is_never_served_by_the_first_persons_adapter() {
+    let mut vault = serving();
+    let _ = a_held_out_clip(&mut vault);
+    let one = a_run_that_returns(&mut vault, runtime::ADAPTER_ONE);
+    let _: InForce = vault.owner(verbs::ADAPTER_PROMOTE, &AdapterRef { version: one }, place());
+    the_offer_in_the_catalogue(&mut vault);
+    assert_eq!(transcribed_by(&mut vault, None).0, "offer-asr", "the Owner's own transcription is served by his adapter");
+    // A member binds their own role to the same two offers, this pack's first.
+    let member = vault.let_in("member-a", Some(place()));
+    let roles = Value::Map(std::collections::BTreeMap::from([("asr".to_string(), Value::List(vec![Value::Text("offer-asr".into()), Value::Text("offer-other".into())]))]));
+    super::set_own(&mut vault, Some((&member.key, member.person.id())), pack_model_routing::keys::ROLES, roles);
+    let (offer, named) = transcribed_by(&mut vault, Some(&member.key));
+    assert_eq!((offer.as_str(), named), ("offer-other", None), "no adapter of the member's: handed on, never the Owner's");
+    let theirs: AdaptersListed = proofs_host::decode(&done(vault.call_as(&member.key, verbs::ADAPTERS_LIST, &(), place()), &verbs::ADAPTERS_LIST).0);
+    assert!(theirs.adapters.is_empty(), "the member reads none of the Owner's adapters or numbers");
 }
