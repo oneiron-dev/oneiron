@@ -109,6 +109,27 @@ fn a_run_started_by_an_act_knows_the_acts_actor() {
     assert_eq!(seen, vec![(Some(run.clone()), Some(run))], "the try and the act its body called are told the run and who started it");
 }
 
+/// MED 10 of the reading of c-gate-16: `CoreCalls::run_of_act` is told only to acts of the run's OWN pack. A try of
+/// `usher`'s run calls `caller.call` of the pack `caller`, whose body calls `usher.act_facts`: neither the act of
+/// the other pack's verb nor the acts inside it learn the run's key or who started it.
+#[test]
+fn a_run_is_not_told_to_an_act_of_another_packs_verb_or_the_acts_inside_it() {
+    let (caller, caller_body) = proofs_host::calling_pack::calling(ACT_FACTS);
+    let mut asking = usher::declaration();
+    asking.grant_asked.powers.insert(proofs_host::calling_pack::CALL);
+    let mut vault = Vault::open(Build::default().with_pack(asking.clone(), usher::body_of(asking.clone())).with_pack(caller.clone(), caller_body));
+    vault.install(&asking);
+    vault.install(&caller);
+    vault.never_ask_for_reversible_work();
+    let key = format!("{}review-8", usher::ACROSS);
+    let () = vault.owner(START_RUN, &key, home());
+    vault.ticks(3);
+    let seen = vault.rows_of::<(Option<ActRun>, Option<ActRun>)>(&RUN_SEEN);
+    assert_eq!(seen.len(), 1, "the try ran once: {seen:?}");
+    assert_eq!(seen[0].0.as_ref().map(|run| run.key.clone()), Some(key.into_bytes()), "the try itself is told its run");
+    assert_eq!(seen[0].1, None, "an act inside another pack's act is told no run");
+}
+
 /// DISP-N5's consequence (the lead's answer of 3 Dec): an offerer asks the powers of the verbs its fillers call, and
 /// a power of a verb of a pack NOT in the build waits for that pack: the install through the Gate is done, the pack
 /// answers, and the vault opens again with it.

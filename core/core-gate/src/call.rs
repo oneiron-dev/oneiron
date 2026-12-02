@@ -381,17 +381,21 @@ pub(crate) struct Flight {
 }
 
 impl Flight {
-    /// Needs HEALTH-RANDOM and ESIGN-LINK: the seed of this act's random bytes. The one its waiting row kept when
-    /// it runs again; for an act a body called, one made from the calling act's seed and this call; else a fresh
-    /// draw of the host's source. The caller of the act names none of them.
     /// Need CRIT-RUN-ACTOR: the run of this act: for a try of a pack's own work, that work's kind, key and the actor
-    /// who started it, read from its queued row; for an act a body called, the calling act's run.
+    /// who started it, read from its queued row; for an act a body called, the calling act's run, but only when this
+    /// act's verb is of the calling body's pack (MED 10 of the reading of c-gate-16): a calling act is told a run only
+    /// as an act of the run's pack, so the run reaches no verb or filler of another pack, nor the acts inside it.
     fn run_of_act(&self, gate: &Gate) -> Option<core_pack_api::ActRun> {
-        let Origin::Work { work, .. } = &self.origin else { return self.from_outer.run.clone() };
+        let Origin::Work { work, .. } = &self.origin else {
+            return self.from_outer.run.clone().filter(|_| self.from_outer.by_pack.as_ref() == Some(&self.row.owner));
+        };
         let row = core_run::read_pack_work(&gate.store.snapshot(), core_run::WorkId(*work))?;
         Some(core_pack_api::ActRun { kind: row.kind.clone(), key: row.key().to_vec(), started_by: row.started_by })
     }
 
+    /// Needs HEALTH-RANDOM and ESIGN-LINK: the seed of this act's random bytes. The one its waiting row kept when
+    /// it runs again; for an act a body called, one made from the calling act's seed and this call; else a fresh
+    /// draw of the host's source. The caller of the act names none of them.
     fn random_seed(&self, gate: &Gate) -> [u8; 32] {
         if let Some(kept) = self.waited.as_ref().and_then(|w| w.random) {
             return kept;

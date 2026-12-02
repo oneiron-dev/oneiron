@@ -536,8 +536,9 @@ pub trait CoreCalls {
         None
     }
     /// Need CRIT-RUN-ACTOR of the fan-out: the run this act belongs to, when it is a try of a piece of work of the
-    /// pack's own kind ([`crate::WorkDecl`]), or a call a body made inside such a try: the work's kind and key, and
-    /// the proved actor of the act that enqueued it (a person, a machine, or the pack in an act of its own). `None`
+    /// pack's own kind ([`crate::WorkDecl`]), or a call a body of that pack made inside such a try of a verb of the
+    /// SAME pack (a verb or filler of another pack, and every act inside it, is told `None`): the work's kind and
+    /// key, and the proved actor of the act that enqueued it (a person, a machine, or the pack in an act of its own). `None`
     /// for every other act, and for an act a body called that was held and runs later on its own.
     /// It can NOT tell the work's bytes, its tries, another pack's work, or the act's own actor (that is
     /// `ActContext::actor`: in a try, the pack itself); it gives no power: every act of the run is judged under the

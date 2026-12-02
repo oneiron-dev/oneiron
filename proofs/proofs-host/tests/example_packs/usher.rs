@@ -20,6 +20,7 @@ use core_pack_api::decls::setting::{SettingPlace, SlotValue, Value, ValueInForce
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, ActRun, Answer, BodyForm, Callers, CompiledBody, CoreCalls, Declaration, EffectDecl, GrantAsked, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version, WorkDecl, WorkTry};
+use proofs_host::calling_pack;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +51,9 @@ pub const START_RUN: Name = Name::new("usher.start_run");
 /// The kind of work [`START_RUN`] enqueues, and its entry: it keeps, in one row of [`RUN_SEEN`] under the work's key,
 /// the run its own act is told and the run [`ACT_FACTS`] is told when the entry's body calls it.
 pub const RUN: Name = Name::new("usher.run");
+/// The start of a work's key for which [`RUN`]'s body calls `caller.call` of the pack `caller` (which calls
+/// [`ACT_FACTS`]) instead of [`ACT_FACTS`]: what an act of ANOTHER pack's verb hands on of the run.
+pub const ACROSS: &str = "across-";
 /// The kind and table of the rows [`RUN`] keeps: `(Option<ActRun>, Option<ActRun>)`.
 pub const RUN_SEEN: Name = Name::new("usher.run_seen");
 const EFFECT_ADMISSIONS: Name = Name::new("usher.admissions");
@@ -195,7 +199,11 @@ impl CompiledBody for Usher {
         }
         if name == &RUN {
             let handed = WorkTry::read(input)?;
-            let inner: ActFacts = match nested(core, &ACT_FACTS, &())? {
+            // A key under [`ACROSS`]: the body calls `caller.call` of the pack `caller`, which calls ACT_FACTS.
+            let across = handed.key.starts_with(ACROSS.as_bytes());
+            let verb = if across { calling_pack::CALL } else { ACT_FACTS };
+            let inner: ActFacts = match nested(core, &verb, &())? {
+                Ok(output) if across => postcard::from_bytes(&postcard::from_bytes::<calling_pack::Called>(&output).map_err(unreadable)?.done.unwrap_or_default()).map_err(unreadable)?,
                 Ok(output) => postcard::from_bytes(&output).map_err(unreadable)?,
                 Err(held) => return Ok(Answer::waiting_on(held)),
             };
