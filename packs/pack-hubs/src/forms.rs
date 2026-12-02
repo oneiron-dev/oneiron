@@ -279,8 +279,8 @@ pub enum UpdateState {
     Declined,
 }
 
-/// The body of a `hubs.update` row, and one entry of the output of `hubs.updates` (`Vec<UpdateRow>`): a newer
-/// hash seen at a followed ref for something that was taken from it. One row per ref.
+/// The body of a `hubs.update` row: a newer hash seen at a followed ref for something that was taken from it.
+/// One row per ref.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateRow {
     pub hub: Id,
@@ -291,12 +291,27 @@ pub struct UpdateRow {
     pub state: UpdateState,
 }
 
-/// The input of `hubs.update.settle`: the answer to one proposed update.
+/// The input of `hubs.update.settle`: the answer to ONE proposed update, named exactly as `hubs.updates` showed
+/// it. A proposal that replaced the one shown, or a ref whose row changed since (its pin, its policy, what was
+/// taken from it), refuses the settlement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateSettle {
     pub hub: Id,
     pub ref_string: String,
     pub take: bool,
+    /// The proposal that was shown ([`UpdateSeen::proposal`]) and the followed ref's row as it stood then.
+    pub proposal: Id,
+    pub ref_version: Id,
+}
+
+/// One entry of the output of `hubs.updates` (`Vec<UpdateSeen>`): an update row, and what a settlement of it names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateSeen {
+    pub update: UpdateRow,
+    /// The version of the proposal's row: another proposal, or this one in another state, is another id.
+    pub proposal: Id,
+    /// The version of the followed ref's row.
+    pub ref_version: Id,
 }
 
 /// The output of `hubs.update.settle`: where the update stands, and the taker's answer when it was taken.

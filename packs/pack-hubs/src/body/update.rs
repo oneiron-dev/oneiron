@@ -7,8 +7,8 @@
 
 use super::package::Fetching;
 use super::take::Taking;
-use super::{HubsBody, done, draft, encode, key_of_this_act, origin_prefix, own_rows, stored, under_hash, updates_prefix};
-use crate::forms::{HubArgs, RefArgs, RefRow, UpdateRow, UpdateSettle, UpdateSettled, UpdateState, UpdatesChecked};
+use super::{HubsBody, done, draft, encode, key_of_this_act, origin_prefix, own_row, own_rows, ref_key, stored, under_hash, updates_prefix};
+use crate::forms::{HubArgs, RefArgs, RefRow, UpdateRow, UpdateSeen, UpdateSettle, UpdateSettled, UpdateState, UpdatesChecked};
 use crate::update_proposal::{UpdatePlan, plan_update};
 use crate::{kinds, purposes, receipt_words, words};
 use core_pack_api::base::fingerprint::Id;
@@ -103,10 +103,24 @@ impl HubsBody {
 
     /// `hubs.update.settle`: a person's answer to a proposed update. Taken: the proposed package goes to its
     /// taker as `hubs.take` hands it. Declined: nothing changes; the other answer takes a decline back.
+    /// Old rule (the old settlement door: "hub update proposal pin changed", "proposal changed during its fetch",
+    /// "ref policy changed"): the settlement is of the proposal that was shown, for the ref as it stood, and for
+    /// the hash that is in use today; each is checked here, before the taker is called.
     pub(super) fn update_settle(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: UpdateSettle) -> Result<Answer, Refusal> {
         let (key, row, update) = standing_update(view, cx, &args.hub, &args.ref_string).ok_or_else(no_such_update)?;
         if update.state == UpdateState::Taken {
             return Err(no_such_update());
+        }
+        let changed = |what: &str| Refusal::new(words::UPDATE_CHANGED, format!("{what} since the update was shown: nothing was taken; read hubs.updates again"));
+        if row.version() != args.proposal {
+            return Err(changed("another proposal replaced this one, or its state changed,"));
+        }
+        let followed = own_row(view, cx, &ref_key(&args.hub, &args.ref_string)).ok_or_else(|| changed("the followed ref was removed"))?;
+        if followed.version() != args.ref_version {
+            return Err(changed("the followed ref's row changed (its pin, its policy or what was taken from it)"));
+        }
+        if stored::<RefRow>(&followed)?.latest_taken.as_deref() != Some(update.in_use.as_str()) {
+            return Err(changed("the hash in use is no longer the one the update was proposed for"));
         }
         if !args.take {
             let declined = UpdateRow { state: UpdateState::Declined, ..update };
@@ -121,9 +135,16 @@ impl HubsBody {
         }
     }
 
-    /// `hubs.updates`: the update rows of one hub.
+    /// `hubs.updates`: the update rows of one hub, each with what a settlement of it names: the version of the
+    /// proposal's row and of its followed ref's row. An update whose ref is not shown cannot be settled and is
+    /// not listed.
     pub(super) fn updates(&self, cx: &ActContext, view: &dyn View, args: HubArgs) -> Result<Answer, Refusal> {
-        let updates: Vec<UpdateRow> = own_rows(view, cx, &kinds::UPDATE, &updates_prefix(&args.hub)).iter().filter_map(|(_, row)| stored(row).ok()).collect();
+        let seen = |(_, row): &(RowKey, Row)| {
+            let update: UpdateRow = stored(row).ok()?;
+            let ref_version = own_row(view, cx, &ref_key(&update.hub, &update.ref_string))?.version();
+            Some(UpdateSeen { update, proposal: row.version(), ref_version })
+        };
+        let updates: Vec<UpdateSeen> = own_rows(view, cx, &kinds::UPDATE, &updates_prefix(&args.hub)).iter().filter_map(seen).collect();
         Ok(Answer { output: encode(&updates), ..Answer::default() })
     }
 }

@@ -209,3 +209,15 @@ pub fn word_of(answer: CallAnswer) -> String {
         other => panic!("the act was not refused: {other:?}"),
     }
 }
+
+/// The one update of a hub as `hubs.updates` shows it to the Owner.
+pub fn shown_update(vault: &mut Vault, hub: Id) -> UpdateSeen {
+    let mut shown: Vec<UpdateSeen> = vault.owner(verbs::UPDATES, &HubArgs { hub }, home());
+    assert_eq!(shown.len(), 1, "one update stands: {shown:?}");
+    shown.remove(0)
+}
+
+/// The settlement of exactly the update that was shown.
+pub fn settling(shown: &UpdateSeen, take: bool) -> UpdateSettle {
+    UpdateSettle { hub: shown.update.hub, ref_string: shown.update.ref_string.clone(), take, proposal: shown.proposal, ref_version: shown.ref_version }
+}

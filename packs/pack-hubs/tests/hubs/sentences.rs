@@ -188,10 +188,10 @@ fn with_the_cadence_set_one_tick_after_a_reopen_writes_one_proposed_update_and_a
 
     vault.tick_after(HOUR);
     let proposed = vec![UpdateRow { hub, ref_string: ref_string.into(), in_use: in_use.clone(), content_hash: newer_hash.clone(), state: UpdateState::Proposed }];
-    assert_eq!(vault.owner::<_, Vec<UpdateRow>>(verbs::UPDATES, &HubArgs { hub }, home()), proposed, "one tick, one proposal");
+    assert_eq!(vec![shown_update(&mut vault, hub).update], proposed, "one tick, one proposal");
     vault.tick_after(HOUR);
     vault.tick_after(HOUR);
-    assert_eq!(vault.owner::<_, Vec<UpdateRow>>(verbs::UPDATES, &HubArgs { hub }, home()), proposed, "a second tick writes none");
+    assert_eq!(vec![shown_update(&mut vault, hub).update], proposed, "a second tick writes none");
     assert_eq!(vault.stored_in(&kinds::UPDATE), 1);
 
     // Nothing changed until the answer: one definition in the taker's rows, and the ref says what is in use.
@@ -199,11 +199,12 @@ fn with_the_cadence_set_one_tick_after_a_reopen_writes_one_proposed_update_and_a
     let refs = vault.list().remove(0).refs;
     assert_eq!((refs[0].latest_seen.as_deref(), refs[0].latest_taken.as_deref()), (Some(newer_hash.as_str()), Some(in_use.as_str())));
 
-    let settled: UpdateSettled = vault.owner(verbs::UPDATE_SETTLE, &UpdateSettle { hub, ref_string: ref_string.into(), take: true }, home());
+    let shown = shown_update(&mut vault, hub);
+    let settled: UpdateSettled = vault.owner(verbs::UPDATE_SETTLE, &settling(&shown, true), home());
     assert_eq!(settled.state, UpdateState::Taken);
     assert_eq!(vault.definitions().len(), 2, "the answer took it: the taker's rows hold the newer one too");
     assert_eq!(vault.list().remove(0).refs[0].latest_taken.as_deref(), Some(newer_hash.as_str()));
-    assert_eq!(word_of(vault.owner_answer(verbs::UPDATE_SETTLE, &UpdateSettle { hub, ref_string: ref_string.into(), take: true }, home())), words::NO_SUCH_UPDATE.to_string());
+    assert_eq!(word_of(vault.owner_answer(verbs::UPDATE_SETTLE, &settling(&shown, true), home())), words::NO_SUCH_UPDATE.to_string());
 }
 
 /// What a hub lists, through the pack its row names: the listing is answered and kept nowhere. (The words of a

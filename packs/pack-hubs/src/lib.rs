@@ -166,7 +166,10 @@ pub mod words {
     pub const ADVISORY_UNREADABLE: Name = Name::new("hubs.advisory_unreadable");
     /// No update of that ref is proposed, or it was taken already.
     pub const NO_SUCH_UPDATE: Name = Name::new("hubs.no_such_update");
-    pub const ALL: &[Name] = &[UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_HUB, NO_SUCH_REF, NO_SUCH_PACKAGE, ROW_INVALID, PIN_MISMATCH, HUB_ANSWER_UNREADABLE, PACKAGE_INVALID, TRANSPORT_NOT_BUILT, ADVISORY_UNREADABLE, NO_SUCH_UPDATE];
+    /// The proposal or its ref is not what the settlement names: another proposal replaced the one shown, or the
+    /// ref's row changed since (its pin, its policy, what was taken from it). Nothing was taken.
+    pub const UPDATE_CHANGED: Name = Name::new("hubs.update_changed");
+    pub const ALL: &[Name] = &[UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_HUB, NO_SUCH_REF, NO_SUCH_PACKAGE, ROW_INVALID, PIN_MISMATCH, HUB_ANSWER_UNREADABLE, PACKAGE_INVALID, TRANSPORT_NOT_BUILT, ADVISORY_UNREADABLE, NO_SUCH_UPDATE, UPDATE_CHANGED];
 }
 
 /// The host of the advisory service: the one outside host the pack names itself.
