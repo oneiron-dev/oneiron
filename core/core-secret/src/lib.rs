@@ -437,6 +437,8 @@ pub mod words {
     pub const ANSWER_WITHHELD: Name = Name::new("secret.answer_withheld");
     /// A value to keep holds the text of a mark that is written in place of a value; nothing was kept.
     pub const VALUE_HOLDS_A_MARK: Name = Name::new("secret.value_holds_a_mark");
+    /// A pack's put holds content of a pattern of the scan (`scan::first_pattern_in`); nothing of it is stored.
+    pub const CONTENT_HOLDS_A_SECRET: Name = Name::new("secret.content_holds_a_secret");
 }
 
 /// Every word of [`words`].
@@ -515,6 +517,7 @@ pub fn words() -> Vec<Name> {
         SHORT_LIVED_VALUE_REPEATS_A_KEPT_ONE,
         ANSWER_WITHHELD,
         VALUE_HOLDS_A_MARK,
+        CONTENT_HOLDS_A_SECRET,
     ]
 }
 
