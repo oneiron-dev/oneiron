@@ -347,6 +347,7 @@ pub struct PullOutput {
 }
 
 /// `calendar.invite.send`: one revision of one event to the recipients the frame names (`ActInput::recipients`).
+/// The form is named for the packs that will call the verb; the verb is not declared in this build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InviteArgs {
     pub event: Id,
@@ -526,7 +527,7 @@ pub struct AccountRow {
     pub cursor: Option<String>,
 }
 
-/// `calendar.source_text`: keyed by the event's stored id, then `/text/`, then the system in hex. The calendar text
+/// `calendar.source_text`: keyed by the event's stored id, then `/text/`, then a fingerprint of the system. The calendar text
 /// of the event's newest revision from that system; it goes with the event's erase.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceTextRow {
@@ -538,11 +539,3 @@ pub struct SourceTextRow {
     pub text: Vec<u8>,
 }
 
-/// `calendar.invite`: keyed by the event's stored id, then `/invite`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InviteRow {
-    pub sequence: u32,
-    pub content_hash: [u8; 32],
-    pub outgoing: Id,
-    pub cancelled: bool,
-}

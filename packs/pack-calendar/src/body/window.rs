@@ -48,7 +48,7 @@ impl<'a> AnswerZone<'a> {
 }
 
 /// The slices of this page of the window, and where the next page starts.
-fn page(from: u64, to: u64, cursor: Option<&[u8]>) -> Result<(Vec<TimeRange>, Option<Vec<u8>>), Refusal> {
+pub(crate) fn page(from: u64, to: u64, cursor: Option<&[u8]>) -> Result<(Vec<TimeRange>, Option<Vec<u8>>), Refusal> {
     if from > to || to > MAX_SUPPORTED_UTC {
         return Err(refuse(words::BAD_VALUE, "a window runs from its first second to its last, inside the supported range"));
     }

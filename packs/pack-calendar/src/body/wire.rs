@@ -74,13 +74,12 @@ pub(crate) fn attach(call: &Call, new: AccountArgs) -> Result<Answer, Refusal> {
     done(&AccountSeen { account: id, attached: true, paused: false }, batch).map(|answer| answer.arming(verbs::PULL, key, due))
 }
 
-/// `calendar.account.detach`: the row stays, detached, and its pull is disarmed. Its events stay.
+/// `calendar.account.detach`: the account's row is deleted (it names a system and a calendar at a service, and no
+/// erase reaches a row of this table) and its pull is disarmed. Its events stay, with their passports.
 pub(crate) fn detach(call: &Call, named: AccountRef) -> Result<Answer, Refusal> {
-    let (stored, mut row) = account(call, named.account)?;
-    row.attached = false;
+    let (_, row) = account(call, named.account)?;
     let key = account_key(named.account);
-    let batch = Batch::new().put(draft(key.clone(), stored.place, &row)?);
-    done(&AccountSeen { account: named.account, attached: false, paused: row.paused }, batch).map(|answer| answer.disarming(verbs::PULL, key))
+    done(&AccountSeen { account: named.account, attached: false, paused: row.paused }, Batch::new().delete(key.clone())).map(|answer| answer.disarming(verbs::PULL, key))
 }
 
 fn asked<Q: Serialize, A: DeserializeOwned>(call: &Call, connector: &Name, member: Name, request: &Q) -> Result<Result<A, Answer>, Refusal> {

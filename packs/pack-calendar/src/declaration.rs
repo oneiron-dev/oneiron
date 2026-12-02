@@ -3,7 +3,7 @@
 use crate::forms::names as form;
 use crate::{PACK, effects, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY};
@@ -20,8 +20,6 @@ pub mod defaults {
     /// Old `crates/oneiron/src/calendar/setting_keys.rs`: a pull every ten to fifteen minutes.
     pub const PULL_EVERY_SECS_MIN: i64 = 600;
     pub const PULL_EVERY_SECS_MAX: i64 = 900;
-    /// Old `crates/oneiron/src/calendar/query/requests.rs`: the rows of one page.
-    pub const SEARCH_PAGE_SIZE: i64 = 200;
 }
 
 /// The pack's declaration.
@@ -48,14 +46,16 @@ pub fn declaration() -> Declaration {
 }
 
 /// The kinds. An event is an Entity with a document; each fact of it is a Claim whose kind is its predicate. The
-/// event's erase takes its claims, its kept calendar text, its invitation rows, its lineage and its archive mark.
+/// event's erase takes its claims, its kept calendar text, its lineage and its archive mark. The two tables carry
+/// no reader rule: only this body reads them, and it cuts each row to the call's place and to an event the act's
+/// view gives.
 fn declared_kinds() -> Vec<KindDecl> {
     let mut event = KindDecl::new(kinds::EVENT, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     event.indexed.words = true;
-    event.erased_with = kinds::CLAIMS.iter().cloned().chain([kinds::SOURCE_TEXT, kinds::INVITE, KIND_LINEAGE, KIND_ARCHIVE_MARK]).collect();
+    event.erased_with = kinds::CLAIMS.iter().cloned().chain([kinds::SOURCE_TEXT, KIND_LINEAGE, KIND_ARCHIVE_MARK]).collect();
     let claim = |name: &Name| KindDecl::new(name.clone(), TABLE_CLAIM, Shape::Claim);
     let table = |name: Name| KindDecl::new(name.clone(), name, Shape::Table);
-    std::iter::once(event).chain(kinds::CLAIMS.iter().map(claim)).chain([table(kinds::SOURCE_TEXT), table(kinds::INVITE), table(kinds::ACCOUNT)]).collect()
+    std::iter::once(event).chain(kinds::CLAIMS.iter().map(claim)).chain([table(kinds::SOURCE_TEXT), table(kinds::ACCOUNT)]).collect()
 }
 
 /// The port a connector pack fills. Every member answers inside the vault, while the caller's body runs; the
@@ -75,9 +75,6 @@ fn wire_port() -> PortDecl {
 /// The verbs. Every one acts at the call's place.
 fn declared_verbs() -> Vec<VerbDecl> {
     let write = |name: Name, input: Name, output: Name, undo: Undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &[effects::ROWS]);
-    // An invitation that left cannot be taken back: a later cancel is a new send.
-    let mut invite = VerbDecl::write(verbs::INVITE_SEND, form::INVITE_ARGS, form::INVITE_OUTPUT, OUTBOUND_SEND, Undo::OneWay, &[effects::ROWS]);
-    invite.reads_recipients = true;
     vec![
         VerbDecl::read(verbs::READ, form::EVENT_REF, form::EVENT_SEEN),
         VerbDecl::read(verbs::OCCURRENCES, form::OCCURRENCES_QUERY, form::OCCURRENCES),
@@ -90,9 +87,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::IMPORT, form::IMPORT_ARGS, form::IMPORT_OUTPUT, Undo::Unstated),
         write(verbs::REVIEW_SETTLE, form::SETTLE_ARGS, form::SETTLE_OUTPUT, Undo::OneWay),
         write(verbs::ACCOUNT_ATTACH, form::ACCOUNT_ARGS, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_DETACH }),
+        // A detach deletes the account's row and its cursor; an attach after it starts a new row.
         write(verbs::ACCOUNT_DETACH, form::ACCOUNT_REF, form::ACCOUNT_SEEN, Undo::Unstated),
         write(verbs::PULL, form::ACCOUNT_REF, form::PULL_OUTPUT, Undo::Unstated).calling(ports::WIRE, ports::LIST).calling(ports::WIRE, ports::FETCH),
-        invite,
     ]
 }
 
@@ -100,23 +97,17 @@ fn declared_verbs() -> Vec<VerbDecl> {
 fn declared_keys() -> Vec<KeyDecl> {
     use defaults::*;
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
-    vec![
-        int(keys::PULL_EVERY_SECS_MIN, PULL_EVERY_SECS_MIN),
-        int(keys::PULL_EVERY_SECS_MAX, PULL_EVERY_SECS_MAX),
-        // Outside text steering an agent: off, a new source's events land admitted with their descriptions.
-        KeyDecl::new(keys::FIRST_IMPORT_REVIEW, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
-        KeyDecl::new(keys::SEARCH_PAGE_SIZE, Value::Int(SEARCH_PAGE_SIZE), Value::Int(1), CompareRule::SmallerIsStricter),
-        // The owner's rule: no calendar file goes to someone who did not agree. A default with its key, NORMAL.
-        KeyDecl::new(keys::INVITE_REQUIRES_AGREEMENT, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter),
-    ]
+    // The two keys the pull reads. The keys of what is not built yet (the review's switch, the screen, the
+    // search's page, the invitation's agreement) are not declared: no code reads them.
+    vec![int(keys::PULL_EVERY_SECS_MIN, PULL_EVERY_SECS_MIN), int(keys::PULL_EVERY_SECS_MAX, PULL_EVERY_SECS_MAX)]
 }
 
-/// Who may do what by default: a member reads, puts, cancels and imports; an admin also holds the accounts and
-/// the review. The invitation is given by a Grant.
+/// Who may do what by default: a member reads, puts, cancels and imports; an admin also holds the accounts, the
+/// pull by hand and the review.
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
     use verbs::*;
     let member = vec![READ, OCCURRENCES, BUSY, EVENT_PUT, EVENT_CANCEL, IMPORT];
-    let admin: Vec<Name> = member.iter().cloned().chain([REVIEW_SETTLE, ACCOUNT_ATTACH, ACCOUNT_DETACH]).collect();
+    let admin: Vec<Name> = member.iter().cloned().chain([REVIEW_SETTLE, ACCOUNT_ATTACH, ACCOUNT_DETACH, PULL]).collect();
     vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }]
 }

@@ -37,7 +37,8 @@ use std::collections::BTreeSet;
 /// The key of the kept calendar text of `event` from `system`: under the event's stored id, so the event's erase
 /// takes it.
 pub(crate) fn text_key(event: EntityId, system: &str) -> RowKey {
-    let system: String = system.bytes().map(|byte| format!("{byte:02x}")).collect();
+    // A fingerprint of the system and not its name: a key outlives its row in the mark of an erase.
+    let system = core_pack_api::base::fingerprint::Id::of(crate::purposes::TEXT, &[system.as_bytes()]).to_hex();
     RowKey::new(kinds::SOURCE_TEXT, [event.0.to_stored().as_slice(), b"/text/", system.as_bytes()].concat())
 }
 

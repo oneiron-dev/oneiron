@@ -68,8 +68,6 @@ pub mod kinds {
     /// The calendar text of one event as it came or as it was sent, byte for byte: a row keyed by the event's
     /// stored id, then `/text/`, then the system; it goes with the event's erase.
     pub const SOURCE_TEXT: Name = Name::new("calendar.source_text");
-    /// One invitation sent under the event's UID: its revision and mail's outgoing message. No word of content.
-    pub const INVITE: Name = Name::new("calendar.invite");
     /// One calendar at one service: the connector pack that speaks to it, its mode, its cursor.
     pub const ACCOUNT: Name = Name::new("calendar.account");
 }
@@ -88,7 +86,9 @@ pub mod verbs {
     pub const ACCOUNT_DETACH: Name = Name::new("calendar.account.detach");
     /// One pull of one attached account through its connector. Also the job armed for each account.
     pub const PULL: Name = Name::new("calendar.pull");
-    /// The send verb of an invitation: one revision of one event to the recipients its frame names.
+    /// The send verb of an invitation: one revision of one event to the recipients its frame names. NAMED for the
+    /// packs that will call it, with its forms (`forms::InviteArgs`, `InviteOutput`); NOT DECLARED in this build:
+    /// the invitation is not built yet (the pack's notes say what it waits for).
     pub const INVITE_SEND: Name = Name::new("calendar.invite.send");
 }
 
@@ -110,16 +110,11 @@ pub mod ports {
     pub const LOOK_UP: Name = Name::new("calendar.wire.look_up");
 }
 
-/// Its Setting keys.
+/// Its Setting keys: the least and the most seconds between two pulls of one account.
 pub mod keys {
     use core_pack_api::base::register::Name;
     pub const PULL_EVERY_SECS_MIN: Name = Name::new("calendar.pull.every_secs_min");
     pub const PULL_EVERY_SECS_MAX: Name = Name::new("calendar.pull.every_secs_max");
-    /// On: the events of a source seen for the first time land proposed. Starts RISKY.
-    pub const FIRST_IMPORT_REVIEW: Name = Name::new("calendar.first_import.review");
-    pub const SEARCH_PAGE_SIZE: Name = Name::new("calendar.search.page_size");
-    /// On: `calendar.invite.send` refuses a recipient with no agreement (`calendar.no_agreement`). NORMAL.
-    pub const INVITE_REQUIRES_AGREEMENT: Name = Name::new("calendar.invite.requires_agreement");
 }
 
 /// The purposes of the ids the pack makes.
@@ -129,9 +124,9 @@ pub mod purposes {
     pub const UID: Purpose = Purpose::new("calendar.uid");
     /// The id of an account: its place, its connector and the system it imports under.
     pub const ACCOUNT: Purpose = Purpose::new("calendar.account");
-    /// The origin of a claim: the event, the predicate, the revision and its number among its like.
-    pub const CLAIM: Purpose = Purpose::new("calendar.claim");
-    pub const ALL: &[Purpose] = &[UID, ACCOUNT, CLAIM];
+    /// The last part of the key of an event's kept calendar text: the system it came from.
+    pub const TEXT: Purpose = Purpose::new("calendar.text");
+    pub const ALL: &[Purpose] = &[UID, ACCOUNT, TEXT];
 }
 
 /// The words a refusal of this pack can end in, and the words of its receipts.
@@ -147,12 +142,6 @@ pub mod words {
     pub const BAD_VALUE: Name = Name::new("calendar.bad_value");
     /// The calendar text does not read, or is over a ceiling of the parser.
     pub const TEXT_UNREADABLE: Name = Name::new("calendar.text_unreadable");
-    /// A recipient of an invitation has not agreed; the Setting `calendar.invite.requires_agreement` lets it through.
-    pub const NO_AGREEMENT: Name = Name::new("calendar.no_agreement");
-    /// A revision older than the one the vault holds.
-    pub const REVISION_BEHIND: Name = Name::new("calendar.revision_behind");
-    /// The event was written since the version the call names.
-    pub const EVENT_CHANGED: Name = Name::new("calendar.event_changed");
     /// The connector refused the kept login: the account is paused.
     pub const LOGIN_REFUSED: Name = Name::new("calendar.login_refused");
     /// The connector's answer does not read as the port's form.
@@ -163,7 +152,7 @@ pub mod words {
     pub const ACCOUNT_EXISTS: Name = Name::new("calendar.account_exists");
     /// The connector could not answer now (the service is busy or failing): the pull is asked again later.
     pub const WIRE_LATER: Name = Name::new("calendar.wire_later");
-    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, NO_AGREEMENT, REVISION_BEHIND, EVENT_CHANGED, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, ACCOUNT_EXISTS, WIRE_LATER];
+    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, ACCOUNT_EXISTS, WIRE_LATER];
 }
 
 /// The compiled body a host adds beside [`declaration`].

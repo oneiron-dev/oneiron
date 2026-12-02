@@ -3,7 +3,7 @@
 
 mod event;
 mod import;
-mod window;
+pub(crate) mod window;
 mod wire;
 
 use crate::calendar_error::CalendarError;

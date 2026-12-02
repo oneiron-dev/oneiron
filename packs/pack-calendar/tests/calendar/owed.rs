@@ -81,3 +81,26 @@ fn the_pull_armed_for_an_attached_account_fires_as_the_packs_own_act_and_lands_w
     assert_eq!(settle_system(&mut vault, TEAM).events, 1);
     assert_eq!(read(&mut vault, event_of("armed-0001@example.com")).summary, "event armed-0001@example.com");
 }
+
+/// The cases of an account kept from the old code: a configuration does not change under an attached account, a
+/// second account does not take a system another imports under, and a detach deletes the row and leaves the events.
+#[test]
+fn an_attached_accounts_configuration_does_not_change_its_system_is_not_taken_twice_and_a_detach_deletes_its_row() {
+    use pack_calendar::forms::{AccountArgs, AccountRef, AccountSeen};
+    let (mut vault, account) = opened_with_an_account();
+    far_holds(&mut vault, false, &["stays-0001@example.com"]);
+    pull(&mut vault, account);
+    settle_system(&mut vault, TEAM);
+    let same = AccountArgs { connector: crate::wire_filler::FILLER, system: TEAM.to_owned(), calendar: "/calendars/team-0001/".to_owned(), read_only: true };
+    let changed = vault.owner_answer(verbs::ACCOUNT_ATTACH, &AccountArgs { calendar: "/calendars/another-0001/".to_owned(), ..same.clone() }, home());
+    assert_eq!(refused(changed).word, words::ACCOUNT_EXISTS);
+    let taken = vault.owner_answer(verbs::ACCOUNT_ATTACH, &AccountArgs { connector: core_pack_api::base::register::Name::new("anotherconnector"), ..same.clone() }, home());
+    assert_eq!(refused(taken).word, words::SYSTEM_TAKEN);
+    let detached: AccountSeen = owner(&mut vault, verbs::ACCOUNT_DETACH, &AccountRef { account });
+    assert!(!detached.attached);
+    let left = vault.tables_holding(TEAM.as_bytes());
+    vault.reopen();
+    assert!(left.iter().all(|table| !table.starts_with("calendar.account")), "the account's row is gone: {left:?}");
+    assert_eq!(read(&mut vault, event_of("stays-0001@example.com")).passports.len(), 1, "its events stay, with their passports");
+    assert_eq!(refused(vault.owner_answer(verbs::PULL, &AccountRef { account }, home())).word, words::NO_SUCH_ACCOUNT);
+}

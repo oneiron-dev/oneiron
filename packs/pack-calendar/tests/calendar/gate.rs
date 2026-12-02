@@ -203,3 +203,28 @@ fn through_a_test_filler_of_calendar_wire_a_pull_lands_an_event_with_its_passpor
     let rows: Vec<pack_calendar::forms::AccountRow> = stored(&mut vault).into_iter().filter(|(key, _)| key.table == kinds::ACCOUNT).filter_map(|(_, row)| row.read_in_form().ok()).collect();
     assert!(rows.len() == 1 && rows[0].paused && rows[0].paused_by == Some(words::LOGIN_REFUSED), "the account is paused and says why: {rows:?}");
 }
+
+/// Sentence 9, the part this build reaches. Data with no copy: a cancel is a claim and the row stays. A secret
+/// leaving: no row of the pack holds a login or a feed's link (an account's row names its connector, its system
+/// and its calendar; the login is the connector's). Money leaving and the owner locked out: not reached, since
+/// nothing of this build sends.
+#[test]
+fn the_losses_a_cancel_is_a_claim_and_the_row_stays_and_no_row_of_the_pack_holds_a_login() {
+    use pack_calendar::forms::{EventPutOutput, EventRef, StatusBasis, StatusSaid};
+    let (mut vault, _account) = opened_with_an_account();
+    let event = put(&mut vault, &standup()).event;
+    let (events, claims) = (stored_events(&mut vault), stored_claims(&mut vault));
+    let cancelled: EventPutOutput = owner(&mut vault, verbs::EVENT_CANCEL, &EventRef { event });
+    assert_eq!((cancelled.event, cancelled.revision), (event, 2));
+    assert_eq!((stored_events(&mut vault), stored_claims(&mut vault)), (events, claims + 1), "the cancel added one claim and took no row away");
+    let seen = read(&mut vault, event);
+    assert_eq!((seen.status, seen.status_basis, seen.rrule.as_deref(), seen.summary.as_str()), (StatusSaid::Cancelled, Some(StatusBasis::Owner), Some(WEEKLY_ON_MONDAY), "weekly stand-up"), "everything else of the event stands");
+    assert!(occurrences(&mut vault, BERLIN).items.is_empty() && busy(&mut vault, BERLIN).spans.is_empty(), "a cancelled event blocks no time");
+    // A put writes it confirmed again: the cancel is closed and kept as history.
+    put(&mut vault, &standup());
+    assert_eq!((read(&mut vault, event).status, occurrences(&mut vault, BERLIN).items.len()), (StatusSaid::Confirmed, 5));
+    // The account's row is the pack's only row about a service: its form has no field for a login or a link.
+    let accounts: Vec<pack_calendar::forms::AccountRow> = stored(&mut vault).into_iter().filter(|(key, _)| key.table == kinds::ACCOUNT).filter_map(|(_, row)| row.read_in_form().ok()).collect();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!((accounts[0].connector.as_str(), accounts[0].system.as_str(), accounts[0].calendar.as_str()), ("caldavstandin", TEAM, "/calendars/team-0001/"));
+}
