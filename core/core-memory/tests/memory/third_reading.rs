@@ -153,12 +153,12 @@ fn a_door_made_for_one_pack_answers_a_body_one_word_and_no_byte_of_what_it_read_
     let nothing_there = Draft::of(RowKey::new(VOICEPRINT, &b"no row"[..]), VOICEPRINT, room(), &"bytes".to_string());
     assert_eq!(refusal(puts(&their_kind, nothing_there)), not_its_own, "nothing of another pack's key is answered");
 
-    // Deleted, standing unseen, and a lineage that names a row the reader is not shown: one answer. A key closed by an
-    // erase answers its own word (the lead's ruling of 2 Dec 2026).
+    // Erased, deleted, standing unseen, and a lineage that names a row the reader is not shown: one answer. A key
+    // closed by an erase answers its own word only to a reader whose place holds the whole world its mark keeps
+    // (the chief's ruling of 2 Dec 2026); this reader sees one room.
     let answers: Vec<Refusal> = cards[1..].iter().map(|key| refusal(puts(&card_kind(), card_draft(key)))).collect();
-    assert_eq!(answers[0].word, w::ROW_ERASED);
-    assert_eq!(answers[1].word, w::NOT_SHOWN);
-    assert!(answers[1..].iter().all(|answer| *answer == answers[1]), "a body does not learn which: {answers:?}");
+    assert_eq!(answers[0].word, w::NOT_SHOWN);
+    assert!(answers.iter().all(|answer| *answer == answers[0]), "a body does not learn which: {answers:?}");
 
     // A row that stands, is given, and has a lineage of rows the reader is shown is rewritten, and its batch
     // names no row the reader is not shown.

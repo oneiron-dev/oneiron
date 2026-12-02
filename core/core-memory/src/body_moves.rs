@@ -21,7 +21,7 @@ use crate::words;
 use crate::{EntityBody, EntityId};
 use core_base::register::{Name, Refusal, Register};
 use core_rows::memory::{NewClaim, NewEntity, SourcesOf, SourcesSeen, claim_of_key};
-use core_rows::scope::level;
+use core_rows::scope::{Place, level};
 use core_scope::{ScopeValue, ScopeValueRules};
 use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, ReaderRule, Row, RowKey, Shape, View, key_in_parts, subject_of_key};
 
@@ -264,19 +264,35 @@ pub fn kept_out_by_a_mark(side: SideRows<'_>, key: &RowKey) -> bool {
     mark_of(side.0, key).is_some_and(|mark| mark.keeps_out()) || hangs_on_an_erased_row(side, key)
 }
 
-/// Why Memory's marks keep a plain row put now out at `key`, if they do ([`kept_out_by_a_mark`]), as one word. `key`
-/// is a key of the calling pack's own table. The row there was erased, itself or with a row it went with, or the key
-/// hangs on an erased row of that same table: the key is closed for good, and the answer is `memory.row_erased`,
-/// which a body can tell from every other refusal and pass over. Its row was deleted, or the key hangs only on an
-/// erased row of another table (a person under whose id it is kept, whom the reader may never have been shown): the
-/// one word of a row that cannot be made ([`cannot_be_made`]), as for a row that stands unseen. Neither answer names
-/// the erased row or the erase's moment.
+/// Why Memory's marks keep a plain row put now out at `key`, if they do ([`kept_out_by_a_mark`]), as one word, for
+/// a caller that holds the table and whose judged place is the whole world of every erased row: the answer of
+/// [`closed_by_a_mark_for`] where every erased row counts as one its caller could see. A door that knows its
+/// reader's judged place asks [`closed_by_a_mark_for`].
 pub fn closed_by_a_mark(side: SideRows<'_>, key: &RowKey) -> Option<Refusal> {
+    closed_by_a_mark_for(side, key, &|_, _| true)
+}
+
+/// Why Memory's marks keep a row put now out at `key`, if they do, as one word. The row there was erased, itself
+/// or with a row it went with, or the key hangs on an erased row of that same table: the key is closed for good.
+/// The answer is `memory.row_erased` (a body can tell it from every other refusal and pass over it) ONLY where
+/// `could_see` holds for the erased row: it is handed the kind the erase mark keeps (`None` where the mark keeps
+/// none) and the place the mark keeps, the WHOLE world of the erased row (a mark names no facet, relationship or
+/// project: `crate::marks::mark_draft`), and says whether that kind is the caller's own and that place lies inside
+/// its judged place. Anywhere else, and for a deleted row or a key that hangs only on an erased row of another
+/// table (a person under whose id it is kept): the one word of a row that cannot be made ([`cannot_be_made`]),
+/// as for a row that stands unseen. Neither answer names the erased row or the erase's moment.
+/// It can NOT tell a caller whose judged place is one room of a world that a row of that room was erased: the
+/// mark does not keep the room, so such a caller is answered the one word.
+pub fn closed_by_a_mark_for(side: SideRows<'_>, key: &RowKey, could_see: &dyn Fn(Option<&Name>, &Place) -> bool) -> Option<Refusal> {
     let erased = || Refusal::new(words::ROW_ERASED, "the key was closed by an erase: no row is made at it again");
+    let seen = |marked: &RowKey| match (mark_of(side.0, marked), crate::marks::mark_row(side.0, marked)) {
+        (Some(mark @ Mark::Erased { .. }), Some(row)) => could_see(mark.kept_kind(), &row.place),
+        _ => false,
+    };
     match mark_of(side.0, key) {
-        Some(Mark::Erased { .. }) => Some(erased()),
+        Some(Mark::Erased { .. }) => Some(if seen(key) { erased() } else { cannot_be_made() }),
         Some(mark) if mark.keeps_out() => Some(cannot_be_made()),
-        _ if hangs_on_an_erased_row_where(side, key, &|marked| marked.table == key.table) => Some(erased()),
+        _ if hangs_on_an_erased_row_where(side, key, &|marked| marked.table == key.table && seen(marked)) => Some(erased()),
         _ => hangs_on_an_erased_row(side, key).then(cannot_be_made),
     }
 }
@@ -309,7 +325,15 @@ pub fn delete_of_table_row(side: SideRows<'_>, given: IsShown<'_>, kinds: &Regis
 /// that is not in parts (`core_rows::store::key_in_parts`), so that what hangs on a row by its key is
 /// exact. Whether the kind is the calling pack's own is the door's to refuse (`ScopedMemory`).
 pub fn put_table_row(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
-    put_table_row_over(view, side, shown, &|_| true, kind, cx, row, written_from)
+    put_table_row_over(view, side, shown, &|_| true, &|_, _| true, kind, cx, row, written_from)
+}
+
+/// [`put_table_row`] for a door that knows its reader's judged place: at a key an erase closed, `could_see` decides
+/// between the erase's word and the one word, as [`closed_by_a_mark_for`] says. It reaches nothing more than
+/// [`put_table_row`] does.
+#[allow(clippy::too_many_arguments)]
+pub fn put_table_row_for(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
+    put_table_row_over(view, side, shown, &|_| true, could_see, kind, cx, row, written_from)
 }
 
 /// [`put_table_row`] for a door with ONE reader: `stands_shown` says whether that reader is shown the row that
@@ -317,15 +341,15 @@ pub fn put_table_row(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, ki
 /// word, whatever the body's view gives: a body that hands the very bytes of a row its reader is no longer shown
 /// (kept from an earlier act) cannot tell that row from an erased or a deleted one.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn put_table_row_over(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, stands_shown: &dyn Fn(&Row) -> bool, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
-    put_table_row_read(view, side, shown, stands_shown, kind, cx, row, written_from, &|| lineage_for(view, written_from))
+pub(crate) fn put_table_row_over(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, stands_shown: &dyn Fn(&Row) -> bool, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
+    put_table_row_read(view, side, shown, stands_shown, could_see, kind, cx, row, written_from, &|| lineage_for(view, written_from))
 }
 
 /// [`put_table_row_over`] with the reading of the sources handed in (`read`): the vault's as `view` gives it, or
 /// the reading of `crate::source_in_batch`, which takes a source the same batch puts. `shown` answers for every
-/// source named, whoever reads it.
+/// source named, whoever reads it; `could_see` judges an erased row at the key ([`closed_by_a_mark_for`]).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn put_table_row_read(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, stands_shown: &dyn Fn(&Row) -> bool, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey], read: &dyn Fn() -> Result<Lineage, Refusal>) -> Result<Batch, Refusal> {
+pub(crate) fn put_table_row_read(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, stands_shown: &dyn Fn(&Row) -> bool, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey], read: &dyn Fn() -> Result<Lineage, Refusal>) -> Result<Batch, Refusal> {
     let fits = kind.shape == Shape::Table && row.kind == kind.name && row.key.table == kind.table && !kind.table.is_under(&MEMORY);
     if !fits {
         return Err(Refusal::new(words::WRONG_SHAPE, format!("the kind {} is not a plain table's, or the row is not of it", kind.name)));
@@ -339,7 +363,7 @@ pub(crate) fn put_table_row_read(view: &dyn View, side: SideRows<'_>, shown: IsS
         return Err(Refusal::new(words::NO_SOURCE_NAMED, format!("a row of {} is read by the readers of its sources and names none", kind.name)));
     }
     let key = row.key.clone();
-    if let Some(closed) = closed_by_a_mark(side, &key) {
+    if let Some(closed) = closed_by_a_mark_for(side, &key, could_see) {
         return Err(closed);
     }
     // Whether a row stands is the side rows' to say; the body's view counts only where it gives that very row.

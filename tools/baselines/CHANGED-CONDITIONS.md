@@ -311,3 +311,10 @@ Everything that leaves under one yes, the held act's own hold with every act bel
   now `a_paid_verb_below_a_held_act_whose_own_hold_is_the_amount_of_the_ask_asks_again` (c-gate-11, the reading of
   c-gate-10, its money line): the held act's own hold is in the sum of what leaves under one yes, so the FIRST paid
   verb below it asks again where it went under the yes, and the second asks too (three asks where there were two).
+- core-memory `fourth_reading::two_calls_with_two_views_do_not_tell_a_row_that_stands_unseen_from_an_erased_or_a_deleted_one`,
+  `fifth_mend::a_body_that_hands_the_very_row_that_stands_unseen_is_answered_as_for_an_erased_row` and
+  `third_reading::a_door_made_for_one_pack_answers_a_body_one_word_and_no_byte_of_what_it_read_in_the_side_rows`
+  (c-memory-8, the readings of c-memory-7): the erase's word is given only where the reader's judged place holds the
+  place the erase mark keeps (the whole world of the row) and the kept kind is the pack's own. Their reader sees one
+  room, so the erased key answers the one word again, as each name says. The case of the pack's own kind inside the
+  place is proved by `erase_word_by_place::an_erased_key_of_the_packs_own_kind_answers_the_erases_word_only_to_a_reader_whose_place_holds_it`.

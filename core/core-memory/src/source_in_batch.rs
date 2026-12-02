@@ -10,7 +10,7 @@ use crate::marks::mark_key;
 use crate::shapes::{KIND_LINEAGE, WriteContext, is_content_table, level_of};
 use core_base::fingerprint::Id;
 use crate::stored::Body;
-use core_rows::scope::{Moment, level};
+use core_rows::scope::{Moment, Place, level};
 use crate::words;
 use core_base::register::{Name, Refusal};
 use core_rows::store::{Batch, Draft, KindDecl, Row, RowKey, Stamp, View, Want};
@@ -69,6 +69,26 @@ pub fn put_table_row_in_batch(
     written_from: &[RowKey],
     batch: &Batch,
 ) -> Result<Batch, Refusal> {
+    put_table_row_in_batch_for(view, side, shown, stands_shown, &|_, _| true, own_kind, kind, cx, row, written_from, batch)
+}
+
+/// [`put_table_row_in_batch`] for a door that knows its reader's judged place: at a key an erase closed,
+/// `could_see` decides between the erase's word and the one word (`crate::closed_by_a_mark_for`). It reaches
+/// nothing more than [`put_table_row_in_batch`] does.
+#[allow(clippy::too_many_arguments)]
+pub fn put_table_row_in_batch_for(
+    view: &dyn View,
+    side: SideRows<'_>,
+    shown: IsShown<'_>,
+    stands_shown: &dyn Fn(&Row) -> bool,
+    could_see: &dyn Fn(Option<&Name>, &Place) -> bool,
+    own_kind: &dyn Fn(&Name) -> bool,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    row: Draft,
+    written_from: &[RowKey],
+    batch: &Batch,
+) -> Result<Batch, Refusal> {
     let put = |key: &RowKey| last_put(batch, key, cx.writer.id, cx.at);
     let mut reading = Reading { view, known: BTreeMap::new() };
     let (mut in_batch, mut plain) = (BTreeSet::new(), BTreeSet::new());
@@ -120,7 +140,7 @@ pub fn put_table_row_in_batch(
         return Err(Refusal::new(words::SOURCE_NOT_SHOWN, format!("a source in a plain table was written from {withheld} row(s) this reader is not shown")));
     }
     let taken = |key: &RowKey| in_batch.contains(key) || shown(key);
-    put_table_row_read(view, side, &taken, stands_shown, kind, cx, row, written_from, &|| lineage_read(&reading, written_from, &plain))
+    put_table_row_read(view, side, &taken, stands_shown, could_see, kind, cx, row, written_from, &|| lineage_read(&reading, written_from, &plain))
 }
 
 /// The row the last put of `key` in `batch` becomes. The Gate has not stamped the batch's rows yet: who and when
