@@ -1,9 +1,9 @@
 # pack-gpu-jobs: notes (the fan-out, Wed 2 and Thu 3 Dec 2026; the first build, three mend runs and two short runs)
 
-Three numbers, measured at the end of the fifth run on the builders' machine (load 18): `cargo check -p
-pack-gpu-jobs` after a warm one-line edit **0.8 s** | `cargo test -p pack-gpu-jobs` **2.0 s** by
-`tools/test_change.py` (61 unit tests and ONE binary of 49 doors through the base host; the doors alone 1.8 s) |
-**6,723** lines of Rust, 2,697 of them tests (the budget tool's count).
+Three numbers, measured at the end of the fifth run on the builders' machine (load 13 to 33): `cargo check -p
+pack-gpu-jobs` after a warm one-line edit **0.6 to 1.8 s** (three measurements) | `cargo test -p pack-gpu-jobs`
+**1.8 s** by `tools/test_change.py` (62 unit tests and ONE binary of 50 doors through the base host; the doors alone
+1.6 s) | **6,978** lines of Rust, 2,767 of them tests (the budget tool's count).
 
 The numbers before it: three numbers, measured at the end of the fourth run on the builders' machine (load 25 to 70): `cargo check -p
 pack-gpu-jobs` after a warm one-line edit **1.9 s** | `cargo test -p pack-gpu-jobs` **2.9 s** by
@@ -66,7 +66,26 @@ there). The pack keeps no row of a key with no order: a later place under the sa
 stretch. It now reads that output's row by its key and answers its row alone beside the stretch. A stretch past the
 end is the core's refusal (`gate.range_past_the_end`): one place for the rule, none written here.
 
-Six tests. Four doors were run red with the three mends taken out and green with them; the fifth is red by itself
+**The sweep's report (the lead's added line).** The port `gpu.rent` had no operation by which a provider's sweep
+could tell what stands under the vault's label ("there is no report verb"): a box no row knows was seen by nobody.
+The port gains `gpu.rent.report`, which this pack fills itself (entry `gpu.box.report`), as it fills the word on a
+create; the form is the filler's, byte for byte. The entry records and sends nothing. Only a provider that
+`gpu.rent.accounts` names for the account is heard, in an act of its own. A box whose key's label a `gpu.box` row
+knows is left to its own loop; any other becomes a row of the new kind `gpu.unknown_box` (ids, the provider's name
+of the box, its status: no content). The Owner reads them with `gpu.unknown_box.list`, and only his
+`gpu.unknown_box.let_go` takes one down: one request, declared as a loss of data with no copy, by the provider's
+name of the box (no row holds such a box's key). A whole report that no longer shows an unknown box proves it gone;
+a report that is not whole proves no absence, and no absence in any report changes a `gpu.box` row. The key on a
+box is a label of 52 characters: the key's 32 bytes in base32 (`forms::key_label`, the one place for it).
+CHOICE: "a row knows this box" is read from the keys of `gpu.box` wherever the act's view reaches, not cut to the
+place of the call: a box that lies at another place must not be shown, and let go, as unknown.
+Its door: `money::a_box_a_sweep_shows_that_no_row_knows_is_shown_to_the_owner_and_only_his_verb_takes_it_down_once_and_a_box_a_row_knows_is_left_alone`
+(red before by itself: the operation and the verbs did not exist); the label's bytes:
+`tests::the_label_of_a_key_is_its_32_bytes_in_base32_and_reads_back_as_the_key`.
+Not proved by a door: a provider that is not named for the account is refused (read in the code), and a delete the
+provider refuses leaves the box shown (the stand-in's delete always answers gone).
+
+Six tests of the three lines. Four doors were run red with the three mends taken out and green with them; the fifth is red by itself
 before (the verb did not exist):
 `money::a_create_told_not_confirmed_is_not_written_gone_and_a_look_up_that_finds_the_box_makes_it_up_and_an_owed_let_go_goes_out_once`,
 `money::a_create_told_not_confirmed_whose_provider_shows_no_box_stays_for_the_owners_write_off_after_the_wait`,
@@ -79,8 +98,9 @@ and the unit test of the bytes,
 The door of a look-up proves that it was asked by what the box becomes; the stand-in's look-up is a read and keeps
 no count, so the bytes of that request (the word left out) are read in the code, not asserted.
 
-Not done in this run: `src/forms.rs` is 874 lines, above the 800 a file should keep (the reading's last line, not
-handed to this run): the forms of the port `gpu.rent` want a file of their own.
+The file of the forms had grown past 930 lines with this run's forms (839 before it; the reading's last line): the
+forms of the port `gpu.rent` stand in `src/forms/rent.rs` now (191 lines), unchanged, and `src/forms.rs` (754)
+names them again, so that no path of a caller changed.
 
 ## The fourth run (Thu 3 Dec 2026): the word on a box's create
 
@@ -403,7 +423,8 @@ Eight more doors, of rules the brief and the old tests keep, all passing: `gate:
 `money::a_box_that_was_asked_for_is_written_up_when_the_provider_says_so_and_lost_when_the_provider_takes_it_away`,
 `gate::a_drained_machine_starts_nothing_a_stale_offer_costs_an_attempt_of_zero_seconds_and_the_owners_clear_lets_the_order_run`
 (the brief's kept rule "a stale fact costs an attempt of zero seconds, not a wrong start", and the drain's clear)
-. Three more of the fifth run, for the callers of the pack:
+. Four more of the fifth run, for the callers of the pack and the filler of its port:
+`money::a_box_a_sweep_shows_that_no_row_knows_is_shown_to_the_owner_and_only_his_verb_takes_it_down_once_and_a_box_a_row_knows_is_left_alone`,
 `gate::by_the_callers_key_the_standing_order_is_read_and_another_member_with_the_same_key_reads_nothing`,
 `money::a_cancel_by_the_callers_key_with_none_standing_places_nothing_and_of_a_standing_order_ends_it_as_a_cancel_by_id`,
 `gate::the_named_read_answers_one_outputs_stretch_with_its_row_alone_and_refuses_a_stretch_past_its_end`.
@@ -463,6 +484,8 @@ An erase of an order takes the order and its rows of the six kinds, with the byt
   repeats a word of it.
 - `gpu.offer`: a machine's facts, no content; made again at every pass.
 - `gpu.box`: ids, a state, a rate and moments, no content; it stays so that a box that still bills is not forgotten.
+- `gpu.unknown_box`: ids, the provider's own name of a box and its status word, no content of the vault; it stays
+  so that a box that may bill is not forgotten.
 - A write's answer the Gate keeps: ids, states and counts only. An output's bytes are answered by a read.
 
 ## Not built, and why
@@ -520,7 +543,7 @@ An erase of an order takes the order and its rows of the six kinds, with the byt
 
 `gpu.order.place`, `gpu.order.cancel`, `gpu.order.read`, `gpu.order.by_key`, `gpu.output.read` with their forms; the kinds `gpu.order`, `gpu.order_state`,
 `gpu.attempt`, `gpu.offer`, `gpu.output`; the ports `gpu.scope`, `gpu.rent`, `gpu.decide` with the forms of every
-operation; the seven risky keys. All are in `src/lib.rs` and `src/forms.rs`, and written out field by field in the
+operation; the seven risky keys. All are in `src/lib.rs`, `src/forms.rs` and `src/forms/rent.rs`, and written out field by field in the
 names page of this build.
 
 ## The stand-ins of the tests
