@@ -307,6 +307,10 @@ pub struct CampaignArgs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Started {
     pub task: Option<Id>,
+    /// The state of the finding's task that already stood and has not ended (the act ends in
+    /// `verification.finding_already_worked`, answering it); `None`: a task was started. Always written (an answer,
+    /// not a stored form), at the end, so that a reader's copy that ends at `task` still reads.
+    pub stood: Option<TaskState>,
 }
 
 /// `verification.keep_counterexample`: the plain test `replay` wrote, entered as a change.
@@ -452,6 +456,13 @@ pub enum TaskState {
     Withdrawn,
 }
 
+impl TaskState {
+    /// `tasks`' `TaskState::is_end`: a state no move leaves but a redo (done, failed, cancelled, settled, withdrawn).
+    pub fn ended(self) -> bool {
+        matches!(self, TaskState::Done | TaskState::Failed | TaskState::Cancelled | TaskState::Settled | TaskState::Withdrawn)
+    }
+}
+
 /// `tasks.create`'s answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskCreated {
@@ -462,7 +473,7 @@ pub struct TaskCreated {
     pub already_stood: bool,
 }
 
-/// `merge-queue`'s `EnterArgs` (section 2).
+/// `merge-queue`'s `EnterArgs` (section 2; `made_by_task` at its end since its section 0, point 2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueEnterArgs {
     pub repository: Id,
@@ -471,6 +482,8 @@ pub struct QueueEnterArgs {
     pub files: Vec<Id>,
     pub symbols: Vec<Id>,
     pub made_by_try: Option<Id>,
+    /// The task whose open try made the change; `None`: the proposal names no try.
+    pub made_by_task: Option<Id>,
 }
 
 /// `merge-queue`'s `ProposalState` and `Moved`.

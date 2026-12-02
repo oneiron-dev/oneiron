@@ -25,6 +25,8 @@ use std::collections::BTreeSet;
 pub const KIND_PERSON_ADMITTED: Name = Name::new("people.person_admitted");
 /// A person put out (left, or removed).
 pub const KIND_PERSON_PUT_OUT: Name = Name::new("people.person_put_out");
+/// A person who left or was put out comes back in, as the same identity, by an Owner's owner key.
+pub const KIND_PERSON_LET_BACK_IN: Name = Name::new("people.person_let_back_in");
 /// A key enrolled for a person.
 pub const KIND_KEY_ENROLLED: Name = Name::new("people.key_enrolled");
 /// A key removed.
@@ -54,6 +56,7 @@ pub const KIND_INVITEE_ACCEPTED_BY_ACCOUNT: Name = Name::new("people.invitee_acc
 pub const ACT_KINDS: &[Name] = &[
     KIND_PERSON_ADMITTED,
     KIND_PERSON_PUT_OUT,
+    KIND_PERSON_LET_BACK_IN,
     KIND_KEY_ENROLLED,
     KIND_KEY_REMOVED,
     KIND_HUMAN_BINDING,
@@ -64,7 +67,24 @@ pub const ACT_KINDS: &[Name] = &[
     KIND_SIGN_IN_SWITCH,
     KIND_INVITEE_ACCEPTED,
     KIND_INVITEE_ACCEPTED_BY_ACCOUNT,
+    KIND_SUDO_MARK,
 ];
+
+/// Card T23-FIRST-KEY: the mark "made in a sudo mode opened by a fresh login (or a key) at `opened_at`", signed by
+/// the machine that may sign people in, for the person as its actor, right before the risky change it covers (the
+/// change names it as its one parent). It changes no standing; the fold of the change reads it in place of a key
+/// ([`crate::PeoplePart::sudo_mark_stands_in`]). It can NOT stand in for anything but the act signed right after it.
+pub const KIND_SUDO_MARK: Name = Name::new("people.sudo_mark");
+
+/// The payload of [`KIND_SUDO_MARK`]: whose mode, when it was opened and how, and its last use before this change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SudoMark {
+    pub person: PersonId,
+    /// True when a key of the person's own opened the mode; false for a fresh login.
+    pub opened_by_key: bool,
+    pub opened_at: Moment,
+    pub last_use: Moment,
+}
 
 // CHOICE[T2]: an end reaches every act it had not seen. People says, per kind, which standing it ends; the Gate's fold proves each end on its own branch and judges every other act against the proved ends.
 /// The standing of a key of a person: ended by its removal.
@@ -300,6 +320,13 @@ pub enum PutOutHow {
 pub struct PutOut {
     pub person: PersonId,
     pub how: PutOutHow,
+}
+
+/// `people.person_let_back_in`: the person the Owner lets back in. Their role is Grant's act in the
+/// same commit; the Grants that ended when they went out stay ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LetBackIn {
+    pub person: PersonId,
 }
 
 /// What kind of key it is (ARCH-0096 1.3: "a device's key, their passkey, or the authority key of
@@ -583,6 +610,8 @@ pub fn person_about(part: &PeoplePart, act: &SignedAct) -> Option<PersonId> {
         act.read::<Admitted>().map(|a| a.person)
     } else if *k == KIND_PERSON_PUT_OUT {
         act.read::<PutOut>().map(|a| a.person)
+    } else if *k == KIND_PERSON_LET_BACK_IN {
+        act.read::<LetBackIn>().map(|a| a.person)
     } else if *k == KIND_KEY_ENROLLED {
         act.read::<KeyEnrolment>().map(|a| a.person)
     } else if *k == KIND_KEY_REMOVED {
@@ -603,6 +632,8 @@ pub fn person_about(part: &PeoplePart, act: &SignedAct) -> Option<PersonId> {
         act.read::<InviteeAccepted>().map(|a| a.admission.terms.person)
     } else if *k == KIND_INVITEE_ACCEPTED_BY_ACCOUNT {
         act.read::<InviteeAcceptedByAccount>().map(|a| a.admission.terms.person)
+    } else if *k == KIND_SUDO_MARK {
+        act.read::<SudoMark>().map(|a| a.person)
     } else {
         None
     }
@@ -652,6 +683,8 @@ fn fold_into(p: &mut PeoplePart, act: &SignedAct, h: &Handed, ancestry: Option<&
         admitted(p, act, read(act)?, h)
     } else if *k == KIND_PERSON_PUT_OUT {
         put_out(p, act, read(act)?, h)
+    } else if *k == KIND_PERSON_LET_BACK_IN {
+        let_back_in(p, act, read(act)?, h, ancestry)
     } else if *k == KIND_KEY_ENROLLED {
         key_enrolled(p, act, read(act)?, h)
     } else if *k == KIND_KEY_REMOVED {
@@ -668,6 +701,8 @@ fn fold_into(p: &mut PeoplePart, act: &SignedAct, h: &Handed, ancestry: Option<&
         way_back_ended(p, act, read(act)?, h, ancestry)
     } else if *k == KIND_SIGN_IN_SWITCH {
         sign_in_switch(p, act, read(act)?, h)
+    } else if *k == KIND_SUDO_MARK {
+        sudo_mark(p, act, read(act)?, h)
     } else if *k == KIND_INVITEE_ACCEPTED {
         invitee_accepted(p, act, read(act)?, h)
     } else if *k == KIND_INVITEE_ACCEPTED_BY_ACCOUNT {
@@ -806,7 +841,7 @@ fn put_out(p: &mut PeoplePart, act: &SignedAct, x: PutOut, h: &Handed) -> Result
     };
     PERSON_LIFE.go(state_in(p, &x.person), by, PersonState::Out)?;
     if h.person_is_last_owner {
-        return refuse(words::LAST_OWNER, "the last Owner can never be removed");
+        return Err(Refusal::new(words::LAST_OWNER, format!("the vault would lose its last Owner; {}", crate::start::LOCK_OUT_WAY)));
     }
     let signer = act.body.signer;
     let allowed = match x.how {
@@ -824,6 +859,28 @@ fn put_out(p: &mut PeoplePart, act: &SignedAct, x: PutOut, h: &Handed) -> Result
         return refuse(words::SIGNER_LACKS_POWER, "a person leaves on their own proof; a removal needs the power to remove");
     }
     p.put_out(&x.person);
+    Ok(())
+}
+
+/// A person who left or was put out comes back in (the owner's ruling on removal; ARCH-0043: what
+/// they wrote stayed theirs). An owning act, as putting out an Owner is: only an Owner, with an
+/// owner key ([`signs_as_an_owner`]); the power to add or remove people does not carry it. Their
+/// keys that were not removed speak for them again; a removed key stays removed (PE-9).
+fn let_back_in(p: &mut PeoplePart, act: &SignedAct, x: LetBackIn, h: &Handed, ancestry: Option<&Ancestry>) -> Result<(), Refusal> {
+    use crate::person::{PERSON_LIFE, PersonMove, PersonState, state_in};
+    let from = state_in(p, &x.person);
+    if from == PersonState::In {
+        return refuse(words::ALREADY_ON_ROSTER, "the person is already in");
+    }
+    if from == PersonState::Outside {
+        return refuse(words::PERSON_UNKNOWN, "only a person who was in the vault is let back in");
+    }
+    if !signs_as_an_owner(p, h, act) {
+        return refuse(words::NOT_AN_OWNER_KEY, "a person is let back in only by an Owner, with an owner key");
+    }
+    PERSON_LIFE.go(from, PersonMove::LetBackIn, PersonState::In)?;
+    // Folded without the log's ancestry (in order, one act after another), it lifts every open put-out.
+    p.let_back_in(&x.person, act.id(), |out| ancestry.is_none_or(|a| crate::had_seen(out, &act.body.parents, a)));
     Ok(())
 }
 
@@ -1330,6 +1387,20 @@ fn invitation_still_open(p: &PeoplePart, act: &SignedAct, admission: &InviterAdm
     if crate::person::state_in(p, &t.person) != crate::person::PersonState::Outside {
         return refuse(words::ALREADY_ON_ROSTER, "the person is on the roster already: one record per person");
     }
+    Ok(())
+}
+
+/// `people.sudo_mark` (card T23-FIRST-KEY): it counts only on a hosted vault, signed by our host for the first Owner
+/// (the act names no actor: our host's key speaks for them), or by a machine that holds the power to sign people in
+/// at the act's parents, for the person as its actor; with a last use not later than the act and not before the mode
+/// opened. It is kept with its signer, for the change signed right after it.
+fn sudo_mark(p: &mut PeoplePart, act: &SignedAct, m: SudoMark, h: &Handed) -> Result<(), Refusal> {
+    let by_host = matches!(h.rooting, Rooting::Hosted { host } if host == act.body.signer) && act.body.actor.is_none() && p.first_person() == Some(m.person);
+    let by_machine = matches!(h.rooting, Rooting::Hosted { .. }) && h.signs_people_in.is_some() && act.body.actor == Some(m.person.0);
+    if !(by_host || by_machine) || m.last_use > act.body.at || m.opened_at > m.last_use {
+        return refuse(words::NOT_SIGNED_IN_HERE, "a sudo mode's mark is signed on a hosted vault by the machine that may sign people in, for the person as its actor");
+    }
+    p.note_sudo_mark(act.id(), m, act.body.signer);
     Ok(())
 }
 

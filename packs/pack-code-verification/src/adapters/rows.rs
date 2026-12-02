@@ -149,7 +149,11 @@ pub fn verdict_file(list: &StatementList, run: &RunReadings, pins: &Pins) -> Ver
                 None => row(e, Verdict::NoVerdict, Strength::OneInput, Subject::Binary, &pins.runner, None),
             }),
             (Tool::Runner, _) => one(&tests, &path, alone).map(|t| {
-                let strength = sample(e.samples.unwrap_or(0), pins.seed);
+                // A property that failed claims the inputs the run OBSERVED (the cases that passed, then the one that
+                // failed), or none where it printed no count; one that holds ran the count its source configures
+                // (a Cargo file that thins it is held apart: `cargo_file_changed`).
+                let observed = t.filter(|t| t.verdict == Verdict::Violated).map(|t| t.successes.map_or(0, |n| n.saturating_add(1)));
+                let strength = sample(observed.unwrap_or(e.samples.unwrap_or(0)), pins.seed);
                 let failed = t.filter(|t| t.verdict == Verdict::Violated).and_then(|t| printed_input(t.failing_input.as_ref()));
                 row(e, t.map_or(Verdict::NoVerdict, |t| t.verdict), strength, Subject::Binary, &pins.proptest, failed)
             }),

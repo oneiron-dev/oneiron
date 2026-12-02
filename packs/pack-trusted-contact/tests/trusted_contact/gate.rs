@@ -77,7 +77,7 @@ fn installed_beside_egress_policy_a_naming_is_listed_named_at_version_one() {
 /// people sit, so the contact is shown their own row, the relation's source) and under the Owner's row "reversible
 /// work never asks" (the power to accept given by name with `grant.give`: G16): the contact accepts the version
 /// shown (Named to Live); a naming again is version 2 and Named (the acceptance void); version 1 and a word that is
-/// not "adult" are refused; the contact ends it, Ended by the contact.
+/// not "adult" are refused; the contact ends it, Ended by the contact; the person's end after it writes nothing.
 #[test]
 fn the_contact_accepts_the_shown_version_a_new_naming_voids_it_and_the_contact_ends_it() {
     let mut vault = vault();
@@ -101,6 +101,10 @@ fn the_contact_accepts_the_shown_version_a_new_naming_voids_it_and_the_contact_e
     assert_eq!(ended.state, RelationState::Ended);
     let stored = relations_stored(&mut vault);
     assert_eq!(stored.iter().map(|(k, r)| (k.clone(), r.version, r.state, r.ended_by)).collect::<Vec<_>>(), vec![(named.relation, 2, RelationState::Ended, Some(Party::Contact))]);
+    vault.reopen();
+    // Ending again (old lines 282 to 285), by the other party: the same answer, and the stored row unchanged.
+    assert_eq!(done_by(&mut vault, &person, verbs::END, &ids, level), ended);
+    assert_eq!(relations_stored(&mut vault), stored, "a second end writes nothing: the same `ended_by` and `changed_at`");
 }
 
 /// TRUST-N1, today's answer: a contact who is not shown their own row (it sits at the vault's level, above the
@@ -255,20 +259,25 @@ fn a_stale_propose_frame_with_a_text_is_refused_and_nothing_holds_the_text() {
     assert_eq!(vault.tables_holding(MARKER), Vec::<String>::new(), "no stored row holds the text of the stale frame");
 }
 
-/// Sentence 7: a marker put into a party's own row (its label in People's row), found there; the body switched
-/// off; the erase of that party's row: no stored row holds the marker, no row of the pack stands, and no row of
-/// the pack names the relation's key.
+/// Sentence 7: a marker put into a party's own row (its label, in the party's `memory.entity` row), found there;
+/// the body switched off; the erase of that party's row: no stored row of any table but `people.invitation` (named
+/// below) holds the marker, no row of the pack stands, and no row of the pack names the relation's key.
 fn erase_of_a_party_leaves_no_row(vault: &mut Vault, party: Id, marker: &[u8], named: &RelationAnswer) {
     assert_eq!(relations_stored(vault).iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), vec![named.relation.clone()], "the relation stands by its key");
-    assert!(!vault.tables_holding(marker).is_empty(), "the marker is in the party's own row before the erase");
+    let own = RowKey::by_id(TABLE_ENTITY, party);
+    let rows = vault.stored_rows();
+    assert!(rows.iter().any(|(key, row)| *key == own && row.body.windows(marker.len()).any(|w| w == marker)), "the marker is in the party's own row before the erase");
     vault.reopen();
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_trusted_contact::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
-    vault.erase(&RowKey::by_id(TABLE_ENTITY, party), core_vault::log::log_place());
+    vault.erase(&own, core_vault::log::log_place());
     assert_eq!(rows_of_the_pack(vault), Vec::<String>::new(), "no row of the pack stands after the erase of a party");
     let ours: Vec<String> = vault.tables_holding(&named.relation.key).into_iter().filter(|t| t.starts_with("trust.")).collect();
     assert_eq!(ours, Vec::<String>::new(), "no row of the pack names the relation after the erase");
-    let entity: Vec<String> = vault.tables_holding(marker).into_iter().filter(|t| t.starts_with("memory.entity") || t.starts_with("trust.")).collect();
-    assert_eq!(entity, Vec::<String>::new(), "no entity row and no row of the pack holds the party's marker after the erase");
+    // Left out, one table: `people.invitation`, People's row of the invitation the Owner wrote with the party's
+    // label. The erase of the party's Memory row does not take it (People's own erase of a person is another act);
+    // it is no row of the pack's and none the relation leans on.
+    let held: Vec<String> = vault.tables_holding(marker).into_iter().filter(|t| !t.starts_with("people.invitation ")).collect();
+    assert_eq!(held, Vec::<String>::new(), "no stored row of any other table holds the party's marker after the erase");
 }
 
 #[test]
@@ -385,25 +394,86 @@ fn a_name_an_accept_and_an_end_that_a_body_calls_in_a_humans_act_are_refused_and
     }
 }
 
-/// HIGH body/mod.rs:62, TODAY'S TRUTH (to be turned round with TRUST-N7): an agent's stale `trust.name` frame that
-/// carries a text where the reach stands is HELD for the Owner's confirm before the body can read it, and WHILE
-/// the ask is open the Gate's held row is the only stored row that holds the text. After the Owner's yes the act
-/// ends `trust.unreadable`; no row of the pack holds the text, and the Gate's held row STILL does (TRUST-N7).
+/// The stored rows of the Gate's held acts (`gate.held`) that still hold a body.
+fn held_rows(vault: &mut Vault) -> usize {
+    vault.stored_rows().into_iter().filter(|(key, row)| key.table.as_str() == "gate.held" && !row.body.is_empty()).count()
+}
+
+/// Sentence 8's held half (TRUST-N7, landing 53): an agent's stale `trust.name` frame that carries a text where the
+/// reach stands is refused `gate.input_unreadable` BEFORE any hold (the body's `reads_input` reads the arguments as
+/// the verb's form whole); no ask opens, and a scan of EVERY stored row, the Gate's tables included, finds the text
+/// nowhere. TODAY (TRUST-N8): a well-formed naming of the agent's (an id as its reach) is held, and after the
+/// Owner's yes its body refuses it at the resume (`trust.reach_not_checked`); its row of `gate.held` stays and keeps
+/// the frame.
 #[test]
-fn today_an_agents_stale_name_frame_with_a_text_is_held_whole_until_its_ask_is_answered() {
+fn an_agents_stale_name_frame_is_refused_before_any_hold_and_today_a_refused_held_one_keeps_its_frame() {
     let mut vault = vault();
     let level = core_vault::log::log_place();
     let contact = vault.let_in("contact-b", Some(home())).person.0;
     let agent = vault.let_in_agent("agent-d", Some(level));
     const MARKER: &[u8] = b"stand-in held reach marker 3f2a: reach me at someone@example.com";
     let stale = NameArgsWithARowKey { contact, thread: RowKey::new(Name::new("memory.record"), MARKER.to_vec()) };
-    let CallAnswer::Held { held, .. } = vault.call_as(&agent.key, verbs::NAME, &stale, level) else { panic!("the agent's name is held for its ask") };
-    let holding = vault.tables_holding(MARKER);
-    assert!(!holding.is_empty() && holding.iter().all(|table| table.starts_with("gate.")), "TODAY (TRUST-N7): only the Gate's held row keeps the text: {holding:?}");
+    assert_eq!(refused(vault.call_as(&agent.key, verbs::NAME, &stale, level)).word.as_str(), "gate.input_unreadable");
+    assert_eq!(vault.open_asks().len(), 0, "no ask opens for a frame the pack cannot read");
+    assert_eq!(vault.tables_holding(MARKER), Vec::<String>::new(), "no stored row of any table holds the text");
     vault.reopen();
+    let reach = id("a well-formed held reach");
+    let CallAnswer::Held { held, .. } = vault.call_as(&agent.key, verbs::NAME, &NameArgs { contact, reach: Some(reach) }, level) else { panic!("the agent's naming is held for its ask") };
     vault.answer_the_ask_of(held);
     let words: Vec<String> = vault.ticks_and_refusals(8).1.into_iter().map(|refusal| refusal.word.to_string()).collect();
-    assert_eq!(words, vec!["trust.unreadable".to_string()]);
-    let after = vault.tables_holding(MARKER);
-    assert!(!after.is_empty() && after.iter().all(|table| table.starts_with("gate.")), "TODAY (TRUST-N7): after the answer only the Gate's held row keeps the text: {after:?}");
+    assert_eq!(words, vec!["trust.reach_not_checked".to_string()]);
+    let after = vault.tables_holding(&reach.to_stored()[1..]);
+    assert!(!after.is_empty() && after.iter().all(|table| table.starts_with("gate.held")), "TODAY (TRUST-N8): the refused act's held row keeps its frame: {after:?}");
+}
+
+/// Sentence 8's held half, a write that ends DONE: the contact's accept, held on the shipped defaults (the power to
+/// accept given by `grant.give`), keeps its frame in one row of `gate.held` while its ask is open; after the
+/// Owner's yes it goes on (Live) and no row of `gate.held` stands: nothing of it is kept past its end.
+#[test]
+fn a_held_accept_that_ends_done_keeps_no_held_row_past_its_end() {
+    let mut vault = vault();
+    let level = core_vault::log::log_place();
+    let (person, contact) = (vault.let_in("person-a", Some(level)), vault.let_in("contact-b", Some(level)));
+    vault.give(Holder::person(contact.person), None, &[verbs::ACCEPT], Reach::At(level));
+    let ids = RelationRef { person: person.person.0, contact: contact.person.0 };
+    done_by(&mut vault, &person, verbs::NAME, &NameArgs { contact: contact.person.0, reach: None }, level);
+    let CallAnswer::Held { held, .. } = vault.call_as(&contact.key, verbs::ACCEPT, &AcceptArgs { relation: ids, version: 1, adult: true }, level) else { panic!("the contact's accept is held for its ask") };
+    assert_eq!(held_rows(&mut vault), 1, "while its ask is open the Gate's held row keeps the frame");
+    vault.reopen();
+    vault.answer_the_ask_of(held);
+    assert_eq!(vault.ticks_and_refusals(8).1.len(), 0, "the accept goes on after the yes");
+    assert_eq!(relations_stored(&mut vault)[0].1.state, RelationState::Live);
+    vault.reopen();
+    assert_eq!(held_rows(&mut vault), 0, "a held write that ended done keeps no held row");
+}
+
+/// The owner's ruling of landing 53 (`people.let_back_in`): the contact accepted (Live); the Owner puts the contact
+/// out of the vault, then lets them back in as a Member. The relation's row stood through both exactly as it was
+/// (Live at version 1, the same `changed_at`): the pack hears neither, and nothing ends it. Back in, the contact
+/// ends it by their own call.
+#[test]
+fn a_contact_put_out_and_let_back_in_finds_the_relation_live_as_it_stood_and_ends_it() {
+    use core_gate::core_body::part_b::people as people_verbs;
+    let mut vault = vault();
+    let level = core_vault::log::log_place();
+    let person = vault.let_in("person-a", Some(level));
+    let contact = vault.let_in("contact-b", Some(level));
+    vault.give(Holder::person(contact.person), None, &[verbs::ACCEPT], Reach::At(level));
+    vault.never_ask_for_reversible_work();
+    let ids = RelationRef { person: person.person.0, contact: contact.person.0 };
+    done_by(&mut vault, &person, verbs::NAME, &NameArgs { contact: contact.person.0, reach: None }, level);
+    assert_eq!(done_by(&mut vault, &contact, verbs::ACCEPT, &AcceptArgs { relation: ids, version: 1, adult: true }, level).state, RelationState::Live);
+    let before = relations_stored(&mut vault);
+    vault.reopen();
+    let put_out = vault.owner_answer(people_verbs::PUT_OUT, &people_verbs::PutOutArgs { person: contact.person, how: core_people::acts::PutOutHow::Remove }, level);
+    vault.done_or_confirmed(put_out, &people_verbs::PUT_OUT);
+    assert_eq!(relations_stored(&mut vault), before, "while the contact is out the relation stands Live as it was");
+    vault.reopen();
+    let back = people_verbs::LetBackInArgs { person: contact.person, role: core_pack_api::decls::grant::roles::MEMBER };
+    let answer = vault.owner_answer(people_verbs::LET_BACK_IN, &back, level);
+    vault.done_or_confirmed(answer, &people_verbs::LET_BACK_IN);
+    assert_eq!(relations_stored(&mut vault), before, "let back in, the contact finds the relation Live as it stood");
+    vault.reopen();
+    let ended = done_by(&mut vault, &contact, verbs::END, &ids, level);
+    assert_eq!((ended.version, ended.state), (1, RelationState::Ended));
 }

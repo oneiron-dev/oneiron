@@ -3,11 +3,11 @@
 
 use crate::harness::{INSTRUCTIONS, Vault, elsewhere, heron_counter, home, refusal_of, word_of};
 use core_gate::types::CallAnswer;
-use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::memory::{KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::RowKey;
-use pack_agent_definitions::forms::{Definition, DefinitionListed, DefinitionSeen, ForkArgs, GetArgs, ListArgs, MadeFromArgs, SaveArgs, Saved, SwitchArgs, Switched};
+use pack_agent_definitions::forms::{Definition, DefinitionListed, DefinitionSeen, ForkArgs, GetArgs, ListArgs, MadeFromArgs, SaveArgs, Saved, SkillRef, SwitchArgs, Switched};
 use pack_agent_definitions::{verbs, words};
-use proofs_host::decode;
+use proofs_host::{decode, done};
 
 fn done_as<T: serde::de::DeserializeOwned>(answer: CallAnswer) -> T {
     match answer {
@@ -180,4 +180,55 @@ fn a_retired_definition_is_archived_and_is_neither_saved_again_nor_switched_on()
     let save = vault.owner_answer(verbs::SAVE, &SaveArgs { definition: Some(definition), after: Some(1), fields: heron_counter() }, home());
     assert_eq!(word_of(save), words::RETIRED.as_str());
     assert_eq!(word_of(vault.owner_answer(verbs::SET_ON, &SwitchArgs { definition }, home())), words::RETIRED.as_str());
+}
+
+/// The key of a version's form row, as the pack keys it: the version's stored id, then `/form`.
+fn form_key_of(saved: &Saved) -> RowKey {
+    let mut key = saved.version_id.to_stored().to_vec();
+    key.extend_from_slice(b"/form");
+    RowKey::new(pack_agent_definitions::kinds::FORM, key)
+}
+
+/// True when `bytes` holds `part` anywhere.
+fn holds(bytes: &[u8], part: &[u8]) -> bool {
+    bytes.windows(part.len()).any(|w| w == part)
+}
+
+/// ADEF-NEW-4 through the Gate's door (the core's pages 14 and 18): a version's form row is written from the
+/// version's entity, put in the same act; the erase of the version, with the pack switched off, takes the form row
+/// and its lineage (a scan of every stored row); the key it closed stays shut, and the next version's form row
+/// lands at a new key.
+#[test]
+fn a_versions_form_row_is_written_from_the_version_and_goes_with_its_erase_and_the_next_lands_at_a_new_key() {
+    let mut vault = Vault::installed();
+    let first = vault.save_new(heron_counter());
+    let definition = first.made.definition;
+    let otters = Definition { skills: vec![SkillRef { name: "otters.count".into(), min_version: None }], ..heron_counter() };
+    let second: Saved = vault.owner(verbs::SAVE, &SaveArgs { definition: Some(definition), after: Some(1), fields: otters }, home());
+    let form = form_key_of(&second);
+    let version = RowKey::by_id(TABLE_ENTITY, second.version_id);
+    let rows = vault.stored_rows();
+    vault.reopen();
+    assert!(rows.iter().any(|(key, _)| key == &form), "the form row landed");
+    let lineage = rows.iter().find(|(key, row)| row.kind == KIND_LINEAGE && holds(&key.key, &form.key));
+    let (_, lineage) = lineage.expect("the form row has a lineage: it is written from a source");
+    assert!(holds(&lineage.body, &version.key), "the form row names its version's entity as its source");
+
+    vault.switch_the_pack_off();
+    vault.erase(&version, home());
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let left: Vec<_> = rows.iter().filter(|(key, row)| key == &form || (row.kind == KIND_LINEAGE && holds(&key.key, &form.key))).map(|(key, _)| key.clone()).collect();
+    assert!(left.is_empty(), "the form row and its lineage went with the version: {left:?}");
+    let holding = vault.tables_holding(b"otters.count");
+    vault.reopen();
+    assert!(holding.is_empty(), "no stored row holds the erased version's references: {holding:?}");
+    // What stays of it: the erase's mark that keeps its key shut (the core's page 18).
+    assert!(rows.iter().any(|(key, _)| key.table.as_str() == "memory.mark" && holds(&key.key, &form.key)), "the form row's key is closed");
+
+    done(vault.owner_answer(core_pack::verbs::SWITCH_ON, &pack_agent_definitions::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_ON);
+    let third: Saved = vault.owner(verbs::SAVE, &SaveArgs { definition: Some(definition), after: Some(2), fields: heron_counter() }, home());
+    assert_ne!(form_key_of(&third), form, "the next version's form row sits at a new key");
+    let seen = vault.get(definition);
+    assert_eq!((seen.made.version, seen.fields.skills.len()), (3, 1), "the next version and its form row are read back");
 }
