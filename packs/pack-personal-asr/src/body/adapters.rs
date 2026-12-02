@@ -25,11 +25,11 @@ pub(crate) fn compared_with(candidate: &AdapterRow, now: Option<&AdapterRow>) ->
 /// stands; a new one (a candidate the settle job promotes as it writes it) is written at `new_at`.
 pub(crate) fn put_in_force(mut batch: Batch, view: &dyn View, new_at: Place, person: Id, next: &AdapterRow, now: Option<&AdapterRow>, before: Option<u32>) -> Batch {
     if let Some(now) = now {
-        let key = rows::adapter_key(person, now.version);
+        let key = rows::adapter_key(person, now.run);
         let retired = AdapterRow { state: AdapterState::Retired, ..now.clone() };
         batch = batch.put(draft(key.clone(), kinds::ADAPTER, place_of(view, &key, new_at), &retired));
     }
-    let key = rows::adapter_key(person, next.version);
+    let key = rows::adapter_key(person, next.run);
     let next = AdapterRow { state: AdapterState::InForce, before, ..next.clone() };
     batch.put(draft(key.clone(), kinds::ADAPTER, place_of(view, &key, new_at), &next))
 }

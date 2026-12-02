@@ -59,6 +59,25 @@ fn train_ms(clips: &[(RowKey, Place, ClipRow)], labels: &BTreeSet<Id>) -> u64 {
     clips.iter().filter(|(_, _, c)| c.split == Split::Train && labels.contains(&c.clip)).map(|(_, _, c)| c.length_ms).sum()
 }
 
+/// The guard of a run, the verb's and the due job's alike: no run of the person open, and their training clips
+/// holding `asr.tune.min_minutes` labelled minutes or more (none at all is never enough). Else no order is placed.
+fn run_guard(runs: &[RunRow], have_ms: u64, min_minutes: u64) -> Result<(), Refusal> {
+    if runs.iter().any(|r| matches!(r.end, RunEnd::Waits { .. } | RunEnd::Runs)) {
+        return Err(Refusal::new(words::RUN_WAITS, "a run of this person is open: no other is placed until it ends"));
+    }
+    if have_ms == 0 || have_ms < min_minutes.saturating_mul(60_000) {
+        return Err(Refusal::new(words::TOO_FEW_MINUTES, "the training clips hold fewer labelled minutes than asr.tune.min_minutes"));
+    }
+    Ok(())
+}
+
+/// What one firing of the settle job wrote for one person: the versions it numbered, and whether it put one in force.
+#[derive(Default)]
+struct Settled {
+    versions: u32,
+    promoted: bool,
+}
+
 impl AsrBody {
     /// The person's clips (each with its key and place) and their labels by clip.
     fn clips_and_labels(&self, view: &dyn View, person: Id, cx: &ActContext) -> (Vec<(RowKey, Place, ClipRow)>, BTreeMap<Id, LabelRow>) {
@@ -102,8 +121,11 @@ impl AsrBody {
         }
         let workload = workload_of(&self.text(cx, &keys::TUNE_WORKLOAD)).ok_or_else(|| Refusal::new(words::NO_WORKLOAD, "asr.tune.workload names no pinned trainer workload"))?;
         let (clips, labels) = self.clips_and_labels(view, person, cx);
+        let have = train_ms(&clips, &labels.keys().copied().collect());
+        let runs: Vec<RunRow> = rows_of::<RunRow>(view, &kinds::RUN, person, "run", cx).into_iter().map(|(_, _, r)| r).collect();
+        run_guard(&runs, have, self.setting(cx, &keys::TUNE_MIN_MINUTES).as_int().unwrap_or(0).max(0) as u64)?;
         let rank = self.setting(cx, &keys::TUNE_RANK).as_int().and_then(|r| u32::try_from(r).ok());
-        let run = match self.place_run(cx, core, person, base, workload, train_ms(&clips, &labels.keys().copied().collect()), rank)? {
+        let run = match self.place_run(cx, core, person, base, workload, have, rank)? {
             Ok(run) => run,
             Err(held) => return Ok(Answer::waiting_on(held)),
         };
@@ -135,9 +157,8 @@ impl AsrBody {
             let have = train_ms(&clips, &labels.keys().copied().collect());
             let min_minutes = self.person_setting(core, &keys::TUNE_MIN_MINUTES, person).as_int().unwrap_or(0).max(0) as u64;
             let runs: Vec<RunRow> = rows_of::<RunRow>(view, &kinds::RUN, person, "run", cx).into_iter().map(|(_, _, r)| r).collect();
-            let open = runs.iter().any(|r| matches!(r.end, RunEnd::Waits { .. } | RunEnd::Runs));
             let last = runs.iter().map(|r| r.train_ms).max().unwrap_or(0);
-            if open || have < min_minutes * 60_000 || have <= last {
+            if run_guard(&runs, have, min_minutes).is_err() || have <= last {
                 continue;
             }
             let base = self.person_setting(core, &keys::BASE, person).as_text().unwrap_or_default().to_string();
@@ -187,6 +208,7 @@ impl AsrBody {
         let mut done = JobDone::default();
         let mut batch = Batch::new();
         for person in self.people(view, &kinds::RUN, cx) {
+            let mut settled = Settled::default();
             for (key, row, run) in rows_of::<RunRow>(view, &kinds::RUN, person, "run", cx) {
                 if !matches!(run.end, RunEnd::Waits { .. } | RunEnd::Runs) {
                     continue;
@@ -203,7 +225,7 @@ impl AsrBody {
                     }
                 };
                 let end = if head.state.state == OrderState::Done {
-                    match self.settle_one(cx, view, core, person, &run, row.place, &mut batch)? {
+                    match self.settle_one(cx, view, core, person, &run, row.place, &mut batch, &mut settled)? {
                         Runtime::Answered(end) => end,
                         Runtime::Held(held) => return Ok(Answer { batch, ..Answer::waiting_on(held) }),
                         Runtime::Not(word) => {
@@ -226,9 +248,11 @@ impl AsrBody {
         Ok(answer(&done, batch))
     }
 
-    /// The adapter of a run whose order is done: its bytes from the order's output, measured, written as the next
-    /// version, a candidate (promoted in the same act under `asr.promote.auto` when it is better).
-    fn settle_one(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, person: Id, run: &RunRow, at: Place, batch: &mut Batch) -> Result<Runtime<RunEnd>, Refusal> {
+    /// The adapter of a run whose order is done: its bytes from the order's output, measured, written under its run
+    /// as the next version after those of the view and those this firing already wrote, a candidate (promoted in the
+    /// same act under `asr.promote.auto` when it is better, at most one of the person's in one firing).
+    #[allow(clippy::too_many_arguments)]
+    fn settle_one(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, person: Id, run: &RunRow, at: Place, batch: &mut Batch, settled: &mut Settled) -> Result<Runtime<RunEnd>, Refusal> {
         let ask = |name: Option<String>, len: u64| OutputAsk { order: run.order, n: 1, name, from: 0, len };
         let outputs: OutputsSeen = match inner(core, &other::GPU_OUTPUT_READ, args_of(&ask(None, 0))) {
             Inner::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "gpu.output.read answered another form"))?,
@@ -259,15 +283,17 @@ impl AsrBody {
                 Runtime::Not(word) => return Ok(Runtime::Not(word)),
             }
         }
-        let version = adapters.iter().map(|a| a.version).max().unwrap_or(0) + 1;
+        let version = adapters.iter().map(|a| a.version).max().unwrap_or(0) + settled.versions + 1;
         let against = now.map(|a| (a.version, measured[2]));
         let candidate = AdapterRow { version, base: run.base.clone(), run: run.run, blob, bytes: bytes.len() as u64, numbers: measured[0], stock: measured[1], state: AdapterState::Candidate, before: None, against };
-        let key = rows::adapter_key(person, version);
+        let key = rows::adapter_key(person, run.run);
         let better = compared_with(&candidate, now).and_then(|n| scoring::verdict(&candidate.numbers, &n)).is_ok();
-        let promote = better && self.person_setting(core, &keys::PROMOTE_AUTO, person).as_bool().unwrap_or(false);
-        let settled = std::mem::take(batch);
-        let settled = if promote { put_in_force(settled, view, at, person, &candidate, now, now.map(|a| a.version)) } else { settled.put(draft(key.clone(), kinds::ADAPTER, at, &candidate)) };
-        *batch = settled.use_blob(key, blob);
+        let promote = better && !settled.promoted && self.person_setting(core, &keys::PROMOTE_AUTO, person).as_bool().unwrap_or(false);
+        settled.versions += 1;
+        settled.promoted |= promote;
+        let taken = std::mem::take(batch);
+        let taken = if promote { put_in_force(taken, view, at, person, &candidate, now, now.map(|a| a.version)) } else { taken.put(draft(key.clone(), kinds::ADAPTER, at, &candidate)) };
+        *batch = taken.use_blob(key, blob);
         Ok(Runtime::Answered(RunEnd::Candidate { version }))
     }
 

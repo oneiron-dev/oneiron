@@ -113,9 +113,11 @@ fn row_of<T: Serialize + DeserializeOwned>(view: &dyn View, key: &RowKey, cx: &A
     view.get(key).filter(|row| row.place.is_inside(&cx.place)).and_then(|row| row.read_in_form::<T>().ok())
 }
 
-/// The person's adapters, in version order.
+/// The person's adapters, in version order (their keys are their runs').
 fn adapters_of(view: &dyn View, person: Id, cx: &ActContext) -> Vec<AdapterRow> {
-    rows_of::<AdapterRow>(view, &kinds::ADAPTER, person, "adapter", cx).into_iter().map(|(_, _, a)| a).collect()
+    let mut adapters: Vec<AdapterRow> = rows_of::<AdapterRow>(view, &kinds::ADAPTER, person, "adapter", cx).into_iter().map(|(_, _, a)| a).collect();
+    adapters.sort_by_key(|a| a.version);
+    adapters
 }
 
 fn in_force(adapters: &[AdapterRow]) -> Option<&AdapterRow> {

@@ -128,9 +128,10 @@ pub fn label_key(person: Id, clip: Id) -> RowKey {
     RowKey::new(kinds::LABEL, [prefix(person, "label"), clip.to_stored().to_vec()].concat())
 }
 
-/// Versions read in order: the version is big-endian.
-pub fn adapter_key(person: Id, version: u32) -> RowKey {
-    RowKey::new(kinds::ADAPTER, [prefix(person, "adapter"), version.to_be_bytes().to_vec()].concat())
+/// An adapter is keyed by the run that made it: two runs settled in one firing are two rows (each numbered in the
+/// batch that writes it), and a run settled again writes its own row again.
+pub fn adapter_key(person: Id, run: Id) -> RowKey {
+    RowKey::new(kinds::ADAPTER, [prefix(person, "adapter"), run.to_stored().to_vec()].concat())
 }
 
 pub fn run_key(person: Id, run: Id) -> RowKey {

@@ -5,8 +5,10 @@ use super::{other_offer, place, rows_in, runtime, scope};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use pack_gpu_jobs::forms::{DeviceClaim, OrderRow, Request, Sharing, WorkloadPin, WorkloadRef};
-use pack_personal_asr::forms::{AdapterRef, AdapterSeen, AdaptersListed, ClipCorrectArgs, ClipCorrected, InForce, RunRef, RunSeen, TuneAsked};
-use pack_personal_asr::rows::{AdapterState, RunEnd};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::scope::Place;
+use pack_personal_asr::forms::{AdapterRef, AdapterSeen, AdaptersListed, ClipCorrectArgs, ClipCorrected, ClipKept, InForce, RunRef, RunSeen, TuneAsked};
+use pack_personal_asr::rows::{AdapterState, RunEnd, Split};
 use pack_personal_asr::{keys, verbs, words};
 use proofs_host::{Build, Vault, done, refused};
 
@@ -38,6 +40,8 @@ fn s4_a_tuning_run_places_one_order_local_only_and_with_no_gpu_of_the_vault_read
     let hex: String = workload.to_stored().iter().map(|b| format!("{b:02x}")).collect();
     done(vault.set(None, keys::TUNE_WORKLOAD, Value::Text(hex)), &super::SET);
     done(vault.set(None, keys::BASE, Value::Text(runtime::BASE.into())), &super::SET);
+    super::set_own(&mut vault, None, keys::RETAIN_AUDIO, Value::Bool(true));
+    let _ = a_held_out_clip(&mut vault);
     let asked: TuneAsked = vault.owner(verbs::TUNE, &(), place());
     assert!(matches!(asked.end, RunEnd::Waits { .. }), "{:?}", asked.end);
     // One order at gpu-jobs, which never rents a box: it runs on a machine of the vault or waits.
@@ -84,28 +88,41 @@ fn serving() -> Vault {
     vault
 }
 
-/// Clips kept until one falls in the held-out split; the person corrects its label to what they said.
-fn a_held_out_clip(vault: &mut Vault) -> core_pack_api::base::fingerprint::Id {
+/// Clips kept by the Owner at `at` until one falls in `split`; he corrects its label to what he said.
+fn a_corrected_clip(vault: &mut Vault, at: Place, split: Split, tag: &str) -> Id {
     for n in 0..64 {
-        let kept = super::kept(super::keep(vault, None, &format!("clip-{n}")));
-        if kept.split == pack_personal_asr::rows::Split::HeldOut {
-            let _: ClipCorrected = vault.owner(verbs::CLIP_CORRECT, &ClipCorrectArgs { clip: kept.clip, text: runtime::SAID.into() }, place());
+        let kept: ClipKept = vault.owner(verbs::CLIP_KEEP, &super::clip(&format!("{tag}-{n}")), at);
+        if kept.split == split {
+            let _: ClipCorrected = vault.owner(verbs::CLIP_CORRECT, &ClipCorrectArgs { clip: kept.clip, text: runtime::SAID.into() }, at);
             return kept.clip;
         }
     }
-    panic!("one clip in ten is held out: none in 64")
+    panic!("each split holds one clip in ten or more: none in 64")
+}
+
+/// What a run of the Owner's needs at the vault's place: a training clip and a held-out clip, both corrected by
+/// him, and his own `asr.tune.min_minutes` at 0 (a made-up clip is seconds long; none at all is still not enough).
+fn a_held_out_clip(vault: &mut Vault) -> Id {
+    super::set_own(vault, None, keys::TUNE_MIN_MINUTES, Value::Int(0));
+    let _ = a_corrected_clip(vault, place(), Split::Train, "train");
+    a_corrected_clip(vault, place(), Split::HeldOut, "held-out")
+}
+
+/// The order placed and launched on the machine ends there, at its latest placement, with `adapter` as its output.
+fn finish(vault: &mut Vault, order: Id, adapter: &[u8]) {
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    let seen: pack_gpu_jobs::forms::OrderSeen = vault.owner(pack_gpu_jobs::verbs::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, place());
+    let key = seen.placements.last().expect("the placing loop placed the order on the machine").1.key;
+    done(vault.owner_answer(scope::FINISH, &scope::Finish { key, outputs: vec![("adapter".into(), adapter.to_vec())] }, place()), &scope::FINISH);
 }
 
 /// One run asked, placed and launched on the machine, ended there with `adapter` as its output, brought home and
 /// settled by the jobs: the version it wrote.
 fn a_run_that_returns(vault: &mut Vault, adapter: &[u8]) -> u32 {
     let asked: TuneAsked = vault.owner(verbs::TUNE, &(), place());
-    for _ in 0..3 {
-        vault.tick_after(31_000);
-    }
-    let seen: pack_gpu_jobs::forms::OrderSeen = vault.owner(pack_gpu_jobs::verbs::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order: asked.order }, place());
-    let key = seen.placements.first().expect("the placing loop placed the order on the machine").1.key;
-    done(vault.owner_answer(scope::FINISH, &scope::Finish { key, outputs: vec![("adapter".into(), adapter.to_vec())] }, place()), &scope::FINISH);
+    finish(vault, asked.order, adapter);
     for _ in 0..3 {
         vault.tick_after(31_000);
     }
@@ -352,7 +369,10 @@ fn s7_an_erase_of_the_person_takes_their_runs_and_adapters_with_the_adapters_byt
     let mut vault = serving();
     let member = vault.let_in("member-a", Some(place()));
     super::set_own(&mut vault, Some((&member.key, member.person.id())), keys::RETAIN_AUDIO, Value::Bool(true));
-    let _ = super::kept(vault.call_as(&member.key, verbs::CLIP_KEEP, &super::clip("members-run"), place()));
+    super::set_own(&mut vault, Some((&member.key, member.person.id())), keys::TUNE_MIN_MINUTES, Value::Int(0));
+    // The member keeps clips until one falls in the training split, and corrects its label.
+    let train = (0..64).map(|n| super::kept(vault.call_as(&member.key, verbs::CLIP_KEEP, &super::clip(&format!("members-run-{n}")), place()))).find(|k| k.split == Split::Train).expect("a training clip in 64");
+    let _: ClipCorrected = proofs_host::decode(&done(vault.call_as(&member.key, verbs::CLIP_CORRECT, &ClipCorrectArgs { clip: train.clip, text: runtime::SAID.into() }, place()), &verbs::CLIP_CORRECT).0);
     // The member asks a run; the machine returns an adapter; the settle job brings it home as theirs.
     let asked: TuneAsked = proofs_host::decode(&done(vault.call_as(&member.key, verbs::TUNE, &(), place()), &verbs::TUNE).0);
     for _ in 0..3 {
@@ -407,14 +427,64 @@ fn a_label_the_job_makes_stands_where_its_clip_stands_and_its_person_reads_it_th
 #[test]
 fn s4_a_tuning_run_asked_twice_under_one_act_id_is_one_order() {
     let mut vault = serving();
+    let _ = a_held_out_clip(&mut vault);
     // The same call (one call id, so one act) asked twice: one order, and the same answer.
     let first: TuneAsked = proofs_host::decode(&done(proofs_host::owner_answer_on_host(vault.host(), "tune-once", "asr.tune", &()), &verbs::TUNE).0);
     let again: TuneAsked = proofs_host::decode(&done(proofs_host::owner_answer_on_host(vault.host(), "tune-once", "asr.tune", &()), &verbs::TUNE).0);
     assert_eq!(again, first);
     assert_eq!(rows_in(&mut vault, &Name::new("gpu.order")).len(), 1, "one order");
     assert_eq!(rows_in(&mut vault, &pack_personal_asr::kinds::RUN).len(), 1, "one run");
-    // A fresh act is a second run and a second order.
-    let other: TuneAsked = proofs_host::decode(&done(proofs_host::owner_answer_on_host(vault.host(), "tune-twice", "asr.tune", &()), &verbs::TUNE).0);
-    assert_ne!(other.order, first.order);
-    assert_eq!(rows_in(&mut vault, &Name::new("gpu.order")).len(), 2);
+}
+
+#[test]
+fn asr_tune_takes_the_guard_of_the_due_job_a_run_of_the_person_open_or_too_few_minutes_is_refused_and_no_order_is_placed() {
+    let mut vault = serving();
+    // No corrected minutes at all: refused with its word, and no order.
+    assert_eq!(refused(vault.owner_answer(verbs::TUNE, &(), place())).word, words::TOO_FEW_MINUTES);
+    let _ = a_held_out_clip(&mut vault);
+    // Fewer than the person's own asr.tune.min_minutes: refused, and no order.
+    super::set_own(&mut vault, None, keys::TUNE_MIN_MINUTES, Value::Int(30));
+    assert_eq!(refused(vault.owner_answer(verbs::TUNE, &(), place())).word, words::TOO_FEW_MINUTES);
+    assert!(rows_in(&mut vault, &Name::new("gpu.order")).is_empty(), "no order");
+    super::set_own(&mut vault, None, keys::TUNE_MIN_MINUTES, Value::Int(0));
+    let _: TuneAsked = vault.owner(verbs::TUNE, &(), place());
+    // A fresh act while that run is open: refused with the run's word, and no second order.
+    assert_eq!(refused(vault.owner_answer(verbs::TUNE, &(), place())).word, words::RUN_WAITS);
+    assert_eq!(rows_in(&mut vault, &Name::new("gpu.order")).len(), 1, "one order");
+}
+
+#[test]
+fn two_runs_of_one_person_that_end_before_one_firing_of_the_settle_job_are_two_adapters_of_two_versions() {
+    use core_pack_api::base::fingerprint::Purpose;
+    use core_pack_api::rows::scope::Axis;
+    let mut vault = serving();
+    super::set_own(&mut vault, None, keys::TUNE_MIN_MINUTES, Value::Int(0));
+    // The guard reads the runs inside the place a run is asked at: one run asked at the vault's place, then one at
+    // a facet inside it, where the first is not seen: one person, two runs open. The trainer is pinned at the facet,
+    // so both places see it.
+    let facet = Place { facet: Axis::One(Id::of(Purpose::new("asr.test_facet"), &[b"facet-a"])), ..place() };
+    let pin = WorkloadPin { spec: b"a stand-in trainer at a facet".to_vec(), scope_form: scope::SCOPE_FORM, ..trainer() };
+    let WorkloadRef { workload } = vault.owner(Name::new("gpu.workload.pin"), &pin, facet);
+    let hex: String = workload.to_stored().iter().map(|b| format!("{b:02x}")).collect();
+    done(vault.set(None, keys::TUNE_WORKLOAD, Value::Text(hex)), &super::SET);
+    let mut orders = Vec::new();
+    for (at, tag) in [(place(), "vault"), (facet, "facet")] {
+        let _ = a_corrected_clip(&mut vault, at, Split::Train, tag);
+        let asked: TuneAsked = vault.owner(verbs::TUNE, &(), at);
+        orders.push(asked.order);
+    }
+    // Both end on the machine (one after the other: one GPU) before the settle job's next firing.
+    finish(&mut vault, orders[0], runtime::ADAPTER_ONE);
+    finish(&mut vault, orders[1], runtime::ADAPTER_TWO);
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    vault.tick_after(3_600_000);
+    vault.ticks(4);
+    let mut seen: Vec<(u32, AdapterState, u64)> = adapters(&mut vault).iter().map(|a| (a.version, a.state, a.bytes)).collect();
+    seen.sort_by_key(|(v, _, _)| *v);
+    let sizes = [runtime::ADAPTER_ONE.len() as u64, runtime::ADAPTER_TWO.len() as u64];
+    assert_eq!(seen.iter().map(|(v, s, _)| (*v, *s)).collect::<Vec<_>>(), vec![(1, AdapterState::Candidate), (2, AdapterState::Candidate)], "two adapters, two versions");
+    assert!(seen.iter().all(|(_, _, b)| sizes.contains(b)));
+    assert_eq!(rows_in(&mut vault, &pack_personal_asr::kinds::ADAPTER).len(), 2, "no adapter lost");
 }

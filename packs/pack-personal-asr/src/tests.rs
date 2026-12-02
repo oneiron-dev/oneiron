@@ -97,7 +97,7 @@ proptest! {
     fn a_clips_split_is_fixed_by_its_id_and_its_person_is_read_back_from_every_key(n in any::<u8>(), m in any::<u8>()) {
         let (person, clip) = (id(n), id(m.wrapping_add(1)));
         prop_assert_eq!(rows::split_of(&clip), rows::split_of(&clip));
-        for key in [rows::clip_key(person, clip), rows::label_key(person, clip), rows::adapter_key(person, 3), rows::run_key(person, clip)] {
+        for key in [rows::clip_key(person, clip), rows::label_key(person, clip), rows::adapter_key(person, clip), rows::run_key(person, clip)] {
             prop_assert_eq!(rows::person_of(&key.key), Some(person));
             prop_assert!(key.key.starts_with(&person.to_stored()) && key.key[33] == b'/', "the key hangs on the person's whole key");
         }

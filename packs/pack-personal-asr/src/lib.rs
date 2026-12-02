@@ -173,8 +173,12 @@ pub mod words {
     pub const NO_RUNTIME: Name = Name::new("asr.no_runtime");
     /// The slot was asked for another kind than `Transcribe`, or with no audio.
     pub const NOT_TRANSCRIBE: Name = Name::new("asr.not_transcribe");
-    /// A run's order is open: it waits (for a GPU of the vault), and its blockers are in the answer.
+    /// A run's order is open: it waits (for a GPU of the vault), and its blockers are in the answer; a run asked
+    /// while one of the person's is open is refused with it, and no order is placed.
     pub const RUN_WAITS: Name = Name::new("asr.run_waits");
+    /// A run is asked while the person's training clips hold fewer labelled minutes than `asr.tune.min_minutes`
+    /// (none at all is never enough): no order is placed.
+    pub const TOO_FEW_MINUTES: Name = Name::new("asr.too_few_minutes");
     /// No local teacher: the clips wait unlabelled (`asr.teacher.outside` would let an outside one label).
     pub const NO_LOCAL_TEACHER: Name = Name::new("asr.no_local_teacher");
     /// A Setting's value is outside what the pack can read.
@@ -185,7 +189,7 @@ pub mod words {
     pub const ALL: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, AUDIO_NOT_RETAINED, NO_SUCH_CLIP, NO_SUCH_ADAPTER, NO_SUCH_RUN, BAD_CLIP,
         NOT_BETTER, NOT_A_CANDIDATE, NO_EARLIER_VERSION, NO_BASE, NO_WORKLOAD, NO_RUNTIME, NOT_TRANSCRIBE, RUN_WAITS,
-        NO_LOCAL_TEACHER, SETTING_UNREADABLE, NOT_A_PERSON,
+        TOO_FEW_MINUTES, NO_LOCAL_TEACHER, SETTING_UNREADABLE, NOT_A_PERSON,
     ];
 }
 
