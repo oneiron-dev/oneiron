@@ -308,6 +308,13 @@ pub(crate) fn roster_erasures(view: &dyn View, facts: &CoreFacts<'_>, who: Id, b
     (rows, acts)
 }
 
+/// True for a person People put out and let back in, as this machine's heads know it: a roster's add of them is taken
+/// again by its own act (Scope's `add_let_back_in`). Anyone still out stays refused by Scope's erasure.
+fn let_back_in(facts: &CoreFacts<'_>, who: Id) -> bool {
+    let person = core_people::PersonId(who);
+    facts.folded.people.is_in(&person) && !facts.folded.people.erased_by(&person).is_empty()
+}
+
 /// The proved person as Scope's `Actor`: who, and whether a human or an agent (People's answer).
 fn actor(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<Actor, Refusal> {
     let (person, kind) = person_of(cx, facts)?;
@@ -385,7 +392,10 @@ pub(crate) fn add_reaches(verb: &Name, cx: &ActContext, input: &[u8], facts: &Co
 fn add_to_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: RoomAdd = args(&add_to_room_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
-    let changed = roster.add_by(&actor(cx, facts)?, owner_standing(cx, facts), a.who, a.history, a.role, cx.at)?;
+    let changed = match let_back_in(facts, a.who) {
+        true => roster.add_let_back_in(&actor(cx, facts)?, owner_standing(cx, facts), a.who, a.history, a.role, cx.at)?,
+        false => roster.add_by(&actor(cx, facts)?, owner_standing(cx, facts), a.who, a.history, a.role, cx.at)?,
+    };
     Ok(write_room(facts, Some(&row), &changed))
 }
 
@@ -431,7 +441,10 @@ fn add_to_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
     let (row, roster) = read_thread(view, cx, a.thread)?;
     let mover = actor(cx, facts)?;
     let standing = thread_standing(cx, facts, &roster, &mover);
-    let changed = roster.add_by(&mover, standing, a.who, a.history, cx.at)?;
+    let changed = match let_back_in(facts, a.who) {
+        true => roster.add_let_back_in(&mover, standing, a.who, a.history, cx.at)?,
+        false => roster.add_by(&mover, standing, a.who, a.history, cx.at)?,
+    };
     write_thread(facts, &row, &changed, &mover, standing)
 }
 

@@ -56,6 +56,8 @@ mod two_threads;
 mod test_values;
 #[cfg(test)]
 mod tests_plain_reader;
+#[cfg(test)]
+mod tests_let_back_in;
 
 use core_base::fingerprint::Id;
 use core_base::register::Name;
