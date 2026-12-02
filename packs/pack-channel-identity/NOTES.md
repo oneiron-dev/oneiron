@@ -7,10 +7,10 @@ second reading of the spine (this page's sections "What the mend run changed" an
 
 ## The three numbers (on the builders' machine, load about 30 on 30 threads)
 
-- Lines of Rust: 3,123 code (with doc comments) in 14 files, 1,971 tests (454 beside the ported modules, 218 in
-  `src/tests.rs`, 1,299 in `tests/identity/`). The old code it stands for: 11,020 lines, tests apart (table below).
+- Lines of Rust: 3,175 code (with doc comments) in 14 files, 2,022 tests (454 beside the ported modules, 218 in
+  `src/tests.rs`, 1,350 in `tests/identity/`). The old code it stands for: 11,020 lines, tests apart (table below).
 - `cargo check -p pack-channel-identity` after a one-line edit: 2.0 s (the first), 0.74 s, 0.70 s. Its tests, built
-  and run by `tools/test_change.py`: 9.1 s at load 30 and 4.4 s at load 15 (66 tests: 39 pure, 27 through the base
+  and run by `tools/test_change.py`: 9.1 s at load 30 and 4.4 s at load 15 (67 tests: 39 pure, 28 through the base
   host).
 - No outside crate. One more dev-dependency: `pack-native-mail`, the real filler of the port, for one test.
 
@@ -62,10 +62,15 @@ elsewhere, and a second member of the same place); an erase with the body switch
   sentence 5's test and
   `a_request_for_an_address_whose_row_stands_at_another_place_live_or_held_back_is_refused_with_one_word_before_a_make_is_asked_and_at_its_own_place_the_last_holder_is_given_it_again`.
 - THE ERASE FENCE. A row by the text (`identity.address_text`: the text's fingerprint as its key, the address's id
-  as its body, no word) is written from the address's row in the same batch. An erase of the address takes it and
-  both keys stay shut: the same reservation played again, a fresh request under a new key and a binding of the
-  text are refused by Memory before any provider is asked. Door:
-  `after_an_address_was_erased_the_same_reservation_played_again_and_a_fresh_request_or_binding_of_its_text_are_refused_by_memory_before_any_provider_is_asked`.
+  as its body, no word) is written from the address's row once the address is really HELD (provisioned, or bound).
+  An erase of the address takes it and both keys stay shut. Before any provider is asked, a reservation, a make
+  and a binding ask Memory for a put at that key and throw the batch away: a shut key refuses them. So the same
+  reservation played again, a fresh request under a new key and a binding of the text of an erased address are
+  refused before any provider hears of it; a reservation that was never made writes no such row, and its erase
+  shuts nothing. Doors:
+  `after_an_address_that_was_made_is_erased_the_same_reservation_played_again_and_a_fresh_request_or_binding_of_its_text_are_refused_by_memory_before_any_provider_is_asked`,
+  `an_erase_of_a_withdrawn_reservation_does_not_shut_the_text_under_the_address_that_holds_it_now` (seen red
+  twice on the way: Memory keeps a row's earlier source through a put again and through a delete).
 - "CANNOT TELL" IS SHOWN. The row counts such answers (`reads`); the address is shown as `Unresolved`; the read
   is armed again while the count is under `identity.settle.reads` (default 10, a minute apart); a person's request
   for the address asks the read once more; no `provision` is ever asked again. Door:
@@ -130,7 +135,8 @@ binding is an agent's, by the shown row of the person or the act's proved writer
 
 ## What stays after an erase, and why
 
-- An erase of an address takes its row, its signals (`erased_with`) and its row by the text (written from it); an
+- An erase of an address takes its row, its signals (`erased_with`) and, once it was made, its row by the text
+  (written from it); an
   erase of a thread takes its passport (written from the thread's row). Proved by a scan of every stored row for
   the address's bytes, and by the raw keys.
 - A passport names an address by its id and its giving. After the erase of that address the passport stays until
@@ -151,6 +157,10 @@ binding is an agent's, by the shown row of the person or the act's proved writer
   cannot tell whether it runs on the home machine, and no act of the pack's own is started at home for a row that
   arrived (CHID-N7). Two machines that have not met and ask for one text each reserve a row (two ids) and each
   asks its provider once; after they meet both rows stand. NOT PASSED with CHID-N7.
+- A TEXT THAT PASSED ON AFTER A HOLD'S END: the row by the text is then put again from the new holder's row, and
+  Memory keeps the old address among its sources (CHID-N8). An erase of the OLD address then takes the row and
+  shuts the text: the new address stands and speaks, but after a release its holder cannot take it again, and
+  nobody is given that text again. Safe, and too strict.
 - An agent's `identity.request` is asked three times today for one make (CHID-N6). An agent that calls
   `identity.reserve` and then `identity.make` itself is asked twice.
 - Two acts of `identity.make` for one reserved row in one moment each ask `provision` under the row's one make

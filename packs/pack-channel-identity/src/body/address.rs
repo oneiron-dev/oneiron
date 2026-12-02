@@ -80,16 +80,39 @@ impl Run<'_> {
         Ok(Batch::new().expect(key, was.map_or(Expected::Absent, |row| Expected::Version(row.version()))).and(put))
     }
 
-    /// The row by the address's TEXT, put in the batch that puts the address's row and written from it: one row per
-    /// platform and address, under the text's fingerprint. An erase of the address takes it and shuts its key for
-    /// good, so the text of an erased address is reserved or bound by nobody again, under whatever key the request
-    /// comes: Memory refuses the put here (`memory.row_erased` or `memory.not_shown`: a key an erase shut), before any
-    /// provider is asked (the old fence at admission: an erased address of the vault's own still holds its address).
-    fn with_text_row(&self, text: &AddressKey, identity: Id, batch: Batch) -> Result<Batch, Refusal> {
-        let key = RowKey::by_id(kinds::ADDRESS_TEXT, address_id(text.platform(), text.address()));
-        let batch = batch.expect(key.clone(), self.view.get(&key).map_or(Expected::Absent, |row| Expected::Version(row.version())));
-        let draft = Draft::in_form(key, kinds::ADDRESS_TEXT, self.cx.place, &TextRow { identity }).map_err(|_| unreadable("the row by the address's text"))?;
-        let put = self.core.memory().put_table_row_in_batch(self.view, self.kind(&kinds::ADDRESS_TEXT), &self.writer(), draft, &[address_key(identity)], &batch)?;
+    /// The key of the row by an address's TEXT: the fingerprint of the platform and the text.
+    fn text_key(row: &AddressRow) -> RowKey {
+        RowKey::by_id(kinds::ADDRESS_TEXT, address_id(row.platform.as_str(), &row.address))
+    }
+
+    fn text_draft(&self, identity: Id, row: &AddressRow) -> Result<Draft, Refusal> {
+        Draft::in_form(Self::text_key(row), kinds::ADDRESS_TEXT, self.cx.place, &TextRow { identity }).map_err(|_| unreadable("the row by the address's text"))
+    }
+
+    /// THE ERASE FENCE, before any provider is asked: the text of an address that was made and then erased is
+    /// reserved or bound by nobody again, under whatever key the request comes (the old fence at admission: an
+    /// erased address of the vault's own still holds its address). The row by the text went with the erased
+    /// address and its key is shut: Memory refuses a put there (`memory.row_erased` or `memory.not_shown`), and
+    /// this asks Memory for that put and throws the batch away. A row that stands shuts nothing.
+    fn check_text_not_erased(&self, identity: Id, row: &AddressRow) -> Result<(), Refusal> {
+        if self.view.get(&Self::text_key(row)).is_some() {
+            return Ok(());
+        }
+        self.core.memory().put_table_row(self.view, self.kind(&kinds::ADDRESS_TEXT), &self.writer(), self.text_draft(identity, row)?, &[]).map(|_| ())
+    }
+
+    /// The row by the address's TEXT, put with the address's row once the address is really HELD (provisioned, or
+    /// bound) and written from it: one row per platform and address, under the text's fingerprint. An erase of the
+    /// address takes it and shuts its key. A reservation that is never made writes none, so an erase of a dead
+    /// reservation shuts nothing; a row that names this address already is left as it is.
+    fn with_text_row(&self, identity: Id, row: &AddressRow, batch: Batch) -> Result<Batch, Refusal> {
+        let key = Self::text_key(row);
+        let stands = self.view.get(&key);
+        if stands.as_ref().and_then(|stands| stands.read_in_form::<TextRow>().ok()).is_some_and(|names| names.identity == identity) {
+            return Ok(batch);
+        }
+        let batch = batch.expect(key, stands.map_or(Expected::Absent, |row| Expected::Version(row.version())));
+        let put = self.core.memory().put_table_row_in_batch(self.view, self.kind(&kinds::ADDRESS_TEXT), &self.writer(), self.text_draft(identity, row)?, &[address_key(identity)], &batch)?;
         Ok(batch.and(put))
     }
 
@@ -199,7 +222,8 @@ impl Run<'_> {
         // The mode its sends start at is the Setting's value at the binding.
         let start_mode = self.cx.settings.get(&keys::DELEGATED_START_MODE).and_then(Value::as_name).cloned().unwrap_or(crate::declaration::START_MODE_ALWAYS_ASK);
         let row = AddressRow { platform: args.platform, address: text.address().to_owned(), face: Face::OwnerAccount, speaks_for: self.cx.for_whom.id, facet: args.facet, login: Some(args.login), provider: None, life, asked_under: None, start_mode: Some(start_mode), reference: Vec::new(), provider_released: false, asked: false, reads: 0, no_make: false, assignment: Some(assignment), born_under: None };
-        let batch = self.with_text_row(&text, identity, self.put_address(identity, self.cx.place, was.as_ref(), &row)?)?;
+        self.check_text_not_erased(identity, &row)?;
+        let batch = self.with_text_row(identity, &row, self.put_address(identity, self.cx.place, was.as_ref(), &row)?)?;
         done(&Self::changed(identity, &row), Answer { batch, ..Answer::default() }.ending_in(words::BOUND))
     }
 
@@ -271,7 +295,8 @@ impl Run<'_> {
                 (fresh, None, row)
             }
         };
-        let batch = self.with_text_row(&text, identity, self.put_address(identity, self.cx.place, was.as_ref(), &row)?)?;
+        self.check_text_not_erased(identity, &row)?;
+        let batch = self.put_address(identity, self.cx.place, was.as_ref(), &row)?;
         done(&Self::changed(identity, &row), Answer { batch, ..Answer::default() }.ending_in(words::REQUESTED))
     }
 
@@ -289,6 +314,7 @@ impl Run<'_> {
             return done(&Self::changed(args.identity, &row), Answer::default().arming(verbs::SETTLE, key, self.cx.at));
         }
         Self::check_its_own_rows(args.identity, &row)?;
+        self.check_text_not_erased(args.identity, &row)?;
         // A provider that names a price since the row was reserved is asked to make nothing either.
         if let Some(waits) = self.check_offered(&provider, &row.platform, row.life.shape)? {
             return Ok(waits);
@@ -322,6 +348,7 @@ impl Run<'_> {
             Provisioned::Leaving => answer = answer.arming(verbs::SETTLE, key, later).ending_in(words::REQUESTED),
         }
         let batch = self.put_address(args.identity, was.place, Some(&was), &row)?;
+        let batch = if matches!(row.life.state, AddressState::Pending(_)) { self.with_text_row(args.identity, &row, batch)? } else { batch };
         done(&Self::changed(args.identity, &row), Answer { batch, ..answer })
     }
 
@@ -424,6 +451,7 @@ impl Run<'_> {
             _ => return done(&Self::changed(identity, &row), answer),
         }
         let batch = self.put_address(identity, was.place, Some(&was), &row)?;
+        let batch = if matches!(row.life.state, AddressState::Pending(_)) { self.with_text_row(identity, &row, batch)? } else { batch };
         done(&Self::changed(identity, &row), Answer { batch, ..answer })
     }
 

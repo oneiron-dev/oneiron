@@ -605,7 +605,7 @@ fn a_provider_that_answers_unreadably_after_it_made_the_address_leaves_the_reser
 /// from it, so a key an erase shut refuses it before any provider is asked. After the erase of an address the same
 /// request played again reaches no provider, and neither does a fresh request or a binding of the same text.
 #[test]
-fn after_an_address_was_erased_the_same_reservation_played_again_and_a_fresh_request_or_binding_of_its_text_are_refused_by_memory_before_any_provider_is_asked() {
+fn after_an_address_that_was_made_is_erased_the_same_reservation_played_again_and_a_fresh_request_or_binding_of_its_text_are_refused_by_memory_before_any_provider_is_asked() {
     let mut vault = open(Provides::AtOnce);
     let scout = id_of(&vault.let_in_agent("Scout", Some(home())));
     let key = login_handle("the key of one request");
@@ -613,6 +613,9 @@ fn after_an_address_was_erased_the_same_reservation_played_again_and_a_fresh_req
     let reserved: Changed = call(&mut vault, None, verbs::RESERVE, &reserve);
     assert_eq!((reserved.identity, reserved.state), (own_address_id(scout, key), StateSeen::Requested), "the id is made from the holder and the key, not from the text");
     assert_eq!(provider_count(&mut vault, "provisions"), 0, "a reservation asks no make");
+    let made: Changed = call(&mut vault, None, verbs::MAKE, &AddressRef { identity: reserved.identity });
+    vault.ticks(3);
+    assert_eq!((made.state, provider_count(&mut vault, "attempts")), (StateSeen::Provisioned, 1), "the address was made, once");
     vault.erase_confirmed(&pack_channel_identity::address_key(reserved.identity), home());
     vault.ticks_and_refusals(4);
     assert!(stored::<AddressRow>(&mut vault, &kinds::ADDRESS).is_empty(), "the erase took the row");
@@ -632,7 +635,29 @@ fn after_an_address_was_erased_the_same_reservation_played_again_and_a_fresh_req
     let bound = refusal(&mut vault, None, verbs::BIND, &BindArgs { platform: EMAIL, address: "scout@example.net".into(), login: login_handle("owner"), facet: None });
     assert!(shut_by_memory(&bound.word), "{bound:?}");
     assert!(stored::<AddressRow>(&mut vault, &kinds::ADDRESS).is_empty(), "nothing was reserved or bound");
-    assert_eq!((provider_count(&mut vault, "provisions"), provider_count(&mut vault, "attempts")), (0, 0), "no provider heard of it");
+    assert_eq!((provider_count(&mut vault, "provisions"), provider_count(&mut vault, "attempts")), (1, 1), "no provider heard of any of it: the one make before the erase is all");
+}
+
+/// The row by an address's text follows the address that holds the text NOW: after a reservation was withdrawn
+/// and the text reserved anew, an erase of the old, dead row does not shut the text under the live address: its
+/// holder releases it and takes it again inside the hold.
+#[test]
+fn an_erase_of_a_withdrawn_reservation_does_not_shut_the_text_under_the_address_that_holds_it_now() {
+    let mut vault = open(Provides::AtOnce);
+    let scout = id_of(&vault.let_in_agent("Scout", Some(home())));
+    let dead: Changed = call(&mut vault, None, verbs::RESERVE, &ReserveArgs { request: request_for(scout, "scout@example.net"), key: login_handle("a first key") });
+    let withdrawn: Changed = call(&mut vault, None, verbs::WITHDRAW, &AddressRef { identity: dead.identity });
+    assert_eq!(withdrawn.state, StateSeen::NotMade);
+    let live: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
+    vault.ticks(3);
+    assert_ne!(live.identity, dead.identity);
+    vault.erase_confirmed(&pack_channel_identity::address_key(dead.identity), home());
+    vault.ticks_and_refusals(4);
+    assert_eq!(address(&mut vault, None, live.identity).map(|seen| seen.state), Some(StateSeen::Bound), "the live address stands");
+    let released: Changed = call(&mut vault, None, verbs::RELEASE, &AddressRef { identity: live.identity });
+    assert_eq!(released.state, StateSeen::HeldBack);
+    let again: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
+    assert_eq!((again.identity, again.state), (live.identity, StateSeen::Provisioned), "its last holder takes it again: the text is not shut");
 }
 
 /// A provider that cannot tell what became of a make: the address is shown as unresolved (a state a list shows),

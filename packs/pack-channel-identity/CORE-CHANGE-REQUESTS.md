@@ -9,6 +9,7 @@ CHID-N4 | a change of a plain table read by `ReaderRule::ReadersOfSources` is to
 CHID-N5 | a job's own verb can be declared reachable by its firing alone: today `Callers::CoreOnly` on it refuses the job's own firing (`gate.no_such_verb`) | `identity.settle` takes the core's frame, no caller's input | none: the body refuses a call by hand (`cx.is_own_act_of`)
 CHID-N6 | one yes to a held act covers the acts of the held act's OWN pack below it that are of a laxer class (reversible work), and still holds when the held act runs again after one of them; today only acts of the held act's own class go under it, and the cover ends with the first run | the reservation commits before the make is asked | the door "an agent's request, one yes": the Owner is asked three times for one make (pinned as today's truth)
 CHID-N7 | a body can tell whether its act runs on the vault's home machine, or an act of the pack's own is started on the home machine for a row that arrived there | one machine asks a provider for one address | "never two makes for one address" on two machines that have not met (the lead's ruling A of the first mend run)
+CHID-N8 | a put again of a plain row that names its sources REPLACES the sources it had (today an earlier source stays one through a put again and through a delete: its erase takes the row and shuts the key) | the row by a text follows the address that holds it now | none of the gate: after a hold's end and a new holder, an erase of the OLD address shuts the text under the new one
 
 ## Known by the brief's id (not filed again)
 
