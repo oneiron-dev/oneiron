@@ -8,12 +8,12 @@ is proved here is the client's side of each sentence, through the base host and 
 stand-in of the driver's contract.
 
 ## The three numbers (on the builders' machine)
-1. Lines: 3,682 lines of Rust, tests apart, and 2,308 lines of tests (a file's own test module counted as tests).
-   The first mend run added 293 lines of code and 708 lines of tests to the 3,389 and 1,600 it found. The old lines
+1. Lines: 3,696 lines of Rust, tests apart, and 2,368 lines of tests (a file's own test module counted as tests).
+   The first mend run added 307 lines of code and 768 lines of tests to the 3,389 and 1,600 it found. The old lines
    they stand for are in the table below.
 2. Seconds, `tools/crate_seconds.sh` three times on a loaded machine: the check after a one-line edit 0.37 to
-   0.47 s; the tests 12.7 to 13.0 s for 70 tests (43 unit tests in 0.4 s; 27 tests in a vault in about 11 s, three
-   of which wait about 5 s each for an answer that is never heard). 5,971 lines of Rust in the crate, tests and all.
+   0.47 s; the tests 12.7 to 13.0 s (measured with 70 tests; the crate has 72 now: 43 unit tests in 0.4 s and 29 tests in a
+   vault in about 11 s, four of which wait about 5 s each for an answer that is never heard).
 3. `check_order.py`: 0 faults. `lint_boundaries.py`: no line names a file of this pack. `check_budget.py`: ok.
    Outside crates: `url` and `serde_json`, as the run before brought them. Files opened outside the crate's folder
    by the mend run: about 30 (the contract and the rows' forms 6, the Gate's view and effect steps 3, Memory's
@@ -30,10 +30,10 @@ what else stops the sentence. The table is written from the tests as they stand 
 | 2 | a send button: `browser.act` refused with the class; `browser.press.send` meets its mode, one step with a picture that names what set its press | proved: the refusal with the class; a prepared step pressed under the verb of its class only; a member's press held, one yes, one press, one step with its picture; the yes is for what was seen (a changed page: nothing pressed); the step names whom the press reaches. "What set its press" is the verb the step ran under; under which approval it went is on the Gate's receipt, which a body is not told. NOT proved: a release under a budgeted Grant; that the release is the one for THAT destination | `a_send_button_refuses_act_with_use_press_verb_and_press_send_leaves_one_step_with_a_picture_that_names_what_set_its_press`, `a_yes_is_for_what_was_seen_when_the_page_changed_between_the_ask_and_the_yes_nothing_is_pressed`, `a_press_names_whom_it_reaches_before_the_ask_and_one_whose_destination_cannot_be_resolved_is_refused`, `a_picture_that_cannot_be_kept_does_not_stop_the_settling_of_a_press_and_the_step_says_so` | G32, G8 |
 | 3 | sign-in by `browser.fill_secret`: the value in no body, row, receipt or picture; another origin refused | the origin's refusal and "a secret is not typed as text" proved; NOTHING IS TYPED, and the origin compared is the caller's word, not a kept login's binding | `a_typed_secret_is_refused_as_text_and_a_fill_on_another_origin_is_refused_with_origin_differs` | G5, G32 |
 | 4 | a pay button: no agent can press it; the guest goes to a person; the agent refused meanwhile, no picture kept; the release closes the ask with a receipt | proved: no role holds the pay press (the Gate refuses a member and an agent); a pay press goes only for a quote read from the page, covered by the held amount, compared again at dispatch; the three states of a takeover and the release's receipt; an ask that no longer stands is shown to nobody. NOT proved: a person using the guest; the release does not CLOSE the item of the activity (no verb closes one); the item is shown only after the Owner's yes to showing it; an agent OF the run refused while a person holds (an agent's own open is held at the vault's start; the guard reads no class of caller and is proved with members and the Owner) | `a_pay_button_no_agent_can_press_it_the_guest_goes_to_a_person_and_the_release_closes_the_ask_with_no_effect`, `no_pay_press_without_a_quote_read_from_the_page_and_a_page_that_asks_for_more_or_in_another_currency_is_not_pressed`, `a_press_that_has_not_left_does_not_leave_once_a_person_took_the_guest_and_no_picture_is_kept`, `an_ask_of_a_takeover_that_no_longer_stands_is_shown_to_nobody`, `without_the_views_pack_an_offer_stands_and_the_ask_is_shown_to_nobody` | G32, G173, BROWSER-N3, BROWSER-N4 |
-| 5 | the machine stops in the middle of a press: unknown, then settled by a new observation; no second press | proved for an answer that is never heard: the driver is asked for the receipt of that act and the step is settled by it, one press before and after a reopen. The driver's contract says an act id is carried out at most once, and the stand-in answers so. TODAY'S END, pinned by name: when no look-up can tell, THE GATE offers the press for a second send; where that is answered yes the request leaves again and the driver presses nothing again. A look-up answered with another act's receipt settles no step. NOT proved: a stop and a reopen while the step is still unknown; a guest that crashed | `the_machine_stops_in_the_middle_of_a_press_the_step_is_unknown_then_settled_and_no_second_press_was_made`, `today_a_press_whose_end_no_look_up_can_tell_is_offered_by_the_gate_for_a_second_send_and_the_driver_presses_once`, `a_look_up_answered_with_another_acts_receipt_settles_no_step_and_nothing_is_sent_again`, `a_step_the_driver_answered_with_a_failure_stays_unknown_and_is_never_sent_again` | G32, BROWSER-N2, BROWSER-N5, BROWSER-N6 |
+| 5 | the machine stops in the middle of a press: unknown, then settled by a new observation; no second press | proved for an answer that is never heard: the driver is asked for the receipt of that act and the step is settled by it, one press before and after a reopen. The driver's contract says an act id is carried out at most once, and the stand-in answers so. TODAY'S END, pinned by name: when no look-up can tell, THE GATE offers the press for a second send; where that is answered yes the request leaves again and the driver presses nothing again. A look-up answered with another act's receipt settles no step. The vault closed and opened again while the step is still unknown: nothing is sent again and the step stays unknown; TODAY the Gate makes no second look-up once the driver's history reads again, its offer of a second send stays open. NOT proved: a guest that crashed | `the_machine_stops_in_the_middle_of_a_press_the_step_is_unknown_then_settled_and_no_second_press_was_made`, `today_a_press_whose_end_no_look_up_can_tell_is_offered_by_the_gate_for_a_second_send_and_the_driver_presses_once`, `a_look_up_answered_with_another_acts_receipt_settles_no_step_and_nothing_is_sent_again`, `the_vault_is_closed_while_a_press_is_still_unknown_and_after_the_reopen_nothing_is_sent_again_and_the_step_stays_unknown`, `a_step_the_driver_answered_with_a_failure_stays_unknown_and_is_never_sent_again` | G32, BROWSER-N2, BROWSER-N5, BROWSER-N6 |
 | 6 | a delete button at the site asks before the press | proved under the class of a send (CHOICE[destructive-class] below): a release of sends also releases this press | `a_delete_button_at_the_site_asks_before_the_press` | G32, BROWSER-N1 |
 | 7 | a member who is not of the run reads neither the seat nor its steps; no verb returns a cookie | proved on the client's side: in another place with the power, in the SAME place with the member's preset (every verb answers exactly as for a seat that is not there, and changes nothing), in the same place with no Grant. The stand-in keeps a cookie and writes it into every answer in a field the contract does not have; the output of every verb, the recorder's trail too, and every stored row are searched for it | `a_member_who_is_not_of_the_run_reads_neither_the_seat_nor_its_steps_and_no_verb_returns_a_cookie`, `a_seat_is_its_runs_a_member_with_the_powers_who_is_not_of_the_run_meets_no_seat_and_only_the_person_who_holds_it_ends_a_hold` | G32 |
-| 8 | an erase of the run removes its seat, its steps and their pictures | proved with the body switched off, by a scan of every stored row and of the large bytes (the rows are counted by table, not by key) | `an_erase_of_the_run_removes_its_seat_its_steps_and_their_pictures` | G32 |
+| 8 | an erase of the run removes its seat, its steps and their pictures | proved with the body switched off, by a scan of every stored row and of the large bytes; the run's record and the step's record are counted by their keys, there before and gone after | `an_erase_of_the_run_removes_its_seat_its_steps_and_their_pictures` | G32 |
 | 9 | on a signed-in origin a click that cannot be classed asks; the Owner's change of the key leaves a row; a member cannot change it | the key's half proved (a member with the power to set is refused for the risky mark). The click does NOT ask: it is refused under `browser.act` and belongs under `browser.press.pay`, which no role holds and which needs a quote, so the way on is a person (a takeover) or the Owner's value `act`; a click let through so is recorded as `browser.unknown` | `on_a_signed_in_origin_a_click_that_cannot_be_classed_is_no_act_and_only_the_owner_changes_that_rule` | G32, G65 |
 
 Also proved: `a_listed_site_action_raises_a_controls_class_and_never_lowers_the_class_its_name_gives`;
@@ -70,7 +70,8 @@ one press (sentences 2 and 5); a second reader (sentence 7's two tests); an eras
   it, when it holds the guest, or when it is an Owner (a takeover's ask goes to the Owners). Anybody else is answered
   as for a seat that is not there. The seat's row and a step's state are written from the run's and the step's
   records and read by the readers of those (`ReaderRule::ReadersOfSources`). While a person is awaited or holds the
-  guest every other caller is refused by every verb; a person of the run still reads how the seat stands.
+  guest every other caller is refused by every verb; a person of the run still reads how the seat stands. A step prepared before a person had the guest is
+  not pressed after the hand-back (the old reset of observations, FIX 7409): it is prepared again.
 - The listing that sets a control's class fails closed: it is read at the call's place and every place above it,
   whole or not at all. A press whose destination cannot be resolved, and a pay press with no quote, are refused.
 - Evidence is best effort: a picture that cannot be kept does not stop the settling of a press.
@@ -174,23 +175,22 @@ takeover and the pictures: proved by the scan. What it does not take:
 ## The first reading, line by line: what the first mend run did not mend, and why
 The ten HIGH lines are mended, each with a door (the hand-in names the commits). Of the 29 MED and 9 LOW lines:
 - MENDED with a test: the pages of one capture (page.rs:79); the class of a click's receipt (press.rs:66); the web
-  filler's landing (page.rs:386); the undo of a send and of a listing (declaration.rs:149); the ask that no longer
-  stands (seat.rs:108, the first half); the doubled dependency; the text for models; the fixtures' names.
-- The nine lines on the gate's tests (harness.rs:154 and gate.rs, sentences 1 to 9): the table above says what each
-  proves now. Not written, for want of minutes: a budgeted Grant's release of a send; a stop and reopen with the
-  step still unknown; the erase counted by key; a delete under an Owner's own mode row for `delete_items`
-  (sentence 6 stays declared as a send, BROWSER-N1); sentence 9 held before a confirmation (G65).
+  filler's landing (page.rs:386); the undo of a send, of a listing and of an offer (declaration.rs:149 and :139);
+  the ask that no longer stands (seat.rs:108, the first half); a step prepared before a takeover (mod.rs:148, in
+  part); the machine stopped while a press is unknown (gate.rs:208); the erase counted by key (gate.rs:225); the
+  doubled dependency; the text for models; the fixtures' names.
+- The other lines on the gate's tests (harness.rs:154 and gate.rs, sentences 1 to 9): the table above says what each
+  proves now. Not written, for want of minutes: a budgeted Grant's release of a send; a delete under an Owner's own
+  mode row for `delete_items` (sentence 6 stays declared as a send, BROWSER-N1); sentence 9 held before a
+  confirmation (G65).
 - seat.rs:108, second half (the item is closed on take, release and end): `vault-views` offers no verb that closes
   an item of another pack's making, and "done by the asked person" is G173.
-- declaration.rs:139 (the offer names the release as its undo although the reason and the item stay): left as
-  declared; the release does hand the guest back. A next run should state no undo or close the item.
+- declaration.rs:139, the other half (the takeover's ask is asked about before it is shown): BROWSER-N3 stands.
 - seat.rs:51 (the guest's lifetime, the claim of a machine, the idle end), declaration.rs:186 (the switch of
   engines, the two drivers): the runner and the organ host (G32, G4). Nothing of them is in rows of the vault.
-- mod.rs:148 (the takeover as the old code had it: a separate path for a person's input, counted inputs,
-  observations reset on the hand-back, FIX 7409): a person's input is the driver's. What the client holds: every
-  other caller is refused, and a step prepared before a takeover is pressed afterwards only if the page, the
-  document and the guest's generation are what was frozen. The contract should say that a hand-back changes the
-  generation; it does not yet.
+- mod.rs:148, the rest (a separate path for a person's input, counted inputs, what a hand-back reports): a
+  person's input is the driver's. What the client holds: every other caller is refused, and nothing prepared
+  before a person had the guest is pressed after it.
 - page.rs:247 (a refused step is not in the trail; FIX 8010's failed-step receipt): a body that refuses writes
   nothing, so a stop cannot take a place in the sequence today; the driver's failure code is BROWSER-N2.
 - page.rs:226 and page.rs:324 (the two scans): see "Not done" 9.
