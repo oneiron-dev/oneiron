@@ -3,7 +3,7 @@
 - Lines of Rust (`tools/check_budget.py`): see the hand-in for the last count (code and tests apart).
   The old code it stands for: 1,288 lines of the row, plus the bank's sub-folder (1,141) the brief gives it.
 - Seconds, on the builders' machine: `cargo check -p pack-agent-voices` after a one-line edit 0.28 s; `test_change.py`:
-  32 tests, built and run in about 1 to 3 s.
+  38 tests (31 doors, 7 unit), built and run in about 3 s.
 - One test binary (`tests/agent_voices/main.rs`); the crate names `core-pack-api` and no other crate of the core.
 
 ## The gate (the brief's section 6)
@@ -27,13 +27,23 @@
 | 8 | the subject's own removal goes through | NOT PASSED (G95: a person is not shown a row whose source is their own person row; pinned as today) | `owed::the_subject_of_a_captured_clip_is_not_shown_its_row_today_so_their_own_removal_waits_for_need_g95` |
 | 8 | a secret leaving: the pack names no outside request | holds by the declaration (`d.requests` empty; every port operation `Reach::Inside`) | — |
 
+### The told end (the lead's ruling for the filler's MW5-1 and MW5-2, run 4)
+| ruling | state | test or need |
+|--------|-------|--------------|
+| (a) the port gains `agentvoice.cloner.told`, filled by this pack, called from the filler's own act at the place of its make or delete | BUILT (the stand-in's job tells from its own act, `PortCall::at` the end's place) | the four `told::` doors below |
+| (b) a make told not done: the pointer goes, the hold is given back, the voice is made again | NOT PASSED: the told entry, reached from the filler's own act, is shown no row of the pointer tables (they carry a reader rule) (AV-5); the hold half needs AV-4. The code that clears the pointer is in `target_told` | AV-5, AV-4 |
+| (b) a make told done with an id: the id is kept through the look's rule | BUILT, not proved through the host (AV-5) | AV-5 |
+| (c) the drop's answer reads not known yet; a later look reads deleted, not deleted with its word, or not known yet | PASSED | `told::a_delete_told_done_reads_deleted_and_the_answer_inside_the_act_reads_not_known_yet`, `told::a_delete_told_not_done_reads_not_deleted_with_its_word`, `told::a_delete_never_told_reads_not_known_yet` |
+| a told for an act no row waits for changes nothing | PASSED | `told::a_told_for_an_act_no_pointer_waits_for_changes_nothing` |
+| (d) a pointer `Making` with no id that is never told: a steward's drop is refused `cannot_tell`; the Owner's own drop clears it, nothing sent | PASSED | `owed::a_stewards_drop_whose_look_cannot_tell_is_refused_and_the_owners_own_drop_clears_it_with_nothing_sent` |
+
 The four every pack owes: installed and used with no step by hand (every test: `install` and calls); close, reopen and tick
 (`owed::close_reopen_and_tick_give_the_same_voice_and_one_make_at_the_provider`); a reader who must not see
 (`owed::a_reader_without_the_power_here_or_with_it_elsewhere_gets_no_voice`, and s6); an erase with the body switched off (s7).
 Doors of the ported rules: FIX 10177 and 10220 (`owed::a_lowered_intake_row_reports_a_new_pack_and_leaves_a_stored_pack_whole`),
 FIX 1567 (`owed::fix_1567_a_voice_awaiting_the_providers_verification_is_no_voice_until_the_look_finds_it_verified`), a stale
 pointer (`owed::a_pointer_whose_clips_were_removed_or_changed_is_evicted_or_stale_and_not_handed`), the drop that cannot tell
-(`owed::a_drop_whose_look_cannot_tell_is_refused_and_the_pointer_stays`), a generated pack
+(`owed::a_stewards_drop_whose_look_cannot_tell_is_refused_and_the_owners_own_drop_clears_it_with_nothing_sent`), a generated pack
 (`owed::a_generated_pack_is_optional_and_never_the_only_source`), the WAV
 (`owed::a_clip_that_is_not_a_wav_with_its_words_is_not_handed`), the retry
 (`owed::the_same_pack_sent_again_answers_the_first_counts_and_another_pack_in_its_register_is_refused`), the fallback
@@ -48,6 +58,10 @@ login; a look answers "made" only when it holds that row, else "cannot tell" (a 
 or "not there" when a test sets it so. It does not speak HTTP: the provider's shapes (ElevenLabs `POST /v1/voices/add`,
 `GET /v1/voices/{id}`, `DELETE /v1/voices/{id}`; Cartesia's clone) are `model-wire`'s rows, read from the old
 `voice_cascade/hosted_tts.rs`.
+For the told end, a request the stand-in is set to "leave after the commit" keeps a row of its end in a plain table of its
+own; its hearing job (an act of its own, class `standing_grant_work`) tells each end through `agentvoice.cloner.told` at
+the place the end was kept, and the row goes. Its delete then answers `deleted: false` ("not known inside the act"), as
+the wire's journalled DELETE does.
 
 ## Old lines, piece by piece
 
@@ -115,7 +129,9 @@ which is the brief's key); the incarnation fence (the pointer's row key and its 
 ## What stays after an erase, and why
 An erase of the person takes the captured pack and every pointer made from it (both name the person's row). The Gate's
 kept answers hold counts and states only (`RefAdded`, `RefRemoved`, `TargetStateSeen`, `TargetLooked`, `TargetDropped`).
-A designed pack belongs to no person and is removed by `agentvoice.ref.remove`. The provider keeps its copy of a voice made
+A designed pack belongs to no person and is removed by `agentvoice.ref.remove`. A pointer's last drop
+(`agentvoice.target_drop`) stays: it holds the filler's name, the drop's act id and the end told (a word, no content),
+under a key made of the voice's fingerprint and the provider's name; no label and no person. The provider keeps its copy of a voice made
 from the erased person's clips: `agentvoice.target.drop` before the erase is the only way to remove it today (AV-2).
 
 ## NOT done
@@ -123,9 +139,11 @@ from the erased person's clips: `agentvoice.target.drop` before the erase is the
   in it). The receipt word `agentvoice.made` of the brief is not declared: no code gives a receipt word.
 - The outcome of the filler's send (G7): the row settles at the look, not at the outcome.
 - The subject's own removal (G95); the provider's copy after an erase (AV-2); the record of the confirmation (AV-3).
+- The told make (AV-5) and the hold it gives back (AV-4). Without AV-5 a way inside the pack is a plain row keyed by the
+  make's act id that the told end writes and the make, look and drop read beside the pointer (a line for the lead).
 
 ## Names others lean on
-The port `agentvoice.cloner` (operations `make`, `look`, `delete`), the verbs `agentvoice.voice_for` and
+The port `agentvoice.cloner` (operations `make`, `look`, `delete`, and `told`, which this pack fills), the verbs `agentvoice.voice_for` and
 `agentvoice.target.look`, with their forms field by field: `src/forms.rs` and the names file of this pack. The unit a
 voice's price is quoted in is `agentvoice.unit.price_minor`: a payer line in that unit at the place, or the make is refused
 `gate.no_line_of_place`.
