@@ -432,3 +432,23 @@ fn a_make_told_by_a_pack_that_does_not_provide_the_address_is_refused_and_the_re
     vault.tick_after(60_000);
     assert_eq!(address(&mut vault, None, asked.identity).map(|seen| seen.state), Some(StateSeen::Provisioned), "and the provider's `prove` settles it");
 }
+
+/// An address whose row stands at another place is asked for there: a request from elsewhere is refused before
+/// anything is asked of a provider (that act could not write the row, and a make would have left for nothing).
+/// At the row's own place its last holder is given it again inside the hold: the way back of a release.
+#[test]
+fn a_request_for_an_address_whose_row_stands_at_another_place_is_refused_before_any_filler_is_called_and_at_its_own_place_the_last_holder_is_given_it_again() {
+    let mut vault = open(Provides::AtOnce);
+    let scout = id_of(&vault.let_in_agent("Scout", Some(home())));
+    let asked: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
+    vault.ticks(3);
+    let released: Changed = call(&mut vault, None, verbs::RELEASE, &AddressRef { identity: asked.identity });
+    assert_eq!(released.state, StateSeen::HeldBack);
+    let from_elsewhere = refused(vault.owner_answer(verbs::REQUEST, &request_for(scout, "scout@example.net"), elsewhere()));
+    assert_eq!(from_elsewhere.word, words::ADDRESS_TAKEN, "{from_elsewhere:?}");
+    assert_eq!(provider_count(&mut vault, "provisions"), 1, "no make left for a row that act could not write");
+    let again: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
+    assert_eq!((again.identity, again.state, provider_count(&mut vault, "provisions")), (asked.identity, StateSeen::Provisioned, 2), "inside the hold the last holder asks for the address again");
+    vault.ticks(3);
+    assert_eq!(address(&mut vault, None, asked.identity).map(|seen| (seen.state, seen.speaks_for)), Some((StateSeen::Bound, scout)));
+}

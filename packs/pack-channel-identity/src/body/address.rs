@@ -117,6 +117,12 @@ impl Run<'_> {
             AssignmentRefusal::HeldBack => refuse(words::HELD_BACK, format!("the address was released and is held back from everyone else until its hold ends ({} says for how long)", keys::RELEASE_HOLD)),
             _ => refuse(words::ADDRESS_TAKEN, "the address has a holder"),
         })?;
+        // A row that is no longer live would be written over by this act. One that stands outside the call's place
+        // is not this act's to write: refused here, before anything is asked of a provider (the put would be
+        // refused after the provider had been asked).
+        if !live && !row.place.is_inside(&self.cx.place) {
+            return Err(refuse(words::ADDRESS_TAKEN, "the address has a row at another place: it is asked for there"));
+        }
         Ok((Some(row), live.then_some(holder)))
     }
 

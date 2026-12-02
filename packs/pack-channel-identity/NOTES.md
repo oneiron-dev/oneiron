@@ -7,10 +7,10 @@ offerer's checks, the notes).
 
 ## The three numbers (on the builders' machine, load about 20 on 30 threads)
 
-- Lines of Rust: 2,891 code (with doc comments) in 14 files, 1,463 tests (454 beside the ported modules, 1,009 in
+- Lines of Rust: 2,899 code (with doc comments) in 14 files, 1,483 tests (454 beside the ported modules, 1,029 in
   `src/tests.rs` and `tests/identity/`). The old code it stands for: 11,020 lines, tests apart (table below).
 - `cargo check -p pack-channel-identity` after a one-line edit: 0.37 s, 0.42 s, 0.53 s. Its tests after a one-line
-  edit, built and run: 2.9 s and 3.0 s (56 tests: 38 pure, 18 through the base host).
+  edit, built and run: 2.9 s and 3.0 s (57 tests: 38 pure, 19 through the base host).
 - No outside crate.
 
 ## The gate, sentence by sentence
@@ -54,6 +54,10 @@ elsewhere); an erase with the body switched off (sentence 8, by a scan of every 
   fails, so it proves the check.
 - `a_rotate_the_provider_does_not_offer_is_refused_before_any_request_leaves_and_one_it_offers_makes_one_request`: the
   invariant of the dropped table of what each provider can do.
+- `a_request_for_an_address_whose_row_stands_at_another_place_is_refused_before_any_filler_is_called_and_at_its_own_place_the_last_holder_is_given_it_again`:
+  an act writes only inside its place, so a request that could not write the row asks no provider; and the way back
+  that `identity.release` declares (a request by the last holder inside the hold) is true. Tried once with the
+  check taken out: the provider was reached before the Gate refused the act.
 
 ## The old code, piece by piece (lines at the old repository's commit the brief names)
 
@@ -117,7 +121,8 @@ binding is an agent's, as far as a body can prove it: CHID-N1).
 - A doubt: `identity.pin` names `identity.repin` as its undo (the brief's "the owner's change"). A repin replaces a
   passport; it cannot take one away.
 - `check_free` reads an address's row whatever its place (one holder in the vault): a caller who asks for an
-  address that stands elsewhere learns that it is taken or held back, and nothing more.
+  address that stands elsewhere learns that it is taken or held back, and nothing more. An address is asked for
+  again only at the place its row stands at.
 
 ## The test provider (`tests/identity/harness.rs`), and what it answers as
 
