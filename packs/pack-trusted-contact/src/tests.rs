@@ -14,6 +14,7 @@ use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{Batch, Change, Draft, KindDecl, Row, RowKey, Stamp, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, HeardChange, HeardChanges, HeardHow, InnerCall, SettingsInForce};
 use core_store::{Store, WriteHandle};
+use proofs_host::decode as read;
 use proptest::prelude::*;
 use serde::Serialize;
 use std::cell::Cell;
@@ -34,10 +35,6 @@ fn person(name: &str) -> Holder {
 
 fn bytes<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
-}
-
-fn read<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> T {
-    postcard::from_bytes(bytes).expect("the output reads as its form")
 }
 
 fn defaults() -> SettingsInForce {
@@ -151,23 +148,39 @@ impl Bench {
         self.store.snapshot().scan(table, &[]).into_iter().map(|(k, row)| (RowKey::new(table.clone(), k), row.read_in_form::<T>().unwrap())).collect()
     }
 
-    /// The entry that hears, handed in ONE stretch the written `egress.help` rows `help_ids` about person-a; each
-    /// row stands in the view first, as the committed row a hearer is told of does (`told` false: it does not).
-    fn hear(&mut self, core: &StandIn, help_ids: &[&str], told: bool) -> Answer {
-        let cx = self.own(Place::whole_world(id("world")), 20);
-        let stamp = Stamp { who: cx.actor.id, when: cx.at, basis: cx.act, machine: id("machine") };
+    /// One stretch of heard changes that tells the written `egress.help` rows `help_ids` about person-a; each row
+    /// stands in the view first, as the committed row a hearer is told of does (`in_view` false: it does not).
+    fn told(&mut self, help_ids: &[&str], in_view: bool) -> HeardChanges {
+        let stamp = Stamp { who: id("egress"), when: Moment(15), basis: id("a judged act"), machine: id("machine") };
         let mut changes = Vec::new();
         for help_id in help_ids {
             let key = RowKey::by_id(others::EGRESS_HELP, id(help_id));
-            if told {
+            if in_view {
                 let help = HelpRow { act: id(help_id), rule: "crisis".into(), tier: Tier::Imminent, person: id("person-a") };
                 let draft = Draft::in_form(key.clone(), others::EGRESS_HELP, home("person-a"), &help).expect("a help row");
                 self.write.apply(Change::from_batch(Batch::new().put(draft), &stamp)).expect("the help row lands");
             }
             changes.push(HeardChange { key, kind: others::EGRESS_HELP, how: HeardHow::Written });
         }
-        let input = ActInput { args: bytes(&HeardChanges { changes, more: false }), ..ActInput::default() }.encode();
-        self.act(&cx, &verbs::HEARD, &input, core).expect("the entry that hears answers")
+        HeardChanges { changes, more: false }
+    }
+
+    /// The entry that hears, handed `heard`.
+    fn hear(&mut self, core: &StandIn, heard: &HeardChanges) -> Answer {
+        let cx = self.own(Place::whole_world(id("world")), 20);
+        self.act(&cx, &verbs::HEARD, &frame(heard), core).expect("the entry that hears answers")
+    }
+
+    /// A notice staged for `relation` at version 1 on the route to help `help_id`, as a build with the send open
+    /// leaves one: the row alone, put as the entry that hears would put it.
+    fn stage(&mut self, relation: &RowKey, help_id: &str) -> RowKey {
+        let help = RowKey::by_id(others::EGRESS_HELP, id(help_id));
+        let key = notice_key(&help, relation);
+        let notice = Notice { relation: relation.clone(), version: 1, help, state: NoticeState::Staged, delivery: None, changed_at: Moment(20), turn: None };
+        let stamp = Stamp { who: id("trust"), when: Moment(20), basis: id("a heard stretch"), machine: id("machine") };
+        let draft = Draft::in_form(key.clone(), kinds::NOTICE, home("person-a"), &notice).expect("a notice");
+        self.write.apply(Change::from_batch(Batch::new().put(draft), &stamp)).expect("the notice lands");
+        key
     }
 
     fn fire(&mut self, core: &StandIn, entry: &Name, notice: &RowKey) -> Result<Answer, Refusal> {
@@ -263,50 +276,64 @@ fn an_act_for_a_party_by_another_actor_is_not_that_partys() {
     assert_eq!(bench.rows::<Relation>(&kinds::RELATION)[0].1.state, RelationState::Named, "the relation stands as its person left it");
 }
 
-/// Old FIX 4423 inside ONE stretch: two routes to help about one naming, heard together, make one notice.
+/// Old FIX 4423 inside ONE stretch: two routes to help about one naming, heard together, ask for one notice; and a
+/// route heard while a notice waits for that naming asks for none.
 #[test]
-fn two_routes_to_help_in_one_stretch_or_while_one_is_pending_make_one_notice() {
+fn two_routes_to_help_in_one_stretch_or_while_one_is_pending_ask_for_one_notice() {
     let (mut bench, core) = (Bench::new(), StandIn::new());
-    bench.live_relation(&core);
-    let together = bench.hear(&core, &["help-1", "help-2"], true);
-    assert_eq!(together.arms.len(), 1);
-    let later = bench.hear(&core, &["help-3"], true);
-    assert!(later.arms.is_empty());
-    assert_eq!(bench.rows::<Notice>(&kinds::NOTICE).len(), 1);
+    let relation = bench.live_relation(&core);
+    let together = bench.told(&["help-1", "help-2"], true);
+    let (asked, no_live) = body::asked_for(&bench.store.snapshot(), &together).unwrap();
+    assert_eq!((asked.len(), no_live), (1, 0));
+    assert_eq!((asked[0].relation.clone(), asked[0].version), (relation.clone(), 1));
+    bench.stage(&relation, "help-1");
+    let later = bench.told(&["help-3"], true);
+    assert!(body::asked_for(&bench.store.snapshot(), &later).unwrap().0.is_empty());
 }
 
 #[test]
-fn a_route_to_help_the_view_does_not_give_stages_nothing() {
+fn a_route_to_help_the_view_does_not_give_asks_for_nothing() {
     let (mut bench, core) = (Bench::new(), StandIn::new());
     bench.live_relation(&core);
-    let heard = bench.hear(&core, &["help-1"], false);
-    assert!(heard.arms.is_empty() && bench.rows::<Notice>(&kinds::NOTICE).is_empty());
+    let untold = bench.told(&["help-1"], false);
+    assert!(body::asked_for(&bench.store.snapshot(), &untold).unwrap().0.is_empty());
+    let heard = bench.hear(&core, &untold);
+    assert!(heard.arms.is_empty() && heard.ends_in.is_none() && bench.rows::<Notice>(&kinds::NOTICE).is_empty());
     assert_eq!(core.calls.get(), 0, "no other pack's verb is asked for a row the pack is not told");
 }
 
-/// THE SEND IS CLOSED: the checks it needs at the moment it leaves are not answered by the core today, so a firing
-/// for a staged notice of a live relation calls no other pack's verb, ends the notice withdrawn with the word that
-/// says why, and a later route to help is staged anew (a closed notice does not stand for its naming).
+/// THE SEND IS CLOSED, first at the entry that hears: a route to help about a person with a live relation stages
+/// no notice and arms no send (a firing's ask would reach an Owner in the person's place), and says so.
+#[test]
+fn a_heard_route_to_help_stages_and_arms_nothing_while_the_send_is_closed() {
+    let (mut bench, core) = (Bench::new(), StandIn::new());
+    bench.live_relation(&core);
+    let told = bench.told(&["help-1"], true);
+    let heard = bench.hear(&core, &told);
+    assert_eq!((heard.arms.len(), heard.ends_in.clone(), read::<u64>(&heard.output)), (0, Some(receipts::SEND_CLOSED), 0));
+    assert!(bench.rows::<Notice>(&kinds::NOTICE).is_empty() && core.calls.get() == 0);
+}
+
+/// THE SEND IS CLOSED, again at the firing: for a notice that stands staged (left by a build with the send open) of
+/// a live relation, the firing calls no other pack's verb and ends the notice withdrawn with the word that says why.
 #[test]
 fn a_firing_for_a_live_relation_sends_nothing_and_ends_closed() {
     let (mut bench, core) = (Bench::new(), StandIn::new());
-    bench.live_relation(&core);
-    assert_eq!(bench.hear(&core, &["help-1"], true).arms.len(), 1, "the send is armed, not made, by the entry that hears");
-    let key = bench.rows::<Notice>(&kinds::NOTICE)[0].0.clone();
+    let relation = bench.live_relation(&core);
+    let key = bench.stage(&relation, "help-1");
     let answer = bench.fire(&core, &verbs::NOTIFY, &key).unwrap();
     assert_eq!((read::<NoticeAnswer>(&answer.output).state, answer.ends_in.clone()), (NoticeState::Withdrawn, Some(receipts::SEND_CLOSED)));
     assert!(answer.arms.is_empty() && answer.waits_on.is_none());
     assert_eq!(core.calls.get(), 0, "nothing was handed to talk, persona or channels");
-    assert_eq!(bench.hear(&core, &["help-2"], true).arms.len(), 1, "later help is not swallowed");
+    assert_eq!(bench.rows::<Notice>(&kinds::NOTICE)[0].1.state, NoticeState::Withdrawn, "it no longer stands for its naming");
 }
 
 #[test]
 fn an_ended_relation_withdraws_the_staged_notice_and_nothing_leaves() {
     let (mut bench, core) = (Bench::new(), StandIn::new());
     let relation = bench.live_relation(&core);
-    bench.hear(&core, &["help-1"], true);
+    let key = bench.stage(&relation, "help-1");
     bench.caller(person("contact-b"), home("person-a"), &verbs::END, &RelationRef { relation }, &core).unwrap();
-    let key = bench.rows::<Notice>(&kinds::NOTICE)[0].0.clone();
     let answer = bench.fire(&core, &verbs::NOTIFY, &key).unwrap();
     assert_eq!(read::<NoticeAnswer>(&answer.output).state, NoticeState::Withdrawn);
     assert_eq!(answer.ends_in, Some(receipts::WITHDRAWN));
@@ -316,7 +343,8 @@ fn an_ended_relation_withdraws_the_staged_notice_and_nothing_leaves() {
 #[test]
 fn a_route_to_help_with_no_live_relation_stages_nothing() {
     let (mut bench, core) = (Bench::new(), StandIn::new());
-    let heard = bench.hear(&core, &["help-1"], true);
+    let told = bench.told(&["help-1"], true);
+    let heard = bench.hear(&core, &told);
     assert_eq!(heard.ends_in, Some(receipts::NO_LIVE_RELATION));
     assert!(bench.rows::<Notice>(&kinds::NOTICE).is_empty());
 }
@@ -343,9 +371,8 @@ fn trust_propose_takes_a_ref_and_hands_nothing_on() {
 #[test]
 fn the_stored_notice_holds_refs_and_a_state_and_no_word() {
     let (mut bench, core) = (Bench::new(), StandIn::new());
-    bench.live_relation(&core);
-    bench.hear(&core, &["help-1"], true);
-    let key = bench.rows::<Notice>(&kinds::NOTICE)[0].0.clone();
+    let relation = bench.live_relation(&core);
+    let key = bench.stage(&relation, "help-1");
     bench.fire(&core, &verbs::NOTIFY, &key).unwrap();
     for words in [declaration::WORDS_EN, declaration::WORDS_JA, b"crisis".as_slice()] {
         for (_, row) in bench.store.snapshot().scan(&kinds::NOTICE, &[]) {

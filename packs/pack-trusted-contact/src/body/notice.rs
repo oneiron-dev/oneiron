@@ -11,7 +11,7 @@ use crate::forms::{
 };
 use crate::{PACK, keys, kinds, others, receipts, verbs, words};
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls, Declaration, HeardChanges, HeardHow, armed_about};
 
@@ -33,53 +33,76 @@ pub fn propose(_core: &dyn CoreCalls, args: ProposeArgs) -> Result<Answer, Refus
     Err(Refusal::new(words::PROPOSE_CLOSED, format!("{} is judged by its ref, and no call hands egress.judge a ref today", args.about.table)))
 }
 
-/// The entry that hears `egress.help`: for each route to help about a person, one notice for each live relation
-/// of theirs, unless one already waits for that naming, in the rows or in this same stretch (old FIX 4423: a second
-/// route to help collapses into it). It sends nothing and is never held: it arms `trust.notify` for the notice.
-/// A route to help is read as the committed row the view gives; a row the pack is not told (a kind read by the
-/// readers of its sources is not handed to a hearer: need C-2) stages nothing.
-pub fn heard(d: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-    let heard = HeardChanges::read(input)?;
-    let notice_kind = d.kinds.iter().find(|kind| kind.name == kinds::NOTICE).expect("a kind of the pack");
-    let mut answer = Answer::default();
-    let (mut staged, mut no_live) = (0u64, 0u64);
-    // One read of each table for the whole stretch; what this stretch stages is counted with what stands.
-    let (relations, mut pending) = (live_relations(view)?, Vec::new());
-    for (key, notice) in notices(view)? {
-        if notice.state.is_pending() {
-            pending.push((notice.relation.clone(), notice.version));
-        }
-        // An archive or an erase of the route to help: an erase takes the notices that name it as a source; an
-        // archive withdraws one that has not left (a row about a heard row goes with it: the guide, part 9.5).
-        let gone = |change: &&core_pack_api::HeardChange| change.kind == others::EGRESS_HELP && change.key == notice.help && !matches!(change.how, HeardHow::Written | HeardHow::Changed);
-        if notice.state == NoticeState::Staged && heard.changes.iter().any(|change| gone(&change)) {
-            answer.batch = answer.batch.delete(key);
-        }
-    }
+/// One notice a stretch of heard changes asks for: the route to help, the relation, its version and its place.
+pub(crate) struct Asked {
+    pub help: RowKey,
+    pub relation: RowKey,
+    pub version: u32,
+    pub place: Place,
+}
+
+/// The notices one stretch of heard changes asks for, and how many routes to help found no live relation: for each
+/// written route to help that the view gives, one for each live relation of its person, unless a notice already
+/// waits for that naming, in the rows or earlier in this same stretch (old FIX 4423: a second route to help
+/// collapses into it), or this route already has its notice. A row the pack is not told (a kind read by the readers
+/// of its sources is not handed to a hearer: need C-2) asks for nothing. The reads are keyed: a person's relations
+/// and a relation's notices by the prefix of their keys (old `trusted_contact.rs` line 507, the person's prefix).
+pub(crate) fn asked_for(view: &dyn View, heard: &HeardChanges) -> Result<(Vec<Asked>, u64), Refusal> {
+    let (mut asked, mut no_live): (Vec<Asked>, u64) = (Vec::new(), 0);
     for change in heard.changes.iter().filter(|change| change.kind == others::EGRESS_HELP && matches!(change.how, HeardHow::Written | HeardHow::Changed)) {
         let Some(help) = view.get(&change.key).and_then(|row| row.read_in_form::<HelpRow>().ok()) else { continue };
-        let live: Vec<_> = relations.iter().filter(|(_, relation, _)| relation.person == help.person).collect();
-        if live.is_empty() {
-            no_live += 1;
-            continue;
-        }
-        for (relation_key, relation, place) in live {
-            let naming = (relation_key.clone(), relation.version);
-            let key = notice_key(&change.key, relation_key);
-            // A route to help told again (changed) after its notice settled makes no second notice: one per route.
-            if pending.contains(&naming) || view.get(&key).is_some() {
+        let mut live = 0;
+        for (key, row) in view.scan(&kinds::RELATION, &help.person.to_stored()) {
+            let relation = row.read_in_form::<Relation>().map_err(|_| unreadable("a stored relation"))?;
+            if relation.person != help.person || relation.state != RelationState::Live {
                 continue;
             }
-            let notice = Notice { relation: relation_key.clone(), version: relation.version, help: change.key.clone(), state: NoticeState::Staged, delivery: None, changed_at: cx.at, turn: None };
-            let draft = Draft::in_form(key.clone(), kinds::NOTICE, *place, &notice).map_err(|_| unreadable("the notice"))?;
-            let batch = core.memory().put_table_row(view, notice_kind, &writer(cx, core), draft, &[change.key.clone(), relation_key.clone()])?;
-            answer.batch = std::mem::take(&mut answer.batch).and(batch);
-            answer = answer.arming(verbs::NOTIFY, key, cx.at);
-            pending.push(naming);
-            staged += 1;
+            live += 1;
+            let relation_key = RowKey::new(kinds::RELATION, key);
+            let waits_in_rows = notices(view, &[relation_key.key.as_slice(), b"/"].concat())?.iter().any(|(_, n)| n.version == relation.version && n.state.is_pending());
+            let waits_here = asked.iter().any(|a| a.relation == relation_key && a.version == relation.version);
+            // A route to help told again (changed) after its notice settled makes no second notice: one per route.
+            if !(waits_in_rows || waits_here || view.get(&notice_key(&change.key, &relation_key)).is_some()) {
+                asked.push(Asked { help: change.key.clone(), relation: relation_key, version: relation.version, place: row.place });
+            }
+        }
+        no_live += u64::from(live == 0);
+    }
+    Ok((asked, no_live))
+}
+
+/// The entry that hears `egress.help`. It sends nothing and is never held. WHILE THE SEND IS CLOSED it stages
+/// nothing and arms nothing, and its receipt ends in `trust.send_closed`: a staged notice would fire `trust.notify`,
+/// whose ask the Gate puts to an Owner in the person's place (need G116), and that ask alone would tell an Owner
+/// of a route to help about a person. Open, it stages one notice for each one [`asked_for`] and arms its send.
+pub fn heard(d: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    let heard = HeardChanges::read(input)?;
+    let mut answer = Answer::default();
+    // An archive or an erase of a route to help: an erase takes the notices that name it as a source; an archive
+    // withdraws one that has not left (a row about a heard row goes with it: the guide, part 9.5).
+    let gone: Vec<&RowKey> = heard.changes.iter().filter(|change| change.kind == others::EGRESS_HELP && !matches!(change.how, HeardHow::Written | HeardHow::Changed)).map(|change| &change.key).collect();
+    if !gone.is_empty() {
+        for (key, notice) in notices(view, &[])? {
+            if notice.state == NoticeState::Staged && gone.contains(&&notice.help) {
+                answer.batch = answer.batch.delete(key);
+            }
         }
     }
+    let (asked, no_live) = asked_for(view, &heard)?;
+    let staged = if send_is_open() { asked.len() as u64 } else { 0 };
     answer.output = postcard::to_allocvec(&staged).expect("plain data");
+    if !asked.is_empty() && !send_is_open() {
+        return Ok(answer.ending_in(receipts::SEND_CLOSED));
+    }
+    let notice_kind = d.kinds.iter().find(|kind| kind.name == kinds::NOTICE).expect("a kind of the pack");
+    for Asked { help, relation, version, place } in asked {
+        let key = notice_key(&help, &relation);
+        let notice = Notice { relation: relation.clone(), version, help: help.clone(), state: NoticeState::Staged, delivery: None, changed_at: cx.at, turn: None };
+        let draft = Draft::in_form(key.clone(), kinds::NOTICE, place, &notice).map_err(|_| unreadable("the notice"))?;
+        let batch = core.memory().put_table_row(view, notice_kind, &writer(cx, core), draft, &[help, relation])?;
+        answer.batch = std::mem::take(&mut answer.batch).and(batch);
+        answer = answer.arming(verbs::NOTIFY, key, cx.at);
+    }
     Ok(if staged == 0 && no_live > 0 { answer.ending_in(receipts::NO_LIVE_RELATION) } else { answer })
 }
 
@@ -87,8 +110,8 @@ pub fn heard(d: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8], co
 /// parties are still admitted (old FIX 9774: need TRUST-N3), that the person themselves said yes or gave "just
 /// tell" at the imminent tier (the Gate asks an Owner in their place: needs G116, G146, G10), and that the reach
 /// is bound to the contact and the send to the relation's row and revision (a nested call takes no bound envelope:
-/// need TRUST-N4). True when every one of them is proved: today none can be, and the send does not leave.
-fn proved_at_the_send(_relation: &Relation) -> bool {
+/// need TRUST-N4). True when every one of them can be proved: today none can, and nothing is staged or sent.
+fn send_is_open() -> bool {
     false
 }
 
@@ -109,7 +132,7 @@ pub fn notify(d: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8], c
     };
     // CLOSED: nothing about a person leaves on a check that was not made. The notice ends withdrawn, so that it
     // does not stand for its naming and a later route to help is staged anew, with the word that says why.
-    if !proved_at_the_send(&relation) {
+    if !send_is_open() {
         return Ok(settle_as(&w, &key, row.place, notice, NoticeState::Withdrawn, Answer::default())?.ending_in(receipts::SEND_CLOSED));
     }
     let language = match nested::<_, ExpressionSet>(core, &others::PERSONA_EXPRESSION_GET, Some(cx.place), &ExpressionGetArgs { subject: relation.contact })? {
@@ -189,7 +212,7 @@ struct Writes<'a> {
     core: &'a dyn CoreCalls,
 }
 
-fn follow_delivery(w: &Writes, key: &RowKey, place: core_pack_api::rows::scope::Place, notice: Notice, delivery: DeliveryState) -> Result<Answer, Refusal> {
+fn follow_delivery(w: &Writes, key: &RowKey, place: Place, notice: Notice, delivery: DeliveryState) -> Result<Answer, Refusal> {
     let state = notice_state_of(delivery);
     let due = after_retry_wait(w.cx);
     let answer = match state {
@@ -202,7 +225,7 @@ fn follow_delivery(w: &Writes, key: &RowKey, place: core_pack_api::rows::scope::
 
 /// Writes the notice in `state` beside `answer`'s arming, answers its id and state, and names the receipt's word.
 /// The row is written again with its sources, as a row of a table with a reader rule must be.
-fn settle_as(w: &Writes, key: &RowKey, place: core_pack_api::rows::scope::Place, mut notice: Notice, state: NoticeState, answer: Answer) -> Result<Answer, Refusal> {
+fn settle_as(w: &Writes, key: &RowKey, place: Place, mut notice: Notice, state: NoticeState, answer: Answer) -> Result<Answer, Refusal> {
     notice.state = state;
     notice.changed_at = w.cx.at;
     let sources = [notice.help.clone(), notice.relation.clone()];
@@ -232,19 +255,7 @@ fn after_retry_wait(cx: &ActContext) -> Moment {
     Moment(cx.at.0.saturating_add(seconds.saturating_mul(1_000)))
 }
 
-/// Every notice the view gives, by key.
-fn notices(view: &dyn View) -> Result<Vec<(RowKey, Notice)>, Refusal> {
-    view.scan(&kinds::NOTICE, &[]).into_iter().map(|(key, row)| Ok((RowKey::new(kinds::NOTICE, key), row.read_in_form::<Notice>().map_err(|_| unreadable("a stored notice"))?))).collect()
-}
-
-/// The live relations the view gives, with their place.
-fn live_relations(view: &dyn View) -> Result<Vec<(RowKey, Relation, core_pack_api::rows::scope::Place)>, Refusal> {
-    let mut live = Vec::new();
-    for (key, row) in view.scan(&kinds::RELATION, &[]) {
-        let relation = row.read_in_form::<Relation>().map_err(|_| unreadable("a stored relation"))?;
-        if relation.state == RelationState::Live {
-            live.push((RowKey::new(kinds::RELATION, key), relation, row.place));
-        }
-    }
-    Ok(live)
+/// The notices the view gives under `prefix` of their key (a relation's key and `/`: that relation's), by key.
+fn notices(view: &dyn View, prefix: &[u8]) -> Result<Vec<(RowKey, Notice)>, Refusal> {
+    view.scan(&kinds::NOTICE, prefix).into_iter().map(|(key, row)| Ok((RowKey::new(kinds::NOTICE, key), row.read_in_form::<Notice>().map_err(|_| unreadable("a stored notice"))?))).collect()
 }

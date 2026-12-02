@@ -5,6 +5,8 @@ mod notice;
 mod relation;
 
 pub use notice::{notice_key, notice_state_of};
+#[cfg(test)]
+pub(crate) use notice::asked_for;
 pub use relation::relation_key;
 
 use crate::{verbs, words};

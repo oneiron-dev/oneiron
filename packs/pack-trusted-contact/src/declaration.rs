@@ -78,7 +78,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let name = write(verbs::NAME, form::NAME_ARGS, form::RELATION_ANSWER, Undo::ByVerb { verb: verbs::END });
     let accept = write(verbs::ACCEPT, form::ACCEPT_ARGS, form::RELATION_ANSWER, Undo::ByVerb { verb: verbs::END });
     let end = write(verbs::END, form::RELATION_REF, form::RELATION_ANSWER, Undo::ByVerb { verb: verbs::NAME });
-    // A ref and no text; closed until a nested call can be bound to its source row (TRUST-N4): it writes nothing.
+    // A ref and no text; closed until a nested call can be bound to its source row (TRUST-N4). It writes nothing
+    // today; a write is declared with an effect it can reach (`pack.write_without_effect` otherwise).
     let propose = write(verbs::PROPOSE, form::PROPOSE_ARGS, form::PROPOSED, Undo::Unstated);
     // The send of one notice: the pack's own act at the notice's place, shown to the relation's contact. A send asks
     // every time unless a row of the Owner's says otherwise; "just tell" is the person's Grant (need G146).

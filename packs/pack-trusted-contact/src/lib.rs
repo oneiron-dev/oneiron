@@ -80,7 +80,8 @@ pub mod others {
 /// The words a receipt of this pack ends in.
 pub mod receipts {
     use core_pack_api::base::register::Name;
-    /// A notice is staged and its send waits for the person's yes (the Gate's ask).
+    /// A notice is staged and its send waits for the person's yes (the Gate's ask). PENDING: no path ends in it
+    /// until the Gate puts the ask to the person (need G116); today a heard route to help ends `trust.send_closed`.
     pub const ASKED: Name = Name::new("trust.asked");
     /// The channel's outcome proved the notice delivered.
     pub const NOTIFIED: Name = Name::new("trust.notified");
