@@ -4,10 +4,13 @@
 //! admitted by `extract.speakers`; the quote is found exactly once in its passage (CHOICE[EXTR-8]). No model is
 //! called in this build: a row with no saved tags is answered `NoTags` (NOTES.md, sentence 8).
 
-use super::{ExtractBody, done};
-use crate::forms::{ByteSpan, Candidate, CandidatesAsked, CandidatesFound, LeftOut, LeftOutWhy, MadeFrom, SourceAt, Speaker, Subject, Unread, UnreadWhy};
-use crate::quote_binding::{QuoteBinding, bind_quote};
 use super::reads::per_mille;
+use super::{ExtractBody, done};
+use crate::forms::{
+    ByteSpan, Candidate, CandidatesAsked, CandidatesFound, LeftOut, LeftOutWhy, MadeFrom, SourceAt,
+    Speaker, Subject, Unread, UnreadWhy,
+};
+use crate::quote_binding::{QuoteBinding, bind_quote};
 use crate::tag_forms::{Mention, ReadArgs, ReadOutput};
 use crate::talk::{TextSeen, texts_of};
 use crate::{theirs, words};
@@ -20,49 +23,99 @@ use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 pub const SOURCES_AT_MOST: usize = 4096;
 
 impl ExtractBody {
-    pub(super) fn candidates(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: CandidatesAsked) -> Result<Answer, Refusal> {
+    pub(super) fn candidates(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        asked: CandidatesAsked,
+    ) -> Result<Answer, Refusal> {
         if asked.sources.len() > SOURCES_AT_MOST {
-            return Err(Refusal::new(words::OVER_CEILING, format!("at most {SOURCES_AT_MOST} rows in one call")));
+            return Err(Refusal::new(
+                words::OVER_CEILING,
+                format!("at most {SOURCES_AT_MOST} rows in one call"),
+            ));
         }
         let admitted = self.admitted(cx);
-        let mut found = CandidatesFound { candidates: Vec::new(), unread: Vec::new(), left_out: Vec::new() };
+        let mut found = CandidatesFound {
+            candidates: Vec::new(),
+            unread: Vec::new(),
+            left_out: Vec::new(),
+        };
         for source in asked.sources {
-            let Some(row) = view.get(&source.key).filter(|row| row.place.is_inside(&cx.place)) else {
-                found.unread.push(Unread { source, why: UnreadWhy::NotShown });
+            let Some(row) = view
+                .get(&source.key)
+                .filter(|row| row.place.is_inside(&cx.place))
+            else {
+                found.unread.push(Unread {
+                    source,
+                    why: UnreadWhy::NotShown,
+                });
                 continue;
             };
             if row.version() != source.version {
-                found.unread.push(Unread { source, why: UnreadWhy::SourceMoved });
+                found.unread.push(Unread {
+                    source,
+                    why: UnreadWhy::SourceMoved,
+                });
                 continue;
             }
             let Some(texts) = texts_of(view, core.memory(), &source.key, &row) else {
-                found.unread.push(Unread { source, why: UnreadWhy::NotEligible });
+                found.unread.push(Unread {
+                    source,
+                    why: UnreadWhy::NotEligible,
+                });
                 continue;
             };
-            let texts: Vec<TextSeen> = texts.into_iter().filter(|t| admitted.contains(&t.speaker)).collect();
+            let texts: Vec<TextSeen> = texts
+                .into_iter()
+                .filter(|t| admitted.contains(&t.speaker))
+                .collect();
             if texts.is_empty() {
-                found.unread.push(Unread { source, why: UnreadWhy::SpeakerNotAdmitted });
+                found.unread.push(Unread {
+                    source,
+                    why: UnreadWhy::SpeakerNotAdmitted,
+                });
                 continue;
             }
-            let tags = (row.kind == theirs::TALK_TURN).then(|| saved_tags(core, &source, row.place)).flatten();
+            let tags = (row.kind == theirs::TALK_TURN)
+                .then(|| saved_tags(core, &source, row.place))
+                .flatten();
             let Some(tags) = tags else {
-                found.unread.push(Unread { source, why: UnreadWhy::NoTags });
+                found.unread.push(Unread {
+                    source,
+                    why: UnreadWhy::NoTags,
+                });
                 continue;
             };
             map_tags(&source, row.place, &texts, &tags, &mut found);
         }
         let answer = done(&found);
-        Ok(if found.candidates.is_empty() { answer } else { answer.ending_in(words::READ) })
+        Ok(if found.candidates.is_empty() {
+            answer
+        } else {
+            answer.ending_in(words::READ)
+        })
     }
 }
 
 /// The turn's current saved observation, through `tag.read` at the turn's own place; `None` when it has none the
 /// caller is shown (a refusal of the read is read as none: it holds nothing of the turn's for this caller).
 fn saved_tags(core: &dyn CoreCalls, source: &SourceAt, place: Place) -> Option<ReadOutput> {
-    let args = postcard::to_allocvec(&ReadArgs { turns: vec![source.key.clone()] }).ok()?;
-    let input = ActInput { place: Some(place), args, ..ActInput::default() }.encode();
+    let args = postcard::to_allocvec(&ReadArgs {
+        turns: vec![source.key.clone()],
+    })
+    .ok()?;
+    let input = ActInput {
+        place: Some(place),
+        args,
+        ..ActInput::default()
+    }
+    .encode();
     match core.call_verb(&theirs::TAG_READ, &input) {
-        InnerCall::Done(bytes) => postcard::from_bytes::<ReadOutput>(&bytes).ok().filter(|out| out.turns.iter().any(|t| t.turn == source.key)),
+        InnerCall::Done(bytes) => postcard::from_bytes::<ReadOutput>(&bytes)
+            .ok()
+            .filter(|out| out.turns.iter().any(|t| t.turn == source.key)),
         _ => None,
     }
 }
@@ -71,8 +124,17 @@ fn saved_tags(core: &dyn CoreCalls, source: &SourceAt, place: Place) -> Option<R
 /// head mention's words of the kind the label map gives (a label the map does not hold names nothing: no guess
 /// from its spelling), its value the tail's words. The passage is the message's text; the quote runs from the
 /// first mention's start to the last one's end, and must be found exactly once in the passage.
-fn map_tags(source: &SourceAt, place: Place, texts: &[TextSeen], tags: &ReadOutput, found: &mut CandidatesFound) {
-    let left = |why| LeftOut { source: source.clone(), why };
+fn map_tags(
+    source: &SourceAt,
+    place: Place,
+    texts: &[TextSeen],
+    tags: &ReadOutput,
+    found: &mut CandidatesFound,
+) {
+    let left = |why| LeftOut {
+        source: source.clone(),
+        why,
+    };
     for turn in tags.turns.iter().filter(|t| t.turn == source.key) {
         let observation = &turn.observation;
         for relation in observation.relations.iter().flatten() {
@@ -90,19 +152,36 @@ fn map_tags(source: &SourceAt, place: Place, texts: &[TextSeen], tags: &ReadOutp
                 continue;
             };
             let message = |m: &Mention| observation.messages.get(m.message as usize);
-            let shown = message(head).filter(|key| Some(*key) == message(tail)).and_then(|key| texts.iter().find(|t| &t.text_row == key));
+            let shown = message(head)
+                .filter(|key| Some(*key) == message(tail))
+                .and_then(|key| texts.iter().find(|t| &t.text_row == key));
             let Some(text) = shown else {
                 found.left_out.push(left(LeftOutWhy::Unplaced));
                 continue;
             };
             let words = |m: &Mention| text.text.get(m.start as usize..m.end as usize);
-            let (from, to) = (head.start.min(tail.start) as usize, head.end.max(tail.end) as usize);
-            let (Some(name), Some(value), Some(quote)) = (words(head), words(tail), text.text.get(from..to)) else {
+            let (from, to) = (
+                head.start.min(tail.start) as usize,
+                head.end.max(tail.end) as usize,
+            );
+            let (Some(name), Some(value), Some(quote)) =
+                (words(head), words(tail), text.text.get(from..to))
+            else {
                 found.left_out.push(left(LeftOutWhy::Unplaced));
                 continue;
             };
             let (span, folded) = match bind_quote(Some(&text.text), quote) {
-                QuoteBinding::Bound { start, end, whitespace_folded } => (ByteSpan { start: start as u32, end: end as u32 }, whitespace_folded),
+                QuoteBinding::Bound {
+                    start,
+                    end,
+                    whitespace_folded,
+                } => (
+                    ByteSpan {
+                        start: start as u32,
+                        end: end as u32,
+                    },
+                    whitespace_folded,
+                ),
                 QuoteBinding::QuoteAmbiguous => {
                     found.left_out.push(left(LeftOutWhy::QuoteTwice));
                     continue;
@@ -116,10 +195,16 @@ fn map_tags(source: &SourceAt, place: Place, texts: &[TextSeen], tags: &ReadOutp
                 source: source.clone(),
                 place,
                 text_row: text.text_row.clone(),
-                passage: ByteSpan { start: 0, end: text.text.len() as u32 },
+                passage: ByteSpan {
+                    start: 0,
+                    end: text.text.len() as u32,
+                },
                 quote: span,
                 whitespace_folded: folded,
-                subject: Subject::Named { kind: kind.clone(), name: name.to_string() },
+                subject: Subject::Named {
+                    kind: kind.clone(),
+                    name: name.to_string(),
+                },
                 predicate: predicate.clone(),
                 value: value.to_string(),
                 confidence: per_mille(relation.confidence),

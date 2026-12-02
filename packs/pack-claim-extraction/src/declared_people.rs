@@ -72,7 +72,9 @@ pub fn bind_people<Id: Ord + Clone>(
         let Some(number) = new_person(&person.id) else {
             continue;
         };
-        declared.entry(number).or_insert_with(|| bind_one(person, labels, shown));
+        declared
+            .entry(number)
+            .or_insert_with(|| bind_one(person, labels, shown));
     }
     PersonBindings { declared }
 }
@@ -99,7 +101,9 @@ fn bind_one<Id: Ord + Clone>(
     named.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     named.dedup_by(|a, b| a.0 == b.0);
     let (_, anchor_text) = named.first()?;
-    let anchor_range = anchor_text.find(name).map(|start| (start, start + name.len()));
+    let anchor_range = anchor_text
+        .find(name)
+        .map(|start| (start, start + name.len()));
     Some(BoundPerson {
         name: name.to_owned(),
         normalized,
@@ -137,7 +141,9 @@ pub fn person_is_evidenced<Id: Ord>(
         if !turn.served_live_turn || !speakers.contains(&turn.role) {
             return false;
         }
-        mentioned |= turn.text.is_some_and(|text| has_name_span(text, &person.normalized));
+        mentioned |= turn
+            .text
+            .is_some_and(|text| has_name_span(text, &person.normalized));
     }
     mentioned
 }
@@ -147,7 +153,11 @@ pub fn person_is_evidenced<Id: Ord>(
 #[must_use]
 pub fn normalize_name_span(text: &str) -> String {
     let normalized = icu_normalizer::ComposingNormalizer::new_nfkc().normalize(text);
-    icu_casemap::CaseMapper::new().fold_string(&normalized).split_whitespace().collect::<Vec<_>>().join(" ")
+    icu_casemap::CaseMapper::new()
+        .fold_string(&normalized)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Whether `text`, normalized, holds `normalized_name` between two name boundaries.
@@ -158,8 +168,14 @@ pub fn has_name_span(text: &str, normalized_name: &str) -> bool {
     }
     let text = normalize_name_span(text);
     text.match_indices(normalized_name).any(|(start, span)| {
-        text[..start].chars().next_back().is_none_or(name_span_boundary)
-            && text[start + span.len()..].chars().next().is_none_or(name_span_boundary)
+        text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(name_span_boundary)
+            && text[start + span.len()..]
+                .chars()
+                .next()
+                .is_none_or(name_span_boundary)
     })
 }
 
@@ -169,8 +185,22 @@ fn name_span_boundary(c: char) -> bool {
     c.is_whitespace()
         || matches!(
             c,
-            '.' | ',' | '!' | '?' | ';' | ':' | '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\u{201c}' | '\u{201d}'
-                | '\u{ab}' | '\u{bb}'
+            '.' | ','
+                | '!'
+                | '?'
+                | ';'
+                | ':'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '"'
+                | '\u{201c}'
+                | '\u{201d}'
+                | '\u{ab}'
+                | '\u{bb}'
         )
 }
 
@@ -203,7 +233,11 @@ mod tests {
     #[test]
     fn a_declared_person_binds_to_the_sources_its_call_showed_anchored_on_the_smallest() {
         let (labels, shown) = call();
-        let people = bind_people(&[person("new:P1", " Ann Example ", &["T1", "T2", "T2"])], &labels, &shown);
+        let people = bind_people(
+            &[person("new:P1", " Ann Example ", &["T1", "T2", "T2"])],
+            &labels,
+            &shown,
+        );
         let bound = people.subject(1).expect("bound");
         assert_eq!(bound.sources, vec!["turn-a", "turn-b"]);
         assert_eq!(bound.name, "Ann Example");
@@ -241,25 +275,66 @@ mod tests {
         let (labels, shown) = call();
         let people = bind_people(&[person("new:P1", "Ann", &["T1", "T2"])], &labels, &shown);
         let bound = people.subject(1).expect("bound");
-        let speakers = [SpeakerRole::User, SpeakerRole::Assistant, SpeakerRole::Counterparty];
+        let speakers = [
+            SpeakerRole::User,
+            SpeakerRole::Assistant,
+            SpeakerRole::Counterparty,
+        ];
         let served = |role: SpeakerRole, live: bool| -> BTreeMap<&str, ServedTurn<'_>> {
             shown
                 .iter()
-                .map(|(id, text)| (*id, ServedTurn { served_live_turn: live, role, text: Some(text.as_str()) }))
+                .map(|(id, text)| {
+                    (
+                        *id,
+                        ServedTurn {
+                            served_live_turn: live,
+                            role,
+                            text: Some(text.as_str()),
+                        },
+                    )
+                })
                 .collect()
         };
-        assert!(person_is_evidenced(bound, &served(SpeakerRole::User, true), &speakers));
-        assert!(!person_is_evidenced(bound, &served(SpeakerRole::Tool, true), &speakers));
-        assert!(!person_is_evidenced(bound, &served(SpeakerRole::User, false), &speakers));
+        assert!(person_is_evidenced(
+            bound,
+            &served(SpeakerRole::User, true),
+            &speakers
+        ));
+        assert!(!person_is_evidenced(
+            bound,
+            &served(SpeakerRole::Tool, true),
+            &speakers
+        ));
+        assert!(!person_is_evidenced(
+            bound,
+            &served(SpeakerRole::User, false),
+            &speakers
+        ));
         assert!(!person_is_evidenced(bound, &BTreeMap::new(), &speakers));
-        assert!(!person_is_evidenced(bound, &served(SpeakerRole::Counterparty, true), &[SpeakerRole::User]));
+        assert!(!person_is_evidenced(
+            bound,
+            &served(SpeakerRole::Counterparty, true),
+            &[SpeakerRole::User]
+        ));
         let mut one_missing = served(SpeakerRole::User, true);
         one_missing.remove("turn-b");
-        assert!(!person_is_evidenced(bound, &one_missing, &speakers), "every source, not one");
+        assert!(
+            !person_is_evidenced(bound, &one_missing, &speakers),
+            "every source, not one"
+        );
         let silent: BTreeMap<&str, ServedTurn<'_>> = bound
             .sources
             .iter()
-            .map(|id| (*id, ServedTurn { served_live_turn: true, role: SpeakerRole::User, text: Some("nobody") }))
+            .map(|id| {
+                (
+                    *id,
+                    ServedTurn {
+                        served_live_turn: true,
+                        role: SpeakerRole::User,
+                        text: Some("nobody"),
+                    },
+                )
+            })
             .collect();
         assert!(!person_is_evidenced(bound, &silent, &speakers));
     }
@@ -267,7 +342,10 @@ mod tests {
     /// Ann is not Ann-Marie nor Ann's; width and case fold, accents and punctuation stay.
     #[test]
     fn a_name_span_needs_a_boundary_on_both_sides_and_keeps_accents() {
-        assert_eq!(normalize_name_span("  \u{ff21}nn \t EXAMPLE "), "ann example");
+        assert_eq!(
+            normalize_name_span("  \u{ff21}nn \t EXAMPLE "),
+            "ann example"
+        );
         assert!(has_name_span("Met ANN today.", "ann"));
         assert!(has_name_span("\u{201c}Ann\u{201d}", "ann"));
         assert!(!has_name_span("Met Ann-Marie today.", "ann"));

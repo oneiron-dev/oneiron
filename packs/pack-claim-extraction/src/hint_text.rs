@@ -54,7 +54,9 @@ mod tests {
 
     #[test]
     fn hints_are_trimmed_kept_once_in_order_and_none_is_dropped_past_eight() {
-        let many: Vec<String> = (0..12).map(|i| format!("where does the lease start {i}")).collect();
+        let many: Vec<String> = (0..12)
+            .map(|i| format!("where does the lease start {i}"))
+            .collect();
         let mut given: Vec<&str> = vec!["  when is rent due ", "", "when is rent due", "   "];
         given.extend(many.iter().map(String::as_str));
         let kept = normalize_hints(&given).expect("kept");
@@ -66,9 +68,16 @@ mod tests {
     #[test]
     fn a_hint_too_long_or_too_many_refuses_the_set_by_name() {
         let long = "x".repeat(HINT_MAX_BYTES + 1);
-        assert_eq!(normalize_hints(&["fine", &long]), Err(HintRefusal::HintTooLong));
+        assert_eq!(
+            normalize_hints(&["fine", &long]),
+            Err(HintRefusal::HintTooLong)
+        );
         let edge = "y".repeat(HINT_MAX_BYTES);
-        assert_eq!(normalize_hints(&[&format!("  {edge}  ")]).map(|h| h.len()), Ok(1), "measured after the trim");
+        assert_eq!(
+            normalize_hints(&[&format!("  {edge}  ")]).map(|h| h.len()),
+            Ok(1),
+            "measured after the trim"
+        );
         let over: Vec<String> = (0..=HINTS_PER_CLAIM_MAX).map(|i| i.to_string()).collect();
         let over: Vec<&str> = over.iter().map(String::as_str).collect();
         assert_eq!(normalize_hints(&over), Err(HintRefusal::TooManyHints));

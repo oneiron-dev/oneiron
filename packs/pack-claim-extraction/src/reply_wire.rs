@@ -86,7 +86,12 @@ pub fn reply_json(text: &str, finish: ReplyFinish) -> Result<Value, &'static str
     let text = text.trim();
     match serde_json::from_str::<Value>(text) {
         Ok(reply) => Ok(reply),
-        Err(error) if error.is_eof() && finish == ReplyFinish::Stop && text.starts_with('{') && text.ends_with(']') => {
+        Err(error)
+            if error.is_eof()
+                && finish == ReplyFinish::Stop
+                && text.starts_with('{')
+                && text.ends_with(']') =>
+        {
             serde_json::from_str(&format!("{text}}}")).map_err(|_| NOT_JSON)
         }
         Err(_) => Err(NOT_JSON),
@@ -103,7 +108,10 @@ pub fn reply_json(text: &str, finish: ReplyFinish) -> Result<Value, &'static str
 pub fn contract_reply(reply: Value) -> Result<ExtractionReply, &'static str> {
     // A derived struct also reads a JSON array positionally; the contract names objects only.
     let objects = reply.is_object()
-        && reply.get("persons").and_then(Value::as_array).is_none_or(|people| people.iter().all(Value::is_object));
+        && reply
+            .get("persons")
+            .and_then(Value::as_array)
+            .is_none_or(|people| people.iter().all(Value::is_object));
     if !objects {
         return Err(BREAKS_CONTRACT);
     }
@@ -112,7 +120,10 @@ pub fn contract_reply(reply: Value) -> Result<ExtractionReply, &'static str> {
         new_person(&person.id).is_some()
             && !person.name.is_empty()
             && !person.evidence_turn_refs.is_empty()
-            && person.evidence_turn_refs.iter().all(|source| CallLabel::parse(source).is_some())
+            && person
+                .evidence_turn_refs
+                .iter()
+                .all(|source| CallLabel::parse(source).is_some())
     });
     if !well_formed {
         return Err(BREAKS_CONTRACT);
@@ -122,7 +133,11 @@ pub fn contract_reply(reply: Value) -> Result<ExtractionReply, &'static str> {
         persons: reply
             .persons
             .into_iter()
-            .map(|p| DeclaredPerson { id: p.id, name: p.name, evidence_labels: p.evidence_turn_refs })
+            .map(|p| DeclaredPerson {
+                id: p.id,
+                name: p.name,
+                evidence_labels: p.evidence_turn_refs,
+            })
             .collect(),
     })
 }
@@ -138,12 +153,18 @@ pub fn contract_reply(reply: Value) -> Result<ExtractionReply, &'static str> {
 /// The reason, naming the first candidate and field at fault.
 pub fn check_extraction_reply(text: &str, finish: ReplyFinish) -> Result<ExtractionReply, String> {
     if !finish_is_whole(finish) {
-        return Err(format!("extraction reply did not finish whole ({finish:?})"));
+        return Err(format!(
+            "extraction reply did not finish whole ({finish:?})"
+        ));
     }
-    let reply = reply_json(text, finish).and_then(contract_reply).map_err(str::to_owned)?;
+    let reply = reply_json(text, finish)
+        .and_then(contract_reply)
+        .map_err(str::to_owned)?;
     for (index, candidate) in reply.candidates.iter().enumerate() {
         if let Some(field) = contract_fault(candidate) {
-            return Err(format!("extraction candidate {index} breaks its contract at {field}"));
+            return Err(format!(
+                "extraction candidate {index} breaks its contract at {field}"
+            ));
         }
     }
     Ok(reply)
@@ -154,12 +175,35 @@ fn contract_fault(candidate: &Map<String, Value>) -> Option<&'static str> {
     let confidence = candidate.get("confidence").and_then(Value::as_f64);
     let refs = candidate.get("evidence_refs").and_then(Value::as_array);
     [
-        ("subject", candidate.get("subject").and_then(Value::as_str).is_some_and(|s| SubjectLabel::parse(s).is_some())),
-        ("predicate", candidate.get("predicate").is_some_and(Value::is_string)),
-        ("value", candidate.get("value").is_some_and(|value| !value.is_null())),
-        ("confidence", confidence.is_some_and(|confidence| (0.0..=1.0).contains(&confidence))),
-        ("evidence_refs", refs.is_some_and(|refs| !refs.is_empty() && refs.iter().all(|cited| wire_ref(cited).is_ok()))),
-        ("prospective_queries", prospective_queries(candidate).is_ok()),
+        (
+            "subject",
+            candidate
+                .get("subject")
+                .and_then(Value::as_str)
+                .is_some_and(|s| SubjectLabel::parse(s).is_some()),
+        ),
+        (
+            "predicate",
+            candidate.get("predicate").is_some_and(Value::is_string),
+        ),
+        (
+            "value",
+            candidate.get("value").is_some_and(|value| !value.is_null()),
+        ),
+        (
+            "confidence",
+            confidence.is_some_and(|confidence| (0.0..=1.0).contains(&confidence)),
+        ),
+        (
+            "evidence_refs",
+            refs.is_some_and(|refs| {
+                !refs.is_empty() && refs.iter().all(|cited| wire_ref(cited).is_ok())
+            }),
+        ),
+        (
+            "prospective_queries",
+            prospective_queries(candidate).is_ok(),
+        ),
     ]
     .into_iter()
     .find_map(|(field, met)| (!met).then_some(field))
@@ -174,9 +218,13 @@ pub fn prospective_queries(candidate: &Map<String, Value>) -> Result<Vec<String>
     let Some(queries) = candidate.get("prospective_queries") else {
         return Ok(Vec::new());
     };
-    let queries = queries.as_array().ok_or("prospective_queries must be strings")?;
-    let hints =
-        queries.iter().map(|q| q.as_str().ok_or("prospective_queries must be strings")).collect::<Result<Vec<_>, _>>()?;
+    let queries = queries
+        .as_array()
+        .ok_or("prospective_queries must be strings")?;
+    let hints = queries
+        .iter()
+        .map(|q| q.as_str().ok_or("prospective_queries must be strings"))
+        .collect::<Result<Vec<_>, _>>()?;
     normalize_hints(&hints).map_err(|_| "prospective_queries break the hint rule")
 }
 
@@ -189,8 +237,15 @@ enum WireRef<'v> {
 
 fn wire_ref(value: &Value) -> Result<WireRef<'_>, &'static str> {
     let object = value.as_object().ok_or("evidence ref must be an object")?;
-    let quote = object.get("quote").map(|quote| quote.as_str().ok_or("evidence quote must be a string")).transpose()?;
-    match (label_field(object, "source")?, quote, label_field(object, "claim")?) {
+    let quote = object
+        .get("quote")
+        .map(|quote| quote.as_str().ok_or("evidence quote must be a string"))
+        .transpose()?;
+    match (
+        label_field(object, "source")?,
+        quote,
+        label_field(object, "claim")?,
+    ) {
         (Some(_), Some(""), None) => Err(QuoteBinding::EmptyQuote.name()),
         (Some(source), Some(quote), None) => Ok(WireRef::Quote { source, quote }),
         (None, None, Some(claim)) => Ok(WireRef::Claim(claim)),
@@ -198,10 +253,18 @@ fn wire_ref(value: &Value) -> Result<WireRef<'_>, &'static str> {
     }
 }
 
-fn label_field<'v>(object: &'v Map<String, Value>, key: &str) -> Result<Option<&'v str>, &'static str> {
+fn label_field<'v>(
+    object: &'v Map<String, Value>,
+    key: &str,
+) -> Result<Option<&'v str>, &'static str> {
     object
         .get(key)
-        .map(|value| value.as_str().filter(|text| CallLabel::parse(text).is_some()).ok_or("invalid evidence label"))
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|text| CallLabel::parse(text).is_some())
+                .ok_or("invalid evidence label")
+        })
         .transpose()
 }
 
@@ -211,7 +274,12 @@ pub enum Evidence<Id> {
     /// A listed claim.
     Claim(Id),
     /// The one byte range of a source's shown text the quote names; `whitespace_folded` marks the weaker path.
-    Range { source: Id, start: usize, end: usize, whitespace_folded: bool },
+    Range {
+        source: Id,
+        start: usize,
+        end: usize,
+        whitespace_folded: bool,
+    },
 }
 
 /// One evidence ref as the code binds it: the source its label names, when its call showed one, and where it
@@ -236,16 +304,37 @@ pub fn decode_ref<Id: Ord + Clone>(
     match wire_ref(value)? {
         WireRef::Claim(label) => {
             let claim = labels.resolve_as(LabelKind::Claim, label).cloned();
-            let evidence = claim.clone().map(Evidence::Claim).ok_or(QuoteBinding::UnknownSourceLabel);
-            Ok(BoundRef { source: claim, evidence })
+            let evidence = claim
+                .clone()
+                .map(Evidence::Claim)
+                .ok_or(QuoteBinding::UnknownSourceLabel);
+            Ok(BoundRef {
+                source: claim,
+                evidence,
+            })
         }
         WireRef::Quote { source, quote } => {
-            let named = labels.named_source(source).and_then(|id| Some((id.clone(), shown.get(id)?)));
+            let named = labels
+                .named_source(source)
+                .and_then(|id| Some((id.clone(), shown.get(id)?)));
             let source = named.as_ref().map(|(id, _)| id.clone());
-            let evidence = match (bind_quote(named.as_ref().map(|(_, text)| text.as_str()), quote), &source) {
-                (QuoteBinding::Bound { start, end, whitespace_folded }, Some(id)) => {
-                    Ok(Evidence::Range { source: id.clone(), start, end, whitespace_folded })
-                }
+            let evidence = match (
+                bind_quote(named.as_ref().map(|(_, text)| text.as_str()), quote),
+                &source,
+            ) {
+                (
+                    QuoteBinding::Bound {
+                        start,
+                        end,
+                        whitespace_folded,
+                    },
+                    Some(id),
+                ) => Ok(Evidence::Range {
+                    source: id.clone(),
+                    start,
+                    end,
+                    whitespace_folded,
+                }),
                 (QuoteBinding::Bound { .. }, None) => Err(QuoteBinding::UnknownSourceLabel),
                 (fault, _) => Err(fault),
             };
@@ -278,9 +367,10 @@ pub fn resolve_subject<'a, Id: Ord + Clone>(
         .and_then(SubjectLabel::parse)
         .ok_or("extracted candidate names no subject")?;
     match subject {
-        SubjectLabel::Listed(label) if label.kind() == LabelKind::Entity => {
-            labels.resolve(label).map(CandidateSubject::Listed).ok_or("extracted candidate names an unlisted subject")
-        }
+        SubjectLabel::Listed(label) if label.kind() == LabelKind::Entity => labels
+            .resolve(label)
+            .map(CandidateSubject::Listed)
+            .ok_or("extracted candidate names an unlisted subject"),
         SubjectLabel::Listed(_) => Err("extracted candidate names an unlisted subject"),
         SubjectLabel::NewPerson(number) => people
             .subject(number)
@@ -301,23 +391,38 @@ mod tests {
         assert!(check_extraction_reply(r#"{"candidates":[]}"#, ReplyFinish::Length).is_err());
         assert!(check_extraction_reply(r#"{"candidates":[]}"#, ReplyFinish::Other).is_ok());
         assert!(reply_json(r#"{"candidates":[]"#, ReplyFinish::Stop).is_ok());
-        assert_eq!(reply_json(r#"{"candidates":[]"#, ReplyFinish::Other), Err(NOT_JSON));
-        assert_eq!(reply_json(r#"{"a":{"candidates":[]"#, ReplyFinish::Stop), Err(NOT_JSON));
+        assert_eq!(
+            reply_json(r#"{"candidates":[]"#, ReplyFinish::Other),
+            Err(NOT_JSON)
+        );
+        assert_eq!(
+            reply_json(r#"{"a":{"candidates":[]"#, ReplyFinish::Stop),
+            Err(NOT_JSON)
+        );
         assert_eq!(reply_json("not json", ReplyFinish::Stop), Err(NOT_JSON));
     }
 
     #[test]
     fn the_contract_names_objects_and_well_formed_declarations_only() {
         assert_eq!(contract_reply(json!([])), Err(BREAKS_CONTRACT));
-        assert_eq!(contract_reply(json!({"candidates": [1]})), Err(BREAKS_CONTRACT));
-        assert_eq!(contract_reply(json!({"persons": [["new:P1", "Ann", ["T1"]]]})), Err(BREAKS_CONTRACT));
+        assert_eq!(
+            contract_reply(json!({"candidates": [1]})),
+            Err(BREAKS_CONTRACT)
+        );
+        assert_eq!(
+            contract_reply(json!({"persons": [["new:P1", "Ann", ["T1"]]]})),
+            Err(BREAKS_CONTRACT)
+        );
         for person in [
             json!({"id": "P1", "name": "Ann", "evidence_turn_refs": ["T1"]}),
             json!({"id": "new:P1", "name": "", "evidence_turn_refs": ["T1"]}),
             json!({"id": "new:P1", "name": "Ann", "evidence_turn_refs": []}),
             json!({"id": "new:P1", "name": "Ann", "evidence_turn_refs": ["0123abcd"]}),
         ] {
-            assert_eq!(contract_reply(json!({"persons": [person]})), Err(BREAKS_CONTRACT));
+            assert_eq!(
+                contract_reply(json!({"persons": [person]})),
+                Err(BREAKS_CONTRACT)
+            );
         }
         let reply = contract_reply(json!({"persons": [{"id": "new:P1", "name": "Ann", "evidence_turn_refs": ["T1"]}], "other": 1}))
             .expect("in contract");
@@ -338,13 +443,21 @@ mod tests {
             }
             check_extraction_reply(&text(&Value::Object(candidate)), ReplyFinish::Stop).unwrap_err()
         };
-        assert!(fault(json!({"subject": "0123abcd0123abcd0123abcd0123abcd"})).ends_with("at subject"));
+        assert!(
+            fault(json!({"subject": "0123abcd0123abcd0123abcd0123abcd"})).ends_with("at subject")
+        );
         assert!(fault(json!({"value": null})).ends_with("at value"));
         assert!(fault(json!({"confidence": 1.01})).ends_with("at confidence"));
         assert!(fault(json!({"confidence": -0.1, "value": null})).ends_with("at value"));
         assert!(fault(json!({"evidence_refs": []})).ends_with("at evidence_refs"));
-        assert!(fault(json!({"evidence_refs": [{"source": "T1", "quote": ""}]})).ends_with("at evidence_refs"));
-        assert!(fault(json!({"evidence_refs": [{"source": "T1", "quote": "x", "claim": "C1"}]})).ends_with("at evidence_refs"));
+        assert!(
+            fault(json!({"evidence_refs": [{"source": "T1", "quote": ""}]}))
+                .ends_with("at evidence_refs")
+        );
+        assert!(
+            fault(json!({"evidence_refs": [{"source": "T1", "quote": "x", "claim": "C1"}]}))
+                .ends_with("at evidence_refs")
+        );
         assert!(fault(json!({"prospective_queries": [1]})).ends_with("at prospective_queries"));
     }
 
@@ -356,26 +469,69 @@ mod tests {
         labels.assign(LabelKind::Claim, "claim-1");
         labels.assign(LabelKind::Entity, "entity-1");
         let shown = BTreeMap::from([("turn-1", "Kai moved to  Lakeport.".to_owned())]);
-        let bound = decode_ref(&json!({"source": "T1", "quote": "to Lakeport"}), &labels, &shown).unwrap();
-        assert_eq!(bound.evidence, Ok(Evidence::Range { source: "turn-1", start: 10, end: 22, whitespace_folded: true }));
+        let bound = decode_ref(
+            &json!({"source": "T1", "quote": "to Lakeport"}),
+            &labels,
+            &shown,
+        )
+        .unwrap();
+        assert_eq!(
+            bound.evidence,
+            Ok(Evidence::Range {
+                source: "turn-1",
+                start: 10,
+                end: 22,
+                whitespace_folded: true
+            })
+        );
         let claim = decode_ref(&json!({"claim": "C1"}), &labels, &shown).unwrap();
         assert_eq!(claim.evidence, Ok(Evidence::Claim("claim-1")));
         let unshown = decode_ref(&json!({"source": "T2", "quote": "x"}), &labels, &shown).unwrap();
-        assert_eq!((unshown.source, unshown.evidence), (None, Err(QuoteBinding::UnknownSourceLabel)));
+        assert_eq!(
+            (unshown.source, unshown.evidence),
+            (None, Err(QuoteBinding::UnknownSourceLabel))
+        );
         let entity = decode_ref(&json!({"source": "P1", "quote": "Kai"}), &labels, &shown).unwrap();
-        assert_eq!(entity.evidence, Err(QuoteBinding::UnknownSourceLabel), "an entity is no source");
-        assert_eq!(decode_ref(&json!({"source": "turn-1", "quote": "x"}), &labels, &shown).unwrap_err(), "invalid evidence label");
+        assert_eq!(
+            entity.evidence,
+            Err(QuoteBinding::UnknownSourceLabel),
+            "an entity is no source"
+        );
+        assert_eq!(
+            decode_ref(&json!({"source": "turn-1", "quote": "x"}), &labels, &shown).unwrap_err(),
+            "invalid evidence label"
+        );
 
         let people = bind_people(
-            &[DeclaredPerson { id: "new:P1".into(), name: "Kai".into(), evidence_labels: vec!["T1".into()] }],
+            &[DeclaredPerson {
+                id: "new:P1".into(),
+                name: "Kai".into(),
+                evidence_labels: vec!["T1".into()],
+            }],
             &labels,
             &shown,
         );
         let item = |subject: &str| json!({"subject": subject}).as_object().unwrap().clone();
-        assert_eq!(resolve_subject(&item("P1"), &labels, &people), Ok(CandidateSubject::Listed(&"entity-1")));
-        assert!(matches!(resolve_subject(&item("new:P1"), &labels, &people), Ok(CandidateSubject::Declared(_))));
-        assert!(resolve_subject(&item("new:P2"), &labels, &people).unwrap_err().contains("PersonBindingUnavailable"));
-        assert_eq!(resolve_subject(&item("C1"), &labels, &people), Err("extracted candidate names an unlisted subject"));
-        assert_eq!(resolve_subject(&item("P9"), &labels, &people), Err("extracted candidate names an unlisted subject"));
+        assert_eq!(
+            resolve_subject(&item("P1"), &labels, &people),
+            Ok(CandidateSubject::Listed(&"entity-1"))
+        );
+        assert!(matches!(
+            resolve_subject(&item("new:P1"), &labels, &people),
+            Ok(CandidateSubject::Declared(_))
+        ));
+        assert!(
+            resolve_subject(&item("new:P2"), &labels, &people)
+                .unwrap_err()
+                .contains("PersonBindingUnavailable")
+        );
+        assert_eq!(
+            resolve_subject(&item("C1"), &labels, &people),
+            Err("extracted candidate names an unlisted subject")
+        );
+        assert_eq!(
+            resolve_subject(&item("P9"), &labels, &people),
+            Err("extracted candidate names an unlisted subject")
+        );
     }
 }

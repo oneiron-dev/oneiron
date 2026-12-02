@@ -29,7 +29,10 @@ pub fn key_of_hex(hex: &str) -> Option<RowKey> {
     if hex.len() % 2 != 0 {
         return None;
     }
-    let bytes: Option<Vec<u8>> = hex.chunks(2).map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?)).collect();
+    let bytes: Option<Vec<u8>> = hex
+        .chunks(2)
+        .map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?))
+        .collect();
     Some(RowKey::new(TABLE_ENTITY, bytes?))
 }
 
@@ -44,17 +47,30 @@ fn side(side: Option<&String>) -> Speaker {
 
 /// The text pieces of a row of source content as the act's view gives them; `None`: a kind the pack does not read.
 /// A message the act is not shown, and one with no text, is left out.
-pub fn texts_of(view: &dyn View, memory: &dyn MemoryCalls, key: &RowKey, row: &Row) -> Option<Vec<TextSeen>> {
+pub fn texts_of(
+    view: &dyn View,
+    memory: &dyn MemoryCalls,
+    key: &RowKey,
+    row: &Row,
+) -> Option<Vec<TextSeen>> {
     if row.kind == theirs::NOTES_NOTE {
         let body = row.read::<RecordBody>()?;
-        return Some(vec![TextSeen { text_row: key.clone(), speaker: Speaker::Person, text: body.text }]);
+        return Some(vec![TextSeen {
+            text_row: key.clone(),
+            speaker: Speaker::Person,
+            text: body.text,
+        }]);
     }
     if row.kind != theirs::TALK_TURN {
         return None;
     }
     let body = row.read::<EntityBody>()?;
     let speaker = side(body.fields.get("side"));
-    let named: Vec<RowKey> = body.fields.get("messages").map(|all| all.split(' ').filter_map(key_of_hex).collect()).unwrap_or_default();
+    let named: Vec<RowKey> = body
+        .fields
+        .get("messages")
+        .map(|all| all.split(' ').filter_map(key_of_hex).collect())
+        .unwrap_or_default();
     if named.len() > TURN_MESSAGES_AT_MOST {
         return Some(Vec::new());
     }
@@ -62,9 +78,14 @@ pub fn texts_of(view: &dyn View, memory: &dyn MemoryCalls, key: &RowKey, row: &R
         named
             .into_iter()
             .filter_map(|message| {
-                view.get(&message).filter(|m| m.kind == theirs::TALK_MESSAGE)?;
+                view.get(&message)
+                    .filter(|m| m.kind == theirs::TALK_MESSAGE)?;
                 let text = memory.read_document(view, EntityId(Id::from_stored(&message.key)?))?;
-                (!text.is_empty()).then_some(TextSeen { text_row: message, speaker, text })
+                (!text.is_empty()).then_some(TextSeen {
+                    text_row: message,
+                    speaker,
+                    text,
+                })
             })
             .collect(),
     )

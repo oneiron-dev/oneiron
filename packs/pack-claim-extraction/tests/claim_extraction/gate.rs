@@ -1,12 +1,15 @@
 //! The sentences of the gate, through the base host with the set-up of `proofs-host`.
 
 use super::stand_ins::{self, STATE, stated_claim};
+use core_gate::core_body::part_a::memory as memory_verbs;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::Value as SettingValue;
-use core_gate::core_body::part_a::memory as memory_verbs;
 use core_pack_api::rows::memory::{RecordId, TABLE_RECORD, record_key};
 use core_pack_api::rows::scope::Place;
-use pack_claim_extraction::forms::{HintsAsked, HintsChanged, OwedPage, OwedPageAsked, OwedState, PhraseAsked, PhraseRead, ScreenAsked, Screened, SourceAt, Speaker, SpansChanged, SpansNamed};
+use pack_claim_extraction::forms::{
+    HintsAsked, HintsChanged, OwedPage, OwedPageAsked, OwedState, PhraseAsked, PhraseRead,
+    ScreenAsked, Screened, SourceAt, SpansChanged, SpansNamed, Speaker,
+};
 use pack_claim_extraction::{declaration, keys, kinds, verbs};
 use pack_notes::forms::{PutArgs, PutOutput};
 use proofs_host::{Build, Vault, done, refused};
@@ -19,7 +22,8 @@ fn elsewhere() -> Place {
     Place::whole_world(Id::of(Purpose::new("extract.test"), &[b"elsewhere"]))
 }
 
-const WORDS: &str = "Ingrid moved the heron survey to Tuesday because the marsh flooded near Kettleby.";
+const WORDS: &str =
+    "Ingrid moved the heron survey to Tuesday because the marsh flooded near Kettleby.";
 
 /// A rooted vault with the notes pack, the claim stand-in and this pack, each installed with the core's verb and one
 /// tick.
@@ -39,29 +43,64 @@ pub fn vault() -> Vault {
 
 /// A note the Owner writes at home, and its key.
 fn note(vault: &mut Vault, text: &str) -> core_pack_api::rows::store::RowKey {
-    let put: PutOutput = vault.owner(pack_notes::verbs::PUT, &PutArgs { text: text.into() }, home());
+    let put: PutOutput = vault.owner(
+        pack_notes::verbs::PUT,
+        &PutArgs { text: text.into() },
+        home(),
+    );
     record_key(RecordId(put.note))
 }
 
 fn page(vault: &mut Vault, place: Place) -> OwedPage {
-    vault.owner(verbs::OWED_PAGE, &OwedPageAsked { state: None, after: None, limit: 0 }, place)
+    vault.owner(
+        verbs::OWED_PAGE,
+        &OwedPageAsked {
+            state: None,
+            after: None,
+            limit: 0,
+        },
+        place,
+    )
 }
 
 fn search(vault: &mut Vault, words: &str) -> Vec<memory_verbs::SearchHit> {
-    let query = memory_verbs::SearchQuery { words: Some(words.into()), vector: None, tables: vec![TABLE_RECORD], limit: 0 };
+    let query = memory_verbs::SearchQuery {
+        words: Some(words.into()),
+        vector: None,
+        tables: vec![TABLE_RECORD],
+        limit: 0,
+    };
     vault.owner(memory_verbs::SEARCH, &query, home())
 }
 
 fn switch_off(vault: &mut Vault) {
-    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_claim_extraction::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    done(
+        vault.owner_answer(
+            core_pack::verbs::SWITCH_OFF,
+            &pack_claim_extraction::PACK,
+            core_vault::log::log_place(),
+        ),
+        &core_pack::verbs::SWITCH_OFF,
+    );
 }
 
 fn switch_on(vault: &mut Vault) {
-    done(vault.owner_answer(core_pack::verbs::SWITCH_ON, &pack_claim_extraction::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_ON);
+    done(
+        vault.owner_answer(
+            core_pack::verbs::SWITCH_ON,
+            &pack_claim_extraction::PACK,
+            core_vault::log::log_place(),
+        ),
+        &core_pack::verbs::SWITCH_ON,
+    );
 }
 
 fn owed_rows(vault: &mut Vault) -> usize {
-    let n = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::OWED).count();
+    let n = vault
+        .stored_rows()
+        .into_iter()
+        .filter(|(key, _)| key.table == kinds::OWED)
+        .count();
     vault.reopen();
     n
 }
@@ -80,38 +119,91 @@ fn installed_and_used_with_no_step_by_hand() {
 fn after_content_lands_and_a_tick_extract_owed_lists_the_span_with_its_score() {
     let mut vault = vault();
     let key = note(&mut vault, WORDS);
-    assert!(page(&mut vault, home()).spans.is_empty(), "nothing is listed before the tick");
+    assert!(
+        page(&mut vault, home()).spans.is_empty(),
+        "nothing is listed before the tick"
+    );
     vault.ticks(4);
     let listed = page(&mut vault, home());
-    let [span] = listed.spans.as_slice() else { panic!("one span: {listed:?}") };
+    let [span] = listed.spans.as_slice() else {
+        panic!("one span: {listed:?}")
+    };
     assert_eq!((&span.source.key, span.state), (&key, OwedState::Owed));
-    assert!(span.score > 0, "the span carries the screen's score: {span:?}");
-    let screened: Screened = vault.owner(verbs::SCREEN, &ScreenAsked { text: WORDS.into(), speaker: Speaker::Person, known: Vec::new() }, home());
-    assert_eq!(screened.score, span.score, "the score is the screen's for the same words");
-    assert!(!vault.tables_holding(b"heron survey").iter().any(|t| t.starts_with("extract.")), "no row of the pack's holds the words");
+    assert!(
+        span.score > 0,
+        "the span carries the screen's score: {span:?}"
+    );
+    let screened: Screened = vault.owner(
+        verbs::SCREEN,
+        &ScreenAsked {
+            text: WORDS.into(),
+            speaker: Speaker::Person,
+            known: Vec::new(),
+        },
+        home(),
+    );
+    assert_eq!(
+        screened.score, span.score,
+        "the score is the screen's for the same words"
+    );
+    assert!(
+        !vault
+            .tables_holding(b"heron survey")
+            .iter()
+            .any(|t| t.starts_with("extract.")),
+        "no row of the pack's holds the words"
+    );
 }
 
 #[test]
-fn after_a_close_a_reopen_and_a_tick_a_span_scored_twice_has_one_row_and_the_floor_skips_it_and_lowering_it_makes_it_owed_again() {
+fn after_a_close_a_reopen_and_a_tick_a_span_scored_twice_has_one_row_and_the_floor_skips_it_and_lowering_it_makes_it_owed_again()
+ {
     let mut vault = vault();
     let key = note(&mut vault, WORDS);
     vault.ticks(4);
     vault.reopen();
     vault.ticks(4);
     assert_eq!(owed_rows(&mut vault), 1, "one row for the span");
-    done(vault.set(None, keys::SCREEN_FLOOR, SettingValue::Int(1000)), &core_pack_api::base::register::Name::new("setting.set"));
+    done(
+        vault.set(None, keys::SCREEN_FLOOR, SettingValue::Int(1000)),
+        &core_pack_api::base::register::Name::new("setting.set"),
+    );
     let skipped = page(&mut vault, home());
-    assert_eq!(skipped.spans.iter().map(|s| (&s.source.key, s.state)).collect::<Vec<_>>(), vec![(&key, OwedState::Skipped)], "skipped and still listed");
-    done(vault.set(None, keys::SCREEN_FLOOR, SettingValue::Int(0)), &core_pack_api::base::register::Name::new("setting.set"));
-    assert_eq!(page(&mut vault, home()).spans[0].state, OwedState::Owed, "a lower floor makes it owed again");
+    assert_eq!(
+        skipped
+            .spans
+            .iter()
+            .map(|s| (&s.source.key, s.state))
+            .collect::<Vec<_>>(),
+        vec![(&key, OwedState::Skipped)],
+        "skipped and still listed"
+    );
+    done(
+        vault.set(None, keys::SCREEN_FLOOR, SettingValue::Int(0)),
+        &core_pack_api::base::register::Name::new("setting.set"),
+    );
+    assert_eq!(
+        page(&mut vault, home()).spans[0].state,
+        OwedState::Owed,
+        "a lower floor makes it owed again"
+    );
     let version = page(&mut vault, home()).spans[0].source.version.clone();
-    let named = SpansNamed { spans: vec![SourceAt { key: key.clone(), version }] };
+    let named = SpansNamed {
+        spans: vec![SourceAt {
+            key: key.clone(),
+            version,
+        }],
+    };
     let marked: SpansChanged = vault.owner(verbs::OWED_DONE, &named, home());
     assert_eq!(marked.changed, 1);
     assert_eq!(page(&mut vault, home()).spans[0].state, OwedState::Read);
     vault.reopen();
     vault.ticks(4);
-    assert_eq!(page(&mut vault, home()).spans[0].state, OwedState::Read, "the mark stays after a close, a reopen and a tick");
+    assert_eq!(
+        page(&mut vault, home()).spans[0].state,
+        OwedState::Read,
+        "the mark stays after a close, a reopen and a tick"
+    );
     let reopened: SpansChanged = vault.owner(verbs::OWED_REOPEN, &named, home());
     assert_eq!(reopened.changed, 1);
     assert_eq!(page(&mut vault, home()).spans[0].state, OwedState::Owed);
@@ -119,20 +211,50 @@ fn after_a_close_a_reopen_and_a_tick_a_span_scored_twice_has_one_row_and_the_flo
 }
 
 #[test]
-fn an_erase_of_the_claim_takes_its_hints_out_of_the_word_index_in_the_same_commit_and_an_erase_of_the_content_removes_its_owed_row() {
+fn an_erase_of_the_claim_takes_its_hints_out_of_the_word_index_in_the_same_commit_and_an_erase_of_the_content_removes_its_owed_row()
+ {
     let mut vault = vault();
-    let stated: (Id, Id) = vault.owner(STATE, &("survey".to_string(), "moved to Tuesday".to_string()), home());
+    let stated: (Id, Id) = vault.owner(
+        STATE,
+        &("survey".to_string(), "moved to Tuesday".to_string()),
+        home(),
+    );
     let claim = stated_claim(stated);
-    let asked = HintsAsked { claim: claim.clone(), hints: vec!["when is the quillwort census".into(), "  when is the quillwort census ".into()] };
+    let asked = HintsAsked {
+        claim: claim.clone(),
+        hints: vec![
+            "when is the quillwort census".into(),
+            "  when is the quillwort census ".into(),
+        ],
+    };
     let put: HintsChanged = vault.owner(verbs::HINT_PUT, &asked, home());
-    assert_eq!((put.changed, put.unchanged), (1, 0), "a hint asked twice in one call is one row");
+    assert_eq!(
+        (put.changed, put.unchanged),
+        (1, 0),
+        "a hint asked twice in one call is one row"
+    );
     let again: HintsChanged = vault.owner(verbs::HINT_PUT, &asked, home());
-    assert_eq!((again.changed, again.unchanged), (0, 1), "a hint put twice is one row");
-    assert_eq!(search(&mut vault, "quillwort").len(), 1, "the core's search finds the hint by its words first");
+    assert_eq!(
+        (again.changed, again.unchanged),
+        (0, 1),
+        "a hint put twice is one row"
+    );
+    assert_eq!(
+        search(&mut vault, "quillwort").len(),
+        1,
+        "the core's search finds the hint by its words first"
+    );
     switch_off(&mut vault);
     vault.erase(&claim, home());
-    assert!(search(&mut vault, "quillwort").is_empty(), "the search finds nothing after the claim's erase");
-    assert_eq!(vault.tables_holding(b"quillwort"), Vec::<String>::new(), "no row holds the hint after the claim's erase, the body off");
+    assert!(
+        search(&mut vault, "quillwort").is_empty(),
+        "the search finds nothing after the claim's erase"
+    );
+    assert_eq!(
+        vault.tables_holding(b"quillwort"),
+        Vec::<String>::new(),
+        "no row holds the hint after the claim's erase, the body off"
+    );
     vault.reopen();
     switch_on(&mut vault);
 
@@ -141,8 +263,16 @@ fn an_erase_of_the_claim_takes_its_hints_out_of_the_word_index_in_the_same_commi
     assert_eq!(owed_rows(&mut vault), 1);
     switch_off(&mut vault);
     vault.erase(&key, home());
-    assert_eq!(owed_rows(&mut vault), 0, "the owed row went with its content, the body off");
-    assert_eq!(vault.tables_holding(b"heron survey"), Vec::<String>::new(), "no row holds the note's words");
+    assert_eq!(
+        owed_rows(&mut vault),
+        0,
+        "the owed row went with its content, the body off"
+    );
+    assert_eq!(
+        vault.tables_holding(b"heron survey"),
+        Vec::<String>::new(),
+        "no row holds the note's words"
+    );
 }
 
 #[test]
@@ -153,17 +283,46 @@ fn a_reader_who_may_not_read_a_passage_gets_no_candidate_from_it() {
     let version = page(&mut vault, home()).spans[0].source.version.clone();
     // A member elsewhere: the role preset at another place; the Owner's private note is not hers.
     let bea = vault.let_in("Bea", Some(elsewhere()));
-    let answer = vault.call_as(&bea.key, verbs::OWED_PAGE, &OwedPageAsked { state: None, after: None, limit: 0 }, elsewhere());
-    let seen: OwedPage = postcard::from_bytes(&done(answer, &verbs::OWED_PAGE).0).expect("the page");
+    let answer = vault.call_as(
+        &bea.key,
+        verbs::OWED_PAGE,
+        &OwedPageAsked {
+            state: None,
+            after: None,
+            limit: 0,
+        },
+        elsewhere(),
+    );
+    let seen: OwedPage =
+        postcard::from_bytes(&done(answer, &verbs::OWED_PAGE).0).expect("the page");
     assert!(seen.spans.is_empty(), "she is shown no span: {seen:?}");
-    let asked = pack_claim_extraction::forms::CandidatesAsked { sources: vec![SourceAt { key: key.clone(), version }] };
+    let asked = pack_claim_extraction::forms::CandidatesAsked {
+        sources: vec![SourceAt {
+            key: key.clone(),
+            version,
+        }],
+    };
     let answer = vault.call_as(&bea.key, verbs::CANDIDATES, &asked, elsewhere());
-    let found: pack_claim_extraction::forms::CandidatesFound = postcard::from_bytes(&done(answer, &verbs::CANDIDATES).0).expect("the answer");
+    let found: pack_claim_extraction::forms::CandidatesFound =
+        postcard::from_bytes(&done(answer, &verbs::CANDIDATES).0).expect("the answer");
     assert!(found.candidates.is_empty());
-    assert_eq!(found.unread[0].why, pack_claim_extraction::forms::UnreadWhy::NotShown, "the note reads as not there");
+    assert_eq!(
+        found.unread[0].why,
+        pack_claim_extraction::forms::UnreadWhy::NotShown,
+        "the note reads as not there"
+    );
     // The same place without the power: refused by the Gate.
     let cal = vault.let_in("Cal", None);
-    let refusal = refused(vault.call_as(&cal.key, verbs::OWED_PAGE, &OwedPageAsked { state: None, after: None, limit: 0 }, home()));
+    let refusal = refused(vault.call_as(
+        &cal.key,
+        verbs::OWED_PAGE,
+        &OwedPageAsked {
+            state: None,
+            after: None,
+            limit: 0,
+        },
+        home(),
+    ));
     assert_eq!(refusal.word.as_str(), "grant.missing_power", "{refusal:?}");
 }
 
@@ -172,10 +331,105 @@ fn extract_phrase_read_answers_a_phrases_range_against_the_reference_handed_in()
     let mut vault = vault();
     // 2026-12-03T00:00:00Z, a Thursday.
     let now = 1_796_256_000;
-    let read: PhraseRead = vault.owner(verbs::PHRASE_READ, &PhraseAsked { phrase: "yesterday".into(), now: Some(now), utc_offset_secs: 0, week_start: 0 }, home());
-    assert_eq!(read, PhraseRead::Range { start: now - 86_400, end: now - 1 });
-    let none: PhraseRead = vault.owner(verbs::PHRASE_READ, &PhraseAsked { phrase: "when the heron returns".into(), now: Some(now), utc_offset_secs: 0, week_start: 0 }, home());
+    let read: PhraseRead = vault.owner(
+        verbs::PHRASE_READ,
+        &PhraseAsked {
+            phrase: "yesterday".into(),
+            now: Some(now),
+            utc_offset_secs: 0,
+            week_start: 0,
+        },
+        home(),
+    );
+    assert_eq!(
+        read,
+        PhraseRead::Range {
+            start: now - 86_400,
+            end: now - 1
+        }
+    );
+    let none: PhraseRead = vault.owner(
+        verbs::PHRASE_READ,
+        &PhraseAsked {
+            phrase: "when the heron returns".into(),
+            now: Some(now),
+            utc_offset_secs: 0,
+            week_start: 0,
+        },
+        home(),
+    );
     assert!(matches!(none, PhraseRead::Unsupported { .. }));
-    let refusal = refused(vault.owner_answer(verbs::PHRASE_READ, &PhraseAsked { phrase: "yesterday".into(), now: Some(now), utc_offset_secs: 19 * 3600, week_start: 0 }, home()));
-    assert_eq!(refusal.word, pack_claim_extraction::words::REFERENCE_OUT_OF_RANGE);
+    let refusal = refused(vault.owner_answer(
+        verbs::PHRASE_READ,
+        &PhraseAsked {
+            phrase: "yesterday".into(),
+            now: Some(now),
+            utc_offset_secs: 19 * 3600,
+            week_start: 0,
+        },
+        home(),
+    ));
+    assert_eq!(
+        refusal.word,
+        pack_claim_extraction::words::REFERENCE_OUT_OF_RANGE
+    );
+}
+
+#[test]
+fn a_turn_that_arrives_late_from_another_machine_with_an_older_time_is_listed() {
+    let mut vault = vault();
+    // The second machine's own put would ask the Owner, who answers on the first: his row "reversible work never
+    // asks" is written once with the core's verb before the pairing.
+    vault.never_ask_for_reversible_work();
+    let mut second = vault.pair_a_second_machine();
+    let machine = second.this_machine();
+    vault.give(
+        machine,
+        None,
+        &[pack_notes::verbs::PUT],
+        core_grant::Reach::At(home()),
+    );
+    vault.exchange_with(&mut second);
+    // Written first, on the second machine: its stamp is the older one.
+    let answer = second.as_this_machine(
+        pack_notes::verbs::PUT,
+        &PutArgs {
+            text: "An older note about the quillwort census.".into(),
+        },
+        home(),
+    );
+    done(answer, &pack_notes::verbs::PUT);
+    vault.machine.later(3_600_000);
+    let newer = note(&mut vault, WORDS);
+    vault.ticks(4);
+    assert_eq!(
+        page(&mut vault, home())
+            .spans
+            .iter()
+            .map(|s| s.source.key.clone())
+            .collect::<Vec<_>>(),
+        vec![newer.clone()],
+        "the newer note is listed first"
+    );
+    vault.exchange_with(&mut second);
+    vault.ticks(4);
+    let listed = page(&mut vault, home()).spans;
+    assert_eq!(
+        listed.len(),
+        2,
+        "the older note that arrived late is listed too: {listed:?}"
+    );
+    let late = listed
+        .iter()
+        .find(|s| s.source.key != newer)
+        .expect("the late note");
+    assert!(
+        late.scored_at
+            > listed
+                .iter()
+                .find(|s| s.source.key == newer)
+                .expect("the newer")
+                .scored_at,
+        "scored when it arrived, after the newer one"
+    );
 }

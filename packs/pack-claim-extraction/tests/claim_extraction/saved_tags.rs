@@ -6,7 +6,9 @@ use super::stand_ins::talk;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::RowKey;
-use pack_claim_extraction::forms::{CandidatesAsked, CandidatesFound, LeftOutWhy, MadeFrom, SourceAt, Speaker, Subject, UnreadWhy};
+use pack_claim_extraction::forms::{
+    CandidatesAsked, CandidatesFound, LeftOutWhy, MadeFrom, SourceAt, Speaker, Subject, UnreadWhy,
+};
 use pack_claim_extraction::{declaration, keys, verbs, words};
 use pack_tagging::forms::{HeldTags, Outcome, TurnArgs, TurnOutput};
 use proofs_host::{Build, Vault, refused};
@@ -22,7 +24,12 @@ fn set(vault: &mut Vault, key: Name, value: Value) {
 }
 
 fn map(pairs: &[(&str, &str)]) -> Value {
-    Value::Map(pairs.iter().map(|(k, v)| (k.to_string(), Value::Text(v.to_string()))).collect())
+    Value::Map(
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), Value::Text(v.to_string())))
+            .collect(),
+    )
 }
 
 /// A vault with talk, the serving pack, tagging and this pack; tagging's label and relation maps name `person`
@@ -31,27 +38,63 @@ fn vault() -> Vault {
     let (talk, talk_body) = talk::talk();
     let build = Build::default()
         .with_pack(talk.clone(), talk_body)
-        .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
+        .with_pack(
+            pack_model_routing::declaration(),
+            pack_model_routing::body(),
+        )
         .with_pack(pack_tagging::declaration(), pack_tagging::body())
         .with_pack(declaration(), pack_claim_extraction::body());
     let mut vault = Vault::open(build);
-    for d in [talk, pack_model_routing::declaration(), pack_tagging::declaration(), declaration()] {
+    for d in [
+        talk,
+        pack_model_routing::declaration(),
+        pack_tagging::declaration(),
+        declaration(),
+    ] {
         vault.install(&d);
     }
-    set(&mut vault, Name::new("tag.labels"), map(&[("person", "person")]));
-    set(&mut vault, Name::new("tag.relations"), map(&[("met", "met")]));
+    set(
+        &mut vault,
+        Name::new("tag.labels"),
+        map(&[("person", "person")]),
+    );
+    set(
+        &mut vault,
+        Name::new("tag.relations"),
+        map(&[("met", "met")]),
+    );
     vault
 }
 
 /// A turn with one message on `side`, its tags landed as an import's held tags: the turn's key and version.
 fn tagged_turn(vault: &mut Vault, origin: &str, side: &str, text: &str) -> SourceAt {
-    let turn: RowKey = vault.owner(talk::POST, &talk::Post { origin: origin.into(), side: side.into(), text: text.into() }, home());
+    let turn: RowKey = vault.owner(
+        talk::POST,
+        &talk::Post {
+            origin: origin.into(),
+            side: side.into(),
+            text: text.into(),
+        },
+        home(),
+    );
     // Owed and still queued: tagging's entry that hears armed the turn, and no reading has run.
     vault.tick_after(1_000);
-    let held = TurnArgs { turn: turn.clone(), held: Some(HeldTags { model: "import-tagger-v0".into(), answer: SPANS.into(), sent: None }) };
+    let held = TurnArgs {
+        turn: turn.clone(),
+        held: Some(HeldTags {
+            model: "import-tagger-v0".into(),
+            answer: SPANS.into(),
+            sent: None,
+        }),
+    };
     let landed: TurnOutput = vault.owner(Name::new("tag.turn"), &held, home());
     assert_eq!(landed.outcome, Outcome::Saved, "the held tags landed");
-    let version = vault.stored_rows().into_iter().find(|(key, _)| key == &turn).map(|(_, row)| row.version()).expect("the turn is stored");
+    let version = vault
+        .stored_rows()
+        .into_iter()
+        .find(|(key, _)| key == &turn)
+        .map(|(_, row)| row.version())
+        .expect("the turn is stored");
     vault.reopen();
     SourceAt { key: turn, version }
 }
@@ -61,58 +104,236 @@ fn candidates(vault: &mut Vault, sources: Vec<SourceAt>) -> CandidatesFound {
 }
 
 #[test]
-fn extract_candidates_over_a_turn_with_saved_tags_and_no_model_returns_candidates_each_with_its_passage_and_a_quote_found_exactly_once() {
+fn extract_candidates_over_a_turn_with_saved_tags_and_no_model_returns_candidates_each_with_its_passage_and_a_quote_found_exactly_once()
+ {
     let mut vault = vault();
     let turn = tagged_turn(&mut vault, "t1", "A", WORDS);
     let found = candidates(&mut vault, vec![turn.clone()]);
-    let [one] = found.candidates.as_slice() else { panic!("one candidate: {found:?}") };
-    assert_eq!(one.subject, Subject::Named { kind: "person".into(), name: "Marguerite".into() });
-    assert_eq!((one.predicate.as_str(), one.value.as_str(), one.confidence), ("met", "Jonas", 600));
-    assert_eq!(&WORDS[one.quote.start as usize..one.quote.end as usize], "Marguerite met Jonas", "the quote's offsets are bound by code");
-    assert_eq!((one.passage.start, one.passage.end), (0, WORDS.len() as u32), "the passage is the message's text");
-    assert_eq!((one.source.clone(), one.made_from, one.speaker, one.imported), (turn.clone(), MadeFrom::SavedTags, Speaker::Person, false));
-    assert_eq!(one.place, home(), "the candidate names the turn's own place and no wider one");
+    let [one] = found.candidates.as_slice() else {
+        panic!("one candidate: {found:?}")
+    };
+    assert_eq!(
+        one.subject,
+        Subject::Named {
+            kind: "person".into(),
+            name: "Marguerite".into()
+        }
+    );
+    assert_eq!(
+        (one.predicate.as_str(), one.value.as_str(), one.confidence),
+        ("met", "Jonas", 600)
+    );
+    assert_eq!(
+        &WORDS[one.quote.start as usize..one.quote.end as usize],
+        "Marguerite met Jonas",
+        "the quote's offsets are bound by code"
+    );
+    assert_eq!(
+        (one.passage.start, one.passage.end),
+        (0, WORDS.len() as u32),
+        "the passage is the message's text"
+    );
+    assert_eq!(
+        (one.source.clone(), one.made_from, one.speaker, one.imported),
+        (turn.clone(), MadeFrom::SavedTags, Speaker::Person, false)
+    );
+    assert_eq!(
+        one.place,
+        home(),
+        "the candidate names the turn's own place and no wider one"
+    );
 
     // A quote that occurs twice in its passage is refused.
     let twice = tagged_turn(&mut vault, "t2", "A", TWICE);
     let found = candidates(&mut vault, vec![twice]);
     assert!(found.candidates.is_empty(), "{found:?}");
-    assert_eq!(found.left_out.iter().map(|l| l.why).collect::<Vec<_>>(), vec![LeftOutWhy::QuoteTwice]);
+    assert_eq!(
+        found.left_out.iter().map(|l| l.why).collect::<Vec<_>>(),
+        vec![LeftOutWhy::QuoteTwice]
+    );
 
     // Text with no source is refused: the input carries rows only, and bytes past the form are refused.
-    let with_text = postcard::to_allocvec(&(CandidatesAsked { sources: vec![turn.clone()] }, "Jonas met Marguerite")).expect("plain");
-    let input = core_pack_api::ActInput { args: with_text, ..core_pack_api::ActInput::default() };
+    let with_text = postcard::to_allocvec(&(
+        CandidatesAsked {
+            sources: vec![turn.clone()],
+        },
+        "Jonas met Marguerite",
+    ))
+    .expect("plain");
+    let input = core_pack_api::ActInput {
+        args: with_text,
+        ..core_pack_api::ActInput::default()
+    };
     let refusal = refused(vault.owner_frame(verbs::CANDIDATES, input, home()));
     assert_eq!(refusal.word, words::INPUT_UNREADABLE);
 
     // A source moved since the version named reads nothing.
-    let moved = SourceAt { key: turn.key.clone(), version: core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("extract.test"), &[b"old"]) };
-    assert_eq!(candidates(&mut vault, vec![moved]).unread[0].why, UnreadWhy::SourceMoved);
+    let moved = SourceAt {
+        key: turn.key.clone(),
+        version: core_pack_api::base::fingerprint::Id::of(
+            core_pack_api::base::fingerprint::Purpose::new("extract.test"),
+            &[b"old"],
+        ),
+    };
+    assert_eq!(
+        candidates(&mut vault, vec![moved]).unread[0].why,
+        UnreadWhy::SourceMoved
+    );
 }
 
 #[test]
-fn words_of_the_system_a_tool_or_injected_text_give_no_candidate_a_counterpartys_words_give_one_marked_imported_and_extract_speakers_is_changed_by_the_owner_only() {
+fn words_of_the_system_a_tool_or_injected_text_give_no_candidate_a_counterpartys_words_give_one_marked_imported_and_extract_speakers_is_changed_by_the_owner_only()
+ {
     let mut vault = vault();
     let system = tagged_turn(&mut vault, "s1", "system", WORDS);
     let tool = tagged_turn(&mut vault, "s2", "tool", WORDS);
     let injected = tagged_turn(&mut vault, "s3", "injected", WORDS);
     let found = candidates(&mut vault, vec![system, tool, injected]);
     assert!(found.candidates.is_empty(), "{found:?}");
-    assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![UnreadWhy::SpeakerNotAdmitted; 3]);
+    assert_eq!(
+        found.unread.iter().map(|u| u.why).collect::<Vec<_>>(),
+        vec![UnreadWhy::SpeakerNotAdmitted; 3]
+    );
 
     let theirs = tagged_turn(&mut vault, "c1", "counterparty", WORDS);
     let found = candidates(&mut vault, vec![theirs.clone()]);
-    let [one] = found.candidates.as_slice() else { panic!("one candidate: {found:?}") };
-    assert_eq!((one.speaker, one.imported), (Speaker::Counterparty, true), "a counterparty's words are imported");
+    let [one] = found.candidates.as_slice() else {
+        panic!("one candidate: {found:?}")
+    };
+    assert_eq!(
+        (one.speaker, one.imported),
+        (Speaker::Counterparty, true),
+        "a counterparty's words are imported"
+    );
 
     // A member who is no Owner does not change the risky key; the Owner does, and his change is in force.
     let bea = vault.let_in("Bea", Some(home()));
     let only_people = Value::List(vec![Value::Text("person".into())]);
     let answer = vault.set_signed(Some(bea.key.clone()), keys::SPEAKERS, only_people.clone());
     let refusal = refused(answer);
-    assert!(refusal.word.as_str().starts_with("setting.") || refusal.word.as_str().starts_with("grant."), "{refusal:?}");
-    assert_eq!(candidates(&mut vault, vec![theirs.clone()]).candidates.len(), 1, "unchanged by her");
+    assert!(
+        refusal.word.as_str().starts_with("setting.")
+            || refusal.word.as_str().starts_with("grant."),
+        "{refusal:?}"
+    );
+    assert_eq!(
+        candidates(&mut vault, vec![theirs.clone()])
+            .candidates
+            .len(),
+        1,
+        "unchanged by her"
+    );
     let answer = vault.set_signed(None, keys::SPEAKERS, only_people);
     vault.done_or_confirmed(answer, &Name::new("setting.set"));
-    assert_eq!(candidates(&mut vault, vec![theirs]).unread[0].why, UnreadWhy::SpeakerNotAdmitted, "the Owner's change is in force");
+    assert_eq!(
+        candidates(&mut vault, vec![theirs]).unread[0].why,
+        UnreadWhy::SpeakerNotAdmitted,
+        "the Owner's change is in force"
+    );
+}
+
+/// The guide's mistake 15: the forms of `tag.read` as this pack spells them are byte for byte the landed pack's,
+/// a request one way and an answer with every field filled the other way.
+#[test]
+fn the_forms_of_tag_read_are_byte_for_byte_the_landed_tagging_packs() {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::rows::scope::Moment;
+    use pack_claim_extraction::tag_forms as mine;
+    use pack_tagging::forms as theirs;
+    let key = |s: &str| {
+        RowKey::by_id(
+            core_pack_api::rows::memory::TABLE_ENTITY,
+            Id::of(Purpose::new("extract.test"), &[s.as_bytes()]),
+        )
+    };
+    let id = |s: &str| Id::of(Purpose::new("extract.test"), &[s.as_bytes()]);
+    let asked = mine::ReadArgs {
+        turns: vec![key("t")],
+    };
+    assert_eq!(
+        postcard::to_allocvec(&asked).unwrap(),
+        postcard::to_allocvec(&theirs::ReadArgs {
+            turns: vec![key("t")]
+        })
+        .unwrap()
+    );
+    let vad = || theirs::Vad {
+        valence: -0.5,
+        arousal: 0.25,
+        dominance: 0.75,
+    };
+    let answer = theirs::ReadOutput {
+        turns: vec![theirs::TurnObserved {
+            turn: key("t"),
+            state: theirs::Freshness::Stale,
+            observation: theirs::Observation {
+                envelope: theirs::Envelope {
+                    input_hash: id("i"),
+                    text_hash: Some(id("x")),
+                    reading: theirs::Reading::Second,
+                    made_by: theirs::MadeBy::Held,
+                    model: "m".into(),
+                    stack: Some("s".into()),
+                    labels_hash: id("l"),
+                },
+                mentions: vec![theirs::Mention {
+                    message: 1,
+                    start: 2,
+                    end: 3,
+                    label: "person".into(),
+                    confidence: 0.5,
+                    antecedent: Some(theirs::Antecedent {
+                        mention: 0,
+                        confidence: Some(0.25),
+                    }),
+                }],
+                relations: Some(vec![theirs::Relation {
+                    head: 0,
+                    tail: 1,
+                    label: "met".into(),
+                    confidence: 0.125,
+                }]),
+                mood: theirs::Mood {
+                    whole: Some(vad()),
+                    carried: true,
+                    parts: vec![theirs::MoodPart {
+                        message: 0,
+                        start: 1,
+                        end_message: 2,
+                        end: 3,
+                        vad: vad(),
+                    }],
+                },
+                context_links: vec![theirs::ContextLink {
+                    mention: 0,
+                    turn: key("u"),
+                    message: 1,
+                    start: 2,
+                    end: 3,
+                    confidence: 0.5,
+                }],
+                speaker_links: vec![theirs::SpeakerLink {
+                    mention: 0,
+                    target: theirs::SpeakerTarget::Addressee,
+                    confidence: 0.5,
+                }],
+                observed_at: Moment(7),
+                messages: vec![key("m")],
+            },
+        }],
+        labels: [("person".to_string(), "person".to_string())]
+            .into_iter()
+            .collect(),
+        relations: [("met".to_string(), "met".to_string())]
+            .into_iter()
+            .collect(),
+    };
+    let bytes = postcard::to_allocvec(&answer).unwrap();
+    let read: mine::ReadOutput =
+        postcard::from_bytes(&bytes).expect("their answer reads as this pack's form");
+    assert_eq!(
+        postcard::to_allocvec(&read).unwrap(),
+        bytes,
+        "and writes the same bytes again"
+    );
 }

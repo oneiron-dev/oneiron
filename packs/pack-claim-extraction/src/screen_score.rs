@@ -83,7 +83,9 @@ pub const PREFILTER_DECISION_PASS: &str = "pass";
 pub const PREFILTER_DECISION_SKIP: &str = "skip";
 
 /// Who spoke a turn (the old `DreamerTurnRole`, its seven roles).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum SpeakerRole {
     User,
     Assistant,
@@ -121,7 +123,13 @@ impl Default for PrefilterWeights {
     /// length and variety are supporting evidence; role is a small tilt toward
     /// the owner's own turns.
     fn default() -> Self {
-        Self { len: 0.20, ttr: 0.15, entity_density: 0.30, novelty: 0.25, role: 0.10 }
+        Self {
+            len: 0.20,
+            ttr: 0.15,
+            entity_density: 0.30,
+            novelty: 0.25,
+            role: 0.10,
+        }
     }
 }
 
@@ -168,14 +176,19 @@ pub fn validate_prefilter_config(config: &PrefilterConfig) -> Result<(), String>
         return Err("dreamer prefilter threshold must be finite".to_owned());
     }
     if !(0.0..=1.0).contains(&config.threshold) {
-        return Err(format!("dreamer prefilter threshold must be within [0, 1], got {}", config.threshold));
+        return Err(format!(
+            "dreamer prefilter threshold must be within [0, 1], got {}",
+            config.threshold
+        ));
     }
     for (name, weight) in config.weights.axes() {
         if !weight.is_finite() {
             return Err(format!("dreamer prefilter {name} weight must be finite"));
         }
         if weight < 0.0 {
-            return Err(format!("dreamer prefilter {name} weight must be non-negative, got {weight}"));
+            return Err(format!(
+                "dreamer prefilter {name} weight must be non-negative, got {weight}"
+            ));
         }
     }
     let total = config.weights.total();
@@ -213,7 +226,12 @@ impl PrefilterVerdict {
     /// empty feature map means "not screened", never "screened at zero".
     #[must_use]
     pub fn unscored_pass() -> Self {
-        Self { pass: true, score: 0.0, features: BTreeMap::new(), estimated_tokens: 0 }
+        Self {
+            pass: true,
+            score: 0.0,
+            features: BTreeMap::new(),
+            estimated_tokens: 0,
+        }
     }
 
     /// This verdict in the receipt family's `decision` vocabulary — the ONE
@@ -221,7 +239,11 @@ impl PrefilterVerdict {
     /// ruling was called.
     #[must_use]
     pub const fn decision(&self) -> &'static str {
-        if self.pass { PREFILTER_DECISION_PASS } else { PREFILTER_DECISION_SKIP }
+        if self.pass {
+            PREFILTER_DECISION_PASS
+        } else {
+            PREFILTER_DECISION_SKIP
+        }
     }
 }
 
@@ -247,8 +269,11 @@ impl NoveltyWindow {
     /// `NOVELTY_WINDOW_TURNS`. A turn past the scratch budgets holds its
     /// place with no shingles, so it makes no later turn less novel.
     pub fn observe(&mut self, text: &str) {
-        let observed =
-            if within_scratch_budget(text) { shingles(&normalized_tokens(text)) } else { BTreeSet::new() };
+        let observed = if within_scratch_budget(text) {
+            shingles(&normalized_tokens(text))
+        } else {
+            BTreeSet::new()
+        };
         self.recent.push_back(observed);
         while self.recent.len() > NOVELTY_WINDOW_TURNS {
             self.recent.pop_front();
@@ -288,15 +313,16 @@ fn within_scratch_budget(text: &str) -> bool {
     let mut window = [0_usize; NOVELTY_SHINGLE_LEN];
     for token in trimmed_tokens(text) {
         tokens += 1;
-        if tokens > PREFILTER_SCRATCH_MAX_TOKENS || token.len() > PREFILTER_SCRATCH_MAX_TOKEN_BYTES {
+        if tokens > PREFILTER_SCRATCH_MAX_TOKENS || token.len() > PREFILTER_SCRATCH_MAX_TOKEN_BYTES
+        {
             return false;
         }
         window.rotate_left(1);
         window[NOVELTY_SHINGLE_LEN - 1] = token.len();
         if tokens >= NOVELTY_SHINGLE_LEN {
             // One shingle: its tokens and the spaces that join them.
-            shingle_bytes =
-                shingle_bytes.saturating_add(window.iter().sum::<usize>() + NOVELTY_SHINGLE_LEN - 1);
+            shingle_bytes = shingle_bytes
+                .saturating_add(window.iter().sum::<usize>() + NOVELTY_SHINGLE_LEN - 1);
             if shingle_bytes > PREFILTER_SCRATCH_MAX_SHINGLE_BYTES {
                 return false;
             }
@@ -307,7 +333,10 @@ fn within_scratch_budget(text: &str) -> bool {
 
 /// [`raw_tokens`] lowercased — the form every set-valued axis compares on.
 fn normalized_tokens(text: &str) -> Vec<String> {
-    raw_tokens(text).into_iter().map(str::to_lowercase).collect()
+    raw_tokens(text)
+        .into_iter()
+        .map(str::to_lowercase)
+        .collect()
 }
 
 /// Word n-grams of width [`NOVELTY_SHINGLE_LEN`]. A text too short to shingle
@@ -317,7 +346,10 @@ fn shingles(tokens: &[String]) -> BTreeSet<String> {
     if tokens.len() < NOVELTY_SHINGLE_LEN {
         return tokens.iter().cloned().collect();
     }
-    tokens.windows(NOVELTY_SHINGLE_LEN).map(|window| window.join(" ")).collect()
+    tokens
+        .windows(NOVELTY_SHINGLE_LEN)
+        .map(|window| window.join(" "))
+        .collect()
 }
 
 /// Coarse prompt-cost proxy: four characters per model token, rounded up.
@@ -340,7 +372,10 @@ pub fn entity_mentions(tokens: &[&str], known_names: &BTreeSet<String>) -> usize
     let mut in_span = false;
     for token in tokens {
         let lowered = token.to_lowercase();
-        let capitalized = token.chars().next().is_some_and(|c| c.is_uppercase() && c.is_alphabetic())
+        let capitalized = token
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_uppercase() && c.is_alphabetic())
             && token.chars().count() > 1
             && !SENTENCE_OPENERS.contains(&lowered.as_str());
         if capitalized {
@@ -408,7 +443,11 @@ pub fn prefilter_turn(
     let token_count = raw.len();
     let lowered: Vec<String> = raw.iter().copied().map(str::to_lowercase).collect();
 
-    let len = if token_count == 0 { 0.0 } else { (token_count as f32 / LEN_SATURATION_TOKENS).min(1.0) };
+    let len = if token_count == 0 {
+        0.0
+    } else {
+        (token_count as f32 / LEN_SATURATION_TOKENS).min(1.0)
+    };
     // `len` doubles as the LENGTH CONFIDENCE of the two rate axes that are
     // degenerate at the short end (see the axis notes above).
     let ttr = if token_count == 0 {
@@ -449,7 +488,12 @@ pub fn prefilter_turn(
         0.0
     };
 
-    PrefilterVerdict { pass: score >= config.threshold, score, features, estimated_tokens: estimated_prompt_tokens(text) }
+    PrefilterVerdict {
+        pass: score >= config.threshold,
+        score,
+        features,
+        estimated_tokens: estimated_prompt_tokens(text),
+    }
 }
 
 /// `1 - containment`: the share of this turn's shingles the window has NOT
@@ -463,7 +507,10 @@ fn novelty_of(tokens: &[String], window: &NoveltyWindow) -> f32 {
     if window.is_empty() {
         return 1.0;
     }
-    let seen = mine.iter().filter(|shingle| window.contains(shingle.as_str())).count();
+    let seen = mine
+        .iter()
+        .filter(|shingle| window.contains(shingle.as_str()))
+        .count();
     1.0 - (seen as f32 / mine.len() as f32)
 }
 
@@ -475,15 +522,35 @@ mod tests {
     /// `crates/oneiron/src/dreamer_prefilter/tests.rs`, its names replaced by made-up ones).
     /// `true` = the turn a human would want extracted.
     const CORPUS: [(SpeakerRole, &str, bool); 10] = [
-        (SpeakerRole::User, "Aster moved to Lakeport last March and started at Examplesoft as a localization lead.", true),
+        (
+            SpeakerRole::User,
+            "Aster moved to Lakeport last March and started at Examplesoft as a localization lead.",
+            true,
+        ),
         (SpeakerRole::User, "ok", false),
-        (SpeakerRole::User, "My cardiologist Dr. Brightwater scheduled the stress test for the fourteenth at Mercy General.", true),
+        (
+            SpeakerRole::User,
+            "My cardiologist Dr. Brightwater scheduled the stress test for the fourteenth at Mercy General.",
+            true,
+        ),
         (SpeakerRole::Assistant, "Got it.", false),
-        (SpeakerRole::User, "We signed the lease on the Riverside apartment; rent is 148000 yen and Corin co-signed it.", true),
+        (
+            SpeakerRole::User,
+            "We signed the lease on the Riverside apartment; rent is 148000 yen and Corin co-signed it.",
+            true,
+        ),
         (SpeakerRole::User, "yeah sure", false),
-        (SpeakerRole::Assistant, "I switched the deploy pipeline from Jenkins to GitHub Actions after the Tuesday outage.", true),
+        (
+            SpeakerRole::Assistant,
+            "I switched the deploy pipeline from Jenkins to GitHub Actions after the Tuesday outage.",
+            true,
+        ),
         (SpeakerRole::User, "lol ok ok ok", false),
-        (SpeakerRole::User, "I keep putting off packing for the move because doing it makes the whole thing feel real.", true),
+        (
+            SpeakerRole::User,
+            "I keep putting off packing for the move because doing it makes the whole thing feel real.",
+            true,
+        ),
         (SpeakerRole::Assistant, "thanks!", false),
     ];
 
@@ -503,16 +570,40 @@ mod tests {
     #[test]
     fn the_corpus_separates_and_the_default_floor_keeps_every_turn() {
         let verdicts = screened(&PrefilterConfig::default());
-        assert!(verdicts.iter().all(|v| v.pass), "threshold 0.0 keeps everything");
-        let lowest_valuable =
-            CORPUS.iter().zip(&verdicts).filter(|(c, _)| c.2).map(|(_, v)| v.score).fold(f32::MAX, f32::min);
-        let highest_filler =
-            CORPUS.iter().zip(&verdicts).filter(|(c, _)| !c.2).map(|(_, v)| v.score).fold(f32::MIN, f32::max);
-        assert!(lowest_valuable > highest_filler, "{lowest_valuable} vs {highest_filler}");
-        let config = PrefilterConfig { threshold: f32::midpoint(lowest_valuable, highest_filler), ..Default::default() };
+        assert!(
+            verdicts.iter().all(|v| v.pass),
+            "threshold 0.0 keeps everything"
+        );
+        let lowest_valuable = CORPUS
+            .iter()
+            .zip(&verdicts)
+            .filter(|(c, _)| c.2)
+            .map(|(_, v)| v.score)
+            .fold(f32::MAX, f32::min);
+        let highest_filler = CORPUS
+            .iter()
+            .zip(&verdicts)
+            .filter(|(c, _)| !c.2)
+            .map(|(_, v)| v.score)
+            .fold(f32::MIN, f32::max);
+        assert!(
+            lowest_valuable > highest_filler,
+            "{lowest_valuable} vs {highest_filler}"
+        );
+        let config = PrefilterConfig {
+            threshold: f32::midpoint(lowest_valuable, highest_filler),
+            ..Default::default()
+        };
         for ((_, text, valuable), verdict) in CORPUS.iter().zip(screened(&config)) {
             assert_eq!(verdict.pass, *valuable, "{text}");
-            assert_eq!(verdict.decision(), if *valuable { PREFILTER_DECISION_PASS } else { PREFILTER_DECISION_SKIP });
+            assert_eq!(
+                verdict.decision(),
+                if *valuable {
+                    PREFILTER_DECISION_PASS
+                } else {
+                    PREFILTER_DECISION_SKIP
+                }
+            );
             assert!((0.0..=1.0).contains(&verdict.score));
             assert_eq!(verdict.features.len(), 5);
         }
@@ -521,12 +612,21 @@ mod tests {
     /// SCAN C035: a turn past a scratch budget passes unscored, with no features, and holds its window place empty.
     #[test]
     fn a_turn_past_a_scratch_budget_passes_unscored_and_makes_nothing_less_novel() {
-        let config = PrefilterConfig { threshold: 1.0, ..Default::default() };
+        let config = PrefilterConfig {
+            threshold: 1.0,
+            ..Default::default()
+        };
         let over_text = "a ".repeat(PREFILTER_SCRATCH_MAX_TEXT_BYTES / 2 + 1);
         let over_token = "x".repeat(PREFILTER_SCRATCH_MAX_TOKEN_BYTES + 1);
         let over_count = "a ".repeat(PREFILTER_SCRATCH_MAX_TOKENS + 1);
         for text in [&over_text, &over_token, &over_count] {
-            let verdict = prefilter_turn(&config, text, SpeakerRole::User, &BTreeSet::new(), &NoveltyWindow::new());
+            let verdict = prefilter_turn(
+                &config,
+                text,
+                SpeakerRole::User,
+                &BTreeSet::new(),
+                &NoveltyWindow::new(),
+            );
             assert_eq!(verdict, PrefilterVerdict::unscored_pass());
         }
         let mut window = NoveltyWindow::new();
@@ -537,11 +637,25 @@ mod tests {
     #[test]
     fn a_short_capitalized_turn_does_not_claim_full_density_and_a_run_is_one_mention() {
         assert_eq!(entity_mentions(&["Got", "it"], &BTreeSet::new()), 1);
-        let verdict =
-            prefilter_turn(&PrefilterConfig::default(), "Got it.", SpeakerRole::User, &BTreeSet::new(), &NoveltyWindow::new());
+        let verdict = prefilter_turn(
+            &PrefilterConfig::default(),
+            "Got it.",
+            SpeakerRole::User,
+            &BTreeSet::new(),
+            &NoveltyWindow::new(),
+        );
         assert!(verdict.features[PREFILTER_FEATURE_ENTITY_DENSITY] < 1.0);
-        assert_eq!(entity_mentions(&["met", "Kai", "Lane", "at", "Port", "Station"], &BTreeSet::new()), 2);
-        assert_eq!(entity_mentions(&["The", "It's", "we"], &BTreeSet::from(["we".to_owned()])), 1);
+        assert_eq!(
+            entity_mentions(
+                &["met", "Kai", "Lane", "at", "Port", "Station"],
+                &BTreeSet::new()
+            ),
+            2
+        );
+        assert_eq!(
+            entity_mentions(&["The", "It's", "we"], &BTreeSet::from(["we".to_owned()])),
+            1
+        );
     }
 
     #[test]
@@ -564,15 +678,46 @@ mod tests {
         assert!(validate_prefilter_config(&PrefilterConfig::default()).is_ok());
         let weights = PrefilterWeights::default();
         for bad in [
-            PrefilterConfig { threshold: f32::NAN, weights },
-            PrefilterConfig { threshold: 1.5, weights },
-            PrefilterConfig { threshold: 0.5, weights: PrefilterWeights { role: -0.1, ..weights } },
-            PrefilterConfig { threshold: 0.5, weights: PrefilterWeights { len: f32::INFINITY, ..weights } },
+            PrefilterConfig {
+                threshold: f32::NAN,
+                weights,
+            },
+            PrefilterConfig {
+                threshold: 1.5,
+                weights,
+            },
             PrefilterConfig {
                 threshold: 0.5,
-                weights: PrefilterWeights { len: 0.0, ttr: 0.0, entity_density: 0.0, novelty: 0.0, role: 0.0 },
+                weights: PrefilterWeights {
+                    role: -0.1,
+                    ..weights
+                },
             },
-            PrefilterConfig { threshold: 0.5, weights: PrefilterWeights { len: f32::MAX, ttr: f32::MAX, ..weights } },
+            PrefilterConfig {
+                threshold: 0.5,
+                weights: PrefilterWeights {
+                    len: f32::INFINITY,
+                    ..weights
+                },
+            },
+            PrefilterConfig {
+                threshold: 0.5,
+                weights: PrefilterWeights {
+                    len: 0.0,
+                    ttr: 0.0,
+                    entity_density: 0.0,
+                    novelty: 0.0,
+                    role: 0.0,
+                },
+            },
+            PrefilterConfig {
+                threshold: 0.5,
+                weights: PrefilterWeights {
+                    len: f32::MAX,
+                    ttr: f32::MAX,
+                    ..weights
+                },
+            },
         ] {
             assert!(validate_prefilter_config(&bad).is_err(), "{bad:?}");
         }
@@ -580,9 +725,17 @@ mod tests {
 
     #[test]
     fn the_role_axis_weighs_the_owner_and_a_counterparty_alike_and_tool_text_at_zero() {
-        assert_eq!(role_weight(SpeakerRole::User), role_weight(SpeakerRole::Counterparty));
+        assert_eq!(
+            role_weight(SpeakerRole::User),
+            role_weight(SpeakerRole::Counterparty)
+        );
         assert!(role_weight(SpeakerRole::Assistant) < 1.0);
-        for other in [SpeakerRole::System, SpeakerRole::Tool, SpeakerRole::Injected, SpeakerRole::Unknown] {
+        for other in [
+            SpeakerRole::System,
+            SpeakerRole::Tool,
+            SpeakerRole::Injected,
+            SpeakerRole::Unknown,
+        ] {
             assert_eq!(role_weight(other), 0.0);
         }
         assert_eq!(estimated_prompt_tokens("abcde"), 2);

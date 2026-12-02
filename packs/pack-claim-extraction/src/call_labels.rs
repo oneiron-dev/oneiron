@@ -107,7 +107,9 @@ impl CallLabel {
 
     /// A number past `usize` is no label: `parse` refuses it.
     fn numbered(kind: LabelKind, digits: &[u8]) -> Option<Self> {
-        if digits.first().is_none_or(|digit| *digit == b'0') || !digits.iter().all(u8::is_ascii_digit) {
+        if digits.first().is_none_or(|digit| *digit == b'0')
+            || !digits.iter().all(u8::is_ascii_digit)
+        {
             return None;
         }
         let number = std::str::from_utf8(digits).ok()?.parse().ok()?;
@@ -173,7 +175,11 @@ pub struct CallLabelMap<Id: Ord + Clone> {
 
 impl<Id: Ord + Clone> Default for CallLabelMap<Id> {
     fn default() -> Self {
-        Self { ids: BTreeMap::new(), numbers: BTreeMap::new(), choices: BTreeMap::new() }
+        Self {
+            ids: BTreeMap::new(),
+            numbers: BTreeMap::new(),
+            choices: BTreeMap::new(),
+        }
     }
 }
 
@@ -182,7 +188,10 @@ impl<Id: Ord + Clone> CallLabelMap<Id> {
     /// the order the call renders.
     pub fn assign(&mut self, kind: LabelKind, id: Id) -> CallLabel {
         if let Some(number) = self.numbers.get(&(kind, id.clone())) {
-            return CallLabel { kind, number: *number };
+            return CallLabel {
+                kind,
+                number: *number,
+            };
         }
         let ids = self.ids.entry(kind).or_default();
         ids.push(id.clone());
@@ -194,7 +203,12 @@ impl<Id: Ord + Clone> CallLabelMap<Id> {
     /// `id`'s label of `kind`, when the call labelled it so.
     #[must_use]
     pub fn label(&self, kind: LabelKind, id: &Id) -> Option<CallLabel> {
-        self.numbers.get(&(kind, id.clone())).map(|number| CallLabel { kind, number: *number })
+        self.numbers
+            .get(&(kind, id.clone()))
+            .map(|number| CallLabel {
+                kind,
+                number: *number,
+            })
     }
 
     /// Each key this call labelled as `kind`, with its label, in label order.
@@ -204,14 +218,25 @@ impl<Id: Ord + Clone> CallLabelMap<Id> {
             .into_iter()
             .flatten()
             .enumerate()
-            .map(move |(index, id)| (CallLabel { kind, number: index + 1 }, id))
+            .map(move |(index, id)| {
+                (
+                    CallLabel {
+                        kind,
+                        number: index + 1,
+                    },
+                    id,
+                )
+            })
     }
 
     /// This call's label table: each kind's prefix letter with its keys in label order, the key at index `i`
     /// being labelled `i + 1`. Shown choice options are not part of it: only a decision read shows them.
     #[must_use]
     pub fn table(&self) -> BTreeMap<String, Vec<Id>> {
-        self.ids.iter().map(|(kind, ids)| (kind.prefix().to_string(), ids.clone())).collect()
+        self.ids
+            .iter()
+            .map(|(kind, ids)| (kind.prefix().to_string(), ids.clone()))
+            .collect()
     }
 
     /// The map of a recorded label table ([`Self::table`]), so a saved reply reads back through the labels its
@@ -236,7 +261,10 @@ impl<Id: Ord + Clone> CallLabelMap<Id> {
 
     /// Every row this call labelled, its questions aside: each key its rendered input names (FIX 6998).
     pub fn rows(&self) -> impl Iterator<Item = &Id> {
-        self.ids.iter().filter(|(kind, _)| **kind != LabelKind::Question).flat_map(|(_, ids)| ids.iter())
+        self.ids
+            .iter()
+            .filter(|(kind, _)| **kind != LabelKind::Question)
+            .flat_map(|(_, ids)| ids.iter())
     }
 
     /// The key `label` names in this call, when it names one.
@@ -249,7 +277,9 @@ impl<Id: Ord + Clone> CallLabelMap<Id> {
     /// [`LabelKind::Relationship`] (FIX 7575); any other value is no relationship label and is read as before.
     #[must_use]
     pub fn resolve_as(&self, kind: LabelKind, text: &str) -> Option<&Id> {
-        CallLabel::parse(text).filter(|label| label.kind == kind).and_then(|label| self.resolve(label))
+        CallLabel::parse(text)
+            .filter(|label| label.kind == kind)
+            .and_then(|label| self.resolve(label))
     }
 
     /// The source a reply's `label` names: a turn, note or other source label of this call. The caller then
@@ -257,7 +287,10 @@ impl<Id: Ord + Clone> CallLabelMap<Id> {
     #[must_use]
     pub fn named_source(&self, label: &str) -> Option<&Id> {
         let label = CallLabel::parse(label)?;
-        if !matches!(label.kind, LabelKind::Turn | LabelKind::Note | LabelKind::Source) {
+        if !matches!(
+            label.kind,
+            LabelKind::Turn | LabelKind::Note | LabelKind::Source
+        ) {
             return None;
         }
         self.resolve(label)
@@ -271,7 +304,8 @@ impl<Id: Ord + Clone> CallLabelMap<Id> {
     /// A decision read's question by its `Q` label.
     #[must_use]
     pub fn question_label(&self, question: &Id) -> Option<String> {
-        self.label(LabelKind::Question, question).map(|label| label.to_string())
+        self.label(LabelKind::Question, question)
+            .map(|label| label.to_string())
     }
 
     /// Exact: a reply key reads back only as the label the request wrote.
@@ -310,18 +344,46 @@ mod tests {
     #[test]
     fn a_label_is_a_prefix_and_a_plain_number_from_one() {
         let label = CallLabel::parse("  T12 ").expect("a label");
-        assert_eq!((label.kind(), label.number(), label.to_string()), (LabelKind::Turn, 12, "T12".to_owned()));
-        for refused in ["T0", "T01", "T", "T+1", "T-1", "t1", "X1", "Q1", "T1x", "", "T99999999999999999999999"] {
+        assert_eq!(
+            (label.kind(), label.number(), label.to_string()),
+            (LabelKind::Turn, 12, "T12".to_owned())
+        );
+        for refused in [
+            "T0",
+            "T01",
+            "T",
+            "T+1",
+            "T-1",
+            "t1",
+            "X1",
+            "Q1",
+            "T1x",
+            "",
+            "T99999999999999999999999",
+        ] {
             assert_eq!(CallLabel::parse(refused), None, "{refused}");
         }
-        assert_eq!(CallLabel::parse_kind("Q3", LabelKind::Question).map(CallLabel::number), Some(3));
-        assert_eq!(CallLabel::parse_kind(" Q3", LabelKind::Question), None, "exact: no whitespace");
+        assert_eq!(
+            CallLabel::parse_kind("Q3", LabelKind::Question).map(CallLabel::number),
+            Some(3)
+        );
+        assert_eq!(
+            CallLabel::parse_kind(" Q3", LabelKind::Question),
+            None,
+            "exact: no whitespace"
+        );
     }
 
     #[test]
     fn a_declared_person_is_its_own_namespace_apart_from_a_listed_p() {
-        assert_eq!(SubjectLabel::parse("new:P2"), Some(SubjectLabel::NewPerson(2)));
-        assert_eq!(SubjectLabel::parse(" P2"), CallLabel::parse("P2").map(SubjectLabel::Listed));
+        assert_eq!(
+            SubjectLabel::parse("new:P2"),
+            Some(SubjectLabel::NewPerson(2))
+        );
+        assert_eq!(
+            SubjectLabel::parse(" P2"),
+            CallLabel::parse("P2").map(SubjectLabel::Listed)
+        );
         assert_eq!(new_person("new:C2"), None);
         assert_eq!(new_person("new:P0"), None);
         assert_eq!(SubjectLabel::parse("new:"), None);
@@ -333,15 +395,31 @@ mod tests {
         let mut map = CallLabelMap::default();
         assert_eq!(map.assign(LabelKind::Turn, "row-b").to_string(), "T1");
         assert_eq!(map.assign(LabelKind::Turn, "row-a").to_string(), "T2");
-        assert_eq!(map.assign(LabelKind::Turn, "row-b").to_string(), "T1", "a second render keeps its label");
-        assert_eq!(map.assign(LabelKind::Entity, "row-b").to_string(), "P1", "kinds number apart");
+        assert_eq!(
+            map.assign(LabelKind::Turn, "row-b").to_string(),
+            "T1",
+            "a second render keeps its label"
+        );
+        assert_eq!(
+            map.assign(LabelKind::Entity, "row-b").to_string(),
+            "P1",
+            "kinds number apart"
+        );
         assert_eq!(map.resolve(CallLabel::parse("T2").unwrap()), Some(&"row-a"));
         assert_eq!(map.resolve(CallLabel::parse("T3").unwrap()), None);
         assert_eq!(map.resolve_as(LabelKind::Entity, "T1"), None);
         assert_eq!(map.named_source("T1"), Some(&"row-b"));
-        assert_eq!(map.named_source("P1"), None, "an entity is no source a quote binds to");
-        assert_eq!(map.labelled(LabelKind::Turn).map(|(l, id)| (l.to_string(), *id)).collect::<Vec<_>>(),
-            vec![("T1".to_owned(), "row-b"), ("T2".to_owned(), "row-a")]);
+        assert_eq!(
+            map.named_source("P1"),
+            None,
+            "an entity is no source a quote binds to"
+        );
+        assert_eq!(
+            map.labelled(LabelKind::Turn)
+                .map(|(l, id)| (l.to_string(), *id))
+                .collect::<Vec<_>>(),
+            vec![("T1".to_owned(), "row-b"), ("T2".to_owned(), "row-a")]
+        );
     }
 
     /// FIX 6998: the rows a call names are every labelled key, its questions aside.
@@ -351,13 +429,21 @@ mod tests {
         map.assign(LabelKind::Claim, "claim-1");
         map.assign(LabelKind::Question, "question-1");
         assert_eq!(map.rows().copied().collect::<Vec<_>>(), vec!["claim-1"]);
-        assert_eq!(CallLabelMap::from_table(&map.table()), None, "a question's table is no reply's table");
+        assert_eq!(
+            CallLabelMap::from_table(&map.table()),
+            None,
+            "a question's table is no reply's table"
+        );
         let mut plain = CallLabelMap::default();
         plain.assign(LabelKind::Turn, "turn-1");
         plain.assign(LabelKind::Note, "note-1");
         assert_eq!(CallLabelMap::from_table(&plain.table()), Some(plain));
         let twice = BTreeMap::from([("T".to_owned(), vec!["turn-1", "turn-1"])]);
-        assert_eq!(CallLabelMap::from_table(&twice), None, "one row listed twice under one kind");
+        assert_eq!(
+            CallLabelMap::from_table(&twice),
+            None,
+            "one row listed twice under one kind"
+        );
         let long = BTreeMap::from([("TT".to_owned(), vec!["turn-1"])]);
         assert_eq!(CallLabelMap::from_table(&long), None);
     }
@@ -375,7 +461,14 @@ mod tests {
         assert_eq!(map.choice_option(&"question-1", 2), None);
         let lines = map.relationship_lines(["rel-b", "rel-a", "rel-b"]);
         assert_eq!(lines, "relationship R1\nrelationship R2\n");
-        assert_eq!(map.resolve_as(LabelKind::Relationship, "R2"), Some(&"rel-a"));
-        assert_eq!(map.resolve_as(LabelKind::Relationship, "0123abcd"), None, "an unlisted rel is read as before");
+        assert_eq!(
+            map.resolve_as(LabelKind::Relationship, "R2"),
+            Some(&"rel-a")
+        );
+        assert_eq!(
+            map.resolve_as(LabelKind::Relationship, "0123abcd"),
+            None,
+            "an unlisted rel is read as before"
+        );
     }
 }
