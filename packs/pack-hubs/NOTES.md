@@ -2,8 +2,8 @@
 
 `cargo check -p pack-hubs` after a one-line edit: 0.38 to 0.45 s (four runs, each the median of three; with the
 workspace 0.48 to 0.54 s). `cargo test -p pack-hubs`, build and run after such an edit: 3.0 to 3.5 s; the run
-alone 2.0 to 2.7 s (61 unit tests, 31 doors through the base host). Lines of Rust: 5,797, of which code 3,485 and
-tests 2,312. Measured on the builders' machine with `tools/crate_seconds.sh pack-hubs`, four times, while other builds
+alone 2.0 to 2.7 s (62 unit tests, 31 doors through the base host). Lines of Rust: 5,871, of which code 3,493 and
+tests 2,378. Measured on the builders' machine with `tools/crate_seconds.sh pack-hubs`, four times, while other builds
 ran (its load went from 58 down to 8). The first build stood at 5,042 lines (code 3,295, tests 1,747; 57 unit
 tests, 19 doors). Files opened outside the crate in the first build: about 90; in the first mend about 45 more
 (the reading, the rules, the brief, the guide, two pages of the core's news, the contract's declaration, outside
@@ -38,8 +38,9 @@ Each mend has a test that was red before it, named here; the hand-in of the run 
   `a_held_fetch_names_the_hubs_row_and_the_refs_row_and_a_pin_moved_before_the_yes_sends_nothing`.
 - ALSO: no undo is named that does not undo (`hubs.fetch`, `hubs.drop`, `hubs.update.settle`: not stated); a Member
   holds the brief's three reads; the raw bytes of a package stay under `hubs.package.max_bytes` for every transport;
-  a ref of a local folder hub follows a pinned commit only; a paged advisory result is a failed lookup; a hub's
-  removal and its erase take the packages fetched from it and never taken; the default cadence fires at no tick.
+  a ref of a local folder hub follows a pinned commit only; a paged advisory result is a failed lookup, and so is
+  a lookup the Gate refuses after its first request left; a hub's removal and its erase take the packages fetched
+  from it and never taken; the default cadence fires at no tick.
 
 ## The gate, sentence by sentence (the brief, section 6)
 
@@ -71,7 +72,7 @@ from another pack's seat), `a_discover_lists_what_the_hub_holds_through_its_tran
 | the adapter's shape and the index over HTTP (`adapter.rs`, `http_fetch.rs`) | PORT | 596 | 455 (`hub_index.rs`, `body/http_index.rs`; about 40 of them the endpoint rules of the git fetcher and the local folder) | DONE as code; sentence 1 waits for G19 |
 | pins and the policy of each ref (`ref_sync.rs`) | PORT | 317 | 177 (`ref_policy.rs`) and `ref_set` | DONE; a mirror of the hub has no ref row and is not fetched yet |
 | origin rows and source custody (`index.rs`, `source_carrier.rs`, `source_custody.rs`) | PORT | 951 | 200 (`body/package.rs`) | DONE: the keys carry the rule (a package under its hub, by ref and hash; an origin by hash, hub and ref); a take leaves its holder on the origin row; custody of the bytes is the core's large bytes; deleting with the last holder is G85 |
-| signals by hash (`verdict.rs`, `../skill_scan.rs`, `osv.rs`) | PORT | 1,516 | 621 (`signal.rs`, `static_scan.rs`, `advisory.rs`, `body/scan.rs`) | PART: the credential check waits for HUB-N1 |
+| signals by hash (`verdict.rs`, `../skill_scan.rs`, `osv.rs`) | PORT | 1,516 | 629 (`signal.rs`, `static_scan.rs`, `advisory.rs`, `body/scan.rs`) | PART: the credential check waits for HUB-N1 |
 | the package: an archive under its bounds (`skill_archive.rs`, `package_codec.rs`, `package_work.rs`) | PORT | 667 | 369 (`skill_archive.rs`, `package_tree.rs`) | DONE; the tree hash is the old one, pinned by the old kept vectors |
 | the proposal of an update and its answer (`doors/update_settlement.rs`, `doors/sync_query.rs`) | PORT | 510 | 272 (`update_proposal.rs`, `body/update.rs`) | PART: the settlement names its proposal and its ref (the old door's three refusals); the job proposes and takes nothing by itself |
 | the first hub and the restore of defaults (`default_hub.rs`, `archive.rs`, the store's seed) | PORT | 879 | 60 (`first_hub.rs`, pure rules) | NOT STARTED (sentence 8) |
@@ -79,7 +80,7 @@ from another pack's seat), `a_discover_lists_what_the_hub_holds_through_its_tran
 | the verbs (`doors.rs`, `hub_owner.rs`) | REWRITE | 1,104 | 526 (`body/mod.rs`, `body/hub_rows.rs`, `body/take.rs`) | DONE but `hubs.restore_defaults` |
 | the git transport and the local folder (`git_fetch.rs`, `git_process.rs`, `local_dir.rs`) | REWRITE | 590 | 0 (their endpoint rules are ported, in `hub_index.rs`) | NOT STARTED: the brief's NEW need; such a hub is refused `hubs.transport_not_built` |
 | its sentences in a real vault | REWRITE | 0 | 1,331 lines of tests under `tests/hubs/` | 31 doors |
-| Sum | | 8,269 | 3,485 | |
+| Sum | | 8,269 | 3,493 | |
 
 Rules of the old files that this build does NOT keep, each with its reason (the second reader's first question):
 - `skill_scan.rs`, the credential check of the static pass: the detector is the core's own write-time scan and no
@@ -144,8 +145,7 @@ Rules of the old files that this build does NOT keep, each with its reason (the 
   restore: sentence 8, not started); the taker's needs (below: no operation tells them); the credential check and
   the declared surface of the static pass (HUB-N1); the per-request byte limit handed to the host (the contract's
   request has no such field: the answer is checked after the broker read it under its own ceiling); the identity
-  comparison (the taker's); an advisory lookup before a take (the brief gives a take no loss of its own); a partial
-  signal when a LATER batch of a lookup is refused (no door found that makes the Gate refuse a later batch);
+  comparison (the taker's); an advisory lookup before a take (the brief gives a take no loss of its own);
   origins and signals as records of Memory's with a maker (a larger change; G85); late and superseded scans kept
   as closed evidence; a signal stamped too far in the future (clamped, as the old code did; the brief says not
   kept). OPEN FOR A RULING: the old archive reader refused no count of files and read a link inside the folder as
