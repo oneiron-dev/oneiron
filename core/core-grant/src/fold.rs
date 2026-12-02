@@ -368,10 +368,10 @@ impl GrantPart {
         if e.state != GrantState::Standing {
             return false;
         }
-        match (e.grant.kind, e.grant.parent) {
-            (GrantKind::Delegate { .. }, Some(parent)) => depth < 8 && self.stands_with_parents(&parent, depth + 1),
-            (GrantKind::Delegate { .. }, None) => false,
-            _ => true,
+        match (e.grant.kind.is_delegate(), e.grant.parent) {
+            (true, Some(parent)) => depth < 8 && self.stands_with_parents(&parent, depth + 1),
+            (true, None) => false,
+            (false, _) => true,
         }
     }
     /// How a Grant ended, and by which act; `None` while it stands (or for no such Grant).
@@ -765,7 +765,7 @@ pub(crate) fn apply(
     } else if *kind == k::LAPSE {
         lapse(part, decode(bytes)?, d)
     } else if *kind == k::OWN_DATA_GIVE {
-        own_data_give(part, decode(bytes)?, d)
+        own_data_give(part, decode(bytes)?, d, people)
     } else if *kind == k::PASS_MAKE {
         let p: PassMake = decode(bytes)?;
         let id = PassId::of(&[&d.seed.to_stored()]);
@@ -844,8 +844,6 @@ fn first_grants(part: &mut GrantPart, p: FirstGrants, d: &Decided, people: &Peop
     Ok(())
 }
 
-const NINETY_DAYS_MS: u64 = 90 * 24 * 60 * 60 * 1000;
-
 // PORTED FROM crates/oneiron/src/authority/support_grant.rs and crates/oneiron/src/authority/support_admission.rs (a support Grant is an Owner's give and ends at its deadline; a host credential gives no Owner power, GR19).
 fn check_kind(kind: &GrantKind, at: Moment, by: PersonId, part: &GrantPart, people: &PeoplePart) -> Result<(), Refusal> {
     if let Some(ends) = kind.ends()
@@ -854,13 +852,13 @@ fn check_kind(kind: &GrantKind, at: Moment, by: PersonId, part: &GrantPart, peop
         return Err(refuse(words::END_NOT_ALLOWED, "a Grant that ends must end after it is given"));
     }
     match kind {
-        GrantKind::Ordinary | GrantKind::ComputePermit { .. } => Ok(()),
-        GrantKind::Delegate { ends } => {
-            if ends.0 > at.0.saturating_add(NINETY_DAYS_MS) {
-                return Err(refuse(words::END_TOO_FAR, "a Delegate's Grant ends within 90 days of the give"));
-            }
-            Ok(())
-        }
+        // A Delegate's end is the one its giver writes, however far (the design's register of the Delegate's
+        // envelope: an end one chooses); the core sets no ceiling on it.
+        GrantKind::Ordinary
+        | GrantKind::OrdinaryEnding { .. }
+        | GrantKind::ComputePermit { .. }
+        | GrantKind::Delegate { .. }
+        | GrantKind::DelegateEnding { .. } => Ok(()),
         GrantKind::Support { .. } => {
             if owner_grant_of(by, part, people).is_none() {
                 return Err(refuse(words::OWNER_ONLY, "only an Owner gives a support Grant"));
@@ -1067,13 +1065,44 @@ fn give(
         None => {
             GRANT_LIFE.go(GrantState::None, GrantMove::Give, GrantState::Standing)?;
             let id = GrantId::of(&[&d.seed.to_stored()]);
+            let holder = fresh(id).holder;
             part.insert(fresh(id), GrantState::Standing, d.act_id);
             for end in reached_by_ends {
                 end_grant(part, id, Some(end), EndCause::ReachedByEnd)?;
             }
+            for out in put_outs_unseen(&holder, people, d) {
+                end_grant(part, id, Some(out), EndCause::HolderWentOut)?;
+            }
         }
     }
     Ok(())
+}
+
+/// The acts that put `holder` out (or by which they left) that this act had not seen: each ends a
+/// Grant the act gives them, so a give that met a put-out in either order of folding ends the same.
+fn put_outs_unseen(holder: &Holder, people: &PeoplePart, d: &Decided) -> Vec<ActId> {
+    let Some(person) = holder.person_id() else { return Vec::new() };
+    people.erased_by(&PersonId(person)).into_iter().filter(|out| !d.history.knows(out)).collect()
+}
+
+/// The lead's ruling on a let-back-in: every Grant whose holder `person` was put out or left by
+/// the act `by` is ENDED by it, whatever comes later; a person let back in holds only what is
+/// given after. The Gate calls this in the commit that folds People's put-out or leave; a give
+/// folded later that had not seen `by` is ended at its own fold ([`put_outs_unseen`]). What it can
+/// NOT do: end a Grant of anyone else, or bring one back (a let-back-in gives nothing).
+pub fn holder_went_out(part: &mut GrantPart, person: PersonId, by: Option<ActId>) {
+    let ids: Vec<GrantId> = part.by_holder.get(&Holder::person(person)).into_iter().flatten().copied().collect();
+    for id in ids {
+        // Every id of the holder's list is in the part, and a Standing or Ended Grant takes an end.
+        let ended = end_grant(part, id, by, EndCause::HolderWentOut);
+        debug_assert!(ended.is_ok(), "a Grant of the holder's list ends: {ended:?}");
+    }
+    // A yes over someone's own data that the person held ends the same way, by the same move of Grant's life.
+    for (grant, state) in part.own_data.values_mut() {
+        if grant.holder == Holder::person(person) && *state != GrantState::Ended {
+            *state = GRANT_LIFE.go(*state, GrantMove::TakeBack, GrantState::Ended).unwrap_or(GrantState::Ended);
+        }
+    }
 }
 
 /// Taking away is free for the one who gave or holds; anyone else needs the power over that Grant;
@@ -1241,7 +1270,7 @@ fn take_back(
             held.insert(at, (act, p.grant));
         }
     }
-    // GR-5: the last Owner can never be removed, on one machine or across two branches.
+    // GR-5: the last Owner is not removed, on one machine or across two branches; no Setting lets it through.
     if had_owner && owners(part, people).is_empty() {
         return keep_an_owner(part, people, p.grant, d);
     }
@@ -1259,7 +1288,7 @@ fn take_back(
 /// in whichever order the fold meets them.
 // TRIAL[grant-20]: "Vault's order of acts" is read as the order of the acts' ids, the order the lowerings of one moment are kept in; if Vault's one order is another, the Gate hands it.
 fn keep_an_owner(part: &mut GrantPart, people: &PeoplePart, target: GrantId, d: &Decided) -> Result<(), Refusal> {
-    let last = || refuse(words::LAST_OWNER, "the last Owner can never be removed");
+    let last = || refuse(words::LAST_OWNER, format!("this would take back the vault's last Owner's Grant; {}", core_people::start::LOCK_OUT_WAY));
     let (History::Ancestors(known), Some(this)) = (d.history, d.act_id) else { return Err(last()) };
     let of_root = |g: &GrantId| d.root_holder.is_some_and(|r| part.grants.get(g).is_some_and(|e| e.grant.holder == Holder::person(r)));
     let others: Vec<(ActId, GrantId)> = part
@@ -1327,7 +1356,7 @@ fn lapse(part: &mut GrantPart, p: Lapse, d: &Decided) -> Result<(), Refusal> {
         .grant
         .kind
         .ends()
-        .ok_or_else(|| refuse(words::END_NOT_ALLOWED, "an ordinary Grant has no end date and never runs out"))?;
+        .ok_or_else(|| refuse(words::END_NOT_ALLOWED, "a Grant with no end date never runs out"))?;
     if d.at < ends {
         return Err(refuse(words::LAPSE_EARLY, "a lapse is written only after the Grant's end"));
     }
@@ -1346,7 +1375,7 @@ pub fn lapse_due(part: &GrantPart, grant: &GrantId, now: Moment) -> bool {
         .is_some_and(|(g, s)| s == GrantState::Standing && g.kind.ends().is_some_and(|ends| now >= ends))
 }
 
-fn own_data_give(part: &mut GrantPart, p: OwnDataGive, d: &Decided) -> Result<(), Refusal> {
+fn own_data_give(part: &mut GrantPart, p: OwnDataGive, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {
     let about = signer(d)?;
     if p.holder == Holder::person(about) {
         return Err(refuse(words::EMPTY_GIVE, "a person needs no Grant over their own data"));
@@ -1354,7 +1383,10 @@ fn own_data_give(part: &mut GrantPart, p: OwnDataGive, d: &Decided) -> Result<()
     if p.powers.is_empty() {
         return Err(refuse(words::EMPTY_GIVE, "a Grant names at least one power"));
     }
-    let state = GRANT_LIFE.go(GrantState::None, GrantMove::Give, GrantState::Standing)?;
+    let mut state = GRANT_LIFE.go(GrantState::None, GrantMove::Give, GrantState::Standing)?;
+    if !put_outs_unseen(&p.holder, people, d).is_empty() {
+        state = GRANT_LIFE.go(state, GrantMove::TakeBack, GrantState::Ended)?;
+    }
     let id = GrantId::of(&[&d.seed.to_stored()]);
     part.own_data.insert(id, (OwnDataGrant { id, about, holder: p.holder, powers: p.powers, reach: p.reach }, state));
     Ok(())

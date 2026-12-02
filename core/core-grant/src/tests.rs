@@ -142,13 +142,14 @@ fn the_life_tables_have_no_faults() {
 fn act_kinds_words_and_kinds_are_declared_once_under_grant() {
     let owner = Name::new("grant");
     let mut b = RegisterBuilder::new("name");
-    for n in ACT_KINDS.iter().chain(words().iter()).chain([KEY_ROLE_TABLE].iter()) {
+    let access_keys: Vec<Name> = crate::access::setting_keys().into_iter().map(|k| k.name).collect();
+    for n in ACT_KINDS.iter().chain(words().iter()).chain([KEY_ROLE_TABLE].iter()).chain(access_keys.iter()) {
         assert!(n.is_under(&owner), "{n} is not under grant");
         b.declare(&owner, n.clone(), ()).expect("declared once");
     }
     let tables: BTreeSet<Name> = kinds().into_iter().map(|k| k.table).collect();
-    let named: BTreeSet<Name> = [rows::TABLE_GRANT, rows::TABLE_PASS, rows::TABLE_GUEST, crate::replay::TABLE_NONCE].into();
-    assert_eq!(tables, named, "grant, pass, guest, and the spent nonces of the replay window");
+    let named: BTreeSet<Name> = [rows::TABLE_GRANT, rows::TABLE_PASS, rows::TABLE_GUEST, crate::replay::TABLE_NONCE, crate::access::TABLE_LAST_USE].into();
+    assert_eq!(tables, named, "grant, pass, guest, the spent nonces of the replay window, and each Grant's last use");
     assert!(kinds().iter().all(|k| k.over_live == core_rows::store::OverLive::Live));
 }
 
@@ -369,9 +370,9 @@ fn gr_7_an_ordinary_grant_has_no_end_date_and_an_end_is_an_entry() {
     let ordinary = v.give("bob", "carol", None, &[powers::WORK]).unwrap();
     let lapse = v.sign("bob", act_kinds::LAPSE, payload(&Lapse { grant: ordinary }), 1_000 * day);
     assert_eq!(v.fold(&lapse).unwrap_err().word, words::END_NOT_ALLOWED);
-    // A Delegate's Grant ends within 90 days of the give.
-    let too_far = v.give_act("bob", carol, None, &[powers::WORK], Reach::Vault, GrantKind::Delegate { ends: Moment(10 + 91 * day) });
-    assert_eq!(v.fold(&too_far).unwrap_err().word, words::END_TOO_FAR);
+    // A Delegate's Grant ends at the end its giver writes, however far: the core sets no ceiling.
+    let far = v.give_act("bob", carol, None, &[powers::WORK], Reach::Vault, GrantKind::Delegate { ends: Moment(10 + 1_000 * day) });
+    v.fold(&far).unwrap();
     let ends = Moment(10 + 30 * day);
     let delegate = v.give_act("bob", carol, None, &[powers::READ], Reach::Vault, GrantKind::Delegate { ends });
     v.fold(&delegate).unwrap();

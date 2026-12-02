@@ -158,7 +158,7 @@ Job core-trial-build, wave w1, Sun 29 Nov 2026. Builder: Claude Opus 5.5.
   `grant.role.assign` for a role; GR-4; only an Owner makes an Owner or a support Grant or a pact; a give carries no more on a
   line than its giver holds; taking back is free for the giver or the holder, otherwise an Owner or a holder of
   `grant.take_back` there, and an Owner's Grant only by an Owner; GR-3 both ways (below); GR-5; GR-6; a Delegate's Grant ends
-  within 90 days and is met with its parent at each use (an end of the parent ends the child, no write).
+  at the end its giver writes (no ceiling of the core's) and is met with its parent at each use (an end of the parent ends the child, no write).
 - **The one judgement** (`src/judge.rs`): `judge(actor, power, at, part, role_table, people, parents, now) -> Verdict`
   (`Yes(Allowed { under, line_maxima })` or `No(Refusal)`), `judge_with` (the table already read), `judge_all` (several
   holders, the strictest: yes only if every one says yes, the lowest maximum per line), `is_owner`, `owners`.
