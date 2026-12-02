@@ -188,11 +188,13 @@ fn prove(declared: &Declaration, cx: &ActContext, core: &dyn CoreCalls, input: &
         let domain_id = session.domain(&domain)?;
         // A query that finds no account is not documented by the server as proof that a make never landed: it
         // is answered as "cannot tell", never as "not held" (the guide, "AN UNKNOWN OUTCOME").
-        let held = session.account(&name, &domain_id)?;
-        Ok(match held {
-            Some(account) if account == kept.account => Proved::Held { login: None },
-            Some(_) if kept.account.is_empty() && name == wire::derived_local_part(asked.identity) => Proved::Held { login: None },
-            Some(_) => return Err(Stop::Refused(other_mailbox("the account of that name on this server is not the one provisioned"))),
+        // A reference that names an account binds it: another account at the same address is refused, held nothing.
+        // `Held` hands back the reference of the account checked, which the offerer keeps for every later `prove`.
+        Ok(match session.account(&name, &domain_id)? {
+            Some(account) if account == kept.account || (kept.account.is_empty() && name == wire::derived_local_part(asked.identity)) => {
+                Proved::Held { login: None, reference: reference(&server, &account)? }
+            }
+            Some(_) => return Err(Stop::Refused(other_mailbox("the mailbox at this address is not the one that was made"))),
             None => Proved::CannotTell,
         })
     };

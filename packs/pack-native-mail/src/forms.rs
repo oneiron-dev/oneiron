@@ -4,7 +4,8 @@
 // NAMES[channel-identity]: the pack `identity` has not landed on `rebuild`; these are the forms of its names file.
 // NAMES-GAP[channel-identity]: `reference` at the END of `Provisioned::Held`, `Provisioned::Unknown`, `ProveRequest` and
 // `ReleaseRequest` is the form the lead ordered into the spine run of `identity` (the provider's own bytes, kept on the
-// address row and handed back; empty: none kept). Not yet on its names page.
+// address row and handed back; empty: none kept), and at the END of `Proved::Held` (the lead's ruling on HIGH 3 of the
+// third reading: the checked account's reference, kept when the offerer settles). Not yet on its names page.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -88,7 +89,9 @@ pub struct ProveRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Proved {
-    Held { login: Option<Id> },
+    /// The account stands: `reference` is the same `MailboxReference` bytes as `Provisioned::Held`'s (the server and
+    /// the checked account's id); the offerer keeps it on the address row and hands it back at every later `prove`.
+    Held { login: Option<Id>, reference: Vec<u8> },
     NotHeld,
     CannotTell,
     StillLeaving,

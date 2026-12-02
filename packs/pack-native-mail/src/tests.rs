@@ -39,6 +39,8 @@ fn the_forms_of_identity_provider_are_byte_for_byte_those_of_the_names_file() {
     // NAMES-GAP[channel-identity]: `reference` last, as the lead ordered it into the names of `identity`.
     let prove = ProveRequest { key: k, identity: i, platform: PLATFORM_EMAIL, address: "agent@example.test".into(), reference: vec![9] };
     assert_eq!(enc(&prove), [enc(&k), enc(&i), email.clone(), address.clone(), vec![1, 9]].concat());
+    // The lead's ruling on HIGH 3: the checked account's reference at the END of `Proved::Held`.
+    assert_eq!(enc(&Proved::Held { login: None, reference: vec![9] }), vec![0, 0, 1, 9]);
     assert_eq!(enc(&Proved::CannotTell), vec![2]);
     assert_eq!(enc(&Proved::NotHeld), vec![1]);
     let release = ReleaseRequest { key: k, identity: i, platform: PLATFORM_EMAIL, address: "agent@example.test".into(), hold_until: Some(Moment(5)), reference: Vec::new() };

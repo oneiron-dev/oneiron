@@ -25,13 +25,15 @@ fn id(text: &str) -> Id {
 /// The server's state the scripted core answers from: the name of its one standing account (id `a1`), if any.
 struct Scripted {
     account: Option<String>,
+    /// The server's id of that account (`a1`; another: the account was replaced since).
+    account_id: &'static str,
     /// The server lists a second eligible domain beside `example.test`.
     second_domain: bool,
     sent: RefCell<Vec<(Name, RequestFrame)>>,
 }
 
 fn scripted(account: Option<&str>) -> Scripted {
-    Scripted { account: account.map(str::to_string), second_domain: false, sent: RefCell::default() }
+    Scripted { account: account.map(str::to_string), account_id: "a1", second_domain: false, sent: RefCell::default() }
 }
 
 fn reply(method: &str, result: Json) -> FarAnswer {
@@ -62,8 +64,8 @@ impl Scripted {
                 }
                 reply(&method, json!({ "list": list }))
             }
-            "x:Account/query" => reply(&method, json!({ "ids": if self.account.as_ref() == asked["methodCalls"][0][1]["filter"]["name"].as_str().map(str::to_string).as_ref() { json!(["a1"]) } else { json!([]) } })),
-            "x:Account/get" => reply(&method, json!({ "list": [{ "id": "a1", "name": self.account, "domainId": "d1", "@type": "User", "memberTenantId": null }] })),
+            "x:Account/query" => reply(&method, json!({ "ids": if self.account.as_ref() == asked["methodCalls"][0][1]["filter"]["name"].as_str().map(str::to_string).as_ref() { json!([self.account_id]) } else { json!([]) } })),
+            "x:Account/get" => reply(&method, json!({ "list": [{ "id": self.account_id, "name": self.account, "domainId": "d1", "@type": "User", "memberTenantId": null }] })),
             _ => reply("error", json!({ "type": "unknownMethod" })),
         }
     }
@@ -165,11 +167,25 @@ fn a_provision_asked_again_finds_the_derived_account_and_journals_no_make() {
     let again: Provisioned = run(&core, entries::PROVISION, &provision(&derived()));
     assert_eq!(again, Provisioned::Held { login: None, reference: reference(SERVER, "a1") });
     let proved: Proved = run(&core, entries::PROVE, &prove(&derived(), reference(SERVER, "")));
-    assert_eq!(proved, Proved::Held { login: None });
+    assert_eq!(proved, Proved::Held { login: None, reference: reference(SERVER, "a1") }, "Held hands back the account checked");
     assert!(core.sent.borrow().iter().all(|(op, _)| *op == server_port::READ), "no second make leaves");
     // The make never landed: an empty query is no proof the server holds nothing, so prove cannot tell.
     let unproved: Proved = run(&scripted(None), entries::PROVE, &prove(&derived(), reference(SERVER, "")));
     assert_eq!(unproved, Proved::CannotTell);
+}
+
+/// HIGH 3 of the third reading: `prove` of an `Unknown` make hands back the reference of the account it checked; the
+/// offerer keeps it, and a later `prove` with it REFUSES another account found at the same derived address (the
+/// first was replaced): the pack's word, nothing held.
+#[test]
+fn prove_hands_back_the_checked_account_and_refuses_its_replacement_later() {
+    let core = scripted(Some(&derived()));
+    let Proved::Held { reference: kept, .. } = run(&core, entries::PROVE, &prove(&derived(), reference(SERVER, ""))) else { panic!("the derived account stands") };
+    assert_eq!(postcard::from_bytes::<MailboxReference>(&kept).unwrap(), MailboxReference { server: SERVER.into(), account: "a1".into() });
+    let replaced = Scripted { account_id: "a9", ..scripted(Some(&derived())) };
+    let refusal = call(&replaced, entries::PROVE, &prove(&derived(), kept)).unwrap_err();
+    assert_eq!(refusal.word, crate::body::OTHER_MAILBOX);
+    assert!(refusal.why.contains("not the one that was made"), "{}", refusal.why);
 }
 
 /// HIGH 2 of the reading: a local part that is not the one derived for the identity is refused with the pack's word
