@@ -360,6 +360,8 @@ impl Act<'_> {
     /// `tasks.refuse`: what the holder's refusal dial allows. Voice records one objection and the task goes on;
     /// veto or full gives it back.
     pub fn refuse_task(&self, args: NoteArgs) -> Result<Answer, Refusal> {
+        // A refusal names its reason (the old door took none without one, `task_verb/refusal.rs`).
+        self.not_blank("the reason of a refusal", &args.text)?;
         let task = self.load(args.task)?;
         let holder = self.holder_only(&task)?;
         // The dial: a level the key holds wins; its default word says "by the kind of vault", which reads as no

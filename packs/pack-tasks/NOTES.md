@@ -111,14 +111,15 @@ words with the body switched off. What does stay:
   both machines until the next act on it (an answer, its cutoff). An ask with no "until" then waits for a word.
 - THE READING OF THE PORTS against the old files, after the third run. Compared to the end:
   `TV/ask_settlement/reducers.rs` (269 lines), `TV/ask_label_guard.rs` (205), `TV/ask_settlement.rs` (707),
-  `TV/terminal_state.rs` (205) and `TV/scheduling.rs` (98; the last two by every comment and function, not every
-  line). Read in part: `TV/ask_guard.rs` (517: its header, `admit_word_in` and `may_cut_in` whole; the seven kinds
-  of ask and their routers, lines 160 to 261, and the two "approved act" reads, lines 355 to 467, by their
-  comments only); `task_authority/mod.rs` (1,016: lines 44 to 87 not read; the writing door, the strict decoder
-  and the marks of a suppressed fact, lines 464 to 883, by their comments and refusals only);
-  `agent_def/refusal.rs` (88: its table of defaults is the same) and `TV/refusal.rs` (247: its header only).
-  NOT REACHED: `TV/consult_result.rs` and `TV/consult_payload.rs` beside `src/consult.rs`; `habit.rs`,
-  `memory/structural/productivity.rs` and the store's `write_envelope/task_body.rs` beside `src/tree.rs`.
+  `TV/consult_result.rs` (256), `TV/consult_payload.rs` (143), `TV/refusal.rs` (247, to line 205),
+  `agent_def/refusal.rs` (88: its table of defaults), `habit.rs` (180) with the streak's fold in the store's
+  `write_envelope/task_body.rs` (lines 160 to 199), and by every comment and function, not every line:
+  `TV/terminal_state.rs` (205) and `TV/scheduling.rs` (98). Read in part: `TV/ask_guard.rs` (517: its header,
+  `admit_word_in` and `may_cut_in` whole; the seven kinds of ask and their routers, lines 160 to 261, and the two
+  "approved act" reads, lines 355 to 467, by their comments only); `task_authority/mod.rs` (1,016: lines 44 to 87
+  not read; the writing door, the strict decoder and the marks of a suppressed fact, lines 464 to 883, by their
+  comments and refusals only). NOT REACHED: `memory/structural/productivity.rs` (289; the names of its functions
+  only) and the rest of `write_envelope/task_body.rs` (286) beside `src/tree.rs`'s nesting matrix.
   MENDED IN THE THIRD RUN from that reading: the old read of a task's facts was STRICT (a row that claims to be a
   fact and is malformed, or names another task, failed the read closed): here a row under a task's prefix in the
   facts, the results, the reports, the answers or the settlement that does not read, or names another task, now
@@ -126,6 +127,9 @@ words with the body switched off. What does stay:
   skipped. Two Assigned facts that name different people were a refusal of the old fold ("task assignment fork"):
   two TAKES that meet are that fork here too, said and resolved by the owner. Who may answer a consult is the party
   the asker's ConsultAssignee fact proves; the entity's own field is display (the old note on that fact).
+  Also mended in the third run: a reference named twice in the context of a consult's question is refused (the
+  old payload's `tasks.consult.duplicate_ref`; only the answer's evidence was checked), and a refusal names its
+  reason (the old door took a reason and none without one).
   Found and mended in the second run: WHEN an ask settles (only "first" at the first word; every other rule when
   all asked have spoken, or at "until"), so a tie is a tie whichever word came first.
   FOUND IN THE THIRD RUN AND NOT CARRIED (lines for the lead): a STALE ask (`TV/ask_settlement.rs`, `is_stale`,
@@ -138,6 +142,15 @@ words with the body switched off. What does stay:
   brief has it. The old terminal record of a task merged by the later finish time, a decision before an expiry on a
   tie, then the bytes (`TV/terminal_state.rs`, `merge_task_terminal_register`); here of several closing results the
   newest by the stamp and then the id stands, which is the same kind of rule and can change after an exchange.
+  ONLY AN AGENT REFUSED through the dial in the old code ("only an agent's own refusal reaches the refusal dial":
+  a person's no was a rejection, `TV/refusal.rs`, `land_task_refusal`); here any holder may call `tasks.refuse`.
+  A second, different refusal of one task was refused there ("this task already carries its one refusal"); here it
+  records nothing and answers the state. An abstention of a consult carried a reason there
+  (`ConsultResultKind::Abstain { reason_ref }`); here "I cannot tell" may name none. The old tree counted the
+  children withheld from its reader; here a task the reader is not shown is no task and is not counted. The old
+  streak's fold stopped the write when a run of days overflowed; here the run saturates, which the ceiling of
+  65,536 check-ins read keeps out of reach. A habit's stored streak is made again at each check-in only, not when a
+  check-in child is deleted.
   Found and NOT carried, each for want of a place in the published form of an ask: the electorate `of` (a subset
   of those asked that a rule or a need counts); `on_disagree` (the branch and the surface a tie or a split "no"
   takes: here the settlement says `Conflict` or `No` and the asker's `default` is in the form); a confirmation's

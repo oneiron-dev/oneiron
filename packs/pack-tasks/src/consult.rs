@@ -56,11 +56,21 @@ pub fn check_answer(option: &str, evidence: &[Id]) -> Result<(), ConsultFault> {
     if evidence.len() > MAX_REFS {
         return fault("a consult's answer names at most 16 references");
     }
-    let mut seen = BTreeSet::new();
-    if !evidence.iter().all(|reference| seen.insert(reference)) {
+    if !each_named_once(evidence) {
         return fault("a reference is named twice in one answer");
     }
     Ok(())
+}
+
+fn each_named_once(references: &[Id]) -> bool {
+    let mut seen = BTreeSet::new();
+    references.iter().all(|reference| seen.insert(reference))
+}
+
+/// Checks what a consult's QUESTION hands the one asked to read: every reference is named once. The old payload
+/// refused a repeated one (`tasks.consult.duplicate_ref`): a caller's mistake, never one to drop in silence.
+pub fn check_context(context: &[Id]) -> Result<(), ConsultFault> {
+    if each_named_once(context) { Ok(()) } else { Err(ConsultFault { why: "a reference is named twice in the context of one consult".into() }) }
 }
 
 /// What a lapsed consult offers its asker.
@@ -124,6 +134,16 @@ mod tests {
 
     fn refs(count: usize) -> Vec<Id> {
         (0..count).map(|n| id(&format!("ref-{n}"))).collect()
+    }
+
+    /// The old payload's rule (`consult_payload.rs`, `validate`): every reference a consult's question carries is
+    /// distinct; a repeated one is refused, an empty context and distinct ones pass.
+    #[test]
+    fn consult_context_refuses_a_repeated_reference() {
+        assert!(check_context(&[]).is_ok() && check_context(&refs(MAX_REFS)).is_ok());
+        let mut repeated = refs(3);
+        repeated.push(repeated[1]);
+        assert!(check_context(&repeated).is_err());
     }
 
     fn texts(words: &[&str]) -> Value {

@@ -71,6 +71,7 @@ impl Act<'_> {
 
     pub fn consult(&self, args: ConsultArgs) -> Result<Answer, Refusal> {
         self.fits("the context", args.context.len(), consult::MAX_REFS)?;
+        consult::check_context(&args.context).map_err(|fault| refuse(words::ASK_MALFORMED, fault.why))?;
         let parties = Fact::ConsultAssignee { asker: self.me(), assignee: Some(args.who) };
         self.put_ask(args.task, consult::spec_of(args.what, args.who, args.until), args.context, Some(parties))
     }

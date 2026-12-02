@@ -211,6 +211,7 @@ fn the_holders_refusal_records_one_objection_at_voice_gives_the_task_back_at_vet
     let refuse = |task| NoteArgs { task, text: "this is the wrong bed".into() };
     // The default: no level set reads as voice.
     let task = held_by_bea(&mut tasks, "dig up the asparagus");
+    assert_eq!(tasks.refused(Some(&bea), verbs::REFUSE, &NoteArgs { task, text: "  ".into() }).word, words::INPUT_UNREADABLE, "a refusal names its reason: a blank one is refused");
     assert_eq!(tasks.moved(Some(&bea), verbs::REFUSE, &refuse(task)).state, TaskState::Taken, "at voice the task goes on");
     assert_eq!(tasks.moved(Some(&bea), verbs::REFUSE, &refuse(task)).state, TaskState::Taken);
     assert_eq!((reports(&mut tasks, task), tasks.get(None, task).holder), (1, Some(bea.id)), "ONE objection is recorded, and she still holds it");
@@ -245,6 +246,9 @@ fn a_consult_is_answered_with_evidence_or_i_cannot_tell_and_at_until_the_cutoff_
         tasks.done::<_, Asked>(None, verbs::CONSULT, &args).ask
     };
     let answer = |ask, option: &str, evidence: Vec<Id>| AnswerArgs { ask, option: option.into(), evidence };
+    // The old payload's rule: a reference named twice in a consult's context is refused, never dropped in silence.
+    let twice = ConsultArgs { task: None, what: "is the plot too acid for brassicas?".into(), context: vec![evidence, evidence], who: bea.id, until: until(&tasks) };
+    assert_eq!(tasks.refused(None, verbs::CONSULT, &twice).word, words::ASK_MALFORMED, "a repeated reference in the context");
     let first = consult(&mut tasks, "is the plot too acid for brassicas?");
     assert_eq!(tasks.refused(Some(&cal), verbs::ANSWER, &answer(first, "answer", vec![evidence])).word, words::NOT_ASKED, "only the one asked answers");
     assert_eq!(tasks.refused(Some(&bea), verbs::ANSWER, &answer(first, "answer", Vec::new())).word, words::ASK_MALFORMED, "an answer without evidence is no answer");
