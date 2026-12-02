@@ -478,6 +478,47 @@ fn a_generated_reply_that_is_not_json_fails_the_rung_as_every_rungs_error_does()
     assert_eq!((w.abstained, w.stop, w.pins.len()), (Some(AbstainWhy::Late), StopCause::Deadline, 1));
 }
 
+/// `model.score` and `model.generate` answer `Done` with `partial: Some(failure)` when a part of the call failed, and
+/// only the scores that answered. Old `read.rs` failed a readout that was not of its width ("malformed decision
+/// read"); the lead's ruling for every rung: an answer in part is a FAILED rung, never a choice among the options that
+/// answered, and the walk takes it as every rung's error (it ends the walk with work time left).
+#[test]
+fn a_call_answered_in_part_fails_the_rung_never_answers_from_the_scores_given() {
+    use crate::generated::read_generated;
+    use crate::model_forms::{Failure, FailureClass};
+    let failure = Failure { class: FailureClass::Timeout, retry_after_secs: None, resets_at: vec![], spent: None, detail: "one option".into() };
+    let choice = question(AnswerContract::Choice { options: options(3) });
+    let in_part = CallAnswered { parts: vec![Part::Score { index: 1, score: 0.9 }], finish: Finish::Stop, usage: None, served: served(), partial: Some(failure.clone()) };
+    for rung in [Rung::DecisionWire, Rung::Large, Rung::LabelRead] {
+        let read = read_scores(&choice, &[], 256, DecisionBand::default(), rung, &in_part);
+        assert!(matches!(&read, Read::Errored { pin: Some(p) } if p.rung == rung), "{rung:?}: {read:?}");
+    }
+    let read = read_scores(&choice, &[], 256, DecisionBand::default(), Rung::DecisionWire, &in_part);
+    let mut s = script(&[Rung::DecisionWire, Rung::Large], vec![read, said(Rung::Large, DecisionAnswer::Choice("option-0".into()), 990)]);
+    let w = walk(&[Rung::DecisionWire, Rung::Large], &choice, &policy(), &mut s);
+    assert_eq!((w.answer, w.abstained, w.stop), (DecisionAnswer::Abstain, Some(AbstainWhy::RungRefused), StopCause::ProviderFailure));
+    let noul = question(AnswerContract::Noul);
+    let reply = CallAnswered { partial: Some(failure), ..generated(r#"{"q":{"yes":9,"no":1}}"#) };
+    assert!(matches!(read_generated(&noul, Rung::Large, &reply), Read::Errored { pin: Some(_) }), "a generated reply in part");
+}
+
+/// The lead's ruling: a model call that is REFUSED (or done with its answer not at hand, or with an answer that does
+/// not decode) is a failed rung, never a decision and never an abstention; a call held is waited on.
+#[test]
+fn a_refused_model_call_fails_the_rung_never_decides() {
+    use crate::rung_read::read_call;
+    use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::{AnswerNotAtHand, InnerCall};
+    let noul = question(AnswerContract::Noul);
+    let read = |call: &InnerCall| read_call(call, |a| read_scores(&noul, &[], 256, DecisionBand::default(), Rung::DecisionWire, a));
+    let refused = InnerCall::Refused(Refusal::new(Name::new("model.no_offer"), "no offer is able"));
+    assert_eq!(read(&refused), Some(Read::Errored { pin: None }));
+    assert_eq!(read(&InnerCall::DoneNotAtHand(AnswerNotAtHand::Withheld)), Some(Read::Errored { pin: None }));
+    assert_eq!(read(&InnerCall::Done(vec![0xff])), Some(Read::Errored { pin: None }), "an answer that does not decode");
+    let scored = CallAnswered { parts: vec![Part::Score { index: 0, score: 0.9 }], finish: Finish::Stop, usage: None, served: served(), partial: None };
+    assert!(matches!(read(&InnerCall::Done(postcard::to_allocvec(&scored).unwrap())), Some(Read::Answer(a)) if a.answer == DecisionAnswer::Noul(true)));
+}
+
 /// Old `generated.rs` `answers` (its lines 636 to 646): the weights of the labels shown are collected into an `Option`,
 /// so one label whose weight is missing, negative or not a number makes the read abstain; the person question is read
 /// the same way and a reply that weighs only one of its labels gives no reading (old `ladder/mod.rs` `joined`). A
