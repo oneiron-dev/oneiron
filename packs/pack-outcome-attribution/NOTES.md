@@ -1,4 +1,51 @@
-# pack-outcome-attribution: notes of the first build (the spine, on the pure modules of the pre-port)
+# pack-outcome-attribution: notes of the first build and its first mend (the spine, on the pure modules of the pre-port)
+
+## The first mend (after the second reading of the first build: 1 HIGH, 8 MED, 5 LOW)
+
+- The reader rule by sources is proved: a member at home who holds `attribution.outcomes` and may not read the task
+  (its entity written from a row at another place) is shown nothing of its try by `outcomes`, `reliability` or the
+  rank. It held already: the view gives a derived row only to the readers of its sources.
+- THE DOER UNKNOWN: a failed try's holder is read with `tasks.get` as the CALLER; when that read gives no answer,
+  `attribution.judge`, `attribution.label` and `attribution.judge.withdraw` refuse `attribution.doer_unknown`. The
+  fall-back to the result's writer stays only in the entry that hears (the core's alone, under the pack's own Grant).
+  Found on the way: the nested frames of `tasks.get` and `tasktype.of` named a place, which the core refuses
+  (`pack.input_frame`: a nested verb acts at the call's place), so before this mend no doer and no type was ever read.
+- THE WITNESS OF A USE (the brief's PORT row, FIX 3611, 3103, 1877): `attribution.witness` and its retract refuse the
+  holder and assignee of the run's task (read as judge reads them) and the writer of every result of the run
+  (`attribution.doer_judges`), and `attribution.doer_unknown` when the caller cannot read the run's task.
+- ONE RETIRE QUESTION: the row of `attribution.retire` is keyed by skill, executor and type (old
+  `skill_reliability/floor.rs` 118-119: "Returns the EXISTING proposal while one is open"), so a second crossing
+  while it stands is the same question even when the evidence grows. NOT BUILT: a new question once the stored ask is
+  SETTLED (it needs the ask's state read; today the row goes only when a judgment it was written from is erased).
+- AN ARCHIVE IS NOT AN ERASE: the entry that hears deletes a judgment only on `Erased`; on `Archived` it stands, and
+  the reads (every judgment, and one by key) pass over a judgment whose task the view does not give. Proved with the
+  Owner's `memory.archive` and `memory.restore` of a judged try's TASK: a person's label outlives the restore. A
+  `tasks.result` row is archived only by its own pack's verbs (`gate.row_of_a_packs_kind`) and `tasks` has none, so the
+  heard `Archived` of a result is not reached through the base host.
+- THE HELD CALL: `tasks.ask` from `attribution.retire.propose` may be held (it declares a loss) and its request is made
+  from the judgment rows in `evidence` (their count is in `what`, and the ask is decided from their estimate). The
+  first build's hand-in said it carried no row's content: wrong. `ActInput::binds` does not stand in core-pack-api in
+  this tree, so THIS CALL OWES `binds = evidence`; it is set on the frame when the field lands.
+- A SPLIT BY HAND: `LabelArgs` gains `shares` at its END (the first form, ending at `label`, still calls): each label
+  of the try's lane once, above zero, summing to 1,000 (`attribution.shares_not_one`). A split of a lapse (700) and a
+  defect (300) moves the executor's estimate by 700 alone; a changed preference share folds into no estimate (a unit
+  test on the estimate: no verb writes one in the lane of a try).
+- SEALED, NOT TAKEN: sentence 6 says the erase of a judged source SEALS the judgment and the Owner opens it. A derived
+  table row (`put_table_row`, a `Draft`) carries no level: the contract lets a body write a Record sealed
+  (`put_record` at `level::SEALED`), not a derived row, and nothing keeps a row sealed through its source's erase.
+  Today the judgment GOES with its task's erase. Need ATTR-SEAL-ON-ERASE.
+- THE FILLER'S VIEW: `shared/names/skills.md` says the filler of `skills.rank` runs at the caller's place "with the
+  filler's own view and Settings". The rank scores for the act's actor over the judgments that view gives; the order
+  of versions may then reflect a judgment of the actor's own try whose task the actor may not read. A limit, written
+  here; no rule is invented for it.
+- DECLARED WHAT IS BUILT: `attribution.lesson.propose` and `attribution.lessons` left the declaration and the presets
+  (they always refused `attribution.not_built`); they come with a claim held at birth about an agent (G99). Withdraw's
+  undo is Unstated (a judge after a withdraw writes the rule tier's judgment, not the withdrawn label).
+- UNWIRED PURE MODULES (named, not removed: the lanes that use them are not built): `amendment`, `edit_cost_charges`,
+  `floor_fit`, `lineage_credit`, `patterns`, `persistent_failure`, `substitutions`, `lessons` (about 1,700 lines), and
+  `DefaultBranch::Proceed` in `body/retire.rs`.
+- The entry that hears reads the use table once per act; `attribution.judge` takes the state of the judgment it built.
+
 
 - Lines of Rust in the crate: 4,881, of them 1,310 tests (`tools/check_budget.py`). This run added about 1,370 lines of
   code (`lib.rs`, `forms.rs`, `declaration.rs`, `body/`) and about 580 lines of tests (`src/tests.rs`, two property
@@ -18,7 +65,7 @@
   `attribution.unclear.under`). The facts the rule tier routes on for a failure (did the agent follow the skill, did
   the skill cover the step) are on the run's record (G15, G61): unsettled, so the tier abstains, and with no model tier
   (G9) the judgment is held UNCLEAR (`shares = [(Unclear, 1000)]`), which changes no number. An erase, delete or archive
-  of a result that is told deletes its judgment.
+  of a result that is told deletes its judgment; an archive keeps it (the first mend, above).
 - THE DOER: a failed result is written by the task's owner who failed it, not by the try's holder. `tasks.get` at the
   outcome row's place names the holder (or assignee); the judgment keeps `doer` (the executor its estimate is for)
   apart from `ended_by` (the result's writer), and NEITHER may judge, label or withdraw it (`attribution.doer_judges`;
@@ -42,7 +89,7 @@
 - `attribution.retire.propose` (Admin): under the floor (`attribution.retire.under`, after `attribution.retire.after`
   outcomes, at least 1) ONE `tasks.ask` to the Owners (CHOICE attr-7: the core has no "propose", G64). The old floor's
   "none if one is open" is kept: a row of `attribution.retire`, written from the judgments the question rests on,
-  stands for it; the same evidence asks once, new evidence or an erased judgment makes a new key. The pack holds no
+  stands for it, keyed by skill, executor and type: one question while it stands (the first mend, above). The pack holds no
   power to archive and archives nothing.
 - `attribution.outcomes`: for `task-types`, the runs and their outcomes a caller may read, by type, or for the rows a
   proposal rests on (`not_runs` for any other row).
@@ -51,15 +98,15 @@
 
 | # | sentence | state | test (in `tests/attribution/`) |
 |---|---|---|---|
-| 1 | a correction record heard; one judgment whose shares sum to one; a changed preference changes no estimate | NOT PASSED for the correction lane: waits for correction-record's settlements (its record table is empty), and the core tells no hearer a kind read by the readers of its sources (ATTR-HEAR-DERIVED). PASSED for the lane of a try: the end of a try is heard, one judgment, shares sum to one, an unclear one changes no number; a changed preference is refused as a label of a try | `gate::installed_and_used_with_no_step_by_hand_a_failed_try_is_heard_and_one_judgment_holds_shares_that_sum_to_one`; `gate::after_a_close_and_a_reopen_...` (the refusal) |
-| 2 | the doer's own run and a child run it started are refused at judge; the pack's job judges it | PART: the doer is refused at judge, label and withdraw, and the pack's own entry judged it: PASSED. A child run: NOT PASSED, G76 (and G31) | `gate::the_doers_own_run_is_refused_at_judge_and_at_label_and_the_packs_own_entry_judged_it` |
-| 3 | after a judged defect, `skills.find` ranks the skill lower for that executor and type, through `skills.rank`; credit to the version used | NOT PASSED: waits for the pack skills (proved against a fixture of its published forms: lower for that executor, unchanged for another, by the version's id). The type of task: L1 (the request names a type by a name). A defect comes from a person's label until G9 and G15 | `skills::after_a_judged_defect_of_a_skill_the_rank_through_skills_rank_puts_that_version_lower_for_that_executor` |
+| 1 | a correction record heard; one judgment whose shares sum to one; a changed preference changes no estimate | NOT PASSED for the correction lane: waits for correction-record's settlements, and the core tells no hearer a kind read by the readers of its sources (ATTR-HEAR-DERIVED). PART for the lane of a try: the end of a try is heard, one judgment (held unclear: the rule tier abstains, G15, G9); a split labelled by hand with two shares sums to one and moves the executor's estimate only by the share that charges him; a changed preference is refused in this lane, and a share of it folds into no estimate (a unit test on the estimate, not through the host: no verb writes one in this lane) | `gate::installed_and_used_with_no_step_by_hand_a_failed_try_is_heard_and_one_judgment_holds_shares_that_sum_to_one`; `gate::a_split_labelled_by_hand_moves_the_executors_estimate_only_by_the_share_that_charges_the_agent`; `body::read::tests::a_changed_preference_share_moves_no_estimate_and_a_lapse_share_moves_the_agents_alone` |
+| 2 | the doer's own run and a child run it started are refused at judge; the pack's job judges it | PART: the doer is refused at judge, label and withdraw, the pack's own entry judged it, and a caller who cannot read a failed try's holder is refused `attribution.doer_unknown`: PASSED. A child run: NOT PASSED, G76 (and G31) | `gate::the_doers_own_run_is_refused_at_judge_and_at_label_and_the_packs_own_entry_judged_it`; `gate::a_judge_whose_caller_may_not_read_the_holder_of_a_failed_try_is_refused_as_the_doer_unknown`; `skills::the_doer_of_a_run_neither_witnesses_nor_retracts_a_use_of_it` |
+| 3 | after a judged defect, `skills.find` ranks the skill lower for that executor and type, through `skills.rank`; credit to the version used | NOT PASSED through the real pack (it landed; moving this test to its `skills.find` is the next run's): proved against a fixture of its published forms: lower for that executor, unchanged for another, by the version's id). The type of task: L1 (the request names a type by a name). A defect comes from a person's label until G9 and G15 | `skills::after_a_judged_defect_of_a_skill_the_rank_through_skills_rank_puts_that_version_lower_for_that_executor` |
 | 4 | after a close and a reopen a tick judges no outcome twice; an unclear judgment has one question; its answer writes the label with the answerer as its source | PART: no outcome judged twice, and the label written by the answerer's act: PASSED. "One question": NOT PASSED, waits for a heard answer of `tasks` (`tasks.settlement` is not heard; READ-VERB line), and an ask from the entry that hears would ask the Owner at every stretch (guide part 9, item 13) | `gate::after_a_close_and_a_reopen_a_tick_judges_no_outcome_twice_and_a_persons_label_settles_the_unclear_judgment` |
-| 5 | a reader who may not read an outcome's sources reads no judgment of it; an agent reads only its own lessons | PART: the first half PASSED (no power in the place: refused; the power in another place: nothing shown). Lessons: NOT PASSED, G99 and ATTR-LESSON-SUBJECT | `gate::a_reader_who_may_not_read_an_outcomes_row_reads_no_judgment_of_it` |
-| 6 | an erase of a judged source seals the judgment and the estimate is rebuilt without it; a delete of the skill takes its estimate | PART: the erase of the task (the source the judgment is written from) takes the judgment with the body switched off, and the estimate is read again without it: PASSED (the judgment is TAKEN, not kept sealed: it holds ids only). An erase of a result alone, body off: ATTR-PLAIN-SOURCE. A delete of the skill takes its estimate: NOT PASSED, waits for the pack skills (G85); proved against its fixture for the erase of a version's load: the use goes with it (body off), no row of this pack holds the version's id after, and the rank reads it as unused | `gate::an_erase_of_the_judged_outcome_takes_its_judgment_with_the_body_switched_off_and_the_estimate_is_read_again_without_it`; `skills::an_erase_of_a_versions_load_takes_its_use_and_no_row_of_this_pack_names_the_version_after` |
-| 7 | a lesson waits; the agent cannot accept it; after an Owner accepts it loads for that agent only | NOT PASSED: G99 and ATTR-LESSON-SUBJECT (`attribution.lesson.propose` and `attribution.lessons` refuse `attribution.not_built`) | none |
+| 5 | a reader who may not read an outcome's sources reads no judgment of it; an agent reads only its own lessons | PART: the first half PASSED (a member at home holding the read who may not read the task is shown nothing by `outcomes`, `reliability` or the rank; no power in the place: refused; the power in another place: nothing). Lessons: NOT PASSED, G99 and ATTR-LESSON-SUBJECT | `gate::a_home_member_who_holds_the_read_and_may_not_read_the_task_is_shown_nothing_of_its_try`; `gate::a_reader_who_may_not_read_an_outcomes_row_reads_no_judgment_of_it` |
+| 6 | an erase of a judged source seals the judgment and the estimate is rebuilt without it; a delete of the skill takes its estimate | PART: the erase of the task takes the judgment with the body switched off and the estimate is read again without it; the judgment is TAKEN, not SEALED for the Owner to open: NOT PASSED on "seals", ATTR-SEAL-ON-ERASE. An erase of a result alone, body off: ATTR-PLAIN-SOURCE. The erase of a version's load takes its use (body off; against the fixture). A delete of the skill: G85. An archive of the task keeps the judgment and a person's label outlives the restore | `gate::an_erase_of_the_judged_outcome_takes_its_judgment_with_the_body_switched_off_and_the_estimate_is_read_again_without_it`; `gate::an_archive_of_a_judged_try_keeps_its_judgment_and_a_persons_label_outlives_the_restore`; `skills::an_erase_of_a_versions_load_takes_its_use_and_no_row_of_this_pack_names_the_version_after` |
+| 7 | a lesson waits; the agent cannot accept it; after an Owner accepts it loads for that agent only | NOT PASSED: G99 and ATTR-LESSON-SUBJECT (the lesson's verbs are not declared until then) | none |
 | 8 | three like corrections make a pattern: a candidate in `skills`, a proposed style in `persona` | NOT PASSED: waits for correction-record's settlements and for the pack skills; the miner is not built (`patterns`, `substitutions` are ported, pure) | none |
-| 9 | money: the judge's question holds below the typed path; owner locked out: a high estimate widens no Grant, under the floor one question to the holders of `skills.archive`, nothing archived | PART: money NOT PASSED, G9 (no model call is made) and MW-1. Under the floor one question, once per evidence, nothing archived, the pack asks no archive power: PASSED against the fixture of skills (the question goes to the Owners: L2) | `skills::under_the_floor_one_question_goes_to_the_owners_and_nothing_is_archived` |
+| 9 | money: the judge's question holds below the typed path; owner locked out: a high estimate widens no Grant, under the floor one question to the holders of `skills.archive`, nothing archived | PART: money NOT PASSED, G9 and MW-1. Under the floor ONE question through `tasks.ask` (one while it stands, even as the evidence grows), and the REAL version of the landed pack skills stays in use; the pack asks no archive power: PASSED. "To the holders of `skills.archive`": NOT PASSED, the question goes to the Owners (`core.owners()`): a body is told no holder of a power (G64) | `skills_real::under_the_floor_one_question_goes_out_and_the_real_version_stays_in_use`; `skills::under_the_floor_one_question_goes_to_the_owners_and_nothing_is_archived` |
 
 The four every pack owes: installed and used with no step by hand (sentence 1's test); close, reopen, tick, once
 (sentence 4's); a second reader who must not see (sentence 5's); an erase with the body switched off (sentence 6's).
