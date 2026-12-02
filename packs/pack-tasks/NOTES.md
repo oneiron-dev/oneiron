@@ -9,7 +9,7 @@ seventh run added 59 lines of code and 191 of tests: the fill at the task's plac
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
 ask), the facts of who owns it, who it is assigned to and who holds it, its results, and its questions to people. A
-task's state is READ from its facts, its results and its reports; it is stored nowhere. Built in six runs: the first build, then three mend runs, each after a second reader read
+task's state is READ from its facts, its results and its reports; it is stored nowhere. Built in seven runs: the first build, then three mend runs, each after a second reader read
 it (the readings' lines and what became of each are in those runs' hand-ins), a fifth that tests the board's
 half of sentence 5 against the landed board pack, and a sixth that binds an ask to whom it is about and a task to
 the rows it is made from, so that each goes with their erase, and a seventh, on the landed pack, for what other packs
