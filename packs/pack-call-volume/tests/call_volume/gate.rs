@@ -391,9 +391,9 @@ fn s8_the_label_a_bot_changes_no_grant_and_the_caller_under_its_grant_calls_agai
 }
 
 /// The forms of `tasks` against the real pack, installed beside this one: the ask this pack would send (about a
-/// real question, to a real member) is taken by `tasks.ask`; its answer reads as this pack's `Asked`; the member's
-/// answer settles it, and the stored row `tasks.settlement` under the key this pack reads (`<ask>/settlement`)
-/// reads in this pack's form and answers the question with the member as its source. The sweep itself asks
+/// real question about a caller, to the Owner) is taken by `tasks.ask`; its answer reads as this pack's `Asked`; the
+/// Owner's answer settles it, and the stored row `tasks.settlement` under the key this pack reads (`<ask>/settlement`)
+/// reads in this pack's form and answers the question with the Owner as its source. The sweep itself asks
 /// nobody until it can name whom (VOL-ROLE-HOLDERS): sentence 3 stays NOT PASSED.
 #[test]
 fn the_ask_this_pack_sends_is_taken_by_the_real_tasks_and_its_stored_settlement_reads_in_this_packs_form() {
@@ -402,21 +402,22 @@ fn the_ask_this_pack_sends_is_taken_by_the_real_tasks_and_its_stored_settlement_
     vault.install(&declaration());
     vault.install(&pack_tasks::declaration());
     let project = elsewhere();
-    let member = vault.let_in("answerer", Some(project));
+    // The ask is about the caller: `tasks` shows it only to one shown that caller. The sweep asks the Owners.
+    let owner: Id = vault.owner_person().into();
     let caller = a_caller(&mut vault, "asked about");
     let _: Reported = vault.owner(verbs::REPORT, &crossing(caller, 1_000_000), project);
     let seen: QuestionSeen = vault.owner(verbs::GET, &question(caller), project);
-    let spec = ladder::ask_spec(&seen.row, vec![member.person.into()]);
+    let spec = ladder::ask_spec(&seen.row, vec![owner]);
     let asked: Asked = vault.owner(pack_tasks::verbs::ASK, &AskArgs { task: None, spec }, project);
     let answer = pack_tasks::forms::AnswerArgs { ask: asked.ask, option: Verdict::ABot.option().to_string(), evidence: Vec::new() };
-    let _: pack_tasks::forms::Answered = vault.done_by(Some(member.key), pack_tasks::verbs::ANSWER, &answer, project);
+    let _: pack_tasks::forms::Answered = vault.owner(pack_tasks::verbs::ANSWER, &answer, project);
     let rows = vault.stored_rows();
     vault.reopen();
     let key = [asked.ask.to_stored().as_slice(), b"/settlement"].concat();
     let (_, row) = rows.iter().find(|(k, _)| k.table == pack_call_volume::outside::TASKS_SETTLEMENT && k.key == key).expect("the settlement stands under <ask>/settlement");
     let settlement: SettlementRow = row.read_in_form().expect("the settlement of tasks reads in this pack's form");
     let state = ladder::after_settlement(&settlement.how, row.stamp.when);
-    assert_eq!(state, QuestionState::Answered { verdict: Verdict::ABot, by: pack_call_volume::forms::AnsweredBy::Person(member.person.into()), at: row.stamp.when });
+    assert_eq!(state, QuestionState::Answered { verdict: Verdict::ABot, by: pack_call_volume::forms::AnsweredBy::Person(owner), at: row.stamp.when });
 }
 
 /// Old FIX 3520 (`still_kept`, `health_crossing_drop_erased_in_write_txn`): a caller is erased the real way; a
@@ -573,6 +574,51 @@ fn s7_an_erase_marks_the_ask_that_named_the_caller_owed_and_the_sweep_withdraws_
     assert_eq!((after.asks, asks_open_with(&mut vault, owner)), (2, vec![second]), "the first withdrawn, one ask stands");
     sweep_and_confirm(&mut vault);
     assert_eq!(asks_open_with(&mut vault, owner), vec![second], "the next sweep sends no other ask");
+    assert_eq!(rows_holding(&mut vault, gone), 0, "no stored row of the pack holds the erased id");
+}
+
+/// Sentence 7(e): the ask of a question ABOUT a caller is `about` that caller in the real `tasks`. Before the erase
+/// it stands in `tasks` and in the Owner's list; the Owner erases the caller with this pack's body switched off; then
+/// no stored row of `tasks` or of this pack holds the ask's id (its entity, facts, answers, settlement), the Owner's
+/// list holds no ask, no question waits on it, and with the body on again a sweep makes no nested call of `tasks`.
+#[test]
+fn s7_the_erase_of_a_caller_takes_the_ask_about_it_in_tasks_and_nothing_of_the_pack_waits_on_it() {
+    let nested = |vault: &mut Vault| -> usize {
+        let rows = vault.stored_rows();
+        vault.reopen();
+        let receipts = rows.iter().filter(|(k, _)| k.table.as_str() == "gate.receipt").filter_map(|(_, r)| r.read_in_form::<core_gate::types::Receipt>().ok());
+        receipts.filter(|r| r.outer.is_some() && r.verb.as_str().starts_with("tasks.")).count()
+    };
+    let holding = |vault: &mut Vault, id: Id| -> usize {
+        let (id, rows) = (id.to_stored(), vault.stored_rows());
+        vault.reopen();
+        let ours = |k: &RowKey| k.table.as_str().starts_with("tasks.") || [kinds::TABLE_QUESTION, kinds::TABLE_SWEEP_PLACE].contains(&k.table) || k == &RowKey::by_id(TABLE_ENTITY, Id::from_stored(&id).expect("an id"));
+        rows.iter().filter(|(k, r)| ours(k) && !r.body.is_empty() && [&k.key, &r.body].iter().any(|b| b.windows(id.len()).any(|w| w == id))).count()
+    };
+    let mut vault = with_tasks(true);
+    let owner: Id = vault.owner_person().into();
+    let gone = a_caller(&mut vault, "asked about, then erased");
+    let _: Reported = vault.owner(verbs::REPORT, &crossing(gone, 1_000_000), place());
+    let before = nested(&mut vault);
+    let _ = vault.tick_after(15_000);
+    assert_eq!(nested(&mut vault), before + 1, "the sweep's one nested call: the ask");
+    let QuestionState::Asked { ask: Some(ask) } = the_question(&mut vault, &question(gone)).state else { panic!("asked") };
+    assert_eq!(asks_open_with(&mut vault, owner), vec![ask], "the ask stands in tasks and in the Owner's list");
+    assert!(holding(&mut vault, ask) >= 2, "the ask's entity and its facts stand, and the question names it");
+    let off = core_pack::verbs::SWITCH_OFF;
+    proofs_host::done(vault.owner_answer(off.clone(), &pack_call_volume::PACK, place()), &off);
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, gone), place());
+    assert_eq!(holding(&mut vault, ask), 0, "no stored row holds the ask, an answer or a settlement of it");
+    assert!(asks_open_with(&mut vault, owner).is_empty(), "the Owner's list holds no ask");
+    let waits = |q: &QuestionRow| matches!(q.state, QuestionState::Asked { ask: Some(a) } | QuestionState::Withdrawing { ask: a } if a == ask);
+    assert!(!stored_questions(&mut vault).iter().any(waits), "no question of the pack waits on the ask");
+    let on = core_pack::verbs::SWITCH_ON;
+    let answer = vault.owner_answer(on.clone(), &pack_call_volume::PACK, place());
+    vault.done_or_confirmed(answer, &on);
+    let before = nested(&mut vault);
+    let after = vault.tick_after(15_000);
+    assert!(after.receipts.iter().any(|r| r.verb == verbs::SWEEP), "the sweep ran");
+    assert_eq!(nested(&mut vault), before, "a sweep after the erase calls tasks for nothing");
     assert_eq!(rows_holding(&mut vault, gone), 0, "no stored row of the pack holds the erased id");
 }
 

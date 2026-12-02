@@ -120,9 +120,20 @@ fn the_ask_names_no_callers_id_and_its_forms_are_those_of_tasks_byte_for_byte() 
         until: None,
         default: theirs::DefaultBranch::AskMe,
         consult: false,
+        about: spec.about,
     };
+    assert_eq!(spec.about, Some(id(4)), "the ask of a caller's question is about that caller: it goes with its erase");
     assert_eq!(pack_tasks::ask_rule::check(&their_spec, &pack_tasks::ask_rule::ASK_LIMITS), Ok(()), "the ask holds together under the rule of tasks");
     assert_eq!(bytes(&AskArgs { task: None, spec }), bytes(&theirs::AskArgs { task: None, spec: their_spec }));
+    // A verb's question names several callers: its ask is about nobody, in the bytes of the first form of `tasks`.
+    let mut verb_args = report(Subject::Verb(Name::new("mail.send")), 60_000_000);
+    verb_args.names = vec![Named { name: caller(1), count: 9 }, Named { name: caller(2), count: 5 }];
+    let (verb_row, _) = ladder::fold(None, &verb_args, Moment(5), &t());
+    let verb_spec = ladder::ask_spec(&verb_row, vec![id(7)]);
+    assert_eq!(verb_spec.about, None, "a verb's ask is about nobody");
+    assert!(![id(1).to_hex(), id(2).to_hex()].iter().any(|said| verb_spec.what.contains(said)), "a verb's ask names no caller's id");
+    let first = theirs::AskSpecFirst { what: verb_spec.what.clone(), options: verb_spec.options.iter().map(option).collect(), rec: None, who: verb_spec.who.clone(), need: 1, decide: None, until: None, default: theirs::DefaultBranch::AskMe, consult: false };
+    assert_eq!(bytes(&verb_spec), bytes(&first), "an ask about nobody is written in the bytes of the first form");
     // The answer: what `tasks.ask` answers reads as this pack's `Asked`, and writes back the same bytes.
     let answer = bytes(&theirs::Asked { ask: id(8), state: theirs::TaskState::Asked });
     let read: Asked = postcard::from_bytes(&answer).unwrap();

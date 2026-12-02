@@ -215,8 +215,9 @@ pub fn rung(kind: &Name, known_under_grant: bool) -> Rung {
 
 /// The ask of the last rung: about what it is (a caller, or the verb by its name), of which kind, the tally, the
 /// window and the kept names with their counts. The text names no caller: no id and no name of a person or an
-/// agent (a caller's ids stand on the question, read by `volume.questions` at the ask's place; an ask of `tasks`
-/// carries no references: LEAD line ASK-REFERENCES). Counts and names of verbs and kinds: no content of any call.
+/// agent (a caller's ids stand on the question, read by `volume.questions` at the ask's place). The ask of a
+/// caller's question is `about` that caller, so the caller's erase takes it in `tasks`; a verb's names nobody.
+/// Counts and names of verbs and kinds: no content of any call.
 pub fn ask_spec(row: &QuestionRow, who: Vec<Id>) -> AskSpec {
     let option = |v: Verdict| AskOption { id: v.option().to_string(), then: String::from("the question is answered; nothing else changes") };
     let said = |s: &Subject| match s {
@@ -243,6 +244,10 @@ pub fn ask_spec(row: &QuestionRow, who: Vec<Id>) -> AskSpec {
         until: None,
         default: DefaultBranch::AskMe,
         consult: false,
+        about: match row.subject {
+            Subject::Caller(caller) => Some(caller),
+            Subject::Verb(_) => None,
+        },
     }
 }
 

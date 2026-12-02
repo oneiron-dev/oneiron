@@ -298,6 +298,9 @@ pub mod tasks {
         pub until: Option<Moment>,
         pub default: DefaultBranch,
         pub consult: bool,
+        /// The caller a question is about (its ask goes with that caller's erase); `None` for a verb's question.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub about: Option<Id>,
     }
     /// `tasks.form.ask_args`.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
