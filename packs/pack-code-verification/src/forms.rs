@@ -129,6 +129,11 @@ pub struct StatementList {
     /// nothing, and every list that names one is held for a person (`tokens::FILE_NOT_READ`), never "equal".
     /// Always written: a list in the form before this field does not read, which is `CouldNotRun`, never a pass.
     pub unread_files: Vec<String>,
+    /// The digest of every Cargo file of the tree (each `Cargo.toml`, each file under `.cargo/`), by path. The
+    /// reader does not read them, and they decide which tests build and how many cases a property runs: a candidate
+    /// in which one differs from green's (changed, added or gone) is held for a person
+    /// (`tokens::CARGO_FILE_CHANGED`), never "equal". Always written, as `unread_files` is.
+    pub cargo_files: Vec<(String, [u8; 32])>,
 }
 
 // ---------------------------------------------------------------------------------------------------------------

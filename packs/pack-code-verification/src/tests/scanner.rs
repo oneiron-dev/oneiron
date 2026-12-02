@@ -105,6 +105,33 @@ fn a_path_mod_line_deleted_and_a_block_swapped_for_a_line_are_held() {
     assert_eq!(judged(&tree("mod wire;\n"), &tree("mod wire {}\n")), text_changed(), "a line turned into an empty block");
 }
 
+/// A Cargo file that differs from green's is held with `cargo_file_changed` whatever the Setting lists (the third
+/// reading's first MED line): four ways a `Cargo.toml` turns tests off, and a `.cargo/config.toml` that thins every
+/// property, each with lists that are otherwise equal. Byte-for-byte equal Cargo files hold nothing, and a first
+/// adoption holds nothing for them.
+#[test]
+fn a_cargo_file_that_differs_from_greens_is_held_whatever_the_setting() {
+    const MANIFEST: &str = "[package]\nname = \"wire\"\n";
+    let tree = |manifest: &str, config: Option<&str>| {
+        let mut files = vec![("Cargo.toml", manifest), ("tests/t.rs", "#[test]\nfn decodes() {}\n")];
+        files.extend(config.map(|c| (".cargo/config.toml", c)));
+        list_of(&files)
+    };
+    let green = tree(MANIFEST, None);
+    let held = vec![tokens::CARGO_FILE_CHANGED.to_owned()];
+    let manifests = ["\n[lib]\ntest = false\n", "autotests = false\n", "\n[[test]]\nname = \"t\"\ntest = false\n", "\n[[test]]\nname = \"t\"\nrequired-features = [\"never\"]\n"];
+    let candidates = manifests.map(|m| tree(&format!("{MANIFEST}{m}"), None)).into_iter().chain([tree(MANIFEST, Some("[env]\nPROPTEST_CASES = \"1\"\n"))]);
+    for candidate in candidates {
+        assert_eq!(candidate.entries, green.entries);
+        assert_eq!(judged(&green, &candidate), held);
+        let narrowed = judge_request(&request(Some(id(9))), Vec::new(), |tree, _| ListRead::Read(if tree == id(9) { green.clone() } else { candidate.clone() }));
+        assert_eq!(narrowed.person_sees, held, "whatever the Setting lists");
+    }
+    assert!(judged(&green, &tree(MANIFEST, None)).is_empty(), "the same bytes");
+    let adopted = judge_request(&request(None), all(), |_, _| ListRead::Read(tree(MANIFEST, Some("[env]\n"))));
+    assert!(adopted.person_sees.is_empty(), "a first adoption");
+}
+
 /// Braces inside strings (raw ones with hashes too), char literals, line comments and nested block comments are not
 /// counted: the statement ends at its own closing brace, so an assertion after them is inside its digest.
 #[test]

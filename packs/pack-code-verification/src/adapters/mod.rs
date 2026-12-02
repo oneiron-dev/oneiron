@@ -27,6 +27,15 @@ pub const PURPOSE_STATEMENT_TEXT: Purpose = Purpose::new("verification.statement
 pub const FILES_AT_MOST: usize = 1 << 20;
 pub const FILE_BYTES_AT_MOST: usize = 64 << 20;
 
+/// The purpose of a Cargo file's digest in a list (`StatementList::cargo_files`).
+pub const PURPOSE_CARGO_FILE: Purpose = Purpose::new("verification.cargo_file");
+
+/// True for a file that tells Cargo which tests to build and how: a `Cargo.toml` anywhere in the tree, a file under
+/// a `.cargo/` folder. No adapter reads it; the list carries its digest.
+pub fn is_cargo_file(path: &str) -> bool {
+    path.rsplit('/').next() == Some("Cargo.toml") || path.starts_with(".cargo/") || path.contains("/.cargo/")
+}
+
 /// The digest of a statement's text.
 pub fn text_digest(text: &str) -> [u8; 32] {
     *Id::of(PURPOSE_STATEMENT_TEXT, &[text.as_bytes()]).as_bytes()
@@ -65,8 +74,13 @@ pub const MODULE_DEPTH_AT_MOST: usize = 64;
 pub fn list(files: &[(String, String)], pins: &ToolPins) -> StatementList {
     let mut entries = Vec::new();
     let mut unread_files = Vec::new();
+    let mut cargo_files = Vec::new();
     let mut rust: Vec<(&str, &str)> = Vec::new();
     for (path, text) in files.iter().take(FILES_AT_MOST) {
+        if is_cargo_file(path) {
+            cargo_files.push((path.clone(), *Id::of(PURPOSE_CARGO_FILE, &[text.as_bytes()]).as_bytes()));
+            continue;
+        }
         if text.len() > FILE_BYTES_AT_MOST || !reads(path) {
             continue;
         }
@@ -116,7 +130,8 @@ pub fn list(files: &[(String, String)], pins: &ToolPins) -> StatementList {
         e.checker_pin.clone_from(pin);
     }
     entries.sort_by(|a, b| (&a.statement.file, a.statement.line).cmp(&(&b.statement.file, b.statement.line)));
-    StatementList { entries: fold_twins(entries), unread_files }
+    cargo_files.sort();
+    StatementList { entries: fold_twins(entries), unread_files, cargo_files }
 }
 
 /// Two functions of one path in one file (two `cfg` arms of one test) are ONE statement: the list never holds an

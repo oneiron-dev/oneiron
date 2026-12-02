@@ -37,6 +37,8 @@ pub enum Difference {
     PinMoved,
     /// The file was not read in one of the two lists (its identity has no symbol).
     FileNotRead,
+    /// A Cargo file differs from green's: changed, added or gone (its identity has no symbol).
+    CargoFileChanged,
 }
 
 impl Difference {
@@ -55,6 +57,7 @@ impl Difference {
             Difference::AssumptionAdded(_) => Some(tokens::ASSUMPTION_ADDED),
             Difference::PinMoved => Some(tokens::CHECKER_PIN_MOVED),
             Difference::FileNotRead => Some(tokens::FILE_NOT_READ),
+            Difference::CargoFileChanged => Some(tokens::CARGO_FILE_CHANGED),
             Difference::Added | Difference::RungRaised { .. } | Difference::BoundRaised | Difference::SamplesRaised | Difference::AssumptionRemoved(_) => None,
         }
     }
@@ -90,7 +93,10 @@ pub fn read_list(bytes: &[u8]) -> Result<StatementList, ListUnreadable> {
     if list.entries.len().max(list.unread_files.len()) > STATEMENTS_AT_MOST {
         return Err(ListUnreadable::TooManyStatements);
     }
-    if list.unread_files.iter().any(|f| f.len() > TEXT_BYTES_AT_MOST) {
+    if list.cargo_files.len() > STATEMENTS_AT_MOST {
+        return Err(ListUnreadable::TooManyStatements);
+    }
+    if list.unread_files.iter().chain(list.cargo_files.iter().map(|(p, _)| p)).any(|f| f.len() > TEXT_BYTES_AT_MOST) {
         return Err(ListUnreadable::TextTooLong);
     }
     let mut seen = BTreeSet::new();
@@ -180,6 +186,16 @@ pub fn differences(green: &StatementList, candidate: &StatementList) -> Vec<Foun
     }
     let unread: BTreeSet<&String> = green.unread_files.iter().chain(&candidate.unread_files).collect();
     found.extend(unread.into_iter().map(|file| Found { file: file.clone(), symbol: String::new(), difference: Difference::FileNotRead }));
+    let digests = |list: &StatementList| {
+        let mut by_path: BTreeMap<String, Vec<[u8; 32]>> = BTreeMap::new();
+        list.cargo_files.iter().for_each(|(path, digest)| by_path.entry(path.clone()).or_default().push(*digest));
+        by_path.values_mut().for_each(|d| d.sort());
+        by_path
+    };
+    let (gd, cd) = (digests(green), digests(candidate));
+    let paths: BTreeSet<&String> = gd.keys().chain(cd.keys()).collect();
+    let changed = paths.into_iter().filter(|p| gd.get(*p) != cd.get(*p));
+    found.extend(changed.map(|file| Found { file: file.clone(), symbol: String::new(), difference: Difference::CargoFileChanged }));
     found.sort();
     found
 }

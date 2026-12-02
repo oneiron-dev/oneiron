@@ -84,9 +84,13 @@ pub mod tokens {
     /// Green's tree exists and holds no list under the check's name (a check renamed, a green whose check kept no
     /// output): not a first adoption, so a person is asked.
     pub const GREEN_HAS_NO_LIST: &str = "green_has_no_list";
+    /// A Cargo file (a `Cargo.toml`, a file under `.cargo/`) differs from green's: it may turn tests off
+    /// (`test = false`, `autotests = false`, `required-features`) or thin them (`[env] PROPTEST_CASES`) while the
+    /// lists stay equal. The pack reads no Cargo file and decides nothing about its content: a person is asked.
+    pub const CARGO_FILE_CHANGED: &str = "cargo_file_changed";
     /// Held whatever `verification.person_sees` holds, last in `person_sees`, in this order: the reader could not
     /// tell, and it never answers "equal". They are no value of the Setting.
-    pub const HELD_ALWAYS: [&str; 2] = [FILE_NOT_READ, GREEN_HAS_NO_LIST];
+    pub const HELD_ALWAYS: [&str; 3] = [FILE_NOT_READ, GREEN_HAS_NO_LIST, CARGO_FILE_CHANGED];
 }
 
 /// The words of its receipts and refusals.

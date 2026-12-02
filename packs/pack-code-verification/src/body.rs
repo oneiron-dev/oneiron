@@ -458,7 +458,9 @@ pub fn judge_request(request: &CheckRequest, person_sees: Vec<String>, read: imp
         ListRead::Unreadable(why) => return ended(CheckOutcome::CouldNotRun, why),
     };
     let kept = vec![NamedOutput { name: name.to_owned(), status: 0, bytes: encode(&candidate) }];
-    let against_none = || direction::held_for_person(&direction::differences(&StatementList::default(), &candidate), &person_sees);
+    // Against no list, the candidate's own Cargo files are the baseline: an adoption holds nothing for them.
+    let none = StatementList { cargo_files: candidate.cargo_files.clone(), ..StatementList::default() };
+    let against_none = || direction::held_for_person(&direction::differences(&none, &candidate), &person_sees);
     let green = match request.green.map(|tree| read(tree, name)) {
         None => return answer(CheckOutcome::Pass, ADOPTED_HERE.to_owned(), against_none(), kept),
         Some(ListRead::Absent) => {

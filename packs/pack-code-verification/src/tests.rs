@@ -68,7 +68,7 @@ fn arb_list() -> impl Strategy<Value = StatementList> {
     prop::collection::vec(arb_entry(), 0..6).prop_map(|mut entries| {
         let mut seen = std::collections::BTreeSet::new();
         entries.retain(|e| seen.insert(e.statement.symbol.clone()));
-        StatementList { unread_files: Vec::new(), entries }
+        StatementList { unread_files: Vec::new(), cargo_files: Vec::new(), entries }
     })
 }
 
@@ -89,6 +89,7 @@ fn mirror(d: &Difference) -> Difference {
         Difference::AssumptionRemoved(a) => Difference::AssumptionAdded(a),
         Difference::PinMoved => Difference::PinMoved,
         Difference::FileNotRead => Difference::FileNotRead,
+        Difference::CargoFileChanged => Difference::CargoFileChanged,
     }
 }
 
@@ -157,7 +158,7 @@ fn each_weakening_of_the_brief_is_held_and_each_strengthening_is_not() {
         e.samples = samples;
         e.assumptions = assumptions.iter().map(|a| (*a).to_owned()).collect();
         e.checker_pin = pin.into();
-        StatementList { unread_files: Vec::new(), entries: vec![e] }
+        StatementList { unread_files: Vec::new(), cargo_files: Vec::new(), entries: vec![e] }
     };
     let base = spec(Rung::Specification, Some(8), None, &["kani::assume(x < 4)"], "p");
     let cases = [
@@ -186,12 +187,12 @@ fn each_weakening_of_the_brief_is_held_and_each_strengthening_is_not() {
 #[test]
 fn a_list_with_a_statement_twice_or_over_a_ceiling_does_not_read() {
     let e = entry("a.rs", "x", Rung::Test);
-    let twice = StatementList { unread_files: Vec::new(), entries: vec![e.clone(), e.clone()] };
+    let twice = StatementList { unread_files: Vec::new(), cargo_files: Vec::new(), entries: vec![e.clone(), e.clone()] };
     assert!(matches!(read_list(&encode(&twice)), Err(ListUnreadable::StatementTwice { .. })));
     let mut long = e.clone();
     long.statement.symbol = "s".repeat(direction::TEXT_BYTES_AT_MOST + 1);
-    assert_eq!(read_list(&encode(&StatementList { unread_files: Vec::new(), entries: vec![long] })), Err(ListUnreadable::TextTooLong));
-    let mut bytes = encode(&StatementList { unread_files: Vec::new(), entries: vec![e] });
+    assert_eq!(read_list(&encode(&StatementList { unread_files: Vec::new(), cargo_files: Vec::new(), entries: vec![long] })), Err(ListUnreadable::TextTooLong));
+    let mut bytes = encode(&StatementList { unread_files: Vec::new(), cargo_files: Vec::new(), entries: vec![e] });
     bytes.push(0);
     assert_eq!(read_list(&bytes), Err(ListUnreadable::TrailingBytes));
 }
@@ -217,12 +218,12 @@ fn request(green: Option<Id>) -> CheckRequest {
 
 #[test]
 fn the_entry_holds_a_weakened_list_for_a_person_and_passes_an_added_statement() {
-    let green = StatementList { unread_files: Vec::new(), entries: vec![entry("a.rs", "law", Rung::Proof)] };
+    let green = StatementList { unread_files: Vec::new(), cargo_files: Vec::new(), entries: vec![entry("a.rs", "law", Rung::Proof)] };
     let mut lowered = green.clone();
     lowered.entries[0].rung = Rung::Property;
     let mut added = green.clone();
     added.entries.push(entry("a.rs", "new_law", Rung::Property));
-    let read_with = |cand: StatementList| move |tree: Id, _: &str| ListRead::Read(if tree == id(9) { StatementList { unread_files: Vec::new(), entries: vec![entry("a.rs", "law", Rung::Proof)] } } else { cand.clone() });
+    let read_with = |cand: StatementList| move |tree: Id, _: &str| ListRead::Read(if tree == id(9) { StatementList { unread_files: Vec::new(), cargo_files: Vec::new(), entries: vec![entry("a.rs", "law", Rung::Proof)] } } else { cand.clone() });
     let a = judge_request(&request(Some(id(9))), all(), read_with(lowered));
     assert_eq!((a.outcome, a.person_sees.clone()), (CheckOutcome::Pass, vec![tokens::RUNG_LOWERED.to_owned()]));
     assert_eq!((a.tree, a.inputs), (id(2), id(4)), "the verdict names its tree and inputs");
@@ -245,7 +246,7 @@ fn the_entry_holds_a_weakened_list_for_a_person_and_passes_an_added_statement() 
 /// held for a person with its own token, last. A candidate with no list is a run that could not run.
 #[test]
 fn only_a_first_list_is_adopted_with_nothing_held_and_a_green_with_no_list_is_held() {
-    let list = StatementList { unread_files: Vec::new(), entries: vec![entry("a.rs", "law", Rung::Property)] };
+    let list = StatementList { unread_files: Vec::new(), cargo_files: Vec::new(), entries: vec![entry("a.rs", "law", Rung::Property)] };
     let first = judge_request(&request(None), all(), |_, _| ListRead::Read(list.clone()));
     assert_eq!((first.outcome, first.person_sees.clone()), (CheckOutcome::Pass, Vec::<String>::new()));
     assert!(String::from_utf8_lossy(&first.log).starts_with("adopted here"), "{:?}", String::from_utf8_lossy(&first.log));
@@ -388,7 +389,7 @@ fn a_holds_prints_one_sentence_with_six_lines_and_never_the_forbidden_words() {
 
 #[test]
 fn a_statement_with_no_run_reads_not_checked_on_this_tree() {
-    let list = StatementList { unread_files: Vec::new(), entries: vec![entry("src/a.rs", "law", Rung::Property)] };
+    let list = StatementList { unread_files: Vec::new(), cargo_files: Vec::new(), entries: vec![entry("src/a.rs", "law", Rung::Property)] };
     let out = listing(&list, &VerdictFile::default(), true);
     assert_eq!((out[0].sentence.as_str(), out[0].verdict, out[0].next), (sentence::NOT_CHECKED, None, Next::RunTheCheck));
     let mut file = VerdictFile::default();
