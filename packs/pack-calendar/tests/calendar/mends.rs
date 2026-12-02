@@ -294,3 +294,61 @@ fn a_passport_stated_through_memorys_own_verb_is_not_the_publishers_word_and_ste
     let _: crate::wire_filler::Far = owner(&mut vault, crate::wire_filler::SET, &crate::wire_filler::Far { login_refused: false, resources });
     assert_eq!(pull(&mut vault, account).import.updated, 1, "the stated passport steered nothing");
 }
+
+/// The ids of the believed claims of `kind` about `event`, as they are stored.
+fn believed(vault: &mut proofs_host::Vault, event: core_pack_api::base::fingerprint::Id, kind: &core_pack_api::base::register::Name) -> Vec<core_pack_api::rows::store::RowKey> {
+    use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, TABLE_CLAIM};
+    let of_event = |key: &core_pack_api::rows::store::RowKey, row: &core_pack_api::rows::store::Row| key.table == TABLE_CLAIM && &row.kind == kind && key.key.starts_with(&event.to_stored());
+    let stands = |row: &core_pack_api::rows::store::Row| row.read::<ClaimBody>().is_some_and(|claim| claim.belief == BeliefState::Believed && claim.approval == ApprovalState::Approved);
+    stored(vault).into_iter().filter(|(key, row)| of_event(key, row) && stands(row)).map(|(key, _)| key).collect()
+}
+
+/// The reading's line 7, for an approval (old `calendar/ingest/property_claims.rs`: a source's reconcile retracts
+/// only the claims that source holds): an accepted revision closes the facts its own source's admitted revision
+/// stated, and no admitted fact of another source.
+#[test]
+fn an_accepted_revision_closes_the_facts_its_own_source_admitted_and_no_admitted_fact_of_another_source() {
+    let (mut vault, account) = opened_with_an_account();
+    far_holds(&mut vault, false, &[KEPT]);
+    pull(&mut vault, account);
+    settle_system(&mut vault, TEAM);
+    let of_the_calendar = believed(&mut vault, event_of(KEPT), &kinds::TIME_KIND);
+    assert_eq!(of_the_calendar.len(), 1, "the calendar's admitted revision stated the event's kind of time");
+    // A file says the same event and is accepted: the calendar's admitted fact stands beside the file's.
+    let file = "file:other-0001.ics";
+    let _: ImportOutput = owner(&mut vault, verbs::IMPORT, &ImportArgs { system: file.to_owned(), text: resource(KEPT, "the event as the file says it", "20260312T110000Z", "20260312T120000Z"), whole_view: false });
+    assert_eq!(settle_as(&mut vault, file, true).events, 1);
+    let both = believed(&mut vault, event_of(KEPT), &kinds::TIME_KIND);
+    assert!(both.len() == 2 && both.contains(&of_the_calendar[0]), "the file's approval closed no fact the calendar admitted: {both:?}");
+    // The calendar says the event anew and is accepted: its own admitted fact is closed, the file's stands.
+    let text = String::from_utf8(resource(KEPT, "the event, said anew", "20260312T140000Z", "20260312T150000Z")).expect("text").replace("DTSTAMP:", "SEQUENCE:1\r\nDTSTAMP:").into_bytes();
+    let _: crate::wire_filler::Far = owner(&mut vault, crate::wire_filler::SET, &crate::wire_filler::Far { login_refused: false, resources: vec![("/calendars/team-0001/kept.ics".to_owned(), "\"etag-2\"".to_owned(), text)] });
+    assert_eq!(pull(&mut vault, account).import.updated, 1);
+    assert_eq!(settle_as(&mut vault, TEAM, true).events, 1);
+    let after = believed(&mut vault, event_of(KEPT), &kinds::TIME_KIND);
+    let of_the_file: Vec<_> = both.iter().filter(|key| **key != of_the_calendar[0]).collect();
+    assert!(after.len() == 2 && !after.contains(&of_the_calendar[0]) && after.contains(of_the_file[0]), "the calendar's newer revision closed its own fact and not the file's: {after:?}");
+}
+
+/// A claim of the pack's kinds counts as the publisher's word by its source class AND by the row of the pack's own
+/// that names it (a row only the pack's import, pull and settle write), never by its value: a passport stated as
+/// an import through Memory's own verb, with a revision far ahead, hides no waiting revision of the calendar's.
+#[test]
+fn a_passport_stated_as_an_import_through_memorys_own_verb_hides_no_waiting_revision_of_the_calendars() {
+    use core_gate::core_body::part_a::memory::{STATE_CLAIM, StateClaimInput};
+    use core_pack_api::rows::memory::{EntityId, Source, Stake};
+    use pack_calendar::claim_text::{Fact, PassportValue};
+    let (mut vault, account) = opened_with_an_account();
+    far_holds(&mut vault, false, &[KEPT]);
+    pull(&mut vault, account);
+    settle_system(&mut vault, TEAM);
+    let text = String::from_utf8(resource(KEPT, "the event, said anew", "20260312T140000Z", "20260312T150000Z")).expect("text").replace("DTSTAMP:", "SEQUENCE:1\r\nDTSTAMP:").into_bytes();
+    let _: crate::wire_filler::Far = owner(&mut vault, crate::wire_filler::SET, &crate::wire_filler::Far { login_refused: false, resources: vec![("/calendars/team-0001/kept.ics".to_owned(), "\"etag-2\"".to_owned(), text)] });
+    assert_eq!(pull(&mut vault, account).import.updated, 1, "the calendar's newer revision waits");
+    let forged = Fact::Passport(PassportValue { system: TEAM.to_owned(), uid: KEPT.to_owned(), revision: 99, content_hash: [0; 32], outbound: false, seen_at: 1, present: true });
+    let stated = StateClaimInput { kind: kinds::PASSPORT, subject: EntityId(event_of(KEPT)), predicate: kinds::PASSPORT, value: forged.text(), holds: core_pack_api::rows::scope::Window::ALWAYS, source: Source::Imported, stake: Stake::Ordinary, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"a claim stated by hand as an import".to_vec() };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&stated).expect("plain data"), ..Default::default() };
+    assert!(matches!(vault.owner_frame(STATE_CLAIM, frame, home()), core_gate::CallAnswer::Done { .. }), "Memory's own verb takes the claim, labelled an import");
+    let again = pull(&mut vault, account).import;
+    assert_eq!((again.unchanged, again.updated, again.proposed), (1, 0, 0), "the waiting revision is known again as itself, whatever the stated passport says");
+}

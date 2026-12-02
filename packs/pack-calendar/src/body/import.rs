@@ -103,11 +103,20 @@ fn fact_of(value: CalendarClaimValue) -> Option<Fact> {
 
 type PassportClaim<'e> = Option<(&'e ClaimSeen, &'e PassportValue)>;
 
+/// The revision of `system` that is admitted on the event, as the act's view gives its row inside the call's place.
+fn admitted_row(call: &Call, event: EntityId, system: &str) -> Option<SourceTextRow> {
+    call.view.get(&text_key(event, system)).filter(|row| row.place.is_inside(&call.cx.place)).and_then(|row| row.read_in_form().ok())
+}
+
 /// The passports of `system` and `uid` on the event: the ADMITTED head, and the revision that still waits. Of
-/// several the newest, so the same claims give the same two whatever their order.
-fn passports_of<'e>(event: &'e EventState, system: &str, uid: Option<&str>) -> (PassportClaim<'e>, PassportClaim<'e>) {
+/// several the newest, so the same claims give the same two whatever their order. A passport is the publisher's
+/// word by its source class AND by the row of the pack's own that names it (the admitted revision's, the waiting
+/// revision's: rows only the pack's import, pull and settle write), never by its value: a claim of that kind
+/// stated through Memory's own verb is neither head, whatever it says.
+fn passports_of<'e>(call: &Call, event: &'e EventState, system: &str, uid: Option<&str>) -> (PassportClaim<'e>, PassportClaim<'e>) {
+    let named = [admitted_row(call, event.id, system), waiting_row(call, event.id, system)].map(|row| row.map_or(Vec::new(), |row| row.claims));
     let newest = |waits: bool| {
-        let of_source = event.claims.iter().filter(|claim| claim.imported && if waits { claim.proposed } else { claim.believed }).filter_map(|claim| match &claim.fact {
+        let of_source = event.claims.iter().filter(|claim| claim.imported && named[usize::from(waits)].contains(&claim.id) && if waits { claim.proposed } else { claim.believed }).filter_map(|claim| match &claim.fact {
             Fact::Passport(value) if value.system == system && uid.is_none_or(|uid| value.uid == uid) => Some((claim, value)),
             _ => None,
         });
@@ -178,11 +187,9 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[ParsedVEvent], 
         }
         let id = event_id(&place, &own_uid).1;
         let existing = load(call, id, &mut claims);
-        let (admitted, waiting) = existing.as_ref().map_or((None, None), |event| passports_of(event, system, Some(&parsed.uid)));
+        let (admitted, waiting) = existing.as_ref().map_or((None, None), |event| passports_of(call, event, system, Some(&parsed.uid)));
         // What this system's waiting revision stated on the event: the one thing an import of this system replaces.
         let waits = existing.as_ref().and_then(|event| waiting_row(call, event.id, system).map(|row| ids(&waiting_claims(event, &row))));
-        // The passport that waits is one this system's waiting revision stated, never a claim of that kind from elsewhere.
-        let waiting = waiting.filter(|(claim, _)| waits.as_ref().is_some_and(|stated| stated.contains(&claim.id)));
         if let PassportDecision::SkipUnchanged { .. } = classify_against_admitted(existing.as_ref().map(|event| event.id), admitted.map(head_of), waiting.map(head_of), parsed.sequence, parsed.content_hash) {
             match (existing.as_ref(), waiting, waits) {
                 // The system carries the event again as its admitted revision says it: the absence that still
@@ -245,7 +252,7 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[ParsedVEvent], 
             if carried.contains(&event.id) {
                 continue;
             }
-            let (admitted, waiting) = passports_of(&event, system, None);
+            let (admitted, waiting) = passports_of(call, &event, system, None);
             let carries = |found: PassportClaim| found.is_some_and(|(_, value)| value.present && !value.outbound);
             if !carries(admitted) && !carries(waiting) {
                 continue;
@@ -258,7 +265,7 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[ParsedVEvent], 
             if let Some((_, value)) = admitted.filter(|_| carries(admitted)).or(waiting.filter(|_| admitted.is_none())) {
                 // Only this system's passport flips. The event is cancelled only when no other inbound passport that
                 // stands still carries it, and never over a cancel that already stands: an absence is the weakest evidence.
-                let carried_elsewhere = event.claims.iter().any(|claim| claim.stands() && matches!(&claim.fact, Fact::Passport(other) if other.system != system && other.present && !other.outbound));
+                let carried_elsewhere = event.claims.iter().any(|claim| claim.imported && claim.stands() && matches!(&claim.fact, Fact::Passport(other) if other.system != system && other.present && !other.outbound));
                 let cancelled_already = event.claims.iter().any(|claim| claim.believed && matches!(&claim.fact, Fact::Status(status) if status.status == CalendarStatus::Cancelled));
                 state.push(Fact::Passport(PassportValue { present: false, seen_at: now, ..value.clone() }));
                 if !carried_elsewhere && !cancelled_already {
@@ -329,6 +336,9 @@ pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
     }
     for (event, row) in &list {
         let waiting = waiting_claims(event, row);
+        let own = admitted_row(call, event.id, &args.system);
+        // What this source's admitted revision stated and still stands: the one set of facts its approval replaces.
+        let own_claims: Vec<ClaimId> = own.as_ref().map_or(Vec::new(), |own| own.claims.clone());
         output.events += 1;
         output.claims += u32::try_from(waiting.len()).unwrap_or(u32::MAX);
         batch = batch.delete(waiting_key(event.id, &args.system));
@@ -356,15 +366,20 @@ pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
             Fact::Passport(value) => waiting.iter().any(|other| matches!(&other.fact, Fact::Passport(new) if new.system == value.system && new.uid == value.uid)),
             // Seen again, an event an absence ended is live: a live revision ends an absence's cancel and no other.
             Fact::Status(value) => cancel_waits || (revision_waits && value.basis == CalendarStatusBasis::ImportedAbsence),
-            fact => revision_waits && SAID_WHOLE.contains(&fact.predicate()),
+            // The old `reconcile` of `calendar/ingest/property_claims.rs`: a source's revision retracts only the
+            // claims that source holds. A fact another source admitted, or a person stated, stands beside it.
+            fact => revision_waits && SAID_WHOLE.contains(&fact.predicate()) && own_claims.contains(&claim.id),
         };
         let closed: Vec<ClaimId> = event.claims.iter().filter(|claim| claim.believed).filter(replaced).map(|claim| claim.id).collect();
+        // The admitted row of this source names what stands of it after this approval: what it stated before and
+        // this approval did not close, and what is accepted now. Accepted with a text, the waiting text becomes the
+        // admitted one and the text of the revision before it is replaced.
+        let stands: Vec<ClaimId> = own_claims.iter().copied().filter(|claim| !closed.contains(claim)).chain(ids(&waiting)).collect();
+        let admitted = if revision_waits { row.clone() } else { own.unwrap_or_else(|| SourceTextRow { text: Vec::new(), ..row.clone() }) };
+        batch = batch.put(Draft::in_form(text_key(event.id, &args.system), kinds::SOURCE_TEXT, event.place, &SourceTextRow { claims: stands, ..admitted }).map_err(|_| text_unreadable("the kept text does not write as its form"))?);
         let (label, document, span) = if revision_waits {
             let feed = parse_ics_feed(&row.text).map_err(text_unreadable)?;
             let parsed = feed.events.first().ok_or_else(|| text_unreadable("the kept text holds no event"))?;
-            // The waiting text becomes the admitted one: the text of the revision before it is replaced.
-            let admitted = SourceTextRow { claims: Vec::new(), ..row.clone() };
-            batch = batch.put(Draft::in_form(text_key(event.id, &args.system), kinds::SOURCE_TEXT, event.place, &admitted).map_err(|_| text_unreadable("the kept text does not write as its form"))?);
             (parsed.summary.clone().unwrap_or_default(), Some(parsed.description.clone().unwrap_or_default()), (row.start_utc, row.end_utc))
         } else {
             (event.body.label.clone(), None, event.span())
