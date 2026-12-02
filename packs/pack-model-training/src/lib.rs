@@ -124,10 +124,14 @@ pub mod gpu {
     pub const ORDER_PLACE: Name = Name::new("gpu.order.place");
     pub const ORDER_CANCEL: Name = Name::new("gpu.order.cancel");
     pub const ORDER_READ: Name = Name::new("gpu.order.read");
+    pub const ORDER_LIST: Name = Name::new("gpu.order.list");
     pub const OUTPUT_READ: Name = Name::new("gpu.output.read");
     /// The order that stands under a caller's key, placing nothing (its names page, twelfth issue).
-    // NAMES[gpu-jobs]: on its page, not yet in the landed crate.
     pub const ORDER_BY_KEY: Name = Name::new("gpu.order.by_key");
+    /// A cancel by the caller's key under which no order stands: nothing was cancelled and nothing was placed.
+    pub const NO_ORDER_UNDER_KEY: Name = Name::new("gpu.no_order_under_key");
+    /// A read or a cancel of an order id under which no order stands.
+    pub const NO_SUCH_ORDER: Name = Name::new("gpu.no_such_order");
     /// The kind of an order's state, heard to wake `train.take`.
     pub const ORDER_STATE: Name = Name::new("gpu.order_state");
 }
@@ -160,11 +164,14 @@ pub mod words {
     pub const PART_GONE: Name = Name::new("train.part_gone");
     /// The port `train.compute` has no stop: a run sent out is stopped at the service, not by `train.cancel`.
     pub const OUTSIDE_NOT_STOPPABLE: Name = Name::new("train.outside_not_stoppable");
-    /// A run still dispatching here has no order this act can find by the run's key: a cancel places nothing, and
-    /// the Owner may give the run up.
+    /// A run still dispatching here has no order this act can find by the run's key: the run's starter settles it
+    /// at the run's own place, or the Owner gives it up (`train.give_up` finds the order by gpu-jobs' list and read).
     pub const DISPATCH_NOT_SETTLED: Name = Name::new("train.dispatch_not_settled");
-    /// The state's word of a run the Owner gave up by `train.give_up`.
+    /// The state's word of a run given up by `train.give_up`.
     pub const GIVEN_UP: Name = Name::new("train.given_up");
+    /// The state's word of a run the Owner gave up while gpu-jobs could not answer: an order of the run may still
+    /// stand there (the loss `train.give_up` declares).
+    pub const GIVEN_UP_ORDER_MAY_STAND: Name = Name::new("train.given_up.order_may_stand");
     /// A base pin no kept manifest holds, file for file: nothing starts on it.
     pub const BASE_NOT_KEPT: Name = Name::new("train.base_not_kept");
 
@@ -173,7 +180,7 @@ pub mod words {
         SET_EMPTY, NOT_FINITE, NOT_THIS_RESULT, TOO_LARGE, ORDER_REFUSED, PART_GONE, OUTSIDE_NOT_STOPPABLE,
         DISPATCH_NOT_SETTLED, BASE_NOT_KEPT,
     ];
-    pub const RECEIPT_WORDS: &[Name] = &[RETURNED, GIVEN_UP];
+    pub const RECEIPT_WORDS: &[Name] = &[RETURNED, GIVEN_UP, GIVEN_UP_ORDER_MAY_STAND];
 }
 
 /// The compiled body a host adds beside [`declaration`].

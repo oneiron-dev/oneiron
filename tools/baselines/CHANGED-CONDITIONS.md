@@ -414,3 +414,10 @@ its entry in the vault's activity log.
 - core-gate `call::tests::a_call_naming_a_row_the_callers_view_does_not_give_is_refused_at_the_ask` (not a baseline)
   is now `..._is_held_and_answered_as_for_a_row_not_there`: a named row the caller cannot read is answered as a row
   not there at the ask and at the yes, so neither end tells of it; the word `gate.named_row_not_seen` is gone.
+- core-gate `call::fill_tests::a_waiting_row_written_before_the_handed_answer_reads_as_before`: a waiting row with no
+  answer is now the bytes written before and ONE byte for no answer, so the seed of the act's random bytes after it
+  reads in its place (needs HEALTH-RANDOM, ESIGN-LINK); a row written before still reads as it did, and a row with a
+  seed reads back whole.
+- core-gate `call::fill_tests::a_fill_outcome_made_from_a_row_the_fill_was_served_is_told_as_withheld`: `fill_outcome`
+  now hands the kept answer of a fill made from served rows, judged as `call_port` judges it on a run again, for the
+  fill's own request (need MR-9); before, it was told withheld and the body's `call_port` handed it.

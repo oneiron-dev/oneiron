@@ -82,8 +82,13 @@ pub struct OpenAskSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NamedRowShown {
     pub key: core_rows::store::RowKey,
-    /// The version the caller's view gave at the ask; `None`: not there for the caller (absent, or not given).
+    /// The version the caller's view gave at the ask; `None`: not there for the caller (absent, or not given), and
+    /// always for a row read through the called pack's view (`through`).
     pub shown: Option<Id>,
+    /// The called pack, for a row of its own kind it declares nameable by its callers (`Declaration::named_by_callers`,
+    /// need MR-11): the row was frozen through that pack's view, which the caller may not read, so only its key and
+    /// this name are shown. `None`: a row read through the caller's view.
+    pub through: Option<Name>,
 }
 
 /// `checkin.write_mode_row`: put a row, or clear one.

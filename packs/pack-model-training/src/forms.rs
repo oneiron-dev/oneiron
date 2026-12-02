@@ -381,7 +381,8 @@ pub struct ComputeFetch {
 
 /// The forms of `gpu-jobs` this pack uses, spelt again from its published names (fourth issue), fields in order.
 pub mod gpu {
-    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::rows::scope::Place;
     use core_pack_api::base::register::Name;
     use core_pack_api::rows::scope::Moment;
     use core_pack_api::rows::store::BlobHash;
@@ -497,7 +498,22 @@ pub mod gpu {
     pub struct CancelArgs {
         pub order: Id,
         pub why: Name,
+        /// The caller's key in the place of the order's id (twelfth issue): `order` is then not read. At the end of
+        /// the form and left out of the bytes when absent. This pack writes the form and never reads it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub key: Option<Vec<u8>>,
     }
+    /// gpu-jobs' purpose of the id of an order placed under a caller's key (its `purposes::ORDER_BY_KEY`).
+    pub const ORDER_BY_KEY: Purpose = Purpose::new("gpu.order_by_key");
+
+    /// The id gpu-jobs gives the order a caller's key names: a fingerprint of the place of the call, of the one the
+    /// act is for, and of the key (its names page, "A caller's key"). A run's order is the one under the run's id,
+    /// placed at the run's place for its starter: read and cancelled by this id, never found by a field another
+    /// placer writes.
+    pub fn order_id_by_key(place: &Place, for_whom: Id, key: &[u8]) -> Id {
+        Id::of(ORDER_BY_KEY, &[&postcard::to_allocvec(place).expect("a place encodes"), for_whom.as_bytes(), key])
+    }
+
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub struct OrderRef {
         pub order: Id,
@@ -532,6 +548,13 @@ pub mod gpu {
         pub state: OrderState,
         pub tries_by_cause: std::collections::BTreeMap<String, u32>,
         pub retry_not_before: Option<Moment>,
+    }
+    /// One order of `gpu.order.list`'s answer (`Vec<OrderListed>`).
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct OrderListed {
+        pub order: Id,
+        pub class: OrderClass,
+        pub state: OrderState,
     }
     /// The first three fields of `gpu.order.read`'s `OrderSeen`, read with `postcard::take_from_bytes`: the take
     /// reads the order's state, and its outputs through `gpu.output.read`.

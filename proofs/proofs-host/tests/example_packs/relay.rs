@@ -1,6 +1,7 @@
 //! The example pack `relay`, built from a pack's seat: its one verb calls the hub's one-way send of the draft
-//! (`hub.send_draft`, of ANOTHER pack) and names the hub's draft row among the rows that run binds, a row of a plain
-//! table that the relay's own view is never given. Its frame is the hub's: the bytes it is handed go on as they are.
+//! (`hub.send_draft`, of ANOTHER pack) and names among the rows that run binds the rows its own caller named, or the
+//! hub's draft row when its caller named none: rows of the hub's plain tables that the relay's own view is never
+//! given. Its frame is the hub's: the bytes it is handed go on as they are.
 
 use super::model_hub::hub;
 use core_pack_api::base::register::{Name, Refusal};
@@ -38,7 +39,8 @@ impl CompiledBody for Relay {
 
     fn call(&self, _name: &Name, _cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let frame: ActInput = postcard::from_bytes(input).map_err(|_| Refusal::new(UNREADABLE, "the input is no frame"))?;
-        let named = ActInput { args: frame.args, binds: vec![hub::draft_key()], ..ActInput::default() };
+        let binds = if frame.binds.is_empty() { vec![hub::draft_key()] } else { frame.binds };
+        let named = ActInput { args: frame.args, binds, ..ActInput::default() };
         match core.call_verb(&hub::SEND_DRAFT, &named.encode()) {
             InnerCall::Done(output) => Ok(Answer { output, ..Answer::default() }),
             InnerCall::Held(held) => Ok(Answer::waiting_on(held)),

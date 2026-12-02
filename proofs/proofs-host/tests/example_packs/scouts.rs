@@ -68,6 +68,11 @@ pub fn body() -> Scouts {
     Scouts(declaration())
 }
 
+/// The body compiled with another declaration of the pack (a later version).
+pub fn body_of(declaration: Declaration) -> Scouts {
+    Scouts(declaration)
+}
+
 pub struct Scouts(Declaration);
 
 fn unreadable<E>(_: E) -> Refusal {

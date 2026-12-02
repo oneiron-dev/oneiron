@@ -93,6 +93,40 @@ fn a_wider_grant_for_an_admitted_agent_is_still_refused_no_key_here() {
     assert_eq!(powers_of(&mut vault, agent), [powers::READ].into_iter().collect());
 }
 
+/// The tap's give again reads what the agent holds NOW. The admitted agent holds
+/// its declared Grant, and the Owner gives it one other power by hand, in the admission's form. A second admission
+/// takes the hand Grant back and gives no second declared Grant beside the one that stands.
+#[test]
+fn a_second_admission_gives_no_declared_grant_beside_one_that_stands() {
+    let mut vault = vault();
+    let agent: PersonId = decode(&done(admit(&mut vault, WRITER, digest_of(&WRITER)), &ADMIT).0);
+    vault.give(Holder::person(agent), None, &[Name::new("grant.show")], core_pack_api::decls::grant::Reach::Vault);
+    let _ = admit(&mut vault, WRITER, digest_of(&WRITER));
+    let shown: Shown = vault.owner(Name::new("grant.show"), &(), vault_place());
+    let declared = shown.grants.iter().filter(|(g, _)| g.holder == Holder::person(agent) && g.powers.contains(&powers::READ)).count();
+    assert_eq!(declared, 1, "one declared Grant stands, never two");
+}
+
+/// The other half of the give again: the Owner took the admission's declared Grant back and gave the agent one other
+/// power by hand, in the admission's form. A second admission takes the hand Grant back and gives nothing again (the
+/// agent held no declared power in it): the agent ends holding no power, and the Owner's narrowing stands.
+#[test]
+fn a_second_admission_after_the_owner_took_the_declared_grant_back_gives_no_power_again() {
+    let mut vault = vault();
+    let agent: PersonId = decode(&done(admit(&mut vault, WRITER, digest_of(&WRITER)), &ADMIT).0);
+    let standing = |vault: &mut Vault| -> Vec<core_grant::Grant> {
+        let shown: Shown = vault.owner(Name::new("grant.show"), &(), vault_place());
+        shown.grants.into_iter().filter(|(g, state)| g.holder == Holder::person(agent) && *state == core_grant::GrantState::Standing).map(|(g, _)| g).collect()
+    };
+    let [declared] = standing(&mut vault).try_into().expect("the one declared Grant");
+    let taken = vault.owner_answer(Name::new("grant.take_back"), &core_grant::fold::TakeBack { grant: declared.id }, vault_place());
+    vault.done_or_confirmed(taken, &Name::new("grant.take_back"));
+    vault.give(Holder::person(agent), None, &[Name::new("grant.show")], core_pack_api::decls::grant::Reach::Vault);
+    done(admit(&mut vault, WRITER, digest_of(&WRITER)), &ADMIT);
+    let left: Vec<BTreeSet<Name>> = standing(&mut vault).into_iter().map(|grant| grant.powers).collect();
+    assert!(left.is_empty(), "the hand Grant is taken back and no declared power is given again: {left:?}");
+}
+
 #[test]
 fn only_the_body_of_the_pack_that_brings_an_agent_admits_it() {
     let mut vault = vault();

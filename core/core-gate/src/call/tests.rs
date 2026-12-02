@@ -530,6 +530,62 @@ fn a_call_naming_a_row_the_callers_view_does_not_give_is_held_and_answered_as_fo
     assert_eq!(applied.end, ReceiptEnd::Applied, "the hidden row's change tells nothing at the yes");
 }
 
+/// A view that gives no row: the called verb's view where it is given none of the rows named.
+struct GivesNone;
+
+impl View for GivesNone {
+    fn get(&self, _key: &RowKey) -> Option<core_rows::store::Row> {
+        None
+    }
+    fn scan(&self, _table: &Name, _prefix: &[u8]) -> Vec<(Vec<u8>, core_rows::store::Row)> {
+        Vec::new()
+    }
+    fn seq(&self) -> u64 {
+        0
+    }
+}
+
+/// Need MR-11: a row of the CALLED pack's own kind that a body of another pack names is judged through the called
+/// verb's view. A row of a kind the pack does not mark nameable, and a marked row the vault holds that this view does
+/// not give, are refused at the ask with `gate.named_row_not_nameable`; a marked row absent from the vault is frozen as
+/// absent, and stands at the yes only while the vault still holds no row there (not while a view merely hides one).
+#[test]
+fn a_row_of_the_called_packs_kind_is_refused_unless_marked_and_given_and_one_absent_stands_only_while_absent() {
+    let mut gate = pack_gate();
+    let (first, _) = held_of(run(&mut gate, req("job write first", NOTES_WRITE, text_frame("first"), None), job(NOTES_WRITE), at(30)));
+    let hidden = held_key(&first);
+    let absent = RowKey::new(hidden.table.clone(), b"no act of this key".to_vec());
+    let vault = gate.store.snapshot();
+    let pack = Name::new("gate");
+    let sight = |nameable: Vec<Name>| held::CalleeSight { pack: pack.clone(), nameable, others_refused: true, view: &GivesNone, vault: &vault };
+    let naming = |row: &RowKey, nameable: Vec<Name>| {
+        let frame = ActInput { binds: vec![row.clone()], ..ActInput::default() }.encode();
+        held::FrozenOrigin::Host.naming(&frame, &vault, false, Some(sight(nameable)))
+    };
+    let word = |named: Result<held::FrozenOrigin, Refusal>| named.err().map(|refusal| refusal.word);
+    assert_eq!(word(naming(&hidden, Vec::new())), Some(super::words::NAMED_ROW_NOT_NAMEABLE), "a kind not marked");
+    assert_eq!(word(naming(&hidden, vec![hidden.table.clone()])), Some(super::words::NAMED_ROW_NOT_NAMEABLE), "marked, held by the vault, not given");
+    let origin = naming(&absent, vec![hidden.table.clone()]).expect("marked and absent: held");
+    assert_eq!(origin.callee_rows().map(|(by, rows)| (by.clone(), rows.to_vec())), Some((pack.clone(), vec![(absent.clone(), None)])), "frozen as absent, with the called pack");
+    assert!(origin.named_rows_stand(&GivesNone, &GivesNone, &vault), "still absent at the yes");
+    let put_since = held::FrozenOrigin::CalleeRows { act: Box::new(held::FrozenOrigin::Host), pack, rows: vec![(hidden, None)] };
+    assert!(!put_since.named_rows_stand(&GivesNone, &GivesNone, &vault), "a row now held by the vault ends the act, though the view does not give it");
+}
+
+/// Need BROWSER-N6, read from the declarations: an operation the SENDING pack lists in `Declaration::never_sent_again`
+/// is frozen as never sent again on its intent; another operation, or the same one sent by another pack, is not.
+#[test]
+fn an_operation_the_sending_pack_lists_never_sent_again_is_frozen_so_and_no_other() {
+    let mut gate = pack_gate();
+    let (port, press) = (Name::new("notes.driver"), Name::new("notes.driver.press"));
+    let marked = gate.compiled.iter_mut().find(|d| d.name == NOTES).expect("the notes pack is compiled");
+    marked.never_sent_again = vec![(port.clone(), press.clone())];
+    let call = |operation: &Name| core_pack_api::PortCall::new(port.clone(), operation.clone());
+    assert!(nested::never_sent_again(&gate, &NOTES, &call(&press)), "the press the sending pack lists");
+    assert!(!nested::never_sent_again(&gate, &NOTES, &call(&Name::new("notes.driver.look"))), "another operation of the port");
+    assert!(!nested::never_sent_again(&gate, &Name::new("other"), &call(&press)), "the same operation sent by a pack that lists nothing");
+}
+
 /// CK13 ("the ask and the held act's row land in ONE commit"): a call that is held moves the store's commit number
 /// by exactly one, and the ask's row, the held act's row and the receipt of the hold all carry that one commit's
 /// stamp (the same act as their basis, the same moment, the same machine). So no reader finds an ask with no act to

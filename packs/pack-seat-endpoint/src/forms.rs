@@ -453,6 +453,8 @@ pub enum Unable {
     Failed(FailureClass),
     PaidNotCarried,
     AnswerKept,
+    /// The offer's row is marked as an outside agent: no walk hands a call to it; an attempt that names it is served.
+    OutsideAgent,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -497,10 +497,67 @@ pub trait CoreCalls {
     /// asked for is the one the NEXT `call_port` of that operation in this run would find (before any call of it:
     /// the first). `None`: this act started none that stands; a refused fill, and a fill whose entry only reads,
     /// leave none. It STARTS NOTHING and takes no number: the next `call_port` finds the same fill.
+    /// Need MR-9: a kept answer of a fill whose entry read rows is judged as `call_port` judges it on a run again (the
+    /// caller judged again, every row the fill read given by today's view, every source proved), for the request the
+    /// fill was STARTED with, so a body whose request would read otherwise now (a row it was made from changed in a
+    /// hold) is handed the answer of its own fill.
     /// It can NOT tell of a fill another act started, the request a fill was started with, or the answer of a fill
     /// the act's own rules would withhold from `call_port`; it runs no entry and opens no ask. No default body: a
     /// core that answered `None` without looking would hand a pack a fill it may start a second time.
     fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer>;
+    /// Needs HEALTH-RANDOM and ESIGN-LINK of the fan-out: the NEXT 32 random bytes of this act (a link's token, the
+    /// draw of a sample). The Gate draws them for the act and keeps them with it: a run again of the same act after
+    /// an inner act it waited on was decided (also across a close and reopen) is handed the same bytes in the same
+    /// order, so a request made from them reads the same each time; another act, and another pack's body inside this
+    /// act, draws others; a call made again after the act ended refused draws anew. No caller can choose or foresee
+    /// them.
+    /// It can NOT reach: a clock, a host's own source of random numbers, or the bytes another act or pack drew.
+    /// The default body refuses (`pack.no_act_random`): a stand-in of a test hands its own.
+    fn act_random(&self) -> Result<[u8; 32], Refusal> {
+        Err(Refusal::new(words::NO_ACT_RANDOM, "this core draws no random bytes for an act"))
+    }
+    /// Need RANK-N2 of the fan-out: the microseconds this run of the act's body has taken so far, as the Gate
+    /// measures them on the host's steady clock (a clock that never goes back) from the moment it handed the body
+    /// its act, rounded DOWN TO WHOLE MILLISECONDS (always a multiple of 1,000). A body measures its own deadline
+    /// against it (a Setting of its pack, or a deadline its caller named in the input): the Gate sets no deadline of
+    /// its own on a body, and the act's moment is `ActContext::at`.
+    /// It can NOT reach any other clock, tell the time of day, or time one read or inner call finer than a
+    /// millisecond. Refused (`pack.no_act_time`) where the host
+    /// filled no steady clock, and by the default body.
+    fn act_spent_micros(&self) -> Result<u64, Refusal> {
+        Err(Refusal::new(words::NO_ACT_TIME, "this core measures no time of an act"))
+    }
+    /// Need TASKS-CALLER-PACK of the fan-out: the pack whose BODY made the call this body runs for (a nested call of
+    /// the verb, or a fill), as the Gate proved it; `None` when no body called ([`CoreCalls::called_by_a_body`] is
+    /// false). An offerer lets ONE named pack make a move no other caller may by asking this.
+    /// It can NOT tell the packs further out, the first holder of the chain (that is `ActContext::actor`), the
+    /// calling body's verb, or what that body read. The default body says `None`.
+    fn calling_pack(&self) -> Option<Name> {
+        None
+    }
+    /// Need CRIT-RUN-ACTOR of the fan-out: the run this act belongs to, when it is a try of a piece of work of the
+    /// pack's own kind ([`crate::WorkDecl`]), or a call a body of that pack made inside such a try of a verb of the
+    /// SAME pack (a verb or filler of another pack, and every act inside it, is told `None`): the work's kind and
+    /// key, and the proved actor of the act that enqueued it (a person, a machine, or the pack in an act of its own). `None`
+    /// for every other act, and for an act a body called that was held and runs later on its own.
+    /// It can NOT tell the work's bytes, its tries, another pack's work, or the act's own actor (that is
+    /// `ActContext::actor`: in a try, the pack itself); it gives no power: every act of the run is judged under the
+    /// pack's own Grant. The default body says `None`.
+    fn run_of_act(&self) -> Option<ActRun> {
+        None
+    }
+}
+
+/// The run an act belongs to ([`CoreCalls::run_of_act`]; need CRIT-RUN-ACTOR): one piece of work of the pack's own
+/// kind, and who started it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActRun {
+    /// The kind of work, which is the name of its entry.
+    pub kind: Name,
+    /// The key the work was enqueued under ([`EnqueueWork::key`]).
+    pub key: Vec<u8>,
+    /// The proved actor of the act that enqueued the work; `None` for work enqueued before the core kept it.
+    pub started_by: Option<Holder>,
 }
 
 /// The trait a COMPILED body implements (DESIGN.md 4.6, the fourth form).
@@ -589,7 +646,9 @@ impl TestRun {
     }
 }
 
-/// What a hook reads at its point: the verb and its arguments; after the verb also the result.
+/// What a hook reads at its point: the verb and its arguments; after the verb also the result, EXCEPT after a read
+/// for a hook that declares `OutcomeKind::Enqueue`: it is handed `None`, so a read's answer never reaches the
+/// pack's own work, where an erase of a row the read served would not follow it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookPoint {
     pub verb: Name,

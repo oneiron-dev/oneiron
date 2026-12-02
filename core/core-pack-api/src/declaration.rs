@@ -777,6 +777,24 @@ pub struct Declaration {
     /// them. A declaration that brings none keeps the bytes and the pin it had before this item existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<crate::agents::AgentBrought>,
+    /// Kinds of this pack's own that a body of ANOTHER pack may name among the rows a held call of one of this
+    /// pack's verbs binds (`crate::ActInput::binds`): such a row is frozen at the ask through the called verb's own
+    /// view, and an act below the held call bound to it goes under the one yes. The ask shows the person only the
+    /// row's key and this pack's name. A row of another kind of this pack's, or one the called verb's view does not
+    /// give, is refused at the ask (`gate.named_row_not_nameable`). A declaration that names none keeps the bytes
+    /// and the pin it had before this item existed.
+    /// It can NOT: show the calling pack's body a row, its content or its version; name a kind of the core's or of
+    /// another pack (a name that is not one of this declaration's kinds marks nothing); or widen what any body reads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named_by_callers: Vec<Name>,
+    /// Operations of ports, each as (port, operation), whose request is never sent a second time (need BROWSER-N6:
+    /// a press, a payment): a request of one that this pack's verb sends, or that goes through a port this pack
+    /// offers. When nobody can tell what became of such a send (no look-up, or one that cannot tell), the core asks
+    /// nobody "send again": the act ends not confirmed and nothing leaves again. It wins over `safe_to_repeat`. A
+    /// declaration that names none keeps the bytes and the pin it had before this item existed.
+    /// It can NOT: stop a look-up, take back a request that left, or give back a hold (not confirmed is never zero).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub never_sent_again: Vec<(Name, Name)>,
 }
 
 /// A kind of work a pack declares (need G4; DESIGN.md 3.15 Run, direction D4: "a run can be cut at any point and
@@ -841,6 +859,8 @@ impl Declaration {
             work: Vec::new(),
             sealed_formats: Vec::new(),
             agents: Vec::new(),
+            named_by_callers: Vec::new(),
+            never_sent_again: Vec::new(),
         }
     }
 
@@ -900,6 +920,8 @@ impl Declaration {
         }
         d.sealed_formats.sort_by(|a, b| a.purpose.cmp(&b.purpose));
         d.agents.sort_by(|a, b| a.name.cmp(&b.name));
+        d.named_by_callers.sort();
+        d.never_sent_again.sort();
         d
     }
 

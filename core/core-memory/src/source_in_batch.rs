@@ -7,7 +7,8 @@
 use crate::body_moves::{IsShown, SideRows, not_shown, put_table_row_read};
 use crate::lineage::{Lineage, SourceMark, UNNAMED, lineage_carried, lineage_key, lineage_read};
 use crate::marks::mark_key;
-use crate::shapes::{KIND_LINEAGE, WriteContext, is_content_table, level_of};
+use crate::shapes::{KIND_LINEAGE, RecordId, WriteContext, is_content_table, level_of, record_id, record_key};
+use crate::NewRecord;
 use core_base::fingerprint::Id;
 use crate::stored::Body;
 use core_rows::scope::{Moment, Place, level};
@@ -119,6 +120,33 @@ pub fn put_table_row_in_batch_judged(
     written_from: &[RowKey],
     batch: &Batch,
 ) -> Result<Batch, Refusal> {
+    let (reading, in_batch, plain) = read_in_batch(view, side, shown, sees_reading, own_kind, cx, &row.key, written_from, batch)?;
+    let taken = |key: &RowKey| in_batch.contains(key) || shown(key);
+    put_table_row_read(view, side, &taken, stands_shown, could_see, kind, cx, row, written_from, &|| lineage_read(&reading, written_from, &plain))
+}
+
+/// [`put_record`](crate::put_record) for a record written FROM a row the SAME batch puts (`batch`: what the act's body
+/// has so far), or from a row of the calling pack's own plain table (need CAL-N4: the kept text of an event as a
+/// Record, put in one batch with the event). The answer is the record, its lineage and its index entries, to join to
+/// `batch`. Each source is read as [`put_table_row_in_batch_judged`] reads it, and refused the same way: a source
+/// `batch` does not put and `shown` does not give, one `batch` deletes, one of a kind `own_kind` refuses, a ring
+/// (`memory.source_not_shown`). Every other rule is `put_record`'s. It can NOT reach: a row the reader is not shown,
+/// a row of another pack's kind, a looser reading of a source than `batch` writes.
+#[allow(clippy::too_many_arguments)]
+pub fn put_record_in_batch(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, sees_reading: SeesReading<'_>, own_kind: &dyn Fn(&Name) -> bool, kind: &KindDecl, cx: &WriteContext, new: NewRecord, batch: &Batch) -> Result<(RecordId, Batch), Refusal> {
+    let key = record_key(record_id(&kind.name, &new.origin));
+    let (reading, in_batch, plain) = read_in_batch(view, side, shown, sees_reading, own_kind, cx, &key, &new.written_from, batch)?;
+    if !new.written_from.iter().all(|source| in_batch.contains(source) || shown(source)) {
+        return Err(not_shown());
+    }
+    crate::moves::put_record_read(view, kind, cx, new, &|written_from| lineage_read(&reading, written_from, &plain))
+}
+
+/// The reading of the sources of the row at `row` that `batch` puts beside it or that stand in the pack's own plain
+/// table ([`put_table_row_in_batch_judged`] says what it takes and refuses): the reading, the sources `batch` puts,
+/// and the plain sources.
+#[allow(clippy::too_many_arguments)]
+fn read_in_batch<'a>(view: &'a dyn View, side: SideRows<'_>, shown: IsShown<'_>, sees_reading: SeesReading<'_>, own_kind: &dyn Fn(&Name) -> bool, cx: &WriteContext, row: &RowKey, written_from: &[RowKey], batch: &Batch) -> Result<(Reading<'a>, BTreeSet<RowKey>, BTreeSet<RowKey>), Refusal> {
     let put = |key: &RowKey| last_put(batch, key, cx.writer.id, cx.at);
     let mut reading = Reading { view, known: BTreeMap::new() };
     let (mut in_batch, mut plain) = (BTreeSet::new(), BTreeSet::new());
@@ -155,7 +183,7 @@ pub fn put_table_row_in_batch_judged(
     }
     let names_the_row = |source: &RowKey| {
         let carried = lineage_carried(&reading, source);
-        *source == row.key || carried.sources.contains_key(&row.key) || carried.written_from.contains(&row.key)
+        *source == *row || carried.sources.contains_key(row) || carried.written_from.contains(row)
     };
     if in_batch.iter().any(names_the_row) {
         return Err(Refusal::new(words::SOURCE_NOT_SHOWN, "a source put by the same batch is the row itself or is written from it: two rows of one batch do not name each other"));
@@ -172,8 +200,7 @@ pub fn put_table_row_in_batch_judged(
     if withheld > 0 {
         return Err(Refusal::new(words::SOURCE_NOT_SHOWN, format!("a source in a plain table was written from {withheld} row(s) this reader is not shown")));
     }
-    let taken = |key: &RowKey| in_batch.contains(key) || shown(key);
-    put_table_row_read(view, side, &taken, stands_shown, could_see, kind, cx, row, written_from, &|| lineage_read(&reading, written_from, &plain))
+    Ok((reading, in_batch, plain))
 }
 
 /// The row the last put of `key` in `batch` becomes. The Gate has not stamped the batch's rows yet: who and when

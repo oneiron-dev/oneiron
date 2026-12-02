@@ -285,3 +285,16 @@ proptest! {
         prop_assert_eq!(check.first_completions().count(), usize::from(before + after > 0) + usize::from(picked));
     }
 }
+
+/// Landing 61: the wake `health.card.ask` asks for may be held, so its frame names every row whose content goes into
+/// it: the card (the cause) and its first seal's record (the source); a card with no seal names the card alone.
+#[test]
+fn the_wake_names_the_card_and_its_seal_among_the_rows_its_run_binds() {
+    use crate::forms::{Cause, WakeArgs};
+    use core_pack_api::rows::memory::{RecordId, record_key};
+    let card = crate::body::card_key(&CardRef { agent: id(1), sign: Sign::Misalignment, task: None }, core_pack_api::rows::scope::Place::whole_world(id(2)));
+    let seal = record_key(RecordId(id(3)));
+    let wake = |from| WakeArgs { agent: id(4), cause: Cause { kind: crate::kinds::CARD, row: card.clone() }, line: None, class: None, job: None, from };
+    assert_eq!(crate::body::wake_frame(&wake(Some(seal.clone()))).binds, vec![card.clone(), seal]);
+    assert_eq!(crate::body::wake_frame(&wake(None)).binds, vec![card.clone()]);
+}

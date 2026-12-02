@@ -616,6 +616,26 @@ fn leave_it_closes_the_intent_as_not_confirmed_and_the_hold_stays_held() {
     assert_eq!(script.sends(), 0);
 }
 
+/// Need BROWSER-N6: a request of an operation declared never sent again whose end nobody can tell (a crash in the
+/// middle of the send, and a look-up that cannot tell) closes NOT CONFIRMED at once: nobody is asked to send it
+/// again, its hold stays held (LN-5), nothing is owed, and no later tick sends it.
+#[test]
+fn a_send_declared_never_sent_again_whose_end_nobody_can_tell_closes_not_confirmed_with_no_ask_and_is_not_sent_again() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let hold = hold_for(&mut g, "act");
+    let once = OutsideRequest { never_sent_again: true, ..request(b"hello") };
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[once], Some(hold), &JournalFacts::default(), 100);
+    crash_after_start(&mut g, key("act", 0), 200);
+    tick(&mut g, 1_000);
+    assert_eq!((script.look_ups(), asks(&g)), (1, 0), "looked up once, and nobody is asked to send it again");
+    assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::NotConfirmed));
+    assert_eq!(hold_state(&g, &hold), HoldState::Held, "LN-5: not confirmed is never zero and never given back");
+    assert!(g.store.snapshot().markers(&crate::kinds::WORK_INTENT_OPEN).is_empty(), "nothing is owed");
+    tick(&mut g, 2_000);
+    assert_eq!(script.sends(), 0, "never sent again");
+}
+
 // ---------------------------------------------------------------------------------------------
 // The copy, the fence, the port
 // ---------------------------------------------------------------------------------------------
