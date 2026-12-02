@@ -1,7 +1,7 @@
 //! What every pack owes (the guide, part 6), in a real, rooted vault opened by the base host.
 
 use crate::harness::*;
-use pack_training_share::declaration::defaults::EVERY_MS;
+use pack_training_share::declaration::defaults::LOOK_MS;
 use pack_training_share::forms::Status;
 use pack_training_share::{STATUS_LINE, verbs, words};
 
@@ -10,7 +10,7 @@ use pack_training_share::{STATUS_LINE, verbs, words};
 #[test]
 fn the_pack_is_installed_and_used_with_no_step_by_hand() {
     let mut vault = vault();
-    let report = vault.tick_after(EVERY_MS);
+    let report = vault.tick_after(LOOK_MS);
     assert_eq!(job_words(&report).len(), 1, "the installed pack's job ran once: {report:?}");
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     let status: Status = vault.owner(verbs::STATUS, &(), home());
@@ -25,11 +25,11 @@ fn the_pack_is_installed_and_used_with_no_step_by_hand() {
 fn close_reopen_and_tick_give_the_same_result_once() {
     let mut vault = vault();
     owner_turns_it_on(&mut vault);
-    let before = vault.tick_after(EVERY_MS);
+    let before = vault.tick_after(LOOK_MS);
     assert_eq!(pack_rows(&mut vault), 0);
     vault.close();
     vault.reopen();
-    let after = vault.tick_after(EVERY_MS);
+    let after = vault.tick_after(LOOK_MS);
     for report in [&before, &after] {
         assert_eq!(job_words(report), vec![Some(words::WITHHELD_NO_FILTER)], "{report:?}");
         assert!(report.refused.is_empty(), "{:?}", report.refused);

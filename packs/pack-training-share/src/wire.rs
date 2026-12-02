@@ -178,9 +178,9 @@ pub fn receipts_request(codes: &[(String, u64)]) -> RequestFrame {
 /// The length of a code in lower-case hex (the old contract's `DIGEST_HEX`).
 pub const CODE_HEX: usize = 64;
 
-/// `chars` lower-case hex characters (the old contract's `check_hex`).
+/// `chars` lower-case hex characters (the old contract's `check_hex`): the core's checker.
 fn is_hex(text: &str, chars: usize) -> bool {
-    text.len() == chars && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    core_pack_api::base::hex::is_lower_hex(text, Some(chars))
 }
 
 /// Whether the codes of one request are what the intake takes, as old

@@ -5,12 +5,12 @@ use crate::{JOB_ASSEMBLE, PACK, STATUS_LINE, effects, intake, keys, kinds, ports
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::powers::DELETE_OWN;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
-use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
+use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::secret::{CapsuleClass, RequestClass, RequestShape, RequestTable, SealedFormatDecl};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::memory::TABLE_RECORD;
 use core_pack_api::rows::store::{KindDecl, Shape};
-use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RiskyAsked, RolePreset, ShownTo, Undo, VerbDecl, Version, Words};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
 
@@ -19,13 +19,17 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
 /// The defaults of the keys. `// CHOICE[share-4]`: one batch a month with a preview, not an offer every 15 minutes.
 pub mod defaults {
-    /// One day: the job looks every day and assembles one batch per UTC calendar month (a batch's id is its month),
-    /// so no month is missed; a fixed thirty-day period skips one (31 Jan, then 2 Mar). A switch turned off retires
+    /// The JOB'S OWN look, not a person's key: every day, so the UTC calendar month a batch is for (its id is its
+    /// month) is never missed; a fixed thirty-day period skips one (31 Jan, then 2 Mar). A switch turned off retires
     /// a batch in preview within a day.
-    pub const EVERY_MS: u64 = DAY_MS;
+    pub const LOOK_MS: u64 = DAY_MS;
+    /// The cadence of the key `share.every` (brief, section 2: Text, default one month): one batch per UTC calendar
+    /// month, as old `CT/link.rs` `training_month` names a month. The body knows no other cadence; a value it does
+    /// not know reads as this one.
+    pub const EVERY: &str = "month";
     /// The window of the preview, in days (ruled on OF-626, 3 Nov 2026: an Admin may change it).
     pub const PREVIEW_DAYS: i64 = 7;
-    pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+    pub use core_pack_api::decls::schedule::DAY_MS;
     /// The purpose of the pack `model` whose role binds the tag slot: `tag`, a default entry of `model.purposes`
     /// bound to the role `extraction_encoder` (`shared/names/model-routing.md`, the tag slot).
     pub const FILTER_PURPOSE: &str = "tag";
@@ -40,7 +44,7 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     // On the home machine; not taken again while a batch is in preview (the body answers `share.in_preview`).
-    d.jobs = vec![JobDecl::new(JOB_ASSEMBLE, When::Setting(keys::EVERY)).on_the_home_machine().may_be_taken_again().under_power(JOB_ASSEMBLE)];
+    d.jobs = vec![JobDecl::new(JOB_ASSEMBLE, When::Every { period_ms: defaults::LOOK_MS }).on_the_home_machine().may_be_taken_again().under_power(JOB_ASSEMBLE)];
     d.ports_offered = vec![intake_port()];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
@@ -56,6 +60,8 @@ pub fn declaration() -> Declaration {
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("status-line.txt", STATUS_LINE.as_bytes())];
     d.requests = RequestTable { shapes: requests() };
     // A piece is a capsule to a key the intake published. The seal is the core's (need SHARE-SEAL).
+    // The install's one ask: the Owner is asked once whether to let `share.on` through; the switch stays off.
+    d.risky_asked = vec![RiskyAsked { key: keys::ON, why: "a monthly share of the vault's talk, with what identifies a person removed, leaves to the engine's maker".into() }];
     d.sealed_formats = vec![SealedFormatDecl { purpose: Name::parse(purposes::SEALED_PIECE.as_str()).expect("a purpose is a name"), class: CapsuleClass::ToSomeoneElse }];
     d
 }
@@ -91,11 +97,16 @@ fn intake_port() -> PortDecl {
 /// The verbs. Every one acts at the call's place.
 fn declared_verbs() -> Vec<VerbDecl> {
     let one_way = |name: Name, input: Name| VerbDecl::write(name, input, form::BATCH_STATE, REVERSIBLE_WORK, Undo::OneWay, &[effects::BATCH_ROWS]);
-    let assemble = VerbDecl::write(JOB_ASSEMBLE, form::NOTHING, form::ASSEMBLED, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::SKIP }, &[effects::BATCH_ROWS]);
+    // No undo is named: the brief's `share.skip` takes the batch out of preview but withdraws no hold of the Gate's
+    // (SHARE-DELAY-WINDOW), so it is no true undo of the assemble yet.
+    let assemble = VerbDecl::write(JOB_ASSEMBLE, form::NOTHING, form::ASSEMBLED, REVERSIBLE_WORK, Undo::Unstated, &[effects::BATCH_ROWS]);
     let mut send = VerbDecl::write(verbs::SEND, form::BATCH_REF, form::BATCH_STATE, OUTBOUND_SEND, Undo::OneWay, &[effects::INTAKE, effects::BATCH_ROWS])
         .calling(ports::INTAKE, ports::KEYS)
         .calling(ports::INTAKE, ports::SEND);
     send.losses = vec![Loss::SecretLeaving];
+    // Shown to contacts: the intake, as one contact (the brief: "shows to contacts (us, as a contact)"); bound to
+    // the one named contact when the release of ground (c) lands (G29).
+    send.shows_to = ShownTo::Input { people: false, contacts: true };
     send.on_outcome = Some(verbs::SEND_SETTLE);
     let mut withdraw = VerbDecl::write(verbs::WITHDRAW, form::WITHDRAW_ARGS, form::BATCH_STATE, OUTBOUND_SEND, Undo::OneWay, &[effects::INTAKE, effects::BATCH_ROWS]).calling(ports::INTAKE, ports::SEND);
     withdraw.on_outcome = Some(verbs::SEND_SETTLE);
@@ -119,15 +130,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
 /// The Setting keys, each with its default and its mark.
 fn declared_keys() -> Vec<KeyDecl> {
     let off = |name: Name| KeyDecl::new(name, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter);
-    let every = Trigger::Every { period_ms: defaults::EVERY_MS, first: None }.to_value();
+    let every = Value::Text(defaults::EVERY.into());
     vec![
         // CHOICE[share-admin]: RISKY, it stands before a secret leaving; the Owner, or a Grant of his that names it.
         off(keys::ON).risky(),
         KeyDecl::new(keys::MEMBER_MAY_LEAVE, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable),
         // One person's own choice about their own data: NORMAL, at the person. "out" (true) is stricter.
         KeyDecl::new(keys::MEMBER_OUT, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter).at(&[PlaceKind::Person]),
-        // A new cadence arms the job again from the change.
-        KeyDecl::new(keys::EVERY, every.clone(), every, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![JOB_ASSEMBLE], waits_cleared: Vec::new() }),
+        KeyDecl::new(keys::EVERY, every.clone(), every, CompareRule::NotComparable),
         KeyDecl::new(keys::PREVIEW_DAYS, Value::Int(defaults::PREVIEW_DAYS), Value::Int(defaults::PREVIEW_DAYS), CompareRule::LargerIsStricter),
     ]
 }

@@ -5,7 +5,7 @@ use crate::harness::*;
 use core_grant::Reach;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::grant::roles::ADMIN;
-use pack_training_share::declaration::defaults::EVERY_MS;
+use pack_training_share::declaration::defaults::LOOK_MS;
 use pack_training_share::forms::{Assembled, BatchRef, Status};
 use core_gate::core_body::part_a::setting as setting_verbs;
 use core_pack_api::decls::setting::Value;
@@ -18,7 +18,7 @@ use pack_training_share::{keys, verbs, words};
 #[test]
 fn with_share_on_off_nothing_is_assembled_an_admin_cannot_turn_it_on_and_the_owner_can() {
     let mut vault = vault();
-    let report = vault.tick_after(EVERY_MS);
+    let report = vault.tick_after(LOOK_MS);
     assert_eq!(job_words(&report), vec![None], "the job ran and said no receipt word of a share: {report:?}");
     let off: Assembled = vault.owner(verbs::ASSEMBLE, &(), home());
     assert_eq!((off.batch, off.word), (None, words::OFF), "off: nothing is assembled");
@@ -42,7 +42,7 @@ fn with_share_on_off_nothing_is_assembled_an_admin_cannot_turn_it_on_and_the_own
 fn with_no_filter_there_nothing_is_assembled() {
     let mut vault = vault();
     owner_turns_it_on(&mut vault);
-    let report = vault.tick_after(EVERY_MS);
+    let report = vault.tick_after(LOOK_MS);
     assert_eq!(job_words(&report), vec![Some(words::WITHHELD_NO_FILTER)], "{report:?}");
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     let withheld: Assembled = vault.owner(verbs::ASSEMBLE, &(), home());

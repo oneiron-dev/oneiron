@@ -29,6 +29,18 @@ fn the_declaration_pins_the_same_and_only_share_on_is_risky() {
     assert_eq!(risky, vec![keys::ON]);
 }
 
+/// What the declaration says is true of the verbs: the assemble names no undo (the skip withdraws no hold of the
+/// Gate's yet, SHARE-DELAY-WINDOW); the send shows to a contact (the intake); the install's one ask names `share.on`.
+#[test]
+fn the_declaration_says_only_what_the_verbs_do() {
+    use core_pack_api::{Access, ShownTo, Undo};
+    let d = declaration();
+    let verb = |name| d.verbs.iter().find(|v| v.name == name).unwrap();
+    assert!(matches!(&verb(crate::verbs::ASSEMBLE).access, Access::Write { undo: Undo::Unstated, .. }));
+    assert_eq!(verb(crate::verbs::SEND).shows_to, ShownTo::Input { people: false, contacts: true });
+    assert_eq!(d.risky_asked.iter().map(|a| a.key.clone()).collect::<Vec<_>>(), vec![keys::ON]);
+}
+
 /// Sentence 9, the loss "money leaving": no request pays and no verb makes money leave; the tag model is the pack
 /// `model`'s nested call, and no request of this pack goes to a model.
 #[test]
@@ -225,10 +237,15 @@ fn a_signed_receipt_moves_a_piece_only_by_the_old_rules() {
 /// thirty-day period went from 31 Jan to 2 Mar).
 #[test]
 fn the_jobs_looks_reach_every_utc_month() {
-    use crate::declaration::defaults::EVERY_MS;
+    use crate::declaration::defaults::LOOK_MS;
+    use core_pack_api::decls::schedule::When;
     let jan_31 = 1_769_817_600_000u64; // 2026-01-31T00:00:00Z
-    let months: BTreeSet<String> = (0..40).map(|n| batch::month_of(Moment(jan_31 + n * EVERY_MS))).collect();
+    let months: BTreeSet<String> = (0..40).map(|n| batch::month_of(Moment(jan_31 + n * LOOK_MS))).collect();
     assert_eq!(months.into_iter().collect::<Vec<_>>(), vec!["2026-01", "2026-02", "2026-03"]);
+    let d = declaration();
+    assert_eq!(d.jobs[0].when, When::Every { period_ms: LOOK_MS }, "the daily look is the job's own, not a person's key");
+    let every = d.keys.iter().find(|k| k.name == keys::EVERY).unwrap();
+    assert_eq!(every.default, core_pack_api::decls::setting::Value::Text("month".into()), "the brief's key: Text, one month");
 }
 
 /// A turn stamped for a known agent reads as a stamp with no actor, so its person's message is proved; an actor the
