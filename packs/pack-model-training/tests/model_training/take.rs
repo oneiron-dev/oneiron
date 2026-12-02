@@ -205,3 +205,16 @@ fn a_start_after_an_erase_of_a_cut_row_is_refused_train_part_gone_and_nothing_is
     assert_eq!(proofs_host::refused(vault.owner_answer(verbs::START_OUTSIDE, &args, home())).word, words::PART_GONE);
     assert_eq!(trains.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing reached the service");
 }
+
+/// A run the service ended without a result is written `GivenUp` with the service's word from that answer, and a later
+/// take changes nothing: it no longer stays sent out for ever.
+#[test]
+fn a_run_the_service_ended_without_a_result_is_written_given_up_with_its_word() {
+    let (mut vault, _) = open_with_service(Faults { failed_on_poll: true, ..Faults::default() });
+    let run = started(&mut vault);
+    let given_up = RunState::GivenUp { why: core_pack_api::base::register::Name::new("trainshop.out_of_memory") };
+    let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: run.run }, home());
+    assert_eq!(taken.state, given_up);
+    let seen: pack_model_training::forms::RunSeen = vault.owner(verbs::READ, &RunRef { run: run.run }, home());
+    assert_eq!(seen.row.state, given_up, "the stored row says so");
+}

@@ -37,6 +37,8 @@ pub struct Faults {
     pub reply_past_stretch: bool,
     /// The pin of `model.safetensors` names the largest length there is.
     pub length_past_ceiling: bool,
+    /// A poll answers that the service ended the run without a result.
+    pub failed_on_poll: bool,
 }
 
 pub struct Connector {
@@ -98,7 +100,9 @@ impl CompiledBody for Connector {
             if name == &TRAIN {
                 self.trains.fetch_add(1, Ordering::SeqCst);
             }
-            let state = if name == &TRAIN && self.faults.cannot_tell_on_train {
+            let state = if name == &POLL && self.faults.failed_on_poll {
+                ComputeState::Failed { word: Name::new("trainshop.out_of_memory") }
+            } else if name == &TRAIN && self.faults.cannot_tell_on_train {
                 ComputeState::CannotTell
             } else if name == &TRAIN {
                 ComputeState::Running

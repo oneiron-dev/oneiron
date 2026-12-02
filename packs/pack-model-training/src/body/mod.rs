@@ -267,7 +267,7 @@ impl TrainBody {
 
     /// The spec handed to the compute: the training part's hash, the base pin and the recipe. Never the held-out part.
     /// The base is named by its digest (its files sorted by name): the caller's order of the files changes nothing.
-    fn spec_of(body: &RunRow, base: &crate::forms::CheckpointPin, recipe: &str) -> Id {
+    pub(crate) fn spec_of(body: &RunRow, base: &crate::forms::CheckpointPin, recipe: &str) -> Id {
         Id::of(pure::PURPOSE_SPEC, &[&body.training.hash.0, &pure::checkpoint_digest(base).to_stored(), recipe.as_bytes()])
     }
 

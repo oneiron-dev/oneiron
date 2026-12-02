@@ -41,6 +41,33 @@ fn a_set_stays_on_the_machine_that_cut_it_and_the_outside_start_is_one_way() {
     assert!(d.grant_asked.powers.contains(&crate::gpu::ORDER_CANCEL));
 }
 
+/// The spec names the base by its digest: the same files in another order give the same spec (the second reading).
+#[test]
+fn the_same_base_files_in_another_order_give_the_same_spec() {
+    let file = |name: &str| crate::forms::FilePin { name: name.into(), bytes: 1, hash: core_pack_api::rows::store::BlobHash::of(name.as_bytes()) };
+    let base = crate::forms::CheckpointPin { model: "base/small@1".into(), files: vec![file("a.safetensors"), file("b.json")] };
+    let reordered = crate::forms::CheckpointPin { files: base.files.iter().rev().cloned().collect(), ..base.clone() };
+    let pin = crate::forms::PartPin { hash: core_pack_api::rows::store::BlobHash::of(b"part"), rows: 1, sources: 1 };
+    let run = crate::forms::RunRow {
+        seat: crate::forms::Seat::Role { role: "chat".into() },
+        started_by: core_pack_api::base::fingerprint::Id::of(crate::pure::PURPOSE_RUN, &[b"a person"]),
+        made_at: core_pack_api::rows::scope::Moment(1),
+        training: pin.clone(),
+        held_out: pin,
+        others_joined: Vec::new(),
+        runs_on: crate::forms::RunsOn::NotYet,
+        base: None,
+        recipe: String::new(),
+        spec: None,
+        state: crate::forms::RunState::Prepared,
+        checkpoint: None,
+        replaced: None,
+        sets: Vec::new(),
+    };
+    use crate::body::TrainBody;
+    assert_eq!(TrainBody::spec_of(&run, &base, "lora-small"), TrainBody::spec_of(&run, &reordered, "lora-small"));
+}
+
 fn row(group: &str, line: &str) -> CutRow {
     CutRow { group: group.as_bytes().to_vec(), line: line.as_bytes().to_vec(), others: None }
 }
