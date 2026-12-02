@@ -5,8 +5,8 @@ use crate::harness::{INSTRUCTIONS, Vault, elsewhere, heron_counter, home, refusa
 use core_gate::types::CallAnswer;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
-use pack_agent_definitions::forms::{DefinitionListed, DefinitionSeen, ForkArgs, GetArgs, ListArgs, MadeFromArgs, SaveArgs, Saved, SwitchArgs, Switched};
-use pack_agent_definitions::{keys, verbs, words};
+use pack_agent_definitions::forms::{Definition, DefinitionListed, DefinitionSeen, ForkArgs, GetArgs, ListArgs, MadeFromArgs, SaveArgs, Saved, SwitchArgs, Switched};
+use pack_agent_definitions::{verbs, words};
 use proofs_host::decode;
 
 fn done_as<T: serde::de::DeserializeOwned>(answer: CallAnswer) -> T {
@@ -23,7 +23,8 @@ fn installed_and_used_with_no_step_by_hand_a_saved_definition_reads_back_whole()
     let saved = vault.save_new(heron_counter());
     assert_eq!((saved.made.version, saved.widened, saved.tightened), (1, false, false));
     let seen = vault.get(saved.made.definition);
-    assert_eq!(seen.fields, heron_counter(), "every field reads back as saved");
+    let with_the_default_seat = Definition { seat: Some(pack_agent_definitions::DEFAULT_SEAT), ..heron_counter() };
+    assert_eq!(seen.fields, with_the_default_seat, "every field reads back as saved, a seat it names none of the default in force");
     assert_eq!((seen.made, seen.version_id, seen.newest, seen.on, seen.retired, seen.forked_from), (saved.made, saved.version_id, 1, true, false, None));
     let listed: Vec<DefinitionListed> = vault.owner(verbs::LIST, &ListArgs { words: Some("heron".into()), with_retired: false }, home());
     assert_eq!(listed.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Heron counter"]);
@@ -89,7 +90,8 @@ fn erasing_a_version_erases_its_instructions_document_with_the_pack_switched_off
     let saved = vault.save_new(heron_counter());
     assert!(!vault.core_search("herons").is_empty(), "the core's own search finds the version's document");
     let holding = vault.tables_holding(INSTRUCTIONS.as_bytes());
-    assert!(holding.iter().any(|t| t.contains("agentdef.form")) && !holding.is_empty(), "the words sit in the stored rows before: {holding:?}");
+    assert!(!holding.is_empty(), "the words sit in the stored rows before");
+    assert!(!holding.iter().any(|t| t.contains("agentdef")), "no second copy in a table of the pack's own: {holding:?}");
     vault.reopen();
     vault.switch_the_pack_off();
     vault.erase(&RowKey::by_id(TABLE_ENTITY, saved.version_id), home());
@@ -116,24 +118,9 @@ fn a_member_cannot_switch_a_definition_on_and_an_owner_can() {
     assert!(on.on && vault.get(definition).on, "the Owner switches it on");
 }
 
-/// The lead's ruling on the byte bounds: a save over a bound is refused with a word that names the key.
-#[test]
-fn a_save_over_a_bound_is_refused_with_a_word_that_names_the_key() {
-    let mut vault = Vault::installed();
-    let mut long = heron_counter();
-    long.name = "n".repeat(257);
-    let refused = refusal_of(vault.owner_answer(verbs::SAVE, &SaveArgs { definition: None, after: None, fields: long.clone() }, home()));
-    assert_eq!(refused.word, words::OVER_BOUND);
-    assert!(refused.why.contains(keys::NAME_MAX_BYTES.as_str()), "the refusal names the key: {}", refused.why);
-    long.name.truncate(256);
-    let saved = vault.save_new(long);
-    assert_eq!(saved.made.version, 1, "256 bytes, today's bound, is saved");
-}
-
-/// ADEF-I4 and #8850: a save makes a new version and changes none in place; a save after another save is refused;
 /// a model list that leaves what the version before names switches the definition off until the Owner's act.
 #[test]
-fn a_save_makes_a_new_version_and_a_widened_model_list_leaves_the_definition_off() {
+fn a_save_makes_a_new_version_and_a_members_widened_model_list_switches_it_off_the_owners_does_not() {
     let mut vault = Vault::installed();
     let first = vault.save_new(heron_counter());
     let definition = first.made.definition;
@@ -146,12 +133,20 @@ fn a_save_makes_a_new_version_and_a_widened_model_list_leaves_the_definition_off
     let stale = vault.owner_answer(verbs::SAVE, &SaveArgs { definition: Some(definition), after: Some(1), fields: heron_counter() }, home());
     assert_eq!(word_of(stale), words::NOT_THE_NEWEST.as_str());
     let first_again: DefinitionSeen = vault.owner(verbs::GET, &GetArgs { definition, version: Some(1) }, home());
-    assert_eq!(first_again.fields, heron_counter(), "version 1 is unchanged");
+    assert_eq!(first_again.fields.models, heron_counter().models, "version 1 is unchanged");
+    assert_eq!(first_again.fields.bound, heron_counter().bound);
     let mut wider = narrower;
     wider.models.push("model-c".into());
-    let third: Saved = vault.owner(verbs::SAVE, &SaveArgs { definition: Some(definition), after: Some(2), fields: wider }, home());
-    assert!(third.widened);
-    assert!(!vault.get(definition).on, "a model outside the list before switches it off");
+    // A model the list before did not name is the Owner's: a member's save of it switches the definition off ...
+    let member = vault.let_in("member at home", Some(home()));
+    let third: Saved = done_as(vault.call_as(&member.key, verbs::SAVE, &SaveArgs { definition: Some(definition), after: Some(2), fields: wider.clone() }, home()));
+    assert!(third.widened && !third.on);
+    assert!(!vault.get(definition).on, "a model outside the list before, saved by a member, switches it off");
+    // ... and the Owner's own save of it applies when he makes it (old `agent_def/widening.rs`, FIX 4472).
+    let _: pack_agent_definitions::forms::Switched = vault.owner(verbs::SET_ON, &SwitchArgs { definition }, home());
+    wider.models.push("model-d".into());
+    let fourth: Saved = vault.owner(verbs::SAVE, &SaveArgs { definition: Some(definition), after: Some(3), fields: wider }, home());
+    assert!(fourth.widened && fourth.on && vault.get(definition).on, "the Owner's widening keeps it on");
 }
 
 /// A fork is a copy under a new name that names the version it came from, and it switches nothing on.

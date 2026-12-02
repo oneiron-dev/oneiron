@@ -112,6 +112,8 @@ pub struct Saved {
     /// Those made from it that this act narrowed, and those still to be narrowed by someone who may.
     pub narrowed: Vec<Id>,
     pub still_to_narrow: Vec<Id>,
+    /// The definition's state after the act: off after a widening save by anyone but the Owner, and after a take.
+    pub on: bool,
 }
 
 /// `agentdef.fork`: a copy of a version (`None`: the newest) under a new name.

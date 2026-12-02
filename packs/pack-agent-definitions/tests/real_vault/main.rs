@@ -2,4 +2,5 @@
 //! `call`, `tick`, every row written through a verb. One test binary; one test per sentence of the gate it proves.
 
 mod harness;
+mod mends;
 mod sentences;

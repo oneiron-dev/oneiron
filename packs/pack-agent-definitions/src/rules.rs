@@ -1,67 +1,65 @@
 //! The pure rules of a definition, with no Memory and no Gate: the bounds of its fields, and whether a save widens
 //! or tightens what is stored (ported from the old `agent_def/widening.rs` and `agent_def/models.rs`).
 
-use crate::declaration::BOUNDS;
 use crate::forms::Definition;
-use crate::{keys, words};
-use core_pack_api::SettingsInForce;
+use crate::words;
 use core_pack_api::base::register::{Name, Refusal};
 use std::collections::BTreeSet;
 
-/// The bound in force for `key`: the Setting's value at the act, else today's default.
-pub fn bound_in_force(settings: &SettingsInForce, key: &Name) -> usize {
-    let default = BOUNDS.iter().find(|(k, _)| k == key).map_or(0, |(_, v)| *v);
-    let value = settings.get(key).and_then(|v| v.as_int()).unwrap_or(default);
-    usize::try_from(value).unwrap_or(0)
+/// The ceilings in code of the bytes and entries a caller chooses (the chief's rule 5: they keep the process alive
+/// and are no policy; set high above the old record's numbers, which asked past a bound and kept any length).
+pub mod ceilings {
+    /// Bytes of a definition's name, of one reference (a skill, a connector, a model, the voice, the persona hole,
+    /// the seat, a verb of the bound, a dial's key) and of a skill's least version.
+    pub const NAME_BYTES: usize = 4096;
+    /// Bytes of its description.
+    pub const DESCRIPTION_BYTES: usize = 65_536;
+    /// Bytes of its instructions (the document).
+    pub const INSTRUCTIONS_BYTES: usize = 1 << 20;
+    /// Entries of one list (skills, connectors, models, the bound's verbs and places, dials).
+    pub const LIST_ENTRIES: usize = 4096;
 }
 
-/// Refuses a definition whose name is empty, a field over its byte bound, or a list over its count. The refusal
-/// names the key that would let it through. (The old record asked past a bound and kept any length; the lead's
-/// ruling of this build refuses.)
-pub fn check_fields(fields: &Definition, settings: &SettingsInForce) -> Result<(), Refusal> {
+/// Refuses a definition whose name is empty, or a field over its ceiling in code; the refusal names the ceiling.
+pub fn check_fields(fields: &Definition) -> Result<(), Refusal> {
     if fields.name.trim().is_empty() {
         return Err(Refusal::new(words::FIELD_EMPTY, "a definition's name is empty"));
     }
-    let bytes = |what: &str, text: &str, key: Name| -> Result<(), Refusal> {
-        let bound = bound_in_force(settings, &key);
-        if text.len() > bound {
-            return Err(Refusal::new(words::OVER_BOUND, format!("{what} has {} bytes, over the {bound} of the Setting {key}", text.len())));
+    let bytes = |what: &str, text: &str, ceiling: usize, named: &str| -> Result<(), Refusal> {
+        if text.len() > ceiling {
+            return Err(Refusal::new(words::OVER_CEILING, format!("{what} has {} bytes, over the ceiling {named} ({ceiling}) of the pack's code", text.len())));
         }
         Ok(())
     };
     let entries = |what: &str, count: usize| -> Result<(), Refusal> {
-        let bound = bound_in_force(settings, &keys::LIST_MAX_ENTRIES);
-        if count > bound {
-            return Err(Refusal::new(words::OVER_BOUND, format!("{what} has {count} entries, over the {bound} of the Setting {}", keys::LIST_MAX_ENTRIES)));
+        if count > ceilings::LIST_ENTRIES {
+            return Err(Refusal::new(words::OVER_CEILING, format!("{what} has {count} entries, over the ceiling LIST_ENTRIES ({}) of the pack's code", ceilings::LIST_ENTRIES)));
         }
         Ok(())
     };
-    bytes("the name", &fields.name, keys::NAME_MAX_BYTES)?;
-    bytes("the description", &fields.description, keys::DESCRIPTION_MAX_BYTES)?;
-    bytes("the instructions", &fields.instructions, keys::INSTRUCTIONS_MAX_BYTES)?;
-    entries("the skills", fields.skills.len())?;
-    entries("the connectors", fields.connectors.len())?;
-    entries("the models", fields.models.len())?;
-    entries("the bound's verbs", fields.bound.verbs.len())?;
-    entries("the bound's places", fields.bound.places.len())?;
-    entries("the dials", fields.dials.len())?;
-    for skill in &fields.skills {
-        bytes("a skill's name", &skill.name, keys::REFERENCE_MAX_BYTES)?;
-        if let Some(v) = &skill.min_version {
-            bytes("a skill's least version", v, keys::VERSION_MAX_BYTES)?;
-        }
+    bytes("the name", &fields.name, ceilings::NAME_BYTES, "NAME_BYTES")?;
+    bytes("the description", &fields.description, ceilings::DESCRIPTION_BYTES, "DESCRIPTION_BYTES")?;
+    bytes("the instructions", &fields.instructions, ceilings::INSTRUCTIONS_BYTES, "INSTRUCTIONS_BYTES")?;
+    for (what, count) in [
+        ("the skills", fields.skills.len()),
+        ("the connectors", fields.connectors.len()),
+        ("the models", fields.models.len()),
+        ("the bound's verbs", fields.bound.verbs.len()),
+        ("the bound's places", fields.bound.places.len()),
+        ("the dials", fields.dials.len()),
+    ] {
+        entries(what, count)?;
     }
-    for model in &fields.models {
-        bytes("a model's name", model, keys::MODEL_MAX_BYTES)?;
-    }
-    let references = fields.connectors.iter().map(String::as_str)
+    let references = fields.skills.iter().flat_map(|s| std::iter::once(s.name.as_str()).chain(s.min_version.as_deref()))
+        .chain(fields.connectors.iter().map(String::as_str))
+        .chain(fields.models.iter().map(String::as_str))
         .chain(fields.voice.as_deref())
         .chain(fields.persona_hole.as_deref())
         .chain(fields.seat.as_ref().map(Name::as_str))
         .chain(fields.bound.verbs.iter().map(Name::as_str))
         .chain(fields.dials.iter().map(|d| d.key.as_str()));
     for reference in references {
-        bytes("a reference", reference, keys::REFERENCE_MAX_BYTES)?;
+        bytes("a reference", reference, ceilings::NAME_BYTES, "NAME_BYTES")?;
     }
     Ok(())
 }

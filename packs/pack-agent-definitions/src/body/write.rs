@@ -1,155 +1,183 @@
 //! The writes: save, fork, set_off, set_on, retire, and the take of a fetched definition. Each makes a new version
 //! (an entity with its document, and its form row that goes with its erase) or changes the state row; none changes
-//! a version in place (ADEF-I4).
+//! a version in place (ADEF-I4). Each is called at the definition's own place and writes there.
 
-use super::{AgentDefinitionsBody, FormRow, StateRow, encoded, form_key, no_such_definition, own_row, state_key, stored, version_key, writer};
+use super::{
+    AgentDefinitionsBody, FormRow, References, StateRow, encoded, entity_fields, form_key, made_key, no_such_definition, own_row, source_of, state_key,
+    state_to_write, version_key, writer,
+};
 use crate::forms::{Definition, Fetched, ForkArgs, SaveArgs, Saved, SwitchArgs, Switched, TAKEN_STATE_OFF, Taken, VersionRef, version_origin, FETCHED_KIND};
 use crate::rules::{Change, check_fields, compare};
-use crate::{kinds, purposes, verbs, words};
+use crate::{kinds, purposes, receipt_words, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{MemoryCalls, NewEntity, Source};
+use core_pack_api::rows::memory::{MemoryCalls, NewEntity, Source, WriterClass};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Draft, Expected, View};
-use core_pack_api::{ActContext, Answer};
+use core_pack_api::{ActContext, Answer, CoreCalls};
 
 impl AgentDefinitionsBody {
-    pub(super) fn save(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: SaveArgs) -> Result<Answer, Refusal> {
-        check_fields(&args.fields, &cx.settings)?;
+    pub(super) fn save(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SaveArgs) -> Result<Answer, Refusal> {
+        let memory = core.memory();
+        check_fields(&args.fields)?;
         let Some(definition) = args.definition else {
             let definition = Id::of(purposes::DEFINITION, &[&cx.act.to_stored()]);
             let state = StateRow { definition, newest: 1, on: true, retired: false, forked_from: None };
-            return self.put_version(cx, view, memory, definition, state, None, Change::default(), args.fields, Expected::Absent);
+            let saved = self.put_version(cx, view, memory, state, None, Change::default(), args.fields, Expected::Absent, None)?;
+            return Ok(saved.ending_in(receipt_words::SAVED));
         };
-        let (state, expected) = self.state_of(view, cx, &definition)?;
+        // Old `agent_def/doors.rs` (the agent-authored create): an agent's save makes a new definition only.
+        if is_agent(memory) {
+            return Err(Refusal::new(words::AGENT_CREATES_ONLY, "an agent's save makes a new definition; a new version of a stored one is a person's save"));
+        }
+        let (state, expected) = state_to_write(view, cx, &definition)?;
+        // Old `agent_def/doors.rs`: "author cannot replace its own definition": one made from it saves no version of it.
+        if own_row(view, &cx.place, &made_key(&definition, &cx.actor.id)).is_some() {
+            return Err(Refusal::new(words::OWN_DEFINITION, "an agent made from this definition saves no new version of it"));
+        }
         if state.retired {
             return Err(Refusal::new(words::RETIRED, "the definition is retired: it is not saved again"));
         }
         if args.after != Some(state.newest) {
             return Err(Refusal::new(words::NOT_THE_NEWEST, format!("the newest version is {}; read it and save after it", state.newest)));
         }
-        let prior_ref = VersionRef { definition, version: state.newest };
-        let prior: FormRow = self.form_of(view, cx, &prior_ref)?;
-        let change = compare(Some(&prior.fields), &args.fields);
-        // A model list that leaves what the version before names is carried like the on-switch (#8850): the
-        // definition goes off, and only `agentdef.set_on` (power `agentdef.enable`) brings it back.
-        let on = state.on && !change.models_widened;
+        // The version before is the newest one still shown. When an erase took the newest, the models it held are
+        // not known, so the save counts as one that leaves them.
+        let prior = self.newest_shown(view, cx, &state);
+        let mut change = match prior {
+            Some(prior) => compare(Some(&self.version_of(view, cx, memory, &prior)?.0), &args.fields),
+            None => Change::default(),
+        };
+        change.models_widened |= prior.map(|p| p.version) != Some(state.newest);
+        // A model list that leaves the version before is the Owner's, and applies when he makes it (old
+        // `agent_def/widening.rs`, FIX 4472): his own save keeps the state; anyone else's switches the definition off
+        // until `agentdef.set_on` (#8850).
+        let owners_word = cx.actor_is_owner(&core.owners()?) && !core.called_by_a_body();
+        let on = state.on && (!change.models_widened || owners_word);
         let next = StateRow { newest: state.newest + 1, on, ..state };
-        self.put_version(cx, view, memory, definition, next, Some(prior_ref), change, args.fields, expected)
+        let saved = self.put_version(cx, view, memory, next, prior, change, args.fields, expected, None)?;
+        Ok(saved.ending_in(receipt_words::SAVED))
     }
 
     pub(super) fn fork(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: ForkArgs) -> Result<Answer, Refusal> {
-        let (state, _) = self.state_of(view, cx, &args.from)?;
-        let from = VersionRef { definition: args.from, version: args.version.unwrap_or(state.newest) };
-        let mut fields = self.form_of(view, cx, &from)?.fields;
+        if is_agent(memory) {
+            return Err(Refusal::new(words::AGENT_CREATES_ONLY, "an agent's definition asserts no fork lineage: it saves a new one"));
+        }
+        let (state, _) = state_to_write(view, cx, &args.from)?;
+        let from = match args.version {
+            Some(version) => VersionRef { definition: args.from, version },
+            None => self.newest_shown(view, cx, &state).ok_or_else(|| no_such_definition(&args.from))?,
+        };
+        let mut fields = self.version_of(view, cx, memory, &from)?.0;
         fields.name = args.name;
-        check_fields(&fields, &cx.settings)?;
+        check_fields(&fields)?;
         let definition = Id::of(purposes::DEFINITION, &[&cx.act.to_stored()]);
         // A fork starts off when its origin is off: a copy does not switch anything on.
         let next = StateRow { definition, newest: 1, on: state.on, retired: false, forked_from: Some(from) };
-        self.put_version(cx, view, memory, definition, next, Some(from), Change::default(), fields, Expected::Absent)
+        let saved = self.put_version(cx, view, memory, next, Some(from), Change::default(), fields, Expected::Absent, None)?;
+        Ok(saved.ending_in(receipt_words::FORKED))
     }
 
     pub(super) fn switch(&self, verb: &Name, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: SwitchArgs) -> Result<Answer, Refusal> {
-        let (state, expected) = self.state_of(view, cx, &args.definition)?;
+        let (state, expected) = state_to_write(view, cx, &args.definition)?;
         let mut next = state.clone();
         let mut batch = Batch::new();
-        if verb == &verbs::SET_ON {
+        let word = if verb == &verbs::SET_ON {
             if state.retired {
                 return Err(Refusal::new(words::RETIRED, "the definition is retired: switch nothing on"));
             }
             next.on = true;
+            receipt_words::ON
         } else if verb == &verbs::SET_OFF {
             next.on = false;
+            receipt_words::OFF
         } else {
             next.retired = true;
             next.on = false;
-            // Memory's archive of every version: nothing new is made from it, and a search no longer finds it.
+            // Memory's archive of every version: nothing new is made from it, and a search no longer finds it. Every
+            // version stands at the definition's place, where this call stands; one not shown is one erased.
             for version in 1..=state.newest {
                 let key = version_key(&VersionRef { definition: args.definition, version });
                 if view.get(&key).is_some() {
-                    batch = batch.and(memory.archive(view, &writer(cx), &key)?);
+                    batch = batch.and(memory.archive(view, &writer(cx, memory), &key)?);
                 }
             }
-        }
-        let made = self.made_ids(view, cx, memory, &args.definition);
+            receipt_words::RETIRED
+        };
+        let made = self.made_ids(view, cx, &args.definition);
         // NOT PASSED: the narrowing of the living (a standing Grant's narrow, need ADEF-NEW-1; a run's, G31).
         let still_to_narrow = if verb == &verbs::SET_ON { Vec::new() } else { made.clone() };
         let row = Draft::in_form(state_key(&args.definition), kinds::STATE, cx.place, &next).map_err(stored_form)?;
         let batch = batch.expect(state_key(&args.definition), expected).put(row);
         let out = Switched { definition: args.definition, on: next.on, retired: next.retired, made, narrowed: Vec::new(), still_to_narrow };
-        Ok(Answer { output: encoded(&out), batch, ..Answer::default() })
+        Ok(Answer { output: encoded(&out), batch, ..Answer::default() }.ending_in(word))
     }
 
-    /// The filler's entry of `hubs.taker`: fetched bytes land as a new definition that is off. The bytes give nobody
-    /// anything: they are data (ADEF-I7).
+    /// The filler's entry of `hubs.taker`: fetched bytes land as a new definition that is off, written as imported.
+    /// The bytes give nobody anything: they are data (ADEF-I7).
     pub(super) fn take_fetched(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: Fetched) -> Result<Answer, Refusal> {
         if args.kind != FETCHED_KIND {
             return Err(Refusal::new(words::INPUT_UNREADABLE, format!("the taker of agent definitions takes {FETCHED_KIND}, not {}", args.kind)));
         }
-        let fields: Definition = postcard::from_bytes(&args.bytes).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the fetched bytes do not read as a definition"))?;
-        check_fields(&fields, &cx.settings)?;
+        let fields = crate::portable::read_portable(&args.bytes)?;
+        check_fields(&fields)?;
         let definition = Id::of(purposes::DEFINITION, &[&cx.act.to_stored()]);
         let state = StateRow { definition, newest: 1, on: false, retired: false, forked_from: None };
-        let answer = self.put_version(cx, view, memory, definition, state, None, Change::default(), fields, Expected::Absent)?;
+        let answer = self.put_version(cx, view, memory, state, None, Change::default(), fields, Expected::Absent, Some(Source::Imported))?;
         let saved: Saved = postcard::from_bytes(&answer.output).expect("put_version answers a Saved");
-        Ok(Answer { output: encoded(&Taken { version: saved.version_id, state: TAKEN_STATE_OFF }), ..answer })
+        Ok(Answer { output: encoded(&Taken { version: saved.version_id, state: TAKEN_STATE_OFF }), ..answer }.ending_in(receipt_words::OFF))
     }
 
-    /// One new version: its entity (the instructions as its document; the version before, or the fork's origin, as
-    /// its source, so an erase of the earlier words reaches the later ones), its form row, and the state row.
+    /// One new version: its entity (the name as its label, the description, voice and persona hole as its fields,
+    /// the instructions as its document; the version before, or the fork's origin, as its source, so an erase of
+    /// the earlier words reaches the later ones), its form row of references, and the state row.
     #[allow(clippy::too_many_arguments)]
     fn put_version(
         &self,
         cx: &ActContext,
         view: &dyn View,
         memory: &dyn MemoryCalls,
-        definition: Id,
         state: StateRow,
         source: Option<VersionRef>,
         change: Change,
         fields: Definition,
         expected: Expected,
+        origin: Option<Source>,
     ) -> Result<Answer, Refusal> {
+        let definition = state.definition;
         let made = VersionRef { definition, version: state.newest };
+        let who = writer(cx, memory);
+        let Definition { name, description, instructions, skills, connectors, models, voice, persona_hole, seat, bound, dials } = fields;
+        let content = [(entity_fields::DESCRIPTION, Some(description)), (entity_fields::VOICE, voice), (entity_fields::PERSONA_HOLE, persona_hole)];
         let new = NewEntity {
             origin: version_origin(&definition, made.version),
             place: cx.place,
-            label: fields.name.clone(),
-            fields: Default::default(),
+            label: name,
+            fields: content.into_iter().filter_map(|(k, v)| v.filter(|v| !v.is_empty()).map(|v| (k.to_string(), v))).collect(),
             level: level::PRIVATE,
-            document: Some(fields.instructions.clone()),
-            source: Source::UserStated,
+            document: Some(instructions),
+            source: origin.unwrap_or_else(|| source_of(&who)),
             written_from: source.iter().map(version_key).collect(),
         };
-        let (version_id, batch) = memory.put_entity(view, self.kind(&kinds::DEFINITION), &writer(cx), new)?;
-        let form = FormRow { made, saved_by: cx.actor.id, saved_at: cx.at, fields };
+        let (version_id, batch) = memory.put_entity(view, self.kind(&kinds::DEFINITION), &who, new)?;
+        // NEXT (the core's page 14, when the Gate opens the door): this row is written with `put_table_row_in_batch`,
+        // its source the version's entity above, looked up by `form_key(made)`.
+        let form = FormRow { made, saved_by: cx.actor.id, saved_at: cx.at, references: References { skills, connectors, models, seat, bound, dials } };
         let draft = Draft::in_form(form_key(&made), kinds::FORM, cx.place, &form).map_err(stored_form)?;
         let batch = batch.put(draft);
         let row = Draft::in_form(state_key(&definition), kinds::STATE, cx.place, &state).map_err(stored_form)?;
         let batch = batch.expect(state_key(&definition), expected).put(row);
-        let still_to_narrow = if change.tightened { self.made_ids(view, cx, memory, &definition) } else { Vec::new() };
-        let out = Saved { made, version_id: version_id.0, widened: change.widened(), tightened: change.tightened, narrowed: Vec::new(), still_to_narrow };
+        let still_to_narrow = if change.tightened { self.made_ids(view, cx, &definition) } else { Vec::new() };
+        let out = Saved { made, version_id: version_id.0, widened: change.widened(), tightened: change.tightened, narrowed: Vec::new(), still_to_narrow, on: state.on };
         Ok(Answer { output: encoded(&out), batch, ..Answer::default() })
     }
 }
 
-fn stored_form(_: core_pack_api::rows::form::FormError) -> Refusal {
-    Refusal::new(words::STORED_UNREADABLE, "a row of the pack does not encode in its stored form")
+/// Whether the act's writer is an agent, as Memory reads it for this act.
+fn is_agent(memory: &dyn MemoryCalls) -> bool {
+    memory.writer().is_some_and(|w| w.class == WriterClass::Agent)
 }
 
-impl AgentDefinitionsBody {
-    /// The state row of a definition at the call's place, and what the batch expects of it.
-    pub(super) fn state_of(&self, view: &dyn View, cx: &ActContext, definition: &Id) -> Result<(StateRow, Expected), Refusal> {
-        let row = own_row(view, &cx.place, &state_key(definition)).ok_or_else(|| no_such_definition(definition))?;
-        Ok((stored(&row)?, Expected::Version(row.version())))
-    }
-
-    /// The form row of one version, given only when the view gives the version itself: the form row has no reader
-    /// rule (ADEF-NEW-4), so the version's own sight (its place and level) decides who reads its fields.
-    pub(super) fn form_of(&self, view: &dyn View, cx: &ActContext, made: &VersionRef) -> Result<FormRow, Refusal> {
-        own_row(view, &cx.place, &version_key(made)).ok_or_else(|| no_such_definition(&made.definition))?;
-        let row = own_row(view, &cx.place, &form_key(made)).ok_or_else(|| no_such_definition(&made.definition))?;
-        stored(&row)
-    }
+fn stored_form(_: core_pack_api::rows::form::FormError) -> Refusal {
+    Refusal::new(words::STORED_UNREADABLE, "a row of the pack does not encode in its stored form")
 }

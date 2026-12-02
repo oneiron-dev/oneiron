@@ -1,23 +1,34 @@
-//! The reads: get, list, made_from. Each gives only what the call's view gives, cut to the call's place.
+//! The reads: get, list, made_from, and the read of one version. Each gives only what the call's view gives, cut to
+//! the call's place.
 
-use super::{AgentDefinitionsBody, StateRow, encoded, no_such_definition, stored, version_id};
-use crate::forms::{DefinitionListed, DefinitionSeen, GetArgs, ListArgs, MadeFromArgs, MadeSeen, VersionRef};
-use crate::kinds;
+use super::{AgentDefinitionsBody, FormRow, StateRow, encoded, entity_fields, form_key, no_such_definition, own_row, state_key, stored, version_id, version_key};
+use crate::declaration::DEFAULT_SEAT;
+use crate::forms::{Definition, DefinitionListed, DefinitionSeen, GetArgs, ListArgs, MadeFromArgs, MadeSeen, VersionRef};
+use crate::{keys, kinds};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::MemoryCalls;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{MemoryCalls, read_entity};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, Answer};
 
 impl AgentDefinitionsBody {
-    pub(super) fn get(&self, cx: &ActContext, view: &dyn View, _memory: &dyn MemoryCalls, args: GetArgs) -> Result<Answer, Refusal> {
-        let (state, _) = self.state_of(view, cx, &args.definition)?;
-        let version = args.version.unwrap_or(state.newest);
-        if version == 0 || version > state.newest {
-            return Err(no_such_definition(&args.definition));
+    pub(super) fn get(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: GetArgs) -> Result<Answer, Refusal> {
+        let (state, place) = self.state_seen(view, cx, &args.definition)?;
+        let made = match args.version {
+            Some(version) if (1..=state.newest).contains(&version) => VersionRef { definition: args.definition, version },
+            Some(_) => return Err(no_such_definition(&args.definition)),
+            None => self.newest_shown(view, cx, &state).ok_or_else(|| no_such_definition(&args.definition))?,
+        };
+        let (mut fields, form) = self.version_of(view, cx, memory, &made)?;
+        // A definition that names no seat runs on the default seat in force at the call.
+        if fields.seat.is_none() {
+            fields.seat = Some(match cx.settings.get(&keys::DEFAULT_SEAT) {
+                Some(Value::Name(seat)) => seat.clone(),
+                _ => DEFAULT_SEAT,
+            });
         }
-        let made = VersionRef { definition: args.definition, version };
-        let form = self.form_of(view, cx, &made)?;
         let seen = DefinitionSeen {
             made,
             version_id: version_id(&made).0,
@@ -25,54 +36,88 @@ impl AgentDefinitionsBody {
             on: state.on,
             retired: state.retired,
             forked_from: state.forked_from,
-            place: cx.place,
+            place,
             saved_at: form.saved_at,
             saved_by: form.saved_by,
-            fields: form.fields,
+            fields,
         };
         Ok(Answer { output: encoded(&seen), ..Answer::default() })
     }
 
-    pub(super) fn list(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: ListArgs) -> Result<Answer, Refusal> {
+    pub(super) fn list(&self, cx: &ActContext, view: &dyn View, args: ListArgs) -> Result<Answer, Refusal> {
         let words = args.words.as_deref().map(str::to_lowercase);
         let mut listed = Vec::new();
-        for state in self.states_at(view, cx, memory) {
+        for state in own_rows::<StateRow>(view, cx, &kinds::STATE, b"") {
             if state.retired && !args.with_retired {
                 continue;
             }
-            let newest = VersionRef { definition: state.definition, version: state.newest };
-            // A newest version the reader is not shown (or one erased) is not listed.
-            let Ok(form) = self.form_of(view, cx, &newest) else { continue };
-            if words.as_ref().is_some_and(|w| !form.fields.name.to_lowercase().contains(w.as_str())) {
+            // The newest version the reader is shown; a definition whose every version is erased is not listed.
+            let Some(newest) = self.newest_shown(view, cx, &state) else { continue };
+            let Some((_, entity)) = read_entity(view, &version_id(&newest)) else { continue };
+            if words.as_ref().is_some_and(|w| !entity.label.to_lowercase().contains(w.as_str())) {
                 continue;
             }
-            listed.push(DefinitionListed { newest, name: form.fields.name, on: state.on, retired: state.retired });
+            listed.push(DefinitionListed { newest, name: entity.label, on: state.on, retired: state.retired });
         }
         Ok(Answer { output: encoded(&listed), ..Answer::default() })
     }
 
-    pub(super) fn made_from(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: MadeFromArgs) -> Result<Answer, Refusal> {
-        self.state_of(view, cx, &args.definition)?;
-        let made = self.made_rows(view, cx, memory, &args.definition);
+    pub(super) fn made_from(&self, cx: &ActContext, view: &dyn View, args: MadeFromArgs) -> Result<Answer, Refusal> {
+        self.state_seen(view, cx, &args.definition)?;
+        let made = own_rows::<MadeSeen>(view, cx, &kinds::MADE, &args.definition.to_stored()).collect::<Vec<_>>();
         Ok(Answer { output: encoded(&made), ..Answer::default() })
     }
 
-    /// The ids of the residents and runs made from a definition, as the call may see them.
-    pub(super) fn made_ids(&self, view: &dyn View, cx: &ActContext, memory: &dyn MemoryCalls, definition: &Id) -> Vec<Id> {
-        self.made_rows(view, cx, memory, definition).into_iter().map(|m| m.made).collect()
+    /// The ids of the residents and runs made from a definition, as the call may see them: the `made` rows under
+    /// the definition's id.
+    pub(super) fn made_ids(&self, view: &dyn View, cx: &ActContext, definition: &Id) -> Vec<Id> {
+        own_rows::<MadeSeen>(view, cx, &kinds::MADE, &definition.to_stored()).map(|m| m.made).collect()
     }
 
-    fn made_rows(&self, view: &dyn View, cx: &ActContext, _memory: &dyn MemoryCalls, definition: &Id) -> Vec<MadeSeen> {
-        own_rows::<MadeSeen>(view, cx, &kinds::TABLE_MADE).filter(|m| &m.from.definition == definition).collect()
+    /// The state row of a definition the call may read, and the definition's own place.
+    fn state_seen(&self, view: &dyn View, cx: &ActContext, definition: &Id) -> Result<(StateRow, Place), Refusal> {
+        let row = own_row(view, &cx.place, &state_key(definition)).ok_or_else(|| no_such_definition(definition))?;
+        Ok((stored(&row)?, row.place))
     }
 
-    fn states_at(&self, view: &dyn View, cx: &ActContext, _memory: &dyn MemoryCalls) -> Vec<StateRow> {
-        own_rows::<StateRow>(view, cx, &kinds::TABLE_STATE).collect()
+    /// The newest version of a definition the view shows (an erase takes a version; the state row keeps its count).
+    pub(super) fn newest_shown(&self, view: &dyn View, cx: &ActContext, state: &StateRow) -> Option<VersionRef> {
+        (1..=state.newest)
+            .rev()
+            .map(|version| VersionRef { definition: state.definition, version })
+            .find(|made| own_row(view, &cx.place, &version_key(made)).is_some())
+    }
+
+    /// One version, whole, given only when the view gives the version's entity itself: its label, fields and
+    /// document (Memory's `read_document`, the only copy of the instructions), and its form row of references,
+    /// which the version's own sight decides (ADEF-NEW-4).
+    pub(super) fn version_of(&self, view: &dyn View, cx: &ActContext, memory: &dyn MemoryCalls, made: &VersionRef) -> Result<(Definition, FormRow), Refusal> {
+        let missing = || no_such_definition(&made.definition);
+        let id = version_id(made);
+        let (_, entity) = read_entity(view, &id).filter(|(row, _)| row.place.is_inside(&cx.place)).ok_or_else(missing)?;
+        let form: FormRow = stored(&own_row(view, &cx.place, &form_key(made)).ok_or_else(missing)?)?;
+        let instructions = memory.read_document(view, id).ok_or_else(missing)?;
+        let field = |name: &str| entity.fields.get(name).cloned();
+        let r = form.references.clone();
+        let fields = Definition {
+            name: entity.label,
+            description: field(entity_fields::DESCRIPTION).unwrap_or_default(),
+            instructions,
+            skills: r.skills,
+            connectors: r.connectors,
+            models: r.models,
+            voice: field(entity_fields::VOICE),
+            persona_hole: field(entity_fields::PERSONA_HOLE),
+            seat: r.seat,
+            bound: r.bound,
+            dials: r.dials,
+        };
+        Ok((fields, form))
     }
 }
 
-/// The rows of a table of the pack's own (no reader rule: the view gives them to this body whole), cut to the call's
-/// place. A row that does not read as its form is left out.
-fn own_rows<'a, T: serde::Serialize + serde::de::DeserializeOwned + 'a>(view: &'a dyn View, cx: &'a ActContext, table: &Name) -> impl Iterator<Item = T> + 'a {
-    view.scan(table, b"").into_iter().filter(|(_, row)| row.place.is_inside(&cx.place)).filter_map(|(_, row)| stored::<T>(&row).ok())
+/// The rows of a table of the pack's own under a key prefix, cut to the call's place. A row that does not read as
+/// its form is left out.
+fn own_rows<'a, T: serde::Serialize + serde::de::DeserializeOwned + 'a>(view: &'a dyn View, cx: &'a ActContext, table: &core_pack_api::base::register::Name, prefix: &[u8]) -> impl Iterator<Item = T> + 'a {
+    view.scan(table, prefix).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place)).filter_map(|(_, row)| stored::<T>(&row).ok())
 }

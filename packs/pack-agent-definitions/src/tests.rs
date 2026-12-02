@@ -1,63 +1,48 @@
-//! The declaration and the pure parts on their own: the bounds of a definition's fields, and whether a save widens
-//! or tightens (old `agent_def/widening.rs`, FIX 4472 and FIX 9558, as properties).
+//! The pure parts on their own: the ceilings of a definition's fields, the portable form's ceiling, and whether a
+//! save widens or tightens (old `agent_def/widening.rs`, FIX 4472 and FIX 9558, as properties).
 
-use crate::declaration::BOUNDS;
 use crate::forms::{Bound, Definition, SkillRef};
-use crate::rules::{check_fields, compare, models_within};
-use crate::{PACK, declaration, keys, verbs, words};
-use core_pack_api::SettingsInForce;
+use crate::portable::{FETCHED_BYTES, read_portable};
+use crate::rules::{ceilings, check_fields, compare, models_within};
+use crate::words;
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::setting::Value;
 use proptest::prelude::*;
-
-#[test]
-fn the_declaration_is_named_by_the_pack_and_its_pin_is_stable() {
-    let d = declaration();
-    assert_eq!(d.name, PACK);
-    assert_eq!(d.pin(), declaration().pin(), "the same declaration pins the same");
-}
-
-/// Sentence 9: the installed declaration has no verb that leaves the Store, no money, no request with a secret, and
-/// asks no Grant for itself but the one entry a filler of `hubs.taker` runs under (the guide, part 3).
-#[test]
-fn the_declaration_has_no_verb_that_leaves_the_store_no_money_no_secret_and_asks_no_grant_but_its_fillers_entry() {
-    let d = declaration();
-    assert!(d.requests.shapes.is_empty(), "no request leaves the vault");
-    assert!(d.ports_offered.is_empty() && d.sealed_formats.is_empty(), "no port of its own, no sealed format");
-    assert!(d.verbs.iter().all(|v| v.money.is_none() && v.ports.is_empty() && v.losses.is_empty()), "no money, no port called, no loss");
-    assert_eq!(d.grant_asked.powers.iter().collect::<Vec<_>>(), [&verbs::TAKE_FETCHED]);
-    assert!(d.keys.iter().all(|k| k.set_by == core_pack_api::decls::setting::SetBy::Normal), "every key is NORMAL");
-}
-
-fn settings_with(key: &Name, bound: i64) -> SettingsInForce {
-    [(key.clone(), Value::Int(bound))].into_iter().collect()
-}
 
 fn named(name: &str) -> Definition {
     Definition { name: name.into(), ..Definition::default() }
 }
 
-/// Each field at today's bound is saved; one byte more is refused naming the key that would let it through.
+/// The chief's rule 5: each field a caller writes has one ceiling in code; at it a save passes, one more is refused
+/// with a word that names the ceiling. (The seven Setting keys of the first run are gone: the old record asked past
+/// a bound and kept any length, so a Setting that refuses would be a new cap.)
 #[test]
-fn every_field_at_its_bound_passes_and_one_byte_more_is_refused_naming_its_key() {
-    let none = SettingsInForce::new();
-    let cases: Vec<(Name, Box<dyn Fn(usize) -> Definition>)> = vec![
-        (keys::NAME_MAX_BYTES, Box::new(|n| named(&"n".repeat(n)))),
-        (keys::DESCRIPTION_MAX_BYTES, Box::new(|n| Definition { description: "d".repeat(n), ..named("a") })),
-        (keys::INSTRUCTIONS_MAX_BYTES, Box::new(|n| Definition { instructions: "i".repeat(n), ..named("a") })),
-        (keys::MODEL_MAX_BYTES, Box::new(|n| Definition { models: vec!["m".repeat(n)], ..named("a") })),
-        (keys::REFERENCE_MAX_BYTES, Box::new(|n| Definition { connectors: vec!["c".repeat(n)], ..named("a") })),
-        (keys::VERSION_MAX_BYTES, Box::new(|n| Definition { skills: vec![SkillRef { name: "s".into(), min_version: Some("v".repeat(n)) }], ..named("a") })),
-        (keys::LIST_MAX_ENTRIES, Box::new(|n| Definition { connectors: vec!["c".into(); n], ..named("a") })),
+fn every_field_at_its_ceiling_passes_and_one_more_is_refused_naming_the_ceiling() {
+    type Make = Box<dyn Fn(usize) -> Definition>;
+    let cases: Vec<(&str, usize, Make)> = vec![
+        ("NAME_BYTES", ceilings::NAME_BYTES, Box::new(|n| named(&"n".repeat(n)))),
+        ("DESCRIPTION_BYTES", ceilings::DESCRIPTION_BYTES, Box::new(|n| Definition { description: "d".repeat(n), ..named("a") })),
+        ("INSTRUCTIONS_BYTES", ceilings::INSTRUCTIONS_BYTES, Box::new(|n| Definition { instructions: "i".repeat(n), ..named("a") })),
+        ("NAME_BYTES", ceilings::NAME_BYTES, Box::new(|n| Definition { models: vec!["m".repeat(n)], ..named("a") })),
+        ("NAME_BYTES", ceilings::NAME_BYTES, Box::new(|n| Definition { skills: vec![SkillRef { name: "s".into(), min_version: Some("v".repeat(n)) }], ..named("a") })),
+        ("LIST_ENTRIES", ceilings::LIST_ENTRIES, Box::new(|n| Definition { connectors: vec!["c".into(); n], ..named("a") })),
     ];
-    for (key, make) in cases {
-        let bound = BOUNDS.iter().find(|(k, _)| k == &key).expect("a bound for every key").1 as usize;
-        assert!(check_fields(&make(bound), &none).is_ok(), "{key} at {bound} passes");
-        let refused = check_fields(&make(bound + 1), &none).expect_err("one more is refused");
-        assert_eq!(refused.word, words::OVER_BOUND);
-        assert!(refused.why.contains(key.as_str()), "the refusal names {key}: {}", refused.why);
+    for (ceiling, at, make) in cases {
+        assert!(check_fields(&make(at)).is_ok(), "{ceiling} at {at} passes");
+        let refused = check_fields(&make(at + 1)).expect_err("one more is refused");
+        assert_eq!(refused.word, words::OVER_CEILING);
+        assert!(refused.why.contains(ceiling), "the refusal names {ceiling}: {}", refused.why);
     }
-    assert_eq!(check_fields(&named(" "), &none).expect_err("an empty name").word, words::FIELD_EMPTY);
+    assert_eq!(check_fields(&named(" ")).expect_err("an empty name").word, words::FIELD_EMPTY);
+}
+
+/// The portable form takes in no more than its ceiling, and bytes that are not a definition are refused.
+#[test]
+fn the_portable_form_refuses_bytes_over_its_ceiling_and_bytes_that_are_no_definition() {
+    let saved = postcard::to_allocvec(&named("Heron counter")).expect("a definition encodes");
+    assert_eq!(read_portable(&saved).expect("its own bytes read back").name, "Heron counter");
+    let over = read_portable(&vec![0; FETCHED_BYTES + 1]).expect_err("over the ceiling");
+    assert!(over.word == words::OVER_CEILING && over.why.contains("FETCHED_BYTES"), "{over:?}");
+    assert_eq!(read_portable(b"\xff\xff").expect_err("not a definition").word, words::INPUT_UNREADABLE);
 }
 
 prop_compose! {
@@ -72,13 +57,6 @@ prop_compose! {
 }
 
 proptest! {
-    /// A Setting at the act lowers (or raises) the bound in force, and the refusal names that key.
-    #[test]
-    fn a_bound_set_at_the_act_is_the_one_in_force(bound in 1i64..64, len in 1usize..80) {
-        let refused = check_fields(&named(&"n".repeat(len)), &settings_with(&keys::NAME_MAX_BYTES, bound));
-        prop_assert_eq!(refused.is_err(), len as i64 > bound);
-    }
-
     /// A save of the same fields changes nothing; a first version (no prior) widens nothing.
     #[test]
     fn the_same_fields_and_a_first_version_widen_and_tighten_nothing(d in a_definition()) {

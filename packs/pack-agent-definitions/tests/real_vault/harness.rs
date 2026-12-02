@@ -17,7 +17,12 @@ pub const INSTRUCTIONS: &str = "count the herons at the north shore and say how 
 
 /// A world of the vault for definitions, and another one beside it.
 pub fn home() -> Place {
-    Place::whole_world(Id::of(TEST, &[b"home world"]))
+    Place::whole_world(home_world())
+}
+
+/// The id of the home world (a project started in it keeps its rows there).
+pub fn home_world() -> Id {
+    Id::of(TEST, &[b"home world"])
 }
 
 pub fn elsewhere() -> Place {
