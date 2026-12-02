@@ -116,3 +116,24 @@ fn archive_and_restore_undo_each_other_and_a_rejected_candidate_is_kept_as_evide
     let back: Moved = vault.owner(verbs::RESTORE, &VersionArgs { skill: candidate.skill }, home());
     assert_eq!(back.state, SkillState::Candidate);
 }
+
+/// Site skills, a filter of `skills.find`: for a page, only a skill whose `site.json` names the page's exact
+/// origin is given; a skill with no `site.json` is no site skill.
+#[test]
+fn find_for_a_page_gives_only_the_site_skill_whose_site_json_names_the_exact_origin() {
+    use pack_skills::forms::{FilePart, SaveArgs};
+    let mut vault = installed();
+    let site = |name: &str, origin: &str| SaveArgs { files: vec![FilePart { path: "site.json".into(), bytes: format!("{{\"origins\":[\"{origin}\"]}}").into_bytes() }], ..save_args(skill_file(name, "Use the search box.")) };
+    let _: Saved = vault.owner(verbs::SAVE, &site("shop-search", "https://shop.example"), home());
+    let _: Saved = vault.owner(verbs::SAVE, &site("bank-login", "https://bank.example"), home());
+    let _: Saved = vault.owner(verbs::SAVE, &save_args(skill_file("triage-inbox", "No site.")), home());
+    let on = |vault: &mut proofs_host::Vault, page: &str| -> Vec<String> {
+        let found: Vec<SkillFound> = vault.owner(verbs::FIND, &FindArgs { words: String::new(), page: Some(page.to_owned()), task_type: None, count: None }, home());
+        found.into_iter().map(|found| found.seen.name).collect()
+    };
+    assert_eq!(on(&mut vault, "https://shop.example/cart?item=4"), ["shop-search"]);
+    assert_eq!(on(&mut vault, "https://bank.example/"), ["bank-login"]);
+    assert!(on(&mut vault, "http://shop.example/cart").is_empty(), "another scheme is another origin");
+    assert!(on(&mut vault, "https://shop.example.evil.example/").is_empty(), "a longer host is another origin");
+    assert!(on(&mut vault, "not a page").is_empty(), "a page that does not read matches no skill");
+}
