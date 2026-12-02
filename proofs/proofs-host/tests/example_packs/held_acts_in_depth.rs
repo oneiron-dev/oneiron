@@ -86,3 +86,32 @@ fn an_act_of_another_class_below_the_yes_asks_again_and_the_act_above_it_waits()
     let replies = vault.rows_of::<Reply>(&asker::REPLIES);
     assert_eq!(replies.iter().map(|r| r.answer.as_str()).collect::<Vec<_>>(), vec!["server served: a wren"], "the caller's act ends done with the answer");
 }
+
+/// Four rounds of the core's tries of queued work, each past the wait between two tries; a try may fail only
+/// because it met a held act (a try cannot wait).
+fn tries(vault: &mut Vault) {
+    for _ in 0..4 {
+        vault.machine.later(core_pack_api::decls::schedule::RETRY_FIRST_MS * 8);
+        let (_, refusals) = vault.ticks_and_refusals(4);
+        assert!(refusals.iter().all(|r| r.word == Name::new("gate.work_entry_guarded")), "no other refusal: {refusals:?}");
+    }
+}
+
+/// DISP-N4 (ruling R3): the held fill made by a try of a pack's work is found by the NEXT try of the same work for
+/// the same request: a try that meets the held fill fails (a try cannot wait) and the core tries again, and every
+/// later try finds the same held act, so ONE ask stands; after the one yes the request is served once and the next
+/// try lands with its answer.
+#[test]
+fn the_next_try_of_a_packs_work_finds_the_held_fill_of_its_earlier_try_and_one_yes_serves_it_once() {
+    let (mut vault, bea) = vault(false);
+    let _: Reply = vault.done_by(Some(bea.key), asker::POST, &ask(hub::TAG, "a plover"), home());
+    tries(&mut vault);
+    assert_eq!(vault.open_asks().len(), 1, "every try found the one held fill: one ask stands");
+    assert_eq!(served(&mut vault), 0, "nothing served before the yes");
+    vault.confirm_the_one_open_ask();
+    tries(&mut vault);
+    assert!(vault.open_asks().is_empty(), "no second ask after the yes");
+    assert_eq!(served(&mut vault), 1, "one request served for one yes");
+    let replies = vault.rows_of::<Reply>(&asker::REPLIES);
+    assert_eq!(replies.iter().map(|r| r.answer.as_str()).collect::<Vec<_>>(), vec!["server served: a plover"], "the next try lands with the answer");
+}

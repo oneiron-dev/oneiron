@@ -2,7 +2,8 @@
 //! that calls a model through the model-routing pack under the default asking policy:
 //!
 //! - [`asker`]: the CALLER. Its verb `asker.ask` names a verb of the hub and a text, calls that verb from its body,
-//!   waits on it when it is held, and keeps the reply in a row of its own.
+//!   waits on it when it is held, and keeps the reply in a row of its own. `asker.post` posts the same ask as a piece
+//!   of the pack's own work, whose try calls the hub's port itself (`asker.dispatch`).
 //! - [`hub`]: the HUB. `hub.tag` is a one-way send, so a member's call of it is held for its own ask; its body calls
 //!   the hub's one-way attempt `hub.attempt` (a send too), which calls the port `hub.slot` filled by the pack the
 //!   request names. `hub.tag_sending` does the same through `hub.send`, a verb of ANOTHER class (a legal send).
@@ -75,6 +76,11 @@ pub mod asker {
     pub const ASK: Name = Name::new("asker.ask");
     pub const REPLIES: Name = Name::new("asker.replies");
     pub const UNREADABLE: Name = Name::new("asker.unreadable");
+    /// A member posts one piece of the pack's own work: an [`Ask`] carried out later by the kind [`DISPATCH`].
+    pub const POST: Name = Name::new("asker.post");
+    /// The kind of work: a try calls the hub's port itself, filled by the pack the ask names, and waits on a held
+    /// fill (a try cannot wait: it fails, and the core tries again after the word below).
+    pub const DISPATCH: Name = Name::new("asker.dispatch");
     const ROWS: Name = Name::new("asker.rows");
 
     pub fn declaration() -> Declaration {
@@ -82,11 +88,18 @@ pub mod asker {
         d.body = BodyForm::Compiled;
         d.kinds = vec![KindDecl::new(REPLIES, REPLIES, Shape::Table)];
         d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
-        d.verbs = vec![VerbDecl::write(ASK, Name::new("asker.form.ask"), Name::new("asker.form.reply"), classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS])];
+        let (form_ask, form_reply) = (Name::new("asker.form.ask"), Name::new("asker.form.reply"));
+        let dispatch = VerbDecl::write(DISPATCH, form_ask.clone(), form_reply.clone(), classes::STANDING_GRANT_WORK, Undo::Unstated, &[ROWS]).calling(super::hub::SLOT, super::hub::SERVE);
+        d.verbs = vec![
+            VerbDecl::write(ASK, form_ask.clone(), form_reply.clone(), classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
+            VerbDecl::write(POST, form_ask, form_reply, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
+            VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..dispatch },
+        ];
+        d.work = vec![core_pack_api::WorkDecl::new(DISPATCH).may_be_taken_again(&[Name::new("gate.work_entry_guarded")])];
         // The pack holds the powers of the hub's verbs it calls, beside its caller.
-        d.grant_asked.powers = [ASK, super::hub::TAG, super::hub::TAG_SENDING, super::hub::NOTE, super::hub::ATTEMPT, super::hub::SEND].into_iter().collect();
+        d.grant_asked.powers = [ASK, POST, DISPATCH, core_pack_api::decls::grant::powers::WORK, super::hub::TAG, super::hub::TAG_SENDING, super::hub::NOTE, super::hub::ATTEMPT, super::hub::SEND].into_iter().collect();
         d.words.error_words = vec![UNREADABLE];
-        d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![ASK] }];
+        d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![ASK, POST] }];
         d
     }
 
@@ -99,8 +112,26 @@ pub mod asker {
         fn pin(&self) -> Pin {
             self.0.pin()
         }
-        fn call(&self, _name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+            if name == &DISPATCH {
+                // One try: the ask it carries goes to the hub's port, filled by the pack the ask names.
+                let handed = core_pack_api::WorkTry::read(input)?;
+                let ask: Ask = postcard::from_bytes(&handed.bytes).map_err(|_| Refusal::new(UNREADABLE, "the work's bytes"))?;
+                let inner = match core.call_port(&PortCall::new(super::hub::SLOT, super::hub::SERVE).filled_by(ask.filler.clone()), &encode(&ask), None) {
+                    PortAnswer::Answered(bytes) => Ok(bytes),
+                    PortAnswer::Held(held) => Err(Some(held)),
+                    PortAnswer::DoneNotAtHand(_) => Err(None),
+                    other => return Err(other.answered().err().unwrap_or_else(|| Refusal::new(UNREADABLE, "the port's answer"))),
+                };
+                let Ok(bytes) = &inner else { return level(inner, core, &UNREADABLE, Batch::new()) };
+                let reply: Reply = postcard::from_bytes(bytes).map_err(|_| Refusal::new(UNREADABLE, "the reply does not read"))?;
+                let row = Draft::of(RowKey::new(REPLIES, handed.key), REPLIES, cx.place, &reply);
+                return level(inner, core, &UNREADABLE, Batch::new().put(row));
+            }
             let ask: Ask = args_of(input, &UNREADABLE)?;
+            if name == &POST {
+                return Ok(Answer { output: encode(&Reply { answer: String::new(), by_a_body: Vec::new() }), ..Answer::default() }.enqueuing(DISPATCH, ask.text.as_bytes(), encode(&ask)));
+            }
             let inner = inner_of(core.call_verb(&ask.verb.clone(), &framed(&ask)))?;
             let Ok(bytes) = inner else { return level(inner, core, &UNREADABLE, Batch::new()) };
             let reply: Reply = postcard::from_bytes(&bytes).map_err(|_| Refusal::new(UNREADABLE, "the reply does not read"))?;
