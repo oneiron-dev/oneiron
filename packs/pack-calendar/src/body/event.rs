@@ -48,6 +48,8 @@ impl ClaimSeen {
 pub(crate) struct EventState {
     pub id: EntityId,
     pub version: Id,
+    /// The place the event's row sits at: inside the call's place, and where every write of the event stays.
+    pub place: Place,
     pub body: EntityBody,
     pub claims: Vec<ClaimSeen>,
 }
@@ -58,8 +60,21 @@ const FIELD_START: &str = "start_utc";
 const FIELD_END: &str = "end_utc";
 
 impl EventState {
-    fn field(&self, name: &str) -> u64 {
+    pub(crate) fn field(&self, name: &str) -> u64 {
         self.body.fields.get(name).and_then(|value| value.parse().ok()).unwrap_or(0)
+    }
+
+    /// The span on the UTC clock the event's row keeps.
+    pub fn span(&self) -> (u64, u64) {
+        (self.field(FIELD_START), self.field(FIELD_END))
+    }
+
+    /// The origin the event was made with, believed or waiting.
+    pub fn origin(&self) -> Option<CalendarOrigin> {
+        self.claims.iter().find_map(|claim| match &claim.fact {
+            Fact::Origin(origin) if claim.stands() => Some(*origin),
+            _ => None,
+        })
     }
 
     pub fn uid(&self) -> &str {
@@ -143,7 +158,7 @@ pub(crate) fn load(call: &Call, id: EntityId, claims: &mut BTreeMap<EntityId, Ve
         return None;
     }
     let body = row.read::<EntityBody>()?;
-    Some(EventState { id, version: row.version(), body, claims: claims.remove(&id).unwrap_or_default() })
+    Some(EventState { id, version: row.version(), place: row.place, body, claims: claims.remove(&id).unwrap_or_default() })
 }
 
 pub(crate) fn load_one(call: &Call, id: EntityId) -> Option<EventState> {
@@ -158,7 +173,7 @@ pub(crate) fn load_all(call: &Call) -> Vec<EventState> {
     ids.into_iter().filter_map(|id| load(call, id, &mut claims)).collect()
 }
 
-fn no_such_event() -> Refusal {
+pub(crate) fn no_such_event() -> Refusal {
     refuse(words::NO_SUCH_EVENT, "no event with that id is shown here")
 }
 
@@ -172,7 +187,7 @@ pub(crate) struct Said {
 }
 
 /// The predicates one write of an event decides whole: a fact of these that the write does not say is withdrawn.
-const SAID_WHOLE: [Name; 8] = [kinds::TIME_KIND, kinds::WALL_TIME, kinds::TZ, kinds::RRULE, kinds::SERIES_MASTER, kinds::SERIES_EXCEPTION, kinds::ATTENDEE, kinds::MEETING_LINK];
+pub(crate) const SAID_WHOLE: [Name; 8] = [kinds::TIME_KIND, kinds::WALL_TIME, kinds::TZ, kinds::RRULE, kinds::SERIES_MASTER, kinds::SERIES_EXCEPTION, kinds::ATTENDEE, kinds::MEETING_LINK];
 
 fn wall_of(clock: WallClock) -> CalendarWallTimeValue {
     CalendarWallTimeValue { y: clock.y, mo: clock.mo, d: clock.d, h: clock.h, mi: clock.mi, s: clock.s }
@@ -263,8 +278,23 @@ pub(crate) struct Written {
     pub id: EntityId,
     pub revision: u32,
     pub created: bool,
-    pub changed: bool,
     pub batch: Batch,
+}
+
+/// How a write lands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Land {
+    /// It decides the event now: its words are written, and a fact it does not say is closed.
+    Now,
+    /// It waits for a person (an import under review): its facts are stated whole beside what stands, nothing
+    /// believed is closed and the event's words stay as the admitted revision set them (the old pull request
+    /// 10371). The settle moves the event.
+    Proposed,
+}
+
+/// The fields of an event's row.
+pub(crate) fn fields_of(uid: &str, revision: u32, span: (u64, u64)) -> BTreeMap<String, String> {
+    [(FIELD_UID, uid.to_owned()), (FIELD_REVISION, revision.to_string()), (FIELD_START, span.0.to_string()), (FIELD_END, span.1.to_string())].into_iter().map(|(name, value)| (name.to_owned(), value)).collect()
 }
 
 /// The source label of what this act writes, by its proved writer: a person states, an agent infers, and what
@@ -277,52 +307,49 @@ pub(crate) fn source_of(call: &Call) -> Source {
     }
 }
 
-/// One write of the event of `uid` at the call's place, whole: the entity, the claims that are new, and the
-/// close of each claim that no longer stands, in one batch. `said`: the words and the facts this write decides
-/// (`None` leaves them as they are); `state` and `withdraw`: facts beside them (a status, a passport).
+/// One write of the event of `uid`, whole: the entity, the claims that are new, and the close of each claim that
+/// no longer stands, in one batch. `existing`: the event as the act's view gives it (`None`: it is made at the
+/// call's place). `said`: the words and the facts this write decides (`None` leaves them as they are); `state`
+/// and `withdraw`: facts beside them (a status, a passport).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn write_event(call: &Call, uid: &str, origin: CalendarOrigin, said: Option<&Said>, state: Vec<Fact>, mut withdraw: Vec<ClaimId>, source: Source, written_from: Vec<RowKey>) -> Result<Written, Refusal> {
-    let (origin_bytes, id) = event_id(&call.cx.place, uid);
-    let existing = load_one(call, id);
+pub(crate) fn write_event(call: &Call, existing: Option<&EventState>, uid: &str, origin: CalendarOrigin, said: Option<&Said>, state: Vec<Fact>, mut withdraw: Vec<ClaimId>, source: Source, written_from: Vec<RowKey>, land: Land) -> Result<Written, Refusal> {
+    let place = existing.map_or(call.cx.place, |event| event.place);
+    let (origin_bytes, id) = event_id(&place, uid);
     let mut to_state: Vec<Fact> = Vec::new();
-    match existing.as_ref().and_then(|event| event.claims.iter().find(|claim| claim.stands() && matches!(claim.fact, Fact::Origin(_)))) {
+    match existing.and_then(EventState::origin) {
         // An event keeps the one origin it was made with (CAL-I1).
-        Some(standing) if standing.fact != Fact::Origin(origin) => return Err(refuse(words::BAD_VALUE, "the event has another origin, and an event keeps the one it was made with")),
+        Some(standing) if standing != origin => return Err(refuse(words::BAD_VALUE, "the event has another origin, and an event keeps the one it was made with")),
         Some(_) => {}
         None => to_state.push(Fact::Origin(origin)),
     }
-    if let (Some(said), standing) = (said, existing.as_ref().map_or(&[][..], |event| event.claims.as_slice())) {
-        let decided = |claim: &&ClaimSeen| claim.stands() && SAID_WHOLE.contains(&claim.fact.predicate());
+    if let (Some(said), standing) = (said, existing.map_or(&[][..], |event| event.claims.as_slice())) {
+        let decided = |claim: &&ClaimSeen| SAID_WHOLE.contains(&claim.fact.predicate()) && if land == Land::Now { claim.stands() } else { claim.proposed };
         withdraw.extend(standing.iter().filter(decided).filter(|claim| !said.facts.contains(&claim.fact)).map(|claim| claim.id));
         to_state.extend(said.facts.iter().filter(|fact| !standing.iter().filter(decided).any(|claim| &claim.fact == *fact)).cloned());
     }
     to_state.extend(state);
-    let (label, span) = match (said, &existing) {
-        (Some(said), _) => (said.summary.clone(), said.span),
-        (None, Some(event)) => (event.body.label.clone(), (event.field(FIELD_START), event.field(FIELD_END))),
-        (None, None) => (String::new(), (0, 0)),
+    let (label, span, document) = match (said, existing) {
+        (Some(said), _) if land == Land::Now => (said.summary.clone(), said.span, Some(said.description.clone())),
+        (_, Some(event)) => (event.body.label.clone(), event.span(), None),
+        (_, None) => (String::new(), (0, 0), None),
     };
-    let words_changed = match (said, &existing) {
-        (Some(said), Some(event)) => event.body.label != said.summary || (event.field(FIELD_START), event.field(FIELD_END)) != said.span || call.core.memory().read_document(call.view, id).as_deref() != Some(said.description.as_str()),
-        _ => false,
-    };
+    let words_changed = existing.is_some_and(|event| event.body.label != label || event.span() != span || document.as_ref().is_some_and(|text| call.core.memory().read_document(call.view, id).as_ref() != Some(text)));
     let changed = existing.is_none() || words_changed || !to_state.is_empty() || !withdraw.is_empty();
-    let revision = existing.as_ref().map_or(1, |event| if changed { event.revision().saturating_add(1) } else { event.revision() });
+    let revision = existing.map_or(1, |event| if changed { event.revision().saturating_add(1) } else { event.revision() });
     if !changed {
-        return Ok(Written { id, revision, created: false, changed, batch: Batch::new() });
+        return Ok(Written { id, revision, created: false, batch: Batch::new() });
     }
-    let fields: BTreeMap<String, String> = [(FIELD_UID, uid.to_owned()), (FIELD_REVISION, revision.to_string()), (FIELD_START, span.0.to_string()), (FIELD_END, span.1.to_string())].into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
     let writer = call.writer();
     // A claim's origin is the event's revision and the claim's number in it: never its value.
     let claims: Vec<(&core_pack_api::rows::store::KindDecl, NewClaim)> = to_state
         .iter()
         .enumerate()
         .map(|(number, fact)| {
-            let new = NewClaim { subject: id, predicate: fact.predicate(), value: fact.text(), holds: Window::ALWAYS, place: call.cx.place, source, stake: Stake::Ordinary, level: level::PRIVATE, written_from: Vec::new(), origin: format!("r{revision}/{number}").into_bytes() };
+            let new = NewClaim { subject: id, predicate: fact.predicate(), value: fact.text(), holds: Window::ALWAYS, place, source, stake: Stake::Ordinary, level: level::PRIVATE, written_from: Vec::new(), origin: format!("r{revision}/{number}").into_bytes() };
             (call.kind(&fact.predicate()), new)
         })
         .collect();
-    let new = NewEntity { origin: origin_bytes, place: call.cx.place, label, fields, level: level::PRIVATE, document: said.map(|said| said.description.clone()), source, written_from };
+    let new = NewEntity { origin: origin_bytes, place, label, fields: fields_of(uid, revision, span), level: level::PRIVATE, document, source, written_from };
     let memory = call.core.memory();
     let mut batch = if existing.is_none() {
         memory.put_entity_with_claims(call.view, call.kind(&kinds::EVENT), &writer, new, claims)?.2
@@ -339,7 +366,7 @@ pub(crate) fn write_event(call: &Call, uid: &str, origin: CalendarOrigin, said: 
     for claim in withdraw {
         batch = batch.and(memory.withdraw_claim(call.view, &writer, &claim_key(id, claim))?);
     }
-    Ok(Written { id, revision, created: existing.is_none(), changed, batch })
+    Ok(Written { id, revision, created: existing.is_none(), batch })
 }
 
 /// `calendar.event.put`.
@@ -362,9 +389,10 @@ pub(crate) fn put(call: &Call, args: EventPut) -> Result<Answer, Refusal> {
         said.facts.push(Fact::SeriesException(value));
     }
     // A put writes a cancelled event confirmed again: the cancel's claim is closed.
-    let cancelled: Vec<ClaimId> = load_one(call, event_id(&call.cx.place, &uid).1).map_or(Vec::new(), |event| event.claims.iter().filter(|claim| claim.stands() && matches!(claim.fact, Fact::Status(_))).map(|claim| claim.id).collect());
+    let existing = load_one(call, event_id(&call.cx.place, &uid).1);
+    let cancelled: Vec<ClaimId> = existing.as_ref().map_or(Vec::new(), |event| event.claims.iter().filter(|claim| claim.stands() && matches!(claim.fact, Fact::Status(_))).map(|claim| claim.id).collect());
     let evidence = args.evidence.iter().map(|record| record_key(RecordId(*record))).collect();
-    let written = write_event(call, &uid, origin, Some(&said), Vec::new(), cancelled, source_of(call), evidence)?;
+    let written = write_event(call, existing.as_ref(), &uid, origin, Some(&said), Vec::new(), cancelled, source_of(call), evidence, Land::Now)?;
     done(&EventPutOutput { event: written.id.0, revision: written.revision, created: written.created }, written.batch)
 }
 
@@ -380,15 +408,11 @@ pub(crate) fn cancel(call: &Call, args: EventRef) -> Result<Answer, Refusal> {
 pub(crate) fn set_status(call: &Call, event: &EventState, status: CalendarStatus, basis: CalendarStatusBasis, source: Source) -> Result<Written, Refusal> {
     let standing: Vec<&ClaimSeen> = event.claims.iter().filter(|claim| claim.stands() && matches!(claim.fact, Fact::Status(_))).collect();
     if standing.iter().any(|claim| matches!(&claim.fact, Fact::Status(value) if value.status == status && value.basis == basis)) {
-        return Ok(Written { id: event.id, revision: event.revision(), created: false, changed: false, batch: Batch::new() });
+        return Ok(Written { id: event.id, revision: event.revision(), created: false, batch: Batch::new() });
     }
-    let origin = event.claims.iter().find_map(|claim| match &claim.fact {
-        Fact::Origin(origin) if claim.stands() => Some(*origin),
-        _ => None,
-    });
-    let origin = origin.ok_or_else(|| refuse(words::NO_SUCH_EVENT, "the event's origin is not shown here"))?;
+    let origin = event.origin().ok_or_else(|| refuse(words::NO_SUCH_EVENT, "the event's origin is not shown here"))?;
     let state = vec![Fact::Status(CalendarStatusValue { status, basis, recorded_at: call.now_secs() })];
-    write_event(call, event.uid(), origin, None, state, standing.iter().map(|claim| claim.id).collect(), source, Vec::new())
+    write_event(call, Some(event), event.uid(), origin, None, state, standing.iter().map(|claim| claim.id).collect(), source, Vec::new(), Land::Now)
 }
 
 /// `calendar.read`: the event as it stands, its time as it was said.
@@ -398,8 +422,19 @@ pub(crate) fn read(call: &Call, args: EventRef) -> Result<Answer, Refusal> {
     let pick = |want: &dyn Fn(&Fact) -> bool| event.claims.iter().filter(|claim| claim.believed && want(&claim.fact)).chain(event.claims.iter().filter(|claim| claim.proposed && want(&claim.fact))).map(|claim| claim.fact.clone()).next();
     let unreadable = || refuse(words::NO_SUCH_EVENT, "the event's facts are not shown here");
     let Some(Fact::Origin(origin)) = pick(&|fact| matches!(fact, Fact::Origin(_))) else { return Err(unreadable()) };
-    let Some(Fact::TimeKind(kind)) = pick(&|fact| matches!(fact, Fact::TimeKind(_))) else { return Err(unreadable()) };
-    let Some(Fact::WallTime(start, end)) = pick(&|fact| matches!(fact, Fact::WallTime(..))) else { return Err(unreadable()) };
+    // An event with no time kind said is an instant on the UTC clock that blocks time, as the reduction reads it.
+    let kind = match pick(&|fact| matches!(fact, Fact::TimeKind(_))) {
+        Some(Fact::TimeKind(kind)) => kind,
+        _ => CalendarTimeKindValue { kind: CalendarTimeKind::Absolute, busy_transparency: CalendarBusyTransparency::Busy },
+    };
+    // The wall time as it was said; a time said as a UTC instant has none, and is read from the row's span.
+    let span = Some(event.span()).filter(|span| *span != (0, 0));
+    let utc_clock = |at: u64| crate::tz::utc_to_wall(at, "UTC").map(|wall| WallClock { y: wall.y, mo: wall.mo, d: wall.d, h: wall.h, mi: wall.mi, s: wall.s }).map_err(bad_value);
+    let (start, end) = match (pick(&|fact| matches!(fact, Fact::WallTime(..))), span) {
+        (Some(Fact::WallTime(start, end)), _) => (clock_of(start), end.map(clock_of)),
+        (_, Some((first, last))) => (utc_clock(first)?, Some(utc_clock(last.saturating_add(1))?)),
+        _ => return Err(unreadable()),
+    };
     let zone = pick(&|fact| matches!(fact, Fact::Tz(_))).and_then(|fact| if let Fact::Tz(zone) = fact { Some(zone) } else { None });
     let rrule = pick(&|fact| matches!(fact, Fact::Rrule(_))).and_then(|fact| if let Fact::Rrule(rule) = fact { Some(rule) } else { None });
     let meeting_link = pick(&|fact| matches!(fact, Fact::MeetingLink(_))).and_then(|fact| if let Fact::MeetingLink(link) = fact { Some(link) } else { None });
@@ -431,8 +466,9 @@ pub(crate) fn read(call: &Call, args: EventRef) -> Result<Answer, Refusal> {
             CalendarTimeKind::AllDay => TimeKindSaid::AllDay,
         },
         free: kind.busy_transparency == CalendarBusyTransparency::Free,
-        start: clock_of(start),
-        end: end.map(clock_of),
+        start,
+        end,
+        span_utc: span,
         zone,
         rrule,
         exception_of,

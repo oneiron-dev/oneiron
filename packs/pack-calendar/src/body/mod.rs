@@ -2,6 +2,7 @@
 //! at (`cx.place`): it reads the rows the act's view gives inside that place and writes nowhere else.
 
 mod event;
+mod import;
 mod window;
 
 use crate::calendar_error::CalendarError;
@@ -86,6 +87,10 @@ impl CompiledBody for CalendarBody {
             event::read(&call, args(&frame.args)?)
         } else if name == &verbs::EVENT_CANCEL {
             event::cancel(&call, args(&frame.args)?)
+        } else if name == &verbs::IMPORT {
+            import::import(&call, args(&frame.args)?)
+        } else if name == &verbs::REVIEW_SETTLE {
+            import::settle(&call, args(&frame.args)?)
         } else if name == &verbs::OCCURRENCES {
             window::occurrences_in(&call, args(&frame.args)?)
         } else if name == &verbs::BUSY {

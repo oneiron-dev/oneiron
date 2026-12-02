@@ -1,0 +1,235 @@
+//! The import of calendar text and the review of what it brought.
+//!
+//! Old code: `crates/oneiron/src/calendar/ingest/admission.rs` (one row of text against the passport of its
+//! system and UID), `admission/absence_sweep.rs` (what a whole view no longer carries), `admission/recurrence.rs`
+//! (a detached occurrence is an event of its own under its master), `admission/preflight.rs` (one value out of
+//! bounds refuses the event) and `ingest/consent.rs` (the review). The rules kept:
+//! - one UID is one event within one place; a revision that is not newer and whose hash is the same writes
+//!   nothing, so a replay of an import writes nothing new (CAL-I2, CAL-I3);
+//! - an imported event moves its name, time and properties only when its revision is admitted: a revision that
+//!   waits leaves the event as the admitted revision set it, and the approval moves the event in the same write
+//!   (CAL-I4, the old pull request 10371);
+//! - absence from a WHOLE view ends an event here with the basis "absent", never as the organiser's cancel; an
+//!   event seen again is live (CAL-I5);
+//! - an event with a very large attendee set lands whole or not at all (the old cap of 500 for each pass and its
+//!   queue are not carried).
+//! What an import brings is stated as an import, so Memory holds every claim of it for approval: the review is
+//! Memory's hold at birth and one `calendar.review.settle` for the system, not rows of the pack's own.
+
+use super::event::{ClaimSeen, EventState, Land, SAID_WHOLE, Said, anchored_span, check_uid, claims_by_subject, event_id, fields_of, load, load_all, write_event};
+use super::{Call, done, refuse};
+use crate::claim_checks::check_series_exception;
+use crate::claim_text::{Fact, PassportValue};
+use crate::claim_values::{CalendarOrigin, CalendarSeriesExceptionValue, CalendarStatus, CalendarStatusBasis, CalendarStatusValue};
+use crate::event_facts::CalendarClaimValue;
+use crate::forms::{ImportArgs, ImportOutput, SettleArgs, SettleOutput, SourceTextRow};
+use crate::ics::{ParsedVEvent, parse_ics_feed};
+use crate::import_values::{check_import_values, import_claim_values};
+use crate::passport_decision::{PassportDecision, PassportHead, classify_passport};
+use crate::{kinds, words};
+use core_pack_api::Answer;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::{ClaimId, EntityId, NewEntity, Source, claim_key};
+use core_pack_api::rows::scope::level;
+use core_pack_api::rows::store::{Batch, Draft, RowKey};
+use std::collections::BTreeSet;
+
+/// The key of the kept calendar text of `event` from `system`: under the event's stored id, so the event's erase
+/// takes it.
+pub(crate) fn text_key(event: EntityId, system: &str) -> RowKey {
+    let system: String = system.bytes().map(|byte| format!("{byte:02x}")).collect();
+    RowKey::new(kinds::SOURCE_TEXT, [event.0.to_stored().as_slice(), b"/text/", system.as_bytes()].concat())
+}
+
+fn text_unreadable(why: impl std::fmt::Display) -> Refusal {
+    refuse(words::TEXT_UNREADABLE, why.to_string())
+}
+
+/// One event's own text as a calendar of its own, so that the settle reads its words again.
+fn kept_text(event: &ParsedVEvent) -> Vec<u8> {
+    [b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//calendar//kept text//EN\r\n".as_slice(), &event.raw_component, b"END:VCALENDAR\r\n"].concat()
+}
+
+fn fact_of(value: CalendarClaimValue) -> Option<Fact> {
+    Some(match value {
+        CalendarClaimValue::TimeKind(value) => Fact::TimeKind(value),
+        CalendarClaimValue::WallTime(start, end) => Fact::WallTime(start, end),
+        CalendarClaimValue::Tz(zone) => Fact::Tz(zone),
+        CalendarClaimValue::Rrule(rule) => Fact::Rrule(rule),
+        CalendarClaimValue::SeriesMaster(value) => Fact::SeriesMaster(value),
+        CalendarClaimValue::SeriesException(value) => Fact::SeriesException(value),
+        CalendarClaimValue::Attendee(value) => Fact::Attendee(value),
+        CalendarClaimValue::MeetingLink(link) => Fact::MeetingLink(link),
+        _ => return None,
+    })
+}
+
+/// The passport of `system` and `uid` that stands on the event, believed or waiting.
+fn passport_of<'e>(event: &'e EventState, system: &str, uid: &str) -> Option<(&'e ClaimSeen, &'e PassportValue)> {
+    event.claims.iter().filter(|claim| claim.stands()).find_map(|claim| match &claim.fact {
+        Fact::Passport(value) if value.system == system && value.uid == uid => Some((claim, value)),
+        _ => None,
+    })
+}
+
+/// `calendar.import`.
+pub(crate) fn import(call: &Call, args: ImportArgs) -> Result<Answer, Refusal> {
+    let (output, batch) = import_text(call, &args.system, &args.text, args.whole_view)?;
+    done(&output, batch)
+}
+
+/// Lands the events of one calendar text under `system`, at the call's place, each held for the review.
+pub(crate) fn import_text(call: &Call, system: &str, text: &[u8], whole_view: bool) -> Result<(ImportOutput, Batch), Refusal> {
+    check_uid(system)?;
+    // A text that does not read whole fails whole: a parse failure is never read as events removed.
+    let feed = parse_ics_feed(text).map_err(text_unreadable)?;
+    let place = call.cx.place;
+    let now = call.now_secs();
+    let mut claims = claims_by_subject(call);
+    let (mut output, mut batch) = (ImportOutput::default(), Batch::new());
+    let mut carried: BTreeSet<EntityId> = BTreeSet::new();
+    // A master before its detached occurrences, in the text's order within each.
+    let (masters, detached): (Vec<&ParsedVEvent>, Vec<&ParsedVEvent>) = feed.events.iter().partition(|event| event.properties.recurrence_id_utc.is_none());
+    for parsed in masters.into_iter().chain(detached) {
+        // A detached occurrence is an event of its own, keyed by its series and the start it replaces.
+        let exception = parsed.properties.recurrence_id_utc.map(|original| CalendarSeriesExceptionValue { master_ref: event_id(&place, &parsed.uid).1, uid: parsed.uid.clone(), original_start_utc: original });
+        let own_uid = exception.as_ref().map_or(parsed.uid.clone(), |exception| format!("{}/{}", parsed.uid, exception.original_start_utc));
+        if check_uid(&own_uid).is_err() || !carried.insert(event_id(&place, &own_uid).1) {
+            output.refused += 1;
+            continue;
+        }
+        let id = event_id(&place, &own_uid).1;
+        let existing = load(call, id, &mut claims);
+        let head = existing.as_ref().and_then(|event| passport_of(event, system, &parsed.uid)).map(|(_, value)| PassportHead { last_sequence: value.revision, content_hash: value.content_hash, present: value.present });
+        if let PassportDecision::SkipUnchanged { .. } = classify_passport(existing.as_ref().map(|event| event.id), head, parsed.sequence, parsed.content_hash) {
+            output.unchanged += 1;
+            continue;
+        }
+        // CAL-I3: a revision does not go back.
+        if head.is_some_and(|head| head.present && parsed.sequence < head.last_sequence) {
+            output.refused += 1;
+            continue;
+        }
+        // One value out of bounds refuses the event, before anything of it is written.
+        let values = import_claim_values(parsed);
+        if check_import_values(&values).is_err() || exception.as_ref().is_some_and(|exception| check_series_exception(exception).is_err()) {
+            output.refused += 1;
+            continue;
+        }
+        let mut facts: Vec<Fact> = Vec::new();
+        for fact in values.into_iter().filter_map(fact_of).chain(exception.map(Fact::SeriesException)) {
+            if !facts.contains(&fact) {
+                facts.push(fact);
+            }
+        }
+        let span = parsed.starts_at_utc.map_or((0, 0), |start| anchored_span(start, parsed.ends_at_utc));
+        let said = Said { summary: parsed.summary.clone().unwrap_or_default(), description: parsed.description.clone().unwrap_or_default(), facts, span };
+        let mut state = vec![Fact::Passport(PassportValue { system: system.to_owned(), uid: parsed.uid.clone(), revision: parsed.sequence, content_hash: parsed.content_hash, outbound: false, seen_at: now, present: true })];
+        if parsed.cancelled {
+            state.push(Fact::Status(CalendarStatusValue { status: CalendarStatus::Cancelled, basis: CalendarStatusBasis::ImportedCancel, recorded_at: now }));
+        }
+        // A revision that still waits is replaced by this one: its passport and its status are closed.
+        let stale = |claim: &&ClaimSeen| claim.proposed && matches!(&claim.fact, Fact::Passport(value) if value.system == system) || claim.proposed && matches!(claim.fact, Fact::Status(_));
+        let withdraw: Vec<ClaimId> = existing.as_ref().map_or(Vec::new(), |event| event.claims.iter().filter(stale).map(|claim| claim.id).collect());
+        let origin = existing.as_ref().and_then(EventState::origin).unwrap_or(CalendarOrigin::Imported);
+        let written = write_event(call, existing.as_ref(), &own_uid, origin, Some(&said), state, withdraw, Source::Imported, Vec::new(), Land::Proposed)?;
+        let kept = SourceTextRow { system: system.to_owned(), start_utc: span.0, end_utc: span.1, text: kept_text(parsed) };
+        let row = Draft::in_form(text_key(id, system), kinds::SOURCE_TEXT, existing.as_ref().map_or(place, |event| event.place), &kept).map_err(|_| text_unreadable("the kept text does not write as its form"))?;
+        batch = batch.and(written.batch).put(row);
+        if written.created {
+            output.landed += 1;
+        } else {
+            output.updated += 1;
+        }
+        output.proposed += 1;
+    }
+    if whole_view {
+        // CAL-I5: what a whole view of the system no longer carries is ended here on the basis "absent".
+        for event in load_all_with(call, &mut claims) {
+            let Some((passport, value)) = event.claims.iter().filter(|claim| claim.stands()).find_map(|claim| match &claim.fact {
+                Fact::Passport(value) if value.system == system && value.present && !value.outbound => Some((claim, value.clone())),
+                _ => None,
+            }) else {
+                continue;
+            };
+            if carried.contains(&event.id) {
+                continue;
+            }
+            let state = vec![
+                Fact::Passport(PassportValue { present: false, seen_at: now, ..value }),
+                Fact::Status(CalendarStatusValue { status: CalendarStatus::Cancelled, basis: CalendarStatusBasis::ImportedAbsence, recorded_at: now }),
+            ];
+            let withdraw = if passport.proposed { vec![passport.id] } else { Vec::new() };
+            let origin = event.origin().unwrap_or(CalendarOrigin::Imported);
+            batch = batch.and(write_event(call, Some(&event), event.uid(), origin, None, state, withdraw, Source::Imported, Vec::new(), Land::Proposed)?.batch);
+            output.cancelled += 1;
+            output.proposed += 1;
+        }
+    }
+    Ok((output, batch))
+}
+
+/// The events not yet taken out of `claims` by this act's loads.
+fn load_all_with(call: &Call, claims: &mut std::collections::BTreeMap<EntityId, Vec<ClaimSeen>>) -> Vec<EventState> {
+    let subjects: Vec<EntityId> = claims.keys().copied().collect();
+    subjects.into_iter().filter_map(|id| load(call, id, claims)).collect()
+}
+
+/// `calendar.review.settle`: one answer for every fact of one system's events that waits at the call's place.
+/// Accepted, each event moves in this commit: its waiting claims are believed, the claims they replace are
+/// closed and its words are written from the kept text. Declined, the waiting claims are closed and the kept
+/// text of the declined revision is deleted; the event stays as the admitted revision set it.
+pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
+    let (memory, writer) = (call.core.memory(), call.writer());
+    let (mut output, mut batch) = (SettleOutput::default(), Batch::new());
+    for event in load_all(call) {
+        let of_system = event.claims.iter().any(|claim| claim.stands() && matches!(&claim.fact, Fact::Passport(value) if value.system == args.system));
+        let waiting: Vec<&ClaimSeen> = event.claims.iter().filter(|claim| claim.proposed).collect();
+        if !of_system || waiting.is_empty() {
+            continue;
+        }
+        output.events += 1;
+        output.claims += u32::try_from(waiting.len()).unwrap_or(u32::MAX);
+        let kept_key = text_key(event.id, &args.system);
+        let kept = call.view.get(&kept_key).filter(|row| row.place.is_inside(&call.cx.place));
+        if !args.accept {
+            for claim in &waiting {
+                batch = batch.and(memory.withdraw_claim(call.view, &writer, &claim_key(event.id, claim.id))?);
+            }
+            // The words of a declined revision do not stay; an event with an admitted revision keeps nothing of
+            // the declined one, and its own words are in its row.
+            if kept.is_some() {
+                batch = batch.delete(kept_key);
+            }
+            continue;
+        }
+        // A waiting revision says the event whole: what it replaces is every believed fact a write decides.
+        // Each imported revision states its passport as present; an absence states it as absent.
+        let revision_waits = waiting.iter().any(|claim| matches!(&claim.fact, Fact::Passport(value) if value.system == args.system && value.present && !value.outbound));
+        let status_waits = waiting.iter().any(|claim| matches!(claim.fact, Fact::Status(_)));
+        let replaced = |claim: &&ClaimSeen| match &claim.fact {
+            Fact::Passport(value) => waiting.iter().any(|other| matches!(&other.fact, Fact::Passport(new) if new.system == value.system && new.uid == value.uid)),
+            // Seen again, an event that was ended by a cancel or an absence in the text is live.
+            Fact::Status(value) => status_waits || (revision_waits && matches!(value.basis, CalendarStatusBasis::ImportedCancel | CalendarStatusBasis::ImportedAbsence)),
+            fact => revision_waits && SAID_WHOLE.contains(&fact.predicate()),
+        };
+        let closed: Vec<ClaimId> = event.claims.iter().filter(|claim| claim.believed).filter(replaced).map(|claim| claim.id).collect();
+        let (label, document, span) = if revision_waits {
+            let row = kept.and_then(|row| row.read_in_form::<SourceTextRow>().ok()).ok_or_else(|| text_unreadable("the kept text of the waiting revision is not shown here"))?;
+            let feed = parse_ics_feed(&row.text).map_err(text_unreadable)?;
+            let parsed = feed.events.first().ok_or_else(|| text_unreadable("the kept text holds no event"))?;
+            (parsed.summary.clone().unwrap_or_default(), Some(parsed.description.clone().unwrap_or_default()), (row.start_utc, row.end_utc))
+        } else {
+            (event.body.label.clone(), None, event.span())
+        };
+        let new = NewEntity { origin: event_id(&event.place, event.uid()).0, place: event.place, label, fields: fields_of(event.uid(), event.revision().saturating_add(1), span), level: level::PRIVATE, document, source: Source::Imported, written_from: Vec::new() };
+        batch = batch.and(memory.put_entity(call.view, call.kind(&kinds::EVENT), &writer, new)?.1);
+        for claim in &waiting {
+            batch = batch.and(memory.accept_claim(call.view, call.kind(&claim.fact.predicate()), &writer, event.id, claim.id)?);
+        }
+        for claim in closed {
+            batch = batch.and(memory.withdraw_claim(call.view, &writer, &claim_key(event.id, claim))?);
+        }
+    }
+    done(&output, batch)
+}

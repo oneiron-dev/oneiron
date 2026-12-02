@@ -2376,8 +2376,11 @@ name = "pack-calendar"
 version = "0.0.1"
 dependencies = [
  "chrono",
+ "core-gate",
+ "core-memory",
  "core-pack",
  "core-pack-api",
+ "core-vault",
  "icalendar",
  "jiff-tzdb",
  "pack-mail",

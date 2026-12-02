@@ -193,8 +193,13 @@ pub struct EventSeen {
     pub description: String,
     pub time_kind: TimeKindSaid,
     pub free: bool,
+    /// The wall time as it was said. A time said as a UTC instant is given on the UTC wall.
     pub start: WallClock,
+    /// The wall end as it was said; an imported time in a zone says none (its end is in `span_utc`).
     pub end: Option<WallClock>,
+    /// The first and the last second of the event on the UTC clock; `None` for civil time (floating, all-day),
+    /// which names no instant. For a series: of its first occurrence.
+    pub span_utc: Option<(u64, u64)>,
     pub zone: Option<String>,
     pub rrule: Option<String>,
     pub exception_of: Option<ExceptionOf>,
@@ -519,6 +524,18 @@ pub struct AccountRow {
     pub paused_by: Option<Name>,
     /// The connector's cursor after the last listing.
     pub cursor: Option<String>,
+}
+
+/// `calendar.source_text`: keyed by the event's stored id, then `/text/`, then the system in hex. The calendar text
+/// of the event's newest revision from that system; it goes with the event's erase.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceTextRow {
+    pub system: String,
+    /// The event's span on the UTC clock as the whole text gave it (`0, 0`: civil time).
+    pub start_utc: u64,
+    pub end_utc: u64,
+    /// One VCALENDAR that holds the event's own VEVENT, property by property as it came.
+    pub text: Vec<u8>,
 }
 
 /// `calendar.invite`: keyed by the event's stored id, then `/invite`.

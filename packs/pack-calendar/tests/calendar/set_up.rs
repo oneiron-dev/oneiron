@@ -122,3 +122,42 @@ pub fn stored_claims(vault: &mut Vault) -> usize {
 pub fn entity_key(id: Id) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, id)
 }
+
+/// The name the test's calendar file is imported under.
+pub const FILE: &str = "file:team-0001.ics";
+pub const REVIEW_UID: &str = "review-0001@example.com";
+pub const OFFSITE_UID: &str = "offsite-0001@example.com";
+
+/// A calendar file with two events: a review on 4 March 10:00 to 11:00 in Berlin, and an offsite on 12 March
+/// 09:00 to 17:00 UTC.
+pub fn team_file(review_sequence: u32, review_summary: &str) -> Vec<u8> {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//team//EN\r\n\
+BEGIN:VEVENT\r\nUID:{REVIEW_UID}\r\nSEQUENCE:{review_sequence}\r\nDTSTAMP:20260301T000000Z\r\n\
+DTSTART;TZID=Europe/Berlin:20260304T100000\r\nDTEND;TZID=Europe/Berlin:20260304T110000\r\n\
+SUMMARY:{review_summary}\r\nDESCRIPTION:bring the figures of the quarter\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:{OFFSITE_UID}\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260312T090000Z\r\nDTEND:20260312T170000Z\r\n\
+SUMMARY:team offsite\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    .into_bytes()
+}
+
+pub fn import(vault: &mut Vault, text: Vec<u8>, whole_view: bool) -> pack_calendar::forms::ImportOutput {
+    owner(vault, verbs::IMPORT, &pack_calendar::forms::ImportArgs { system: FILE.to_owned(), text, whole_view })
+}
+
+pub fn settle(vault: &mut Vault, accept: bool) -> pack_calendar::forms::SettleOutput {
+    owner(vault, verbs::REVIEW_SETTLE, &pack_calendar::forms::SettleArgs { system: FILE.to_owned(), accept })
+}
+
+/// The id the pack gives the event of `uid` at `home()`: the rule other packs read in the pack's notes.
+pub fn event_of(uid: &str) -> Id {
+    let place = postcard::to_allocvec(&home()).expect("plain data");
+    let origin = Id::of(pack_calendar::purposes::UID, &[&place, uid.as_bytes()]).to_stored();
+    core_pack_api::rows::memory::EntityId::of(&[kinds::EVENT.as_str().as_bytes(), &origin]).0
+}
+
+/// The keys and bodies of every stored row of the pack's tables and of Memory's.
+pub fn stored_content(vault: &mut Vault) -> Vec<(RowKey, Vec<u8>)> {
+    stored(vault).into_iter().filter(|(key, _)| key.table.as_str().starts_with("calendar.") || key.table.as_str().starts_with("memory.")).map(|(key, row)| (key, row.body.clone())).collect()
+}

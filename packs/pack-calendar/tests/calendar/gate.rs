@@ -1,8 +1,9 @@
 //! One test per sentence of the pack's gate (the brief `calendar.md`, section 6), named as the sentence.
 
 use crate::set_up::*;
+use core_pack_api::rows::memory::TABLE_CLAIM;
 use pack_calendar::forms::{EventPut, OriginSaid, TimeKindSaid};
-use pack_calendar::{verbs, words};
+use pack_calendar::{kinds, verbs, words};
 use proofs_host::refused;
 
 /// Sentence 1.
@@ -64,4 +65,95 @@ fn a_weekly_series_with_one_exception_and_one_cancelled_occurrence_occurrences_a
     assert!(!content(&before).is_empty());
     assert_eq!(content(&after), content(&before), "the reads stored no row of the pack's and none of Memory's");
     assert!(after.iter().all(|(key, _)| !key.table.as_str().contains("occurrence") && !key.table.as_str().contains("busy")), "no occurrence row and no busy row exists on disk");
+}
+
+/// Sentence 3.
+#[test]
+fn calendar_import_of_a_file_from_a_new_source_lands_its_events_proposed_review_settle_accepts_them_in_one_answer_and_the_events_move_in_that_commit_and_a_second_import_of_the_same_text_writes_nothing() {
+    let mut vault = opened();
+    let landed = import(&mut vault, team_file(0, "quarterly review"), false);
+    assert_eq!((landed.landed, landed.proposed, landed.unchanged, landed.refused), (2, 2, 0, 0), "{landed:?}");
+    let (review, offsite) = (event_of(REVIEW_UID), event_of(OFFSITE_UID));
+    // Proposed: read for the review and not built on. The outside words are in the kept text alone.
+    let waiting = read(&mut vault, review);
+    assert!(waiting.proposed && waiting.summary.is_empty() && waiting.description.is_empty(), "{waiting:?}");
+    assert!(waiting.passports.iter().all(|passport| !passport.admitted) && waiting.passports.len() == 1);
+    assert!(occurrences(&mut vault, BERLIN).items.is_empty(), "no window holds an event that waits");
+    let holding = vault.tables_holding(b"quarterly review");
+    vault.reopen();
+    assert!(!holding.is_empty() && holding.iter().all(|table| table.starts_with("calendar.source_text")), "the words wait in the kept text alone: {holding:?}");
+
+    // One answer for the named list; the events move in that commit.
+    let settled = settle(&mut vault, true);
+    assert_eq!(settled.events, 2, "{settled:?}");
+    let moved = read(&mut vault, review);
+    assert!(!moved.proposed, "{moved:?}");
+    assert_eq!((moved.summary.as_str(), moved.description.as_str()), ("quarterly review", "bring the figures of the quarter"));
+    assert_eq!((moved.origin, moved.start, moved.zone.as_deref()), (OriginSaid::Imported, clock(2026, 3, 4, 10, 0), Some(BERLIN)), "the time as the text said it");
+    assert_eq!(moved.span_utc, Some((1_772_614_800, 1_772_614_800 + 3_599)), "ten to eleven in Berlin, on the UTC clock");
+    assert!(moved.passports.len() == 1 && moved.passports[0].admitted && moved.passports[0].system == FILE && moved.passports[0].uid == REVIEW_UID);
+    let found: Vec<_> = occurrences(&mut vault, BERLIN).items.iter().map(|item| (item.event, item.start.utc)).collect();
+    assert_eq!(found, vec![(review, 1_772_614_800), (offsite, 1_773_306_000)], "both events are in the window now");
+
+    // A second import of the same text writes nothing.
+    let before = stored_content(&mut vault);
+    let again = import(&mut vault, team_file(0, "quarterly review"), false);
+    assert_eq!((again.landed, again.updated, again.proposed, again.unchanged), (0, 0, 0, 2), "{again:?}");
+    assert_eq!(stored_content(&mut vault), before, "no row of the pack's and none of Memory's changed");
+
+    // A newer revision waits beside the admitted one and leaves the event as it was, until it is settled.
+    let newer = import(&mut vault, team_file(1, "quarterly review, moved to the large room"), false);
+    assert_eq!((newer.updated, newer.unchanged), (1, 1), "{newer:?}");
+    let still = read(&mut vault, review);
+    assert_eq!((still.summary.as_str(), still.proposed), ("quarterly review", true));
+    settle(&mut vault, true);
+    let now = read(&mut vault, review);
+    assert_eq!((now.summary.as_str(), now.proposed, now.passports.len(), now.passports[0].revision), ("quarterly review, moved to the large room", false, 1, 1));
+}
+
+/// Sentence 8.
+#[test]
+fn erase_an_event_its_claims_its_passports_and_its_kept_calendar_text_are_gone_in_the_erases_commit_and_an_event_found_in_talk_goes_when_its_sources_are_erased() {
+    use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+    use core_pack_api::rows::memory::Source;
+    let mut vault = opened();
+    import(&mut vault, team_file(0, "quarterly review"), false);
+    settle(&mut vault, true);
+    let (review, offsite) = (event_of(REVIEW_UID), event_of(OFFSITE_UID));
+    // First, where the event's content sits: its row, its claims (the passport among them) and its kept text.
+    let rows = stored(&mut vault);
+    let of_review = |rows: &[(core_pack_api::rows::store::RowKey, core_pack_api::rows::store::Row)], table: &str| rows.iter().filter(|(key, _)| key.table.as_str() == table && key.key.starts_with(&review.to_stored())).count();
+    assert!(of_review(&rows, "memory.entity") == 1 && of_review(&rows, "memory.claim") >= 5 && of_review(&rows, "calendar.source_text") == 1, "the event, its claims and its kept text are stored");
+    assert!(rows.iter().any(|(key, row)| key.table == TABLE_CLAIM && row.kind == kinds::PASSPORT && key.key.starts_with(&review.to_stored())), "its passport is a claim about it");
+
+    let receipts = vault.erase(&entity_key(review), home());
+    let in_one_commit = receipts.iter().any(|receipt| {
+        let changed = |table: &str| receipt.changed.iter().any(|key| key.table.as_str() == table && key.key.starts_with(&review.to_stored()));
+        changed("memory.entity") && changed("memory.claim") && changed("calendar.source_text")
+    });
+    assert!(in_one_commit, "one commit took the event, its claims and its kept text: {receipts:?}");
+    let rows = stored(&mut vault);
+    for table in ["memory.entity", "memory.claim", "calendar.source_text", "memory.document", "memory.lineage"] {
+        assert_eq!(of_review(&rows, table), 0, "no row of {table} is left under the erased event");
+    }
+    for words in [&b"quarterly review"[..], b"bring the figures of the quarter", REVIEW_UID.as_bytes()] {
+        let left = vault.tables_holding(words);
+        vault.reopen();
+        assert!(left.is_empty(), "{:?} is still in {left:?}", String::from_utf8_lossy(words));
+    }
+    assert_eq!(read(&mut vault, offsite).summary, "team offsite", "the other event of the file stays");
+
+    // An event found in talk names its evidence, and goes when that evidence is erased.
+    let said = PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "let us have lunch with Dana on the ninth".into(), fields: Default::default(), source: Source::UserStated, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"a turn of talk".to_vec() };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&said).expect("plain data"), ..Default::default() };
+    let talk: core_pack_api::rows::store::RowKey = done_as(vault.owner_frame(PUT_RECORD, frame, home()));
+    let record = core_pack_api::base::fingerprint::Id::from_stored(&talk.key).expect("a record's key is its id");
+    let lunch = put(&mut vault, &EventPut { origin: Some(OriginSaid::Dreamer), evidence: vec![record], ..timed("lunch-0001@example.com", "lunch with Dana", clock(2026, 3, 9, 12, 0), clock(2026, 3, 9, 13, 0)) });
+    assert_eq!(read(&mut vault, lunch.event).origin, OriginSaid::Dreamer);
+    vault.erase(&talk, home());
+    let left = vault.tables_holding(b"lunch with Dana");
+    vault.reopen();
+    assert!(left.is_empty(), "the event found in talk went with its source: {left:?}");
+    let gone = vault.owner_answer(verbs::READ, &pack_calendar::forms::EventRef { event: lunch.event }, home());
+    assert_eq!(refused(gone).word, words::NO_SUCH_EVENT);
 }

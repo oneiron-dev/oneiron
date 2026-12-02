@@ -26,6 +26,7 @@ tz-rs = "0.7.3"
 # through the base host (`tests/`). Only the tests see these crates.
 [dev-dependencies]
 core-gate = { workspace = true }
+core-memory = { workspace = true }
 core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
