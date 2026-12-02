@@ -20,11 +20,17 @@ fn each_skill_sits_at_its_name_and_names_itself() {
     }
 }
 
-/// The files are public: no link and no mail address stands in them.
+/// The files are public: no link and no mail address stands in them. Each declared file is matched by its path to
+/// the bytes it ships; a path this test does not know fails it.
 #[test]
 fn no_file_of_the_pack_holds_a_link_or_an_address() {
     for file in declaration().files {
-        let bytes = crate::SKILLS.iter().find(|(n, _)| file.path == format!("skills/{n}/SKILL.md")).map_or(crate::PACK_TEXT, |(_, b)| *b);
+        let skill = SKILLS.iter().find(|(n, _)| file.path == format!("skills/{n}/SKILL.md")).map(|(_, b)| *b);
+        let bytes = match (file.path.as_str(), skill) {
+            (crate::PACK_FILE, None) => crate::PACK_TEXT,
+            (_, Some(bytes)) => bytes,
+            (path, None) => panic!("{path}: a declared file whose bytes this test does not know"),
+        };
         let text = std::str::from_utf8(bytes).expect("UTF-8");
         for sign in ["://", "www.", "@"] {
             assert!(!text.contains(sign), "{} holds {sign:?}", file.path);
