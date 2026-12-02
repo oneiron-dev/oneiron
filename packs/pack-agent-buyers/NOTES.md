@@ -1,10 +1,12 @@
-# pack-agent-buyers: notes of the first build
+# pack-agent-buyers: notes of the first build and of its mend run
 
-- Lines of Rust: 61 of code (`src/lib.rs`, `src/declaration.rs`), 295 of tests; the old code it stands
-  for: 0 lines (none was found). In all 356 lines.
+- Lines of Rust: 66 of code (`src/lib.rs`, `src/declaration.rs`, unchanged by the mend run), 382 of tests (290
+  before the mend run); the old code it stands for: 0 lines (none was found).
 - `cargo check -p pack-agent-buyers` after a one-line edit: 0.16, 0.16 and 0.18 s; its tests, build and run: 2.2 to 2.7 s
   (`tools/crate_seconds.sh`, three runs on the builders' machine, shared with other builders).
-- Gate: 3 sentences passed, 3 not passed (G14, G14, AB-G1); the table below.
+- Gate: 2 sentences passed, 4 not passed (G14; G14 and `artifacts`; `artifacts` and G14; AB-G1); the table
+  below. Before the mend run it read 3 passed: sentence 4 was proved on a note, and the sentence speaks of an
+  artifact.
 
 ## What it is
 A pack of words and skills with no body (`BodyForm::None`): a declaration, `PACK.md` and four skill files. It helps
@@ -25,21 +27,23 @@ it, let an agent pay, check the product as an agent sees it), each at `skills/<n
 ## The gate, sentence by sentence
 | # | sentence | result | test (in `tests/agent_buyers/gate.rs`), and what is proved of a sentence not passed |
 |---|---|---|---|
-| 1 | The pack installs with no body: its files are in the catalogue, pinned by hash; the install writes no row, declares no verb and arms nothing. | PASSED | `the_pack_installs_with_no_body_writes_no_row_declares_no_verb_and_arms_nothing`, `its_declared_files_are_in_the_catalogue_pinned_by_their_hashes`, `an_install_asks_no_power` |
-| 2 | The skills are found by the find verb of `skills`; after the pack is removed they are gone from the find, and every document made with them stays. | NOT PASSED, G14 | Proved: each skill file is declared at `skills/<name>/SKILL.md` and names itself (`src/tests.rs`); once the Owner removes the pack, the catalogue refuses its files `pack.not_installed` (`removed_by_the_owner_its_files_are_refused_not_installed_and_no_row_of_it_remains`). Not proved: a find of `skills` (not in this tree; the core serves no pack's file to another pack). |
-| 3 | An agent with the skills writes one description of the owner's product for agents at the project's place; nothing is published or served by this pack. | NOT PASSED, G14 | Proved: an agent of the vault, a member at the project, writes the description as a note there (its put waits for the Owner's yes, as the skills tell it to expect); it is not at another place; the pack has no verb, port or request to publish or serve with (`an_agent_writes_one_description_at_the_projects_place_and_this_pack_publishes_or_serves_nothing`). Not proved: the skills in the agent's hand. |
-| 4 | After a close, a reopen and a tick the description reads back unchanged; nothing of this pack ran in between. | PASSED | `after_a_close_a_reopen_and_a_tick_the_description_reads_back_unchanged_and_nothing_of_this_pack_ran` (the description is a note, CHOICE AB-1) |
-| 5 | A member with no power at the project's place reads no description; an erase of the project removes it, and this pack holds no row that remains. | NOT PASSED, AB-G1 | Proved: a person with no Grant, and a member of another project, are refused the list at the project; after the core's erase of the description's row, a scan of every stored row finds no row with its words (seen there before the erase); a removed pack holds no row (`a_member_with_no_power_at_the_project_reads_no_description_and_after_its_erase_no_row_holds_it`, `removed_by_the_owner_its_files_are_refused_not_installed_and_no_row_of_it_remains`). Not proved: an erase of a whole project; the core erases one row at a time. |
+| 1 | The pack installs with no body: its files are in the catalogue, pinned by hash; the install writes no row, declares no verb and arms nothing. | PASSED | `the_pack_installs_with_no_body_writes_no_row_declares_no_verb_and_arms_nothing` (AT THE INSTALL, before any tick: the difference of every stored row before and after the Owner's install, and the keys its receipt names, hold the catalogue's row of this pack and six tables of the core's bookkeeping of an act, each named with its reason in `BOOKKEEPING_OF_AN_ACT`, and nothing else; the schedule's rows are as before; then no verb of the pack is listed, no receipt of the ticks is of the pack, by verb or as actor, the schedule's rows are still as before and no stored row is under its name), `its_declared_files_are_in_the_catalogue_pinned_by_their_hashes`, `an_install_asks_no_power` |
+| 2 | The skills are found by the find verb of `skills`; after the pack is removed they are gone from the find, and every document made with them stays. | NOT PASSED, G14 | `skills` is not on `rebuild`: one run is owed when it is. Proved: each skill file is declared at `skills/<name>/SKILL.md` and names itself (`src/tests.rs`); once the Owner removes the pack (the removal writes its catalogue row and the act's bookkeeping, nothing else), the catalogue refuses its files `pack.not_installed`, and a note written while the pack was installed reads back the same, whole, after the removal (`removed_by_the_owner_its_files_are_refused_a_note_made_before_stays_and_no_row_of_it_remains`). Not proved: a find of `skills`; the core serves no pack's file to another pack. |
+| 3 | An agent with the skills writes one description of the owner's product for agents as an artifact at the project's place; nothing is published or served by this pack, and the artifact's own publish is `artifacts`' act. | NOT PASSED, G14 and `artifacts` (`// NAMES[artifacts]`) | Proved, exactly: an agent let in as a member at a project the Owner started writes ONE note at the project's place (its record key, whole text and writer read back), there is none at another project of the same world, no receipt is of this pack, and the declaration in force has no verb, port offered or outside request (`an_agent_writes_one_note_at_the_projects_place_and_this_pack_has_no_verb_port_or_request`). The put waits for the Owner's yes under the default asking policy and he answers through the core's verb. Not proved: the skills in the agent's hand, an artifact, `artifacts`' publish. |
+| 4 | After a close, a reopen and a tick the artifact reads back unchanged; nothing of this pack ran in between. | NOT PASSED, `artifacts` (`// NAMES[artifacts]`) and G14 | Proved on a note (CHOICE AB-1): the Owner's same whole read of the notes at the project before the close and after the reopen and the ticks; no receipt of those ticks is of a verb under the pack's name or has the pack as actor or as the one it was for (`after_a_close_a_reopen_and_ticks_the_same_whole_read_of_the_note_and_no_act_of_this_pack`). Not proved: an artifact. |
+| 5 | A member with no power at the project's place reads no such artifact; an erase of the project removes it through `artifacts`, and this pack holds no row that remains. | NOT PASSED, AB-G1 (and `artifacts`) | Proved: two projects the Owner started in one world; a member of the SAME project whose Grant there (given by the Owner with the core's `grant.give`) names `notes`' put and archive and not its reads, and a member of the other project, are refused the list at the project `grant.missing_power`; the latter's list at her own project is empty; after the core's erase of the description's record, the exact record is not stored, the Owner's list at the project is empty and no stored row holds its words (`a_member_of_the_project_without_the_read_power_reads_no_note_and_after_its_erase_no_row_holds_it`); the removal leaves no row of the pack (the test of sentence 2). Not proved: an erase of a whole project (the core erases one row at a time); an artifact. |
 | 6 | The losses: no payment is set up, offered or taken by this pack; no secret leaves, no data is lost, the owner is not locked out: it holds and deletes nothing. | PASSED | `no_payment_is_set_up_offered_or_taken_and_the_pack_holds_and_deletes_nothing` |
 
-Also proved: every verb a skill names in `allowed-tools` is in force once `notes` is installed, and `grant.give`,
-which every skill names, is the core's (`every_verb_a_skill_names_is_in_force_once_its_pack_is_installed`;
-`web.fetch` belongs to the pack `web-access`, not in this tree yet); no file holds a link or a mail address
-(`src/tests.rs`).
+Also proved: `grant.give`, which every skill names, is the core's verb in force, and every other verb a skill names
+in `allowed-tools` is a verb of `notes` in force, except `web.fetch`, named by the readiness check alone: it is the
+read of the pack `web` (crate `pack-web-access`), not on `rebuild` yet, and the test asserts it as the one verb that
+waits (`the_notes_verbs_and_grant_give_the_skills_name_are_in_force_and_web_fetch_waits_for_the_pack_web`). No file
+holds a link or a mail address, and a declared file the test does not know fails it (`src/tests.rs`).
 
-The four every pack owes: installed with no step by hand (sentence 1); close, reopen and tick (sentence 4); a second
-reader who must not see (sentence 5: in the same place with no power, and in another place with it); an erase
-(sentence 5: a scan of every stored row for the description's words).
+The four every pack owes: installed with no step by hand (sentence 1); close, reopen and tick (sentence 4, on a
+note); a second reader who must not see (sentence 5: a member of the same project without the read power, and a
+member of another project of the same world); an erase (sentence 5: the exact record and a scan of every stored row
+for the description's words).
 
 ## Old lines
 None. No old code names agent payments, agent buyers or a description of a product for agents; nothing is carried
@@ -53,7 +57,10 @@ and lengths, no word of a file) after a removal, as it keeps every pack's.
 - Sentences 2 and 3: they need G14 (the core serves one pack's declared file to another pack) and the pack `skills`.
   No stand-in for either: a reader of `SKILL.md` of this pack's own would prove its own guess of the form, not
   `skills`. They are taken up in one run when `skills` is in the tree.
+- Sentences 3 to 5 speak of an artifact: they wait for the pack `artifacts` (not in this tree); meanwhile they are
+  proved on a note.
 - Sentence 5's erase of a whole project: AB-G1.
+- The readiness check's `web.fetch`: it waits for the pack `web`; its test changes when that pack can be installed.
 - A set-up verb that hands the skill files to `skills.save`: the pack has no body (`BodyForm::None`), so none is built.
 - A body that serves the description, an interface of the product for agents, a payment taken from an agent, and how
   an outside agent is known: not built; no design gives the pack these.
