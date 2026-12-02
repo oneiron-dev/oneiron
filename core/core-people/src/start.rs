@@ -122,7 +122,8 @@ pub const LOCK_OUT_WAY: &str = "no setting lets this through; to end the vault, 
 ///
 /// No Setting, lever or Grant relaxes this check (the owner's ruling on the lock-out guard): a
 /// vault that is to have no Owner, or no Owner with a way back in, is deleted instead, by the
-/// ordinary vault delete. Each refusal says so ([`LOCK_OUT_WAY`]).
+/// ordinary vault delete. The two refusals of the guard say so ([`LOCK_OUT_WAY`]); the refusal
+/// of an owner key with no recovery root points to setting one.
 // CHOICE[C25]: the Gate checks in the commit that a way to own remains; this is People's share of that check.
 // TRIAL[people-21]: removing start A's owner key, which is the root, ends only the binding (ARCH-0043 #owner-enrol); no check here, and the lost device keeps the root.
 pub fn check_commit(after: &PeoplePart, rooting: &Rooting, owners: &[PersonId]) -> Result<(), Refusal> {
@@ -134,7 +135,7 @@ pub fn check_commit(after: &PeoplePart, rooting: &Rooting, owners: &[PersonId]) 
         return Err(Refusal::new(words::NO_WAY_TO_OWN, format!("after this change no Owner of the vault would have a way back in; {LOCK_OUT_WAY}")));
     }
     if after.owner_key_required() && !owners_in.iter().any(|o| after.recovery_root_of(o).is_some()) {
-        return Err(Refusal::new(words::RECOVERY_ROOT_MISSING, format!("an owner key stands and no recovery root does, so a lost key would leave no way back in; {LOCK_OUT_WAY}")));
+        return Err(Refusal::new(words::RECOVERY_ROOT_MISSING, format!("an owner key stands and no recovery root does, so a lost key would leave no way back in; set a recovery root first")));
     }
     Ok(())
 }
