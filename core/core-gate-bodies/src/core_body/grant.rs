@@ -120,7 +120,7 @@ pub(crate) fn grant_act(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>,
     if f.rooted {
         return Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![crate::types::ActDraft { kind, payload }] });
     }
-    let (_, batch) = core_grant::rows::apply_on_one_machine(
+    let (next, batch) = core_grant::rows::apply_on_one_machine(
         view,
         &f.grant,
         Some(person_of(cx)?),
@@ -133,6 +133,14 @@ pub(crate) fn grant_act(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>,
         &super::chain_of(reach),
         &super::vault_place(),
     )?;
+    // S19: the give is the first use of the Grant of an app or agent it makes, as the Gate writes it at a signed give.
+    let id = core_grant::GrantId::of(&[&super::act_id(cx).to_stored()]);
+    let batch = match next.grant(&id) {
+        Some((g, _)) if kind == act_kinds::GIVE && core_grant::access::is_app_or_agent(&g.holder, &f.people) => {
+            batch.put(core_grant::access::last_use_row(id, cx.at, &super::vault_place()))
+        }
+        _ => batch,
+    };
     Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
 }
 
@@ -267,6 +275,19 @@ mod tests {
 
     fn member_give(holder: Holder) -> RoleArgs {
         RoleArgs { holder, role: core_decls::grant::roles::MEMBER, reach: Reach::Vault }
+    }
+
+    /// MED 26 of the readings of c-gate-12: on one machine with no root the give of an agent's Grant writes its last
+    /// use at the give, so an agent's Grant never used is paused counted from its give, as with a root.
+    #[test]
+    fn with_no_root_the_give_of_an_agents_grant_writes_its_last_use() {
+        let mut bed = Bed::with_owner("ann");
+        bed.folded.people.admit(person("ava"), core_people::PersonKind::Agent);
+        let given_at = bed.cx(person("ann"), "give").at;
+        let a = bed.run(&verb("grant.give_role"), person("ann"), "give", &member_give(Holder::person(person("ava")))).expect("the give");
+        bed.apply(a.batch);
+        let id = core_grant::GrantId::of(&[&super::super::act_id(&bed.cx(person("ann"), "give")).to_stored()]);
+        assert_eq!(core_grant::access::last_use_of(&bed.store.snapshot(), &id), Some(given_at));
     }
 
     #[test]
