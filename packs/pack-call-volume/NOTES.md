@@ -1,8 +1,8 @@
 # pack-call-volume: notes at the second mend run's tip
 
 ## The three numbers (on the builders' machine, a shared machine under load near 20)
-- Check after a one-line edit: CHECK_SECONDS s (4 jobs).
-- Tests: TEST_SECONDS s to run 29 tests (`tools/test_change.py`): 16 pure, 13 through the base host; ONE test
+- Check after a one-line edit: 0.35 s (4 jobs).
+- Tests: 2.7 s to run 29 tests (1.3 s build, 1.3 s run) (`tools/test_change.py`): 16 pure, 13 through the base host; ONE test
   binary `tests/call_volume/main.rs`.
 - Lines of Rust: 1,999 by `wc -l`, of them 1,205 code and 794 tests. The code stands for 1,149 old lines; 80 of the
   1,205 are the forms of `tasks` spelt again (NAMES[tasks]), which a pack cannot name. This run added 76 lines of
