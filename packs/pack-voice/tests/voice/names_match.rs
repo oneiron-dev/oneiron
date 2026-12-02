@@ -94,5 +94,4 @@ fn the_verdict_of_egress_policy_and_the_voice_of_agent_voices_are_read_byte_for_
         assert_eq!(bytes(&read), bytes(&given));
     }
     assert_eq!(mine::names::VOICE_FOR, pack_agent_voices::verbs::VOICE_FOR);
-    assert_eq!(mine::names::NO_VOICE, pack_agent_voices::words::NO_VOICE.as_str());
 }

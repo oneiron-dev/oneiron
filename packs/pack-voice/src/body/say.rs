@@ -38,19 +38,20 @@ impl At<'_> {
         Ok(done(&Said { parts }))
     }
 
-    /// The provider's own id of the agent's voice; `None`: the speech offer's own voice. With the pack
-    /// `agent-voices` not installed, or with no voice it may hand out, a text is said in the offer's own voice.
+    /// The provider's own id of the agent's voice; `None` when no voice was asked for, or the pack `agent-voices`
+    /// is not installed: then the speech offer's own voice speaks. A voice that WAS asked for and cannot be bound
+    /// (withdrawn, evicted or stale: `agentvoice.no_voice`; or handed out as clips, which the hub's speech call
+    /// cannot carry) refuses: nothing is said in another voice (the old render bound the voice before the first
+    /// word, and a refusal there stopped the reply).
     pub(super) fn voice_of(&self, wanted: Option<&VoiceWanted>) -> Result<Step<Option<String>>, Refusal> {
         let Some(wanted) = wanted else { return Ok(Step::Went(None)) };
         // NAMES[agent-voices]: a voice made at the provider (`clip_each_call: false`); no generated pack.
         let asked = VoiceFor { voice: wanted.label.clone(), provider: wanted.provider.clone(), clip_each_call: false, register: None, include_generated: false };
         match self.call::<_, VoiceGiven>(&names::VOICE_FOR, &asked)? {
             Inner::Done(VoiceGiven::Target { provider_voice_id }) => Ok(Step::Went(Some(provider_voice_id))),
-            // Clips to hand in with each call: the hub's speech call carries no reference clip, so they cannot
-            // reach the offer; the offer's own voice speaks.
-            Inner::Done(VoiceGiven::Clips { .. }) => Ok(Step::Went(None)),
+            Inner::Done(VoiceGiven::Clips { .. }) => Err(Refusal::new(words::CALL_REFUSED, format!("{} handed the voice out as clips to send with each call; the speech call of the hub carries none, so this voice cannot speak yet", names::VOICE_FOR))),
             Inner::Held(held) => Ok(Step::Waits(held)),
-            Inner::Refused(refusal) if refusal.word.as_str() == names::NO_VOICE || is_absent(&refusal) => Ok(Step::Went(None)),
+            Inner::Refused(refusal) if is_absent(&refusal) => Ok(Step::Went(None)),
             Inner::Refused(refusal) => Err(refused(&names::VOICE_FOR, &refusal)),
         }
     }

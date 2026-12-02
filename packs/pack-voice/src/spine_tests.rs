@@ -49,7 +49,7 @@ struct Script {
     talk: bool,
     /// The pack `egress-policy` is installed, and stops a clause that holds this word.
     stops: Option<&'static str>,
-    /// The pack `agent-voices` is installed and hands out this id.
+    /// The pack `agent-voices` is installed and hands out this id; an empty id: it has no voice it may hand out.
     voice: Option<&'static str>,
     /// The pack `recall-ranking` is installed and answers this mark and text.
     recall: Option<(Mark, &'static str)>,
@@ -130,6 +130,9 @@ impl CoreCalls for Script {
             let Some(voice) = self.voice else { return absent(verb) };
             let asked: VoiceFor = postcard::from_bytes(&args).unwrap();
             made.push(Made::VoiceFor { voice: asked.voice });
+            if voice.is_empty() {
+                return InnerCall::Refused(Refusal::new(Name::new("agentvoice.no_voice"), "no voice it may use: evicted or stale"));
+            }
             done(&VoiceGiven::Target { provider_voice_id: voice.to_string() })
         } else {
             panic!("the body called {verb}, which its Grant does not name")
@@ -533,8 +536,18 @@ fn say_speaks_a_long_text_as_several_calls_in_order_in_the_agents_voice_and_refu
     assert_eq!(say(&call, " \n ", None).unwrap_err().word, words::TEXT_EMPTY);
     // With the pack `agent-voices` not installed a text is said in the speech offer's own voice.
     let plain = Call::new(Script::default());
-    assert!(say(&plain, "hello there", Some(wanted)).is_ok());
+    assert!(say(&plain, "hello there", Some(wanted.clone())).is_ok());
     assert_eq!(plain.made(), [Made::Speak { text: "hello there".into(), voice: None }]);
+    // A voice that was asked for and is withdrawn, evicted or stale says nothing: never in another voice.
+    let withdrawn = Call::new(Script { voice: Some(""), ..Script::default() });
+    let refusal = say(&withdrawn, "hello there", Some(wanted.clone())).unwrap_err();
+    assert!(refusal.word == words::CALL_REFUSED && refusal.why.contains("agentvoice.no_voice"), "{refusal}");
+    assert_eq!(withdrawn.made(), [Made::VoiceFor { voice: "narrator".into() }], "no speech call was made");
+    // In a call the voice is bound before the reply's model is asked: a withdrawn voice stops the reply there.
+    let mut call = Call::new(Script { voice: Some(""), ..Script::default() });
+    call.part(0, PartIn::Start(CallStart { sample_rate: RATE, channels: 1, language: "en".into(), thread: None, voice: Some(wanted) }));
+    assert_eq!(call.part_heard_by(1_000, utterance(500), &[]).unwrap_err().word, words::CALL_REFUSED);
+    assert_eq!(call.made(), [Made::Hear { wav_bytes: 44 + RATE as usize }, Made::VoiceFor { voice: "narrator".into() }], "no reply was asked for and nothing was said");
 }
 
 proptest! {

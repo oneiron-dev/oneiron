@@ -4,8 +4,8 @@
 
 | what | figure |
 |---|---|
-| lines of Rust, tests apart | 4,167 (the 14 modules ported before this run: 2,378; this run: 1,789) |
-| lines of tests | 1,984 (1,456 beside the code, 528 under `tests/voice/`) |
+| lines of Rust, tests apart | 4,169 (the 14 modules ported before this run: 2,378; this run: 1,791) |
+| lines of tests | 1,996 (1,469 beside the code, 527 under `tests/voice/`) |
 | `cargo check -p pack-voice` after a one-line edit | 0.95 s, 0.98 s, 1.28 s |
 | `cargo test -p pack-voice` after a one-line edit, build and run | 4.2 s, 4.5 s, 4.8 s (88 tests: 80 beside the code in 0.7 s, 8 doors in 1.4 s) |
 | old lines the pack stands for | 21,190 (3,328 of them tests read as cases, 6,956 dropped) |
@@ -18,8 +18,8 @@ Two functions, `declaration()` and `body()`. Three verbs, nine keys, five receip
 unguarded effect, no kind, no job, no hook, no port, no request outside the vault.
 
 - **`voice.say`**: a text as sound. One `model.speak` for each piece of at most `voice.clause.max_bytes` (the copied
-  `speakable`), in order; the agent's own voice through `agentvoice.voice_for` when one is asked; the answer is the
-  sound, mono, 16 bits a sample, and is not kept.
+  `speakable`), in order; the agent's own voice through `agentvoice.voice_for` when one is asked (a voice that cannot be bound refuses); the
+  answer is the sound, mono, 16 bits a sample, and is not kept.
 - **`voice.session`**: ONE PART of a call in, the parts that follow from it out, and the call's state handed out and in
   (`// CHOICE[VOICE-G1]`: the contract has no verb whose input stays open for the length of a call). The parts in:
   the start, sound (with "I stopped speaking"), "I speak" with the words heard so far, what was played, "all was
@@ -140,8 +140,11 @@ words are in no stored row (proved by a scan in the test of the whole path).
 - **A room that a missing entry holds starts no turn** (FIX 3342 of the old reply builder) and the entry barrier
   before a chunk is played: they read who is present now (need G119). Today the roster is what the frame of each
   part names.
-- **Clips with each call**: when `agentvoice.voice_for` answers clips, the hub's speech call has no field for them and
-  the offer's own voice speaks.
+- **Clips with each call**: when `agentvoice.voice_for` answers clips, the hub's speech call has no field for them:
+  the text or the reply is refused, and the refusal says so. Nothing is said in another voice than the one asked
+  for: a voice that is withdrawn, evicted or stale (`agentvoice.no_voice`) refuses too, before the reply's model is
+  asked (the old render bound the voice before the first word). Only with the pack `agent-voices` not installed
+  does the speech offer's own voice speak.
 - **The offer to say more than a listener may hear** (the old `genui/voice_offer.rs`): not started.
 - **Live words while the person speaks** (`live_words`), the stream meter of `pcm`, the playout queue and the render
   buffer: ported and not called; they belong to an act that stays open.
@@ -160,11 +163,11 @@ words are in no stored row (proved by a scan in the test of the whole path).
 | what a call keeps | `voice_host/record.rs` (980), `call_wording.rs` (202) | `call_wording.rs` 111, a part of `body/session.rs` |
 | the check before sound is played | `voice_host/playout_queue.rs` (109), `entry_barrier.rs` (129), `phone.rs` (246) | `playout.rs` 89, the roster of each part in `body/session.rs` |
 | recall on unfinished speech | `voice_cascade/retrieval.rs` (278), `preparation.rs` (216), `voice_host/extraction.rs` (223) | `early_recall.rs` 276, `extraction_answer.rs` 113 |
-| speech in and out | `voice_host/media_bridge.rs` (968), `voice_cascade/media/` (1,362) | `pcm.rs` 232, `live_words.rs` 132, `render_buffer.rs` 182, `speech_answer.rs` 132, `body/say.rs` 84 |
+| speech in and out | `voice_host/media_bridge.rs` (968), `voice_cascade/media/` (1,362) | `pcm.rs` 232, `live_words.rs` 132, `render_buffer.rs` 182, `speech_answer.rs` 132, `body/say.rs` 85 |
 | a long text as several calls (COPY) | `voice_cascade/speakable.rs` (51) | `speakable.rs` 53 |
 | the declaration and the forms | `voice_host/mod.rs` (560), `voice_cascade/protocol.rs` (297) | `lib.rs` 138, `declaration.rs` 104, `forms.rs` 153, `settings.rs` 82 |
-| the live act | `voice_host/connection.rs` (878), `wire.rs` (215), `public_loop.rs` (448) | `body/mod.rs` 147, `body/session.rs` 534 |
-| the forms of the packs called | none (each was a call inside one process) | `called.rs` 478 |
+| the live act | `voice_host/connection.rs` (878), `wire.rs` (215), `public_loop.rs` (448) | `body/mod.rs` 147, `body/session.rs` 536 |
+| the forms of the packs called | none (each was a call inside one process) | `called.rs` 477 |
 
 ## The names other packs lean on
 

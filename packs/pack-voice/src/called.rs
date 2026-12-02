@@ -23,7 +23,6 @@ pub mod names {
     pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
     // NAMES[agent-voices]
     pub const VOICE_FOR: Name = Name::new("agentvoice.voice_for");
-    pub const NO_VOICE: &str = "agentvoice.no_voice";
     // NAMES[egress-policy]
     pub const EGRESS_JUDGE: Name = Name::new("egress.judge");
     // NAMES[recall-ranking]

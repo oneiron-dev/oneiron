@@ -355,6 +355,12 @@ impl At<'_> {
         // over (the old record wrote both rows once the answer had stopped): a reply whose model call fails
         // leaves no turn behind, so the same part handed in again writes none twice.
         let persons_turn = self.keeps_turns(state).then(|| OwedTurn { text: heard.to_string(), complete: true });
+        // The voice is bound before the reply's model is asked: a voice that cannot be bound stops the reply
+        // before any word of it is made.
+        let voice = match self.voice_of(state.start.voice.as_ref())? {
+            Step::Went(voice) => voice,
+            Step::Waits(held) => return Ok(Some(held)),
+        };
         let found = match self.recalled(heard, &state.roster)? {
             Step::Went(found) => found,
             Step::Waits(held) => return Ok(Some(held)),
@@ -373,10 +379,6 @@ impl At<'_> {
             Step::Waits(held) => return Ok(Some(held)),
         };
         let written: String = answered.texts().collect();
-        let voice = match self.voice_of(state.start.voice.as_ref())? {
-            Step::Went(voice) => voice,
-            Step::Waits(held) => return Ok(Some(held)),
-        };
         let max_bytes = self.settings().clause_max_bytes()?;
         let mut reply = ReplyOut { ledger: HeardLedger::new(epoch), written: written.clone(), stopped_itself: answered.finish == Finish::Stop, played: None, audience_moved: false, turn_kept: false };
         // The text is sent on as clauses, in the cadence of the Settings. A long clause is split at the send into
