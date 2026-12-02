@@ -163,8 +163,9 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
     }
     let by_a_person = act.by_a_person();
 
-    // The fit step reads the bytes and decides the state. A person states the needs of what they save themselves;
-    // for every other writer a need the version in use does not name is one the caller does not hold.
+    // The fit step reads the bytes and decides the state. A person at the door states the needs of what they save
+    // themselves; for every other caller, a save another pack's body hands in inside a person's act among them, a
+    // need the version in use does not name is one the caller does not hold.
     let surface = file.needs.clone();
     let held: Vec<String> = head.map(|version| permission_labels(&version.surface())).unwrap_or_default();
     let holds = |label: &str| by_a_person || held.iter().any(|held| held == label);
@@ -178,7 +179,8 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
     // Code that the fit cleared still waits while `skills.fit.code_lands_in_use` is off.
     let code = file.role == FileRole::Callable || paths.iter().any(|path| path.starts_with("scripts/"));
     let ready = fit.outcome == FitOutcome::Ready && (!code || act.flag(&keys::FIT_CODE_LANDS_IN_USE));
-    let state = life::born(by_a_person, ready);
+    // A save in a person's act comes into use when nothing hit, also when another pack's body handed it in.
+    let state = life::born(act.in_a_persons_act(), ready);
     let hits = u32::from(!ready);
     // The reason kept with the decision, in the old order: a rule hit, then code that waits, then the fit's own.
     let analysis = if fit.outcome == FitOutcome::Ready && !ready {

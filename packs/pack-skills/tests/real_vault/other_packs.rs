@@ -119,19 +119,117 @@ fn a_skill_file_a_pack_ships_in_its_own_job_is_a_candidate_of_that_pack_until_a_
     assert_eq!(vault.owner::<_, Vec<SkillSeen>>(verbs::LIST, &every, at_the_vault).len(), 1);
 }
 
-/// The same file handed in by ANOTHER PACK'S BODY inside an act a person started (the pack's set-up verb). What it
-/// shows: bytes that body chose land IN USE as that person's writing after the fit step, with no further word of
-/// the person, and the origin is not the pack's (an act that is not the pack's own proves no shipper). The risk
-/// and the ruling that keeps it so are in `NOTES.md` ("A save nested in another pack's verb").
+/// The same file handed in by ANOTHER PACK'S BODY inside an act a person started (the pack's set-up verb). The fit's
+/// rules run on it as on a save by anyone who is no person: the file names needs that no version in use of the name
+/// names, so it lands a candidate with the word of a hit, whatever person started the act. The road is in `NOTES.md`
+/// ("A save nested in another pack's verb").
 #[test]
-fn bytes_another_packs_body_hands_in_inside_a_persons_act_land_in_use_as_that_persons_writing_after_the_fit_step() {
+fn a_save_another_packs_body_hands_in_inside_a_persons_act_that_names_a_need_no_version_in_use_names_is_a_candidate_on_a_hit() {
     let mut vault = with_the_shipper();
     vault.install(&shipper());
     let (bytes, _) = done(vault.owner_answer(SET_UP, &(), home()), &SET_UP);
     let saved: pack_skills::forms::Saved = decode(&bytes);
-    assert_eq!((saved.state, saved.wrote, saved.hits), (SkillState::InUse, true, 0));
+    assert_eq!((saved.state, saved.wrote, saved.hits), (SkillState::Candidate, true, 1), "the needs rule bites on a nested save");
+    let candidates = list(&mut vault, &[SkillState::Candidate]);
+    assert_eq!((candidates[0].name.as_str(), candidates[0].origin.clone(), candidates[0].writer), ("triage-inbox", Origin::Written, Id::from(vault.owner_person())), "the core's stamp names the person who started the act; no shipper is proved");
+}
+
+// ---- A pack whose verbs call skills inside the person's act ------------------------------------------------------
+
+const RELAY: Name = Name::new("relay");
+const RELAY_SAVE: Name = Name::new("relay.save");
+const RELAY_ADMIT: Name = Name::new("relay.admit");
+const RELAY_ROWS: Name = Name::new("relay.rows");
+const RELAY_FORM: Name = Name::new("relay.form.any");
+
+/// A pack whose verbs hand their own input on to `skills.save` and `skills.admit` in one nested call each.
+fn relay() -> Declaration {
+    let mut d = Declaration::new(RELAY, Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.effects = vec![EffectDecl { name: RELAY_ROWS, guarded: false }];
+    let write = |name: Name| VerbDecl::write(name, RELAY_FORM, RELAY_FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[RELAY_ROWS]);
+    d.verbs = vec![write(RELAY_SAVE), write(RELAY_ADMIT)];
+    d.grant_asked.powers = [verbs::SAVE, verbs::ADMIT, core_pack_api::decls::grant::powers::READ].into_iter().collect();
+    d
+}
+
+struct RelayBody(Declaration);
+
+impl CompiledBody for RelayBody {
+    fn pin(&self) -> Pin {
+        self.0.pin()
+    }
+    fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let verb = self.0.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| Refusal::new(Name::new("relay.no_verb"), "no such verb"))?;
+        let args = read_input(verb, &cx.place, input)?.args;
+        let inner = if name == &RELAY_SAVE { verbs::SAVE } else { verbs::ADMIT };
+        match core.call_verb(&inner, &ActInput { args, ..ActInput::default() }.encode()) {
+            InnerCall::Done(bytes) => Ok(Answer { output: bytes, ..Answer::default() }),
+            InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+            InnerCall::DoneNotAtHand(_) => Ok(Answer::default()),
+            InnerCall::Refused(refusal) => Err(refusal),
+        }
+    }
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+fn with_the_relay() -> Vault {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(relay(), RelayBody(relay())));
+    vault.install(&declaration());
+    vault.install(&relay());
+    vault
+}
+
+/// A skill file that names no need.
+fn clean_file(name: &str, version: &str) -> String {
+    format!("---\nname: {name}\ndescription: Sorts new mail into three piles.\nversion: {version}\n---\n# {name}\nRead the newest ten.\n")
+}
+
+/// The lead's ruling (b): a CLEAN save another pack's body hands in inside a person's act stays in use after the fit
+/// step, as a take from a hub does, and the core's stamp names that person as its writer.
+#[test]
+fn a_clean_save_another_packs_body_hands_in_inside_a_persons_act_lands_in_use_after_the_fit_step() {
+    let mut vault = with_the_relay();
+    let (bytes, _) = done(vault.owner_answer(RELAY_SAVE, &save_args(clean_file("sort-receipts", "1.0.0")), home()), &RELAY_SAVE);
+    let saved: pack_skills::forms::Saved = decode(&bytes);
+    assert_eq!((saved.state, saved.wrote, saved.hits), (SkillState::InUse, true, 0), "nothing hit: in use");
     let in_use = list(&mut vault, &[]);
-    assert_eq!((in_use[0].name.as_str(), in_use[0].origin.clone(), in_use[0].writer), ("triage-inbox", Origin::Written, Id::from(vault.owner_person())), "the core's stamp names the person who started the act");
+    assert_eq!((in_use[0].name.as_str(), in_use[0].origin.clone(), in_use[0].writer), ("sort-receipts", Origin::Written, Id::from(vault.owner_person())));
+}
+
+/// The lead's ruling (a): a MARK is a person's own decision. `protected: true` that another pack's body hands to
+/// `skills.save` inside the Owner's act for another verb marks nothing; the Owner's own save at the door marks the name.
+#[test]
+fn a_protected_mark_another_packs_body_hands_in_inside_the_owners_act_marks_nothing_and_the_owners_own_mark_does() {
+    use pack_skills::forms::{SaveArgs, Saved};
+    let mut vault = with_the_relay();
+    let nested: Saved = decode(&done(vault.owner_answer(RELAY_SAVE, &SaveArgs { protected: true, ..save_args(clean_file("sort-receipts", "1.0.0")) }, home()), &RELAY_SAVE).0);
+    assert!(!crate::gate::get(&mut vault, nested.skill).seen.protected, "a nested mark is no person's: the name is not protected");
+    let own: Saved = vault.owner(verbs::SAVE, &SaveArgs { protected: true, ..save_args(clean_file("sort-receipts", "1.0.1")) }, home());
+    assert!(crate::gate::get(&mut vault, own.skill).seen.protected, "the Owner's own mark at the door protects the name");
+}
+
+/// The lead's ruling (a): an ADMIT is a person's own decision. An admit that another pack's body makes inside the
+/// Owner's act for another verb is a call of no person: the Owner's own candidate of a name the Owner marked protected
+/// is refused it as the writer's (the first refusal a caller who is no person meets), and the protected version stays
+/// in use; the Owner's own admit at the door brings the candidate into use.
+#[test]
+fn an_admit_another_packs_body_makes_inside_the_owners_act_is_refused_as_a_call_of_no_person_and_the_owners_own_admit_lands() {
+    use pack_skills::forms::{FilePart, Moved, SaveArgs, Saved, VersionArgs};
+    let mut vault = with_the_relay();
+    let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(skill_file_at("triage-inbox", "1.0.0", "Run the script.")) };
+    let candidate: Saved = vault.owner(verbs::SAVE, &with_code, home());
+    let marked: Saved = vault.owner(verbs::SAVE, &SaveArgs { protected: true, ..save_args(skill_file_at("triage-inbox", "1.0.1", "Read the newest five.")) }, home());
+    assert_eq!((candidate.state, marked.state), (SkillState::Candidate, SkillState::InUse));
+    let answer = vault.owner_answer(RELAY_ADMIT, &VersionArgs { skill: candidate.skill }, home());
+    let refusal = crate::gate::ended(&mut vault, answer).expect_err("a nested admit is no person's decision");
+    assert_eq!(refusal.word, pack_skills::words::WRITER_ADMITS, "{refusal:?}");
+    let state = |vault: &mut Vault, skill| crate::gate::get(vault, skill).seen.state;
+    assert_eq!((state(&mut vault, marked.skill), state(&mut vault, candidate.skill)), (SkillState::InUse, SkillState::Candidate), "the protected version stays in use");
+    let admitted: Moved = vault.owner(verbs::ADMIT, &VersionArgs { skill: candidate.skill }, home());
+    assert_eq!(admitted.state, SkillState::InUse, "the Owner's own admit at the door lands");
 }
 
 // ---- A filler of `skills.rank` ----------------------------------------------------------------------------------

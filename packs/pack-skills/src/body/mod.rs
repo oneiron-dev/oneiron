@@ -231,12 +231,17 @@ impl Act<'_> {
         WriteContext { writer: self.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Outside }), at: self.cx.at }
     }
 
-    /// True when the proved writer of this act is a person (the core's stamp says which). It is ALSO true for a
-    /// call that another pack's body made inside a person's act, with an input that body chose: the lead's ruling
-    /// keeps such a save in use after the fit step (the Owner said yes to a pack that asks `skills.save` at its
-    /// install). `CoreCalls::called_by_a_body` tells the two apart now; `NOTES.md` names the risk and the one
-    /// line that would change it.
+    /// True when a PERSON AT THE DOOR called this verb: the core's stamp names a person and no other pack's body
+    /// made the call. A mark, an admit, the restore of a stale version and the needs a save states are a person's
+    /// own decisions: a call another pack's body makes inside a person's act for another verb (a nested call or a
+    /// fill, with an input that body chose) is a call of no person for them.
     pub fn by_a_person(&self) -> bool {
+        self.in_a_persons_act() && !self.core.called_by_a_body()
+    }
+
+    /// True when the proved writer of this act is a person, also for a call another pack's body made inside that
+    /// person's act: such a save comes into use when the fit finds nothing, as a take from a hub does.
+    pub fn in_a_persons_act(&self) -> bool {
         self.memory().writer().is_some_and(|writer| writer.class == WriterClass::Human)
     }
 

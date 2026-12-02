@@ -214,16 +214,20 @@ to hold `memory.read` itself, since the entry reads under the filler's own Grant
   `skills.source_gone`, the receipt word `skills.stale` and the stale branches of load and restore are reached by
   no verb. No input field was added for it. Built for it: the selection and neighbour rules (`talk_selection.rs`),
   the birth with an origin, the stale rule and its undo.
-- A SAVE NESTED IN ANOTHER PACK'S VERB. A save that another pack's body makes inside an act a PERSON started is
-  stamped by the core with that person, so the version lands in use after the fit step with bytes the pack chose
-  (the test bytes_another_packs_body_hands_in_inside_a_persons_act_land_in_use_as_that_persons_writing_after_the_fit_step
-  shows exactly that). THE RISK: a pack that takes bytes from outside can so put them in use on a person's word for
-  another verb, and no scan of content runs today (SKILL-N4). What stands against it: the Owner said yes to a pack
-  that asks `skills.save` at its install, and the fit step holds back code and, for a writer who is no person, a
-  need the version in use does not name. The core now tells a body that another body made the call
-  (`CoreCalls::called_by_a_body`): with it ONE line of `Act::by_a_person` would make such a save a candidate that the
-  person admits. It is not built: the ruling for this run keeps the save in use, and the brief names no such wait.
-  The same holds for a `protected` mark and for an admit that another body makes inside a person's act.
+- A SAVE NESTED IN ANOTHER PACK'S VERB (the lead's ruling on the second mend). A mark (`protected: true`), an admit
+  and the restore of a stale version count as a person's only when a person at the door calls that verb: a call that
+  another pack's body makes inside a person's act for another verb (the core says so: `CoreCalls::called_by_a_body`)
+  is a call of no person, so the mark marks nothing and the admit and the stale restore meet the refusal a caller who
+  is no person meets. A SAVE so nested comes into use after the fit step when the fit finds nothing, as a take from a
+  hub does, and the core stamps the person who started the act as its writer; but the fit's rules run on it as on a
+  save by anyone who is no person: a need that the version in use of the name does not name makes it a candidate
+  (`skills.candidate_on_hit`), and a save that carries code is a candidate as every save is.
+  Proved through the base host: a_clean_save_another_packs_body_hands_in_inside_a_persons_act_lands_in_use_after_the_fit_step,
+  a_save_another_packs_body_hands_in_inside_a_persons_act_that_names_a_need_no_version_in_use_names_is_a_candidate_on_a_hit,
+  a_protected_mark_another_packs_body_hands_in_inside_the_owners_act_marks_nothing_and_the_owners_own_mark_does,
+  an_admit_another_packs_body_makes_inside_the_owners_act_is_refused_as_a_call_of_no_person_and_the_owners_own_admit_lands.
+  The stale restore reads the same `Act::by_a_person`; its test through the Gate waits for the pack `talk` (no birth
+  reaches Stale). No scan of content runs on any save today (SKILL-N4, the Gate's).
 - A FIND AT A PROJECT (SKILL-L5, NOT PASSED): a call at a project reads what the view gives the caller there and the
   body cuts its rows to the call's place, so a shipped skill kept at the vault's level is not found from a project.
   The core takes it as a designed piece (a kind declares that its rows kept at a place are shown to acts at the
