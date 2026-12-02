@@ -112,7 +112,7 @@ holds the caller's question and a count); it is never stored by the pack.
 - The keys `recall.floor` for the one measured profile (0.15 and 0.25): which space it is was not found in this run.
 - `RankingNumbers::shipped()` (the anomalous repeat run 32, the gap ratio 0.1) are read as constants, not keys yet.
 - `PACK.md` and the skill "tune ranked search": not written.
-- A second reading of the pre-port's 16 modules against the old files: not made in this run.
+- A second reading of the pre-port's modules against the old files: made for `match_rank` and `evidence_floors` (both hold); not made for the other 14.
 
 ## Names other packs lean on
 `recall.ask` and `recall.step`, with their forms field by field: `src/forms.rs` (written out in the job's NAMES.md).
