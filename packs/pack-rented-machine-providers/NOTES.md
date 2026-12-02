@@ -1,8 +1,25 @@
-# pack-rented-machine-providers: notes of the GCE pack, `rented.gce` (the first build and its four mend runs)
+# pack-rented-machine-providers: notes of the GCE pack, `rented.gce` (the first build and its five mend runs)
 
-The three numbers, on the builders' machine, after the fourth mend run: lines of Rust 1,636 (tests apart; tests
-1,377); `cargo check -p pack-rented-machine-providers` after a one-line edit: see the job's hand-in (about 0.5 s
-before); its tests: 42 tests (17 pure, 25 through the Gate, 4 of them with the landed gpu-jobs), about 2 s to run.
+The three numbers, on the builders' machine, after the fifth mend run: lines of Rust 1,688 (tests apart; tests
+1,488); `cargo check -p pack-rented-machine-providers` after a one-line edit: see the job's hand-in (about 0.5 s
+before); its tests: 46 tests (17 pure, 29 through the Gate, 7 of them with the landed gpu-jobs), about 2 s to run.
+
+## The fifth mend run, in short (the lead's lines of 3 Dec on the fifth reading)
+- AN UNKNOWN BOX THE OWNER LETS GO IS TAKEN DOWN BY ITS NAME, under the lead's ruling: gpu-jobs'
+  `gpu.unknown_box.let_go` sends `RentDown { key: <the unknown box's id>, resource: Some("<zone>/<name>") }`. A Down
+  whose key finds no box and that hands another box's name lists the account under the vault's tag BEFORE any request
+  is journalled: only a box that listing shows (listed in an account of this vault, carrying the vault's own tag) is
+  deleted, under a request id derived from the resource. A box the tag does not cover is refused with
+  `rented.gce.unknown_box` and nothing is sent; gone only when the whole listing and a whole find of the name show no
+  box; otherwise `CannotTell`. The asked row keeps the box's resource (a field added with `serde(default)`), and the
+  sweep forgets the row by it.
+- THE WALK OF DELETES STARTS AT THE NEWEST ONE JOURNALLED (the asked row), so the cap of 8 reads per call is not
+  reached in practice; past it the next id is the one asked (a repeat of an id GCE knows does nothing again), so a
+  delete is asked again after the ninth failure too (the brief's section 3).
+- The door with the REAL placing loop (sentence 6) is written by the path the reading spells, as far as it goes: the
+  owed Down of a written-off box that landed leaves on the Owner's confirm and GCE fails it. The second Down does not
+  come: after that pass the loop's look-up of the box reads nothing at GCE (no request in four more passes); the cause
+  was not found in this run (NOT done below). It is not G103: that sentence is struck.
 
 ## The fourth mend run, in short (the lead's lines of 3 Dec on the fourth reading)
 - A FAILED DELETE IS ASKED AGAIN, by gpu-jobs (its fifteenth issue: a box that is letting go is sent `gpu.rent.down`
@@ -130,9 +147,9 @@ call the port's operations through the small stand-in offerer `gpu` (`tests/gate
 | 1 | classes empty: no rented offer, no request to the provider | PASSED, with a real gpu-jobs order waiting | `with_the_classes_empty_and_a_real_order_waiting_no_request_leaves_for_the_provider`, `with_the_classes_empty_no_request_leaves_for_the_provider` |
 | 2 | main path: one box under the act's id with an end the provider enforces; Down confirmed; settled at rate x billed time | NOT PASSED: G103/MW-1 (the create is a paid request; the core sends none without a hold). Proved: Gone carries the billed time from GCE's times, ended at the box's own stop; the word on the create reaches the real offerer | `the_billed_time_ends_where_gce_stopped_the_box`, `the_real_offerer_hears_the_word_on_a_create_and_no_request_leaves_without_a_hold`, `down_is_confirmed_by_the_provider_and_no_row_of_this_pack_remains`, `a_box_that_stands_under_the_key_is_found_and_no_second_is_made`, `the_outcome_of_a_create_is_told_to_the_offerer_and_only_then_is_absence_proof` |
 | 3 | closed after the create's intent, reopened: found by the act's id, exactly one box | NOT PASSED: G103/MW-1 (no create leaves; the door with a 409 through the Gate cannot be written). Proved: a Down before the create left is never Gone; a second Up journals no second create; a 409 as the Gate hands it is a doubt (unit) | `a_down_before_the_create_left_is_never_gone`, `a_second_up_of_a_key_whose_create_has_not_left_makes_no_second_create`, `a_create_is_told_sent_not_sent_or_not_confirmed`, `close_reopen_and_tick_give_the_same_answer_once` |
-| 4 | taken away: reported by the next sweep as taken away, its attempt unconfirmed; an unknown box under the vault's tag reported and left | FIRST HALF NOT PASSED (G103/MW-1): no box of a real order can stand, so the real gpu-jobs holds no attempt to read, and no sweep can report one taken away; the word `rented.taken_away` does not exist (the port's state is `RentState::TakenAway`, given by the look-up; a sweep's report leaves a box with a live row to its loop). Proved only in part: the look-up answers `TakenAway` for a box GCE stopped (`a_box_the_provider_takes_away_is_told_by_look_up`, stand-in offerer). SECOND HALF PASSED against the real gpu-jobs: the stray under the tag REPORTED by `gpu.rent.report` with the port's label, shown as unknown, left, also past an account the sweep cannot list. The vault's own tag: RP-2 | `the_sweep_reports_a_stray_under_the_vaults_tag_to_the_real_offerer_and_deletes_nothing`, `an_account_the_sweep_cannot_list_stops_no_other_and_is_named`, `the_box_carries_the_ports_key_label_byte_for_byte`, `the_boxes_under_the_vaults_tag_are_listed_and_none_is_deleted`, `a_box_without_our_labels_is_never_adopted_nor_deleted` |
+| 4 | taken away: reported by the next sweep as taken away, its attempt unconfirmed; an unknown box under the vault's tag reported and left | FIRST HALF NOT PASSED (G103/MW-1): no box of a real order can stand, so the real gpu-jobs holds no attempt to read, and no sweep can report one taken away; the word `rented.taken_away` does not exist (the port's state is `RentState::TakenAway`, given by the look-up; a sweep's report leaves a box with a live row to its loop). Proved only in part: the look-up answers `TakenAway` for a box GCE stopped (`a_box_the_provider_takes_away_is_told_by_look_up`, stand-in offerer). SECOND HALF PASSED against the real gpu-jobs: the stray under the tag REPORTED by `gpu.rent.report` with the port's label, shown as unknown, left, also past an account the sweep cannot list; the Owner's let-go of it sends ONE delete for its name and the next sweep no longer shows it; a let-go of a box without the tag sends nothing and is refused with `rented.gce.unknown_box`. The vault's own tag: RP-2 | `the_owners_let_go_of_a_stray_under_the_vaults_tag_deletes_it_and_the_next_sweep_no_longer_shows_it`, `a_let_go_that_names_a_box_without_the_vaults_tag_sends_nothing_and_says_so`, `the_sweep_reports_a_stray_under_the_vaults_tag_to_the_real_offerer_and_deletes_nothing`, `an_account_the_sweep_cannot_list_stops_no_other_and_is_named`, `the_box_carries_the_ports_key_label_byte_for_byte`, `the_boxes_under_the_vaults_tag_are_listed_and_none_is_deleted`, `a_box_without_our_labels_is_never_adopted_nor_deleted` |
 | 5 | a member with no power causes no request; the key in no row, receipt, log or answer | PASSED for rows, receipts and answers; log lines NOT checked (no reader of the host's log lines in proofs-host: not done); no reachable-account case | `a_member_with_no_power_causes_no_request_and_the_key_is_in_no_row` |
-| 6 | an erase of an order whose box is up: Down, the delete confirmed, no row of this pack remains | PART, against the stand-in offerer calling as gpu-jobs' fifteenth issue does: the delete confirmed; a failed delete told by the port's word `gpu.rent_delete_failed` and asked again at once by the next Down under a new id; the word not given once a newer delete is journalled; a stopped box's failed delete the same; not gone while our delete runs; no row remains after the next whole sweep (counted) PASSED. The erase of a real order taking its box, and the door with the REAL gpu-jobs' placing loop sending the second Down, NOT PASSED (G103/MW-1: no box of a real order can stand, so the real loop holds no box that is letting go) | `down_is_confirmed_by_the_provider_and_no_row_of_this_pack_remains`, `a_box_whose_delete_is_not_done_is_asked_and_not_gone`, `a_failed_delete_is_told_by_the_ports_word_and_the_next_down_asks_again_at_once`, `a_stopped_box_whose_delete_failed_is_asked_again_and_its_rows_go_with_the_sweep`, `a_down_handed_another_account_than_the_boxs_is_never_gone` |
+| 6 | an erase of an order whose box is up: Down, the delete confirmed, no row of this pack remains | PART, against the stand-in offerer calling as gpu-jobs' fifteenth issue does: the delete confirmed; a failed delete told by the port's word `gpu.rent_delete_failed` and asked again at once by the next Down under a new id; the word not given once a newer delete is journalled; a stopped box's failed delete the same; not gone while our delete runs; no row remains after the next whole sweep (counted); a delete asked again after the ninth failure PASSED. With the REAL placing loop: the owed Down of a written-off box that landed leaves on the Owner's confirm PASSED; the loop's second Down after GCE failed that delete NOT PASSED (the loop's look-up reads nothing at GCE after that pass; cause not found: NOT done). The erase of a real order taking its box NOT PASSED (G103/MW-1: the create of a real order cannot leave) | `the_real_placing_loop_sends_the_owed_down_of_a_written_off_box_that_landed`, `a_delete_is_asked_again_after_the_ninth_failure_until_the_box_is_gone`, `down_is_confirmed_by_the_provider_and_no_row_of_this_pack_remains`, `a_box_whose_delete_is_not_done_is_asked_and_not_gone`, `a_failed_delete_is_told_by_the_ports_word_and_the_next_down_asks_again_at_once`, `a_stopped_box_whose_delete_failed_is_asked_again_and_its_rows_go_with_the_sweep`, `a_down_handed_another_account_than_the_boxs_is_never_gone` |
 | 7 | money: a line at zero creates nothing; no end, no create; the box stops at ends_at by the provider's own end | PART: no end PASSED; changed terms answer the port's word PASSED; the line at zero and the paid create NOT PASSED (G103/MW-1) | `a_provider_that_cannot_enforce_an_end_creates_nothing`, `a_start_without_its_quoted_terms_asks_for_no_box`, `an_end_gce_cannot_take_is_not_asked` |
 | 8 | a secret leaving: only the boot image; a member cannot change it; the login only to the table's hosts | PART: the risky key PASSED; the login only to the compute host PASSED; the image in a create that leaves NOT PASSED (G103/MW-1); the insert body unobserved by the broker (G17) | `a_member_cannot_change_the_boot_image`, `a_member_with_no_power_causes_no_request_and_the_key_is_in_no_row` |
 
@@ -227,14 +244,16 @@ reached by no erase, on purpose: nothing of a person's words is in them.
 
 ## NOT done, with the reason
 - WITH THE REAL GPU-JOBS, still not done: the stand-in offerer `gpu` is NOT deleted: the doors that call Down and
-  LookUp directly go through it (it now declares `gpu.rent.report` too). A Down only from gpu-jobs, its placing loop
-  asking a failed delete again, the taken-away half of sentence 4 and the erase of an order taking its box need a
-  box of a real order up, which needs a create that leaves (G103/MW-1).
+  LookUp directly go through it (it now declares `gpu.rent.report` too). The taken-away half of sentence 4 and the
+  erase of an order taking its box need a box of a real order up, which needs a create that leaves (G103/MW-1).
+- The real placing loop asking a failed delete again: the door
+  `the_real_placing_loop_sends_the_owed_down_of_a_written_off_box_that_landed` reaches the owed Down and GCE's failed
+  delete; in the passes after it the box stays letting go and the loop's look-up makes no read at GCE (neither the
+  find by name nor the operations), so this pack's look-up body does not run or is refused before its first read. A
+  next run: read why the loop's `gpu.rent.look_up` of that box is not answered (gpu-jobs placing.rs, the look-up's
+  `let Ok(told) = .. else { continue }`), then extend the door to the second Down and the box gone.
 - The rows of a gone box are deleted by the sweep and by a Down of that box, not by an Up or a Down of another box of
   the account (each would need a read at GCE per row).
-- An unknown box's let-go: gpu-jobs' `gpu.unknown_box.let_go` sends `RentDown { key: <the unknown box's id> ,
-  resource: Some(..) }` and says a filler takes such a box down BY `resource`; this Down finds a box by the name made
-  from the key, so it would not find that box (outside the fourth run's lines: LEAD.md).
 - `machine` in `Up`: GCE holds no vault machine id; the pairing answer would need a guest-attribute route and a
   ruling on what the box writes there.
 - The stand-in's boxes keyed by project and zone, its pages and partial listings (the earlier MED 11, 13 in part).

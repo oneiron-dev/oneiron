@@ -165,3 +165,48 @@ fn a_let_go_that_names_a_box_without_the_vaults_tag_sends_nothing_and_says_so() 
     assert_eq!(vault.compute_requests().iter().filter(|r| r.starts_with("DELETE")).count(), 0, "no delete left");
     assert!(vault.far.lock().unwrap().instances.contains_key("oneiron-stray-1"), "the box stands");
 }
+
+/// The reading's MED gate.rs:325, the path it spells with the REAL loop ticking: a rent whose create the core holds
+/// (no hold, G103) and whose word has not come when the loop passes the window; the Owner's write-off after its
+/// wait (lost, its let-go owed); the box then stands at the provider under the key's name and labels; the sweep's
+/// report reads it as landed, and the placing loop sends the owed Down, which asks the Owner (an outbound send of a
+/// job) and leaves on his confirm. GCE fails that delete. The second Down after it is NOT proved here (NOTES.md).
+#[test]
+fn the_real_placing_loop_sends_the_owed_down_of_a_written_off_box_that_landed() {
+    use pack_gpu_jobs::forms::{BoxRef, BoxState};
+    let mut vault = Vault::with_the_real_offerer();
+    vault.connect();
+    vault.offer(true);
+    let (order, line) = an_order_waiting(&mut vault);
+    let rent = RentArgs { order, n: 1, provider: PACK, account: Vault::account(), class: String::new(), region: String::new() };
+    let quoted: BoxQuote = vault.owner(gpu_verbs::BOX_QUOTE, &rent, home());
+    let frame = ActInput { payer: Some(line.0), amount: Some(quoted.amount), args: postcard::to_allocvec(&rent).expect("plain data"), ..ActInput::default() };
+    let rented: BoxOutcome = proofs_host::decode(&proofs_host::done(vault.owner_frame(gpu_verbs::BOX_RENT, frame, home()), &gpu_verbs::BOX_RENT).0);
+    let the_box = |vault: &mut Vault| -> BoxRow {
+        let row = vault.stored_rows().iter().filter(|(key, _)| key.table == pack_gpu_jobs::kinds::BOX).find_map(|(_, row)| row.read_in_form::<BoxRow>().ok()).expect("the box row");
+        vault.reopen();
+        row
+    };
+    // One pass past the window and past the write-off's wait, before the word on the create comes.
+    vault.tick_after(3_601_000);
+    let silent = the_box(&mut vault);
+    assert_eq!((silent.state, silent.up_told), (BoxState::UpNotTold, None), "silent past the window");
+    let _: BoxOutcome = vault.owner(gpu_verbs::BOX_WRITE_OFF, &BoxRef { box_id: rented.box_id }, home());
+    vault.ticks(3);
+    // The create landed after all: the box stands under the key's name and labels, and GCE fails the first delete.
+    {
+        let mut far = vault.far.lock().unwrap();
+        far.holds_ours(&rented.box_id);
+        far.fail_deletes = 1;
+    }
+    // Two passes of the loop and the sweep; the delete the loop sends asks the Owner, and he confirms it.
+    for _ in 0..2 {
+        vault.tick_after(601_000);
+        let (_, refused) = vault.confirm_every_open_ask();
+        assert!(refused.is_empty(), "{refused:?}");
+    }
+    let deletes: Vec<String> = vault.compute_requests().into_iter().filter(|r| r.starts_with("DELETE")).collect();
+    assert!(deletes.first().is_some_and(|delete| delete.contains(&wire::box_name(&rented.box_id))), "the owed Down left for the box's name: {deletes:?}");
+    assert_eq!(the_box(&mut vault).state, BoxState::LettingGo, "the offerer wrote the box letting go");
+    assert_eq!(vault.far.lock().unwrap().instances.len(), 1, "GCE failed that delete: the box stands");
+}
