@@ -115,8 +115,15 @@ pub struct Checked {
     pub referenced: Vec<String>,
     /// How many atoms of each primitive the tree holds, by the primitive's wire name, sorted.
     pub atoms: Vec<AtomCount>,
+    /// The pair THE FILE carries: the `kit_version` and the `apps_contract_version` its tree's JSON states, as
+    /// decoded (never worked out from its atoms, never the build's).
     pub kit_version: u16,
     pub apps_contract_version: u16,
+    /// The pair of the INSTALLED pack `lens` itself: the atom kit and the apps contract this build draws and
+    /// proposes at. A file whose own pair is another is drawn where it is stored and is not proposed anew: a
+    /// regeneration targets THIS pair.
+    pub current_kit_version: u16,
+    pub current_apps_contract_version: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

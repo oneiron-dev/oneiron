@@ -12,6 +12,29 @@ use pack_lens::{keys, kinds, verbs, words as lens_words};
 use proofs_host::{done, refused};
 
 #[test]
+fn a_checked_file_of_an_older_kit_answers_its_own_pair_beside_the_pair_of_the_installed_pack() {
+    use pack_lens::wire::generated_ui::LensVersionStamp;
+    let mut vault = vault();
+    let current = LensVersionStamp::current();
+    let now = file("ledger", tree(section("root", "Notes", vec![words("list", "every note")])), Vec::new(), Vec::new());
+    // The same tree as a file of the kit before this one wrote it: its JSON states the older kit.
+    let older_kit = current.kit_version() - 1;
+    let older = LensFile { tree: now.tree.replacen(&format!("\"kit_version\":{}", current.kit_version()), &format!("\"kit_version\":{older_kit}"), 1), ..now.clone() };
+    assert_ne!(older.tree, now.tree, "the tree's JSON states its kit");
+    let (of_now, of_older): (Checked, Checked) = (vault.owner(verbs::CHECK, &now, home()), vault.owner(verbs::CHECK, &older, home()));
+    // The first pair is the file's own; the second is the installed pack's, whatever the file states.
+    assert_eq!((of_older.kit_version, of_older.apps_contract_version), (older_kit, current.apps_contract_version()));
+    assert_eq!((of_older.current_kit_version, of_older.current_apps_contract_version), (current.kit_version(), current.apps_contract_version()));
+    assert_ne!(of_older.kit_version, of_older.current_kit_version, "an older file's kit is not the installed one");
+    assert_eq!((of_now.kit_version, of_now.apps_contract_version), (of_now.current_kit_version, of_now.current_apps_contract_version), "a file of this build carries the installed pair");
+    assert_eq!((of_now.current_kit_version, of_now.current_apps_contract_version), (of_older.current_kit_version, of_older.current_apps_contract_version));
+    // What the two pairs are for: the older file is checked and is not proposed anew; a regeneration targets the
+    // second pair.
+    assert_eq!(refused(propose_answer(&mut vault, None, home(), &older)).word, pack_lens::words::TREE_REFUSED);
+    propose(&mut vault, home(), &now);
+}
+
+#[test]
 fn two_trees_with_another_layout_and_the_same_reads_have_the_same_fingerprint_another_filter_gives_another_and_an_unknown_atom_is_refused() {
     let mut vault = vault();
     let one = file("ledger", tree(section("root", "Notes", vec![bound(words("list", "every note"), "notes")])), vec![notes_read("notes", 0)], Vec::new());

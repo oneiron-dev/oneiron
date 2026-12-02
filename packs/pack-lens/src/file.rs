@@ -4,7 +4,7 @@
 use crate::forms::{AtomCount, Checked, LensFile, ReadDecl, ReadRole};
 use crate::wire::atom::{GENERATED_LENS_ATOM_KINDS, GeneratedUiResultSetSelectAll, LensText};
 use crate::wire::bounds::{WireBounds, check_wire_bounds};
-use crate::wire::generated_ui::{GeneratedLens, LensBehaviorFingerprint};
+use crate::wire::generated_ui::{GeneratedLens, LensBehaviorFingerprint, LensVersionStamp};
 use crate::wire::validate::validate_lens_token;
 use crate::wire::wire_ids::{LensHandleName, LensHandleRole};
 use crate::{PURPOSE_FINGERPRINT, keys, words};
@@ -37,6 +37,8 @@ impl CheckedFile {
             atoms: self.atoms,
             kit_version: self.lens.kit_version(),
             apps_contract_version: self.lens.apps_contract_version(),
+            current_kit_version: LensVersionStamp::current().kit_version(),
+            current_apps_contract_version: LensVersionStamp::current().apps_contract_version(),
         })
     }
 }
