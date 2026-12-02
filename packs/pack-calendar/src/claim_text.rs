@@ -121,9 +121,32 @@ impl Fact {
         }
     }
 
-    /// Reads the value of a claim of `predicate`; `None` for a predicate that is not an event's or a text that
-    /// is not its form (a reader then treats the fact as unreadable, never as absent).
+    /// Reads the value of a claim of `predicate`; `None` for a predicate that is not an event's, a text that is
+    /// not its form, or a value that does not keep the rules of its claim (a reader then treats the fact as
+    /// unreadable, never as absent). The rules are the ones a write checks (old `claims/codec.rs`: the decoder
+    /// refused a wall time out of its ranges and a text that is empty, unbounded or holds a control character).
     pub fn read(predicate: &Name, text: &str) -> Option<Fact> {
+        Fact::in_its_form(predicate, text).filter(Fact::keeps_its_rules)
+    }
+
+    /// True when the value keeps the rules of its claim, the ones a write checks.
+    pub fn keeps_its_rules(&self) -> bool {
+        use crate::claim_checks::{check_attendee, check_bounded_text, check_meeting_link, check_rrule_text, check_series_exception, check_series_master, check_wall_time};
+        let kept = match self {
+            Fact::WallTime(start, end) => check_wall_time(start, end.as_ref()),
+            Fact::Tz(zone) => check_bounded_text(zone),
+            Fact::Rrule(rule) => check_rrule_text(rule),
+            Fact::SeriesMaster(value) => check_series_master(value),
+            Fact::SeriesException(value) => check_series_exception(value),
+            Fact::Attendee(value) => check_attendee(value),
+            Fact::MeetingLink(link) => check_meeting_link(link),
+            _ => Ok(()),
+        };
+        kept.is_ok()
+    }
+
+    /// The value as its text spells it, before the rules of its claim are asked.
+    fn in_its_form(predicate: &Name, text: &str) -> Option<Fact> {
         let three = || {
             let mut parts = text.splitn(3, ';');
             Some((parts.next()?, parts.next()?, parts.next()?))

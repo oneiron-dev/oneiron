@@ -135,10 +135,12 @@ mod properties {
 
     proptest! {
         /// Time is kept as it was said: what a claim's text reads back as is the fact that wrote it, word for
-        /// word, for every predicate of an event.
+        /// word, for every predicate of an event; and a value that does not keep the rules of its claim (an empty
+        /// text, one with a control character) does not read at all.
         #[test]
         fn the_text_of_a_claim_reads_back_as_the_fact_that_wrote_it(fact in fact()) {
-            prop_assert_eq!(Fact::read(&fact.predicate(), &fact.text()), Some(fact));
+            let read = Fact::read(&fact.predicate(), &fact.text());
+            prop_assert_eq!(read, fact.keeps_its_rules().then_some(fact));
         }
 
         /// A window is never answered short without saying so: the pages of a window, each asked with the cursor
@@ -266,5 +268,25 @@ mod properties {
         let next = next.expect("a long window has a second page");
         assert!(page(1_000_000, 4_000_000_000, Some(&next)).is_ok(), "the window it was given for takes it");
         assert!(page(999_999, 4_000_000_000, Some(&next)).is_err() && page(1_000_000, 4_000_000_001, Some(&next)).is_err(), "another window refuses it");
+    }
+}
+
+/// The claims' typed decoder keeps the old codec's refusals (old `crates/oneiron/src/calendar/claims/codec.rs`,
+/// `wall_fields` and `validate_bounded_text`): a wall time out of its ranges, an empty text and a text with no bound
+/// or with a control character do not read as a fact (a reader then treats the claim as unreadable, never as absent
+/// and never as a value). What the pack writes reads back.
+#[test]
+fn the_claims_decoder_refuses_a_wall_time_out_of_range_and_an_empty_or_unbounded_text_and_reads_back_what_the_pack_writes() {
+    use crate::claim_text::Fact;
+    for wall in ["2026-13-05T10:00:00", "2026-00-05T10:00:00", "2026-03-32T10:00:00", "2026-03-05T24:00:00", "2026-03-05T10:60:00", "2026-03-05T10:00:61", "2026-03-05T10:00:00/2026-03-05T25:00:00"] {
+        assert_eq!(Fact::read(&kinds::WALL_TIME, wall), None, "{wall} is no wall time");
+    }
+    let endless = "x".repeat(1 << 20);
+    for (kind, text) in [(kinds::TZ, ""), (kinds::TZ, endless.as_str()), (kinds::TZ, "Europe/Ber\u{7}lin"), (kinds::RRULE, ""), (kinds::RRULE, endless.as_str()), (kinds::MEETING_LINK, ""), (kinds::MEETING_LINK, endless.as_str())] {
+        assert_eq!(Fact::read(&kind, text), None, "{kind} does not read a text of {} bytes", text.len());
+    }
+    for (kind, text) in [(kinds::WALL_TIME, "2026-03-05T14:00:00/2026-03-05T15:00:00"), (kinds::WALL_TIME, "2016-12-31T23:59:60"), (kinds::TZ, "Europe/Berlin"), (kinds::RRULE, "FREQ=WEEKLY;BYDAY=MO"), (kinds::MEETING_LINK, "https://meet.example.com/room-0001")] {
+        let fact = Fact::read(&kind, text).unwrap_or_else(|| panic!("{kind} reads {text}"));
+        assert_eq!(fact.text(), text, "and writes it back word for word");
     }
 }
