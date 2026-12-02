@@ -31,6 +31,9 @@ pub enum Service {
     TakesAndCannotTell,
     /// It refuses the message.
     Refuses,
+    /// It takes the message, its answer is lost, and the platform pack's own act waits for a person's answer: its
+    /// look-up says so.
+    TakesAndWaitsForAPerson,
     /// It takes the message, and the platform pack's entry, done, answers bytes that are not the port's form.
     TakesAndAnswersWhatDoesNotRead,
 }
@@ -138,6 +141,7 @@ impl CompiledBody for Platform {
             let taken = view.scan(&table_taken(&pack), &[]).into_iter().filter_map(|(_, row)| row.read::<Taken>()).find(|taken| taken.key == key);
             let looked_up = match taken {
                 _ if self.service == Service::TakesAndCannotTell => LookedUp::CannotTell,
+                _ if self.service == Service::TakesAndWaitsForAPerson => LookedUp::WaitsForAPerson,
                 Some(taken) => LookedUp::Taken { service_id: taken.service_id },
                 None => LookedUp::NotThere,
             };

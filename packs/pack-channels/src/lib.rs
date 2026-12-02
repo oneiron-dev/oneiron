@@ -157,6 +157,8 @@ pub mod keys {
     pub const REACTION_WEIGHT: Name = Name::new("channels.reaction.weight");
     /// The milliseconds after which a send with no known outcome is looked up at its platform.
     pub const LOOKUP_AFTER_MS: Name = Name::new("channels.lookup.after_ms");
+    /// After how long a delivery that waits for a person's answer is looked up again.
+    pub const LOOKUP_HELD_AFTER_MS: Name = Name::new("channels.lookup.held_after_ms");
 }
 
 /// The words its refusals end in, and the one word a done act's receipt ends in.

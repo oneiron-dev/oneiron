@@ -247,6 +247,10 @@ pub enum LookedUp {
     CannotTell,
     /// The request has not left yet, or its outcome has not been told to the platform pack yet: ask again.
     StillLeaving,
+    /// The platform pack's own act waits for a person's answer (the Owner is asked whether to send again): the
+    /// delivery is `held`, told apart from one in flight, and is asked again at the slower pace
+    /// `channels.lookup.held_after_ms`. Added last: the index of no other answer moved.
+    WaitsForAPerson,
 }
 
 // ---------------------------------------------------------------------------------------------------------------

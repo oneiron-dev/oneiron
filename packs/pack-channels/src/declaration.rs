@@ -21,6 +21,9 @@ pub mod defaults {
     /// a send that came back with no answer waits before its look-up, so that a service whose sent messages can
     /// be found only a moment after it takes one shows it.
     pub const LOOKUP_AFTER_MS: i64 = 60_000;
+    /// The same file, `UNCERTAIN_SEND_ANSWER_POLL_SECS` (300 seconds): how often a send held for the Owner's answer
+    /// is read again. His answer may come from any machine; nothing is gained by asking the platform sooner.
+    pub const LOOKUP_HELD_AFTER_MS: i64 = 300_000;
 }
 
 /// The pack's declaration.
@@ -100,7 +103,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
 /// The Setting keys, each with its default. NORMAL. (No undo window of the pack's own: no code would read it.)
 fn declared_keys() -> Vec<KeyDecl> {
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
-    vec![int(keys::LOOKUP_AFTER_MS, defaults::LOOKUP_AFTER_MS)]
+    vec![int(keys::LOOKUP_AFTER_MS, defaults::LOOKUP_AFTER_MS), int(keys::LOOKUP_HELD_AFTER_MS, defaults::LOOKUP_HELD_AFTER_MS)]
 }
 
 /// Who may do what by default: a member reads and sends in the places they are in; a send still meets the mode of

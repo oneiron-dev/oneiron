@@ -57,7 +57,7 @@ fn the_send_is_declared_one_way_and_no_waiting_send_is_declared_and_the_look_up_
     assert_eq!(platform.operations.iter().map(|operation| operation.name.clone()).collect::<Vec<_>>(), vec![port::DESCRIBE, port::ENCODE, port::DECODE, port::SENDER_CHECK, port::PULL_PLAN, port::LOOKUP]);
     assert!(platform.operations.iter().all(|operation| operation.reach == Reach::Inside), "the platform pack owns its wire");
     assert!(decl.requests.shapes.is_empty(), "the pack shapes no outside request of its own");
-    assert_eq!(decl.keys.iter().map(|key| (key.name.clone(), key.default.as_int())).collect::<Vec<_>>(), vec![(keys::LOOKUP_AFTER_MS, Some(60_000))]);
+    assert_eq!(decl.keys.iter().map(|key| (key.name.clone(), key.default.as_int())).collect::<Vec<_>>(), vec![(keys::LOOKUP_AFTER_MS, Some(60_000)), (keys::LOOKUP_HELD_AFTER_MS, Some(300_000))]);
 }
 
 mod properties {

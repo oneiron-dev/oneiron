@@ -169,9 +169,10 @@ fn settled(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn Cor
     Ok(if state == DeliveryState::Delivered { answer.ending_in(words::DELIVERED_TO_CHANNEL) } else { answer })
 }
 
-/// The same answer, with the look-up of the delivery armed after `channels.lookup.after_ms`.
-fn looked_up_later(body: &ChannelsBody, cx: &ActContext, key: RowKey, answer: Answer) -> Answer {
-    answer.arming(verbs::LOOK_UP, key, Moment(cx.at.0.saturating_add(body.number(cx, &keys::LOOKUP_AFTER_MS))))
+/// The same answer, with the look-up of the delivery armed after the Setting `pace`: `channels.lookup.after_ms` for
+/// a send in flight, `channels.lookup.held_after_ms` for one that waits for a person's answer.
+fn looked_up_later(body: &ChannelsBody, cx: &ActContext, key: RowKey, answer: Answer, pace: &Name) -> Answer {
+    answer.arming(verbs::LOOK_UP, key, Moment(cx.at.0.saturating_add(body.number(cx, pace))))
 }
 
 /// The answer of an act that handed a word to the platform: the delivery in the state the answer proves, and one
@@ -179,7 +180,7 @@ fn looked_up_later(body: &ChannelsBody, cx: &ActContext, key: RowKey, answer: An
 fn carried(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, place: Place, key: RowKey, delivery: Delivery, was: Expected, outcome: Outcome) -> Result<Answer, Refusal> {
     let unsettled = matches!(outcome, Outcome::Is(DeliveryState::Sending | DeliveryState::Unknown, ..));
     let answer = settled(body, cx, view, core, place, &key, delivery, was, outcome)?;
-    Ok(if unsettled { looked_up_later(body, cx, key, answer) } else { answer })
+    Ok(if unsettled { looked_up_later(body, cx, key, answer, &keys::LOOKUP_AFTER_MS) } else { answer })
 }
 
 /// The request of the word for the platform, from the delivery and what this act's view gives inside `place`,
@@ -259,24 +260,35 @@ fn unchanged(key: RowKey, delivery: &Delivery) -> Answer {
 
 /// `channels.look_up`: asks the platform what became of one send whose outcome is not known, by the send's key,
 /// and settles its delivery. Nothing is sent. A platform that says the request is still leaving is asked again
-/// after `channels.lookup.after_ms`; one that cannot tell leaves the delivery `unknown`, at rest: a person
-/// decides what to do with it, and a new send is a new act.
+/// after `channels.lookup.after_ms`; one that says its act WAITS FOR A PERSON'S ANSWER leaves the delivery `held`,
+/// told apart from one in flight, and is asked again at the slower pace `channels.lookup.held_after_ms`; one that
+/// cannot tell leaves the delivery `unknown`, at rest: a person decides what to do with it, and a new send is a
+/// new act.
 pub(super) fn look_up(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
     let (key, delivery, was, place) = armed_delivery(cx, view, input)?;
-    if !matches!(delivery.state, DeliveryState::Sending | DeliveryState::Unknown) {
+    if !matches!(delivery.state, DeliveryState::Sending | DeliveryState::Unknown | DeliveryState::Held) {
         return Ok(unchanged(key, &delivery));
     }
     let request = LookupRequest { identity: delivery.identity, key: send_key(&key)? };
     let looked_up: LookedUp = decode(&core.call_port(&platform_call(port::LOOKUP, &delivery.platform), &encode(&request), None).answered()?, "the platform's answer to a look-up")?;
-    let outcome = match looked_up {
-        LookedUp::Taken { service_id } if proves(&service_id) => Outcome::Is(DeliveryState::Delivered, Some(service_id), None),
-        LookedUp::Refused { reason } => Outcome::Is(DeliveryState::Failed, None, Some(reason_of(reason))),
-        LookedUp::NotThere => Outcome::Is(DeliveryState::Failed, None, Some(NOT_THERE.to_string())),
-        LookedUp::StillLeaving => return Ok(looked_up_later(body, cx, key.clone(), unchanged(key, &delivery))),
+    let held = delivery.state == DeliveryState::Held;
+    let again = |pace: &Name| Ok(looked_up_later(body, cx, key.clone(), unchanged(key.clone(), &delivery), pace));
+    let (outcome, pace) = match looked_up {
+        LookedUp::Taken { service_id } if proves(&service_id) => (Outcome::Is(DeliveryState::Delivered, Some(service_id), None), None),
+        LookedUp::Refused { reason } => (Outcome::Is(DeliveryState::Failed, None, Some(reason_of(reason))), None),
+        LookedUp::NotThere => (Outcome::Is(DeliveryState::Failed, None, Some(NOT_THERE.to_string())), None),
+        LookedUp::StillLeaving if held => (Outcome::Is(DeliveryState::Sending, None, None), Some(&keys::LOOKUP_AFTER_MS)),
+        LookedUp::StillLeaving => return again(&keys::LOOKUP_AFTER_MS),
+        LookedUp::WaitsForAPerson if held => return again(&keys::LOOKUP_HELD_AFTER_MS),
+        LookedUp::WaitsForAPerson => (Outcome::Is(DeliveryState::Held, None, None), Some(&keys::LOOKUP_HELD_AFTER_MS)),
         LookedUp::Taken { .. } | LookedUp::CannotTell if delivery.state == DeliveryState::Unknown => return Ok(unchanged(key, &delivery)),
-        LookedUp::Taken { .. } | LookedUp::CannotTell => Outcome::Is(DeliveryState::Unknown, None, None),
+        LookedUp::Taken { .. } | LookedUp::CannotTell => (Outcome::Is(DeliveryState::Unknown, None, None), None),
     };
-    settled(body, cx, view, core, place, &key, delivery, was, outcome)
+    let answer = settled(body, cx, view, core, place, &key, delivery.clone(), was, outcome)?;
+    Ok(match pace {
+        Some(pace) => looked_up_later(body, cx, key, answer, pace),
+        None => answer,
+    })
 }
 
 #[cfg(test)]

@@ -444,3 +444,23 @@ fn a_bind_to_another_destination_names_that_destinations_contacts_and_a_send_is_
     let holding: Vec<String> = vault.tables_holding(CONTACT.as_bytes()).into_iter().filter(|table| !table.starts_with("platform-")).collect();
     assert_eq!(holding, Vec::<String>::new(), "the old destination's contact stands in no row");
 }
+
+/// A delivery that waits for a person's answer is told apart from one in flight, and is looked up at the old pace
+/// (old `crates/oneiron/src/outbound/send_lookup.rs`, `UNCERTAIN_SEND_ANSWER_POLL_SECS`, 300 seconds, against 60
+/// for a send in flight): the first look-up writes it `held`; a tick 60 seconds later asks the platform nothing;
+/// the next look-up comes 300 seconds after the first. Nothing is sent again.
+#[test]
+fn a_delivery_that_waits_for_a_persons_answer_is_held_and_is_looked_up_at_the_slower_pace() {
+    let mut vault = vault_with(&[("test-platform", Service::TakesAndWaitsForAPerson)]);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
+    assert_eq!(send_under(&mut vault, "one send", &send_args("send", &thread, &turn)).state, DeliveryState::Unknown);
+    let lookups = || super::platform::calls("test-platform", "lookup");
+    vault.tick_after(pack_channels::defaults::LOOKUP_AFTER_MS as u64);
+    assert_eq!((deliveries(&mut vault)[0].state, lookups()), (DeliveryState::Held, 1), "the first look-up tells it apart from a send in flight");
+    vault.reopen();
+    vault.tick_after(pack_channels::defaults::LOOKUP_AFTER_MS as u64);
+    assert_eq!(lookups(), 1, "a held delivery is not looked up at the pace of a send in flight");
+    vault.tick_after((pack_channels::defaults::LOOKUP_HELD_AFTER_MS - pack_channels::defaults::LOOKUP_AFTER_MS) as u64);
+    assert_eq!((deliveries(&mut vault)[0].state, lookups()), (DeliveryState::Held, 2), "it is looked up again 300 seconds after the first look-up");
+    assert_eq!(taken(&mut vault, "test-platform").len(), 1, "nothing was sent again");
+}
