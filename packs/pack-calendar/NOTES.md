@@ -1,5 +1,48 @@
 # pack-calendar: notes of the first build
 
+## Mend run 3, after the second reading (the newest lines; the rest of this page is the first build's, corrected where this run changed it)
+
+Numbers on the builders' machine at the last commit of code of this run (shared, load 24 to 55): `cargo check -p
+pack-calendar` after a warm one-line edit 1.4 s; its tests 2.0 s (68 tests: 37 in the crate, 31 through the base
+host); the crate holds 7,887 lines of Rust of code and 1,344 of tests. This run added 479 lines of code and took
+150 away, and added 507 lines of tests.
+
+What it mended (each with a door in `tests/calendar/mends.rs` unless named otherwise):
+- WHOSE AN IMPORTED FACT IS. A file a person hands in is a source of its own (`file:<name>`), never an attached
+  account's system and never a whole view. The admitted passport is the head a revision is classified against; the
+  revision that waits tells only its own replay (old `passport/feed_diff.rs`). Every waiting claim, passport and text
+  belongs to ONE source: the row of a waiting revision (`calendar.source_text`, key `.../waiting`) holds its text and
+  the ids of the claims it stated, apart from the admitted revision's text; a newer revision of the same source
+  replaces exactly those claims, and a pull or an import of another source touches none. `calendar.review.list`
+  gives a source's waiting ids and the list's version; `calendar.review.settle` names that version
+  (`calendar.review_changed` when it changed) and answers for its own source alone.
+- THE ACCOUNT. An attach refuses a link, a login in the name, a custody handle's spelling and the file namespace
+  (the system and the calendar are the connector's opaque ids). A pull runs at the account's own place
+  (`calendar.account_elsewhere` from a place above). A detach is a state of the row, not a delete.
+- AN ERASED EVENT that a text still lists is passed over and counted (`erased_here`), and the rest is imported.
+- THE WINDOW READS. The named calendars are chosen before any expansion; every interval is cut to its page; a
+  series that ends its step budget inside a slice ends the PAGE there with a cursor (door in `gate.rs`). The budget
+  is measured over the range the expansion really walks (`occurrences::walked_range`, one place).
+- THE ATTENDEE'S VALUE is written with the lengths of its role and status; a series master's zone holds no `;`.
+- `calendar.read` tells, at the END of its answer, for each attendee whether they are outside the vault, and the
+  moment the status was said; one test reads the new bytes with the form as first published.
+- Four tests of the gate assert their sentence (3, 4's name, 7 on an imported event, 8 key by key).
+
+NOT DONE in this run (the next run's):
+- THE WALL (the reading's first line): the kept calendar text still stands in the pack's plain table
+  `calendar.source_text` (under the event's key, so the event's erase takes it; no reader rule, no redaction). It
+  is to stand in Memory as a Record with a document that goes with its event. Not started: three things were not
+  settled in the time of this run (whether a Record can name as its source an event put in the same batch; how a
+  Record of a declined or replaced revision is taken away, since a record is put once; and the text is bytes while a
+  record's text is a string). No way round was built.
+- An approval of source B still closes the believed time and attendee facts that source A's admitted revision
+  stated (one believed set of facts for each event): the reading's line on body/import.rs:149-156, second half.
+- A counted rule far from its start still ends a read in `calendar.series_too_dense` (the budget ends before the
+  page's first second): the walk's own cursor is not carried between pages yet.
+- A firing of the pull for a detached account does nothing and disarms itself: built, and proved by no door (it
+  needs a second machine).
+- The MED and LOW lines of the reading, the invitation and the push.
+
 Three numbers, from `tools/crate_seconds.sh pack-calendar`, three runs at the last commit of code on the builders'
 machine (shared, load 27 to 50): `cargo check -p pack-calendar` after a warm one-line edit 0.57, 0.59 and 1.29 s;
 `cargo test -p pack-calendar` 4.0, 4.1 and 4.5 s (51 tests: 35 in the crate, 16 through the base host); 8,787 lines
@@ -33,13 +76,13 @@ reason. The last two are read off the claims' stored writer and source and have 
 |---|---|---|
 | 1 | PASSED | `gate::event_put_twice_with_one_uid_in_one_place_gives_one_event_a_put_with_no_origin_is_refused_and_read_returns_the_wall_time_the_zone_and_the_rule_word_for_word` |
 | 2 | PASSED | `gate::a_weekly_series_with_one_exception_and_one_cancelled_occurrence_occurrences_and_busy_over_a_window_give_the_right_spans_and_no_occurrence_row_and_no_busy_row_exists_on_disk` |
-| 3 | PASSED | `gate::calendar_import_of_a_file_from_a_new_source_lands_its_events_proposed_review_settle_accepts_them_in_one_answer_and_the_events_move_in_that_commit_and_a_second_import_of_the_same_text_writes_nothing`. Stricter than the sentence: EVERY import lands proposed, also from a source settled before (request CAL-N1). |
-| 4 | PASSED, with the review on | `gate::through_a_test_filler_of_calendar_wire_a_pull_lands_an_event_with_its_passport_the_event_absent_from_the_next_whole_view_is_cancelled_with_the_basis_absent_and_not_said_by_the_organiser_seen_again_it_is_live_and_a_refused_login_pauses_the_account_and_cancels_nothing`. The Owner settles what each pull brought: a pull that needs no person waits for CAL-N1. The filler is a test pack, not a wire (below). |
+| 3 | PASSED | `gate::calendar_import_of_a_file_from_a_new_source_lands_its_events_proposed_review_settle_accepts_them_in_one_answer_and_the_events_move_in_that_commit_and_a_second_import_of_the_same_text_writes_nothing`. The replay is held by its receipt (it names no row of the pack's or of Memory's) and by every stored row's body AND version. Stricter than the sentence: EVERY import lands proposed, also from a source settled before (CAL-N1). The settle names the list's version (`calendar.review.list`). |
+| 4 | NOT PASSED: CAL-N1 | A pull alone does not enact the sentence: what it brings is stated as an import, Memory holds an imported claim for approval at its birth, and no way round is built. The owner's ruling of 2 Dec 2026 (a connected calendar's events come in with no OK for each event) is what the pack is to do once CAL-N1 gives a pull's claims their approval. PROVED with the Owner's settle after each pull: `gate::with_the_owners_settle_after_each_pull_an_event_lands_with_its_passport_is_ended_on_the_basis_absent_when_the_next_whole_view_omits_it_is_live_when_seen_again_and_a_refused_login_pauses_the_account_and_ends_nothing`. The filler is a test pack, not a wire (below). |
 | 5 | NOT PASSED | `calendar.push` is not built (not started). No need of the core is known for it yet. |
 | 6 | NOT PASSED | `calendar.invite.send` is not built (not started). Three things stand before it: mail's draft carries text only, no calendar part (a need on pack-mail, said to the lead); how a body learns that a Grant names a recipient is not in the contract as read in this run; the outcome of mail's send reaches this pack only as a heard change of mail's row, whose read is ruled not passed for all packs (C-9). |
-| 7 | NOT PASSED: G36 | The rung "Busy times" given to a contact needs G36. The second half is PASSED: `owed::a_second_reader_without_the_power_or_in_another_place_does_not_see_the_event`. |
-| 8 | PASSED | `gate::erase_an_event_its_claims_its_passports_and_its_kept_calendar_text_are_gone_in_the_erases_commit_and_an_event_found_in_talk_goes_when_its_sources_are_erased` |
-| 9 | PART | `gate::the_losses_a_cancel_is_a_claim_and_the_row_stays_and_no_row_of_the_pack_holds_a_login`: data with no copy, and no login in a row of the pack. Money leaving and a secret leaving through a send are not reached: nothing of this build sends. |
+| 7 | NOT PASSED: G36 | The rung "Busy times" given to a contact needs G36. PROVED: a second reader does not see the event (`owed::a_second_reader_without_the_power_or_in_another_place_does_not_see_the_event`), and on an IMPORTED event with its passport Memory's own reads give a member of another place no row and refuse a person with no Grant (`owed::memorys_own_reads_give_a_member_of_another_place_no_row_of_an_imported_event_and_none_of_its_passport`). |
+| 8 | PASSED | `gate::erase_an_event_its_claims_its_passports_and_its_kept_calendar_text_are_gone_in_the_erases_commit_and_an_event_found_in_talk_goes_when_its_sources_are_erased`: every key that stood under the event before the erase is named by the ONE receipt of the erase, and none of them is stored right after that commit. |
+| 9 | NOT PASSED: CAL-MAIL-PART | Money leaving and a secret leaving through a send are not reached: nothing of this build sends (the invitation waits for mail's calendar part). PROVED: `gate::the_losses_a_cancel_is_a_claim_and_the_row_stays_and_no_row_of_the_pack_holds_a_login`: data with no copy, and no login in a row of the pack. Money leaving and a secret leaving through a send are not reached: nothing of this build sends. |
 
 The four every pack owes, in `tests/calendar/owed.rs`: `installed_and_used_with_no_step_by_hand`;
 `close_reopen_and_tick_give_the_same_result_once`;
@@ -54,12 +97,12 @@ Old paths are relative to the old repository at fc850abbb26; `C/` is `crates/one
 
 | New file (lines) | Old files it stands for (lines) | Read in this run |
 |---|---|---|
-| `body/event.rs` (542) | `C/origin.rs` (635), `C/door.rs` (91), the two read lanes of `C/query/facts.rs` (about 360), `C/query/passport.rs` (116) | `origin.rs`: its `validate` and its list of refusals; the others not opened |
-| `claim_text.rs` (198) | the encode and decode of `C/claims/codec.rs` (about 450 of 645), `C/claims/predicates.rs` (161) | not opened: the fields are those of the ported value forms |
-| `body/window.rs` (188) | `C/query/service.rs` (398), `window.rs` (357), `pages.rs` (267), `mod.rs` (61), `requests.rs` (10) | not opened |
-| `body/import.rs` (264) | `C/ingest/admission.rs` (774), `admission/absence_sweep.rs` (122), `recurrence.rs` (151), `source_events.rs` (144), `import_claim.rs` (191), the reconcile half of `property_claims.rs` (about 120), the old file of the first import's review under `C/ingest/` (679), `C/ingest/door.rs` (307), the index and revise half of `C/passport/feed_diff.rs` (about 280) | `absence_sweep.rs`, `recurrence.rs` and `preflight.rs` whole; of `admission.rs` the comments that state its rules, to line 562, and of `host_cancel.rs` the imported cancel's; the rest not opened |
-| `body/wire.rs` (176) | `C/ingest/poll.rs` (726), `calendar_source.rs` (315), `feed_door.rs` (525), `fetch.rs` (244), `C/setting_keys.rs` (243), and the dropped server loops (878) | not opened (REWRITE: the brief's cases) |
-| `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` (934) | `C/mod.rs` (443), the old verb forms (1,155) and record forms (343) of the calendar | not opened (REWRITE) |
+| `body/event.rs` (575) | `C/origin.rs` (635), `C/door.rs` (91), the two read lanes of `C/query/facts.rs` (about 360), `C/query/passport.rs` (116) | `origin.rs`: its `validate` and its list of refusals; the others not opened |
+| `claim_text.rs` (208) | the encode and decode of `C/claims/codec.rs` (about 450 of 645), `C/claims/predicates.rs` (161) | not opened: the fields are those of the ported value forms |
+| `body/window.rs` (216) | `C/query/service.rs` (398), `window.rs` (357), `pages.rs` (267), `mod.rs` (61), `requests.rs` (10) | not opened |
+| `body/import.rs` (382) | `C/ingest/admission.rs` (774), `admission/absence_sweep.rs` (122), `recurrence.rs` (151), `source_events.rs` (144), `import_claim.rs` (191), the reconcile half of `property_claims.rs` (about 120), the old file of the first import's review under `C/ingest/` (679), `C/ingest/door.rs` (307), the index and revise half of `C/passport/feed_diff.rs` (about 280) | `absence_sweep.rs`, `recurrence.rs` and `preflight.rs` whole; of `admission.rs` the comments that state its rules, to line 562, and of `host_cancel.rs` the imported cancel's; the rest not opened |
+| `body/wire.rs` (211) | `C/ingest/poll.rs` (726), `calendar_source.rs` (315), `feed_door.rs` (525), `fetch.rs` (244), `C/setting_keys.rs` (243), and the dropped server loops (878) | not opened (REWRITE: the brief's cases) |
+| `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` (1,004) | `C/mod.rs` (443), the old verb forms (1,155) and record forms (343) of the calendar | not opened (REWRITE) |
 
 The 2,302 new lines stand for about 9,800 old ones. A SECOND READING MUST COMPARE the files marked "not opened":
 this build wrote them from the brief's "kept" lines and from the ported pure modules, under the clock.
@@ -98,15 +141,16 @@ Rules NOT carried, each with its reason:
 - Of an erased event: nothing. Its row, its claims (its passports among them), the edits of its document, its kept
   calendar text, its lineage and its index entries go in the erase's commit (sentence 8 reads the commit's receipt
   and then every stored row).
-- `calendar.account`: one row for each attached account, with its connector's name, its system's name and the
-  calendar's path at the service. No erase reaches it; it holds no word of an event; `calendar.account.detach`
-  deletes it. A system's name or a calendar's path can hold an address a person typed: detach the account to remove it.
+- `calendar.account`: one row for each account, attached or detached, with its connector's name, its system's
+  name, the calendar's opaque id at the service and, when it was given, the address its person is invited by. No
+  erase reaches it; it holds no word of an event and no link or login (an attach refuses them). A detach keeps the
+  row as "detached" (a delete would come back from another machine as attached): the names in it stay until the
+  core lets a delete travel.
 - The key of a kept text ends in a fingerprint of the system's name, not the name: a key outlives its row in the
   mark of an erase.
 - The Gate keeps the answer of a write: every write of the pack answers ids, counts and states.
 - Known limits of the core met here, not filed again: an import that is HELD for an ask keeps its input (the
-  calendar text) in the Gate's row past an erase of the event (TAG-N8); a row a body deletes (a detached account)
-  comes back from a second machine at the next exchange.
+  calendar text) in the Gate's row past an erase of the event (TAG-N8).
 
 ## What is NOT done, each with its reason
 
@@ -123,12 +167,13 @@ Rules NOT carried, each with its reason:
 - The rungs "Event titles" and "Busy times" for an audience (G36). `disclosure_rung.rs` is ported and not called.
 - Hearing mail's messages that carry a calendar part: the hearer's read is ruled not passed for all packs (C-9).
 - The check of an account's system against the names the keystore holds (the old pull request 10347): the contract
-  shows a body nothing of what the keystore knows; `C/passport/masked_key.rs` is not ported.
+  shows a body nothing of what the keystore knows; `C/passport/masked_key.rs` is not ported. What is kept of it: an
+  attach refuses a name SPELLED as a custody handle, so no account imports under a masked name.
 - The late echo of the vault's own text (the old pull request 10364) is a part of `calendar.push`.
-- A window read walks a window in slices of 35 days, 14 slices a page (`next` names the next page), and a series
-  inside one slice with the unpaged walk. It first walks each series' slice as a page under 100,000 steps (the old
-  scan check) and refuses a series that ends the budget (`calendar.series_too_dense`). It does NOT page inside a
-  slice with a cursor: one such series refuses the read at its place until it is cancelled or erased.
+- A window read walks a window in slices of 35 days, 14 slices a page (`next` names the next page). It first walks
+  each series' slice as a page under 100,000 steps (the old scan check), over the very range the expansion walks;
+  a series that ends the budget ends the page there, with a cursor. Only where the budget ends before the page's
+  first second is the read refused (`calendar.series_too_dense`): see "NOT DONE in this run" above.
 - Civil time in `calendar.occurrences` (the old read service's rule at its lines 280 and 309, FIX 17869): the old
   read named the days or the wall times of a floating or all-day occurrence and gave NO instant
   (`occurrences::civil_occurrences_named`, ported, not called). This read answers instants for every occurrence. For
@@ -173,7 +218,7 @@ zone data stays in this pack alone until the contract shows civil time (BOOK-N1)
 ## The names others lean on
 
 - Verbs: `calendar.read`, `calendar.occurrences`, `calendar.busy`, `calendar.event.put`, `calendar.event.cancel`,
-  `calendar.import`, `calendar.review.settle`, `calendar.account.attach`, `calendar.account.detach`, `calendar.pull`.
+  `calendar.import`, `calendar.review.list`, `calendar.review.settle`, `calendar.account.attach`, `calendar.account.detach`, `calendar.pull`.
   Forms: `forms.rs`, field by field. Every verb acts at the call's place.
 - Named, not declared yet: `calendar.invite.send` (`forms::InviteArgs`, `InviteOutput`).
 - The event: kind `calendar.event` in Memory's entity table. Its id: the entity id of the origin
