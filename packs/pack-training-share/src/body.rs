@@ -154,7 +154,8 @@ impl ShareBody {
         // A success whose receipts nobody checked (SHARE-SEAL) is not "sent": the batch is uncertain, never sent again
         // blindly; a failure that did not happen goes back to preview.
         batch::settle(&mut row, None, failed).map_err(|w| Refusal::new(w, "only a going batch is settled"))?;
-        Ok(Answer { batch: Batch::new().put(put_batch(key, &row)?), ..Answer::default() })
+        let settled = Answer { batch: Batch::new().put(put_batch(key, &row)?), ..Answer::default() };
+        Ok(if row.state == BatchState::Uncertain { settled.ending_in(words::UNCERTAIN) } else { settled })
     }
 
     /// `share.withdraw`: before the send it only purges (the batch is skipped). After it, it names the batch's pieces
@@ -225,7 +226,7 @@ impl CompiledBody for ShareBody {
             self.change(cx, view, &a.batch, |row| batch::redact(row, &a.source, &a.message, a.span))
         } else if *n == verbs::SKIP {
             let a: BatchRef = self.args(n, cx, input)?;
-            self.change(cx, view, &a.batch, |row| batch::end(row, BatchState::Skipped))
+            Ok(self.change(cx, view, &a.batch, |row| batch::end(row, BatchState::Skipped))?.ending_in(words::SKIPPED))
         } else if *n == verbs::SEND {
             self.send(cx, view, self.args(n, cx, input)?)
         } else if *n == verbs::SEND_SETTLE {

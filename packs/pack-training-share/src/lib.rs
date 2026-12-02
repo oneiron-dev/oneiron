@@ -142,11 +142,11 @@ pub mod purposes {
 pub mod words {
     use core_pack_api::base::register::Name;
     pub const ASSEMBLED: Name = Name::new("share.assembled");
-    pub const SENT: Name = Name::new("share.sent");
     pub const SKIPPED: Name = Name::new("share.skipped");
     pub const WITHHELD_NO_FILTER: Name = Name::new("share.withheld_no_filter");
     pub const UNCERTAIN: Name = Name::new("share.uncertain");
-    pub const RECEIPT_WORDS: &[Name] = &[ASSEMBLED, SENT, SKIPPED, WITHHELD_NO_FILTER, UNCERTAIN];
+    /// Only words a code says. `share.sent` is declared when a send can be proved (SHARE-SEAL).
+    pub const RECEIPT_WORDS: &[Name] = &[ASSEMBLED, SKIPPED, WITHHELD_NO_FILTER, UNCERTAIN];
 
     pub const INPUT_UNREADABLE: Name = Name::new("share.input_unreadable");
     pub const NO_SUCH_ENTRY: Name = Name::new("share.no_such_entry");
