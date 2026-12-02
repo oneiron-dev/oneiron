@@ -304,14 +304,15 @@ fn an_ask_made_in_flight_whose_turns_at_the_landed_span_are_others_is_not_folded
     assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 1, "the second ask waits");
 }
 
-/// The chief's rule of 03:45 (`ActInput::binds`): the writer's call may be held, and it names every turn its request
-/// is made from. Through the base host: the call that names them is asked, not refused (`gate.named_row_not_seen`
-/// would be the word of a named row the work's view does not give), and with a turn of the span erased before the
-/// Owner's yes no request leaves. That the one yes serves the request is OWED to the run after the hub's run
-/// model-routing-12 (NOTES.md, FOLD-HUB-BOUND-ROW): until it binds a waiting attempt to the fill turn this call
-/// names, a second ask opens.
+/// What this proves, through the base host under the default policy: the writer's call is held for the Owner's word
+/// (asked, not refused: `gate.named_row_not_seen` would be the word of a named row the work's view does not give),
+/// and with a turn of the span erased before the yes no request leaves, no epoch lands and the ask is answered (no
+/// ask stays in flight). It passes without `ActInput::binds` too (the core drops a held act on an erase), so it does
+/// NOT prove the binds rule of 03:45. OWED: the test that one yes serves the call, to the run after the hub's run
+/// model-routing-12 (FOLD-HUB-BOUND-ROW: until the hub binds a waiting attempt to the fill turn this call names, a
+/// second ask opens), and the ask row in binds (FOLD-BINDS-ASK).
 #[test]
-fn a_held_writers_call_naming_its_turns_is_asked_and_after_an_erase_before_the_yes_sends_no_request() {
+fn a_held_writers_call_is_asked_and_after_an_erase_before_the_yes_sends_no_request_and_answers_its_ask() {
     let (mut vault, heard) = vault_with_a_writer_that_asks(Replies::Summary);
     let turns = log(&mut vault, &TEXTS, home());
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
@@ -323,6 +324,7 @@ fn a_held_writers_call_naming_its_turns_is_asked_and_after_an_erase_before_the_y
     let _ = vault.ticks_and_refusals(8);
     assert!(heard.lock().unwrap().is_empty(), "no request left with a turn erased since the ask: {:?}", heard.lock().unwrap());
     assert_eq!(epochs(&mut vault), 0, "no epoch");
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "the ask is answered: none stays in flight");
 }
 
 /// Until talk reads the log (G82): an ask whose list of turns does not begin with what the standing epoch was

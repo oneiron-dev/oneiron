@@ -94,5 +94,5 @@ fn a_members_call_of_fold_output_read_is_refused_for_its_power_while_the_verb_is
     let agent = vault.let_in_agent("Scout", Some(home()));
     let args = pack_context_folding::forms::OutputReadArgs { run: run(), handle: "output:stand-in-0001".into(), from: 0, len: 8 };
     let refusal = refused(vault.call_as(&agent.key, verbs::OUTPUT_READ, &args, home()));
-    assert_ne!(refusal.word.as_str(), "fold.no_such_entry", "the Gate refuses it before the body: {refusal}");
+    assert_eq!(refusal.word.as_str(), "grant.missing_power", "the Gate refuses it for its power, before the body: {refusal}");
 }
