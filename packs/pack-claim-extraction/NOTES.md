@@ -72,8 +72,11 @@ asks"; no kept answer and no row of the pack holds the passage's words after it.
   no names); the ported `document_segments` waits, and `extract.docs.segments_per_read` with it.
 - The sieve's thirteen policy numbers (`dreamer_wake/sieve/policy.rs`, interests and confidences) are not ported:
   the rules' flags are counted as features and do not change the score (brief section 9 leaves the join open).
-- `extract.prior.project` (the projector and its key `extract.prior.every`): NOT STARTED; G132 can wait;
-  `provider_confidence.rs` is its list of cases.
+- `extract.prior.project` (the projector and its key `extract.prior.every`): NOT STARTED. The claim it writes is
+  "Memory's `learning.reliability`", a family the core does not declare (CE1-N3; who may write it is G132), and
+  the old `provider_confidence.rs` keys priors by a provider actor that has no form here yet.
+- The reading by a model reaches a request that leaves the vault, and money once a paid offer is carried, ONLY
+  through `model-routing`'s nested call; the pack shapes no request and holds no money (said first to the lead).
 - `extract.read_when_empty`: not declared (CE1-N1). `extract.model.effort`: not declared: `model.generate` takes no
   effort in its form; it comes back when the serving pack takes one.
 - `extract.sweep.every`: not declared: G2 is built, the entry that hears keeps the list.

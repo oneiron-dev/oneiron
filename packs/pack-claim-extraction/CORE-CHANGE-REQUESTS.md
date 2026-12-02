@@ -3,6 +3,7 @@
 Filed by this pack (one line each: id | the signature or behaviour | why, in ten words | the sentence it blocks):
 
 - CE1-N1 | `HookOutcome::Enqueue` from a hook AFTER a read verb (today: only after a write) | an empty reading of `extract.candidates` should mark its span read | none of the gate; the brief's hook `extract.read_when_empty` is not declared
+- CE1-N3 | Memory's learning family declared by the core: a claim kind `learning.reliability` a named job writes (with G132) | the projector writes a provider's reliability as such a claim | none of the gate; `extract.prior.project` is not started
 - CE1-N2 | a Memory move that deletes a record of the pack's OWN kind inside its batch (today `gate.not_your_table`) | hint drop needs `memory.delete` in the pack's whole Grant | none; `extract.hint.drop` calls the core's delete nested, one held act per hint
 
 Known by the brief's ids, not filed again:
