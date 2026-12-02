@@ -1074,3 +1074,57 @@ fn every_call_of_the_hub_names_the_fill_turn_of_the_acts_place_and_no_other_nest
     assert_eq!(others, [names::EGRESS_JUDGE, names::RECALL_ASK, names::TALK_TURN_POST].into_iter().collect(), "{named:?}");
     assert!(named.iter().all(|(verb, binds)| names::HUB_CALLS.contains(verb) || binds.is_empty()));
 }
+
+// Reading line 23 (VOICE-I5 over parts): a listener's sound handed in in parts, before its end, is sound whose
+// words are not known yet. The old spine counted it as speech and cut the reply at the sustained hold.
+#[test]
+fn a_listeners_sound_handed_in_in_parts_before_its_end_takes_the_floor_by_no_hold() {
+    let mut call = Call::answering(Script { heard: vec!["what is the plan", "yeah yeah"], ..Script::default() });
+    let second = PartIn::Sound { pcm: vec![0; RATE as usize * 2], stopped: false };
+    assert_eq!(call.part(3_000, second.clone()), (Vec::new(), None), "one second of sound not heard yet");
+    assert_eq!(call.part(4_000, second), (Vec::new(), None), "two seconds: past voice.cut.sustained, and no cut");
+    let (parts, word) = call.part(5_000, PartIn::Sound { pcm: vec![0; RATE as usize * 2], stopped: true });
+    assert_eq!((parts, word), (vec![PartOut::Heard { text: "yeah yeah".into() }], None), "its words are a listener's sound: nothing follows");
+    // Words that are not a listener's sound still cut at the end of the sound that carried them.
+    let mut call = Call::answering(Script::default());
+    call.part(3_000, PartIn::Sound { pcm: vec![0; RATE as usize * 2], stopped: false });
+    let (parts, _) = call.part(4_000, PartIn::Sound { pcm: vec![0; RATE as usize * 2], stopped: true });
+    assert_eq!(parts[..2], [PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_SPEAKER }, PartOut::Heard { text: "what is the plan".into() }]);
+}
+
+// Reading line 24: a reply whose model call ended CANCELLED is not spoken (a reply cut short by its length is:
+// the test of FIX 7808 above).
+#[test]
+fn a_reply_whose_model_call_was_cancelled_is_not_spoken_and_the_part_is_refused() {
+    let mut call = Call::started(Script { finish: Finish::Cancelled, ..Script::default() });
+    let refusal = call.part_heard_by(1_000, utterance(500), &[]).unwrap_err();
+    assert!(refusal.word == words::CALL_REFUSED && refusal.why.contains("cancelled"), "{refusal}");
+    assert!(call.made().iter().all(|made| !matches!(made, Made::Speak { .. } | Made::Judge { .. })), "{:?}", call.made());
+}
+
+// Reading lines 19, 22 and 28, as the mends of lines 3 and 4 left them: a clause whose speech call is refused
+// stays the next clause and nothing rendered before it is lost; a final that meets a reply still live is kept and
+// answered by the next ended sound.
+#[test]
+fn a_clause_whose_speech_is_refused_stays_next_and_a_final_that_meets_a_live_reply_is_kept_for_the_next_ended_sound() {
+    let mut call = Call::new(Script::default());
+    call.asks_for_more = false;
+    call.settings.insert(keys::CLAUSE_MAX_BYTES, Value::Int(30));
+    call.part(0, start());
+    let (parts, _) = call.part(1_000, utterance(500));
+    assert!(matches!(parts.last(), Some(PartOut::Sound { sound, .. }) if sound.clause == 0), "{parts:?}");
+    call.script.refuses = Some(names::MODEL_SPEAK);
+    assert_eq!(call.part_heard_by(1_100, PartIn::More { epoch: 1 }, &[]).unwrap_err().word, words::CALL_REFUSED);
+    call.script.refuses = None;
+    let (parts, _) = call.part(1_200, PartIn::More { epoch: 1 });
+    assert!(matches!(&parts[..], [PartOut::Sound { sound, .. }, PartOut::ReplyRendered { epoch: 1 }] if sound.clause == 1 && sound.pcm.len() == SECOND.len() * SAMPLES_A_BYTE * 2), "the same clause, once speech serves again: {parts:?}");
+    // Fifty milliseconds of speech with words, under the cut hold, while the reply plays: told, not answered.
+    let mut call = Call::answering(Script { heard: vec!["what is the plan", "and then what"], ..Script::default() });
+    assert_eq!(call.part(2_000, utterance(50)).0, [PartOut::Heard { text: "and then what".into() }]);
+    assert_eq!(call.made(), [Made::Hear { wav_bytes: 44 + RATE as usize / 10 }], "no reply replaces the one that plays");
+    call.part(3_000, PartIn::Drained { epoch: 1 });
+    call.script.made.borrow_mut().clear();
+    let (parts, _) = call.part(3_100, PartIn::Sound { pcm: Vec::new(), stopped: true });
+    assert!(matches!(parts.last(), Some(PartOut::ReplyRendered { epoch: 2 })), "{parts:?}");
+    assert!(call.made().contains(&Made::Reply { messages: vec![(Role::User, "and then what".into())] }), "the kept words are answered: {:?}", call.made());
+}

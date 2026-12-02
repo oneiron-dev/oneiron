@@ -238,7 +238,8 @@ impl At<'_> {
         // made before was made for an audience without them (FIX 1389), so a live reply stops before another
         // chunk is played, and what the person heard of it is not carried to a reply for the new audience.
         if !ended && roster != state.roster {
-            let entered = roster.iter().any(|listener| !state.roster.contains(listener));
+            // Both rosters are sorted ([`roster_of`]).
+            let entered = roster.iter().any(|listener| state.roster.binary_search(listener).is_err());
             let change = if entered { state.floor.someone_entered(AudienceRead::Different) } else { state.floor.roster_refreshed(AudienceRead::Different) }.map_err(floor_refused)?;
             state.roster = roster;
             if let Some(plan) = change.stop {
@@ -426,18 +427,24 @@ impl At<'_> {
             clips.extend(state.utterance.cut().map_err(sound_refused)?);
         }
         let mut told_before = std::mem::take(&mut state.final_told);
+        let mut words_known = stopped;
         for clip in clips {
             match self.hear(&clip.wav)? {
                 HeardWords::Final(text) => {
                     state.heard.push(text);
                     told_before = false;
+                    words_known = true;
                 }
                 HeardWords::Endpoint => {}
             }
         }
         let heard = state.heard.join(" ");
-        // The part describes sound that ended at `at_ms`: the person spoke from its first sample to its last.
-        if !listen.is_listener_sound(&heard) {
+        // The part describes sound that ended at `at_ms`: the person spoke from its first sample to its last. It
+        // counts as speech over the reply only once its words are known and are not a listener's sound: sound
+        // that was not heard yet (an utterance handed in in parts, before its end) is not classified, and takes
+        // the floor by no hold (VOICE-I5: a listener's sound of any length changes nothing). Speech with no clear
+        // word reaches the floor through the caller's own detection, the part `Speaking`.
+        if words_known && !heard.is_empty() && !listen.is_listener_sound(&heard) {
             let lasted = state.utterance_format().played_ms(pcm.len() as u64);
             for moment in [at_ms.saturating_sub(lasted).max(state.last_at_ms), at_ms] {
                 if let Some(plan) = state.floor.observe_speech(moment, true, holds).map_err(floor_refused)? {
@@ -531,6 +538,11 @@ impl At<'_> {
         // keeps no answer of it, so the reply's words stand in no kept answer. The hub serves it only by an offer
         // whose filler has reported that it keeps no answer.
         let answered: CallAnswered = self.call_or_refuse(&names::MODEL_GENERATE_UNKEPT, &CallAsked::of(Bind::Purpose(names::PURPOSE_REPLY.to_string()), messages))?;
+        // A model call that was CANCELLED made no reply: nothing of it is spoken (old `voice_cascade/stream.rs`
+        // sent a cancel on a cancelled or failed stream). A reply cut short by its length is spoken (FIX 7808).
+        if answered.finish == Finish::Cancelled {
+            return Err(Refusal::new(words::CALL_REFUSED, format!("{} ended cancelled: nothing of a cancelled reply is spoken; send the part again", names::MODEL_GENERATE_UNKEPT)));
+        }
         let written: String = answered.texts().collect();
         let max_bytes = self.settings().clause_max_bytes()?;
         let mut reply = ReplyOut { ledger: HeardLedger::new(epoch), pending: VecDeque::new(), written: written.clone(), stopped_itself: answered.finish == Finish::Stop, played: None, audience_moved: false, turn_kept: false };
