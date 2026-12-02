@@ -119,15 +119,16 @@ pub fn joined_wav_header(sample_rate: u32, render_lengths: &[u64]) -> Option<Vec
     Some(wav)
 }
 
-/// One audio frame of the protocol: refused past `frame_max_bytes`; PCM16LE, an even length.
+/// One audio frame of the protocol: refused past `frame_max_bytes`; PCM16LE, an even length, never empty (old
+/// `handle_pcm` of `crates/oneiron/src/voice_cascade/voxcpm2.rs` refused a reply with no audio).
 /// The old spool took any frame; the bound is the Setting's and the even length keeps whole samples (old `pcm.rs`
 /// line 22).
 pub fn audio_frame(frame: &[u8], frame_max_bytes: usize) -> WireResult<&[u8]> {
     if frame.len() > frame_max_bytes {
         return Err(Failure { detail: "wire_speech_voxcpm2.frame_max_bytes".into(), ..Failure::of(FailureClass::InvalidRequest) });
     }
-    if frame.len() % 2 != 0 {
-        return Err(Failure { detail: "pcm16le odd length".into(), ..Failure::of(FailureClass::InvalidRequest) });
+    if frame.is_empty() || frame.len() % 2 != 0 {
+        return Err(Failure { detail: "pcm16le empty or odd length".into(), ..Failure::of(FailureClass::InvalidRequest) });
     }
     Ok(frame)
 }
@@ -192,5 +193,13 @@ mod tests {
         assert!(audio_frame(&[0; 4], 4).is_ok());
         assert_eq!(audio_frame(&[0; 6], 4).unwrap_err().detail, "wire_speech_voxcpm2.frame_max_bytes");
         assert!(audio_frame(&[0; 3], 4).is_err());
+    }
+
+    /// Old `handle_pcm` (`crates/oneiron/src/voice_cascade/voxcpm2.rs`): a reply with no audio is refused, as one of
+    /// an odd length is; it is never a render that played nothing.
+    #[test]
+    fn an_audio_frame_with_no_samples_is_refused() {
+        assert_eq!(audio_frame(&[], 1024).unwrap_err().class, FailureClass::InvalidRequest);
+        assert!(audio_frame(&[0, 0], 1024).is_ok());
     }
 }

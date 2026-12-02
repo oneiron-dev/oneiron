@@ -88,7 +88,8 @@ fn pcm16_clip(bytes: &[u8]) -> Option<(u32, u16, &[u8])> {
         at = end.checked_add(size % 2)?;
     }
     let (tag, channels, rate, bits) = format?;
-    (tag == 1 && bits == 16).then_some((rate, channels, data?))
+    // Old `is_pcm16`: the plain tag or the extensible one (0xFFFE), at 16 bits.
+    (matches!(tag, 1 | 0xFFFE) && bits == 16).then_some((rate, channels, data?))
 }
 
 /// Old Cartesia `joined_wav`: every clip as one PCM16 WAV, joined in order (FIX 1567). None unless there are several
@@ -345,5 +346,28 @@ mod tests {
         assert!(voice_path(HostedWire::ElevenLabs, "a b").is_err());
         assert!(is_verified(HostedWire::ElevenLabs, &json!({ "voice_verification": { "requires_verification": false } })));
         assert!(!is_verified(HostedWire::ElevenLabs, &json!({ "voice_verification": { "is_verified": false } })));
+    }
+
+    /// Old `WavClip::is_pcm16` (`crates/oneiron-model/src/llm/media/wav.rs`, FIX 1567): a 16-bit clip written with
+    /// the extensible header (format tag 0xFFFE) is PCM16 as a plain one is, and joins with it.
+    #[test]
+    fn a_pcm16_clip_with_the_extensible_header_joins_with_a_plain_one() {
+        let plain = wav(24_000, &[1, 0, 2, 0]);
+        let mut extensible = Vec::new();
+        extensible.extend_from_slice(b"RIFF\0\0\0\0WAVEfmt ");
+        extensible.extend_from_slice(&40u32.to_le_bytes());
+        extensible.extend_from_slice(&0xFFFEu16.to_le_bytes());
+        extensible.extend_from_slice(&1u16.to_le_bytes());
+        extensible.extend_from_slice(&24_000u32.to_le_bytes());
+        extensible.extend_from_slice(&48_000u32.to_le_bytes());
+        extensible.extend_from_slice(&2u16.to_le_bytes());
+        extensible.extend_from_slice(&16u16.to_le_bytes());
+        extensible.extend_from_slice(&[22, 0, 16, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71]);
+        extensible.extend_from_slice(b"data");
+        extensible.extend_from_slice(&4u32.to_le_bytes());
+        extensible.extend_from_slice(&[3, 0, 4, 0]);
+        let second = Clip { media_type: "audio/wav".into(), audio: extensible, words: String::new() };
+        let joined = joined_wav(&[plain, second]).expect("both are PCM16 at one rate");
+        assert_eq!(pcm16_clip(&joined), Some((24_000, 1, &[1u8, 0, 2, 0, 3, 0, 4, 0][..])));
     }
 }

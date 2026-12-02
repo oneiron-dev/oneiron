@@ -50,6 +50,16 @@ pub fn retriable_error(frame: &Value) -> Option<Failure> {
     RETRIABLE_ERROR_CODES.contains(&code).then(|| Failure { detail: format!("soniox: provider error: {code}"), ..Failure::of(FailureClass::ServerError) })
 }
 
+/// Old `classify_soniox_limit` (`crates/oneiron-server/src/models/soniox/quota.rs`, FIX 9515): an error frame of
+/// code 429 or 402 is a limit (a rate limit or a spent quota, and spent credit), its words read as any provider's
+/// error body's; none for any other frame. The detail holds the code and none of the provider's words.
+pub fn limit_error(frame: &Value) -> Option<Failure> {
+    let status = frame.get("error_code")?.as_u64().and_then(|code| u16::try_from(code).ok()).filter(|code| [429, 402].contains(code))?;
+    let message = frame.get("error_message").and_then(Value::as_str).unwrap_or_default();
+    let limit = crate::wire_common::limit_failure(status, &[], &serde_json::json!({ "error": { "message": message } }));
+    Some(Failure { detail: format!("soniox: provider error: {status}"), ..limit })
+}
+
 /// Old server `config`: the first frame of a stream: what it hears, and how, with the caller's language hints.
 pub fn config_frame(api_model: &str, sample_rate: u32, channels: u16, language_hints: &[String]) -> String {
     serde_json::json!({
@@ -107,10 +117,10 @@ impl SonioxFrames {
         (std::mem::take(&mut self.final_tokens), std::mem::take(&mut self.finalizing))
     }
     /// Old `receive`: final tokens gather until `<fin>` or `finished`; other tokens are replaceable. An error frame
-    /// is the stream's failure (a code of [`RETRIABLE_ERROR_CODES`] hands on).
+    /// is the stream's failure (a limit by [`limit_error`]; a code of [`RETRIABLE_ERROR_CODES`] hands on).
     pub fn receive(&mut self, frame: &Value) -> WireResult<Vec<SonioxUpdate>> {
         if frame.get("error_code").is_some() || frame.get("error_message").is_some() {
-            return Err(retriable_error(frame).unwrap_or_else(|| match frame.get("error_code").and_then(Value::as_u64) {
+            return Err(limit_error(frame).or_else(|| retriable_error(frame)).unwrap_or_else(|| match frame.get("error_code").and_then(Value::as_u64) {
                 Some(code) => invalid(&format!("soniox: provider error: {code}")),
                 None => invalid("soniox: provider error"),
             }));
@@ -333,4 +343,19 @@ mod tests {
         assert_eq!((tokens[1].start_ms, tokens[1].end_ms, tokens[1].confidence), (Some(0.0), Some(12.5), Some(0.75)));
     }
 
+    /// Old `classify_soniox_limit` (`crates/oneiron-server/src/models/soniox/quota.rs`, FIX 9515): an error frame
+    /// of code 429 or 402 is a limit in the providers' one vocabulary, its words read as any error body's; the
+    /// offer rests and the next is tried. It is never an invalid request, which would end the call.
+    #[test]
+    fn an_error_frame_of_code_429_or_402_is_a_limit_and_any_other_unlisted_code_an_invalid_request() {
+        let failed = |code: u64, message: &str| SonioxFrames::new().receive(&json!({ "error_code": code, "error_message": message })).unwrap_err();
+        let rate = failed(429, "Too many requests");
+        assert_eq!((rate.class, rate.spent), (FailureClass::RateLimited, None));
+        let window = failed(429, "Monthly usage limit reached");
+        assert_eq!((window.class, window.spent), (FailureClass::QuotaSpent, Some(crate::forms::SpentKind::Window)));
+        let credit = failed(402, "Payment required");
+        assert_eq!((credit.class, credit.spent), (FailureClass::QuotaSpent, Some(crate::forms::SpentKind::Credit)));
+        assert!(rate.detail.len() <= 32 && !rate.detail.contains("Too many"), "no words of the provider's in the detail");
+        assert_eq!(failed(400, "bad audio").class, FailureClass::InvalidRequest);
+    }
 }
