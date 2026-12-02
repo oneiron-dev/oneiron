@@ -71,6 +71,16 @@ fn inner_of(call: InnerCall) -> Result<Result<Vec<u8>, Option<core_pack_api::Hel
     }
 }
 
+/// A port's answer as one level reads it: the bytes, a held fill to wait on, or an answer not at hand.
+fn served_by_port(answer: PortAnswer) -> Result<Result<Vec<u8>, Option<core_pack_api::HeldAct>>, Refusal> {
+    match answer {
+        PortAnswer::Answered(bytes) => Ok(Ok(bytes)),
+        PortAnswer::Held(held) => Ok(Err(Some(held))),
+        PortAnswer::DoneNotAtHand(_) => Ok(Err(None)),
+        other => Err(other.answered().err().unwrap_or_else(|| Refusal::new(Name::new("hub.unreadable"), "the port's answer"))),
+    }
+}
+
 pub mod asker {
     use super::*;
     pub const PACK: Name = Name::new("asker");
@@ -133,12 +143,7 @@ pub mod asker {
                 let ask: Ask = postcard::from_bytes(&handed.bytes).map_err(|_| Refusal::new(UNREADABLE, "the work's bytes"))?;
                 let inner = match ask.verb == super::hub::SERVE {
                     false => inner_of(core.call_verb(&ask.verb.clone(), &framed(&ask)))?,
-                    true => match core.call_port(&PortCall::new(super::hub::SLOT, super::hub::SERVE).filled_by(ask.filler.clone()), &encode(&ask), None) {
-                        PortAnswer::Answered(bytes) => Ok(bytes),
-                        PortAnswer::Held(held) => Err(Some(held)),
-                        PortAnswer::DoneNotAtHand(_) => Err(None),
-                        other => return Err(other.answered().err().unwrap_or_else(|| Refusal::new(UNREADABLE, "the port's answer"))),
-                    },
+                    true => served_by_port(core.call_port(&PortCall::new(super::hub::SLOT, super::hub::SERVE).filled_by(ask.filler.clone()), &encode(&ask), None))?,
                 };
                 let Ok(bytes) = &inner else { return level(inner, core, &UNREADABLE, Batch::new()) };
                 let reply: Reply = postcard::from_bytes(bytes).map_err(|_| Refusal::new(UNREADABLE, "the reply does not read"))?;
@@ -196,6 +201,22 @@ pub mod hub {
     pub const ORDERS: Name = Name::new("hub.orders");
     /// One row per order carried out: the reply.
     pub const CARRIED_OUT: Name = Name::new("hub.carried_out");
+    /// A member's draft: an [`Ask`] kept in the hub's one row [`DRAFTS`]`/draft`; a second call writes it again (an
+    /// edit, at a new revision).
+    pub const DRAFT: Name = Name::new("hub.draft");
+    pub const DRAFTS: Name = Name::new("hub.drafts");
+    /// A one-way send of the draft (CHAN-R1): its body reads the draft and fills the port BOUND to the draft's row at
+    /// the version its view read (`BoundEnvelope::of_row`).
+    pub const SEND_DRAFT: Name = Name::new("hub.send_draft");
+    /// The same as `TAG` through the caller's `asker.ask`, a verb of ANOTHER pack that goes with no ask, whose body
+    /// calls the hub's attempt the request names.
+    pub const TAG_VIA_ASKER: Name = Name::new("hub.tag_via_asker");
+    /// A one-way verb that holds the amount its frame names on the line of its place, in [`CREDIT`]; its body calls
+    /// `PAID_FIRST` and then `PAID_SECOND`, two one-way verbs that each hold the same amount.
+    pub const TAG_PAID: Name = Name::new("hub.tag_paid");
+    pub const PAID_FIRST: Name = Name::new("hub.paid_first");
+    pub const PAID_SECOND: Name = Name::new("hub.paid_second");
+    pub const CREDIT: Name = Name::new("proofs.credit");
     const SENT: Name = Name::new("hub.request_sent");
     const ROWS: Name = Name::new("hub.rows");
 
@@ -203,23 +224,30 @@ pub mod hub {
         let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
         d.body = BodyForm::Compiled;
         d.effects = vec![EffectDecl { name: SENT, guarded: false }, EffectDecl { name: ROWS, guarded: false }];
-        d.kinds = vec![KindDecl::new(ORDERS, ORDERS, Shape::Table), KindDecl::new(CARRIED_OUT, CARRIED_OUT, Shape::Table)];
+        d.kinds = vec![KindDecl::new(ORDERS, ORDERS, Shape::Table), KindDecl::new(CARRIED_OUT, CARRIED_OUT, Shape::Table), KindDecl::new(DRAFTS, DRAFTS, Shape::Table)];
         d.jobs = vec![core_pack_api::decls::schedule::JobDecl::new(LOOP, core_pack_api::decls::schedule::When::PerArming).at_its_subject().under_power(core_pack_api::decls::grant::powers::WORK)];
         d.ports_offered = vec![PortDecl::new(SLOT, FORM_ASK, FORM_REPLY).with(PortOperation::new(SERVE, Reach::Inside, FORM_ASK, FORM_REPLY))];
         let one_way = |name: Name, class: Name| VerbDecl::write(name, FORM_ASK, FORM_REPLY, class, Undo::OneWay, &[SENT]);
+        let paid = |name: Name| VerbDecl { losses: vec![core_pack_api::decls::setting::Loss::MoneyLeaving], money: Some(core_pack_api::MoneyOut { quote: core_pack_api::Quote::Input { unit: CREDIT }, payer: core_pack_api::PayerLine::OfPlace }), ..one_way(name, classes::OUTBOUND_SEND) };
         d.verbs = vec![
             one_way(TAG, classes::OUTBOUND_SEND),
             one_way(TAG_SENDING, classes::OUTBOUND_SEND),
             one_way(NOTE, classes::OUTBOUND_SEND),
             one_way(TAG_TWICE, classes::OUTBOUND_SEND),
+            one_way(TAG_VIA_ASKER, classes::OUTBOUND_SEND),
+            paid(TAG_PAID),
+            paid(PAID_FIRST),
+            paid(PAID_SECOND),
+            one_way(SEND_DRAFT, classes::OUTBOUND_SEND).calling(SLOT, SERVE),
+            VerbDecl::write(DRAFT, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
             one_way(ATTEMPT, classes::OUTBOUND_SEND).calling(SLOT, SERVE),
             VerbDecl { answer_not_kept: true, ..one_way(SEND, classes::LEGAL_SEND).calling(SLOT, SERVE) },
             VerbDecl::write(ORDER, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
             VerbDecl::write(LOOP, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
         ];
-        d.grant_asked.powers = [ATTEMPT, SEND, core_pack_api::decls::grant::powers::WORK].into_iter().collect();
+        d.grant_asked.powers = [ATTEMPT, SEND, super::asker::ASK, PAID_FIRST, PAID_SECOND, core_pack_api::decls::grant::powers::WORK].into_iter().collect();
         d.words.error_words = vec![UNREADABLE];
-        d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![TAG, TAG_SENDING, TAG_TWICE, NOTE, ATTEMPT, SEND, ORDER] }];
+        d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![TAG, TAG_SENDING, TAG_TWICE, TAG_VIA_ASKER, NOTE, ATTEMPT, SEND, ORDER, DRAFT, SEND_DRAFT, TAG_PAID, PAID_FIRST, PAID_SECOND] }];
         d
     }
 
@@ -244,13 +272,37 @@ pub mod hub {
                 return level(inner, core, &UNREADABLE, Batch::new().put(row));
             }
             let ask: Ask = args_of(input, &UNREADABLE)?;
+            let draft = RowKey::new(DRAFTS, b"draft".to_vec());
+            if name == &DRAFT {
+                let expected = view.get(&draft).map_or(Expected::Absent, |row| Expected::Version(row.version()));
+                let batch = Batch::new().expect(draft.clone(), expected).put(Draft::of(draft, DRAFTS, cx.place, &ask));
+                return Ok(Answer { output: encode(&Reply { answer: String::new(), by_a_body: Vec::new() }), batch, ..Answer::default() });
+            }
+            if name == &SEND_DRAFT {
+                let row = view.get(&draft).ok_or_else(|| Refusal::new(UNREADABLE, "no draft"))?;
+                let kept: Ask = row.read().ok_or_else(|| Refusal::new(UNREADABLE, "the draft does not read"))?;
+                let bound = core_pack_api::BoundEnvelope::of_row(draft, row.version(), cx.actor.id);
+                let inner = served_by_port(core.call_port(&PortCall::new(SLOT, SERVE).filled_by(kept.filler.clone()), &encode(&kept), Some(&bound)))?;
+                return level(inner, core, &UNREADABLE, Batch::new());
+            }
             if name == &ORDER {
                 let key = RowKey::new(ORDERS, ask.text.clone().into_bytes());
                 let answer = Answer { output: encode(&Reply { answer: String::new(), by_a_body: Vec::new() }), batch: Batch::new().put(Draft::of(key.clone(), ORDERS, cx.place, &ask)), ..Answer::default() };
                 return Ok(answer.arming(LOOP, key, cx.at));
             }
-            let inner = if name == &NOTE {
+            let inner = if [NOTE, PAID_FIRST, PAID_SECOND].contains(name) {
                 Ok(encode(&Reply { answer: ask.text.clone(), by_a_body: Vec::new() }))
+            } else if name == &TAG_PAID {
+                // Each verb below is called with the amount this act's own frame named; a held one is waited on.
+                let amount = postcard::from_bytes::<ActInput>(input).map_err(|_| Refusal::new(UNREADABLE, "the frame does not read"))?.amount;
+                let mut answers = Vec::new();
+                for verb in [PAID_FIRST, PAID_SECOND] {
+                    match inner_of(core.call_verb(&verb, &ActInput { args: encode(&ask), amount, ..ActInput::default() }.encode()))? {
+                        Ok(bytes) => answers.push(postcard::from_bytes::<Reply>(&bytes).map_err(|_| Refusal::new(UNREADABLE, "a reply"))?.answer),
+                        held => return level(held, core, &UNREADABLE, Batch::new()),
+                    }
+                }
+                Ok(encode(&Reply { answer: answers.join(" | "), by_a_body: Vec::new() }))
             } else if name == &TAG_TWICE {
                 let again = Ask { text: format!("{} again", ask.text), ..ask.clone() };
                 let first = inner_of(core.call_verb(&ATTEMPT, &framed(&ask)))?;
@@ -265,13 +317,11 @@ pub mod hub {
             } else if name == &TAG || name == &TAG_SENDING {
                 let below = if name == &TAG { ATTEMPT } else { SEND };
                 inner_of(core.call_verb(&below, &framed(&ask)))?
+            } else if name == &TAG_VIA_ASKER {
+                // The caller's verb keeps the reply in its own row and answers it: the request it makes is this one.
+                inner_of(core.call_verb(&super::asker::ASK, &framed(&ask)))?
             } else {
-                match core.call_port(&PortCall::new(SLOT, SERVE).filled_by(ask.filler.clone()), &encode(&ask), None) {
-                    PortAnswer::Answered(bytes) => Ok(bytes),
-                    PortAnswer::Held(held) => Err(Some(held)),
-                    PortAnswer::DoneNotAtHand(_) => Err(None),
-                    other => return Err(other.answered().err().unwrap_or_else(|| Refusal::new(UNREADABLE, "the port's answer"))),
-                }
+                served_by_port(core.call_port(&PortCall::new(SLOT, SERVE).filled_by(ask.filler.clone()), &encode(&ask), None))?
             };
             level(inner, core, &UNREADABLE, Batch::new())
         }
