@@ -142,13 +142,14 @@ fn the_life_tables_have_no_faults() {
 fn act_kinds_words_and_kinds_are_declared_once_under_grant() {
     let owner = Name::new("grant");
     let mut b = RegisterBuilder::new("name");
-    for n in ACT_KINDS.iter().chain(words().iter()).chain([KEY_ROLE_TABLE].iter()) {
+    let access_keys: Vec<Name> = crate::access::setting_keys().into_iter().map(|k| k.name).collect();
+    for n in ACT_KINDS.iter().chain(words().iter()).chain([KEY_ROLE_TABLE].iter()).chain(access_keys.iter()) {
         assert!(n.is_under(&owner), "{n} is not under grant");
         b.declare(&owner, n.clone(), ()).expect("declared once");
     }
     let tables: BTreeSet<Name> = kinds().into_iter().map(|k| k.table).collect();
-    let named: BTreeSet<Name> = [rows::TABLE_GRANT, rows::TABLE_PASS, rows::TABLE_GUEST, crate::replay::TABLE_NONCE].into();
-    assert_eq!(tables, named, "grant, pass, guest, and the spent nonces of the replay window");
+    let named: BTreeSet<Name> = [rows::TABLE_GRANT, rows::TABLE_PASS, rows::TABLE_GUEST, crate::replay::TABLE_NONCE, crate::access::TABLE_LAST_USE].into();
+    assert_eq!(tables, named, "grant, pass, guest, the spent nonces of the replay window, and each Grant's last use");
     assert!(kinds().iter().all(|k| k.over_live == core_rows::store::OverLive::Live));
 }
 

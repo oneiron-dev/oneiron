@@ -225,5 +225,7 @@ pub fn kinds() -> Vec<KindDecl> {
         live(KindDecl::new(rows::KIND_PASS, rows::TABLE_PASS, Shape::Table)),
         live(KindDecl::new(replay::KIND_NONCE, replay::TABLE_NONCE, Shape::Table).stays_on_one_machine(replay::NONCE_ROWS_STAY)),
         live(KindDecl::new(rows::KIND_GUEST, rows::TABLE_GUEST, Shape::Table)),
+        // A Grant's last use travels: a use on any machine of the vault keeps its Grant from pausing on another.
+        live(KindDecl::new(access::KIND_LAST_USE, access::TABLE_LAST_USE, Shape::Table)),
     ]
 }
