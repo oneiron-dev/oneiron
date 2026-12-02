@@ -185,7 +185,7 @@ fn with_no_record_every_critic_weighs_the_same_and_says_so() {
 #[test]
 fn the_hard_check_is_answered_exactly_when_the_lens_has_one() {
     let lens = CriticAsked { definition: id(1), lens: "strict".into(), hard_check: true };
-    let mut args = FindingArgs { review: id(2), flaw: None, verdict: Verdict::Accept, severity: Severity::Low, hard_check_passed: None, out_of_scope: false, evidence: vec![], suggested_edit: None };
+    let mut args = FindingArgs { review: id(2), flaw: None, verdict: Verdict::Accept, severity: Severity::Low, hard_check_passed: None, out_of_scope: false, evidence: vec![], suggested_edit: None, served: vec![] };
     assert_eq!(check_finding(&args, &lens, &BOUNDS).unwrap_err().word, words::INPUT_UNREADABLE);
     args.hard_check_passed = Some(true);
     assert!(check_finding(&args, &lens, &BOUNDS).is_ok());
@@ -220,5 +220,5 @@ fn an_outcome_without_an_anchor_is_refused_while_the_key_is_on() {
     assert_eq!(refusal.word, words::NO_ANCHOR);
     assert!(refusal.why.contains("critic.outcome.needs_anchor"), "the refusal names the key");
     assert!(check_anchor(None, false, &BOUNDS).is_ok());
-    assert!(check_anchor(Some(&Anchor::OwnerVerdict), true, &BOUNDS).is_ok());
+    assert!(check_anchor(Some(&Anchor::OwnerVerdict { by: id(9) }), true, &BOUNDS).is_ok());
 }

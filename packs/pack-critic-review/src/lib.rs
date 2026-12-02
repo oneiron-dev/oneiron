@@ -109,13 +109,17 @@ pub mod words {
     pub const NO_SUCH_SUBJECT: Name = Name::new("critic.no_such_subject");
     /// The caller of `critic.finding.add` is not a critic's run of that review.
     pub const NOT_A_CRITIC_HERE: Name = Name::new("critic.not_a_critic_here");
+    /// `critic.outcome.owner_verdict` from an actor that is no human person.
+    pub const NOT_A_PERSON: Name = Name::new("critic.not_a_person");
+    /// A held-out run or an audit named as an anchor is no row of Memory's at hand at the call's place.
+    pub const NO_SUCH_ANCHOR: Name = Name::new("critic.no_such_anchor");
     /// A stored row of this pack does not read in its form.
     pub const ROW_UNREADABLE: Name = Name::new("critic.row_unreadable");
     /// The body was called with a name that is not one of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("critic.no_such_entry");
 
     pub const ERRORS: &[Name] =
-        &[NO_ANCHOR, INPUT_UNREADABLE, INPUT_TOO_LARGE, NO_SUCH_REVIEW, NO_SUCH_SUBJECT, NOT_A_CRITIC_HERE, ROW_UNREADABLE, NO_SUCH_ENTRY];
+        &[NO_ANCHOR, INPUT_UNREADABLE, INPUT_TOO_LARGE, NO_SUCH_REVIEW, NO_SUCH_SUBJECT, NOT_A_CRITIC_HERE, NOT_A_PERSON, NO_SUCH_ANCHOR, ROW_UNREADABLE, NO_SUCH_ENTRY];
 }
 
 /// The purposes its fingerprints are made for (an id is made from who named the thing and by what).

@@ -13,7 +13,8 @@ use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, RolePreset, Undo, VerbDecl,
     Version, Words,
 };
-use pack_critic_review::forms::{SpawnArgs, Spawned, TaskOutcome, TaskResultRow};
+use core_pack_api::base::fingerprint::Purpose;
+use pack_critic_review::forms::{TaskOutcome, TaskResultRow};
 use serde::{Deserialize, Serialize};
 
 fn args<T: for<'a> Deserialize<'a>>(word: Name, input: &[u8]) -> Result<T, Refusal> {
@@ -37,6 +38,34 @@ fn pack(name: Name, word: Name, kinds: Vec<KindDecl>, verbs: Vec<VerbDecl>, effe
 
 // ---- dispatch -------------------------------------------------------------------------------------
 
+// NAMES[agent-dispatch]: the form of `dispatch.spawn` as its brief's section 2 gives it ("a definition, the need, the
+// prompt as a reference, a narrowing, an optional id"), spelt HERE and not taken from the critic pack, so that a
+// difference between what the pack sends and this form fails a test.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpawnArgs {
+    pub definition: Id,
+    pub need: String,
+    pub prompt: String,
+    pub narrowing: Narrowing,
+    pub id: Option<Id>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Narrowing {
+    ProposeOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spawned {
+    pub child: Id,
+}
+
+/// A definition the stand-in does not know: a spawn that names it is refused with `dispatch.no_such_definition`.
+pub fn unknown_definition() -> Id {
+    Id::of(Purpose::new("critic.tests"), &[b"a definition dispatch does not know"])
+}
+pub const NO_SUCH_DEFINITION: Name = Name::new("dispatch.no_such_definition");
+
 pub const SPAWN: Name = Name::new("dispatch.spawn");
 pub const CHILD: Name = Name::new("dispatch.child");
 const DISPATCH_ROWS: Name = Name::new("dispatch.rows");
@@ -46,6 +75,7 @@ pub fn dispatch() -> Declaration {
     let spawn = VerbDecl::write(SPAWN, Name::new("dispatch.form.spawn"), Name::new("dispatch.form.spawned"), classes::REVERSIBLE_WORK, Undo::Unstated, &[DISPATCH_ROWS]);
     let mut d = pack(Name::new("dispatch"), DISPATCH_UNREADABLE, vec![KindDecl::new(CHILD, CHILD, Shape::Table)], vec![spawn], DISPATCH_ROWS);
     d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::ADMIN, powers: [SPAWN].into_iter().collect() }];
+    d.words.error_words.push(NO_SUCH_DEFINITION);
     d
 }
 
@@ -64,6 +94,9 @@ impl CompiledBody for DispatchBody {
     }
     fn call(&self, _name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let spawn: SpawnArgs = args(DISPATCH_UNREADABLE, input)?;
+        if spawn.definition == unknown_definition() {
+            return Err(Refusal::new(NO_SUCH_DEFINITION, "no definition with that id"));
+        }
         let child = spawn.id.unwrap_or(cx.act);
         let key = RowKey::by_id(CHILD, child);
         if view.get(&key).is_some() {

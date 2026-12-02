@@ -92,6 +92,9 @@ pub struct ReviewStarted {
     pub runs: Vec<Id>,
     /// How many of them `dispatch.spawn` held for a person.
     pub waiting: u32,
+    /// How many critics `dispatch.spawn` refused after an earlier one had started: they do not run, and the
+    /// review's row names them (`ReviewBody::not_started`).
+    pub refused: u32,
 }
 
 /// `critic.finding.add`: a critic's own act in its run (the actor is the critic's run).
@@ -109,6 +112,9 @@ pub struct FindingArgs {
     pub evidence: Vec<String>,
     /// The edit the critic proposes, 1 to `critic.edit_bytes_max` bytes.
     pub suggested_edit: Option<String>,
+    /// The rows of Memory's the critic's run was served and drew on: each is a further source of the finding, so
+    /// the erase of any of them takes the finding. A row not at hand refuses the finding.
+    pub served: Vec<RowKey>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,12 +139,13 @@ pub struct Triaged {
 /// What anchors an outcome (CRIT-I2). Agreement among critics is none of these.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Anchor {
-    /// The Owner's own verdict: written only by `critic.outcome.owner_verdict`, a power no role preset gives.
-    OwnerVerdict,
-    /// A held-out run judged the work.
-    HeldOutRun { run: Id },
-    /// An audit judged the work.
-    Audit { audit: Id },
+    /// A person's own verdict under the power `critic.outcome.owner_verdict`, which no role preset gives: written
+    /// only by that verb, for a human's own act, and it names the person who gave it.
+    OwnerVerdict { by: Id },
+    /// A held-out run judged the work: the row of Memory's that holds what it found, read at the call's place.
+    HeldOutRun { run: RowKey },
+    /// An audit judged the work: the row of Memory's that holds it, read at the call's place.
+    Audit { audit: RowKey },
     /// An outcome in the world, by reference.
     World { reference: String },
     /// A task that read as done or failed (`tasks.result`): written by the hearing entry.
@@ -241,6 +248,9 @@ pub struct ReviewBody {
     pub prompt: String,
     /// The child run of each critic, in the order asked (an id made from the review and the critic).
     pub runs: Vec<Id>,
+    /// The critics, by their place in `critics`, whose child run `dispatch.spawn` refused: they do not run and
+    /// add no finding. (A field of the first build: no stored row of an earlier form exists.)
+    pub not_started: Vec<u32>,
 }
 
 /// The record of a finding (kind `critic.finding`).
@@ -335,6 +345,8 @@ pub struct ReviewListed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Heard {
     pub outcomes: u32,
+    /// Outcomes that were refused and passed by: each lands or fails by itself, and the stretch is acknowledged.
+    pub skipped: u32,
 }
 
 // NAMES[agent-dispatch]: the form of `dispatch.spawn` built against briefs/agent-dispatch.md section 2

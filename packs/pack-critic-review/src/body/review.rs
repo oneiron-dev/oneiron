@@ -11,6 +11,9 @@ use core_pack_api::rows::memory::{RecordBody, TABLE_RECORD};
 use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 
+/// The most served rows one finding names: a ceiling in code that keeps the loop over a caller's list short; no policy.
+const SERVED_ROWS_CEILING: usize = 4096;
+
 /// What the child is asked to do, by reference: the pack's file that tells a critic how to write a finding.
 const NEED: &str = "critic.finding";
 
@@ -24,25 +27,35 @@ impl CriticBody {
             .ok_or_else(|| Refusal::new(words::NO_SUCH_SUBJECT, "the reviewed row is not at hand at this place"))?;
         // The same act asked again (after a close and a reopen) makes the same review and names the same children.
         let review = made_by_act(REVIEW_PURPOSE, cx);
-        let mut runs = Vec::with_capacity(args.critics.len());
+        let runs = args.critics.iter().map(|critic| run_id(&review, critic)).collect();
+        let mut body = ReviewBody { subject: args.subject, critics: args.critics, prompt: args.prompt, runs, not_started: Vec::new() };
+        let row_of = |body: &ReviewBody| {
+            let row = draft(review_key(&review), kinds::REVIEW, cx.place, body)?;
+            core.memory().put_table_row(view, self.kind(&kinds::REVIEW), &writer(cx), row, std::slice::from_ref(&body.subject))
+        };
+        // Whatever refuses the review's row refuses here, BEFORE the first critic starts: an inner act commits by
+        // itself, so from the first child on this act ends in a review that names every critic, never in an error
+        // that forgets a run that was started.
+        row_of(&body)?;
         let mut waiting = 0;
-        for critic in &args.critics {
-            let run = run_id(&review, critic);
+        for (at, critic) in body.critics.iter().enumerate() {
             // NAMES[agent-dispatch]: the form of `dispatch.spawn` from its brief; a repeat answers the child that exists.
-            let spawn = SpawnArgs { definition: critic.definition, need: NEED.into(), prompt: args.prompt.clone(), narrowing: Narrowing::ProposeOnly, id: Some(run) };
+            let spawn = SpawnArgs { definition: critic.definition, need: NEED.into(), prompt: body.prompt.clone(), narrowing: Narrowing::ProposeOnly, id: Some(body.runs[at]) };
             let frame = ActInput { args: output(&spawn), ..ActInput::default() };
             match core.call_verb(&others::DISPATCH_SPAWN, &frame.encode()) {
                 InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => {}
                 // A child held for a person is no refusal: the review stands, and says how many wait.
                 InnerCall::Held(_) => waiting += 1,
-                InnerCall::Refused(refusal) => return Err(refusal),
+                // Nothing has started yet: nothing is paid, and the act is refused whole with the word `dispatch.spawn` gave.
+                InnerCall::Refused(refusal) if at == 0 => return Err(refusal),
+                // An earlier critic runs: this one does not, and the review's row says so.
+                InnerCall::Refused(_) => body.not_started.push(at as u32),
             }
-            runs.push(run);
         }
-        let body = ReviewBody { subject: args.subject.clone(), critics: args.critics, prompt: args.prompt, runs: runs.clone() };
-        let row = draft(review_key(&review), kinds::REVIEW, cx.place, &body)?;
-        let batch = core.memory().put_table_row(view, self.kind(&kinds::REVIEW), &writer(cx), row, &[args.subject])?;
-        Ok(Answer { output: output(&ReviewStarted { review, runs, waiting }), batch, ..Answer::default() })
+        let batch = row_of(&body)?;
+        let started = |at: &usize| !body.not_started.contains(&(*at as u32));
+        let runs = body.runs.iter().enumerate().filter(|(at, _)| started(at)).map(|(_, run)| *run).collect();
+        Ok(Answer { output: output(&ReviewStarted { review, runs, waiting, refused: body.not_started.len() as u32 }), batch, ..Answer::default() })
     }
 
     pub(super) fn finding_add(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
@@ -54,10 +67,14 @@ impl CriticBody {
             .runs
             .iter()
             .position(|run| run == &cx.actor.id)
+            .filter(|at| !review.not_started.contains(&(*at as u32)))
             .ok_or_else(|| Refusal::new(words::NOT_A_CRITIC_HERE, "the caller is not a critic's run of this review"))?;
         let critic = &review.critics[at];
         let bounds = bounds(cx);
         check_finding(&args, critic, &bounds)?;
+        if args.served.len() > SERVED_ROWS_CEILING {
+            return Err(Refusal::new(words::INPUT_TOO_LARGE, format!("a finding names more than {SERVED_ROWS_CEILING} served rows (a ceiling in code)")));
+        }
         if let Some(flaw) = &args.flaw
             && matches!(flaw.place, FlawPlace::BodyBytes { .. })
         {
@@ -84,8 +101,15 @@ impl CriticBody {
             suggested_edit: args.suggested_edit,
         };
         let row = draft(part_key(kinds::FINDING, &args.review, &finding), kinds::FINDING, review_row.place, &body)?;
-        // Its source is the reviewed row (a row of Memory's): the readers of that row read it, and its erase reaches it.
-        let batch = core.memory().put_table_row(view, self.kind(&kinds::FINDING), &writer(cx), row, &[review.subject.clone()])?;
+        // Its sources are the reviewed row and every row of Memory's the critic's run was served: the readers of all
+        // of them read it, and the erase of any of them reaches it.
+        let mut sources = vec![review.subject.clone()];
+        for served in args.served {
+            if !sources.contains(&served) {
+                sources.push(served);
+            }
+        }
+        let batch = core.memory().put_table_row(view, self.kind(&kinds::FINDING), &writer(cx), row, &sources)?;
         Ok(Answer { output: output(&FindingAdded { finding }), batch, ..Answer::default() })
     }
 }

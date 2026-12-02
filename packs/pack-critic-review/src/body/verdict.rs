@@ -15,7 +15,8 @@ use crate::rules::{Read, Reliability, check_anchor, triage, weights};
 use crate::{keys, kinds, others, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::decls::grant::HolderKind;
+use core_pack_api::rows::memory::{TABLE_ENTITY, TABLE_RECORD, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, InnerCall};
@@ -76,9 +77,17 @@ impl CriticBody {
         check_anchor(args.anchor.as_ref(), needs_anchor(cx), &bounds(cx))?;
         // The Owner's verdict is the act of its own verb, and a task's result comes only through the feed: a field
         // of a caller's input that names either proves nothing.
-        match args.anchor {
-            Some(Anchor::OwnerVerdict) => return Err(Refusal::new(words::INPUT_UNREADABLE, format!("the Owner's verdict is recorded with {}", verbs::OUTCOME_OWNER_VERDICT))),
+        match &args.anchor {
+            Some(Anchor::OwnerVerdict { .. }) => return Err(Refusal::new(words::INPUT_UNREADABLE, format!("the Owner's verdict is recorded with {}", verbs::OUTCOME_OWNER_VERDICT))),
             Some(Anchor::TaskResult { .. }) => return Err(Refusal::new(words::INPUT_UNREADABLE, "a task's result anchors an outcome only through the feed of tasks.result")),
+            // What arrives is data: a held-out run or an audit anchors only as a row of Memory's that this act is
+            // shown at its place; an id that names no such row anchors nothing.
+            Some(Anchor::HeldOutRun { run: row } | Anchor::Audit { audit: row }) => {
+                let at_hand = [TABLE_RECORD, TABLE_ENTITY].contains(&row.table) && view.get(row).is_some_and(|found| found.place.is_inside(&cx.place));
+                if !at_hand {
+                    return Err(Refusal::new(words::NO_SUCH_ANCHOR, "the row named as the anchor is no row of Memory's at hand at this place"));
+                }
+            }
             _ => {}
         }
         let place = triage_place(view, cx, &args.review, &args.triage)?;
@@ -90,9 +99,15 @@ impl CriticBody {
     /// `critic.outcome.owner_verdict`: the anchor is the verb the Gate judged, never a field of the input.
     pub(super) fn owner_verdict(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let (_, args): (_, OwnerVerdictArgs) = self.input(&verbs::OUTCOME_OWNER_VERDICT, cx, input)?;
+        // The old rule ("an active human owner", old `critic/review/outcomes.rs`): a pack, a machine or an agent
+        // that holds the power by a Grant writes no verdict called the Owner's. The proved writer, never the input.
+        let human = cx.actor.kind == HolderKind::Person && core.memory().writer().is_some_and(|writer| writer.class == WriterClass::Human);
+        if !human {
+            return Err(Refusal::new(words::NOT_A_PERSON, format!("{} is a person's own act: an agent, a pack or a machine gives no verdict of the Owner's", verbs::OUTCOME_OWNER_VERDICT)));
+        }
         let (_, review) = review_at(view, cx, &args.review)?;
         let place = triage_place(view, cx, &args.review, &args.triage)?;
-        let (outcome, batch) = self.outcome(cx, view, core, (place, &review.subject), &args.review, &args.triage, args.held, Some(Anchor::OwnerVerdict))?;
+        let (outcome, batch) = self.outcome(cx, view, core, (place, &review.subject), &args.review, &args.triage, args.held, Some(Anchor::OwnerVerdict { by: cx.actor.id }))?;
         Ok(Answer { output: output(&OutcomeRecorded { outcome, anchored: true }), batch, ..Answer::default() })
     }
 
@@ -119,6 +134,7 @@ impl CriticBody {
         let heard = HeardChanges::read(input)?;
         let mut batch = Batch::new();
         let mut count = 0u32;
+        let mut skipped = 0u32;
         // The same settlement heard twice in one stretch (written, then changed) is written once.
         let mut written = std::collections::BTreeSet::new();
         let reviews: Vec<(Id, ReviewBody)> = view
@@ -135,7 +151,12 @@ impl CriticBody {
                 let Ok(triages) = parts_of::<TriageBody>(view, &kinds::TRIAGE, review) else { continue };
                 for (triage, _) in triages {
                     let Some(place) = view.get(&part_key(kinds::TRIAGE, review, &triage)).map(|row| row.place) else { continue };
-                    let (outcome, more) = self.outcome(cx, view, core, (place, &subject), review, &triage, result.outcome == TaskOutcome::Done, Some(anchor.clone()))?;
+                    // Each outcome lands or fails by itself (old `team_outcome.rs`): a refused one is passed by and
+                    // counted, and the stretch is acknowledged, so it is not told again at every tick.
+                    let Ok((outcome, more)) = self.outcome(cx, view, core, (place, &subject), review, &triage, result.outcome == TaskOutcome::Done, Some(anchor.clone())) else {
+                        skipped += 1;
+                        continue;
+                    };
                     if !more.is_empty() && written.insert(outcome) {
                         count += 1;
                         batch = batch.and(more);
@@ -143,7 +164,7 @@ impl CriticBody {
                 }
             }
         }
-        Ok(Answer { output: output(&Heard { outcomes: count }), batch, ..Answer::default() })
+        Ok(Answer { output: output(&Heard { outcomes: count, skipped }), batch, ..Answer::default() })
     }
 }
 

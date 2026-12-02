@@ -67,7 +67,11 @@ pub fn three_critics() -> Vec<CriticAsked> {
 
 /// `critic.review.run` by the Owner at the reviewed row's place, quoting `amount` on `payer`.
 pub fn run_review(vault: &mut Vault, subject: &RowKey, payer: Id, amount: u64) -> CallAnswer {
-    let args = ReviewArgs { subject: subject.clone(), critics: three_critics(), prompt: "prompt-artifact-0001".into() };
+    run_review_of(vault, subject, three_critics(), payer, amount)
+}
+
+pub fn run_review_of(vault: &mut Vault, subject: &RowKey, critics: Vec<CriticAsked>, payer: Id, amount: u64) -> CallAnswer {
+    let args = ReviewArgs { subject: subject.clone(), critics, prompt: "prompt-artifact-0001".into() };
     let frame = ActInput { place: Some(home()), payer: Some(payer), amount: Some(amount), args: encode(&args), ..ActInput::default() };
     vault.owner_frame(verbs::REVIEW_RUN, frame, home())
 }
