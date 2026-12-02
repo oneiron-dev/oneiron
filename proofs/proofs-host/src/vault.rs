@@ -8,11 +8,15 @@ use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue};
 use core_gate::core_body::part_b::checkin::{self as checkin_verbs, AnswerArgs, ModeChange, OpenAskSeen};
 use core_gate::core_body::part_b::people as people_verbs;
 use core_gate::core_body::part_b::grant::GIVE;
+use core_gate::core_body::part_b::line as line_verbs;
+use core_gate::words::SIGN_THIS_FIRST;
 use core_gate::tables::keys::KEEP_WHAT_WAS_SENT;
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, CallReq, HeldId, Receipt, ReceiptEnd};
 use core_grant::fold::Give;
 use core_grant::{GrantKind, HolderPerson, Reach};
+use core_line::{LineId, LineSpec, Unit};
+use core_machine::MachineId;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
@@ -23,6 +27,7 @@ use core_pack_api::{ActInput, CompiledBody, Declaration};
 use core_people::{PersonId, Presented};
 use core_secret::{KeyHandle, Keystore};
 use core_setting::SettingPlace;
+use core_vault::SignedAct;
 use host_node::outside::{Network, NoPath, Reached, SharedPath};
 use host_node::{Host, Opening};
 use serde::Serialize;
@@ -169,11 +174,39 @@ impl Vault {
         }
         let call = self.step();
         let Some(key) = who else { return self.host().call_with_this_machines_key(call, verb, frame.encode(), place).expect("this machine keeps a key it signs with") };
+        self.tell(call, &key, verb, frame.encode(), place)
+    }
+
+    /// One telling of the call `call`, proved by `key` on the device over a challenge made for it now.
+    fn tell(&mut self, call: CallId, key: &KeyHandle, verb: Name, input: Vec<u8>, place: Place) -> CallAnswer {
         let challenge = self.host().challenge(call);
         let device = self.device.lock().expect("the device");
-        let presented = Presented::Key { key: device.public(&key).expect("a key of the device"), signature: device.sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &challenge.message()).expect("the device's key signs") };
+        let presented = Presented::Key { key: device.public(key).expect("a key of the device"), signature: device.sign(key, core_people::proof::PURPOSE_CALLER_PROOF, &challenge.message()).expect("the device's key signs") };
         drop(device);
-        self.host().call(CallReq { call, verb, input: frame.encode(), presented, for_whom: None, place })
+        self.host().call(CallReq { call, verb, input, presented, for_whom: None, place })
+    }
+
+    /// One call of the person whose key is on the device, whose device SIGNS the acts the Gate asks of it ("sign
+    /// this first", card T23): each frame the Gate kept under this call's id is signed as it stands
+    /// (`core_vault::SignedAct::sign`), handed in, and the SAME call is told again, until the Gate answers
+    /// otherwise. The Gate's answer as it is: done, held, or its refusal. It proves that the person's own key signed
+    /// their own act; it does NOT make the act allowed (the Gate judges that), signs nothing the Gate did not ask
+    /// for, gives no Grant and lifts no hold.
+    pub fn call_signed<T: Serialize>(&mut self, key: &KeyHandle, verb: Name, args: &T, place: Place) -> CallAnswer {
+        let (call, input) = (self.step(), frame_of(args).encode());
+        for _round in 0..8 {
+            let answer = self.tell(call, key, verb.clone(), input.clone(), place);
+            let frames = self.host().gate().acts_to_sign(call);
+            if frames.is_empty() || !matches!(&answer, CallAnswer::Refused { refusal, receipt: None } if refusal.word == SIGN_THIS_FIRST) {
+                return answer;
+            }
+            let device = self.device.lock().expect("the device");
+            let signed = frames.into_iter().map(|frame| SignedAct::sign(frame, &device, key).expect("the device keeps the key the Gate asks to sign with")).collect();
+            drop(device);
+            self.host().gate().hand_signed_acts(call, signed);
+            self.machine.later(10);
+        }
+        panic!("the Gate asks the device to sign one act a round, and the call ends within eight rounds")
     }
 
     /// One call of a person who SIGNED IN at this hosted machine and presents no key (card T23): our host vouches
@@ -227,6 +260,11 @@ impl Vault {
     /// A call of the Owner that is done: its output, read as its form.
     pub fn owner<T: Serialize, O: DeserializeOwned>(&mut self, verb: Name, args: &T, place: Place) -> O {
         decode(&done(self.owner_answer(verb.clone(), args, place), &verb).0)
+    }
+
+    /// The public half of a key on the device ([`Vault::let_in`]): what a call that names that key is handed.
+    pub fn public_key_of(&self, key: &KeyHandle) -> core_secret::PublicKey {
+        self.device.lock().expect("the device").public(key).expect("a key of the device")
     }
 
     /// One call of the person whose key is on the device: the Gate's answer as it is.
@@ -320,6 +358,15 @@ impl Vault {
         self.ticks(8)
     }
 
+    /// The Owner confirms every ask that is open, none when none is, and the ticks that resume what was held: their
+    /// receipts and what they refused.
+    pub fn confirm_every_open_ask(&mut self) -> (Vec<Receipt>, Vec<Refusal>) {
+        for ask in self.open_asks() {
+            self.answer(&ask);
+        }
+        self.ticks_and_refusals(8)
+    }
+
     /// The Owner confirms the open ask of THIS held act, whatever else is open. No tick.
     pub fn answer_the_ask_of(&mut self, held: HeldId) {
         let asks = self.open_asks();
@@ -392,6 +439,34 @@ impl Vault {
     pub fn set(&mut self, who: Option<KeyHandle>, key: Name, value: SettingValue) -> CallAnswer {
         let slot = SlotValue { key, place: SettingPlace::Vault, value };
         self.call(who, setting_verbs::SET, frame_of(&slot), core_vault::log::log_place())
+    }
+
+    /// A Setting set at the vault with the core's own verb, SIGNED by whoever sets it: the Owner (`None`, whose key
+    /// this machine keeps and signs with) or a person whose device signs their own `setting.set`
+    /// ([`Vault::call_signed`]). The Gate's answer as it is: done, held for an ask, or its refusal, e.g.
+    /// `setting.risky_needs_owner` for a risky key changed by one who is no Owner and holds no Grant of his that
+    /// names it ([`setting_key_power`](crate::setting_key_power) is the power such a Grant names). It proves who
+    /// signed the change; NOT what a pack reads of it, nor that another machine holds it.
+    pub fn set_signed(&mut self, who: Option<KeyHandle>, key: Name, value: SettingValue) -> CallAnswer {
+        let slot = SlotValue { key, place: SettingPlace::Vault, value };
+        match who {
+            None => self.call(None, setting_verbs::SET, frame_of(&slot), core_vault::log::log_place()),
+            Some(person) => self.call_signed(&person, setting_verbs::SET, &slot, core_vault::log::log_place()),
+        }
+    }
+
+    /// A line the Owner opens for `payer` at `place` with the core's own verb (`line.open`, counted by this machine,
+    /// which the spec names as its issuer), and the cap he switches on at it: the Setting `line.cap` at the line's
+    /// own item, set with `setting.set` (card T28). A paid act whose hold on the line is larger than the room left
+    /// under `cap` is then refused by the Gate. It does NOT prove that a pack's act takes its hold on this line: the
+    /// act's quote must name `payer` and `unit`. Nothing by hand: no row written, no hold placed.
+    pub fn open_line_with_cap(&mut self, payer: PersonId, unit: Unit, place: Place, cap: i64) -> LineId {
+        let issuer = Some(MachineId(self.host().gate().machine()));
+        let line: LineId = self.owner(line_verbs::OPEN, &LineSpec { payer: payer.0, unit, place, issuer }, core_vault::log::log_place());
+        let cap = SlotValue { key: core_line::KEY_CAP, place: core_line::cap_place(&line), value: SettingValue::Int(cap) };
+        let set = self.owner_answer(setting_verbs::SET, &cap, core_vault::log::log_place());
+        self.done_or_confirmed(set, &setting_verbs::SET);
+        line
     }
 
     /// The Owner switches on the normal Setting "keep what was sent": an intent then keeps its request and the far

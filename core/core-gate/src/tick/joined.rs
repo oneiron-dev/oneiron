@@ -827,7 +827,7 @@ impl crate::effect::OutsidePort for Unsure {
     fn send(&self, act: Id, _request: &[u8]) -> crate::effect::SendOutcome {
         let mut sends = self.sends.lock().expect("one test thread");
         sends.push(act);
-        if sends.len() == 1 { crate::effect::SendOutcome::Unknown } else { crate::effect::SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: b"taken".to_vec() }.encode() } }
+        if sends.len() == 1 { crate::effect::SendOutcome::Unknown } else { crate::effect::SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: b"taken".to_vec(), ..Default::default() }.encode() } }
     }
     fn look_up(&self, _act: Id, _request: &[u8]) -> crate::effect::LookUp {
         crate::effect::LookUp::CannotTell
@@ -876,7 +876,7 @@ fn an_intents_unknown_send_asks_the_owner_and_the_go_routed_at_tick_sends_it_onc
     g.tick(at(1_900), TickBudget::default());
     assert_eq!(port.sends.lock().expect("one thread").as_slice(), &[call.0, call.0], "once more, under the same id");
     let outcomes = crate::effect::outcomes_of(&g.store.snapshot(), &call).expect("the outcomes");
-    assert_eq!(outcomes, vec![(0, Some(crate::effect::IntentOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: Vec::new() }.encode() }))]); // card T12: no entry hears this outcome, so the answer's body left the intent with the outcome
+    assert_eq!(outcomes, vec![(0, Some(crate::effect::IntentOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: Vec::new(), ..Default::default() }.encode() }))]); // card T12: no entry hears this outcome, so the answer's body left the intent with the outcome
     let report = g.tick(at(2_000), TickBudget::default());
     assert_eq!(port.sends.lock().expect("one thread").len(), 2, "and never again");
     assert_eq!(report.drained, 0);
@@ -1276,6 +1276,7 @@ fn a_job_that_waits_on_a_held_inner_act_does_not_run_again_once_its_armers_grant
         request: row.request,
         inner,
         inner_dropped: None,
+        handed: None,
     };
     let call_key = RowKey::by_id(crate::kinds::TABLE_CALL, row.call.0);
     assert!(g.store.snapshot().get(&call_key).is_some(), "the key of the firing's call");

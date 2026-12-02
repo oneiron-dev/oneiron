@@ -47,37 +47,9 @@ const RECOVERY_WAIT_DEFAULT_MS: u64 = 24 * 3_600_000;
 
 // --- Input and output forms -------------------------------------------------------------------
 
-/// `people.invite`: one verb for a human and for an agent (DESIGN.md "What a bare node can do", 2).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InviteArgs {
-    pub kind: PersonKind,
-    pub label: String,
-    /// How long it waits, on the recording clock.
-    // TRIAL[verbs-b-5]: People's `invite` is handed `lasts` "a Setting", and no key declares it; the caller names it.
-    pub lasts: u64,
-    /// True: an invitation by a link (`core_people::invitee::invite_by_link`), which the invitee
-    /// accepts on their own proof with `people.accept_invite`; the Gate makes the link's secret and
-    /// hands it to the inviter once, beside the answer (`call::hands::HandedValue`), never kept.
-    /// False: the first pass's invitation, which a holder of `people.accept` accepts for them.
-    pub by_link: bool,
-    /// True (card T23): the invitation asks for the invitee's ACCOUNT at the machine that admits it,
-    /// and no key (`core_people::invitee::LinkInviteDraft::asking_account`): an invitation by a
-    /// link whose accept that machine signs for the invitee. Refused with no root
-    /// (`people.no_root`) and for an invitation to be an Owner at the accept.
-    pub asks_account: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Invited {
-    pub invitation: InvitationId,
-    /// The id the person will have once in.
-    pub person: PersonId,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InvitationArgs {
-    pub invitation: InvitationId,
-}
+/// The forms of `people.invite` and of the accept are the seam's, where a pack's body names them for a nested call
+/// (the packs' need ADEF-NEW-2): defined once there.
+pub use core_decls::people::{InvitationArgs, InviteArgs, Invited};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PutOutArgs {

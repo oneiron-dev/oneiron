@@ -68,6 +68,7 @@ pub mod moves;
 pub mod narrowed;
 pub mod read;
 pub mod shapes;
+mod source_in_batch;
 pub mod stored;
 pub mod words;
 
@@ -77,7 +78,7 @@ mod tests_marks_by_key;
 mod tests_second_pass;
 
 pub use arrived::{Arrived, MarkLanding, delete_arrived, delete_arrived_with, erase_arrived, erase_arrived_with, redaction_arrived};
-pub use body_moves::{SideRows, delete_of_table_row, kept_out_by_a_mark, put_entity_with_claims, put_entity_with_document, put_table_row, state_claim_from_shown};
+pub use body_moves::{SideRows, accept_claim_shown, delete_of_table_row, kept_out_by_a_mark, put_entity_with_claims, put_entity_with_document, put_table_row, rows_written_from, sources_of, sources_seen, state_claim_from_shown, withdraw_claim_shown};
 pub use belief::{approval_at_birth, may_replace, source_fits_writer, states_beliefs, writes_content};
 pub use contact::{KIND_CONTACT, NewContact, PREDICATE_ADDRESS, add_contact, contact_id, contacts_for_address};
 pub use erase_steps::{EraseProgress, EraseStep, Erased, HolderFacts, Needs, carry_step, erase_progress, purge_step, sweep_step, sweep_step_scrubbed};
@@ -108,8 +109,9 @@ pub use moves::{
 pub use read::{
     ChainEnd, Cursor, Filter, Found, Seen, believed_about, claims_about, count_rows, narrow_hits, plain_search, read_by_kind, read_by_place, read_by_time,
     read_page, succession,
-    read_claim, read_document, read_entity_seen, read_record, read_row, read_row_ignoring_archive, read_rows,
+    read_claim, read_document, read_document_by_one_reader, read_entity_seen, read_record, read_row, read_row_by_one_reader, read_row_ignoring_archive, read_rows,
 };
+pub use source_in_batch::{put_table_row_in_batch, sources_read_as_the_batch_writes};
 pub use stored::Body;
 pub use shapes::{
     ClaimBody, ClaimId, DocumentEdit, EdgeBody, RecordBody, RecordId, Source, Stake, WriteContext, Writer, WriterClass,

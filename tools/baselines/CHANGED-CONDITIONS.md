@@ -206,3 +206,68 @@ tests assert no depth that a build's frame layout decides, so they hold or fail 
   row is written there by a body's delete today (Replica's delete mark is kept out of a body's batch: the entry
   above says why); the name stands in the list for the day it is. The test still holds that no stored row holds
   the note's words and that no row of the pack and no mark of what it was told holds the id.
+- core-gate `tick::hear_tests::g2_what_the_entry_writes_itself_is_not_told_back_to_it`: the Owner's write of the
+  note "echo", which the hearing's entry wrote at the vault's level, is now called at that place. Called in the
+  home world it would write over a row that stands outside the place the act was judged at, which the commit
+  check refuses (finding H7 of the read of the whole core). The test still holds that the entry is not told of
+  its own note and is told of another act's write of the same row.
+- core-gate `g1::t13_a_packs_job_asks_for_a_send_and_for_reversible_work_the_owners_row_holds` and
+  `g1::the_door_asks_the_sure_model_port_once_and_only_under_ask_when_unsure` (the fan-out, the Gate's chain, second
+  run): the test's own firing of the job `gatecase.sweep`, a job at the vault's level, is made at the vault's own
+  place, where the tick fires it and where its row stands. Fired by hand in a world, it put that row again in the
+  world, which a job at the vault's level may no longer do at a place its act read nothing at (the second reading
+  of finding H7). Names, states and assertions are kept.
+
+## An Owner is put out only with an owner key (the fan-out, Dec 2026)
+
+People's fold counts a removal of an Owner only from a signer proved at owner grade: a bound owner key that is not
+limited, the kit, or on our host the first Owner's own sign-in while the vault holds no owner key. The power to remove
+no longer carries it alone (finding H4 of the fan-out's read of the core).
+
+- core-gate-read `fold::tests::t2_two_owners_who_put_each_other_out_at_the_same_moment_leave_the_holder_of_the_root`:
+  the second Owner signs the put-out of the first with an owner key taken by their kit; their first key, bound when
+  they were no Owner, is of no owner grade. What it asserts of the root's holder is unchanged.
+- core-gate-read `fold::tests::t2_two_owners_of_whom_neither_holds_the_root_never_leave_the_vault_without_an_owner`:
+  the same key; and first, the put-out signed with the key of no owner grade counts for nothing with
+  `people.not_an_owner_key`, where it counted before.
+
+## The packs' need TRAIN-N2: a heard kind of a pack that is not in the build waits for it (the fan-out, Dec 2026)
+
+A kind a pack names in `hears`, and the verb a hook names exactly, wait for a pack that is not installed, as the names
+of card T15 do: the hearing tells nothing and the hook stays idle until that pack is there.
+
+- core-pack `tests::a_reference_nobody_declares_is_refused`: a heard kind under a pack that is NOT in the build is no
+  longer refused: the build is taken. It still asserts the refusal of an effect and of a Setting key nobody declares,
+  and now of a heard kind nobody declares under a pack of the build, under the pack's own name and under a notion of
+  the core.
+
+## The packs' needs SUM-HELD-ORPHAN and MR-5: an inner held act ends with its outer act (the fan-out, Dec 2026)
+
+A held or waiting act that a body started ends when the act of that body ends REFUSED or dropped without waiting on
+it: it is dropped with `gate.outer_act_ended` and its ask is withdrawn. Before, it stood on alone and the Owner's yes
+ran it for an act nobody waited for. An act that ends done and left its inner act held keeps it, as before. And an act may now wait on an inner act that itself waits (a wait two deep):
+it is kept waiting where it was refused `gate.nested_act_held` while its inner acts stood on. An entry that hears and
+a try of a pack's work, which the core tells again under the same call, keep their held inner acts as before.
+
+- core-gate `call::fill_tests::g1_a_held_fill_no_act_waits_on_is_still_narrowed_by_the_outer_audience_when_it_resumes`:
+  the fill of the body that does not wait is asserted dropped with its outer act; the fill that resumes, narrowed by
+  the outer audience as before, is the one its calling act waits on.
+- core-gate `call::fill_tests::g1_a_held_fill_no_act_waits_on_does_not_resume_after_a_grant_on_the_way_was_taken_back`:
+  the fill is asserted dropped with its outer act (no held row, the word above); no go is said, there is no ask. It
+  still asserts that the entry did not run and was never applied.
+- core-gate `call::fill_tests::g1_a_middle_fill_that_is_run_again_is_still_narrowed_by_the_outer_audience`: the outer
+  act is asserted held (it waits on the middle fill), where it was asserted refused. The rest is unchanged.
+- core-gate `call::fill_tests::g1_a_self_fill_that_is_held_at_each_hop_ends_at_the_bound_on_calls_inside_calls` and
+  `call::fill_tests::g1_a_fill_reached_again_through_a_verb_of_the_fillers_pack_ends_at_the_bound`: the fill a go lets
+  run ends refused and the fill it opened ends with it, so the chain ends inside the bound (asserted: at most the
+  bound, and no held fill left), where it was asserted to reach the bound exactly, one orphaned fill for each go.
+
+## The packs' needs SUM-HELD-UNKEPT and MR-6: an answer that is not kept is handed once to the act that waited (the fan-out, Dec 2026)
+
+A held inner act whose verb says its answer is not kept, run after its ask was answered, writes its answer once on
+the row of the act that waits on it; that act's next run is handed it, and the commit that ends the wait deletes it.
+
+- core-gate `call::fill_tests::g1_an_inner_act_whose_verb_keeps_no_answer_is_told_as_done_and_not_at_hand`: the act
+  that waited is asserted to be handed the inner act's answer at its run after the yes, where it was asserted to be
+  told "done, not at hand: NotKept". It still asserts that the inner act was applied once, and now also that the
+  waiting row is gone and the inner call's own row keeps no answer.

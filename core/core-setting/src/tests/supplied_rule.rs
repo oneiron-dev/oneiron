@@ -34,20 +34,20 @@ fn policy_key() -> KeyDecl {
     KeyDecl::new(POLICY, Value::Int(5), Value::Int(i64::MAX), CompareRule::OrderedNeverMerged).supplied_rule(POLICY_RULE).risky()
 }
 
-fn policy_table() -> KeyTable {
+pub(super) fn policy_table() -> KeyTable {
     let mut all = decls();
     all.push((CORE, policy_key()));
     KeyTable::build_with(all, [(CORE, POLICY_RULE, RULE)]).expect("the policy key holds together")
 }
 
-fn level(name: &str, level: i64, seen: &[&str]) -> core_rows::act::ActParts {
+pub(super) fn level(name: &str, level: i64, seen: &[&str]) -> core_rows::act::ActParts {
     let write = act(name, vec![SlotWrite::set(POLICY, SettingPlace::Vault, &Value::Int(level), seen.iter().map(|s| id(s)).collect())]);
     parts(name, write.kind, write.payload)
 }
 
 /// Folds each act as the Owner's (`true`) or as one under a Grant of the Owner's that names the policy. An act's
 /// ancestors are handed as the Gate proves them: here, the acts it names as seen and theirs.
-fn folded(keys: &KeyTable, acts: &[(&core_rows::act::ActParts, bool)]) -> SettingPart {
+pub(super) fn folded(keys: &KeyTable, acts: &[(&core_rows::act::ActParts, bool)]) -> SettingPart {
     let named_only: Vec<_> = acts.iter().map(|(act, by_owner)| (*act, *by_owner, &[][..])).collect();
     folded_after(keys, &named_only)
 }
@@ -84,7 +84,7 @@ fn orders(n: usize) -> Vec<Vec<usize>> {
     orders(n - 1).into_iter().flat_map(|o| (0..n).map(move |at| [&o[..at], &[n - 1], &o[at..]].concat())).collect()
 }
 
-fn policy_read(part: &SettingPart, keys: &KeyTable) -> (SlotRead, SlotStanding) {
+pub(super) fn policy_read(part: &SettingPart, keys: &KeyTable) -> (SlotRead, SlotStanding) {
     part.read(&vault_slot(&POLICY), keys, &SlotRead::Value(Value::Int(5))).expect("the policy is a key of this build")
 }
 

@@ -177,7 +177,7 @@ fn an_effect_declared_safe_to_repeat_is_sent_once_more_with_the_new_value() {
     let seen = service.seen();
     assert_eq!(seen[1].header(ACT_HEADER), seen[3].header(ACT_HEADER), "the same request, under the same id");
     host.close();
-    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 202, body: Vec::new() })], "recorded as sent with the second answer's status; no entry hears it, so its body left the intent with the outcome");
+    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 202, body: Vec::new(), ..Default::default() })], "recorded as sent with the second answer's status; no entry hears it, so its body left the intent with the outcome");
     assert!(!m.a_stored_row_holds(REFRESH) && !m.a_stored_row_holds(SHORT_LIVED), "a row holds a value of the login");
 }
 
