@@ -228,3 +228,46 @@ fn a_member_still_reads_a_comment_after_its_thread_changed_and_is_still_served_a
     let wrong_path = Serve { path: "../notes.txt".into(), ..serve };
     assert_eq!(word(vault.call_as(&ned.key, verbs::SERVE, &wrong_path, home())), words::NOT_PUBLISHED, "a path the export does not answer to");
 }
+
+/// A fork: a version made against an older version than the head keeps the head it replaced beside it, and says
+/// which version it was made against; a fork from a version that is not there is refused.
+#[test]
+fn a_version_forked_from_an_older_one_keeps_the_head_it_replaced_beside_it_and_a_fork_from_no_version_is_refused() {
+    let mut vault = vault();
+    let (file, first) = uploaded(&mut vault, None, "the first draft");
+    uploaded(&mut vault, Some(first.file), "the second draft");
+    let fork = Upload { fork_from: Some(1), ..text_file(Some(first.file), "another second draft, from the first") };
+    let forked: Uploaded = vault.owner(verbs::UPLOAD, &fork, home());
+    assert_eq!(forked.version, 3);
+    let versions: Vec<VersionSeen> = vault.owner(verbs::VERSIONS, &ArtifactAsked { artifact: file.clone() }, home());
+    assert_eq!(versions.iter().map(|version| (version.number, version.before, version.archived)).collect::<Vec<_>>(), vec![(1, None, false), (2, Some(1), false), (3, Some(1), false)]);
+    assert_eq!(read_whole(&mut vault, &file, Some(2)).bytes, b"the second draft", "the head it replaced is read as any other version");
+    let from_nowhere = Upload { fork_from: Some(9), ..text_file(Some(first.file), "from a version that is not there") };
+    assert_eq!(word(vault.owner_answer(verbs::UPLOAD, &from_nowhere, home())), words::VERSION_REFUSED);
+    let same: Uploaded = vault.owner(verbs::UPLOAD, &text_file(Some(first.file), "another second draft, from the first"), home());
+    assert_eq!((same.version, same.new_version), (3, false), "the head's own bytes are no new version");
+}
+
+/// The list answers the files of the place in pages; a count over the ceiling and a file with no name are refused
+/// by name; a copy says what it was made from.
+#[test]
+fn the_list_answers_in_pages_a_count_over_its_ceiling_and_a_file_with_no_name_are_refused_and_a_copy_says_what_it_was_made_from() {
+    let mut vault = vault();
+    let (original, first) = uploaded(&mut vault, None, "the original");
+    let sealed = Upload { name: "sealed.txt".into(), made_from: Some(VersionAsked { artifact: original.clone(), version: 1 }), ..text_file(None, "the original, sealed") };
+    let copy: Uploaded = vault.owner(verbs::UPLOAD, &sealed, home());
+    let versions: Vec<VersionSeen> = vault.owner(verbs::VERSIONS, &ArtifactAsked { artifact: file_key(copy.file) }, home());
+    assert_eq!(versions[0].made_from, Some(VersionAsked { artifact: original, version: 1 }));
+
+    let all: Vec<FileSeen> = vault.owner(verbs::LIST, &ListAsked { after: None, count: 10 }, home());
+    let mut names: Vec<&str> = all.iter().map(|file| file.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!((names, all.iter().map(|file| file.head).collect::<Vec<_>>()), (vec!["notes.txt", "sealed.txt"], vec![Some(1), Some(1)]));
+    let page: Vec<FileSeen> = vault.owner(verbs::LIST, &ListAsked { after: None, count: 1 }, home());
+    let next: Vec<FileSeen> = vault.owner(verbs::LIST, &ListAsked { after: Some(page[0].file), count: 1 }, home());
+    assert_eq!((page.len(), next.len(), page[0].file == all[0].file, next[0].file == all[1].file), (1, 1, true, true), "one page, then the next after its last file");
+    assert!(vault.owner::<_, Vec<FileSeen>>(verbs::LIST, &ListAsked { after: Some(next[0].file), count: 1 }, home()).is_empty());
+    assert_eq!(word(vault.owner_answer(verbs::LIST, &ListAsked { after: None, count: 1025 }, home())), words::OVER_CEILING);
+    let unnamed = Upload { name: String::new(), ..text_file(Some(first.file), "no name") };
+    assert_eq!(word(vault.owner_answer(verbs::UPLOAD, &unnamed, home())), words::FORM_REFUSED);
+}
