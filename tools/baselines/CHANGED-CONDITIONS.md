@@ -292,6 +292,26 @@ The commit check answers the erase's word for a draft at the key of an erased ro
 - proofs-host `example_packs::memory_from_a_body::a_bare_draft_at_an_erased_rows_key_and_one_under_it_are_refused`: both
   drafts are still refused, now with `memory.row_erased` where the test asserted `memory.not_shown`.
 
+## The owner's rulings ERASE-WAIT and T23-FIRST-KEY (2 Dec 2026): no default wait before an erase; a sudo mode
+
+With two or more Owners an erase or a vault's delete goes on its ordinary confirm: the Setting `checkin.veto_window_ms`
+is 0 (off) by default, and a vault turns the wait on by giving it a length. No baseline test pinned the default value:
+the tests of the window hand it in as 7 days, and now prove the window as a vault that turned it on has it
+(core-checkin `with_two_owners_erase_waits_out_the_veto_window`,
+`second_pass::an_owners_erase_with_two_owners_waits_for_his_confirm_and_the_veto_window`,
+`second_pass::a_guard_switched_off_lets_the_owners_own_act_go_but_never_skips_the_veto_window`; condition unchanged).
+Check-in keeps a fourth kind of row, a person's sudo mode (card T23-FIRST-KEY).
+
+- core-checkin `standing_yes::a_standing_yes_is_a_grant_that_names_the_guard_and_covers_nothing_else`: Check-in's kinds
+  are five (the ask, an answer passed on, a mode row, a sudo mode, and the activity entry of an erase, which the
+  ruling ERASE-WAIT asks for: "written to the vault's activity log, where any owner sees it"); still none for a
+  standing yes.
+
+The lead accepts, as the owner's ruling, that with two or more Owners and the wait at 0 an erase under an Owner's
+explicit Grant that names the guard goes at once, an agent's erase too (S34's standing exception: an Owner's Grant is the Owner's answer
+given ahead), and under an Owner's loosening row to "never ask" goes with no ask; before the ruling, the window
+stood between that act and the other Owners. What stands between them now is the erase's entry, which every Owner
+reads. No code; no baseline test changes its condition by it.
 ## Held acts in depth: an act above waits at any depth (ruling R2 of the Gate's chain, the fan-out, Dec 2026)
 
 An act that was itself held, resumed, and that a further act waits on is now kept waiting on a held act below it,
@@ -303,6 +323,19 @@ where it ended refused `gate.nested_act_held`; a waiting act has a "held" receip
   receipt was taken and the loop stopped at one without a row. The three assertions stand as they were: at most
   the bound answered, no held fill left, nothing applied.
 
+## How long access lasts: no ceiling of 90 days on a Delegate's end, a pause of an unused app or agent (the re-check's row S19, the fan-out, Dec 2026)
+
+The design makes a Delegate's end one its giver chooses ("an end you choose, a default you can switch off", the
+design's register of the Delegate's envelope); the rebuilt fold refused an end more than 90 days after the give, the
+ceiling of ARCH-0093 1.2. The owner's ruling of 2 Dec 2026 on how long access lasts ("make it configurable and those
+the defaults") replaces that ceiling with the Setting `grant.delegate_ends_after_ms` (default 90 days, absent: none):
+a Delegate may have no end. The refusal and its word `grant.end_too_far` are gone; an end the giver writes still binds.
+- core-grant `tests::gr_7_an_ordinary_grant_has_no_end_date_and_an_end_is_an_entry`: a Delegate's give ending 1,000
+  days on is folded, where one ending 91 days on was refused with `grant.end_too_far`. The rest stands as it was: an
+  ordinary Grant's lapse is refused, a Delegate's Grant counts until its end and is ended by the lapse entry after it.
+- core-grant `tests::act_kinds_words_and_kinds_are_declared_once_under_grant`: Grant's tables are five, with
+  `grant.last_use` (the row of a Grant's last use, which the pause of an app's or agent's Grant reads), where they
+  were four; the names declared once under `grant` take in the three access keys too.
 ## One yes covers what it showed (ruling R1 of the Gate's chain, the reading of c-gate-10, Dec 2026)
 
 Everything that leaves under one yes, the held act's own hold with every act below it, is at most what the yes named.
@@ -311,3 +344,26 @@ Everything that leaves under one yes, the held act's own hold with every act bel
   now `a_paid_verb_below_a_held_act_whose_own_hold_is_the_amount_of_the_ask_asks_again` (c-gate-11, the reading of
   c-gate-10, its money line): the held act's own hold is in the sum of what leaves under one yes, so the FIRST paid
   verb below it asks again where it went under the yes, and the second asks too (three asks where there were two).
+## The sudo mode at the Gate and the erase entry of every erase (card T23-FIRST-KEY, ruling ERASE-WAIT; run c-gate-12, Dec 2026)
+
+A hosted Owner who holds no key proves a risky change by a fresh login, which opens a sudo mode; every erase writes
+its entry in the vault's activity log.
+
+- proofs-host `sign_in::the_same_owners_change_of_a_risky_setting_is_refused_with_the_word_that_asks_for_the_key`
+  and `sign_in::a_packs_change_of_a_risky_setting_at_a_row_inside_the_call_of_an_owner_who_only_signed_in_asks_for_the_key`:
+  the hosted Owner holds no key, so the word of the Owner's own call is `checkin.sudo_lapsed` (it asks for a fresh
+  login, names a passkey, the mode's length and `people.sign_in_changes_risky_settings`) where it was
+  `people.owner_key_asked`; a pack's call inside the Owner's keeps `people.owner_key_asked` (no mode is carried).
+- proofs-host `example_packs::heard_change::a_note_the_owner_erased_is_told_to_labels_and_leaves_no_content_and_no_row_or_mark_of_the_packs`:
+  `checkin.activity` joins the core's tables that hold the erased note's id: the erase's entry names the erased row's
+  key (never its words), as the ruling ERASE-WAIT asks.
+- MED 18 of the second reading of c-people-4 (a People part folded before the let-back-in's records): accepted, no
+  stored part of that kind exists; every part is folded from the log.
+- proofs-host `sudo_mode::an_owner_with_no_key_makes_risky_changes_in_a_sudo_mode_a_fresh_login_opened_until_it_lapses`
+  and core-checkin's `tests_sudo` (the HIGH line of the readings of c-gate-12): a fresh login is our host's signed
+  attestation of a login moment (`core_people::proof::FreshLogin`, `Gate::attest_fresh_login`), handed in
+  `OpenSudoArgs::login`, and `core_checkin::open_sudo` takes that moment; the tests open the mode with one, where the
+  caller's own claim of a fresh login opened it before. What the tests assert after the opening is unchanged.
+- proofs-host `erase_wait::every_erase_class_verb_of_the_register_writes_its_entry_that_the_other_owner_reads`: the
+  walk reads the build's register (every compiled declaration) and drives a pack's verb of the class too; the Gate
+  joins the entry for the class (MED 28 of the readings of c-gate-12).

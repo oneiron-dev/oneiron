@@ -339,3 +339,67 @@ mod the_card {
         assert!(!card::stale(Moment(5), Moment(1), thirty_days), "a clock that went back is no old card");
     }
 }
+
+/// A card's preview and export read the restricted band only when the Owner decided the call: an Owner's act that
+/// ANOTHER BODY made into a nested call of this pack's verb is not the Owner's decision (`CoreCalls::called_by_a_body`).
+mod the_owner_decided_the_call {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::decls::grant::Holder;
+    use core_pack_api::rows::memory::MemoryCalls;
+    use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
+    use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
+    use core_pack_api::{ActContext, BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall};
+
+    /// A core whose Owners are the one person, and whose call came from the Gate's door or from another body.
+    struct Owners {
+        owner: Id,
+        nested: bool,
+    }
+
+    impl CoreCalls for Owners {
+        fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
+            InnerCall::Refused(Refusal::new(Name::new("persona.test.no_call"), format!("no verb {verb} in this test")))
+        }
+        fn call_port(&self, call: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
+            PortAnswer::Refused(Refusal::new(Name::new("persona.test.no_call"), format!("no port {} in this test", call.port)))
+        }
+        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+            Err(Refusal::new(Name::new("persona.test.no_call"), "no bytes in this test"))
+        }
+        fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
+            Err(Refusal::new(Name::new("persona.test.no_call"), "no bytes in this test"))
+        }
+        fn memory(&self) -> &dyn MemoryCalls {
+            unreachable!("the Owner's check reaches no Memory move")
+        }
+        fn owners(&self) -> Result<Vec<Id>, Refusal> {
+            Ok(vec![self.owner])
+        }
+        fn called_by_a_body(&self) -> bool {
+            self.nested
+        }
+    }
+
+    #[test]
+    fn an_owners_act_that_another_body_nests_is_not_the_owners_decision() {
+        let id = |n: u8| Id::of(Purpose::new("persona.test.owner"), &[&[n]]);
+        let owner = Holder::person(id(1));
+        let cx = ActContext { actor: owner, for_whom: owner, place: Place::whole_world(id(2)), settings: Default::default(), at: Moment(1), act: id(3), scope: ScopeValue::nothing(owner.id, Moment(1)) };
+        assert!(crate::body::of_a_live_owner(&cx, &Owners { owner: owner.id, nested: false }), "the Owner's own call through the Gate's door");
+        assert!(!crate::body::of_a_live_owner(&cx, &Owners { owner: owner.id, nested: true }), "another pack's body inside the Owner's act");
+        assert!(!crate::body::of_a_live_owner(&cx, &Owners { owner: id(9), nested: false }), "a person who is no Owner");
+    }
+}
+
+/// The pack's hex is the core's one hex (`core_pack_api::base::hex`): the text it writes is read back, and text the
+/// core's encoder never writes (a sign, capitals, an odd digit) is no key and no id.
+#[test]
+fn a_stored_key_reads_back_only_as_the_cores_hex_wrote_it() {
+    let bytes = [0x00, 0x0f, 0xa5, 0xff];
+    assert_eq!(crate::card::hex(&bytes), core_pack_api::base::hex::encode(&bytes));
+    assert_eq!(crate::card::unhex(&crate::card::hex(&bytes)), Some(bytes.to_vec()));
+    for text in ["+0", "AB", "abc", "0x00"] {
+        assert_eq!(crate::card::unhex(text), None, "{text} is not hex the core writes");
+    }
+}
