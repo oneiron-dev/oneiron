@@ -2,9 +2,8 @@
 
 Three numbers, measured three times on the builders' machine (shared with other builders, load about 20):
 `cargo check -p pack-channels` after a one-line edit 0.38, 0.48, 0.48 s; `cargo test -p pack-channels` 2.2 (built
-again), 1.5, 1.4 s (80 tests: 43 unit, 37 through the base host); 4,723 lines of Rust in the crate: 1,525 the
-declaration, the forms and the body, 841 the five pure modules ported from the old code, the rest tests. This run
-changed 187 lines of code (110 taken out) and 268 lines of tests (66 taken out).
+again), 1.5, 1.4 s (80 tests: 43 unit, 37 through the base host); 4,781 lines of Rust in the crate (2,422 without tests, by the budget's count). This
+run changed, under `src/`, 228 lines (114 taken out), and 294 lines of tests (71 taken out).
 
 ## OPEN after the third mend run (read this first)
 - ON TWO MACHINES AN UNBOUND THREAD'S BINDING COMES BACK FROM THE OTHER MACHINE AND A SEND CAN LEAVE: NOT PASSED,
