@@ -1,7 +1,7 @@
 //! The TASKS section of the context board: the entry that fills `board.section`. It answers TYPED rows (the
 //! reader's tasks, their state, what each waits on) and the board draws them; a task that does not read is left
 //! out and hides no other. The port's forms are the pack `board`'s, spelt again here from its published names.
-// NAMES[context-board]: `shared/names/context-board.md` at its commit fee4aaee; compare byte for byte when it lands.
+// The board pack has landed: the test of sentence 5's board half runs it, and its frame reads these bytes.
 
 use super::rows::{Loaded, task_key};
 use super::{Act, done};
