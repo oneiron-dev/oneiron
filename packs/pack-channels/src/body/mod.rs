@@ -15,6 +15,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{RecordBody, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, KindDecl, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, read_input};
 use serde::Serialize;
@@ -85,20 +86,22 @@ fn writer(cx: &ActContext) -> WriteContext {
 
 // NAMES[channel-identity]: which identity speaks in a thread, and its address, is `identity.select`'s answer once
 // that pack's names are published; until then the thread's own row holds both, as its binder gave them.
-/// The thread at `key`, as this act's view gives it. A row that is not a thread, is not shown or sits outside the
-/// call's place answers as a thread that is not bound.
-fn thread_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<Thread, Refusal> {
+/// The thread at `key`, as this act's view gives it, with THE THREAD'S OWN PLACE: the place its row sits at. A
+/// row that is not a thread, is not shown or sits outside the call's place answers as a thread that is not bound.
+/// Everything a send reads and writes is cut to the thread's own place, not to the call's: a call judged at a
+/// place that holds two rooms does not carry a turn of one room into the thread of the other.
+fn thread_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<(Thread, Place), Refusal> {
     let not_bound = || Refusal::new(words::NOT_BOUND, format!("no outside conversation is bound here under that key: call {} first", verbs::THREAD_BIND));
     let row = view.get(key).filter(|row| row.kind == kinds::THREAD && row.place.is_inside(&cx.place)).ok_or_else(not_bound)?;
-    read::thread_of(&row.read::<RecordBody>().ok_or_else(not_bound)?.fields).ok_or_else(not_bound)
+    Ok((read::thread_of(&row.read::<RecordBody>().ok_or_else(not_bound)?.fields).ok_or_else(not_bound)?, row.place))
 }
 
-/// The delivery at `key` with the version it was read at, cut to the call's place: a row out of reach answers as
-/// one that is not there.
-fn delivery_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<(Delivery, Id), Refusal> {
+/// The delivery at `key` with the version it was read at and the place its row sits at, cut to the call's place:
+/// a row out of reach answers as one that is not there.
+fn delivery_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<(Delivery, Id, Place), Refusal> {
     let none = || Refusal::new(words::NO_SUCH_DELIVERY, "no delivery stands here under that key");
     let row = view.get(key).filter(|row| key.table == kinds::TABLE_DELIVERY && row.kind == kinds::DELIVERY && row.place.is_inside(&cx.place)).ok_or_else(none)?;
-    Ok((row.read_in_form::<Delivery>().map_err(|_| unreadable("the delivery row"))?, row.version()))
+    Ok((row.read_in_form::<Delivery>().map_err(|_| unreadable("the delivery row"))?, row.version(), row.place))
 }
 
 /// The send's key of a delivery: the id its row is keyed by.

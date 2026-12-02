@@ -103,3 +103,55 @@ fn a_turn_erased_while_its_send_waits_for_the_owners_answer_is_not_sent_and_no_r
     assert!(vault.rows_of::<super::platform::Taken>(&super::platform::table_taken("test-platform")).is_empty(), "nothing reached the platform");
     assert!(deliveries(&mut vault).is_empty(), "and no delivery claims a send");
 }
+
+/// An erase of a turn whose send is held at the platform pack's OWN ask (the second ask of a member's send, request
+/// CHAN-R1) leaves no word of the turn in any stored row, and after the Owner's yes nothing reaches the platform:
+/// the fill is bound to the turn's row at the version the send read (the core's mend of request CHAN-R5).
+#[test]
+fn an_erase_of_a_turn_whose_send_is_held_at_the_platforms_own_ask_leaves_no_word_and_nothing_is_sent() {
+    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
+    let bea = vault.let_in("a member", Some(home()));
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
+    let held = vault.call(Some(bea.key), verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home());
+    assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "{held:?}");
+    // The Owner's first yes: the send's own ask. The platform pack's entry is then held with its request.
+    vault.answer_the_one_open_ask();
+    vault.ticks_and_refusals(4);
+    assert_eq!(vault.open_asks().len(), 1, "the platform pack's own send entry asks (request CHAN-R1)");
+    let while_held = vault.tables_holding(WORDS.as_bytes());
+    assert!(while_held.iter().any(|table| table.starts_with("gate.held")), "the held fill's request holds the turn's words: {while_held:?}");
+    vault.reopen();
+    // The erase drops the held fill (`gate.envelope_changed` for the fill; the send's own act then runs again and
+    // ends refused: its turn is gone).
+    vault.erase_confirmed(&turn, home());
+    let (_, at_the_erase) = vault.ticks_and_refusals(8);
+    assert!(at_the_erase.iter().any(|refusal| refusal.word == pack_channels::words::NO_SUCH_TURN), "the send ends refused, its turn is gone: {at_the_erase:?}");
+    assert_eq!(vault.tables_holding(WORDS.as_bytes()), Vec::<String>::new(), "the erase leaves no word of the turn, also in the held fill's request");
+    vault.reopen();
+    // The Owner's second yes, where the ask still stands: nothing may leave.
+    let (_, refusals) = vault.confirm_every_open_ask();
+    let (_, later) = vault.ticks_and_refusals(4);
+    assert!(vault.rows_of::<super::platform::Taken>(&super::platform::table_taken("test-platform")).is_empty(), "nothing reached the platform (refusals: {refusals:?} {later:?})");
+    assert!(deliveries(&mut vault).is_empty(), "no delivery claims a send");
+}
+
+/// An act stays where it was judged (HIGH 5 of the second reading): the thread's own place is resolved, and the
+/// turn is cut to it. A call judged at the place that holds two rooms does not carry a turn of the sibling room
+/// into the chosen thread, also for the Owner, who reads both; the thread's own turn leaves, and its delivery row
+/// sits at the thread's own place.
+#[test]
+fn a_turn_of_a_sibling_room_is_not_sent_into_the_chosen_thread_by_a_call_at_the_place_that_holds_both() {
+    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
+    let (room_a, room_b) = (room(b"room a"), room(b"room b"));
+    let thread = a_thread(&mut vault, "test-platform", "chat-42", room_a);
+    let (own_turn, sibling_turn) = (a_turn(&mut vault, room_a), a_turn(&mut vault, room_b));
+    // Judged at the world that holds both rooms: the thread and the sibling's turn are each inside the call's place.
+    let refusal = refused(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &sibling_turn), home()), home()));
+    assert_eq!(refusal.word, pack_channels::words::NO_SUCH_TURN, "{refusal}");
+    assert!(vault.rows_of::<super::platform::Taken>(&super::platform::table_taken("test-platform")).is_empty(), "nothing reached the platform");
+    vault.reopen();
+    done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &own_turn), home()), home()), &verbs::SEND);
+    assert_eq!(vault.rows_of::<super::platform::Taken>(&super::platform::table_taken("test-platform")).len(), 1, "the thread's own turn left");
+    let places: Vec<Place> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_channels::kinds::TABLE_DELIVERY).map(|(_, row)| row.place).collect();
+    assert_eq!(places, vec![room_a], "the delivery row sits at the thread's own place, not at the call's");
+}

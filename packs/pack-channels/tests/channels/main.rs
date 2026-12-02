@@ -29,6 +29,11 @@ pub fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("channels.test"), &[b"home"]))
 }
 
+/// A room: one narrower place inside the world [`home`]. Two rooms are siblings under it.
+pub fn room(label: &[u8]) -> Place {
+    Place { relationship: core_pack_api::rows::scope::Axis::One(Id::of(Purpose::new("channels.test"), &[label])), ..home() }
+}
+
 pub fn elsewhere() -> Place {
     Place::whole_world(Id::of(Purpose::new("channels.test"), &[b"elsewhere"]))
 }

@@ -113,6 +113,12 @@ pub struct EncodeRequest {
     pub mark: Option<String>,
     /// For a reaction: true takes the mark back.
     pub take_back: bool,
+    /// The row the word was made from: the key of the turn's row. With [`Self::source_revision`] it is what a
+    /// platform pack binds its request outside to (`BoundEnvelope { row, revision, .. }` handed to `call_port`),
+    /// so that an erase or an edit of the turn between the call and the tick stops the request.
+    pub source: RowKey,
+    /// The version of that row as the act of the send read it.
+    pub source_revision: Id,
 }
 
 /// The answer of `encode`: what became of the word, as far as the platform pack knows when its entry ends.

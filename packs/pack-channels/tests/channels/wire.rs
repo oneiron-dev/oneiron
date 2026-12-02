@@ -13,7 +13,7 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::secret::{Destination, RequestClass, RequestShape};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
-use core_pack_api::{ActContext, Answer, BodyForm, Callers, CompiledBody, CoreCalls, Declaration, EffectDecl, FarAnswer, HookOutcome, HookPoint, LoginUse, OutcomeTold, OutsideOutcome, Pin, PortCall, PortDecl, PortOperation, Reach, RequestFrame, Undo, VerbDecl, Version};
+use core_pack_api::{ActContext, Answer, BodyForm, BoundEnvelope, Callers, CompiledBody, CoreCalls, Declaration, EffectDecl, FarAnswer, HookOutcome, HookPoint, LoginUse, OutcomeTold, OutsideOutcome, Pin, PortCall, PortDecl, PortOperation, Reach, RequestFrame, Undo, VerbDecl, Version};
 use pack_channels::forms::{DeliveryState, EncodeRequest, Encoded, LookedUp, LookupRequest, Sent, names as form};
 use pack_channels::port;
 use proofs_host::{Route, Service, decode, done, holds};
@@ -151,9 +151,14 @@ impl CompiledBody for WirePlatform {
         let body = format!("{{\"chat_id\":\"{}\",\"text\":\"{}\"}}", send.thread, send.text).into_bytes();
         // The login is never in this pack's hands: its account row for the identity that speaks holds the handle
         // of a kept login, the frame names it, and the broker places the value.
-        let login = view.get(&account_key(send.identity)).and_then(|row| row.read::<Account>()).map(|account| LoginUse { login: account.login, account: account.account, destination: Destination { host: HOST.into(), subdomains: false } });
+        let account = view.get(&account_key(send.identity)).and_then(|row| row.read::<Account>());
+        let login = account.as_ref().map(|account| LoginUse { login: account.login, account: account.account, destination: Destination { host: HOST.into(), subdomains: false } });
         let frame = RequestFrame { host: HOST.into(), method: "POST".into(), path: PATH.into(), query: Vec::new(), headers: vec![("content-type".to_string(), "application/json".to_string())], body, login, look_up: None };
-        core.call_port(&PortCall::new(WIRE, WIRE_SEND), &frame.encode(), None).journalled()?;
+        // The port's contract: the request outside is bound to the row the word was made from, at the version the
+        // send read. The Gate compares it again before the request leaves: a turn erased or edited between the
+        // call and the tick stops the request, and the erase takes what the intent kept of it.
+        let bound = BoundEnvelope { row: send.source.clone(), revision: send.source_revision, recipients: Vec::new(), account: account.map_or(send.identity, |account| account.account), attachments: Vec::new() };
+        core.call_port(&PortCall::new(WIRE, WIRE_SEND), &frame.encode(), Some(&bound)).journalled()?;
         let batch = Batch::new().put(Draft::of(RowKey::by_id(SENT, send.key), SENT, cx.place, &Kept::Leaving)).put(Draft::of(by_act(cx.act), SENT, cx.place, &send.key));
         answer(encoded(&Encoded::Leaving), batch)
     }
@@ -274,4 +279,29 @@ fn the_platforms_login_is_placed_by_the_broker_and_is_in_no_stored_row_and_in_no
     assert_eq!(vault.tables_holding(LOGIN), Vec::<String>::new(), "no row holds the login");
     let rows = deliveries(&mut vault);
     assert_eq!((rows.len(), rows[0].state, rows[0].service_id.as_deref()), (1, DeliveryState::Delivered, Some("4711")), "{rows:?}");
+}
+
+/// The lead's ruling 2 on the second reading (HIGH 3): a turn erased AFTER the call of the send and BEFORE the tick
+/// that would carry its request out stops the request. The platform pack bound its request outside to the turn's
+/// row at the version the send read (`EncodeRequest::source`, `source_revision`): nothing reaches the service,
+/// and no stored row holds the turn's words, the send's intent included.
+#[test]
+fn a_turn_erased_between_the_call_and_the_tick_stops_the_request_and_nothing_reaches_the_service() {
+    let service = a_service_that_takes_messages();
+    let mut vault = vault_reaching(&service);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, PACK.as_str(), "chat-42", home()));
+    let sent: Sent = decode(&done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home()), &verbs::SEND).0);
+    assert_eq!(sent.state, DeliveryState::Sending, "the request is journalled");
+    assert!(service.seen().is_empty(), "nothing leaves inside the call");
+    assert!(vault.tables_holding(WORDS.as_bytes()).iter().any(|table| table.starts_with("gate.")), "the journalled request holds the turn's words until it leaves");
+    vault.reopen();
+    // The erase is confirmed before any tick; the ticks that follow take it on and would carry the request out.
+    vault.erase_confirmed(&turn, home());
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    assert!(receipts.iter().any(|receipt| receipt.verb.as_str() == "memory.erase" && receipt.end == core_gate::types::ReceiptEnd::Applied), "the erase was applied: {refusals:?}");
+    assert!(receipts.iter().any(|receipt| receipt.verb == ENCODE && receipt.end == core_gate::types::ReceiptEnd::OutcomeRecorded && receipt.word.as_ref().is_some_and(|word| word.as_str() == "gate.envelope_changed")), "the Gate ended the send's intent: its envelope changed");
+    let seen = service.seen();
+    assert!(seen.is_empty(), "the request was bound to the turn: after the erase nothing reaches the service: {seen:?}");
+    assert_eq!(vault.tables_holding(WORDS.as_bytes()), Vec::<String>::new(), "no stored row holds the turn's words");
+    assert!(deliveries(&mut vault).is_empty(), "the delivery row went with its turn");
 }
