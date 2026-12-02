@@ -169,7 +169,8 @@ fn a_reader_who_may_not_read_an_outcomes_row_reads_no_judgment_of_it() {
 
 /// Sentence 5 (first half), by sources: a member AT HOME who holds `attribution.outcomes` (the Member preset) and may
 /// not read the task a judgment is written from (its entity is written from a row at another place) is shown nothing
-/// of that try by `outcomes`, `reliability` or the rank through `skills.rank`; the Owner, who reads the task, is.
+/// of that try by `outcomes` or `reliability`; the Owner, who reads the task, is. The rank clause is not proved here
+/// (the rank scores for its caller, and this member did no try): reported PART in NOTES.md.
 #[test]
 fn a_home_member_who_holds_the_read_and_may_not_read_the_task_is_shown_nothing_of_its_try() {
     let mut vault = super::skills::open_with_skills();
@@ -197,10 +198,6 @@ fn a_home_member_who_holds_the_read_and_may_not_read_the_task_is_shown_nothing_o
     assert!(seen.outcomes.is_empty() && !seen.more, "the member is shown no judgment of a task he may not read: {seen:?}");
     let estimate: ReliabilityAnswer = decoded(vault.call_as(&member.key, verbs::RELIABILITY, &ReliabilityAsked { executor, work_type: None }, home()), &verbs::RELIABILITY);
     assert_eq!(estimate.runs, 0, "the member's estimate of the doer counts nothing of it: {estimate:?}");
-    let unseen = super::skills::version(b"unseen");
-    let ranked: pack_outcome_attribution::forms::RankAnswer =
-        decoded(vault.call_as(&member.key, super::skills_fixture::FIND, &super::skills::request(&[used, unseen]), home()), &super::skills_fixture::FIND);
-    assert_eq!(ranked.scores[0].score, ranked.scores[1].score, "the rank moves nothing for the member: {ranked:?}");
 }
 
 /// Sentence 6 (first half) and the fourth of the four: an erase of a judged outcome, with this pack switched off,
