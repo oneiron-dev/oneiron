@@ -50,6 +50,9 @@ pub(crate) struct Asked {
 pub(crate) fn asked_for(view: &dyn View, heard: &HeardChanges) -> Result<(Vec<Asked>, u64), Refusal> {
     let (mut asked, mut no_live): (Vec<Asked>, u64) = (Vec::new(), 0);
     for change in heard.changes.iter().filter(|change| change.kind == others::EGRESS_HELP && matches!(change.how, HeardHow::Written | HeardHow::Changed)) {
+        // NAMES[egress-policy]: the row is read as the heard row the view gives, in the stored form its names
+        // publish. Its read verb `egress.help.read` is announced and not published: a Grant that asked for it would
+        // refuse the install. When it is published this read becomes that nested call. Today neither gives the row.
         let Some(help) = view.get(&change.key).and_then(|row| row.read_in_form::<HelpRow>().ok()) else { continue };
         let mut live = 0;
         for (key, row) in view.scan(&kinds::RELATION, &help.person.to_stored()) {
