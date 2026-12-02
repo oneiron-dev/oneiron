@@ -22,6 +22,9 @@ pub enum Encodes {
     Counting,
     /// The same count, declared as a send: a member's call of it is held for the Owner.
     Sending,
+    /// A send whose verb says its answer is NOT KEPT (a paid call whose words must not stay): held for the Owner
+    /// like every send; its answer is handed once to the act that waits on it.
+    SendingUnkept,
     /// A relay: reversible work that hands the text on to the platform of this name through the same port, and
     /// waits on that platform's entry when it is held.
     RelayingTo(&'static str),
@@ -56,6 +59,7 @@ pub fn filler(pack: &'static str, encodes: Encodes) -> (Declaration, Filler) {
         Encodes::Reading => VerbDecl::read(encode.clone(), port::FORM_ENCODE_REQUEST, port::FORM_ENCODED),
         Encodes::Counting => VerbDecl::write(encode.clone(), port::FORM_ENCODE_REQUEST, port::FORM_ENCODED, classes::REVERSIBLE_WORK, Undo::Unstated, &[effect.clone()]),
         Encodes::Sending => VerbDecl::write(encode.clone(), port::FORM_ENCODE_REQUEST, port::FORM_ENCODED, classes::OUTBOUND_SEND, Undo::OneWay, &[effect.clone()]),
+        Encodes::SendingUnkept => VerbDecl { answer_not_kept: true, ..VerbDecl::write(encode.clone(), port::FORM_ENCODE_REQUEST, port::FORM_ENCODED, classes::OUTBOUND_SEND, Undo::OneWay, &[effect.clone()]) },
         // An entry that calls the port again lists the operation, as every verb that calls one does.
         Encodes::RelayingTo(_) => VerbDecl::write(encode.clone(), port::FORM_ENCODE_REQUEST, port::FORM_ENCODED, classes::REVERSIBLE_WORK, Undo::Unstated, &[effect.clone()]).calling(port::PLATFORM, port::ENCODE),
     };
