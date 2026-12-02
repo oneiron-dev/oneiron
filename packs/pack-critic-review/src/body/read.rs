@@ -1,12 +1,12 @@
 //! `critic.get` and `critic.list` (REWRITE of the old `critic/review/doors.rs`): the view the Gate
 //! narrowed gives only rows the reader may read; a review out of the call's place answers as none.
 
-use super::{CriticBody, output, parts_of, review_at, row_in_form};
+use super::{CriticBody, output, parts_of, review_at, review_key, review_prefix, reviews_of, row_in_form};
 use crate::forms::{FindingBody, FindingSeen, GetArgs, ListArgs, OutcomeBody, ReviewBody, ReviewListed, ReviewSeen, ReviewsSeen, TriageBody};
 use crate::{kinds, verbs};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::store::{Batch, View};
+use core_pack_api::rows::store::{Batch, Row, View};
 use core_pack_api::{ActContext, Answer};
 
 impl CriticBody {
@@ -27,20 +27,21 @@ impl CriticBody {
     pub(super) fn list(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let (_, args): (_, ListArgs) = self.input(&verbs::LIST, cx, input)?;
         let mut seen = ReviewsSeen::default();
-        for (key, row) in view.scan(&kinds::REVIEW, &[]) {
-            let Some(review) = Id::from_stored(&key) else { continue };
+        // The reviews of one row are read by that row's prefix; with no row named, every review at the place.
+        let rows: Vec<(Id, Row)> = match &args.subject {
+            Some(subject) => reviews_of(view, subject).into_iter().filter_map(|review| Some((review, view.get(&review_key(&review))?))).collect(),
+            None => view.scan(&kinds::REVIEW, &[]).into_iter().filter_map(|(key, row)| Some((Id::from_stored(&key)?, row))).collect(),
+        };
+        for (review, row) in rows {
             if !row.place.is_inside(&cx.place) {
                 continue;
             }
             let body: ReviewBody = row_in_form(&row)?;
-            if args.subject.as_ref().is_some_and(|subject| subject != &body.subject) {
-                continue;
-            }
             if args.count != 0 && seen.reviews.len() == args.count as usize {
                 seen.more = true;
                 break;
             }
-            let prefix = [review.to_stored().as_slice(), b"/"].concat();
+            let prefix = review_prefix(&review);
             seen.reviews.push(ReviewListed {
                 review,
                 subject: body.subject,

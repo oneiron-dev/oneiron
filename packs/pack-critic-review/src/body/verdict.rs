@@ -4,11 +4,11 @@
 
 use super::{
     CriticBody, OUTCOME_PURPOSE, TRIAGE_PURPOSE, bounds, draft, made_by_act, needs_anchor, output, part_key, parts_of, review_at,
-    row_in_form, setting_int, writer,
+    reviews_of, setting_int, writer,
 };
 use crate::declaration::EXPLORE_PER_MILLE;
 use crate::forms::{
-    Anchor, FindingBody, Heard, OutcomeArgs, OutcomeBody, OutcomeRecorded, OwnerVerdictArgs, PlacedRef, ReliabilityAnswer, ReliabilityAsked, ReviewBody,
+    Anchor, FindingBody, Heard, OutcomeArgs, OutcomeBody, OutcomeRecorded, OwnerVerdictArgs, PlacedRef, ReliabilityAnswer, ReliabilityAsked,
     TaskOutcome, TaskResultRow, TriageArgs, TriageBody, Triaged, TypeOf,
 };
 use crate::rules::{Read, Reliability, check_anchor, triage, weights};
@@ -129,7 +129,8 @@ impl CriticBody {
 
     /// The entry that hears `tasks.result` (old `team_outcome.rs`): a task that reads as done (or failed) is an
     /// anchored outcome of every triage of every review of that task. The reviews come from this pack's rows,
-    /// never from the settler; a review that does not read is passed by, and the settlement never fails on it.
+    /// never from the settler; a row that does not read or an outcome that is refused is passed by and counted,
+    /// and the settlement never fails on it.
     pub(super) fn outcome_heard(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
         let mut batch = Batch::new();
@@ -137,17 +138,13 @@ impl CriticBody {
         let mut skipped = 0u32;
         // The same settlement heard twice in one stretch (written, then changed) is written once.
         let mut written = std::collections::BTreeSet::new();
-        let reviews: Vec<(Id, ReviewBody)> = view
-            .scan(&kinds::REVIEW, &[])
-            .into_iter()
-            .filter_map(|(key, row)| Some((Id::from_stored(&key)?, row_in_form::<ReviewBody>(&row).ok()?)))
-            .collect();
         for change in heard.changes.iter().filter(|change| change.kind == others::TASKS_RESULT && matches!(change.how, HeardHow::Written | HeardHow::Changed)) {
             let Some(result) = view.get(&change.key).and_then(|row| row.read_in_form::<TaskResultRow>().ok()) else { continue };
             let Some(result_id) = change.key.key.get(34..).and_then(Id::from_stored) else { continue };
             let subject = RowKey::by_id(TABLE_ENTITY, result.task);
             let anchor = Anchor::TaskResult { task: result.task, result: result_id };
-            for (review, _) in reviews.iter().filter(|(_, body)| body.subject == subject) {
+            // Only the reviews of the task that settled are read (old `team_outcome.rs`), by that task's prefix.
+            for review in &reviews_of(view, &subject) {
                 let Ok(triages) = parts_of::<TriageBody>(view, &kinds::TRIAGE, review) else { continue };
                 for (triage, _) in triages {
                     let Some(place) = view.get(&part_key(kinds::TRIAGE, review, &triage)).map(|row| row.place) else { continue };

@@ -27,6 +27,7 @@ const REVIEW_PURPOSE: Purpose = Purpose::new("critic.review.id");
 const FINDING_PURPOSE: Purpose = Purpose::new("critic.finding.id");
 const TRIAGE_PURPOSE: Purpose = Purpose::new("critic.triage.id");
 const OUTCOME_PURPOSE: Purpose = Purpose::new("critic.outcome.id");
+const SUBJECT_PURPOSE: Purpose = Purpose::new("critic.subject.id");
 
 /// The compiled body. It holds its own declaration and pin.
 #[derive(Clone, Debug)]
@@ -143,6 +144,20 @@ pub fn part_key(table: Name, review: &Id, own: &Id) -> RowKey {
 
 fn review_prefix(review: &Id) -> Vec<u8> {
     [review.to_stored().as_slice(), b"/"].concat()
+}
+
+/// The key of one review under its reviewed row in `critic.review_of`: the row's fingerprint, `/`, the review's id.
+fn review_of_key(subject: &RowKey, review: &Id) -> RowKey {
+    RowKey::new(crate::kinds::REVIEW_OF, [subject_prefix(subject).as_slice(), review.to_stored().as_slice()].concat())
+}
+
+fn subject_prefix(subject: &RowKey) -> Vec<u8> {
+    review_prefix(&Id::of(SUBJECT_PURPOSE, &[&output(subject)]))
+}
+
+/// The reviews of one reviewed row, read by that row's prefix: no review of another row is read.
+fn reviews_of(view: &dyn View, subject: &RowKey) -> Vec<Id> {
+    view.scan(&crate::kinds::REVIEW_OF, &subject_prefix(subject)).into_iter().filter_map(|(key, _)| own_id(&key)).collect()
 }
 
 /// The own id of a part's key (after the review's id and `/`).

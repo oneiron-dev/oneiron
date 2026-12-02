@@ -2,13 +2,13 @@
 //! `critic/review/submit.rs`): each critic is a child run started through `dispatch.spawn` under
 //! "propose only", with an id made from the review and the critic; a finding is the critic's own act.
 
-use super::{CriticBody, FINDING_PURPOSE, REVIEW_PURPOSE, bounds, draft, made_by_act, output, part_key, review_at, review_key, writer};
+use super::{CriticBody, FINDING_PURPOSE, REVIEW_PURPOSE, bounds, draft, made_by_act, output, part_key, review_at, review_key, review_of_key, writer};
 use crate::forms::{FindingAdded, FindingArgs, FindingBody, FlawPlace, Narrowing, ReviewArgs, ReviewBody, ReviewStarted, SpawnArgs};
 use crate::rules::{check_finding, check_review, flaw_fits, run_id};
 use crate::{kinds, others, verbs, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{RecordBody, TABLE_RECORD};
-use core_pack_api::rows::store::View;
+use core_pack_api::rows::store::{Batch, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 
 /// The most served rows one finding names: a ceiling in code that keeps the loop over a caller's list short; no policy.
@@ -29,9 +29,13 @@ impl CriticBody {
         let review = made_by_act(REVIEW_PURPOSE, cx);
         let runs = args.critics.iter().map(|critic| run_id(&review, critic)).collect();
         let mut body = ReviewBody { subject: args.subject, critics: args.critics, prompt: args.prompt, runs, not_started: Vec::new() };
-        let row_of = |body: &ReviewBody| {
+        let row_of = |body: &ReviewBody| -> Result<Batch, Refusal> {
+            let sources = std::slice::from_ref(&body.subject);
             let row = draft(review_key(&review), kinds::REVIEW, cx.place, body)?;
-            core.memory().put_table_row(view, self.kind(&kinds::REVIEW), &writer(cx), row, std::slice::from_ref(&body.subject))
+            let batch = core.memory().put_table_row(view, self.kind(&kinds::REVIEW), &writer(cx), row, sources)?;
+            // The review under its reviewed row (ids only): what the entry that hears and `critic.list` read.
+            let under = draft(review_of_key(&body.subject, &review), kinds::REVIEW_OF, cx.place, &review)?;
+            Ok(batch.and(core.memory().put_table_row(view, self.kind(&kinds::REVIEW_OF), &writer(cx), under, sources)?))
         };
         // Whatever refuses the review's row refuses here, BEFORE the first critic starts: an inner act commits by
         // itself, so from the first child on this act ends in a review that names every critic, never in an error

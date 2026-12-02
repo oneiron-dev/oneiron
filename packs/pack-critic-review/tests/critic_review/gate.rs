@@ -36,7 +36,7 @@ fn installed_and_used_with_no_step_by_hand_a_review_starts_one_child_for_each_cr
 }
 
 #[test]
-fn close_reopen_and_tick_give_the_same_review_once_and_no_child_starts_again() {
+fn after_a_close_a_reopen_and_two_ticks_the_review_reads_the_same_and_no_child_starts_again() {
     let mut vault = open();
     let work = put_work(&mut vault, "work read again after a reopen");
     let started = review(&mut vault, &work);
@@ -162,16 +162,27 @@ fn a_second_reader_with_no_grant_at_the_place_of_the_reviewed_row_gets_no_findin
     assert_eq!(refused(answer).word, words::NO_SUCH_REVIEW);
     let listed: ReviewsSeen = decode(&done(vault.call_as(&outsider.key, verbs::LIST, &ListArgs::default(), elsewhere), &verbs::LIST).0);
     assert!(listed.reviews.is_empty());
+    let of_the_work = ListArgs { subject: Some(work.clone()), count: 0 };
+    let listed: ReviewsSeen = decode(&done(vault.call_as(&outsider.key, verbs::LIST, &of_the_work, elsewhere), &verbs::LIST).0);
+    assert!(listed.reviews.is_empty(), "asked by the reviewed row, still nothing");
+    // The Owner, at the row's place, lists the one review of that row and none of another row.
+    let listed: ReviewsSeen = vault.owner(verbs::LIST, &of_the_work, home());
+    assert_eq!(listed.reviews.iter().map(|listed| listed.review).collect::<Vec<_>>(), vec![started.review]);
+    let other = put_work(&mut vault, "work nobody reviewed");
+    let listed: ReviewsSeen = vault.owner(verbs::LIST, &ListArgs { subject: Some(other), count: 0 }, home());
+    assert!(listed.reviews.is_empty());
 }
 
 #[test]
-fn erasing_the_reviewed_row_erases_its_findings_the_triage_made_from_them_and_the_outcome_of_that_triage() {
+fn erasing_the_reviewed_row_erases_the_review_the_triage_made_in_it_and_the_outcome_of_that_triage() {
+    // The first clause of the sentence ("erases its findings") is NOT proved here: no finding can exist in a test
+    // until a critic's run is an actor (the pack agent-dispatch). A scan of rows that never held one proves nothing.
     let mut vault = open();
     let work = put_work(&mut vault, "work that will be erased");
     let started = review(&mut vault, &work);
     let triaged = triage(&mut vault, started.review);
     let _: OutcomeRecorded = vault.owner(verbs::OUTCOME_RECORD, &OutcomeArgs { review: started.review, triage: triaged.triage, held: false, anchor: Some(Anchor::World { reference: "world-reference-0001".into() }) }, home());
-    let ours = [kinds::REVIEW, kinds::TRIAGE, kinds::OUTCOME];
+    let ours = [kinds::REVIEW, kinds::REVIEW_OF, kinds::TRIAGE, kinds::OUTCOME];
     for table in &ours {
         assert_eq!(rows_in(&mut vault, table), 1, "{table} is there before the erase");
     }
@@ -181,7 +192,7 @@ fn erasing_the_reviewed_row_erases_its_findings_the_triage_made_from_them_and_th
     // With the pack switched off: the erase is the core's and needs no body of ours.
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, vault_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&work, home());
-    for table in ours.iter().chain([&kinds::FINDING]) {
+    for table in &ours {
         assert_eq!(rows_in(&mut vault, table), 0, "{table} is gone with the reviewed row");
     }
     for words in [&b"world-reference-0001"[..], b"prompt-artifact-0001"] {

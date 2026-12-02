@@ -36,7 +36,7 @@ pub const FINDING_TEXT: &[u8] = include_bytes!("../FINDING.md");
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    d.kinds = [kinds::REVIEW, kinds::FINDING, kinds::TRIAGE, kinds::OUTCOME].into_iter().map(derived_kind).collect();
+    d.kinds = [kinds::REVIEW, kinds::FINDING, kinds::TRIAGE, kinds::OUTCOME, kinds::REVIEW_OF].into_iter().map(derived_kind).collect();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();

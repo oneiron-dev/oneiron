@@ -36,6 +36,8 @@ pub mod kinds {
     pub const TRIAGE: Name = Name::new("critic.triage");
     /// What became of the reviewed work, with its anchor.
     pub const OUTCOME: Name = Name::new("critic.outcome");
+    /// The reviews of one reviewed row: that row's fingerprint, `/`, the review's id. Ids only.
+    pub const REVIEW_OF: Name = Name::new("critic.review_of");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name (a power is a verb's name).
@@ -81,8 +83,7 @@ pub mod others {
     use core_pack_api::base::register::Name;
     // NAMES[agent-dispatch]: no names page yet; built against briefs/agent-dispatch.md section 2.
     pub const DISPATCH_SPAWN: Name = Name::new("dispatch.spawn");
-    /// Published by `tasks` (shared/names/tasks.md, sections 2 and 4).
-    pub const TASKS_GET: Name = Name::new("tasks.get");
+    /// Published by `tasks` (shared/names/tasks.md, section 4): the plain table this pack hears.
     pub const TASKS_RESULT: Name = Name::new("tasks.result");
     /// Read when `outcome-attribution` is installed; "no such verb" reads as equal weights.
     // NAMES[outcome-attribution]: built against its brief; read when installed, not waited for.
@@ -134,7 +135,9 @@ pub mod purposes {
     pub const FINDING: Name = Name::new("critic.finding.id");
     pub const TRIAGE: Name = Name::new("critic.triage.id");
     pub const OUTCOME: Name = Name::new("critic.outcome.id");
-    pub const ALL: &[Name] = &[CRITIC_RUN, FLAW, REVIEW, FINDING, TRIAGE, OUTCOME];
+    /// A reviewed row's fingerprint: the first part of a key of `critic.review_of`.
+    pub const SUBJECT: Name = Name::new("critic.subject.id");
+    pub const ALL: &[Name] = &[CRITIC_RUN, FLAW, REVIEW, FINDING, TRIAGE, OUTCOME, SUBJECT];
 }
 
 /// The compiled body a host adds beside [`declaration`].
