@@ -93,6 +93,11 @@ Rules of the old files that this build does NOT keep, each with its reason (the 
   operation that tells it. So `plan_update` is called with "needs more" for every update: each is proposed, none
   is taken by the job, and `take_updates` of a ref's row is kept and read by nothing yet (line L2 for the lead).
 - A take of a pack through the catalogue's install (G70), and a take of a skill (waits for `skills`).
+- The scan before a take (`hubs.scan.on_take`) is the static pass alone. The advisory lookup is `hubs.scan`'s: it
+  is a guarded effect, and the brief gives `hubs.take` no loss of its own. A take hands on the advisories that
+  stand for the hash from an earlier `hubs.scan`.
+- A lock file of a package that does not read refuses `hubs.scan` whole (`hubs.package_invalid`), as the old
+  inventory refused the install; the take's own static pass still runs.
 - A mirror of the hub (`MirrorOfHub`): the old rule gives it no ref row; `hubs.fetch` reads a ref's row.
 - A hub's row is not changed in place: `hubs.put` makes a new hub; change is `hubs.remove` and `hubs.put`.
 - The maker of a package ("published by this maker") is in no origin row: no transport tells it yet.
