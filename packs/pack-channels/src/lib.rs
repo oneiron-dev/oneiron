@@ -82,6 +82,17 @@ pub mod verbs {
     pub const READ: Name = Name::new("channels.read");
 }
 
+/// The names of the pack `identity` (the crate `pack-channel-identity`) that this pack calls: who speaks in a thread
+/// is that pack's answer, never data a binder wrote.
+// NAMES[channel-identity]: built against section 2 of its brief; its names file is not published yet. The real
+// selector (the thread's passport first, then the rule rows) is not built; the tests answer with a stand-in.
+pub mod identity {
+    use core_pack_api::base::register::Name;
+    /// Which address speaks here: input [`crate::forms::SelectArgs`], answer [`crate::forms::Selected`]. A read;
+    /// its place is the frame's (the thread's own place).
+    pub const SELECT: Name = Name::new("identity.select");
+}
+
 /// The job that asks every platform that does not push for what is new. It is also a verb of this name.
 pub const JOB_PULL: Name = Name::new("channels.pull");
 
@@ -139,10 +150,12 @@ pub mod keys {
 /// The words its refusals end in.
 pub mod words {
     use core_pack_api::base::register::Name;
-    /// The thread's platform is not installed, or no identity speaks on it here.
+    /// The thread's platform is not installed or is switched off.
     pub const NO_PLATFORM: Name = Name::new("channels.no_platform");
     /// The platform does not carry the word; the refusal lists the words it carries.
     pub const WORD_NOT_CARRIED: Name = Name::new("channels.word_not_carried");
+    /// No identity speaks in the thread: `identity.select` answered none, or its pack is not installed.
+    pub const NO_IDENTITY: Name = Name::new("channels.no_identity");
     /// The thread named is bound to no outside conversation the caller is shown.
     pub const NOT_BOUND: Name = Name::new("channels.not_bound");
     /// The turn named is not there, or the caller is not shown it.
@@ -158,7 +171,7 @@ pub mod words {
     /// The pack has no verb of that name.
     pub const NO_SUCH_ENTRY: Name = Name::new("channels.no_such_entry");
     /// The words the declaration names: every one is a word some code of the body ends in.
-    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NO_SUCH_DELIVERY, RECIPIENTS_DIFFER, UNREADABLE, NO_SUCH_ENTRY];
+    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, NO_IDENTITY, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NO_SUCH_DELIVERY, RECIPIENTS_DIFFER, UNREADABLE, NO_SUCH_ENTRY];
 
 }
 

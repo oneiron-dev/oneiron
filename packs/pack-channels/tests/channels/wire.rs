@@ -182,9 +182,10 @@ mod erased {
 
 /// A rooted vault with the channels pack, the notes pack and the platform that owns a wire to `service`.
 fn vault_reaching(service: &Service) -> Vault {
-    let build = Build::default().with_pack(pack_channels::declaration(), pack_channels::body()).with_pack(pack_notes::declaration(), pack_notes::body()).with_pack(declaration(), WirePlatform(declaration())).reaching(HOST, service);
+    let (selector, selecting) = super::identity::selector(&[PACK.as_str()], identity());
+    let build = Build::default().with_pack(pack_channels::declaration(), pack_channels::body()).with_pack(pack_notes::declaration(), pack_notes::body()).with_pack(selector.clone(), selecting).with_pack(declaration(), WirePlatform(declaration())).reaching(HOST, service);
     let mut vault = Vault::open(build);
-    for declaration in [pack_channels::declaration(), pack_notes::declaration(), declaration()] {
+    for declaration in [selector, pack_channels::declaration(), pack_notes::declaration(), declaration()] {
         vault.install(&declaration);
     }
     vault

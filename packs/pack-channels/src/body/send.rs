@@ -7,9 +7,9 @@
 //! commit of this act. The platform pack's entry is the send at the platform: the Gate runs it once for this
 //! act, however often this body runs.
 
-use super::{ChannelsBody, decode, delivery_at, describe, done, encode, no_platform, platform_call, send_key, thread_at, unreadable, writer};
+use super::{ChannelsBody, decode, delivery_at, describe, done, encode, no_platform, platform_call, send_key, speaker, thread_at, unreadable, writer};
 use crate::event_check::MAX_OUTSIDE_ID_BYTES;
-use crate::forms::{Delivery, DeliveryState, EncodeRequest, Encoded, LookedUp, LookupRequest, SendArgs, Sent, Thread};
+use crate::forms::{Delivery, DeliveryState, EncodeRequest, Encoded, LookedUp, LookupRequest, Selected, SendArgs, Sent, Thread};
 use crate::{keys, kinds, port, verbs, vocabulary, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{RecordBody, TABLE_RECORD};
@@ -143,7 +143,7 @@ fn carried(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn Cor
 
 /// The request of the word for the platform, from the delivery and what this act's view gives inside `place`,
 /// the thread's own. It names the turn's row and the version read here: what the word was made from.
-fn request_of(place: &Place, view: &dyn View, key: &RowKey, thread: &Thread, delivery: &Delivery, mark: Option<String>, take_back: bool) -> Result<EncodeRequest, Refusal> {
+fn request_of(place: &Place, view: &dyn View, key: &RowKey, thread: &Thread, speaks: Selected, delivery: &Delivery, mark: Option<String>, take_back: bool) -> Result<EncodeRequest, Refusal> {
     let (words, source_revision) = turn_at(place, view, &delivery.turn)?;
     let text = if vocabulary::carries_text(&delivery.word) { words } else { String::new() };
     // A word about a message names the service's id of that message in this thread. A message the platform was
@@ -155,8 +155,8 @@ fn request_of(place: &Place, view: &dyn View, key: &RowKey, thread: &Thread, del
     Ok(EncodeRequest {
         word: delivery.word.clone(),
         key: send_key(key)?,
-        identity: thread.identity,
-        from: thread.from.clone(),
+        identity: speaks.identity,
+        from: speaks.address,
         thread: thread.outside.clone(),
         text,
         about,
@@ -182,12 +182,14 @@ pub(super) fn send(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: 
     if let Err(offered) = vocabulary::carried(&described, &args.word) {
         return Err(Refusal::new(words::WORD_NOT_CARRIED, format!("the platform {} does not carry the word {:?}; it carries: {}", thread.platform, args.word, offered.join(", "))));
     }
+    // Who speaks: asked of `identity.select` at the thread's own place, at every send.
+    let speaks = speaker(core, place, &args.thread, &thread)?;
     // One delivery for each send: its key is the act's id, which is also the key the platform sends under.
     let key = RowKey::by_id(kinds::TABLE_DELIVERY, cx.act);
     // A reply, an edit and a retraction name the turn they are about; a reaction is about its own turn.
     let about = if args.word == vocabulary::REACT { Some(args.turn.clone()) } else { args.about };
-    let delivery = Delivery { turn: args.turn, thread: args.thread, identity: thread.identity, platform: thread.platform.clone(), word: args.word, state: DeliveryState::Sending, service_id: None, reason: None, sender: cx.actor.id, made_at: cx.at, changed_at: cx.at, about };
-    let request = request_of(&place, view, &key, &thread, &delivery, args.mark, args.take_back)?;
+    let delivery = Delivery { turn: args.turn, thread: args.thread, identity: speaks.identity, platform: thread.platform.clone(), word: args.word, state: DeliveryState::Sending, service_id: None, reason: None, sender: cx.actor.id, made_at: cx.at, changed_at: cx.at, about };
+    let request = request_of(&place, view, &key, &thread, speaks, &delivery, args.mark, args.take_back)?;
     let outcome = carry(cx, core, &thread, &request)?;
     carried(body, cx, view, core, place, key, delivery, Expected::Absent, outcome)
 }

@@ -9,15 +9,15 @@ pub(crate) mod read;
 mod send;
 
 use crate::declaration::declaration;
-use crate::forms::{Delivery, Described, Thread};
-use crate::{PACK, kinds, port, verbs, words};
+use crate::forms::{Delivery, Described, SelectArgs, Selected, Thread};
+use crate::{PACK, identity, kinds, port, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{RecordBody, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, KindDecl, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, Recipient, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, PortAnswer, PortCall, Recipient, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -91,8 +91,25 @@ fn writer(cx: &ActContext) -> WriteContext {
     WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
 }
 
-// NAMES[channel-identity]: which identity speaks in a thread, and its address, is `identity.select`'s answer once
-// that pack's names are published; until then the thread's own row holds both, as its binder gave them.
+/// Who speaks in the thread at `key`: the answer of `identity.select`, asked at the thread's own place. Never data
+/// a binder wrote: an admitted binding does not prove that an account may speak in a conversation. No answer (none
+/// fits, the pack is not installed, the caller may not ask) is no identity: nothing is sent.
+// NAMES[channel-identity]: the verb and its forms as its brief's section 2 describes them.
+fn speaker(core: &dyn CoreCalls, place: Place, key: &RowKey, thread: &Thread) -> Result<Selected, Refusal> {
+    let none = |why: &str| Refusal::new(words::NO_IDENTITY, format!("no identity speaks in this thread: {} answered {why}", identity::SELECT));
+    let args = encode(&SelectArgs { thread: key.clone(), platform: thread.platform.clone() });
+    let selected: Selected = match core.call_verb(&identity::SELECT, &ActInput { place: Some(place), args, ..ActInput::default() }.encode()) {
+        InnerCall::Done(bytes) => decode(&bytes, "the answer of identity.select")?,
+        InnerCall::Refused(refusal) => return Err(none(refusal.word.as_str())),
+        InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => return Err(none("nothing at hand")),
+    };
+    // What another pack answers is data: an address reads as one, within the ceiling of an outside id.
+    if selected.address.trim().is_empty() || selected.address.len() > crate::event_check::MAX_OUTSIDE_ID_BYTES || selected.address.chars().any(char::is_control) {
+        return Err(unreadable("the address identity.select answered"));
+    }
+    Ok(selected)
+}
+
 /// The thread at `key`, as this act's view gives it, with THE THREAD'S OWN PLACE: the place its row sits at. A
 /// row that is not a thread, is not shown or sits outside the call's place answers as a thread that is not bound.
 /// Everything a send reads and writes is cut to the thread's own place, not to the call's: a call judged at a

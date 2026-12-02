@@ -143,7 +143,7 @@ fn a_members_send_is_held_for_the_owner_and_leaves_once_after_his_yes() {
     let put: pack_notes::forms::PutOutput = vault.done_by(Some(bea.key), pack_notes::verbs::PUT, &pack_notes::forms::PutArgs { text: WORDS.to_string() }, home());
     let turn = record_key(RecordId(put.note));
     // A member's binding names no undo, so it is asked too: the Owner says yes, and the thread stands.
-    let bind = vault.call_as(&bea.key, verbs::THREAD_BIND, &BindArgs { platform: name("test-platform"), outside: "chat-42".to_string(), identity: identity(), from: "agent@platform.example".to_string(), contacts: vec![CONTACT.to_string()] }, home());
+    let bind = vault.call_as(&bea.key, verbs::THREAD_BIND, &BindArgs { platform: name("test-platform"), outside: "chat-42".to_string(), contacts: vec![CONTACT.to_string()] }, home());
     vault.done_or_confirmed(bind, &verbs::THREAD_BIND);
     let pack_channels::forms::ReadAnswer::Threads(threads) = vault.done_by(Some(bea.key), verbs::READ, &pack_channels::forms::ReadArgs::Threads, home()) else { panic!("threads") };
     let bound = Bound { thread: threads[0].0.clone() };
@@ -238,4 +238,27 @@ fn a_send_whose_frame_names_other_recipients_than_the_threads_contacts_is_refuse
     vault.reopen();
     assert_eq!(send_under(&mut vault, "one send", &args).state, DeliveryState::Delivered, "the frame that names the thread's contacts leaves");
     assert_eq!(taken(&mut vault, "test-platform").len(), 1);
+}
+
+/// HIGH 6 of the second reading, and sentence 4's "the identity's row picks": who speaks in a thread is the answer
+/// of `identity.select`, asked at every send, and no data of the binding (a thread's row has no field for it).
+/// Where the selector answers that none fits, the send is refused with `channels.no_identity` and the platform the
+/// thread names is not called; where it answers, the platform is handed the selector's identity and address.
+/// (The selector is the tests' stand-in: the real one is the pack `channel-identity`, which is not built.)
+#[test]
+fn who_speaks_in_a_thread_is_the_answer_of_identity_select_and_where_none_fits_nothing_is_sent() {
+    let mut vault = vault_with_speakers(&[("platform-a", Service::Answers), ("platform-b", Service::Answers)], &["platform-a"]);
+    let turn = a_turn(&mut vault, home());
+    let (spoken, silent) = (a_thread(&mut vault, "platform-a", "chat-42", home()), a_thread(&mut vault, "platform-b", "chat-43", home()));
+    let refusal = refused(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &silent, &turn), home()), home()));
+    assert_eq!(refusal.word, words::NO_IDENTITY, "{refusal}");
+    assert!(refusal.why.contains("identity.none_fits"), "the refusal says what the selector answered: {refusal}");
+    assert!(taken(&mut vault, "platform-b").is_empty(), "the platform of a thread nobody speaks in was not called");
+    vault.reopen();
+    let sent = send_under(&mut vault, "one send", &send_args("send", &spoken, &turn));
+    assert_eq!(sent.state, DeliveryState::Delivered);
+    let at_the_service = taken(&mut vault, "platform-a");
+    assert_eq!((at_the_service.len(), at_the_service[0].from.as_str()), (1, super::identity::ADDRESS), "the platform was handed the address the selector answered");
+    let rows = deliveries(&mut vault);
+    assert_eq!((rows.len(), rows[0].identity), (1, identity()), "the delivery names the identity the selector answered");
 }

@@ -5,6 +5,7 @@
 //! Memory's with words, written through that pack's own verb (the pack that owns turns of talk is not built).
 
 mod gate;
+mod identity;
 mod owed;
 mod platform;
 mod wire;
@@ -45,8 +46,15 @@ pub fn name(text: &str) -> Name {
 /// A rooted vault with the channels pack, the notes pack and these platforms, each installed with the core's verb
 /// and one tick.
 pub fn vault_with(platforms: &[(&'static str, Service)]) -> Vault {
-    let mut build = Build::default().with_pack(pack_channels::declaration(), pack_channels::body()).with_pack(pack_notes::declaration(), pack_notes::body());
-    let mut declarations = vec![pack_channels::declaration(), pack_notes::declaration()];
+    let speaks: Vec<&str> = platforms.iter().map(|(pack, _)| *pack).chain(["platform-gone"]).collect();
+    vault_with_speakers(platforms, &speaks)
+}
+
+/// The same, with the stand-in of `identity.select` speaking on `speaks` and on no other platform.
+pub fn vault_with_speakers(platforms: &[(&'static str, Service)], speaks: &[&str]) -> Vault {
+    let (selector, selecting) = identity::selector(speaks, identity());
+    let mut build = Build::default().with_pack(pack_channels::declaration(), pack_channels::body()).with_pack(pack_notes::declaration(), pack_notes::body()).with_pack(selector.clone(), selecting);
+    let mut declarations = vec![selector, pack_channels::declaration(), pack_notes::declaration()];
     for (pack, service) in platforms {
         let (declaration, body) = platform(pack, *service);
         build = build.with_pack(declaration.clone(), body);
@@ -65,14 +73,14 @@ pub fn a_turn(vault: &mut Vault, place: Place) -> RowKey {
     record_key(RecordId(put.note))
 }
 
-/// The identity every test thread speaks as.
+/// The identity the stand-in of `identity.select` answers: who speaks in every test thread it speaks on.
 pub fn identity() -> Id {
     Id::of(Purpose::new("channels.test"), &[b"identity"])
 }
 
 /// A thread bound by the Owner at `place` to the conversation `outside` of `pack`.
 pub fn a_thread(vault: &mut Vault, pack: &str, outside: &str, place: Place) -> RowKey {
-    let bound: Bound = vault.owner(verbs::THREAD_BIND, &BindArgs { platform: name(pack), outside: outside.to_string(), identity: identity(), from: "agent@platform.example".to_string(), contacts: vec![CONTACT.to_string()] }, place);
+    let bound: Bound = vault.owner(verbs::THREAD_BIND, &BindArgs { platform: name(pack), outside: outside.to_string(), contacts: vec![CONTACT.to_string()] }, place);
     bound.thread
 }
 

@@ -393,12 +393,25 @@ pub struct BindArgs {
     pub platform: Name,
     /// The platform's own id of the conversation.
     pub outside: String,
-    /// The channel identity that speaks in it.
-    pub identity: Id,
-    /// That identity's own address at the platform.
-    pub from: String,
     /// The addresses at the platform of the people in the conversation: who a send into this thread reaches.
     pub contacts: Vec<String>,
+}
+
+/// The input of `identity.select` as this pack calls it, at the thread's own place: who speaks in this thread.
+// NAMES[channel-identity]: the form its brief's section 2 describes; spelt here until its names are published.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectArgs {
+    /// The key of the `channels.thread` row.
+    pub thread: RowKey,
+    /// The platform pack the thread is bound to.
+    pub platform: Name,
+}
+
+/// The answer of `identity.select`: the channel identity that speaks and its own address at the platform.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Selected {
+    pub identity: Id,
+    pub address: String,
 }
 
 /// The body of a `channels.thread` record, and the output of `channels.thread.bind` beside its key.
@@ -406,8 +419,6 @@ pub struct BindArgs {
 pub struct Thread {
     pub platform: Name,
     pub outside: String,
-    pub identity: Id,
-    pub from: String,
     /// The addresses at the platform of the people in the conversation, sorted, each once. A send into the thread
     /// names exactly these in its frame (`ActInput::recipients`, role `To`): the true audience, as this row holds
     /// it, is what the Gate judges the send for.

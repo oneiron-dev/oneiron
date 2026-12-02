@@ -39,8 +39,9 @@ pub fn declaration() -> Declaration {
         error_words: words::ERROR_WORDS.to_vec(),
         role_presets: role_presets(),
     };
-    // The work no person starts: the look-up of one send, which reads the delivery through Memory.
-    d.grant_asked = GrantAsked { powers: [verbs::SETTLE, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    // The work no person starts: the look-up of one send, which reads the delivery through Memory. And the one verb
+    // of another pack a send calls: who speaks in a thread is `identity.select`'s answer.
+    d.grant_asked = GrantAsked { powers: [verbs::SETTLE, core_pack_api::decls::grant::powers::READ, crate::identity::SELECT].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

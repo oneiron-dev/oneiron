@@ -13,7 +13,8 @@ impl NameTables for TheCore {
     fn holds(&self, table: NameTable, name: &Name) -> bool {
         match table {
             NameTable::CheckinClass => classes::ALL.contains(name),
-            NameTable::Power => name == &core_pack_api::decls::grant::powers::READ,
+            // `identity.select` is the power of the one verb of another pack a send calls (NAMES[channel-identity]).
+            NameTable::Power => name == &core_pack_api::decls::grant::powers::READ || name == &identity::SELECT,
             _ => false,
         }
     }
@@ -63,7 +64,6 @@ mod properties {
     use crate::body::read::{fields_of, thread_of};
     use crate::forms::{AfterSend, Described, Repeat, Thread, WordCarried};
     use crate::vocabulary;
-    use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::base::register::Name;
     use proptest::prelude::*;
 
@@ -89,12 +89,12 @@ mod properties {
         /// A thread reads back from its record's fields as it was bound, whatever its conversation's id and its
         /// address hold; a record with a field missing is no thread.
         #[test]
-        fn a_thread_reads_back_from_its_records_fields_as_it_was_bound(outside in "\\PC{1,40}", from in "\\PC{1,40}", contacts in proptest::collection::vec("[a-z0-9@.]{1,20}", 0..4), seed in any::<[u8; 8]>(), dropped in 0usize..5) {
-            let thread = Thread { platform: Name::new("platform-a"), outside, identity: Id::of(Purpose::new("channels.test"), &[&seed]), from, contacts };
+        fn a_thread_reads_back_from_its_records_fields_as_it_was_bound(outside in "\\PC{1,40}", contacts in proptest::collection::vec("[a-z0-9@.]{1,20}", 0..4), dropped in 0usize..3) {
+            let thread = Thread { platform: Name::new("platform-a"), outside, contacts };
             let fields = fields_of(&thread);
             prop_assert_eq!(thread_of(&fields), Some(thread));
             let mut short = fields.clone();
-            let gone = short.keys().nth(dropped).cloned().expect("five fields");
+            let gone = short.keys().nth(dropped).cloned().expect("three fields");
             short.remove(&gone);
             prop_assert_eq!(thread_of(&short), None);
         }
