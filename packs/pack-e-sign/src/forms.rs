@@ -1,0 +1,195 @@
+//! The forms of the pack's verbs and of its stored rows. Postcard, fields in the order written here. A write
+//! answers ids, counts and states; the words of a request are answered by the read alone.
+use crate::request_forms::{EsignDocument, EsignEventRow, EsignField, FieldValue, RecipientState, SignatureRow};
+use crate::seal_port::SealProfile;
+use core_pack_api::base::fingerprint::Id;
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the declaration carries them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const DRAFT_ARGS: Name = Name::new("esign.form.draft_args");
+    pub const REQUEST_REF: Name = Name::new("esign.form.request_ref");
+    pub const REQUEST_STATE: Name = Name::new("esign.form.request_state");
+    pub const FIELDS_ARGS: Name = Name::new("esign.form.fields_args");
+    pub const EXTEND_ARGS: Name = Name::new("esign.form.extend_args");
+    pub const VOID_ARGS: Name = Name::new("esign.form.void_args");
+    pub const SIGN_ARGS: Name = Name::new("esign.form.sign_args");
+    pub const SIGN_OUTPUT: Name = Name::new("esign.form.sign_output");
+    pub const REQUEST_SHOWN: Name = Name::new("esign.form.request_shown");
+    pub const LIST_ARGS: Name = Name::new("esign.form.list_args");
+    pub const LISTED: Name = Name::new("esign.form.listed");
+    pub const ITEM_REF: Name = Name::new("esign.form.item_ref");
+    pub const SEALED_RANGE: Name = Name::new("esign.form.sealed_range");
+    pub const BYTES: Name = Name::new("esign.form.bytes");
+    pub const WORK_TRY: Name = Name::new("esign.form.work_try");
+    pub const ARMED: Name = Name::new("esign.form.armed");
+}
+
+/// The state of a request, as a row and an answer name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Status {
+    Draft,
+    Pending,
+    /// Every needed answer is in, or one declined: the seal is owed and no sealed copy has verified yet.
+    AwaitingSeal,
+    Completed,
+    Rejected,
+    Voided,
+    Expired,
+}
+
+/// `esign.draft`: a new request. Its items name files by id (32 lower-case hex characters) and version.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftArgs {
+    pub document: EsignDocument,
+    /// The frozen bytes of each item, in the order of `document.items`: a PDF this pack wrote itself (a template's).
+    // NAMES[artifacts]: the bytes are read with `artifacts.read` once that pack publishes its names.
+    pub originals: Vec<Vec<u8>>,
+}
+
+/// One request, by its id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestRef {
+    pub request: Id,
+}
+
+/// What every write of a request answers, and one line of `esign.list`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestState {
+    pub request: Id,
+    pub status: Status,
+    /// How many events the request's chain holds.
+    pub events: u64,
+}
+
+/// `esign.fields.place`: the fields of a draft, whole; they replace the fields placed before.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldsArgs {
+    pub request: Id,
+    pub fields: Vec<EsignField>,
+}
+
+/// `esign.extend`: the pending request's window moves to this moment (seconds), and with it every recipient's
+/// window not yet finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtendArgs {
+    pub request: Id,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoidArgs {
+    pub request: Id,
+    pub reason: String,
+}
+
+/// What a signer asks, one step of the ceremony.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SignAction {
+    Load,
+    SaveField { field: String, value: FieldValue },
+    /// The signer has seen the frozen items and their own values as they stand.
+    Review,
+    Complete { stated_yes: bool },
+    Decline { reason: String },
+}
+
+/// `esign.sign`: the caller acts as the recipient of this id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SignArgs {
+    pub request: Id,
+    pub recipient: String,
+    pub action: SignAction,
+}
+
+/// Where the ceremony stands after a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Step {
+    /// The step landed; the signer goes on.
+    Page,
+    /// The recipient answered, or the request was declined: the seal is owed.
+    AwaitingSeal,
+    /// A completion without the stated yes: nothing was written.
+    StatedYesRequired,
+    /// No review stands over what would be signed: nothing was written.
+    ReviewRequired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignOutput {
+    pub state: RequestState,
+    pub step: Step,
+}
+
+/// One sealed copy, as `esign.read` lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedShown {
+    pub item: u32,
+    pub hash: [u8; 32],
+    pub len: u64,
+    pub achieved: SealProfile,
+    /// The copy seals a declined request.
+    pub rejected: bool,
+}
+
+/// `esign.read`: the request whole, for a reader of its place.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RequestShown {
+    pub state: RequestState,
+    pub document: EsignDocument,
+    /// Each recipient's id and state, in the order of the ids.
+    pub recipients: Vec<(String, RecipientState)>,
+    /// One current value per field.
+    pub values: Vec<SignatureRow>,
+    pub events: Vec<EsignEventRow>,
+    pub sealed: Vec<SealedShown>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListArgs {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listed {
+    pub requests: Vec<RequestState>,
+}
+
+/// One item of a request: `esign.verify`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemRef {
+    pub request: Id,
+    pub item: u32,
+}
+
+/// `esign.sealed.read`: a stretch of one sealed copy; the answer is the bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedRange {
+    pub request: Id,
+    pub item: u32,
+    pub from: u64,
+    pub len: u64,
+}
+
+/// The stored row of a request (kind `esign.request`): ids, states and moments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestRow {
+    pub status: Status,
+    pub events: u64,
+    /// The hash of the last event of the chain.
+    pub head: [u8; 32],
+    /// Who drafted it.
+    pub drafted_by: Id,
+    /// The hash of each item's frozen bytes, fixed at the send; empty before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frozen: Vec<[u8; 32]>,
+}
+
+/// The stored row of one sealed copy (kind `esign.sealed`); the row uses the sealed bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedRow {
+    pub item: u32,
+    pub hash: [u8; 32],
+    pub len: u64,
+    pub achieved: SealProfile,
+    pub rejected: bool,
+}

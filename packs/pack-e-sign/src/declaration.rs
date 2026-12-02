@@ -1,0 +1,98 @@
+//! The declaration of the e-sign pack: data only. It names what a body of this crate reads, writes or ends in,
+//! and nothing else.
+use crate::forms::names as form;
+use crate::{EFFECT_ROWS, EFFECT_SENT_OUTSIDE, PACK, keys, kinds, port, verbs, words};
+use core_pack_api::decls::checkin::classes;
+use core_pack_api::decls::grant::roles;
+use core_pack_api::decls::schedule::{JobDecl, When};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
+use core_pack_api::rows::store::{KindDecl, Shape};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, WorkDecl, Words};
+
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The rules that come with the pack (version 1): shipped by hash, bytes unchanged. Its rows quote laws.
+pub const RULES_SEED: &[u8] = include_bytes!("../rules_seed_v1.json");
+
+/// The wait before the seal work is tried again: the old seal queue's first retry, 15 seconds.
+pub const SEAL_RETRY_MS: i64 = 15_000;
+
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.kinds = declared_kinds();
+    d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }, EffectDecl { name: EFFECT_SENT_OUTSIDE, guarded: false }];
+    d.ports_offered = vec![seal_port()];
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    // Armed for one request at the end of its window, as the pack's own act at the request's place.
+    d.jobs = vec![JobDecl::new(verbs::EXPIRE, When::PerArming).at_its_subject().under_power(verbs::EXPIRE)];
+    // The seal is work the last answer owes: tried again without a person until a sealed copy verifies.
+    d.work = vec![WorkDecl::new(verbs::SEAL_STEP).may_be_taken_again(&[words::SEAL_NOT_MADE])];
+    d.words = Words { purposes: Vec::new(), receipt_words: Vec::new(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
+    // The Grant the pack asks for itself: the seal work and the expiry job, and not `esign.send`.
+    d.grant_asked = GrantAsked { powers: [verbs::SEAL_STEP, verbs::EXPIRE, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    d.files = vec![FileDecl::of("rules_seed_v1.json", RULES_SEED)];
+    d
+}
+
+/// The port `esign.seal`: five operations, all inside the vault; ONE pack fills each call, named by the caller.
+fn seal_port() -> PortDecl {
+    PortDecl::new(port::SEAL, port::FORM_SEAL_REQUEST, port::FORM_SEAL_ANSWER)
+        .with(PortOperation::new(port::INSPECT, Reach::Inside, port::FORM_INSPECT_REQUEST, port::FORM_INSPECTED))
+        .with(PortOperation::new(port::CLEAN, Reach::Inside, port::FORM_CLEAN_REQUEST, port::FORM_CLEANED))
+        .with(PortOperation::new(port::SEAL_ITEM, Reach::Inside, port::FORM_SEAL_REQUEST, port::FORM_SEAL_ANSWER))
+        .with(PortOperation::new(port::VERIFY, Reach::Inside, port::FORM_VERIFY_REQUEST, port::FORM_VERIFY_ANSWER))
+        .with(PortOperation::new(port::RENEW, Reach::Inside, port::FORM_RENEW_REQUEST, port::FORM_SEAL_ANSWER))
+}
+
+// CHOICE[SIGN-1]: the request is rows of the pack's own tables and no entity.
+// CHOICE[SIGN-2]: the events are the one record of who did what; there is no second audit table.
+fn declared_kinds() -> Vec<KindDecl> {
+    let mut request = KindDecl::new(kinds::REQUEST, kinds::REQUEST, Shape::Table);
+    // An event and a sealed copy are keyed under their request's stored id and go with it.
+    request.erased_with = vec![kinds::EVENT, kinds::SEALED];
+    vec![request, KindDecl::new(kinds::EVENT, kinds::EVENT, Shape::Table), KindDecl::new(kinds::SEALED, kinds::SEALED, Shape::Table)]
+}
+
+fn declared_verbs() -> Vec<VerbDecl> {
+    let fx = [EFFECT_ROWS];
+    let write = |name, input, output, undo| VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, undo, &fx);
+    let core_only = |name, input| VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(name, input, form::REQUEST_STATE, classes::STANDING_GRANT_WORK, Undo::Unstated, &fx) };
+    vec![
+        VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::LISTED),
+        VerbDecl::read(verbs::READ, form::REQUEST_REF, form::REQUEST_SHOWN),
+        VerbDecl::read(verbs::VERIFY, form::ITEM_REF, port::FORM_VERIFY_ANSWER).calling(port::SEAL, port::VERIFY),
+        VerbDecl::read(verbs::SEALED_READ, form::SEALED_RANGE, form::BYTES),
+        write(verbs::DRAFT, form::DRAFT_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }),
+        write(verbs::FIELDS_PLACE, form::FIELDS_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }),
+        // A discarded draft is gone with its events: no verb brings it back.
+        write(verbs::DRAFT_DISCARD, form::REQUEST_REF, form::REQUEST_STATE, Undo::Unstated),
+        // CHOICE[SIGN-3]: a notice goes by the send verb of the pack that owns the address; this pack keeps no outbox.
+        VerbDecl::write(verbs::SEND, form::REQUEST_REF, form::REQUEST_STATE, classes::OUTBOUND_SEND, Undo::ByVerb { verb: verbs::VOID }, &[EFFECT_ROWS, EFFECT_SENT_OUTSIDE]),
+        write(verbs::EXTEND, form::EXTEND_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::EXTEND }),
+        write(verbs::VOID, form::VOID_ARGS, form::REQUEST_STATE, Undo::OneWay),
+        write(verbs::SIGN, form::SIGN_ARGS, form::SIGN_OUTPUT, Undo::OneWay),
+        core_only(verbs::SEAL_STEP, form::WORK_TRY).calling(port::SEAL, port::SEAL_ITEM),
+        // The expiry's verb: the job's firing, or a holder of its power by hand.
+        write(verbs::EXPIRE, form::ARMED, form::REQUEST_STATE, Undo::OneWay),
+    ]
+}
+
+fn declared_keys() -> Vec<KeyDecl> {
+    vec![
+        // The filler of the port, named by the caller: the core keeps no default filler.
+        KeyDecl::new(keys::SEALER, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable),
+        // The level a seal is asked at: 0 (the baseline) to 3; the old seal task asked for the baseline.
+        KeyDecl::new(keys::SEAL_PROFILE, Value::Int(0), Value::Int(3), CompareRule::LargerIsStricter),
+        KeyDecl::new(keys::SEAL_RETRY_MS, Value::Int(SEAL_RETRY_MS), Value::Int(SEAL_RETRY_MS), CompareRule::NotComparable),
+        // Who may bind the owner: closed, an automated sign act goes to a human.
+        KeyDecl::new(keys::AGENT_MAY_SIGN, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).risky(),
+    ]
+}
+
+/// A member reads, drafts and signs in their own name; `esign.send`, `esign.void` and `esign.extend` are given by name.
+fn role_presets() -> Vec<RolePreset> {
+    let reads = [verbs::LIST, verbs::READ, verbs::VERIFY, verbs::SEALED_READ];
+    vec![RolePreset { role: roles::MEMBER, powers: reads.into_iter().chain([verbs::DRAFT, verbs::FIELDS_PLACE, verbs::DRAFT_DISCARD, verbs::SIGN]).collect() }]
+}

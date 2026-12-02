@@ -2973,12 +2973,15 @@ dependencies = [
 name = "pack-e-sign"
 version = "0.0.1"
 dependencies = [
+ "core-pack",
  "core-pack-api",
  "dom_query",
  "encoding_rs",
  "image",
  "lopdf",
  "postcard",
+ "proofs-host",
+ "proptest",
  "serde",
 ]
 
