@@ -21,7 +21,7 @@ use core_pack_api::rows::store::{Batch, Draft, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, BoundEnvelope, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, PortAnswer, PortCall, read_input};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The purpose of a slot's id: the pack and the view it names.
 const SLOT_PURPOSE: Purpose = Purpose::new("lensadopt.slot");
@@ -393,7 +393,8 @@ impl LensAdoptionBody {
 
     fn offers(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, slot: &Slot) -> Result<Answer, Refusal> {
         let state = fold(&rows_of(view, &cx.place, slot));
-        let mut offers = Vec::new();
+        // Each distinct base is exported and checked once for the call, however many offers were made against it.
+        let (mut offers, mut bases) = (Vec::new(), BTreeMap::new());
         for (version, fingerprint, against, layout_only, proposer, generator) in state.offers {
             // An offer whose version this caller is not shown (withdrawn, or another place's) is not listed.
             let Ok((file, to, _)) = checked_version(core, version) else { continue };
@@ -401,7 +402,7 @@ impl LensAdoptionBody {
             // base this caller is not shown, or that cannot be compared, gives no base id and no comparison.
             let (against, comparison) = match against {
                 None => (None, Some(Comparison::ReadsChanged { added: to.reads.clone(), removed: Vec::new() })),
-                Some(base) => match checked_version(core, base).ok().and_then(|(base, from, _)| compare((&base.actions, &from), (&file.actions, &to)).ok()) {
+                Some(base) => match bases.entry(base).or_insert_with(|| checked_version(core, base).ok()).as_ref().and_then(|(base, from, _)| compare((&base.actions, from), (&file.actions, &to)).ok()) {
                     Some(comparison) => (Some(base), Some(comparison)),
                     None => (None, None),
                 },

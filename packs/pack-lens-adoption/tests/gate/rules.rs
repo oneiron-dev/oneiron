@@ -174,6 +174,19 @@ fn a_generated_file_with_the_same_reads_and_layout_and_other_words_is_offered_an
     assert_ne!(edit, base.version);
 }
 
+/// With no live version the pair (kit and apps contract) of the slot's offered version is the target: a candidate
+/// of another apps contract is rolled back, as it is against a live version.
+#[test]
+fn with_no_live_version_a_regeneration_is_held_to_the_pair_the_offered_version_was_generated_for() {
+    let mut vault = vault();
+    let line = line(&mut vault);
+    let Regenerated::Offered { .. } = regen(&mut vault, line, "the base view") else { panic!("a first version is offered") };
+    let before = versions_in_lens(&mut vault);
+    let rolled_back = Regenerated::RolledBack { phase: pack_lens_adoption::forms::RegenPhase::Validate, generator: generator::PACK };
+    assert_eq!(regen(&mut vault, line, "another apps contract"), rolled_back, "held to the offered version's pair");
+    assert_eq!((versions_in_lens(&mut vault), offers(&mut vault).offers.len(), live(&mut vault).version), (before, 1, None), "nothing kept, nothing live");
+}
+
 /// lens' fingerprint holds the actions: the same reads behind another action is an outcome of its own. It is not
 /// layout only (the verb that adopts in its own act selects nothing, the proposer is refused with
 /// `lensadopt.adopt_layout_only` on) and it is not rolled back: someone else selects it.

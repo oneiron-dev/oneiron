@@ -1,10 +1,10 @@
 # pack-lens-adoption: notes after the second mend run
 
-- Lines of Rust: 1,059 of code (`src/`, tests apart; 969 before this run), 116 of unit tests, 1,075 of gate tests
+- Lines of Rust: 1,060 of code (`src/`, tests apart; 969 before this run), 116 of unit tests, 1,084 of gate tests
   (with the test pack in the place of `lens`, 289, and the test generator, 107). The old code it stands for: 1,238
   lines (table below).
 - Seconds on the builders' machine (shared, 4 jobs): the check after a one-line edit 0.43 s; `tools/test_change.py`:
-  build 0.3 s warm, run 4.7 s, 27 tests.
+  build 0.3 s warm, run about 5 s, 28 tests.
 - Files of the core opened: none changed; one crate named, `core-pack-api`.
 
 ## What it is
@@ -73,7 +73,8 @@ red: the origin without the place, the prompt copied into the file, the guard wi
   candidate of another pair rolls back at `Validate` (a property in `src/tests.rs`, and the case "another apps
   contract" of sentence 2's test). With no live version the target is the pair the slot's newest offered version
   was generated for (as lens checks it now). A slot with NO version at all targets no pair: lens publishes its
-  pair only inside `Checked` of a file (PART; NO TEST of the offered version's pair as a target).
+  pair only inside `Checked` of a file (PART):
+  `with_no_live_version_a_regeneration_is_held_to_the_pair_the_offered_version_was_generated_for`.
 - What the generator may name is `RegenArgs::read_verbs`, the caller's list (a ceiling of 1,024 in code); it goes to
   the filler, and a generated file that names another verb rolls back (the case "a verb it may not name").
 - "Unchanged" is the whole file again; the same reads and layout with other words is a new version, offered:
@@ -139,8 +140,8 @@ and one flag. A write answers ids, counts and states.
 - Sentence 3 (LADOPT-N1), sentence 6 (LADOPT-N2), the check of the installed pack's content at select (LADOPT-N3),
   the slot's row erased with its intent (LADOPT-N4; the derived-kind seam of the guide was not tried).
 - Waiting for names of `lens`: its current kit and apps contract outside `Checked` (a slot's very first version).
-- `lensadopt.offers` still makes up to four inner calls for each open offer, and an offer closes only by its
-  selection.
+- `lensadopt.offers` exports and checks each distinct base once for a call; an offer still closes only by its
+  selection (no decline).
 - No test of an offer whose base is not shown. A replay of a regeneration across a reopen with a count at a model
   service waits for a real filler. The fold reads every row of a slot for `lensadopt.live` too (one pass, a set).
 - The second NEW need of the brief (a filler that is a service on this machine) waits, as the brief says.

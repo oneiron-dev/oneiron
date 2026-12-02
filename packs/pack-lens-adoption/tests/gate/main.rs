@@ -180,7 +180,3 @@ pub fn versions_in_lens(vault: &mut Vault) -> usize {
     vault.reopen();
     count
 }
-
-pub fn keys_on(vault: &mut Vault) {
-    set(vault, keys::SELECT_OWN_PROPOSAL, Value::Bool(true));
-}
