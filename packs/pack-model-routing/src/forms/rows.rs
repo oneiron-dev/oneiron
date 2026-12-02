@@ -46,8 +46,6 @@ pub struct Provider {
     pub prepaid: bool,
     /// Its codecs carry a caller's `max_output_tokens` to the model: only then does that figure bound the quote.
     pub sends_output_cap: bool,
-    /// The raw controls of its wire a caller may send, by name (the old raw-control admission). Empty: none.
-    pub raw_controls: Vec<String>,
     /// Its own ceiling of output tokens, 0 for none stated: sent also when the caller asked none (old
     /// `models/output_cap.rs`), beside the model's `max_output_tokens`.
     pub max_output_tokens: u64,

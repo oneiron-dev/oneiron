@@ -248,9 +248,39 @@ pub struct SlotRequest {
     pub limits: ModelLimits,
     /// In a `Speak` call: the voice, by the provider's own name for it. None: the provider's default.
     pub voice: Option<String>,
-    /// The raw controls of this provider's wire that a caller may send, by name, as the provider's row lists them
-    /// (the old raw-control admission): a filler sends no other. Empty: none.
+    /// The raw spellings of a typed control that this model's abilities admit ([`raw_controls_admitted`]): a filler
+    /// forwards no other raw spelling of a tool or of a JSON reply, from `params` or from `provider_options`.
     pub raw_controls: Vec<String>,
+}
+
+/// The raw spellings of a tool declaration or choice, by the names the OpenAI-compatible, Anthropic and Gemini wires
+/// read (old `crates/oneiron-model/src/llm/catalog.rs`, `raw_control_capability`): each needs tool calling. A
+/// provider cache reference may carry tools the request cannot see, so it needs tool calling too.
+pub const RAW_TOOL_CONTROLS: [&str; 10] = ["tools", "tool_choice", "functions", "function_call", "parallel_tool_calls", "mcp_servers", "toolConfig", "tool_config", "cachedContent", "cached_content"];
+
+/// The raw spellings of a JSON reply or its schema: each needs the JSON response ability.
+pub const RAW_JSON_CONTROLS: [&str; 8] = ["structured_outputs", "output_format", "guided_json", "json_schema", "responseSchema", "response_schema", "responseJsonSchema", "response_json_schema"];
+
+/// The ability a raw parameter needs of the offer's model, by its name and its value as JSON text (old
+/// `raw_control_capability`): a raw spelling of a typed control needs the ability the typed field needs. `None`: the
+/// parameter is no such spelling, or its value asks for plain text.
+pub fn raw_control_needs(name: &str, value: &str) -> Option<ModelAbility> {
+    let value = || serde_json::from_str::<serde_json::Value>(value).unwrap_or(serde_json::Value::Null);
+    let json = |asks: bool| asks.then_some(ModelAbility::JsonResponse);
+    match name {
+        name if RAW_TOOL_CONTROLS.contains(&name) => Some(ModelAbility::ToolCalling),
+        name if RAW_JSON_CONTROLS.contains(&name) => Some(ModelAbility::JsonResponse),
+        "response_format" => json(value().get("type").and_then(serde_json::Value::as_str) != Some("text")),
+        "output_config" => json(value().get("format").is_some()),
+        "responseMimeType" | "response_mime_type" => json(value().as_str() != Some("text/plain")),
+        _ => None,
+    }
+}
+
+/// The raw spellings a model of these limits is admitted, whatever their value: what a request names for its filler.
+pub fn raw_controls_admitted(limits: &ModelLimits) -> Vec<String> {
+    let tools = RAW_TOOL_CONTROLS.iter().filter(|_| limits.tool_calling);
+    tools.chain(RAW_JSON_CONTROLS.iter().filter(|_| limits.json_response)).map(|name| name.to_string()).collect()
 }
 
 /// The parameter that names, as a JSON array of names, the parameters only a model on the owner's own server or on

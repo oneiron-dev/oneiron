@@ -206,7 +206,6 @@ pub fn catalogue_at(vault: &mut Vault, offers: &[Offered], place: Place) {
             cache: CacheWindows::default(),
             prepaid: offer.prepaid,
             sends_output_cap: false,
-            raw_controls: Vec::new(),
             max_output_tokens: 0,
         };
         let model = Model {

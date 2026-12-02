@@ -831,7 +831,7 @@ fn an_offer_on_this_machine_is_not_ready_for_a_kind_of_call_its_fillers_report_d
     let mut vault = one_offer_on_this_machine(serves);
     let both = vec![CallKind::Generate, CallKind::Embed];
     let codecs = both.iter().map(|kind| (*kind, "local".to_string())).collect();
-    let provider = Provider { name: "filler-a".to_string(), filler: Name::new("filler-a"), locality: Locality::ThirdParty, host: None, base_path: "/v1".to_string(), login: None, codecs, requests_a_minute: 0, cache: CacheWindows::default(), prepaid: false, sends_output_cap: false, raw_controls: Vec::new(), max_output_tokens: 0 };
+    let provider = Provider { name: "filler-a".to_string(), filler: Name::new("filler-a"), locality: Locality::ThirdParty, host: None, base_path: "/v1".to_string(), login: None, codecs, requests_a_minute: 0, cache: CacheWindows::default(), prepaid: false, sends_output_cap: false, max_output_tokens: 0 };
     let model = Model { id: "family/filler-a".to_string(), kinds: both.clone(), takes_images: false, takes_audio: false, context_tokens: MODEL_CONTEXT_TOKENS, max_output_tokens: MODEL_MAX_OUTPUT_TOKENS, prices: Prices::default(), descriptions: ["a model".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
     let offer = Offer { name: offer_of("filler-a"), model: model.id.clone(), provider: "filler-a".to_string(), wire_model: model_of("filler-a"), kinds: both, paid: PaidBy::Free };
     let puts: [RowsChanged; 3] = [vault.owner(verbs::PROVIDER_PUT, &provider, home()), vault.owner(verbs::MODEL_PUT, &model, home()), vault.owner(verbs::OFFER_PUT, &offer, home())];
@@ -839,4 +839,24 @@ fn an_offer_on_this_machine_is_not_ready_for_a_kind_of_call_its_fillers_report_d
     let shown = |vault: &mut Vault, kind: CallKind| -> OffersShown { vault.owner(verbs::OFFERS, &OffersAsked { bind: Bind::Role("chat".to_string()), kind }, home()) };
     assert_eq!(shown(&mut vault, CallKind::Embed).unable, vec![passed("filler-a", Unable::NotReadyHere)], "the report lists the model for Generate only");
     assert_eq!(shown(&mut vault, CallKind::Generate).able.len(), 1, "and for Generate it is ready");
+}
+
+// A raw spelling of a typed control needs the ability the typed field needs (old `admit_raw_controls`): a model
+// whose row lists no tool calling is not sent a raw `tools`, and the call ends as unsupported with no request; a
+// reply format that asks for plain text needs nothing.
+#[test]
+fn a_raw_parameter_that_spells_a_typed_control_the_models_row_does_not_list_ends_the_call_as_unsupported_and_no_request_leaves() {
+    let mut vault = vault_with(&[offered("filler-a", serves), offered("filler-b", serves)]);
+    let with = |name: &str, value: &str| {
+        let mut call = chat();
+        call.params.insert(name.to_string(), value.to_string());
+        call
+    };
+    for (name, value) in [("tools", "[]"), ("response_format", r#"{"type": "json_object"}"#), ("cachedContent", "\"a-cache\"")] {
+        let refusal = refused(vault.owner_answer(verbs::GENERATE, &with(name, value), home()));
+        assert_eq!(refusal.word, FailureClass::Unsupported.word(), "{name}: {refusal}");
+    }
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (0, 0), "no request left, to this offer or the next");
+    let served: CallAnswered = vault.owner(verbs::GENERATE, &with("response_format", r#"{"type": "text"}"#), home());
+    assert_eq!(served.served.offer, offer_of("filler-a"));
 }

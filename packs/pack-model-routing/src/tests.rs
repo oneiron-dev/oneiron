@@ -143,7 +143,7 @@ proptest! {
             deadline: deadline.map(Moment),
             limits: ModelLimits { tool_calling: true, context_tokens: secs, ..ModelLimits::default() },
             voice: Some("a-voice".to_string()),
-            raw_controls: vec!["thinking".to_string()],
+            raw_controls: vec!["tools".to_string()],
         };
         let read: SlotRequest = postcard::from_bytes(&postcard::to_allocvec(&request).expect("plain data")).expect("it reads back");
         prop_assert_eq!(read, request);
@@ -280,4 +280,23 @@ fn the_rows_of_model_here_stay_on_the_machine_whose_report_wrote_them_and_every_
     let staying: Vec<_> = declared.kinds.iter().filter(|kind| !kind.travels()).map(|kind| kind.name.clone()).collect();
     assert_eq!(staying, vec![crate::kinds::HERE, crate::kinds::FILL], "a filler's report and the turn of held fills are one machine's");
     assert_eq!(declared.kinds.len(), 7);
+}
+
+// The old raw-control admission as a rule: every raw spelling of a tool needs tool calling, every raw spelling of a
+// JSON reply needs the JSON response ability, a reply format of plain text needs nothing, and a request names for
+// its filler exactly the spellings its model's limits admit.
+#[test]
+fn a_raw_spelling_of_a_typed_control_needs_the_ability_the_typed_field_needs_and_a_request_names_the_spellings_its_model_admits() {
+    use crate::forms::{ModelAbility, RAW_JSON_CONTROLS, RAW_TOOL_CONTROLS, raw_control_needs, raw_controls_admitted};
+    assert!(RAW_TOOL_CONTROLS.iter().all(|name| raw_control_needs(name, "1") == Some(ModelAbility::ToolCalling)));
+    assert!(RAW_JSON_CONTROLS.iter().all(|name| raw_control_needs(name, "1") == Some(ModelAbility::JsonResponse)));
+    let json = Some(ModelAbility::JsonResponse);
+    assert_eq!((raw_control_needs("response_format", r#"{"type": "text"}"#), raw_control_needs("response_format", r#"{"type": "json_schema"}"#)), (None, json));
+    assert_eq!((raw_control_needs("output_config", "{}"), raw_control_needs("output_config", r#"{"format": {}}"#)), (None, json));
+    assert_eq!((raw_control_needs("responseMimeType", r#""text/plain""#), raw_control_needs("response_mime_type", r#""application/json""#)), (None, json));
+    assert_eq!(raw_control_needs("temperature", "0"), None);
+    let limits = |tool_calling, json_response| ModelLimits { tool_calling, json_response, ..ModelLimits::default() };
+    assert_eq!(raw_controls_admitted(&limits(false, false)), Vec::<String>::new());
+    assert_eq!(raw_controls_admitted(&limits(true, false)).len(), RAW_TOOL_CONTROLS.len());
+    assert_eq!(raw_controls_admitted(&limits(true, true)).len(), RAW_TOOL_CONTROLS.len() + RAW_JSON_CONTROLS.len());
 }

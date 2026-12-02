@@ -9,7 +9,7 @@ use super::catalogue::{ATTESTED_ROUTE, cooldown_key, fill_turn_key, no_role, rec
 use super::{Act, bounded_name, encode, read, unreadable};
 use crate::call_deadline::CallDeadline;
 use crate::cooldown::{self, AfterAnswer};
-use crate::forms::{AttemptAnswered, AttemptAsked, Cooldown, CooldownWhy, Failure, FailureClass, Finish, Locality, ModelLimits, Route, SlotAnswer, SlotRequest, Terminal, Unable, bounds, wire_params};
+use crate::forms::{AttemptAnswered, AttemptAsked, Cooldown, CooldownWhy, Failure, FailureClass, Finish, Locality, ModelLimits, Route, SlotAnswer, SlotRequest, Terminal, Unable, bounds, raw_control_needs, raw_controls_admitted, wire_params};
 use crate::{kinds, port, verbs, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::{Batch, Draft};
@@ -78,9 +78,15 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     let limits = ModelLimits { provider_max_output_tokens: provider.max_output_tokens, ..catalogue.models.get(&offer.model).map(ModelLimits::of).unwrap_or_default() };
     // No route is attested: the parameters kept for an own server are stripped for every filler.
     let params = wire_params(&call.params, ATTESTED_ROUTE.unwrap_or(Locality::ThirdParty)).unwrap_or_default();
-    let raw_controls = provider.raw_controls.iter().take(bounds::LIST_ENTRIES).cloned().collect();
-    let request = SlotRequest { kind, model: offer.wire_model.clone(), route, messages: call.messages, tools: call.tools, params, provider_options: BTreeMap::new(), schema: call.schema, deadline: call.deadline, limits, voice: call.voice, raw_controls };
     let answered = |answer: SlotAnswer, batch: Batch| Ok(Answer { output: encode(&AttemptAnswered { answer, model: offer.model.clone(), locality, cost: None, attempt: act.cx.act }), batch, ..Answer::default() });
+    // A raw spelling of a typed control needs the ability the typed field needs (old `admit_raw_controls`): a
+    // parameter this model's row does not admit fails the request before the filler is called.
+    let lacks = |ability| !catalogue.models.get(&offer.model).is_some_and(|model| model.abilities.contains(&ability));
+    if let Some((name, _)) = params.iter().find(|(name, value)| raw_control_needs(name, value).is_some_and(lacks)) {
+        let shown: String = name.chars().take(bounds::NAME_BYTES / 4).collect();
+        return answered(failed(FailureClass::Unsupported, &shown), Batch::new());
+    }
+    let request = SlotRequest { kind, model: offer.wire_model.clone(), route, messages: call.messages, tools: call.tools, params, provider_options: BTreeMap::new(), schema: call.schema, deadline: call.deadline, limits, voice: call.voice, raw_controls: raw_controls_admitted(&limits) };
     let answer = match act.core.call_port(&PortCall::new(port::SLOT, port::SERVE).filled_by(provider.filler.clone()), &encode(&request), Some(&envelope)) {
         PortAnswer::Answered(bytes) => match postcard::from_bytes::<SlotAnswer>(&bytes) {
             // The filler's entry is done, so its request left: an answer this pack cannot take is an end that

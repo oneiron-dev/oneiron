@@ -235,7 +235,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn provider() -> Provider {
-        Provider { name: "p".into(), filler: Name::new("filler"), locality: Locality::ThirdParty, host: Some("api.example.com".into()), base_path: "/v1".into(), login: None, codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".into())]), requests_a_minute: 0, cache: CacheWindows::default(), prepaid: false, sends_output_cap: false, raw_controls: Vec::new(), max_output_tokens: 0 }
+        Provider { name: "p".into(), filler: Name::new("filler"), locality: Locality::ThirdParty, host: Some("api.example.com".into()), base_path: "/v1".into(), login: None, codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".into())]), requests_a_minute: 0, cache: CacheWindows::default(), prepaid: false, sends_output_cap: false, max_output_tokens: 0 }
     }
 
     fn model(id: &str) -> Model {
