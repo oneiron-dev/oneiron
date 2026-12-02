@@ -5,12 +5,14 @@
 use super::refuse;
 use crate::archive_precheck::{ArchiveBounds, ArchiveRefusal, CheckedArchive, EntryReader, SkipReason, check_archive};
 use crate::forms::{Format, LeftOutWhy, Turn};
+use crate::history::slack::{self, SlackExport, SlackExportFile};
 use crate::history::{self, HistoryConversation, HistoryFile, HistoryRole};
 use crate::normalized::{DocsExport, IngestSource, JsonlTranscriptSource, MeetingTranscriptSource, ParsedTranscriptTurn, ProviderSource, ProviderWire, TranscriptParse, parse_file_drop_transcript};
 use crate::note_markdown::{frontmatter, split_frontmatter};
 use crate::{keys, words};
 use core_pack_api::ContentHash;
 use core_pack_api::base::register::Refusal;
+use std::collections::BTreeMap;
 use std::io::Cursor;
 
 /// Ceilings in code on what one archive may hold (they keep the process alive; they are no policy): the folders
@@ -106,6 +108,7 @@ pub(crate) fn gather(format: Format, bytes: &[u8], stem: Option<&str>, bounds: &
         Format::JsonlTranscript => normalized(&JsonlTranscriptSource, bytes, stem, bounds)?,
         Format::MeetingTranscript => normalized(&MeetingTranscriptSource, bytes, stem, bounds)?,
         Format::DocsExport => docs_export(bytes, bounds)?,
+        Format::SlackExport => slack_export(bytes, stem, bounds)?,
         Format::ChatgptExport | Format::ClaudeExport | Format::ClaudeCodeLog | Format::CodexRollout | Format::HookTranscript => history(format, bytes, stem, bounds)?,
     };
     if gathered.items.len() + gathered.left_out.len() > ITEMS_CEILING {
@@ -196,7 +199,7 @@ fn history(format: Format, bytes: &[u8], stem: Option<&str>, bounds: &Bounds) ->
     };
     let max = if format == Format::HookTranscript { bounds.hook_log_bytes } else { usize::MAX };
     let text = text_of(bytes, max)?;
-    let mut conversations: Vec<HistoryConversation> = match format {
+    let conversations: Vec<HistoryConversation> = match format {
         Format::ChatgptExport => history::decode_chatgpt_export(text, bounds.record_bytes).map_err(unreadable)?,
         Format::ClaudeExport => history::decode_claude_export(text, bounds.record_bytes).map_err(unreadable)?,
         Format::ClaudeCodeLog => history::decode_claude_code_log(text, &file()?, bounds.record_bytes),
@@ -204,7 +207,21 @@ fn history(format: Format, bytes: &[u8], stem: Option<&str>, bounds: &Bounds) ->
         Format::HookTranscript => history::decode_hook_transcript(text, &file()?, bounds.record_bytes).map_err(unreadable)?,
         _ => Vec::new(),
     };
+    Ok(threads(conversations, bounds, &BTreeMap::new()))
+}
+
+/// One document of turns for each conversation, earliest first. The speaker is as the source states it: who the
+/// source says spoke on the user side (by the name `named` gives that speaker, when it gives one), else the role.
+fn threads(mut conversations: Vec<HistoryConversation>, bounds: &Bounds, named: &BTreeMap<String, String>) -> Gathered {
     history::earliest_first(&mut conversations);
+    let turn_of = |message: &history::HistoryMessage| {
+        let role = match message.role {
+            HistoryRole::User => "user",
+            HistoryRole::Assistant => "assistant",
+        };
+        let speaker = message.said_by.as_ref().map_or_else(|| role.to_owned(), |said_by| named.get(said_by).unwrap_or(said_by).clone());
+        Turn { speaker, at_ms: message.at_ms.and_then(|at| i64::try_from(at).ok()), text: message.text.clone() }
+    };
     let mut gathered = Gathered { complete: true, ..Gathered::default() };
     for (ordinal, conversation) in conversations.into_iter().enumerate() {
         let ordinal = ordinal as u32;
@@ -216,16 +233,33 @@ fn history(format: Format, bytes: &[u8], stem: Option<&str>, bounds: &Bounds) ->
         let title = cut(conversation.title.as_deref().unwrap_or("conversation"), bounds.title_bytes);
         gathered.items.push(given_turns(conversation.native_id, ordinal, title, &turns));
     }
-    Ok(gathered)
+    gathered
 }
 
-/// The speaker as the source states it: who the source says spoke on the user side, else the role.
-fn turn_of(message: &history::HistoryMessage) -> Turn {
-    let role = match message.role {
-        HistoryRole::User => "user",
-        HistoryRole::Assistant => "assistant",
-    };
-    Turn { speaker: message.said_by.clone().unwrap_or_else(|| role.to_owned()), at_ms: message.at_ms.and_then(|at| i64::try_from(at).ok()), text: message.text.clone() }
+/// A Slack workspace export as a zip archive: its JSON files read under the record bound, then the pre-ported
+/// decoder. A speaker is the member's name where `users.json` names the member, else the source's own
+/// `slack:<member id>`. A file that is no JSON is passed over. The members Slack shares a conversation with come
+/// with it and are NOT applied in this build: every conversation lands at the run's place, for its readers alone.
+fn slack_export(bytes: &[u8], stem: Option<&str>, bounds: &Bounds) -> Result<Gathered, Refusal> {
+    let unreadable = || Refusal::new(words::EXPORT_UNREADABLE, "the upload does not read as a Slack export");
+    let mut archive = checked(bytes, bounds.archive_entries)?;
+    let entries: Vec<_> = archive.entries().iter().map(|entry| (entry.path.clone(), entry.directory)).collect();
+    let (mut files, mut decoded) = (Vec::new(), 0u64);
+    for (at, (path, directory)) in entries.into_iter().enumerate() {
+        if directory || path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(read) = archive.read_entry(at, EntryReader::Json, bounds.record_bytes as u64) else { continue };
+        decoded = decoded.saturating_add(read.len() as u64);
+        if decoded > DECODED_BYTES_CEILING {
+            return refuse(words::OVER_CEILING, format!("the files read from one archive have at most {DECODED_BYTES_CEILING} bytes in all"));
+        }
+        let Ok(text) = String::from_utf8(read) else { continue };
+        files.push(SlackExportFile { path: path.to_string_lossy().replace('\\', "/"), text });
+    }
+    let workspace = slack::decode(&SlackExport { workspace: stem.unwrap_or("workspace").to_owned(), files }, bounds.record_bytes).map_err(|_| unreadable())?;
+    let named = workspace.members.iter().map(|member| (slack::said_by(&member.id), member.name.clone())).collect();
+    Ok(threads(workspace.conversations, bounds, &named))
 }
 
 /// A dropped transcript: one document of turns, or a plain document when no line holds a turn.

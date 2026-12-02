@@ -97,6 +97,23 @@ fn a_session_log_without_its_files_name_is_refused_and_with_it_gives_the_thread_
     assert_eq!(gather(Format::HookTranscript, log.as_bytes(), Some("s-1"), &small).expect_err("past the bound").word, words::EXPORT_UNREADABLE);
 }
 
+#[test]
+fn a_slack_export_is_one_document_of_turns_for_each_conversation_with_each_speaker_by_the_members_name() {
+    let files = [
+        ("users.json", r#"[{"id": "U0", "team_id": "T1", "name": "owen", "profile": {"display_name": "owen"}}, {"id": "U1", "team_id": "T1", "name": "yuki", "profile": {"display_name": "", "real_name": "Yuki"}}]"#),
+        ("channels.json", r#"[{"id": "C1", "name": "general", "created": 1761955000, "members": ["U0", "U1"]}]"#),
+        ("general/2026-11-01.json", r#"[{"type": "message", "user": "U0", "text": "is the venue booked?", "ts": "1761955300.000100"}, {"type": "message", "user": "U1", "text": "the venue is booked", "ts": "1761955400.000200"}]"#),
+        ("readme.txt", "not a part of the export's lists"),
+    ];
+    let files: Vec<(String, Vec<u8>)> = files.iter().map(|(name, text)| ((*name).to_owned(), text.as_bytes().to_vec())).collect();
+    let gathered = gather(Format::SlackExport, &zip_of(&files), Some("Example"), &BOUNDS).expect("gathered");
+    assert_eq!(gathered.items.len(), 1, "one conversation: the channel");
+    let turns: Vec<Turn> = postcard::from_bytes(&gathered.items[0].original).expect("turns");
+    assert_eq!(turns.iter().map(|turn| (turn.speaker.as_str(), turn.at_ms, turn.text.as_str())).collect::<Vec<_>>(), [("owen", Some(1_761_955_300_000), "is the venue booked?"), ("Yuki", Some(1_761_955_400_000), "the venue is booked")]);
+    // An archive with no list of members is no Slack export.
+    assert_eq!(gather(Format::SlackExport, &zip_of(&files[1..]), None, &BOUNDS).expect_err("no users.json").word, words::EXPORT_UNREADABLE);
+}
+
 fn name() -> impl Strategy<Value = String> {
     "[a-z]{1,8}".prop_map(|stem| format!("{stem}.md"))
 }

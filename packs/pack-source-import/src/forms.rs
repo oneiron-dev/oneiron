@@ -63,6 +63,9 @@ pub enum Format {
     MeetingTranscript,
     /// A documents export (a corpus with its pages, as JSON): one document for each page, keyed by the page's id.
     DocsExport,
+    /// A Slack workspace export as a zip archive: one document of turns for each channel, private channel, group
+    /// DM and DM, keyed by the source's id of the conversation.
+    SlackExport,
 }
 
 /// Which adapter reads a source.
