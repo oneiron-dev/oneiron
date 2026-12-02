@@ -2293,6 +2293,7 @@ dependencies = [
  "proofs-host",
  "proptest",
  "serde",
+ "serde_json",
  "unicode-normalization",
 ]
 

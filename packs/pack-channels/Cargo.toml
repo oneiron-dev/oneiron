@@ -31,3 +31,6 @@ core-vault = { workspace = true }
 pack-notes = { path = "../pack-notes" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
+# The JSON of the tests' wire platform, whose requests and answers are those of the old Slack adapter (the old code
+# wrote and read them with this library; the workspace's lock file already holds it).
+serde_json = { workspace = true }

@@ -1,10 +1,21 @@
 //! A platform that owns a wire, end to end: the entry that fills `encode` journals one request of its own
 //! declared shape, the request leaves after the commit to a service on this machine's loopback, the platform
-//! pack hears the outcome at its own entry, and `channels.settle` learns it through the pack's `lookup`.
+//! pack hears the outcome at its own entry, and the look-up of `channels` learns it through the pack's `lookup`.
 //!
-//! The service answers as the chat service whose words the test platforms carry answers `sendMessage`: status 200
-//! and a JSON object with `ok` and a `result` that holds the `message_id` (that service's own pages). The token
-//! that service carries in its path is a login's to place; this platform sends with none, to a made-up bot.
+//! THE WIRE IS THE OLD SLACK ADAPTER'S, copied from the old code, not shaped to fit this pack:
+//! - the route and the login: `POST /api/chat.postMessage` with the bot's token as a bearer in the
+//!   `authorization` header (old `crates/oneiron/src/outbound/served_sink.rs`, `slack_send`, and
+//!   `served_sink/host.rs`, `SLACK_API_BASE`); here the broker places the kept login, never this pack;
+//! - the request: a JSON object with `channel` (the conversation's id) and `text` (old
+//!   `crates/oneiron/src/channel_identity_provider/slack_adapter.rs`, `persona_outbound_body`; the persona's
+//!   `username`, `icon_url` and `thread_ts` are the real platform pack's to add);
+//! - the answers, as `slack_send` reads them: status 200 with `{"ok":true,"channel":..,"ts":..}`, the message is
+//!   `slack:<channel>:<ts>`; status 200 with `{"ok":false,"error":"<word>"}`, the send failed with `slack_<word>`;
+//!   a success that does not read, nobody can tell; any other status that does not read, `slack_http_<status>`;
+//!   status 429 with a `retry-after` header is a rate limit (`slack_rate_limited` in the old code): today the
+//!   Gate ends that send itself and hands a pack neither the status nor the header (request CHAN-R6).
+//! It advertises ONE word, `send`: the one route it carries. (The old adapter keeps a rate-limited send queued for
+//! the wait, FIX 8818: that is a real Slack platform pack's rule; this stand-in reports the refusal.)
 
 use super::*;
 use core_gate::types::CallId;
@@ -14,14 +25,18 @@ use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::secret::{Destination, RequestClass, RequestShape};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, Answer, BodyForm, BoundEnvelope, Callers, CompiledBody, CoreCalls, Declaration, EffectDecl, FarAnswer, HookOutcome, HookPoint, LoginUse, OutcomeTold, OutsideOutcome, Pin, PortCall, PortDecl, PortOperation, Reach, RequestFrame, Undo, VerbDecl, Version};
-use pack_channels::forms::{DeliveryState, EncodeRequest, Encoded, LookedUp, LookupRequest, Sent, names as form};
+use pack_channels::forms::{AfterSend, DeliveryState, Described, EncodeRequest, Encoded, LookedUp, LookupRequest, Repeat, Sent, WordCarried, names as form};
 use pack_channels::port;
 use proofs_host::{Route, Service, decode, done, holds};
 use serde::{Deserialize, Serialize};
 
 const PACK: Name = Name::new("wire-platform");
-const HOST: &str = "api.wire-platform.example";
-const PATH: &str = "/bot-stand-in/sendMessage";
+const HOST: &str = "slack.wire-platform.example";
+const PATH: &str = "/api/chat.postMessage";
+/// A conversation's id in the shape of that service's channel ids; made up.
+const CHANNEL: &str = "C0123456789";
+/// The message the stand-in service names in its success answer.
+const MESSAGE: &str = "slack:C0123456789:1700000000.000100";
 const WIRE: Name = Name::new("wire-platform.wire");
 const WIRE_SEND: Name = Name::new("wire-platform.wire.send");
 const SENT: Name = Name::new("wire-platform.sent");
@@ -87,11 +102,26 @@ fn by_act(act: Id) -> RowKey {
     RowKey::new(SENT, [b"act/".as_slice(), &act.to_stored()].concat())
 }
 
-/// The `message_id` of a `sendMessage` answer, as text.
-fn message_id(body: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(body).ok()?;
-    let digits: String = text.split("\"message_id\":").nth(1)?.chars().take_while(char::is_ascii_digit).collect();
-    (!digits.is_empty() && text.contains("\"ok\":true")).then_some(digits)
+/// What the platform pack keeps of the service's answer to `chat.postMessage`, read as the old `slack_send` reads
+/// it. (A status that is no success never arrives here today: the Gate ends such a send itself, see the test of
+/// the rate limit.)
+fn kept_of(status: u16, body: &[u8]) -> Kept {
+    let Ok(reply) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return if (200..300).contains(&status) { Kept::CannotTell } else { Kept::Refused { reason: format!("slack_http_{status}") } };
+    };
+    let text = |field: &str| reply.get(field).and_then(serde_json::Value::as_str);
+    match (reply.get("ok").and_then(serde_json::Value::as_bool), text("channel"), text("ts")) {
+        (Some(true), Some(channel), Some(ts)) => Kept::Taken { service_id: format!("slack:{channel}:{ts}") },
+        // A success that names no message proves no delivery.
+        (Some(true), ..) => Kept::CannotTell,
+        _ => Kept::Refused { reason: format!("slack_{}", text("error").unwrap_or("unknown")) },
+    }
+}
+
+/// The one word this platform carries: the one route it has.
+fn carried() -> Described {
+    let send = WordCarried { word: "send".to_string(), platform_call: "chat.postMessage".to_string(), interrupts: true, after: AfterSend::FireAndForget, repeat: Repeat::IdempotentEmulated, carries_text: true, about_a_message: false, creates_a_message: true, terms: None };
+    Described { platform: PACK, pushes: true, words: vec![send] }
 }
 
 impl CompiledBody for WirePlatform {
@@ -105,7 +135,7 @@ impl CompiledBody for WirePlatform {
         let answer = |output: Vec<u8>, batch: Batch| Ok(Answer { output, batch, ..Answer::default() });
         let encoded = |value: &dyn erased::Encode| value.bytes();
         if name == &DESCRIBE {
-            return answer(encoded(&super::platform::carried(PACK.as_str())), Batch::new());
+            return answer(encoded(&carried()), Batch::new());
         }
         if name == &CONNECT {
             let account: Account = postcard::from_bytes(&args).map_err(|_| unreadable())?;
@@ -125,11 +155,7 @@ impl CompiledBody for WirePlatform {
             let told: OutcomeTold = postcard::from_bytes(&args).map_err(|_| unreadable())?;
             let Some(key) = view.get(&by_act(told.act)).and_then(|row| row.read::<Id>()) else { return answer(Vec::new(), Batch::new()) };
             let kept = match told.outcome {
-                OutsideOutcome::Sent { answer } => match FarAnswer::read(&answer) {
-                    Some(far) if far.status == 200 => message_id(&far.body).map_or(Kept::CannotTell, |service_id| Kept::Taken { service_id }),
-                    Some(far) => Kept::Refused { reason: format!("status_{}", far.status) },
-                    None => Kept::CannotTell,
-                },
+                OutsideOutcome::Sent { answer } => FarAnswer::read(&answer).map_or(Kept::CannotTell, |far| kept_of(far.status, &far.body)),
                 OutsideOutcome::Failed { word } => Kept::Refused { reason: word.to_string() },
                 OutsideOutcome::NotConfirmed => Kept::CannotTell,
             };
@@ -148,7 +174,7 @@ impl CompiledBody for WirePlatform {
             };
             return answer(encoded(&known), Batch::new());
         }
-        let body = format!("{{\"chat_id\":\"{}\",\"text\":\"{}\"}}", send.thread, send.text).into_bytes();
+        let body = serde_json::to_vec(&serde_json::json!({ "channel": send.thread, "text": send.text })).expect("plain data");
         // The login is never in this pack's hands: its account row for the identity that speaks holds the handle
         // of a kept login, the frame names it, and the broker places the value.
         let account = view.get(&account_key(send.identity)).and_then(|row| row.read::<Account>());
@@ -191,9 +217,46 @@ fn vault_reaching(service: &Service) -> Vault {
     vault
 }
 
-/// The service: it takes every message and answers as `sendMessage` does.
+/// The service: it takes every message and answers as `chat.postMessage` does on success.
 fn a_service_that_takes_messages() -> Service {
-    Service::start(vec![Route::new("POST", PATH, |_| proofs_host::Answer::new(200, r#"{"ok":true,"result":{"message_id":4711,"date":1700000000,"chat":{"id":42,"type":"private"},"text":"taken"}}"#))])
+    Service::start(vec![Route::new("POST", PATH, |_| proofs_host::Answer::new(200, r#"{"ok":true,"channel":"C0123456789","ts":"1700000000.000100","message":{"type":"message","text":"taken"}}"#))])
+}
+
+/// One send through the wire to `service`, to its end: the delivery row after the outcome was heard and looked up.
+fn a_send_settled_at(service: &Service) -> pack_channels::forms::Delivery {
+    let mut vault = vault_reaching(service);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, PACK.as_str(), CHANNEL, home()));
+    let sent: Sent = decode(&done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home()), &verbs::SEND).0);
+    assert_eq!(sent.state, DeliveryState::Sending);
+    vault.ticks(4);
+    vault.tick_after(pack_channels::defaults::LOOKUP_AFTER_MS as u64);
+    vault.ticks(3);
+    assert_eq!(service.seen().len(), 1, "one request, and the look-up sent none");
+    let rows = deliveries(&mut vault);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    rows[0].clone()
+}
+
+/// The service's refusal, as that service answers one: status 200, `ok` false and its word. The delivery is failed
+/// with the platform's reason, and it is not `delivered` on the status alone.
+#[test]
+fn a_refusal_of_the_service_in_a_success_status_fails_the_delivery_with_the_services_word() {
+    let service = Service::start(vec![Route::new("POST", PATH, |_| proofs_host::Answer::new(200, r#"{"ok":false,"error":"channel_not_found"}"#))]);
+    let row = a_send_settled_at(&service);
+    assert_eq!((row.state, row.reason.as_deref(), &row.service_id), (DeliveryState::Failed, Some("slack_channel_not_found"), &None));
+}
+
+/// The service's rate limit, as that service answers one: status 429 with a `retry-after` header. The send is not
+/// sent again and its delivery is failed. AS THE CORE STANDS the Gate ends such a send itself with
+/// `gate.send_failed` and tells the platform pack neither the status nor the header, so no pack can read the wait
+/// (the old `slack_send` kept a rate-limited send queued for it, FIX 8818): request CHAN-R6. This test proves
+/// "failed and not sent again"; it does not prove the wait.
+#[test]
+fn a_rate_limit_of_the_service_fails_the_delivery_and_nothing_is_sent_again() {
+    let limited = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nretry-after: 30\r\ncontent-length: 34\r\nconnection: close\r\n\r\n{\"ok\":false,\"error\":\"ratelimited\"}";
+    let service = Service::start(vec![Route::new("POST", PATH, move |_| proofs_host::Answer::as_written(limited))]);
+    let row = a_send_settled_at(&service);
+    assert_eq!((row.state, row.reason.as_deref(), &row.service_id), (DeliveryState::Failed, Some("gate.send_failed"), &None));
 }
 
 /// A look-up that is due before the platform pack has heard the outcome settles nothing wrongly: the platform
@@ -203,7 +266,7 @@ fn a_look_up_that_comes_before_the_outcome_was_heard_asks_again_and_the_delivery
     let service = a_service_that_takes_messages();
     let mut vault = vault_reaching(&service);
     done(vault.set(None, pack_channels::keys::LOOKUP_AFTER_MS, core_pack_api::decls::setting::Value::Int(1)), &name("setting.set"));
-    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, PACK.as_str(), "chat-42", home()));
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, PACK.as_str(), CHANNEL, home()));
     let sent: Sent = decode(&done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home()), &verbs::SEND).0);
     assert_eq!(sent.state, DeliveryState::Sending);
     let receipts = vault.ticks(8);
@@ -211,7 +274,7 @@ fn a_look_up_that_comes_before_the_outcome_was_heard_asks_again_and_the_delivery
     let look_ups = receipts.iter().filter(|receipt| receipt.verb == verbs::SETTLE && receipt.actor.kind == core_pack_api::decls::grant::HolderKind::Pack && receipt.end == core_gate::types::ReceiptEnd::Applied).count();
     assert!(look_ups >= 2, "the first look-up came before the outcome and asked again: {look_ups} look-ups");
     let rows = deliveries(&mut vault);
-    assert_eq!((rows.len(), rows[0].state, rows[0].service_id.as_deref()), (1, DeliveryState::Delivered, Some("4711")), "{rows:?}");
+    assert_eq!((rows.len(), rows[0].state, rows[0].service_id.as_deref()), (1, DeliveryState::Delivered, Some(MESSAGE)), "{rows:?}");
     assert_eq!(service.seen().len(), 1, "the look-ups sent nothing");
 }
 
@@ -222,7 +285,7 @@ fn a_look_up_that_comes_before_the_outcome_was_heard_asks_again_and_the_delivery
 fn a_platform_that_owns_its_wire_sends_one_request_after_the_commit_and_the_look_up_settles_the_delivery_with_the_services_id() {
     let service = a_service_that_takes_messages();
     let mut vault = vault_reaching(&service);
-    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, PACK.as_str(), "chat-42", home()));
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, PACK.as_str(), CHANNEL, home()));
     let call = |vault: &mut Vault| -> Sent {
         let answer = vault.host().call_with_this_machines_key(CallId::of(&[b"one send"]), verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()).encode(), home()).expect("this machine keeps the Owner's key");
         decode(&done(answer, &verbs::SEND).0)
@@ -234,13 +297,13 @@ fn a_platform_that_owns_its_wire_sends_one_request_after_the_commit_and_the_look
     vault.ticks(4);
     let seen = service.seen();
     assert_eq!(seen.len(), 1, "one request reached the service: {seen:?}");
-    assert!(holds(&seen[0].body, WORDS.as_bytes()) && holds(&seen[0].body, b"chat-42"), "it carried the turn's words into the conversation");
+    assert!(holds(&seen[0].body, WORDS.as_bytes()) && holds(&seen[0].body, CHANNEL.as_bytes()), "it carried the turn's words into the conversation");
     assert_eq!(call(&mut vault), sent, "the same call again gives the same answer");
     // The look-up is due: it settles the delivery from what the platform pack heard.
     vault.tick_after(pack_channels::defaults::LOOKUP_AFTER_MS as u64);
     vault.ticks(3);
     let rows = deliveries(&mut vault);
-    assert_eq!((rows.len(), rows[0].state, rows[0].service_id.as_deref()), (1, DeliveryState::Delivered, Some("4711")), "{rows:?}");
+    assert_eq!((rows.len(), rows[0].state, rows[0].service_id.as_deref()), (1, DeliveryState::Delivered, Some(MESSAGE)), "{rows:?}");
     // The words went out through the Gate's own rows: once the outcome is told, only Memory holds them.
     let holding = vault.tables_holding(WORDS.as_bytes());
     assert!(!holding.is_empty() && holding.iter().all(|table| table.starts_with("memory.")), "only the turn's own rows hold its words after the send: {holding:?}");
@@ -266,7 +329,7 @@ fn the_platforms_login_is_placed_by_the_broker_and_is_in_no_stored_row_and_in_no
     let kept: PutDone = vault.owner(name("secret.put"), &PutArgs { bindings: vec![binding], placement: Placement::BearerHeader, paid: false, value: LOGIN.to_vec() }, core_vault::log::log_place());
     let connected = vault.owner_answer(CONNECT, &Account { identity: identity(), login: kept.secret.0, account }, home());
     vault.done_or_confirmed(connected, &CONNECT);
-    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, PACK.as_str(), "chat-42", home()));
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, PACK.as_str(), CHANNEL, home()));
     let sent: Sent = decode(&done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home()), &verbs::SEND).0);
     assert_eq!(sent.state, DeliveryState::Sending);
     vault.ticks(4);
@@ -279,7 +342,7 @@ fn the_platforms_login_is_placed_by_the_broker_and_is_in_no_stored_row_and_in_no
     // And no stored row holds a byte of it: not this pack's, not the platform pack's, not the Gate's.
     assert_eq!(vault.tables_holding(LOGIN), Vec::<String>::new(), "no row holds the login");
     let rows = deliveries(&mut vault);
-    assert_eq!((rows.len(), rows[0].state, rows[0].service_id.as_deref()), (1, DeliveryState::Delivered, Some("4711")), "{rows:?}");
+    assert_eq!((rows.len(), rows[0].state, rows[0].service_id.as_deref()), (1, DeliveryState::Delivered, Some(MESSAGE)), "{rows:?}");
 }
 
 /// The lead's ruling 2 on the second reading (HIGH 3): a turn erased AFTER the call of the send and BEFORE the tick
@@ -290,7 +353,7 @@ fn the_platforms_login_is_placed_by_the_broker_and_is_in_no_stored_row_and_in_no
 fn a_turn_erased_between_the_call_and_the_tick_stops_the_request_and_nothing_reaches_the_service() {
     let service = a_service_that_takes_messages();
     let mut vault = vault_reaching(&service);
-    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, PACK.as_str(), "chat-42", home()));
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, PACK.as_str(), CHANNEL, home()));
     let sent: Sent = decode(&done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home()), &verbs::SEND).0);
     assert_eq!(sent.state, DeliveryState::Sending, "the request is journalled");
     assert!(service.seen().is_empty(), "nothing leaves inside the call");
