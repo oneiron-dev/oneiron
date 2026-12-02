@@ -24,10 +24,8 @@ use core_rows::store::{Batch, Draft, Expected, KindDecl, OverLive, RowKey, Shape
 use core_vault::SignedAct;
 use serde::{Deserialize, Serialize};
 
-core_base::typed_id!(
-    /// The id of an invitation.
-    pub InvitationId, "people.invitation"
-);
+/// The id of an invitation is a form of the seam (a pack reads it from the answer of `people.invite`).
+pub use core_decls::people::InvitationId;
 
 /// The table invitations live in.
 pub const TABLE_INVITATION: Name = Name::new("people.invitation");

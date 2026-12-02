@@ -50,3 +50,20 @@ fn each_reader_rule_of_a_plain_table_shows_and_hides_the_right_reader_and_a_seal
         assert_eq!(who_reads(rule, &unproved), [false; 6], "{rule:?}: unproved sources reach nobody, the Owner included");
     }
 }
+
+/// "A sealed row is sealed from everyone else": its own writer opens it where that writer reaches its place, its
+/// moment and every source; no other reader does, and no row below the sealed band is opened by this rule.
+#[test]
+fn a_sealed_row_is_opened_by_its_writer_alone_and_only_where_the_writer_reaches_it() {
+    use crate::reader::{Asked, sealed_row_opened_by_its_writer};
+    let at = |band: u8| crate::audience::Shown { row: id("row"), place: Place::whole_world(id("w")), written: Moment(5), level: band };
+    let value = |name: &str, world: &str, floor: u8| ScopeValue { reader: id(name), at: Moment(9), sights: vec![Sight { place: Place::whole_world(id(world)), window: Window::ALWAYS, floor }] };
+    let sealed = Asked { row: at(level::SEALED), sources: Sources::unaddressed(vec![at(level::SENSITIVE)]), body: () };
+    let ann = value("ann", "w", level::SENSITIVE);
+    assert!(sealed_row_opened_by_its_writer(&ann, id("ann"), &sealed), "the writer, who reaches the place and the source");
+    assert!(!sealed_row_opened_by_its_writer(&value("bo", "w", level::RESTRICTED), id("ann"), &sealed), "another reader of the same place");
+    assert!(!sealed_row_opened_by_its_writer(&value("ann", "other", level::RESTRICTED), id("ann"), &sealed), "the writer, from another world");
+    assert!(!sealed_row_opened_by_its_writer(&value("ann", "w", level::PRIVATE), id("ann"), &sealed), "the writer, below the band of a source");
+    assert!(!sealed_row_opened_by_its_writer(&ann, id("ann"), &Asked { sources: Sources::Unproved, ..sealed.clone() }), "unproved sources open to no one");
+    assert!(!sealed_row_opened_by_its_writer(&ann, id("ann"), &Asked { row: at(level::RESTRICTED), ..sealed.clone() }), "a row below the sealed band is not this rule's");
+}

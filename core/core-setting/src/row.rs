@@ -5,7 +5,7 @@
 //! Gate applies it (step 2, 4.1 rule 1).
 
 use crate::compare::value_fits;
-use core_decls::setting::{ChangeSigner, KeyDecl, PlaceKind, Restore, Sync};
+use core_decls::setting::{ChangeSigner, KeyDecl, Restore, Sync};
 use crate::key::KeyTable;
 use crate::slot::{RowWrite, SettingPart, SlotStanding, SlotWrite};
 use crate::{KIND_ACCEPTED, KIND_DEFAULT, KIND_VALUE, KIND_VALUE_CONTENT, TABLE_ACCEPTED, TABLE_DEFAULT, TABLE_VALUE};
@@ -17,50 +17,17 @@ use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// Where a value of a key sits (DESIGN.md 3.8).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum SettingPlace {
-    Vault,
-    Project(Id),
-    Person(Id),
-    Machine(Id),
-    /// One item of a family of keys: a line, a machine's device (cards T28, T30). Its row sits at the level of the whole
-    /// vault and meets the vault's row as a machine's does.
-    Item(Id),
-    /// One row of a declared kind of the key's own pack (need G80: an account, a room), named by the id [`row_place`]
-    /// gives it. Its value is read only while the row stands. Added last, so the bytes of every older place stay.
-    Row(Id),
-    /// One person's own value at one such row. Added last.
-    PersonAtRow { row: Id, person: Id },
+/// Where a value of a key sits: a form of the seam (a pack names it in the input of `setting.set`), defined once there.
+pub use core_decls::setting::SettingPlace;
+
+/// How a place is written in the key of a value's row. The key's layout is Setting's, so it stays here.
+trait InRowKey {
+    fn tag(&self) -> u8;
+    /// The ids that name the place, in the order the row's key writes them.
+    fn ids(&self) -> Vec<Id>;
 }
 
-impl SettingPlace {
-    pub fn kind(&self) -> PlaceKind {
-        match self {
-            SettingPlace::Vault => PlaceKind::Vault,
-            SettingPlace::Project(_) => PlaceKind::Project,
-            SettingPlace::Person(_) => PlaceKind::Person,
-            SettingPlace::Machine(_) => PlaceKind::Machine,
-            SettingPlace::Item(_) => PlaceKind::Item,
-            SettingPlace::Row(_) => PlaceKind::Row,
-            SettingPlace::PersonAtRow { .. } => PlaceKind::PersonAtRow,
-        }
-    }
-    // CHOICE[T5]: the vault's row, a person's, a machine's, an item's and a value at a pack's row sit at `Location::Vault`, the one vault-level place; a project's inside a world.
-    /// Where the row sits: a project's row inside a world, every other row at the level of the whole vault.
-    pub fn location(&self, world: Id) -> Location {
-        match self {
-            SettingPlace::Project(p) => Location::At(Place { project: Axis::One(*p), ..Place::whole_world(world) }),
-            _ => Location::Vault,
-        }
-    }
-    /// The id of the place at a row ([`row_place_id`]) the value sits at; `None` for every other place.
-    pub fn row(&self) -> Option<Id> {
-        match self {
-            SettingPlace::Row(row) | SettingPlace::PersonAtRow { row, .. } => Some(*row),
-            _ => None,
-        }
-    }
+impl InRowKey for SettingPlace {
     fn tag(&self) -> u8 {
         match self {
             SettingPlace::Vault => 0,
@@ -72,7 +39,6 @@ impl SettingPlace {
             SettingPlace::PersonAtRow { .. } => 6,
         }
     }
-    /// The ids that name the place, in the order the row's key writes them.
     fn ids(&self) -> Vec<Id> {
         match self {
             SettingPlace::Vault => Vec::new(),

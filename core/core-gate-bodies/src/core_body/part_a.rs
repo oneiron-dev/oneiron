@@ -108,14 +108,20 @@ pub mod words {
     pub const NO_SUCH_ROSTER: Name = Name::new("gate.no_such_roster");
     /// A verb on one's own rows names a row someone else wrote.
     pub const NOT_OWN_ROW: Name = Name::new("gate.not_own_row");
+    /// The core's delete, delete of one's own or archive names a row of a pack's own table: such a row is
+    /// removed and archived by that pack's own verbs.
+    pub const ROW_OF_A_PACKS_KIND: Name = Name::new("gate.row_of_a_packs_kind");
     /// A signed revision handed in names another signer than the proved actor.
     pub const SIGNER_NOT_ACTOR: Name = Name::new("gate.signer_not_actor");
+    /// A key declared as an import admission (`core_decls::setting::is_import_settles_key`) is set or cleared only
+    /// in the caller's own act: a body's call of the core's Setting verb there is refused.
+    pub const ADMISSION_NOT_OWN_ACT: Name = Name::new("gate.admission_not_own_act");
     /// Grant names a pack by id and Setting by name; no value maps one to the other (TRIAL[verbs-a-9]).
     pub const PACK_ACTOR_UNNAMED: Name = Name::new("gate.pack_actor_unnamed");
 
     pub const ALL: &[Name] = &[
         INPUT_UNREADABLE, ACTOR_NOT_A_PERSON, ACTOR_NOT_IN, UNKNOWN_KIND, OUTSIDE_THE_PLACE, NO_SUCH_ROSTER, NOT_OWN_ROW,
-        SIGNER_NOT_ACTOR, PACK_ACTOR_UNNAMED,
+        SIGNER_NOT_ACTOR, PACK_ACTOR_UNNAMED, ROW_OF_A_PACKS_KIND, ADMISSION_NOT_OWN_ACT,
     ];
 }
 
@@ -407,6 +413,7 @@ pub(crate) mod testing {
                 times: Times { recording: Moment(self.n), authority: Moment(self.n) },
                 signer: self.signer,
                 large_bytes_of: &*self.large_bytes_of,
+                called_by: None,
             }
         }
 
