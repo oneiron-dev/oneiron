@@ -481,3 +481,24 @@ fn a_card_ask_resolves_the_drafter_through_agent_definitions_and_with_no_agent_m
     assert!(asked.why.contains("health.card.drafter") && asked.why.contains("coach"), "the refusal names the key and its value: {}", asked.why);
     assert_eq!(rows_of_cards(&mut vault), before, "the card is unchanged");
 }
+
+/// Sentence 6's question: a concern's card, opened by the review (the pack's own job at the vault), is asked of the
+/// Owner through `tasks.ask` AT THE CARD'S PLACE, whatever `health.card.owner_copy` says (false by default); the
+/// question names no agent and no word of a seal.
+#[test]
+fn a_concern_reaches_the_owner_as_a_question_at_the_cards_place_naming_no_agent() {
+    let mut vault = with_health();
+    let doer = vault.let_in("Doer", Some(home()));
+    vault.never_ask_for_reversible_work();
+    let seals = sealed_with_a_doubt(&mut vault, &[(&doer, "one")]);
+    a_hidden_flaw_found(&mut vault, seals[0]);
+    review_at_the_next_firing(&mut vault);
+    let owner: Id = vault.owner_person().into();
+    let list = pack_tasks::forms::ListArgs { asked: Some(owner), role: Some(pack_tasks::forms::Role::Ask), ..Default::default() };
+    let seen: pack_tasks::forms::TasksSeen = vault.done_by(None, pack_tasks::verbs::LIST, &list, home());
+    let [(_, ask)] = seen.tasks.try_into().expect("one ask of the Owner at the card's place");
+    let spec = ask.ask.expect("an ask").spec;
+    assert_eq!(spec.who, vec![owner]);
+    let agent_hex = Id::from(doer.person).to_hex();
+    assert!(!spec.what.contains(&agent_hex) && !spec.what.contains("seal") && !spec.what.contains("Doer"), "{}", spec.what);
+}

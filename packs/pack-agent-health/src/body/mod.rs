@@ -7,6 +7,7 @@ pub mod seal;
 use crate::cards::{self, CardRow};
 use crate::declaration::declaration;
 use crate::forms::*;
+use crate::forms::tasks;
 use crate::{keys, kinds, others, receipts, verbs, words};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::memory::{RecordId, WriteContext, Writer, WriterClass, record_key};
@@ -84,6 +85,9 @@ impl HealthBody {
                 cards::Merged::Merged => out.merged += 1,
                 cards::Merged::Reopened => out.reopened += 1,
             }
+            if card.tone == Tone::Concern && !matches!(how, cards::Merged::Merged) {
+                ask_the_owners(core, &owners, place)?;
+            }
             let sources: Vec<RowKey> = card.seals.iter().map(|&s| record_key(RecordId(s))).collect();
             let draft = Draft::in_form(key, kinds::CARD, place, &card).map_err(|_| unencodable())?;
             batch = batch.and(core.memory().put_table_row(view, kind, &writer, draft, &sources)?);
@@ -151,6 +155,34 @@ impl HealthBody {
             InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
             InnerCall::Refused(inner) => Err(Refusal::new(words::NESTED_CALL_REFUSED, format!("dispatch.wake refused: {}", inner.word))),
         }
+    }
+}
+
+/// A concern opened (or opened again) is asked of the vault's Owners through `tasks.ask`, AT THE CARD'S PLACE: the
+/// review, the pack's own job at the vault, names in the frame the place of the check rows its view gave it in this
+/// act (the core's page 15). The question allows no effect, names no agent and no word of a seal (the card's reader
+/// opens it under their own Grant). A held ask stands and the Owner's yes runs it alone (the core's page 13).
+fn ask_the_owners(core: &dyn CoreCalls, owners: &[Id], place: Place) -> Result<(), Refusal> {
+    if owners.is_empty() {
+        return Ok(());
+    }
+    let option = |id: &str, then: &str| tasks::AskOption { id: id.into(), then: then.into() };
+    let spec = tasks::AskSpec {
+        what: "A health card of tone concern opened at this place: read it with health.cards and settle it with health.card.settle.".into(),
+        options: vec![option("seen", "the card stays open until it is settled"), option("later", "the card stays open; nothing else changes")],
+        rec: None,
+        who: owners.to_vec(),
+        need: 0,
+        decide: Some(tasks::Decide::First),
+        until: None,
+        default: tasks::DefaultBranch::Hold,
+        consult: false,
+    };
+    // NAMES[tasks]: an ask has no source yet (whom it is about); the pack `tasks` gains that field in its next run.
+    let input = ActInput { place: Some(place), args: encode(&tasks::AskArgs { task: None, spec }), ..ActInput::default() }.encode();
+    match core.call_verb(&others::TASKS_ASK, &input) {
+        InnerCall::Refused(inner) => Err(Refusal::new(words::NESTED_CALL_REFUSED, format!("tasks.ask refused: {}", inner.word))),
+        InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) | InnerCall::Held(_) => Ok(()),
     }
 }
 

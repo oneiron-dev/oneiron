@@ -311,6 +311,53 @@ pub mod tasks {
         pub ask_when: Vec<String>,
     }
 
+    /// The input of `tasks.ask`: an ask with no parent task.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AskArgs {
+        pub task: Option<Id>,
+        pub spec: AskSpec,
+    }
+
+    /// The form of an ask: the question, its options, who is asked, how their words decide it.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AskSpec {
+        pub what: String,
+        pub options: Vec<AskOption>,
+        pub rec: Option<Rec>,
+        pub who: Vec<Id>,
+        pub need: u16,
+        pub decide: Option<Decide>,
+        pub until: Option<Moment>,
+        pub default: DefaultBranch,
+        pub consult: bool,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AskOption {
+        pub id: String,
+        pub then: String,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Rec {
+        pub option: String,
+        pub why: String,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Decide {
+        First,
+        All { answer: String },
+        AtLeast { count: u16, answer: String },
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum DefaultBranch {
+        Proceed,
+        Hold,
+        AskMe,
+    }
+
     /// The result that closed the task: the try it closed and its writer, the try's holder (`tasks.finish`).
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub struct ResultSeen {
