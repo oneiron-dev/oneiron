@@ -167,6 +167,31 @@ fn a_push_of_a_task_edited_since_its_values_were_read_is_refused_and_nothing_lea
     assert_eq!((made.len(), made[0]["title"].as_str()), (1, Some("words written after the ask")), "asked again, the new words leave once");
 }
 
+/// The second reading's HIGH: what was approved is what is sent, for a move that writes only a fact row of `tasks`
+/// (an assign, a cancel), which leaves the task row's version as it was. The work's push asks the Owner; the task is
+/// assigned between the ask and the yes: after the yes nothing leaves. The same with a cancel.
+#[test]
+fn an_assign_or_a_cancel_between_the_ask_and_the_yes_sends_nothing() {
+    for moved in ["assign", "cancel"] {
+        let created = Arc::new(Mutex::new(Vec::new()));
+        let service = linear(created.clone());
+        let mut vault = connected_as_the_tracker(&service);
+        let task = a_bound_task(&mut vault, "approved under one assignee");
+        ticks_waiting_on_the_owner(&mut vault, 4);
+        assert!(!vault.open_asks().is_empty(), "the work's push asks the Owner");
+        let (verb, answer) = if moved == "assign" {
+            let to = vault.owner_person().0;
+            (pack_tasks::verbs::ASSIGN, vault.owner_answer(pack_tasks::verbs::ASSIGN, &pack_tasks::forms::AssignArgs { task, to }, home()))
+        } else {
+            (pack_tasks::verbs::CANCEL, vault.owner_answer(pack_tasks::verbs::CANCEL, &pack_tasks::forms::NoteArgs { task, text: String::new() }, home()))
+        };
+        vault.done_or_confirmed(answer, &verb);
+        let _ = vault.confirm_every_open_ask();
+        let _ = vault.ticks_and_refusals(8);
+        assert_eq!(created.lock().expect("list").len(), 0, "after a {moved} between the ask and the yes nothing left");
+    }
+}
+
 fn vault_push(vault: &mut Vault, args: &PushArgs) -> CallAnswer {
     vault.owner_answer(verbs::PUSH, args, home())
 }

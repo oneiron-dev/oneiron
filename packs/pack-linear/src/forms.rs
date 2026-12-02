@@ -218,6 +218,9 @@ pub struct PushArgs {
     pub mapping: Id,
     /// The handle of the kept login connected (`linear.connect`).
     pub login: Id,
+    /// The hash of each field as the asker read it through `tasks.get` (`Fields::hashes`): an assign, a reassign or
+    /// a cancel writes only a fact row of `tasks` and leaves the task row's version as it was.
+    pub fields: BTreeMap<Field, Id>,
 }
 
 /// `linear.unbind`, `linear.mapping`.

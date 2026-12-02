@@ -267,7 +267,7 @@ impl LinearBody {
         LinkRow { task: Some(task), opted_out: true, mapping_revision: link.mapping_revision.saturating_add(1), ..LinkRow::default() }
     }
 
-    fn read_mapping(&self, cx: &ActContext, view: &dyn View, args: TaskRef) -> Result<Answer, Refusal> {
+    fn read_mapping(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: TaskRef) -> Result<Answer, Refusal> {
         let task_row = self.shown_task(cx, view, &args.task)?;
         let seen = match self.link(cx, view, &args.task)? {
             None => MappingSeen { task: args.task, link: None, opted_out: false, mapping_revision: 0, push: None },
@@ -276,16 +276,18 @@ impl LinearBody {
                 opted_out: link.opted_out,
                 mapping_revision: link.mapping_revision,
                 link: Some(LinkSeen { issue: link.issue.clone(), task_revision: link.task_revision, issue_updated_at_ms: link.issue_updated_at_ms, clashes: link.clashes.clone(), link_revision: link.link_revision }),
-                push: self.push_args(cx, view, &args.task, &task_row, &link),
+                push: self.push_args(cx, view, core, &args.task, &task_row, &link),
             },
         };
         done(&seen, Batch::new())
     }
 
-    /// What a push of the task would be asked under now: `None` with no team, no login or an unbound link.
-    fn push_args(&self, cx: &ActContext, view: &dyn View, task: &Id, task_row: &Row, link: &LinkRow) -> Option<PushArgs> {
+    /// What a push of the task would be asked under now: `None` with no team, no login, an unbound link or a task
+    /// `tasks.get` does not give.
+    fn push_args(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, task: &Id, task_row: &Row, link: &LinkRow) -> Option<PushArgs> {
         let mapping = self.mapping(cx).ok().filter(|m| !m.team.is_empty() && !link.opted_out)?;
-        Some(PushArgs { task: *task, task_version: task_row.version(), link_generation: link.mapping_revision, mapping: mapping.digest(), login: self.login(view).ok()? })
+        let fields = Self::task_fields(&self.task_seen(cx, core, task).ok()?).hashes();
+        Some(PushArgs { task: *task, task_version: task_row.version(), link_generation: link.mapping_revision, mapping: mapping.digest(), login: self.login(view).ok()?, fields })
     }
 
     /// A mapping edit (old `mirror_edit.rs` and the facade's mapping door): only the Owner of the task (need G82:
@@ -385,7 +387,7 @@ impl LinearBody {
     fn push_owed(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, work: WorkTry) -> Result<Answer, Refusal> {
         let task: Id = postcard::from_bytes(&work.bytes).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the work names no task"))?;
         let (Some((_, link)), Some(task_row)) = (self.link(cx, view, &task)?, view.get(&task_key(&task))) else { return Ok(Answer::default()) };
-        let Some(args) = self.push_args(cx, view, &task, &task_row, &link) else { return Ok(Answer::default()) };
+        let Some(args) = self.push_args(cx, view, core, &task, &task_row, &link) else { return Ok(Answer::default()) };
         let input = ActInput { args: encode(&args), place: Some(cx.place), ..ActInput::default() }.encode();
         match core.call_verb(&verbs::PUSH, &input) {
             InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(Answer::default()),
@@ -582,6 +584,11 @@ impl LinearBody {
         }
         let seen = self.task_seen(cx, core, &args.task)?;
         let fields = Self::task_fields(&seen);
+        // An assign, a reassign or a cancel writes a fact row and leaves the task row's version (and the envelope
+        // bound to it) as it was: the fields as sent are compared with the fields as the asker read them.
+        if fields.hashes() != args.fields {
+            return Err(Refusal::new(words::TASK_EDITED, "the task was assigned, cancelled or edited since the push was asked: ask again"));
+        }
         let revision = link.task_revision.saturating_add(u64::from(link.owed));
         let Some(operation) = merge::sendable(merge::plan_push(&link, &args.task, &fields, revision))? else {
             return done(&Pushed { task: args.task, how: PushHow::Unchanged }, Batch::new());
@@ -745,7 +752,7 @@ impl CompiledBody for LinearBody {
         } else if name == &verbs::UNBIND {
             self.unbind(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::MAPPING {
-            self.read_mapping(cx, view, self.args(name, cx, input)?)
+            self.read_mapping(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::MAPPING_EDIT {
             self.edit_mapping(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::PROVENANCE {
