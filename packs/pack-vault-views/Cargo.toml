@@ -22,6 +22,8 @@ core-pack = { workspace = true }
 core-vault = { workspace = true }
 pack-notes = { path = "../pack-notes" }
 pack-context-board = { path = "../pack-context-board" }
+pack-lens = { path = "../pack-lens" }
+serde_json = { workspace = true }
 
 [[test]]
 name = "vault_views"

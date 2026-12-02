@@ -2768,11 +2768,13 @@ dependencies = [
  "core-pack-api",
  "core-vault",
  "pack-context-board",
+ "pack-lens",
  "pack-notes",
  "postcard",
  "proofs-host",
  "proptest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

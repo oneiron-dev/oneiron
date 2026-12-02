@@ -4,6 +4,7 @@
 
 mod board_caller;
 mod gate;
+mod lens;
 mod owed;
 mod section;
 
