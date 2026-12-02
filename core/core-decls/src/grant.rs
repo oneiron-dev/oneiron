@@ -256,3 +256,26 @@ pub mod powers {
         WRITE_MODE_ROW, VAULT_ERASE, SECRET_ERASE, WRITE_OFF, MOVE_ISSUER,
     ];
 }
+
+/// Grant's Setting keys: how long access lasts when nobody writes an end (the owner's ruling on handing someone
+/// access, the re-check's row S19). Each is risky, so the Owner changes it. `core_grant::setting_keys` declares them.
+/// None of them can lengthen an end a giver writes into a Grant, and none can end a Grant: a pause is lifted by the
+/// Owner, an end is a take-back or the end written.
+pub mod keys {
+    use core_base::register::Name;
+    /// The end a give to a PERSON gets when its giver writes none, in ms after the give. Absent (the default): none,
+    /// a person keeps what they are given until it is taken back. Nothing reads another value yet: an ordinary Grant
+    /// carries no end (GR-7), so a default end for a person waits for the owner's word on the form it takes.
+    pub const PERSON_ACCESS_ENDS_AFTER_MS: Name = Name::new("grant.person_access_ends_after_ms");
+    /// How long a Grant of an APP OR AGENT (a machine, a pack, a person of the agent kind) may go unused before it
+    /// pauses, in ms. Absent: it never pauses. Paused is not ended: the Owner resumes it with one act.
+    pub const AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS: Name = Name::new("grant.agent_access_pauses_after_unused_ms");
+    /// How long a ONE-OFF SHARE LINK lasts after it is made, in ms.
+    pub const SHARE_LINK_LASTS_MS: Name = Name::new("grant.share_link_lasts_ms");
+}
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// The default of [`keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS`]: six months, as 183 days.
+pub const AGENT_ACCESS_PAUSES_AFTER_UNUSED_DEFAULT_MS: i64 = 183 * DAY_MS;
+/// The default of [`keys::SHARE_LINK_LASTS_MS`]: seven days.
+pub const SHARE_LINK_LASTS_DEFAULT_MS: i64 = 7 * DAY_MS;
