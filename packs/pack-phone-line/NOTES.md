@@ -72,7 +72,8 @@ scope; old `CallReach::of`, `meet`; a custom scope keeps the caller rule, REACH-
 4,096 bytes for the bridge's id and the caller's number.
 
 ## What stays after an erase
-Nothing of the pack's. The row goes with the erase of its agent (`goes_with` `people.person`) and with the Owner's
+Nothing of the pack's, with one exception: the erase of the LINE's address alone leaves its calls (below, "NOT
+done"). The row goes with the erase of its agent (`goes_with` `people.person`) and with the Owner's
 erase of the row itself; a replay of an erased call is refused `memory.row_erased`. Proved by a scan of every stored
 row for the caller's number. The caller's audience id (`Id::of("phone.caller", [line, number])`) is a fingerprint and
 travels in the frame of the session's call, as Memory's own contact id is made from an address.
@@ -93,6 +94,11 @@ travels in the frame of the session's call, as Memory's own contact id is made f
   (NAMES-GAP[channel-identity] in the lead's notes).
 - `phone.transcript`: not declared until its reader is built: `voice.session`'s start has no field for it
   (NAMES-GAP[voice]).
+- Old `drop_identity_in_txn` ("identity deletion removes its phone settings and private arrival metadata") is NOT
+  kept: an erase of a line's `identity.address` is not told to a pack that hears that kind, because `identity`'s table
+  has no reader rule and the core tells an erase only where the hearer's own view gives the row (tried in this run and
+  taken out). The calls of an erased line stay until their agent's erase or the Owner's erase of each call. A line for
+  the lead (NAMES-GAP[channel-identity]).
 - The reach applied to the run's reads (G31); a circle of trust in its place (the brief's added section): later, in
   `src/reach.rs` alone.
 
