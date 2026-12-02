@@ -13,7 +13,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use pack_gpu_jobs::declaration::UNIT_OF_PAYER;
-use pack_gpu_jobs::forms::{BoxOutcome, BoxQuote, BoxRef, BoxRow, BoxState, NETWORK_NONE, OrderOutcome, OrderRef, OrderSeen, PlaceArgs, RentArgs, RentState, WorkloadRef};
+use pack_gpu_jobs::forms::{BoxOutcome, BoxQuote, BoxRef, BoxRow, BoxState, NETWORK_NONE, OrderOutcome, OrderRef, OrderSeen, PlaceArgs, RentArgs, RentState, UpTold, WorkloadRef};
 use pack_gpu_jobs::{body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, refused};
 use std::collections::BTreeMap;
@@ -29,7 +29,12 @@ fn account() -> Id {
 
 /// A rooted vault with the pack and one provider, the Owner's cash line, and an order that may rent from it.
 fn vault_with(ends_box: bool) -> (Vault, LineId, Id) {
-    let (provider, provider_body) = rent_filler::provider(ends_box);
+    vault_told(ends_box, Some(true))
+}
+
+/// The same vault, with a provider of whose create the core tells `word` (`None`: nothing yet).
+fn vault_told(ends_box: bool, word: Option<bool>) -> (Vault, LineId, Id) {
+    let (provider, provider_body) = rent_filler::provider_told(ends_box, word);
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(provider.clone(), provider_body));
     vault.install(&declaration());
     vault.install(&provider);
@@ -244,6 +249,10 @@ fn a_rent_is_refused_for_an_attempt_that_is_not_the_orders_next_for_a_line_the_o
     assert_eq!(refused(rent(&mut vault, order, line)).word, words::ORDER_CLOSED);
     let let_go = vault.owner_answer(verbs::BOX_LET_GO, &BoxRef { box_id: rented.box_id }, home());
     vault.done_or_confirmed(let_go, &verbs::BOX_LET_GO);
+    // The let-go came before the word on the box's create: it is owed, and the pass after the word sends it.
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
     assert_eq!(asked(&mut vault).iter().map(|one| one.downs).sum::<u32>(), 1, "the box of an attempt that never was is not kept for ever");
 }
 
@@ -295,4 +304,76 @@ fn the_frame_of_a_rent_carries_the_providers_quote_and_a_frame_that_carries_more
     // The frame of the quote: the line counts the quote as spent, and nothing more.
     done(rent_with(&mut vault, order, 1, line, quoted.amount), &verbs::BOX_RENT);
     assert_eq!(counted(&mut vault, line), (0, quoted.amount));
+}
+
+/// One box rented at a provider of whose create the core tells `word`; the box's id.
+fn a_box_whose_create_is_told(word: Option<bool>) -> (Vault, Id) {
+    let (mut vault, line, order) = vault_told(true, word);
+    name_the_account(&mut vault, line);
+    let rented: BoxOutcome = decode(&done(rent(&mut vault, order, line), &verbs::BOX_RENT).0);
+    (vault, rented.box_id)
+}
+
+fn downs(vault: &mut Vault) -> u32 {
+    asked(vault).iter().map(|one| one.downs).sum()
+}
+
+fn the_core_tells(vault: &mut Vault, box_id: Id, sent: bool) {
+    done(vault.owner_answer(rent_filler::CORE_TELLS, &UpTold { key: box_id, sent, word: String::new() }, home()), &rent_filler::CORE_TELLS);
+}
+
+/// The word on a create. A provider's create leaves after the act that asked for it; a request to take the box down
+/// before it left would find nothing, be answered as gone, and the create would then make a box nobody deletes.
+#[test]
+fn a_let_go_that_comes_before_the_word_on_the_create_is_owed_and_nothing_is_sent_and_the_word_sent_releases_it_with_one_down() {
+    let (mut vault, box_id) = a_box_whose_create_is_told(None);
+    // The end the box was asked with passes: the loop's rule lets it go, and so does the Owner. Neither sends.
+    let ends_at = boxes(&mut vault)[0].ends_at;
+    vault.tick_after(ends_at.0);
+    vault.tick_after(31_000);
+    let let_go = vault.owner_answer(verbs::BOX_LET_GO, &BoxRef { box_id }, home());
+    vault.done_or_confirmed(let_go, &verbs::BOX_LET_GO);
+    vault.tick_after(31_000);
+    assert_eq!(downs(&mut vault), 0, "no request to take the box down leaves before the word on its create");
+    let [row] = boxes(&mut vault).try_into().expect("one box row");
+    assert_eq!((row.let_go_owed, row.up_told), (true, None), "the let-go is owed on the row");
+    assert_eq!(row.state, BoxState::UpNotTold, "the word stayed out past the offer's stale time: the state says so, and silence settled nothing");
+    // The provider hands on the core's word: the create was sent. The pass after it sends the owed let-go, once.
+    the_core_tells(&mut vault, box_id, true);
+    for _ in 0..4 {
+        vault.tick_after(31_000);
+    }
+    let [one] = asked(&mut vault).try_into().expect("one box at the provider");
+    assert_eq!((one.downs, one.down_told), (1, Some(true)), "one request, which carries the word");
+    let [row] = boxes(&mut vault).try_into().expect("one box row");
+    assert_eq!((row.state, row.let_go_owed, row.up_told), (BoxState::Gone, false, Some(true)));
+}
+
+#[test]
+fn the_word_not_sent_ends_the_box_and_no_request_to_take_it_down_is_sent() {
+    let (mut vault, _) = a_box_whose_create_is_told(Some(false));
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    let [row] = boxes(&mut vault).try_into().expect("one box row");
+    assert_eq!((row.state, row.up_told), (BoxState::Gone, Some(false)), "no box was made: it is gone with nothing to delete");
+    assert_eq!(downs(&mut vault), 0, "nothing is asked of the provider for a box that was never made");
+}
+
+#[test]
+fn a_second_word_for_a_box_already_told_changes_nothing() {
+    let (mut vault, box_id) = a_box_whose_create_is_told(Some(true));
+    for _ in 0..2 {
+        vault.tick_after(31_000);
+    }
+    let [told] = boxes(&mut vault).try_into().expect("one box row");
+    assert_eq!((told.state, told.up_told), (BoxState::Asked, Some(true)), "the first word is on the row");
+    the_core_tells(&mut vault, box_id, false);
+    for _ in 0..2 {
+        vault.tick_after(31_000);
+    }
+    let [one] = asked(&mut vault).try_into().expect("one box at the provider");
+    assert!(one.handed_on, "the second word was handed on and answered");
+    assert_eq!(boxes(&mut vault), vec![told], "the row is as the first word left it");
+    assert_eq!(downs(&mut vault), 0);
 }

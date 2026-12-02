@@ -69,7 +69,7 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
     if args.n != next {
         return Err(refuse(words::NO_SUCH_ATTEMPT, format!("a box is rented for the order's next attempt, which is attempt {next}")));
     }
-    let stands = |row: &BoxRow| row.order == args.order && row.n == args.n && matches!(row.state, BoxState::Asked | BoxState::Up | BoxState::Stopped | BoxState::LettingGo);
+    let stands = |row: &BoxRow| row.order == args.order && row.n == args.n && matches!(row.state, BoxState::Asked | BoxState::Up | BoxState::Stopped | BoxState::LettingGo | BoxState::UpNotTold);
     if call.rows::<BoxRow>(&kinds::BOX, &[]).iter().any(|(_, row)| stands(row)) {
         return Err(refuse(words::BOX_STANDS, "a box already stands for this attempt of the order"));
     }
@@ -154,12 +154,23 @@ pub(super) fn let_go(call: &Call) -> Result<Answer, Refusal> {
     if !may_be_let_go(call, &row) {
         return Err(refuse(words::OUTPUTS_NOT_HELD, format!("the outputs of the box's attempt are not held in the vault yet, and the time of the Setting {} has not passed", keys::RENT_KEEP_OUTPUT_MS)));
     }
-    let state = match taken_down(call, box_id, &row) {
-        Ok(state) => state,
-        Err(other) => return not_answered(other),
+    let state = match row.up_told {
+        // The word on the box's create has not come: a request to take it down now would find no box, be answered
+        // as gone, and the create could still leave afterwards. The let-go is owed on the row, nothing is sent,
+        // and the placing loop sends it in the pass after the word.
+        None => {
+            let batch = call.put_as_read(Batch::new(), call.draft(key, &BoxRow { let_go_owed: true, ..row.clone() })?);
+            return Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state: row.state, ends_at: row.ends_at }) });
+        }
+        // The create was never sent: no box was made, and there is nothing to take down.
+        Some(false) => BoxState::Gone,
+        Some(true) => match taken_down(call, box_id, &row) {
+            Ok(state) => state,
+            Err(other) => return not_answered(other),
+        },
     };
     // The box's row is expected as this call read it: the placing loop writes the same row at its look-up.
-    let batch = call.put_as_read(Batch::new(), call.draft(key, &BoxRow { state, ..row.clone() })?);
+    let batch = call.put_as_read(Batch::new(), call.draft(key, &BoxRow { state, let_go_owed: false, ..row.clone() })?);
     Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state, ends_at: row.ends_at }) })
 }
 
