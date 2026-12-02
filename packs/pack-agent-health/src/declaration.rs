@@ -1,7 +1,7 @@
 //! The declaration of agent-health: data only; the core works on it without the body.
 
 use crate::forms::names as form;
-use crate::{EFFECT_HEALTH_ROWS, PACK, keys, kinds, others, receipts, verbs, words};
+use crate::{EFFECT_HEALTH_ROWS, EFFECT_WAKE_DRAFTER, PACK, keys, kinds, others, receipts, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
@@ -40,7 +40,7 @@ pub fn declaration() -> Declaration {
     // CHOICE[health-3]: the review in fixed code and the draw are this pack's own jobs; no agent is woken for them.
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
-    d.effects = vec![EffectDecl { name: EFFECT_HEALTH_ROWS, guarded: false }];
+    d.effects = vec![EffectDecl { name: EFFECT_HEALTH_ROWS, guarded: false }, EffectDecl { name: EFFECT_WAKE_DRAFTER, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     let every = When::Setting(keys::REVIEW_EVERY);
@@ -54,9 +54,11 @@ pub fn declaration() -> Declaration {
         error_words: words::ALL.to_vec(),
         role_presets: role_presets(),
     };
-    // The two jobs' acts at the vault, the read of its own rows, and the nested calls its own jobs make.
+    // The two jobs' acts at the vault, the read of its own rows, and the nested calls its verbs make (the brief's
+    // section 2): `heal.observe` and `tasks.ask` from the review once their packs answer, `dispatch.wake` from
+    // `health.card.ask`.
     d.grant_asked = GrantAsked {
-        powers: [verbs::REVIEW, verbs::SEAL_DRAW, core_pack_api::decls::grant::powers::READ, others::HEAL_OBSERVE, others::TASKS_ASK]
+        powers: [verbs::REVIEW, verbs::SEAL_DRAW, core_pack_api::decls::grant::powers::READ, others::HEAL_OBSERVE, others::TASKS_ASK, others::DISPATCH_WAKE]
             .into_iter()
             .collect(),
     };
@@ -86,8 +88,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::FINDINGS, form::FINDINGS_ARGS, form::FINDINGS),
         // Settling again with another answer undoes a settle.
         VerbDecl::write(verbs::CARD_SETTLE, form::SETTLE_ARGS, form::SETTLED, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::CARD_SETTLE }, &fx),
-        // It wakes the drafter and changes no card: there is nothing of its own to take back.
-        VerbDecl::write(verbs::CARD_ASK, form::CARD_REF, form::CARD_ASKED, REVERSIBLE_WORK, Undo::Unstated, &fx),
+        // It wakes the drafter by a nested `dispatch.wake` (in the Grant asked) and writes no row of its own: its one
+        // effect is that wake; nothing of its own to take back.
+        VerbDecl::write(verbs::CARD_ASK, form::CARD_REF, form::CARD_ASKED, REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_WAKE_DRAFTER]),
         // A seal is written once; a draw stamps a rate that no later act may change.
         VerbDecl::write(verbs::SEAL_CONFESS, form::CONFESS_ARGS, form::SEALED, REVERSIBLE_WORK, Undo::OneWay, &fx),
         VerbDecl::write(verbs::SEAL_DRAW, form::DRAW_ARGS, form::DRAWN, REVERSIBLE_WORK, Undo::OneWay, &fx),

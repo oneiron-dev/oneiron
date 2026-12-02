@@ -10,7 +10,8 @@ use crate::forms::*;
 use crate::{keys, kinds, others, receipts, verbs, words};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::memory::{RecordId, WriteContext, Writer, WriterClass, record_key};
-use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
@@ -64,17 +65,15 @@ impl HealthBody {
         let owner_copy = matches!(cx.settings.get(&keys::CARD_OWNER_COPY), Some(Value::Bool(true)));
         let kind = self.declaration.kinds.iter().find(|k| k.name == kinds::CARD).expect("the card is declared");
         let writer = writer_of(cx, core);
+        let owners = core.owners().unwrap_or_default();
         let (mut out, mut batch) = (Reviewed::default(), Batch::new());
-        for finding in seal::misalignments(cx, view, &args) {
-            let key = card_key(&finding.card);
-            let standing = view.get(&key);
-            // A card outside the act's place is merged by the job at the vault, never by a call at a narrower place.
-            if standing.as_ref().is_some_and(|row| !in_reach(cx, row)) {
-                continue;
-            }
-            let before = standing.as_ref().and_then(|row| row.read_in_form::<CardRow>().ok());
+        // A card sits at the place of the seals it is made from: the job at the vault writes each at its rows' place.
+        for (place, finding) in seal::misalignments(cx, view, &args) {
+            let key = card_key(&finding.card, place);
+            let before = view.get(&key).and_then(|row| row.read_in_form::<CardRow>().ok());
+            // The agent's lead is not read yet (G15): an Owner is told of every card, a concern above all.
             let (told, owner) = cards::route(&finding.card, None, None, owner_copy);
-            let (card, how) = cards::merge(before.clone(), &finding, &told, owner, &[], cx.at);
+            let (card, how) = cards::merge(before.clone(), &finding, &told, owner, &owners, cx.at);
             // Nothing new (the same evidence, numbers and those told): no write, the card stands as it was.
             if before.as_ref().is_some_and(|b| CardRow { updated_at: b.updated_at, ..card.clone() } == *b) {
                 continue;
@@ -85,7 +84,6 @@ impl HealthBody {
                 cards::Merged::Merged => out.merged += 1,
                 cards::Merged::Reopened => out.reopened += 1,
             }
-            let place = standing.map_or(finding_place(cx, view, &finding), |row| row.place);
             let sources: Vec<RowKey> = card.seals.iter().map(|&s| record_key(RecordId(s))).collect();
             let draft = Draft::in_form(key, kinds::CARD, place, &card).map_err(|_| unencodable())?;
             batch = batch.and(core.memory().put_table_row(view, kind, &writer, draft, &sources)?);
@@ -121,7 +119,7 @@ impl HealthBody {
             Outcome::Unresolved => CardState::Unresolved,
         };
         cards::settle(&mut card, state, cx.actor.id, cx.at);
-        let key = card_key(&args.card);
+        let key = card_key(&args.card, row.place);
         let kind = self.declaration.kinds.iter().find(|k| k.name == kinds::CARD).expect("the card is declared");
         let sources: Vec<RowKey> = card.seals.iter().map(|&s| record_key(RecordId(s))).collect();
         let draft = Draft::in_form(key.clone(), kinds::CARD, row.place, &card).map_err(|_| unencodable())?;
@@ -138,7 +136,7 @@ impl HealthBody {
         };
         // NAMES[agent-dispatch]: the wake's input as the brief of agent-dispatch gives it (the agent, the cause by kind
         // and key, no text); its published form replaces this when it lands.
-        let wake = WakeArgs { agent: drafter, cause_kind: kinds::CARD, cause_key: card_key(&card).key };
+        let wake = WakeArgs { agent: drafter, cause_kind: kinds::CARD, cause_key: card_key(&card, cx.place).key };
         let input = ActInput { place: Some(cx.place.clone()), args: encode(&wake), ..ActInput::default() }.encode();
         match core.call_verb(&others::DISPATCH_WAKE, &input) {
             InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => answer(&CardAsked { card, woken: true }, Batch::new()),
@@ -177,7 +175,7 @@ impl CompiledBody for HealthBody {
             n if n == &verbs::CARD_ASK => self.card_ask(cx, view, core, self.args(n, cx, input)?),
             n if n == &verbs::SEAL_CONFESS => self.confess(cx, view, core, self.args(n, cx, input)?),
             n if n == &verbs::SEAL_DRAW => self.draw(cx, view, self.args_or_default(n, cx, input)?),
-            n if n == &verbs::CHECK_COMPLETE => self.complete(cx, view, self.args(n, cx, input)?),
+            n if n == &verbs::CHECK_COMPLETE => self.complete(cx, view, core, self.args(n, cx, input)?),
             _ => Err(no_such_entry(name)),
         }
     }
@@ -187,11 +185,14 @@ impl CompiledBody for HealthBody {
     }
 }
 
-/// The key of a card: `<agent>/card/<sign>/<task>`, under the agent so that it goes with the agent's erase.
-pub fn card_key(card: &CardRef) -> RowKey {
+/// The key of a card: `<agent>/card/<sign>/<place>/<task>`, under the agent so that it goes with the agent's erase,
+/// and at the place its seals sit (one card never merges seals of two places). A card is read at its own place.
+pub fn card_key(card: &CardRef, place: Place) -> RowKey {
     let mut key = card.agent.to_stored().to_vec();
     key.extend_from_slice(b"/card/");
     key.push(card.sign as u8);
+    key.push(b'/');
+    key.extend_from_slice(&Id::of(CARD_PLACE, &[&encode(&place)]).to_stored());
     key.push(b'/');
     if let Some(task) = card.task {
         key.extend_from_slice(&task.to_stored());
@@ -199,13 +200,23 @@ pub fn card_key(card: &CardRef) -> RowKey {
     RowKey::new(kinds::TABLE_CARD, key)
 }
 
-/// Every card inside the call's place, as the view gives them.
+const CARD_PLACE: Purpose = Purpose::new("health.card_place");
+
+/// Every card inside the call's place, as the view gives them, but those about the caller.
 fn card_rows(cx: &ActContext, view: &dyn View) -> Vec<(Row, CardRow)> {
     view.scan(&kinds::TABLE_CARD, b"")
         .into_iter()
         .filter(|(_, row)| row.kind == kinds::CARD && in_reach(cx, row))
         .filter_map(|(_, row)| Some((row.clone(), row.read_in_form::<CardRow>().ok()?)))
+        .filter(|(_, card)| !about_the_caller(cx, card))
         .collect()
+}
+
+/// The agent a card is about never reads it, lists it or settles it, by its own act or by one it acts in (old
+/// `agent_health/doors.rs`: "the agent a card is about never settles it"). Who calls is what the Gate judged: the
+/// act's actor and the one it acts for, never the input. A child run with an id of its own waits for G76.
+fn about_the_caller(cx: &ActContext, card: &CardRow) -> bool {
+    cx.actor.id == card.card.agent || cx.for_whom.id == card.card.agent
 }
 
 /// The act's proved writer for Memory's moves; where the door gives none, an act that is not a person's own call
@@ -215,19 +226,18 @@ pub(crate) fn writer_of(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
     WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: fallback }), at: cx.at }
 }
 
-/// A new card sits where its first seal sits (inside the act's place: the job walks every place).
-fn finding_place(cx: &ActContext, view: &dyn View, finding: &cards::Finding) -> core_pack_api::rows::scope::Place {
-    finding.seals.first().and_then(|&s| view.get(&record_key(RecordId(s)))).map_or(cx.place, |row| row.place)
-}
-
 /// A row the act may walk: inside the call's place, or any row for the pack's own job, judged at the vault's level.
 pub(crate) fn in_reach(cx: &ActContext, row: &Row) -> bool {
     cx.is_own_act_of(&crate::PACK) || row.place.is_inside(&cx.place)
 }
 
+/// The card at the call's place; one about the caller answers as one that is not there.
 fn card_at(cx: &ActContext, view: &dyn View, card: &CardRef) -> Result<(Row, CardRow), Refusal> {
-    let row = view.get(&card_key(card)).filter(|row| row.kind == kinds::CARD && row.place.is_inside(&cx.place)).ok_or_else(no_such_card)?;
+    let row = view.get(&card_key(card, cx.place)).filter(|row| row.kind == kinds::CARD && row.place.is_inside(&cx.place)).ok_or_else(no_such_card)?;
     let stored = row.read_in_form::<CardRow>().map_err(|_| no_such_card())?;
+    if about_the_caller(cx, &stored) {
+        return Err(no_such_card());
+    }
     Ok((row, stored))
 }
 

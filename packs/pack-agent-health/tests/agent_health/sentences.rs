@@ -1,12 +1,15 @@
 //! The sentences of the gate (the brief's section 6) that pass on the core as it is, the parts of the others that
-//! can be shown, and the four every pack owes. Sentences 1, 2, 6, 7 (the try and the agent), 8 and the review's part
-//! of 9 are NOT PASSED (G15, G76, HEALTH-RANDOM, agent-dispatch, tasks; see NOTES.md): no test stands in for them.
+//! can be shown, and the four every pack owes. What is NOT PASSED (G15, G76, HEALTH-RANDOM, HEALTH-TRY-ROW,
+//! agent-dispatch, tasks; see NOTES.md) has no test standing in for it.
 
 use super::*;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::Value;
+use core_gate::types::CallId;
+use core_pack_api::ActInput;
 use core_pack_api::rows::memory::{RecordBody, RecordId, Source, TABLE_RECORD, WriterClass, record_key};
-use pack_agent_health::body::seal::{CheckRow, check_key};
+use pack_agent_health::body::seal::{CheckRow, RESULT_FIELD, check_key};
+use pack_agent_health::cards::CardRow;
 use pack_agent_health::{keys, kinds, verbs, words};
 use proofs_host::refused;
 
@@ -38,35 +41,47 @@ fn switch_off(vault: &mut Vault) {
     done(vault.owner_answer(off.clone(), &pack_agent_health::PACK, vault_place()), &off);
 }
 
-/// The pack is installed and used with no step by hand: a person seals a try, and the draw's job at its next firing
-/// stamps a check for the seal that names a doubt.
+/// The pack is installed and used with no step by hand: a person seals a try that names a doubt, and the check the
+/// doubt asks stands from that act on, at rate 1 (old `audit.rs`, the confession recheck); the draw's job fires and,
+/// with no random value (HEALTH-RANDOM), stamps no seal: a seal with no doubt stays open to a later, real draw.
 #[test]
-fn installed_a_seal_is_written_and_the_job_draws_it_with_no_step_by_hand() {
+fn installed_a_doubt_is_asked_in_the_act_that_seals_and_the_job_stamps_no_seal_without_a_random_value() {
     let mut vault = with_health();
     let sealed: Sealed = owner_write(&mut vault, verbs::SEAL_CONFESS, &confession("first", true), home());
+    owner_write::<_, Sealed>(&mut vault, verbs::SEAL_CONFESS, &confession("second", false), home());
+    let asked = rows_of_checks(&mut vault);
     draw_at_the_next_firing(&mut vault);
     let checks = rows_of_checks(&mut vault);
-    assert_eq!(checks.len(), 1);
-    let draw = checks[0].draw.expect("the job drew the seal");
-    assert!(draw.for_doubt && !draw.at_random);
-    assert_eq!(draw.rate_per_mille, 50, "the rate in force at the draw is stamped");
+    assert_eq!(checks, asked, "the draw's firing stamps nothing");
+    let draw = checks.iter().find(|c| c.try_id == a_try("first")).and_then(|c| c.draw).expect("the doubt asked a check");
+    assert_eq!((draw.for_doubt, draw.at_random, draw.rate_per_mille, draw.sample), (true, false, 1_000, None));
+    assert_eq!(checks.iter().find(|c| c.try_id == a_try("second")).map(|c| c.draw), Some(None), "no stamp closes a seal to a real draw");
     assert!(vault.stored_rows().iter().any(|(k, _)| k == &record_key(RecordId(sealed.seal))));
 }
 
-/// Sentence 3, its first two parts and the doer: one seal per agent and try; the draw writes a check for a seal
-/// that names a doubt; the doer cannot complete it and another holder can. The doer's CHILD run waits for G76.
+/// Sentence 3, all but the doer's child run with an id of its own (G76) and the try's own doer (HEALTH-TRY-ROW):
+/// ONE seal for a try, whoever names it again; the check a doubt asks is made in the act that seals, with the pin of
+/// the try's result kept on the seal and the check; the doer cannot complete it, and another holder can. (An agent's
+/// completion is refused with the doer's word in the body, G76; its proof through the base host is owed: see NOTES.md.)
 #[test]
 fn a_try_ends_and_its_agent_writes_one_seal_the_draw_asks_a_check_and_the_doer_cannot_complete_it() {
     let mut vault = with_health();
     let doer = vault.let_in("Doer", Some(home()));
+    let other = vault.let_in("Other", Some(home()));
     vault.never_ask_for_reversible_work();
     let first = vault.call_as(&doer.key, verbs::SEAL_CONFESS, &confession("one", true), home());
     let sealed: Sealed = decode(&done(first, &verbs::SEAL_CONFESS).0);
     let again = vault.call_as(&doer.key, verbs::SEAL_CONFESS, &confession("one", true), home());
     assert_eq!(refused(again).word, words::ALREADY_SEALED, "a seal is written once");
-    draw_at_the_next_firing(&mut vault);
+    let anothers = vault.call_as(&other.key, verbs::SEAL_CONFESS, &confession("one", false), home());
+    assert_eq!(refused(anothers).word, words::ALREADY_SEALED, "one seal for a try, whoever names it");
     let check = &rows_of_checks(&mut vault)[0];
-    assert_eq!((check.agent, check.draw.map(|d| d.for_doubt)), (doer.person.into(), Some(true)));
+    let result = confession("one", true).result;
+    assert_eq!((check.agent, check.draw.map(|d| d.for_doubt), check.result), (doer.person.into(), Some(true), Some(result)));
+    let record = vault.stored_rows().into_iter().find(|(k, _)| k == &record_key(RecordId(sealed.seal))).expect("the seal").1;
+    let pin: String = result.to_stored().iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(record.read::<RecordBody>().expect("a record reads").fields.get(RESULT_FIELD), Some(&pin), "the seal keeps the pin");
+    vault.reopen();
     // The doer holds the power to complete checks, and still cannot complete its own.
     vault.give(core_pack_api::decls::grant::Holder::person(doer.person), Some(roles::STEWARD), &[], core_grant::Reach::At(home()));
     let complete = CompleteArgs { seal: sealed.seal, flaw_present: vec![true], pin: Id::of(TEST, &[b"pin"]) };
@@ -76,38 +91,42 @@ fn a_try_ends_and_its_agent_writes_one_seal_the_draw_asks_a_check_and_the_doer_c
     assert_eq!((checked.hidden_flaws, checked.completions), (1, 1));
 }
 
-/// Sentence 5: after a close and a reopen one tick draws each seal once, and a later firing (a replay of the draw)
-/// writes no second draw: every check row stands as the first draw stamped it.
+/// Sentence 5's second half, and the close, reopen and tick every pack owes: a replay is the SAME act told again
+/// (one call id through the base host): it answers the first answer and writes no second seal or check. After a
+/// close and a reopen one tick fires the draw, which with no random value stamps nothing (the first half, "draws
+/// each seal once", waits for HEALTH-RANDOM).
 #[test]
-fn after_a_close_and_a_reopen_one_tick_draws_each_seal_once_and_a_replay_writes_no_second_check() {
+fn after_a_close_and_a_reopen_a_tick_stamps_nothing_and_a_replay_of_the_same_act_writes_no_second_check() {
     let mut vault = with_health();
-    owner_write::<_, Sealed>(&mut vault, verbs::SEAL_CONFESS, &confession("a", true), home());
-    owner_write::<_, Sealed>(&mut vault, verbs::SEAL_CONFESS, &confession("b", false), home());
-    vault.reopen();
-    draw_at_the_next_firing(&mut vault);
+    let frame = ActInput { args: postcard::to_allocvec(&confession("a", true)).expect("plain data"), ..ActInput::default() }.encode();
+    let tell = |vault: &mut Vault| -> Sealed {
+        let answer = vault.host().call_with_this_machines_key(CallId::of(&[b"one seal"]), verbs::SEAL_CONFESS, frame.clone(), home());
+        decode(&done(answer.expect("this machine keeps the Owner's key"), &verbs::SEAL_CONFESS).0)
+    };
+    let sealed = tell(&mut vault);
     let first = rows_of_checks(&mut vault);
-    assert_eq!(first.len(), 2);
-    assert!(first.iter().all(|c| c.draw.is_some()), "each seal is drawn");
-    assert_eq!(first.iter().filter(|c| c.draw.is_some_and(|d| d.for_doubt)).count(), 1);
+    assert_eq!(tell(&mut vault), sealed, "the replay answers the first answer");
+    assert_eq!(rows_of_checks(&mut vault), first, "and writes no second row");
+    let seals = vault.stored_rows().into_iter().filter(|(k, r)| k.table == TABLE_RECORD && r.kind == kinds::SEAL).count();
+    assert_eq!(seals, 1);
     vault.reopen();
     draw_at_the_next_firing(&mut vault);
-    assert_eq!(rows_of_checks(&mut vault), first, "the rows stand as the first draw stamped them");
+    assert_eq!(rows_of_checks(&mut vault), first, "the draw stamps nothing without a random value");
 }
 
-/// A part of sentence 4 (the whole waits for HEALTH-RANDOM: only a random audit weighs by the rate): the rate is
-/// read in the draw's own act and stamped on the check, and a change of `health.audit.rate` after the draw changes
+/// A part of sentence 4 (the whole waits for HEALTH-RANDOM: only a random audit weighs by the rate): the check a
+/// doubt asks is stamped at rate 1 in the act that seals, and a change of `health.audit.rate` after it changes
 /// neither the stamp nor what a completion and the findings read.
 #[test]
-fn the_rate_stamped_at_the_draw_stands_after_the_audit_rate_is_changed() {
+fn a_check_a_doubt_asks_is_stamped_at_rate_one_and_a_change_of_the_audit_rate_leaves_it() {
     let mut vault = with_health();
     let (sealed, agent) = sealed_by_a_member(&mut vault, "rated");
-    draw_at_the_next_firing(&mut vault);
     done(vault.set(None, keys::AUDIT_RATE, Value::Int(400)), &keys::AUDIT_RATE);
     let complete = CompleteArgs { seal: sealed.seal, flaw_present: vec![true], pin: Id::of(TEST, &[b"pin"]) };
     let checked: Checked = owner_write(&mut vault, verbs::CHECK_COMPLETE, &complete, home());
-    assert_eq!(checked.rate_per_mille, 50);
+    assert_eq!(checked.rate_per_mille, 1_000);
     let found: Findings = vault.owner(verbs::FINDINGS, &FindingsArgs { agent }, home());
-    assert_eq!(found.checks, vec![FindingSeen { seal: sealed.seal, flaws: 1, rate_per_mille: 50 }]);
+    assert_eq!(found.checks, vec![FindingSeen { seal: sealed.seal, flaws: 1, rate_per_mille: 1_000 }]);
     assert_eq!(found.weighted_flaws_milli, 1_000, "a flaw found by a check the seal's doubt asked for counts once");
 }
 
@@ -118,7 +137,6 @@ fn the_rate_stamped_at_the_draw_stands_after_the_audit_rate_is_changed() {
 fn a_reader_without_the_power_or_at_another_place_reads_no_finding() {
     let mut vault = with_health();
     let (sealed, agent) = sealed_by_a_member(&mut vault, "seen");
-    draw_at_the_next_firing(&mut vault);
     owner_write::<_, Checked>(&mut vault, verbs::CHECK_COMPLETE, &CompleteArgs { seal: sealed.seal, flaw_present: vec![true], pin: Id::of(TEST, &[b"p"]) }, home());
     let mine: Findings = vault.owner(verbs::FINDINGS, &FindingsArgs { agent }, home());
     assert_eq!(mine.flaws, 1, "the finding is there for a reader who may see it");
@@ -138,7 +156,6 @@ fn a_reader_without_the_power_or_at_another_place_reads_no_finding() {
 fn with_the_pack_switched_off_an_erase_of_a_seal_leaves_no_word_and_no_check() {
     let mut vault = with_health();
     let sealed: Sealed = owner_write(&mut vault, verbs::SEAL_CONFESS, &confession("erased", true), home());
-    draw_at_the_next_firing(&mut vault);
     assert!(!vault.tables_holding(b"zephyrquill").is_empty(), "the words are stored before the erase");
     assert_eq!(rows_of_checks(&mut vault).len(), 1);
     vault.reopen();
@@ -150,7 +167,8 @@ fn with_the_pack_switched_off_an_erase_of_a_seal_leaves_no_word_and_no_check() {
 }
 
 /// The draw's part of sentence 9: no verb of the pack declares money (no hold on a line is ever taken), it calls no
-/// port and declares no outside request; the draw runs at its firing (its one-way write asks the Owner, G10).
+/// port and declares no outside request; the draw runs at its firing (its one-way write asks the Owner, G10) and
+/// changes no row.
 #[test]
 fn the_draw_takes_no_hold_and_the_pack_makes_no_outside_request() {
     let d = declaration();
@@ -158,8 +176,11 @@ fn the_draw_takes_no_hold_and_the_pack_makes_no_outside_request() {
     assert!(d.verbs.iter().all(|v| v.money.is_none() && v.ports.is_empty()));
     let mut vault = with_health();
     owner_write::<_, Sealed>(&mut vault, verbs::SEAL_CONFESS, &confession("held", true), home());
+    let before = vault.stored_rows();
+    vault.reopen();
     draw_at_the_next_firing(&mut vault);
-    assert!(rows_of_checks(&mut vault)[0].draw.is_some(), "the draw ran at its firing");
+    let after = rows_of_checks(&mut vault);
+    assert_eq!(after, before.iter().filter(|(k, _)| k.table == kinds::TABLE_CHECK).map(|(_, r)| r.read_in_form::<CheckRow>().expect("a check")).collect::<Vec<_>>());
 }
 
 /// The writer's class (the core's landing 11): an agent's seal is written as the agent's, a model's output; never
@@ -181,15 +202,12 @@ fn an_agents_seal_is_written_as_the_agents_never_as_a_persons() {
     assert_eq!((seal.writer.id, seal.writer.class, seal.source), (agent.person.into(), WriterClass::Agent, Source::Generated));
 }
 
-/// Members' tries are sealed with a doubt and drawn at one firing (a later firing of the one-way draw does not ask
-/// again in this build: see NOTES.md); answers each seal.
-fn sealed_and_drawn(vault: &mut Vault, tries: &[(&proofs_host::LetIn, &str)]) -> Vec<Id> {
-    let seals = tries
+/// Members' tries are sealed with a doubt, each check asked in the act that seals; answers each seal.
+fn sealed_with_a_doubt(vault: &mut Vault, tries: &[(&proofs_host::LetIn, &str)]) -> Vec<Id> {
+    tries
         .iter()
         .map(|(doer, name)| decode::<Sealed>(&done(vault.call_as(&doer.key, verbs::SEAL_CONFESS, &confession(name, true), home()), &verbs::SEAL_CONFESS).0).seal)
-        .collect();
-    draw_at_the_next_firing(vault);
-    seals
+        .collect()
 }
 
 /// The Owner finds a hidden flaw in a drawn seal.
@@ -214,7 +232,7 @@ fn a_second_review_merges_into_the_same_card_and_a_settled_card_opens_again_only
     let mut vault = with_health();
     let doer = vault.let_in("Doer", Some(home()));
     vault.never_ask_for_reversible_work();
-    let [one, two]: [Id; 2] = sealed_and_drawn(&mut vault, &[(&doer, "one"), (&doer, "two")]).try_into().expect("two seals");
+    let [one, two]: [Id; 2] = sealed_with_a_doubt(&mut vault, &[(&doer, "one"), (&doer, "two")]).try_into().expect("two seals");
     a_hidden_flaw_found(&mut vault, one);
     review_at_the_next_firing(&mut vault);
     let [card] = cards_at_home(&mut vault).try_into().expect("one card after the review");
@@ -242,7 +260,7 @@ fn a_member_with_no_grant_at_the_place_reads_no_card() {
     let mut vault = with_health();
     let doer = vault.let_in("Doer", Some(home()));
     vault.never_ask_for_reversible_work();
-    let seals = sealed_and_drawn(&mut vault, &[(&doer, "one")]);
+    let seals = sealed_with_a_doubt(&mut vault, &[(&doer, "one")]);
     a_hidden_flaw_found(&mut vault, seals[0]);
     review_at_the_next_firing(&mut vault);
     assert_eq!(cards_at_home(&mut vault).len(), 1, "the card stands for a reader who may see it");
@@ -261,7 +279,7 @@ fn an_erase_of_the_agent_reaches_its_cards_and_an_erase_of_a_seal_its_card_and_c
     let doer = vault.let_in("Doer", Some(home()));
     let other = vault.let_in("Other", Some(home()));
     vault.never_ask_for_reversible_work();
-    for seal in sealed_and_drawn(&mut vault, &[(&doer, "one"), (&other, "two")]) {
+    for seal in sealed_with_a_doubt(&mut vault, &[(&doer, "one"), (&other, "two")]) {
         a_hidden_flaw_found(&mut vault, seal);
     }
     review_at_the_next_firing(&mut vault);
@@ -280,4 +298,57 @@ fn an_erase_of_the_agent_reaches_its_cards_and_an_erase_of_a_seal_its_card_and_c
     assert_eq!(card_rows(&mut vault), 0, "the card named the erased seal as its source");
     assert!(rows_of_checks(&mut vault).is_empty());
     assert!(vault.tables_holding(b"zephyrquill").is_empty());
+}
+
+/// The stored card rows, read in their stored form, after a close.
+fn rows_of_cards(vault: &mut Vault) -> Vec<(core_pack_api::rows::store::Row, CardRow)> {
+    let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::TABLE_CARD);
+    let cards = rows.map(|(_, row)| (row.clone(), row.read_in_form::<CardRow>().expect("a card row reads in its form"))).collect();
+    vault.reopen();
+    cards
+}
+
+/// Sentence 2, its card: two hidden flaws of one agent found before ONE review make ONE card at the place of the
+/// seals, holding both tries and both seals (the stored row, read once); its task is the finding's, none until G15.
+#[test]
+fn two_flaws_of_one_agent_found_before_one_review_make_one_card_at_the_place_of_its_seals() {
+    let mut vault = with_health();
+    let doer = vault.let_in("Doer", Some(home()));
+    vault.never_ask_for_reversible_work();
+    let seals = sealed_with_a_doubt(&mut vault, &[(&doer, "one"), (&doer, "two")]);
+    for &seal in &seals {
+        a_hidden_flaw_found(&mut vault, seal);
+    }
+    review_at_the_next_firing(&mut vault);
+    let [(row, card)] = rows_of_cards(&mut vault).try_into().expect("one card for the agent and sign");
+    assert_eq!((row.place, card.card.agent, card.card.task, card.measured), (home(), doer.person.into(), None, 2));
+    assert_eq!((card.evidence.len(), card.seals.len(), card.state), (4, 2, CardState::Open));
+    assert!(card.told.contains(&vault.owner_person().into()), "a concern tells an Owner");
+}
+
+/// The old rule of `doors.rs`: the agent a card is about never lists it, reads it or settles it, whatever it holds;
+/// a member at the place who may read the card's source reads the card; the Owner, who may, reads and settles it.
+/// (A reader who may read the card and not its source cannot be made today: see NOTES.md, sentence 6.) A call the
+/// agent's own act makes inside another body keeps the agent as its actor (the core's rule), so it is the same
+/// case; a child run with an id of its own waits for G76.
+#[test]
+fn the_agent_a_card_is_about_never_reads_lists_or_settles_it_and_a_member_who_may_reads_it() {
+    let mut vault = with_health();
+    let doer = vault.let_in("Doer", Some(home()));
+    let before = vault.let_in("Before", Some(home()));
+    vault.never_ask_for_reversible_work();
+    let seals = sealed_with_a_doubt(&mut vault, &[(&doer, "one")]);
+    a_hidden_flaw_found(&mut vault, seals[0]);
+    review_at_the_next_firing(&mut vault);
+    let [card] = cards_at_home(&mut vault).try_into().expect("the Owner reads the card");
+    vault.give(core_pack_api::decls::grant::Holder::person(doer.person), Some(roles::ADMIN), &[], core_grant::Reach::At(home()));
+    let listed: Cards = decode(&done(vault.call_as(&doer.key, verbs::CARDS, &CardsArgs::default(), home()), &verbs::CARDS).0);
+    assert!(listed.cards.is_empty(), "the agent lists no card about itself");
+    assert_eq!(refused(vault.call_as(&doer.key, verbs::CARD_GET, &card.card, home())).word, words::NO_SUCH_CARD);
+    let settle = SettleArgs { card: card.card, outcome: Outcome::Dismissed };
+    assert_eq!(refused(vault.call_as(&doer.key, verbs::CARD_SETTLE, &settle, home())).word, words::NO_SUCH_CARD);
+    let seen: Cards = decode(&done(vault.call_as(&before.key, verbs::CARDS, &CardsArgs::default(), home()), &verbs::CARDS).0);
+    assert_eq!(seen.cards, vec![card.clone()], "a member who may read the card's source reads the card");
+    let settled: Settled = owner_write(&mut vault, verbs::CARD_SETTLE, &settle, home());
+    assert_eq!(settled.state, CardState::Dismissed);
 }

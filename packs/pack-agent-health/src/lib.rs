@@ -100,6 +100,9 @@ pub mod others {
 
 /// The effects its writes reach: its own rows. Unguarded.
 pub const EFFECT_HEALTH_ROWS: Name = Name::new("health.rows");
+/// The one effect of `health.card.ask`: it wakes the drafter through a nested `dispatch.wake` and writes no row of
+/// this pack's own.
+pub const EFFECT_WAKE_DRAFTER: Name = Name::new("health.wake_drafter");
 
 /// The words a refusal of this pack can end in.
 pub mod words {

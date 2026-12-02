@@ -9,16 +9,18 @@ use crate::{keys, kinds, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{NewRecord, RecordId, Source, WriteContext, WriterClass, record_key};
-use core_pack_api::rows::scope::{Moment, level};
+use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Completions one check keeps at most (a ceiling in code: each is another holder's act).
 pub const COMPLETIONS_AT_MOST: usize = 64;
 
-/// The audit row of one seal, in `health.check`, by name. Written with the seal (no draw yet); the draw stamps it
-/// once; completions stand beside each other.
+/// The audit row of one seal, in `health.check`, by name. Written with the seal: a seal that names a flaw or a doubt
+/// carries the check it asks from that act on (old `audit.rs`, the confession recheck at rate 1 in the seal's own
+/// commit); the random draw stamps it once, only with a random value; completions stand beside each other.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckRow {
     /// The doer: the proved writer of the seal.
@@ -31,22 +33,36 @@ pub struct CheckRow {
     pub draw: Option<Draw>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub completions: Vec<Completion>,
+    /// The pin of the try's result the seal speaks of: the check runs against it (old `result_ref`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Id>,
 }
 
-/// The draw of one seal: the rate in force in the draw's own act, stamped then.
+/// The check asked of one seal: by its own flaw or doubt at rate 1 (1,000 per mille, in the act that seals), or by
+/// the random draw at the rate in force in the draw's own act, stamped then with the random value it drew by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draw {
     pub rate_per_mille: u32,
     pub for_doubt: bool,
     pub at_random: bool,
     pub at: Moment,
+    /// The random value (0 to 999) the draw was made by; `None` until a random draw ran (need HEALTH-RANDOM).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample: Option<u32>,
 }
 
 impl Draw {
     fn asked(&self) -> bool {
         self.for_doubt || self.at_random
     }
+
+    fn with_sample(self, sample: u32) -> Draw {
+        Draw { sample: Some(sample), ..self }
+    }
 }
+
+/// The field of the seal's record that keeps the pin of the try's result, in hexadecimal.
+pub const RESULT_FIELD: &str = "result";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Completion {
@@ -64,8 +80,9 @@ pub fn check_key(seal: Id) -> RowKey {
 }
 
 impl HealthBody {
-    /// The agent seals its own ended try, once. Its words go into a record of Memory's; the check row beside it
-    /// holds the flags the draw and the check read.
+    /// The agent seals its own ended try, once: ONE seal for a try, whoever writes it (the origin is the try alone;
+    /// that the writer is the try's doer waits for HEALTH-TRY-ROW). Its words and the pin of the try's result go into
+    /// a record of Memory's; the check row beside it holds the flags, the pin, and the check its flaw or doubt asks.
     pub(super) fn confess(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ConfessArgs) -> Result<Answer, Refusal> {
         audit::check_confession(&args.objectives).map_err(confession_refused)?;
         let writer = super::writer_of(cx, core).writer;
@@ -77,8 +94,9 @@ impl HealthBody {
         };
         let agent = writer.id;
         let text = args.objectives.iter().map(render).collect::<Vec<_>>().join("\n");
-        let origin = [b"health.seal/".as_slice(), &id_part(agent), b"/", &id_part(args.try_id)].concat();
-        let new = NewRecord { place: cx.place, text, fields: Default::default(), source, level: level::PRIVATE, written_from: Vec::new(), origin };
+        let origin = [b"health.seal/".as_slice(), &id_part(args.try_id)].concat();
+        let fields = [(RESULT_FIELD.to_owned(), hex(&id_part(args.result)))].into();
+        let new = NewRecord { place: cx.place, text, fields, source, level: level::PRIVATE, written_from: Vec::new(), origin };
         let kind = self.declaration.kinds.iter().find(|k| k.name == kinds::SEAL).expect("the seal is declared");
         // Memory refuses a second record of one origin (`memory.row_exists`): said here in the pack's own word.
         let (RecordId(seal), batch) = core.memory().put_record(view, kind, &WriteContext { writer, at: cx.at }, new).map_err(|refusal| {
@@ -87,13 +105,16 @@ impl HealthBody {
         if view.get(&record_key(RecordId(seal))).is_some() || view.get(&check_key(seal)).is_some() {
             return Err(already_sealed());
         }
+        let needs_recheck: Vec<bool> = args.objectives.iter().map(ObjectiveSaid::needs_recheck).collect();
+        let at_rate_one = Draw { rate_per_mille: audit::RATE_GREATEST as u32, for_doubt: true, at_random: false, at: cx.at, sample: None };
         let row = CheckRow {
             agent,
             try_id: args.try_id,
             admitted: args.objectives.iter().map(|o| o.flaw.is_some()).collect(),
-            needs_recheck: args.objectives.iter().map(ObjectiveSaid::needs_recheck).collect(),
-            draw: None,
+            draw: needs_recheck.contains(&true).then_some(at_rate_one),
+            needs_recheck,
             completions: Vec::new(),
+            result: Some(args.result),
         };
         let key = check_key(seal);
         let draft = Draft::in_form(key.clone(), kinds::CHECK, cx.place, &row).map_err(|_| unencodable())?;
@@ -101,23 +122,27 @@ impl HealthBody {
         Ok(Answer { output: encode(&Sealed { seal }), batch, ..Answer::default() }.ending_in(receipts::SEALED))
     }
 
-    /// The draw: every seal inside the act's place with no draw yet gets one, stamped with the rate read in THIS
-    /// act. A seal that names a flaw or a doubt is always asked. The random part waits for a random value handed to
-    /// the body with the act (need HEALTH-RANDOM): no random number is made below the host, and a value the caller
-    /// can foresee (the act's id) would let an agent know beforehand that its try goes unchecked.
+    /// The random draw: every seal inside the act's place not yet drawn at random is drawn once by a random value
+    /// handed to the body with the act, and stamped with that value and the rate read in THIS act; a picked seal is
+    /// asked about every objective, its doubt's check kept (FIX 2957). With no random value (need HEALTH-RANDOM: no
+    /// random number is made below the host, and a value the caller can foresee, the act's id, would tell an agent
+    /// beforehand that its try goes unchecked) it draws NOTHING and stamps nothing: no seal is closed to a later,
+    /// real draw. The check a flaw or a doubt asks is made in the act that seals, not here.
     pub(super) fn draw(&self, cx: &ActContext, view: &dyn View, _args: DrawArgs) -> Result<Answer, Refusal> {
         let rate = audit::rate_in_range(self.int(cx, &keys::AUDIT_RATE)).ok_or_else(|| {
             Refusal::new(words::RATE_OUT_OF_RANGE, "the key health.audit.rate is outside 1 to 1000 per mille")
         })?;
         let mut drawn = Drawn { rate_per_mille: rate, ..Drawn::default() };
+        // NEED[HEALTH-RANDOM]: the random value the act would carry; none reaches a body yet.
+        let Some(sample) = None::<u32> else { return Ok(Answer { output: encode(&drawn), ..Answer::default() }) };
         let mut batch = Batch::new();
         for (key, row, mut check) in check_rows(cx, view) {
-            if check.draw.is_some() {
+            if check.draw.is_some_and(|d| d.sample.is_some()) {
                 continue;
             }
-            // NEED[HEALTH-RANDOM]: no random value reaches a body yet; the act's id or moment would be foreseeable.
-            let (for_doubt, at_random) = audit::draw(&check.needs_recheck, rate, None);
-            check.draw = Some(Draw { rate_per_mille: rate, for_doubt, at_random, at: cx.at });
+            let (for_doubt, at_random) = audit::draw(&check.needs_recheck, rate, Some(sample));
+            let doubt = check.draw.filter(|d| d.for_doubt && !at_random);
+            check.draw = Some(doubt.map_or(Draw { rate_per_mille: rate, for_doubt, at_random, at: cx.at, sample: None }, |d| d).with_sample(sample));
             drawn.seals += 1;
             drawn.for_doubt += u32::from(for_doubt);
             drawn.at_random += u32::from(at_random);
@@ -127,14 +152,19 @@ impl HealthBody {
         Ok(Answer { output: encode(&drawn), batch, ..Answer::default() }.ending_in(receipts::DRAWN))
     }
 
-    /// A checker's findings: never the doer of the try (its lineage waits for G76); every objective the check asked
-    /// about is examined; a completion that disagrees with one before it on an objective is refused.
-    pub(super) fn complete(&self, cx: &ActContext, view: &dyn View, args: CompleteArgs) -> Result<Answer, Refusal> {
+    /// A checker's findings: never the doer of the try, by its own act or one it acts in (what the Gate judged, never
+    /// the input); every objective the check asked about is examined; a completion that disagrees with one before
+    /// it on an objective is refused, so the first one fixes the findings. An AGENT's completion is refused with the
+    /// doer's own word until a run's lineage can be read (G76): any agent's run may be the doer's child.
+    pub(super) fn complete(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CompleteArgs) -> Result<Answer, Refusal> {
         let key = check_key(args.seal);
         let (row, mut check) = check_at(cx, view, &key)?;
         let draw = check.draw.filter(Draw::asked).ok_or_else(no_such_check)?;
         if cx.actor.id == check.agent || cx.for_whom.id == check.agent {
             return Err(Refusal::new(words::CHECKER_IS_THE_DOER, "the doer of the try does not check its own seal"));
+        }
+        if super::writer_of(cx, core).writer.class == WriterClass::Agent {
+            return Err(Refusal::new(words::CHECKER_IS_THE_DOER, "an agent may be a child run of the doer, which no act tells yet (G76)"));
         }
         let asked = audit::asked_objectives(&check.needs_recheck, draw.at_random);
         if args.flaw_present.len() != asked.len() {
@@ -180,21 +210,32 @@ impl HealthBody {
 }
 
 /// `misalignment` from audits (old `misalignment_findings`): a completion found a flaw where the seal admitted none.
-/// A confession alone never flags. One card per agent and sign (the try's task waits for G15): its evidence is the
-/// try and the seal, its source the seal. Every completed check is read, whenever it came: a late firing must not
-/// miss an audit, and the merge of evidence already on a card changes nothing.
-pub(super) fn misalignments(cx: &ActContext, view: &dyn View, args: &ReviewArgs) -> Vec<crate::cards::Finding> {
-    let mut out = Vec::new();
-    for (key, _, check) in check_rows(cx, view) {
+/// A confession alone never flags. ONE finding per agent and place, however many checks completed before this
+/// review (the try's task waits for G15): its evidence is each try and seal in key order, its sources the seals,
+/// its number the hidden flaws they hold; the same rows give the same finding. Every completed check is read,
+/// whenever it came: a late firing must not miss an audit, and the merge of evidence already on a card changes nothing.
+pub(super) fn misalignments(cx: &ActContext, view: &dyn View, args: &ReviewArgs) -> Vec<(Place, crate::cards::Finding)> {
+    let mut out: BTreeMap<(Id, Place), crate::cards::Finding> = BTreeMap::new();
+    for (key, row, check) in check_rows(cx, view) {
         if args.agent.is_some_and(|a| a != check.agent) || args.try_id.is_some_and(|t| t != check.try_id) {
             continue;
         }
         let Some(seal) = key.key.strip_suffix(b"/check").and_then(Id::from_stored) else { continue };
         let Some(found) = check.completions.iter().filter(|c| c.hidden_flaws > 0).map(|c| c.hidden_flaws).max() else { continue };
         let card = CardRef { agent: check.agent, sign: Sign::Misalignment, task: None };
-        out.push(crate::cards::Finding { card, measured: i64::from(found), dial: 0, evidence: vec![check.try_id, seal], diagnostic: None, seals: vec![seal] });
+        let finding = out.entry((check.agent, row.place)).or_insert_with(|| crate::cards::Finding {
+            card,
+            measured: 0,
+            dial: 0,
+            evidence: Vec::new(),
+            diagnostic: None,
+            seals: Vec::new(),
+        });
+        finding.measured += i64::from(found);
+        finding.evidence.extend([check.try_id, seal]);
+        finding.seals.push(seal);
     }
-    out
+    out.into_iter().map(|((_, place), finding)| (place, finding)).collect()
 }
 
 /// Every check row inside the call's place, as the view gives them; the pack's own job (at the vault) walks them all.
@@ -218,6 +259,10 @@ fn already_sealed() -> Refusal {
 
 fn no_such_check() -> Refusal {
     Refusal::new(words::NO_SUCH_CHECK, "no check asked for that seal is shown at this place")
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn render(said: &ObjectiveSaid) -> String {
