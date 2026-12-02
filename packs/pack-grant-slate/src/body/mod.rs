@@ -298,8 +298,7 @@ impl SlateBody {
             return Err(hash_differs("the charter's text and rows"));
         }
         let writer = proved_writer(cx, core);
-        let by_agent = staged.by_agent || written_by_no_human(cx, &writer);
-        let (EntityId(entity), batch) = core.memory().put_entity(view, self.kind(&kinds::CHARTER), &writer, charter_entity(view, staged.agent, row.place, Some(text), by_agent))?;
+        let (EntityId(entity), batch) = core.memory().put_entity(view, self.kind(&kinds::CHARTER), &writer, charter_entity(view, staged.agent, row.place, Some(text), &writer))?;
         if entity != yes.charter {
             return Err(none());
         }
@@ -351,9 +350,9 @@ impl SlateBody {
             return Err(Refusal::new(words::TOO_LARGE, format!("a charter has at most {} bytes and {} lines", bounds::CHARTER_BYTES, bounds::CHARTER_LINES)));
         }
         let compiled = charter::compile(&args.text).map_err(|i| Refusal::new(words::CHARTER_UNREADABLE, format!("line {}: {}", i.line, i.why)))?;
+        let by_agent = as_agent(cx) || core.memory().writer().is_some_and(|w| w.class != WriterClass::Human);
         let writer = proved_writer(cx, core);
-        let by_agent = written_by_no_human(cx, &writer);
-        let (EntityId(entity), batch) = core.memory().put_entity(view, self.kind(&kinds::CHARTER), &writer, charter_entity(view, args.agent, cx.place, None, by_agent))?;
+        let (EntityId(entity), batch) = core.memory().put_entity(view, self.kind(&kinds::CHARTER), &writer, charter_entity(view, args.agent, cx.place, None, &writer))?;
         let key = charter_key(entity, STAGED);
         let expected = view.get(&key).map_or(Expected::Absent, |r| Expected::Version(r.version()));
         let out = CharterAnswer { charter: entity, text_hash: compiled.text_hash, rows_hash: compiled.rows_hash, rows: compiled.rows.len() as u32 };
@@ -514,11 +513,6 @@ fn proved_writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
     WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Agent }), at: cx.at }
 }
 
-/// The text is not a person's own words: the caller acts as an agent, or the proved writer is no human.
-fn written_by_no_human(cx: &ActContext, writer: &WriteContext) -> bool {
-    as_agent(cx) || writer.writer.class != WriterClass::Human
-}
-
 /// The row of a person of the vault (a human or an agent) with the id `id`, when the act's view gives it: a
 /// charter or a slate about that person names it as its source, so the person's erase takes them (`goes_with`,
 /// SLATE-CR-2). An id that is no person's (a tool server, a pack, a foreign agent) names none: it goes with nothing.
@@ -529,7 +523,7 @@ fn about_a_person(view: &dyn View, id: Id) -> Vec<RowKey> {
 
 /// One charter for an agent at a place: the entity's origin is a fingerprint of the two. `document`: `None` leaves
 /// the text as it stands; the yes hands in the text it stamps, stated by a person or written by an agent.
-fn charter_entity(view: &dyn View, agent: Id, place: Place, document: Option<String>, by_agent: bool) -> NewEntity {
+fn charter_entity(view: &dyn View, agent: Id, place: Place, document: Option<String>, writer: &WriteContext) -> NewEntity {
     let (of, at) = (agent.to_stored(), postcard::to_allocvec(&place).expect("a place encodes: plain data"));
     NewEntity {
         origin: Id::of(CHARTER_OF, &[&of[..], &at[..]]).to_stored().to_vec(),
@@ -538,7 +532,13 @@ fn charter_entity(view: &dyn View, agent: Id, place: Place, document: Option<Str
         fields: Default::default(),
         level: level::PRIVATE,
         document,
-        source: if by_agent { Source::Generated } else { Source::UserStated },
+        // The label of the writer who writes the text (Memory refuses another): the Owner's yes states the text he
+        // reviewed by its hashes, also one an agent drafted (the staged block keeps `by_agent`).
+        source: match writer.writer.class {
+            WriterClass::Human => Source::UserStated,
+            WriterClass::Agent => Source::Generated,
+            _ => Source::ToolOutput,
+        },
         written_from: about_a_person(view, agent),
     }
 }
