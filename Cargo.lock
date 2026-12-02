@@ -2437,6 +2437,7 @@ dependencies = [
  "core-grant",
  "core-pack",
  "core-pack-api",
+ "core-setting",
  "core-vault",
  "pack-notes",
  "postcard",

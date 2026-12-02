@@ -55,17 +55,23 @@ impl Run<'_> {
         Changed { identity, state: StateSeen::of(row.life.state), held_back_until }
     }
 
-    /// May the person `claimant` hold the address at `identity` now? The row is read whatever its place: an
-    /// address has one holder in the vault. A released address of the vault's own inside its hold answers
-    /// `identity.held_back`, and the key that would let it through is `identity.release.hold`.
-    fn check_free(&self, identity: Id, claimant: Id, life: &AddressLife) -> Result<Option<Row>, Refusal> {
-        let Some(row) = self.view.get(&address_key(identity)) else { return Ok(None) };
+    /// May the person `claimant` hold the address at `identity` now, with a life of `life`? The row is read
+    /// whatever its place: an address has one holder in the vault. Answers the row that stands there, and its body
+    /// when it is the claimant's own live row of the same kind (a second call changes nothing outside).
+    /// A released address of the vault's own inside its hold answers `identity.held_back`, and the key that would
+    /// let it through is `identity.release.hold`; a live address of another, or of another kind, is taken.
+    fn check_free(&self, identity: Id, claimant: Id, life: &AddressLife) -> Result<(Option<Row>, Option<AddressRow>), Refusal> {
+        let Some(row) = self.view.get(&address_key(identity)) else { return Ok((None, None)) };
         let holder = row.read_in_form::<AddressRow>().map_err(|_| unreadable("the address row"))?;
+        let live = matches!(holder.life.state, AddressState::Requested | AddressState::Pending(_) | AddressState::Active | AddressState::Rotating);
+        if live && (holder.speaks_for != claimant || holder.life.shape.is_vault_held() != life.shape.is_vault_held()) {
+            return Err(refuse(words::ADDRESS_TAKEN, "the address has a holder"));
+        }
         check_claim(&claimant, life, &[KeyHolder { id: holder.speaks_for, life: holder.life, erased: false }], false, secs(self.cx)).map_err(|refusal| match refusal {
             AssignmentRefusal::HeldBack => refuse(words::HELD_BACK, format!("the address was released and is held back from everyone else until its hold ends ({} says for how long)", keys::RELEASE_HOLD)),
             _ => refuse(words::ADDRESS_TAKEN, "the address has a holder"),
         })?;
-        Ok(Some(row))
+        Ok((Some(row), live.then_some(holder)))
     }
 
     /// `identity.bind`: an account the person the act is for already has, under a login the keystore keeps.
@@ -77,7 +83,7 @@ impl Run<'_> {
         let window = HoldWindow { min_secs: 0, max_secs: None };
         let born = AddressLife::requested(AddressShape::Delegated, at);
         born.check_birth(AuthMode::OAuth).map_err(life_refusal)?;
-        let was = self.check_free(identity, self.cx.for_whom.id, &born)?;
+        let (was, _) = self.check_free(identity, self.cx.for_whom.id, &born)?;
         let life = born.step(AddressStep::Bind(FulfilmentLane::Manual), at, window).and_then(|life| life.step(AddressStep::Fulfil, at, window)).map_err(life_refusal)?;
         // The mode its sends start at is the Setting's value at the binding.
         let start_mode = self.cx.settings.get(&keys::DELEGATED_START_MODE).and_then(Value::as_name).cloned().unwrap_or(crate::declaration::START_MODE_ALWAYS_ASK);
@@ -111,7 +117,11 @@ impl Run<'_> {
         let key = normal(&args.platform, &args.address)?;
         let identity = address_id(key.platform(), key.address());
         let life = AddressLife::requested(args.shape, secs(self.cx));
-        let was = self.check_free(identity, args.speaks_for, &life)?;
+        let (was, standing) = self.check_free(identity, args.speaks_for, &life)?;
+        // The address is this person's already, asked for or live: nothing is asked of the provider again.
+        if let Some(standing) = standing {
+            return done(&Self::changed(identity, &standing), Answer::default());
+        }
         // What the provider gives, before any request for an address is made of it.
         let described: Described = match self.ask(&args.provider, port::DESCRIBE, &[])? {
             Asked::Answered(described) => described,
