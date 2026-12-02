@@ -342,3 +342,26 @@ fn a_press_that_has_not_left_does_not_leave_once_a_person_took_the_guest_and_no_
     assert_eq!((vault.presses_seen(), steps.len(), steps[0].picture), (0, 1, None), "it is not made after the release either, and its step keeps no picture: {steps:?}");
     assert!(vault.large_bytes_holding(PICTURE).is_empty());
 }
+
+/// The Owner's two switches the body reads beside the rule of sentence 9: with the mask off the client adds no mask
+/// of its own (the driver's own mark stays), and with the picture off a step asks for none and keeps none.
+#[test]
+fn with_the_owners_mask_off_the_client_adds_none_and_with_the_picture_off_a_step_keeps_none() {
+    let mut vault = Vault::installed();
+    let seat = vault.open_seat(None).seat;
+    let set = |vault: &mut Vault, key: Name, value: Value| {
+        let answer = vault.set(None, key, value);
+        vault.done_or_confirmed(answer, &Name::new("setting.set"));
+    };
+    assert_eq!(row(&vault.observed(None, seat), "Card number").value.as_deref(), Some("[secret]"), "masked by the client at the default");
+    set(&mut vault, keys::MASK_SECRET_FIELDS, Value::Bool(false));
+    let page = vault.observed(None, seat);
+    assert_eq!((row(&page, "Card number").value.as_deref(), row(&page, "Password").value.as_deref(), page.masked_here), (Some(CARD), Some("[secret sc1]"), 0));
+    set(&mut vault, keys::STEP_PICTURE, Value::Bool(false));
+    started(vault.press(None, verbs::PRESS_SEND, seat, "e5"), &verbs::PRESS_SEND);
+    vault.ticks(4);
+    let step = vault.steps(None, seat).remove(0);
+    assert_eq!((step.state, step.picture), (words::PRESSED, None));
+    assert_eq!(vault.guest.lock().expect("the guest").presses[0]["screenshot"], false, "the driver was asked for no picture");
+    assert!(vault.large_bytes_holding(PICTURE).is_empty());
+}
