@@ -29,9 +29,24 @@ fn the_declaration_is_stable_and_declares_no_key_that_no_code_reads() {
     assert_eq!(d.keys.iter().map(|k| k.name.clone()).collect::<Vec<_>>(), vec![keys::REUSE]);
     assert!(d.keys.iter().all(|k| k.set_by != core_pack_api::decls::setting::SetBy::Risky));
     assert_eq!(d.words.receipt_words, crate::words::RECEIPTS.to_vec());
-    assert_eq!(d.kinds.iter().map(|k| k.name.clone()).collect::<Vec<_>>(), vec![kinds::RESULT]);
+    assert_eq!(d.kinds.iter().map(|k| k.name.clone()).collect::<Vec<_>>(), vec![kinds::RESULT, kinds::RESULT_IDS]);
     assert_eq!(d.verbs.len(), 4);
     assert!(d.verbs.iter().any(|v| v.name == verbs::KEY));
+}
+
+/// What the declaration says of `buildcache.remove` is what the core's delete of a record makes it (the guide's
+/// mistake 7): the class of a delete, one-way, and a store is undone by it as the core's put of a record is undone
+/// by `memory.delete_own`. The pack asks for itself that power alone: no wide delete of Memory's.
+#[test]
+fn remove_is_declared_as_the_cores_delete_makes_it_and_the_pack_asks_only_the_delete_of_ones_own() {
+    use core_pack_api::{Access, Undo};
+    use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
+    use core_pack_api::decls::grant::powers::DELETE_OWN;
+    let d = declaration();
+    let access = |name| d.verbs.iter().find(|v| v.name == name).expect("declared").access.clone();
+    assert_eq!(access(verbs::REMOVE), Access::Write { class: DELETE_ITEMS, undo: Undo::OneWay });
+    assert_eq!(access(verbs::STORE), Access::Write { class: REVERSIBLE_WORK, undo: Undo::ByVerb { verb: verbs::REMOVE } });
+    assert_eq!(d.grant_asked.powers.iter().collect::<Vec<_>>(), vec![&DELETE_OWN]);
 }
 
 /// The REAPI Command of one plain step, spelt byte by byte: argv (field 1), env pairs (field 2), the platform
@@ -110,7 +125,8 @@ fn a_real_directory_is_the_actions_input_root_and_stands_alone() {
 
 /// Old `BuildCache::get` ("only an absent row is a miss") and `verify_action_key`: a record that does not read, that
 /// names no key, whose result does not read or is of another key than its field says, or whose outputs are out of
-/// order is answered as corrupt, never as a miss; a record under another key is not this lookup's.
+/// order is answered as corrupt, never as a miss. Only a record listed under the key asked is checked at all (the
+/// old get read the one row under its key): one that names another key than the one it is listed under is corrupt.
 #[test]
 fn a_record_that_does_not_read_or_is_of_another_key_or_holds_outputs_out_of_order_is_corrupt_not_a_miss() {
     let place = Place::whole_world(Id::of(Purpose::new("buildcache.unit_test"), &[b"a place"]));
@@ -125,8 +141,7 @@ fn a_record_that_does_not_read_or_is_of_another_key_or_holds_outputs_out_of_orde
         Row::new(kinds::RESULT, place, stamp, postcard::to_allocvec(&body).unwrap())
     };
     let good = result(key, vec![output("a"), output("b")]);
-    assert_eq!(admitted(&key, &at, &record(fields_of(&good).unwrap())), Ok(Some(good.clone())));
-    assert_eq!(admitted(&ReapiDigest::of(b"another step"), &at, &record(fields_of(&good).unwrap())), Ok(None), "a record under another key");
+    assert_eq!(admitted(&key, &at, &record(fields_of(&good).unwrap())), Ok(good.clone()));
     let mut of_another_key = fields_of(&result(ReapiDigest::of(b"another step"), vec![output("a")])).unwrap();
     of_another_key.insert("key".into(), key_text(&key));
     let mut unreadable_result = fields_of(&good).unwrap();
@@ -136,6 +151,7 @@ fn a_record_that_does_not_read_or_is_of_another_key_or_holds_outputs_out_of_orde
         record(BTreeMap::new()),
         record(unreadable_result),
         record(of_another_key),
+        record(fields_of(&result(ReapiDigest::of(b"another step"), vec![output("a")])).unwrap()),
         record(fields_of(&result(key, vec![output("b"), output("a")])).unwrap()),
     ];
     for row in corrupt {

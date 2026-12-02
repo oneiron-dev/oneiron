@@ -24,11 +24,14 @@ use core_pack_api::base::register::Name;
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = Name::new("buildcache");
 
-/// Its one kind of row.
+/// Its two kinds of row.
 pub mod kinds {
     use core_pack_api::base::register::Name;
     /// What one run of one step made: a record of Memory's, written from the commit that names its inputs.
     pub const RESULT: Name = Name::new("buildcache.result");
+    /// The ids of the results under one key at one place: one row for a key, ids only, no content. A lookup reads
+    /// it and then the records it lists, never the other results of the place (until need BCACHE-N6 is built).
+    pub const RESULT_IDS: Name = Name::new("buildcache.result_ids");
 }
 
 /// Its verbs; each is also the power a caller's Grant names.

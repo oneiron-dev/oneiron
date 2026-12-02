@@ -5,15 +5,16 @@
 use crate::forms::{Fence, InputValue, KeyOutput, LookupArgs, LookupOutput, OutputFile, OutputRead, ReapiDigest, RemoveArgs, RemoveOutput, ResultSeen, Step, StoreArgs, StoreOutput, StoredOutput};
 use crate::reapi::{self, StepFault};
 use crate::{declaration, keys, kinds, values, verbs, words};
-use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::grant::powers::DELETE;
+use core_pack_api::decls::grant::powers::{DELETE, DELETE_OWN};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::form;
-use core_pack_api::rows::memory::{Filter, MemoryCalls, NewRecord, RecordBody, RecordId, Seen, Source, TABLE_RECORD, WriteContext, Writer, WriterClass, record_key};
+use core_pack_api::rows::memory::{MemoryCalls, NewRecord, RecordBody, RecordId, Source, WriteContext, Writer, WriterClass, record_key};
 use core_pack_api::rows::scope::{Place, level};
-use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Row, RowKey, View};
+use core_pack_api::rows::store::KindDecl;
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Draft, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -109,18 +110,17 @@ fn commits_of(step: &Step) -> Vec<RowKey> {
     }).collect()
 }
 
-/// One record of the kind, asked under `key`: the result it holds, or `None` when it stands under another key. Only
-/// an absent row is a miss (old `BuildCache::get`): a record that does not read, that cannot say its key, whose
-/// result does not read through the strict reader or is not of the key its field names (old `verify_action_key`),
-/// or whose outputs are out of order is answered `buildcache.result_corrupt` with its id, never dropped in silence
-/// and never removed here (`buildcache.remove` clears it).
-pub(crate) fn admitted(key: &ReapiDigest, at: &RowKey, row: &Row) -> Result<Option<ResultRow>, Refusal> {
+/// One record listed under `key`: the result it holds. Only the records under the key asked are read and checked
+/// (old `BuildCache::get`: one keyed read, and only an absent row is a miss): one that does not read, that names no
+/// key or another key than the one it is listed under, whose result does not read through the strict reader or is
+/// not of that key (old `verify_action_key`), or whose outputs are out of order is answered
+/// `buildcache.result_corrupt` with its id, never dropped in silence and never removed here (`buildcache.remove`
+/// clears it). A record that stands under another key is never read by this lookup and cannot fail it.
+pub(crate) fn admitted(key: &ReapiDigest, at: &RowKey, row: &Row) -> Result<ResultRow, Refusal> {
     let corrupt = |why: &str| Refusal::new(words::RESULT_CORRUPT, format!("the result {} {why}", hex::encode(&at.key)));
     let body = row.read::<RecordBody>().ok_or_else(|| corrupt("does not read"))?;
-    match body.fields.get(FIELD_KEY) {
-        None => return Err(corrupt("names no key")),
-        Some(stands_under) if *stands_under != key_text(key) => return Ok(None),
-        Some(_) => {}
+    if body.fields.get(FIELD_KEY) != Some(&key_text(key)) {
+        return Err(corrupt("names no key, or another key than the one it is listed under"));
     }
     let stored = body.fields.get(FIELD_RESULT).and_then(|text| hex::decode_vec(text)).ok_or_else(|| corrupt("does not read"))?;
     let result: ResultRow = form::decode(&stored).map_err(|_| corrupt("does not read"))?;
@@ -130,21 +130,39 @@ pub(crate) fn admitted(key: &ReapiDigest, at: &RowKey, row: &Row) -> Result<Opti
     if !canonical(&result) {
         return Err(corrupt("holds outputs out of order or an output path that is not valid"));
     }
-    Ok(Some(result))
+    Ok(result)
 }
 
-/// The results under one key at `place` or inside it that the act is shown: Memory's read of the kind, which the
-/// view has narrowed (a reader who is not shown a commit a result was written from is not given the result).
-// NEED[BCACHE-N6]: a read of one kind's records by a field's exact value; until then every result at the place is read.
-fn results_seen(memory: &dyn MemoryCalls, view: &dyn View, place: &Place, key: &ReapiDigest) -> Result<Vec<(RowKey, Row, ResultRow)>, Refusal> {
-    let filter = Filter { kinds: vec![kinds::RESULT], inside: Some(*place), ..Filter::default() };
-    let mut seen = Vec::new();
-    for Seen { key: at, row } in memory.read_rows(view, &TABLE_RECORD, &filter, 0) {
-        if let Some(result) = admitted(key, &at, &row)? {
-            seen.push((at, row, result));
-        }
+/// What the key of a row of ids is made from: the place and the step's key.
+const RESULT_IDS_AT: Purpose = Purpose::new("buildcache.result_ids");
+
+/// The key of the one row that lists the results under `key` at `place`.
+// NEED[BCACHE-N6]: a read of one kind's records by a field's exact value; until then this one row of ids for a key.
+fn ids_key(place: &Place, key: &ReapiDigest) -> RowKey {
+    let place = postcard::to_allocvec(place).expect("plain data encodes");
+    RowKey::by_id(kinds::RESULT_IDS, Id::of(RESULT_IDS_AT, &[&place, &key.hash, &key.size_bytes.to_le_bytes()]))
+}
+
+/// The ids listed under `key` at `place`, in the ids' own order: ONE read, and none listed when no row stands (a
+/// miss). A row of ids that does not read is answered `buildcache.result_corrupt`; the next store writes it anew.
+fn listed(view: &dyn View, place: &Place, key: &ReapiDigest) -> Result<Vec<Id>, Refusal> {
+    match view.get(&ids_key(place, key)).filter(|row| row.kind == kinds::RESULT_IDS && row.place == *place) {
+        None => Ok(Vec::new()),
+        Some(row) => row.read().ok_or_else(|| Refusal::new(words::RESULT_CORRUPT, "the row of ids under the key does not read")),
     }
-    Ok(seen)
+}
+
+/// The records among `ids` that the act is shown at its place: Memory's read of each, which the view has narrowed
+/// (a reader who is not shown a commit a result was written from is not given the result). An id whose record is
+/// gone (erased or deleted by the core's own verbs) or is not shown reads as nothing.
+fn records_of(memory: &dyn MemoryCalls, view: &dyn View, place: &Place, ids: &[Id]) -> Vec<(RowKey, Row)> {
+    let shown = |at: RowKey| memory.read_row(view, &at).filter(|row| row.kind == kinds::RESULT && row.place == *place).map(|row| (at, row));
+    ids.iter().filter_map(|id| shown(record_key(RecordId(*id)))).collect()
+}
+
+/// The proved writer of the act with its true class; until the door answers it, the proved actor as an outside one.
+fn writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
+    WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Outside }), at: cx.at }
 }
 
 /// The id of the result a record holds: the record's own id.
@@ -177,7 +195,7 @@ impl CompiledBody for BuildCacheBody {
             let before = |refusal| self.args::<(ReapiDigest, Option<Id>, Option<OutputRead>)>(name, cx, input).map(|(key, run_tree, read)| LookupArgs { key, run_tree, read, log: None }).map_err(|_| refusal);
             lookup(cx, view, self.args(name, cx, input).or_else(before)?, core)
         } else if name == &verbs::REMOVE {
-            remove(cx, view, self.args(name, cx, input)?, core)
+            self.remove(cx, view, self.args(name, cx, input)?, core)
         } else {
             Err(no_such_entry(name))
         }
@@ -218,11 +236,13 @@ impl BuildCacheBody {
         }
         let row = ResultRow { key, outputs, exit_code: args.exit_code, log, run: args.run, run_tree: args.run_tree, fence: args.fence };
         let count = row.outputs.len() as u32;
-        // A corrupt record under the key stops no store: it is answered at the lookup and cleared by a remove.
+        // A corrupt record or row of ids under the key stops no store: it is answered at the lookup; a remove
+        // clears the record, and this store writes the row of ids anew.
         // The repeat is this caller's own record (its stamp): the run's id is a caller's word, and another caller
         // who names the same run is not answered a record it did not write.
-        let stands = results_seen(core.memory(), view, &cx.place, &key).unwrap_or_default();
-        if let Some((at, _, _)) = stands.iter().find(|(_, stored, r)| stored.stamp.who == cx.actor.id && r.run == row.run && r.same_outputs(&row)) {
+        let mut ids = listed(view, &cx.place, &key).unwrap_or_default();
+        let repeats = |at: &RowKey, stored: &Row| stored.stamp.who == cx.actor.id && admitted(&key, at, stored).is_ok_and(|r| r.run == row.run && r.same_outputs(&row));
+        if let Some((at, _)) = records_of(core.memory(), view, &cx.place, &ids).iter().find(|(at, stored)| repeats(at, stored)) {
             return answer(&StoreOutput { key, result: result_of(at), outputs: count, written: false }, Batch::new(), words::STORED);
         }
         let new = NewRecord {
@@ -232,25 +252,34 @@ impl BuildCacheBody {
             source: Source::ToolOutput,
             level: level::PRIVATE,
             written_from: commits,
-            origin: origin(&cx.actor.id, &row),
+            // What makes a result's record one of its own: the key and the act that stores it (the Gate's id of
+            // this act, the same when the act runs again). Every store that writes is a record of its own, so a
+            // result that was removed is stored again by the same run or by a new one: the removed record's id,
+            // which Memory keeps out for good, is never asked for again.
+            origin: [&key.hash[..], &cx.act.to_stored()].concat(),
         };
-        let kind = self.declaration.kinds.iter().find(|k| k.name == kinds::RESULT).expect("the declaration holds its one kind");
-        let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Outside }, at: cx.at };
-        let (RecordId(result), mut batch) = core.memory().put_record(view, kind, &writer, new)?;
+        let (RecordId(result), mut batch) = core.memory().put_record(view, self.kind(&kinds::RESULT), &writer(cx, core), new)?;
         let at = record_key(RecordId(result));
         for hash in row.outputs.iter().map(|o| o.blob).chain(row.log.map(|(h, _)| h)) {
             batch = batch.use_blob(at.clone(), hash);
         }
-        answer(&StoreOutput { key, result, outputs: count, written: true }, batch, words::STORED)
+        ids.push(result);
+        answer(&StoreOutput { key, result, outputs: count, written: true }, batch.and(self.ids_row(cx, view, core, &key, ids)?), words::STORED)
     }
-}
 
-/// What makes a result's record one of its own: who handed it in (the proved actor), the key, the run that made it
-/// and the digest of the hashes of its outputs with the exit (never the content itself). Two callers who name one
-/// run do not meet in one record.
-fn origin(storer: &Id, row: &ResultRow) -> Vec<u8> {
-    let made: Vec<u8> = row.outputs.iter().flat_map(|o| o.sha256).chain(row.exit_code.to_le_bytes()).collect();
-    [&storer.to_stored()[..], &row.key.hash, &row.run.to_stored(), &Sha256::digest(made)].concat()
+    fn kind(&self, name: &Name) -> &KindDecl {
+        self.declaration.kinds.iter().find(|k| &k.name == name).expect("the declaration holds its two kinds")
+    }
+
+    /// The row of ids under `key` at the act's place, written anew: sorted, each id once (the same rows give the
+    /// same row, whatever order the stores arrived in). Memory's move for a plain table's row: it expects the row
+    /// as this act read it, so two stores of one key at once do not lose an id.
+    fn ids_row(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &ReapiDigest, mut ids: Vec<Id>) -> Result<Batch, Refusal> {
+        ids.sort();
+        ids.dedup();
+        let row = Draft::of(ids_key(&cx.place, key), kinds::RESULT_IDS, cx.place, &ids);
+        core.memory().put_table_row(view, self.kind(&kinds::RESULT_IDS), &writer(cx, core), row, &[])
+    }
 }
 
 /// The Gate's one word for large bytes a shown row names and this machine cannot hand out.
@@ -261,7 +290,11 @@ const NO_SUCH_LARGE_BYTES: Name = Name::new("gate.no_such_large_bytes");
 /// a caller's words and open nothing (need BCACHE-N4). A key with unequal results is `differs`: none of them is
 /// used by another caller. No bytes are opened but the stretches asked for.
 fn lookup(cx: &ActContext, view: &dyn View, args: LookupArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-    let seen = results_seen(core.memory(), view, &cx.place, &args.key)?;
+    let mut seen = Vec::new();
+    for (at, stored) in records_of(core.memory(), view, &cx.place, &listed(view, &cx.place, &args.key)?) {
+        let result = admitted(&args.key, &at, &stored)?;
+        seen.push((at, stored, result));
+    }
     let differ = |rows: &[&(RowKey, Row, ResultRow)]| rows.windows(2).any(|p| !p[0].2.same_outputs(&p[1].2));
     let all: Vec<_> = seen.iter().collect();
     let own: Vec<_> = seen.iter().filter(|(_, stored, _)| stored.stamp.who == cx.actor.id).collect();
@@ -299,21 +332,31 @@ fn lookup(cx: &ActContext, view: &dyn View, args: LookupArgs, core: &dyn CoreCal
     answer(&LookupOutput::Hit(seen), Batch::new(), words::HIT)
 }
 
-/// Takes one result away by the core's own delete (`memory.delete`, an act inside this one, judged for the caller):
-/// the record goes with its lineage and its large bytes. A result out of the act's reach (another place, or a commit
-/// of its inputs the act is not shown: the view does not give it) is answered as one that is not there. A record
-/// that does not read is taken all the same: this is how a corrupt one is cleared.
-fn remove(cx: &ActContext, view: &dyn View, args: RemoveArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-    let at = record_key(RecordId(args.result));
-    let no_such = || Refusal::new(words::NO_SUCH_RESULT, "no such result at this place");
-    let row = core.memory().read_row(view, &at).filter(|row| row.kind == kinds::RESULT && row.place.is_inside(&cx.place)).ok_or_else(no_such)?;
-    if row.read::<RecordBody>().is_some_and(|body| body.fields.get(FIELD_KEY).is_some_and(|key| *key != key_text(&args.key))) {
-        return Err(no_such());
-    }
-    let input = ActInput { place: Some(row.place), args: postcard::to_allocvec(&at).expect("a row's key encodes"), ..ActInput::default() }.encode();
-    match core.call_verb(&DELETE, &input) {
-        InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => answer(&RemoveOutput { removed: 1 }, Batch::new(), words::REMOVED),
-        InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
-        InnerCall::Refused(refusal) => Err(refusal),
+impl BuildCacheBody {
+    /// Takes one result away by the core's own delete, an act inside this one, judged for the caller: the caller's
+    /// own result (the record's stamp) by `memory.delete_own`, another's by `memory.delete`, which this pack does
+    /// not ask for itself (the Owner gives it, or deletes the record by its id with the core's verb). The record
+    /// goes with its lineage and its large bytes, and its id leaves the key's row of ids. A result that is not
+    /// listed under the key at the act's place, or is out of the act's reach (a commit of its inputs the act is not
+    /// shown: the view does not give it), is answered as one that is not there. A record that does not read is
+    /// taken all the same: this is how a corrupt one is cleared.
+    fn remove(&self, cx: &ActContext, view: &dyn View, args: RemoveArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let at = record_key(RecordId(args.result));
+        let no_such = || Refusal::new(words::NO_SUCH_RESULT, "no such result under this key at this place");
+        let mut ids = listed(view, &cx.place, &args.key)?;
+        if !ids.contains(&args.result) {
+            return Err(no_such());
+        }
+        let (_, row) = records_of(core.memory(), view, &cx.place, &[args.result]).pop().ok_or_else(no_such)?;
+        let verb = if row.stamp.who == cx.actor.id { DELETE_OWN } else { DELETE };
+        let input = ActInput { place: Some(row.place), args: postcard::to_allocvec(&at).expect("a row's key encodes"), ..ActInput::default() }.encode();
+        match core.call_verb(&verb, &input) {
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => {
+                ids.retain(|id| *id != args.result);
+                answer(&RemoveOutput { removed: 1 }, self.ids_row(cx, view, core, &args.key, ids)?, words::REMOVED)
+            }
+            InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+            InnerCall::Refused(refusal) => Err(refusal),
+        }
     }
 }
