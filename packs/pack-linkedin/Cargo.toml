@@ -23,7 +23,10 @@ postcard = { workspace = true }
 [dev-dependencies]
 core-checkin = { workspace = true }
 core-gate = { workspace = true }
+core-memory = { workspace = true }
 core-pack = { workspace = true }
+core-store = { workspace = true }
+core-vault = { workspace = true }
 pack-delivery-policy = { path = "../pack-delivery-policy" }
 pack-channels = { path = "../pack-channels" }
 pack-notes = { path = "../pack-notes" }

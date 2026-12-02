@@ -1,0 +1,120 @@
+//! The sentences of the pack's gate (its brief, section 6), each named as the sentence, as far as the core and the
+//! stand-in box carry them. "One press" is counted at the far side: the rows of the test site's own table. A
+//! sentence that needs the real box is NOT PASSED until browser-automation lands (NOTES.md says which).
+
+use super::the_box::{PRESSED, Pressed, Site};
+use super::*;
+use core_gate::types::{CallAnswer, CallId};
+use proofs_host::refused;
+
+/// One send by the Owner under a call id of the test's choosing, so that the same call can be made again.
+fn send_under(vault: &mut Vault, call: &str, frame: &ActInput) -> CallAnswer {
+    vault.host().call_with_this_machines_key(CallId::of(&[call.as_bytes()]), pack_channels::verbs::SEND, frame.encode(), home()).expect("this machine keeps the Owner's key")
+}
+
+fn presses(vault: &mut Vault) -> Vec<Pressed> {
+    vault.rows_of::<Pressed>(&PRESSED)
+}
+
+/// Every stored row of this pack's own two tables.
+fn own_rows(vault: &mut Vault) -> Vec<(RowKey, Vec<u8>)> {
+    let tables = [pack_linkedin::kinds::SEND, pack_linkedin::kinds::SEAT];
+    vault.stored_rows().into_iter().filter(|(key, _)| tables.contains(&key.table)).map(|(key, row)| (key, row.body.clone())).collect()
+}
+
+/// A bound thread, a turn and the member's seat: the frame of one send of `word`.
+fn ready(vault: &mut Vault, word: &str, outside: &str) -> ActInput {
+    a_seat(vault);
+    let (turn, thread) = (a_turn(vault, WORDS), a_thread(vault, outside));
+    send_frame(word, &thread, &turn)
+}
+
+/// Sentences 1, 2, 5, 6 and 7 (the session) TODAY, through the base host: the send at LinkedIn is the fill of
+/// `channels.platform.encode`, and its first step, the look at the member's seat (`browser.observe`), is a verb of
+/// ANOTHER pack called from inside a fill. The Gate judges it against every pack on the way, and the channels pack's
+/// Grant names no verb of the box: `grant.missing_power`. Nothing is pressed and nothing is journalled. Need G74 (the
+/// brief's LI-G2: a filler's entry may call declared verbs with the first caller's limits). When it lands this test
+/// is TURNED ROUND into the sentences' own (the entries' rules are proved on the bench, `src/tests_body.rs`).
+#[test]
+fn today_a_send_through_this_filler_is_refused_at_the_look_at_the_members_seat_need_g74() {
+    for (site, word, outside) in [(Site::Shows, "send", the_box::THREAD), (Site::ProfilePending, "connect", the_box::COUNTERPARTY.1)] {
+        let mut vault = vault_with(site);
+        let frame = ready(&mut vault, word, outside);
+        let refusal = refused(send_under(&mut vault, "one send", &frame));
+        assert_eq!(refusal.word, pack_channels::words::NO_PLATFORM, "{refusal:?}");
+        assert!(refusal.why.contains("grant.missing_power"), "the fill's look at the box is refused for a missing power: {refusal:?}");
+        assert_eq!(presses(&mut vault).len(), 0, "nothing pressed");
+        assert!(own_rows(&mut vault).iter().all(|(key, _)| key.table != pack_linkedin::kinds::SEND), "nothing journalled");
+        assert!(deliveries(&mut vault).is_empty(), "no delivery row");
+    }
+}
+
+/// The port's answer through the real channels pack: `channels.read` (`Carried`) asks this filler's `describe`, and
+/// what it answers is what this pack declares it carries, read with the channels pack's own form.
+#[test]
+fn the_channels_pack_reads_what_linkedin_carries_through_its_describe() {
+    let mut vault = vault_with(Site::Shows);
+    let answer: pack_channels::forms::ReadAnswer = vault.owner(pack_channels::verbs::READ, &pack_channels::forms::ReadArgs::Carried { platform: pack_linkedin::PACK }, home());
+    let pack_channels::forms::ReadAnswer::Carried(described) = answer else { panic!("the read answers what is carried: {answer:?}") };
+    assert_eq!(postcard::to_allocvec(&described).unwrap(), postcard::to_allocvec(&pack_linkedin::body::described()).unwrap(), "byte for byte");
+    assert_eq!(described.words.iter().map(|w| w.word.as_str()).collect::<Vec<_>>(), vec!["send", "connect"]);
+    assert!(described.words.iter().all(|w| !w.metered && w.repeat == pack_channels::forms::Repeat::NonIdempotentInterrupt));
+}
+
+/// The forms of the port spelled again in this pack read as the channels pack's own, byte for byte: one request and
+/// one answer of each operation it fills.
+#[test]
+fn the_forms_of_the_port_read_byte_for_byte_as_the_channels_packs_own() {
+    use pack_linkedin::forms as mine;
+    fn same<A: serde::Serialize, B: serde::Serialize + serde::de::DeserializeOwned>(value: &A) {
+        let bytes = postcard::to_allocvec(value).unwrap();
+        let theirs: B = postcard::from_bytes(&bytes).expect("the channels pack reads this pack's bytes");
+        assert_eq!(postcard::to_allocvec(&theirs).unwrap(), bytes);
+    }
+    let key = identity();
+    let source = RowKey::by_id(Name::new("memory.record"), key);
+    same::<_, pack_channels::forms::EncodeRequest>(&mine::EncodeRequest { word: "send".into(), key, identity: key, from: "mo-member".into(), thread: "2-abc".into(), text: WORDS.into(), about: Some("x".into()), mark: None, take_back: false, source, source_revision: key });
+    for encoded in [mine::Encoded::Delivered { service_id: "m".into() }, mine::Encoded::Leaving, mine::Encoded::Unknown, mine::Encoded::Failed { reason: "already_pending".into() }] {
+        same::<_, pack_channels::forms::Encoded>(&encoded);
+    }
+    same::<_, pack_channels::forms::LookupRequest>(&mine::LookupRequest { identity: key, key });
+    for looked in [mine::LookedUp::Taken { service_id: "m".into() }, mine::LookedUp::Refused { reason: "r".into() }, mine::LookedUp::NotThere, mine::LookedUp::CannotTell, mine::LookedUp::StillLeaving, mine::LookedUp::WaitsForAPerson] {
+        same::<_, pack_channels::forms::LookedUp>(&looked);
+    }
+    same::<_, pack_channels::forms::PullRequest>(&mine::PullRequest { identity: key, from: "mo-member".into(), cursor: Some("c".into()) });
+    same::<_, pack_channels::forms::Pulled>(&mine::Pulled { bytes: vec![1, 2], cursor: None, more: true });
+    same::<_, pack_channels::forms::DecodeRequest>(&mine::DecodeRequest { identity: key, bytes: vec![3] });
+    let event = mine::EventIn { id: "m".into(), thread: "t".into(), from: "Ada".into(), sort: mine::EventSort::Message, text: "w".into(), about: None, mark: None, taken_back: false, at: core_pack_api::rows::scope::Moment(5), reaction_id: None };
+    same::<_, pack_channels::forms::Decoded>(&mine::Decoded { events: vec![event] });
+}
+
+/// Sentence 3, the half this pack holds: the rows it would bring to `delivery.pace` are taken by that key as the
+/// Owner sets them. The sixteenth send waiting by them is NOT PASSED (LI-N1, and the delivery pack's G33).
+#[test]
+fn sentence_3_the_pace_rows_of_linkedin_are_taken_by_the_key_of_the_delivery_pack() {
+    let build = Build::default().with_pack(pack_delivery_policy::declaration(), pack_delivery_policy::body());
+    let mut vault = Vault::open(build);
+    vault.install(&pack_delivery_policy::declaration());
+    let set = vault.set(None, pack_linkedin::keys::DELIVERY_PACE, pack_linkedin::pace_rows());
+    assert!(matches!(set, CallAnswer::Done { .. }), "{set:?}");
+}
+
+/// What every pack owes: a reader who must not see does not see. A member let in with no power of this pack names
+/// no seat; and a seat named in one place is not one a send at another place presses in.
+#[test]
+fn a_member_without_the_power_names_no_seat_and_a_send_elsewhere_finds_no_seat() {
+    let mut vault = vault_with(Site::Shows);
+    let seat = a_seat(&mut vault);
+    let agent = vault.let_in_agent("Pia", None);
+    let answer = vault.call_as(&agent.key, pack_linkedin::verbs::SEAT_SET, &SeatArgs { identity: identity(), seat }, home());
+    assert!(matches!(answer, CallAnswer::Refused { .. }), "{answer:?}");
+    let elsewhere = Place::whole_world(Id::of(Purpose::new("linkedin.test"), &[b"elsewhere"]));
+    let turn: pack_notes::forms::PutOutput = vault.owner(pack_notes::verbs::PUT, &pack_notes::forms::PutArgs { text: WORDS.to_string() }, elsewhere);
+    let bound: Bound = vault.owner(pack_channels::verbs::THREAD_BIND, &BindArgs { thread: None, to: Some(Binding { platform: pack_linkedin::PACK, outside: the_box::THREAD.to_string() }), contacts: vec![CONTACT.to_string()] }, elsewhere);
+    let mut frame = send_frame("send", &bound.thread, &record_key(RecordId(turn.note)));
+    frame.place = Some(elsewhere);
+    let answer = vault.host().call_with_this_machines_key(CallId::of(&[b"elsewhere"]), pack_channels::verbs::SEND, frame.encode(), elsewhere).expect("the Owner's key");
+    let refusal = refused(answer);
+    assert!(refusal.word == pack_linkedin::words::NO_SEAT || refusal.why.contains(pack_linkedin::words::NO_SEAT.as_str()), "{refusal:?}");
+    assert_eq!(presses(&mut vault).len(), 0);
+}

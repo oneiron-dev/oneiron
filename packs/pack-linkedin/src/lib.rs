@@ -14,7 +14,7 @@
 //! declaration item by item; `forms.rs` every form; `body.rs` the entries; `page_text.rs`, `conversation.rs` and
 //! `proof.rs` the pure rules carried from the old connector.
 
-mod body;
+pub mod body;
 pub mod conversation;
 mod declaration;
 pub mod forms;
@@ -23,6 +23,8 @@ pub mod proof;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_body;
 
 pub use body::LinkedInBody;
 pub use declaration::{VERSION, declaration, pace_rows};

@@ -37,8 +37,9 @@ pub fn declaration() -> Declaration {
         VerbDecl::write(verbs::SEAT_SET, form::SEAT_ARGS, form::SEAT_SET, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
         VerbDecl::read(verbs::DESCRIBE, form::NOTHING, form::DESCRIBED).filling(port::PLATFORM, port::DESCRIBE),
         // The send at the platform: the class of a send, one-way. Its answer is not kept (the port's rule): the id of
-        // a message holds the conversation's, and a kept answer is not taken by an erase.
-        VerbDecl { answer_not_kept: true, ..VerbDecl::write(verbs::ENCODE, form::ENCODE_REQUEST, form::ENCODED, classes::OUTBOUND_SEND, Undo::OneWay, &[ROWS]).filling(port::PLATFORM, port::ENCODE) },
+        // a message holds the conversation's, and a kept answer is not taken by an erase. It reads the frame's
+    // recipients: a send to a list of people in one act waits for `linkedin.sweeps`.
+        VerbDecl { answer_not_kept: true, reads_recipients: true, ..VerbDecl::write(verbs::ENCODE, form::ENCODE_REQUEST, form::ENCODED, classes::OUTBOUND_SEND, Undo::OneWay, &[ROWS]).filling(port::PLATFORM, port::ENCODE) },
         VerbDecl::read(verbs::LOOKUP, form::LOOKUP_REQUEST, form::LOOKED_UP).filling(port::PLATFORM, port::LOOKUP),
         VerbDecl::read(verbs::PULL_PLAN, form::PULL_REQUEST, form::PULLED).filling(port::PLATFORM, port::PULL_PLAN),
         VerbDecl::read(verbs::DECODE, form::DECODE_REQUEST, form::DECODED).filling(port::PLATFORM, port::DECODE),
