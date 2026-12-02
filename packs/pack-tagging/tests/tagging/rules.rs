@@ -349,8 +349,8 @@ fn an_edited_turn_whose_new_reading_is_refused_reads_stale_and_not_nothing_until
 }
 
 /// `tag.on` is read by the firing too: a turn armed while the key was on is not shown to the tagger after the
-/// Owner switched it off; the firing ends done and takes its row, and `tag.remark` arms the turn when the key
-/// is on again.
+/// Owner switched it off; the firing ends done and leaves its row to the sweep, and `tag.remark` arms the turn
+/// when the key is on again.
 #[test]
 fn a_turn_armed_while_tag_on_was_on_is_not_read_once_it_is_off_and_tag_remark_arms_it_when_it_is_on_again() {
     let mut vault = vault();
@@ -360,12 +360,66 @@ fn a_turn_armed_while_tag_on_was_on_is_not_read_once_it_is_off_and_tag_remark_ar
     set(&mut vault, keys::ON, Value::Bool(false));
     let (receipts, refusals) = vault.ticks_and_refusals(8);
     assert!(receipts.iter().any(|receipt| receipt.verb == verbs::PAY && receipt.end == ReceiptEnd::Applied) && refusals.is_empty(), "the firing ran and ended done: {receipts:?} {refusals:?}");
-    assert_eq!((stored_in(&mut vault, &model::CALLS), observations(&mut vault).len(), stored_in(&mut vault, &kinds::ARMED)), (0, 0, 0), "no call of the tagger, no observation, no row");
+    assert_eq!((stored_in(&mut vault, &model::CALLS), observations(&mut vault).len(), stored_in(&mut vault, &kinds::ARMED)), (0, 0, 1), "no call of the tagger, no observation, and the row is kept for the sweep");
     set(&mut vault, keys::ON, Value::Bool(true));
     vault.tick_after(86_400_000);
     vault.ticks(8);
     assert_eq!(observations(&mut vault).into_iter().map(|(key, _)| key).collect::<Vec<_>>(), vec![first.key], "on again, the sweep arms the turn and it is observed");
-    assert_eq!(stored_in(&mut vault, &model::CALLS), 1);
+    assert_eq!((stored_in(&mut vault, &model::CALLS), stored_in(&mut vault, &kinds::ARMED)), (1, 0), "by one call, and the firing that saved took its row");
+}
+
+/// `tag.on` switched off loses no reading of an EDITED turn that holds an observation: neither when the edit
+/// was armed and its firing ran with the key off, nor when the edit was heard with the key off. `tag.read`
+/// answers stale until the key is on again and the day's `tag.remark` ran; then current, by one call each.
+#[test]
+fn an_edited_turn_that_holds_an_observation_is_read_again_after_tag_on_was_off_whether_its_firing_ran_or_the_edit_was_heard_while_it_was_off() {
+    let mut vault = vault();
+    let first = turn(&mut vault, "t1", None, WORDS);
+    vault.ticks(8);
+    assert_eq!((states(&mut vault, &first), stored_in(&mut vault, &model::CALLS)), (vec![Freshness::Current], 1));
+    // The edit is armed while the key is on; its firing runs with the key off.
+    write_message(&mut vault, "t1", &first, "Marguerite saw Jonas in Lisbon", home());
+    vault.tick_after(1_000);
+    set(&mut vault, keys::ON, Value::Bool(false));
+    vault.ticks_and_refusals(8);
+    assert_eq!((states(&mut vault, &first), stored_in(&mut vault, &model::CALLS)), (vec![Freshness::Stale], 1), "off: the new text is not shown to the tagger");
+    set(&mut vault, keys::ON, Value::Bool(true));
+    vault.tick_after(86_400_000);
+    vault.ticks(8);
+    assert_eq!((states(&mut vault, &first), stored_in(&mut vault, &model::CALLS), stored_in(&mut vault, &kinds::ARMED)), (vec![Freshness::Current], 2, 0), "on again, the sweep arms the edited turn and it reads current");
+    // The edit is HEARD while the key is off: nothing is armed then, and the sweep finds the turn all the same.
+    set(&mut vault, keys::ON, Value::Bool(false));
+    write_message(&mut vault, "t1", &first, "Marguerite met Jonas in Lisbon", home());
+    vault.ticks_and_refusals(8);
+    assert_eq!((states(&mut vault, &first), stored_in(&mut vault, &kinds::ARMED)), (vec![Freshness::Stale], 0), "off: the edit arms nothing");
+    set(&mut vault, keys::ON, Value::Bool(true));
+    vault.tick_after(86_400_000);
+    vault.ticks(8);
+    assert_eq!((states(&mut vault, &first), stored_in(&mut vault, &model::CALLS)), (vec![Freshness::Current], 3), "on again, the sweep reads the turn whose observation is of another text");
+}
+
+/// `tag.on` switched off loses no SECOND reading: the firing that runs with the key off leaves its row with
+/// which reading it was and its later turns, and the sweep arms it when the key is on again.
+#[test]
+fn a_second_reading_whose_firing_ran_while_tag_on_was_off_is_made_after_it_is_on_again() {
+    let mut vault = vault();
+    set(&mut vault, keys::AGAIN_AFTER, Value::Int(1));
+    let first = turn(&mut vault, "t1", None, WORDS);
+    vault.ticks(8);
+    // A later turn with no message: it makes the first due for its second reading, and no tagger reads it.
+    let _later: RowKey = vault.owner(talk::POST_TURN, &talk::PostTurn { origin: "t2".into(), follows: Some(first.clone()), side: Some("A".into()) }, home());
+    vault.tick_after(1_000);
+    assert!(armed(&mut vault).armed.iter().any(|each| (each.turn.clone(), each.reading) == (first.clone(), Reading::Second)), "the second reading is armed");
+    set(&mut vault, keys::ON, Value::Bool(false));
+    vault.ticks_and_refusals(8);
+    let stands = read(&mut vault, &first).turns.remove(0);
+    assert_eq!((stands.observation.envelope.reading, stored_in(&mut vault, &model::CALLS)), (Reading::First, 1), "off: no second reading is made");
+    set(&mut vault, keys::ON, Value::Bool(true));
+    vault.tick_after(86_400_000);
+    vault.ticks(8);
+    let stands = read(&mut vault, &first).turns.remove(0);
+    assert_eq!((stands.state, stands.observation.envelope.reading), (Freshness::Current, Reading::Second), "on again, the second reading's observation stands");
+    assert_eq!((stored_in(&mut vault, &model::CALLS), stored_in(&mut vault, &kinds::ARMED)), (2, 0), "by one more call, and no row waits");
 }
 
 /// The Owner's NO to the held call of the tag slot is a no: the firing ends done, the tagger is not called, and

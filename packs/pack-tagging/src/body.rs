@@ -73,9 +73,9 @@ pub enum ArmedState {
     Forgotten,
     /// The turn showed no text.
     NothingToRead,
-    /// The firing's answer was refused for good and the firing ended. NO firing is on its way for this row: the
-    /// reading is still owed, `tag.remark` arms the row again as a new act, and any other verb that ends what
-    /// the turn is owed takes the row away itself.
+    /// The firing ended with no reading: its answer was refused for good, or `tag.on` was off when it ran. NO
+    /// firing is on its way for this row: the reading is still owed, `tag.remark` arms the row again as a new
+    /// act, and any other verb that ends what the turn is owed takes the row away itself.
     ReadingRefused,
 }
 
@@ -456,11 +456,14 @@ impl Act<'_> {
         let ended = |outcome: Outcome, batch: Batch| output(&TurnOutput { turn: turn.clone(), outcome, mentions: 0 }, batch);
         // The row went with its turn while the firing waited: nothing is owed, no row is written, none removed.
         let Some(armed) = self.armed(&turn) else { return Ok(ended(Outcome::OwesNothing, Batch::new())) };
-        if !armed.state.owes() || !self.on() {
-            // A verb ended what the turn was owed while the firing was on its way or waited for a person; or
-            // `tag.on` was switched off since the arming: nothing is read, and `tag.remark` arms the turn when
-            // the key is on again.
+        if !armed.state.owes() {
+            // A verb ended what the turn was owed while the firing was on its way or waited for a person.
             return Ok(ended(Outcome::OwesNothing, Batch::new().delete(row)));
+        }
+        if !self.on() {
+            // `tag.on` was switched off since the arming: nothing is read. The row stays as the sweep's, with
+            // which reading it was and its later turns, and `tag.remark` arms it when the key is on again.
+            return Ok(ended(Outcome::OwesNothing, self.marked(&turn, ArmedState::ReadingRefused)?));
         }
         match self.read_by_tagger(&turn, true) {
             // The row stays, with which reading it was and its later turns: the sweep arms it again. The
@@ -615,7 +618,8 @@ impl Act<'_> {
     /// them at most, the rest at a later pass. A turn that lacks one and already waits is left as it is and
     /// counted (the old sweep: "a turn already owed a pass is left as it is"); a turn that was read and shows
     /// no text, and one a person forgot or the Owner declined, is passed over. A turn whose reading was refused
-    /// for good is among them whatever observation it holds: no firing is on its way for it. With `tagger`, the
+    /// for good, or not read since `tag.on` was off, is among them whatever observation it holds: no firing is
+    /// on its way for it. An observation of another text than the turn reads as now is none. With `tagger`, the
     /// model that serves the tag slot now, an observation that model did not make is not current: held tags are
     /// no reading of it, whatever they name.
     fn missing(&self, tagger: Option<String>, marked: &mut Marked) -> Vec<(RowKey, Place)> {
@@ -634,7 +638,9 @@ impl Act<'_> {
             let state = self.armed(&seen.key).map(|armed| armed.state);
             let current = self.observation(&seen.key).is_some_and(|(_, _, held)| {
                 let by_this_tagger = tagger.as_ref().is_none_or(|now| held.envelope.made_by == MadeBy::Tagger && *now == held.envelope.model);
-                held.envelope.labels_hash == labels && by_this_tagger
+                // An observation of a text the turn no longer reads as is not current: an edit that was heard
+                // while `tag.on` was off, or whose firing ended with no reading, is read by the sweep.
+                held.envelope.labels_hash == labels && by_this_tagger && self.is_current(&seen.key, &held.envelope)
             });
             if state == Some(ArmedState::ReadingRefused) {
                 missing.push((seen.key, seen.row.place));
