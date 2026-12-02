@@ -180,17 +180,18 @@ impl Guest {
         if let Some(code) = self.next_effect_fails.take() {
             return failure(409, code, "the act was not made");
         }
-        // A press carries what it was admitted for, and the driver compares it with the page as it is at dispatch:
-        // on any change no input is sent (the contract of `DriverAct::frozen`).
-        if press {
+        // Every request that names a row carries what was seen of it (a press: what it was admitted for), and the
+        // driver compares it with the page as it is at dispatch: on any change, and on a request that names a row
+        // and carries no identity or another row's, no input is sent (the contract of `DriverAct::frozen`).
+        if press || !asked["input"]["ref"].is_null() {
             let frozen = &asked["frozen"];
-            let row = self.rows.iter().find(|row| row["ref"] == frozen["ref"]);
+            let row = self.rows.iter().find(|row| row["ref"] == frozen["ref"]).filter(|_| asked["input"]["ref"] == frozen["ref"]);
             let same_control = row.is_some_and(|row| row["role"] == frozen["role"] && row["name"] == frozen["name"] && row["locator"] == frozen["locator"]);
             // Whom the press reaches, resolved again by the contract's rule: a mail or phone link's recipient, else
             // the page's origin.
             let reaches = row.and_then(|row| row["href"].as_str()).and_then(pack_browser_automation::row::href_recipient).or_else(|| pack_browser_automation::page_origin::origin_of(&self.url).ok().flatten());
-            if !(same_control && frozen["url"] == self.url.as_str() && frozen["scope"] == self.scope.as_str() && frozen["generation"] == self.generation && reaches.as_deref() == frozen["counterparty"].as_str()) {
-                return failure(409, "browser_stale_ref", "the page is not the one the press was admitted for; observe again");
+            if !(same_control && frozen["url"] == self.url.as_str() && frozen["scope"] == self.scope.as_str() && frozen["generation"] == self.generation && frozen["counterparty"] == reaches.unwrap_or_default().as_str()) {
+                return failure(409, "browser_stale_ref", "the page is not the one the act was made for; observe again");
             }
         }
         // A pay press carries the amount the Gate holds; the driver reads the control's quote again and presses only
@@ -225,7 +226,7 @@ impl Guest {
         if let Some(name) = name {
             receipt["target_name"] = Value::from(name);
         }
-        if let Some(class) = asked["effect_class"].as_str() {
+        if let Some(class) = asked["effect_class"].as_str().filter(|class| *class != pack_browser_automation::forms::driver::CLASS_NONE) {
             receipt["effect_class"] = Value::from(class);
         }
         if asked["screenshot"] == true {

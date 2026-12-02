@@ -461,6 +461,8 @@ pub mod driver {
     pub const PATH_RECORDED: &str = "/recorded";
     pub const PATH_IMAGE: &str = "/image";
     pub const PATH_SCREENSHOT: &str = "/screenshot";
+    /// The class an act of no class was judged at, as its request names it (`DriverAct::effect_class`).
+    pub const CLASS_NONE: &str = "none";
 
     /// The page as rows (old `Observation`, the fields the client reads; a field it does not read is skipped).
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -525,15 +527,24 @@ pub mod driver {
         /// `open`, `click`, `type`, `select` or `scroll`.
         pub verb: String,
         pub input: serde_json::Value,
-        /// The class the client read from the control, for the receipt (old `EffectReceipt::effect_class`).
+        /// THE CLASS THE CLIENT JUDGED THE ACT AT, on every request that names a row: one of the five classes or
+        /// `browser.unknown` for a press, `none` ([`CLASS_NONE`]) for an act of no class. THE DRIVER REFUSES A
+        /// CLICK OF THE CLASS `none` ON A CONTROL THAT IT SEES AS A SEND, A PUBLICATION, AN ACCOUNT, A DESTRUCTIVE
+        /// OR A PAY CONTROL: it sends no input and answers `needs_press` (old `BrowserError::NeedsPress`). A class
+        /// that is one of the five is written on the receipt (old `EffectReceipt::effect_class`); `none` is not.
+        /// Absent only on a request that names no row (an address opened, the page scrolled).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub effect_class: Option<String>,
         /// Whether a picture is taken as the effect's evidence (`browser.step.picture`).
         #[serde(default)]
         pub screenshot: bool,
-        /// A press carries what it was admitted for. THE DRIVER COMPARES IT AT DISPATCH with the page as it is
-        /// (old `press_or_hold`: the same role, name and locator under the same ref, on the same page, tab,
-        /// document and generation) and on ANY change sends no input and answers `browser_stale_ref`.
+        /// EVERY ACT THAT NAMES A ROW CARRIES WHAT WAS SEEN OF IT: a press what it was admitted for, a click, a
+        /// type, a select and a scroll to a row what the client's look showed. `input.ref` is that row's live
+        /// handle, never a locator (a locator is resolved by the client, at its look). THE DRIVER COMPARES IT AT
+        /// DISPATCH with the page as it is (old `press_or_hold`: the same role, name and locator under the same
+        /// ref, on the same page, tab, document and generation, reaching the same counterparty) and on ANY change
+        /// sends no input and answers `browser_stale_ref`. A request whose input names a row and that carries
+        /// none, or another row's, is not made (`browser_stale_ref`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub frozen: Option<Frozen>,
         /// A pay press carries the amount the Gate holds for it, in the currency of the quote its step froze.
@@ -544,8 +555,8 @@ pub mod driver {
         pub held: Option<crate::row::RowQuote>,
     }
 
-    /// What a press was prepared for and admitted for: the control, the page, the tab and the document (the
-    /// observation's scope) and the guest's generation.
+    /// What an act or a press is about, as it was seen: the control, the page, the tab and the document (the
+    /// observation's scope) and the guest's generation. For a press: what it was prepared and admitted for.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub struct Frozen {
         #[serde(rename = "ref")]
@@ -557,7 +568,8 @@ pub mod driver {
         pub scope: String,
         pub generation: u64,
         /// Whom the press reaches (old `press_or_hold`'s audience, FIX 11907 and FIX 12395): the recipient a
-        /// `mailto:` or `tel:` link's href names, else the origin of the page. The driver resolves it again at
+        /// `mailto:` or `tel:` link's href names, else the origin of the page; empty where neither resolves (an
+        /// act of no class only: such a press is refused before it is prepared). The driver resolves it again at
         /// dispatch, by the same rule, and compares.
         pub counterparty: String,
     }

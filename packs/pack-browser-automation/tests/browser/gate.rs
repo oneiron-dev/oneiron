@@ -877,3 +877,47 @@ fn a_picture_of_the_page_is_read_for_a_named_reason_and_nothing_of_it_is_kept() 
     vault.reopen();
     assert!(vault.large_bytes_holding(PICTURE).is_empty(), "and no large bytes do");
 }
+
+/// The second reading's HIGH line: an act of no class is classed when the body looks, and its request leaves after
+/// the commit. EVERY act that names a row carries what was seen of it and the class it was judged at (`none`), and
+/// the driver compares at dispatch. The page changes between the look and the dispatch so that the ref names a
+/// send control (one the Owner listed, which no driver knows by its name; then one whose name says it): nothing is
+/// clicked. The twins of the click: a type, a select and a scroll to a row. A locator is turned into its one row's
+/// live handle and identity at the look.
+#[test]
+fn an_act_carries_what_was_seen_and_when_the_page_changes_before_the_dispatch_so_that_the_ref_names_a_send_control_nothing_is_clicked() {
+    use pack_browser_automation::forms::ScrollDirection;
+    use serde_json::json;
+    let mut vault = Vault::installed();
+    let seat = vault.open_seat(None).seat;
+    done(vault.call_with(None, verbs::SITE_ACTION_PUT, &SiteAction { origin: SITE.into(), control: "Onward".into(), class: Some(Name::new("browser.send")) }, home()), &verbs::SITE_ACTION_PUT);
+    let posts = |vault: &Vault| vault.service.seen().iter().filter(|seen| seen.method == "POST").count();
+    let changes: [(&str, Act, fn(&mut Guest)); 5] = [
+        ("the ref names a control the Owner listed as a send", Act::Click { target: "e1".into() }, |guest| guest.rows[0]["name"] = "Onward".into()),
+        ("the ref names a control whose name says it sends", Act::Click { target: "loc-e1".into() }, |guest| (guest.rows[0]["name"], guest.rows[0]["role"]) = ("Send message".into(), "button".into())),
+        ("the ref names another field (a type)", Act::Type { target: "e2".into(), text: "bob@example.org".into(), clear: true }, |guest| guest.rows[1]["name"] = "A note to everyone".into()),
+        ("the guest was started again (a select)", Act::Select { target: "e2".into(), option: "one".into() }, |guest| guest.generation += 1),
+        ("the document is another (a scroll to a row)", Act::Scroll { direction: ScrollDirection::Down, amount: 1, target: Some("loc-e1".into()) }, |guest| guest.scope = "page:s1:t1:d2".into()),
+    ];
+    for (n, (what, act, change)) in changes.into_iter().enumerate() {
+        let before = {
+            let guest = vault.guest.lock().expect("the guest");
+            (guest.rows.clone(), guest.scope.clone(), guest.generation)
+        };
+        started(vault.act(None, seat, act), &verbs::ACT);
+        change(&mut vault.guest.lock().expect("the guest"));
+        vault.ticks_and_refusals(6);
+        assert_eq!((vault.acts_seen(), posts(&vault)), (0, n + 1), "{what}: the act reached the driver once and the driver touched nothing");
+        let mut guest = vault.guest.lock().expect("the guest");
+        (guest.rows, guest.scope, guest.generation) = before;
+    }
+    // The page as it was seen: the act is made. Its request names the one row by its live handle, whatever the
+    // caller named it by, with what was seen of it and the class it was judged at.
+    started(vault.act(None, seat, Act::Click { target: "loc-e1".into() }), &verbs::ACT);
+    vault.ticks(4);
+    let guest = vault.guest.lock().expect("the guest");
+    assert_eq!(guest.acts.len(), 1, "the act was made once");
+    let (asked, seen) = (&guest.acts[0], &guest.acts[0]["frozen"]);
+    assert_eq!((&asked["input"]["ref"], &asked["effect_class"]), (&json!("e1"), &json!("none")));
+    assert_eq!(seen, &json!({ "ref": "e1", "locator": "loc-e1", "role": "link", "name": "Help", "url": format!("{SITE}/account"), "scope": "page:s1:t1:d1", "generation": 1, "counterparty": SITE }));
+}

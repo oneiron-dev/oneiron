@@ -9,7 +9,7 @@
 use super::seat::{control_words, listed_at, origin_mark};
 use super::{BrowserBody, agent_has, done, seat_key, seat_row, step_state_key, step_state_prefix, write_context};
 use crate::effect_class::ControlTextTooLong;
-use crate::forms::driver::{DriverAct, DriverFailure, EffectReceipt, Frozen, HOST, Observation, PATH_ACT, PATH_IMAGE, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER, PATH_SCREENSHOT, RecordedTrail, RenderedPage, Screenshot};
+use crate::forms::driver::{CLASS_NONE, DriverAct, DriverFailure, EffectReceipt, Frozen, HOST, Observation, PATH_ACT, PATH_IMAGE, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER, PATH_SCREENSHOT, RecordedTrail, RenderedPage, Screenshot};
 use crate::forms::web::{RenderAnswer, RenderFailure, RenderRequest, Rendered};
 use crate::forms::{Act, ActArgs, FillArgs, ITEM_ATTRIBUTE_BYTES_CEILING, ObserveArgs, Observed, ObservedRow, Picture, PictureArgs, Pictured, PressArgs, PressStep, Recorded, ScrollDirection, SeatHolder, SeatRef, SeatRow, StepStarted, StepStateRow};
 use crate::outline::is_control;
@@ -217,7 +217,8 @@ pub(super) fn picture(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ar
 }
 
 /// The row a target names on the page as it is now: a live handle, or a locator, which names the first row
-/// carrying it.
+/// carrying it. Whatever the target was, what leaves for the driver is THAT ONE ROW's live handle and its
+/// identity ([`seen_of`]): a locator is resolved here, at the look, and never again at dispatch.
 fn target_row<'p>(page: &'p Observation, target: &str) -> Result<&'p Row, Refusal> {
     page.rows.iter().find(|row| row.target == target).or_else(|| page.rows.iter().find(|row| row.locator == target)).ok_or_else(|| Refusal::new(words::NO_SUCH_TARGET, "no row has that handle or locator now; observe again"))
 }
@@ -232,7 +233,9 @@ struct StepStart {
     driver_verb: &'static str,
     input: serde_json::Value,
     origin: Option<String>,
-    control: Option<String>,
+    /// The row the step touches, as the look showed it: the request carries it, and the driver compares it at
+    /// dispatch. None: the step names no row (an address opened, the page scrolled).
+    seen: Option<Frozen>,
     /// The class the step's record names (the receipt's class): none, or `browser.unknown` for a blank control.
     class: Option<&'static str>,
 }
@@ -269,12 +272,13 @@ fn step_rows(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn Co
 }
 
 /// An act of no class: journalled for the driver, with its step, `browser.unknown` until the outcome is told.
+/// An act that touches a row carries what was seen of it and the class it was judged at (`none`), as a press does.
 fn start_step(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, seat: Id, step: StepStart) -> Result<Answer, Refusal> {
-    let asked = DriverAct { seat: seat.to_hex(), act: cx.act.to_hex(), verb: step.driver_verb.into(), input: step.input, effect_class: None, screenshot: body.switch(cx, &keys::STEP_PICTURE), frozen: None, held: None };
+    let asked = DriverAct { seat: seat.to_hex(), act: cx.act.to_hex(), verb: step.driver_verb.into(), input: step.input, effect_class: step.seen.as_ref().map(|_| CLASS_NONE.to_string()), screenshot: body.switch(cx, &keys::STEP_PICTURE), frozen: step.seen.clone(), held: None };
     let (stored, journalled) = journal(cx, view, core, seat, ports::DRIVER_ACT, PATH_ACT, &asked)?;
     let mut fields = BTreeMap::from([("verb".to_string(), step.verb.as_str().to_string())]);
     fields.extend(step.origin.map(|origin| ("origin".to_string(), origin)));
-    fields.extend(step.control.map(|control| ("control".to_string(), control)));
+    fields.extend(step.seen.map(|seen| ("control".to_string(), seen.name)));
     fields.extend(step.class.map(|class| ("class".to_string(), class.to_string())));
     let state = |step| StepStateRow { step, press: false, state: words::UNKNOWN, sent_under: Some((journalled.act, journalled.number)), picture: None, picture_not_kept: None, at: cx.at, settled_at: None };
     let (id, sequence, batch) = step_rows(body, cx, view, core, seat, stored.place, step.driver_verb, fields, state)?;
@@ -282,11 +286,14 @@ fn start_step(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn C
 }
 
 /// `browser.act`: an act of no class. A click of a classed row is refused with the class and its verb; text that
-/// reads as a secret is refused (it is typed by its handle).
+/// reads as a secret is refused (it is typed by its handle). EVERY act that names a row (a click, a type, a
+/// select, a scroll to a row) is looked up on the page as it is now, and its request names that one row by its
+/// live handle and carries its identity: the driver makes it only on the row that was seen.
 pub(super) fn act(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ActArgs) -> Result<Answer, Refusal> {
     let (_, seat) = seat_row(cx, view, core, args.seat)?;
     agent_has(cx, &seat)?;
-    let (driver_verb, input, origin, control, class) = match args.act {
+    let origin_now = |now: &Observation| origin_of(&now.url).ok().flatten();
+    let (driver_verb, input, origin, seen, class) = match args.act {
         Act::Open { address } => {
             // Only http and https pages open (the old `BrowserError::Url`).
             let url = parse_address(&address).map_err(|_| too_large("the address"))?.filter(|url| ["http", "https"].contains(&url.scheme()));
@@ -302,7 +309,7 @@ pub(super) fn act(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &d
             }
             // The click goes as an act; what its receipt names is another question (the old `receipt_class`): a
             // control with a blank name is recorded as `browser.unknown` although its click was let through.
-            ("click", json!({ "ref": target }), page.origin.clone(), Some(row.name.clone()), crate::effect_class::receipt_class(None, Some(&row.name)))
+            ("click", json!({ "ref": row.target }), page.origin.clone(), Some(seen_of(&now, row)), crate::effect_class::receipt_class(None, Some(&row.name)))
         }
         Act::Type { target, text, clear } => {
             let now = look(core, args.seat)?;
@@ -310,9 +317,13 @@ pub(super) fn act(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &d
             if typed_secret_kind(row, &text).map_err(|_| too_large("the typed text"))?.is_some() {
                 return Err(Refusal::new(words::USE_FILL_SECRET, format!("the text typed into this field reads as a secret: name it by its handle with {}", verbs::FILL_SECRET)));
             }
-            ("type", json!({ "ref": target, "text": text, "clear": clear }), origin_of(&now.url).ok().flatten(), Some(row.name.clone()), None)
+            ("type", json!({ "ref": row.target, "text": text, "clear": clear }), origin_now(&now), Some(seen_of(&now, row)), None)
         }
-        Act::Select { target, option } => ("select", json!({ "ref": target, "option": option }), None, None, None),
+        Act::Select { target, option } => {
+            let now = look(core, args.seat)?;
+            let row = target_row(&now, &target)?;
+            ("select", json!({ "ref": row.target, "option": option }), origin_now(&now), Some(seen_of(&now, row)), None)
+        }
         Act::Scroll { direction, amount, target } => {
             let direction = match direction {
                 ScrollDirection::Up => "up",
@@ -320,10 +331,19 @@ pub(super) fn act(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &d
                 ScrollDirection::Left => "left",
                 ScrollDirection::Right => "right",
             };
-            ("scroll", json!({ "direction": direction, "amount": amount, "ref": target }), None, None, None)
+            // A scroll to a row names that row as it was seen; a scroll of the page names none.
+            let (now, seen) = match target {
+                Some(target) => {
+                    let now = look(core, args.seat)?;
+                    let seen = seen_of(&now, target_row(&now, &target)?);
+                    (Some(now), Some(seen))
+                }
+                None => (None, None),
+            };
+            ("scroll", json!({ "direction": direction, "amount": amount, "ref": seen.as_ref().map(|seen| seen.target.as_str()) }), now.as_ref().and_then(origin_now), seen, None)
         }
     };
-    start_step(body, cx, view, core, args.seat, StepStart { verb: verbs::ACT, driver_verb, input, origin, control, class })
+    start_step(body, cx, view, core, args.seat, StepStart { verb: verbs::ACT, driver_verb, input, origin, seen, class })
 }
 
 fn counterparty_unknown() -> Refusal {
@@ -336,12 +356,17 @@ fn counterparty_of(address: &str, row: &Row) -> Option<String> {
     row.href.as_deref().and_then(href_recipient).or_else(|| origin_of(address).ok().flatten())
 }
 
-/// What a press is admitted for, as the page shows it: the control, the page, the tab and the document, the
-/// guest's generation, and whom the press reaches. Refused when the counterparty cannot be resolved: such a press
-/// is covered by no general release.
+/// What was seen of the one row an act or a press touches: the control, the page, the tab and the document, the
+/// guest's generation, and whom a click of it reaches (empty where that cannot be resolved).
+fn seen_of(page: &Observation, row: &Row) -> Frozen {
+    let counterparty = counterparty_of(&page.url, row).unwrap_or_default();
+    Frozen { target: row.target.clone(), locator: row.locator.clone(), role: row.role.clone(), name: row.name.clone(), url: page.url.clone(), scope: page.scope.clone(), generation: page.generation, counterparty }
+}
+
+/// What a press is admitted for, as the page shows it ([`seen_of`]). Refused when the counterparty cannot be
+/// resolved: such a press is covered by no general release.
 fn frozen_of(page: &Observation, row: &Row) -> Result<Frozen, Refusal> {
-    let counterparty = counterparty_of(&page.url, row).ok_or_else(counterparty_unknown)?;
-    Ok(Frozen { target: row.target.clone(), locator: row.locator.clone(), role: row.role.clone(), name: row.name.clone(), url: page.url.clone(), scope: page.scope.clone(), generation: page.generation, counterparty })
+    Some(seen_of(page, row)).filter(|seen| !seen.counterparty.is_empty()).ok_or_else(counterparty_unknown)
 }
 
 /// The names of the frozen identity's fields in a step's record.
