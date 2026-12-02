@@ -174,10 +174,19 @@ fn s8_with_volume_on_off_no_call_is_treated_differently() {
 fn an_erase_of_a_question_leaves_no_row_of_the_pack() {
     let mut vault = installed();
     let caller = a_caller("erased");
-    let _: Reported = vault.owner(verbs::REPORT, &crossing(caller, 1_000_000), place());
+    // What only the question holds: the name of a verb the crossing names, and the subject's id in its key.
+    let mut report = crossing(caller, 1_000_000);
+    report.names = vec![Named { name: Subject::Verb(Name::new("notes.named_by_the_erased_question")), count: 7 }];
+    let _: Reported = vault.owner(verbs::REPORT, &report, place());
     assert_eq!(stored_questions(&mut vault).len(), 1, "the row is there before the erase");
+    let before = vault.tables_holding(b"notes.named_by_the_erased_question");
+    vault.reopen();
+    assert_eq!(before.len(), 1, "the name sits in the question's row and nowhere else: {before:?}");
     vault.erase(&question_key(&caller, &crossing::CALLS), place());
     assert!(stored_questions(&mut vault).is_empty(), "the erase took the question");
+    let after = vault.tables_holding(b"notes.named_by_the_erased_question");
+    vault.reopen();
+    assert_eq!(after, Vec::<String>::new(), "a scan of every stored row finds the name nowhere after the erase");
 }
 
 /// Sentence 7: an erase of the caller reaches the questions about it. A real caller has two questions (two kinds
@@ -188,11 +197,21 @@ fn s7_an_erase_of_the_caller_reaches_every_question_about_it_and_no_other() {
     let mut vault = installed();
     let (_, gone) = a_real_caller(&mut vault, "erased caller");
     let (_, stays) = a_real_caller(&mut vault, "another caller");
-    let _: Reported = vault.owner(verbs::REPORT, &crossing(gone, 1_000_000), place());
-    let _: Reported = vault.owner(verbs::REPORT, &crossing_of(gone, SPEND, 3), place());
+    // What only the erased caller's questions hold: the name of a verb it alone called.
+    let only_its = b"notes.only_the_erased_called";
+    let mut its_calls = crossing(gone, 1_000_000);
+    its_calls.names = vec![Named { name: Subject::Verb(Name::new("notes.only_the_erased_called")), count: 1_000_000 }];
+    let _: Reported = vault.owner(verbs::REPORT, &its_calls, place());
+    let _: Reported = vault.owner(verbs::REPORT, &ReportArgs { kind: SPEND, tally: 3, ..its_calls.clone() }, place());
     let _: Reported = vault.owner(verbs::REPORT, &crossing(stays, 1_000_000), place());
     assert_eq!(stored_questions(&mut vault).len(), 3, "one question per subject and kind");
+    let before = vault.tables_holding(only_its);
+    vault.reopen();
+    assert_eq!(before.iter().filter(|t| t.starts_with(kinds::TABLE_QUESTION.as_str())).count(), 2, "the name sits in both questions before the erase: {before:?}");
     vault.erase(&RowKey::by_id(TABLE_ENTITY, gone), place());
+    let after = vault.tables_holding(only_its);
+    vault.reopen();
+    assert_eq!(after, Vec::<String>::new(), "a scan of every stored row finds the name nowhere after the erase (before: {before:?})");
     let left: Vec<Subject> = stored_questions(&mut vault).into_iter().map(|q| q.subject).collect();
     assert_eq!(left, vec![Subject::Caller(stays)], "both questions about the erased caller went with it");
     let rows = vault.stored_rows();

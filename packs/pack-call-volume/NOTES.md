@@ -53,10 +53,12 @@ own kind and its crossing opens a question at any tally; that an e-sign ask goes
 owner's to carry when it reports). `// CHOICE[vol-2]`: the count is the core's and is never kept here.
 
 ## What stays after an erase, and why
-- An erase of a question row takes it (tested). The Gate keeps the answers of `volume.report`, `volume.answer` and
+- An erase of a question row takes it (tested by a scan of every stored row for a name only that question
+  held). The Gate keeps the answers of `volume.report`, `volume.answer` and
   `volume.label`: ids, counts and states, never content.
 - An erase of a caller (a person or an agent) takes every question ABOUT it, of every kind, in the same commit
-  (the kind `volume.question` goes with `people.person`; tested, sentence 7).
+  (the kind `volume.question` goes with `people.person`; sentence 7, tested by a scan of every stored row for a
+  name only that caller's two questions held).
 - STAYS: another subject's question that NAMES the erased caller keeps its id and its count in `names` (a verb's
   question names its busiest callers), and `earlier.by` and `label.by` keep the id of a person who answered or
   labelled. The old code scrubbed an erased actor from other subjects' crossings (FIX 3520); here that is the need
