@@ -26,6 +26,8 @@ pub const REPRICED: &str = "repriced-class";
 /// A box the provider refuses to take down, by the provider's name of it.
 pub const KEPT_BY_THE_PROVIDER: &str = "box-the-provider-keeps";
 pub const DELETE_REFUSED: Name = Name::new("rent-stand-in.delete_refused");
+/// A box whose delete the provider takes and that it still shows afterwards, by the provider's name of it.
+pub const DELETE_DOES_NOT_TAKE: &str = "box-whose-delete-does-not-take";
 
 /// What the provider keeps of one key: how often a start and an end were asked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -184,8 +186,10 @@ impl CompiledBody for Provider {
             }
             let key = RowKey::by_id(BOXES, down.key);
             let before = kept(&key).unwrap_or_default();
+            let row_resource = down.resource.clone();
             let row = Draft::of(key, BOXES, cx.place, &Asked { downs: before.downs + 1, down_told: down.up_told, down_resource: down.resource, ..before });
-            return Ok(Answer { batch: Batch::new().put(row), ..answer(&RentState::Gone { billed_ms: None }) });
+            let told = if row_resource.as_deref() == Some(DELETE_DOES_NOT_TAKE) { RentState::Asked } else { RentState::Gone { billed_ms: None } };
+            return Ok(Answer { batch: Batch::new().put(row), ..answer(&told) });
         }
         if name == &BECOMES {
             let Becomes { key, state } = read(input)?;

@@ -553,3 +553,87 @@ fn a_report_of_a_provider_the_owner_did_not_name_for_the_account_writes_nothing_
     assert_eq!(word, Some(rent_filler::DELETE_REFUSED), "the provider's word");
     assert_eq!(listed(&mut vault), vec![(unknown, UnknownBoxState::Shown)], "the box is still shown: the Owner may ask again");
 }
+
+/// The Owner's list of unknown boxes after the provider's next own act handed on `boxes` as its sweep's report.
+fn the_sweep_shows(vault: &mut Vault, whole: bool, boxes: Vec<pack_gpu_jobs::forms::ReportedBox>) -> Vec<pack_gpu_jobs::forms::UnknownBoxSeen> {
+    let report = pack_gpu_jobs::forms::RentReport { account: account(), whole, boxes };
+    done(vault.owner_answer(rent_filler::SWEEP_SHOWS, &report, home()), &rent_filler::SWEEP_SHOWS);
+    vault.tick_after(31_000);
+    vault.tick_after(31_000);
+    vault.owner(verbs::UNKNOWN_BOX_LIST, &(), home())
+}
+
+fn running(resource: &str, key_label: String) -> pack_gpu_jobs::forms::ReportedBox {
+    pack_gpu_jobs::forms::ReportedBox { resource: resource.into(), key_label, status: "RUNNING".into() }
+}
+
+/// A report is the provider's own word that a box stands. A box the Owner wrote off on a doubt was counted as known
+/// for good and left to a loop that never looked at it again: it billed to its end.
+#[test]
+fn a_box_written_off_on_a_doubt_that_a_report_then_shows_reads_its_create_as_sent_and_its_owed_let_go_goes_out_once() {
+    let (mut vault, box_id) = a_box_whose_create_is_told(None);
+    the_core_cannot_confirm(&mut vault, box_id);
+    vault.tick_after(3_600_000);
+    let written = vault.owner_answer(verbs::BOX_WRITE_OFF, &BoxRef { box_id }, home());
+    vault.done_or_confirmed(written, &verbs::BOX_WRITE_OFF);
+    vault.tick_after(31_000);
+    let [row] = boxes(&mut vault).try_into().expect("one box row");
+    assert_eq!((row.state, row.up_told, row.let_go_owed, downs(&mut vault)), (BoxState::Lost, None, true, 0), "written off: lost, a let-go owed, nothing sent");
+    // The provider's sweep shows the box under the label of its key.
+    let listed = the_sweep_shows(&mut vault, true, vec![running("box-0003", pack_gpu_jobs::forms::key_label(box_id))]);
+    assert!(listed.is_empty(), "the box of a row whose let-go is owed is no unknown box");
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    let [one] = asked(&mut vault).try_into().expect("one box at the provider");
+    assert_eq!((one.downs, one.down_told, one.down_resource.as_deref()), (1, Some(true), Some("box-0003")), "one request, with the word and the provider's name of the box");
+    let [row] = boxes(&mut vault).try_into().expect("one box row");
+    assert_eq!((row.state, row.up_told, row.let_go_owed), (BoxState::Gone, Some(true), false));
+    // The same box shown once more stands past what its row believes: no loop looks at a gone row, so the Owner is
+    // shown it, and his verb lets it go.
+    let listed = the_sweep_shows(&mut vault, true, vec![running("box-0003", pack_gpu_jobs::forms::key_label(box_id))]);
+    let [shown] = listed.as_slice() else { panic!("the box that stands past its gone row is shown: {listed:?}") };
+    assert_eq!((shown.row.resource.as_str(), shown.row.state), ("box-0003", pack_gpu_jobs::forms::UnknownBoxState::Shown));
+    let let_go = vault.owner_answer(verbs::UNKNOWN_BOX_LET_GO, &BoxRef { box_id: shown.unknown }, home());
+    vault.done_or_confirmed(let_go, &verbs::UNKNOWN_BOX_LET_GO);
+    assert_eq!(downs(&mut vault), 2, "his verb sends one request for it");
+}
+
+/// A request to take an unknown box down that the provider took and that did not take: the box stayed "letting go"
+/// for as long as a sweep showed it, and the verb then sent nothing.
+#[test]
+fn an_unknown_box_still_shown_after_its_let_go_is_asked_for_again_by_the_owners_verb_and_the_state_says_since_when() {
+    use pack_gpu_jobs::forms::UnknownBoxState::LettingGoSince;
+    let (mut vault, line, _) = vault_with(true);
+    name_the_account(&mut vault, line);
+    let stray = || vec![running(rent_filler::DELETE_DOES_NOT_TAKE, pack_gpu_jobs::forms::key_label(account()))];
+    let listed = the_sweep_shows(&mut vault, true, stray());
+    let unknown = listed[0].unknown;
+    let let_go = |vault: &mut Vault| {
+        let let_go = vault.owner_answer(verbs::UNKNOWN_BOX_LET_GO, &BoxRef { box_id: unknown }, home());
+        vault.done_or_confirmed(let_go, &verbs::UNKNOWN_BOX_LET_GO);
+        let listed: Vec<pack_gpu_jobs::forms::UnknownBoxSeen> = vault.owner(verbs::UNKNOWN_BOX_LIST, &(), home());
+        listed[0].row.state
+    };
+    let LettingGoSince { since, still_shown: false } = let_go(&mut vault) else { panic!("the provider took the request: the box is letting go") };
+    // With no report since, the request may yet take: a second call sends nothing.
+    assert_eq!((let_go(&mut vault), downs(&mut vault)), (LettingGoSince { since, still_shown: false }, 1));
+    // A later report still shows the box: the request did not take, and the Owner's verb asks again.
+    let listed = the_sweep_shows(&mut vault, true, stray());
+    assert_eq!(listed[0].row.state, LettingGoSince { since, still_shown: true }, "the state says since when, and that it is still shown");
+    assert_eq!((let_go(&mut vault), downs(&mut vault)), (LettingGoSince { since, still_shown: false }, 2), "a second request went out, and the first moment is kept");
+}
+
+/// The label is the port's. A report whose label has another form (here the 40 hex characters a filler once made)
+/// proves nothing about any box: before, the vault's own running box was then shown to the Owner as a stray.
+#[test]
+fn a_report_with_a_label_of_another_form_is_refused_whole_and_no_row_changes() {
+    let (mut vault, box_id) = a_box_whose_create_is_told(Some(true));
+    vault.tick_after(31_000);
+    let before = boxes(&mut vault);
+    let stray = running("box-stray", pack_gpu_jobs::forms::key_label(account()));
+    let listed = the_sweep_shows(&mut vault, true, vec![running("box-known", box_id.to_hex()[..40].to_string()), stray]);
+    assert!(listed.is_empty(), "nothing of the report is recorded: neither the vault's own box nor the stray beside it is shown as unknown");
+    assert_eq!((boxes(&mut vault), downs(&mut vault)), (before, 0), "no row of a box changed and nothing was sent");
+    assert!(!pack_gpu_jobs::forms::is_key_label(&box_id.to_hex()[..40]) && pack_gpu_jobs::forms::is_key_label(&pack_gpu_jobs::forms::key_label(box_id)));
+}

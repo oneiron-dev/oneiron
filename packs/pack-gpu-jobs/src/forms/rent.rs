@@ -151,12 +151,21 @@ pub struct ReportedBox {
     pub status: String,
 }
 
+/// The alphabet of a key's label: base32, lower case.
+const LABEL_LETTERS: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+
 /// The label a box carries of its key (`RentUp.key`): the key's 32 bytes in base32 (`a` to `z`, then `2` to `7`; no
-/// padding), 52 characters, so that it fits a provider's label of 63.
+/// padding), 52 characters, so that it fits a provider's label of 63. The label is the port's: a filler writes
+/// exactly this text on every box it makes and hands exactly it back in a report.
 pub fn key_label(key: Id) -> String {
-    const LETTERS: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
     let bits: Vec<usize> = key.as_bytes().iter().flat_map(|byte| (0..8).rev().map(move |bit| usize::from(byte >> bit & 1))).collect();
-    bits.chunks(5).map(|five| LETTERS[five.iter().fold(0, |index, bit| index << 1 | bit) << (5 - five.len())] as char).collect()
+    bits.chunks(5).map(|five| LABEL_LETTERS[five.iter().fold(0, |index, bit| index << 1 | bit) << (5 - five.len())] as char).collect()
+}
+
+/// Whether a text has the form `key_label` makes: 52 characters of its alphabet, the last of which holds the key's
+/// last bit and four zero bits (`a` or `q`). A label of another form proves nothing about any box.
+pub fn is_key_label(text: &str) -> bool {
+    text.len() == 52 && text.bytes().all(|byte| LABEL_LETTERS.contains(&byte)) && text.ends_with(['a', 'q'])
 }
 
 /// The state of a box a sweep showed that no row of the vault knows.
@@ -164,10 +173,15 @@ pub fn key_label(key: Id) -> String {
 pub enum UnknownBoxState {
     /// A sweep showed it. Nothing was asked of its provider.
     Shown,
-    /// The Owner let it go; the provider has not said that it is gone.
+    /// The Owner let it go; the provider has not said that it is gone. Only read, from a row written before the
+    /// state held its moment: a let-go writes `LettingGoSince`.
     LettingGo,
     /// The provider said it is gone, or a whole report no longer shows it.
     Gone,
+    /// The Owner let it go, first at `since`, and the provider has not said that it is gone. `still_shown`: a report
+    /// showed the box after the last request to take it down, so that request did not take, and the Owner's verb
+    /// asks again.
+    LettingGoSince { since: Moment, still_shown: bool },
 }
 
 /// A `gpu.unknown_box` row: ids, the provider's name of the box and its status. No content.
