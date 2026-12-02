@@ -1,12 +1,14 @@
 # pack-training-share (the pack `share`): notes, after the second mend run (the reading of a8ad54e5)
 
-- Lines of Rust: 1,700 of code, 682 of tests (`src/tests.rs` 513, `tests/share/` 169); the old code it stands for: 8,417 lines, of which 2,744 are
-  dropped (brief, section 3). The mend run added 155 lines of code and 201 of tests (net).
-- `tools/crate_seconds.sh pack-training-share` on the builders' machine, on the mend run's code: the check after a
-  one-line edit 0.26 s, the workspace check 0.35 s, the tests 1.27 s (`tools/test_change.py`: build 0.2 s, run 0.4 s).
-- Files opened outside the crate in the mend run: about 25, greps included (the core's pages 00 and the rules, the
-  contract's `MemoryCalls`, `KindDecl`, `ChangeHook`, `CoreCalls`, the set-up's `Vault`, model-routing's names page,
-  two example packs' tests, the old intake's file named below).
+- Lines of Rust: 1,814 of code, 822 of tests (`src/tests.rs` 651, `tests/share/` 171); the old code it stands for: 8,417
+  lines, of which 2,744 are dropped (brief, section 3). The second mend run added 285 and took 171 lines of code, added
+  219 and took 79 of tests.
+- `tools/crate_seconds.sh pack-training-share` on the builders' machine, on the second mend run's code: the check after a
+  one-line edit 0.38 s, the workspace check 0.50 s, the tests 1.78 s.
+- Files opened outside the crate in the second mend run: about 24, greps included (the core's pages 17 to 20, the
+  guide's part on rows, the contract's declaration, body, setting reads and schedule, the store's reader rules, the
+  core's Memory bodies and effect step, the build-cache pack's body, the set-up's `Vault`, model-routing's names page,
+  the brief, three old files).
 
 ## The gate (brief, section 6), sentence by sentence
 
@@ -50,11 +52,11 @@ source; no other row of the pack names a source.
 
 | Piece (brief, section 3) | Old files (lines) | New | State |
 | --- | --- | --- | --- |
-| PORT the selection of sources | `CT/source.rs` (601), `crates/oneiron/src/feedback/conversation_training.rs` (246) | `src/select.rs` (174) | PART: the rules are ported (C4 hook, FIX 5502; the speaker's proof, FIX 7129, with the stamp of a known non-person read as no actor; the one-on-one; the strict reading of worlds and persons); reading `talk`'s rows and the pre-send recheck of a revision are not built |
+| PORT the selection of sources | `CT/source.rs` (601), `crates/oneiron/src/feedback/conversation_training.rs` (246) | `src/select.rs` (174) | PART: the rules are ported (C4 hook, FIX 5502; the speaker's proof, FIX 7129, with the stamp of a known non-person read as no actor; the one-on-one; the strict reading of worlds and persons; a hidden or unreadable room gives nothing, an imported room imports every message, and a message with no turn stamp, an imported one or no writer reads as imported, old 185 to 196 and 371 to 421); reading `talk`'s rows and the pre-send recheck of a revision are not built |
 | PORT the codes | `CT/link.rs` (325) | `batch::month_of`, `batch::batch_id` | PART: the UTC month a batch is named by; the codes are the keyed digest of G5 |
 | PORT the seal and the receipt check | `CT/crypto.rs` (242), `ST/descriptor.rs` (219) | the descriptor's shape in `src/wire.rs` | PART: the seal and the signature check are SHARE-SEAL; no look-up reads an unchecked answer |
 | PORT withdrawals, purge, signed receipts | `CT/reconcile.rs` (612), `CT/reconcile/receipts_v2.rs` (167), `CT/anonymous/apply.rs` (330), `CT/withdraw.rs` (143), `CT/purge.rs` (252) | `src/receipts.rs` (57), `src/wire.rs` (226), part of `src/batch.rs` (155) and `src/body.rs` (351) | PART: the receipt rule (FIX 7414 as an upload fence apart from the receipts' order, FIX 7469); one pending withdrawal per batch keyed to its codes, never withdrawn on admission, a code it does not hold not dropped; codes by source through the code row; the upload cursors of `Uploading` are not kept (no resumed send exists before SHARE-SEAL) |
-| PORT the cut into requests | `ST/shipper/window.rs` (506), `ST/shipper/stream.rs` (334) | `src/cut.rs` | PART: the packing and the tightening on the old file's FOUR bounds (its `slow` on a timeout is not carried: size refusals only); the smallest resumable window and the head fallback (FIX 7415, FIX 7468) are NOT built; no live path cuts yet |
+| PORT the cut into requests | `ST/shipper/window.rs` (506), `ST/shipper/stream.rs` (334) | `src/cut.rs` | PART: the packing and the tightening on the old file's FOUR bounds (its `slow` on a timeout is not carried: size refusals only); the head over the intake's cap as its digest (FIX 7415, FIX 7468, `cut::head_within_cap`); the smallest resumable window of one piece is NOT built (it needs the upload forms); no live path cuts yet |
 | REWRITE the declaration and custody rows | `CT/custody.rs` (547), `CT/anonymous.rs` (262), `CT/receipts.rs` (306) | `src/declaration.rs` (139), `src/forms.rs` (270), `src/lib.rs` (193) | DONE |
 | REWRITE assemble, the preview window, the send | `CT/release.rs` (569), `CT/release/prepare.rs` (258) | `src/batch.rs`, `src/body.rs` | PART: off, in preview, one batch per UTC month (a daily look), no filter, preview, drop and redact judged against the staged pieces, skip, retire, settle; the selection and the pieces wait for `talk`, the send for SHARE-SEAL |
 | DROP the outbox and the shipper's loop; the HTTP client and retry pace | `ST/shipper.rs` and the rest (2,744) | none | DONE (dropped) |
