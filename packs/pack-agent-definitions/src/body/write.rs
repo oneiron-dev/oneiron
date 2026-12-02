@@ -67,7 +67,9 @@ impl AgentDefinitionsBody {
         if is_agent(memory) {
             return Err(Refusal::new(words::AGENT_CREATES_ONLY, "an agent's definition asserts no fork lineage: it saves a new one"));
         }
-        let (state, _) = state_to_write(view, cx, &args.from)?;
+        // The fork copies the origin's state as read here: its batch expects that row unchanged, so a fork racing a
+        // set_off of its origin is refused rather than landing on.
+        let (state, origin_read) = state_to_write(view, cx, &args.from)?;
         let from = match args.version {
             Some(version) => VersionRef { definition: args.from, version },
             None => self.newest_shown(view, cx, &state).ok_or_else(|| no_such_definition(&args.from))?,
@@ -79,7 +81,8 @@ impl AgentDefinitionsBody {
         // A fork starts off when its origin is off: a copy does not switch anything on.
         let next = StateRow { definition, newest: 1, on: state.on, retired: false, forked_from: Some(from) };
         let saved = self.put_version(cx, view, memory, next, Some(from), Change::default(), fields, Expected::Absent, None)?;
-        Ok(saved.ending_in(receipt_words::FORKED))
+        let batch = saved.batch.expect(state_key(&args.from), origin_read);
+        Ok(Answer { batch, ..saved }.ending_in(receipt_words::FORKED))
     }
 
     pub(super) fn switch(&self, verb: &Name, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: SwitchArgs) -> Result<Answer, Refusal> {
