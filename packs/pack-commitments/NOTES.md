@@ -1,4 +1,4 @@
-# pack-commitments: notes after the third mend run
+# pack-commitments: notes after the fourth mend run (the run after the landing)
 
 - Lines of Rust: 1,769 of code (tests apart) and 1,574 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
   dropped).
@@ -10,15 +10,15 @@
 
 ## The gate (the brief, section 6), sentence by sentence
 
-| # | Sentence | Result | Test (`tests/real_vault/main.rs`, with `who_ends_a_promise.rs` and `whose_result_keeps.rs` beside it: one binary) |
+| # | Sentence | Result | Test (`tests/real_vault/main.rs`, with `who_ends_a_promise.rs` and `whose_result_keeps.rs` beside it: one binary; every test with the REAL pack `tasks` installed beside it) |
 | --- | --- | --- | --- |
 | 1 | coming due, due and lapsed, each once; the promise unchanged | PASSED | `a_promise_whose_due_time_passes_gets_coming_due_due_and_lapsed_each_once_and_its_claim_is_unchanged` |
 | 2 | close and reopen between phases: the late phase once, none twice | PASSED | `with_a_close_and_a_reopen_between_two_phases_the_late_phase_fires_once_at_the_next_tick_and_no_phase_fires_twice` |
 | 3 | an interval: one lapses, the next comes due; a second run makes no second occurrence | PASSED | `a_promise_with_an_interval_one_occurrence_lapses_and_the_next_still_comes_due_and_a_second_run_of_project_for_the_same_window_makes_no_second_occurrence` |
 | 4 | keep with no reference refused; release on the debtor's own word refused; after a keep no deadline fires | PASSED on one machine (C-4: who wrote a row is proved on the machine that applied the act). "On the debtor's own word" holds for every path, in any number of calls (the section below). A keep disarms the occurrence's phases, as the brief's section 2 has it; the entry that hears arms them again when the evidence goes | `keep_with_no_reference_is_refused_release_on_the_debtors_own_word_is_refused_and_after_a_keep_no_further_deadline_of_that_occurrence_fires`, `the_one_who_owes_ends_no_open_promise_by_a_replace_nor_by_a_replace_and_then_a_release`, and the two release tests below |
-| 5 | a task's result from the holder whose accept counts keeps the open occurrence; another's changes nothing | PASSED IN PART, against the example pack `tasks` of the test set-up only. NOT PASSED against the REAL pack `tasks`, which has landed: need C-9 (the real `tasks.get` shows a task only to a call made at the task's place; the entry that hears runs at the vault's level and an inner call names no place, so it is answered `tasks.no_such_task` and keeps nothing). What the code proves against the example: a done result of the holder whose accept counts, who is also THE ONE WHO OWES the promise, keeps the occurrence that was open when the result was WRITTEN; a failed result, a done result of one who is not the holder, a done result beside a fork, and a done result of a holder who does not owe the promise keep nothing | `a_result_of_a_task_that_a_promise_names_from_the_holder_whose_accept_counts_makes_the_open_occurrence_read_as_kept_and_a_result_from_another_holder_changes_nothing`, and the tests of `whose_result_keeps.rs` |
+| 5 | a task's result from the holder whose accept counts keeps the open occurrence; another's changes nothing | PASSED, against the REAL pack `tasks` (a dev-dependency since its landing; both packs installed by the core's verb, every task created, accepted, finished, failed and set aside through `tasks`' own verbs). The entry that hears asks `tasks.get` at the heard row's place (C-9, met by the core). The done result of the holder whose accept counts keeps the occurrence that was open when the result that CLOSED the task was written, of every open promise linked to the task, whoever holds it; the owner's failing of the task (a result that is not the holder's) keeps nothing, and `tasks` lets no one else finish it | `whose_result_keeps::a_result_of_a_task_that_a_promise_names_from_the_holder_whose_accept_counts_makes_the_open_occurrence_read_as_kept_and_a_result_from_another_holder_changes_nothing`, and the other tests of `whose_result_keeps.rs` |
 | 6 | a reader with no Grant at the place gets nothing from get or ledger | PASSED | `a_reader_with_no_grant_at_the_promises_place_gets_neither_the_promise_nor_its_occurrences_from_get_or_ledger` |
-| 7 | erasing the turn removes promise, occurrences, due rows, evidence; no deadline fires after | PASSED (its ticks allow the core's one `store.feed_gap`, C-3) | `erasing_the_turn_a_promise_was_born_from_removes_the_promise_its_occurrences_its_due_rows_and_its_evidence_and_no_deadline_of_theirs_fires_afterwards` |
+| 7 | erasing the turn removes promise, occurrences, due rows, evidence; no deadline fires after | PASSED (its ticks allow the core's one `store.feed_gap`, C-3) | `erasing_the_turn_a_promise_was_born_from_removes_the_promise_its_occurrences_its_due_rows_and_its_evidence_and_no_deadline_of_theirs_fires_afterwards` (the body switched off), `erasing_the_turn_a_kept_promise_was_born_from_with_the_body_on_puts_no_occurrence_back_and_no_deadline_fires` (the body on: the entry that hears the evidence go finds the occurrence going with its promise and puts nothing back) |
 | 8 | 8,193 bytes refused naming `commitments.text_max`; raised, it lands | PASSED | `a_text_of_8193_bytes_is_refused_and_names_commitments_text_max_and_with_the_key_raised_the_same_text_lands` |
 | 9 | no row that leaves the Store, after all of the above | PASSED | `after_all_of_the_above_the_vault_holds_no_row_that_leaves_the_store_the_pack_sent_nothing_and_woke_nobody`: a keep, a release, a replace, a task's result, an erase and their deadlines in one vault, then a scan of every stored row whose table is not the pack's; the same scan ends the test of every other sentence |
 
@@ -32,50 +32,45 @@ PASSED beside the gate: ANOTHER pack is told each `commitments.due` row and read
 hears the kind). While the due row was a row of a plain table that pack was told none of the three (C-2); as the derived
 record of Memory's that the brief names, it is told each.
 
-Sentence 5 is proved against `tests/real_vault/tasks_example.rs`, an example pack of this test set-up named `tasks`
-that carries the PUBLISHED rows of `tasks` whole (the task as an Entity of Memory's, `ResultRow` with `behind` and
-`judged`, `TaskSeen` in its order), lets only the holder finish and only the owner fail. The entry that hears reads
-the task through `tasks.get` and rests the evidence on the task's entity ("a task with a result" in the brief): Memory
-takes no row of a plain table, as `tasks.result` is, as a source of a record.
-
-THE REAL PACK `tasks` HAS LANDED, AND SENTENCE 5 DOES NOT PASS AGAINST IT (tried in the third mend run, with
-`pack-tasks` as a dev-dependency: both packs installed, a task created, accepted and finished through `tasks`' own
-verbs). The entry that hears IS told the real `tasks.result` row, and the task's entity is in its view. Its call of
-`tasks.get` is refused, `tasks.no_such_task` ("no task with that id at this place"): the real pack shows a task only
-to a call made at the place the task lives in, the entry that hears runs at the vault's level, and a call from a
-body cannot name another place (`pack.input_frame`: "it names a place, and the verb acts at the call's place"). So
-with the real pack no heard result keeps anything. Need C-9. The example pack stays until then; it answers
-`tasks.get` at any place, which the real pack does not. The test against the real pack is written and is the first
-line of the pack's next run.
-A WAY INSIDE THE CONTRACT, NOT TRIED (no minutes, and it moves the settling out of the entry that hears): a job of
-the pack's own armed at the PROMISE as its subject (`at_its_subject`, as `commitments.project` is) runs at the
-promise's place, where the link saw the task, and could ask `tasks.get` there; the entry that hears would only find
-the promises that name the task, note the moment the result was written, and arm it. Whether C-9 is a need of the
-core or this is the pack's next mend is the lead's call.
+Sentence 5 is proved against the real pack `tasks`; the example pack `tasks` of the earlier runs is deleted. Two of
+its cases the real pack cannot produce, and they are dropped, not kept on a stand-in: a DONE result by one who does not
+hold the task (the real `tasks.finish` refuses anyone but the holder of the open try,
+packs/pack-tasks/src/body/moves.rs:137-143), and a task that reads as done beside a fork (the real fold reads a task
+with a fork as `forked`, never as done, packs/pack-tasks/src/state.rs:146-147). The entry still checks both (the
+holder named by the result, and no fork) on what `tasks.get` answers.
 
 ## A heard result: at which moment, in which order, and whose (the third mend run)
 
-- AT WHICH MOMENT. Which occurrence a result keeps is judged at the moment the result was WRITTEN (the Gate's stamp
-  on the heard `tasks.result` row), never at the moment the entry that hears happens to run. The earliest occurrence
-  that is not kept and whose lapse moment came after that moment is kept, also when a late tick has committed its
-  lapsed record in between (the brief, section 3: evidence stands over a lapse that did not see it); a result written
-  after the lapse moment keeps nothing of that occurrence, also before any tick wrote the lapsed record. "Open" is one
-  function of moments (`open_at`), for the ledger (at now) and for a heard result (at the written moment).
-  What a late tick still changes: it may commit the `commitments.due` rows of an occurrence (lapsed among them) before
-  the result is heard; the occurrence then reads as kept and names those records, and a pack that hears
-  `commitments.due` was told a lapse. The pack cannot know of a result it has not been told.
+- AT WHICH MOMENT. WHETHER the task is done is read from the task as it stands (`tasks.get` at the heard row's
+  place); WHEN is the moment of the result that CLOSED it: the latest Gate's stamp of the task's `tasks.result` rows
+  the view gives (one row for each try; an earlier one is a try that was set aside), whichever of them the stretch
+  tells. The earliest occurrence that is not kept and whose lapse moment came after that moment is kept, also when a
+  late tick has committed its lapsed record in between (the brief, section 3: evidence stands over a lapse that did
+  not see it); a result written after the lapse moment keeps nothing of that occurrence, also before any tick wrote
+  the lapsed record, and so does a try set aside before the due moment whose done try came after the lapse
+  (`a_try_set_aside_before_the_due_moment_and_the_done_one_after_the_lapse_told_in_one_stretch_keep_nothing_of_the_lapsed_occurrence`).
+  "Open" is one function of moments (`open_at`), for the ledger (at now) and for a heard result.
+  What a late tick still changes: in a tick a day after the due moment the armed phase job fires BEFORE the entry
+  hears the result, and commits all three `commitments.due` rows (coming due, due, lapsed); the entry then keeps the
+  occurrence, which reads as kept and names those records, and a pack that hears `commitments.due` was told a lapse
+  (`a_task_done_before_the_due_moment_and_heard_after_it_keeps_the_occurrence_and_a_later_tick_changes_nothing`
+  asserts the three rows after the late tick and the same three after a later one).
 - IN WHICH ORDER. The entry reads the view after the whole stretch. A stretch that tells a result and the erase of
   the old evidence of the same occurrence used to put the occurrence row twice (settled, then open again): the last
   put won and the keep was undone (seen in the test with the skip removed). An occurrence a result of the stretch has
   kept is now skipped by the part that opens again. NOT covered: a result heard in an EARLIER stretch, while another
   evidence still kept the occurrence, keeps nothing; when that evidence goes later the occurrence is open again and
-  the result, told once, is not asked again (it would need the result's row found by its task).
-- WHOSE. A promise is kept by the work of the one who OWES it. The one who owes is known by `obligor.entity`.
-  `commitments.link` is the act of that one or of the one it is owed to (anyone else: `commitments.no_evidence`), and
-  a heard result keeps only when the holder whose accept counts is that one. This closes an agent's keep by a link
-  to a task of its own, and "a done result by anyone when the task names no holder". A promise the Owner owes whose
-  `obligor.entity` is not the Owner's own id (the old ledger allowed it) is linked only by the one it is owed to and
-  kept by no task's result: a body cannot ask who the vault's Owner is (C-10).
+  the result, told once, is not asked again.
+- WHOSE. The old `fulfill_commitments_for_brief` (old `commitment_lifecycle.rs`, lines 270 to 320: every target of the
+  brief's `Fulfills` edges that is open is fulfilled, with no word about who completed the brief) is carried as it
+  stands: a done task keeps every open promise linked to it, WHOEVER held and finished it; the Owner's promise
+  handed to another as a task is kept by their work. What guards it is the LINK: `commitments.link`, and a
+  `commitments.make` that names a task, are the act of the one who owes or of the one it is owed to (anyone else:
+  `commitments.not_a_party`; a replace carries the task a party linked). The one who owes is `obligor.entity`, and
+  for a promise of kind Owner also an Owner of the vault (`core.owners()`), whatever id the promise names: the old
+  ledger allowed one that is not his own (C-10, met). Tests:
+  `a_task_linked_by_the_one_who_owes_and_finished_by_another_keeps_and_a_task_nobody_of_the_two_linked_keeps_nothing`,
+  `a_link_by_one_who_neither_owes_the_promise_nor_is_owed_it_is_refused_and_the_one_who_owes_and_the_one_owed_link`.
 
 ## Who can end what is owed: every path, walked for the one who owes
 
@@ -94,13 +89,16 @@ THE ONE WHO OWES NEVER ENDS WHAT THEY OWE BY THEIR OWN ACTS, in any number of ca
   takes an open promise back to it. A draft is released by the one who made it (a void, an expiry) or by the one it
   would be owed to (a decline); a proposal by a person, as only a person accepts one. Anyone else:
   `commitments.not_open`. The pack does not read the signing document itself: see NOT done.
-- `commitments.link` and a heard result: a link is the act of the one who owes or of the one it is owed to, and names
-  a task that `tasks.get` shows the caller; the done result of the holder whose accept counts, when that holder is
-  the one who owes, makes the occurrence that was open as the result was written read as KEPT. That is a promise done, with the task as its
-  evidence (the old `fulfill_commitments_for_brief`), not a release; a failed result, a done result of one who is not
-  the holder, and a done result beside a fork keep nothing; an erase of the task takes the evidence.
+- `commitments.link` and a heard result: a link (and a make that names a task) is the act of the one who owes or of
+  the one it is owed to, and names a task that `tasks.get` shows the caller; the done result of the holder whose
+  accept counts, whoever that is, makes the occurrence that was open as the closing result was written read as KEPT.
+  That is a promise done, with the task as its evidence (the old `fulfill_commitments_for_brief`), not a release; a
+  failed result keeps nothing; an erase of the task takes the evidence. So the one who owes (a member) may link their
+  own promise to their own task and keep it by finishing it, with no word of the one it is owed to: as the old code,
+  where the brief's completion fulfilled it.
 - `commitments.keep` by hand: a person's act with a row of the vault that is none of the pack's own five kinds (the
-  old explicit source of a fulfilment). An agent's keep is a witness's guess and closes nothing.
+  old explicit source of a fulfilment). An agent's keep is a witness's guess and closes nothing; the preset `delegate`
+  (an agent's Grant) holds no `commitments.keep` (`the_delegate_preset_holds_every_power_but_keep_and_a_member_holds_keep`).
 Tests: `the_one_who_owes_ends_no_open_promise_by_a_replace_nor_by_a_replace_and_then_a_release`,
 `a_promise_is_made_not_yet_open_only_as_a_proposal_or_a_signing_draft_and_a_draft_is_released_only_by_its_maker_or_the_one_it_would_be_owed_to`,
 `a_proposal_is_released_by_a_person_and_an_agents_release_of_it_is_refused`, and sentence 4's and 5's.
@@ -116,7 +114,8 @@ Tests: `the_one_who_owes_ends_no_open_promise_by_a_replace_nor_by_a_replace_and_
 | a promise withdrawn while open never lapses, its phases are dropped (FIX 22383, FIX 23511) | `commitment_lifecycle.rs`, the brief's fulfilment and the lapse sweep | `a_promise_archived_while_open_never_lapses_and_its_phases_are_dropped` |
 | a witness's guess is a proposal and takes no effect | `commitment_lifecycle.rs`, the proposal's predicate | `a_promise_found_by_extraction_is_a_proposal_and_takes_no_effect_until_a_person_accepts_it`, `an_agent_opens_no_proposal_and_an_agents_own_promise_lands_as_a_models_output`, `what_an_agent_states_another_owes_is_a_proposal_whatever_flag_it_carries_and_an_agents_keep_or_replace_closes_nothing` (who states is read from the act's proved writer, not from the flag `extracted`) |
 | a witnessed fulfilment "cannot close the live obligation" | `commitment_lifecycle.rs`, the fulfilment proposal; `commitment/types.rs`, the explicit sources | the same test: an agent's `commitments.keep` is refused, `commitments.no_evidence` |
-| a fulfilment settles the instance that is open | `commitment_lifecycle.rs` `fulfill_commitments_for_brief` | `a_tasks_result_keeps_the_occurrence_that_is_open_and_never_one_that_lapsed`, `a_task_done_before_the_due_moment_and_heard_after_it_keeps_the_occurrence_and_a_later_tick_changes_nothing`, `a_task_done_after_the_lapse_keeps_nothing_of_the_lapsed_occurrence`, `over_a_close_and_a_reopen_across_the_due_moment_a_result_written_before_it_keeps_and_one_written_after_the_lapse_does_not` |
+| a finished brief fulfils every open commitment linked to it, whoever finished it | `commitment_lifecycle.rs` `fulfill_commitments_for_brief` (lines 270 to 320) | `a_task_linked_by_the_one_who_owes_and_finished_by_another_keeps_and_a_task_nobody_of_the_two_linked_keeps_nothing` |
+| a fulfilment settles the instance that is open | `commitment_lifecycle.rs` `fulfill_commitments_for_brief` | `a_tasks_result_keeps_the_occurrence_that_is_open_and_never_one_that_lapsed`, `a_task_done_before_the_due_moment_and_heard_after_it_keeps_the_occurrence_and_a_later_tick_changes_nothing`, `a_task_done_after_the_lapse_keeps_nothing_of_the_lapsed_occurrence`, `a_try_set_aside_before_the_due_moment_and_the_done_one_after_the_lapse_told_in_one_stretch_keep_nothing_of_the_lapsed_occurrence`, `over_a_close_and_a_reopen_across_the_due_moment_a_result_written_before_it_keeps_and_one_written_after_the_lapse_does_not` |
 | a keep's reference is a row of the vault that is none of the pack's own | the brief's rule of evidence | `a_keep_that_names_a_due_record_an_evidence_or_another_promise_is_refused` (judged by the row's KIND) |
 | what an agent owes is a commitment; a schedule must be present | `commitment/types.rs` `validate` | `an_agents_promise_of_another_strength_and_a_promise_with_no_schedule_are_refused_not_rewritten` |
 | lapsed is strictly after the moment (`LifecycleDue.at < now`) | `commitment_lifecycle.rs`, the lapse sweep | `lapsed_is_committed_strictly_after_the_due_moment_and_not_at_it`, and the property of the phases |
@@ -181,16 +180,13 @@ read as open again; the entry that hears the evidence go arms its deadlines agai
 
 ## NOT done, each with its reason
 
-- SENTENCE 5 AGAINST THE REAL PACK `tasks` (C-9, above), and with it the example pack's leaving.
-- Of the third reading's lines, what stays. Sentence 5 (above). An evidence erased before the pack was told of it
-  (C-8, below); an erased evidence of a task's result is opened again by the same code as a keep's by hand
-  (`an_erase_of_the_task_whose_result_kept_an_occurrence_leaves_it_open_again_and_it_comes_due_and_lapses`). A replacement by the one who owes may move the due time later, as often as they like (said
-  under "Who can end"; the lead's call). Sentence 7 erases with the body switched off; no test erases the turn of a
-  KEPT promise with the body on. The preset still gives `delegate` the power `commitments.keep`, which the body
-  refuses for every caller who is not a person. `commitments.state` holds ONE task: a second link drops the first in
-  silence (the old code linked by edges, so several briefs could fulfil one commitment). Each stretch that tells an
-  erased evidence scans the vault's occurrence rows once (at most 64 gone ids a stretch; C-6).
-  `tests/real_vault/main.rs` is 788 lines, under the 800 of the budget: the next test goes to a module beside it.
+- Of the readings' lines, what stays. A replacement by the one who owes may move the due time later, as often as
+  they like (said under "Who can end"; the lead's call). `commitments.state` holds ONE task: a second link drops the
+  first in silence (the old code linked by edges, so several briefs could fulfil one commitment). Each stretch that
+  tells an erased evidence scans the vault's occurrence rows once (C-6). A result heard while another evidence kept
+  the occurrence is not asked again when that evidence goes (the order part above). A late tick may commit the lapse
+  of an occurrence that a result written in time keeps (the moment part above). A signing draft expired by the signing
+  pack's own job is not released by this pack's rule (below).
 
 - THE PROMISE AS A CLAIM and the occurrence as a derived claim (the brief, section 2); the due row IS the derived
   record the brief names. The claim's form reads now (C-1 is met), and a claim is accepted and withdrawn from a pack's
@@ -204,23 +200,23 @@ read as open again; the entry that hears the evidence go arms its deadlines agai
   its source; a row cannot name a source put in the same batch, which is where `make` and `replace` would write it.
 - THE SCAN FOR A HEARD RESULT STAYS (C-6), bounded to one scan of the pack's state rows for a stretch; THE KINDS
   STAY (C-7): the promise a record, the occurrence and the state tables of the pack's own.
-- AN EVIDENCE ERASED BEFORE THE PACK WAS TOLD OF IT (C-8). A keep disarms the occurrence's phases. The pack hears its
-  own kind `commitments.evidence`: when one goes, the entry that hears writes the occurrence row again without it and
-  arms the phases for now, so each phase whose moment passed is committed once (proved for an erase before the due
-  time and for one after the last phase's moment). The core tells an erase only of a row the pack was told of before:
-  when a keep and the erase of its evidence fall between two ticks, the entry is told nothing, the phases stay
-  disarmed and the occurrence row names an evidence that is gone. The reads then show it open, and after its lapse
-  moment the ledger and a heard result take it as lapsed, but its `commitments.due` records are not written. The
-  occurrence that named an evidence is found by one scan of the pack's occurrence rows for a stretch (C-6).
+- AN EVIDENCE ERASED BEFORE THE PACK WAS TOLD OF IT (C-8, met by the core: an erase of a heard kind is always told).
+  A keep disarms the occurrence's phases. The pack hears its own kind `commitments.evidence`: when one goes, the entry
+  that hears writes the occurrence row again without it and arms the phases for now, so each phase whose moment passed
+  is committed once, also when the keep and the erase fall between two ticks
+  (`a_keep_and_the_erase_of_the_row_it_rested_on_between_two_ticks_leave_the_occurrence_open_and_it_comes_due_and_lapses`).
+  The occurrence that named an evidence is found by one scan of the pack's occurrence rows for a stretch (C-6).
 - A WITNESSED FULFILMENT IS REFUSED, NOT STORED: the old code wrote a fulfilment proposal that a person could act on;
   here an agent's keep ends in `commitments.no_evidence` and leaves no row. A stored proposal of a keep is owed.
-- WHO IS THE OWNER is not readable from an act's context: a PERSON's statement of what the Owner or a third party
-  owes lands as stated (the old surface action); only an agent's and an outside writer's is forced to a proposal.
+- WHO STATES A PROMISE: a PERSON's statement of what the Owner or a third party owes lands as stated (the old surface
+  action); only an agent's and an outside writer's is forced to a proposal. The Owners are readable now
+  (`core.owners()`) and used for the link's rule; this rule does not change with them.
 - THE SIGNING DOCUMENT IS NOT READ: a draft is released by its maker or the one it would be owed to, whatever the
   document's state. The check "its document was declined, voided or expired" needs the published read of the
   signing pack. A draft made by a person's call and expired by that pack's own job is not released by this rule.
 - Of the second reading's LOW lines, not done: a unit test of `open_slots` with `next_slot` put back (the guard on
-  the occurrence's id is still run by no test); the copied form of `tasks.get` has no test against the real pack.
+  the occurrence's id is still run by no test). The copied form of `tasks.get` is decoded from the real pack's
+  answer in every test of a heard result.
 - A promise archived and later restored is armed for nothing: its phases were dropped while it was archived.
 - "Released" and "replaced" are states the state row holds, as the old code's terminal statuses were: a release whose
   word was erased afterwards still reads as released (its evidence is gone with the word). Only "kept" is read from

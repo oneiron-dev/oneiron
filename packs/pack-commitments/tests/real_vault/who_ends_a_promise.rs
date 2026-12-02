@@ -147,3 +147,22 @@ fn a_tasks_result_keeps_the_occurrence_that_is_open_and_never_one_that_lapsed() 
     assert_eq!(of(true), vec![(true, false)], "the first lapsed and stays lapsed: {seen:?}");
     assert_eq!(of(false), vec![(false, true)], "the one open at the result is kept: {seen:?}");
 }
+
+/// C-8, met by the core's "an erase is always told" (VOL-HEARD-ERASE): a keep and the erase of the row it rested on
+/// fall between two ticks, so the pack was never told of the evidence; it is told of its erase all the same, and
+/// the occurrence is open again with its deadlines armed.
+#[test]
+fn a_keep_and_the_erase_of_the_row_it_rested_on_between_two_ticks_leave_the_occurrence_open_and_it_comes_due_and_lapses() {
+    let mut vault = vault();
+    let schedule = due_in(&vault, 2 * DAY);
+    let made = make(&mut vault, promise(WORDS, someone(), schedule), Vec::new());
+    let occurrence = made.occurrence.expect("its occurrence");
+    let shown = turn(&mut vault, "the lease came back signed");
+    let _: Settled = vault.owner(verbs::KEEP, &KeepArgs { promise: made.promise, occurrence, reference: Some(shown.clone()) }, home());
+    vault.erase_confirmed(&shown, home());
+    ticks_allowing_the_cores_feed_gap(&mut vault);
+    assert_eq!((state_of(&mut vault, made.promise).state, occurrences(&mut vault, made.promise)[0].kept), (Stated::Open, false), "no evidence stands");
+    vault.tick_after(3 * DAY);
+    ticks_allowing_the_cores_feed_gap(&mut vault);
+    assert_eq!(phases_of(&due_rows(&mut vault), occurrence), vec![Phase::ComingDue, Phase::Due, Phase::Lapsed], "open again, it comes due and lapses");
+}
