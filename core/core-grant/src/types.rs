@@ -4,12 +4,13 @@
 use core_base::fingerprint::Id;
 use core_people::PersonId;
 use core_base::register::Name;
-use core_rows::scope::{Moment, Place};
+use core_rows::scope::Place;
 use core_scope::ParentChain;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use core_decls::grant::{Holder, HolderKind};
+// The forms a pack names (who holds a Grant, where it reaches, its kinds, its id) are the seam's: defined once there.
+pub use core_decls::grant::{GrantId, GrantKind, Holder, HolderKind, Reach};
 
 /// The typed id of the person who holds a Grant.
 pub trait HolderPerson {
@@ -23,38 +24,23 @@ impl HolderPerson for Holder {
 }
 
 core_base::typed_id!(
-    /// The id of a Grant: the fingerprint of the act that gave it. A widening keeps the id
-    /// (step 3, 1.8: "the wider Grant replaces the earlier row").
-    pub GrantId, "grant.grant"
-);
-
-core_base::typed_id!(
     /// The id of a pact with another vault, under which guest Grants are given.
     pub PactId, "grant.pact"
 );
 
-/// Where a Grant reaches: the whole vault, or one place and what lies under it.
-// OPEN[C-07]: world against vault is his; a `Place` names exactly one world, so "the whole vault" is a reach of its own here.
-// TRIAL[grant-2]: `core_rows::scope::Place` cannot name the whole vault, which an Owner's and an Admin's Grant need; built `Reach::Vault` beside `Reach::At(Place)`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum Reach {
-    Vault,
-    At(Place),
-}
-
-impl From<Place> for Reach {
-    fn from(place: Place) -> Reach {
-        Reach::At(place)
-    }
-}
-
-impl Reach {
+/// Grant's rule of a reach. The form of a reach is the seam's (`core_decls::grant::Reach`, which a pack names in
+/// the input of `grant.give`); whether it reaches a place is judged here.
+pub trait ReachRule {
     /// True when a Grant (or a narrowing) written at `self` reaches an act at `target`.
     ///
     /// Authority written at a project reaches into its sub-projects: `chain` holds the target's
     /// ancestors (step 2, 4.1: "the chain of a project's parents", handed down; distance 0 is the
     /// place itself). Projects form a graph, so every ancestor counts (ARCH-0079 `#stacking`).
-    pub fn reaches(&self, target: &Reach, chain: &ParentChain) -> bool {
+    fn reaches(&self, target: &Reach, chain: &ParentChain) -> bool;
+}
+
+impl ReachRule for Reach {
+    fn reaches(&self, target: &Reach, chain: &ParentChain) -> bool {
         match (self, target) {
             (Reach::Vault, _) => true,
             (Reach::At(_), Reach::Vault) => false,
@@ -77,43 +63,6 @@ pub enum Giver {
     Build { table: [u8; 32] },
     /// A person of the vault, proved by the key that signed the give.
     Person(PersonId),
-}
-
-/// The closed list of kinds of Grant. A pack may ship presets for its own verbs; it may not ship a
-/// kind of Grant (DESIGN.md 3.6 "Roles").
-///
-/// GR-7: an ordinary Grant has no end date, and this type gives it no field to hold one. Only the
-/// three kinds the docs name carry an end (DESIGN.md 3.6 "No end date is added").
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum GrantKind {
-    /// Stands until it is taken back.
-    Ordinary,
-    /// A Delegate's Grant: one hop, never passed on, ending within 90 days of the give, and met
-    /// with its parent Grant at each use (ARCH-0093 1.2).
-    Delegate { ends: Moment },
-    /// A support Grant: given by an Owner only; ends at a real-time deadline, read on the recording
-    /// clock (GR-9; DEC-0006 `#delegation-clock-support`).
-    Support { ends: Moment },
-    /// A free-form compute permit (DESIGN.md 3.6).
-    // TRIAL[grant-6]: choice C65 keeps this permit's end in the compute pack, but a pack may not ship a kind of Grant; built here as the third kind step 1 3.6 names.
-    ComputePermit { ends: Moment },
-}
-
-impl GrantKind {
-    /// The end this kind carries, if it is one of the three that may.
-    pub fn ends(&self) -> Option<Moment> {
-        match self {
-            GrantKind::Ordinary => None,
-            GrantKind::Delegate { ends } | GrantKind::Support { ends } | GrantKind::ComputePermit { ends } => {
-                Some(*ends)
-            }
-        }
-    }
-    /// Whether the holder may pass on what this Grant gives (step 3, 1.8 row "give": "a Delegate
-    /// cannot"). Only an ordinary Grant lets its holder give.
-    pub fn may_pass_on(&self) -> bool {
-        matches!(self, GrantKind::Ordinary)
-    }
 }
 
 /// How far an agent's Grant counts on the machine an act runs on (GR-8). Machine's value
