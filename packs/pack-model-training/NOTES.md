@@ -1,9 +1,9 @@
 # pack-model-training: notes of the first build and its mend run
 
-The three numbers (on the builders' machine, `tools/crate_seconds.sh pack-model-training`, the median of three runs
-while other builders compiled): the check after a one-line edit 0.72 s, the tests 6.00 s, 2,647 lines of Rust in the
-crate (1,916 of code, 740 of tests). Old lines this
-build stands for: about 4,500 of the 8,196 the brief counts (the table below); the rest is not built yet.
+The three numbers (on the builders' machine, `tools/crate_seconds.sh pack-model-training`, after the mend run, while
+other builders compiled): the check after a one-line edit 0.38 s, the tests 2.30 s, 3,154 lines of Rust in the crate
+(budget count: 998 of tests). The mend run added about 260 lines of code and 230 of tests (net). Old lines this build
+stands for: about 4,500 of the 8,196 the brief counts (the table below); the rest is not built yet.
 
 ## What it is
 The pack `train`: a set cut from the vault's rows through the caller's view (`train.prepare`), a run on the owner's own
