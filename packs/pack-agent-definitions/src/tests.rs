@@ -9,7 +9,10 @@ use core_pack_api::base::register::Name;
 use proptest::prelude::*;
 
 fn named(name: &str) -> Definition {
-    Definition { name: name.into(), ..Definition::default() }
+    Definition {
+        name: name.into(),
+        ..Definition::default()
+    }
 }
 
 /// The chief's rule 5: each field a caller writes has one ceiling in code; at it a save passes, one more is refused
@@ -19,30 +22,90 @@ fn named(name: &str) -> Definition {
 fn every_field_at_its_ceiling_passes_and_one_more_is_refused_naming_the_ceiling() {
     type Make = Box<dyn Fn(usize) -> Definition>;
     let cases: Vec<(&str, usize, Make)> = vec![
-        ("NAME_BYTES", ceilings::NAME_BYTES, Box::new(|n| named(&"n".repeat(n)))),
-        ("DESCRIPTION_BYTES", ceilings::DESCRIPTION_BYTES, Box::new(|n| Definition { description: "d".repeat(n), ..named("a") })),
-        ("INSTRUCTIONS_BYTES", ceilings::INSTRUCTIONS_BYTES, Box::new(|n| Definition { instructions: "i".repeat(n), ..named("a") })),
-        ("NAME_BYTES", ceilings::NAME_BYTES, Box::new(|n| Definition { models: vec!["m".repeat(n)], ..named("a") })),
-        ("NAME_BYTES", ceilings::NAME_BYTES, Box::new(|n| Definition { skills: vec![SkillRef { name: "s".into(), min_version: Some("v".repeat(n)) }], ..named("a") })),
-        ("LIST_ENTRIES", ceilings::LIST_ENTRIES, Box::new(|n| Definition { connectors: vec!["c".into(); n], ..named("a") })),
+        (
+            "NAME_BYTES",
+            ceilings::NAME_BYTES,
+            Box::new(|n| named(&"n".repeat(n))),
+        ),
+        (
+            "DESCRIPTION_BYTES",
+            ceilings::DESCRIPTION_BYTES,
+            Box::new(|n| Definition {
+                description: "d".repeat(n),
+                ..named("a")
+            }),
+        ),
+        (
+            "INSTRUCTIONS_BYTES",
+            ceilings::INSTRUCTIONS_BYTES,
+            Box::new(|n| Definition {
+                instructions: "i".repeat(n),
+                ..named("a")
+            }),
+        ),
+        (
+            "NAME_BYTES",
+            ceilings::NAME_BYTES,
+            Box::new(|n| Definition {
+                models: vec!["m".repeat(n)],
+                ..named("a")
+            }),
+        ),
+        (
+            "NAME_BYTES",
+            ceilings::NAME_BYTES,
+            Box::new(|n| Definition {
+                skills: vec![SkillRef {
+                    name: "s".into(),
+                    min_version: Some("v".repeat(n)),
+                }],
+                ..named("a")
+            }),
+        ),
+        (
+            "LIST_ENTRIES",
+            ceilings::LIST_ENTRIES,
+            Box::new(|n| Definition {
+                connectors: vec!["c".into(); n],
+                ..named("a")
+            }),
+        ),
     ];
     for (ceiling, at, make) in cases {
         assert!(check_fields(&make(at)).is_ok(), "{ceiling} at {at} passes");
         let refused = check_fields(&make(at + 1)).expect_err("one more is refused");
         assert_eq!(refused.word, words::OVER_CEILING);
-        assert!(refused.why.contains(ceiling), "the refusal names {ceiling}: {}", refused.why);
+        assert!(
+            refused.why.contains(ceiling),
+            "the refusal names {ceiling}: {}",
+            refused.why
+        );
     }
-    assert_eq!(check_fields(&named(" ")).expect_err("an empty name").word, words::FIELD_EMPTY);
+    assert_eq!(
+        check_fields(&named(" ")).expect_err("an empty name").word,
+        words::FIELD_EMPTY
+    );
 }
 
 /// The portable form takes in no more than its ceiling, and bytes that are not a definition are refused.
 #[test]
 fn the_portable_form_refuses_bytes_over_its_ceiling_and_bytes_that_are_no_definition() {
     let saved = postcard::to_allocvec(&named("Heron counter")).expect("a definition encodes");
-    assert_eq!(read_portable(&saved).expect("its own bytes read back").name, "Heron counter");
+    assert_eq!(
+        read_portable(&saved).expect("its own bytes read back").name,
+        "Heron counter"
+    );
     let over = read_portable(&vec![0; FETCHED_BYTES + 1]).expect_err("over the ceiling");
-    assert!(over.word == words::OVER_CEILING && over.why.contains("FETCHED_BYTES"), "{over:?}");
-    assert_eq!(read_portable(b"\xff\xff").expect_err("not a definition").word, words::INPUT_UNREADABLE);
+    assert!(
+        over.word == words::OVER_CEILING && over.why.contains("FETCHED_BYTES"),
+        "{over:?}"
+    );
+    assert_eq!(
+        read_portable(b"\xff\xff")
+            .expect_err("not a definition")
+            .word,
+        words::INPUT_UNREADABLE
+    );
 }
 
 prop_compose! {

@@ -5,7 +5,9 @@ use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
-use pack_agent_definitions::forms::{Bound, Definition, GetArgs, DefinitionSeen, SaveArgs, Saved, SkillRef};
+use pack_agent_definitions::forms::{
+    Bound, Definition, DefinitionSeen, GetArgs, SaveArgs, Saved, SkillRef,
+};
 use pack_agent_definitions::{PACK, body, declaration, verbs};
 use proofs_host::{Build, done};
 use std::ops::{Deref, DerefMut};
@@ -35,13 +37,20 @@ pub fn heron_counter() -> Definition {
         name: "Heron counter".into(),
         description: "Counts birds at the lake".into(),
         instructions: INSTRUCTIONS.into(),
-        skills: vec![SkillRef { name: "birds.count".into(), min_version: Some("1.0".into()) }],
+        skills: vec![SkillRef {
+            name: "birds.count".into(),
+            min_version: Some("1.0".into()),
+        }],
         connectors: vec!["camera".into()],
         models: vec!["model-a".into(), "model-b".into()],
         voice: None,
         persona_hole: Some("naturalist".into()),
         seat: None,
-        bound: Bound { verbs: vec![Name::new("notes.note.put"), Name::new("notes.note.list")], places: Vec::new(), propose_only: false },
+        bound: Bound {
+            verbs: vec![Name::new("notes.note.put"), Name::new("notes.note.list")],
+            places: Vec::new(),
+            propose_only: false,
+        },
         dials: Vec::new(),
     }
 }
@@ -70,20 +79,47 @@ impl Vault {
     }
 
     pub fn save_new(&mut self, fields: Definition) -> Saved {
-        self.owner(verbs::SAVE, &SaveArgs { definition: None, after: None, fields }, home())
+        self.owner(
+            verbs::SAVE,
+            &SaveArgs {
+                definition: None,
+                after: None,
+                fields,
+            },
+            home(),
+        )
     }
 
     pub fn get(&mut self, definition: Id) -> DefinitionSeen {
-        self.owner(verbs::GET, &GetArgs { definition, version: None }, home())
+        self.owner(
+            verbs::GET,
+            &GetArgs {
+                definition,
+                version: None,
+            },
+            home(),
+        )
     }
 
     pub fn switch_the_pack_off(&mut self) {
-        done(self.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+        done(
+            self.owner_answer(
+                core_pack::verbs::SWITCH_OFF,
+                &PACK,
+                core_vault::log::log_place(),
+            ),
+            &core_pack::verbs::SWITCH_OFF,
+        );
     }
 
     /// The core's own plain search over Memory's entities, as the Owner, at the home world.
     pub fn core_search(&mut self, words: &str) -> Vec<memory_verbs::SearchHit> {
-        let query = memory_verbs::SearchQuery { words: Some(words.into()), vector: None, tables: vec![core_pack_api::rows::memory::TABLE_ENTITY], limit: 0 };
+        let query = memory_verbs::SearchQuery {
+            words: Some(words.into()),
+            vector: None,
+            tables: vec![core_pack_api::rows::memory::TABLE_ENTITY],
+            limit: 0,
+        };
         self.owner(memory_verbs::SEARCH, &query, home())
     }
 }
