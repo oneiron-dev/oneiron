@@ -257,13 +257,28 @@ pub struct PortCall {
     /// The pack that fills the operation for this call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filler: Option<Name>,
+    /// The place the fill is judged at ([`PortCall::at`]); none: the place of the calling act.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<core_rows::scope::Place>,
 }
 
 impl PortCall {
     /// The operation of the port, with no filler named: a line of a declaration, or a call of an operation that
     /// leaves the vault.
     pub fn new(port: Name, operation: Name) -> PortCall {
-        PortCall { port, operation, filler: None }
+        PortCall { port, operation, filler: None, at: None }
+    }
+    /// The same call of an operation INSIDE the vault, judged AT `place` (the packs' needs TASK-FILL-PLACE and
+    /// C-9): the filler's entry gets it as `cx.place` and may write its rows there. Only a pack's OWN act may name
+    /// one (its job's firing, its entry that hears, and an act inside one), and only a place inside the place that
+    /// act was judged at; a job at the vault's level (so every entry that hears) names a place where a row its
+    /// view gave it stands: the heard row's place, read from the row (`view.get(&change.key)?.place`). The fill
+    /// passes every check a call of the entry at that place passes: the calling pack's own Grant must reach the
+    /// place. An inner call of a verb names its place the same way, in its frame (`ActInput::place`).
+    /// It can NOT: reach a place the calling pack's Grant does not reach, widen an act of a person (refused with
+    /// `gate.outside_the_place`), or place an operation that leaves the vault.
+    pub fn at(self, place: core_rows::scope::Place) -> PortCall {
+        PortCall { at: Some(place), ..self }
     }
     /// The same operation, filled by this pack for this call.
     pub fn filled_by(self, pack: Name) -> PortCall {
@@ -466,6 +481,24 @@ impl OutcomeKind {
     }
 }
 
+/// The start of the name of every power to run before a verb ([`run_before`]): under the core's own `pack`, so no
+/// pack declares a verb, and so a power, of that name.
+const RUN_BEFORE: &str = "pack.run_before.";
+
+/// The power "run before the verb `verb`": a pack that declares a hook BEFORE a verb of another pack asks for it
+/// (`grant_asked.powers`), and its hook is then run for that verb's acts. It is the power of no verb: holding it
+/// does NOT let the pack call the verb, read what the verb reads, or run a hook AFTER the verb (which is handed
+/// the verb's result and needs the verb's own power). The verb may be one of a pack that is not installed: the
+/// name needs no declaration.
+pub fn run_before(verb: &Name) -> Name {
+    Name::parse(&format!("{RUN_BEFORE}{verb}")).expect("a name under a name is a name")
+}
+
+/// The verb a power to run before a verb names ([`run_before`]); `None` for every other power.
+pub fn verb_run_before(power: &Name) -> Option<Name> {
+    power.as_str().strip_prefix(RUN_BEFORE).and_then(|verb| Name::parse(verb).ok())
+}
+
 /// The declaration of one hook (ARCH-0080 "The selector").
 // TRIAL[pack-11]: ARCH-0080's `scope`, `budget_ms` and `blocking` are not here: a place is a vault's own id, a budget is a Setting, blocking is the owner's dial.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -633,6 +666,13 @@ pub enum NameTable {
     /// Setting's keys: a pack asks the Owner to relax a risky one ([`RiskyAsked`]).
     #[serde(rename = "Switch")]
     SettingKey,
+    /// The verbs: only the verb a hook names exactly (`VerbPattern::Exact`). The build answers it among the names
+    /// that WAIT when the verb's pack is not installed: the hook stays idle until then. It is NOT listed by
+    /// [`Declaration::names_used`]; the last two cases were added last, so the bytes of every older value stay.
+    Verb,
+    /// The kinds: only a kind a pack names in `hears`. The build answers it among the names that wait when no
+    /// installed pack declares the kind: the hearing tells nothing until then. Not listed by `names_used` either.
+    Kind,
 }
 
 /// One name a declaration uses, with the table that owns it and the item that uses it.
@@ -942,7 +982,8 @@ impl Declaration {
         match table {
             NameTable::Effect => self.effects.iter().any(|e| &e.name == name),
             NameTable::Port => self.ports_offered.iter().any(|p| &p.name == name),
-            NameTable::Power => self.verbs.iter().any(|v| &v.name == name),
+            NameTable::Power | NameTable::Verb => self.verbs.iter().any(|v| &v.name == name),
+            NameTable::Kind => self.kinds.iter().any(|k| &k.name == name),
             NameTable::CheckinClass | NameTable::SettingKey => false,
         }
     }

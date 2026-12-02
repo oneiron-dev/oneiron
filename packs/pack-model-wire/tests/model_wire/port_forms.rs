@@ -1,0 +1,122 @@
+//! The port `model.slot` is spelled twice: by the offering pack and, again, in this crate's `forms.rs` (a pack's
+//! crate names no other pack). The two spellings must be one form: postcard writes a struct by the order of its
+//! fields and an enum by the number of its variant, so a field added in one of them, or two swapped, would be read
+//! as other values and never refused.
+
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::rows::scope::Moment;
+use pack_model_routing::forms as offered;
+use pack_model_wire::forms::{
+    CallKind, Failure, FailureClass, Finish, ImageContent, InputUsage, LoginHandle, Message, ModelHere, ModelLimits, OutputUsage, Part, ReasoningKind, Role, Route, SlotAnswer, SlotDescribed, SlotRequest,
+    SpentKind, Terminal, ToolSpec, Usage,
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::fmt::Debug;
+
+/// What this crate writes reads as the offering pack's form, and that form writes the same bytes and prints the
+/// same fields under the same names, in the same order.
+fn one_form<Mine: Serialize + Debug, Theirs: Serialize + DeserializeOwned + Debug>(mine: &Mine) {
+    let bytes = postcard::to_allocvec(mine).expect("plain data");
+    let theirs: Theirs = postcard::from_bytes(&bytes).unwrap_or_else(|error| panic!("the offering pack does not read {mine:?}: {error}"));
+    assert_eq!(postcard::to_allocvec(&theirs).expect("plain data"), bytes, "{mine:?}");
+    assert_eq!(format!("{theirs:?}"), format!("{mine:?}"), "the names and the order of the fields");
+}
+
+fn every_part() -> Vec<Part> {
+    let text = |words: &str| words.to_string();
+    vec![
+        Part::Text { text: text("words"), signature: Some(text("s")) },
+        Part::Reasoning { text: text("thought"), signature: None, kind: ReasoningKind::Full, data: Some(text("d")) },
+        Part::Reasoning { text: text(""), signature: None, kind: ReasoningKind::Summary, data: None },
+        Part::Reasoning { text: text(""), signature: None, kind: ReasoningKind::Encrypted, data: None },
+        Part::Reasoning { text: text(""), signature: None, kind: ReasoningKind::Count, data: None },
+        Part::ToolCall { call_id: text("call-1"), name: text("look"), input: text("{}"), signature: None },
+        Part::ToolResult { call_id: text("call-1"), output: text("{}"), is_error: true },
+        Part::Image { media_type: text("image/png"), image: ImageContent::Base64 { data: text("AQID") } },
+        Part::Image { media_type: text("image/png"), image: ImageContent::Url { url: text("https://example.com/a.png") } },
+        Part::Audio { media_type: text("audio/wav"), data: text("BAUG") },
+        Part::Vector { values: vec![0.5, -1.0] },
+        Part::Score { index: 3, score: 0.25 },
+        Part::ImageMask { media_type: text("image/png"), image: ImageContent::Base64 { data: text("AQID") } },
+    ]
+}
+
+#[test]
+fn the_ports_forms_spelled_again_here_are_byte_for_byte_the_offering_packs() {
+    let id = |word: &[u8]| Id::of(Purpose::new("model-wire.tests"), &[word]);
+    let limits = ModelLimits {
+        streaming: true,
+        tool_calling: false,
+        tool_results: true,
+        image_input: false,
+        audio_input: true,
+        json_response: false,
+        reasoning: true,
+        context_tokens: 200_000,
+        max_output_tokens: 8192,
+        prefill: true,
+        reasoning_history: false,
+        provider_max_output_tokens: 4096,
+    };
+    for (number, kind) in [CallKind::Generate, CallKind::Embed, CallKind::Rerank, CallKind::Tag, CallKind::Score, CallKind::Transcribe, CallKind::Speak, CallKind::Image].into_iter().enumerate() {
+        let roles = [Role::System, Role::User, Role::Assistant, Role::Tool];
+        let request = SlotRequest {
+            kind,
+            model: "stand-in-model".into(),
+            route: Route {
+                provider: "stand-in".into(),
+                codec: "openai.chat".into(),
+                host: (number % 2 == 0).then(|| "api.example.com".to_string()),
+                base_path: "/v1".into(),
+                login: (number % 2 == 0).then(|| LoginHandle { login: id(b"login"), account: id(b"account") }),
+            },
+            messages: roles.into_iter().map(|role| Message { role, parts: every_part() }).collect(),
+            tools: vec![ToolSpec { name: "look".into(), description: "looks".into(), input_schema: "{}".into() }],
+            params: [("temperature".to_string(), "0.5".to_string())].into(),
+            provider_options: [("openai".to_string(), "{}".to_string())].into(),
+            schema: Some("{}".into()),
+            deadline: Some(Moment(1_800_000_000)),
+            limits: limits.clone(),
+            voice: Some("voice-1".into()),
+            raw_controls: vec!["tool_choice".into(), "guided_json".into()],
+        };
+        one_form::<SlotRequest, offered::SlotRequest>(&request);
+    }
+
+    let classes = [
+        FailureClass::RateLimited,
+        FailureClass::QuotaSpent,
+        FailureClass::ServerError,
+        FailureClass::Timeout,
+        FailureClass::NotSent,
+        FailureClass::RouteRefused,
+        FailureClass::Auth,
+        FailureClass::SeatSignedOut,
+        FailureClass::Empty,
+        FailureClass::InvalidRequest,
+        FailureClass::ContextExceeded,
+        FailureClass::ContentFiltered,
+        FailureClass::Unsupported,
+        FailureClass::CutAfterSend,
+    ];
+    let failure = |class: FailureClass, spent: Option<SpentKind>| Failure { class, retry_after_secs: Some(30), resets_at: vec![1_800_000_000, 1_800_000_060], spent, detail: "code".into() };
+    for class in classes {
+        one_form::<SlotAnswer, offered::SlotAnswer>(&SlotAnswer::Failed(failure(class, None)));
+    }
+    let usage = Usage { input: InputUsage { total: 9, cache_read: 2, cache_write: 1 }, output: OutputUsage { total: 7, text: 4, reasoning: 3 } };
+    let finishes = [Finish::Stop, Finish::Length, Finish::ToolCalls, Finish::ContentFiltered, Finish::Cancelled, Finish::Other { name: "provider:pause".into() }, Finish::Incomplete];
+    for (number, finish) in finishes.into_iter().enumerate() {
+        let spent = [None, Some(SpentKind::Window), Some(SpentKind::Credit)][number % 3];
+        let terminal = Terminal {
+            finish,
+            usage: (number % 2 == 0).then_some(usage),
+            model_answered: (number % 2 == 1).then(|| "echoed-model".to_string()),
+            partial: (number % 3 != 0).then(|| failure(FailureClass::QuotaSpent, spent)),
+        };
+        one_form::<SlotAnswer, offered::SlotAnswer>(&SlotAnswer::Served { parts: every_part(), terminal });
+    }
+
+    let described = SlotDescribed { models: vec![ModelHere { model: "stand-in-model".into(), ready: true, kinds: vec![CallKind::Generate, CallKind::Image] }], serve_keeps_no_answer: true };
+    one_form::<SlotDescribed, offered::SlotDescribed>(&described);
+}

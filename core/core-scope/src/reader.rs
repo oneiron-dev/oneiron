@@ -165,6 +165,19 @@ pub fn readable<T>(reader: &ScopeValue, asked: impl IntoIterator<Item = Asked<T>
     readable_where(reader, asked, &|_| false)
 }
 
+/// "A sealed row is sealed from everyone else": besides an Owner, whose scope reaches the sealed band, ONE reader
+/// opens a row stamped at that band, the person who WROTE it. True when `asked` sits at the sealed band, `reader`
+/// is `written_by`, and the reader rule ([`readable`]) admits the reader at the row's place and moment and at every
+/// source of its words: the row's own band is the one thing not compared. For ONE reader's own value, asked once
+/// for every reader an answer reaches and never with a value met into one ([`met_into_one`] keeps the caller's
+/// name, and this rule reads that name). It opens no row of another person, nothing to a pack or a machine that
+/// acts for the person, nothing whose sources are unproved, and nothing to a scope of no sight. Whether the band
+/// is the row's own stamp or the seal of its lineage is the caller's to know: only the first is the writer's to open.
+pub fn sealed_row_opened_by_its_writer(reader: &ScopeValue, written_by: Id, asked: &Asked<()>) -> bool {
+    let at_its_place = Asked { row: Shown { level: level::PUBLIC, ..asked.row }, sources: asked.sources.clone(), body: () };
+    asked.row.level >= level::SEALED && reader.reader == written_by && !readable(reader, [at_its_place]).is_empty()
+}
+
 /// [`readable`], with who an addressed source is for.
 pub(crate) fn readable_where<T>(reader: &ScopeValue, asked: impl IntoIterator<Item = Asked<T>>, is_for: &dyn Fn(&Addressed) -> bool) -> Vec<Readable<T>> {
     if reader.sights.is_empty() {
