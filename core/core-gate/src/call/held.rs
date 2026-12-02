@@ -263,7 +263,8 @@ pub(crate) fn owed_by_a_redaction(view: &dyn View, batch: &Batch, arrived: &[cor
 /// operation a verb on the chain lists, is bound only to rows the ask carried (a row the held act is bound to, at the
 /// revision it froze, or a row its call named, `ActInput::binds`, need BOUND-KEYS: a named row the yes found changed
 /// since the ask runs nothing, `FrozenOrigin::rows_stand`), and is the first act of its verb under this yes (the held
-/// act is the first of its own; a second act of the same verb is another request). Anything else asks again: a row
+/// act is the first of its own; a second act of the same verb is another request, except a failover: one whose earlier
+/// acts of that verb under this yes sent no request out themselves, and that is no fill). Anything else asks again: a row
 /// bound that the ask did not carry asks again, however long it stood. The limit: a named row this run puts after the
 /// yes passes whatever it puts. The cover is handed on only from the held act and from an act it covered
 /// (`FromOuter::covered`). It can NOT reach: an act below an act of the chain that went with no ask (another pack's
@@ -284,12 +285,14 @@ pub(crate) struct Cover {
     spent: std::rc::Rc<std::cell::RefCell<Vec<Spent>>>,
 }
 
-/// One act gone under a yes: its verb, its call and the money it held.
+/// One act gone under a yes: its verb, its call, the money it held, and whether it sent a request out itself (the
+/// held act counts as one that did).
 #[derive(Clone, Debug)]
 struct Spent {
     verb: Name,
     call: CallId,
     held: Option<(Name, u64)>,
+    sent: bool,
 }
 
 fn held_money(judged: &Judged) -> Option<(Name, u64)> {
@@ -307,7 +310,7 @@ impl Cover {
             Origin::Nested { bound, .. } => bound.clone(),
             _ => Vec::new(),
         };
-        let own = Spent { verb: held.verb.clone(), call: held.call, held: held_money(judged) };
+        let own = Spent { verb: held.verb.clone(), call: held.call, held: held_money(judged), sent: true };
         Some(Cover { pack: judged.owner.clone(), class: class.clone(), reaches: held.reaches.clone(), money: held_money(judged), bound, named: held.origin.named(), spent: std::rc::Rc::new(std::cell::RefCell::new(vec![own])) })
     }
 
@@ -323,7 +326,9 @@ impl Cover {
             None => true,
         };
         let rows = bound.iter().all(|row| self.bound.contains(row) || self.named.contains(&row.0));
-        let again = before.iter().any(|gone| gone.verb == judged.verb.name);
+        // A failover (c-gate-11's reading, MED 15): a second act of a verb whose earlier acts under this yes sent nothing
+        // out themselves goes on; a second fill of the same entry, or of a verb that sent, is another request.
+        let again = before.iter().any(|gone| gone.verb == judged.verb.name && (gone.sent || fills.is_some()));
         // Need CHID-N6: an act of the held act's own pack of the laxest class (reversible work) goes under a yes to
         // any class; never one of another pack, never a stricter class.
         let class = facts.act.class == self.class || (judged.owner == self.pack && facts.act.class == core_checkin::classes::REVERSIBLE_WORK);
@@ -334,8 +339,13 @@ impl Cover {
     pub(crate) fn spend(&self, judged: &Judged) {
         let mut spent = self.spent.borrow_mut();
         if !spent.iter().any(|gone| gone.call == judged.call) {
-            spent.push(Spent { verb: judged.verb.name.clone(), call: judged.call, held: held_money(judged) });
+            spent.push(Spent { verb: judged.verb.name.clone(), call: judged.call, held: held_money(judged), sent: false });
         }
+    }
+
+    /// The act `call` gone under this yes sent a request out itself (its answer carries one).
+    pub(crate) fn sent(&self, call: CallId) {
+        self.spent.borrow_mut().iter_mut().filter(|gone| gone.call == call).for_each(|gone| gone.sent = true);
     }
 }
 
