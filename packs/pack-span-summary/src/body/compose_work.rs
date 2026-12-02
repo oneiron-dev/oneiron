@@ -62,7 +62,10 @@ impl At<'_> {
         }
         let keep = standing.map(|s| s.field(F_KEEP)).unwrap_or_default();
         let texts: Vec<&str> = read.iter().map(|r| r.text.as_str()).collect();
-        let answered: CallAnswered = match self.call(&calls::MODEL_GENERATE, &self.writer_call(purpose, &keep, &texts)) {
+        // The place's fill turn is named (the hub's names, section 0a): a request held first for a person's yes
+        // is asked ONCE, and that yes carries the hub's walk and the writer's fill below it.
+        let fill_turn = RowKey::new(calls::MODEL_FILL, postcard::to_allocvec(&self.cx.place).expect("plain data"));
+        let answered: CallAnswered = match self.call_naming(&calls::MODEL_GENERATE, &self.writer_call(purpose, &keep, &texts), vec![fill_turn]) {
             InnerCall::Done(bytes) => match postcard::from_bytes(&bytes) {
                 Ok(answered) => answered,
                 Err(_) => return Ok(Composing::NoWriter(REPLY_DOES_NOT_READ.into())),

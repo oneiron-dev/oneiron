@@ -84,6 +84,9 @@ pub mod calls {
     /// `model-routing`'s verb (its names file, part 2), the twin whose answer the Gate keeps nowhere: the writer's
     /// words would otherwise stay in the Gate's kept answer past an erase of a cover.
     pub const MODEL_GENERATE: Name = Name::new("model.generate.unkept");
+    /// `model-routing`'s kind of a place's FILL TURN (its names file, section 0a), keyed by the postcard bytes of the
+    /// place: a call held first that names it is asked once, and the yes covers the hub's walk below it.
+    pub const MODEL_FILL: Name = Name::new("model.fill");
     /// The hub's verbs its walk of `model.generate.unkept` calls inside this pack's act (its names file, part 2):
     /// every holder on the way of a nested call holds their powers, so this pack's Grant asks them too.
     pub const MODEL_INSIDE_GENERATE: [Name; 3] = [Name::new("model.bind"), Name::new("model.attempt.free.unkept"), Name::new("model.attempt.paid.unkept")];

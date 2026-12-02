@@ -206,7 +206,13 @@ impl<'a> At<'a> {
 
     /// Calls a verb at the call's place with these arguments.
     fn call<T: Serialize>(&self, verb: &Name, args: &T) -> InnerCall {
-        let input = ActInput { args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() };
+        self.call_naming(verb, args, Vec::new())
+    }
+
+    /// Calls a verb at the call's place with these arguments, naming the rows its run binds (`ActInput::binds`): a
+    /// yes that holds this act first covers an act below it bound to a named row, with no second ask.
+    fn call_naming<T: Serialize>(&self, verb: &Name, args: &T, binds: Vec<RowKey>) -> InnerCall {
+        let input = ActInput { args: postcard::to_allocvec(args).expect("plain data"), binds, ..ActInput::default() };
         self.core.call_verb(verb, &input.encode())
     }
 

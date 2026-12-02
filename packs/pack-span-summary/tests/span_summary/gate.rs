@@ -676,3 +676,41 @@ fn a_period_is_refused_while_an_arc_in_it_is_stale_and_is_made_again_once_the_se
 
 
 
+
+/// A caller HELD FIRST (`model-routing`'s names, section 0a; the Gate's cover names its rows, landing 61): a person
+/// let in with no role and given the powers of a request calls `summary.request` directly; the call is held for its
+/// own ask. The Owner's yes covers only this pack's own verbs below it (the Gate's rule R1), so the request's call of
+/// the hub is held for ONE ask of its own. That call names the place's fill turn, so its yes carries the hub's walk,
+/// its attempt and the writer's fill below it: no third ask, the writer called once, the summary landed. (A writer
+/// whose serve is a one-way send asks for itself under any yes, a stricter class: the door of the member's held
+/// request proves that ask.)
+#[test]
+fn a_request_held_first_asks_for_itself_and_for_the_hubs_call_and_that_yes_carries_the_walk_and_the_one_call_of_the_writer() {
+    use core_pack_api::decls::grant::{Holder, Reach};
+    use pack_span_summary::calls;
+    let (mut vault, calls_made) = vault_whose_writer(true, false);
+    let guest = vault.let_in("guest-a", None);
+    let mut powers = vec![verbs::REQUEST, TURN_POST, calls::TALK_READ_THREAD, calls::MEMORY_READ, calls::MODEL_GENERATE];
+    powers.extend(calls::MODEL_INSIDE_GENERATE);
+    vault.give(Holder::person(guest.person), None, &powers, Reach::At(home()));
+    let s = session("held-first");
+    let posted = vault.call_as(&guest.key, TURN_POST, &TurnPosted { session: s, text: "The guest's turn.".into(), summary_reply: false, level: level::PRIVATE }, home());
+    if matches!(posted, core_gate::types::CallAnswer::Held { .. }) {
+        vault.answer_the_one_open_ask();
+        let (_, refusals) = vault.ticks_and_refusals(4);
+        assert!(refusals.is_empty(), "the guest's turn is posted: {refusals:?}");
+    }
+    let answer = vault.call_as(&guest.key, verbs::REQUEST, &request(Span::Session { session: s }), home());
+    assert!(matches!(answer, core_gate::types::CallAnswer::Held { .. }), "the guest's request waits for its own ask: {answer:?}");
+    let mut asked = 0;
+    while !vault.open_asks().is_empty() && asked < 4 {
+        asked += 1;
+        assert_eq!(calls_made.load(Ordering::SeqCst), 0, "the writer is not called before the last yes");
+        vault.answer_the_one_open_ask();
+        let (_, refusals) = vault.ticks_and_refusals(8);
+        assert!(refusals.is_empty(), "nothing refused: {refusals:?}");
+    }
+    assert_eq!(asked, 2, "two asks: the request's own, then its call of the hub's; the walk, its attempt and the fill below that call ask nothing more");
+    assert_eq!(calls_made.load(Ordering::SeqCst), 1, "the writer is called once");
+    assert_eq!(summaries(&mut vault).len(), 1, "the summary landed");
+}
