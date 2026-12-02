@@ -220,11 +220,11 @@ fn erased_or_redacted_at_depth_three(redacts: bool) {
 }
 
 /// Piece 0 of c-gate-16b (MR13C-1, tagging's depth): the same quote three deep, and the Owner says yes to the
-/// held send instead of erasing the page. The page reached the inner acts through the request of the act that read
-/// it; the kept answer of the inner act that is done is judged by the view that served the page, not by the inner
-/// act's own: the quote ends done with the answer, once.
+/// held send (and to every ask after it) instead of erasing the page. The page reached the inner acts through the
+/// request of the act that read it; the kept answer of the inner act that is done is judged by the view that served
+/// the page, not by the inner act's own: the quote ends done with the answer, once.
 #[test]
-fn a_quote_of_a_read_page_three_deep_gets_its_answer_after_the_second_yes() {
+fn a_quote_of_a_read_page_three_deep_gets_its_answer_after_the_yeses() {
     let (mut vault, bea) = vault(false);
     let page: core_pack_api::base::fingerprint::Id = vault.done_by(Some(bea.key), library::verbs::ADD_PAGE, &PageArgs { text: "the owl said zebra-quartz".into() }, home());
     let answer = vault.call_as(&bea.key, asker::QUOTE, &asker::Quote { verb: hub::TAG_SENDING, filler: Name::new("server"), page }, home());
