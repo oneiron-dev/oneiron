@@ -1,66 +1,99 @@
-# NOTES of `nativemail` (crate `pack-native-mail`), first build
+# NOTES of `nativemail` (crate `pack-native-mail`), mend run after the second reading
 
-- Lines of Rust: 729 code (`lib` 76, `declaration` 84, `forms` 137, `body` 207, `wire` 225), 605 tests; for 4,666 old
-  lines of the brief's row (of which about 1,500 are ported here, the rest go to `mail`, `identity`, Check-in, or are tests).
-- `cargo check -p pack-native-mail` after a one-line edit: 0.32 s (three runs of `tools/crate_seconds.sh`: 0.28 to 0.38 s, on the
-  builders' machine under load); its tests: 1.7 to 2.1 s (20 tests, one binary under `tests/`).
-- It names `core-pack-api` alone as a normal dependency, plus `serde_json` (the old driver's JSON crate).
+- Lines of Rust: 808 code (`lib` 76, `declaration` 85, `forms` 150, `body` 230, `wire` 221, `report` 46), 698 tests;
+  for 4,666 old lines of the brief's row (of which about 1,500 are ported here, the rest go to `mail`, `identity`,
+  Check-in, or are tests). This run: 178 lines of code added and 99 taken out; 398 and 216 with the tests and notes.
+- `cargo check -p pack-native-mail` after a one-line edit: 0.25 s; its tests: 1.42 s (`tools/crate_seconds.sh`, the
+  median of three runs, on the builders' machine under load); 23 tests, one binary under `tests/`.
+- It names `core-pack-api` alone of the core, plus `serde_json` (the old driver's JSON crate) and `url` (the library
+  under the old driver's `reqwest::Url`; 2.5.9, already in the workspace's lock, so its first build here cost nothing new).
 
 ## What it is
 It fills ONE port, `identity.provider` (offered by `identity`, not landed on `rebuild`: its forms are spelt again in
-`src/forms.rs` from its names page and compared byte for byte in a test). It keeps no row, has no verb a person calls,
-no kind, no job. Its wire's door is the port it offers, `nativemail.server_api` (read outside; make: effect outside
-with `look_up`; close: effect outside), which the base host fills, as `mail`'s wire does: no pack calls it.
+`src/forms.rs` from its names page, with the `reference` the lead ordered into its spine run, and compared byte for
+byte in a test). It keeps no row, has no verb a person calls, no kind, no job. Its wire's door is the port it offers,
+`nativemail.server_api` (read outside; make: effect outside, NO look-up), which the base host fills: no pack calls it.
+
+## Where each route's shapes were read from
+| route | request read from | answer read from |
+|---|---|---|
+| `GET /.well-known/jmap` | old `stalwart.rs` `connect` (the session address) | old `connect` (capabilities, `apiUrl`, `downloadUrl`); the stand-in adds the other session properties of RFC 8620, 2 |
+| `x:Domain/query` | NEW: the old driver was handed the domain's id; the filter on `name` follows the old `x:Account/query` | the `/query` envelope of RFC 8620, 5.5 |
+| `x:Domain/get` | old `check_domain` (method, properties) | old `check_domain` (what it read); envelope RFC 8620, 5.1 |
+| `x:Account/query`, `x:Account/get` | old `mailbox` and `provision_mailbox` | old `mailbox`; envelopes RFC 8620, 5.5 and 5.1 |
+| `x:Account/set` `create` | old `provision_mailbox`, byte for byte | old `provision_mailbox` read `created/mailbox/id`; no body reads it here (below); `notCreated`: RFC 8620, 5.3 |
+| close | none: the old driver sent no close and no account property that closes and keeps the mail is shown | `release` sends nothing |
+The server's own source is not on the builders' machine: no shape here is read from it. Where the second reader cited
+it (a unique index on name and domain; `/jmap` and `/jmap/` routed alike), this pack does not lean on it.
 
 ## The gate (the brief, section 6)
 | # | result | tests |
 |---|---|---|
-| 1 | NOT PASSED: G19 over the wire (the Gate refuses the first read, `gate.read_outside_not_a_read`; nothing leaves); G27 PART (the make would be a write only as the class of the whole path); "provisioned" waits for `identity` on `rebuild` | `sentence_1_over_the_wire_waits_for_g19_the_gate_refuses_the_host_from_a_setting`; as values: `sentence_1_as_values_the_domain_is_found_then_the_account_is_made_once_and_its_answer_is_unknown`, `the_make_is_the_old_drivers_request_and_carries_no_key` |
-| 2 | NOT PASSED: G19, NMAIL-LOOKUP-BODY (a JMAP read-back is a POST with a body; a look-up frame carries none) | as values: `sentence_2_as_values_a_make_whose_answer_was_lost_is_settled_by_prove_and_never_made_twice`, `a_lost_make_is_never_read_as_not_there` |
-| 3 | NOT PASSED: NMAIL-VALUE-AT-ROWS; waits for `delivery-policy` on `rebuild` | the table: `the_pace_rows_are_in_the_form_of_delivery_pace` |
-| 4 | NOT PASSED: G19 for the close over the wire; `signals` is not built (below); the `identity.signal` row waits for `identity` on `rebuild` | as values: `sentence_4_as_values_release_closes_the_account_and_no_request_destroys`, `sentence_7_no_code_builds_a_request_that_deletes` |
-| 5 | PASSED: no address with the key empty, an agent refused by the risky mark, the Owner's set in force and in the list of changes. NOT PASSED: G19 for "requests go to that host only" over the wire (as values: every frame names that host and a login bound to it) | `sentence_5_with_the_server_empty_the_pack_offers_no_address_and_describe_says_so`, `sentence_5_an_agent_holding_setting_set_is_refused_the_risky_key`, `sentence_5_an_agent_that_tries_to_set_the_key_is_refused_and_the_owner_sets_it` |
-| 6 | PASSED for this pack's side: no row, no table of its own holds the address, a member without the power reaches neither the entry nor the port's call | `sentence_6_the_pack_keeps_no_row`, `sentence_6_a_member_with_no_power_learns_of_no_mailbox_through_the_filler` |
-| 7 | NOT PASSED: G19 (the scan of every row and kept answer after a full provision needs the request to leave); G27 PART. As values: the key is in no body (a frame names the login's handle only) and the login is bound to the server's host alone; no code builds a request that deletes | `the_make_is_the_old_drivers_request_and_carries_no_key`, `sentence_7_no_code_builds_a_request_that_deletes`, `sentence_1_as_values_...` |
+| 1 | NOT PASSED: G19 (the host is a Setting's value; the Gate refuses the first read, nothing leaves); G27 (every request, the reads included, is a POST to one path, so no row can class the gets and queries as reads and the make as a write: G27 stops the READS of this wire, not only the make); NMAIL-PATH-SLASH; `identity` not on `rebuild` | refusal only: `the_gate_refuses_the_first_read_to_the_host_a_setting_names_and_nothing_leaves`; as values: `the_provision_reads_session_domain_and_account_then_journals_one_make`, `the_make_frame_is_the_old_drivers_body_and_names_the_login_only_by_its_handle` |
+| 2 | NOT PASSED: G19, G27; `identity` not on `rebuild` (the reopen and tick that ask `prove`). The make declares no look-up (NMAIL-LOOKUP-BODY stays filed for the Gate's own look-up; `prove` does not need it) | as values: `a_provision_asked_again_finds_the_derived_account_and_journals_no_make`, `the_make_declares_no_look_up_and_no_answer_is_read_as_one` |
+| 3 | NOT PASSED: G182, G181, G33 (`delivery-policy` is on `rebuild`: it answers Continue on every send, and a mail send is ambient, never held); NMAIL-VALUE-AT-ROWS (the rows are not brought) | values only: `the_pace_rows_are_values_in_the_row_form_of_delivery_pace` |
+| 4 | NOT PASSED: no close that keeps the mailbox is known (the old driver had none), so `release` sends nothing and answers `identity.not_offered`; `signals` has no road a report comes in by; `identity.signal` is not on `rebuild` | `release_sends_nothing_and_answers_not_offered`, `no_request_this_wire_builds_destroys_or_updates`; the report rules as values: `a_report_of_the_server_meets_the_old_rules_before_it_is_told` |
+| 5 | PART. PASSED: with the key empty no address and `describe` says so; an agent is refused the key, also one holding `setting.set` (the risky mark, with no Check-in override). NOT PASSED: "requests go to that host only" (G19); "the change is in the list of changes" is shown by the host's bytes in a `setting.change` table, not by its decoded key, value and Owner | `sentence_5_with_the_server_empty_the_pack_offers_no_address_and_describe_says_so`, `sentence_5_an_agent_holding_setting_set_is_refused_the_risky_key`, `an_agent_without_the_power_is_refused_the_key_and_the_owners_value_is_in_force` |
+| 6 | NOT PASSED: the erase and the second reader need a real provision (G19) and the address row and reads of `identity` (not on `rebuild`). What holds: the pack declares no kind and stores no row; a member without the powers is refused the entry and the port | `the_pack_declares_no_kind_and_stores_no_row_of_its_own`, `a_member_without_the_powers_is_refused_the_entry_and_the_port` |
+| 7 | NOT PASSED: G19, G27 (where the broker places the key, and the scan of every row, receipt and replayed answer after a provision, need a request to leave). As values: a frame names the login by its handle and carries no authorization header; no request built destroys or updates | `the_make_frame_is_the_old_drivers_body_and_names_the_login_only_by_its_handle`, `no_request_this_wire_builds_destroys_or_updates` |
 
-The four every pack owes: installed with the core's verb and used (every gate test); close, reopen and tick
-(`close_reopen_and_tick_give_the_same_description_once`); a second reader (`sentence_6_a_member_...`); an erase reaches
-everything: the pack keeps nothing (`sentence_6_the_pack_keeps_no_row`).
+The four every pack owes: installed with the core's verb and used (every gate test); close, reopen and tick: the
+Setting stands (`the_owners_server_setting_stands_after_reopen_and_ticks`; no effect is recovered, G19); a second reader
+and an erase: NOT PASSED (sentence 6).
 
-## The class from the body (G27)
-Every method of the interface is a POST to one path, the method in the JSON body. Once a row can be written (G19), the
-one path is classed with the strictest method used, a write (`wire::STRICTEST_CLASS`); the gets and queries then ask as
-a write does. `x:Account/set` with `destroy` is destructive and no code builds it.
+## The binding of a mailbox (HIGH 2 of the second reading)
+- `provision` takes a standing account ONLY when its name is the one this pack derives for the identity:
+  `mail-` and 32 hex digits, the first 16 bytes of the identity's hash (old `address_for_identity`,
+  `mailbox_local_part`: 32 hex digits). Any other standing account of the name is `address_taken`, never adopted.
+- The answer `Held` carries the reference `MailboxReference { server, account }` (old receipt
+  `stalwart:<instance>:<account>`). `prove` with a reference: another server is refused with
+  `nativemail.other_mailbox` before anything is sent; another account of the name after the read-back. With none (a
+  make whose outcome was unknown): the derived mailbox is held; any other name cannot tell.
+- The reference is at the END of `Provisioned::Held`, `ProveRequest` and `ReleaseRequest` (`NAMES-GAP[channel-identity]`,
+  ordered into `identity`'s spine run by the lead).
+
+## Could a make leave twice? (MED 15)
+Two acts for one derived address that both read "absent" each journal a make. The far side can find the account again
+by its derived name; a JMAP creation id lives within one request (RFC 8620, 5.3), so no id made from the act can bind
+the make at the server. The make's answer (`created` or `notCreated`) goes to the Gate and is read by no body, so
+"exists already" is never a failure here: `provision` answered `unknown`, and `prove` reads the one derived account
+back. Whether the server refuses a second account of one name is the server's (not read here); `identity` refuses a
+second request for a held address (`identity.address_taken`). For a named (not derived) address after a lost make,
+`prove` with no reference cannot tell (never "not held"), and `identity` keeps its row as it stands.
+
+## The old rules of `signals` (MED 19), line by line
+- Kept as values (`report.rs`): an observation reference of 1 to 256 bytes; some traffic (deliveries or bounces); no
+  more complaints than deliveries; no more replies and out-of-office answers than deliveries; the address is the
+  identity's own mailbox (another identity's derived name refused); one observation keyed by the identity and its
+  reference (`observation_key`).
+- Not kept here, with why: a report older than the evidence held, and a reference reused with other counts, compare
+  with stored rows: the `identity.signal` rows are `identity`'s (one signal of a sort per row), and this pack keeps no
+  row. The evidence row named by the report: no road brings a report, so there is none. The warm-up policy and the
+  Postmaster attestation: the standing is `identity.standing.warmup` of `identity`.
+- `signals` still answers `identity.not_offered`: no request of the server's interface reads a report.
 
 ## Old lines (details in `PORTED.md`)
 | piece | old lines | new |
 |---|---|---|
 | the server's interface (`stalwart.rs`) | 532 | `wire.rs`, `body.rs` |
-| the provisioning of `native_mail.rs` | about 90 of 702 | `body.rs`, `wire::mailbox_parts` |
+| the provisioning of `native_mail.rs` | about 90 of 702 | `body.rs`, `wire::mailbox_parts`, `wire::derived_local_part` |
 | address rules (`shared_validate.rs`) | about 75 | `wire::mailbox_parts` |
 | the declaration (`native_mail/pack.rs`, `mailbox.rs`) | 346 | `declaration.rs`, `lib.rs` |
 | the four caps (`identity_reputation.rs` 36-39) | 4 | `declaration::PACE_BY_STANDING` |
-| `stalwart/reputation.rs` | 280 | not carried (below) |
+| the report's rules (`stalwart/reputation.rs` 66-77, 170-184, 225-245) | about 60 of 280 | `report.rs` |
 
 ## What stays after an erase
-Nothing: the pack keeps no row. What the make and the close leave in the Gate's journal is the Gate's.
+Nothing: the pack keeps no row. What the make leaves in the Gate's journal is the Gate's.
 
 ## NOT done
-- `signals`: the old engine took the server's delivery reports from a report its host handed in
-  (`stalwart/reputation.rs`), never from a request to the server; there is no request to port, and `identity` does not
-  call `signals` yet. It answers `identity.not_offered`.
-- The Gate's own look-up of a make whose send ended unknown: `read_look_up` reads an `x:Account/query` answer as taken
-  when it names one account, and cannot tell otherwise (never "not there"); no make frame carries a look-up until
-  NMAIL-LOOKUP-BODY. Meanwhile an unknown make is asked of the Owner by the Gate, and `identity` asks `prove`.
-- Could a make leave twice? A repeat of one act is the same act to the Gate, and `identity` calls `provision` once per
-  request (`prove` after). Two DIFFERENT acts for one address, both run before the first make is sent, would each find
-  no account and each journal a make: the pack keeps no row to stop the second. `identity` refuses a second request
-  for a held address (`identity.address_taken`); whether the server refuses a second account of one name is not
-  proved here (the stand-in counts accounts and does not refuse one). A second reader should weigh it.
-- The pace rows and the "always ask" mode row are not brought (NMAIL-VALUE-AT-ROWS): a row brought for `delivery.pace`
-  would pace every mail address of the vault.
+- The provision intent's rules of old `shared_validate.rs` 84-118 that the request does not carry: the identity is
+  bound to an agent, and the address is the identity's own row's (`NAMES-GAP[channel-identity]` in the lead's file).
+  Kept: the platform `email`, the shape `own_address`.
+- The make's JMAP answer is read by no body (the Gate reads a status): NMAIL-EFFECT-ANSWER.
+- The change of the key decoded from the list of changes (sentence 5); the setup skill of the declaration's files.
+- The pace rows and the "always ask" mode row are not brought (NMAIL-VALUE-AT-ROWS).
 
 ## Names others lean on
-None lean on it. The filler is named `nativemail`; its entries and forms are those of `identity.provider` (published
-page `shared/names/native-mail.md`). The server's login handle: `server_login(host)` =
+None lean on it. The filler is named `nativemail`; its entries and forms are those of `identity.provider` plus the
+`reference` above. The server's login handle: `server_login(host)` =
 `Id::of(Purpose::new("nativemail.server_login"), &[host trimmed, ASCII lower case])`.
