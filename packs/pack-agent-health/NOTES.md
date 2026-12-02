@@ -1,8 +1,8 @@
 # agent-health (`health`): notes of the first build
 
 ## The three numbers (on the builders' machine)
-- Lines of Rust: 2,779 in the crate; 1,890 of code and 889 of tests (`src/tests.rs` 287, `tests/agent_health/` 602).
-  The second mend run added 279 lines of code (net; 152 of them the published forms of `tasks`, `agent-definitions` and
+- Lines of Rust: 2,775 in the crate; 1,886 of code and 889 of tests (`src/tests.rs` 287, `tests/agent_health/` 602).
+  The second mend run added 275 lines of code (net; 152 of them the published forms of `tasks`, `agent-definitions` and
   `agent-dispatch`, spelt again as the rules ask) and 225 of tests. The old code the built pieces stand for: about 3,500
   lines (table below); the brief's estimate for the whole pack is 5,500 against 11,111 old lines.
 - `cargo check -p pack-agent-health` after a warm one-line edit: 0.45 s; its tests (`tools/test_change.py`): build 0.3 s,
