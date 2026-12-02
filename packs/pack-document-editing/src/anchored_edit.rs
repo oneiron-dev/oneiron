@@ -111,7 +111,8 @@ pub fn plan_anchored_edit<E: PartialEq>(
 }
 
 /// How the diff of a whole new text against its base ran, as the core's handle reports it: a body has
-/// no clock, so it reads only this (CHOICE[DOCED-8]).
+/// no clock, so it reads only this (CHOICE[DOCED-8]). A diff that fails for any reason ran out, as the
+/// old file read any error of the diff (old line 254).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffRun {
     Finished,
