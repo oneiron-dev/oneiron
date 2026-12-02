@@ -5,6 +5,7 @@
 
 pub mod code_locator;
 pub mod code_refusal;
+pub mod conflict_claim;
 pub mod file_mode;
 pub mod line_index;
 pub mod repository_path;
