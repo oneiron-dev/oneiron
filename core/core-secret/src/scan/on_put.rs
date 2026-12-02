@@ -62,6 +62,55 @@ pub fn first_pattern_in(content: &[u8], allowed: Option<&Name>) -> Option<Name> 
     }
 }
 
+/// The first pattern of [`PATTERNS`], other than `allowed`, in a row's body as the Store keeps it, read as its
+/// text fields and never as its framing. A body in the stored form (`core_rows::form`: one version byte, then the
+/// record's canonical MessagePack) is decoded: each string, each run of bytes and each list of small numbers (a run
+/// of bytes written without the adapter) is read by itself, so a recovery phrase that is a field's whole text is
+/// found. A positional body (`Draft::of`) names no field: it is read as its runs of text, split at bytes that are
+/// not UTF-8 and at control characters other than a tab or a line break, each run whole and again without its
+/// first, its last and both of its edge characters (a positional length is one byte, a letter when a text is 32 to
+/// 127 bytes long). Its limit: a text right after another text in a positional body, whose length byte is a letter,
+/// stays joined to the end of that text. Pure; it names a pattern, never a byte.
+pub fn first_pattern_in_stored(stored: &[u8], allowed: Option<&Name>) -> Option<Name> {
+    let record = stored.split_first().filter(|(version, _)| **version == core_rows::form::FORM_V1).and_then(|(_, mut rest)| {
+        let value = rmpv::decode::read_value(&mut rest).ok()?;
+        rest.is_empty().then_some(value)
+    });
+    let Some(record) = record else { return first_pattern_in_text_runs(stored, allowed) };
+    let mut runs = Vec::new();
+    text_runs(&record, &mut runs);
+    runs.iter().find_map(|run| first_pattern_in(run, allowed))
+}
+
+/// A positional body's runs of text, each read whole and without the characters at its edges.
+fn first_pattern_in_text_runs(stored: &[u8], allowed: Option<&Name>) -> Option<Name> {
+    let text = String::from_utf8_lossy(stored);
+    let framing = |c: char| c == char::REPLACEMENT_CHARACTER || (c.is_control() && !matches!(c, '\t' | '\n' | '\r'));
+    text.split(framing).filter(|run| !run.is_empty()).find_map(|run| {
+        let from = run.chars().next().map_or(0, char::len_utf8);
+        let to = run.len() - run.chars().next_back().map_or(0, char::len_utf8);
+        [run, &run[from..], &run[..to], &run[from..to.max(from)]].into_iter().find_map(|part| first_pattern_in(part.as_bytes(), allowed))
+    })
+}
+
+/// The strings and runs of bytes of a decoded record, each whole, in the order they are written.
+fn text_runs(value: &rmpv::Value, runs: &mut Vec<Vec<u8>>) {
+    use rmpv::Value;
+    match value {
+        Value::String(text) => runs.push(text.as_bytes().to_vec()),
+        Value::Binary(bytes) | Value::Ext(_, bytes) => runs.push(bytes.clone()),
+        Value::Array(items) => match items.iter().map(|item| item.as_u64().and_then(|n| u8::try_from(n).ok())).collect::<Option<Vec<u8>>>() {
+            Some(bytes) if !bytes.is_empty() => runs.push(bytes),
+            _ => items.iter().for_each(|item| text_runs(item, runs)),
+        },
+        Value::Map(entries) => entries.iter().for_each(|(key, item)| {
+            text_runs(key, runs);
+            text_runs(item, runs);
+        }),
+        _ => {}
+    }
+}
+
 /// The refusal of a put whose content holds a value of `pattern`: Secret's word, the pattern's name, `put` (which
 /// put held it: the caller names a row by its table and its place in the batch, a blob by its hash, never a byte of
 /// the content) and the Setting that would let that one pattern through. It names no byte of the content.
@@ -73,7 +122,7 @@ pub fn refused_for_pattern(pattern: &Name, put: &str) -> Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::{AWS_ACCESS_KEY_ID, GITHUB_TOKEN, PRIVATE_KEY_BLOCK, SENSITIVE_ASSIGNMENT};
+    use crate::scan::{AWS_ACCESS_KEY_ID, GITHUB_TOKEN, PRIVATE_KEY_BLOCK, RECOVERY_PHRASE, SENSITIVE_ASSIGNMENT};
 
     /// Strings that only have a pattern's shape: a run of one letter after the prefix.
     fn aws_shaped() -> String {
@@ -167,5 +216,34 @@ mod tests {
         assert_eq!(allowed_pattern_in_force(Some(&Value::Name(Name::new("secret.scan.no_such_pattern")))), None);
         assert_eq!(allowed_pattern_in_force(Some(&Value::Text(PRIVATE_KEY_BLOCK.as_str().to_owned()))), None);
         assert_eq!(allowed_pattern_in_force(Some(&Value::Name(PRIVATE_KEY_BLOCK))), Some(PRIVATE_KEY_BLOCK));
+    }
+
+    /// HIGH 11 of the reading of c-secret-2: a row's stored body is read field by field, so a recovery phrase that
+    /// is a text field's whole text, or its first or last words, is named, and a key in a list of byte numbers too;
+    /// read as raw stored bytes, the framing around the field hides the same phrase.
+    #[test]
+    fn a_stored_rows_fields_are_read_each_by_itself_so_framing_hides_no_phrase() {
+        #[derive(serde::Serialize)]
+        struct Row {
+            text: String,
+            zz_raw: Vec<u8>,
+            trailer: String,
+        }
+        // BIP39's public reference phrase of an entropy of zero bits: test data, no wallet.
+        let phrase = format!("{}about", "abandon ".repeat(11));
+        let stored = |text: &str, raw: &[u8]| core_rows::form::encode(&Row { text: text.into(), zz_raw: raw.to_vec(), trailer: "a plain line".into() }).expect("a row encodes");
+        assert_eq!(first_pattern_in(&stored(&phrase, b""), None), None, "the framing hides the phrase from a read of the raw bytes");
+        for text in [phrase.clone(), format!("{phrase}\nthe rest"), format!("the start:\n{phrase}")] {
+            assert_eq!(first_pattern_in_stored(&stored(&text, b""), None), Some(RECOVERY_PHRASE), "{text}");
+        }
+        assert_eq!(first_pattern_in_stored(&stored("plain", aws_shaped().as_bytes()), None), Some(AWS_ACCESS_KEY_ID));
+        assert_eq!(first_pattern_in_stored(&stored("plain", b"plain"), None), None);
+        assert_eq!(first_pattern_in_stored(aws_shaped().as_bytes(), None), Some(AWS_ACCESS_KEY_ID), "bytes that are no stored form are read whole");
+        // A positional body: a length byte before the text (`^` for 94 bytes) and a field after it.
+        let positional = postcard::to_allocvec(&(format!("{phrase}."), 0u8, "a plain line")).expect("a row encodes");
+        assert_eq!(first_pattern_in(&positional, None), None, "the framing hides the phrase from a read of the raw bytes");
+        assert_eq!(first_pattern_in_stored(&positional, None), Some(RECOVERY_PHRASE));
+        let clean = postcard::to_allocvec(&("abandon abandon is prose", 0u8, "a plain line")).expect("a row encodes");
+        assert_eq!(first_pattern_in_stored(&clean, None), None);
     }
 }

@@ -14,7 +14,7 @@ mod on_put;
 mod recovery_phrase;
 mod wordlist;
 
-pub use on_put::{KEY_SCAN_ALLOWS_PATTERN, SCAN_ALLOWS_NO_PATTERN, SCAN_WINDOW_BYTES, SCAN_WINDOW_OVERLAP_BYTES, allowed_pattern_in_force, first_pattern_in, refused_for_pattern, scan_allows_pattern_key};
+pub use on_put::{KEY_SCAN_ALLOWS_PATTERN, SCAN_ALLOWS_NO_PATTERN, SCAN_WINDOW_BYTES, SCAN_WINDOW_OVERLAP_BYTES, allowed_pattern_in_force, first_pattern_in, first_pattern_in_stored, refused_for_pattern, scan_allows_pattern_key};
 
 use crate::broker::Placement;
 use crate::custody::{Handle, Kept, PutAsk, PutBy, SecretValue, put};
