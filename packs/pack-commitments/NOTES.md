@@ -1,5 +1,8 @@
-# pack-commitments: notes after the fourth mend run (the run after the landing)
+# pack-commitments: notes after the sixth run (a mend on the landed pack)
 
+- The sixth run: +37 lines of code (88 added, 51 taken out: the heard entry hears `tasks.fact` and judges a keep
+  again) and +92 of tests; `cargo check -p pack-commitments` after a one-line edit 0.37 s; the pack's tests through
+  `test_change.py`: build 0.2 s, run 1.1 s, 56 pass (on the builders' machine). The figures below are the fourth run's.
 - Lines of Rust: 1,801 of code (tests apart) and 1,386 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
   dropped). The example pack `tasks` of the test set-up (273 lines) is deleted: the tests run against the real pack.
 - `cargo check -p pack-commitments` after a one-line edit: 0.33 s, 0.34 s and 0.29 s; the pack's tests through
@@ -15,7 +18,7 @@
 | 2 | close and reopen between phases: the late phase once, none twice | PASSED | `with_a_close_and_a_reopen_between_two_phases_the_late_phase_fires_once_at_the_next_tick_and_no_phase_fires_twice` |
 | 3 | an interval: one lapses, the next comes due; a second run makes no second occurrence | PASSED | `a_promise_with_an_interval_one_occurrence_lapses_and_the_next_still_comes_due_and_a_second_run_of_project_for_the_same_window_makes_no_second_occurrence` |
 | 4 | keep with no reference refused; release on the debtor's own word refused; after a keep no deadline fires | PASSED on one machine (C-4: who wrote a row is proved on the machine that applied the act). "On the debtor's own word" holds for every path, in any number of calls (the section below). A keep disarms the occurrence's phases, as the brief's section 2 has it; the entry that hears arms them again when the evidence goes | `keep_with_no_reference_is_refused_release_on_the_debtors_own_word_is_refused_and_after_a_keep_no_further_deadline_of_that_occurrence_fires`, `the_one_who_owes_ends_no_open_promise_by_a_replace_nor_by_a_replace_and_then_a_release`, and the two release tests below |
-| 5 | a task's result from the holder whose accept counts keeps the open occurrence; another's changes nothing | PASSED, against the REAL pack `tasks` (a dev-dependency since its landing; both packs installed by the core's verb, every task created, accepted, finished, failed and set aside through `tasks`' own verbs). The entry that hears asks `tasks.get` at the heard row's place (C-9, met by the core). The done result of the holder whose accept counts keeps the occurrence that was open when the result that CLOSED the task was written, of every open promise linked to the task, whoever holds it; the owner's failing of the task (a result that is not the holder's) keeps nothing, and `tasks` lets no one else finish it | `whose_result_keeps::a_result_of_a_task_that_a_promise_names_from_the_holder_whose_accept_counts_makes_the_open_occurrence_read_as_kept_and_a_result_from_another_holder_changes_nothing`, and the other tests of `whose_result_keeps.rs` |
+| 5 | a task's result from the holder whose accept counts keeps the open occurrence; another's changes nothing | PASSED, against the REAL pack `tasks` (a dev-dependency since its landing; both packs installed by the core's verb, every task created, accepted, finished, failed and set aside through `tasks`' own verbs). The entry that hears asks `tasks.get` at the heard row's place (C-9, met by the core). The done result of the holder whose accept counts keeps the occurrence that was open when the result that CLOSED the task was written, of every open promise linked to the task, whoever holds it; the owner's failing of the task (a result that is not the holder's) keeps nothing, and `tasks` lets no one else finish it | `whose_result_keeps::a_result_of_a_task_that_a_promise_names_from_the_holder_whose_accept_counts_makes_the_open_occurrence_read_as_kept_and_a_result_from_another_holder_changes_nothing`, the other tests of `whose_result_keeps.rs`, and for the holder's and the fork's rules the two unit tests `whose_done_result_keeps::*` (src/tests.rs) |
 | 6 | a reader with no Grant at the place gets nothing from get or ledger | PASSED | `a_reader_with_no_grant_at_the_promises_place_gets_neither_the_promise_nor_its_occurrences_from_get_or_ledger` |
 | 7 | erasing the turn removes promise, occurrences, due rows, evidence; no deadline fires after | PASSED (its ticks allow no refusal; C-3 is mended in the core) | `erasing_the_turn_a_promise_was_born_from_removes_the_promise_its_occurrences_its_due_rows_and_its_evidence_and_no_deadline_of_theirs_fires_afterwards` (the body switched off), `erasing_the_turn_a_kept_promise_was_born_from_with_the_body_on_puts_no_occurrence_back_and_no_deadline_fires` (the body on: the entry that hears the evidence go finds the occurrence going with its promise and puts nothing back) |
 | 8 | 8,193 bytes refused naming `commitments.text_max`; raised, it lands | PASSED | `a_text_of_8193_bytes_is_refused_and_names_commitments_text_max_and_with_the_key_raised_the_same_text_lands` |
@@ -32,11 +35,13 @@ hears the kind). While the due row was a row of a plain table that pack was told
 record of Memory's that the brief names, it is told each.
 
 Sentence 5 is proved against the real pack `tasks`; the example pack `tasks` of the earlier runs is deleted. Two of
-its cases the real pack cannot produce, and they are dropped, not kept on a stand-in: a DONE result by one who does not
-hold the task (the real `tasks.finish` refuses anyone but the holder of the open try,
-packs/pack-tasks/src/body/moves.rs:137-143), and a task that reads as done beside a fork (the real fold reads a task
-with a fork as `forked`, never as done, packs/pack-tasks/src/state.rs:146-147). The entry still checks both (the
-holder named by the result, and no fork) on what `tasks.get` answers.
+its rules the real verbs cannot reach on one machine (only the holder of the open try finishes): a DONE result by one
+who does not hold the task, and a task that reads as done beside a fork. Both are reached when facts of two machines
+meet: a take the owner's Assigned stands over still counts its try, and the fold tests a cancel BEFORE a fork, so a
+task cancelled over a fork reads as the done result that landed before the cancel (packs/pack-tasks/src/state.rs,
+`state_of`). They are proved in the unit tests on the real fold and its published `TaskSeen`, each red with its rule
+deleted (the sixth run): `whose_done_result_keeps::a_done_result_by_one_who_does_not_hold_the_task_keeps_nothing_and_the_same_result_by_its_holder_keeps`,
+`whose_done_result_keeps::a_task_cancelled_over_a_fork_reads_as_done_in_the_fold_and_keeps_nothing_while_whose_accept_counts_is_disputed`.
 
 ## A heard result: at which moment, in which order, and whose (the third mend run)
 
@@ -54,6 +59,18 @@ holder named by the result, and no fork) on what `tasks.get` answers.
   occurrence, which reads as kept and names those records, and a pack that hears `commitments.due` was told a lapse
   (`a_task_done_before_the_due_moment_and_heard_after_it_keeps_the_occurrence_and_a_later_tick_changes_nothing`
   asserts the three rows after the late tick and the same three after a later one).
+- A REDO, AND A KEEP JUDGED AGAIN (the sixth run). The entry hears `tasks.fact` as well as `tasks.result`: the
+  owner's `tasks.redo` writes an Assigned fact that sets the closing result aside. Whenever a stretch tells a fact or
+  a result of a task a promise names, every keep that rests on that task (the evidence records written from its
+  entity, `rows_written_from`) is judged again from the task as it stands: it stays only while the task reads as
+  done by its holder AND the evidence was written at or after the result that now closes the task. Otherwise the
+  occurrence is open again, by the same code as an erased evidence (written without it, its phases armed for now),
+  and is then judged as open for this stretch's result. So a keep told in one stretch and set aside in a later one
+  is undone (`a_result_the_owner_sets_aside_by_a_redo_after_a_tick_keeps_nothing_and_a_second_finish_after_the_lapse_does_not_keep_the_promise`;
+  told in one stretch with a late finish: `a_keep_older_than_the_result_that_now_closes_the_task_is_undone_when_the_redo_and_a_late_finish_are_told_in_one_stretch`),
+  which is what the same rows told in one stretch already gave. The old code is silent: a fulfilled promise never
+  reopened, and nothing in it set a brief's completion aside (old `commitment_lifecycle.rs`, 270 to 320). The
+  evidence record that no longer keeps stays, as a row of what was once said.
 - IN WHICH ORDER. The entry reads the view after the whole stretch. A stretch that tells a result and the erase of
   the old evidence of the same occurrence used to put the occurrence row twice (settled, then open again): the last
   put won and the keep was undone (seen in the test with the skip removed). An occurrence a result of the stretch has
@@ -70,6 +87,15 @@ holder named by the result, and no fork) on what `tasks.get` answers.
   ledger allowed one that is not his own (C-10, met). Tests:
   `a_task_linked_by_the_one_who_owes_and_finished_by_another_keeps_and_a_task_nobody_of_the_two_linked_keeps_nothing`,
   `a_link_by_one_who_neither_owes_the_promise_nor_is_owed_it_is_refused_and_the_one_who_owes_and_the_one_owed_link`.
+- A WATCHER KEEPS (a stated choice, the lead's call). A watcher task has no holder and no assignee; `tasks`' own job
+  writes its result at its due time and the fold reads it as the owner's done. With no holder to differ from, the
+  holder's rule passes it: a promise a party links to a watcher reads as kept at the watcher's due time, also one an
+  agent owes (a keep by hand is refused to an agent). The link is the guard, as for every task.
+- THE MOMENT reads every result row of the task, also one set aside or one that closes nothing (a try's failed
+  result); the fold's closing result skips both. On one machine no result is written after the closing done, so they
+  agree; with rows merged from another machine a later non-closing row makes the pack judge late (and, since the
+  sixth run, judge an older keep as set aside). The mend wants `tasks` to publish the closing result's moment in
+  `ResultSeen` (a line for the lead, not filed as a need of the core).
 
 ## Who can end what is owed: every path, walked for the one who owes
 

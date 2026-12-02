@@ -157,8 +157,8 @@ The fit and its place:
   deletes nothing, and the run's receipt ends in `judge.labels_not_served` (mend run 4).
 - `judge.fit.run` stays `Undo::Unstated` against the brief's line (OneWay): it is the true word. No verb undoes it and
   the next run makes the fit again from its rows; one-way would ask a person at every firing. The lead ruled it.
-- The Grant asks `judge.fit.run` alone: the core's read power is out (second reading; the body reads no row of
-  another pack). The power of the read verb of `standing-questions` is asked when that verb is published, AND the
+- The Grant asks `judge.fit.run` and the hub's verbs the body calls (mend run 5, below): the core's read power is out
+  (second reading; the body reads no row of another pack). The power of the read verb of `standing-questions` is asked when that verb is published, AND the
   core's read power with it (third reading): a Grant without it gives the job's scope no sight (the core makes a
   sight only from a Grant that gives the read power; a pack is in no room and no project), and a nested read under
   that scope is SERVED an empty answer, which deletes every fit of the vault at each firing and writes none. This
@@ -234,7 +234,7 @@ paid model call is NOT PASSED with MW-1 (model-routing's need).
   `a_label_whose_weight_is_missing_or_negative_makes_the_generated_read_abstain_never_count_as_zero`. A weight that is
   not finite cannot be written in JSON; the reply then does not read and fails, as above.
 - The fit's delete rule, above. `an_erase_of_every_label_takes_every_fit_whatever_stands_at_another_place`.
-- The Grant, above. `the_grant_the_pack_asks_names_only_its_jobs_verb_and_no_read_power_of_the_core`.
+- The Grant, above. `the_grant_the_pack_asks_names_its_jobs_verb_and_the_hubs_verbs_it_calls_and_no_read_power_of_the_core` (renamed in mend run 5).
 - Looked at for twins: the head's and the label read's scores already read a missing score as none (no reading, or
   a failed read for the label read); the decision wire's choice takes the highest of the scores given and was not
   compared again with its old file in this run.
@@ -275,3 +275,29 @@ carries the single-seat path's rule is a line for the lead.
   decision, the walk ends refused), and the copy reads every reason published today; the fields after it cannot be
   read without it. Each new reason of `Unable` must reach this copy before model-routing gives it.
 
+## Mend run 5 (after landing 43: the hub's inner powers, and the hub's forms page at 8fe32ced)
+
+- THE PACK'S GRANT NAMES THE HUB'S VERBS IT CALLS. A call a pack's body makes runs with the pack in the chain of holders
+  (`core/core-gate/src/call.rs`: the chain of a nested call is the outer act's holders and the calling pack), so the
+  pack's own Grant must name every verb the body calls, and the hub's own verbs its walk calls inside them (the hub's
+  names, part 2). Before this run `judge.rungs` in a vault with the REAL hub read every model rung as not seated: its
+  inner `model.offers` was refused `grant.missing_power` ("no standing Grant gives model.offers here"), and the body
+  reads every inner call that is not done as "not seated". The Grant now names `judge.fit.run`, `model.offers`,
+  `model.score`, `model.generate`, `model.bind`, `model.attempt.free`; not `model.attempt.paid` (a walk passes a paid
+  offer over until the core carries a paid request: MW-1) and no `.unkept` twin (no call of this pack is off the
+  record). `model.score`, `model.generate`, `model.bind` and `model.attempt.free` are named for the rungs' calls, whose
+  entry waits on G1 (the core's `checkin.sure_model` is a host port, not a verb a pack fills): no act of this pack
+  calls them today, so no test proves them through a walk.
+- ONE DOOR AGAINST THE REAL HUB (`tests/typed_judgments/real_hub.rs`): the landed crate `pack-model-routing`, one
+  filler of its port `model.slot` set up as the hub's own tests set one up (`packs/pack-model-routing/tests/
+  model_routing/fillers.rs`, cut to the kind `Score`), a free offer bound to the decision wire's role, a provider with
+  a bare host. `judge_rungs_seats_the_rung_a_free_offer_of_the_real_hub_is_bound_to`: red before the Grant (the
+  decision wire's rung not seated; inner word `grant.missing_power`), green after; it compares one request and one
+  answer of `model.offers` byte for byte between this pack's copy and the hub's crate.
+- THE COPY OF THE HUB'S FORMS follows its page with the forms at 8fe32ced. Nothing of what changed there is this
+  pack's: it sends no `AttemptAsked` (with `rung_of_walk`), reads no `Bound`, names no retire job, verb or key, and
+  matches no refusal word of a call (`model.failure.timeout`, `model.not_confirmed`, `model.offer_outside_agent` are
+  each a rung's error). The landed crate's `Offer` has no `outside_agent` yet; this pack copies no `Offer`.
+- TWIN looked for: every inner call of the body is `model.offers` in `judge.rungs`; the job `judge.fit.run` calls no
+  verb today (the read verb of `standing-questions` asks its power when it is wired, as above).
+- Lines of Rust (net): 13 of code (the Grant, two names, the copy's head comment), 143 of tests (the door, the renamed Grant test).

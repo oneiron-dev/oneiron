@@ -2,5 +2,6 @@
 //! stand-in of the offering pack (`caller.rs`), against a provider-shaped service on this machine's loopback.
 
 mod caller;
+mod cloner_doors;
 mod port_forms;
 mod sentences;

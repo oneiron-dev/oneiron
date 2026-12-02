@@ -434,6 +434,30 @@ impl KeyDecl {
     }
 }
 
+/// The last part of the name of a pack's import Setting: the pack declares it as `<pack>.import.settles`
+/// ([`import_settles_key`]).
+pub const IMPORT_SETTLES: &str = "import.settles";
+
+/// A pack's import Setting (the design, chapter on sources, "The laws": "Imported claims are proposed by default ...; a
+/// Setting of the import lets them land settled"; the Owner's ruling of 2 Dec 2026: a connected calendar syncs with no
+/// OK per event). One value per connected account, a row of the pack's `account_kinds`: `true` is the standing admission
+/// the Owner gives when he connects that account, after which a claim labelled imported that names the account among
+/// its sources, and on which nothing critical hangs, is approved at birth (`core_memory::approval_at_birth_admitted`).
+/// Default `false`, proposed as the design has it; risky: set only by the Owner or under a Grant of his that names it.
+/// It can NOT settle a critical claim, a claim of another label, a claim that disagrees with a person's word, nor a
+/// claim of an account whose row no longer stands. A value at a row stays on the machine it was set on
+/// (`Sync::Install`, as the install check asks of every key at a row). The key has no order: the value set at the
+/// account's row decides there (with an order the default `false` would be met at every row and nothing could admit).
+pub fn import_settles_key(name: Name, account_kinds: &[Name]) -> KeyDecl {
+    KeyDecl::new(name, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable).at(&[PlaceKind::Row]).rows_of(account_kinds).sync(Sync::Install).risky()
+}
+
+/// True when `decl` is declared exactly as [`import_settles_key`] declares a key of its name and rows: a key whose
+/// value admits an import. It reads the declaration only; whose key it is, is the register's to say.
+pub fn is_import_settles_key(decl: &KeyDecl) -> bool {
+    *decl == import_settles_key(decl.name.clone(), &decl.row_kinds)
+}
+
 /// What a rule across keys asks of their values in force (card T30). Each key is set, read and folded alone, so two
 /// acts that each were valid can break such a rule together; Setting reads a broken combination as the strictest
 /// (`core-setting`, `values_under_rules`), and the rule's repair stays there.

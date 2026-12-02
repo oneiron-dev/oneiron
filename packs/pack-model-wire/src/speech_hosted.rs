@@ -237,8 +237,9 @@ pub fn parse_speech(_wire: HostedWire, reply: WireReply<'_>) -> WireResult<Part>
 
 /// Old `design/hosted.rs` `clone_form` with the two vendors': the multipart request that makes a voice. Cartesia
 /// takes one clip, made of every clip that joins into one (FIX 1567), and must be told its language; ElevenLabs
-/// takes them all.
-pub fn clone_request(wire: HostedWire, name: &str, language: &str, clips: &[Clip]) -> WireResult<WireRequest> {
+/// takes them all. Both carry `marker` as the voice's `description` (a field of each vendor's clone form): the
+/// look finds the voice again by it ([`voices_page`]).
+pub fn clone_request(wire: HostedWire, name: &str, language: &str, marker: &str, clips: &[Clip]) -> WireResult<WireRequest> {
     let first = clips.first().ok_or(refused(FailureClass::InvalidRequest, "no clip"))?;
     let (path, texts, files): (&str, Vec<(&str, &str)>, Vec<(&str, String, &str, Vec<u8>)>) = match wire {
         HostedWire::Cartesia => {
@@ -249,11 +250,11 @@ pub fn clone_request(wire: HostedWire, name: &str, language: &str, clips: &[Clip
                 Some(joined) => ("clip", "clip-0.wav".to_owned(), "audio/wav", joined),
                 None => ("clip", clip_name(0, &first.media_type), first.media_type.as_str(), first.audio.clone()),
             };
-            ("/voices/clone", vec![("name", name), ("language", language)], vec![file])
+            ("/voices/clone", vec![("name", name), ("description", marker), ("language", language)], vec![file])
         }
         HostedWire::ElevenLabs => {
             let files = clips.iter().enumerate().map(|(index, clip)| ("files", clip_name(index, &clip.media_type), clip.media_type.as_str(), clip.audio.clone())).collect();
-            ("/v1/voices/add", vec![("name", name)], files)
+            ("/v1/voices/add", vec![("name", name), ("description", marker)], files)
         }
         HostedWire::OpenAi => return Err(refused(FailureClass::Unsupported, "openai voice clone")),
     };
@@ -288,6 +289,52 @@ pub fn voice_path(wire: HostedWire, provider_voice_id: &str) -> WireResult<Strin
         HostedWire::ElevenLabs => Ok(format!("/v1/voices/{provider_voice_id}")),
         HostedWire::OpenAi => Err(refused(FailureClass::Unsupported, "openai voice clone")),
     }
+}
+
+/// The description a make writes on its voice: the make's act id, by which the look finds the voice again.
+pub fn act_marker(act: &core_pack_api::base::fingerprint::Id) -> String {
+    format!("made by act {}", act.to_hex())
+}
+
+/// The voices Cartesia lists in one page (its reference's largest `limit`; its default is 10).
+pub const CARTESIA_VOICES_PAGE: u32 = 100;
+
+/// One read of the account's OWN voices, with the vendor's version header (old `design/cartesia.rs`: "Every call
+/// names CARTESIA_VERSION"): Cartesia `GET /voices?is_owner=true&limit=100`, the next page after the voice id
+/// `after` (`starting_after`); ElevenLabs `GET /v1/voices`, one list.
+pub fn look_request(wire: HostedWire, after: Option<&str>) -> WireResult<WireRequest> {
+    let (path, mut query) = match wire {
+        HostedWire::Cartesia => ("/voices", vec![("is_owner".to_owned(), "true".to_owned()), ("limit".to_owned(), CARTESIA_VOICES_PAGE.to_string())]),
+        HostedWire::ElevenLabs => ("/v1/voices", Vec::new()),
+        HostedWire::OpenAi => return Err(refused(FailureClass::Unsupported, "openai voice clone")),
+    };
+    query.extend(after.map(|after| ("starting_after".to_owned(), after.to_owned())));
+    Ok(WireRequest { method: "GET".into(), path: path.into(), query, headers: version_headers(wire), body: Vec::new() })
+}
+
+/// The DELETE of the provider voice `provider_voice_id`, with the vendor's version header (old `design/cartesia.rs`
+/// line 3: every call names it) at old `voice_path`.
+pub fn delete_request(wire: HostedWire, provider_voice_id: &str) -> WireResult<WireRequest> {
+    Ok(WireRequest { method: "DELETE".into(), path: voice_path(wire, provider_voice_id)?, query: Vec::new(), headers: version_headers(wire), body: Vec::new() })
+}
+
+/// One page of a list answer: the voice whose description is `marker`, with its state (ElevenLabs: verified there
+/// or held for its verification, read as [`is_verified`]; Cartesia holds none), and else the cursor of the next
+/// page: Cartesia's last voice id when its page says `has_more`, none when the list ends there. The list is
+/// ElevenLabs' `voices`, or Cartesia's `data` (a bare list in its older versions). A search that finds nothing
+/// proves nothing.
+pub fn voices_page(wire: HostedWire, body: &Value, marker: &str) -> (Option<VendorVoice>, Option<String>) {
+    let Some(list) = body.get("voices").or_else(|| body.get("data")).unwrap_or(body).as_array() else {
+        return (None, None);
+    };
+    let field = if wire == HostedWire::ElevenLabs { "voice_id" } else { "id" };
+    if let Some(voice) = list.iter().find(|voice| voice.get("description").and_then(Value::as_str) == Some(marker)) {
+        let found = voice.get(field).and_then(Value::as_str).filter(|id| url_safe(id));
+        let state = if is_verified(wire, voice) { TargetState::Verified } else { TargetState::Awaiting };
+        return (found.map(|id| VendorVoice { provider_voice_id: id.to_owned(), state }), None);
+    }
+    let more = wire == HostedWire::Cartesia && body.get("has_more") == Some(&Value::Bool(true));
+    (None, list.last().and_then(|voice| voice.get(field)).and_then(Value::as_str).filter(|id| more && url_safe(id)).map(str::to_owned))
 }
 
 /// Old `design/elevenlabs.rs` `is_verified`: verified there now, or needing no verification. Cartesia holds no voice
@@ -330,17 +377,17 @@ mod tests {
     #[test]
     fn cartesia_clones_from_one_joined_clip_and_elevenlabs_from_all_fix_1567() {
         let clips = [wav(16_000, &[1, 2]), wav(16_000, &[3, 4])];
-        let request = clone_request(HostedWire::Cartesia, "n", "en", &clips).unwrap();
+        let request = clone_request(HostedWire::Cartesia, "n", "en", "m", &clips).unwrap();
         let body = String::from_utf8_lossy(&request.body);
         assert_eq!(body.matches("filename=").count(), 1);
         assert!(request.body.windows(4).any(|w| w == [1, 2, 3, 4]));
         // Clips at two rates do not join: the first goes alone.
         let mixed = [wav(16_000, &[1, 2]), wav(24_000, &[3, 4])];
-        assert!(!clone_request(HostedWire::Cartesia, "n", "en", &mixed).unwrap().body.windows(4).any(|w| w == [1, 2, 3, 4]));
-        assert!(clone_request(HostedWire::Cartesia, "n", " ", &clips).is_err());
-        let request = clone_request(HostedWire::ElevenLabs, "n", "", &clips).unwrap();
+        assert!(!clone_request(HostedWire::Cartesia, "n", "en", "m", &mixed).unwrap().body.windows(4).any(|w| w == [1, 2, 3, 4]));
+        assert!(clone_request(HostedWire::Cartesia, "n", " ", "m", &clips).is_err());
+        let request = clone_request(HostedWire::ElevenLabs, "n", "", "m", &clips).unwrap();
         assert_eq!(String::from_utf8_lossy(&request.body).matches("filename=").count(), 2);
-        assert!(clone_request(HostedWire::ElevenLabs, "n", "", &[]).is_err());
+        assert!(clone_request(HostedWire::ElevenLabs, "n", "", "m", &[]).is_err());
     }
 
     #[test]

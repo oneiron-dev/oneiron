@@ -50,8 +50,13 @@ pub const RECEIPT_WORD_NOT_DECLARED: Name = Name::new("gate.receipt_word_not_dec
 /// (refused, done or dropped): an inner act ends with its outer act, and its ask is withdrawn.
 pub const OUTER_ACT_ENDED: Name = Name::new("gate.outer_act_ended");
 
+/// TRUST-N7: the verb's own pack cannot read the frame as the verb's input form; the act is refused before it is held,
+/// and nothing of the frame is kept.
+pub const INPUT_UNREADABLE: Name = Name::new("gate.input_unreadable");
+
 pub fn words() -> Vec<Name> {
     vec![
+        INPUT_UNREADABLE,
         NOT_BUILT, NO_SUCH_VERB, NOT_AVAILABLE_HERE, CALL_ID_REUSED, STALE, POWER_ENDED, COPY_NOT_JOINED,
         NOT_YOUR_TABLE, READ_WROTE, HELD_ACT_GONE, NO_KEY_HERE, SIGN_THIS_FIRST, ROUTE_REFUSED, CANNOT_OPEN,
         NOT_MEMORYS_MOVE, RECEIPT_WORD_NOT_DECLARED, HOOK_REWROTE_OUT_OF_REACH, HOOK_REWROTE_AGAIN,

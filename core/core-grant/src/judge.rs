@@ -397,7 +397,7 @@ fn grant_gives(
     if !named {
         return Ok(None);
     }
-    if let GrantKind::Delegate { .. } = g.kind {
+    if g.kind.is_delegate() {
         // A Delegate never holds more than its grantor holds now (ARCH-0093 1.2): met with its
         // parent at each use; an end of the parent is an end of the child, with no write.
         if depth >= 8 {

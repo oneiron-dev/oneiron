@@ -304,9 +304,15 @@ impl ScopedMemory<'_> {
         // its very bytes does not make it a row this reader is shown.
         let key = row.key.clone();
         let stands_shown = |stands: &Row| opened(&self.reader).is_some_and(|scope| crate::lineage::plain_row_shown_to(side.0, kind, &key, stands, [scope]));
+        // An erased row at the key is answered the erase's word only where it was of this pack's kinds and this
+        // reader would have been shown it whenever it was written and however it was stamped (`could_see_erased`).
+        let could_see = |erased: Option<&Name>, place: &Place| opened(&self.reader).is_some_and(|scope| crate::body_moves::could_see_erased(scope, pack, erased, place));
         match batch {
-            None => crate::body_moves::put_table_row_over(view, *side, &|key| self.shows(view, key) && self.shows(side.0, key), &stands_shown, kind, cx, row, written_from),
-            Some(batch) => crate::source_in_batch::put_table_row_in_batch(view, *side, &|key| self.gives(view, side.0, key), &stands_shown, &|kind| kind.is_under(pack), kind, cx, row, written_from, batch),
+            None => crate::body_moves::put_table_row_over(view, *side, &|key| self.shows(view, key) && self.shows(side.0, key), &stands_shown, &could_see, kind, cx, row, written_from),
+            Some(batch) => {
+                let sees_reading = |place: &Place, at: Moment, band: u8| opened(&self.reader).is_some_and(|scope| core_scope::ScopeValueRules::admits(scope, place, at, band));
+                crate::source_in_batch::put_table_row_in_batch_judged(view, *side, &|key| self.gives(view, side.0, key), &stands_shown, &could_see, &sees_reading, &|kind| kind.is_under(pack), kind, cx, row, written_from, batch)
+            }
         }
     }
 }

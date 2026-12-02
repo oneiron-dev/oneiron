@@ -27,6 +27,8 @@ pub mod ceilings {
     pub const WAITS_ON: usize = 256;
     /// The most rows of Memory one task is written from.
     pub const SOURCES: usize = 64;
+    /// The most bytes of a caller's key on `tasks.create`.
+    pub const CALLER_KEY_BYTES: usize = 256;
     /// The most tasks ONE call of `tasks.list` loads at a place; the answer then names where the next call goes on.
     pub const TASKS_READ: usize = 4_096;
     /// The most tasks a tree and a section of the board load at a place; the answer then says where it was cut.
