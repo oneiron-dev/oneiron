@@ -1,8 +1,8 @@
 # pack-code-verification: notes (first build, then a mend run after a second reading)
 
-**Three numbers** (on the builders' machine, shared, load about 90 at the time): 2,205 lines of Rust in `src/` apart
-from the tests (1,178 lines of tests; 3,383 in all); `cargo check -p pack-code-verification` after a one-line edit
-1.7 and 0.6 s; `cargo test -p pack-code-verification` 8.0 s for 42 tests (37 in the crate, 5 through the base host).
+**Three numbers** (on the builders' machine, shared, load 47 to 95 at the time): 2,215 lines of Rust in `src/` apart
+from the tests (1,197 lines of tests; 3,412 in all); `cargo check -p pack-code-verification` after a one-line edit
+1.7 and 0.6 s; `cargo test -p pack-code-verification` 8.0 s for 43 tests (38 in the crate, 5 through the base host).
 
 The pack has no old code (0 old lines: proposed by a design, no row of the old map). Every rule here is one its
 brief or its design states. The design was written by one session and has not been read by a second reader.
@@ -55,7 +55,10 @@ brief or its design states. The design was written by one session and has not be
   test fails where the input was found. AN INNER ACT DONE BEFORE, its answer not at hand
   (`InnerCall::DoneNotAtHand`), IS DONE ONCE: the verb answers done with its receipt word and no id
   (`Started.task`, `Kept.change`, `Kept.proposal` are `Option`), never a refusal; a change opened before is not
-  entered under an id the run cannot name. The entry `verification.statement_list` fills `queue.check` (a read): it
+  entered under an id the run cannot name. A READ OF THE REPOSITORY THAT IS HELD IS WAITED ON
+  (`Answer::waiting_on`): a verb never ends refused over a held read, which would end that read with nobody waiting
+  for it. The entry `verification.statement_list` fills `queue.check` (a read; an entry cannot wait: it answers
+  `NoVerdict`, done, and the queue asks again): it
   reads both lists with `queue.contract.output` and answers `Pass` with `person_sees` naming the weakening
   differences the Setting lists (held for a person, never a red).
   THE RULE FOR A FIRST LIST: green names no tree, or green's tree has no list (the repository adopts the check with

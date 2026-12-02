@@ -142,10 +142,11 @@ fn standing(core: &dyn CoreCalls, cx: &ActContext, repository: Id, statement: &S
         Read::Got(tree) => tree,
         Read::Waits(held) => return Ok(Read::Waits(held)),
     };
-    let list = match read_list_of(core, Some(cx.place), repository, tree, DEFAULT_LIST_OUTPUT) {
-        ListRead::Read(list) => list,
-        ListRead::Absent => return Err(not_checked("green's tree has no statement list".to_owned())),
-        ListRead::Waits(why) | ListRead::Unreadable(why) => return Err(not_checked(why)),
+    let list = match read_list_or_wait(core, Some(cx.place), repository, tree, DEFAULT_LIST_OUTPUT) {
+        Err(held) => return Ok(Read::Waits(held)),
+        Ok(ListRead::Read(list)) => list,
+        Ok(ListRead::Absent) => return Err(not_checked("green's tree has no statement list".to_owned())),
+        Ok(ListRead::Waits(why) | ListRead::Unreadable(why)) => return Err(not_checked(why)),
     };
     let entry = list.entries.into_iter().find(|e| e.statement.file == statement.file && e.statement.symbol == statement.symbol);
     let entry = entry.ok_or_else(|| not_checked(format!("the list of green's tree holds no statement {} in {}", statement.symbol, statement.file)))?;
@@ -194,20 +195,28 @@ fn start_task(core: &dyn CoreCalls, args: &TaskCreateArgs, word: Name) -> Result
     Ok(Answer { output: encode(&Started { task }), ..Answer::default() }.ending_in(word))
 }
 
-/// Reads a tree's statement list through `merge-queue`'s read verb, nested, under the caller's audience.
-fn read_list_of(core: &dyn CoreCalls, place: Option<Place>, repository: Id, tree: Id, name: &str) -> ListRead {
+/// Reads a tree's statement list through `merge-queue`'s read verb, nested, under the caller's audience. `Err`: the
+/// read is held; a verb waits on it (an act that ends refused would end the held read: nobody would be asked for
+/// an act nobody waits for).
+fn read_list_or_wait(core: &dyn CoreCalls, place: Option<Place>, repository: Id, tree: Id, name: &str) -> Result<ListRead, HeldAct> {
     let args = ContractOutputArgs { repository, tree, name: name.to_owned() };
     let output: Option<NamedOutput> = match nested(core, &leaned::QUEUE_CONTRACT_OUTPUT, place, &args) {
         Ok(Nested::Done(o)) => o,
-        Ok(Nested::Held(_)) => return ListRead::Waits("the read of the statement list waits".to_owned()),
-        Ok(Nested::DoneBefore) => return ListRead::Waits("the statement list was read before and is not at hand".to_owned()),
-        Err(r) => return ListRead::Unreadable(format!("the statement list of the tree could not be read: {}", r.word)),
+        Ok(Nested::Held(held)) => return Err(held),
+        Ok(Nested::DoneBefore) => return Ok(ListRead::Waits("the statement list was read before and is not at hand".to_owned())),
+        Err(r) => return Ok(ListRead::Unreadable(format!("the statement list of the tree could not be read: {}", r.word))),
     };
-    let Some(output) = output else { return ListRead::Absent };
-    match direction::read_list(&output.bytes) {
+    let Some(output) = output else { return Ok(ListRead::Absent) };
+    Ok(match direction::read_list(&output.bytes) {
         Ok(list) => ListRead::Read(list),
         Err(why) => ListRead::Unreadable(format!("the statement list does not read: {why:?}")),
-    }
+    })
+}
+
+/// The same read for the filler's entry, which cannot wait: a held read is `Waits`, the entry answers `NoVerdict`
+/// (done, so the held read stands) and the queue asks again.
+fn read_list_of(core: &dyn CoreCalls, place: Option<Place>, repository: Id, tree: Id, name: &str) -> ListRead {
+    read_list_or_wait(core, place, repository, tree, name).unwrap_or_else(|_| ListRead::Waits("the read of the statement list waits".to_owned()))
 }
 
 impl VerificationBody {
@@ -310,10 +319,11 @@ impl VerificationBody {
                 Read::Waits(held) => return Ok(Answer::waiting_on(held)),
             },
         };
-        let list = match read_list_of(core, Some(cx.place), a.repository, tree, DEFAULT_LIST_OUTPUT) {
-            ListRead::Read(list) => list,
-            ListRead::Absent => return Err(not_checked(format!("the tree has no contract output named {DEFAULT_LIST_OUTPUT}"))),
-            ListRead::Waits(why) | ListRead::Unreadable(why) => return Err(not_checked(why)),
+        let list = match read_list_or_wait(core, Some(cx.place), a.repository, tree, DEFAULT_LIST_OUTPUT) {
+            Err(held) => return Ok(Answer::waiting_on(held)),
+            Ok(ListRead::Read(list)) => list,
+            Ok(ListRead::Absent) => return Err(not_checked(format!("the tree has no contract output named {DEFAULT_LIST_OUTPUT}"))),
+            Ok(ListRead::Waits(why) | ListRead::Unreadable(why)) => return Err(not_checked(why)),
         };
         // NAMES[merge-queue]: the last verdict file of the tree is read the same way once a check leaves it as a
         // contract output; until then every statement reads "not checked on this tree".

@@ -848,6 +848,25 @@ mod bench {
         assert_eq!((enter.repository, enter.change, enter.base), (id(1), id(5), id(6)));
     }
 
+    /// A read of the repository that is HELD is waited on: the verb answers that it waits on that act and starts
+    /// nothing. It never ends refused, which would end the held read with nobody waiting for it.
+    #[test]
+    fn a_verb_waits_on_a_held_read_of_the_repository_and_starts_nothing() {
+        use core_pack_api::HeldAct;
+        let held = HeldAct(id(50));
+        let created = TaskCreated { task: id(3), state: TaskState::Open };
+        for held_verb in [leaned::QUEUE_STATUS, leaned::QUEUE_CONTRACT_OUTPUT] {
+            let mut core = Scripted { answers: vec![(held_verb.clone(), InnerCall::Held(held))], ..Scripted::default() };
+            core.answers.extend(reads());
+            core.answers.push((leaned::TASKS_CREATE, InnerCall::Done(encode(&created))));
+            let answer = act(&verbs::RAISE, &raise_args(Rung::Test), &core).expect("it waits, it is not refused");
+            assert_eq!((answer.waits_on, answer.ends_in.clone()), (Some(held), None), "{held_verb}");
+            assert!(core.args_of(&leaned::TASKS_CREATE).is_empty(), "{held_verb}: no task before the read answers");
+            let listed = act(&verbs::LIST, &ListArgs { repository: id(1), tree: None }, &core).expect("it waits");
+            assert_eq!(listed.waits_on, Some(held), "{held_verb}");
+        }
+    }
+
     /// The three task verbs read the repository: green's tree and its list, at the act's place. The rung is the
     /// list's, never the caller's word; the task names the repository and the tree.
     #[test]
