@@ -89,19 +89,22 @@ fn the_grant_rule_answers_a_crossing_of_calls_alone_and_each_kind_has_its_own_qu
     assert!([&calls, &spend].iter().all(|k| k.key.starts_with(&[id(1).to_stored().as_slice(), b"/"].concat())));
 }
 
-/// The ask to a person says about whom it is: the subject's id, the kind, the tally, the window and the kept
-/// names as ids. Its request and the answer of `tasks.ask` are the forms of `tasks`, byte for byte.
+/// The ask to a person says what it is about (a caller, or the verb by its name), the kind, the tally, the window
+/// and the kept names with their counts, and names no caller: no id of the subject or of a kept name (the lead's
+/// ruling on ASK-ABOUT-ERASED, part a). Its request and the answer of `tasks.ask` are the forms of `tasks`, byte
+/// for byte.
 #[test]
-fn the_ask_says_about_whom_it_is_and_its_forms_are_those_of_tasks_byte_for_byte() {
+fn the_ask_names_no_callers_id_and_its_forms_are_those_of_tasks_byte_for_byte() {
     let mut args = report(caller(4), 2_000_000);
     args.names = vec![Named { name: Subject::Verb(Name::new("notes.note.put")), count: 1_999_000 }, Named { name: caller(9), count: 7 }];
     let (row, _) = ladder::fold(None, &args, Moment(5), &t());
     let spec = ladder::ask_spec(&row, vec![id(7)]);
-    for said in [id(4).to_hex(), String::from("2000000"), String::from("60 seconds"), crossing::CALLS.to_string(), Subject::Verb(Name::new("notes.note.put")).id().to_hex(), id(9).to_hex(), String::from("(1999000)")] {
-        assert!(spec.what.contains(&said), "the ask names {said}: {}", spec.what);
+    for said in ["About a caller", "2000000", "60 seconds", crossing::CALLS.as_str(), "the verb notes.note.put (1999000)", "a caller (7)", "volume.questions"] {
+        assert!(spec.what.contains(said), "the ask says {said}: {}", spec.what);
     }
-    assert!(!spec.what.contains("notes.note.put"), "names are told as ids");
-    assert_ne!(spec.what, ladder::ask_spec(&ladder::fold(None, &report(caller(5), 2_000_000), Moment(5), &t()).0, vec![id(7)]).what, "two callers, two asks");
+    for id_said in [id(4).to_hex(), id(9).to_hex()] {
+        assert!(!spec.what.contains(&id_said), "the ask's text names no caller's id: {}", spec.what);
+    }
     assert!(spec.what.len() <= pack_tasks::ask_rule::ASK_LIMITS.text_bytes);
     // The request: this pack's `AskArgs` and the one of `tasks`, the same bytes.
     use pack_tasks::forms as theirs;
@@ -231,14 +234,78 @@ fn a_covered_crossing_folds_its_names_in_and_a_caller_not_named_before_opens_the
     let (reopened, new) = ladder::fold(Some(kept), &joined, Moment(7), &t());
     assert!(!new, "the same row");
     assert_eq!(reopened.names, vec![Named { name: caller(1), count: 12 }, Named { name: caller(2), count: 3 }]);
-    assert_eq!((reopened.state, reopened.asks, reopened.crossings), (QuestionState::Open, 0, 3), "a caller not named before: open again");
+    assert_eq!((reopened.state.clone(), reopened.asks, reopened.crossings), (QuestionState::Open, 0, 3), "a caller not named before: open again");
     assert_eq!(reopened.earlier, Some(Earlier { verdict: Verdict::ValidBurst, by: AnsweredBy::Rule, at: Moment(5), label: None }));
+    // Asked with its id known: a caller not named before keeps the ask's id on the row, owed a withdrawal, and
+    // does not reset the count of asks (old `Superseded { question, unit }`).
+    let asked = ladder::moved(&reopened, QuestionState::Asked { ask: Some(id(8)) }, Moment(8));
+    let mut third = report(Subject::Verb(Name::new("mail.send")), 60_000_000);
+    third.names = vec![Named { name: caller(3), count: 4 }];
+    let (superseded, new) = ladder::fold(Some(asked), &third, Moment(9), &t());
+    assert!(!new);
+    assert_eq!((superseded.state, superseded.asks, superseded.last_asked), (QuestionState::Withdrawing { ask: id(8) }, 1, Some(Moment(8))));
 }
 
-/// Old `wire_health.rs` (FIX 3520): an erase withdraws the queued ask of each ASKED question whose kept names
-/// held the erased id, and that question is open again over the scrubbed row; no other question's ask is touched.
+/// The sweep's step on one question, as the body takes it, with a person who never answers: an owed ask is
+/// withdrawn (done) and the question is asked again in the same act while `ladder::may_ask` allows. Answers the
+/// row, the ask that went out and the ask that was withdrawn.
+fn a_sweep_step(row: QuestionRow, at: Moment, next_ask: Id) -> (QuestionRow, Option<Id>, Option<Id>) {
+    if !ladder::due(&row, at, t().covers_seconds) {
+        return (row, None, None);
+    }
+    let mut row = row;
+    let mut withdrawn = None;
+    if let QuestionState::Withdrawing { ask } = row.state {
+        (row.state, withdrawn) = (QuestionState::Open, Some(ask));
+    }
+    if ladder::may_ask(&row) {
+        return (ladder::moved(&row, QuestionState::Asked { ask: Some(next_ask) }, at), Some(next_ask), withdrawn);
+    }
+    (row, None, withdrawn)
+}
+
+/// A verb's flood whose callers churn through the kept names, swept every 15 s (the reader's case, the seed: one
+/// new caller on every report, a sweep after each): no more than `ASKS_AT_MOST` asks go out for the question, and
+/// at no moment do two of its asks stand at once.
+fn a_churning_flood(newcomers: &[(u8, bool)]) -> Result<(), TestCaseError> {
+    let verb = Subject::Verb(Name::new("mail.send"));
+    let (mut row, mut out, mut standing) = (None::<QuestionRow>, 0u32, Vec::<Id>::new());
+    for (step, (newcomer, sweep)) in newcomers.iter().enumerate() {
+        let at = Moment(step as u64 * 5_000);
+        let mut args = report(verb.clone(), 60_000_000);
+        args.names = vec![Named { name: caller(*newcomer), count: 1 + u64::from(*newcomer) }];
+        let (folded, _) = ladder::fold(row.take(), &args, at, &t());
+        prop_assert_eq!(folded.first_raised, Moment(0), "a steady flood keeps one question");
+        let (next, asked, withdrawn) = if *sweep { a_sweep_step(folded, at, Id::of(TEST, &[b"ask", &[step as u8]])) } else { (folded, None, None) };
+        standing.retain(|a| Some(*a) != withdrawn);
+        if let Some(a) = asked {
+            prop_assert!(standing.is_empty(), "an ask goes out only once the one before is withdrawn");
+            (out, standing) = (out + 1, vec![a]);
+        }
+        prop_assert!(out <= ladder::ASKS_AT_MOST, "asks out: {}", out);
+        row = Some(next);
+    }
+    Ok(())
+}
+
 #[test]
-fn an_erase_withdraws_the_ask_of_each_asked_question_that_named_the_id_and_no_other() {
+fn a_flood_whose_callers_churn_through_the_kept_names_is_asked_at_most_twice_and_never_twice_at_once() {
+    let seed: Vec<(u8, bool)> = (0..200u8).map(|n| (n, true)).collect();
+    a_churning_flood(&seed).expect("the reader's case");
+}
+
+proptest! {
+    #[test]
+    fn under_any_churn_of_callers_a_question_is_asked_at_most_twice_and_never_twice_at_once(newcomers in proptest::collection::vec((0u8..40, any::<bool>()), 1..300)) {
+        a_churning_flood(&newcomers)?;
+    }
+}
+
+/// Old `wire_health.rs` (FIX 3520): an erase marks the queued ask of each ASKED question whose kept names held the
+/// erased id as owed a withdrawal, over the scrubbed row; no other question's ask is touched. The owed question is
+/// still asked (one ask stands, its count kept) and the sweep takes it.
+#[test]
+fn an_erase_marks_the_ask_of_each_asked_question_that_named_the_id_owed_a_withdrawal_and_no_other() {
     let mut args = report(Subject::Verb(Name::new("mail.send")), 60_000_000);
     args.names = vec![Named { name: caller(1), count: 9 }, Named { name: caller(2), count: 5 }];
     let (open, _) = ladder::fold(None, &args, Moment(0), &t());
@@ -247,9 +314,10 @@ fn an_erase_withdraws_the_ask_of_each_asked_question_that_named_the_id_and_no_ot
     assert_eq!(ladder::ask_to_withdraw(&asked, &[id(7)]), None, "an ask that named no erased id stays");
     assert_eq!(ladder::ask_to_withdraw(&open, &[id(1)]), None, "an open question has no ask");
     assert_eq!(ladder::ask_to_withdraw(&QuestionRow { state: QuestionState::Asked { ask: None }, ..asked.clone() }, &[id(1)]), None, "no id, nothing to withdraw");
-    let back = ladder::withdrawn(ladder::without(asked, &[id(1)]));
-    assert_eq!((back.state.clone(), back.asks, back.names.clone()), (QuestionState::Open, 0, vec![Named { name: caller(2), count: 5 }]));
-    assert!(ladder::due(&back, Moment(2), 3_600), "the next sweep asks over the scrubbed row");
+    let owed = ladder::owed(ladder::without(asked, &[id(1)]), id(8));
+    assert_eq!((owed.state.clone(), owed.asks, owed.names.clone()), (QuestionState::Withdrawing { ask: id(8) }, 1, vec![Named { name: caller(2), count: 5 }]));
+    assert!(ladder::due(&owed, Moment(2), 3_600) && ladder::is_open(&owed.state), "the next sweep withdraws it");
+    assert!(!ladder::may_ask(&owed), "no second ask while the first is owed a withdrawal");
 }
 
 /// The sweep's place holds a fingerprint of the whole key swept, never the caller's id: the same key gives the

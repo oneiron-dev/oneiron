@@ -123,7 +123,7 @@ impl VolumeBody {
     fn report(&self, cx: &ActContext, view: &dyn View, mut args: ReportArgs) -> Result<Answer, Refusal> {
         let t = self.thresholds(cx);
         let stands = |name: &Subject| match name {
-            Subject::Caller(id) => view.get(&RowKey::by_id(TABLE_ENTITY, *id)).is_some(),
+            Subject::Caller(id) => view.get(&RowKey::by_id(TABLE_ENTITY, *id)).is_some_and(|row| row.kind == kinds::PERSON),
             Subject::Verb(_) => true,
         };
         args.names.retain(|n| stands(&n.name));
@@ -171,10 +171,23 @@ impl VolumeBody {
         }
     }
 
-    /// The people the last rung asks: the role that may answer, ending at the vault owner role. A body cannot read
-    /// who holds a role today (need VOL-ROLE-HOLDERS): nobody is named and the question stays open.
-    fn answerers(&self) -> Vec<Id> {
-        Vec::new()
+    /// The people the last rung asks: the vault owner role, the Owners the core tells a body (old `wire_health.rs`
+    /// asked the owner's queue alone). The Admin step before them waits (need VOL-ROLE-HOLDERS: the holders of a
+    /// role are not told to a body). A core that tells of no Owner: nobody is asked and the question stays open.
+    fn answerers(&self, core: &dyn CoreCalls) -> Vec<Id> {
+        core.owners().unwrap_or_default()
+    }
+
+    /// The withdrawal of an ask a question owes one, at the question's place. `Ok(true)`: withdrawn (done, or done
+    /// and not at hand), or refused because the ask ended before (its settlement stands). `Ok(false)`: refused and
+    /// still standing; the owed mark stays for the next sweep. A held withdrawal is waited on.
+    fn withdraw(&self, core: &dyn CoreCalls, view: &dyn View, place: Place, ask: &Id) -> Result<bool, HeldAct> {
+        let input = ActInput { place: Some(place), args: encode(&TaskRef { task: *ask }), ..ActInput::default() }.encode();
+        match core.call_verb(&outside::TASKS_ASK_WITHDRAW, &input) {
+            InnerCall::Held(held) => Err(held),
+            InnerCall::Refused(_) => Ok(self.settled(view, ask).is_some()),
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(true),
+        }
     }
 
     /// Whether the subject is known under a Grant that covers what it called. A body cannot read a Grant today
@@ -209,27 +222,40 @@ impl VolumeBody {
         let taken = ladder::page_after(&orders, &last, page);
         for i in &taken {
             let (_, key, read, q) = &open[*i];
-            let next = match &q.state {
-                QuestionState::Open => match ladder::rung(&q.kind, self.known_under_grant(q)) {
+            let mut row = q.clone();
+            // An owed withdrawal first: only once the ask is gone is the question open, and asked again in this act
+            // while it has asks left (`ASKS_AT_MOST` counts the withdrawn one).
+            if let QuestionState::Withdrawing { ask } = row.state {
+                match self.withdraw(core, view, read.place, &ask) {
+                    Ok(true) => row.state = QuestionState::Open,
+                    Ok(false) => {}
+                    Err(held) => return Ok(Answer::waiting_on(held)),
+                }
+            }
+            let next = match &row.state {
+                QuestionState::Open if ladder::may_ask(&row) => match ladder::rung(&row.kind, self.known_under_grant(&row)) {
                     Rung::Rule => Some(QuestionState::Answered { verdict: Verdict::ValidBurst, by: AnsweredBy::Rule, at: cx.at }),
-                    Rung::Person => match self.ask_person(core, read.place, q, self.answerers()) {
+                    Rung::Person => match self.ask_person(core, read.place, &row, self.answerers(core)) {
                         Ok(asked) => asked,
                         Err(held) => return Ok(Answer::waiting_on(held)),
                     },
                 },
                 QuestionState::Asked { ask: Some(ask) } => self.settled(view, ask).map(|(how, at)| ladder::after_settlement(&how, at)),
-                // Not due (`ladder::due`): never taken.
-                QuestionState::Asked { ask: None } | QuestionState::Answered { .. } => None,
+                // Withdrawn with no ask left, still owed, or not due (`ladder::due`).
+                QuestionState::Open | QuestionState::Withdrawing { .. } | QuestionState::Asked { ask: None } | QuestionState::Answered { .. } => None,
             };
             match &next {
                 Some(QuestionState::Answered { by: AnsweredBy::Rule, .. }) => swept.passed_by_rule += 1,
                 Some(QuestionState::Answered { .. }) => swept.answered += 1,
                 Some(QuestionState::Asked { .. }) => swept.asked += 1,
-                // Not asked, not settled yet, or settled with no answer of the two: the next sweep takes it again.
-                Some(QuestionState::Open) | None => swept.left_open += 1,
+                // Not asked, not settled yet, owed a withdrawal, or settled with no answer of the two: the next sweep
+                // takes it again.
+                Some(QuestionState::Open | QuestionState::Withdrawing { .. }) | None => swept.left_open += 1,
             }
             if let Some(state) = next {
-                let row = ladder::moved(q, state, cx.at);
+                row = ladder::moved(&row, state, cx.at);
+            }
+            if &row != q {
                 batch = batch.and(put(RowKey::new(kinds::TABLE_QUESTION, key.clone()), kinds::QUESTION, read.place, Some(read), &row)?);
             }
         }
@@ -260,10 +286,12 @@ impl VolumeBody {
 
     /// `volume.heard`, the entry that hears: when a person or an agent is erased, every question that names that
     /// id inside its body is written again without it (old FIX 3520), at the tick after the erase (not in its
-    /// commit); an ask that carried the id is withdrawn and its question is open again. The questions ABOUT that
-    /// caller went in the erase's own commit (the kind goes with the person). One read of the pack's own table for
-    /// each stretch that holds such an erase: linear in the questions kept, on a rare event.
-    fn heard(&self, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    /// commit); an ask that carried the id is marked owed a withdrawal, which the sweep makes (this entry calls
+    /// nothing that can be held). Every row `volume.sweep_place` is written back to empty: its fingerprint may be of
+    /// a key that began with the id (the next sweep starts at the first question). The questions ABOUT that caller
+    /// went in the erase's own commit (the kind goes with the person); their asks wait for a read of `tasks` (LEAD
+    /// line ASK-ABOUT-ERASED). One read of each of the pack's two tables for each stretch that holds such an erase.
+    fn heard(&self, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
         let gone: Vec<Id> = heard
             .changes
@@ -278,16 +306,17 @@ impl VolumeBody {
             let Ok(q) = read.read_in_form::<QuestionRow>() else { continue };
             let mut clean = ladder::without(q.clone(), &gone);
             if let Some(ask) = ladder::ask_to_withdraw(&q, &gone) {
-                // The inner call names the heard question's place, read through the view (C-9). A refusal leaves
-                // the question asked: its settlement is read as before.
-                let input = ActInput { place: Some(read.place), args: encode(&TaskRef { task: ask }), ..ActInput::default() }.encode();
-                if !matches!(core.call_verb(&outside::TASKS_ASK_WITHDRAW, &input), InnerCall::Refused(_)) {
-                    clean = ladder::withdrawn(clean);
-                }
+                clean = ladder::owed(clean, ask);
             }
             if clean != q {
                 questions += 1;
                 batch = batch.and(put(RowKey::new(kinds::TABLE_QUESTION, key), kinds::QUESTION, read.place, Some(&read), &clean)?);
+            }
+        }
+        let places = if gone.is_empty() { Vec::new() } else { view.scan(&kinds::TABLE_SWEEP_PLACE, &[]) };
+        for (key, read) in places {
+            if read.read_in_form::<SweepPlace>().is_ok_and(|p| !p.last.is_empty()) {
+                batch = batch.and(put(RowKey::new(kinds::TABLE_SWEEP_PLACE, key), kinds::SWEEP_PLACE, read.place, Some(&read), &SweepPlace::default())?);
             }
         }
         Ok(Answer { output: encode(&Scrubbed { questions }), batch, ..Answer::default() })
@@ -332,7 +361,7 @@ impl CompiledBody for VolumeBody {
             return Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{name} is not an entry of the pack")));
         };
         if name == &verbs::HEARD {
-            return self.heard(view, input, core);
+            return self.heard(view, input);
         }
         let frame = read_input(decl, &cx.place, input)?;
         let args = &frame.args;

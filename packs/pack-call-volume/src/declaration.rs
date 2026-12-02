@@ -40,7 +40,9 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     // A missed sweep is not made up: it lapses after one period (the old worker's tick was a plain interval).
     // The one job that hears: the erase of a person or an agent takes its id out of the questions that name it.
-    d.hears = vec![kinds::PERSON];
+    // The settlement of `tasks` is heard too: a body is given another pack's row only of a kind it hears (the
+    // core's view, need C-2), and the sweep reads the settlement of its ask. Its entry does nothing with it.
+    d.hears = vec![kinds::PERSON, outside::TASKS_SETTLEMENT];
     d.jobs = vec![
         JobDecl::new(verbs::SWEEP, When::Setting(keys::SWEEP_EVERY)).lapse_after(LapseAfter::Fixed { ms: SWEEP_EVERY_MS }),
         JobDecl::hearing(verbs::HEARD).under_power(powers::WORK),

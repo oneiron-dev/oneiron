@@ -95,6 +95,10 @@ pub enum QuestionState {
     Asked { ask: Option<Id> },
     /// Answered; the answer covers a later crossing of its subject for `volume.answer.covers_seconds`.
     Answered { verdict: Verdict, by: AnsweredBy, at: Moment },
+    /// Still asked, and its ask is OWED a withdrawal (an erase scrubbed the names it carried, or a caller not named
+    /// before made it a new check): the one ask stands until the sweep withdraws it; then the question is open.
+    /// Added at the end: an earlier row reads as before.
+    Withdrawing { ask: Id },
 }
 
 /// A later word on a question: what happened next.

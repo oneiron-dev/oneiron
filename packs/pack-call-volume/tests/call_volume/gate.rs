@@ -253,6 +253,8 @@ fn s7_an_erase_of_the_caller_reaches_every_question_about_it_and_no_other() {
     assert_eq!(under_the_caller, 0, "no stored row of the pack is left under the erased caller's id");
     vault.ticks(4);
     assert_eq!(rows_holding(&mut vault, gone), 0, "after the hearing no stored row of any table of the pack holds the id, the sweep's place included");
+    let places: Vec<SweepPlace> = the_packs_rows(&mut vault).iter().filter(|(k, _)| k.table == kinds::TABLE_SWEEP_PLACE).map(|(_, r)| r.read_in_form().expect("reads")).collect();
+    assert_eq!(places, vec![SweepPlace::default()], "the sweep's place is written back to empty: no fingerprint of a key of the id stays");
     assert_eq!(rows_holding(&mut vault, stays), 1, "the other caller's question stands");
 }
 
@@ -435,4 +437,155 @@ fn a_report_after_the_erase_of_a_caller_opens_no_question_about_it_and_names_it_
     let seen: QuestionSeen = vault.owner(verbs::GET, &QuestionRef { subject: verb.id(), kind: crossing::CALLS }, place());
     assert_eq!(seen.row.names, vec![Named { name: Subject::Caller(stays), count: 5 }], "the verb's question names the kept caller alone");
     assert_eq!(rows_holding(&mut vault, gone), 0, "no stored row of the pack holds the erased id");
+}
+
+/// A vault with the real `tasks` beside the pack, rooted. `reversible`: the Owner's row "reversible work never
+/// asks" is written (the example pack `usher`'s set-up); without it the pack's Grant by name starts at "always ask"
+/// and each nested call of the sweep is held for the Owner's confirm.
+fn with_tasks(reversible: bool) -> Vault {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(pack_tasks::declaration(), pack_tasks::body()));
+    vault.install(&declaration());
+    vault.install(&pack_tasks::declaration());
+    if reversible {
+        vault.never_ask_for_reversible_work();
+    }
+    vault
+}
+
+/// One tick of the sweep, and the Owner's confirm of every ask it opened with the ticks that resume it.
+fn sweep_and_confirm(vault: &mut Vault) {
+    let _ = vault.tick_after(15_000);
+    for _ in 0..4 {
+        let (_, refusals) = vault.confirm_every_open_ask();
+        assert!(refusals.is_empty(), "nothing the Owner confirmed is refused: {refusals:?}");
+        if vault.open_asks().is_empty() {
+            break;
+        }
+    }
+}
+
+/// The open asks of `tasks` that name the person, at the place.
+fn asks_open_with(vault: &mut Vault, person: Id) -> Vec<Id> {
+    let seen: pack_tasks::forms::TasksSeen = vault.owner(pack_tasks::verbs::LIST, &pack_tasks::forms::ListArgs { asked: Some(person), live_only: true, ..Default::default() }, place());
+    seen.tasks.into_iter().map(|(_, t)| t.task).collect()
+}
+
+fn the_question(vault: &mut Vault, of: &QuestionRef) -> QuestionRow {
+    let seen: QuestionSeen = vault.owner(verbs::GET, of, place());
+    seen.row
+}
+
+/// Sentence 3 (the Owner step of the role that may answer; the Admin step waits, VOL-ROLE-HOLDERS): with no rule
+/// that answers (VOL-GRANT-COVERS, and the typed path G9 not built), the sweep asks ONE question of the real `tasks`
+/// of the vault's Owners; the Owner's answer is written on the question with the Owner as its source; the
+/// caller's own calls are done meanwhile, none held, slowed or refused.
+#[test]
+fn s3_one_question_of_tasks_reaches_the_owners_and_their_answer_is_written_with_the_answerer_as_its_source() {
+    let mut vault = with_tasks(true);
+    let owner: Id = vault.owner_person().into();
+    let (caller, id) = a_real_caller(&mut vault, "asked about");
+    let _: Reported = vault.owner(verbs::REPORT, &crossing(id, 1_000_000), place());
+    sweep_and_confirm(&mut vault);
+    let asked = the_question(&mut vault, &question(id));
+    let QuestionState::Asked { ask: Some(ask) } = asked.state else { panic!("the sweep asked: {:?}", asked.state) };
+    assert_eq!(asks_open_with(&mut vault, owner), vec![ask], "one question of tasks, to the Owner");
+    assert!(the_callers_call(&mut vault, &caller).questions.len() == 1, "the caller's call is done while it is asked");
+    let answer = pack_tasks::forms::AnswerArgs { ask, option: Verdict::ValidBurst.option().to_string(), evidence: Vec::new() };
+    let _: pack_tasks::forms::Answered = vault.owner(pack_tasks::verbs::ANSWER, &answer, place());
+    sweep_and_confirm(&mut vault);
+    let answered = the_question(&mut vault, &question(id));
+    assert!(
+        matches!(answered.state, QuestionState::Answered { verdict: Verdict::ValidBurst, by: pack_call_volume::forms::AnsweredBy::Person(by), .. } if by == owner),
+        "answered with the Owner as its source: {:?}",
+        answered.state
+    );
+    assert_eq!(the_callers_call(&mut vault, &caller).questions.len(), 1, "the caller's call after the answer");
+}
+
+/// Sentence 4 in a vault: while the Owner's answer is in force, the same kind of crossing writes no new question
+/// and adds a count to the row.
+#[test]
+fn s4_the_same_kind_of_crossing_while_an_answer_is_in_force_writes_no_new_question_and_adds_a_count() {
+    let mut vault = with_tasks(true);
+    let caller = a_caller(&mut vault, "answered about");
+    let _: Reported = vault.owner(verbs::REPORT, &crossing(caller, 1_000_000), place());
+    sweep_and_confirm(&mut vault);
+    let QuestionState::Asked { ask: Some(ask) } = the_question(&mut vault, &question(caller)).state else { panic!("asked") };
+    let answer = pack_tasks::forms::AnswerArgs { ask, option: Verdict::ABot.option().to_string(), evidence: Vec::new() };
+    let _: pack_tasks::forms::Answered = vault.owner(pack_tasks::verbs::ANSWER, &answer, place());
+    sweep_and_confirm(&mut vault);
+    let answered = the_question(&mut vault, &question(caller));
+    assert!(matches!(answered.state, QuestionState::Answered { verdict: Verdict::ABot, .. }));
+    let again: Reported = vault.owner(verbs::REPORT, &crossing(caller, 1_100_000), place());
+    assert_eq!(again, Reported { question: Some(caller), opened: false, crossings: 2 });
+    assert_eq!(stored_questions(&mut vault).len(), 1, "no new question");
+    assert_eq!(the_question(&mut vault, &question(caller)).state, answered.state, "the answer stands");
+}
+
+/// Sentence 5, its `tasks` half: the question is asked; after a close and a reopen one tick sweeps it again (its
+/// settlement is read) and the replay asks nothing again: one question of `tasks` stands, the same one.
+#[test]
+fn s5_after_a_close_and_a_reopen_the_sweep_runs_again_and_leaves_one_question_of_tasks() {
+    let mut vault = with_tasks(true);
+    let owner: Id = vault.owner_person().into();
+    let caller = a_caller(&mut vault, "swept twice");
+    let _: Reported = vault.owner(verbs::REPORT, &crossing(caller, 1_000_000), place());
+    sweep_and_confirm(&mut vault);
+    let first = asks_open_with(&mut vault, owner);
+    assert_eq!(first.len(), 1);
+    vault.close();
+    vault.reopen();
+    sweep_and_confirm(&mut vault);
+    sweep_and_confirm(&mut vault);
+    assert_eq!(asks_open_with(&mut vault, owner), first, "one question of tasks, the same one");
+    assert_eq!(the_question(&mut vault, &question(caller)).asks, 1);
+}
+
+/// Sentence 7(d) and the lead's ruling on a withdrawal (MED 1), under the Owner's row "reversible work never asks"
+/// (under the default policy a nested call of the sweep is held and opens no ask of the Owner's: TAG-N10). A verb's
+/// question that names a caller is asked of the Owner; the caller is erased; the entry that hears marks the ask
+/// owed a withdrawal over the scrubbed names and calls nothing (one ask stands). The next sweep withdraws it: the
+/// row no longer says owed, the question is asked again over the scrubbed names, the first ask is no longer open,
+/// ONE ask stands, the count of asks is kept (2), and no row of the pack holds the erased id.
+#[test]
+fn s7_an_erase_marks_the_ask_that_named_the_caller_owed_and_the_sweep_withdraws_it_leaving_one_ask() {
+    let mut vault = with_tasks(true);
+    let owner: Id = vault.owner_person().into();
+    let gone = a_caller(&mut vault, "named, then erased");
+    let stays = a_caller(&mut vault, "named and kept");
+    let verb = Subject::Verb(Name::new("notes.note.put"));
+    let names = vec![Named { name: Subject::Caller(gone), count: 9 }, Named { name: Subject::Caller(stays), count: 5 }];
+    let _: Reported = vault.owner(verbs::REPORT, &ReportArgs { subject: verb.clone(), kind: crossing::CALLS, tally: 50_000_000, machine: None, names }, place());
+    let of = QuestionRef { subject: verb.id(), kind: crossing::CALLS };
+    sweep_and_confirm(&mut vault);
+    let QuestionState::Asked { ask: Some(first) } = the_question(&mut vault, &of).state else { panic!("asked") };
+    assert_eq!(asks_open_with(&mut vault, owner), vec![first]);
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, gone), place());
+    vault.ticks(1);
+    let owed = the_question(&mut vault, &of);
+    assert_eq!((owed.state.clone(), owed.asks), (QuestionState::Withdrawing { ask: first }, 1), "the hearing marked the ask owed");
+    assert_eq!(owed.names, vec![Named { name: Subject::Caller(stays), count: 5 }]);
+    assert_eq!(asks_open_with(&mut vault, owner), vec![first], "one ask stands while owed");
+    sweep_and_confirm(&mut vault);
+    let after = the_question(&mut vault, &of);
+    let QuestionState::Asked { ask: Some(second) } = after.state else { panic!("withdrawn, then asked again: {:?}", after.state) };
+    assert_ne!(second, first);
+    assert_eq!((after.asks, asks_open_with(&mut vault, owner)), (2, vec![second]), "the first withdrawn, one ask stands");
+    sweep_and_confirm(&mut vault);
+    assert_eq!(asks_open_with(&mut vault, owner), vec![second], "the next sweep sends no other ask");
+    assert_eq!(rows_holding(&mut vault, gone), 0, "no stored row of the pack holds the erased id");
+}
+
+/// The second LOW: a report naming a row of `memory.entity` that is no person (a task of `tasks`) opens no
+/// question and names it nowhere.
+#[test]
+fn a_report_naming_a_tasks_id_opens_no_question() {
+    let mut vault = with_tasks(true);
+    let owner: Id = vault.owner_person().into();
+    let caller = a_caller(&mut vault, "a real caller");
+    let _: Reported = vault.owner(verbs::REPORT, &crossing(caller, 1_000_000), place());
+    sweep_and_confirm(&mut vault);
+    let task = asks_open_with(&mut vault, owner)[0];
+    let about_a_task: Reported = vault.owner(verbs::REPORT, &crossing(task, 9_000_000), place());
+    assert_eq!(about_a_task, Reported { question: None, opened: false, crossings: 0 }, "a task's id is no caller");
 }

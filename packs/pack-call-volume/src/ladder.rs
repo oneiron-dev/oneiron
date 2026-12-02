@@ -66,7 +66,7 @@ pub fn kept_names(names: &[Named], max: usize) -> Vec<Named> {
 
 /// Whether a question is still open (not answered).
 pub fn is_open(state: &QuestionState) -> bool {
-    matches!(state, QuestionState::Open | QuestionState::Asked { .. })
+    !matches!(state, QuestionState::Answered { .. })
 }
 
 /// How often a question is asked of a person at most: once, and once again `volume.answer.covers_seconds` after
@@ -97,14 +97,21 @@ pub fn covers(row: &QuestionRow, at: Moment, covers_seconds: u64) -> bool {
 }
 
 /// Whether the sweep has work on a question at `at`: an open one never asked, or asked once with no answer and
-/// more than `covers_seconds` since that ask; an asked one whose ask's id is known (its settlement is read).
+/// more than `covers_seconds` since that ask; an asked one whose ask's id is known (its settlement is read); one
+/// whose ask is owed a withdrawal.
 pub fn due(row: &QuestionRow, at: Moment, covers_seconds: u64) -> bool {
     match (&row.state, row.last_asked) {
         (QuestionState::Open, _) if row.asks == 0 => true,
         (QuestionState::Open, Some(asked)) => row.asks < ASKS_AT_MOST && at.0 > asked.0.saturating_add(ms(covers_seconds)),
-        (QuestionState::Asked { ask: Some(_) }, _) => true,
+        (QuestionState::Asked { ask: Some(_) } | QuestionState::Withdrawing { .. }, _) => true,
         _ => false,
     }
+}
+
+/// Whether the sweep may ask the question now: open (an owed ask withdrawn first) and asked fewer than
+/// `ASKS_AT_MOST` times.
+pub fn may_ask(row: &QuestionRow) -> bool {
+    row.state == QuestionState::Open && row.asks < ASKS_AT_MOST
 }
 
 /// The question after the sweep moved it to `state` at `at`: an ask made counts once more, with its moment.
@@ -148,18 +155,25 @@ pub fn fold(existing: Option<QuestionRow>, report: &ReportArgs, at: Moment, t: &
 
 /// A crossing a standing question covers: one more crossing, the later moment, and the report's names folded into
 /// the kept ones. A caller the question did not name before makes it a new check (old `evidence.rs` `superseded`,
-/// FIX 10868; every caller the crossing keeps is judged, FIX 9531): it is open again and asked afresh, and an answer
-/// it held is kept as the earlier one.
+/// FIX 10868; every caller the crossing keeps is judged, FIX 9531): an answer it held is kept as the earlier one
+/// and it is open again; an ask whose id is known stays on the row, owed a withdrawal, until the sweep withdraws it
+/// (old `wire_health.rs` `Superseded { question, unit }`). `asks` counts the asks of the question and a new name
+/// never resets it: `ASKS_AT_MOST` holds under a flood whose callers churn through the kept names.
 fn counted(mut row: QuestionRow, report: &ReportArgs, at: Moment, t: &Thresholds) -> QuestionRow {
     row.crossings = row.crossings.saturating_add(1);
     row.last_raised = Moment(row.last_raised.0.max(at.0));
     let before: Vec<Subject> = row.names.iter().map(|n| n.name.clone()).collect();
     row.names = kept_names(&[row.names.as_slice(), report.names.as_slice()].concat(), t.max_names);
     if row.names.iter().any(|n| matches!(n.name, Subject::Caller(_)) && !before.contains(&n.name)) {
-        if let QuestionState::Answered { verdict, by, at } = row.state {
-            row.earlier = Some(Earlier { verdict, by, at, label: row.label.take() });
-        }
-        (row.state, row.asks, row.last_asked) = (QuestionState::Open, 0, None);
+        row.state = match row.state {
+            QuestionState::Answered { verdict, by, at } => {
+                row.earlier = Some(Earlier { verdict, by, at, label: row.label.take() });
+                QuestionState::Open
+            }
+            QuestionState::Asked { ask: Some(ask) } => QuestionState::Withdrawing { ask },
+            QuestionState::Asked { ask: None } => QuestionState::Open,
+            standing => standing,
+        };
     }
     row
 }
@@ -182,18 +196,20 @@ pub fn rung(kind: &Name, known_under_grant: bool) -> Rung {
     if kind == &crossing::CALLS && known_under_grant { Rung::Rule } else { Rung::Person }
 }
 
-/// The ask of the last rung: about whom it is (the subject's id), of which kind, the tally, the window and the
-/// kept names, each as an id with its count. Ids, counts and names of kinds: no content of any call.
+/// The ask of the last rung: about what it is (a caller, or the verb by its name), of which kind, the tally, the
+/// window and the kept names with their counts. The text names no caller: no id and no name of a person or an
+/// agent (a caller's ids stand on the question, read by `volume.questions` at the ask's place; an ask of `tasks`
+/// carries no references: LEAD line ASK-REFERENCES). Counts and names of verbs and kinds: no content of any call.
 pub fn ask_spec(row: &QuestionRow, who: Vec<Id>) -> AskSpec {
     let option = |v: Verdict| AskOption { id: v.option().to_string(), then: String::from("the question is answered; nothing else changes") };
-    let names: Vec<String> = row.names.iter().map(|n| format!("{} ({})", n.name.id().to_hex(), n.count)).collect();
-    let about = match row.subject {
-        Subject::Caller(_) => "caller",
-        Subject::Verb(_) => "verb",
+    let said = |s: &Subject| match s {
+        Subject::Caller(_) => String::from("a caller"),
+        Subject::Verb(verb) => format!("the verb {verb}"),
     };
+    let names: Vec<String> = row.names.iter().map(|n| format!("{} ({})", said(&n.name), n.count)).collect();
     let what = format!(
-        "{WORDING} About the {about} {}: a crossing of the kind {}, first at {} ms, {} counted in {} seconds; it names: {}.",
-        row.subject.id().to_hex(),
+        "{WORDING} About {}: a crossing of the kind {}, first at {} ms, {} counted in {} seconds; it names: {}. The question and its ids: volume.questions at this place.",
+        said(&row.subject),
         row.kind,
         row.first_raised.0,
         row.tally,
@@ -284,8 +300,8 @@ pub fn without(mut row: QuestionRow, gone: &[Id]) -> QuestionRow {
 }
 
 /// The ask to withdraw when an erase scrubs a question (old `wire_health.rs`, FIX 3520: the queued ask went with
-/// the check): the ask of a question asked with its id known whose kept names held an erased id (the ask's text
-/// carries them). After the withdrawal the question is open again over the scrubbed row (`withdrawn`).
+/// the check): the ask of a question asked with its id known whose kept names held an erased id. The entry that
+/// hears only marks it owed (`owed`); the sweep withdraws it.
 pub fn ask_to_withdraw(before: &QuestionRow, gone: &[Id]) -> Option<Id> {
     let named = before.names.iter().any(|n| matches!(&n.name, Subject::Caller(id) if gone.contains(id)));
     match before.state {
@@ -294,7 +310,7 @@ pub fn ask_to_withdraw(before: &QuestionRow, gone: &[Id]) -> Option<Id> {
     }
 }
 
-/// A question whose ask was withdrawn: open again, and the withdrawn ask not counted, so the next sweep asks anew.
-pub fn withdrawn(row: QuestionRow) -> QuestionRow {
-    QuestionRow { state: QuestionState::Open, asks: row.asks.saturating_sub(1), ..row }
+/// A question whose ask is owed a withdrawal: still asked, the ask's id kept, no word and no id of a person added.
+pub fn owed(row: QuestionRow, ask: Id) -> QuestionRow {
+    QuestionRow { state: QuestionState::Withdrawing { ask }, ..row }
 }
