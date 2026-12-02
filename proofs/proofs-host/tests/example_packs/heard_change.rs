@@ -139,7 +139,8 @@ fn a_note_the_owner_erased_is_told_to_labels_and_leaves_no_content_and_no_row_or
     // What still holds the id is the core's own: rows about acts, the erase's mark and carry, and Replica's mark of
     // the delete of the pack's label row (the pack keyed that row by the note's id; the mark makes the delete travel
     // and keeps a late copy of the label from coming back on another machine).
-    let core_tables = ["gate.call", "gate.measurement", "gate.receipt_line", "gate.receipt_line_here", "memory.mark", "replica.delete_mark", "replica.erase_carry", "replica.erase_confirmation"];
+    // The vault's activity log keeps the erase's entry with the erased row's key, never its words (ruling ERASE-WAIT).
+    let core_tables = ["checkin.activity", "gate.call", "gate.measurement", "gate.receipt_line", "gate.receipt_line_here", "memory.mark", "replica.delete_mark", "replica.erase_carry", "replica.erase_confirmation"];
     assert!(id_after.iter().all(|table| core_tables.iter().any(|core| table.starts_with(&format!("{core} ")))), "{id_after:?}");
 }
 

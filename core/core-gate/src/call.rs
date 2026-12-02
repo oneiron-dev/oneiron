@@ -972,6 +972,18 @@ pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judg
     Ok(facts)
 }
 
+/// Card T23-FIRST-KEY: the sudo mode that let a RISKY change of a Setting (a risky key's value, or a mark) through the
+/// door, when the sign-in alone would not have (`judge::sudo_in_place_of_a_key`); none for any other act.
+fn sudo_used(read: &ReadState, f: &Flight, judged: &Judged) -> Result<Option<(core_people::PersonId, core_checkin::SudoRow, u64)>, Refusal> {
+    use crate::core_body::part_a::setting::{Changed, changed_by};
+    let risky = match changed_by(&judged.verb.name, &judged.input.args).filter(|_| matches!(f.row.body, VerbBody::Core(_))) {
+        Some(Changed::Value(key)) => judge::mark_of_key(read, &key)? == core_decls::setting::SetBy::Risky,
+        Some(Changed::Mark(_)) => true,
+        None => false,
+    };
+    Ok(risky.then(|| judge::sudo_in_place_of_a_key(read, &f.actor)).flatten())
+}
+
 /// What stopped an act before its hold: the refusal, the judgement when it was reached, and the stage it is recorded at.
 type Stopped = (Refusal, Option<Box<Judged>>, Stage);
 
@@ -1274,11 +1286,20 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             // Check-in judges whose answer counts by the strength of the proof the Gate took (CK-2, card
             // T10): a holder's key counts only when the caller proved a key. The declared body is the
             // same call with the weakest strength.
-            let answer = if *verb == crate::core_body::part_b::checkin::ANSWER {
+            let mut answer = if *verb == crate::core_body::part_b::checkin::ANSWER {
                 crate::core_body::part_b::checkin::answer_proved(hands::strength_of(&judged.actor), &cx, &view, &f.input, &facts)?
+            } else if *verb == crate::core_body::part_b::checkin::OPEN_SUDO {
+                crate::core_body::part_b::checkin::open_sudo_proved(hands::strength_of(&judged.actor), &cx, &view, &f.input, &facts)?
             } else {
                 body(&cx, &view, &f.input, &facts)?
             };
+            // Card T23-FIRST-KEY: a risky change a sudo mode let through moves the mode's last use, and the machine
+            // signs the mode's mark right before the change, so the fold on every machine takes it in place of a key.
+            if let Some((person, row, idle)) = sudo_used(&read, f, judged)? {
+                answer.batch = answer.batch.and(core_checkin::use_sudo(&read.snapshot, person, times.authority, idle, core_vault::log::log_place())?);
+                let mark = core_people::acts::SudoMark { person, opened_by_key: row.opened_by == core_checkin::ProofKind::HolderKey, opened_at: row.opened_at, last_use: row.last_use };
+                answer.acts.insert(0, crate::types::ActDraft { kind: core_people::acts::KIND_SUDO_MARK, payload: postcard::to_allocvec(&mark).expect("plain data encodes") });
+            }
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
             // Card T13: the Grant a signed give of a catalogue move made is recorded against the hash it came with, in this commit.
             let batch = crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts);

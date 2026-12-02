@@ -9,6 +9,7 @@ mod person_let_back_in;
 mod renewal;
 mod second_reading;
 mod sign_in;
+mod sudo_mode;
 
 use core_gate::types::{CallAnswer, ReceiptEnd};
 use core_pack_api::base::fingerprint::{Id, Purpose};

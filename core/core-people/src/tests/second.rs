@@ -611,6 +611,24 @@ fn case(kind: &Name, s: Signer) -> Case {
         v.w.actor = Some(proved.person);
         return Case { h: Handed { signs_people_in: Some(machine("here")), ..v.with_power() }, v, by, draft };
     }
+    if k == KIND_SUDO_MARK {
+        // Our host signs it for the first Owner, naming no actor; a machine that signs people in names its actor.
+        let (mut v, hh) = start_b();
+        let mark = SudoMark { person: v.first, opened_by_key: false, opened_at: Moment(0), last_use: Moment(0) };
+        let draft = ActDraft::of(KIND_SUDO_MARK, &mark);
+        return match s {
+            OurHost => Case { h: v.handed(), v, by: hh, draft },
+            Machine => {
+                v.w.actor = Some(mark.person);
+                Case { h: Handed { signs_people_in: Some(machine("here")), ..v.handed() }, v, by: hh, draft }
+            }
+            ActingKey => {
+                let by = hosted_member_with_key(&mut v, &hh).1;
+                Case { h: v.handed(), v, by, draft }
+            }
+            _ => panic!("no case for {k} by {s:?}"),
+        };
+    }
     panic!("no case for {k}");
 }
 

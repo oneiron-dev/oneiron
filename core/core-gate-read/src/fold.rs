@@ -1189,13 +1189,34 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
     // TRIAL[cw2-g6-joins-2]: that Setting is read from Setting's part as folded so far, which is the part at the act's parents on the trunk and at the tip (as `TRIAL[join-t24-wait]`): Setting's part gives no reading among an act's ancestors.
     if let Some(p) = signer_proves(f, act).filter(|_| !in_the_rooting(f, act) && !sign_in_changes_risky_settings(&f.setting, &cx.tables.keys)) {
         let risky = |key: &Name| f.setting.mark_among(key, &ancestors).or(cx.tables.keys.get(key).map(|d| d.set_by)) == Some(core_decls::setting::SetBy::Risky);
-        if act.body.kind == core_setting::ACT_MOVE_MARK || payload.iter().flat_map(|p| &p.writes).any(|w| risky(&w.key)) {
+        if (act.body.kind == core_setting::ACT_MOVE_MARK || payload.iter().flat_map(|p| &p.writes).any(|w| risky(&w.key))) && !sudo_mark_stands_in(f, cx, act, p.person) {
             core_people::asks_more_than_a_sign_in(&f.rooting(), p.how())?;
         }
     }
     f.setting = setting;
     f.machine.follow_setting(&f.setting);
     Ok(())
+}
+
+/// Card T23-FIRST-KEY: the sudo mark the act names as its one parent stands in for a key (People's rule
+/// `sudo_mark_stands_in`: a hosted vault, the same signer, a person with no key of their own, within the mode's idle
+/// length in force), and the person is an Owner of the vault. Nothing else stands in for a key here.
+fn sudo_mark_stands_in(f: &Folded, cx: &FoldContext<'_>, act: &SignedAct, person: PersonId) -> bool {
+    let [parent] = act.body.parents.as_slice() else { return false };
+    let idle = sudo_idle_ms(&f.setting, &cx.tables.keys);
+    core_grant::is_owner(person, &f.grant, &f.people) && f.people.sudo_mark_stands_in(&f.rooting(), parent, &act.body.signer, person, act.body.at, idle)
+}
+
+/// Card T23-FIRST-KEY: the sudo mode's length without use, `checkin.sudo_idle_ms`, at the vault as Setting's part holds
+/// it (its default when no act set it). The door and the fold read this one value.
+pub(crate) fn sudo_idle_ms(setting: &core_setting::SettingPart, keys: &core_setting::KeyTable) -> u64 {
+    use core_setting::{SettingPlace, SlotId, SlotRead};
+    let slot = SlotId { key: core_checkin::keys::SUDO_IDLE_MS, place: SettingPlace::Vault };
+    let value = match setting.read(&slot, keys, &SlotRead::NoRow) {
+        Some((SlotRead::Value(v), _)) => v.as_int(),
+        _ => keys.get(&slot.key).and_then(|d| d.default.as_int()),
+    };
+    value.and_then(|n| u64::try_from(n).ok()).unwrap_or(0)
 }
 
 /// Card T23: true when the vault's Setting `people.sign_in_changes_risky_settings` stands ON in Setting's part of the

@@ -344,3 +344,18 @@ Everything that leaves under one yes, the held act's own hold with every act bel
   now `a_paid_verb_below_a_held_act_whose_own_hold_is_the_amount_of_the_ask_asks_again` (c-gate-11, the reading of
   c-gate-10, its money line): the held act's own hold is in the sum of what leaves under one yes, so the FIRST paid
   verb below it asks again where it went under the yes, and the second asks too (three asks where there were two).
+## The sudo mode at the Gate and the erase entry of every erase (card T23-FIRST-KEY, ruling ERASE-WAIT; run c-gate-12, Dec 2026)
+
+A hosted Owner who holds no key proves a risky change by a fresh login, which opens a sudo mode; every erase writes
+its entry in the vault's activity log.
+
+- proofs-host `sign_in::the_same_owners_change_of_a_risky_setting_is_refused_with_the_word_that_asks_for_the_key`
+  and `sign_in::a_packs_change_of_a_risky_setting_at_a_row_inside_the_call_of_an_owner_who_only_signed_in_asks_for_the_key`:
+  the hosted Owner holds no key, so the word of the Owner's own call is `checkin.sudo_lapsed` (it asks for a fresh
+  login, names a passkey, the mode's length and `people.sign_in_changes_risky_settings`) where it was
+  `people.owner_key_asked`; a pack's call inside the Owner's keeps `people.owner_key_asked` (no mode is carried).
+- proofs-host `example_packs::heard_change::a_note_the_owner_erased_is_told_to_labels_and_leaves_no_content_and_no_row_or_mark_of_the_packs`:
+  `checkin.activity` joins the core's tables that hold the erased note's id: the erase's entry names the erased row's
+  key (never its words), as the ruling ERASE-WAIT asks.
+- MED 18 of the second reading of c-people-4 (a People part folded before the let-back-in's records): accepted, no
+  stored part of that kind exists; every part is folded from the log.

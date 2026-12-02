@@ -152,6 +152,9 @@ pub struct PeoplePart {
     /// let-back-in gives back.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     accounts_out: BTreeMap<PersonId, AccountBound>,
+    /// Card T23-FIRST-KEY: every sudo mark folded ([`acts::KIND_SUDO_MARK`]), with the key that signed it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sudo_marks: BTreeMap<ActId, (acts::SudoMark, PublicKey)>,
 }
 
 impl PeoplePart {
@@ -240,6 +243,23 @@ impl PeoplePart {
     /// Everyone who is in, in id order.
     pub fn everyone_in(&self) -> Vec<PersonId> {
         self.persons.iter().filter(|(_, (_, s))| *s == Standing::In).map(|(p, _)| *p).collect()
+    }
+    /// Card T23-FIRST-KEY: true when the act `signer` signs at `at` for `person`, written right after the sudo mark
+    /// `parent` (its one parent), is a risky change the mark stands in for a key for: the mark names the person and
+    /// was signed by the same key (the machine that may sign people in: People's fold took no other signer), the vault
+    /// is hosted, the person holds no key of their own (no passkey, no device key: one who holds a key uses it), and
+    /// the mode's last use is not older than `idle_ms` at `at`. Whether the person is an Owner is Grant's, asked beside.
+    pub fn sudo_mark_stands_in(&self, rooting: &Rooting, parent: &ActId, signer: &PublicKey, person: PersonId, at: core_rows::scope::Moment, idle_ms: u64) -> bool {
+        let Some((mark, by)) = self.sudo_marks.get(parent) else { return false };
+        matches!(rooting, Rooting::Hosted { .. })
+            && mark.person == person
+            && by == signer
+            && self.keys_of(&person).is_empty()
+            && mark.last_use <= at
+            && at.0 - mark.last_use.0 < idle_ms
+    }
+    pub(crate) fn note_sudo_mark(&mut self, act: ActId, mark: acts::SudoMark, signer: PublicKey) {
+        self.sudo_marks.insert(act, (mark, signer));
     }
     /// The keys bound to a person.
     pub fn keys_of(&self, person: &PersonId) -> Vec<PublicKey> {

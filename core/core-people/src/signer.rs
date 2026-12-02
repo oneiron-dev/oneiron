@@ -105,6 +105,9 @@ pub fn signer_of(kind: &Name) -> Option<SignerWanted> {
         wanted(NewKey, &[NewKey])
     } else if *k == KIND_INVITEE_ACCEPTED_BY_ACCOUNT {
         wanted(Machine, &[Machine])
+    } else if *k == crate::acts::KIND_SUDO_MARK {
+        // Card T23-FIRST-KEY: our host for the first Owner, or the machine that signs people in for its actor.
+        wanted(OurHost, &[OurHost, Machine])
     } else {
         None
     }

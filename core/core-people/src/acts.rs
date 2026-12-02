@@ -67,7 +67,24 @@ pub const ACT_KINDS: &[Name] = &[
     KIND_SIGN_IN_SWITCH,
     KIND_INVITEE_ACCEPTED,
     KIND_INVITEE_ACCEPTED_BY_ACCOUNT,
+    KIND_SUDO_MARK,
 ];
+
+/// Card T23-FIRST-KEY: the mark "made in a sudo mode opened by a fresh login (or a key) at `opened_at`", signed by
+/// the machine that may sign people in, for the person as its actor, right before the risky change it covers (the
+/// change names it as its one parent). It changes no standing; the fold of the change reads it in place of a key
+/// ([`crate::PeoplePart::sudo_mark_stands_in`]). It can NOT stand in for anything but the act signed right after it.
+pub const KIND_SUDO_MARK: Name = Name::new("people.sudo_mark");
+
+/// The payload of [`KIND_SUDO_MARK`]: whose mode, when it was opened and how, and its last use before this change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SudoMark {
+    pub person: PersonId,
+    /// True when a key of the person's own opened the mode; false for a fresh login.
+    pub opened_by_key: bool,
+    pub opened_at: Moment,
+    pub last_use: Moment,
+}
 
 // CHOICE[T2]: an end reaches every act it had not seen. People says, per kind, which standing it ends; the Gate's fold proves each end on its own branch and judges every other act against the proved ends.
 /// The standing of a key of a person: ended by its removal.
@@ -615,6 +632,8 @@ pub fn person_about(part: &PeoplePart, act: &SignedAct) -> Option<PersonId> {
         act.read::<InviteeAccepted>().map(|a| a.admission.terms.person)
     } else if *k == KIND_INVITEE_ACCEPTED_BY_ACCOUNT {
         act.read::<InviteeAcceptedByAccount>().map(|a| a.admission.terms.person)
+    } else if *k == KIND_SUDO_MARK {
+        act.read::<SudoMark>().map(|a| a.person)
     } else {
         None
     }
@@ -682,6 +701,8 @@ fn fold_into(p: &mut PeoplePart, act: &SignedAct, h: &Handed, ancestry: Option<&
         way_back_ended(p, act, read(act)?, h, ancestry)
     } else if *k == KIND_SIGN_IN_SWITCH {
         sign_in_switch(p, act, read(act)?, h)
+    } else if *k == KIND_SUDO_MARK {
+        sudo_mark(p, act, read(act)?, h)
     } else if *k == KIND_INVITEE_ACCEPTED {
         invitee_accepted(p, act, read(act)?, h)
     } else if *k == KIND_INVITEE_ACCEPTED_BY_ACCOUNT {
@@ -1366,6 +1387,20 @@ fn invitation_still_open(p: &PeoplePart, act: &SignedAct, admission: &InviterAdm
     if crate::person::state_in(p, &t.person) != crate::person::PersonState::Outside {
         return refuse(words::ALREADY_ON_ROSTER, "the person is on the roster already: one record per person");
     }
+    Ok(())
+}
+
+/// `people.sudo_mark` (card T23-FIRST-KEY): it counts only on a hosted vault, signed by our host for the first Owner
+/// (the act names no actor: our host's key speaks for them), or by a machine that holds the power to sign people in
+/// at the act's parents, for the person as its actor; with a last use not later than the act and not before the mode
+/// opened. It is kept with its signer, for the change signed right after it.
+fn sudo_mark(p: &mut PeoplePart, act: &SignedAct, m: SudoMark, h: &Handed) -> Result<(), Refusal> {
+    let by_host = matches!(h.rooting, Rooting::Hosted { host } if host == act.body.signer) && act.body.actor.is_none() && p.first_person() == Some(m.person);
+    let by_machine = matches!(h.rooting, Rooting::Hosted { .. }) && h.signs_people_in.is_some() && act.body.actor == Some(m.person.0);
+    if !(by_host || by_machine) || m.last_use > act.body.at || m.opened_at > m.last_use {
+        return refuse(words::NOT_SIGNED_IN_HERE, "a sudo mode's mark is signed on a hosted vault by the machine that may sign people in, for the person as its actor");
+    }
+    p.note_sudo_mark(act.id(), m, act.body.signer);
     Ok(())
 }
 

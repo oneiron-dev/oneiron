@@ -963,11 +963,7 @@ fn proved_owner(read: &ReadState, actor: &ProvedActor) -> bool {
 /// Card T23, the owner's addition: once Setting says the actor may change a RISKY key, a person proved by a sign-in
 /// alone on a hosted vault is refused with People's word that asks for the Owner's key ([`more_than_a_sign_in`]).
 pub fn may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key: &Name) -> Result<core_setting::MayChange, Refusal> {
-    let keys = &read.tables.keys;
-    let mark = match read.folded.rooted {
-        true => read.folded.setting.mark(key).unwrap_or(keys.require(key)?.set_by),
-        false => core_setting::mark_in_force(&read.snapshot, keys, key)?,
-    };
+    let mark = mark_of_key(read, key)?;
     let may = who_may_change_key(read, actor, power, key, mark)?;
     if mark == core_decls::setting::SetBy::Risky {
         more_than_a_sign_in(read, actor)?;
@@ -993,7 +989,55 @@ pub fn more_than_a_sign_in(read: &ReadState, actor: &ProvedActor) -> Result<(), 
     if crate::fold::sign_in_changes_risky_settings(&read.folded.setting, &read.tables.keys) {
         return Ok(());
     }
-    core_people::asks_more_than_a_sign_in(&read.folded.rooting(), how)
+    let asked = core_people::asks_more_than_a_sign_in(&read.folded.rooting(), how);
+    // Card T23-FIRST-KEY: "Fresh login enters Sudo mode you don't relogin per setting". For the one person the mode
+    // stands in for a key, its lapse is the refusal: it names what opens the mode and the Setting of its length.
+    match (asked, sudo_may_stand_in(read, actor)) {
+        (Err(_), Some(person)) => sudo_in_force_for(read, person).map(|_| ()).ok_or_else(|| {
+            Refusal::new(
+                core_checkin::words::SUDO_LAPSED,
+                "no sudo mode is in force: a fresh login (the password again, or the outside provider's login again) opens one, and so does a passkey; its length without use is the Setting checkin.sudo_idle_ms, and the Setting people.sign_in_changes_risky_settings lets a sign-in alone through",
+            )
+        }),
+        (asked, _) => asked,
+    }
+}
+
+/// Card T23-FIRST-KEY: the person whose sudo mode may stand in for a key at the door, as the fold takes its mark: an
+/// Owner proved by a sign-in alone (the call's own person, not a body's call carried through a pack) on a hosted vault,
+/// who holds no key of their own. One who holds a key, a passkey among them, uses it.
+fn sudo_may_stand_in(read: &ReadState, actor: &ProvedActor) -> Option<PersonId> {
+    let ProvedActor::Person(proved) = actor else { return None };
+    let (people, rooting) = (&read.folded.people, read.folded.rooting());
+    let stands = matches!(rooting, Rooting::Hosted { .. }) && people.keys_of(&proved.person).is_empty() && is_owner(proved.person, &read.folded.grant, people);
+    stands.then_some(proved.person)
+}
+
+/// The person's sudo mode on this machine when it is in force at the act's moment, with its idle length.
+fn sudo_in_force_for(read: &ReadState, person: PersonId) -> Option<(core_checkin::SudoRow, u64)> {
+    let idle = crate::fold::sudo_idle_ms(&read.folded.setting, &read.tables.keys);
+    core_checkin::sudo_in_force(core_checkin::read_sudo(&read.snapshot, person), read.times.authority, idle).map(|row| (row, idle))
+}
+
+/// Card T23-FIRST-KEY, for the commit of a RISKY change: the mode that let it through, when the sign-in alone did not:
+/// the person, the mode as read, and its idle length. The commit moves the mode's last use (`core_checkin::use_sudo`)
+/// and signs the mark (`core_people::acts::KIND_SUDO_MARK`) right before the change, in the same commit.
+pub fn sudo_in_place_of_a_key(read: &ReadState, actor: &ProvedActor) -> Option<(PersonId, core_checkin::SudoRow, u64)> {
+    let ProvedActor::Person(proved) = actor else { return None };
+    if crate::fold::sign_in_changes_risky_settings(&read.folded.setting, &read.tables.keys) || core_people::asks_more_than_a_sign_in(&read.folded.rooting(), proved.how()).is_ok() {
+        return None;
+    }
+    let person = sudo_may_stand_in(read, actor)?;
+    sudo_in_force_for(read, person).map(|(row, idle)| (person, row, idle))
+}
+
+/// The mark a Setting's key carries as this read knows it: Setting's part in a rooted vault, the stored marks otherwise.
+pub fn mark_of_key(read: &ReadState, key: &Name) -> Result<core_decls::setting::SetBy, Refusal> {
+    let keys = &read.tables.keys;
+    match read.folded.rooted {
+        true => Ok(read.folded.setting.mark(key).unwrap_or(keys.require(key)?.set_by)),
+        false => core_setting::mark_in_force(&read.snapshot, keys, key),
+    }
 }
 
 /// Card T23: an OWNING act outside Grant (the vault's end, the hand-over of its root) is the Owner's own, and asks
