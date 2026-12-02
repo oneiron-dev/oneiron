@@ -1,11 +1,12 @@
 # pack-document-seal (pack name `seal`): notes of the first build and its mend run
 
 ## The three numbers (on the builders' machine, shared)
-- Lines of Rust: 977 of code (`src/` without `src/tests.rs`), 514 of tests (`src/tests.rs`, `tests/document_seal/`).
-  Of the code, 201 lines are the forms of the port `esign.seal`, copied from its offerer's published names.
+- Lines of Rust: 965 of code (`src/` without `src/tests.rs`), 591 of tests (`src/tests.rs`, `tests/document_seal/`).
+  Of the code, 201 lines are the forms of the port `esign.seal`, copied from its offerer's published names. The mend
+  run: code 34 lines added, 58 taken out; tests 68 added, 13 taken out.
 - `tools/crate_seconds.sh pack-document-seal` (median of 3, 4 jobs, a shared machine): check after a one-line edit
-  0.25 s, the workspace's check after it 0.38 s, the tests 1.28 s; 1,491 lines of which 519 are tests
-  (`tools/check_budget.py`, under the 40,000 budget). `tools/test_change.py`: 18 tests, 18 passed.
+  0.32 s, the workspace's check after it 0.56 s, the tests 2.25 s; 1,556 lines of which 596 are tests
+  (`tools/check_budget.py`, under the 40,000 budget). `tools/test_change.py`: 22 tests, 22 passed.
 - Outside crates, each the old code's own at its pinned version: `url` 2 (the old fetcher), `sha2` =0.10.9, `cms`
   =0.2.3, `der` =0.7.10, `const-oid` =0.9.6, `x509-cert` =0.2.5 (the old binding). Their first check with this crate
   took 6.4 s on the builders' machine.
