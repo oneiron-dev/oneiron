@@ -10,6 +10,27 @@ use core_secret::LendRecord;
 use core_secret::custody::TABLE_LEND;
 use core_rows::store::View;
 
+/// The Setting `store.feed_retention_ms` in force: how long an idle cursor holds the feed (ST-8).
+pub(super) fn feed_retention_ms(gate: &Gate) -> Result<u64, Refusal> {
+    let view = gate.store.snapshot();
+    let key = crate::tables::keys::FEED_RETENTION_MS;
+    core_setting::value_in_force(&view, &gate.tables.keys, &key, &core_setting::ReadAt::vault()).and_then(|in_force| {
+        in_force
+            .value
+            .as_int()
+            .and_then(|ms| u64::try_from(ms).ok())
+            .ok_or_else(|| Refusal::new(words::SETTING_UNREADABLE, format!("{key} is not a whole number of milliseconds")))
+    })
+}
+
+/// Need C-3: the reader's cursor was moved longer ago than the feed is kept, so this tick's upkeep prunes past it
+/// (an idle cursor holds the feed no longer) and its next read is told of a gap. A reader that has nothing to tell
+/// in the page it read moves its cursor then too, at most once in each retention, so no gap is told with nothing
+/// in it. A retention that cannot be read prunes nothing: nothing is idle.
+pub(super) fn idle_past_retention(gate: &Gate, reader: &[u8], now: Moment) -> bool {
+    gate.store.cursor(reader).zip(feed_retention_ms(gate).ok()).is_some_and(|(cursor, ms)| now.0.saturating_sub(cursor.at.0) > ms)
+}
+
 /// Step 7. `prune_feed` with the Setting `store.feed_retention_ms` in force (ST-8: an idle
 /// cursor holds the feed back no longer than that), and `compact_when_larger` with the Setting
 /// `store.compaction_threshold_bytes` in force at this machine. Neither is a commit of rows, so
@@ -17,18 +38,7 @@ use core_rows::store::View;
 /// prunes nothing: a longer retention loses no reader's place; a threshold that cannot be read
 /// compacts nothing (a compaction loses no row, so waiting costs only room).
 pub(super) fn store_upkeep(gate: &mut Gate, pass: &mut Pass<'_>) {
-    let view = gate.store.snapshot();
-    let key = crate::tables::keys::FEED_RETENTION_MS;
-    let retention = core_setting::value_in_force(&view, &gate.tables.keys, &key, &core_setting::ReadAt::vault())
-        .and_then(|in_force| {
-            in_force
-                .value
-                .as_int()
-                .and_then(|ms| u64::try_from(ms).ok())
-                .ok_or_else(|| Refusal::new(words::SETTING_UNREADABLE, format!("{key} is not a whole number of milliseconds")))
-        });
-    drop(view);
-    match retention {
+    match feed_retention_ms(gate) {
         Ok(ms) => {
             if let Err(r) = crate::commit::prune_feed(gate, pass.times.recording, ms) {
                 pass.refuse(r);

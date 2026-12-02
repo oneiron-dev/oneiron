@@ -18,7 +18,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{EntityId, NewEntity, Source, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::{Place, level};
-use core_pack_api::rows::store::{Batch, Draft, Expected};
+use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey};
 use core_pack_api::{Answer, armed_about};
 
 /// A day on the recording clock, for a habit's streak.
@@ -36,15 +36,17 @@ impl Act<'_> {
 
     /// Puts a task's entity through Memory's move: the id is Memory's, made from who made the task and by which act.
     /// `brief`: the first revision of its brief, for a task that has one (an ask and a check-in have none).
-    pub fn put_task(&self, line: String, meta: &Meta, sort: &[u8], brief: Option<&Brief>) -> Result<(Id, Batch), Refusal> {
+    /// `written_from`: the rows of Memory it is made from; Memory refuses one this act is not shown, and an erase of
+    /// one takes the entity and, with it, every row of the pack keyed by the task (`erased_with`).
+    pub fn put_task(&self, line: String, meta: &Meta, sort: &[u8], brief: Option<&Brief>, written_from: Vec<RowKey>) -> Result<(Id, Batch), Refusal> {
         let origin = Id::of(purposes::TASK, &[&self.cx.act.to_stored(), &self.me().to_stored(), sort]).to_stored().to_vec();
         let meta = Meta { made_as: origin.clone(), revision: u32::from(brief.is_some()), ..meta.clone() };
-        self.write_entity(origin, self.cx.place, line, &meta, brief.map(|brief| revisions::block(1, brief)))
+        self.write_entity(origin, self.cx.place, line, &meta, brief.map(|brief| revisions::block(1, brief)), written_from)
     }
 
     /// Puts a task's entity, or writes it again in place (the same `origin`); with `document` its brief's
-    /// document as it reads after this write.
-    fn write_entity(&self, origin: Vec<u8>, place: Place, line: String, meta: &Meta, document: Option<String>) -> Result<(Id, Batch), Refusal> {
+    /// document as it reads after this write. A write again names no source: Memory keeps the sources it was made from.
+    fn write_entity(&self, origin: Vec<u8>, place: Place, line: String, meta: &Meta, document: Option<String>, written_from: Vec<RowKey>) -> Result<(Id, Batch), Refusal> {
         // The writer is the act's PROVED writer, and the source's label follows its class: a person states, an
         // agent's words are a model's, and anything else (a machine, a connector) is a tool's output. Memory judges
         // the label against the proved class when a document is written.
@@ -54,7 +56,7 @@ impl Act<'_> {
             WriterClass::Agent => Source::Generated,
             _ => Source::ToolOutput,
         };
-        let new = NewEntity { origin, place, label: line, fields: meta.fields(), level: level::PRIVATE, document, source, written_from: Vec::new() };
+        let new = NewEntity { origin, place, label: line, fields: meta.fields(), level: level::PRIVATE, document, source, written_from };
         let writer = WriteContext { writer, at: self.cx.at };
         let (EntityId(id), batch) = self.core.memory().put_entity(self.view, self.body.kind(&kinds::TASK), &writer, new)?;
         Ok((id, batch))
@@ -105,7 +107,7 @@ impl Act<'_> {
         // The document after this write: every revision before, then the new one.
         let document = revised.then(|| before.iter().zip(1u32..).map(|(brief, number)| revisions::block(number, brief)).chain([revisions::block(number, &brief)]).collect::<String>());
         let meta = Meta { revision: number, priority, ..task.meta.clone() };
-        let (_, batch) = self.write_entity(task.meta.made_as.clone(), task.place, line, &meta, document)?;
+        let (_, batch) = self.write_entity(task.meta.made_as.clone(), task.place, line, &meta, document, Vec::new())?;
         done(&Revised { task: task.id, revision: number }, batch)
     }
 
@@ -120,9 +122,9 @@ impl Act<'_> {
     }
 
     /// Two Assigned facts that name different people: no move but the owner's goes on, and the refusal names the
-    /// task and both.
+    /// task and both. A fork that was cancelled reads as cancelled: its moves are told that state.
     fn not_forked(&self, task: &Loaded) -> Result<(), Refusal> {
-        match task.standing.fork {
+        match task.standing.fork.filter(|_| task.state == TaskState::Forked) {
             Some((one, other)) => Err(fork(task.id, one, other)),
             None => Ok(()),
         }
@@ -184,6 +186,7 @@ impl Act<'_> {
         }
         self.fits_a_brief(&args.brief)?;
         self.fits("what it waits on", args.waits_on.len(), ceilings::WAITS_ON)?;
+        self.fits("the rows it is written from", args.written_from.len(), ceilings::SOURCES)?;
         if matches!(args.role, Role::Ask | Role::Checkin) {
             return Err(refuse(words::ROLE_NOT_A_CHILD, "an ask is made by tasks.ask and a check-in by tasks.checkin"));
         }
@@ -201,7 +204,7 @@ impl Act<'_> {
         // NEED[roster]: the partner of a task a person leads (the key `tasks.partner`: the person's companion, else
         // the project's lead) is no value a body can read, so no partner is written.
         let meta = Meta { parent: args.parent, waits_on: args.waits_on, due: args.due, type_ref: args.type_ref, open_to_take, watch: args.watch, origin: args.origin, ..Meta::of_role(args.role) };
-        let (task, mut batch) = self.put_task(args.line, &meta, b"task", Some(&args.brief))?;
+        let (task, mut batch) = self.put_task(args.line, &meta, b"task", Some(&args.brief), args.written_from)?;
         batch = batch.put(self.fact(task, self.cx.place, Fact::Owner { owner: self.me() })?);
         if let Some(to) = args.assignee {
             // NEED[roster]: "only someone on the project's roster can be named" is not checked: the roster is no value a body can read.
@@ -239,7 +242,7 @@ impl Act<'_> {
         let task = self.load(args.task)?;
         self.owner_only(&task)?;
         self.no_watcher(&task, verb)?;
-        if task.standing.fork.is_some() {
+        if task.state == TaskState::Forked {
             return self.resolve_fork(&task, args.to);
         }
         // A task takes one assignee: a second, different assignment by its owner is refused before it commits, and
@@ -266,7 +269,7 @@ impl Act<'_> {
     pub fn reassign(&self, verb: &Name, args: AssignArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
         self.owner_only(&task)?;
-        if task.standing.fork.is_some() {
+        if task.state == TaskState::Forked {
             return self.resolve_fork(&task, args.to);
         }
         self.in_state(&task, verb, &[TaskState::Assigned, TaskState::Taken, TaskState::Blocked])?;
@@ -440,7 +443,10 @@ impl Act<'_> {
         if !args.text.is_empty() {
             batch = batch.put(self.report(&task, None, ReportKind::Progress, args.text, Vec::new())?);
         }
-        let answer = self.moved(task.id, if task.meta.role == Role::Ask { TaskState::Withdrawn } else { TaskState::Cancelled }, None, batch)?;
+        // The answer says what the task then reads as: a result that landed before this cancel still closes it (the
+        // kept result of a fork; any other task with such a result has ended and was refused above).
+        let kept = task.closing().filter(|(result, _)| result.at <= self.cx.at).map(|(result, _)| if result.outcome == Outcome::Done { TaskState::Done } else { TaskState::Failed });
+        let answer = self.moved(task.id, if task.meta.role == Role::Ask { TaskState::Withdrawn } else { kept.unwrap_or(TaskState::Cancelled) }, None, batch)?;
         Ok(match (task.meta.role, task.meta.watch) {
             (Role::Ask, _) if task.meta.ask.as_ref().is_some_and(|spec| spec.until.is_some()) => answer.disarming(jobs::ASK_CUTOFF, task_key(task.id)),
             (_, true) if task.meta.due.is_some() => answer.disarming(jobs::WATCH, task_key(task.id)),
@@ -461,7 +467,7 @@ impl Act<'_> {
         }
         let meta = Meta { parent: Some(habit.id), ..Meta::of_role(Role::Checkin) };
         let line = if args.note.is_empty() { habit.line.clone() } else { args.note };
-        let (checkin, mut batch) = self.put_task(line, &meta, b"checkin", None)?;
+        let (checkin, mut batch) = self.put_task(line, &meta, b"checkin", None, Vec::new())?;
         let (_, result) = self.result(checkin, self.cx.place, None, Outcome::Done, String::new(), None)?;
         // The check-in is also a fact of the HABIT, so that a habit's check-ins are read by the prefix of its own
         // key (no walk of every task of the place).

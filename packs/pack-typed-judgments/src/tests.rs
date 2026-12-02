@@ -89,6 +89,16 @@ fn the_declaration_names_only_the_keys_something_reads_and_marks_none_risky() {
     assert_eq!(declaration().pin(), d.pin(), "the pin is stable");
 }
 
+/// The Grant the pack asks for itself names only what its body uses: the job's own verb. The body reads no row of
+/// another pack (the labelled answers wait for the read verb of `standing-questions`), so no read power of the core.
+#[test]
+fn the_grant_the_pack_asks_names_its_jobs_verb_and_the_hubs_verbs_it_calls_and_no_read_power_of_the_core() {
+    use pack_model_routing::verbs as hub;
+    let powers: std::collections::BTreeSet<_> = declaration().grant_asked.powers.into_iter().collect();
+    let named = [crate::JOB_FIT_RUN, hub::OFFERS, hub::SCORE, hub::GENERATE, hub::BIND, hub::ATTEMPT_FREE];
+    assert_eq!(powers, named.into_iter().collect(), "no paid attempt (MW-1), no twin off the record, no read power of the core");
+}
+
 /// Old `R/tests.rs` `provenance_and_invalid_provider_output_fail_before_queue_or_receipt` and the copied validators.
 #[test]
 fn a_question_that_is_not_valid_or_is_provenance_is_refused_before_any_rung() {
@@ -172,7 +182,7 @@ fn no_read_starts_once_the_work_time_is_spent_the_first_included() {
 #[test]
 fn a_malformed_label_read_and_a_rule_row_that_is_not_valid_are_failed_reads_not_abstentions() {
     let q = question(AnswerContract::Choice { options: options(2) });
-    let scored = CallAnswered { parts: vec![Part::Score { index: 0, score: 0.5 }, Part::Score { index: 1, score: 0.4 }], finish: Finish::Stop, usage: None, served: served() };
+    let scored = CallAnswered { parts: vec![Part::Score { index: 0, score: 0.5 }, Part::Score { index: 1, score: 0.4 }], finish: Finish::Stop, usage: None, served: served(), partial: None };
     let read = read_scores(&q, &[], 256, DecisionBand::default(), Rung::LabelRead, &scored);
     assert!(matches!(&read, Read::Errored { pin: Some(pin) } if pin.rung == Rung::LabelRead), "{read:?}");
     let mut s = script(&[Rung::LabelRead, Rung::Large], vec![read, said(Rung::Large, DecisionAnswer::Choice("option-0".into()), 990)]);
@@ -323,14 +333,14 @@ fn a_chunk_that_abstains_sends_no_winner_and_a_bound_under_the_chunk_minimum_doe
 }
 
 fn served() -> ServedBy {
-    ServedBy { offer: "stand-in-offer".into(), model: "stand-in-model".into(), locality: Locality::OnDevice, passed_over: vec![], cost: None, attempt: Id::of(T, &[b"attempt"]) }
+    ServedBy { offer: "stand-in-offer".into(), model: "stand-in-model".into(), locality: Locality::OnDevice, passed_over: vec![], cost: None, attempt: Id::of(T, &[b"attempt"]), model_answered: None }
 }
 
 #[test]
 fn a_score_read_names_the_model_that_served_and_a_token_cap_is_no_answer() {
     let q = question(AnswerContract::Choice { options: options(3) });
     let parts = vec![Part::Score { index: 0, score: 0.2 }, Part::Score { index: 2, score: 0.7 }, Part::Score { index: 9, score: 0.99 }];
-    let a = CallAnswered { parts, finish: Finish::Stop, usage: None, served: served() };
+    let a = CallAnswered { parts, finish: Finish::Stop, usage: None, served: served(), partial: None };
     let Read::Answer(r) = read_scores(&q, &[], 256, DecisionBand::default(), Rung::DecisionWire, &a) else { panic!("an answer") };
     assert_eq!((r.answer, r.chance_permille, r.pin.model.as_str()), (DecisionAnswer::Choice("option-2".into()), Some(700), "stand-in-model"));
     let capped = CallAnswered { finish: Finish::Length, ..a };
@@ -369,7 +379,7 @@ fn a_label_read_is_a_distribution_its_first_label_wins_a_tie_and_a_level_stands_
 #[test]
 fn a_label_reads_scores_off_one_by_more_than_the_old_tolerance_are_a_failed_read() {
     let q = question(AnswerContract::Choice { options: options(2) });
-    let scored = |a: f32, b: f32| CallAnswered { parts: vec![Part::Score { index: 0, score: a }, Part::Score { index: 1, score: b }], finish: Finish::Stop, usage: None, served: served() };
+    let scored = |a: f32, b: f32| CallAnswered { parts: vec![Part::Score { index: 0, score: a }, Part::Score { index: 1, score: b }], finish: Finish::Stop, usage: None, served: served(), partial: None };
     let read = |a, b| read_scores(&q, &[], 256, DecisionBand::default(), Rung::LabelRead, &scored(a, b));
     assert!(matches!(read(0.3, 0.7), Read::Answer(r) if (r.answer.clone(), r.chance_permille) == (DecisionAnswer::Choice("option-1".into()), Some(700))));
     assert!(matches!(read(0.3, 0.70001), Read::Errored { .. }), "1e-5 over one is not a distribution");
@@ -395,7 +405,7 @@ fn a_head_answers_only_a_unique_best_label_outside_the_band() {
     let choice = question(AnswerContract::Choice { options: options(3) });
     assert_eq!(read_head(&choice, &[0.1, 0.8, 0.3], band).0, DecisionAnswer::Choice("option-1".into()));
     // Through `model.score`: the head's two scores, yes then no.
-    let scored = |parts| CallAnswered { parts, finish: Finish::Stop, usage: None, served: served() };
+    let scored = |parts| CallAnswered { parts, finish: Finish::Stop, usage: None, served: served(), partial: None };
     let both = scored(vec![Part::Score { index: 0, score: 0.9 }, Part::Score { index: 1, score: 0.2 }]);
     assert!(matches!(read_scores(&noul_q(), &[], 256, band, Rung::Head, &both), Read::Answer(a) if a.answer == DecisionAnswer::Noul(true)));
     let one = scored(vec![Part::Score { index: 0, score: 0.9 }]);
@@ -404,7 +414,7 @@ fn a_head_answers_only_a_unique_best_label_outside_the_band() {
 }
 
 fn generated(text: &str) -> CallAnswered {
-    CallAnswered { parts: vec![Part::Text { text: text.into(), signature: None }], finish: Finish::Stop, usage: None, served: served() }
+    CallAnswered { parts: vec![Part::Text { text: text.into(), signature: None }], finish: Finish::Stop, usage: None, served: served(), partial: None }
 }
 
 #[test]
@@ -418,7 +428,6 @@ fn a_generated_reply_answers_its_heaviest_label_at_its_share_and_never_guesses_a
     assert_eq!(answered(read(&noul, r#"{"q":{"yes":1,"no":1},"think_more":{"q":0.4}}"#)), (DecisionAnswer::Noul(true), Some(500), Some(400)), "a tie reads yes");
     assert_eq!(answered(read(&noul, r#"{"q":{"yes":1,"no":3}}"#)), (DecisionAnswer::Noul(false), Some(250), None), "P(yes) whichever way it reads");
     assert_eq!(answered(read(&noul, r#"{"q":{"yes":-1,"no":0}}"#)).0, DecisionAnswer::Abstain, "no weight abstains");
-    assert_eq!(answered(read(&noul, "not json")).0, DecisionAnswer::Abstain);
     let score = question(AnswerContract::Score { min: 0.0, max: 10.0 });
     assert_eq!(answered(read(&score, r#"{"q":{"score":7.5,"probability":0.8}}"#)).0, DecisionAnswer::Score(7.5));
     assert_eq!(answered(read(&score, r#"{"q":{"score":11,"probability":0.8}}"#)).0, DecisionAnswer::Abstain, "out of range is never guessed");
@@ -453,55 +462,173 @@ fn the_generating_rung_asks_the_person_question_last_and_its_chance_of_yes_is_th
     assert_eq!((w.answer, w.abstained), (DecisionAnswer::Abstain, Some(AbstainWhy::AskUp)));
 }
 
-/// The guide's mistake 15: another pack's forms are spelt from its published names and compared byte for byte. The
-/// bytes here are written out by hand from the names of `model-routing` at its commit 1d3e86e4 (postcard, fields in
-/// the published order, variants numbered from 0): one request of each verb this pack calls, and one answer.
+/// Old `generated.rs` `answers` (its line 615, `invalid("generated decision read is not JSON")`) and old `ladder/mod.rs`
+/// `take`: a reply that is not JSON fails the read, and the failure follows the rule of every rung's error: with work
+/// time left it ends the walk and no rung after it is read; once the work time is spent it is the cut.
 #[test]
-fn the_forms_of_model_routing_are_spelt_byte_for_byte() {
-    use crate::model_forms::{Bind, CallAsked, CallKind, ImageContent, Message, OfferAble, OffersAsked, OffersShown, PaidBy, PassedOver, Role, Unable};
-    const ROLE: &[u8] = b"judge.rung.large";
-    // CallAsked: bind Role (variant 0) and its text; one message of role User (1) with one Text part (variant 0) "q"
-    // and no signature; no tools; no params; no schema; a deadline at moment 300 (varint AC 02); somebody waits; and,
-    // LAST, no voice.
-    let asked = CallAsked {
-        bind: Bind::Role("judge.rung.large".into()),
-        messages: vec![Message { role: Role::User, parts: vec![Part::Text { text: "q".into(), signature: None }] }],
-        tools: Vec::new(),
-        params: Default::default(),
-        schema: None,
-        deadline: Some(Moment(300)),
-        nobody_waits: false,
-        voice: None,
+fn a_generated_reply_that_is_not_json_fails_the_rung_as_every_rungs_error_does() {
+    use crate::generated::read_generated;
+    let noul = question(AnswerContract::Noul);
+    let read = read_generated(&noul, Rung::Large, &generated("not json"));
+    assert!(matches!(&read, Read::Errored { pin: Some(p) } if p.rung == Rung::Large && p.model == "stand-in-model"), "{read:?}");
+    let mut s = script(&[Rung::LabelRead, Rung::Large], vec![read.clone(), said(Rung::LabelRead, DecisionAnswer::Noul(true), 990)]);
+    let w = walk(&[Rung::Large, Rung::LabelRead], &noul, &policy(), &mut s);
+    assert_eq!((w.answer, w.abstained, w.stop), (DecisionAnswer::Abstain, Some(AbstainWhy::RungRefused), StopCause::ProviderFailure));
+    assert_eq!(s.asked, vec![Rung::Large], "no rung after it is read");
+    let mut late = Script { spent_after: 1, ..script(&[Rung::Large], vec![read]) };
+    let w = walk(&LIST, &noul, &policy(), &mut late);
+    assert_eq!((w.abstained, w.stop, w.pins.len()), (Some(AbstainWhy::Late), StopCause::Deadline, 1));
+}
+
+/// `model.score` and `model.generate` answer `Done` with `partial: Some(failure)` when a part of the call failed, and
+/// only the scores that answered. Old `read.rs` failed a readout that was not of its width ("malformed decision
+/// read"); the lead's ruling for every rung: an answer in part is a FAILED rung, never a choice among the options that
+/// answered, and the walk takes it as every rung's error (it ends the walk with work time left).
+#[test]
+fn a_call_answered_in_part_fails_the_rung_never_answers_from_the_scores_given() {
+    use crate::generated::read_generated;
+    use crate::model_forms::{Failure, FailureClass};
+    let failure = Failure { class: FailureClass::Timeout, retry_after_secs: None, resets_at: vec![], spent: None, detail: "one option".into() };
+    let choice = question(AnswerContract::Choice { options: options(3) });
+    let in_part = CallAnswered { parts: vec![Part::Score { index: 1, score: 0.9 }], finish: Finish::Stop, usage: None, served: served(), partial: Some(failure.clone()) };
+    for rung in [Rung::DecisionWire, Rung::Large, Rung::LabelRead] {
+        let read = read_scores(&choice, &[], 256, DecisionBand::default(), rung, &in_part);
+        assert!(matches!(&read, Read::Errored { pin: Some(p) } if p.rung == rung), "{rung:?}: {read:?}");
+    }
+    let read = read_scores(&choice, &[], 256, DecisionBand::default(), Rung::DecisionWire, &in_part);
+    let mut s = script(&[Rung::DecisionWire, Rung::Large], vec![read, said(Rung::Large, DecisionAnswer::Choice("option-0".into()), 990)]);
+    let w = walk(&[Rung::DecisionWire, Rung::Large], &choice, &policy(), &mut s);
+    assert_eq!((w.answer, w.abstained, w.stop), (DecisionAnswer::Abstain, Some(AbstainWhy::RungRefused), StopCause::ProviderFailure));
+    let noul = question(AnswerContract::Noul);
+    let reply = CallAnswered { partial: Some(failure), ..generated(r#"{"q":{"yes":9,"no":1}}"#) };
+    assert!(matches!(read_generated(&noul, Rung::Large, &reply), Read::Errored { pin: Some(_) }), "a generated reply in part");
+}
+
+/// The lead's ruling: a model call that is REFUSED (or done with its answer not at hand, or with an answer that does
+/// not decode) is a failed rung, never a decision and never an abstention; a call held is waited on.
+#[test]
+fn a_refused_model_call_fails_the_rung_never_decides() {
+    use crate::rung_read::read_call;
+    use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::{AnswerNotAtHand, InnerCall};
+    let noul = question(AnswerContract::Noul);
+    let read = |call: &InnerCall| read_call(call, |a| read_scores(&noul, &[], 256, DecisionBand::default(), Rung::DecisionWire, a));
+    let refused = InnerCall::Refused(Refusal::new(Name::new("model.no_offer"), "no offer is able"));
+    assert_eq!(read(&refused), Some(Read::Errored { pin: None }));
+    assert_eq!(read(&InnerCall::DoneNotAtHand(AnswerNotAtHand::Withheld)), Some(Read::Errored { pin: None }));
+    assert_eq!(read(&InnerCall::Done(vec![0xff])), Some(Read::Errored { pin: None }), "an answer that does not decode");
+    let scored = CallAnswered { parts: vec![Part::Score { index: 0, score: 0.9 }], finish: Finish::Stop, usage: None, served: served(), partial: None };
+    assert!(matches!(read(&InnerCall::Done(postcard::to_allocvec(&scored).unwrap())), Some(Read::Answer(a)) if a.answer == DecisionAnswer::Noul(true)));
+}
+
+/// Old `generated.rs` `answers` (its lines 636 to 646): the weights of the labels shown are collected into an `Option`,
+/// so one label whose weight is missing, negative or not a number makes the read abstain; the person question is read
+/// the same way and a reply that weighs only one of its labels gives no reading (old `ladder/mod.rs` `joined`). A
+/// missing weight never counts as 0.
+#[test]
+fn a_label_whose_weight_is_missing_or_negative_makes_the_generated_read_abstain_never_count_as_zero() {
+    use crate::generated::read_generated;
+    let read = |q: &DecisionQuestion, t: &str| match read_generated(q, Rung::Large, &generated(t)) {
+        Read::Answer(a) => (a.answer, a.ask_up_permille),
+        other => panic!("{other:?}"),
     };
-    let published = [&[0x00, 0x10][..], ROLE, &[0x01, 0x01, 0x01, 0x00, 0x01, b'q', 0x00, 0x00, 0x00, 0x00, 0x01, 0xAC, 0x02, 0x00, 0x00]].concat();
-    assert_eq!(postcard::to_allocvec(&asked).unwrap(), published, "model.form.call_asked");
+    let noul = question(AnswerContract::Noul);
+    assert_eq!(read(&noul, r#"{"q":{"yes":0.2}}"#).0, DecisionAnswer::Abstain, "no weight for no");
+    assert_eq!(read(&noul, r#"{"q":{"yes":0.2,"no":-0.1}}"#).0, DecisionAnswer::Abstain, "a negative weight");
+    assert_eq!(read(&noul, r#"{"q":{"yes":0.2,"no":"0.8"}}"#).0, DecisionAnswer::Abstain, "a weight that is not a number");
+    let choice = question(AnswerContract::Choice { options: options(3) });
+    assert_eq!(read(&choice, r#"{"q":{"option-0":0.1,"option-1":0.9}}"#).0, DecisionAnswer::Abstain, "one option of three has no weight");
+    assert_eq!(read(&choice, r#"{"q":{"option-0":0.1,"option-1":0.9,"option-2":0}}"#).0, DecisionAnswer::Choice("option-1".into()), "0 is a weight");
+    let ask_up = |t: &str| read(&noul, t).1;
+    assert_eq!(ask_up(r#"{"q":{"yes":9,"no":1},"ask_up":{"yes":0.01}}"#), None, "only yes weighed");
+    assert_eq!(ask_up(r#"{"q":{"yes":9,"no":1},"ask_up":{"no":1}}"#), None, "only no weighed");
+    assert_eq!(ask_up(r#"{"q":{"yes":9,"no":1},"ask_up":{"yes":0.01,"no":-1}}"#), None, "a negative weight");
+    assert_eq!(ask_up(r#"{"q":{"yes":9,"no":1},"ask_up":{"yes":0,"no":1}}"#), Some(0), "a weight of 0 for yes is a reading of 0");
+}
+
+/// The guide's mistake 15: another pack's forms are spelt from its published names and compared byte for byte with
+/// that pack's own crate (landed, a dev-dependency): one request and one answer of each verb this pack calls, each
+/// written by one side and read and written again by the other. The answers carry what was added at the ends of the
+/// forms (`partial`, `model_answered`, the ninth part `ImageMask`) and the two refusals added at the end of `Unable`.
+#[test]
+fn the_forms_of_model_routing_read_byte_for_byte_as_its_own_crate_writes_them() {
+    use crate::model_forms as ours;
+    use pack_model_routing::forms as theirs;
+    use serde::{Serialize, de::DeserializeOwned};
+    fn same<A: Serialize + DeserializeOwned, B: Serialize + DeserializeOwned>(a: &A, form: &str) -> Vec<u8> {
+        let bytes = postcard::to_allocvec(a).unwrap();
+        let read: B = postcard::from_bytes(&bytes).unwrap_or_else(|e| panic!("{form} does not read on the other side: {e}"));
+        assert_eq!(postcard::to_allocvec(&read).unwrap(), bytes, "{form}");
+        bytes
+    }
+    // The requests, as this pack writes them: `model.score`, `model.generate` (both `CallAsked`), `model.offers`.
     let score = crate::rung_read::score_request(Rung::Large, &question(AnswerContract::Noul), &[], 256, "{}", "judge.rung.large", Some(Moment(300))).expect("a request");
-    assert_eq!(postcard::to_allocvec(&score).unwrap().last(), Some(&0x00), "a score request ends in the voice, none");
-    // OffersAsked: the bind, then the kind Score (variant 4).
-    let offers = OffersAsked { bind: Bind::Role("judge.rung.large".into()), kind: CallKind::Score };
-    assert_eq!(postcard::to_allocvec(&offers).unwrap(), [&[0x00, 0x10][..], ROLE, &[0x04]].concat(), "model.form.offers_asked");
-    // CallAnswered: two parts, Score (variant 7) of index 1 at 0.5 (f32, little end first) and the ninth variant
-    // ImageMask (8) of "image/png" at a Url (variant 1) "u"; finish Stop (0); no usage; served by offer "o", model
-    // "m", on the device (0), nothing passed over, no cost, and the attempt's id as the core writes an id.
-    let attempt = Id::of(T, &[b"attempt"]);
-    let answered = CallAnswered {
-        parts: vec![Part::Score { index: 1, score: 0.5 }, Part::ImageMask { media_type: "image/png".into(), image: ImageContent::Url { url: "u".into() } }],
-        finish: Finish::Stop,
-        usage: None,
-        served: ServedBy { offer: "o".into(), model: "m".into(), locality: Locality::OnDevice, passed_over: vec![], cost: None, attempt },
+    same::<ours::CallAsked, theirs::CallAsked>(&score, "model.score's request");
+    let generate = crate::generated::generate_request(&question(AnswerContract::Noul), "{}", "judge.rung.large", Some(Moment(300)), Some("more?"), Some("a person?")).expect("a request");
+    same::<ours::CallAsked, theirs::CallAsked>(&generate, "model.generate's request");
+    let offers = ours::OffersAsked { bind: ours::Bind::Role("judge.rung.large".into()), kind: ours::CallKind::Score };
+    same::<ours::OffersAsked, theirs::OffersAsked>(&offers, "model.offers' request");
+    let by_purpose = ours::OffersAsked { bind: ours::Bind::Purpose("extraction".into()), kind: ours::CallKind::Generate };
+    same::<ours::OffersAsked, theirs::OffersAsked>(&by_purpose, "model.offers' request by purpose");
+    // The answers, as that pack writes them.
+    let failure = theirs::Failure { class: theirs::FailureClass::Timeout, retry_after_secs: Some(3), resets_at: vec![7], spent: Some(theirs::SpentKind::Credit), detail: "stage".into() };
+    let served = theirs::ServedBy { offer: "o".into(), model: "m".into(), locality: theirs::Locality::OnDevice, passed_over: vec![theirs::PassedOver { offer: "x".into(), why: theirs::Unable::PaidNotCarried }], cost: None, attempt: Id::of(T, &[b"attempt"]), model_answered: Some("m-echo".into()) };
+    let parts = vec![
+        theirs::Part::Score { index: 1, score: 0.5 },
+        theirs::Part::Text { text: r#"{"q":{"yes":1,"no":0}}"#.into(), signature: None },
+        theirs::Part::ImageMask { media_type: "image/png".into(), image: theirs::ImageContent::Url { url: "u".into() } },
+    ];
+    let answered = theirs::CallAnswered { parts, finish: theirs::Finish::Stop, usage: None, served, partial: Some(failure) };
+    let bytes = same::<theirs::CallAnswered, ours::CallAnswered>(&answered, "model.score's and model.generate's answer");
+    let ours_answered: ours::CallAnswered = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!((ours_answered.served.model_answered.as_deref(), ours_answered.partial.map(|f| f.class)), (Some("m-echo"), Some(ours::FailureClass::Timeout)));
+    // An answer stopped at the token cap, with its usage, served by a third party's offer.
+    let usage = theirs::Usage { input: theirs::InputUsage { total: 9, cache_read: 2, cache_write: 1 }, output: theirs::OutputUsage { total: 5, text: 3, reasoning: 2 } };
+    let at_cap = theirs::CallAnswered {
+        parts: vec![],
+        finish: theirs::Finish::Length,
+        usage: Some(usage),
+        served: theirs::ServedBy { offer: "o".into(), model: "m".into(), locality: theirs::Locality::ThirdParty, passed_over: vec![], cost: None, attempt: Id::of(T, &[b"attempt"]), model_answered: None },
+        partial: None,
     };
-    let published = [&[0x02, 0x07, 0x01, 0x00, 0x00, 0x00, 0x3F, 0x08, 0x09][..], b"image/png", &[0x01, 0x01, b'u', 0x00, 0x00, 0x01, b'o', 0x01, b'm', 0x00, 0x00, 0x00], &postcard::to_allocvec(&attempt).unwrap()].concat();
-    assert_eq!(postcard::to_allocvec(&answered).unwrap(), published, "model.form.call_answered");
-    assert_eq!(postcard::from_bytes::<CallAnswered>(&published).unwrap(), answered, "and the published bytes read back");
-    // OffersShown: the role "r"; one able offer "o" of model "m" at provider "p", a third party's (2), paid by a plan
-    // (1); one passed over, "x", for a failure (variant 7) of the class Timeout (3).
-    let shown = OffersShown {
-        role: "r".into(),
-        able: vec![OfferAble { offer: "o".into(), model: "m".into(), provider: "p".into(), locality: Locality::ThirdParty, paid: PaidBy::Plan }],
-        unable: vec![PassedOver { offer: "x".into(), why: Unable::Failed(crate::model_forms::FailureClass::Timeout) }],
+    let bytes = same::<theirs::CallAnswered, ours::CallAnswered>(&at_cap, "an answer at the token cap");
+    let ours_at_cap: ours::CallAnswered = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!((ours_at_cap.finish, ours_at_cap.served.locality, ours_at_cap.usage.map(|u| u.output.reasoning)), (ours::Finish::Length, ours::Locality::ThirdParty, Some(2)));
+    // `model.offers` of a role bound to a paid offer and to one that keeps answers only: both refusals read, and the
+    // rung reads "not seated" (no offer able), not a form that does not decode.
+    let shown = theirs::OffersShown {
+        role: "judge.rung.large".into(),
+        able: vec![theirs::OfferAble { offer: "plan".into(), model: "m".into(), provider: "p".into(), locality: theirs::Locality::OwnServer, paid: theirs::PaidBy::Plan }],
+        unable: vec![
+            theirs::PassedOver { offer: "paid".into(), why: theirs::Unable::PaidNotCarried },
+            theirs::PassedOver { offer: "kept".into(), why: theirs::Unable::AnswerKept },
+            theirs::PassedOver { offer: "rest".into(), why: theirs::Unable::Cooling { until: Moment(9), why: theirs::CooldownWhy::Recovered } },
+        ],
     };
-    let published = [0x01, b'r', 0x01, 0x01, b'o', 0x01, b'm', 0x01, b'p', 0x02, 0x01, 0x01, 0x01, b'x', 0x07, 0x03];
-    assert_eq!(postcard::to_allocvec(&shown).unwrap(), published, "model.form.offers_shown");
+    let bytes = same::<theirs::OffersShown, ours::OffersShown>(&shown, "model.offers' answer");
+    let ours_shown: ours::OffersShown = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!(ours_shown.unable.iter().map(|p| p.why.clone()).take(2).collect::<Vec<_>>(), [ours::Unable::PaidNotCarried, ours::Unable::AnswerKept]);
+    let able = ours::OfferAble { offer: "plan".into(), model: "m".into(), provider: "p".into(), locality: ours::Locality::OwnServer, paid: ours::PaidBy::Plan };
+    assert_eq!(ours_shown.able, [able.clone()]);
+    assert_eq!(ours::able_offers(&bytes), Some(vec![able]), "judge.rungs reads this rung as seated");
+}
+
+/// model-routing's published names (its commit b28203ca): an offer marked as an outside agent is passed over with the
+/// eleventh reason `Unable::OutsideAgent`. An answer of `model.offers` that holds it beside an able offer seats the
+/// rung on the able one; so does an answer with a reason added after this copy (a twelfth), which `OffersShown` whole
+/// does not read: `judge.rungs` reads the able offers only, never the whole list of offers passed over.
+#[test]
+fn an_offer_passed_over_for_a_reason_this_copy_cannot_read_hides_no_able_offer() {
+    use crate::model_forms::*;
+    let able = OfferAble { offer: "able".into(), model: "m".into(), provider: "p".into(), locality: Locality::OnDevice, paid: PaidBy::Free };
+    let shown = OffersShown { role: "judge.rung.large".into(), able: vec![able.clone()], unable: vec![PassedOver { offer: "agent".into(), why: Unable::OutsideAgent }] };
+    let mut bytes = postcard::to_allocvec(&shown).unwrap();
+    assert_eq!(bytes.last(), Some(&10), "OutsideAgent is the eleventh variant, index 10");
+    assert_eq!(able_offers(&bytes), Some(vec![able.clone()]), "seated on the able offer");
+    *bytes.last_mut().unwrap() = 11;
+    assert!(postcard::from_bytes::<OffersShown>(&bytes).is_err(), "the whole answer does not read");
+    assert_eq!(able_offers(&bytes), Some(vec![able]), "still seated on the able offer");
+    assert_eq!(able_offers(&[0xff]), None, "an answer that does not read seats nothing");
 }
 
 fn labelled(i: u32, label: bool, chance: u16) -> LabelledAnswer {
@@ -724,7 +851,7 @@ proptest! {
 
 mod on_rows {
     use super::{T, labelled};
-    use crate::body::JudgeBody;
+    use crate::body::{JudgeBody, LabelsRead};
     use crate::forms::{FitAsked, FitRow, FitsRun, FitsShown, LabelledAnswer};
     use crate::{PACK, kinds};
     use core_pack_api::ActContext;
@@ -778,10 +905,21 @@ mod on_rows {
             }
         }
 
-        /// One run of `judge.fit.run` by `actor` at `at`, its batch taken as the Gate takes it.
+        /// One run of `judge.fit.run` by `actor` at `at` whose read of the labels answered, its batch taken as the Gate
+        /// takes it.
         fn run(&mut self, body: &JudgeBody, actor: Holder, at: &str, moment: u64) -> FitsRun {
+            self.run_read(body, actor, at, moment, true)
+        }
+
+        /// One run whose read of the labels answered (`answered`) or did not.
+        fn run_read(&mut self, body: &JudgeBody, actor: Holder, at: &str, moment: u64, answered: bool) -> FitsRun {
+            let labels = if answered { LabelsRead::Served(self.0.iter().filter(|(k, _)| k.table == TABLE_LABEL).map(|(_, r)| (r.place, r.read::<LabelledAnswer>())).collect()) } else { LabelsRead::NotServed };
+            self.run_labels(body, actor, at, moment, labels).0
+        }
+
+        /// One run handed `labels`: its answer and the word its receipt ends in.
+        fn run_labels(&mut self, body: &JudgeBody, actor: Holder, at: &str, moment: u64, labels: LabelsRead) -> (FitsRun, Option<Name>) {
             let cx = ActContext { actor, for_whom: actor, place: place(at), settings: Default::default(), at: Moment(moment), act: Id::of(T, &[b"act"]), scope: ScopeValue::nothing(actor.id, Moment(moment)) };
-            let labels = self.0.iter().filter(|(k, _)| k.table == TABLE_LABEL).map(|(_, r)| (r.place, r.read::<LabelledAnswer>())).collect();
             let answer = body.fit_from(&cx, self, labels).expect("the run answers");
             for want in answer.batch.wants {
                 match want {
@@ -794,7 +932,7 @@ mod on_rows {
                     Want::Owe { .. } => panic!("the fit owes no work"),
                 }
             }
-            postcard::from_bytes(&answer.output).expect("the run's form")
+            (postcard::from_bytes(&answer.output).expect("the run's form"), answer.ends_in)
         }
 
         /// The stored fits: the place each sits at and the labels it was fitted and checked on.
@@ -850,8 +988,8 @@ mod on_rows {
         assert_eq!(rows.fits(), sorted(vec![(place("home"), 60), (place("elsewhere"), 80), (place("home/desk"), 70)]));
         assert_eq!((rows.read(&body, "home"), rows.read(&body, "home/desk")), (vec![60], vec![70]));
         rows.0.retain(|k, r| k.table != TABLE_LABEL || r.place != place("home"));
-        assert_eq!(rows.run(&body, person(), "home", 10), FitsRun::default(), "home's labels are gone: a run that reads none deletes none");
-        assert_eq!(rows.run(&body, pack_holder(&PACK), "the vault", 11), FitsRun { written: 2, removed: 1, unreadable: 0 }, "the job, which read rows, takes home's fit and no other");
+        assert_eq!(rows.run(&body, person(), "home", 10), FitsRun { written: 0, removed: 1, unreadable: 0 }, "home's labels are gone: a run at home takes home's fit");
+        assert_eq!(rows.run(&body, pack_holder(&PACK), "the vault", 11), FitsRun { written: 2, removed: 0, unreadable: 0 }, "and the job takes no other");
         assert_eq!(rows.fits(), sorted(vec![(place("elsewhere"), 80), (place("home/desk"), 70)]));
     }
 
@@ -876,10 +1014,10 @@ mod on_rows {
         assert_eq!(rows.fits(), vec![(place("elsewhere"), 80)]);
     }
 
-    /// A label row that does not read as its form is counted in the answer, its place keeps its fits, and a run that
-    /// read no label row deletes no fit (as when the real rows land in another form than the one built against).
+    /// A label row that does not read as its form is counted in the answer and its place keeps its fits (as when the
+    /// real rows land in another form than the one built against); a read that did not answer deletes no fit.
     #[test]
-    fn a_label_row_that_does_not_read_is_counted_and_a_run_that_read_no_row_deletes_no_fit() {
+    fn a_label_row_that_does_not_read_is_counted_and_keeps_its_places_fits_and_an_unanswered_read_deletes_none() {
         let body = JudgeBody::new();
         let mut rows = Rows::default();
         rows.seed("home", 0, 60);
@@ -898,9 +1036,56 @@ mod on_rows {
         (0..60).chain(1_000..1_050).for_each(|i| garble(&mut rows, i));
         assert_eq!(rows.run(&body, pack_holder(&PACK), "the vault", 7), FitsRun { written: 0, removed: 0, unreadable: 110 });
         assert_eq!(rows.fits().len(), 2);
-        // No label row at all (an empty table): nothing is deleted either.
-        rows.0.retain(|k, _| k.table != TABLE_LABEL);
-        assert_eq!(rows.run(&body, pack_holder(&PACK), "the vault", 8), FitsRun::default());
+        // The read of the labels did not answer (today: no read verb): nothing is deleted.
+        assert_eq!(rows.run_read(&body, pack_holder(&PACK), "the vault", 8, false), FitsRun::default());
         assert_eq!(rows.fits().len(), 2);
+    }
+
+    /// Mend run 4 (the reading's first MED): only a read that was SERVED deletes fits. A read refused, held, done with
+    /// its answer not at hand or whose answer does not decode deletes nothing, and the run's receipt ends in
+    /// `judge.labels_not_served`; the same read served with no label deletes the fits it no longer holds.
+    #[test]
+    fn a_read_of_the_labels_that_was_not_served_deletes_no_fit_and_says_so() {
+        use crate::words;
+        use core_pack_api::base::register::Refusal;
+        use core_pack_api::{AnswerNotAtHand, InnerCall};
+        let body = JudgeBody::new();
+        let mut rows = Rows::default();
+        rows.seed("home", 0, 60);
+        rows.run(&body, pack_holder(&PACK), "the vault", 5);
+        assert_eq!(rows.fits().len(), 1);
+        let empty = |_: &[u8]| Some(Vec::new());
+        let not_served = [
+            InnerCall::Refused(Refusal::new(Name::new("gate.power_missing"), "the job holds no read power")),
+            InnerCall::DoneNotAtHand(AnswerNotAtHand::Withheld),
+            InnerCall::Done(vec![0xff]),
+        ];
+        for (i, call) in not_served.iter().enumerate() {
+            let decode = |b: &[u8]| if b == [0xff] { None } else { Some(Vec::new()) };
+            let (run, word) = rows.run_labels(&body, pack_holder(&PACK), "the vault", 6 + i as u64, LabelsRead::of(call, decode));
+            assert_eq!((run, word), (FitsRun::default(), Some(words::LABELS_NOT_SERVED)), "{call:?}");
+            assert_eq!(rows.fits().len(), 1, "{call:?} deletes no fit");
+        }
+        let (run, word) = rows.run_labels(&body, pack_holder(&PACK), "the vault", 9, LabelsRead::of(&InnerCall::Done(vec![]), empty));
+        assert_eq!((run.removed, word), (1, None), "a read served with no label deletes the fit");
+    }
+
+    /// A fit no longer fitted is deleted at every place the read answered for, also when that read answered no label
+    /// at all: an erase of every label takes every fit, and a place whose labels are all gone loses its fit to a run
+    /// at that place whatever stands at another place.
+    #[test]
+    fn an_erase_of_every_label_takes_every_fit_whatever_stands_at_another_place() {
+        let body = JudgeBody::new();
+        let mut rows = Rows::default();
+        rows.seed("home", 0, 60);
+        rows.seed("elsewhere", 1_000, 80);
+        rows.run(&body, pack_holder(&PACK), "the vault", 5);
+        assert_eq!(rows.fits().len(), 2);
+        rows.0.retain(|k, r| k.table != TABLE_LABEL || r.place != place("home"));
+        assert_eq!(rows.run(&body, person(), "home", 6), FitsRun { written: 0, removed: 1, unreadable: 0 }, "a run at home that reads no label of home");
+        assert_eq!(rows.fits(), vec![(place("elsewhere"), 80)]);
+        rows.0.retain(|k, _| k.table != TABLE_LABEL);
+        assert_eq!(rows.run(&body, pack_holder(&PACK), "the vault", 7), FitsRun { written: 0, removed: 1, unreadable: 0 }, "the job, after an erase of every label");
+        assert!(rows.fits().is_empty());
     }
 }

@@ -1,5 +1,7 @@
 | GR22 | `t2_a_take_back_and_a_use_of_one_moment...`, `t2_a_give_of_the_moment_of_a_take_back_stands_on_the_same_parent_in_both_orders`, `t2_a_widening_made_without_knowing_of_a_narrowing_does_not_undo_it_in_either_order`, `gr_6_...` |
 
+The fan-out, 2 Dec 2026: check 0.36 s | tests 0.79 s | 6,864 lines of Rust (`RUNS=3 JOBS=5 tools/crate_seconds.sh`, on the builders' host, other builders on the machine, Wed 2 Dec 2026). `GrantId`, `Reach`, `GrantKind` and `Give` are defined in `core-decls` (`grant`), where a pack's body names them in the input of `grant.give`; this crate names them again at the same paths. Whether a reach reaches a place stays here, as the trait `ReachRule` (import it to call `reaches`). No rule changed.
+
 Check after a warm one-line edit: 0.53 s. Tests (`cargo test -p core-grant`): 2.01 s. Lines of Rust: 6,931. From `tools/crate_seconds.sh core-grant`, 5 jobs, on the builders' host beside other builds, Tue 1 Dec 2026 (the second core wave, the fourth mend of card T23).
 
 

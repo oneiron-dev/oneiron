@@ -3,12 +3,13 @@
 //! `Row::read_in_form`), and the request and answer of its port. The core never reads them; their names in the
 //! declaration are [`names`].
 
-pub use crate::ask_rule::{AskOption, AskSpec, Decide, DefaultBranch, Rec, Settled};
+pub use crate::ask_rule::{AskOption, AskSpec, AskSpecFirst, Decide, DefaultBranch, Rec, Settled};
 pub use crate::facts::Fact;
 pub use crate::state::{Outcome, ReportKind, TaskState};
 pub use crate::tree::{Role, Streak};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the declaration gives them.
@@ -132,12 +133,41 @@ pub struct CreateArgs {
     pub watch: bool,
     /// The thread or message it was made from, when it was.
     pub origin: Option<Id>,
+    /// The rows of Memory the task is made from (a repository, a finding): its entity is written from them, Memory
+    /// refuses one the caller is not shown, and an erase of one takes the task and every row that hangs on it. At
+    /// most `ceilings::SOURCES`. (Added at the end of the form after its first publication; the first form, which
+    /// ends at `origin`, still calls.)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub written_from: Vec<RowKey>,
 }
 
 impl CreateArgs {
     /// A task of one line and nothing else.
     pub fn line(line: &str) -> CreateArgs {
-        CreateArgs { line: line.to_string(), role: Role::Task, brief: Brief::default(), parent: None, waits_on: Vec::new(), due: None, type_ref: None, assignee: None, open_to_take: None, watch: false, origin: None }
+        CreateArgs { line: line.to_string(), role: Role::Task, brief: Brief::default(), parent: None, waits_on: Vec::new(), due: None, type_ref: None, assignee: None, open_to_take: None, watch: false, origin: None, written_from: Vec::new() }
+    }
+}
+
+/// The first published form of [`CreateArgs`], which a caller built against it still sends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateArgsFirst {
+    pub line: String,
+    pub role: Role,
+    pub brief: Brief,
+    pub parent: Option<Id>,
+    pub waits_on: Vec<Id>,
+    pub due: Option<Moment>,
+    pub type_ref: Option<Id>,
+    pub assignee: Option<Id>,
+    pub open_to_take: Option<bool>,
+    pub watch: bool,
+    pub origin: Option<Id>,
+}
+
+impl From<CreateArgsFirst> for CreateArgs {
+    fn from(first: CreateArgsFirst) -> CreateArgs {
+        let CreateArgsFirst { line, role, brief, parent, waits_on, due, type_ref, assignee, open_to_take, watch, origin } = first;
+        CreateArgs { line, role, brief, parent, waits_on, due, type_ref, assignee, open_to_take, watch, origin, written_from: Vec::new() }
     }
 }
 
@@ -213,6 +243,19 @@ pub struct Moved {
 pub struct AskArgs {
     pub task: Option<Id>,
     pub spec: AskSpec,
+}
+
+/// The first published form of [`AskArgs`] (its form ends at `consult`), which a caller built against it still sends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskArgsFirst {
+    pub task: Option<Id>,
+    pub spec: AskSpecFirst,
+}
+
+impl From<AskArgsFirst> for AskArgs {
+    fn from(first: AskArgsFirst) -> AskArgs {
+        AskArgs { task: first.task, spec: first.spec.into() }
+    }
 }
 
 /// `tasks.consult`: an ask between agents.
@@ -300,7 +343,8 @@ pub struct WordSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskSeen {
     pub asker: Id,
-    pub spec: AskSpec,
+    /// The form as first published: a read does not give `about`, so a reader's copy from before it reads every ask.
+    pub spec: AskSpecFirst,
     pub words: Vec<WordSeen>,
     pub settlement: Option<Settled>,
 }
