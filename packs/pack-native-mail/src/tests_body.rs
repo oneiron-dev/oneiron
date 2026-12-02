@@ -1,7 +1,8 @@
-//! The entries as values (the part of sentences 1, 2 and 4 the Gate cannot carry yet, G19): a scripted core
-//! answers each read as the server's interface does and records every request the body hands it. It proves the
-//! order of the old driver (session, domain, account, make), FIX 4747 (a make only when the server holds no
-//! account; its answer is `unknown` and `prove` never reads an empty query as "not held") and the close.
+//! The entries as values (what the Gate cannot carry yet, G19 and G27): a scripted core answers each read as the
+//! server's interface does and records every request the body hands it. It proves the order of the old driver
+//! (session, domain, account, make), the no-blind-retry rule (a make only when the server holds no account; its
+//! answer is `unknown`; `prove` never reads an empty query as "not held"), the adoption of the derived mailbox only,
+//! the reference checked at `prove`, and a `release` that sends nothing. No sentence of the gate is PASSED here.
 
 use crate::forms::*;
 use crate::{body, entries, keys, server_port};
@@ -21,10 +22,14 @@ fn id(text: &str) -> Id {
     Id::of(Purpose::new("nativemail.test"), &[text.as_bytes()])
 }
 
-/// The server's state the scripted core answers from: whether the account exists.
+/// The server's state the scripted core answers from: the name of its one standing account (id `a1`), if any.
 struct Scripted {
-    account_exists: bool,
+    account: Option<String>,
     sent: RefCell<Vec<(Name, RequestFrame)>>,
+}
+
+fn scripted(account: Option<&str>) -> Scripted {
+    Scripted { account: account.map(str::to_string), sent: RefCell::default() }
 }
 
 fn reply(method: &str, result: Json) -> FarAnswer {
@@ -45,8 +50,8 @@ impl Scripted {
         match method.as_str() {
             "x:Domain/query" => reply(&method, json!({ "ids": ["d1"] })),
             "x:Domain/get" => reply(&method, json!({ "list": [{ "id": "d1", "name": "example.test", "isEnabled": true, "catchAllAddress": null, "memberTenantId": null }] })),
-            "x:Account/query" => reply(&method, json!({ "ids": if self.account_exists { json!(["a1"]) } else { json!([]) } })),
-            "x:Account/get" => reply(&method, json!({ "list": [{ "id": "a1", "name": "agent", "domainId": "d1", "@type": "User", "memberTenantId": null }] })),
+            "x:Account/query" => reply(&method, json!({ "ids": if self.account.as_ref() == asked["methodCalls"][0][1]["filter"]["name"].as_str().map(str::to_string).as_ref() { json!(["a1"]) } else { json!([]) } })),
+            "x:Account/get" => reply(&method, json!({ "list": [{ "id": "a1", "name": self.account, "domainId": "d1", "@type": "User", "memberTenantId": null }] })),
             _ => reply("error", json!({ "type": "unknownMethod" })),
         }
     }
@@ -85,13 +90,17 @@ impl CoreCalls for Scripted {
     }
 }
 
-fn run<T: serde::Serialize, A: serde::de::DeserializeOwned>(core: &Scripted, entry: Name, request: &T) -> A {
+fn call<T: serde::Serialize>(core: &Scripted, entry: Name, request: &T) -> Result<core_pack_api::Answer, Refusal> {
     let owner = Holder { kind: HolderKind::Person, id: id("owner") };
     let settings: SettingsInForce = [(keys::SERVER, Value::Text(SERVER.into()))].into_iter().collect();
     let place = Place::whole_world(id("home"));
     let cx = ActContext { actor: owner, for_whom: owner, place, settings, at: Moment(1), act: id("act"), scope: ScopeValue::nothing(owner.id, Moment(1)) };
     let input = ActInput { args: postcard::to_allocvec(request).unwrap(), ..ActInput::default() };
-    let answer = body().call(&entry, &cx, &NoRows, &postcard::to_allocvec(&input).unwrap(), core).expect("the entry answers the port's form");
+    body().call(&entry, &cx, &NoRows, &postcard::to_allocvec(&input).unwrap(), core)
+}
+
+fn run<T: serde::Serialize, A: serde::de::DeserializeOwned>(core: &Scripted, entry: Name, request: &T) -> A {
+    let answer = call(core, entry, request).expect("the entry answers the port's form");
     postcard::from_bytes(&answer.output).expect("the port's form")
 }
 
@@ -100,14 +109,26 @@ fn methods(core: &Scripted) -> Vec<(Name, String)> {
     core.sent.borrow().iter().map(|(op, f)| (op.clone(), method(f))).collect()
 }
 
-fn provision() -> ProvisionRequest {
-    ProvisionRequest { key: id("request-1"), identity: id("identity-1"), platform: PLATFORM_EMAIL, address: "agent@example.test".into(), shape: AddressShape::OwnAddress, speaks_for: id("agent-1") }
+fn derived() -> String {
+    crate::wire::derived_local_part(id("identity-1"))
+}
+
+fn provision(local: &str) -> ProvisionRequest {
+    ProvisionRequest { key: id("request-1"), identity: id("identity-1"), platform: PLATFORM_EMAIL, address: format!("{local}@example.test"), shape: AddressShape::OwnAddress, speaks_for: id("agent-1") }
+}
+
+fn prove(local: &str, reference: Vec<u8>) -> ProveRequest {
+    ProveRequest { key: id("request-1"), identity: id("identity-1"), platform: PLATFORM_EMAIL, address: format!("{local}@example.test"), reference }
+}
+
+fn reference(server: &str, account: &str) -> Vec<u8> {
+    postcard::to_allocvec(&MailboxReference { server: server.into(), account: account.into() }).unwrap()
 }
 
 #[test]
-fn sentence_1_as_values_the_domain_is_found_then_the_account_is_made_once_and_its_answer_is_unknown() {
-    let core = Scripted { account_exists: false, sent: RefCell::default() };
-    let answered: Provisioned = run(&core, entries::PROVISION, &provision());
+fn the_provision_reads_session_domain_and_account_then_journals_one_make() {
+    let core = scripted(None);
+    let answered: Provisioned = run(&core, entries::PROVISION, &provision(&derived()));
     assert_eq!(answered, Provisioned::Unknown, "the make's outcome is asked through prove");
     let order = [(server_port::READ, "/.well-known/jmap"), (server_port::READ, "x:Domain/query"), (server_port::READ, "x:Domain/get"), (server_port::READ, "x:Account/query"), (server_port::MAKE, "x:Account/set")];
     assert_eq!(methods(&core), order.map(|(op, m)| (op, m.to_string())).to_vec());
@@ -116,31 +137,55 @@ fn sentence_1_as_values_the_domain_is_found_then_the_account_is_made_once_and_it
     assert!(core.sent.borrow().iter().skip(1).all(|(_, f)| f.path == "/jmap/"));
 }
 
+/// The make landed and its answer was lost: the server holds the derived account. A provision asked again finds it,
+/// journals no make and hands back the server and the account; prove with no reference proves the derived mailbox.
 #[test]
-fn sentence_2_as_values_a_make_whose_answer_was_lost_is_settled_by_prove_and_never_made_twice() {
-    // The make landed and its answer was lost: the server holds the account. `identity` asks prove: held.
-    let core = Scripted { account_exists: true, sent: RefCell::default() };
-    let proved: Proved = run(&core, entries::PROVE, &ProveRequest { key: id("request-1"), identity: id("identity-1"), platform: PLATFORM_EMAIL, address: "agent@example.test".into() });
+fn a_provision_asked_again_finds_the_derived_account_and_journals_no_make() {
+    let core = scripted(Some(&derived()));
+    let again: Provisioned = run(&core, entries::PROVISION, &provision(&derived()));
+    assert_eq!(again, Provisioned::Held { login: None, reference: reference(SERVER, "a1") });
+    let proved: Proved = run(&core, entries::PROVE, &prove(&derived(), Vec::new()));
     assert_eq!(proved, Proved::Held { login: None });
-    // Provision called again under the same key: the account is read back and nothing is made (FIX 4747).
-    let again: Provisioned = run(&core, entries::PROVISION, &provision());
-    assert_eq!(again, Provisioned::Held { login: None });
     assert!(core.sent.borrow().iter().all(|(op, _)| *op == server_port::READ), "no second make leaves");
     // The make never landed: an empty query is no proof the server holds nothing, so prove cannot tell.
-    let empty = Scripted { account_exists: false, sent: RefCell::default() };
-    let unproved: Proved = run(&empty, entries::PROVE, &ProveRequest { key: id("request-1"), identity: id("identity-1"), platform: PLATFORM_EMAIL, address: "agent@example.test".into() });
+    let unproved: Proved = run(&scripted(None), entries::PROVE, &prove(&derived(), Vec::new()));
     assert_eq!(unproved, Proved::CannotTell);
 }
 
+/// HIGH 2 of the reading: an account that happens to stand under a name that is not the identity's derived mailbox
+/// is never adopted by `provision`, and `prove` with no reference cannot tell of it.
 #[test]
-fn sentence_4_as_values_release_closes_the_account_and_no_request_destroys() {
-    let core = Scripted { account_exists: true, sent: RefCell::default() };
-    let released: Released = run(&core, entries::RELEASE, &ReleaseRequest { key: id("request-2"), identity: id("identity-1"), platform: PLATFORM_EMAIL, address: "agent@example.test".into(), hold_until: None });
-    assert_eq!(released, Released::Leaving);
-    let sent = core.sent.borrow();
-    let (op, close) = sent.last().expect("the close");
-    assert_eq!(*op, server_port::CLOSE);
-    let body: Json = serde_json::from_slice(&close.body).unwrap();
-    assert_eq!(body["methodCalls"][0][1], json!({ "accountId": "0", "update": { "a1": { "isEnabled": false } } }));
-    assert!(sent.iter().all(|(_, f)| !String::from_utf8_lossy(&f.body).contains("destroy")), "no request of the class destructive");
+fn a_standing_account_that_is_not_the_derived_mailbox_is_never_adopted() {
+    let core = scripted(Some("agent"));
+    let answered: Provisioned = run(&core, entries::PROVISION, &provision("agent"));
+    assert_eq!(answered, Provisioned::Failed { reason: "address_taken".into() });
+    assert!(core.sent.borrow().iter().all(|(op, _)| *op == server_port::READ), "nothing is made");
+    let proved: Proved = run(&core, entries::PROVE, &prove("agent", Vec::new()));
+    assert_eq!(proved, Proved::CannotTell);
+    // With the reference the provision handed back, the same account is proved.
+    let proved: Proved = run(&core, entries::PROVE, &prove("agent", reference(SERVER, "a1")));
+    assert_eq!(proved, Proved::Held { login: None });
+}
+
+/// Old `stalwart.rs` (`mailbox`, `provision`): a mailbox outside the configured instance is refused. A reference of
+/// another server is refused before anything is sent; another account of the name is refused after the read-back.
+#[test]
+fn prove_refuses_a_mailbox_of_another_server_or_account_with_the_packs_word() {
+    let core = scripted(Some(&derived()));
+    let other_server = call(&core, entries::PROVE, &prove(&derived(), reference("mail.other.test", "a1"))).unwrap_err();
+    assert_eq!(other_server.word, crate::body::OTHER_MAILBOX);
+    assert!(core.sent.borrow().is_empty(), "nothing is sent for another server");
+    let other_account = call(&core, entries::PROVE, &prove(&derived(), reference(SERVER, "a7"))).unwrap_err();
+    assert_eq!(other_account.word, crate::body::OTHER_MAILBOX);
+    assert!(core.sent.borrow().iter().all(|(op, _)| *op == server_port::READ));
+}
+
+/// HIGH 1 of the reading: no close that keeps the mailbox is known, so `release` sends nothing and answers the
+/// port's word for a step not given.
+#[test]
+fn release_sends_nothing_and_answers_not_offered() {
+    let core = scripted(Some(&derived()));
+    let asked = ReleaseRequest { key: id("request-2"), identity: id("identity-1"), platform: PLATFORM_EMAIL, address: format!("{}@example.test", derived()), hold_until: None, reference: reference(SERVER, "a1") };
+    assert_eq!(call(&core, entries::RELEASE, &asked).unwrap_err().word, port::NOT_OFFERED);
+    assert!(core.sent.borrow().is_empty());
 }

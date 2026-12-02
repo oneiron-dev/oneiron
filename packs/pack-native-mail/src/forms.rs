@@ -2,6 +2,9 @@
 //! (`packs/pack-channel-identity/src/forms.rs`): postcard, fields in the order written there, an enum by the
 //! index of its variant. A test compares one request and one answer of each operation byte for byte.
 // NAMES[channel-identity]: the pack `identity` has not landed on `rebuild`; these are the forms of its names file.
+// NAMES-GAP[channel-identity]: `reference` at the END of `Provisioned::Held`, `ProveRequest` and `ReleaseRequest` is the
+// form the lead ordered into the spine run of `identity` (the provider's own bytes, kept on the address row and handed
+// back; empty: none kept). Not yet on its names page.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -67,7 +70,7 @@ pub struct ProvisionRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Provisioned {
-    Held { login: Option<Id> },
+    Held { login: Option<Id>, reference: Vec<u8> },
     Leaving,
     Unknown,
     Failed { reason: String },
@@ -79,6 +82,7 @@ pub struct ProveRequest {
     pub identity: Id,
     pub platform: Name,
     pub address: String,
+    pub reference: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +100,7 @@ pub struct ReleaseRequest {
     pub platform: Name,
     pub address: String,
     pub hold_until: Option<Moment>,
+    pub reference: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +136,14 @@ pub struct SignalIn {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignalsSeen {
     pub signals: Vec<SignalIn>,
+}
+
+/// What this pack puts into `reference` at `provision` (old receipt `stalwart:<instance>:<account>`, `stalwart.rs`
+/// `provision`): the server the mailbox was made on and the server's own id of its account. No secret.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailboxReference {
+    pub server: String,
+    pub account: String,
 }
 
 /// The platform every address of this pack is on.

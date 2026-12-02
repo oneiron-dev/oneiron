@@ -14,6 +14,9 @@ serde = { workspace = true }
 postcard = { workspace = true }
 # The old wire read and wrote the server's JSON with it (crates/oneiron/src/channel_identity_provider/stalwart.rs).
 serde_json = { workspace = true }
+# The old driver parsed and joined the session's addresses with `reqwest::Url`, which is this crate (reqwest 0.12,
+# crates/oneiron/Cargo.toml); the old lock file is not in the old copy, the workspace's lock already holds 2.5.9.
+url = "2.5"
 
 [dev-dependencies]
 core-gate = { workspace = true }

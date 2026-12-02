@@ -60,17 +60,18 @@ fn sentence_5_with_the_server_empty_the_pack_offers_no_address_and_describe_says
     let (key, identity) = (id("request-1"), id("identity-1"));
     let words = [
         refused(ask(&mut vault, port::PROVISION, &provision_request(ADDRESS))).word,
-        refused(ask(&mut vault, port::PROVE, &ProveRequest { key, identity, platform: PLATFORM_EMAIL, address: ADDRESS.into() })).word,
-        refused(ask(&mut vault, port::RELEASE, &ReleaseRequest { key, identity, platform: PLATFORM_EMAIL, address: ADDRESS.into(), hold_until: None })).word,
+        refused(ask(&mut vault, port::PROVE, &ProveRequest { key, identity, platform: PLATFORM_EMAIL, address: ADDRESS.into(), reference: Vec::new() })).word,
+        refused(ask(&mut vault, port::RELEASE, &ReleaseRequest { key, identity, platform: PLATFORM_EMAIL, address: ADDRESS.into(), hold_until: None, reference: Vec::new() })).word,
         refused(ask(&mut vault, port::SIGNALS, &SignalsRequest { identity, platform: PLATFORM_EMAIL, address: ADDRESS.into(), since: None })).word,
     ];
     assert!(words.iter().all(|word| word == &port::NOT_OFFERED), "{words:?}");
 }
 
 #[test]
-/// An agent with no power to set a key is refused; the Owner's set is in force at once (the risky mark itself:
-/// `sentence_5_an_agent_holding_setting_set_is_refused_the_risky_key`).
-fn sentence_5_an_agent_that_tries_to_set_the_key_is_refused_and_the_owner_sets_it() {
+/// An agent with no power to set a key is refused; the Owner's value is in force at once (the risky mark itself:
+/// `sentence_5_an_agent_holding_setting_set_is_refused_the_risky_key`). The change row is found by the host's bytes,
+/// not decoded; the routing of requests to that host is not reached (G19).
+fn an_agent_without_the_power_is_refused_the_key_and_the_owners_value_is_in_force() {
     let mut vault = vault_reaching(None);
     let agent = vault.let_in_agent("Scout", Some(home()));
     let by_agent = vault.set_signed(Some(agent.key), SERVER, Value::Text(server_stand_in::HOST.into()));
@@ -90,9 +91,10 @@ fn sentence_5_an_agent_that_tries_to_set_the_key_is_refused_and_the_owner_sets_i
 }
 
 /// G19: the host of every request is the value of `nativemail.server`, which no row of the declared requests can
-/// name; the Gate refuses the first read before anything leaves, and the stand-in sees nothing.
+/// name; the Gate refuses the first read before anything leaves, and the stand-in sees nothing. Sentence 1 is NOT
+/// PASSED: this proves the refusal only.
 #[test]
-fn sentence_1_over_the_wire_waits_for_g19_the_gate_refuses_the_host_from_a_setting() {
+fn the_gate_refuses_the_first_read_to_the_host_a_setting_names_and_nothing_leaves() {
     let accounts = Arc::new(Mutex::new(server_stand_in::Accounts::default()));
     let service = server_stand_in::start(accounts.clone());
     let mut vault = vault_reaching(Some(&service));
@@ -104,9 +106,11 @@ fn sentence_1_over_the_wire_waits_for_g19_the_gate_refuses_the_host_from_a_setti
     assert!(accounts.lock().unwrap().0.is_empty());
 }
 
-/// The pack keeps no row: after every operation, no stored row is of a table of its own.
+/// The pack declares no kind, and no stored row is of a table of its own after a provision and a describe. No
+/// mailbox is reached (G19): the erase of sentence 6 is NOT PASSED.
 #[test]
-fn sentence_6_the_pack_keeps_no_row() {
+fn the_pack_declares_no_kind_and_stores_no_row_of_its_own() {
+    assert!(pack_native_mail::declaration().kinds.is_empty());
     let mut vault = vault_reaching(None);
     done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
     let _ = ask(&mut vault, port::PROVISION, &provision_request(ADDRESS));
@@ -118,24 +122,24 @@ fn sentence_6_the_pack_keeps_no_row() {
     assert!(vault.tables_holding(ADDRESS.as_bytes()).iter().all(|table| !table.starts_with("nativemail.")));
 }
 
-/// Owed by every pack (the guide, part 6): a second reader who must not see does not see. A member let in at the
-/// vault's place holds no power over the filler's entries, nor over the call of the port: the mailbox stays unseen.
+/// A member let in at the vault's place holds no power over the filler's entries, nor over the stand-in's call of
+/// the port. No mailbox exists and `identity.read` is not on `rebuild`: the second reader of sentence 6 is NOT PASSED.
 #[test]
-fn sentence_6_a_member_with_no_power_learns_of_no_mailbox_through_the_filler() {
+fn a_member_without_the_powers_is_refused_the_entry_and_the_port() {
     let mut vault = vault_reaching(None);
     done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
-    let mia = vault.let_in("Mia", Some(home()));
-    let prove = ProveRequest { key: id("request-1"), identity: id("identity-1"), platform: PLATFORM_EMAIL, address: ADDRESS.into() };
-    let direct = vault.call_as(&mia.key, pack_native_mail::entries::PROVE, &prove, home());
+    let member = vault.let_in("member-1", Some(home()));
+    let prove = ProveRequest { key: id("request-1"), identity: id("identity-1"), platform: PLATFORM_EMAIL, address: ADDRESS.into(), reference: Vec::new() };
+    let direct = vault.call_as(&member.key, pack_native_mail::entries::PROVE, &prove, home());
     assert!(matches!(direct, core_gate::types::CallAnswer::Refused { .. }), "a member called the entry: {direct:?}");
     let asked: Ask = (port::PROVE, postcard::to_allocvec(&prove).expect("a form"));
-    let through = vault.call_as(&mia.key, ASK, &asked, home());
+    let through = vault.call_as(&member.key, ASK, &asked, home());
     assert!(matches!(through, core_gate::types::CallAnswer::Refused { .. }), "a member reached the port: {through:?}");
 }
 
-/// Owed by every pack: close, reopen and tick give the same result, once.
+/// The Owner's server Setting stands after a close, a reopen and ticks: the description is the same.
 #[test]
-fn close_reopen_and_tick_give_the_same_description_once() {
+fn the_owners_server_setting_stands_after_reopen_and_ticks() {
     let mut vault = vault_reaching(None);
     done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
     let before: Described = answer_of(ask(&mut vault, port::DESCRIBE, &()));
@@ -152,7 +156,6 @@ fn sentence_5_an_agent_holding_setting_set_is_refused_the_risky_key() {
     let mut vault = vault_reaching(None);
     let agent = vault.let_in_agent("Scout", Some(home()));
     vault.give(core_pack_api::decls::grant::Holder::person(agent.person), None, &[Name::new("setting.set")], core_grant::Reach::Vault);
-    vault.never_ask_for_reversible_work();
     let by_agent = vault.set_signed(Some(agent.key), SERVER, Value::Text(server_stand_in::HOST.into()));
     let refusal = match by_agent {
         core_gate::types::CallAnswer::Refused { refusal, .. } => refusal,

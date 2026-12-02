@@ -2,13 +2,13 @@
 //! server in the act, and the make and the close are effects the core journals and sends after the commit.
 
 use crate::declaration::declaration;
-use crate::forms::{Described, PLATFORM_EMAIL, ProveRequest, Proved, ProvisionRequest, Provisioned, ReleaseRequest, Released, AddressShape, port};
+use crate::forms::{AddressShape, Described, MailboxReference, PLATFORM_EMAIL, ProveRequest, Proved, ProvisionRequest, Provisioned, port};
 use crate::wire::{self, Fault};
 use crate::{entries, keys, server_port};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, LookUpVerdict, Pin, PortAnswer, PortCall, RequestFrame};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, LookUpVerdict, Pin, PortCall, RequestFrame, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -20,10 +20,10 @@ pub fn body() -> NativeMail {
     NativeMail { declaration: declaration() }
 }
 
-/// Why an entry stopped before it had an answer of the port's form: the Gate refused a request (G19 today), or
-/// the server's answer said no.
+/// Why an entry stopped before it had an answer of the port's form: a refusal (the Gate's, G19 today, or this pack's
+/// `nativemail.other_mailbox`), or the server's answer said no.
 enum Stop {
-    Gate(Refusal),
+    Refused(Refusal),
     Wire(Fault),
 }
 
@@ -45,11 +45,32 @@ fn not_offered(what: &str) -> Refusal {
     Refusal::new(port::NOT_OFFERED, format!("{what}: no mail server is named (the Owner sets `nativemail.server`)"))
 }
 
-fn request_of<T: DeserializeOwned>(input: &[u8]) -> Result<T, Refusal> {
-    let unreadable = || Refusal::new(Name::new("identity.unreadable"), "the request does not read as the port's form");
-    let args = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
-    postcard::from_bytes(&args).map_err(|_| unreadable())
+/// The frame read by the contract's reader for the entry's own declaration; then the port's form of its args.
+fn request_of<T: DeserializeOwned>(entry: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+    let verb = declaration().verbs.into_iter().find(|v| &v.name == entry).ok_or_else(|| Refusal::new(Name::new("identity.no_such_entry"), format!("{entry} is no entry of nativemail")))?;
+    let args = read_input(&verb, &cx.place, input)?.args;
+    postcard::from_bytes(&args).map_err(|_| Refusal::new(Name::new("identity.unreadable"), "the request does not read as the port's form"))
 }
+
+/// The reference handed back at `prove` and `release` names the server of NOW and is this pack's form; an empty one
+/// names nothing. Another server: refused before anything is sent (old `stalwart.rs`: a mailbox outside the
+/// configured instance is refused).
+fn reference_of(server: &str, bytes: &[u8]) -> Result<Option<MailboxReference>, Refusal> {
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    match postcard::from_bytes::<MailboxReference>(bytes) {
+        Ok(kept) if kept.server == server => Ok(Some(kept)),
+        _ => Err(other_mailbox("the mailbox was provisioned on another server than `nativemail.server` names now, or its reference is not this pack's")),
+    }
+}
+
+fn other_mailbox(why: &str) -> Refusal {
+    Refusal::new(OTHER_MAILBOX, why)
+}
+
+/// The pack's word for a request that names a mailbox this server did not provision for it.
+pub const OTHER_MAILBOX: Name = Name::new("nativemail.other_mailbox");
 
 fn answer<T: Serialize>(output: &T) -> Answer {
     Answer { output: postcard::to_allocvec(output).expect("a port form is plain data"), ..Answer::default() }
@@ -91,15 +112,12 @@ impl<'a> Session<'a> {
     /// An effect: journalled with the act, sent after its commit.
     fn effect(&self, operation: Name, (method, arguments): (&str, serde_json::Value)) -> Result<(), Stop> {
         let frame = wire::call(&self.server, &self.api, method, arguments);
-        match self.core.call_port(&PortCall::new(server_port::PORT, operation), &frame.encode(), None) {
-            PortAnswer::Journalled(_) => Ok(()),
-            other => Err(Stop::Gate(other.journalled().err().unwrap_or_else(|| Refusal::new(port::NOT_OFFERED, "the server port did not journal the request")))),
-        }
+        self.core.call_port(&PortCall::new(server_port::PORT, operation), &frame.encode(), None).journalled().map(|_| ()).map_err(Stop::Refused)
     }
 }
 
 fn read(core: &dyn CoreCalls, frame: &RequestFrame) -> Result<FarAnswer, Stop> {
-    let bytes = core.call_port(&PortCall::new(server_port::PORT, server_port::READ), &frame.encode(), None).answered().map_err(Stop::Gate)?;
+    let bytes = core.call_port(&PortCall::new(server_port::PORT, server_port::READ), &frame.encode(), None).answered().map_err(Stop::Refused)?;
     FarAnswer::read(&bytes).ok_or(Stop::Wire(Fault::Unreadable))
 }
 
@@ -111,12 +129,14 @@ fn mailbox(platform: &Name, address: &str, identity: core_pack_api::base::finger
     wire::mailbox_parts(address, identity)
 }
 
-/// FIX 4747 (the heart of the pack): the account is looked for first and made only when the server holds none,
-/// and the make's answer is not waited on: its outcome is asked through `prove`, which reads the account back. A
-/// lost answer therefore never makes a second mailbox.
+/// The inherited no-blind-retry rule (FIX 4747 of the old send, here for the make): the account is looked for first
+/// and made only when the server holds none; the make's answer is not waited on, its outcome is asked through
+/// `prove`. A standing account is adopted ONLY when its name is the one this pack derives for the identity
+/// (`mail-<32 hex>`): a second make of that name meets the server's own account of it, so two acts make one mailbox.
+/// Any other standing account of the name is `address_taken`, never adopted.
 fn provision(cx: &ActContext, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
     let server = server_of(cx).ok_or_else(|| not_offered("provision"))?;
-    let asked: ProvisionRequest = request_of(input)?;
+    let asked: ProvisionRequest = request_of(&entries::PROVISION, cx, input)?;
     if asked.shape != AddressShape::OwnAddress {
         return Err(Refusal::new(port::NOT_OFFERED, "the vault's own mail server gives a mailbox of the vault's own (`own_address`) only"));
     }
@@ -124,45 +144,50 @@ fn provision(cx: &ActContext, core: &dyn CoreCalls, input: &[u8]) -> Result<Answ
         let (name, domain) = mailbox(&asked.platform, &asked.address, asked.identity)?;
         let session = Session::open(core, server.clone())?;
         let domain_id = session.domain(&domain)?;
-        if session.account(&name, &domain_id)?.is_some() {
-            return Ok(Provisioned::Held { login: None });
+        match session.account(&name, &domain_id)? {
+            Some(account) if name == wire::derived_local_part(asked.identity) => Ok(Provisioned::Held { login: None, reference: reference(&server, account) }),
+            Some(_) => Err(Fault::AddressTaken.into()),
+            None => {
+                session.effect(server_port::MAKE, wire::account_make(&name, &domain_id))?;
+                Ok(Provisioned::Unknown)
+            }
         }
-        session.effect(server_port::MAKE, wire::account_make(&name, &domain_id))?;
-        Ok(Provisioned::Unknown)
     };
     finish(run(), |fault| Provisioned::Failed { reason: fault.word().into() })
 }
 
+fn reference(server: &str, account: String) -> Vec<u8> {
+    postcard::to_allocvec(&MailboxReference { server: server.into(), account }).expect("a reference is plain data")
+}
+
+/// The account read back on the server of now. With a reference: it must be that server and that account. With none
+/// (a make whose outcome was unknown): only the derived mailbox of the identity is proved; another name cannot tell.
 fn prove(cx: &ActContext, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
     let server = server_of(cx).ok_or_else(|| not_offered("prove"))?;
-    let asked: ProveRequest = request_of(input)?;
+    let asked: ProveRequest = request_of(&entries::PROVE, cx, input)?;
+    let kept = reference_of(&server, &asked.reference)?;
     let run = || -> Result<Proved, Stop> {
         let (name, domain) = mailbox(&asked.platform, &asked.address, asked.identity)?;
         let session = Session::open(core, server.clone())?;
         let domain_id = session.domain(&domain)?;
         // A query that finds no account is not documented by the server as proof that a make never landed: it
         // is answered as "cannot tell", never as "not held" (the guide, "AN UNKNOWN OUTCOME").
-        Ok(match session.account(&name, &domain_id)? {
-            Some(_) => Proved::Held { login: None },
-            None => Proved::CannotTell,
+        let held = session.account(&name, &domain_id)?;
+        Ok(match (held, &kept) {
+            (Some(account), Some(kept)) if account == kept.account => Proved::Held { login: None },
+            (Some(_), Some(_)) => return Err(Stop::Refused(other_mailbox("the account of that name on this server is not the one provisioned"))),
+            (Some(_), None) if name == wire::derived_local_part(asked.identity) => Proved::Held { login: None },
+            _ => Proved::CannotTell,
         })
     };
     finish(run(), |_| Proved::CannotTell)
 }
 
-/// The account is closed (disabled, its mail kept); no request that deletes is built anywhere.
-fn release(cx: &ActContext, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
-    let server = server_of(cx).ok_or_else(|| not_offered("release"))?;
-    let asked: ReleaseRequest = request_of(input)?;
-    let run = || -> Result<Released, Stop> {
-        let (name, domain) = mailbox(&asked.platform, &asked.address, asked.identity)?;
-        let session = Session::open(core, server.clone())?;
-        let domain_id = session.domain(&domain)?;
-        let Some(account) = session.account(&name, &domain_id)? else { return Ok(Released::Failed { reason: Fault::AccountUnfit.word().into() }) };
-        session.effect(server_port::CLOSE, wire::account_close(&account))?;
-        Ok(Released::Leaving)
-    };
-    finish(run(), |fault| Released::Failed { reason: fault.word().into() })
+/// No close that keeps the mailbox is known: the old driver sent none, and no property of the server's account is
+/// shown to close it. `release` sends nothing and answers the port's word (sentence 4 is NOT PASSED).
+fn release(cx: &ActContext) -> Result<Answer, Refusal> {
+    server_of(cx).ok_or_else(|| not_offered("release"))?;
+    Err(Refusal::new(port::NOT_OFFERED, "release: no close of a mailbox that keeps its mail is known for this server; the mailbox stays as it is"))
 }
 
 /// A refusal of the Gate is the entry's refusal (its word stands); a fault of the server is the port's answer.
@@ -170,7 +195,7 @@ fn finish<T: Serialize>(run: Result<T, Stop>, failed: impl FnOnce(Fault) -> T) -
     match run {
         Ok(out) => Ok(answer(&out)),
         Err(Stop::Wire(fault)) => Ok(answer(&failed(fault))),
-        Err(Stop::Gate(refusal)) => Err(refusal),
+        Err(Stop::Refused(refusal)) => Err(refusal),
     }
 }
 
@@ -187,7 +212,7 @@ impl CompiledBody for NativeMail {
             }
             n if n == &entries::PROVISION => provision(cx, core, input),
             n if n == &entries::PROVE => prove(cx, core, input),
-            n if n == &entries::RELEASE => release(cx, core, input),
+            n if n == &entries::RELEASE => release(cx),
             // What the server knows of an address is not read yet (NOTES.md, "not done").
             n if n == &entries::SIGNALS => Err(server_of(cx).map_or_else(|| not_offered("signals"), |_| Refusal::new(port::NOT_OFFERED, "signals: this provider does not read the server's delivery reports yet"))),
             other => Err(Refusal::new(Name::new("identity.no_such_entry"), format!("{other} is no entry of nativemail"))),
@@ -198,10 +223,8 @@ impl CompiledBody for NativeMail {
         Ok(Vec::new())
     }
 
-    /// The look-up of a make whose send ended unknown: the account read back by its name. One account: the make
-    /// landed. Anything else cannot tell (an empty query is no proof the make did not land); never "not there".
-    fn read_look_up(&self, operation: &Name, answer: &FarAnswer) -> LookUpVerdict {
-        let found = operation == &server_port::MAKE && wire::method_result(answer, "x:Account/query").ok().and_then(|r| wire::one_id(&r).ok().flatten()).is_some();
-        if found { LookUpVerdict::Taken(answer.clone()) } else { LookUpVerdict::CannotTell }
+    /// The make declares no look-up (NMAIL-LOOKUP-BODY): whatever the core hands here, this pack cannot tell.
+    fn read_look_up(&self, _operation: &Name, _answer: &FarAnswer) -> LookUpVerdict {
+        LookUpVerdict::CannotTell
     }
 }

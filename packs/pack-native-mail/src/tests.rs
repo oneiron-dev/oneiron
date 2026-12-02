@@ -3,9 +3,8 @@
 
 use crate::forms::*;
 use crate::wire::{self, Fault};
-use crate::{NativeMail, server_port};
+use crate::server_port;
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::{CompiledBody, FarAnswer, LookUpVerdict};
 use proptest::prelude::*;
@@ -34,15 +33,16 @@ fn the_forms_of_identity_provider_are_byte_for_byte_those_of_the_names_file() {
     assert_eq!(enc(&described), [email.clone(), vec![1, 0, 0, 0, 0]].concat());
     let provision = ProvisionRequest { key: k, identity: i, platform: PLATFORM_EMAIL, address: "agent@example.test".into(), shape: AddressShape::OwnAddress, speaks_for: s };
     assert_eq!(enc(&provision), [enc(&k), enc(&i), email.clone(), address.clone(), vec![0], enc(&s)].concat());
-    assert_eq!(enc(&Provisioned::Held { login: None }), vec![0, 0]);
+    assert_eq!(enc(&Provisioned::Held { login: None, reference: vec![9] }), vec![0, 0, 1, 9]);
     assert_eq!(enc(&Provisioned::Unknown), vec![2]);
     assert_eq!(enc(&Provisioned::Failed { reason: "x".into() }), vec![3, 1, b'x']);
-    let prove = ProveRequest { key: k, identity: i, platform: PLATFORM_EMAIL, address: "agent@example.test".into() };
-    assert_eq!(enc(&prove), [enc(&k), enc(&i), email.clone(), address.clone()].concat());
+    // NAMES-GAP[channel-identity]: `reference` last, as the lead ordered it into the names of `identity`.
+    let prove = ProveRequest { key: k, identity: i, platform: PLATFORM_EMAIL, address: "agent@example.test".into(), reference: vec![9] };
+    assert_eq!(enc(&prove), [enc(&k), enc(&i), email.clone(), address.clone(), vec![1, 9]].concat());
     assert_eq!(enc(&Proved::CannotTell), vec![2]);
     assert_eq!(enc(&Proved::NotHeld), vec![1]);
-    let release = ReleaseRequest { key: k, identity: i, platform: PLATFORM_EMAIL, address: "agent@example.test".into(), hold_until: Some(Moment(5)) };
-    assert_eq!(enc(&release), [enc(&k), enc(&i), email.clone(), address.clone(), vec![1, 5]].concat());
+    let release = ReleaseRequest { key: k, identity: i, platform: PLATFORM_EMAIL, address: "agent@example.test".into(), hold_until: Some(Moment(5)), reference: Vec::new() };
+    assert_eq!(enc(&release), [enc(&k), enc(&i), email.clone(), address.clone(), vec![1, 5, 0]].concat());
     assert_eq!(enc(&Released::Leaving), vec![1]);
     let signals = SignalsRequest { identity: i, platform: PLATFORM_EMAIL, address: "agent@example.test".into(), since: None };
     assert_eq!(enc(&signals), [enc(&i), email, address, vec![0]].concat());
@@ -50,10 +50,11 @@ fn the_forms_of_identity_provider_are_byte_for_byte_those_of_the_names_file() {
     assert_eq!(enc(&seen), vec![1, 1, 1, b'r', 7]);
 }
 
-/// The make, byte for byte as the old driver's `raw_call` sent it (`reqwest`'s `.json` writes `serde_json`'s
-/// bytes); the server's key is in no body: the frame names the handle of the kept login only.
+/// The make's body, byte for byte as the old driver's `raw_call` sent it (`reqwest`'s `.json` writes `serde_json`'s
+/// bytes); the frame names the kept login by its handle and has no authorization header of its own. Where the
+/// broker places the key is not proved here (sentence 7: G19, G27).
 #[test]
-fn the_make_is_the_old_drivers_request_and_carries_no_key() {
+fn the_make_frame_is_the_old_drivers_body_and_names_the_login_only_by_its_handle() {
     let (method, args) = wire::account_make("agent", "d1");
     let frame = wire::call("mail.example.test", "/jmap/", method, args);
     let old = r#"{"methodCalls":[["x:Account/set",{"accountId":"0","create":{"mailbox":{"@type":"User","domainId":"d1","name":"agent"}}},"mail"]],"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail","urn:ietf:params:jmap:submission","urn:stalwart:jmap"]}"#;
@@ -65,13 +66,12 @@ fn the_make_is_the_old_drivers_request_and_carries_no_key() {
 }
 
 proptest! {
-    /// Sentence 7, data with no copy: no request this wire can build deletes (no `DELETE`, no `destroy`).
+    /// No request this wire builds carries a `destroy` or an `update`, and none is a `DELETE`: the frames only.
     #[test]
-    fn sentence_7_no_code_builds_a_request_that_deletes(name in "[a-z0-9._-]{1,20}", ident in "[a-zA-Z0-9]{1,20}", domain in "[a-z]{1,10}\\.test") {
-        let built = [wire::domain_query(&domain), wire::domain_get(&ident), wire::account_query(&name, &ident), wire::account_get(&ident), wire::account_make(&name, &ident), wire::account_close(&ident)];
+    fn no_request_this_wire_builds_destroys_or_updates(name in "[a-z0-9._-]{1,20}", ident in "[a-zA-Z0-9]{1,20}", domain in "[a-z]{1,10}\\.test") {
+        let built = [wire::domain_query(&domain), wire::domain_get(&ident), wire::account_query(&name, &ident), wire::account_get(&ident), wire::account_make(&name, &ident)];
         for (method, args) in built {
-            prop_assert!(wire::METHODS.contains(&method));
-            prop_assert!(args.get("destroy").is_none());
+            prop_assert!(args.get("destroy").is_none() && args.get("update").is_none());
             let frame = wire::call("mail.example.test", "/jmap/", method, args);
             prop_assert_eq!(frame.method.as_str(), "POST");
             prop_assert!(!String::from_utf8(frame.body).unwrap().contains("\"destroy\""));
@@ -92,32 +92,36 @@ proptest! {
         prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("https://u@mail.example.test{path}"))), Err(Fault::OtherOrigin));
         prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("http://mail.example.test{path}"))), Err(Fault::OtherOrigin));
         prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("//{other}{path}"))), Err(Fault::OtherOrigin));
+        // Joined by the URL library as the old `session_url.join` did: the default port, a host in capitals and a
+        // relative path are the same origin; another port, a query or a fragment are not kept.
+        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("https://MAIL.example.test:443{path}"))), Ok(path.clone()));
+        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("..{path}"))), Ok(path.clone()));
+        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("https://mail.example.test:8443{path}"))), Err(Fault::OtherOrigin));
+        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("{path}?x=1"))), Err(Fault::OtherOrigin));
         // Old `connect`: a session with no download address is refused.
         prop_assert_eq!(wire::api_path("mail.example.test", &ok(json!({"capabilities": caps, "apiUrl": path}))), Err(Fault::Unreadable));
     }
 
-    /// Old `mailbox_local_part`: a derived `mail-<id>` local part must name the identity itself.
+    /// Old `mailbox_local_part` (32 hex digits): a derived `mail-<32 hex>` local part is the identity's own or it is
+    /// refused; the derived name of an id fits a local part (37 bytes of 64).
     #[test]
-    fn a_derived_mailbox_names_its_own_identity_only(a in "[a-z]{1,8}", b in "[a-z]{1,8}") {
+    fn a_derived_mailbox_is_its_own_identitys_only(a in "[a-z]{1,8}", b in "[a-z]{1,8}") {
         prop_assume!(a != b);
         let (mine, other) = (id(&a), id(&b));
-        let address = format!("mail-{}@Example.Test", mine.to_hex());
+        let address = format!("{}@Example.Test", wire::derived_local_part(mine).to_uppercase());
+        prop_assert_eq!(wire::mailbox_parts(&address, mine), Ok((wire::derived_local_part(mine), "example.test".to_string())));
         prop_assert_eq!(wire::mailbox_parts(&address, other), Err(Fault::AddressUnfit));
-        // An id of the new core is 66 hex digits: `mail-<id>` is 71 bytes, over the 64 of a local part (RFC 5321,
-        // 4.5.3.1.1), so the derived form is refused for its own identity too (LEAD.md, NMAIL-F1).
-        prop_assert_eq!(wire::mailbox_parts(&address, mine), Err(Fault::AddressUnfit));
         prop_assert_eq!(wire::mailbox_parts(&format!("{a}.{b}@Example.Test"), mine), Ok((format!("{a}.{b}"), "example.test".to_string())));
     }
 
-    /// FIX 4747 as the look-up reads it: one account read back is "taken"; an empty or unreadable answer is never
-    /// "not there" (the Gate would make a second mailbox).
+    /// HIGH 3 of the reading: the make declares no look-up, and whatever far answer is handed to the body, it cannot
+    /// tell (never "taken", never "not there").
     #[test]
-    fn a_lost_make_is_never_read_as_not_there(ids in proptest::collection::vec("[a-z0-9]{1,6}", 0..3), status in 200u16..600) {
+    fn the_make_declares_no_look_up_and_no_answer_is_read_as_one(ids in proptest::collection::vec("[a-z0-9]{1,6}", 0..3), status in 200u16..600) {
+        let made = crate::declaration().ports_offered.iter().flat_map(|p| p.operations.iter()).filter(|op| op.name == server_port::MAKE).map(|op| op.look_up).collect::<Vec<_>>();
+        prop_assert_eq!(made, vec![false]);
         let answer = FarAnswer { status, body: json!({"methodResponses": [["x:Account/query", {"ids": ids}, "mail"]]}).to_string().into_bytes(), ..Default::default() };
-        let verdict = crate::body().read_look_up(&server_port::MAKE, &answer);
-        prop_assert!(verdict != LookUpVerdict::NotThere);
-        let taken = matches!(verdict, LookUpVerdict::Taken(_));
-        prop_assert_eq!(taken, (200..300).contains(&status) && ids.len() == 1);
+        prop_assert_eq!(crate::body().read_look_up(&server_port::MAKE, &answer), LookUpVerdict::CannotTell);
     }
 }
 
@@ -141,9 +145,10 @@ fn the_domain_and_the_account_fit_only_as_the_old_driver_required() {
     assert_eq!(wire::method_result(&ok(json!({"methodResponses": [["error", {"type": "unknownMethod"}, "mail"]]})), "x:Account/get"), Err(Fault::Refused));
 }
 
-/// CHOICE[nmail-2]: the four pace rows, in exactly the row form of `delivery.pace`; not brought (the brief's NEW need).
+/// CHOICE[nmail-2]: the four pace rows as values in the row form of `delivery.pace`; not brought, and no send is held
+/// by them (sentence 3 is NOT PASSED).
 #[test]
-fn the_pace_rows_are_in_the_form_of_delivery_pace() {
+fn the_pace_rows_are_values_in_the_row_form_of_delivery_pace() {
     let rows = crate::declaration::pace_rows();
     let numbers: Vec<(String, i64)> = rows.iter().map(|row| match row {
         core_pack_api::decls::setting::Value::Map(map) => {
@@ -160,14 +165,11 @@ fn the_pace_rows_are_in_the_form_of_delivery_pace() {
 }
 
 #[test]
-fn the_declaration_fills_one_port_and_declares_one_risky_key() {
+fn the_declaration_fills_one_port_and_its_one_key_is_risky() {
     let d = crate::declaration();
     assert_eq!(d.ports_filled, vec![port::PROVIDER]);
-    assert_eq!(d.keys.len(), 1);
+    assert_eq!(d.keys.iter().map(|k| (k.name.clone(), k.set_by)).collect::<Vec<_>>(), vec![(crate::keys::SERVER, core_pack_api::decls::setting::SetBy::Risky)]);
     assert!(d.kinds.is_empty() && d.jobs.is_empty() && d.hooks.is_empty());
-    assert_eq!(d.pin(), crate::declaration().pin());
-    let _: &NativeMail = &crate::body();
-    let _ = Name::new("x");
 }
 
 /// Old `split_email_address` and `normalize_domain`: the address reads as the old driver read it, so one mailbox

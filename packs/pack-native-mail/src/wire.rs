@@ -7,7 +7,7 @@
 use core_pack_api::FarAnswer;
 use core_pack_api::RequestFrame;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::decls::secret::{Destination, RequestClass};
+use core_pack_api::decls::secret::Destination;
 use core_pack_api::outside::LoginUse;
 use serde_json::{Value, json};
 
@@ -22,10 +22,6 @@ const STALWART: &str = "urn:stalwart:jmap";
 pub const USING: [&str; 4] = [CORE, MAIL, SUBMISSION, STALWART];
 /// The tag of the one method call of a request (old `"mail"`).
 const CALL_TAG: &str = "mail";
-/// The class every request of this wire takes once a row can be written (G27): the strictest method used.
-pub const STRICTEST_CLASS: RequestClass = RequestClass::Write;
-/// The methods this wire builds. No method that destroys (`x:Account/set` with `destroy`) is among them.
-pub const METHODS: [&str; 5] = ["x:Domain/query", "x:Domain/get", "x:Account/query", "x:Account/get", "x:Account/set"];
 /// The longest id the server may answer for an account or a domain (old: a receipt over 512 bytes was refused).
 const ID_AT_MOST: usize = 256;
 
@@ -48,6 +44,8 @@ pub enum Fault {
     AddressUnfit,
     /// The account answered is not the user account of that name on that domain, outside any tenant.
     AccountUnfit,
+    /// An account of that name stands and it is not the mailbox this pack derives for the identity: never adopted.
+    AddressTaken,
 }
 
 impl Fault {
@@ -61,6 +59,7 @@ impl Fault {
             Fault::DomainUnfit => "domain_unfit",
             Fault::AddressUnfit => "address_unfit",
             Fault::AccountUnfit => "account_unfit",
+            Fault::AddressTaken => "address_taken",
         }
     }
 }
@@ -76,33 +75,24 @@ pub fn session(server: &str) -> RequestFrame {
     RequestFrame { host: server.into(), method: "GET".into(), path: SESSION_PATH.into(), login: Some(login_of(server)), ..RequestFrame::default() }
 }
 
-/// The path of the interface, read from the server's own session answer and kept only on the same origin (old
-/// `connect`, `require_same_origin`): a path on this host, or an `https` address of exactly this host with no
-/// user part. A query or a fragment is refused: the path must be one a row can sort.
+/// The path of the interface, read from the server's own session answer: joined to the session's address and kept
+/// only on its origin, with no user part (old `connect`: `session_url.join(apiUrl)`, `require_same_origin`), by the
+/// URL library the old driver's client used. The session's address is `https://<server>/.well-known/jmap`: the old
+/// driver's loopback `http` exception has no place here, the host is a Setting. A query or a fragment is refused: a
+/// request frame carries a path, and the old driver never sent one.
 pub fn api_path(server: &str, answer: &FarAnswer) -> Result<String, Fault> {
     let session = read_json(answer)?;
     if !USING.iter().all(|cap| session.get("capabilities").and_then(|caps| caps.get(*cap)).is_some()) {
         return Err(Fault::NoCapability);
     }
-    let api = text(&session, "apiUrl")?;
-    let path = match api.strip_prefix("https://") {
-        Some(rest) => {
-            let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-            let authority = authority.strip_suffix(":443").unwrap_or(authority);
-            if authority.contains('@') || !authority.eq_ignore_ascii_case(server) {
-                return Err(Fault::OtherOrigin);
-            }
-            path
-        }
-        None if api.starts_with('/') && !api.starts_with("//") => api,
-        None => return Err(Fault::OtherOrigin),
-    };
-    if path.is_empty() || path.contains(['?', '#']) {
+    let base = url::Url::parse(&format!("https://{server}{SESSION_PATH}")).map_err(|_| Fault::OtherOrigin)?;
+    let api = base.join(text(&session, "apiUrl")?).map_err(|_| Fault::OtherOrigin)?;
+    if api.origin() != base.origin() || !api.username().is_empty() || api.password().is_some() || api.query().is_some() || api.fragment().is_some() {
         return Err(Fault::OtherOrigin);
     }
     // The old `connect` refused a session with no download address, though only the fetch (`mail`'s) uses it.
     text(&session, "downloadUrl")?;
-    Ok(path.to_string())
+    Ok(api.path().to_string())
 }
 
 /// One JMAP method call, as the old `raw_call` built it.
@@ -145,12 +135,9 @@ pub fn account_make(name: &str, domain_id: &str) -> (&'static str, Value) {
     ("x:Account/set", json!({ "accountId": "0", "create": { "mailbox": { "@type": "User", "name": name, "domainId": domain_id } } }))
 }
 
-/// The close of the account: it is disabled and keeps its mail. The old engine had no close; the property is the
-/// one the domain carries (`isEnabled`).
-// CHOICE[nmail-4]: a release closes and never deletes (the brief, section 9, "What I doubt"; the design lists the delete as not used).
-pub fn account_close(account_id: &str) -> (&'static str, Value) {
-    ("x:Account/set", json!({ "accountId": "0", "update": { account_id: { "isEnabled": false } } }))
-}
+// The old driver sent no close (old `stalwart.rs` builds `x:Account/set` with `create` only), and no property of the
+// server's account that closes it and keeps its mail is shown by the old code: no close is built (`release` answers
+// `identity.not_offered`).
 
 /// The result of the one method call of an answer (old `method_result`, `read_response`, `refused`).
 pub fn method_result(answer: &FarAnswer, method: &str) -> Result<Value, Fault> {
@@ -191,7 +178,7 @@ pub fn account_fits(result: &Value, name: &str, domain_id: &str) -> Result<(), F
 /// `mailbox_local_part` read it: one `@` and at most 254 bytes; a local part of at most 64 bytes of `a-z0-9-._+`,
 /// in lower case (so `Agent@` and `agent@` name ONE account); a domain trimmed of its final dots, in lower case, at
 /// most 253 bytes of `a-z0-9-.`, no empty label and none that starts or ends with `-`. A local part of the derived
-/// `mail-<id>` form must name `identity` itself, so no identity takes another's derived mailbox.
+/// form `mail-<32 hex>` must be `identity`'s own (`derived_local_part`), so no identity takes another's mailbox.
 pub fn mailbox_parts(address: &str, identity: Id) -> Result<(String, String), Fault> {
     let address = address.trim();
     let (local, domain) = address.split_once('@').ok_or(Fault::AddressUnfit)?;
@@ -201,15 +188,24 @@ pub fn mailbox_parts(address: &str, identity: Id) -> Result<(String, String), Fa
     if address.len() > 254 || !local_fits || domain.is_empty() || domain.len() > 253 || !domain.split('.').all(label_fits) {
         return Err(Fault::AddressUnfit);
     }
-    let own = identity.to_hex();
     if let Some(hex) = local.strip_prefix("mail-")
-        && hex.len() == own.len()
+        && hex.len() == DERIVED_HEX
         && hex.bytes().all(|b| b.is_ascii_hexdigit())
-        && hex != own.to_ascii_lowercase()
+        && local != derived_local_part(identity)
     {
         return Err(Fault::AddressUnfit);
     }
     Ok((local, domain))
+}
+
+/// Hex digits of a derived local part: the old `EntityId` was 16 bytes (old `native_mail.rs` `mailbox_local_part`).
+const DERIVED_HEX: usize = 32;
+
+/// The local part this pack derives for an identity (old `address_for_identity`: `mail-<id>`): the first 16 bytes of
+/// the id's hash, so `mail-` and 32 hex digits stay inside the 64 bytes of a local part (RFC 5321, 4.5.3.1.1).
+pub fn derived_local_part(identity: Id) -> String {
+    let hex: String = identity.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    format!("mail-{}", &hex[..DERIVED_HEX])
 }
 
 fn read_json(answer: &FarAnswer) -> Result<Value, Fault> {

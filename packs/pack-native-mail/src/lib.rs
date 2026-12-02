@@ -42,11 +42,10 @@ pub mod entries {
     pub const SIGNALS: Name = Name::new("nativemail.signals");
 }
 
-/// The effects the two write entries declare: a mailbox made, a mailbox closed. Neither is a row of the vault.
+/// The effect the make declares: a mailbox made. It is not a row of the vault.
 pub mod effects {
     use super::Name;
     pub const MAILBOX_MADE: Name = Name::new("nativemail.mailbox_made");
-    pub const MAILBOX_CLOSED: Name = Name::new("nativemail.mailbox_closed");
 }
 
 /// The port the server's requests leave through. The base host fills it; no pack calls it.
@@ -55,10 +54,8 @@ pub mod server_port {
     pub const PORT: Name = Name::new("nativemail.server_api");
     /// A read of the server: the session, and every JMAP get and query.
     pub const READ: Name = Name::new("nativemail.server_api.read");
-    /// The make of an account: an effect, asked about by the read-back when its answer is lost.
+    /// The make of an account: an effect; a lost answer is settled by `prove`, which reads the account back.
     pub const MAKE: Name = Name::new("nativemail.server_api.make");
-    /// The close of an account (disabled, never deleted).
-    pub const CLOSE: Name = Name::new("nativemail.server_api.close");
 }
 
 /// Purposes of the ids this pack makes.
