@@ -12,6 +12,7 @@ Many agents change one repository at once. The queue decides what gets in, in wh
   `queue.check`.
 - A verdict is bound to one tree and to the digest of its exact inputs. "Could not run" and "no verdict" are not a
   pass. A person's yes does not turn a failed check into a pass.
-- Before you touch symbols, declare a hold with `queue.hold.declare`: a later change that names the same symbols is
-  ordered behind yours. A hold refuses nobody.
+- Before you touch symbols, declare a hold with `queue.hold.declare` for the task and the open try you hold, with
+  the moment it ends: a later change that names the same symbols is ordered behind yours. A hold refuses nobody,
+  and it ends when your try ends.
 - Read `queue.status` to see the proposals, the batches, the verdicts, the holds and whether green names a tree.
