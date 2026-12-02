@@ -461,3 +461,28 @@ fn a_later_part_of_a_rooted_tree_gives_the_tasks_under_the_root_behind_the_curso
         assert!(cursor != goal || behind.contains(&(1, milestone)), "behind the root itself the part holds no root and is not empty");
     }
 }
+
+/// `tasks.report` AS A KIND OTHERS HEAR (asked by the pack `merge-queue`): a pack that keeps something for a try
+/// hears `tasks.report`, is told the key alone, and reads the live try with `tasks.get` at the heard row's place:
+/// told of a progress report it reads the open try, told of the give-back it reads that no try stands.
+#[test]
+fn a_pack_that_hears_tasks_report_learns_of_a_give_back_and_reads_the_live_try_with_tasks_get() {
+    use super::report_hearer::{Kept, kept_key};
+    use pack_tasks::forms::NoteArgs;
+    let mut tasks = Tasks::open_with_a_report_hearer();
+    let bea = tasks.member("Bea", Some(project()));
+    let task = tasks.create(None, &CreateArgs { assignee: Some(bea.id), ..CreateArgs::line("prune the pear tree") });
+    tasks.moved(Some(&bea), verbs::ACCEPT, &TaskRef { task });
+    let attempt = tasks.get(Some(&bea), task).attempt;
+    assert!(attempt.is_some(), "the accept opened a try");
+    tasks.moved(Some(&bea), verbs::REPORT, &ReportArgs { task, text: "half done".into(), blocked_on: Vec::new() });
+    tasks.vault.ticks(4);
+    let kept = |tasks: &mut Tasks| tasks.stored().into_iter().find(|(key, _)| key == &kept_key(task)).map(|(_, row)| (row.place, row.read::<Kept>().expect("a kept row reads")));
+    let (at, told) = kept(&mut tasks).expect("the hearer was told of the report");
+    assert_eq!((at, told.attempt, told.state), (project(), attempt, TaskState::Taken), "told of progress, it read the open try at the task's place");
+    tasks.moved(Some(&bea), verbs::GIVE_BACK, &NoteArgs { task, text: "out of time".into() });
+    tasks.vault.ticks(4);
+    let (_, after) = kept(&mut tasks).expect("still kept");
+    assert_eq!((after.attempt, after.state), (None, TaskState::Assigned), "told of the give-back, it read that no try stands: {after:?}");
+    assert!(after.times > told.times, "the give-back was told");
+}
