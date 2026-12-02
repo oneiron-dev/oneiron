@@ -27,7 +27,7 @@ fn an_entity_at_an_erased_origin_is_refused_with_the_word_whether_it_went_with_i
     let read: Option<String> = vault.owner(verbs::READ_TOPIC, &first, home());
     assert_eq!(read, None, "and nothing is stored");
 
-    let other = TopicArgs { name: "another topic".into(), ..topic(stays, "written from the page that stays") };
+    let other = TopicArgs { name: "topic 2".into(), ..topic(stays, "written from the page that stays") };
     let itself: Id = vault.owner(verbs::PUT_TOPIC, &other, home());
     vault.erase(&RowKey::by_id(TABLE_ENTITY, itself), home());
     let word = refused(vault.owner_answer(verbs::PUT_TOPIC, &TopicArgs { text: "put at an erased origin".into(), ..other }, home())).word;
