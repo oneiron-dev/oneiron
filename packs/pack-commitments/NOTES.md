@@ -47,6 +47,11 @@ body cannot name another place (`pack.input_frame`: "it names a place, and the v
 with the real pack no heard result keeps anything. Need C-9. The example pack stays until then; it answers
 `tasks.get` at any place, which the real pack does not. The test against the real pack is written and is the first
 line of the pack's next run.
+A WAY INSIDE THE CONTRACT, NOT TRIED (no minutes, and it moves the settling out of the entry that hears): a job of
+the pack's own armed at the PROMISE as its subject (`at_its_subject`, as `commitments.project` is) runs at the
+promise's place, where the link saw the task, and could ask `tasks.get` there; the entry that hears would only find
+the promises that name the task, note the moment the result was written, and arm it. Whether C-9 is a need of the
+core or this is the pack's next mend is the lead's call.
 
 ## A heard result: at which moment, in which order, and whose (the third mend run)
 
