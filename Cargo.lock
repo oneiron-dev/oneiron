@@ -3195,8 +3195,11 @@ dependencies = [
 name = "pack-self-heal"
 version = "0.0.1"
 dependencies = [
+ "core-pack",
  "core-pack-api",
+ "pack-tasks",
  "postcard",
+ "proofs-host",
  "proptest",
  "serde",
 ]
