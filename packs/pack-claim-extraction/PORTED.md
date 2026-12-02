@@ -83,6 +83,55 @@ the spine shows (any `Ord + Clone` value).
   fingerprint of the text (`summary_fingerprint`, `MessageSpan::hash_into`: the core's fingerprint) are the spine's;
   the pins are kept in a map by id, so a range's slices find their pin without a scan of the child set.
 
+## The second pre-port (CE-PRE-4: this pack owns the temporal phrase reader)
+
+- `temporal` (PORT, 995 lines of code in `temporal/`: `mod.rs`, `grammar.rs`, `calendar.rs`, `steps.rs`; cases in
+  `temporal/tests.rs`) | `crates/oneiron-contracts/src/temporal.rs` 1 to 1002 and its cases 1033 to 1323 |
+  `TemporalExpression::parse(&str) -> Result<TemporalExpression, TemporalRefusal>`,
+  `TemporalExpression::resolve(self, TemporalReference) -> Result<TimeRange, TemporalRefusal>`,
+  `parse_temporal_expression(&str, TemporalReference) -> Result<TimeRange, TemporalRefusal>`,
+  `temporal_hints_from_query(&str, TemporalReference) -> Result<QueryTemporalHints, TemporalRefusal>`,
+  `temporal_phrase_spans(&str) -> Result<Vec<TemporalPhraseSpan>, TemporalRefusal>`,
+  `temporal_phrase_steps(&str, usize, usize, OpenPhrase, bool) -> Result<Vec<TemporalPhraseStep>, TemporalRefusal>`,
+  `TemporalReference::utc(u64) -> TemporalReference` | the values handed in: `TemporalReference { now,
+  utc_offset_secs, week_start }` (the moment in Unix seconds, the zone's offset east of UTC, the first day of the
+  week, 0 = Monday) to `resolve`, `parse_temporal_expression` and `temporal_hints_from_query`; `parse`,
+  `temporal_phrase_spans` and `temporal_phrase_steps` read text only and take no moment. `TemporalReference::utc`
+  gives the old ranges exactly. Ceilings, each refused by name: a phrase over 256 bytes (`PhraseTooLong`), a query
+  or running text over 1 MiB (`TextTooLong`; every loop of the reader runs over the text's tokens a constant number
+  of times, so this bounds each), a zone over 18 hours (`ZoneOutOfRange`), a first day past 6
+  (`WeekStartOutOfRange`); a moment past 9999-12-31 stays `ReferenceOutOfRange` (F30). | not kept: the old reader
+  never failed on a long query; now it refuses one over 1 MiB. The old ranges were UTC with weeks from Monday;
+  `this week` and `this <weekday>` now start at the handed-in first day, and every calendar bound at the zone's
+  midnight (`last 2 weeks` and the other rolling windows do not move). `the weekend` stays the Saturday and Sunday of
+  the week counted from Monday, whatever the first day. `last month` and `last year` are counted by the same month
+  arithmetic as `this month` (the old file had a second copy with an `assert!` and two `expect`s, which could not
+  fire below year 9999; the port has no panic path). The old `#[non_exhaustive]`, the core registry's `Register`
+  derive and `schemars` are not brought: the forms are this pack's, and other packs reach the reader through a
+  verb of this pack (the spine names it). `TemporalExpressionParseError` is `TemporalRefusal`.
+- `sieve_words` (PORT, 313, crate-private) | `crates/oneiron/src/dreamer_wake/sieve/words.rs` 1 to 317 |
+  `in_sentence_at(&str, bool) -> bool`, `code_ranges(&str, Carry, bool, usize) -> (Vec<CodeRange>, Vec<(usize,
+  usize, bool)>)`, `words(&str, bool) -> Vec<Word>`, `capitalized_runs(&str, &[Word], Opening) -> Vec<RuleSpan>`,
+  `katakana_runs(&str) -> Vec<RuleSpan>`, all `pub(crate)`: only the rules call them | not kept: nothing; the
+  inline code bound is an argument now (`SieveBounds::inline_code_bytes`).
+- `sieve_rules` (PORT, 605 lines in `sieve_rules/mod.rs`; cases in `sieve_rules/tests.rs`) |
+  `crates/oneiron/src/dreamer_wake/sieve/rules.rs` 1 to 445 and 468 to 571, with `RuleClass` from
+  `crates/oneiron-wake-contract/src/dreamer_wake/sieve/rules.rs` 1 to 35 and `DATE_PATTERNS` from
+  `crates/oneiron-records/src/dreamer_wake/sieve/rules.rs` | `Rules::new(SieveBounds) -> Result<Rules, SieveRefusal>`,
+  `Rules::default()` (today's bounds), `Rules::segment(&self, &str, usize, Carry) -> Result<Segment, SieveRefusal>`,
+  `SieveBounds::{TODAY, window(self) -> usize, check(self) -> Result<SieveBounds, SieveRefusal>}`,
+  `RuleClass::is_date(self) -> bool`, with `RuleSpan`, `Carry`, `Segment` | values handed in: the text, where the
+  segment starts, the `Carry` the segment before left (the spine stores it between passes) and the bounds (the
+  Settings `extract.screen.*` of the brief's section 9, R1; today's values in `SieveBounds::TODAY`). Brings `regex`
+  1.13.1 (the lock's version), features `std`, `unicode-perl`, `unicode-case` only: the patterns use Unicode `\b`,
+  `\d`, `\s` and `(?i)`; `regex` matches in linear time. | not kept: the six bounds were constants; they are a
+  checked value now, refused by the bound's name (`BoundOutOfRange`) when a window would miss a span that starts
+  in its segment (each span bound and the longest date, 128 bytes, inside the reach) or a carry's offsets would not
+  fit 16 bits (window at most 65,535). The window is derived (`segment_bytes + segment_reach`), not a sixth Setting:
+  a window that disagreed with them would break the rule. A segment start inside a character or past the text is
+  refused (`SegmentStartOutOfText`); the old code would have panicked. `read_whole` and `read_segmented` stay test
+  helpers, as they were.
+
 ## Left for the spine
 
 Each PORT or COPY file of the brief's section 3 not taken above, with the reason.
@@ -109,7 +158,9 @@ Each PORT or COPY file of the brief's section 3 not taken above, with the reason
 - A document's segments: the rest of `ingest/docs_deep.rs` (receipts, ceilings, the owner's approval, side tables): rows.
 - Hints: `batch/lexical_query_hints.rs` (705): writing hint records with their claim, keyed by a derived id; that is
   `extract.hint.put` and Memory's word index.
-- The sieve's rules: `dreamer_wake/sieve/rules.rs` (571) and `words.rs` (317) need the old temporal phrase grammar
-  (`crates/oneiron-contracts/src/temporal.rs`, a parser other packs share) and `regex`; the old repository copy has
-  no lock file to read `regex`'s version from. Porting them here would make a second temporal reader; the spine's
-  lead says where that reader lives. `chunks.rs` (345) reads rows.
+- The sieve: `dreamer_wake/sieve/chunks.rs` (345) reads rows (a chunk is a row of the body's view). The rule cases
+  of `dreamer_wake/sieve/tests.rs` that open a vault (the queue, grants, passes, saved tags) wait for the spine; the
+  four that read only the rules are in `sieve_rules/tests.rs`.
+- The temporal reader: `TemporalGranularity` (`crates/oneiron-contracts/src/temporal.rs` 1003 to 1031) is the width
+  of retrieval's temporal score, not phrase reading: retrieval's pack takes it. `TemporalAnchorMode` stayed in
+  `crates/oneiron/src/temporal.rs` and is retrieval's too.
