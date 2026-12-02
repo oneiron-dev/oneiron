@@ -108,6 +108,9 @@ pub enum RunState {
     /// report holds; the pinned probes are NOT replayed by the pack's own check (it needs a serve of the bound
     /// model: local-inference). Not `Returned`: nothing binds from it.
     KeptUnproved,
+    /// A discard began: the state is committed before its first delete, and only a discard goes on from it, until
+    /// both parts are gone and the run's row goes.
+    Discarding,
 }
 
 /// `train.read`, `train.take`, `train.test`, `train.unbind`, `train.cancel`, `train.discard`: one run by its id.

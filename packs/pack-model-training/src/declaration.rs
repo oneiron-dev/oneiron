@@ -50,7 +50,7 @@ pub fn declaration() -> Declaration {
     // pack is on the way of that nested act). The set of `model.roles` and `judge.head` is NOT here: a bind's
     // nested set runs under the caller's own power (an Owner's, or a Grant of his that names it).
     d.grant_asked = GrantAsked {
-        powers: [verbs::TAKE, verbs::TEST, verbs::PIN_DISPATCH, gpu::ORDER_PLACE, gpu::ORDER_CANCEL, gpu::ORDER_READ, gpu::OUTPUT_READ, gpu::WORKLOAD_PIN, READ, DELETE].into_iter().collect(),
+        powers: [verbs::TAKE, verbs::TEST, verbs::PIN_DISPATCH, verbs::MARK_DISCARDING, gpu::ORDER_PLACE, gpu::ORDER_CANCEL, gpu::ORDER_READ, gpu::OUTPUT_READ, gpu::WORKLOAD_PIN, READ, DELETE].into_iter().collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
@@ -107,6 +107,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         work(verbs::CANCEL, form::RUN_REF, Undo::OneWay),
         // A start's binding (filler or order, spec, key), committed before the dispatch: never chosen again.
         work(verbs::PIN_DISPATCH, form::PIN_DISPATCH_ARGS, Undo::OneWay),
+        // A discard's first commit: from it, only a discard goes on, until every part is gone.
+        work(verbs::MARK_DISCARDING, form::RUN_REF, Undo::OneWay),
         // A discard removes the set's records: what was cut is cut again by a new prepare, not restored.
         work(verbs::DISCARD, form::RUN_REF, Undo::OneWay),
     ]

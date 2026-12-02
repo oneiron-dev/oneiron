@@ -509,26 +509,53 @@ impl TrainBody {
         self.outcome(run, &row, body)
     }
 
-    /// `train.discard`: the run's row goes, and with it the rows beside it (result, score) and their large bytes;
-    /// both parts of its set go too. A bound run is unbound first.
-    fn discard(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) -> Result<Answer, Refusal> {
-        let (_, body) = self.run_row(cx, view, core, run)?;
-        if matches!(body.state, RunState::Binding | RunState::Bound | RunState::Ordered { .. } | RunState::Dispatching { .. } | RunState::SentOut { .. } | RunState::SentUnconfirmed { .. } | RunState::Testing { .. }) {
+    /// `train.mark_discarding`: commits `Discarding` in an act of its own before the discard's first delete, which
+    /// cannot be undone. Reached from a body.
+    fn mark_discarding(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) -> Result<Answer, Refusal> {
+        if !core.called_by_a_body() {
+            return refuse(words::NO_SUCH_ENTRY, "train.mark_discarding is reached from train.discard alone");
+        }
+        let (row, mut body) = self.run_row(cx, view, core, run)?;
+        if Self::running(&body.state) {
             return refuse(words::WRONG_STATE, "a bound or running run is unbound or cancelled first");
         }
-        // A record of Memory's goes only by Memory's own verb, as an act of its own; a held delete holds the discard.
+        body.state = RunState::Discarding;
+        self.outcome(run, &row, body)
+    }
+
+    fn running(state: &RunState) -> bool {
+        matches!(state, RunState::Binding | RunState::Bound | RunState::Ordered { .. } | RunState::Dispatching { .. } | RunState::SentOut { .. } | RunState::SentUnconfirmed { .. } | RunState::Testing { .. })
+    }
+
+    /// `train.discard`: ONE plan (as pack `build-cache`'s remove): `Discarding` is committed first; then each part of
+    /// the set that still stands in the store goes by Memory's own delete (an ARCHIVED part is hidden from a read and
+    /// keeps its bytes: it is not gone); only then does the run's row go, with the rows beside it (result, score)
+    /// and their large bytes. A discard stopped half-way leaves the run `Discarding`, and a later discard goes on.
+    fn discard(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) -> Result<Answer, Refusal> {
+        let (_, body) = self.run_row(cx, view, core, run)?;
+        if Self::running(&body.state) {
+            return refuse(words::WRONG_STATE, "a bound or running run is unbound or cancelled first");
+        }
+        let parts: Vec<RowKey> = body.sets.iter().map(|id| record_key(RecordId(*id))).collect();
+        // A member is not given even her own sealed part until the Gate's OWN-SEALED lands: refused before any move,
+        // so that no part's words stay behind. The Owner is given every part.
         let owner = core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners));
-        for id in &body.sets {
-            let key = record_key(RecordId(*id));
-            if core.memory().read_row(view, &key).is_none() {
-                // The Owner is given every sealed part: what he is not given is gone. A member is not given even her
-                // own sealed part until the Gate's OWN-SEALED lands: refused, so that no part's words stay behind.
-                if owner {
-                    continue;
-                }
-                return refuse(words::PART_GONE, "a part of the run's set is not given to this act (it waits for OWN-SEALED): the Owner discards the run");
+        if !owner && parts.iter().any(|key| view.get(key).is_some() && core.memory().read_row(view, key).is_none()) {
+            return refuse(words::PART_GONE, "a part of the run's set is not given to this act (it waits for OWN-SEALED): the Owner discards the run");
+        }
+        if body.state != RunState::Discarding {
+            match nested(core, &verbs::MARK_DISCARDING, &RunRef { run }) {
+                InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => {}
+                InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+                InnerCall::Refused(refusal) => return Err(refusal),
             }
-            match nested_at(core, &core_pack_api::decls::grant::powers::DELETE, Some(cx.place), &key) {
+        }
+        // A record of Memory's goes only by Memory's own verb, as an act of its own; a held delete holds the discard.
+        // A part that stands in the store, shown or archived, is deleted; one the store no longer holds is gone.
+        let memory = core.memory();
+        let stands = |key: &RowKey| view.get(key).is_some() || memory.read_archived_row(view, key).is_some();
+        for key in parts.iter().filter(|key| stands(key)) {
+            match nested_at(core, &core_pack_api::decls::grant::powers::DELETE, Some(cx.place), key) {
                 InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => {}
                 InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
                 InnerCall::Refused(refusal) => return Err(refusal),
@@ -576,6 +603,8 @@ impl CompiledBody for TrainBody {
             self.start_outside(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::PIN_DISPATCH {
             self.pin_dispatch(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::MARK_DISCARDING {
+            self.mark_discarding(cx, view, core, run_ref(self)?)
         } else if name == &verbs::TAKE {
             self.take(cx, view, core, run_ref(self)?)
         } else if name == &verbs::CANCEL {

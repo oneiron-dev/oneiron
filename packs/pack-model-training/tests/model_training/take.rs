@@ -231,3 +231,25 @@ fn a_flipped_probe_or_an_end_for_another_spec_fails_the_custody_and_keeps_nothin
         assert_eq!(vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::RESULT).count(), 0);
     }
 }
+
+/// The lead's group D, line 7: an archived part is not a gone part (it is hidden from a read and keeps its bytes):
+/// a discard takes it too, and the run's row goes only once both parts are gone.
+#[test]
+fn a_discard_takes_a_part_the_owner_archived_and_leaves_no_byte_of_it() {
+    let mut vault = open_with(false);
+    let rows = notes(&mut vault, 12, "rows to train on");
+    let cut = prepare(&mut vault, rows);
+    let seen: pack_model_training::forms::RunSeen = vault.owner(verbs::READ, &RunRef { run: cut.run }, home());
+    let part = core_pack_api::rows::memory::record_key(core_pack_api::rows::memory::RecordId(seen.row.sets[0]));
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&part).expect("encodes"), ..core_pack_api::ActInput::default() };
+    let archive = core_gate::core_body::part_a::memory::ARCHIVE;
+    let answer = vault.owner_frame(archive.clone(), frame, home());
+    vault.done_or_confirmed(answer, &archive);
+    assert!(!vault.large_bytes_holding(b"rows to train on").is_empty(), "the archived part keeps its bytes");
+    vault.reopen();
+    let discarded: RunOutcome = vault.owner(verbs::DISCARD, &RunRef { run: cut.run }, home());
+    assert_eq!(discarded.state, RunState::Discarded);
+    assert!(vault.large_bytes_holding(b"rows to train on").is_empty(), "no byte of either part stays");
+    let left = vault.stored_rows().into_iter().filter(|(_, row)| [kinds::RUN, kinds::SET].contains(&row.kind)).count();
+    assert_eq!(left, 0, "no row of the run or its set stays");
+}

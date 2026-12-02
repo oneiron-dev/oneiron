@@ -59,6 +59,8 @@ pub mod verbs {
     pub const DISCARD: Name = Name::new("train.discard");
     /// Reached from `train.start` and `train.start.outside` alone: commits a start's binding before its dispatch.
     pub const PIN_DISPATCH: Name = Name::new("train.pin_dispatch");
+    /// Reached from `train.discard` alone: commits the state `Discarding` before the discard's first delete.
+    pub const MARK_DISCARDING: Name = Name::new("train.mark_discarding");
 }
 
 /// Its Setting keys.
