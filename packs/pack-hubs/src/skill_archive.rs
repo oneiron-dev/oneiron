@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
 
+use crate::declaration::defaults;
 use crate::package_tree::check_tree_paths;
 
 /// The bounds of one package, the values of the `hubs.package.*` Settings.
@@ -29,10 +30,10 @@ pub struct PackageBounds {
 impl PackageBounds {
     /// The defaults of the Settings.
     pub const DEFAULT: Self = Self {
-        max_bytes: 32 * 1024 * 1024,
-        file_max_bytes: 16 * 1024 * 1024,
-        expanded_max_bytes: 40 * 1024 * 1024,
-        max_files: 4096,
+        max_bytes: defaults::PACKAGE_MAX_BYTES as usize,
+        file_max_bytes: defaults::PACKAGE_FILE_MAX_BYTES as usize,
+        expanded_max_bytes: defaults::PACKAGE_EXPANDED_MAX_BYTES as usize,
+        max_files: defaults::PACKAGE_MAX_FILES as usize,
     };
 }
 

@@ -168,7 +168,7 @@ pub fn static_input_digest(parts: &[&[u8]]) -> String {
         hasher.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_be_bytes());
         hasher.update(part);
     }
-    hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+    core_pack_api::base::hex::encode(&hasher.finalize())
 }
 
 #[cfg(test)]

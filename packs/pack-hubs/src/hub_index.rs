@@ -16,7 +16,7 @@ use crate::package_tree::check_tree_paths;
 use crate::ref_policy::{HubPin, check_content_hash_hex};
 
 /// The default of `hubs.index.max_bytes`.
-pub const DEFAULT_INDEX_MAX_BYTES: usize = 2 * 1024 * 1024;
+pub const DEFAULT_INDEX_MAX_BYTES: usize = crate::declaration::defaults::INDEX_MAX_BYTES as usize;
 /// The discovery schema this reader knows; an index naming another is refused.
 pub const WELL_KNOWN_SCHEMA: &str = "https://schemas.agentskills.io/discovery/0.2.0/schema.json";
 const INVALID_INDEX: &str = "invalid hub index";
@@ -314,7 +314,7 @@ pub fn well_known_to_fetch(index: &WellKnownIndex, endpoint: &url::Url, name: &s
 /// No `sha256:` digest, or the bytes differ.
 pub fn check_digest(digest: Option<&str>, bytes: &[u8]) -> Result<(), &'static str> {
     let digest = digest.and_then(|digest| digest.strip_prefix("sha256:")).ok_or("a well-known skill needs a sha256 digest")?;
-    let actual: String = Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+    let actual = core_pack_api::base::hex::encode(&Sha256::digest(bytes));
     if !digest.eq_ignore_ascii_case(&actual) {
         return Err("well-known skill digest drift");
     }

@@ -72,7 +72,7 @@ pub fn tree_hash<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Re
         digest.update((content.len() as u64).to_be_bytes());
         digest.update(content);
     }
-    Ok(digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(core_pack_api::base::hex::encode(&digest.finalize()))
 }
 
 #[cfg(test)]

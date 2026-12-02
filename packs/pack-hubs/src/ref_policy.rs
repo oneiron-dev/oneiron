@@ -25,7 +25,7 @@ pub fn check_hub_text(text: &str, reason: &'static str) -> Result<(), &'static s
 /// # Errors
 /// Any other text.
 pub fn check_content_hash_hex(hex: &str) -> Result<(), &'static str> {
-    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if !core_pack_api::base::hex::is_lower_hex(hex, Some(64)) {
         return Err("contentHash must be 64 lowercase hex characters");
     }
     Ok(())

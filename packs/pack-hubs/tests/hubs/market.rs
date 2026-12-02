@@ -4,6 +4,7 @@
 //! this machine's loopback; no request leaves the machine. The marketplace and its JSON are made up: they stand
 //! for no real provider.
 
+use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
 use core_pack_api::rows::store::View;
@@ -68,7 +69,7 @@ impl CompiledBody for Market {
             return Err(Refusal::new(NOT_FOUND, format!("the marketplace answered {}", far.status)));
         }
         let listed: serde_json::Value = serde_json::from_slice(&far.body).expect("the marketplace's JSON");
-        let files = listed["files"].as_array().expect("files").iter().map(|file| PackageFile { path: file["path"].as_str().expect("path").into(), content: unhex(file["hex"].as_str().expect("hex")) }).collect();
+        let files = listed["files"].as_array().expect("files").iter().map(|file| PackageFile { path: file["path"].as_str().expect("path").into(), content: hex::decode_vec(file["hex"].as_str().expect("hex")).expect("hex") }).collect();
         let fetched = FetchedPackage { files, revision: listed["revision"].as_str().expect("revision").into(), expected: None };
         Ok(Answer { output: postcard::to_allocvec(&fetched).expect("plain data"), ..Answer::default() })
     }
@@ -76,14 +77,6 @@ impl CompiledBody for Market {
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn unhex(text: &str) -> Vec<u8> {
-    (0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex")).collect()
 }
 
 /// What the marketplace holds: for each ref, a revision and the package's files. A test changes it while the
@@ -103,7 +96,7 @@ pub fn service(shelf: &Shelf) -> Service {
         let name = seen.path.trim_start_matches("/v1/packages/").to_string();
         match shelf.lock().expect("the shelf").get(&name) {
             Some((revision, files)) => {
-                let files: Vec<_> = files.iter().map(|file| serde_json::json!({ "path": file.path, "hex": hex(&file.content) })).collect();
+                let files: Vec<_> = files.iter().map(|file| serde_json::json!({ "path": file.path, "hex": hex::encode(&file.content) })).collect();
                 proofs_host::Answer::new(200, serde_json::json!({ "revision": revision, "files": files }).to_string())
             }
             None => proofs_host::Answer::new(404, r#"{"error":"no such package"}"#),

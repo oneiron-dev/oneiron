@@ -11,13 +11,6 @@ use crate::signal::{ScanCompleteness, ScanRisk, ScanVerdict, SignalReceipt, Scan
 
 /// The provider of the advisory signal.
 pub const ADVISORY_PROVIDER: &str = "oneiron.osv.v1";
-/// The advisory service's host and path (the table of outside requests).
-pub const ADVISORY_HOST: &str = "api.osv.dev";
-pub const ADVISORY_PATH: &str = "/v1/querybatch";
-/// The default of `hubs.scan.advisory_batch`: coordinates in one lookup.
-pub const DEFAULT_ADVISORY_BATCH: usize = 256;
-/// The default of `hubs.scan.advisory_answer_max_bytes`.
-pub const DEFAULT_ADVISORY_ANSWER_MAX_BYTES: usize = 1_048_576;
 /// The ecosystems a coordinate may name.
 const ECOSYSTEMS: [&str; 8] = ["npm", "PyPI", "crates.io", "Go", "Maven", "NuGet", "RubyGems", "Packagist"];
 /// The longest name, version or advisory id.
