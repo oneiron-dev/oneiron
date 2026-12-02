@@ -2,8 +2,8 @@
 
 Three numbers, on the builders' machine, after the third mend run (one run each, with other builders at work):
 `cargo check -p pack-tagging` after a one-line edit 0.83 s (earlier runs measured 0.36 to 0.87 s);
-`cargo test -p pack-tagging` 9.1 s, build and run together (41 tests; the run alone 3.6 s); 3,509 lines of Rust,
-1,944 of code and 1,565 of tests (the third mend run added 57 and 124).
+`cargo test -p pack-tagging` 9.1 s, build and run together (42 tests; the run alone 3.6 s); 3,592 lines of Rust,
+1,944 of code and 1,648 of tests (the third mend run added 57 and 207).
 
 The pack `tag` keeps what a tagger model observed in a turn of talk as the ONE current observation of that turn,
 with the identity of what made it. Design: the pack design "Pack tagging", chapters 1 to 3; brief: `tagging`.
@@ -209,9 +209,8 @@ NOT carried, each with its reason:
   (a fourth table of the pack's own): for the lead to rule.
 - `tag.remark` still reads every turn row in one call; a walk in pages by a cursor is not built.
 - A person's `tag.turn` on a turn that holds a second reading and has no row still reads it as a first reading.
-- `packs/pack-model-routing/` does not stand in the tree this run merged (clipboard, correction-record,
-  grant-slate, mail, notes, saved-query, tagging, typed-judgments): no request and no answer of the tag slot was
-  compared byte for byte; `src/slot.rs` stays aligned by hand.
+- The byte-for-byte comparison of the tag slot with the pack that serves it was not done in that run (the pack
+  stood in no tree it merged). DONE in the third mend run: see the stand-ins below.
 - After an erase of earlier talk the row `tag.current` of a later turn names a record that is gone until the turn
   is read again (in the same pass where `tag.on` is on; never where it is off). It is a key, no word of a turn.
 
@@ -236,8 +235,13 @@ NOT carried, each with its reason:
   `Locality`, `PaidBy`, the heads of `CallAnswered` and `OffersShown`. `Usage` is spelt here as two arrays of three
   numbers where that pack names six fields: the same bytes. The tag slot's own JSON (`TAG-SLOT.md`) is not in that
   names file ("JSON text"): nothing to compare.
-  NOT DONE: the comparison of one request and one answer byte for byte with the pack `model` as a dev-dependency
-  (the guide's mistake 15), and the stand-in's removal: `packs/pack-model-routing/` does not stand in this tree.
+  DONE IN THE THIRD MEND RUN (`tests/tagging/slot.rs`, with `pack-model-routing` as a dev-dependency, the guide's
+  mistake 15): the request of `model.tag` and of `model.offers` are the serving pack's bytes, and the serving pack
+  reads them; the head this pack reads of `CallAnswered` and of `OffersShown` is the first bytes of that pack's
+  answer with every field filled (among them the fields it gained last: `ServedBy.model_answered`,
+  `CallAnswered.partial`, the two new variants of `Unable`). Nothing of `src/slot.rs` had to change.
+  NOT DONE: the stand-in's removal (the tests still run against the stand-in `model`, not that pack's body with
+  fillers of its port).
 
 ## What stays after an erase, and why
 
@@ -294,6 +298,7 @@ Changed:
   written again or a person calls `tag.turn` for it. A person's own `tag.turn` that is denied is refused in
   `tag.tagger_refused` and writes nothing.
 - `arm` keeps the reading and the later turns of a row that stands, whoever calls it.
+- The tag slot's forms are compared byte for byte with the pack that serves the slot (`tests/tagging/slot.rs`).
 
 Open:
 - TAG-N8, what a person pays for today: on the Owner's yes the Gate runs the held call of `model.tag` with the
