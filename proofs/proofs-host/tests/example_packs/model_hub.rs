@@ -208,6 +208,13 @@ pub mod hub {
     /// A one-way send of the draft (CHAN-R1): its body reads the draft and fills the port BOUND to the draft's row at
     /// the version its view read (`BoundEnvelope::of_row`).
     pub const SEND_DRAFT: Name = Name::new("hub.send_draft");
+    /// The run's own put of the draft: reads it and writes it again as it reads (a status flag kept, the content
+    /// kept, a new revision).
+    pub const MARK: Name = Name::new("hub.mark");
+    /// A one-way send that calls `MARK` and then `SEND_DRAFT`: the draft it sends is the one the run itself put.
+    /// Deletes the draft's row; `DRAFT` then writes a new row at the same key.
+    pub const DROP_DRAFT: Name = Name::new("hub.drop_draft");
+    pub const MARK_AND_SEND: Name = Name::new("hub.mark_and_send");
     /// The same as `TAG` through the caller's `asker.ask`, a verb of ANOTHER pack that goes with no ask, whose body
     /// calls the hub's attempt the request names.
     pub const TAG_VIA_ASKER: Name = Name::new("hub.tag_via_asker");
@@ -240,14 +247,17 @@ pub mod hub {
             paid(PAID_SECOND),
             one_way(SEND_DRAFT, classes::OUTBOUND_SEND).calling(SLOT, SERVE),
             VerbDecl::write(DRAFT, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
+            VerbDecl::write(MARK, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
+            one_way(MARK_AND_SEND, classes::OUTBOUND_SEND),
+            VerbDecl::write(DROP_DRAFT, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
             one_way(ATTEMPT, classes::OUTBOUND_SEND).calling(SLOT, SERVE),
             VerbDecl { answer_not_kept: true, ..one_way(SEND, classes::LEGAL_SEND).calling(SLOT, SERVE) },
             VerbDecl::write(ORDER, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
             VerbDecl::write(LOOP, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
         ];
-        d.grant_asked.powers = [ATTEMPT, SEND, super::asker::ASK, PAID_FIRST, PAID_SECOND, core_pack_api::decls::grant::powers::WORK].into_iter().collect();
+        d.grant_asked.powers = [ATTEMPT, SEND, super::asker::ASK, PAID_FIRST, PAID_SECOND, MARK, SEND_DRAFT, core_pack_api::decls::grant::powers::WORK].into_iter().collect();
         d.words.error_words = vec![UNREADABLE];
-        d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![TAG, TAG_SENDING, TAG_TWICE, TAG_VIA_ASKER, NOTE, ATTEMPT, SEND, ORDER, DRAFT, SEND_DRAFT, TAG_PAID, PAID_FIRST, PAID_SECOND] }];
+        d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![TAG, TAG_SENDING, TAG_TWICE, TAG_VIA_ASKER, NOTE, ATTEMPT, SEND, ORDER, DRAFT, SEND_DRAFT, TAG_PAID, PAID_FIRST, PAID_SECOND, MARK, MARK_AND_SEND, DROP_DRAFT] }];
         d
     }
 
@@ -283,6 +293,23 @@ pub mod hub {
                 let kept: Ask = row.read().ok_or_else(|| Refusal::new(UNREADABLE, "the draft does not read"))?;
                 let bound = core_pack_api::BoundEnvelope::of_row(draft, row.version(), cx.actor.id);
                 let inner = served_by_port(core.call_port(&PortCall::new(SLOT, SERVE).filled_by(kept.filler.clone()), &encode(&kept), Some(&bound)))?;
+                return level(inner, core, &UNREADABLE, Batch::new());
+            }
+            if name == &MARK {
+                let row = view.get(&draft).ok_or_else(|| Refusal::new(UNREADABLE, "no draft"))?;
+                let kept: Ask = row.read().ok_or_else(|| Refusal::new(UNREADABLE, "the draft does not read"))?;
+                let batch = Batch::new().expect(draft.clone(), Expected::Version(row.version())).put(Draft::of(draft, DRAFTS, cx.place, &kept));
+                return Ok(Answer { output: encode(&Reply { answer: String::new(), by_a_body: Vec::new() }), batch, ..Answer::default() });
+            }
+            if name == &DROP_DRAFT {
+                let row = view.get(&draft).ok_or_else(|| Refusal::new(UNREADABLE, "no draft"))?;
+                let batch = Batch::new().expect(draft.clone(), Expected::Version(row.version())).delete(draft);
+                return Ok(Answer { output: encode(&Reply { answer: String::new(), by_a_body: Vec::new() }), batch, ..Answer::default() });
+            }
+            if name == &MARK_AND_SEND {
+                let marked = inner_of(core.call_verb(&MARK, &framed(&ask)))?;
+                let Ok(_) = &marked else { return level(marked, core, &UNREADABLE, Batch::new()) };
+                let inner = inner_of(core.call_verb(&SEND_DRAFT, &framed(&ask)))?;
                 return level(inner, core, &UNREADABLE, Batch::new());
             }
             if name == &ORDER {
