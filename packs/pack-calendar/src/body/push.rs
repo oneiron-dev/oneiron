@@ -60,6 +60,14 @@ pub(crate) fn is_echo_of_a_push(call: &Call, event: EntityId, system: &str, sequ
     pushes.filter(wrote).any(|push| account(call, push.account).is_ok_and(|(_, row)| row.system == system))
 }
 
+/// True when the pack's own write of `event` to an account of `system`, handed to its connector, says the event is
+/// cancelled: a tombstone of that resource is then the echo of the pack's own write (old `ingest/admission.rs`:
+/// "unless it is the engine's own cancelled write coming back").
+pub(crate) fn wrote_cancelled(call: &Call, event: EntityId, system: &str) -> bool {
+    let pushes = call.view.scan(&kinds::PUSH_STATE, &event.0.to_stored()).into_iter().filter(|(_, row)| row.place == call.cx.place).filter_map(|(_, row)| row.read_in_form::<PushRow>().ok());
+    pushes.filter(|push| push.says_cancelled && push.handed_at.is_some()).any(|push| account(call, push.account).is_ok_and(|(_, row)| row.system == system))
+}
+
 fn date_time(wall: CalendarWallTimeValue) -> String {
     format!("{:04}{:02}{:02}T{:02}{:02}{:02}", wall.y, wall.mo, wall.d, wall.h, wall.mi, wall.s)
 }
@@ -96,11 +104,15 @@ fn rendered(event: &EventState, sequence: u32, description: &str, written_at: u6
     }
     let free = kind.is_some_and(|kind| kind.busy_transparency == CalendarBusyTransparency::Free);
     lines.push(format!("TRANSP:{}", if free { "TRANSPARENT" } else { "OPAQUE" }));
-    if event.believed().any(|fact| matches!(fact, Fact::Status(status) if status.status == CalendarStatus::Cancelled)) {
+    if says_cancelled(event) {
         lines.push("STATUS:CANCELLED".to_owned());
     }
     lines.extend(["END:VEVENT".to_owned(), "END:VCALENDAR".to_owned()]);
     Ok(lines.iter().flat_map(|line| [line.as_str(), "\r\n"]).collect::<String>().into_bytes())
+}
+
+fn says_cancelled(event: &EventState) -> bool {
+    event.believed().any(|fact| matches!(fact, Fact::Status(status) if status.status == CalendarStatus::Cancelled))
 }
 
 /// The one event of `uid` in a calendar text, when the text reads and holds it.
@@ -196,7 +208,7 @@ pub(crate) fn push(call: &Call, named: PushArgs) -> Result<Answer, Refusal> {
     // them is still the pack's own text (the old pull request 10364).
     let mut earlier = before.as_ref().map_or(Vec::new(), |row| row.earlier.clone());
     earlier.extend(before.as_ref().filter(|row| row.state != PushState::Settled && row.handed_at.is_some()).map(|row| (row.sequence, row.content_hash)));
-    let row = PushRow { event: event.id.0, account: named.account, sequence, content_hash, state: PushState::Asked, asked_at: call.cx.at.0, settled_at: None, event_version: Some(event.version), over, work: Some(work), handed_at: None, earlier };
+    let row = PushRow { event: event.id.0, account: named.account, sequence, content_hash, state: PushState::Asked, asked_at: call.cx.at.0, settled_at: None, event_version: Some(event.version), over, work: Some(work), handed_at: None, earlier, says_cancelled: says_cancelled(&event) };
     let batch = put_from_event(call, &kinds::PUSH_STATE, key.clone(), event.id, event.place, &row, Batch::new())?;
     let due = super::wire::after_secs(call, next_pull_secs(call, named.account))?;
     let about = postcard::to_allocvec(&PushRef { event: event.id.0, account: named.account }).expect("plain data");

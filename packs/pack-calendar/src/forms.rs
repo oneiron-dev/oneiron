@@ -714,6 +714,11 @@ pub struct PushRow {
     /// not settle: evidence that a late copy of one of them is the pack's own text (the old pull request 10364).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<(u32, [u8; 32])>,
+    /// True when the text of this push says the event is cancelled: a service that keeps a cancelled event as a
+    /// deleted one reports that write back as a tombstone, which is then the pack's own word and no delete of
+    /// the host's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub says_cancelled: bool,
 }
 
 /// `calendar.invite_state`: keyed by the event's stored id, then the mail account's. Written from the event. It

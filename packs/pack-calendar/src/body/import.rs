@@ -441,7 +441,13 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
             }
             let (admitted, waiting) = passports_of(call, &event, system, None);
             let carries = |found: PassportClaim| found.is_some_and(|(_, value)| value.present && !value.outbound);
-            if !carries(admitted) && !carries(waiting) {
+            // A calendar the vault WROTE the event to (its admitted passport of this system is a push's): the
+            // service's own report that the resource is gone is the host's delete in their own calendar, and it
+            // ends an event no inbound source carries (old `ingest/admission.rs`, the written-to calendar's
+            // tombstone). An omission is no such proof; and the tombstone of the pack's own CANCELLED write (a
+            // service that keeps a cancelled event as a deleted one) is the pack's own word coming back.
+            let host_deleted = listed.tombstoned.contains(&event.id) && admitted.is_some_and(|(_, value)| value.present && value.outbound) && !super::push::wrote_cancelled(call, event.id, system);
+            if !carries(admitted) && !carries(waiting) && !host_deleted {
                 continue;
             }
             // This system's waiting revision is replaced: the claims it stated are closed, and no other source's.
@@ -450,27 +456,31 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
             let settles = admitted_account.filter(|_| !written_by_a_person(&event));
             let origin = event.origin().unwrap_or(CalendarOrigin::Imported);
             let mut state = Vec::new();
+            // Only this system's passport flips. The event is cancelled only when no admitted inbound passport of
+            // another system still carries it, and never over a cancel that already stands: an absence is the
+            // weakest evidence. Of another system only an ADMITTED passport is evidence: one that waits for a review
+            // (a file a member handed in) keeps no event alive.
+            let carried_elsewhere = event.claims.iter().any(|claim| claim.imported && claim.believed && matches!(&claim.fact, Fact::Passport(other) if other.system != system && other.present && !other.outbound));
+            let cancelled_already = event.claims.iter().any(|claim| claim.believed && matches!(&claim.fact, Fact::Status(status) if status.status == CalendarStatus::Cancelled));
             // The admitted passport already says absent: the revision that waited is closed and nothing is stated.
             if let Some((_, value)) = admitted.filter(|_| carries(admitted)).or(waiting.filter(|_| admitted.is_none())) {
-                // Only this system's passport flips. The event is cancelled only when no admitted inbound passport of
-                // another system still carries it, and never over a cancel that already stands: an absence is the
-                // weakest evidence.
-                // Of another system only an ADMITTED passport is evidence: one that waits for a review (a file a member
-                // handed in) keeps no event alive.
-                let carried_elsewhere = event.claims.iter().any(|claim| claim.imported && claim.believed && matches!(&claim.fact, Fact::Passport(other) if other.system != system && other.present && !other.outbound));
-                let cancelled_already = event.claims.iter().any(|claim| claim.believed && matches!(&claim.fact, Fact::Status(status) if status.status == CalendarStatus::Cancelled));
                 state.push(Fact::Passport(PassportValue { present: false, seen_at: now, ..value.clone() }));
                 if !carried_elsewhere && !cancelled_already {
                     let basis = if listed.tombstoned.contains(&event.id) { CalendarStatusBasis::ImportedCancel } else { CalendarStatusBasis::ImportedAbsence };
                     state.push(Fact::Status(CalendarStatusValue { status: CalendarStatus::Cancelled, basis, recorded_at: now }));
                 }
+            } else if host_deleted && !carried_elsewhere && !cancelled_already {
+                // The push's passport does not flip (it is no vote of absence): the host's delete is the cancel.
+                state.push(Fact::Status(CalendarStatusValue { status: CalendarStatus::Cancelled, basis: CalendarStatusBasis::ImportedCancel, recorded_at: now }));
             }
-            let ended = state.len() == 2;
+            let ended = state.iter().any(|fact| matches!(fact, Fact::Status(_)));
             if let (Some(account), false) = (settles, state.is_empty()) {
                 // Settled at its birth: the absent passport takes the place of the system's admitted one, and the
                 // admitted row names what stands of the system after it; its kept text stays.
                 let own = admitted_row(call, event.id, system);
-                let replaced: Vec<ClaimId> = event.claims.iter().filter(|claim| claim.believed && matches!(&claim.fact, Fact::Passport(value) if value.system == system)).map(|claim| claim.id).collect();
+                // An absent passport takes the place of the system's own; a host's delete states no passport.
+                let flips = state.iter().any(|fact| matches!(fact, Fact::Passport(_)));
+                let replaced: Vec<ClaimId> = event.claims.iter().filter(|claim| flips && claim.believed && matches!(&claim.fact, Fact::Passport(value) if value.system == system)).map(|claim| claim.id).collect();
                 withdraw.extend(replaced.iter().copied());
                 let written = write_event_from(call, Some(&event), event.uid(), origin, None, state, withdraw, Source::Imported, Vec::new(), Land::Settled, std::slice::from_ref(account))?;
                 let stands: Vec<ClaimId> = own.as_ref().map_or(Vec::new(), |own| own.claims.clone()).into_iter().filter(|claim| !replaced.contains(claim)).chain(written.stated).collect();

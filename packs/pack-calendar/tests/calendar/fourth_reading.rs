@@ -111,3 +111,63 @@ fn a_private_feeds_location_without_a_scheme_is_refused_as_an_accounts_id_and_no
     let taken: AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &named("caldav:minted-0001", "calendars/minted-0001/2026"));
     assert!(taken.attached, "an id with a slash and no host before it is a connector's opaque id");
 }
+
+/// A vault with the pack and the tests' filler, one account attached BOTH WAYS at a collection with sync tokens
+/// and admitted by the Owner, one event made by hand and pushed there, the push settled and the calendar pulled
+/// once. Answers the vault, the account and the event.
+fn opened_with_an_event_pushed_to_a_synced_calendar(cancelled: bool) -> (Vault, Id, Id) {
+    use pack_calendar::forms::{AccountArgs, AccountSeen, EventPutOutput, EventRef, PushArgs};
+    use pack_calendar::{body, declaration, verbs};
+    let (filler_declaration, filler) = crate::wire_filler::filler();
+    let mut vault = Vault::open(proofs_host::Build::default().with_pack(declaration(), body()).with_pack(filler_declaration.clone(), filler));
+    vault.install(&declaration());
+    vault.install(&filler_declaration);
+    let attached: AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &AccountArgs { read_only: false, ..synced_account() });
+    admit(&mut vault, attached.account);
+    let made = put(&mut vault, &timed(WRITTEN_UID, "the review of the plan", clock(2026, 3, 5, 14, 0), clock(2026, 3, 5, 15, 0)));
+    if cancelled {
+        let _: EventPutOutput = owner(&mut vault, verbs::EVENT_CANCEL, &EventRef { event: made.event });
+    }
+    let version = read(&mut vault, made.event).version;
+    let pushed = vault.owner_answer(verbs::PUSH, &PushArgs { event: made.event, account: attached.account, version, destination_revision: None }, home());
+    vault.done_or_confirmed(pushed, &verbs::PUSH);
+    vault.ticks(8);
+    vault.tick_after(901_000);
+    let seen = read(&mut vault, made.event);
+    assert!(seen.passports.len() == 1 && seen.passports[0].outbound && seen.passports[0].admitted, "the push is settled: {seen:?}");
+    pull(&mut vault, attached.account);
+    (vault, attached.account, made.event)
+}
+
+const WRITTEN_UID: &str = "written-0001@example.com";
+
+/// The PROVED tombstone of a calendar the vault wrote to is carried (old `crates/oneiron/src/calendar/ingest/
+/// admission.rs`: "a written-to calendar's tombstone cancels an EVENT no inbound source carries by itself"). The
+/// host deletes the pushed event in their own calendar; the service's listing says its resource is gone; the
+/// event is ended on the source's own cancel. A person wrote the event, so the cancel waits for the Owner's review
+/// and his settle ends it.
+#[test]
+fn the_hosts_own_delete_in_a_calendar_the_vault_wrote_to_ends_the_event_on_the_services_tombstone() {
+    let (mut vault, account, event) = opened_with_an_event_pushed_to_a_synced_calendar(false);
+    synced_holds_as(&mut vault, &[]);
+    let gone = pull(&mut vault, account);
+    assert_eq!((gone.import.cancelled, gone.import.proposed), (1, 1), "the tombstone of the written-to calendar is carried: {gone:?}");
+    settle_system(&mut vault, SYNCED);
+    let seen = read(&mut vault, event);
+    assert_eq!((seen.status, seen.status_basis), (StatusSaid::Cancelled, Some(pack_calendar::forms::StatusBasis::ImportedCancel)), "the host's delete ended the event: {seen:?}");
+}
+
+/// The echo of the pack's OWN cancelled write is not the host's delete: a service that keeps a cancelled event as
+/// a deleted one reports that write as a tombstone. The person took the event up again here; the tombstone ends
+/// nothing and nothing waits.
+#[test]
+fn the_tombstone_that_is_the_echo_of_the_packs_own_cancelled_write_ends_nothing() {
+    let (mut vault, account, event) = opened_with_an_event_pushed_to_a_synced_calendar(true);
+    let _ = put(&mut vault, &timed(WRITTEN_UID, "the review of the plan", clock(2026, 3, 5, 14, 0), clock(2026, 3, 5, 15, 0)));
+    assert_eq!(read(&mut vault, event).status, StatusSaid::Confirmed);
+    synced_holds_as(&mut vault, &[]);
+    let gone = pull(&mut vault, account);
+    assert_eq!((gone.import.cancelled, gone.import.proposed), (0, 0), "the pack's own cancelled write came back as a tombstone: {gone:?}");
+    let seen = read(&mut vault, event);
+    assert!(seen.status == StatusSaid::Confirmed && !seen.proposed, "{seen:?}");
+}

@@ -9,7 +9,7 @@
 //! A collection under `/sync/` keeps sync tokens, as the old CalDAV wire read them (old `calendar_host/caldav.rs`,
 //! the `sync-collection` report): its listing names a token; asked with a token it lists what changed since and
 //! what is gone, and a token it does not know (here: one older than its last two states) ends `Changed`. Any other
-//! collection is listed whole, with no token.
+//! collection is listed whole, with no token. A put that lands moves the collection's sync state on, as a set does.
 //!
 //! A put and a look-up answer as the old CalDAV wire read them (old `crates/oneiron-server/src/calendar_host/
 //! caldav.rs`, `put_vevent` and `receipt`): a put that names no resource is sent with "only if none is there" to a
@@ -191,7 +191,10 @@ impl CompiledBody for Filler {
             };
             far.resources.retain(|(held, _, _)| held != &href);
             far.resources.push((href.clone(), format!("\"etag-after-put-{puts}\""), asked.text));
-            let batch = counted().put(Draft::of(far_key(), FAR, cx.place, &far)).put(Draft::of(puts_key(), PUTS, cx.place, &puts));
+            // A put changes the collection: its sync state moves on, as it does after a set.
+            let mut history: Vec<Vec<(String, String)>> = view.get(&history_key()).and_then(|row| row.read()).unwrap_or_default();
+            history.push(far.resources.iter().map(|(href, etag, _)| (href.clone(), etag.clone())).collect());
+            let batch = counted().put(Draft::of(far_key(), FAR, cx.place, &far)).put(Draft::of(puts_key(), PUTS, cx.place, &puts)).put(Draft::of(history_key(), HISTORY, cx.place, &history));
             // The service took the text; under `GARBLED` its reply does not read.
             let output = if asked.calendar.starts_with(GARBLED) { vec![0xff; 3] } else { postcard::to_allocvec(&WirePutAnswer { end: WireEnd::Done, resource: Some(href), revision: None }).expect("plain data") };
             return Ok(Answer { output, batch, ..Answer::default() });
