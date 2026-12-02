@@ -73,6 +73,8 @@ pub(crate) struct PortFacts<'g> {
     /// The Owners who are in, by the state the act was read and judged on (`Folded::owners`), read when the body
     /// asks (`CoreCalls::owners`; the packs' needs CRIT-OWNER and HEALTH-OWNER-ID).
     pub owners: Box<dyn Fn() -> Vec<core_base::fingerprint::Id> + 'g>,
+    /// The Owner's yes this act ran under, or was covered by: an act its body starts may go under it (ruling R1).
+    pub cover: Option<super::held::Cover>,
 }
 
 /// The Gate's `CoreCalls` for one run of one pack's body.
@@ -218,7 +220,7 @@ impl<'g> GateCalls<'g> {
         let Ok(mut gate) = self.gate.try_borrow_mut() else {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
         };
-        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some() };
+        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), cover: self.header.cover.clone() };
         // The logical depth of a fill: it travels in the origin, also of a held fill, so a chain of fills that is held
         // at each hop (one go, one more fill) ends at the same bound as one stack of calls.
         // How deep the calling act stands: its own depth when it is a fill, else what it carries as a verb called

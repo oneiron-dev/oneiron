@@ -226,6 +226,51 @@ pub(crate) fn owed_by_a_redaction(view: &dyn View, batch: &Batch, arrived: &[cor
     named.fold(Batch::new(), |batch, row| batch.owe(crate::kinds::WORK_REDACTION_SWEEP, postcard::to_allocvec(&row).expect("a row's key encodes")))
 }
 
+/// Ruling R1 of the Gate's chain (the packs' needs TAG-N10, CHAN-R1, GPU-N1): what the Owner's yes to a held act
+/// covers below it, in the run that the yes starts. An act its own chain starts goes with no second ask when it is of
+/// the same class, reaches no guarded effect the ask did not name, makes no more money leave than the ask named (in
+/// its unit), is a verb of the held act's own pack or the fill of an operation a verb on the chain lists, and is bound
+/// to no row but the held act's own and at most one more, which the chain read at the version bound. Anything else
+/// asks again. It can NOT reach: an act of another chain, a later run of the held act (after it waited), a try of a
+/// pack's work, or an act whose wait is no ask (a refusal stays a refusal).
+#[derive(Clone, Debug)]
+pub(crate) struct Cover {
+    pack: Name,
+    class: Name,
+    reaches: Vec<Name>,
+    money: Option<(Name, u64)>,
+    bound: Vec<(RowKey, Id)>,
+}
+
+impl Cover {
+    /// The cover of the yes to `held`, resumed and judged now; none for a read.
+    pub(crate) fn of(held: &HeldAct, judged: &Judged, origin: &Origin) -> Option<Cover> {
+        let core_pack_api::Access::Write { class, .. } = &judged.verb.access else { return None };
+        let money = match &judged.money {
+            judge::Money::Hold { unit, amount, .. } => Some((unit.clone(), *amount)),
+            _ => None,
+        };
+        let bound = match origin {
+            Origin::Nested { bound, .. } => bound.clone(),
+            _ => Vec::new(),
+        };
+        Some(Cover { pack: judged.owner.clone(), class: class.clone(), reaches: held.reaches.clone(), money, bound })
+    }
+
+    /// True when the act judged with `facts` would ask and this yes covers it (the rules above).
+    pub(crate) fn covers(&self, facts: &judge::WaitFacts, judged: &Judged, origin: &Origin) -> bool {
+        let Origin::Nested { fills, bound, read, .. } = origin else { return false };
+        let named = facts.act.guarded(facts.actor.kind).into_iter().all(|g| self.reaches.contains(&g.name()));
+        let money = match &judged.money {
+            judge::Money::Hold { unit, amount, .. } => self.money.as_ref().is_some_and(|(u, cap)| u == unit && amount <= cap),
+            _ => true,
+        };
+        let extra: Vec<&(RowKey, Id)> = bound.iter().filter(|row| !self.bound.contains(row)).collect();
+        let rows = extra.len() <= 1 && extra.iter().all(|row| read.contains(row));
+        facts.act.class == self.class && named && money && (judged.owner == self.pack || fills.is_some()) && rows
+    }
+}
+
 /// A row of `gate.held`, keyed by the held id. It stays on this machine (CK-11).
 // TRIAL[gate-g6-10]: the design's held act keeps "its preview"; a preview needs the body run at hold time on a view, and nothing says what a preview of a pack's opaque batch is; not built.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
