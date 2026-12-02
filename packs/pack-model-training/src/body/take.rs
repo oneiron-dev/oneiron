@@ -2,7 +2,7 @@
 //! is kept (ported from old `crates/oneiron/src/training_pack/custody.rs` and `custody/stream.rs`). "Returned" is
 //! written only after every file matched; one mismatch is `train.custody_failed`.
 
-use super::{TrainBody, beside_run, decode, nested, refuse};
+use super::{TrainBody, beside_run, decode, done, nested, refuse};
 use crate::forms::{gpu, CheckpointPin, ComputeFetch, ComputeKey, ComputeState, FilePin, RunRow, RunState, RunsOn};
 use crate::{gpu as gpu_names, kinds, ports, pure, words};
 use core_pack_api::base::fingerprint::Id;
@@ -49,7 +49,7 @@ impl TrainBody {
     pub(super) fn take(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) -> Result<Answer, Refusal> {
         let (row, body) = self.run_row(cx, view, core, run)?;
         let (batch, state) = self.take_run(core, run, &row, body)?;
-        Ok(Answer { output: postcard::to_allocvec(&crate::forms::RunOutcome { run, state }).expect("encodes"), batch, ..Answer::default() })
+        done(&crate::forms::RunOutcome { run, state }, batch)
     }
 
     /// The take of one run: its batch and the state it ends in. A run still running answers its state unchanged.

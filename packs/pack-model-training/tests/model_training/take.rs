@@ -39,14 +39,13 @@ fn started_from(vault: &mut Vault, rows: Vec<core_pack_api::rows::store::RowKey>
     let cut = prepare(vault, rows);
     let args = StartOutsideArgs { run: cut.run, base: base(), recipe: "lora-small".into(), filler: connector::PACK };
     let answer = vault.owner_answer(verbs::START_OUTSIDE, &args, home());
-    let bytes = match answer {
-        CallAnswer::Done { output, .. } => output,
-        other => {
-            vault.done_or_confirmed(other, &verbs::START_OUTSIDE);
-            return RunOutcome { run: cut.run, state: RunState::SentOut { key: cut.run } };
-        }
-    };
-    proofs_host::decode(&bytes)
+    if let CallAnswer::Done { output, .. } = answer {
+        return proofs_host::decode(&output);
+    }
+    // Held for the Owner's word: confirmed, then the committed state is read back, never assumed.
+    vault.done_or_confirmed(answer, &verbs::START_OUTSIDE);
+    let seen: pack_model_training::forms::RunSeen = vault.owner(verbs::READ, &RunRef { run: cut.run }, home());
+    RunOutcome { run: cut.run, state: seen.row.state }
 }
 
 #[test]
@@ -111,7 +110,7 @@ fn a_returned_timeline_whose_restart_names_no_reason_ends_the_run_in_train_custo
 /// connector pack of a real service: none is designed.)
 #[test]
 fn a_members_start_outside_asks_as_a_send_and_the_run_stays_prepared_until_the_owners_word() {
-    let mut vault = open_with(false);
+    let (mut vault, trains) = open_with_service(Faults::default());
     let member = vault.let_in("a member", Some(home()));
     vault.give(core_pack_api::decls::grant::Holder::person(member.person.0), None, &[verbs::PREPARE, verbs::START_OUTSIDE], core_grant::Reach::At(home()));
     let rows: Vec<_> = (0..12).map(|i| crate::harness::note(&mut vault, Some(member.key), &format!("a member's own words {i}"))).collect();
@@ -124,6 +123,7 @@ fn a_members_start_outside_asks_as_a_send_and_the_run_stays_prepared_until_the_o
     assert!(matches!(answer, CallAnswer::Held { .. }), "a member's send asks: {answer:?}");
     let seen: pack_model_training::forms::RunSeen = vault.owner(verbs::READ, &RunRef { run: prepared.run }, home());
     assert_eq!(seen.row.state, RunState::Prepared, "nothing is written before the Owner's word");
+    assert_eq!(trains.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing reached the service before the Owner's word");
 }
 
 /// Ruling 1 (old `connector.rs` lines 231 to 269 and 303): a service that cannot tell whether it holds the run leaves

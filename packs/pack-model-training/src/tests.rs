@@ -64,10 +64,10 @@ proptest! {
     #[test]
     fn a_source_stays_on_one_side_and_a_line_once_per_side(rows in rows_strategy(), permille in 100u16..900) {
         let Ok(cut) = pure::cut(&rows, permille, &BTreeSet::new()) else { return Ok(()) };
-        for r in &rows {
-            let side = pure::held_out(&r.group, permille);
-            prop_assert_eq!(side, pure::held_out(&r.group, permille));
-        }
+        // The emitted groups: none on both sides, and each on the side its group hashes to.
+        let (train_groups, held_groups): (BTreeSet<_>, BTreeSet<_>) = (cut.training.groups.iter().collect(), cut.held_out.groups.iter().collect());
+        prop_assert_eq!(train_groups.intersection(&held_groups).count(), 0);
+        prop_assert!(train_groups.iter().all(|g| !pure::held_out(g, permille)) && held_groups.iter().all(|g| pure::held_out(g, permille)));
         for part in [&cut.training, &cut.held_out] {
             let lines: Vec<&[u8]> = part.bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()).collect();
             let unique: BTreeSet<&[u8]> = lines.iter().copied().collect();
