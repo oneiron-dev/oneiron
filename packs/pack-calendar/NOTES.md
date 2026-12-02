@@ -84,11 +84,15 @@ What it mended, each with a door that was run red before its mend unless said ot
   refuses (a wall time out of range, an empty or unbounded text; old `claims/codec.rs`); the per-claim list
   searches are sets (no door: a cost). One LOW line beside them: the conversion of civil fields to the UTC carrier
   stood three times and stands once (`series::civil_start_key`).
-- FOUND AND NOT BUILT (the lead's line: what needs the verdict inside the same act stays not done): the batch that
-  Memory's move answers with carries each claim it states, and the claim's stored form reads with the contract's
-  `ClaimBody`: its approval is `Approved` under the Owner's own admission and `Proposed` under a member's set (seen
-  in a probe that was taken out again). If a body may read that, the pull can know Memory's verdict before it
-  writes the event's words.
+- FOUND AND TRIED, NOT BUILT (the lead's line: what needs the verdict inside the same act stays not done): the batch
+  that Memory's move answers with carries each claim it states, and the claim's stored form reads with the
+  contract's `ClaimBody`: its approval is `Approved` under the Owner's own admission and `Proposed` under a member's
+  set (seen in a probe that was taken out again). So a body can READ Memory's verdict inside its act, but only
+  AFTER the move that also writes the event's words. An experiment, taken out again, stated the revision as
+  settled, read the verdict, and where it was not approved made the move again as waiting: the admitted paths kept
+  passing, and the other case was refused at the commit with `gate.not_memorys_move` (the first move's keys are
+  the move's, also when its batch is not joined). The verdict has to be known BEFORE the move that publishes:
+  that is what CAL-N6 asks of the core.
 - THE TESTS' FILLER counts every request to put it is sent, the refused ones too; a collection under `/garbled/`
   takes a put and answers bytes that do not read; a put that lands moves the collection's sync state on, as a set
   does. It is still a test pack of the port's forms and no CalDAV on the wire (the second reading's three lines on
