@@ -5,7 +5,7 @@ use crate::{PACK, effects, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::schedule::{JobDecl, When};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Sync, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
@@ -101,7 +101,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
 /// The Setting keys, each with its default and its mark.
 fn declared_keys() -> Vec<KeyDecl> {
     use defaults::*;
-    let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
+    // One value for the vault and one for each account, at the account's own row: such a value is kept on the
+    // machine it was set on, which is the machine that pulls the account.
+    let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Row]).rows_of(&[kinds::ACCOUNT]).sync(Sync::Install);
     // The two keys the pull reads. The keys of what is not built yet (the review's switch, the screen, the
     // search's page, the invitation's agreement) are not declared: no code reads them.
     vec![int(keys::PULL_EVERY_SECS_MIN, PULL_EVERY_SECS_MIN), int(keys::PULL_EVERY_SECS_MAX, PULL_EVERY_SECS_MAX)]

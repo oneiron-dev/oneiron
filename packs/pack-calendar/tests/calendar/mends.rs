@@ -491,3 +491,21 @@ fn a_paused_account_is_not_pulled_by_itself_and_its_attach_takes_it_up_again() {
     assert_eq!(vault.tick_after(901_000).receipts.iter().filter(own).count(), 1, "taken up again, its pull fires");
     assert_eq!(stored_events(&mut vault), 1);
 }
+
+/// The reading's line 38: the cadence of the pull is a Setting at the account's own row. A value set there with the
+/// core's verb is the one the account's next pull is armed by; another account keeps the vault's value.
+#[test]
+fn the_cadence_set_at_an_accounts_row_arms_that_accounts_next_pull() {
+    use core_gate::core_body::part_a::setting::{RowSlot, RowSlotValue, SET_AT_ROW};
+    use core_pack_api::decls::setting::Value;
+    let (mut vault, account) = opened_with_an_account();
+    far_holds(&mut vault, false, &[KEPT]);
+    let row = core_pack_api::rows::store::RowKey::by_id(kinds::ACCOUNT, account);
+    for key in [pack_calendar::keys::PULL_EVERY_SECS_MAX, pack_calendar::keys::PULL_EVERY_SECS_MIN] {
+        let set = vault.owner_answer(SET_AT_ROW, &RowSlotValue { at: RowSlot { key, kind: kinds::ACCOUNT, row: row.clone(), person: None }, value: Value::Int(60) }, home());
+        assert!(matches!(set, core_gate::CallAnswer::Done { .. }), "the Owner sets the cadence at the account's row: {set:?}");
+    }
+    pull(&mut vault, account);
+    let own = |receipt: &&core_gate::types::Receipt| receipt.verb == verbs::PULL && receipt.actor.kind == core_pack_api::decls::grant::HolderKind::Pack;
+    assert_eq!(vault.tick_after(61_000).receipts.iter().filter(own).count(), 1, "the next pull fires a minute later, by the value at the account's row");
+}

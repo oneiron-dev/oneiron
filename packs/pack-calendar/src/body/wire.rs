@@ -40,10 +40,16 @@ fn draft(key: RowKey, place: core_pack_api::rows::scope::Place, row: &AccountRow
     Draft::in_form(key, kinds::ACCOUNT, place, row).map_err(|_| refuse(words::INPUT_UNREADABLE, "the account's row does not write as its form"))
 }
 
-/// The seconds until the account's next pull: between the two Settings, the same for the same account and act
+/// The seconds until the account's next pull: between the two Settings as they stand for THIS account, the same for
+/// the same account and act
 /// (the old code drew them at random; a body has no random number).
 fn next_pull_secs(call: &Call, account: Id) -> u64 {
-    let setting = |key: &Name, default: i64| call.cx.settings.get(key).and_then(|value| value.as_int()).unwrap_or(default).max(1) as u64;
+    // The value at the account's own row where one is set (and the row is there: not yet at its attach), else the
+    // value in force for the act.
+    let setting = |key: &Name, default: i64| {
+        let at_its_row = call.core.setting_at_row(key, &kinds::ACCOUNT, &account_key(account), None).ok().and_then(|value| value.as_int());
+        at_its_row.or_else(|| call.cx.settings.get(key).and_then(|value| value.as_int())).unwrap_or(default).max(1) as u64
+    };
     let min = setting(&keys::PULL_EVERY_SECS_MIN, crate::declaration::defaults::PULL_EVERY_SECS_MIN);
     let max = setting(&keys::PULL_EVERY_SECS_MAX, crate::declaration::defaults::PULL_EVERY_SECS_MAX).max(min);
     let drawn = Id::of(purposes::ACCOUNT, &[&account.to_stored(), &call.cx.act.to_stored()]);
