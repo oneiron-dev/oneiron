@@ -313,3 +313,11 @@ give. The refusal and its word `grant.end_too_far` are gone; an end the giver wr
 - core-grant `tests::act_kinds_words_and_kinds_are_declared_once_under_grant`: Grant's tables are five, with
   `grant.last_use` (the row of a Grant's last use, which the pause of an app's or agent's Grant reads), where they
   were four; the names declared once under `grant` take in the three access keys too.
+## One yes covers what it showed (ruling R1 of the Gate's chain, the reading of c-gate-10, Dec 2026)
+
+Everything that leaves under one yes, the held act's own hold with every act below it, is at most what the yes named.
+
+- proofs-host `example_packs::held_cover_limits::a_second_verb_that_holds_the_amount_of_the_ask_again_asks_again`,
+  now `a_paid_verb_below_a_held_act_whose_own_hold_is_the_amount_of_the_ask_asks_again` (c-gate-11, the reading of
+  c-gate-10, its money line): the held act's own hold is in the sum of what leaves under one yes, so the FIRST paid
+  verb below it asks again where it went under the yes, and the second asks too (three asks where there were two).
