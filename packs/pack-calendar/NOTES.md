@@ -129,6 +129,16 @@ Rules NOT carried, each with its reason:
   inside one slice with the unpaged walk. It first walks each series' slice as a page under 100,000 steps (the old
   scan check) and refuses a series that ends the budget (`calendar.series_too_dense`). It does NOT page inside a
   slice with a cursor: one such series refuses the read at its place until it is cancelled or erased.
+- Civil time in `calendar.occurrences` (the old read service's rule at its lines 280 and 309, FIX 17869): the old
+  read named the days or the wall times of a floating or all-day occurrence and gave NO instant
+  (`occurrences::civil_occurrences_named`, ported, not called). This read answers instants for every occurrence. For
+  a lone floating event, and a lone all-day event with no zone of its own, they are its wall time and its days in
+  the zone the caller names. For an all-day or floating SERIES, and an all-day event that names its own zone, they
+  are the span the ported projector places (its zone's days, else every zone's reach, from UTC+14 to UTC-12): right
+  for busy, which keeps all of it busy, and NOT the occurrence's own hours. A caller reads `all_day` and does not
+  take such instants as hours. Naming the civil days needs one more field of `OccurrenceSeen`: not made in this run.
+- A window whose first second lies after its last is refused (`calendar.bad_value`); the old read ordered such a
+  range and answered it.
 - Every pull fetches every listed resource; the listing's revisions (ETags) are not compared yet. The import's
   passport then finds what is unchanged, so nothing is written twice, but the connector is asked for more.
 - An event sealed by its owner: every row is written at the private level; a sealed level is not offered (CLIP-N4).
