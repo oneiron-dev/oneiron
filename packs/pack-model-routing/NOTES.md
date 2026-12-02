@@ -1,13 +1,15 @@
 # The model routing pack: notes of the first build and of its mend runs (the latest: the fifth run, after the landing)
 
-## The three numbers (measured on the builders' machine, under load 24 to 41 on 30 threads, at the third mend run's tip)
-- Lines of Rust: 5,831 (2,380 of them tests, by `tools/check_budget.py`). The third mend run added 341 lines of code
-  and took out 77, and added 343 lines of tests and took out 77, over 14 files. The
-  old code this pack stands for is 51,413 lines, of which 13,423 are dropped and 18,930 belong to two other packs.
-- `cargo check -p pack-model-routing` after a one-line edit: about 6 s under load 40 (0.74 s at the second run's tip,
-  under less load); the test build after an edit of the body: about 10 s.
-- `cargo test -p pack-model-routing`: 122 tests (85 of the crate, 37 through the base host in one binary); the door
-  tests run in 4 to 11 s under load. `tools/test_change.py`: see the hand-in.
+## The three numbers (measured on the builders' machine, under load 13 to 22 on 30 threads, at the fifth mend run's tip)
+- Lines of Rust: 6,185 (2,660 of them tests, by `tools/check_budget.py`). The fifth mend run added 160 lines and took
+  out 61 in the source files (about 28 of the added lines are a unit test inside `model_facts.rs`), and added 289
+  lines of tests and took out 43, over 16 files. The host rule (28 lines with its comment) stands for the 32 lines of
+  old `dispatch_byoa/validate.rs` that checked an endpoint. The old code this pack stands for is 51,413 lines, of
+  which 13,423 are dropped and 18,930 belong to two other packs.
+- `cargo check -p pack-model-routing` after a one-line edit: 0.9 s under load 13 (about 6 s under load 40 at the third
+  run's tip); the test build after an edit of the body: about 9 s.
+- `cargo test -p pack-model-routing`: 131 tests (87 of the crate, 44 through the base host in one binary); the door
+  tests run in about 3 s. `tools/test_change.py`: 8 s; see the hand-in.
 
 ## How this branch was built
 The spine (the declaration, the forms, the body, the tests through the base host) and the nine pure modules
@@ -393,3 +395,8 @@ answer holds the model's words.
 About 45: the guide, the two living packs' declarations, the example packs of a port between packs, the contract's
 `body.rs`, `declaration.rs` and `outside.rs`, the set-up's `vault.rs`, `lib.rs`, `people.rs` and notes, one test of
 the Gate (a line of a place), and about 25 files of the old tree.
+The fifth mend run opened 14 more: the set-up's `vault.rs` and `lib.rs`; the contract's `body.rs` and `outside.rs`;
+the Gate's `call/nested.rs`, `call/held.rs` and `tick.rs` (for the ids of a nested call and the word of a no); the
+ask's reply in `core-checkin`; the stored form's reader and the row store in `core-rows`; one test of `pack-tagging`
+(how an ask is answered with a no) and one form of `pack-commitments` (a field added to a stored form); and of the old
+tree `dispatch_byoa/validate.rs` and `connector.rs`, `llm/manifest.rs` and `llm/registry.rs`.
