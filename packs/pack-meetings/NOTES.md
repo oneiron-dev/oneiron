@@ -71,6 +71,10 @@ Rules NOT kept, each with its reason:
 - The re-ask's own lateness is not checked against the catch-up window (only the first ask's is); the offset is read
   once, at the event's start, from `calendar.occurrences` (the old read it at the ask and at the morning).
 - A recurring event: only its first occurrence (`EventSeen::span_utc`) is watched.
+- A tie to a promise: the old test read claims `commitment.*` on the event. The landed `commitments` pack keeps a
+  promise as a record and states no claim about an event, and has no read of the promises tied to one; the prefix
+  `commitments.` is kept and reads nothing from it today, so neither the test's commitment reason nor the brief's
+  promises come from that pack yet (a line for the lead: a read of `commitments` by event).
 
 ## What stays after an erase, and why
 The erase of `calendar`'s event takes the two claims (their key begins with the event) and the watch row (declared
