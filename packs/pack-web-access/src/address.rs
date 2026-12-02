@@ -217,9 +217,16 @@ fn entry_holds(entry: &str, host: &Host<String>) -> bool {
     let net = Host::parse(&spelt).ok();
     match (net.as_ref().and_then(as_number), as_number(host)) {
         (Some((net, width)), Some((ip, ip_width))) => width == ip_width && prefix_holds(net, ip, bits.unwrap_or(width), width),
-        (None, None) => bits.is_none() && matches!(host, Host::Domain(name) if entry.trim_end_matches('.').eq_ignore_ascii_case(name.trim_end_matches('.'))),
+        // A name of the floor holds itself and every name under it (`a.localhost` is a loopback name, RFC 6761).
+        (None, None) => bits.is_none() && matches!(host, Host::Domain(name) if under_or_equal(name.trim_end_matches('.'), entry.trim_end_matches('.'))),
         _ => false,
     }
+}
+
+/// Whether the name `name` is `domain` or a name under it, whatever its case.
+fn under_or_equal(name: &str, domain: &str) -> bool {
+    let (name, domain) = (name.to_ascii_lowercase(), domain.to_ascii_lowercase());
+    !domain.is_empty() && (name == domain || name.strip_suffix(&domain).is_some_and(|head| head.ends_with('.')))
 }
 
 fn prefix_holds(net: u128, ip: u128, bits: u32, width: u32) -> bool {

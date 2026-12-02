@@ -388,6 +388,55 @@ mod plain_read_on_a_bench {
         assert_eq!(exit.rendered.get(), 1, "one filler asked, the next never");
     }
 
+    /// A fetch through two fillers of `web.render`, the first answering `render`: the answer, and how many were asked.
+    fn through_two_fillers(render: fn() -> PortAnswer) -> (Result<core_pack_api::Answer, Refusal>, usize) {
+        let order = (keys::RENDER_ORDER, Value::List(vec![Value::Text("renderer".into()), Value::Text("another".into())]));
+        let exit = Exit { render: Some(render), ..Exit::default() };
+        let (answer, exit) = call_on(exit, &verbs::FETCH, &FetchArgs { address: "https://pages.example.com/heron".into() }, &[order]);
+        (answer, exit.rendered.get())
+    }
+
+    fn refused_by_filler(word: &'static str) -> PortAnswer {
+        PortAnswer::Refused(Refusal::new(Name::new(word), "the filler's body refused"))
+    }
+
+    /// MED ladder.rs:243 of the second reading of run 3, old `ladder_end` with FIX 6101: a filler that refused the
+    /// address (its name resolved to an address its guard refuses at connect time) ends the ladder with its own word;
+    /// the next filler, by default a far service, is never handed the address.
+    #[test]
+    fn a_fillers_refusal_of_a_resolved_address_ends_the_ladder_and_no_next_filler_is_asked() {
+        let (answer, asked) = through_two_fillers(|| refused_by_filler("browser.resolved_address_refused"));
+        assert_eq!((answer.unwrap_err().word.as_str(), asked), ("browser.resolved_address_refused", 1));
+    }
+
+    /// The same line with FIX 7657: a filler that refused a private network's address ends the ladder with its word.
+    #[test]
+    fn a_fillers_refusal_of_a_private_network_ends_the_ladder_and_no_next_filler_is_asked() {
+        let (answer, asked) = through_two_fillers(|| refused_by_filler("browser.private_network_refused"));
+        assert_eq!((answer.unwrap_err().word.as_str(), asked), ("browser.private_network_refused", 1));
+    }
+
+    /// Only the core's words for "no filler here" (none named, not a filler, a pack not installed, switched off or
+    /// removed) let the next filler try.
+    #[test]
+    fn only_the_cores_words_for_no_filler_let_the_next_filler_try() {
+        for render in [(|| refused_by_filler("gate.port_names_no_filler")) as fn() -> PortAnswer, || refused_by_filler("gate.not_a_filler"), || refused_by_filler("pack.route_halted")] {
+            let (answer, asked) = through_two_fillers(render);
+            assert_eq!((answer.unwrap_err().word, asked), (words::NO_RENDERER_SUCCEEDED, 2));
+        }
+    }
+
+    /// LOW address.rs:220 of the second reading of run 3: a name under a domain of the floor is in the floor
+    /// (`a.localhost` is a loopback name, RFC 6761); a name that only ends in the same letters is not.
+    #[test]
+    fn a_name_under_a_domain_of_the_floor_is_in_the_floor() {
+        let f: Vec<String> = crate::declaration::defaults::FLOOR.iter().map(|e| e.to_string()).collect();
+        for raw in ["http://a.localhost/", "http://b.a.localhost./", "http://x.metadata.google.internal/"] {
+            assert!(crate::address::in_floor(&url::Url::parse(raw).unwrap(), &f), "{raw} is in the default floor");
+        }
+        assert!(!crate::address::in_floor(&url::Url::parse("http://notlocalhost/").unwrap(), &f));
+    }
+
     fn rendered(address: &str, landing: &str, links: &[&str]) -> PortAnswer {
         let text = format!("The grey heronry stands by the weir. {}", "and more words of the page ".repeat(12));
         let page = Rendered { text, title: "Herons".into(), address: address.into(), final_address: Some(landing.into()), links: links.iter().map(|l| l.to_string()).collect() };

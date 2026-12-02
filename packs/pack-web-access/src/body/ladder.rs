@@ -77,6 +77,10 @@ const TRANSPORT_WORDS: &[&str] = &["gate.send_failed", "gate.read_outcome_unknow
 /// The host's word for a machine that fills no `web.exit`: the plain read is not installed here, like a renderer.
 const NO_EXIT_HERE: &str = "gate.not_available_here";
 
+/// The core's words for "no filler of the port here": the call names none, the pack named fills no such operation,
+/// the pack is not installed, switched off or removed (core `call/nested.rs`, `filler_entry`, `route_open_now`).
+const NO_FILLER_WORDS: &[&str] = &["gate.port_names_no_filler", "gate.not_a_filler", "pack.route_halted"];
+
 /// One renderer's failure: what it was, the word it ends in, a line that names no login, and whether no next
 /// renderer may be asked for the same address.
 struct Failed {
@@ -239,8 +243,11 @@ fn filled_read(core: &dyn CoreCalls, rules: &Rules, hop_rules: &HopRules<'_>, en
     let request = RenderRequest { address: target.to_string(), pinned_origin: hop_rules.pinned_origin.map(str::to_string), max_bytes: rules.max_bytes };
     let bytes = match core.call_port(&PortCall::new(ports::RENDER, ports::RENDER_RENDER).filled_by(pack), &crate::body::encode(&request), None) {
         PortAnswer::Answered(bytes) => bytes,
-        // Not installed, off, or no filler: the renderer is missing, and the ladder goes on.
-        PortAnswer::Refused(_) => return Tried::Missing,
+        // Only the core's words for no filler here (none named, not a filler, a pack not installed, switched off or
+        // removed) let the ladder go on; a refusal the filler's body answered ends it with that word, as the old
+        // ladder ended on a hosted refusal from any rung (old `ladder.rs`, `ladder_end`, FIX 6101, FIX 7657).
+        PortAnswer::Refused(refusal) if NO_FILLER_WORDS.contains(&refusal.word.as_str()) => return Tried::Missing,
+        PortAnswer::Refused(refusal) => return Tried::Failed(ended(refusal)),
         // The filler's act waits on an ask: the act waits on it, and no next renderer is handed the address.
         PortAnswer::Held(held) => return Tried::Waits(held),
         // Done once with no answer at hand, or an answer of another reach: never "try the next".
