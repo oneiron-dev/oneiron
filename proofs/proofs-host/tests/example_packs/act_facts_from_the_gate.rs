@@ -4,6 +4,7 @@
 use super::library;
 use super::usher::{self, ACT_FACTS, ACT_FACTS_THROUGH, ActFacts, BIND_DRAWN, KEEP_NUMBER, RUN, RUN_SEEN, START_RUN};
 use core_pack_api::ActRun;
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, Reach};
 use super::home;
 use core_gate::types::{CallAnswer, ReceiptEnd};
@@ -93,4 +94,20 @@ fn a_run_started_by_an_act_knows_the_acts_actor() {
     let run = ActRun { kind: RUN, key: b"review-7".to_vec(), started_by: Some(Holder::person(bea.person)) };
     let seen = vault.rows_of::<(Option<ActRun>, Option<ActRun>)>(&RUN_SEEN);
     assert_eq!(seen, vec![(Some(run.clone()), Some(run))], "the try and the act its body called are told the run and who started it");
+}
+
+/// DISP-N5's consequence (the lead's answer of 3 Dec): an offerer asks the powers of the verbs its fillers call, and
+/// a power of a verb of a pack NOT in the build waits for that pack: the install through the Gate is done, the pack
+/// answers, and the vault opens again with it.
+#[test]
+fn a_grant_that_asks_a_power_of_a_pack_not_in_the_build_is_installed_and_the_vault_opens_again() {
+    let mut asking = usher::declaration();
+    asking.grant_asked.powers.insert(Name::new("tools.module.run"));
+    let mut vault = Vault::open(Build::default().with_pack(asking.clone(), usher::body_of(asking.clone())));
+    vault.install(&asking);
+    vault.never_ask_for_reversible_work();
+    let before: ActFacts = vault.owner(ACT_FACTS, &(), home());
+    vault.reopen();
+    let after: ActFacts = vault.owner(ACT_FACTS, &(), home());
+    assert_eq!((before.calling_pack, after.calling_pack), (None, None), "the pack answers before and after the vault opens again");
 }

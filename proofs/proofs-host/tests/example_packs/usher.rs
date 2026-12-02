@@ -125,6 +125,11 @@ pub fn body() -> Usher {
     Usher(declaration())
 }
 
+/// The body compiled with another declaration of the pack.
+pub fn body_of(declaration: Declaration) -> Usher {
+    Usher(declaration)
+}
+
 pub struct Usher(Declaration);
 
 fn unreadable<E>(_: E) -> Refusal {
