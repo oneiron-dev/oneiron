@@ -6,7 +6,7 @@
 use super::library::{FactArgs, TopicArgs, kinds, verbs};
 use super::memory_from_a_body::{elsewhere, vault};
 use super::sealed_edit_then_erase::frame;
-use core_gate::core_body::part_a::memory::{ClaimRef, STATE_CLAIM, SUPERSEDE_CLAIM, StateClaimInput, SupersedeClaimInput, WITHDRAW_CLAIM};
+use core_gate::core_body::part_a::memory::{ARCHIVE, ClaimRef, DELETE, DELETE_OWN, STATE_CLAIM, SUPERSEDE_CLAIM, StateClaimInput, SupersedeClaimInput, WITHDRAW_CLAIM};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EntityId, Source, Stake, claim_key};
@@ -20,6 +20,26 @@ fn claim(kind: Name, topic: Id, value: &str) -> StateClaimInput {
 
 fn at<T: serde::Serialize>(args: &T) -> core_pack_api::ActInput {
     core_pack_api::ActInput { place: Some(elsewhere()), ..frame(args) }
+}
+
+/// The same door for the core's verbs that take a row out: `memory.archive`, `memory.delete` and `memory.delete_own`
+/// of a claim of the pack's kind are refused to the Owner, who wrote the claim himself through the pack's verb; the
+/// claim is still stored.
+#[test]
+fn the_cores_archive_and_deletes_refuse_a_claim_kind_a_pack_declares() {
+    let mut vault = vault();
+    let page: Id = vault.owner(verbs::ADD_PAGE, &super::library::PageArgs { text: "a page".into() }, elsewhere());
+    let topic: Id = vault.owner(verbs::PUT_TOPIC, &TopicArgs { name: "cellars".into(), text: "a text".into(), page, made_up_view: false }, elsewhere());
+    let fact: Id = vault.owner(verbs::IMPORT_FACT, &FactArgs { topic, value: "cellars are cool".into(), page }, elsewhere());
+    let key = claim_key(EntityId(topic), ClaimId(fact));
+    for verb in [ARCHIVE, DELETE, DELETE_OWN] {
+        let taken_out = refused(vault.owner_frame(verb.clone(), at(&key), elsewhere()));
+        assert_eq!(taken_out.word.as_str(), "gate.row_of_a_packs_kind", "the pack's claim taken out by {verb}: {taken_out}");
+    }
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let kept = rows.into_iter().find(|(at, _)| *at == key).and_then(|(_, row)| row.read::<ClaimBody>()).expect("the pack's claim is still stored");
+    assert_ne!(kept.belief, BeliefState::Withdrawn, "the pack's claim is as it was");
 }
 
 #[test]

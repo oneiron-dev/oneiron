@@ -336,8 +336,11 @@ fn not_another_notions(key: &RowKey) -> Result<(), Refusal> {
 /// Memory's own content tables, of whatever kind (a person's content is theirs to delete and to archive, as
 /// before); and an erase, a redaction and its restore, which reach every row. That is meant: a person's words leave
 /// a pack's row as they leave any row. The pack's rule row is the pack's to write; its words are not the pack's
-/// to keep.
+/// to keep. A claim of a pack's Claim kind is the exception: it is taken out only by that pack ([`not_a_packs_claim_kind`]).
 fn not_a_packs_own(cx: &ActContext, facts: &CoreFacts<'_>, key: &RowKey, row: &Row, verb: &Name) -> Result<(), Refusal> {
+    if key.table == core_rows::memory::TABLE_CLAIM {
+        return not_a_packs_claim_kind(cx, facts, &row.kind, verb);
+    }
     match facts.tables.kinds.owner_of(&row.kind) {
         Some(pack) if *pack != core_pack::CORE && !key.table.is_under(&core_rows::memory::MEMORY) && !cx.is_own_act_of(pack) => {
             Err(Refusal::new(super::words::ROW_OF_A_PACKS_KIND, format!("the row is of the kind {}, in a table of the pack {pack}: its rows are removed and archived by that pack's own verbs, not by {verb}", row.kind)))
@@ -348,7 +351,8 @@ fn not_a_packs_own(cx: &ActContext, facts: &CoreFacts<'_>, key: &RowKey, row: &R
 
 /// Need CLAIM-KIND-DOOR of the fan-out: a Claim of a kind a PACK declares is that pack's to state, supersede and
 /// withdraw, by its own acts (`ActContext::is_own_act_of`), by its body through the Memory door, which takes only
-/// the pack's own kinds, and by its body's call of these verbs (`CoreFacts::called_by`). The core's generic claim
+/// the pack's own kinds, and by its body's call of these verbs (`CoreFacts::called_by`); archived and deleted the
+/// same way (`memory.archive`, `memory.delete`, `memory.delete_own`). The core's generic claim
 /// verbs leave such a kind alone to every other caller, whoever holds the power to write,
 /// the Owner included: the pack's claim head may decide something (an ask stopped, a piece of evidence), and a claim
 /// stated through the core's verb is no act of that pack's. A claim of the core's own kind passes on to Memory.
