@@ -17,7 +17,7 @@
 The second reader read the second run (no heavy line; 4 middle, 6 light; 4 earlier lines half mended). This run
 merged the core's newer base, which brought the pack `tasks`, and mended line by line. Numbers at this tip: 6,632
 lines by `tools/check_budget.py` (this run: +317 -48 of code, +213 -22 of tests); the check after a one-line edit
-0.68 to 0.95 s (three runs on the builders' machine, under load); 80 tests (47 beside the code, 33 through the
+0.68 to 0.95 s (three runs on the builders' machine, under load); 79 tests (47 beside the code, 32 through the
 base host), built in 6.4 s and run in 3.1 s by `tools/test_change.py`. Files opened outside the crate in this run:
 about 20 (the rules and the core's news pages, the names pages of `tasks` and `code-verification`, the files of
 `pack-tasks`, `core-pack-api`, `core-rows` and `proofs-host` whose signatures the code calls).
