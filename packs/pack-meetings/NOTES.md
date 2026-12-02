@@ -51,10 +51,13 @@ Doors proved by this run (the second reading's HIGH lines, each test red before 
 - a question armed before the grace was raised is not used up at the old moment and asks at the new one
   (`a_question_armed_before_the_grace_was_raised_fires_at_the_new_moment_not_the_old`); the arms following a change of
   the key at once: NOT PASSED, MEET-N6;
-- no answer of calendar is no "no meeting": a firing arms itself again and asks once calendar answers
-  (`a_question_whose_read_of_calendar_gives_no_answer_is_asked_once_calendar_answers`); a heard change is handed to the
-  work `meetings.reconcile`, tried again by the core (`a_move_heard_while_calendar_gives_no_answer_is_handed_to_work_tried_again`);
-  the timer following the move then: NOT PASSED, MEET-N7;
+- no answer of calendar is no "no meeting": a firing arms itself again a minute later and asks once calendar answers
+  (`a_question_whose_read_of_calendar_gives_no_answer_is_asked_once_calendar_answers`); a hearing whose read of a heard
+  event gets no answer is REFUSED, `meetings.calendar_no_answer`: nothing of the stretch is acknowledged (the guide's
+  mistake 13), the core tells it again, and the timer follows the move once calendar answers
+  (`a_move_heard_while_calendar_gives_no_answer_is_told_again_and_followed_once_calendar_answers`). The price: one
+  unanswered event holds back the whole stretch until calendar answers (an answer that never decodes holds it for
+  good). A retry of that one event apart, letting the rest go on: NOT PASSED, MEET-N7;
 - a proposed event (an import not yet approved) is no meeting and gets no brief
   (`a_proposed_event_is_no_meeting_and_gets_no_brief_until_it_is_approved`, on calendar's form; a real import before and
   after its approval waits for the pack calendar);
@@ -131,9 +134,8 @@ The watch row holds ids, times and counts: no word. Nothing of this pack stays.
   promise the reader is involved in (`calendar/prep/pack.rs` 403 to 439, fixes 7840 and 9650), and threads from recall:
   no read of the promises tied to an event exists today (`commitments` ties a promise to a task), and
   `NAMES[recall-ranking]`. OPEN.
-- A heard change whose read gives no answer is handed to `meetings.reconcile`, which the core tries again; its read at
-  the heard row's place is refused by the core (a work's act names no place outside its own: MEET-N7), so the timer does
-  not follow until the event's next change heard while calendar answers. OPEN.
+- A heard change whose read gives no answer refuses the hearing and is told again with its whole stretch; a retry of
+  that one event apart (work of its own reading at the heard row's place) waits for MEET-N7. OPEN.
 - The arms follow a change of the lead or the grace only at their firing (an early firing arms again): MEET-N6. OPEN.
 - A watch for every occurrence of a series: today the first (`EventSeen::span_utc`); cost: a read of
   `calendar.occurrences` by page and a watch row per occurrence. OPEN.

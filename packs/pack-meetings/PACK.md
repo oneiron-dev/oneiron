@@ -25,7 +25,7 @@ or a provider's no-show waits for `source-import`. A claim that lands proposed w
 nothing and stops no question. An event calendar shows as proposed (an import not yet approved) is no meeting.
 
 When calendar gives no answer to a read (switched off, for one), nothing is concluded: a timed job arms itself again a
-minute later, and a heard change is handed to the work `meetings.reconcile`, tried again by the core.
+minute later, and the hearing of a change is refused, so the core tells the change again until calendar answers.
 
 The Settings: a value outside its range reads as the key's default: the re-ask hour 0 to 23, the word cap 1 to
 4,294,967,295, the catch-up and rested windows 1 to 2^53 - 1 seconds, the lead and the grace any whole number of
