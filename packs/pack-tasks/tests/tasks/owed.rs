@@ -186,6 +186,32 @@ fn a_changed_task_is_told_to_the_one_pack_the_owners_risky_key_names_and_to_nobo
     assert!(of_the_filler.is_empty(), "no row of the filler names the erased task: {of_the_filler:?}");
 }
 
+/// TASKS-FILL-AT: the filler is called AT THE TASK'S PLACE, not at the vault's level where the hearing job runs: its
+/// entry writes its row about the task at the project, and at the next telling it reads that row of its own there.
+#[test]
+fn the_filler_is_called_at_the_tasks_place_and_reads_its_own_row_there() {
+    use core_gate::types::CallAnswer;
+    use core_pack_api::decls::setting::Value;
+    use super::tracker_filler::{PACK as TRACKER, told_key};
+    let mut tasks = Tasks::open_with_a_tracker();
+    let bea = tasks.member("Bea", Some(project()));
+    match tasks.vault.set(None, pack_tasks::keys::TRACKER_FILLER, Value::Text(TRACKER.as_str().into())) {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { .. } => drop(tasks.vault.confirm_the_one_open_ask()),
+        other => panic!("the Owner names the tracker's filler: {other:?}"),
+    }
+    let task = tasks.create(None, &CreateArgs { assignee: Some(bea.id), ..CreateArgs::line("stake the beans") });
+    tasks.vault.ticks(4);
+    let at = |tasks: &mut Tasks| tasks.stored().into_iter().find(|(key, _)| key == &told_key(task)).map(|(_, row)| row.place);
+    assert_eq!(at(&mut tasks), Some(project()), "the filler's entry ran at the task's place and wrote its row there");
+    let first = tasks.told(task).expect("told of the new task").times;
+    tasks.moved(Some(&bea), verbs::ACCEPT, &TaskRef { task });
+    tasks.vault.ticks(4);
+    let again = tasks.told(task).expect("told again");
+    assert!(again.times > first && again.state == Some(TaskState::Taken), "at the task's place the entry read its own row and counted on: {again:?}");
+    assert_eq!(at(&mut tasks), Some(project()), "the row stays at the task's place");
+}
+
 /// `tasks.refuse`, by the dial: with no level set it reads as voice (the kind of the vault is no value a body can
 /// read yet, so the default is a work vault's): ONE objection is recorded and the task goes on; at veto the task is
 /// given back; at none the move is refused and the refusal names the key.
@@ -390,4 +416,73 @@ fn a_done_acts_receipt_ends_in_the_packs_word_for_what_happened() {
         [Some(receipts::CREATED), Some(receipts::ACCEPTED), Some(receipts::BLOCKED), None, Some(receipts::DONE), Some(receipts::SETTLED), Some(receipts::ANSWERED)],
         "a report of progress ends in no word of its own; a word after the settlement is answered, not settled"
     );
+}
+
+/// `tasks.tree` with a root AND a cursor: a later part of a rooted tree gives the part's tasks under that root, each
+/// at its depth under the root and after its parent, and no task outside it. One part holds 65,536 tasks, so the
+/// later part is asked by its cursor: for EVERY task of the place as `after`, the answer is the whole rooted tree's
+/// rows behind that cursor; with the root itself as the cursor the part does not hold the root and is not empty.
+#[test]
+fn a_later_part_of_a_rooted_tree_gives_the_tasks_under_the_root_behind_the_cursor_each_at_its_depth_and_none_outside_it() {
+    use pack_tasks::forms::{Role, TasksSeen, TreeArgs};
+    use std::collections::BTreeSet;
+    let mut tasks = Tasks::open();
+    let under = |tasks: &mut Tasks, role: Role, parent: Option<Id>, line: &str| tasks.create(None, &CreateArgs { role, parent, ..CreateArgs::line(line) });
+    // A goal with a milestone whose key is BEHIND the goal's: the pairs made before it are trees beside the root.
+    let mut pair = None;
+    for _ in 0..24 {
+        let goal = under(&mut tasks, Role::Goal, None, "a kitchen garden");
+        let milestone = under(&mut tasks, Role::Milestone, Some(goal), "beds dug");
+        if milestone.to_stored() > goal.to_stored() {
+            pair = Some((goal, milestone));
+            break;
+        }
+    }
+    let (goal, milestone) = pair.expect("of 24 goals one has a milestone whose key is behind its own");
+    let other = under(&mut tasks, Role::Milestone, Some(goal), "seeds sown");
+    for (parent, line) in [(milestone, "dig the first bed"), (milestone, "dig the second bed"), (other, "sow the carrots")] {
+        under(&mut tasks, Role::Task, Some(parent), line);
+    }
+    under(&mut tasks, Role::Task, None, "a task under no goal");
+    let rows = |seen: &TasksSeen| seen.tasks.iter().map(|(depth, task)| (*depth, task.task)).collect::<Vec<_>>();
+    let whole: TasksSeen = tasks.done(None, verbs::TREE, &TreeArgs { root: Some(goal), depth: 0, after: None });
+    let whole = rows(&whole);
+    assert_eq!((whole.len(), whole[0], whole.iter().filter(|(depth, _)| *depth == 2).count()), (6, (0, goal), 3));
+    let place: TasksSeen = tasks.done(None, verbs::TREE, &TreeArgs::default());
+    for (_, cursor) in rows(&place) {
+        let part: TasksSeen = tasks.done(None, verbs::TREE, &TreeArgs { root: Some(goal), depth: 0, after: Some(cursor) });
+        let behind: BTreeSet<(u32, Id)> = whole.iter().copied().filter(|(_, task)| task.to_stored() > cursor.to_stored()).collect();
+        assert_eq!(rows(&part).into_iter().collect::<BTreeSet<_>>(), behind, "the part behind a cursor is the rooted tree's rows behind it, at their depths under the root");
+        assert_eq!(part.tasks.len(), behind.len(), "no task is given twice");
+        for (at, (_, seen)) in part.tasks.iter().enumerate() {
+            let parent_at = part.tasks.iter().position(|(_, parent)| Some(parent.task) == seen.parent);
+            assert!(parent_at.is_none_or(|parent_at| parent_at < at), "each task comes after its parent");
+        }
+        assert!(cursor != goal || behind.contains(&(1, milestone)), "behind the root itself the part holds no root and is not empty");
+    }
+}
+
+/// `tasks.report` AS A KIND OTHERS HEAR (asked by the pack `merge-queue`): a pack that keeps something for a try
+/// hears `tasks.report`, is told the key alone, and reads the live try with `tasks.get` at the heard row's place:
+/// told of a progress report it reads the open try, told of the give-back it reads that no try stands.
+#[test]
+fn a_pack_that_hears_tasks_report_learns_of_a_give_back_and_reads_the_live_try_with_tasks_get() {
+    use super::report_hearer::{Kept, kept_key};
+    use pack_tasks::forms::NoteArgs;
+    let mut tasks = Tasks::open_with_a_report_hearer();
+    let bea = tasks.member("Bea", Some(project()));
+    let task = tasks.create(None, &CreateArgs { assignee: Some(bea.id), ..CreateArgs::line("prune the pear tree") });
+    tasks.moved(Some(&bea), verbs::ACCEPT, &TaskRef { task });
+    let attempt = tasks.get(Some(&bea), task).attempt;
+    assert!(attempt.is_some(), "the accept opened a try");
+    tasks.moved(Some(&bea), verbs::REPORT, &ReportArgs { task, text: "half done".into(), blocked_on: Vec::new() });
+    tasks.vault.ticks(4);
+    let kept = |tasks: &mut Tasks| tasks.stored().into_iter().find(|(key, _)| key == &kept_key(task)).map(|(_, row)| (row.place, row.read::<Kept>().expect("a kept row reads")));
+    let (at, told) = kept(&mut tasks).expect("the hearer was told of the report");
+    assert_eq!((at, told.attempt, told.state), (project(), attempt, TaskState::Taken), "told of progress, it read the open try at the task's place");
+    tasks.moved(Some(&bea), verbs::GIVE_BACK, &NoteArgs { task, text: "out of time".into() });
+    tasks.vault.ticks(4);
+    let (_, after) = kept(&mut tasks).expect("still kept");
+    assert_eq!((after.attempt, after.state), (None, TaskState::Assigned), "told of the give-back, it read that no try stands: {after:?}");
+    assert!(after.times > told.times, "the give-back was told");
 }

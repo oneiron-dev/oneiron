@@ -252,6 +252,10 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         Step::Invite => {
             let a: people::InviteArgs = part_b::args(&people::INVITE, input)?;
             if a.by_link || a.asks_account {
+                // The link's secret is handed beside the answer to the inviter alone, never to a body that called.
+                if matches!(f.origin, crate::types::Origin::Nested { .. }) {
+                    return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, "an invitation by a link is not made by a call from a body: the link's secret is handed to the inviter alone, and a body's inner call would be handed it"));
+                }
                 return invite_by_link(gate, read, judged, &cx, &view, &facts, a);
             }
             if !read.folded.rooted {

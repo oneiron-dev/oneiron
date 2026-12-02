@@ -77,17 +77,9 @@ use core_vault::{ActId, Ancestry};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-core_base::typed_id!(
-    /// The id of a person of the vault, human or agent.
-    pub PersonId, "people.person"
-);
-
-/// One roster, one kind field (ARCH-0067 `#people`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PersonKind {
-    Human,
-    Agent,
-}
+/// The id and the kind of a person are forms of the seam (a pack names them in the input of `people.invite`): defined
+/// once in `core_decls::people`, used from here.
+pub use core_decls::people::{PersonId, PersonKind};
 
 /// Whether a person is in the vault.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

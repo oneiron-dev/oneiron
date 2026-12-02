@@ -63,7 +63,7 @@ fn not_shown() -> Refusal {
     Refusal::new(words::NOT_SHOWN, "the row is not shown")
 }
 
-fn gone(mark: &Mark) -> Refusal {
+pub(crate) fn gone(mark: &Mark) -> Refusal {
     match mark {
         Mark::Erased { .. } => Refusal::new(words::ROW_ERASED, "the row was erased; it is never made again"),
         _ => Refusal::new(words::ROW_DELETED, "the row was deleted; it is not made again by a later write"),

@@ -2008,6 +2008,25 @@ mod tests {
         assert_eq!(served, expected.into_iter().collect::<Vec<_>>(), "served: the memo of world a and the note, in key order");
     }
 
+    /// Need VIEWS-N5: a range is read in windows. The promise: the cut at one row passes the withheld memo of world b,
+    /// which sorts first, so the window that held only it is followed by the next, which gives the memo of world a; a
+    /// larger limit gives that memo alone, and a page from just after it gives nothing.
+    #[test]
+    fn a_range_read_in_windows_passes_a_withheld_row_and_gives_the_next_one() {
+        let v = vault();
+        assert!(v.memo_b.key < v.memo_a.key, "the withheld memo sorts first, so the first window holds only it");
+        let mut p = People::new(&["ann", "bob"], &[]);
+        let bob = p.holder("bob");
+        p.give(bob, &[powers::READ, n("notes.list")], Reach::At(world("a")));
+        let read = read_state(&v, &p, MachinePart::default(), true);
+        let view = judged(&read, &request(&p, "bob", "notes.list", ActInput::default())).expect("bob may list").view(&read);
+        let table = &core_rows::memory::TABLE_RECORD;
+        let keys = |rows: Vec<(Vec<u8>, core_rows::store::Row)>| rows.into_iter().map(|(k, _)| RowKey::new(table.clone(), k)).collect::<Vec<_>>();
+        assert_eq!(keys(view.scan_range(table, b"", None, 1)), vec![v.memo_a.clone()], "the cut at one");
+        assert_eq!(keys(view.scan_range(table, b"", None, 5)), vec![v.memo_a.clone()], "the range ends");
+        assert!(view.scan_range(table, &[v.memo_a.key.as_slice(), &[0]].concat(), None, 1).is_empty(), "after it");
+    }
+
     /// A promise (card T13): a pack's own Grant is bound to the content hash it came with. While that hash is a
     /// candidate the Grant is inert and the pack's job is refused Grant's word; once the hash is in force the Grant
     /// counts; a Grant the catalogue row does not record, given later by a holder, counts as before.

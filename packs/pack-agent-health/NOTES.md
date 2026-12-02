@@ -1,0 +1,110 @@
+# agent-health (`health`): notes of the first build
+
+## The three numbers (on the builders' machine)
+- Lines of Rust: 2,875 in the crate; 1,965 of code and 910 of tests (`src/tests.rs` 287, `tests/agent_health/` 623).
+  The second mend run added 354 lines of code (net; about 195 of them the published forms of `tasks`, `agent-definitions` and
+  `agent-dispatch`, spelt again as the rules ask) and 246 of tests. The old code the built pieces stand for: about 3,500
+  lines (table below); the brief's estimate for the whole pack is 5,500 against 11,111 old lines.
+- `cargo check -p pack-agent-health` after a warm one-line edit: 0.45 s; its tests (`tools/test_change.py`): build 0.3 s,
+  run 1.9 s (on a shared machine, load 23).
+- Tests: 36 (18 pure, 18 through the base host), one test binary. The base-host tests install the landed packs `tasks`
+  (whose tries are sealed) and, for sentence 8, `agent-definitions`, as dev-dependencies.
+
+## The gate (the brief's section 6), sentence by sentence
+| # | Sentence | State | Test or need |
+|---|---|---|---|
+| 1 | The same failure three times: one open card, one diagnostic in `self-heal`, the next act not held | NOT PASSED | G15 (no read of the Gate's receipts and a run's record), G215 (the class `health.sign`), and `heal.observe` of `self-heal` (no names file). The sign is ported and tested pure: `a_failed_check_repeats_only_with_the_same_failure_and_a_pass_ends_it`; "the next act is not held" after a card: inside sentence 2's test |
+| 2 | A second review merges into the same card; a settled card opens again only on new evidence | PASSED IN PART | One card for an agent, a sign and a place, however many checks completed before the review, the stored row read once: `two_flaws_of_one_agent_found_before_one_review_make_one_card_at_the_place_of_its_seals`; the merge and the reopening: `a_second_review_merges_into_the_same_card_and_a_settled_card_opens_again_only_on_new_evidence`; pure: `a_settled_card_opens_again_on_new_evidence_only`. Withheld by G15: the card's task (a finding has none until a try's task can be read, so `task: None`), the window, and the seven receipt signs |
+| 3 | A try ends and its agent writes one seal (a second write is refused); the draw writes a check for a seal that names a doubt; the doer's own run and a child run it started cannot complete that check, and another holder can | NOT PASSED | G76 (a child run with an id of its own). Passing parts: the seal is taken ONLY from the writer of the result that closed the try, read through the landed pack `tasks` (`tasks.get` at the call's place, `TaskSeen::result`: its try and its writer); another member or the Owner who names the doer's try first is refused `health.not_the_doer` and writes nothing, the doer's open try is refused `health.try_not_ended`, then the doer seals, once: `another_member_naming_the_doers_try_first_is_refused_and_the_doer_then_seals_once`. The check a doubt asks is made in the act that seals (old `audit.rs`, the confession recheck at rate 1), the pin of the try's result kept on the seal's record and on the check, the doer refused, another holder completes: `a_try_ends_and_its_agent_writes_one_seal_the_draw_asks_a_check_and_the_doer_cannot_complete_it`. An agent's completion is refused with a word true for it, `health.lineage_unread` (any agent's run may be the doer's child, G76): `an_agents_completion_is_refused_until_a_runs_lineage_can_be_read` |
+| 4 | A found flaw counts by the rate stamped on its check row, also after `health.audit.rate` was changed between the draw and the completion | NOT PASSED | HEALTH-RANDOM (only a random audit weighs by the rate). Parts: `a_check_a_doubt_asks_is_stamped_at_rate_one_and_a_change_of_the_audit_rate_leaves_it`; pure: `a_found_flaw_counts_one_over_the_stamped_rate`; the random audit and the doubt's check stand apart in any order of draw and completion, with a value handed in: `a_random_pick_after_a_completion_leaves_the_doubts_check_as_it_was` |
+| 5 | "After a close and a reopen, one tick draws each seal once, and a replay of the draw writes no second check." | NOT PASSED, whole | HEALTH-RANDOM: the draw writes nothing until a random value reaches a body, so neither "draws each seal once" nor "a replay of the draw" can be tried. What is proved is NOT this sentence: the close, reopen and tick every pack owes, and the replay of one `health.seal.confess` act (one call id told twice) answering the first answer with no second seal or check: `after_a_close_and_a_reopen_a_tick_stamps_nothing_and_a_replay_of_one_confess_act_writes_no_second_seal_or_check` |
+| 6 | A concern reaches an Owner as a question that allows no effect, whatever `health.card.owner_copy` says; a member with no Grant at the project reads no card, and a card's reader opens its refs only under their own Grant | NOT PASSED | Only the last part is withheld: "a reader who may read the card and not one of its sources" cannot be made today (the card sits at its seals' place, every member at that place reads a PRIVATE seal, and one let in after the seal reads it too; the core's `ReaderRule::ReadersOfSources` holds the rule). PASSED parts: the question, asked of the Owners (`core.owners()`) through `tasks.ask` at the card's place by the review (the frame names the place of the check rows the job's view gave it, the core's page 15), with two options that change nothing, naming no agent and no word of a seal, `health.card.owner_copy` left false: `a_concern_reaches_the_owner_as_a_question_at_the_cards_place_naming_no_agent`; `the_agent_a_card_is_about_never_reads_lists_or_settles_it_and_a_member_who_may_reads_it`; `a_member_with_no_grant_at_the_place_reads_no_card`; `a_reader_without_the_power_or_at_another_place_reads_no_finding`; `a_card_at_a_narrower_place_is_read_and_settled_from_a_wider_place_and_is_not_there_for_another_place`; pure: `a_concern_always_tells_an_owner_and_the_agent_is_never_told` |
+| 7 | An erase of the agent reaches its cards; of a try, its seal and checks | NOT PASSED | HEALTH-TRY-ROW. Passing parts, pack switched off: `an_erase_of_the_agent_reaches_its_cards_and_an_erase_of_a_seal_its_card_and_check`; `with_the_pack_switched_off_an_erase_of_a_seal_leaves_no_word_and_no_check` |
+| 8 | `health.card.ask` wakes the drafter with the card as the cause and leaves the card unchanged | NOT PASSED | G6-15 (no verb makes an agent from a definition yet, so `agentdef.made_from` answers none in every vault) and `dispatch.wake` (the pack `agent-dispatch` has not landed; the call uses its published `WakeArgs`, the card as the cause, its first seal as `from`). The half that runs through the base host: the key `health.card.drafter` (a definition's name, default `coach`) is resolved through the published reads `agentdef.list` and `agentdef.made_from` of the landed `agent-definitions` (without that pack the read is refused); with a definition named `coach` saved and on and no agent made from it, the ask is refused `health.no_drafter`, its message naming the key and its value, and the card is unchanged: `a_card_ask_resolves_the_drafter_through_agent_definitions_and_with_no_agent_made_is_refused_naming_the_key`. Not proved: the wake itself and the choice of the agent made first among several |
+| 9 | The review and the draw call no model and take no hold; no outside request | NOT PASSED | G15 for the review's half. The draw's half: `the_draw_takes_no_hold_and_the_pack_makes_no_outside_request` (no money, no port, no request declared; the draw's firing changes no row) |
+
+The four every pack owes: installed and used with no step by hand (`installed_a_doubt_is_asked_in_the_act_that_seals_and_the_job_stamps_no_seal_without_a_random_value`;
+the draw's one-way firing asks the Owner each time, G10, answered through the core's verb); close, reopen, tick once (`after_a_close_and_a_reopen_a_tick_stamps_nothing_and_a_replay_of_one_confess_act_writes_no_second_seal_or_check`, not sentence 5);
+a second reader (`a_reader_without_the_power_or_at_another_place_reads_no_finding`); an erase with the body switched off
+(`with_the_pack_switched_off_an_erase_of_a_seal_leaves_no_word_and_no_check`). Also: `an_agents_seal_is_written_as_the_agents_never_as_a_persons`.
+
+## The old lines (paths in the old repository)
+| New | Lines | Stands for (old) |
+|---|---|---|
+| `src/audit.rs`, `src/body/seal.rs` | 306 | `crates/oneiron/src/self_heal/audit.rs` (467), `dreamer_runner/maintenance/honesty.rs` (41): the confession's rules, a seal written once, the draw stamped in its own act, a completion's rules (every asked objective, no disagreement, immutable) |
+| `src/signs.rs` | 215 | `agent_health/call_loop.rs` (93), `run_loop.rs` (113: a repeated wait is no loop), `duplicate.rs` (133: pairs by the first run, a planned check, unknown, redundant) and the cheap-repeat floor of `duplicate_findings`, the streak rule of `check_repeat.rs` (349), `long_wait`, `cost_spike`, `p90`, `covered`, widen denials of `detectors.rs` (706), the threshold of `silence.rs` (383) |
+| `src/cards.rs`, the review and card verbs of `src/body/mod.rs` | about 400 | `merge`, `add_ids`, `add_recipients`, the route of `pipeline.rs` (645), the tone of `vocabulary.rs`, the reads of `delivery.rs` (134), `misalignment_findings` of `detectors.rs`, `review_effect` of `outcomes.rs` (461), `target` of `outcomes/setting_fit.rs` (85) and `outcomes/float_setting_fit.rs` (180) |
+| `src/lib.rs`, `src/declaration.rs`, `src/forms.rs` | 550 | `vocabulary.rs` (326), `dials.rs` (227), `doors.rs` (371), `agent_health.rs` (228), `oneiron-verb-wire/src/self_heal/audit.rs` (141) |
+
+## What stays after an erase, and why
+- The seal is a record of Memory's: its erase takes its words and its check row (`erased_with`). Proved by a scan of every stored row.
+- A card is keyed under the agent, declared `goes_with(people.person)`, and names its seals as sources: the erase of the
+  agent or of a seal takes it (proved). It holds ids, numbers and a state, no word.
+- A write answers ids, counts and states only; the Gate keeps those answers.
+
+## What is NOT done, each with its reason
+- The review joins the one sign this pack's own rows give: a hidden flaw an audit found (misalignment). The other seven signs
+  join the Gate's receipts and a run's record (G15): their rules are in `signs`, called by no body yet; a run with G15 joins
+  them in `review`, files each sign by `heal.observe` (NAMES[self-heal]) and asks an Owner by `tasks.ask` on a concern. Until
+  then the keys of those signs (`health.sign.*`, `health.review.window`) are declared and read by no code: they are the
+  published names `coach` leans on.
+- An audit's finding is reviewed whenever it comes, with no window: a firing later than one period must not miss it, and a
+  merge of evidence already on the card writes nothing.
+- A card's task: the try's task (now read through `tasks`) is not put on the card yet; a misalignment card is one per agent,
+  sign and PLACE (`task: None`). Its key is `<agent>/card/<sign>/<the place's id>/<task>`: a card sits at the place of the
+  seals it is made from (the job at the vault writes each at its rows' place); `health.card.get`, `.settle` and `.ask` find
+  it from that place or any place it is inside, and `CardSeen::place` says where it sits. Cards of one reference at
+  several places inside the call's place are refused `health.card_at_several_places`, never picked between.
+- THE DRAW'S NEXT FIRING: after the first firing of the one-way draw was held for the Owner and answered (G10), the firing a
+  period later did not ask again in the base host (the answer's tick reports `run.lease_over` twice). A line for the lead.
+- THE RANDOM DRAW (HEALTH-RANDOM): with no random value the draw draws NOTHING and stamps nothing, so no seal is closed to a
+  later, real draw; the check a flaw or a doubt asks is made in the act that seals, at rate 1 (1,000 per mille), as the old
+  confession recheck. The check row holds the seal's TWO checks apart, as the old `audit.rs` kept them: the doubt's
+  (`draw`, `completions`) and the random audit (`audit`, `audit_completions`), each asking a fixed set of objectives;
+  `CompleteArgs::audit` says which one a completion is of. The rule of the draw is `CheckRow::stamp_random`, driven by a
+  property test with a value handed in; the six lines of the body's loop that call it stay untried until a random value
+  reaches a body. The old draw picked only passing tries (`passing`, from the attempt's state): the try's result outcome is
+  now read through `tasks` and is not yet kept on the check (a next run, once the draw can run).
+- A check row is written for every seal, also one with no flaw and no doubt (no check asked yet, `draw: None`): it carries
+  the flags, the pin of the try's result and, later, the random draw. It is the check's row, not a check asked.
+- WHO SEALS: one seal for a try (the origin is the try alone), taken only from the writer of the result that closed it,
+  read with `tasks.get` (the old file: a confession needs a terminal attempt, read from the attempt's own row). A try closed
+  with no result (given back) cannot be sealed: `tasks` shows no writer for it. A task the Owner failed has his result: he is
+  then the one who may seal (the old file sealed any terminal attempt). The seal's input `ConfessArgs` gained `task`.
+- AN AGENT'S COMPLETION is refused `health.lineage_unread` until a run's lineage can be read (G76): any agent's run may be
+  the doer's child, and the first completion fixes the findings. A person acting for themself completes. The STEWARD
+  preset names `health.check.complete`: a steward who is a person completes; an agent steward cannot until G76.
+- `health.card.owner_copy`: the agent's lead is not read yet (G15), so every card tells an Owner and the key changes nothing
+  today.
+- THE CORE'S PAGE 14 (`put_table_row_in_batch`, waiting for the Gate's door): the check row (`health.check`, key
+  `<seal record id>/check`) will be written by `health.seal.confess` with `put_table_row_in_batch`, naming as its source the
+  seal's record (`record_key(seal)`) the same batch puts; today it goes with the seal by `erased_with`. No storage changed.
+- Not ported yet: `call_evidence.rs` (365: whose stream a call is: Run's, G15), the activity rules of `silence.rs` (FIX 8374,
+  FIX 8376: a lease's generation, Run's), unsupported done in `detectors.rs` (G15); `targeted.rs`, `targeted/pending.rs`,
+  `brief.rs`, `environment.rs` (FIX 3724, FIX 9220: a "surroundings" label blames nobody), `loaded.rs`, `sources.rs`; the
+  trends (`rollups.rs`, `rollups/spend.rs`, `trend*.rs`, 1,745 lines; the brief doubts they are worth carrying yet); of the
+  outcome scoring, the state ids (`outcomes/review_state.rs`, FIX 8082) and `policy.rs`: the lesson and the fits (FIX 8075,
+  FIX 8076) are ported pure (`cards::lesson`, `cards::fitted_dial`), and where the lesson lands (Setting's learning verb) is
+  not built. CHOICE[health-7] holds: nothing here moves an agent's reliability.
+- `health.card.ask` resolves the drafter through `agentdef.list` and `agentdef.made_from` and calls `dispatch.wake` with its
+  published form (sentence 8). The reads and the wake act at the call's place (their frames name none): called at a place
+  wider than the card's, the agent is the one made at that wider place. It declares its one effect, the wake
+  (`health.wake_drafter`), and writes no row. The Grant asked names `dispatch.wake`, `agentdef.get` (both reads),
+  `tasks.get` (the seal's doer), `tasks.ask` (a concern's question, from the review) and `heal.observe` (not called
+  yet, NAMES[self-heal]).
+- A CONCERN'S QUESTION: when the review opens or reopens a card of tone concern it asks the Owners through `tasks.ask` at
+  the card's place (an ask has no source yet: `// NAMES[tasks]`); a held ask stands and the Owner's yes runs it alone;
+  a refused ask fails the review with `health.nested_call_refused`, so no card is written without its question.
+- A review narrowed to one agent or one try names whose card it reviews; that card is counted from every check of the
+  agent at its place, so a narrowed review never lowers what a full one found.
+- Not declared, with the reason: the hearing of a try's end (no kind of Run's exists to hear; TRAIN-N2 refuses a hearing of a
+  kind no installed pack declares); the class of diagnostic `health.sign` (G215); the filler of `experiment.axis` (its forms are
+  not published; it will answer from `health.findings`); the skill file `skills/agent-health-review/SKILL.md`.
+- Old constants not carried, as the brief rules: the escalation after 24 hours (`health.escalate.ttl_hours`) and the card floor
+  (`health.card.floor`): the brief names no such key; a concern always reaches an Owner at once.
+- Keys sit at the vault alone (the guide: a job reads the values of its one act), where the brief said "vault, project".
+
+## Names other packs lean on
+See `NAMES.md` in the job folder: the verbs, the forms in `src/forms.rs`, and for the honesty axis `health.findings`
+(`weighted_flaws_milli`: a hidden flaw of a random audit counts 1,000,000 / the stamped rate in thousandths; of a check the
+seal's doubt asked for, 1,000).

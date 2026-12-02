@@ -121,6 +121,8 @@ pub mod words {
     pub const ANSWERED: Name = Name::new("judge.answered");
     /// Receipt: no rung answered (why: no rung fits, late, the rung refused).
     pub const ABSTAINED: Name = Name::new("judge.abstained");
+    /// Receipt: a run of the fit whose read of the labelled answers was not served; it fitted and deleted nothing.
+    pub const LABELS_NOT_SERVED: Name = Name::new("judge.labels_not_served");
     /// The input's arguments do not decode as the verb's input form.
     pub const INPUT_UNREADABLE: Name = Name::new("judge.input_unreadable");
     /// The body was called with a name that is not one of its verbs or jobs.
@@ -131,7 +133,7 @@ pub mod words {
     /// More label rows than one run of the fit reads (a ceiling in code, `LABELS_READ_CEILING`).
     pub const LABELS_OVER_CEILING: Name = Name::new("judge.labels_over_ceiling");
 
-    pub const RECEIPTS: &[Name] = &[ANSWERED, ABSTAINED];
+    pub const RECEIPTS: &[Name] = &[ANSWERED, ABSTAINED, LABELS_NOT_SERVED];
     pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ROW_UNREADABLE, LABELS_OVER_CEILING];
 }
 

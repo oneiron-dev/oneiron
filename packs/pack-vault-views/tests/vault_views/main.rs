@@ -4,10 +4,12 @@
 
 mod board_caller;
 mod gate;
+mod lens;
 mod owed;
 mod section;
 
 use core_gate::CallAnswer;
+use core_gate::types::ReceiptEnd;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{RecordId, record_key};
@@ -73,17 +75,41 @@ pub fn activity(vault: &mut Vault, place: Place) -> ViewPage {
     vault.owner(verbs::ACTIVITY, &ActivityArgs::default(), place)
 }
 
-/// An act that is done at once, or held for the Owner's confirm (an agent's write) and then confirmed: nothing by
-/// hand, the Owner answers the ask and the ticks apply it.
-pub fn settle(vault: &mut Vault, answer: CallAnswer) {
+/// An act that is done at once, or held for a person's confirm (an agent's write) and then confirmed: the ask the
+/// Owner answers is the one of THIS held act (a held act with no ask open fails here), the act comes back applied
+/// once in the ticks after, and a stored row must then be the one `stored` names by its key and its bytes. Nothing
+/// by hand.
+pub fn settle(vault: &mut Vault, answer: CallAnswer, stored: impl Fn(&RowKey, &[u8]) -> bool) {
     match answer {
         CallAnswer::Done { .. } => {}
-        CallAnswer::Held { .. } => {
-            let (_, refused) = vault.confirm_every_open_ask();
-            assert!(refused.is_empty(), "the held act is applied after the confirm: {refused:?}");
+        CallAnswer::Held { held, receipt } => {
+            vault.answer_the_ask_of(held);
+            let receipts = vault.ticks(8);
+            let applied = receipts.iter().filter(|r| r.call == receipt.call && r.end == ReceiptEnd::Applied).count();
+            assert_eq!(applied, 1, "the held act is applied once after the confirm: {receipts:?}");
         }
         other => panic!("the act is done or held: {other:?}"),
     }
+    let rows = vault.stored_rows();
+    vault.reopen();
+    assert!(rows.iter().any(|(key, row)| stored(key, &row.body)), "the act that was settled left its row stored");
+}
+
+/// Whether `bytes` hold `part`.
+pub fn holds(bytes: &[u8], part: &[u8]) -> bool {
+    bytes.windows(part.len()).any(|window| window == part)
+}
+
+/// The stored mark of `reader` on `item`: a row of the marks' table whose key hangs on the reader's id and whose
+/// body names the item.
+pub fn mark_row(reader: Id, item: &RowKey) -> impl Fn(&RowKey, &[u8]) -> bool {
+    let item = item.key.clone();
+    move |key, body| key.table == pack_vault_views::kinds::MARK && key.key.starts_with(&reader.to_stored()) && holds(body, &item)
+}
+
+/// The stored value of the vault's Setting `key`: a row of a table of Settings whose key or body names it.
+pub fn setting_row(key: Name) -> impl Fn(&RowKey, &[u8]) -> bool {
+    move |row, body| row.table.as_str().starts_with("setting") && (holds(&row.key, key.as_str().as_bytes()) || holds(body, key.as_str().as_bytes()))
 }
 
 /// The stored rows of the pack's two tables, keys and bytes: every key that stands, whatever its body holds (a key

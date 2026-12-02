@@ -141,7 +141,7 @@ proptest! {
 
 fn ask(who: &[u8]) -> AskSpec {
     let option = |id: &str| AskOption { id: id.into(), then: format!("then {id}") };
-    AskSpec { what: "which way?".into(), options: vec![option("a"), option("b")], rec: None, who: who.iter().map(|n| id(*n)).collect(), need: 0, decide: None, until: None, default: DefaultBranch::Hold, consult: false }
+    AskSpec { what: "which way?".into(), options: vec![option("a"), option("b")], rec: None, who: who.iter().map(|n| id(*n)).collect(), need: 0, decide: None, until: None, default: DefaultBranch::Hold, consult: false, about: None }
 }
 
 fn word(n: u8, by: u8, option: &str, at: u64) -> WordSeen {

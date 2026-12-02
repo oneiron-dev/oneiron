@@ -72,7 +72,7 @@ impl CompiledBody for Reminders {
         self.0.pin()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let said = |output: &u64, batch: Batch| Answer { output: postcard::to_allocvec(output).expect("plain data"), batch, ..Answer::default() };
         let sent = view.scan(&KIND_SENT, b"").len() as u64;
         if name == &SEND {
@@ -104,7 +104,10 @@ impl CompiledBody for Reminders {
         let frame: ActInput = postcard::from_bytes(input).map_err(|_| unreadable())?;
         if name == &POST {
             let (key, bytes): (String, String) = postcard::from_bytes(&frame.args).map_err(|_| unreadable())?;
-            return Ok(said(&sent, Batch::new()).enqueuing(DELIVER, key.as_bytes(), bytes.into_bytes()));
+            // The body says in its own answer why its enqueue will make nothing, where the core tells it so.
+            let told = core.work_not_asked_again(&DELIVER, key.as_bytes()).map(|word| word.to_string());
+            let answer = Answer { output: postcard::to_allocvec(&told).expect("plain data"), ..Answer::default() };
+            return Ok(answer.enqueuing(DELIVER, key.as_bytes(), bytes.into_bytes()));
         }
         let (note, due_at): (String, u64) = postcard::from_bytes(&frame.args).map_err(|_| unreadable())?;
         let key = RowKey::new(KIND_NOTE, note.clone().into_bytes());
@@ -137,6 +140,13 @@ fn post(vault: &mut Vault, key: &str, bytes: &str) {
 
 fn delivered(vault: &mut Vault) -> Vec<String> {
     vault.owner(DELIVERED, &(), home())
+}
+
+/// The notes on the act of `receipt`, from its measurement row in the closed store; the vault is opened again.
+fn notes_on(vault: &mut Vault, receipt: &core_gate::types::Receipt) -> Vec<String> {
+    let rows = vault.rows_of::<core_gate::call::Measurement>(&Name::new("gate.measurement"));
+    vault.reopen();
+    rows.into_iter().filter(|row| row.call == receipt.call).flat_map(|row| row.hooks).map(|note| note.note).collect()
 }
 
 /// The rows of Run's index of queued pack work in the closed store; the vault is opened again.
@@ -222,7 +232,9 @@ fn work_not_taken_again_whose_try_landed_and_asked_for_more_keeps_its_row_and_th
     post(&mut vault, "account-9", "more");
     vault.ticks(6);
     assert_eq!((delivered(&mut vault), queued_rows(&mut vault)), (vec!["account-9 try 1 more".to_string()], 1), "the try landed; its row stays");
-    post(&mut vault, "account-9", "again");
+    let (_, receipt) = done(vault.owner_answer(POST, &("account-9".to_string(), "again".to_string()), home()), &POST);
+    let notes = notes_on(&mut vault, &receipt);
+    assert!(notes.len() == 1 && notes[0].contains("run.not_safe_to_repeat"), "the act's note says the enqueue made nothing, and why: {notes:?}");
     vault.tick_after(3_600_000);
     let (_, refusals) = vault.ticks_and_refusals(6);
     assert_eq!((delivered(&mut vault), queued_rows(&mut vault), refusals.len()), (vec!["account-9 try 1 more".to_string()], 1, 0), "no second try; the row is still there");
@@ -246,7 +258,9 @@ fn failed_work_posted_again_on_a_machine_that_did_not_run_it_lands_there_and_enq
     first.exchange_with(&mut second);
     second.ticks(6);
 
-    done(second.as_this_machine(POST, &("account-7".to_string(), "elsewhere".to_string()), home()), &POST);
+    let (_, receipt) = done(second.as_this_machine(POST, &("account-7".to_string(), "elsewhere".to_string()), home()), &POST);
+    let notes = notes_on(&mut second, &receipt);
+    assert!(notes.len() == 1 && notes[0].contains("run.not_the_executor"), "the act's note says the enqueue made nothing, and why: {notes:?}");
     assert_eq!(queued_rows(&mut second), 0, "the post on the other machine queued nothing");
     first.exchange_with(&mut second);
     first.tick_after(RETRY_FIRST_MS);
@@ -254,7 +268,8 @@ fn failed_work_posted_again_on_a_machine_that_did_not_run_it_lands_there_and_enq
     second.ticks(6);
     assert_eq!((delivered(&mut first).len(), queued_rows(&mut first), refusals.len()), (0, 0, 0), "and no try followed from it");
 
-    post(&mut first, "account-7", "now");
+    let (_, receipt) = done(first.owner_answer(POST, &("account-7".to_string(), "now".to_string()), home()), &POST);
+    assert!(notes_on(&mut first, &receipt).is_empty(), "an ask that is taken has no such note");
     first.ticks(6);
     assert_eq!(delivered(&mut first), ["account-7 try 2 now"], "posted where the work ran, it is the ask: try 2");
 }
@@ -295,4 +310,27 @@ fn refused_work_leaves_both_machines_and_its_ask_again_stands_after_they_exchang
     second.ticks(6);
     first.ticks(6);
     assert_eq!((queued_rows(&mut first), queued_rows(&mut second)), (0, 0), "done: nothing queued on either machine");
+}
+
+/// What a body is told (`CoreCalls::work_not_asked_again`), through the door on two paired machines: a value in the
+/// body's own answer, never a refusal of its act. Nothing while the key has no work, while its work is queued, and
+/// on the machine that ran refused work (which may ask again); `run.not_the_executor` on the other machine;
+/// `run.not_safe_to_repeat` on both for work whose try landed and asked for a next one.
+#[test]
+fn a_body_is_told_as_a_value_why_its_enqueue_of_failed_work_will_make_nothing() {
+    let told = |vault: &mut Vault, key: &str, bytes: &str| -> Option<String> { proofs_host::decode(&done(vault.owner_answer(POST, &(key.to_string(), bytes.to_string()), home()), &POST).0) };
+    let mut first = installed();
+    let mut second = first.pair_a_second_machine();
+    let machine = second.this_machine();
+    first.give(machine, None, &[POST, powers::READ], Reach::Vault);
+    first.give_a_full_copy(&mut second);
+    assert_eq!((told(&mut first, "account-7", "busy"), told(&mut first, "account-7", "busy")), (None, None), "new work, then queued work");
+    assert_eq!(told(&mut first, "account-9", "more"), None);
+    let (_, refused) = first.ticks_and_refusals(6);
+    assert_eq!(refused.iter().map(|refusal| refusal.word.clone()).collect::<Vec<_>>(), [BUSY], "the one entry refused; the other landed and asked for more");
+    first.exchange_with(&mut second);
+    second.ticks(6);
+    assert_eq!(told(&mut second, "account-7", "elsewhere").as_deref(), Some("run.not_the_executor"));
+    assert_eq!([told(&mut first, "account-9", "again"), told(&mut second, "account-9", "again")].map(|word| word.unwrap_or_default()), ["run.not_safe_to_repeat"; 2]);
+    assert_eq!(told(&mut first, "account-7", "now"), None, "the machine that ran the work may ask again");
 }

@@ -19,8 +19,10 @@ use core_run::{PackTryEnd, StartedUnder, WorkId};
 /// A body enqueues only a kind its OWN pack declared, from a write. The work is made at the act's place; its
 /// entry runs there, as the pack's own act. For a try's own act: the running try of its work is ended as the
 /// entry's next move says, in this same commit, behind Run's fence.
+/// An enqueue of a key whose work stands failed and is not asked again here (`core_run::pack_work_not_asked_again`)
+/// makes nothing and refuses nothing: the act goes on, and a note on the act says so, with Run's word.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn batch_of(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged, enqueued: &[EnqueueWork], next: &NextMove, under: &[Id], times: Times) -> Result<Batch, Refusal> {
+pub(super) fn batch_of(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged, enqueued: &[EnqueueWork], next: &NextMove, under: &[Id], times: Times, notes: &mut Vec<super::measurement::HookNote>) -> Result<Batch, Refusal> {
     let here = core_run::Here { machine: MachineId(gate.machine), copy: gate.copy, now: times.authority };
     let view = &read.snapshot;
     let mut out = Batch::new();
@@ -29,6 +31,9 @@ pub(super) fn batch_of(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judge
     }
     for piece in enqueued {
         out = out.and(enqueue_one(gate, read, &here, &judged.owner, piece, judged.input.place, StartedUnder { act: f.call.0, grant: under.first().copied() }, Some(core_run::Asker::Person(f.actor.holder().id)))?);
+        if let Some(word) = core_run::pack_work_not_asked_again(view, &here, core_run::pack_work_id(&judged.owner, &piece.kind, &piece.key)) {
+            notes.push(super::measurement::HookNote::of(&piece.kind, format!("the enqueue made nothing: work of this kind and key stands failed and is not asked again here ({word})")));
+        }
     }
     let Origin::Work { work, .. } = &f.origin else { return Ok(out) };
     let work = WorkId(*work);

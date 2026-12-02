@@ -31,6 +31,7 @@ pub fn spec_of(what: String, who: Id, until: Option<Moment>) -> AskSpec {
         // Never read for a consult: its cutoff settles as "no answer came" and offers the asker the recovery menu.
         default: DefaultBranch::AskMe,
         consult: true,
+        about: None,
     }
 }
 

@@ -3,12 +3,13 @@
 //! `Row::read_in_form`), and the request and answer of its port. The core never reads them; their names in the
 //! declaration are [`names`].
 
-pub use crate::ask_rule::{AskOption, AskSpec, Decide, DefaultBranch, Rec, Settled};
+pub use crate::ask_rule::{AskOption, AskSpec, AskSpecFirst, Decide, DefaultBranch, Rec, Settled};
 pub use crate::facts::Fact;
 pub use crate::state::{Outcome, ReportKind, TaskState};
 pub use crate::tree::{Role, Streak};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the declaration gives them.
@@ -132,12 +133,62 @@ pub struct CreateArgs {
     pub watch: bool,
     /// The thread or message it was made from, when it was.
     pub origin: Option<Id>,
+    /// The rows of Memory the task is made from (a repository, a finding): its entity is written from them, Memory
+    /// refuses one the caller is not shown, and an erase of one takes the task and every row that hangs on it. At
+    /// most `ceilings::SOURCES`. (Added at the end of the form after its first publication; the first form, which
+    /// ends at `origin`, still calls.) Always written, so that the field after it reads in its own place.
+    #[serde(default)]
+    pub written_from: Vec<RowKey>,
+    /// A caller's key, at most `ceilings::CALLER_KEY_BYTES` bytes: with it the task's id is made from the key, the
+    /// place and the maker, not from the act, so one caller asking for "the one task of this" from two acts gets
+    /// one task: a create that finds the task of that key standing writes nothing and answers it
+    /// (`Created::already_stood`). `None`: every create makes a task, as before. (Added at the end of the form after
+    /// its second publication; the forms that end at `origin` and at `written_from` still call.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_key: Option<Vec<u8>>,
 }
 
 impl CreateArgs {
     /// A task of one line and nothing else.
     pub fn line(line: &str) -> CreateArgs {
-        CreateArgs { line: line.to_string(), role: Role::Task, brief: Brief::default(), parent: None, waits_on: Vec::new(), due: None, type_ref: None, assignee: None, open_to_take: None, watch: false, origin: None }
+        CreateArgs { line: line.to_string(), role: Role::Task, brief: Brief::default(), parent: None, waits_on: Vec::new(), due: None, type_ref: None, assignee: None, open_to_take: None, watch: false, origin: None, written_from: Vec::new(), caller_key: None }
+    }
+}
+
+/// The first published form of [`CreateArgs`], which a caller built against it still sends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateArgsFirst {
+    pub line: String,
+    pub role: Role,
+    pub brief: Brief,
+    pub parent: Option<Id>,
+    pub waits_on: Vec<Id>,
+    pub due: Option<Moment>,
+    pub type_ref: Option<Id>,
+    pub assignee: Option<Id>,
+    pub open_to_take: Option<bool>,
+    pub watch: bool,
+    pub origin: Option<Id>,
+}
+
+impl From<CreateArgsFirst> for CreateArgs {
+    fn from(first: CreateArgsFirst) -> CreateArgs {
+        let CreateArgsFirst { line, role, brief, parent, waits_on, due, type_ref, assignee, open_to_take, watch, origin } = first;
+        CreateArgs { line, role, brief, parent, waits_on, due, type_ref, assignee, open_to_take, watch, origin, written_from: Vec::new(), caller_key: None }
+    }
+}
+
+/// The second published form of [`CreateArgs`], which ends at `written_from`: a caller built against it still sends.
+/// The input's encoding writes a struct's fields one after the other, so the first form inside reads the same bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateArgsSecond {
+    pub first: CreateArgsFirst,
+    pub written_from: Vec<RowKey>,
+}
+
+impl From<CreateArgsSecond> for CreateArgs {
+    fn from(second: CreateArgsSecond) -> CreateArgs {
+        CreateArgs { written_from: second.written_from, ..second.first.into() }
     }
 }
 
@@ -146,6 +197,11 @@ impl CreateArgs {
 pub struct Created {
     pub task: Id,
     pub state: TaskState,
+    /// True when the create named a caller's key whose task stood already: nothing was made, and `task` and `state`
+    /// are the standing task's. (Added at the end after the form's first publication: a caller's copy that ends at
+    /// `state` reads the answer.)
+    #[serde(default)]
+    pub already_stood: bool,
 }
 
 /// The input of `tasks.get`, `tasks.accept`, `tasks.take` and `tasks.ask.withdraw` (the ask's id).
@@ -213,6 +269,19 @@ pub struct Moved {
 pub struct AskArgs {
     pub task: Option<Id>,
     pub spec: AskSpec,
+}
+
+/// The first published form of [`AskArgs`] (its form ends at `consult`), which a caller built against it still sends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskArgsFirst {
+    pub task: Option<Id>,
+    pub spec: AskSpecFirst,
+}
+
+impl From<AskArgsFirst> for AskArgs {
+    fn from(first: AskArgsFirst) -> AskArgs {
+        AskArgs { task: first.task, spec: first.spec.into() }
+    }
 }
 
 /// `tasks.consult`: an ask between agents.
@@ -300,7 +369,8 @@ pub struct WordSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskSeen {
     pub asker: Id,
-    pub spec: AskSpec,
+    /// The form as first published: a read does not give `about`, so a reader's copy from before it reads every ask.
+    pub spec: AskSpecFirst,
     pub words: Vec<WordSeen>,
     pub settlement: Option<Settled>,
 }

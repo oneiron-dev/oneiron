@@ -953,6 +953,12 @@ fn fold_people(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
             (Some(p), Some(person)) => person_holds(s, act, person, &p),
             _ => Power::Lacks,
         };
+        // Grant's half of "an Owner, with an owner key" for People's two owning acts on an Owner, read at the act's own
+        // parents: a key keeps its owner grade when its person's role as Owner is taken back, so the grade alone is
+        // not asked. This closes the plain case of the audit's H4 (a signer who never was an Owner, and a former
+        // Owner who signs at the tip). A signer at parents from before a take-back, a give or a put-out is judged
+        // as card T2 has it: which removals of one moment count waits for the owner's ruling.
+        h.signer_is_owner = Some(judged_for.is_some_and(|p| owner_at(s, act, p)));
         // Card T24: the id of the machine whose key signed, for the settler of a hold.
         let machine = signer_machine(s, act);
         h.signer_is_machine = machine.is_some();

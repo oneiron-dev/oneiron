@@ -2,7 +2,7 @@
 //! dials built from host config are the Settings below; the fit is a row made by a job). Data only.
 
 use crate::forms::names as form;
-use crate::{EFFECT_FIT_ROWS, JOB_FIT_RUN, PACK, keys, kinds, rungs, verbs, words};
+use crate::{EFFECT_FIT_ROWS, JOB_FIT_RUN, PACK, keys, kinds, model_forms, rungs, verbs, words};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
@@ -86,8 +86,17 @@ pub fn declaration() -> Declaration {
         error_words: words::ERRORS.to_vec(),
         role_presets: role_presets(),
     };
-    // The job runs under the pack's own Grant; it reads the label rows through the core's read power.
-    d.grant_asked = GrantAsked { powers: [JOB_FIT_RUN, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    // The job runs under the pack's own Grant, which names only what the body uses: the body reads no row of another
+    // pack (the labelled answers wait for the read verb of `standing-questions`), so no read power of the core. The run
+    // that wires that verb asks the verb's power AND the core's read power again (a Grant without it gives the job's
+    // scope no sight, and a nested read served nothing deletes every fit: `NOTES.md`, mend run 4).
+    // A call this pack's body makes runs with the pack in the chain of holders, so the Grant names each verb of the hub
+    // `model` the body calls: `model.offers` (`judge.rungs`), `model.score` and `model.generate` (the rungs' calls;
+    // their entry waits on need G1), and the hub's own verbs its walk calls inside those two (its names, part 2):
+    // `model.bind` and `model.attempt.free`. Not `model.attempt.paid` (a walk passes a paid offer over until the core
+    // carries a paid request: MW-1) and no `.unkept` twin (no call of this pack is off the record).
+    let hub = [model_forms::names::OFFERS, model_forms::names::SCORE, model_forms::names::GENERATE, model_forms::names::BIND, model_forms::names::ATTEMPT_FREE];
+    d.grant_asked = GrantAsked { powers: [JOB_FIT_RUN].into_iter().chain(hub).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

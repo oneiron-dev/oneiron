@@ -70,7 +70,8 @@ pub fn read_row_by_one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey) -
 /// "Would this reader be given the row but for its archive?" [`read_row`] with ONE thing ignored, the archive
 /// mark: the row is judged by the same rule (its place, moment and level, every source, a seal at the sealed
 /// band) as if it were not archived, and given as it stands. For the core's judgement of an ARCHIVED row (what a
-/// pack is told of it); no door a body is handed asks it. It can NOT reach: a row that is deleted or erased at any
+/// pack is told of it), and for a pack's archived reads and restore of a row of its own kind (`ScopedMemory`, the
+/// Gate's door), for every reader of the act. It can NOT reach: a row that is deleted or erased at any
 /// stage of its erase, an edit of a document, a side row, or a row the scope does not admit; it lifts no mark.
 pub fn read_row_ignoring_archive(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row> {
     let row = view.get(key)?;
@@ -249,6 +250,13 @@ fn document_where(view: &dyn View, entity: EntityId, given: Option<Row>, admitte
         text = splice(&text, edit.offset, edit.remove, &edit.insert);
     }
     Some(text)
+}
+
+/// [`read_document`] with the archive mark ignored, as [`read_row_ignoring_archive`] is to [`read_row`]: the
+/// document of an ARCHIVED entity the reader would be given but for its archive. It can NOT reach more than those
+/// two reads: one edit not shown withholds the document whole.
+pub fn read_document_ignoring_archive(view: &dyn View, scope: &ScopeValue, entity: EntityId) -> Option<String> {
+    document_where(view, entity, read_row_ignoring_archive(view, scope, &crate::entity_key(entity)), &|edit, level, lineage| admits(scope, edit, level, lineage))
 }
 
 /// [`read_document`] for ONE reader's own value, as [`read_row_by_one_reader`] is to [`read_row`]: the document of

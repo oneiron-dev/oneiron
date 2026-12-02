@@ -70,6 +70,10 @@ pub struct Standing {
     pub holder: Option<Holder>,
     /// Every try whose Accepted fact counts, open or closed, in the order of their numbers.
     pub tries: Vec<Holder>,
+    /// The tries the fold itself closed: the open tries of one who stands no more (a taker over whose take an
+    /// owner's Assigned stands; an assignee a reassign replaced before it met the accept). Such a try counts (a
+    /// result it gets is kept), is never the open try and is not the try a next one follows.
+    pub overruled: BTreeSet<Id>,
     pub cancelled: bool,
     /// The moment of the earliest Cancelled fact: a result that landed before it stands.
     pub cancelled_at: Option<Moment>,
@@ -177,11 +181,25 @@ pub fn fold(facts: &[FactSeen], closed_tries: &BTreeSet<Id>, given_back: &BTreeS
 
     // The tries: an Accepted counts when its writer is the one it names, that one was assigned (or owns the task),
     // and the try it follows is closed. The open try's holder is the one assigned now (or the owner); of several
-    // the latest stands, by an order over the facts themselves. On a fork nobody holds the task.
+    // the latest stands, by an order over the facts themselves. On a fork nobody holds the task, and the tries of
+    // both count as they are. With no fork, an open try of one who was assigned and stands no more (a taker an
+    // owner's Assigned stood over, an assignee a reassign replaced on a machine that had not met the accept) is
+    // OVERRULED: the fold closes it in this same reading, with no report of another machine, so it never stands in
+    // the way of the assignee's try.
+    if standing.fork.is_none() {
+        standing.overruled = facts
+            .iter()
+            .filter_map(|seen| match &seen.fact {
+                Fact::Accepted { by, attempt, .. } if *by == seen.written_by && ever_assigned.contains(by) && Some(*by) != standing.assignee && *by != owner && !closed_tries.contains(attempt) => Some(*attempt),
+                _ => None,
+            })
+            .collect();
+    }
+    let closed = |attempt: &Id| closed_tries.contains(attempt) || standing.overruled.contains(attempt);
     let mut tries: Vec<Holder> = facts
         .iter()
         .filter_map(|seen| match &seen.fact {
-            Fact::Accepted { by, attempt, number, after, .. } if *by == seen.written_by && (ever_assigned.contains(by) || *by == owner) && after.is_none_or(|after| closed_tries.contains(&after)) => {
+            Fact::Accepted { by, attempt, number, after, .. } if *by == seen.written_by && (ever_assigned.contains(by) || *by == owner) && after.is_none_or(|after| closed(&after)) => {
                 Some(Holder { by: *by, attempt: *attempt, number: *number, at: seen.at })
             }
             _ => None,

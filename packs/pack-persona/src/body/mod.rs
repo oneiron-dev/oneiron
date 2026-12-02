@@ -1,0 +1,193 @@
+//! The compiled body: the reads here, the claims an act is shown in `claims`, the writes in `writes`.
+
+mod cards;
+mod claims;
+mod writes;
+
+use crate::expression::{self, Candidate};
+use crate::forms::board::{Cell, CellValue, SectionAnswer, SectionRequest, TypedRow};
+use crate::forms::{ClaimState, ExpressionGetArgs, ExpressionLive, ExpressionRef, ExpressionSet, ExpressionValue, ExpressionWritten, SaidBy, StandingBlock, StandingCompileArgs, StandingRef, StandingWritten};
+use crate::{declaration, keys, kinds, standing, verbs, words};
+use claims::{Claims, Read};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::WriterClass;
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::{KindDecl, RowKey, View};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use writes::{ClaimWrite, written};
+
+/// The persona pack's body.
+pub struct PersonaBody {
+    declaration: Declaration,
+    pin: Pin,
+}
+
+impl PersonaBody {
+    pub fn new() -> PersonaBody {
+        let declaration = declaration();
+        let pin = declaration.pin();
+        PersonaBody { declaration, pin }
+    }
+
+    fn kind(&self, name: &Name) -> &KindDecl {
+        self.declaration.kinds.iter().find(|k| &k.name == name).expect("a kind this pack declares")
+    }
+
+    /// The verb's own form, read off the core's frame as its declaration says.
+    fn args<T: DeserializeOwned>(&self, name: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+        let verb = self.declaration.verbs.iter().find(|v| &v.name == name).expect("a verb this pack declares");
+        let frame = read_input(verb, &cx.place, input)?;
+        postcard::from_bytes(&frame.args).map_err(|e| Refusal::new(words::INPUT_UNREADABLE, format!("{name}: {e}")))
+    }
+}
+
+/// True when the act's person is one of the Owners who are in; a card is of its caller (G116), so this is the card's
+/// person. A core that tells of no Owner (a stand-in) reads "no".
+fn of_a_live_owner(cx: &ActContext, core: &dyn CoreCalls) -> bool {
+    core.owners().map(|owners| owners.contains(&cx.actor.id)).unwrap_or(false)
+}
+
+/// A read's answer.
+pub(super) fn read<T: Serialize>(output: &T) -> Result<Answer, Refusal> {
+    Ok(Answer { output: postcard::to_allocvec(output).expect("plain data encodes"), ..Answer::default() })
+}
+
+/// The values that stand among `live` claims of the expression family about ONE subject, in the family's order.
+fn standing_values(live: &[&Read]) -> Vec<ExpressionLive> {
+    let moment = |m: Option<Moment>| m.unwrap_or(Moment(0));
+    let read: Vec<(Candidate, ExpressionValue, SaidBy)> = live
+        .iter()
+        .filter_map(|r| {
+            let value = expression::from_claim(&r.claim.predicate, &r.claim.value)?;
+            // CHOICE[persona-accepted-proposal]: a claim a model wrote that waited (a model's inference, a model's
+            // value beside the person's word) is live only by a person's accept, which stamps its row: from that
+            // moment it ranks as the person's word. A model's claim that was live at birth carries its own stamp and
+            // ranks as what it is, whatever moment it says it holds from.
+            let accepted = r.claim.writer.class != WriterClass::Human && r.stamped_by != r.claim.writer.id;
+            // The accept is the person's act, whoever proposed: an accepted claim of a source this family does not
+            // write (a pack's proposal under its own Grant is a tool's output) acts, said as a proposal; an
+            // unaccepted one never acts.
+            let said_by = expression::said_by(r.claim.source).or_else(|| accepted.then_some(SaidBy::Inferred))?;
+            let (rank, from) = if accepted { (SaidBy::Stated, moment(r.claim.believed.from)) } else { (said_by, moment(r.claim.holds.from)) };
+            Some((Candidate { predicate: r.claim.predicate.clone(), said_by: rank, from, learned: moment(r.claim.believed.from), claim: r.key.clone() }, value, said_by))
+        })
+        .collect();
+    let candidates: Vec<Candidate> = read.iter().map(|(c, _, _)| c.clone()).collect();
+    let of = |key: &RowKey| read.iter().find(|(c, _, _)| &c.claim == key);
+    expression::live_values(&candidates).into_iter().filter_map(|w| of(&w.claim).map(|(_, value, said_by)| ExpressionLive { value: value.clone(), said_by: *said_by, claim: w.claim.clone(), since: w.from })).collect()
+}
+
+impl PersonaBody {
+    /// `persona.standing.compile`: the block of `args.agent` at the place of the call, for that agent alone (old
+    /// `standing.rs` lines 346 to 347). A pair with no name set, or no room kept for it, gives no block. Else the
+    /// live claims the reader is shown, in `standing::rank`'s order (the core's claim holds no salience to rank by),
+    /// whole claims cut from the end to the room: the reserve, or the session's room when that is smaller. A reserve
+    /// larger than a session is cut and refuses no turn (design choice 6).
+    fn standing_block(&self, claims: &Claims, args: StandingCompileArgs) -> Result<Answer, Refusal> {
+        let cx = claims.cx;
+        if cx.actor.id != args.agent {
+            return Err(Refusal::new(words::NOT_THE_SUBJECT, "a standing block is compiled for its own agent"));
+        }
+        let name = cx.settings.get(&keys::STANDING_NAME).and_then(Value::as_text).unwrap_or_default();
+        let reserve = cx.settings.get(&keys::STANDING_RESERVE).and_then(Value::as_int).unwrap_or(0);
+        let room = standing::room(reserve, args.room_tokens);
+        if !standing::names_a_block(name) || room == 0 {
+            return read(&StandingBlock::default());
+        }
+        let live = claims.live_about(&kinds::STANDING, &args.agent).into_iter();
+        let ranked = standing::rank(live.map(|r| standing::Ranked { persons_own: r.claim.writer.class == WriterClass::Human, believed_from: r.claim.believed.from, line: format!("{}: {}", r.claim.predicate, r.claim.value), key: r.key }).collect());
+        let (text, used, cut) = standing::compile(&ranked, room);
+        read(&StandingBlock { name: name.to_string(), text, claims: used, cut, tokens: room })
+    }
+
+    /// `persona.expression.get`: at most one value for each predicate, among the live claims about the subject that
+    /// the reader is shown at the place of the call.
+    fn expression_get(&self, claims: &Claims, args: ExpressionGetArgs) -> Result<Answer, Refusal> {
+        let live = claims.live_about(&kinds::EXPRESSION, &args.subject);
+        read(&ExpressionSet { live: standing_values(&live.iter().collect::<Vec<_>>()) })
+    }
+
+    /// `persona.board_section`, the filler's entry of `board.section`: how each person the reader is shown at the
+    /// place wants to be spoken to, one typed row for each value that stands (the claim's key, whose it is, the
+    /// value, who said it). It reads under the pack's own power narrowed by the caller's audience, so a claim of a
+    /// world the reader may not see is no row and no source. The section rides the state part of a frame.
+    fn board_section(&self, claims: &Claims, request: SectionRequest) -> Result<Answer, Refusal> {
+        if request.part != crate::forms::board::Part::State {
+            return read(&SectionAnswer::default());
+        }
+        let live = claims.live(&kinds::EXPRESSION);
+        let mut people: Vec<_> = live.iter().map(|r| r.subject).collect();
+        people.sort();
+        people.dedup();
+        let mut rows = Vec::new();
+        for person in people {
+            let theirs: Vec<&Read> = live.iter().filter(|r| r.subject == person).collect();
+            for value in standing_values(&theirs) {
+                let (label, words) = expression::to_claim(&value.value)?;
+                let cells = vec![
+                    Cell { label: "person".into(), value: CellValue::Person(person) },
+                    Cell { label: label.as_str().rsplit('.').next().unwrap_or_default().into(), value: CellValue::Text(words) },
+                    Cell { label: "said_by".into(), value: CellValue::Text(format!("{:?}", value.said_by).to_lowercase()) },
+                ];
+                rows.push(TypedRow { key: value.claim, cells, verbs: Vec::new(), pinned: false });
+            }
+        }
+        let total = rows.len() as u64;
+        let after = request.after.and_then(|key| rows.iter().position(|row| row.key == key)).map_or(0, |at| at + 1);
+        let rows = rows.into_iter().skip(after).take(request.rows_max as usize).collect();
+        read(&SectionAnswer { rows, total, counts: Vec::new() })
+    }
+}
+
+impl Default for PersonaBody {
+    fn default() -> PersonaBody {
+        PersonaBody::new()
+    }
+}
+
+impl CompiledBody for PersonaBody {
+    fn pin(&self) -> Pin {
+        self.pin.clone()
+    }
+
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let write = ClaimWrite { cx, view, memory: core.memory(), subject_kind: self.kind(&kinds::SUBJECT) };
+        let claims = Claims { cx, view, memory: core.memory() };
+        if name == &verbs::STANDING_PROPOSE || name == &verbs::STANDING_SET {
+            write.standing(name, self.kind(&kinds::STANDING), self.args(name, cx, input)?)
+        } else if name == &verbs::EXPRESSION_SET || name == &verbs::EXPRESSION_PROPOSE {
+            write.expression(name, self.kind(&kinds::EXPRESSION), self.args(name, cx, input)?)
+        } else if name == &verbs::STANDING_ACCEPT {
+            let args: StandingRef = self.args(name, cx, input)?;
+            let (claim, batch) = write.accept(self.kind(&kinds::STANDING), &args.claim, false)?;
+            written(&StandingWritten { claim, state: ClaimState::Live }, ClaimState::Live, batch)
+        } else if name == &verbs::EXPRESSION_ACCEPT {
+            let args: ExpressionRef = self.args(name, cx, input)?;
+            let (claim, batch) = write.accept(self.kind(&kinds::EXPRESSION), &args.claim, true)?;
+            written(&ExpressionWritten { claim, state: ClaimState::Live }, ClaimState::Live, batch)
+        } else if name == &verbs::EXPRESSION_RETRACT {
+            write.retract(self.kind(&kinds::EXPRESSION), self.args(name, cx, input)?)
+        } else if name == &verbs::EXPRESSION_GET {
+            self.expression_get(&claims, self.args(name, cx, input)?)
+        } else if name == &verbs::STANDING_COMPILE {
+            self.standing_block(&claims, self.args(name, cx, input)?)
+        } else if name == &verbs::SNAPSHOT_PREVIEW {
+            claims.card_preview(self.args(name, cx, input)?, of_a_live_owner(cx, core))
+        } else if name == &verbs::SNAPSHOT_EXPORT {
+            claims.card_export(self.kind(&kinds::SNAPSHOT), write.write_context(), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+        } else if name == &verbs::SNAPSHOT_GET {
+            claims.card_get(self.args(name, cx, input)?)
+        } else if name == &verbs::BOARD_SECTION {
+            self.board_section(&claims, self.args(name, cx, input)?)
+        } else {
+            Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the persona pack has no entry {name}")))
+        }
+    }
+
+    fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the persona pack declares no hook {hook}")))
+    }
+}
