@@ -47,20 +47,8 @@ impl ReadAt {
     }
 }
 
-/// What decided the value in force, so that a receipt can say "the default decided".
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Source {
-    Row(SettingPlace),
-    Default,
-    /// A row on the chain could not be read (`None`: the accepted default could not be read).
-    Unreadable(Option<SettingPlace>),
-    /// The accepted default is gone.
-    DefaultLost,
-    /// Two rows at the same distance on a key with no order disagree.
-    Conflict,
-    /// A rule across keys is broken, and this key reads the rule's repair ([`crate::values_under_rules`]).
-    BrokenRule,
-}
+/// What decided the value in force is a form of the seam (a pack reads it in the answer of `setting.read`): defined once there.
+pub use core_decls::setting::Source;
 
 /// The value in force, with what decided it and the standing of the deciding row.
 #[derive(Clone, Debug, PartialEq, Eq)]

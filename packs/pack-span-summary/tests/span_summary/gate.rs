@@ -323,11 +323,11 @@ fn data_with_no_copy_a_withdraw_archives_the_summary_and_changes_no_source_row_a
     assert_eq!(calls.load(Ordering::SeqCst), 1, "the writer is not called for a summary nobody would read");
 }
 
-/// The writer's call is held before it is made. Its answer is kept nowhere, so the request that waited is not
-/// handed it: it ends with a word of its own and lands nothing (need SUM-HELD-UNKEPT; the gate's sentence 9,
-/// "a held writer lands a summary", is NOT PASSED until the core hands that answer to the waiting act once).
+/// The writer's call is held before it is made. Its answer is kept nowhere by the Gate, and the core hands it ONCE
+/// to the request that waited (need SUM-HELD-UNKEPT, built in the core): after the one call the request ends
+/// applied and the summary lands (the gate's sentence 9, "a held writer lands a summary").
 #[test]
-fn a_members_request_is_held_before_the_writer_is_called_and_ends_with_summary_writer_answer_not_kept_after_the_one_call() {
+fn a_members_request_is_held_before_the_writer_is_called_and_lands_the_summary_after_the_one_call() {
     let (mut vault, calls) = vault_whose_writer(true, true);
     let bob = vault.let_in("Bob", Some(home()));
     let s = session("held");
@@ -339,9 +339,9 @@ fn a_members_request_is_held_before_the_writer_is_called_and_ends_with_summary_w
     let (receipts, refusals) = vault.ticks_and_refusals(8);
     assert_eq!(calls.load(Ordering::SeqCst), 1, "the writer is called once after the ask is answered");
     let ended: Vec<_> = receipts.iter().filter(|r| r.call == held.call && r.verb == verbs::REQUEST).map(|r| (r.end, r.word.clone())).collect();
-    assert_eq!(ended, vec![(core_gate::types::ReceiptEnd::Refused, Some(pack_span_summary::words::WRITER_ANSWER_NOT_KEPT))], "the request that waited ends refused with its own word, once: {refusals:?}");
-    assert!(summaries(&mut vault).is_empty(), "no summary landed");
-    assert!(vault.tables_holding(WRITER_WORDS.as_bytes()).is_empty(), "and the writer's words are kept nowhere");
+    assert_eq!(ended, vec![(core_gate::types::ReceiptEnd::Applied, Some(pack_span_summary::words::LANDED))], "the request that waited is handed the writer's answer and lands, once: {refusals:?}");
+    assert_eq!(summaries(&mut vault).len(), 1, "the summary landed");
+    assert!(vault.tables_holding(WRITER_WORDS.as_bytes()).iter().all(|table| !table.starts_with("gate.")), "and the Gate keeps the writer's words on no row of its own");
     vault.reopen();
 }
 

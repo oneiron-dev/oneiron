@@ -6,6 +6,7 @@ use core_pack_api::Recipient;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the declaration gives them.
@@ -28,6 +29,7 @@ pub mod names {
     pub const ATTACHMENT_BYTES: Name = Name::new("mail.form.attachment_bytes");
     pub const DRAFT_ARGS: Name = Name::new("mail.form.draft_args");
     pub const DRAFT_OUTPUT: Name = Name::new("mail.form.draft_output");
+    pub const DRAFT_PARTS: Name = Name::new("mail.form.draft_parts");
     pub const OUTGOING_REF: Name = Name::new("mail.form.outgoing_ref");
     pub const DRAFT_VIEW: Name = Name::new("mail.form.draft_view");
     pub const SEND_ARGS: Name = Name::new("mail.form.send_args");
@@ -303,6 +305,92 @@ pub struct DraftOutput {
     pub revision: u32,
 }
 
+/// `mail.draft.put_parts` takes it and `mail.draft.read_parts` answers it: the parts of one revision of a draft.
+/// As an input, `revision` is the revision the caller read (another is refused) and the parts are those of the
+/// NEXT revision, which keeps the words; as an output, it is the current revision and its parts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftParts {
+    pub outgoing: Id,
+    pub revision: u32,
+    pub calendar: Option<CalendarPart>,
+    pub attachments: Vec<AttachedFile>,
+}
+
+/// What an invitation's calendar text asks of the one who reads it (RFC 5546), as the wire's `method` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CalendarMethod {
+    Request,
+    Cancel,
+    Reply,
+}
+
+impl CalendarMethod {
+    /// The method as the `Content-Type` of the part writes it.
+    pub fn wire(self) -> &'static str {
+        match self {
+            CalendarMethod::Request => "REQUEST",
+            CalendarMethod::Cancel => "CANCEL",
+            CalendarMethod::Reply => "REPLY",
+        }
+    }
+
+    pub fn of_wire(name: &str) -> Option<CalendarMethod> {
+        match name {
+            "REQUEST" => Some(CalendarMethod::Request),
+            "CANCEL" => Some(CalendarMethod::Cancel),
+            "REPLY" => Some(CalendarMethod::Reply),
+            _ => None,
+        }
+    }
+}
+
+/// The one calendar part of a draft: sent as a `text/calendar` alternative beside the text, its bytes as handed in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarPart {
+    pub method: CalendarMethod,
+    /// The calendar text (UTF-8).
+    pub text: Vec<u8>,
+    /// The rows the caller made the text from (rows its act is shown); empty for text that came from no row of
+    /// the vault. The erase of one of them takes the draft's parts, and a send approved with them does not leave.
+    pub written_from: Vec<RowKey>,
+}
+
+/// One attachment of a draft.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachedFile {
+    pub name: String,
+    /// `type/subtype`, no parameter.
+    pub media_type: String,
+    pub bytes: Vec<u8>,
+    /// The rows the caller made the bytes from, as [`CalendarPart::written_from`].
+    pub written_from: Vec<RowKey>,
+}
+
+/// The parts of one draft as they are stored: ONE row for the draft, whatever the count of its revisions, at the
+/// outgoing message's id in the table `mail.draft_parts`. A revision's record names it by [`PartsRow::hash`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PartsRow {
+    pub calendar: Option<CalendarPart>,
+    pub attachments: Vec<AttachedFile>,
+}
+
+impl PartsRow {
+    pub fn is_empty(&self) -> bool {
+        self.calendar.is_none() && self.attachments.is_empty()
+    }
+
+    /// Every row the parts were written from, once each, in key order.
+    pub fn sources(&self) -> Vec<RowKey> {
+        let all = self.calendar.iter().flat_map(|c| &c.written_from).chain(self.attachments.iter().flat_map(|f| &f.written_from));
+        all.cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+    }
+
+    /// The hash a revision names its parts by: of every byte, name, type, method and source of them.
+    pub fn hash(&self) -> Id {
+        Id::of(crate::purposes::DRAFT, &[b"parts", &postcard::to_allocvec(self).unwrap_or_default()])
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutgoingRef {
     pub outgoing: Id,
@@ -325,6 +413,19 @@ pub struct DraftView {
     pub text: String,
     pub message_id: Option<String>,
     pub provider_id: Option<String>,
+    /// The method of the calendar part the current revision carries, if it carries one; with `files`, what an
+    /// approval of that revision covers beside its words (the bytes: `mail.draft.read_parts`).
+    pub calendar_method: Option<CalendarMethod>,
+    /// Each file the current revision carries, in the order it is sent (their count is the length).
+    pub files: Vec<FileShown>,
+}
+
+/// One file of a draft as an approval shows it: its name, its media type and its size in bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileShown {
+    pub name: String,
+    pub media_type: String,
+    pub size: u64,
 }
 
 /// `mail.message.send`: the outgoing message and the version of its row that is approved. The recipients are in

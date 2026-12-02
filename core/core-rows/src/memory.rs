@@ -423,6 +423,29 @@ pub trait MemoryCalls {
     fn put_record(&self, view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord) -> Result<(RecordId, Batch), Refusal>;
     /// Archives the row at `key`: a mark of this machine.
     fn archive(&self, view: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal>;
+    /// Restores an ARCHIVED row of the calling pack's own kind (an entity or a record it put and archived): the
+    /// archive mark goes and the row is shown again; its index entries are owed (needs ENTRES-N5, LENS-N5). One
+    /// answer, `memory.not_shown`, where no archived row of the pack's kind stands at `key` that the act's reader
+    /// would be given but for its archive. It can NOT reach: a row of another kind, a row its reader would not be
+    /// given, a deleted or an erased row; a sealed row stays sealed, for the Owner to open. A Memory that restores
+    /// nothing answers `memory.move_not_made`.
+    fn restore(&self, _view: &dyn View, _cx: &WriteContext, _key: &RowKey) -> Result<Batch, Refusal> {
+        move_not_made("restore")
+    }
+    /// One ARCHIVED row of the calling pack's own kind by its key, as [`MemoryCalls::read_row`] would give it were it
+    /// not archived; `None` when it is not there, not archived, of another kind, or not a row the act's reader would
+    /// be given (one answer). It can NOT reach what `read_row` does not reach but for the archive: no deleted or
+    /// erased row, no side row, no row another pack's kind holds. A Memory that reads no archive answers `None`.
+    fn read_archived_row(&self, _view: &dyn View, _key: &RowKey) -> Option<Row> {
+        None
+    }
+    /// The whole text document of an ARCHIVED entity of the calling pack's own kind, as
+    /// [`MemoryCalls::read_document`] gives it for an entity that is shown; `None` where
+    /// [`MemoryCalls::read_archived_row`] gives no entity, and where an edit is not shown to the reader. It can NOT
+    /// reach more than those two reads. A Memory that reads no archive answers `None`.
+    fn read_archived_document(&self, _view: &dyn View, _entity: EntityId) -> Option<String> {
+        None
+    }
     /// Puts an entity of a kind whose shape is `Entity`, or rewrites its small facts in place, and with
     /// `new.document` writes its text document, in ONE batch (the entity, the edit, their lineage and index
     /// entries). It reaches no row the reader is not shown: a source named in `new.written_from` that the
@@ -451,6 +474,19 @@ pub trait MemoryCalls {
     /// whole move. It writes into no table of Memory's and of no other kind than `kind`.
     fn put_table_row(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _row: Draft, _written_from: &[RowKey]) -> Result<Batch, Refusal> {
         move_not_made("put_table_row")
+    }
+    /// [`MemoryCalls::put_table_row`] for a row written in the SAME batch as a source it names, and for a source that
+    /// is a row of the calling pack's own plain table. `batch` is what the act's body has so far, the source's put
+    /// in it (an empty batch where every source already stands); the answer is the row and its lineage, to join to
+    /// `batch`. The readers of the row are judged from each such source as `batch` writes it (its place, this act's
+    /// moment, its band) and from that source's own sources, and an erase of a source takes the row, across one
+    /// step or two. Refused: a source that `batch` does not put and the reader is not shown, a source `batch`
+    /// deletes, a ring (the row and a source of one batch that name each other), all `memory.source_not_shown`; a
+    /// source of a plain table that is not of the calling pack's own kind (`memory.source_not_memory`). It can NOT
+    /// reach: a row the reader is not shown, a row of another pack's kind, a table of Memory's for the row itself,
+    /// a looser reading of a source than `batch` writes. A Memory that does not make it: `memory.move_not_made`.
+    fn put_table_row_in_batch(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _row: Draft, _written_from: &[RowKey], _batch: &Batch) -> Result<Batch, Refusal> {
+        move_not_made("put_table_row_in_batch")
     }
     /// The whole text document of an entity the act's view shows: its edits folded in order (`""` for an entity
     /// with no edit). `None` when the entity is not there, withheld or not shown, the same as a read of the
@@ -522,6 +558,23 @@ pub trait MemoryCalls {
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row>;
     /// The rows of a table the filter selects, in key order, cut at `limit` (0: no cut).
     fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen>;
+    /// One page of [`MemoryCalls::read_rows`]: of the rows of `table` the filter selects, those whose key starts with
+    /// `prefix` (empty: every key) and sorts after `after` (`None`: from the first), in key order, at most `limit`
+    /// (0: no cut). A list goes on by handing the key of the last row it was given as `after`; one kind's rows are
+    /// asked with `Filter::kinds`. The narrowing comes before the cut: a page is short only where the rows end. It
+    /// can NOT reach a row `read_rows` does not give, and it tells nothing of a row before `after` or outside
+    /// `prefix`. For Memory's own tables, as `read_rows` is: a claim's, an edge's and an edit's key starts with its
+    /// entity's id, so that id is the prefix worth asking; a record's and an entity's key is a hash of its origin
+    /// and has none. A pack's plain table is read through the view (`View::scan_range`, `View::scan`): a pack that
+    /// looks rows up by a prefix of their origin keeps a row of its own plain table under that origin.
+    /// The body given here reads the table whole through `read_rows` and cuts, so every Memory answers it; a Memory
+    /// over a range read replaces it and reads no row past the page.
+    fn read_rows_after(&self, view: &dyn View, table: &Name, filter: &Filter, prefix: &[u8], after: Option<&[u8]>, limit: usize) -> Vec<Seen> {
+        let mut rows = self.read_rows(view, table, filter, 0);
+        rows.retain(|seen| seen.key.key.starts_with(prefix) && after.is_none_or(|after| seen.key.key.as_slice() > after));
+        rows.truncate(if limit == 0 { usize::MAX } else { limit });
+        rows
+    }
     /// The one plain search over the index rows the view gives, each hit read back through the view.
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found>;
 }
