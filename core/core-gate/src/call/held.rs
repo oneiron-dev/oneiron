@@ -96,6 +96,11 @@ pub enum FrozenOrigin {
     /// cases above keeps it, and each row with the version served. A case of its own, the last, written only when
     /// there is such a row: a row written before it reads as before.
     ReadRows { act: Box<FrozenOrigin>, rows: Vec<(RowKey, Id)> },
+    /// A held act whose call named the rows its run will bind (`ActInput::binds`, need BOUND-KEYS): the act as one of
+    /// the cases above keeps it, and each named row as it stood at the ask (`None`: absent then), sorted by key. The
+    /// yes runs the act only while each still stands so (need MQ-N9), and an act below it bound to one goes under the
+    /// yes ([`Cover`]). A case of its own, the last, written only when the call named a row.
+    NamedRows { act: Box<FrozenOrigin>, rows: Vec<(RowKey, Option<Id>)> },
 }
 
 impl FrozenOrigin {
@@ -143,6 +148,27 @@ impl FrozenOrigin {
                 Origin::Nested { outer, chain, fills, in_fill, audience, bound, .. } => Origin::Nested { outer, chain, fills, in_fill, audience, bound, read: rows.clone() },
                 other => other,
             },
+            FrozenOrigin::NamedRows { act, .. } => act.thaw(),
+        }
+    }
+
+    /// The held act's origin with the rows its call `input` names (`ActInput::binds`), each as `view` holds it at the
+    /// ask; the origin as it is when the call names none (or its frame is not the core's).
+    pub(crate) fn naming(self, input: &[u8], view: &dyn View) -> FrozenOrigin {
+        let mut named = postcard::from_bytes::<core_pack_api::ActInput>(input).map(|frame| frame.binds).unwrap_or_default();
+        named.sort();
+        named.dedup();
+        match named.is_empty() {
+            true => self,
+            false => FrozenOrigin::NamedRows { act: Box::new(self), rows: named.into_iter().map(|row| (row.clone(), view.get(&row).map(|stands| stands.version()))).collect() },
+        }
+    }
+
+    /// The rows the held act's call named, by key.
+    fn named(&self) -> Vec<RowKey> {
+        match self {
+            FrozenOrigin::NamedRows { rows, .. } => rows.iter().map(|(row, _)| row.clone()).collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -151,7 +177,7 @@ impl FrozenOrigin {
         match self {
             FrozenOrigin::Nested { outer, .. } | FrozenOrigin::Fills { outer, .. } | FrozenOrigin::NestedCarrying { outer, .. } => Some(*outer),
             FrozenOrigin::BoundFill { fill, .. } => fill.outer(),
-            FrozenOrigin::ReadRows { act, .. } => act.outer(),
+            FrozenOrigin::ReadRows { act, .. } | FrozenOrigin::NamedRows { act, .. } => act.outer(),
             FrozenOrigin::Host | FrozenOrigin::Job { .. } => None,
         }
     }
@@ -159,11 +185,13 @@ impl FrozenOrigin {
     /// False when the act is bound to a row that is gone, or that no longer stands at the version the act was
     /// admitted at (the packs' need CHAN-R5): its own fill's row, or the row of a fill it was started under, at any
     /// depth. False too when a row its request may have been made from was erased, or redacted since it was served
-    /// (the packs' need TAG-N8). Such an act is not resumed, it ends refused.
+    /// (the packs' need TAG-N8). False too when a row its call named was put or deleted since the ask (need MQ-N9).
+    /// Such an act is not resumed, it ends refused.
     pub(crate) fn rows_stand(&self, view: &dyn View) -> bool {
         match self {
             FrozenOrigin::BoundFill { fill, row, revision } => stands_at(view, row, revision) && fill.rows_stand(view),
             FrozenOrigin::ReadRows { act, rows } => rows.iter().all(|(row, revision)| read_stands(view, row, revision)) && act.rows_stand(view),
+            FrozenOrigin::NamedRows { act, rows } => rows.iter().all(|(row, revision)| view.get(row).map(|stands| stands.version()) == *revision) && act.rows_stand(view),
             _ => true,
         }
     }
@@ -173,6 +201,7 @@ impl FrozenOrigin {
         match self {
             FrozenOrigin::BoundFill { fill, row, .. } => row == key || fill.names_row(key),
             FrozenOrigin::ReadRows { act, rows } => rows.iter().any(|(row, _)| row == key) || act.names_row(key),
+            FrozenOrigin::NamedRows { act, rows } => rows.iter().any(|(row, _)| row == key) || act.names_row(key),
             _ => false,
         }
     }
@@ -231,14 +260,12 @@ pub(crate) fn owed_by_a_redaction(view: &dyn View, batch: &Batch, arrived: &[cor
 /// the same class, reaches no guarded effect the ask did not name, makes no more money leave than the ask named (in
 /// its unit) together with the held act's own hold and every act gone under this yes before it (everything that
 /// leaves under one yes is at most what the yes named), is a verb of the held act's own pack or the fill of an
-/// operation a verb on the chain lists, is bound only to rows as they stood at the ask (a row the ask carried, at the
-/// revision it froze; any other row, only when no commit between the ask and the yes put it, read at the yes: a row
-/// another act changed in between never goes under the yes, whatever this run puts after it), and is the first act
-/// of its verb under this yes (the held act is the first of its own; a second act of the same verb is another
-/// request). Anything else asks again. The limits (c-gate-10's departure, kept, and the chief's word asked): a row
-/// the ask did not carry that the body picks after the yes passes when it stood unchanged since before the ask; a
-/// row this run puts after the yes passes whatever it puts; a row absent at the yes (never there, or deleted in
-/// between) passes when the run puts it. The cover is handed on only from the held act and from an act it covered
+/// operation a verb on the chain lists, is bound only to rows the ask carried (a row the held act is bound to, at the
+/// revision it froze, or a row its call named, `ActInput::binds`, need BOUND-KEYS: a named row the yes found changed
+/// since the ask runs nothing, `FrozenOrigin::rows_stand`), and is the first act of its verb under this yes (the held
+/// act is the first of its own; a second act of the same verb is another request). Anything else asks again: a row
+/// bound that the ask did not carry asks again, however long it stood. The limit: a named row this run puts after the
+/// yes passes whatever it puts. The cover is handed on only from the held act and from an act it covered
 /// (`FromOuter::covered`). It can NOT reach: an act below an act of the chain that went with no ask (another pack's
 /// verb), a later run of the held act (after it waited), a try of a pack's work, or an act whose wait is no ask (a
 /// refusal stays a refusal).
@@ -248,12 +275,10 @@ pub(crate) struct Cover {
     class: Name,
     reaches: Vec<Name>,
     money: Option<(Name, u64)>,
-    /// The rows the ask carried, each at the revision it froze.
+    /// The rows the held act is bound to, each at the revision it froze.
     bound: Vec<(RowKey, Id)>,
-    /// The commit the hold's judgement read (`HeldAct::seq`), and the moment the resumed act read (the yes): a row
-    /// last put in between, at the yes, was changed by another act since the ask.
-    asked: u64,
-    at_the_yes: core_store::Snapshot,
+    /// The rows the held act's call named (`FrozenOrigin::NamedRows`), standing at the yes as at the ask.
+    named: Vec<RowKey>,
     /// The acts gone under this yes so far, the held act first, shared down the chain; written where an act goes on
     /// ([`Cover::spend`]).
     spent: std::rc::Rc<std::cell::RefCell<Vec<Spent>>>,
@@ -276,14 +301,14 @@ fn held_money(judged: &Judged) -> Option<(Name, u64)> {
 
 impl Cover {
     /// The cover of the yes to `held`, resumed and judged now on `now`; none for a read.
-    pub(crate) fn of(held: &HeldAct, judged: &Judged, origin: &Origin, now: &core_store::Snapshot) -> Option<Cover> {
+    pub(crate) fn of(held: &HeldAct, judged: &Judged, origin: &Origin) -> Option<Cover> {
         let core_pack_api::Access::Write { class, .. } = &judged.verb.access else { return None };
         let bound = match origin {
             Origin::Nested { bound, .. } => bound.clone(),
             _ => Vec::new(),
         };
         let own = Spent { verb: held.verb.clone(), call: held.call, held: held_money(judged) };
-        Some(Cover { pack: judged.owner.clone(), class: class.clone(), reaches: held.reaches.clone(), money: held_money(judged), bound, asked: held.seq, at_the_yes: now.clone(), spent: std::rc::Rc::new(std::cell::RefCell::new(vec![own])) })
+        Some(Cover { pack: judged.owner.clone(), class: class.clone(), reaches: held.reaches.clone(), money: held_money(judged), bound, named: held.origin.named(), spent: std::rc::Rc::new(std::cell::RefCell::new(vec![own])) })
     }
 
     /// True when the act judged with `facts` would ask and this yes covers it (the rules above). It reads what went
@@ -297,8 +322,7 @@ impl Cover {
             Some((unit, amount)) => self.money.as_ref().is_some_and(|(u, cap)| *u == unit && before.iter().filter_map(|gone| gone.held.as_ref().filter(|(v, _)| *v == unit)).fold(amount, |sum, (_, a)| sum.saturating_add(*a)) <= *cap),
             None => true,
         };
-        let as_at_the_ask = |(key, _): &(RowKey, Id)| !self.bound.iter().any(|(carried, _)| carried == key) && core_rows::store::WholeView::written_at(&self.at_the_yes, key).is_none_or(|at| at <= self.asked);
-        let rows = bound.iter().all(|row| self.bound.contains(row) || as_at_the_ask(row));
+        let rows = bound.iter().all(|row| self.bound.contains(row) || self.named.contains(&row.0));
         let again = before.iter().any(|gone| gone.verb == judged.verb.name);
         facts.act.class == self.class && named && money && (judged.owner == self.pack || fills.is_some()) && rows && !again
     }
@@ -389,7 +413,7 @@ pub(super) fn hold_act(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &J
         place: f.place,
         actor: FrozenActor::freeze(&f.actor),
         for_whom: f.for_whom,
-        origin: FrozenOrigin::freeze(&f.origin),
+        origin: FrozenOrigin::freeze(&f.origin).naming(&f.input, &read.snapshot),
         request: f.request,
         effect: facts.act.effect,
         ask: ask.id,
