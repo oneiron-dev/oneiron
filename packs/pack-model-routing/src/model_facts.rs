@@ -31,6 +31,7 @@ pub fn check_provider(provider: &Provider) -> Result<(), FactFault> {
     if provider.host.is_some() && provider.locality == Locality::OnDevice {
         return Err(invalid("locality: on this machine is derived from a provider with no host, never typed in"));
     }
+    check_endpoint(provider.host.as_deref(), &provider.base_path)?;
     if provider.codecs.is_empty() {
         return Err(invalid("codecs: a provider serves at least one kind of call"));
     }
@@ -42,6 +43,44 @@ pub fn check_provider(provider: &Provider) -> Result<(), FactFault> {
         return Err(invalid("cache.long_warm_secs: shorter than warm_secs"));
     }
     Ok(())
+}
+
+/// The most bytes of a provider's host and base path together (old `MAX_BASE_URL_LEN`, which bound the two as one URL).
+const ENDPOINT_BYTES: usize = 2048;
+
+/// Where a provider is reached holds no key: user info, a query and a fragment are where a key rides in a URL, and
+/// a row of `model.provider` is read by every act of its place. PORT of old
+/// `crates/oneiron/src/dispatch_byoa/validate.rs`, `validate_endpoint`: no user info (even empty), no query, no
+/// fragment, no backslash, no white space, no control character, no empty port, at most 2,048 bytes. The host is a
+/// bare name or an address in brackets, then nothing or `:` and a port; the base path is empty or starts at a `/`
+/// (a path that started otherwise would be read as a part of the host once the two are joined). The refusal names
+/// the field and never a part of the value.
+fn check_endpoint(host: Option<&str>, base_path: &str) -> Result<(), FactFault> {
+    if host.map_or(0, str::len) + base_path.len() > ENDPOINT_BYTES {
+        return Err(FactFault::OverBound("host and base_path".into()));
+    }
+    if host.is_some_and(|host| !is_bare_host(host)) {
+        return Err(invalid("host: a bare host name with an optional port and nothing else (no scheme, user info, path, query or fragment)"));
+    }
+    let plain = |c: char| !c.is_control() && !c.is_whitespace() && !matches!(c, '?' | '#' | '\\');
+    if !(base_path.is_empty() || base_path.starts_with('/')) || !base_path.chars().all(plain) {
+        return Err(invalid("base_path: empty or from a `/`, with no query, fragment, backslash or white space"));
+    }
+    Ok(())
+}
+
+/// A name (`api.example.com`) or an address in brackets (`[::1]`), then nothing or `:` and a port of 0 to 65535.
+fn is_bare_host(host: &str) -> bool {
+    let (named, rest) = match host.strip_prefix('[') {
+        Some(inner) => match inner.split_once(']') {
+            Some((address, rest)) if address.chars().all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.')) => (address, rest),
+            _ => return false,
+        },
+        None => host.split_at(host.find(':').unwrap_or(host.len())),
+    };
+    let in_a_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | ':');
+    let port = |port: &str| port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok();
+    !named.is_empty() && named.chars().all(in_a_name) && (rest.is_empty() || rest.strip_prefix(':').is_some_and(port))
 }
 
 /// Checks a model row (old `put_model_registry_row`, `CatalogSeed::from_json`).
@@ -240,6 +279,32 @@ mod tests {
 
     fn model(id: &str) -> Model {
         Model { id: id.into(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 100, max_output_tokens: 10, prices: Prices::default(), descriptions: ["short".into(), "longer".into(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() }
+    }
+
+    // PORT of old `dispatch_byoa/validate.rs` (`validate_endpoint`) and its tests: every spelling that could carry
+    // a key, or turn the host into another one, is refused, and the refusal's text holds no part of the value.
+    #[test]
+    fn a_providers_host_is_a_bare_host_with_an_optional_port_and_its_base_path_holds_no_query_and_no_fragment_and_the_refusal_echoes_nothing() {
+        const MARKER: &str = "stand-in-token-0001";
+        let with = |host: Option<&str>, base_path: &str| Provider { host: host.map(str::to_string), base_path: base_path.to_string(), ..provider() };
+        for host in ["api.example.com", "api.example.com:8443", "localhost:11434", "127.0.0.1:8080", "[::1]", "[::1]:8080", "my_server.example.com"] {
+            assert_eq!(check_provider(&with(Some(host), "/v1")), Ok(()), "{host}");
+        }
+        for base_path in ["", "/", "/v1", "/api/v1beta"] {
+            assert_eq!(check_provider(&with(Some("api.example.com"), base_path)), Ok(()), "{base_path}");
+        }
+        let hosts = ["user:stand-in-token-0001@api.example.com", "stand-in-token-0001@api.example.com", "@api.example.com", "api.example.com?key=stand-in-token-0001", "api.example.com#stand-in-token-0001", "api.example.com/stand-in-token-0001", "https://api.example.com", "api.example.com:", "api.example.com:99999", "api.example.com:+80", "api.example.com:80:80", ":8080", "api.example.com\\stand-in-token-0001", "api.example.com stand-in-token-0001", "api.example.com\tx", "[::1]stand-in-token-0001", "[::1", "[]"];
+        for host in hosts {
+            let fault = check_provider(&with(Some(host), "/v1"));
+            assert_eq!(fault, Err(FactFault::Invalid("host: a bare host name with an optional port and nothing else (no scheme, user info, path, query or fragment)".into())), "{host}");
+        }
+        for base_path in ["/v1?key=stand-in-token-0001", "/v1#stand-in-token-0001", "@stand-in-token-0001.example.com/v1", ":stand-in-token-0001@other.example.com", "v1", "/v1 x", "/v1\\x", "/v1\nx"] {
+            let fault = check_provider(&with(Some("api.example.com"), base_path)).expect_err(base_path);
+            assert!(matches!(&fault, FactFault::Invalid(text) if text.starts_with("base_path:") && !text.contains(MARKER)), "{base_path}: {fault:?}");
+            // A model on this machine has no host; its base path keeps the same rule.
+            assert!(check_provider(&Provider { locality: Locality::ThirdParty, ..with(None, base_path) }).is_err(), "{base_path}");
+        }
+        assert_eq!(check_provider(&with(Some("api.example.com"), &format!("/{}", "a".repeat(ENDPOINT_BYTES)))), Err(FactFault::OverBound("host and base_path".into())));
     }
 
     #[test]
