@@ -147,7 +147,7 @@ fn after_a_new_version_old_placements_name_the_old_version_and_a_close_reopen_an
     let second = proofs_host::decode::<Proposed>(&output).version.expect("a version was written");
     assert_eq!(second.number, 2);
     assert_eq!(receipt.word, Some(words::RESHAPED), "the receipt of a new version ends in its word");
-    assert_eq!(tree_here(&mut vault, garden).tree.version, second, "the vault's newest version is in force in a place with no fork");
+    assert_eq!(tree_here(&mut vault, garden).tree.version, second, "the world's newest version is in force in a place with no fork");
     assert_eq!(of(&mut vault, None, &task, garden).placed, Some(before), "an old placement keeps its version");
     // The version before still reads under its name.
     let v1: TreeSeen = done_as(here(&mut vault, None, &verbs::TREE_READ, &TreeArgs { version: Some(seed.version) }, garden), &verbs::TREE_READ);
@@ -169,7 +169,7 @@ fn a_fork_asked_for_at_a_place_that_is_not_a_project_is_refused_and_writes_nothi
         let refused = refused(here(&mut vault, None, &verbs::PROPOSE, &ProposeArgs { based_on: seed.version, change: Change::Fork { seeded_at_birth } }, place));
         assert_eq!(refused.word, words::CHANGE_REFUSED);
         assert!(refused.why.contains("a fork is a project's"), "{}", refused.why);
-        assert_eq!(tree_here(&mut vault, place).tree, seed, "the vault's tree stays in force there");
+        assert_eq!(tree_here(&mut vault, place).tree, seed, "the world's tree stays in force there");
     }
     // So no place here holds a fork to promote from.
     let promote = Change::Promote { fork: project("garden"), node: "solve".into(), won: notes(&mut vault, "held out", 1, home()), lost: Vec::new() };

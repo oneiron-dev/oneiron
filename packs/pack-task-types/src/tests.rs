@@ -233,12 +233,12 @@ fn siblings_merge_only_when_they_agree() {
 
 #[test]
 fn a_fork_names_the_version_it_left() {
-    let mut vault = Tree::seeded();
-    split_solve(&mut vault, 3, 3, 3).unwrap();
-    let fork = vault.fork(false);
-    assert_eq!(fork.scope, Scope::Project { forked_from_version: vault.version, seeded_at_birth: false });
-    assert_eq!((vault.version.number, fork.version.number), (2, 3));
-    assert_eq!(fork.nodes, vault.nodes);
+    let mut worlds_tree = Tree::seeded();
+    split_solve(&mut worlds_tree, 3, 3, 3).unwrap();
+    let fork = worlds_tree.fork(false);
+    assert_eq!(fork.scope, Scope::Project { forked_from_version: worlds_tree.version, seeded_at_birth: false });
+    assert_eq!((worlds_tree.version.number, fork.version.number), (2, 3));
+    assert_eq!(fork.nodes, worlds_tree.nodes);
 }
 
 #[test]

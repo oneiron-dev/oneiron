@@ -157,7 +157,7 @@ impl TaskTypesBody {
             return Err(Refusal::new(words::INPUT_TOO_LARGE, format!("a proposal hands in at most {MAX_EVIDENCE} pieces of evidence and references (body::MAX_EVIDENCE)")));
         }
         let (current, fork_at) = tree_in_force(view, &cx.place)?;
-        let vault_place = Place::whole_world(cx.place.world);
+        let world_place = Place::whole_world(cx.place.world);
         // What a caller types is data, not proof: a count is the number of rows the proposal rests on that the
         // act's view gives at the call's place, each counted once in a proposal, and each a run's outcome.
         let mut counted = BTreeSet::new();
@@ -180,7 +180,7 @@ impl TaskTypesBody {
         };
         if let Change::Promote { fork, node, won, lost } = &args.change {
             if fork_at.is_some() {
-                return Err(refused_change("a promotion goes into the vault's tree: call it where no fork is in force", None));
+                return Err(refused_change("a promotion goes into the world's tree: call it where no fork is in force", None));
             }
             if current.version != args.based_on {
                 return Err(moved(&current, args.based_on));
@@ -199,7 +199,7 @@ impl TaskTypesBody {
             if !changed {
                 return done(&Proposed { version: None, types: Vec::new(), promotion: Some(promotion) }, Batch::new());
             }
-            let batch = put_tree(&upstream, &vault_place)?;
+            let batch = put_tree(&upstream, &world_place)?;
             return done(&Proposed { version: Some(upstream.version), types: vec![upstream.type_ref(node)], promotion: Some(promotion) }, batch).map(|answer| answer.ending_in(words::RESHAPED));
         }
         let (new, at, types, word) = match &args.change {
@@ -248,7 +248,7 @@ impl TaskTypesBody {
                 // A version of a tree is written where that tree's rows sit: a world's tree at the whole of the
                 // call's own world, a fork at its own place. A call made elsewhere is refused by the Gate
                 // (`gate.outside_the_place`), so a proposal changes the tree of the world it was judged in only.
-                (new, fork_at.unwrap_or(vault_place), types, words::RESHAPED)
+                (new, fork_at.unwrap_or(world_place), types, words::RESHAPED)
             }
         };
         let batch = put_tree(&new, &at)?;
@@ -454,8 +454,8 @@ fn pin_in_force(view: &dyn View, at: &Place, placed: &RowKey, lifted_now: Option
 }
 
 /// The judgment in force for a placed row: one made in the tree its place belongs to now (the fork's while a fork
-/// holds the place, else the vault's) stands before one made in the other tree, whatever their numbers: a fork's
-/// versions and the vault's are two countings. Then the highest number, the later stamp, the key.
+/// holds the place, else the world's) stands before one made in the other tree, whatever their numbers: a fork's
+/// versions and the world's tree's are two countings. Then the highest number, the later stamp, the key.
 fn newest_judgment(view: &dyn View, at: &Place, placed: &RowKey) -> Result<Option<Placed>, Refusal> {
     // Whether a fork holds a place now, read once for each place the judgments sit at (the placed row's). A fork
     // that does not read answers its own refusal: it is not read as "no fork".
