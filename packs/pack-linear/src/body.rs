@@ -587,9 +587,16 @@ impl LinearBody {
         };
         let (changes, next) = mapping.read_page(&body, last, before.as_deref())?;
         for change in changes {
-            let args = encode(&change);
-            let how = match core.call_verb(&verbs::APPLY, &ActInput { args, ..ActInput::default() }.encode()) {
-                InnerCall::Done(bytes) => postcard::from_bytes::<Applied>(&bytes).map(|a| a.how).unwrap_or(ApplyHow::NoopEcho),
+            // The change's link, by the issue's key; the apply is called AT the place of the link (the guide's page
+            // 15 of the core: a job at the vault's level names the place of a row its view gave it), so it reads
+            // and writes there and `tasks` answers there. A change no link names is ignored with no call.
+            let Some((_, row, _)) = self.task_of_issue(view, &change.issue.issue_id) else {
+                pulled.ignored += 1;
+                continue;
+            };
+            let input = ActInput { place: Some(row.place), args: encode(&change), ..ActInput::default() }.encode();
+            let how = match core.call_verb(&verbs::APPLY, &input) {
+                InnerCall::Done(bytes) => postcard::from_bytes::<Applied>(&bytes).map_err(|_| Refusal::new(words::ANSWER_UNREADABLE, "linear.apply answered another form"))?.how,
                 InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
                 InnerCall::DoneNotAtHand(_) => ApplyHow::NoopEcho,
                 InnerCall::Refused(refusal) => return Err(refusal),
