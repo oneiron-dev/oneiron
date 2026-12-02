@@ -1,5 +1,5 @@
-//! The agents a pack brings, and the Owner's one tap that admits them (the owner's ruling on nested signed acts:
-//! "a tap for the pack but you see the agents and can open their definitions etc, think android permissions").
+//! The agents a pack brings, and the Owner's one tap that admits them: one act per pack names its agents, on a
+//! permissions screen that lists each agent with its definition to open.
 //!
 //! A pack's declaration names every agent it brings ([`AgentBrought`]): its name under the pack's own name, the
 //! label people see, its definition as the text a person opens, and the Grant it declares. The act that installs (or
@@ -12,6 +12,7 @@
 //! the agent named there, the same digest, exactly the declared Grant, the caller the pack that brings it.
 //! It can NOT: admit an agent the declaration in force does not name, one whose definition changed (another
 //! digest), give the agent a power the declaration does not declare for it, admit an agent another pack brings,
+//! admit one agent twice (`pack.agent_admitted_already`), admit one named by an install no person's own hand made,
 //! or make any other signed act (a nested `people.invite` or `grant.give` is still refused `gate.no_key_here`).
 
 use crate::declaration::{ContentHash, GrantAsked};

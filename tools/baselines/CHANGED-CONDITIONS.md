@@ -405,7 +405,7 @@ its entry in the vault's activity log.
   runs nothing: the pin asserted (1 call, 1 open ask: a dead ask whose yes sent nothing) and now asserts (1 call, 0).
   The six TAG-N10 pins hold unchanged with the named row.
 
-## c-gate-15: the pack tap (the owner's ruling on nested signed acts)
+## The pack tap: one act per pack names its agents
 
 - core-gate `call::tests::the_verbs_that_need_the_gates_hands_are_routed` (baseline): the routes count 21, not 19:
   `pack.admit_agent` is the Gate's step, because the admission a pack's body asks for is signed with the key of the
