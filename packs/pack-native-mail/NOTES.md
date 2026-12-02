@@ -1,21 +1,25 @@
-# NOTES of `nativemail` (crate `pack-native-mail`), third mend run, after the outside reader's third reading
+# NOTES of `nativemail` (crate `pack-native-mail`), mend run 7, after `identity` landed (landing 58)
 
-- Lines of Rust: 1,036 code (`lib` 82, `declaration` 97, `forms` 172, `body` 265, `wire` 329, `report` 91), 1,150 tests
-  (`src/tests.rs` 391, `src/tests_body.rs` 351, `tests/gate/` 408); for 4,666 old lines of the brief's row (of which
-  about 1,550 are ported here, the rest go to `mail`, `identity`, Check-in, or are tests). This run: 237 lines of code
-  added and 78 taken out; tests 324 and 84.
-- `cargo check -p pack-native-mail` after a one-line edit: 0.26 s; its tests: 1.23 s (`tools/crate_seconds.sh`, on the
-  builders' machine under load); 44 tests, one binary under `tests/`.
+- Lines of Rust: 1,132 code (`lib` 95, `declaration` 101, `forms` 199, `body` 308, `wire` 338, `report` 91), 1,307 tests
+  (`src/tests.rs` 392, `src/tests_body.rs` 476, `tests/gate/` 439); for 4,666 old lines of the brief's row (of which
+  about 1,550 are ported here, the rest go to `mail`, `identity`, Check-in, or are tests). This run: 142 lines of code
+  added and 46 taken out; tests 165 and 11.
+- `tools/test_change.py pack-native-mail` on the builders' machine: build 0.2 s after the change, run 0.3 s; 49 tests
+  (39 in the crate, 10 in the one binary under `tests/`).
 - It names `core-pack-api` alone of the core (its tests also `core-gate`, `core-grant`, `core-memory`, `core-setting` for
   the list of changes, and `proofs-host`), plus `serde_json` (the old driver's JSON crate) and `url` (the library
-  under the old driver's `reqwest::Url`; already in the workspace's lock).
+  under the old driver's `reqwest::Url`; already in the workspace's lock). DEV-DEPENDENCY since this run: the landed
+  offerer `pack-channel-identity` (its `MakeTold` form and its port's names are compared byte for byte; one gate door
+  installs it and drives this filler through its `identity.request`).
 
 ## What it is
-It fills ONE port, `identity.provider` (offered by `identity`, not landed on `rebuild`: its forms are spelt again in
-`src/forms.rs` from its names page, with the `reference` the lead ordered into its spine run, and compared byte for
-byte in a test). It keeps no row, has no verb a person calls, no kind, no job. Its wire's door is the port it offers,
-`nativemail.server_api` (read outside; make: effect outside, NO look-up), which the base host fills: no pack calls it.
-One entry only the core calls: `nativemail.make_outcome`, where the make's answer is read.
+It fills ONE port, `identity.provider` (offered by `identity`, on `rebuild` since landing 58: its forms are spelt
+again in `src/forms.rs`, a pack names no other pack as a normal dependency; `make_told` is compared byte for byte with
+the offerer's own type). It keeps ONE row per make it journalled (`nativemail.make`, keyed by the make key: the
+journalled request, the reference, what the server answered; no address, no name), has no verb a person calls, no
+job. Its wire's door is the port it offers, `nativemail.server_api` (read outside; make: effect outside, NO look-up),
+which the base host fills: no pack calls it. One entry only the core calls: `nativemail.make_outcome`, where the make's
+answer is read, kept on the row and told to the offerer (`identity.provider.make_told`).
 
 ## Where each shape was read from (the evidence rule)
 Requests: the old driver (old `crates/oneiron/src/channel_identity_provider/stalwart.rs`) wins where it spoke. The
@@ -45,15 +49,15 @@ names a shape, it is built to that citation and said so, line by line:
 - The well-known path redirects and is never asked; the interface is routed with and without the final slash (both by
   the second reader's citation of `crates/http/src/request.rs`, not read by this run).
 
-## The gate (the brief, section 6): each sentence as the third reader reads it
+## The gate (the brief, section 6): each sentence, from the tests at e312f66c and the commit after it
 | # | result | need | what the named tests witness, and what they do not |
 |---|---|---|---|
-| 1 | NOT PASSED | G19, G27; `identity` not on `rebuild` | `the_gate_refuses_the_first_read_to_the_host_a_setting_names_and_nothing_leaves` witnesses the Gate's exact refusal and zero requests and accounts at the stand-in. `the_provision_reads_session_domain_and_account_then_journals_one_make` and `every_registry_call_names_the_management_account_the_session_gave` record SCRIPTED calls: no Write on the wire, no `provisioned` row. G19: the host is a Setting's value (the broker matches a literal host); G27: reads need a listed Read and every request is a POST to one path |
-| 2 | NOT PASSED | G19, G27; real `identity` | `a_provision_asked_again_finds_the_derived_account_and_journals_no_make` reads a preloaded scripted server; `prove_never_holds_with_no_reference_nor_on_a_server_changed_since_the_make` checks refusals and zero reads; `the_owners_server_setting_stands_after_reopen_and_ticks` only rereads a Setting. No dropped make reply, recovery tick, counted server account or recovered row. `LookUpFrame` has no body (NMAIL-LOOKUP-BODY); `identity`'s `prove` does not settle the Gate's intent (the Gate takes its CannotTell path with `look_up: false`) |
+| 1 | NOT PASSED | G19, G27 | `the_gate_refuses_the_first_read_to_the_host_a_setting_names_and_nothing_leaves` witnesses the Gate's exact refusal and zero requests and accounts at the stand-in; `the_real_offerers_request_reaches_this_filler_and_g19_stops_its_first_read` the same through the REAL offerer's `identity.request`. `the_provision_reads_session_domain_and_account_then_journals_one_make` and `every_registry_call_names_the_management_account_the_session_gave` record SCRIPTED calls: no Write on the wire, no `provisioned` row. G19: the host is a Setting's value (the broker matches a literal host); G27: reads need a listed Read and every request is a POST to one path |
+| 2 | NOT PASSED | G19, G27 | at the body only: `a_provision_asked_again_under_one_key_sends_nothing_and_answers_from_the_makes_row`, `a_made_make_is_told_to_the_offerer_and_a_provision_asked_again_answers_it_without_a_request`, `a_refused_make_is_told_not_made_and_a_doubt_or_a_strange_answer_tells_nothing` (a scripted core); `a_provision_asked_again_finds_the_derived_account_and_journals_no_make` reads a preloaded scripted server; `prove_never_holds_with_no_reference_nor_on_a_server_changed_since_the_make` checks refusals and zero reads; `the_owners_server_setting_stands_after_reopen_and_ticks` only rereads a Setting. No dropped make reply, recovery tick, counted server account or recovered row. `LookUpFrame` has no body (NMAIL-LOOKUP-BODY); `identity`'s `prove` does not settle the Gate's intent (the Gate takes its CannotTell path with `look_up: false`) |
 | 3 | NOT PASSED | NMAIL-VALUE-AT-ROWS, G181 | `the_pace_rows_are_values_in_the_row_form_of_delivery_pace` asserts maps and 25/100/50/10 only. `KeyValue` has no selector and `Declaration.values` is not filled; the delivery hook only Continues and the Gate refuses a hook's Ask. No 26th or degraded 11th send waits |
 | 4 | NOT PASSED | no close that keeps the mail is known; no report road; no `identity.signal` writer on `rebuild` | `release_sends_nothing_and_answers_not_offered` (a caller refusal, zero scripted calls), `no_request_this_wire_builds_destroys_or_updates` (values), the report tests (pure). No server close, bounce or stored signal is observed |
 | 5 | PART | G19 | PASSED parts: `sentence_5_with_the_server_empty_the_pack_offers_no_address_and_describe_says_so` (real Gate, stand-in offerer); `sentence_5_an_agent_is_refused_the_key_and_the_owners_change_is_in_the_list_of_changes` (the general-power refusal, one decoded Owner change row); `sentence_5_an_agent_holding_setting_set_is_refused_the_risky_key` (the actor is given only general Setting power by the test's set-up; the exact risky refusal). NOT PASSED: receipt at the configured service only, a second service seeing none |
-| 6 | NOT PASSED | G19; `identity`'s address row and `identity.read` | `the_pack_declares_no_kind_and_stores_no_row_of_its_own` checks the declaration and the pack's table prefix after an unreached provision, no erase; `a_member_without_the_powers_is_refused_the_entry_and_the_port` takes any refusal and has no mailbox (direct filler calls are CoreOnly, even for an Owner) |
+| 6 | NOT PASSED | G19; NMAIL-ROW-WITH-ADDRESS | `the_pack_keeps_a_row_only_for_a_make_it_journalled` checks the one kind and the pack's table prefix after an unreached provision, no erase; the make's row is reached by no erase of the address (NMAIL-ROW-WITH-ADDRESS); `a_member_without_the_powers_is_refused_the_entry_and_the_port` takes any refusal and has no mailbox (direct filler calls are CoreOnly, even for an Owner) |
 | 7 | NOT PASSED | G19, G27 | `the_make_frame_is_the_old_drivers_body_and_names_the_login_only_by_its_handle` checks a handle and no authorization header; `no_request_this_wire_builds_destroys_or_updates` checks frames, not the service's log. The made-up key is never bound: no custody, receipt or replay scan |
 
 `an_agents_provision_under_the_defaults_is_held_and_nothing_leaves` is NOT counted as a sentence's pass: the test gives
@@ -90,24 +94,39 @@ eligible domain and it must be the asked one. In both: a page that may be cut sh
 limit (16), as long as the lower `limit` the server answers, or shorter than its `total`: `domain_unfit`
 (`a_server_that_clamps_its_query_page_makes_nothing`, `a_query_page_that_may_be_cut_short_is_no_list`).
 
-## A request made twice (MED 4, the lead's ruling)
-No row of this pack. The offerer holds "a make was journalled under this key" on its address row and calls `prove`
-before it ever calls `provision` again for that key. In this pack: the make's creation id is made from the request's
-key (`m` and its first 16 bytes in hex), never a clock, so the same request makes the same bytes and the answer names
-the request's creation. JMAP's creation id is scoped to one request (RFC 8620 5.3): it does NOT make the server take
-two requests as one. An account query's empty page is "no account yet" only when the page is whole. What a second
-request can still do: it can leave (a second `x:Account/set`); the server's unique key on name and domain refuses it
-(`primaryKeyViolation`), so no second mailbox is made; its outcome entry reads `NotCreated`.
+## A request made twice (MED 4; mend run 7, the lead's line 2)
+The offerer provisions ONCE per make key and asks `prove` for an unknown outcome (its page, item 2: "Called again
+under a key you hold a row for: journal nothing, answer from that row"). This pack now holds that row: `provision`
+writes `nativemail.make/<make key>` in the batch of the act that journals the make (`Expected::Absent`), and a
+`provision` asked again under the key sends NO request (no read, no second `x:Account/set` for the server's unique key
+to refuse) and answers from the row: `Held` after the server's `created`, `Failed` after its `notCreated`, else the
+first `Unknown` (`a_provision_asked_again_under_one_key_sends_nothing_and_answers_from_the_makes_row`,
+`a_made_make_is_told_to_the_offerer_and_a_provision_asked_again_answers_it_without_a_request`; both red with the
+row's read taken out). The creation id is `m` and the make key's stored form in hex (67 characters), never a clock.
+JMAP's creation id is scoped to one request (RFC 8620 5.3): the row, not the id, keeps a second make from leaving.
 
-## The make's answer (MED 7, the lead's ruling)
-`provision` names `nativemail.make_outcome` in `on_outcome`: a READ entry only the core calls (no guarded effect,
-never held, no row, no call). It reads the set's answer: `created` of the ONE creation with an id: `Created` (nothing to
-keep: `prove` reads the account back and the reference binds it); `notCreated`, a set error, a status that is no
-success, or an answer not read: `NotCreated` with the word; no answer: `NoAnswer`
-(`the_makes_answer_is_read_and_a_200_with_not_created_made_nothing`: an HTTP 200 with `notCreated` made nothing).
-The offerer is NOT told: `identity.signal.note` carries a delivery, bounce, complaint or reply of a row, not "this make
-made nothing", and is not bent to it (NAMES-GAP[channel-identity] in LEAD.md, with the form needed). The address stays
-unknown until `prove`. The Gate's own verdict still records a 200 as sent: NMAIL-EFFECT-ANSWER.
+## The make's answer (MED 7; the open MED of the READY file; mend run 7, the lead's line 1)
+`provision` names `nativemail.make_outcome` in `on_outcome`: a WRITE only the core calls, as an act of the pack's own
+(class `standing_grant_work`, never held, no guarded effect). It reads the set's answer and finds the make key in this
+wire's creation id; with the make's row standing for the very request the core tells of (its act and number), it keeps
+the read on the row and calls `identity.provider.make_told` (declared with `.calling(...)`, filled by `identity`), as
+the offerer's page, item 6, says:
+- the server's `created` for the creation: `made: true` (the offerer then asks `prove`, which reads the account back);
+- its `notCreated` for the creation: `made: false` with the server's set-error type, the server's proof that nothing
+  was made (the offerer's row reads `NotMade`; the reservation is given up);
+- a doubt (no answer, not confirmed, a status that is no success, an answer that names no creation of this wire, an
+  answer for another request): NOTHING is told and the row is left as it was. NAMES-GAP[channel-identity]: `MakeTold`
+  has no form for a doubt (proposed: `doubt: bool` at its END, `#[serde(default)]`); its page's `identity.settle`
+  asks `prove` again (up to `identity.settle.reads`), and `prove` never answers `NotHeld`.
+Doors: `a_made_make_is_told_to_the_offerer_and_a_provision_asked_again_answers_it_without_a_request`,
+`a_refused_make_is_told_not_made_and_a_doubt_or_a_strange_answer_tells_nothing`,
+`make_told_is_the_offerers_operation_and_form_byte_for_byte` (all at the body with a scripted core: each red with the
+call taken out). THROUGH THE REAL OFFERER they are NOT reached: every request of this pack stops at the Gate's first
+read (G19), so no make leaves and the core tells no outcome
+(`the_real_offerers_request_reaches_this_filler_and_g19_stops_its_first_read`). The Gate's own verdict still records
+a 200 as sent: NMAIL-EFFECT-ANSWER. Landing 61's rule: `make_told` is a fill inside the pack's own act, asked of
+nobody, never held; the held make of `provision` builds its request from the act's input and the server's reads
+alone (the make's row is read only to answer WITHOUT a request).
 
 ## What is NOT carried from the old driver
 - A NAMED mailbox (MED 6): the old driver made and receipted named mailboxes (old `stalwart.rs` 272-299, 405-419;
@@ -145,14 +164,24 @@ before it calls `provision` (ordered into its spine run). This pack keeps its ow
 the shape `own_address`; the place is marked `NAMES-GAP[channel-identity]` in `body::provision`.
 
 ## What stays after an erase
-Nothing: the pack keeps no row. What the make leaves in the Gate's journal is the Gate's.
+The row of a make, `nativemail.make/<make key>`: the journalled request (act, number), the reference (the server's
+host and the server's id of the account) and the server's answer. No address, no name, no word of a person. It is
+reached by no erase of the address: the filler cannot name the offerer's address row as its source (its view does not
+give it) and the offerer's kind cannot name this kind: NMAIL-ROW-WITH-ADDRESS. What the make leaves in the Gate's
+journal is the Gate's.
 
 ## NOT done
 - The Gate's verdict on the make follows the status, not the body: NMAIL-EFFECT-ANSWER (the outcome entry reads the
-  body after the verdict and cannot tell the offerer: NAMES-GAP[channel-identity]).
+  body after the verdict and tells the offerer since mend run 7).
+- The lead's line 3 (one whole door with the real offerer: request, provision, make, outcome, `make_told`, bound and
+  proved, release, erase): NOT DONE past the provision's first read (G19); release sends nothing (no close known);
+  the make's row would stay after the erase (NMAIL-ROW-WITH-ADDRESS).
+- `describe` says nothing of a derived local part (`identity`'s form has no field yet: its NAMES-GAP[native-mail]);
+  named mailboxes stay refused (NMAIL-EFFECT-ANSWER).
 - The pace rows and the "always ask" mode row are not brought (NMAIL-VALUE-AT-ROWS, G181); `pace_rows` and
   `report.rs` are reached by unit tests only until their contracts land.
-- The byte test compares hand-built bytes, not `identity`'s own types: `channel-identity` has not landed.
+- The byte test of the other operations still compares hand-built bytes; only `make_told` is compared with the
+  offerer's own type (next run: the rest, now that `pack-channel-identity` is a dev-dependency).
 - The path's final slash is dropped from every same-origin advertised path, not only the `/jmap/` alias: kept so,
   since a frame's path with a final slash meets NMAIL-PATH-SLASH; old `connect` required `downloadUrl`, and the rule is
   kept (a mend drops no rule of the old code), though only `mail`'s fetch uses it.
@@ -161,7 +190,8 @@ Nothing: the pack keeps no row. What the make leaves in the Gate's journal is th
 None lean on it. The filler is named `nativemail`; its entries and forms are those of `identity.provider` plus the
 `reference` at the end of `Provisioned::Held`, `Provisioned::Unknown`, `Proved::Held`, `ProveRequest` and
 `ReleaseRequest`. Its keys: `nativemail.server`, `nativemail.domain` (both RISKY, vault and machine). Its entry only
-the core calls: `nativemail.make_outcome` (`OutcomeTold` in, `MakeRead` out). Failure words of `Provisioned::Failed`
+the core calls: `nativemail.make_outcome` (`OutcomeTold` in, `MakeRead` out; calls `identity.provider.make_told`).
+Its one kind: `nativemail.make` (read by nobody else). Failure words of `Provisioned::Failed`
 include `not_manager`. The server's login handle: `server_login(host)` =
 `Id::of(Purpose::new("nativemail.server_login"), &[host trimmed, ASCII lower case])`, bound once for each of
 `nativemail.provision` and `nativemail.prove` (`skills/setup/SKILL.md`).
