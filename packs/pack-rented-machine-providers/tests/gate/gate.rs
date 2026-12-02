@@ -324,6 +324,22 @@ fn a_failed_delete_is_told_by_its_word_and_the_next_takes_a_new_id() {
     vault.ticks(3);
     assert_eq!(deletes_and_boxes(&vault), (2, 0), "the second delete deleted the box");
     assert!(matches!(look_up(&mut vault, "attempt 1"), RentState::Gone { billed_ms: Some(_) }), "gone, with its billed time");
+    assert!(matches!(down(&mut vault, "attempt 1"), RentState::Gone { billed_ms: Some(_) }), "a Down after: gone");
+    assert_eq!(rows_of_a_box(&mut vault), 0, "no told row outlives the box (the reading's MED body.rs:309)");
+    assert!(matches!(up(&mut vault, "attempt 1"), RentState::Gone { .. }), "Up after our own delete says gone, as the look-up does");
+}
+
+/// The reading's new HIGH, the path it names: a second Up of one key while the first create has not left. The
+/// offerer sends one Up per key; this side refuses a second create too: while a create of the key is journalled and
+/// not told (its row stands), Up answers Asked and journals nothing.
+#[test]
+fn a_second_up_of_a_key_whose_create_has_not_left_makes_no_second_create() {
+    let mut vault = offered(true);
+    assert_eq!(up(&mut vault, "attempt 4"), RentState::Asked);
+    assert_eq!(up(&mut vault, "attempt 4"), RentState::Asked, "the second Up, before any tick");
+    assert_eq!(rows_of_a_box(&mut vault), 1, "one create journalled for the key, not two");
+    vault.ticks(3);
+    assert_eq!(crate::calling_pack::heard(&a_key("attempt 4")).len(), 1, "one create told");
 }
 
 /// The lead's ruling of 3 Dec (line 8), the pack's half of sentence 4: the boxes under the vault's tag are listed

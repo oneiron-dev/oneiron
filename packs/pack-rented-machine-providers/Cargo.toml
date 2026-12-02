@@ -28,3 +28,5 @@ core-secret = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
+# The offerer of `gpu.rent`, landed: its label maker and its port's forms, compared byte for byte in tests.
+pack-gpu-jobs = { path = "../pack-gpu-jobs" }

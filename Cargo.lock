@@ -3123,6 +3123,7 @@ dependencies = [
  "core-pack-api",
  "core-secret",
  "core-vault",
+ "pack-gpu-jobs",
  "postcard",
  "proofs-host",
  "proptest",

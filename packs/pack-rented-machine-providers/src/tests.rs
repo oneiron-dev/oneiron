@@ -245,9 +245,19 @@ fn a_create_is_told_sent_not_sent_or_not_confirmed() {
     assert_eq!(told(403, r#"{"error":{"code":403,"errors":[{"reason":"quotaExceeded"}]}}"#), refused(words::QUOTA));
     assert_eq!(told(400, r#"{"error":{"errors":[{"reason":"invalid"}]}}"#), refused(words::PROVIDER_REFUSED));
     assert_eq!(told(401, ""), refused(words::LOGIN_REFUSED));
-    assert_eq!(told_create(&OutsideOutcome::Failed { word: Name::new("core.send_failed") }), refused(Name::new("core.send_failed")));
+    assert_eq!(told(404, r#"{"error":{"errors":[{"reason":"notFound"}]}}"#), refused(words::PROVIDER_REFUSED));
+    assert_eq!(told(429, r#"{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}"#), refused(words::PROVIDER_REFUSED));
+    // The core's refusal before the request left (core-gate, effect/step.rs `refused_before_send`): its own word.
+    let before = core_gate::effect::words::REQUEST_NOT_DECLARED;
+    assert_eq!(told_create(&OutsideOutcome::Failed { word: before.clone() }), refused(before));
     // (3) not confirmed: never "not sent" for a doubt
     assert_eq!(told(409, r#"{"error":{"errors":[{"reason":"alreadyExists"}]}}"#), doubt, "a box of the name stands: not an accepted create");
+    assert_eq!(told(412, ""), doubt, "an answer this pack cannot place");
+    // THE NEW HIGH: through the Gate every 4xx (409 included) reaches the outcome entry as the core's failed word for a
+    // request that LEFT, with no status. It is a doubt, never "not sent".
+    assert_eq!(crate::gce::body::FAR_SIDE_ANSWERED_4XX, core_gate::effect::words::SEND_FAILED, "the core's word, by its own constant");
+    let far_side = told_create(&OutsideOutcome::Failed { word: core_gate::effect::words::SEND_FAILED });
+    assert_eq!(far_side, UpToldWord { sent: false, not_confirmed: true, word: "gate.send_failed".into() }, "a 409 through the Gate is not confirmed");
     assert_eq!(told(503, ""), doubt);
     assert_eq!(told(200, "{}"), doubt, "a 2xx that is no operation");
     assert_eq!(told_create(&OutsideOutcome::NotConfirmed), doubt);
@@ -285,4 +295,16 @@ fn the_create_names_its_accelerators_and_keeps_the_rate_it_was_rented_at() {
     assert_eq!(n1["labels"][wire::RATE_LABEL], "7");
     let g2 = body(ask("g2-standard-8", if class_rows::bundles_gpus("g2-standard-8") { 0 } else { 1 }));
     assert!(g2.get("guestAccelerators").is_none(), "a G2 machine type carries its GPU");
+}
+
+/// The port's label (NAMES[gpu-jobs], thirteenth and fourteenth issues): the label written on a box and found by is
+/// exactly the offerer's `key_label`, byte for byte, and has the form its report check reads.
+#[test]
+fn the_box_carries_the_ports_key_label_byte_for_byte() {
+    for what in [&b"k"[..], b"another key", b""] {
+        let key = Id::of(Purpose::new("rented.gce.test"), &[what]);
+        let ours = crate::gce::wire::key_label(&key);
+        assert_eq!(ours, pack_gpu_jobs::forms::key_label(key), "the offerer's label");
+        assert!(pack_gpu_jobs::forms::is_key_label(&ours) && ours.len() == 52, "inside a label's 63: {ours}");
+    }
 }

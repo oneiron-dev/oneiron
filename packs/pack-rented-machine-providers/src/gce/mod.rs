@@ -37,8 +37,8 @@ pub mod verbs {
     pub const ACCOUNT_LIST: Name = Name::new("rented.gce.account.list");
 }
 
-/// Its one kind of row, a table of its own name: the account. It keeps NO row of a box (the one state of a box is
-/// gpu-jobs').
+/// Its three kinds of row: the account, a create not told yet, a failed delete told once. It keeps NO row of a box's
+/// state (the one state of a box is gpu-jobs'); the last two are deleted when told, asked again, or the box is gone.
 pub mod kinds {
     use core_pack_api::base::register::Name;
     /// A GCE account: its project and the id of its kept login (never a value). Keyed by the account's id.
@@ -123,8 +123,8 @@ pub mod words {
     pub const LOGIN_REFUSED: Name = Name::new("rented.gce.login_refused");
     /// A box of the key's name stands at GCE without this account's tag and the key's label: not ours.
     pub const UNKNOWN_BOX: Name = Name::new("rented.gce.unknown_box");
-    /// Nobody can say whether the create reached GCE (the core could not confirm it, or GCE's answer does not say):
-    /// told as sent, so a delete stays owed.
+    /// Nobody can say whether the create made a box (the core could not confirm it, or GCE's answer does not say):
+    /// told `sent: false, not_confirmed: true`, so gpu-jobs looks the box up by its key and never writes it gone.
     pub const CREATE_NOT_CONFIRMED: Name = Name::new("rented.gce.create_not_confirmed");
     pub const ERROR_WORDS: [Name; 7] = [UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ACCOUNT, BAD_PROJECT, NO_SUCH_CLASS, NO_BOOT_IMAGE, TERMS_NOT_HANDED];
     /// Words an answer carries in `RentState::Refused`, not a refusal of the act.

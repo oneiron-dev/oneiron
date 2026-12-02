@@ -213,8 +213,11 @@ fn up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentUp) -> Re
         Seen::NotThere => match operation(core, &gce, &insert_id(&ask.key))? {
             Operation::NotDone => RentState::Asked,
             Operation::Failed(word) => RentState::Refused { word },
-            Operation::Done { .. } => RentState::TakenAway,
+            // Made and no longer held: gone after our own delete, else taken away; read as the look-up reads it.
+            Operation::Done { .. } => absent(core, &gce, &ask.key, Some(true), RentState::CannotTell)?,
             Operation::CannotTell => RentState::CannotTell,
+            // A create of this key journalled and not yet told (its row stands): one create per key, never a second.
+            Operation::None if create_untold(cx, view, &ask.key) => RentState::Asked,
             Operation::None => {
                 let ask_gce = wire::BoxAsk { project: &gce.row.project, zone: &class.zone, name: &name, machine_type: &class.class, image: &image, spot: class.spot, ends_at: &ends_at, labels: &gce.labels, rate: terms.rate, device_kind: &class.device_kind, devices: if classes::bundles_gpus(&class.class) { 0 } else { class.devices }, link: &link, request_id: &insert_id(&ask.key) };
                 // NOT PASSED G103/MW-1: the create is a paid effect journalled with this act; it leaves under a hold.
@@ -228,6 +231,12 @@ fn up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentUp) -> Re
         },
     };
     answer(&state, batch)
+}
+
+/// Whether a create of `key` is journalled and the core has not told its outcome yet (its row stands).
+fn create_untold(cx: &ActContext, view: &dyn View, key: &Id) -> bool {
+    let rows = view.scan(&kinds::CREATE, b"");
+    rows.into_iter().filter(|(_, row)| row.kind == kinds::CREATE && row.place.is_inside(&cx.place)).any(|(_, row)| row.read_in_form::<CreateRow>().is_ok_and(|create| &create.key == key))
 }
 
 /// The id of a create's row: the create's request.
@@ -281,6 +290,25 @@ fn look_up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentLook
     answer(&state, Batch::new())
 }
 
+/// The told row of the failed delete `failed`: its word was answered once.
+fn told_key(failed: &str) -> RowKey {
+    RowKey::by_id(kinds::DELETE_TOLD, Id::of(purposes::DELETE_TOLD, &[failed.as_bytes()]))
+}
+
+/// `batch` with every told row of the key's chain of deletes deleted: once a delete is asked again, or the box is
+/// gone, no failure before it is answered again.
+fn forget_told(cx: &ActContext, view: &dyn View, key: &Id, mut batch: Batch) -> Batch {
+    let mut id = delete_id(key);
+    for _ in 0..MOST_DELETES {
+        let told = told_key(&id);
+        if let Some((row, ())) = own_row::<()>(cx, view, &told) {
+            batch = batch.expect(told.clone(), Expected::Version(row.version())).delete(told);
+        }
+        id = next_delete_id(&id);
+    }
+    batch
+}
+
 fn down(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentDown) -> Result<Answer, Refusal> {
     let gce = Gce::of(cx, view, ask.account, &ask.key)?;
     let name = wire::box_name(&ask.key);
@@ -296,12 +324,17 @@ fn down(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentDown) -
         Seen::NotThere => match absent(core, &gce, &ask.key, ask.up_told, RentState::Asked)? {
             // Nothing was made: the create was told not sent, or GCE's operation of it failed.
             RentState::NotThere | RentState::Refused { .. } => RentState::Gone { billed_ms: Some(0) },
-            // Gone with its billed time, asked, cannot tell, or taken away by GCE (its billed time unknown): as told.
+            // Gone: no told row of the key outlives the box.
+            gone @ RentState::Gone { .. } => {
+                batch = forget_told(cx, view, &ask.key, batch);
+                gone
+            }
+            // Asked, cannot tell, or taken away by GCE (its billed time unknown): as told.
             other => other,
         },
         Seen::Box { zone, .. } => {
             let asked = deletes(core, &gce, &ask.key, true)?;
-            let told = asked.failed.as_ref().map(|(failed, word)| (RowKey::by_id(kinds::DELETE_TOLD, Id::of(purposes::DELETE_TOLD, &[failed.as_bytes()])), word.clone()));
+            let told = asked.failed.as_ref().map(|(failed, word)| (told_key(failed), word.clone()));
             match (asked.op, told) {
                 (Operation::NotDone, _) => RentState::Asked,
                 (Operation::CannotTell, _) => RentState::CannotTell,
@@ -312,6 +345,7 @@ fn down(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentDown) -
                     RentState::Refused { word }
                 }
                 _ => {
+                    batch = forget_told(cx, view, &ask.key, batch);
                     core.call_port(&PortCall::new(ports::COMPUTE, ports::DELETE), &gce.login(wire::delete(&gce.row.project, &zone, &name, &asked.id)).encode(), None).journalled()?;
                     RentState::Asked
                 }
@@ -321,14 +355,27 @@ fn down(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentDown) -
     answer(&state, batch)
 }
 
+/// The core's word for a request that LEFT and that the far side answered with a status of the 4xx class
+/// (`core-gate`, `effect::words::SEND_FAILED`): it names no status and no error, so it proves nothing about a box.
+/// Every other word of a failed outcome is the core's refusal before the request left (NEED-NOW G-UPTOLD-STATUS).
+pub const FAR_SIDE_ANSWERED_4XX: Name = Name::new("gate.send_failed");
+
+/// GCE's answers to `instances.insert` that refuse the create and make nothing (GCE's error reference): 400
+/// `invalid`/`badRequest`, 401 `authError`, 403 `quotaExceeded`/`forbidden`, 404 `notFound` (project, zone, image or
+/// machine type), 429 `rateLimitExceeded`. 409 `alreadyExists` is NOT among them: a box of the name stands.
+const REFUSED_AND_MADE_NOTHING: [u16; 5] = [400, 401, 403, 404, 429];
+
 /// What the core told of a create, as `gpu.rent.up_told` carries it (the lead's ruling of 3 Dec 00:56): SENT only
 /// when GCE's answer is an operation it accepted; NOT SENT alone only on proof that no box was or will be made (the
-/// core's failure before it left, or GCE's own refusal: a 4xx other than 409, or an operation answered DONE with an
-/// error); every other answer, and the core's "not confirmed", is NOT CONFIRMED, with the word.
+/// core's refusal before the request left; GCE's own refusal by a status of [`REFUSED_AND_MADE_NOTHING`]; an
+/// operation answered DONE with an error); every other answer is NOT CONFIRMED, with the word: the core's "not
+/// confirmed", 409 `alreadyExists`, and a failed outcome of a request that left, which carries no status.
 pub fn told_create(outcome: &OutsideOutcome) -> UpToldWord {
-    let not_confirmed = UpToldWord { sent: false, not_confirmed: true, word: words::CREATE_NOT_CONFIRMED.to_string() };
+    let doubt = |word: Name| UpToldWord { sent: false, not_confirmed: true, word: word.to_string() };
+    let not_confirmed = doubt(words::CREATE_NOT_CONFIRMED);
     let refused = |word: Name| UpToldWord { sent: false, not_confirmed: false, word: word.to_string() };
     match outcome {
+        OutsideOutcome::Failed { word } if word == &FAR_SIDE_ANSWERED_4XX => doubt(word.clone()),
         OutsideOutcome::Failed { word } => refused(word.clone()),
         OutsideOutcome::NotConfirmed => not_confirmed,
         OutsideOutcome::Sent { answer } => match FarAnswer::read(answer) {
@@ -337,7 +384,7 @@ pub fn told_create(outcome: &OutsideOutcome) -> UpToldWord {
                 Some(Operation::Failed(word)) => refused(word),
                 _ => not_confirmed,
             },
-            Some(far) if (400..500).contains(&far.status) && far.status != 409 => refused(wire::refusal_word(&far)),
+            Some(far) if REFUSED_AND_MADE_NOTHING.contains(&far.status) => refused(wire::refusal_word(&far)),
             _ => not_confirmed,
         },
     }

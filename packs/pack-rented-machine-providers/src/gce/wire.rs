@@ -56,9 +56,14 @@ pub fn account_tag(world: &Id, account: &Id) -> String {
     Id::of(purposes::VAULT_TAG, &[world.as_bytes(), account.as_bytes()]).to_hex()[..TAG_HEX].to_string()
 }
 
-/// The value of the label `oneiron-key`: a fingerprint of gpu-jobs' key.
+/// The alphabet of the port's key label: base32, lower case.
+const LABEL_LETTERS: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+
+/// The value of the label `oneiron-key`: THE PORT'S `key_label` (NAMES[gpu-jobs], thirteenth issue): the key's 32
+/// bytes in base32, lower case, no padding, 52 characters. A report hands exactly it back.
 pub fn key_label(key: &Id) -> String {
-    Id::of(purposes::BOX, &[b"label", key.as_bytes()]).to_hex()[..TAG_HEX].to_string()
+    let bits: Vec<usize> = key.as_bytes().iter().flat_map(|byte| (0..8).rev().map(move |bit| usize::from(byte >> bit & 1))).collect();
+    bits.chunks(5).map(|five| LABEL_LETTERS[five.iter().fold(0, |index, bit| index << 1 | bit) << (5 - five.len())] as char).collect()
 }
 
 /// The two labels a box of ours carries: a box is ours by them, never by its name alone.
