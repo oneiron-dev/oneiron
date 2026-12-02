@@ -71,6 +71,14 @@ pub struct ParsedIcsFeed {
 /// [`CalendarError::InvalidWallTime`], [`CalendarError::NonexistentWallTime`])
 /// for `TZID`-parametrized times.
 pub fn parse_ics_feed(input: &[u8]) -> Result<ParsedIcsFeed, CalendarError> {
+    let mut feed = parse_ics_feed_in_text_order(input)?;
+    feed.events.sort_by_key(|event| event.properties.recurrence_id_utc.is_some());
+    Ok(feed)
+}
+
+/// [`parse_ics_feed`] before its sort: the events in the order the text carries them, so that a caller can pair each
+/// with its own lines of the text (not in the old code: the kept text of an event is this build's).
+pub fn parse_ics_feed_in_text_order(input: &[u8]) -> Result<ParsedIcsFeed, CalendarError> {
     let text = std::str::from_utf8(input).map_err(|_| ics_parse("feed body is not valid UTF-8"))?;
     let unfolded = unfold_within_bounds(text)?;
     let trimmed = unfolded.trim();
@@ -108,7 +116,6 @@ pub fn parse_ics_feed(input: &[u8]) -> Result<ParsedIcsFeed, CalendarError> {
             events.push(event);
         }
     }
-    events.sort_by_key(|event| event.properties.recurrence_id_utc.is_some());
     Ok(ParsedIcsFeed { events })
 }
 

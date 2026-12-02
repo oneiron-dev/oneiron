@@ -41,7 +41,7 @@ mod emit;
 mod parse;
 
 pub use self::emit::{CalendarInviteMethod, IMIP_EVENT_TZID_PROPERTY, IMIP_PRODUCT_ID, ImipEmitRequest, emit_imip_ics};
-pub use self::parse::{ParsedCalendarProperties, ParsedIcsFeed, ParsedVEvent, parse_ics_feed};
+pub use self::parse::{ParsedCalendarProperties, ParsedIcsFeed, ParsedVEvent, parse_ics_feed, parse_ics_feed_in_text_order};
 
 pub use self::calendar_timezone::{ics_vtimezone_tzid, ics_with_calendar_timezone};
 pub use self::emit::emit_imip_ics_with_organizer_zones;

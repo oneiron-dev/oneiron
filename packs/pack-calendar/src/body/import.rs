@@ -29,7 +29,7 @@ use crate::claim_text::{Fact, PassportValue};
 use crate::claim_values::{CalendarOrigin, CalendarSeriesExceptionValue, CalendarStatus, CalendarStatusBasis, CalendarStatusValue};
 use crate::event_facts::CalendarClaimValue;
 use crate::forms::{ImportAnswer, ImportArgs, ImportOutput, ReviewList, ReviewRef, SettleArgs, SettleOutput, SourceTextRow};
-use crate::ics::{ParsedVEvent, parse_ics_feed};
+use crate::ics::{ParsedVEvent, parse_ics_feed_in_text_order};
 use crate::import_values::{check_import_values, import_claim_values};
 use crate::passport_decision::{PassportDecision, PassportHead, classify_against_admitted};
 use crate::{kinds, words};
@@ -241,12 +241,17 @@ pub(crate) fn import(call: &Call, args: ImportArgs) -> Result<Answer, Refusal> {
 /// does not read. A text whose events' own lines cannot be cut out exactly is refused too: a text is kept exact or
 /// not at all.
 pub(crate) fn parsed(text: &[u8]) -> Result<Vec<Came>, Refusal> {
-    let feed = parse_ics_feed(text).map_err(text_unreadable)?;
+    // Each event is paired with its own lines IN THE TEXT'S ORDER, and only then the masters are put before the
+    // detached occurrences (the parser's own order): one that stands before its master keeps its own bytes. A text
+    // is one calendar: the parser refuses a second one, so the opening lines kept are those of the event's own.
+    let feed = parse_ics_feed_in_text_order(text).map_err(text_unreadable)?;
     let kept = kept_alone(text);
     if kept.len() != feed.events.len() {
         return Err(text_unreadable("the lines of each event cannot be told apart in the text"));
     }
-    Ok(feed.events.into_iter().zip(kept).map(|(event, raw)| Came { event, raw, seen_as: None }).collect())
+    let mut came: Vec<Came> = feed.events.into_iter().zip(kept).map(|(event, raw)| Came { event, raw, seen_as: None }).collect();
+    came.sort_by_key(|came| came.event.properties.recurrence_id_utc.is_some());
+    Ok(came)
 }
 
 /// Lands parsed events under `system`, at the call's place. `whole_view`: the events are every event the system
@@ -648,6 +653,25 @@ mod tests {
             let read = crate::ics::parse_ics_feed(alone).expect("what is kept reads alone");
             assert_eq!(read.events.iter().map(|event| event.uid.as_str()).collect::<Vec<_>>(), vec![uid]);
         }
+    }
+
+    /// The second reading's line on the kept text: each event is paired with its OWN lines before the masters are
+    /// put first. A detached occurrence that stands before its master keeps its own bytes, and the master its own.
+    /// A text of TWO calendars is refused whole by the parser (as the old one did), so no event is ever kept under
+    /// the opening lines of another calendar.
+    #[test]
+    fn a_detached_occurrence_that_stands_before_its_master_keeps_its_own_bytes_and_a_text_of_two_calendars_is_refused_whole() {
+        let detached = "BEGIN:VEVENT\r\nUID:series-0001@example.com\r\nRECURRENCE-ID:20260309T080000Z\r\nDTSTART:20260310T130000Z\r\nDTEND:20260310T133000Z\r\nSUMMARY:the moved one\r\nEND:VEVENT\r\n";
+        let master = "BEGIN:VEVENT\r\nUID:series-0001@example.com\r\nDTSTART:20260302T080000Z\r\nDTEND:20260302T083000Z\r\nRRULE:FREQ=WEEKLY;BYDAY=MO\r\nSUMMARY:the series\r\nEND:VEVENT\r\n";
+        let first = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//first//EN\r\n";
+        let text = format!("{first}{detached}{master}END:VCALENDAR\r\n");
+        let came = super::parsed(text.as_bytes()).expect("the text reads");
+        assert_eq!(came.iter().map(|came| came.event.summary.as_deref()).collect::<Vec<_>>(), vec![Some("the series"), Some("the moved one")], "the master comes first");
+        let kept: Vec<String> = came.iter().map(|came| String::from_utf8(came.raw.clone()).expect("text")).collect();
+        assert_eq!(kept, vec![format!("{first}{master}END:VCALENDAR\r\n"), format!("{first}{detached}END:VCALENDAR\r\n")], "each keeps its own lines");
+        let second = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//second//EN\r\nBEGIN:VEVENT\r\nUID:other-0001@example.com\r\nDTSTART:20260312T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let refused = super::parsed(format!("{text}{second}").as_bytes()).err().expect("two calendars in one text do not read");
+        assert_eq!(refused.word, crate::words::TEXT_UNREADABLE);
     }
 
     /// The promise of the kept text: each event's own lines are cut out of a text byte for byte, in the text's order;
