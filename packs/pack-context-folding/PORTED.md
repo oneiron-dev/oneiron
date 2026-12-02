@@ -17,6 +17,14 @@ Old paths are in the old repository at commit fc850abbb26 (`crates/oneiron/src/`
 
 Totals: 2,584 lines of Rust code and 992 of tests in 11 files; they stand for about 3,800 old lines of the PORT rows (of the 8,347 the rows name), comments counted on both sides.
 
+## The next run's work: modules no verb reaches (the first mend run, piece G)
+
+No verb, job or entry of the pack calls these five after the first mend run, so their lines are NOT counted as ported: `turn_pieces` (318 code, 113 tests), `flight_window` (186, 72), `writer_home` (190, 99), `output_decay` (172, 70), `log_coverage` (175, 79): 1,041 lines of code and 433 of tests. Counted as ported: 1,543 lines of code in the other six files (`summary_checks` gained `failure_pin` and `window_pins` in that run).
+- `turn_pieces` and `flight_window`: `fold.write` reads a turn past the writer's input room in pieces. It needs the writer's input room (the hub's model row holds `context_tokens`; no name of the hub gives it to a caller yet) and one writer's pass per piece across tries, each held call named in `binds`.
+- `writer_home`: the writer in the agent's own voice (`fold.writer` beyond `auto`).
+- `output_decay`: `fold.output.read` and the outputs' overviews (G3, the core's large bytes; the run's outputs are `agent-loop`'s).
+- `log_coverage`: the log read through `talk` and `loop.steps` (G82), in place of the caller's list of turns.
+
 ## Left for the spine (every PORT row's part not taken, with the reason)
 
 - Pressure row: `driver/mod.rs` backend trait, registry, `for_profile`, `CompactionProduct`, the serialized-pack entry (the core's and model-routing's now); `driver/request.rs` `CompactionRequest`, `StoredCompactionRequest`, `request_for`, `seal_request`, `conversation_sources` (reads of the prior epoch and of stored rows, and the flight's row); `driver/vault_reads.rs` (a read of the watermark); `host_request.rs` (a host's type).
