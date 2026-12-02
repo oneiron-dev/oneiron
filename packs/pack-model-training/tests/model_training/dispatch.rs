@@ -17,7 +17,7 @@ fn a_service_that_failed_the_train_call_keeps_the_runs_pin_and_no_second_start_s
     let (mut vault, trains) = open_with_service(Faults { failed_on_train: true, ..Faults::default() });
     let rows = notes(&mut vault, 12, "rows to train on");
     let cut = prepare(&mut vault, rows);
-    let args = StartOutsideArgs { run: cut.run, base: base(), recipe: "lora-small".into(), filler: connector::PACK };
+    let args = StartOutsideArgs { run: cut.run, base: crate::base::kept_base(&mut vault), recipe: "lora-small".into(), filler: connector::PACK };
     let answer = vault_answer(&mut vault, &args);
     vault.done_or_confirmed(answer, &verbs::START_OUTSIDE);
     let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: cut.run }, home());
@@ -36,7 +36,7 @@ fn a_start_stopped_after_the_service_took_the_run_leaves_it_dispatching_and_a_la
     let (mut vault, trains) = open_with_service(Faults { refused_after_train: true, ..Faults::default() });
     let rows = notes(&mut vault, 12, "rows to train on");
     let cut = prepare(&mut vault, rows);
-    let args = StartOutsideArgs { run: cut.run, base: base(), recipe: "lora-small".into(), filler: connector::PACK };
+    let args = StartOutsideArgs { run: cut.run, base: crate::base::kept_base(&mut vault), recipe: "lora-small".into(), filler: connector::PACK };
     match vault_answer(&mut vault, &args) {
         core_gate::types::CallAnswer::Held { held, receipt } => {
             vault.answer_the_ask_of(held);

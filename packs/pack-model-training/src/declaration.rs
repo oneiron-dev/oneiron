@@ -73,7 +73,8 @@ fn declared_kinds() -> Vec<KindDecl> {
     let set = KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(kinds::SET, TABLE_RECORD, Shape::Record) }
         .stays_on_one_machine(SET_STAYS);
     let run = KindDecl { erased_with: vec![kinds::RESULT, kinds::SCORE], ..KindDecl::new(kinds::RUN, kinds::TABLE_RUN, Shape::Table) };
-    vec![run, set, KindDecl::new(kinds::RESULT, kinds::TABLE_RUN, Shape::Table), KindDecl::new(kinds::SCORE, kinds::TABLE_RUN, Shape::Table)]
+    let base = |name: Name| KindDecl::new(name, kinds::TABLE_BASE, Shape::Table);
+    vec![run, set, KindDecl::new(kinds::RESULT, kinds::TABLE_RUN, Shape::Table), KindDecl::new(kinds::SCORE, kinds::TABLE_RUN, Shape::Table), base(kinds::BASE), base(kinds::BASE_FILE)]
 }
 
 /// The port an outside service trains through. A connector pack fills it; its own port leaves the vault.
@@ -112,6 +113,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // A start's binding (filler or order, spec, key), committed before the dispatch: never chosen again.
         work(verbs::PIN_DISPATCH, form::PIN_DISPATCH_ARGS, Undo::OneWay),
         give_up(),
+        // A base is kept as an Owner keeps a file: a later keep of the same pin writes the same rows.
+        VerbDecl::write(verbs::BASE_KEEP_FILE, form::BASE_FILE_IN, form::FILE_PIN, REVERSIBLE_WORK, Undo::Unstated, &rows),
+        VerbDecl::write(verbs::BASE_KEEP, form::BASE_MANIFEST, form::CHECKPOINT_PIN, REVERSIBLE_WORK, Undo::Unstated, &rows),
         // A discard's first commit: from it, only a discard goes on, until every part is gone.
         work(verbs::MARK_DISCARDING, form::RUN_REF, Undo::OneWay),
         // A discard removes the set's records: what was cut is cut again by a new prepare, not restored.

@@ -185,6 +185,15 @@ pub fn file_name_plain(name: &str) -> bool {
         || name.split('/').any(|part| matches!(part, "" | "." | "..")))
 }
 
+/// A load file admitted by its kind (old `custody.rs` `file_name`): a plain relative name; a weight shard is
+/// safetensors.
+pub fn kind_admits(kind: crate::forms::FileKind, name: &str) -> Result<(), String> {
+    if !file_name_plain(name) || !pin_shaped(name, FILE_NAME_BYTES_MAX) || (kind == crate::forms::FileKind::Weights && !is_weights(name)) {
+        return Err(format!("a checkpoint file is named by a plain relative path of at most {FILE_NAME_BYTES_MAX} letters, digits and `._-/`; a weight shard is safetensors"));
+    }
+    Ok(())
+}
+
 /// The longest file name a checkpoint pins, and the longest base pin.
 pub const FILE_NAME_BYTES_MAX: usize = 255;
 pub const MODEL_PIN_BYTES_MAX: usize = 200;

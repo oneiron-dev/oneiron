@@ -4,10 +4,9 @@
 use crate::connector::{self, Faults, connector};
 use crate::harness::{home, notes, prepare};
 use core_gate::types::CallAnswer;
-use pack_model_training::forms::{CheckpointPin, FilePin, RunOutcome, RunRef, RunState, StartOutsideArgs};
+use pack_model_training::forms::{RunOutcome, RunRef, RunState, StartOutsideArgs};
 use pack_model_training::{kinds, verbs, words};
 use proofs_host::{Build, Vault};
-use core_pack_api::rows::store::BlobHash;
 
 fn open_with(one_wrong_hash: bool) -> Vault {
     open_with_service(Faults { one_wrong_hash, ..Faults::default() }).0
@@ -30,10 +29,7 @@ fn vault_with(d: core_pack_api::Declaration, body: connector::Connector) -> Vaul
     vault
 }
 
-pub(crate) fn base() -> CheckpointPin {
-    let bytes = b"a base model";
-    CheckpointPin { model: "base/small@1".into(), files: vec![FilePin { name: "model.safetensors".into(), bytes: bytes.len() as u64, hash: BlobHash::of(bytes) }] }
-}
+pub(crate) use crate::base::base;
 
 fn started(vault: &mut Vault) -> RunOutcome {
     let rows = notes(vault, 12, "rows to train on");
@@ -42,7 +38,7 @@ fn started(vault: &mut Vault) -> RunOutcome {
 
 fn started_from(vault: &mut Vault, rows: Vec<core_pack_api::rows::store::RowKey>) -> RunOutcome {
     let cut = prepare(vault, rows);
-    let args = StartOutsideArgs { run: cut.run, base: base(), recipe: "lora-small".into(), filler: connector::PACK };
+    let args = StartOutsideArgs { run: cut.run, base: crate::base::kept_base(vault), recipe: "lora-small".into(), filler: connector::PACK };
     let answer = vault.owner_answer(verbs::START_OUTSIDE, &args, home());
     if let CallAnswer::Done { output, .. } = answer {
         return proofs_host::decode(&output);
@@ -123,7 +119,7 @@ fn a_members_start_outside_asks_as_a_send_and_the_run_stays_prepared_until_the_o
     vault.never_ask_for_reversible_work();
     let prepare = pack_model_training::forms::PrepareArgs { seat: pack_model_training::forms::Seat::Role { role: "chat".into() }, rows, held_out_permille: 300 };
     let prepared: pack_model_training::forms::Prepared = proofs_host::decode(&proofs_host::done(vault.call_as(&member.key, verbs::PREPARE, &prepare, home()), &verbs::PREPARE).0);
-    let args = StartOutsideArgs { run: prepared.run, base: base(), recipe: "lora-small".into(), filler: connector::PACK };
+    let args = StartOutsideArgs { run: prepared.run, base: crate::base::kept_base(&mut vault), recipe: "lora-small".into(), filler: connector::PACK };
     let answer = vault.call_as(&member.key, verbs::START_OUTSIDE, &args, home());
     assert!(matches!(answer, CallAnswer::Held { .. }), "a member's send asks: {answer:?}");
     let seen: pack_model_training::forms::RunSeen = vault.owner(verbs::READ, &RunRef { run: prepared.run }, home());

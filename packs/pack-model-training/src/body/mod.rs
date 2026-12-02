@@ -1,6 +1,7 @@
 //! The compiled body of the train pack. A body judges no power and writes nothing itself: it answers ids and states
 //! with a batch. Every state past `Prepared` is written from an answer that proves it.
 
+mod base;
 mod take;
 
 use crate::declaration::declaration;
@@ -319,7 +320,8 @@ impl TrainBody {
         if !pure::name_shaped(recipe) {
             return refuse(words::INPUT_UNREADABLE, "a recipe is named by a name (a-z, 0-9, `_`, `-` and `.`), never in words");
         }
-        pure::checkpoint_well_formed(base).and_then(|()| pure::source_immutable(&base.model)).or_else(|why| refuse(words::INPUT_UNREADABLE, why))
+        pure::checkpoint_well_formed(base).and_then(|()| pure::source_immutable(&base.model)).or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
+        Self::base_kept(view, core, base)
     }
 
     /// The first start of a prepared run: its parts stand, its base is pinned, and its binding is committed by the
@@ -648,6 +650,10 @@ impl CompiledBody for TrainBody {
             self.take(cx, view, core, run_ref(self)?)
         } else if name == &verbs::CANCEL {
             self.cancel(cx, view, core, run_ref(self)?)
+        } else if name == &verbs::BASE_KEEP_FILE {
+            self.keep_base_file(cx, core, self.args(name, cx, input)?)
+        } else if name == &verbs::BASE_KEEP {
+            self.keep_base(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::GIVE_UP {
             self.give_up(cx, view, core, run_ref(self)?)
         } else if name == &verbs::DISCARD {

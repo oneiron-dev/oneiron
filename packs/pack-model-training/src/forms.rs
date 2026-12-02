@@ -27,6 +27,10 @@ pub mod names {
     pub const COMPUTE_STATE: Name = Name::new("train.form.compute_state");
     pub const COMPUTE_FETCH: Name = Name::new("train.form.compute_fetch");
     pub const COMPUTE_BYTES: Name = Name::new("train.form.compute_bytes");
+    pub const BASE_FILE_IN: Name = Name::new("train.form.base_file_in");
+    pub const BASE_MANIFEST: Name = Name::new("train.form.base_manifest");
+    pub const FILE_PIN: Name = Name::new("train.form.file_pin");
+    pub const CHECKPOINT_PIN: Name = Name::new("train.form.checkpoint_pin");
     /// The stored forms of the pack's own rows (written by name: a field may be added later).
     pub const RUN_ROW: Name = Name::new("train.form.run_row");
 }
@@ -51,6 +55,34 @@ pub struct FilePin {
 pub struct CheckpointPin {
     pub model: String,
     pub files: Vec<FilePin>,
+}
+
+/// The kind of a checkpoint's load file (old `CheckpointFileKind`): only these are a checkpoint's files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum FileKind {
+    Weights,
+    Tokenizer,
+    Config,
+    Template,
+    AdapterConfig,
+}
+
+/// `train.base.keep_file`: ONE file of a starting checkpoint (`model`, `<repository>@<revision>`, is every file's
+/// source pin), its bytes checked against `file` before they are kept. A base arrives file by file, one act each.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaseFileIn {
+    pub model: String,
+    pub kind: FileKind,
+    pub file: FilePin,
+    pub bytes: Vec<u8>,
+}
+
+/// A kept base's manifest (`train.base.keep`'s input and its row): each file's kind, length and hash under the
+/// source pin `model`. No word of a person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaseManifest {
+    pub model: String,
+    pub files: Vec<(FileKind, FilePin)>,
 }
 
 /// One part of a set (training or held-out), as a run names it: the hash of its bytes, how many rows and sources.

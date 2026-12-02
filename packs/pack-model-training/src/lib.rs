@@ -41,6 +41,10 @@ pub mod kinds {
     pub const RESULT: Name = Name::new("train.result");
     /// The held-out score of a result and of the model it would replace.
     pub const SCORE: Name = Name::new("train.score");
+    /// A kept base's manifest, and each of its files with its large bytes, in a table of their own.
+    pub const BASE: Name = Name::new("train.base");
+    pub const BASE_FILE: Name = Name::new("train.base_file");
+    pub const TABLE_BASE: Name = Name::new("train.base");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -64,6 +68,10 @@ pub mod verbs {
     /// The Owner ends a run that is dispatching or sent outside and cannot be settled: one-way, the copy at the
     /// service (or an order that may stand at gpu-jobs) is its declared loss. The discard may follow.
     pub const GIVE_UP: Name = Name::new("train.give_up");
+    /// Keeps ONE file of a starting checkpoint, checked by its length and hash before its bytes are kept.
+    pub const BASE_KEEP_FILE: Name = Name::new("train.base.keep_file");
+    /// Keeps a base's manifest once every file it names is kept: the base a start may name.
+    pub const BASE_KEEP: Name = Name::new("train.base.keep");
 }
 
 /// Its Setting keys.
@@ -157,11 +165,13 @@ pub mod words {
     pub const DISPATCH_NOT_SETTLED: Name = Name::new("train.dispatch_not_settled");
     /// The state's word of a run the Owner gave up by `train.give_up`.
     pub const GIVEN_UP: Name = Name::new("train.given_up");
+    /// A base pin no kept manifest holds, file for file: nothing starts on it.
+    pub const BASE_NOT_KEPT: Name = Name::new("train.base_not_kept");
 
     pub const ERROR_WORDS: &[Name] = &[
         CUSTODY_FAILED, OVERLAP, NOT_BETTER, SOURCE_OFF, INPUT_UNREADABLE, NO_SUCH_RUN, NO_SUCH_ENTRY, WRONG_STATE,
         SET_EMPTY, NOT_FINITE, NOT_THIS_RESULT, TOO_LARGE, ORDER_REFUSED, PART_GONE, OUTSIDE_NOT_STOPPABLE,
-        DISPATCH_NOT_SETTLED,
+        DISPATCH_NOT_SETTLED, BASE_NOT_KEPT,
     ];
     pub const RECEIPT_WORDS: &[Name] = &[RETURNED, GIVEN_UP];
 }

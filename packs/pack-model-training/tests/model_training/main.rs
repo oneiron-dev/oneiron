@@ -8,6 +8,7 @@ mod gate;
 mod harness;
 mod owed;
 mod take;
+mod base;
 mod dispatch;
 mod gpu;
 mod lineage;

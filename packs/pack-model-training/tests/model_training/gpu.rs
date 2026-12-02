@@ -3,7 +3,6 @@
 //! verb of `gpu-jobs` reads and writes the same bytes as the crate's own.
 
 use crate::harness::{home, notes, prepare};
-use crate::take::base;
 use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -34,7 +33,8 @@ pub(crate) fn request() -> ours::Request {
 pub(crate) fn started_here(vault: &mut Vault) -> RunOutcome {
     let rows = notes(vault, 12, "rows to train on");
     let cut = prepare(vault, rows);
-    vault.owner(verbs::START, &StartArgs { run: cut.run, base: base(), recipe: "lora-small".into(), request: request() }, home())
+    let base = crate::base::kept_base(vault);
+    vault.owner(verbs::START, &StartArgs { run: cut.run, base, recipe: "lora-small".into(), request: request() }, home())
 }
 
 /// The orders `gpu-jobs` holds, as stored.
@@ -140,7 +140,7 @@ pub(crate) fn stopped_between_the_pin_and_the_place() -> Stopped {
     as_person(&mut vault, &person.key, verbs::PREPARE, &prepare);
     let runs: pack_model_training::forms::Runs = vault.owner(verbs::LIST, &(), home());
     let [prepared] = runs.runs.as_slice() else { panic!("one run: {:?}", runs.runs) };
-    let start = StartArgs { run: prepared.run, base: base(), recipe: "lora-small".into(), request: request() };
+    let start = StartArgs { run: prepared.run, base: crate::base::kept_base(&mut vault), recipe: "lora-small".into(), request: request() };
     let (_, refused) = as_person(&mut vault, &person.key, verbs::START, &start);
     assert!(refused.iter().any(|r| r.why.contains(gpu_names::ORDER_PLACE.as_str())), "the place was refused: {refused:?}");
     let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: prepared.run }, home());
