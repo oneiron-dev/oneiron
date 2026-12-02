@@ -205,3 +205,33 @@ fn a_fork_takes_its_own_name_names_its_parent_keeps_the_text_the_needs_and_the_t
     let again: Saved = vault.owner(verbs::FORK, &fork("triage-inbox-mine"), home());
     assert_eq!((again.skill, again.wrote), (forked.skill, false), "the same fork again writes nothing");
 }
+
+fn set(vault: &mut Vault, key: core_pack_api::base::register::Name, value: bool) {
+    use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue};
+    let slot = SlotValue { key, place: core_setting::SettingPlace::Vault, value: core_pack_api::decls::setting::Value::Bool(value) };
+    let answer = vault.owner_answer(setting_verbs::SET, &slot, core_vault::log::log_place());
+    vault.done_or_confirmed(answer, &setting_verbs::SET);
+}
+
+/// The risky key of the protected tier: a protected skill is admitted by a person; an agent's admit is refused
+/// and the refusal names the Setting that would let it through; with that Setting on, the agent admits.
+#[test]
+fn an_agents_admit_of_a_protected_skill_is_refused_naming_the_setting_that_would_let_it_through() {
+    let mut vault = installed();
+    let _: Saved = vault.owner(verbs::SAVE, &SaveArgs { protected: true, ..save_args(skill_file("triage-inbox", "Read the newest ten.")) }, home());
+    // A candidate of the protected name that the agent did not write: the Owner's own save, held back by the fit.
+    let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(skill_file_at("triage-inbox", "1.0.1", "Run the script.")) };
+    let candidate: Saved = vault.owner(verbs::SAVE, &with_code, home());
+    assert!(candidate.state == SkillState::Candidate && get(&mut vault, candidate.skill).seen.protected, "a later version of a protected name is protected: no save clears the mark");
+    let judge = vault.let_in_agent("Judge", Some(home()));
+    vault.give(Holder::person(judge.person), None, &[verbs::ADMIT], Reach::At(home()));
+    let admit = VersionArgs { skill: candidate.skill };
+    let answer = vault.call_as(&judge.key, verbs::ADMIT, &admit, home());
+    let refusal = ended(&mut vault, answer).expect_err("an agent does not admit a protected skill");
+    assert_eq!(refusal.word, words::PROTECTED);
+    assert!(refusal.why.contains("skills.protected.agent_or_verdict_admit"), "the refusal names the Setting: {}", refusal.why);
+    set(&mut vault, pack_skills::keys::PROTECTED_AGENT_ADMIT, true);
+    let answer = vault.call_as(&judge.key, verbs::ADMIT, &admit, home());
+    ended(&mut vault, answer).expect("with the Setting on, the agent admits");
+    assert_eq!(get(&mut vault, candidate.skill).seen.state, SkillState::InUse);
+}
