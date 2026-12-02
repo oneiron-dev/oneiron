@@ -101,6 +101,10 @@ pub enum FrozenOrigin {
     /// yes runs the act only while each still stands so (need MQ-N9), and an act below it bound to one goes under the
     /// yes ([`Cover`]). A case of its own, the last, written only when the call named a row.
     NamedRows { act: Box<FrozenOrigin>, rows: Vec<(RowKey, Option<Id>)> },
+    /// A held act a pack's body called: the act as one of the cases above keeps it, and that pack, which the resume
+    /// hands on as `CoreFacts::called_by` (c-gate-13c's reading, MED 10). A case of its own, the last, written only
+    /// when a body made the call.
+    CalledBy { act: Box<FrozenOrigin>, pack: Name },
 }
 
 impl FrozenOrigin {
@@ -148,7 +152,24 @@ impl FrozenOrigin {
                 Origin::Nested { outer, chain, fills, in_fill, audience, bound, .. } => Origin::Nested { outer, chain, fills, in_fill, audience, bound, read: rows.clone() },
                 other => other,
             },
-            FrozenOrigin::NamedRows { act, .. } => act.thaw(),
+            FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalledBy { act, .. } => act.thaw(),
+        }
+    }
+
+    /// The held act's origin with the pack whose body made the call, when one did.
+    pub(crate) fn calling(self, by_pack: Option<&Name>) -> FrozenOrigin {
+        match by_pack {
+            Some(pack) => FrozenOrigin::CalledBy { act: Box::new(self), pack: pack.clone() },
+            None => self,
+        }
+    }
+
+    /// The pack whose body called the held act (`CoreFacts::called_by` at its resume).
+    pub(crate) fn called_by(&self) -> Option<Name> {
+        match self {
+            FrozenOrigin::CalledBy { pack, .. } => Some(pack.clone()),
+            FrozenOrigin::NamedRows { act, .. } => act.called_by(),
+            _ => None,
         }
     }
 
@@ -177,7 +198,7 @@ impl FrozenOrigin {
         match self {
             FrozenOrigin::Nested { outer, .. } | FrozenOrigin::Fills { outer, .. } | FrozenOrigin::NestedCarrying { outer, .. } => Some(*outer),
             FrozenOrigin::BoundFill { fill, .. } => fill.outer(),
-            FrozenOrigin::ReadRows { act, .. } | FrozenOrigin::NamedRows { act, .. } => act.outer(),
+            FrozenOrigin::ReadRows { act, .. } | FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalledBy { act, .. } => act.outer(),
             FrozenOrigin::Host | FrozenOrigin::Job { .. } => None,
         }
     }
@@ -192,6 +213,7 @@ impl FrozenOrigin {
             FrozenOrigin::BoundFill { fill, row, revision } => stands_at(view, row, revision) && fill.rows_stand(view),
             FrozenOrigin::ReadRows { act, rows } => rows.iter().all(|(row, revision)| read_stands(view, row, revision)) && act.rows_stand(view),
             FrozenOrigin::NamedRows { act, rows } => rows.iter().all(|(row, revision)| view.get(row).map(|stands| stands.version()) == *revision) && act.rows_stand(view),
+            FrozenOrigin::CalledBy { act, .. } => act.rows_stand(view),
             _ => true,
         }
     }
@@ -202,6 +224,7 @@ impl FrozenOrigin {
             FrozenOrigin::BoundFill { fill, row, .. } => row == key || fill.names_row(key),
             FrozenOrigin::ReadRows { act, rows } => rows.iter().any(|(row, _)| row == key) || act.names_row(key),
             FrozenOrigin::NamedRows { act, rows } => rows.iter().any(|(row, _)| row == key) || act.names_row(key),
+            FrozenOrigin::CalledBy { act, .. } => act.names_row(key),
             _ => false,
         }
     }
@@ -426,7 +449,7 @@ pub(super) fn hold_act(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &J
         place: f.place,
         actor: FrozenActor::freeze(&f.actor),
         for_whom: f.for_whom,
-        origin: FrozenOrigin::freeze(&f.origin).naming(&f.input, &read.snapshot),
+        origin: FrozenOrigin::freeze(&f.origin).calling(f.from_outer.by_pack.as_ref()).naming(&f.input, &read.snapshot),
         request: f.request,
         effect: facts.act.effect,
         ask: ask.id,

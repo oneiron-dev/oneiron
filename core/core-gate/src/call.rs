@@ -1899,6 +1899,8 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
         return unstored(r);
     }
+    // c-gate-13c's reading, MED 10: the pack whose body called the held act is still its caller at the resume.
+    let from_outer = FromOuter { by_pack: row.origin.called_by(), ..FromOuter::default() };
     let flight = Flight {
         call: row.call,
         row: verb,
@@ -1913,7 +1915,7 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
         clear,
         waited: None,
         notes: Vec::new(),
-        from_outer: FromOuter::default(),
+        from_outer,
         heard: None,
     };
     // Need G1: a held fill passes the door of a fresh port call again. Refused, it ends with the word (an outer act
