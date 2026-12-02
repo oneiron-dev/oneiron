@@ -321,9 +321,8 @@ pub fn civil_occurrences_named(
 
 /// A zone's wall time read on the UTC carrier: its civil fields as UTC.
 fn carrier_seconds(wall: &WallTime) -> Option<u64> {
-    let at = chrono::NaiveDate::from_ymd_opt(wall.y, u32::from(wall.mo), u32::from(wall.d))?
-        .and_hms_opt(u32::from(wall.h), u32::from(wall.mi), u32::from(wall.s))?;
-    u64::try_from(at.and_utc().timestamp()).ok()
+    // The one conversion of the crate (`series::civil_start_key`), over the zone's wall time's own fields.
+    crate::series::civil_start_key(crate::claim_values::CalendarWallTimeValue { y: wall.y, mo: wall.mo, d: wall.d, h: wall.h, mi: wall.mi, s: wall.s })
 }
 
 /// The civil span of an occurrence starting at `start`, a key on the UTC

@@ -97,12 +97,8 @@ const EASTERNMOST_OFFSET_SECS: u64 = 14 * 3_600;
 const WESTERNMOST_OFFSET_SECS: u64 = 12 * 3_600;
 
 /// A civil time's seconds on the UTC clock, or `None` for a leap second or a
-/// time before the epoch.
-fn civil_seconds(wall: CalendarWallTimeValue) -> Option<u64> {
-    let at = chrono::NaiveDate::from_ymd_opt(wall.y, u32::from(wall.mo), u32::from(wall.d))?
-        .and_hms_opt(u32::from(wall.h), u32::from(wall.mi), u32::from(wall.s))?;
-    u64::try_from(at.and_utc().timestamp()).ok()
-}
+/// time before the epoch: the one conversion of the crate (`series::civil_start_key`).
+use crate::series::civil_start_key as civil_seconds;
 
 /// Where an occurrence of a civil series starting at `start` (a key on the
 /// UTC carrier) can fall, `length` seconds of civil time long: from its start
