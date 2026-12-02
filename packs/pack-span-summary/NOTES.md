@@ -1,10 +1,10 @@
-# pack-span-summary: notes (the first build, and the mend run after its second reading)
+# pack-span-summary: notes (the first build, two mend runs, and the run after the core gained held acts in depth)
 
-The three numbers (on the builders' machine, by hand while other builds ran, load about 40): `cargo check -p
-pack-span-summary` after a touch of one source file 0.39 and 0.40 s; its tests (build and run) 3.77 s, the run alone
-2.4 s (32 tests: 9 of the pure parts and the declaration, 23 doors through the base host, one binary); 2,464 lines of
-Rust by the budget tool's count: 1,480 of code and 984 of tests (the first build: 1,403 and 680; the first mend run:
-1,450 and 895).
+The three numbers (on the builders' machine, load about 12): `cargo check -p pack-span-summary` after a touch of one
+source file 0.35 and 0.31 s; its tests 2.36 s after a touch, 1.53 s warm (34 tests: 9 of the pure parts and the
+declaration, 23 doors through the base host, 2 of the hub's forms byte for byte, one binary); 2,657 lines of Rust by
+the budget tool's count: 1,514 of code and 1,143 of tests (the second mend run: 1,480 and 984). This run: code +43
+-8 lines, tests +226 -68.
 
 ## The gate (brief, section 6), sentence by sentence
 
@@ -14,7 +14,7 @@ Rust by the budget tool's count: 1,480 of code and 984 of tests (the first build
 | 1 | a caller who passes text is refused | PASSED | `a_caller_who_passes_text_with_a_request_is_refused` |
 | 2 | unchanged span and covers: `summary.unchanged`, no model call | PASSED against a test pack in the place of talk (the output and the receipt's word) | `a_second_request_with_the_span_and_its_covers_unchanged_answers_summary_unchanged_with_the_standing_summary_and_makes_no_model_call` |
 | 3 | a turn edited while the writer runs: the batch is refused, nothing lands, the work reads again | NOT PASSED, need SUM-TRY-HOLD: the work cannot run its try; nested, no edit can be made while the writer runs | none |
-| 3 | no writer: `summary.no_writer`, no text made up | PASSED (nested request; the stand-in writer answers `model.no_offer` as model-routing does) | `with_no_writer_the_request_ends_with_summary_no_writer_and_no_text_is_made_up` |
+| 3 | no writer: `summary.no_writer`, no text made up | PASSED through the REAL `model-routing` (no catalogue: the hub answers `model.no_offer`, the outside writer is never called) | `with_no_writer_the_request_ends_with_summary_no_writer_and_no_text_is_made_up` |
 | 4 | after a close, a reopen and a tick, work in flight is found again and one summary stands | PART: one summary stands after a close, reopen and tick (`after_a_close_a_reopen_and_a_tick_one_summary_stands_for_the_span`); work in flight: NOT PASSED, need SUM-TRY-HOLD | |
 | 4 | a cover edited after the landing marks the summary stale | PASSED against a test pack in the place of notes. Stale is WORKED OUT AT THE READ (`summary.read` compares each cover's version); nothing is stored, and the core's search gives the summary with no mark | `a_cover_edited_after_the_landing_marks_the_summary_stale` |
 | 4 | (the old rule) a summary is made again when a cover changed | PASSED: the new text is read, is not stale, is found by its words | `a_request_after_a_cover_changed_makes_the_summary_again_and_it_reads_the_new_text_and_is_not_stale` |
@@ -23,10 +23,11 @@ Rust by the budget tool's count: 1,480 of code and 984 of tests (the first build
 | 7 | an arc reads session summaries and not its own earlier text, and does not land in part | PASSED; and an arc is refused while a session below it changed since its summary landed (a turn added), until that summary is made again | `an_arc_reads_session_summaries_and_not_its_own_earlier_text_and_does_not_land_in_part` |
 | 7 | (the same rule one level up) a period does not land over a stale arc | PASSED: refused `summary.span_unknown` while a session below an arc changed, and while that session's summary was made again and the arc was not; no writer is called for a refused period; made again in order, the period lands from the new arc | `a_period_is_refused_while_an_arc_in_it_is_stale_and_is_made_again_once_the_session_and_the_arc_were_made_again` |
 | 8 | a person's edit is a version stamped as that person; a later composing does not replace it; its text waits beside it as a proposal | PASSED against a test pack in the place of notes: the edit's writer is the Owner's id with class Human, the proposal's writer class is Agent, the newest composing replaces the last proposal, and an erase of the cover leaves no word of the edit or of a proposal. An edit by a machine is stamped as the machine's and sets no mark of a person's edit; an edit by an AGENT of the vault is stamped as an agent's and sets none; over a person's edit both are refused `summary.persons_edit_stands` and the person's words stay | the sentence's test, `an_edit_and_a_keep_line_by_a_machine_are_stamped_as_the_machines_and_set_no_mark_of_a_persons_edit`, `an_edit_by_a_machine_is_refused_with_summary_persons_edit_stands_while_a_persons_edit_stands_and_the_persons_words_stay`, `an_edit_by_an_agent_of_the_vault_is_stamped_as_an_agents_and_sets_no_mark_and_is_refused_while_a_persons_edit_stands` |
-| 9 | money leaving: the writer's call is held before it is made | PASSED ONLY against a stand-in writer whose class is switched to an outbound send for this one test (declared as model-routing declares it, reversible work, nothing holds): a member's request waits, the writer is not called until the Owner answers the ask, then called once. With model-routing itself: NOT PASSED, MW-1 (it serves no paid offer yet). NO MONEY LEAVES FOR NOTHING: NOT PASSED, needs SUM-HELD-UNKEPT or SUM-HELD-ORPHAN (below) | `a_members_request_is_held_before_the_writer_is_called_and_ends_with_summary_writer_answer_not_kept_after_the_one_call` |
-| 9 | a held writer lands the summary | NOT PASSED, need SUM-HELD-UNKEPT: a held writer lands nothing. The request that waited ends with `summary.writer_answer_not_kept` after the ONE call (the same test asserts this) | |
-| 9 | a refused landing takes a new hold for its retry | NOT PASSED, need SUM-TRY-HOLD (the retry is owed work's) | |
-| 9 | a secret leaving: the records go to the writer only by a route that admits each | NOT PASSED: the route is model-routing's walk; no stand-in here checks it | |
+| 9 | money leaving: the writer's call is held before it is made | NOT PASSED, SUM-HUB-HELD-FILL (and MW-1 for a paid offer). Through the REAL hub with an outside writer whose serve is a one-way send: a member's request is refused AT ONCE, `model.failure.route_refused` from the hub's walk, while the writer's fill stands held; nothing is called before an ask. The Owner's same chain runs with no ask | `a_members_request_whose_writer_asks_first_is_refused_and_the_owners_yes_to_the_ask_left_sends_nothing` |
+| 9 | no money leaves for nothing | PASSED through the real hub for that path: 0 calls of the writer; the ONE ask left on the Owner's list (an ask nobody waits for: SUM-HUB-HELD-FILL) sends nothing when he says yes (the held fill is dropped, `gate.envelope_changed`); no gate table holds the turn's words | the same test |
+| 9 | a held writer lands the summary | NOT PASSED through the real hub, SUM-HUB-HELD-FILL: the request does not wait. The core's hand-over (core news 13, line 9) was PROVED for this pack at 98099a78 against its own stand-in of the hub (a held `model.generate.unkept`, a member's request waits, the Owner's yes, one call, the summary lands, no ask left; an erase or a redaction of the cover before the hand-over ends the waiting request refused, 0 calls, no ask, no gate table holds the words); that stand-in is gone by the lead's order | none at the tip |
+| 9 | a refused landing takes a new hold for its retry | NOT PASSED, SUM-TRY-HOLD (core news 13, line 7's limit: a try still cannot wait; the composing stays nested) | |
+| 9 | a secret leaving: the records go to the writer only by a route that admits each | NOT PASSED: the route is model-routing's walk; this pack's tests do not check it | |
 | 9 | data with no copy: a withdraw archives the summary and changes no source row | PASSED: an archive mark that names the summary is stored; `summary.read`, `status` and `covers` then refuse; a request composes nothing over it and calls no writer (`summary.withheld`) | `data_with_no_copy_a_withdraw_archives_the_summary_and_changes_no_source_row_and_the_summary_stands_for_no_verb` |
 
 The four every pack owes: installed and used with no step by hand
@@ -53,19 +54,19 @@ an erase reaches everything with the body switched off
 - `CHOICE[SUM-G1]`: the request composes nested in its own act (`At::composed` in `body/compose_work.rs`), and may
   answer `Answer::waiting_on` for the writer's held call. It BECOMES DECLARED WORK when a try can wait (need
   SUM-TRY-HOLD: the core answered `gate.work_entry_guarded`); nothing is declared that no code ends in.
-- A HELD WRITER LANDS NOTHING (need SUM-HELD-UNKEPT). The writer is called as `model.generate.unkept`: a kept answer
-  held the summary's words in a row of `gate.call` past an erase of a cover, and the erase rule wins. When that call
-  is held for an ask, the request waits; after the ask the call is made once, and the request's second run is told
-  the answer is done and not at hand. The request then ends with `summary.writer_answer_not_kept`; its sentence and
-  PACK.md say that a new request would call the writer a second time and end the same way.
-- THE LOSS STANDS, MEASURED (the second mend run; need SUM-HELD-ORPHAN): a body that ends its act
-  with a refusal of its own at `InnerCall::Held`, in place of `Answer::waiting_on`, does not stop the paid call. The
-  held inner act outlives its refused outer act: its ask stays open for the Owner, and his yes runs the writer once
-  (counted at the stand-in: 0 calls at the refusal, 1 ask open, 1 call after the yes), for an act nobody waits for.
-  So the body was left as it was (it waits; one paid call; `summary.writer_answer_not_kept`). Either need ends the
-  loss: the core hands the unkept answer once (SUM-HELD-UNKEPT: the summary lands), or it drops a held inner act
-  with its ask when its outer act ends without waiting on it (SUM-HELD-ORPHAN: the pack then refuses before
-  anything is paid). Also open and the core's next piece: a held call that carries content keeps it past an erase.
+- THE WRITER IS THE REAL `model-routing` in the tests (landed; a dev-dependency), with a stand-in only for the
+  OUTSIDE writer behind it: a filler of `model.slot` (`tests/span_summary/stand_ins.rs`, module `writer`), as the hub's
+  own tests' fillers are; the catalogue is put by the Owner through the hub's verbs, and a day's tick runs the hub's
+  report of what the filler serves (`model.generate.unkept` walks only to a filler that said it keeps no answer). The
+  pack's Grant asks `model.bind` and the two unkept attempts beside `model.generate.unkept`: the hub's walk calls them
+  inside the pack's act (before, against the real hub, every request was refused `grant.missing_power`).
+- A HELD WRITER: the body answers `Answer::waiting_on` at `InnerCall::Held`, and the core hands the unkept answer once
+  (core news 13, line 9; proved at 98099a78 against the pack's own stand-in, which is gone). THROUGH THE REAL HUB a
+  member's call to an outside writer that asks first never reaches the body as `Held`: the hub's walk answers
+  `model.failure.route_refused` at once and the held fill stays with its ask (SUM-HUB-HELD-FILL, measured; the
+  Owner's yes to it sends nothing). `summary.writer_answer_not_kept` stays for a later run of the act that waited.
+- `model.not_confirmed` (the hub's word for a call that may have been sent): the request ends `summary.no_writer` with
+  a sentence that says the call may have been made; this pack never calls the writer again by itself.
 - A WITHDRAWN SUMMARY stands for no verb (`standing()` reads through Memory's read, which withholds an archived
   row). A request or a keep line for its span is refused `summary.withheld` BEFORE the writer is called: the Gate
   refuses a put over a row the act's view was not given (`memory.not_shown`), and it would do so after the writer was
@@ -108,8 +109,15 @@ an erase reaches everything with the body switched off
   (a form of this build's, marked `NAMES[talk]`).
 - NOT DONE: the self-model summary; the rule of parts; the per-line citations are checked and not stored; the
   writer's own keep line is read and not stored; the vector index.
-- The test writer is this crate's own spelling of model-routing's forms; the byte-for-byte check against that pack
-  (guide 9.15) waits until it lands. Until the core's MW-1, model-routing serves no paid offer.
+- `model_forms.rs` is this crate's own spelling of model-routing's forms as of 862e2857: `CallAsked` ends in `voice`,
+  `ServedBy` in `model_answered`, `CallAnswered` in `partial` (`Failure`), `Part` has nine variants, `CooldownWhy`
+  five, `Unable` ELEVEN (`OutsideAgent` is byte 10). One request and one answer are compared byte for byte with the
+  landed hub (`tests/span_summary/model_forms.rs`), and an answer that passed over a marked offer reads with the able
+  offer found. The pack reads no `Offer` row, so `outside_agent` has no place in its copy. Until MW-1 the hub
+  refuses every paid attempt (`model.paid_not_carried`).
+- AFTER AN ERASE (SUM-ERASED-KEY, tried again in this run): a request for the span of an erased cover is still
+  refused `summary.withheld` with Memory's word before the writer is called (the last lines of sentence 6's test,
+  green at the tip); core news 18 says an erased key stays closed for good. Nothing was built for it.
 
 ## What stays after an erase, and why
 An erase of a cover takes the summary (its entity, every edit of its document, a person's edit among them, its cover

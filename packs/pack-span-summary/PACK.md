@@ -9,10 +9,11 @@ with `summary.read` (`stale` says a record it was written from was edited or is 
 keeps first; `summary.edit` is your own version of the text: a person's edit is not replaced, and a later composing
 waits beside it as a proposal.
 
-- The writer's call may wait for an ask. A request that ends with `summary.writer_answer_not_kept` means: the writer
-  WAS called once after the ask, its answer is kept nowhere and did not reach the request, and no summary landed.
-  Do not ask again on your own: a new request calls the writer a second time and ends the same way for as long as
-  the writer's call asks first. Say this to the person.
+- The writer's call may wait for an ask: the request then waits, and after the Owner's yes the writer is called once
+  and its answer is handed once to the request, which lands the summary. `summary.writer_answer_not_kept` means: the
+  writer WAS called once after the ask and its answer, kept nowhere, went to an earlier run of the request; no
+  summary landed from this one. `summary.no_writer` whose sentence begins `model.not_confirmed` means the writer's
+  call may have been made. In both cases do not ask again on your own; say this to the person.
 - `summary.withheld`: no summary of that span and purpose can be made for you, and the writer was not called. Its
   summary was withdrawn (Memory's restore brings it back), or one of its sources is not shown to you, or it was
   erased together with a record it was written from: then no summary of that span and purpose is made again.
