@@ -1,0 +1,341 @@
+//! The pack's own tests: the declaration and the pure parts, with properties for the ported rules.
+
+use crate::expression::{self, Candidate, live_values, valid_language, valid_style};
+use crate::forms::{ExpressionValue, Formality, Register, SaidBy, predicates};
+use crate::standing;
+use crate::*;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::RowKey;
+use proptest::prelude::*;
+
+#[test]
+fn the_declaration_validates_and_its_pin_is_stable() {
+    let d = declaration();
+    core_pack::validate(&d).expect("the persona pack's declaration validates");
+    assert_eq!(d.pin(), declaration().pin(), "two builds of the declaration pin the same");
+}
+
+#[test]
+fn both_keys_before_a_secret_leaving_are_risky_and_off_and_no_other_is() {
+    let d = declaration();
+    let risky: Vec<&Name> = d.keys.iter().filter(|k| !k.set_by.is_normal()).map(|k| &k.name).collect();
+    assert_eq!(risky, [&keys::SNAPSHOT_RESTRICTED, &keys::SNAPSHOT_TOP_BAND]);
+    for key in d.keys.iter().filter(|k| !k.set_by.is_normal()) {
+        assert_eq!(key.default, core_pack_api::decls::setting::Value::Bool(false), "{} is off by default", key.name);
+    }
+}
+
+fn key(n: u8) -> RowKey {
+    RowKey::new(Name::new("memory.claim"), vec![n])
+}
+
+fn said() -> impl Strategy<Value = SaidBy> {
+    prop_oneof![Just(SaidBy::Stated), Just(SaidBy::Observed), Just(SaidBy::Inferred)]
+}
+
+fn candidate() -> impl Strategy<Value = Candidate> {
+    let predicate = prop_oneof![Just(predicates::LANGUAGE), Just(predicates::REGISTER), Just(predicates::FORMALITY), Just(predicates::STYLE)];
+    (predicate, said(), 0u64..50, 0u64..50, any::<u8>())
+        .prop_map(|(predicate, said_by, from, learned, n)| Candidate { predicate, said_by, from: Moment(from), learned: Moment(learned), claim: key(n) })
+}
+
+proptest! {
+    /// Old `expression_preference_order`: what a person stated stands over what was observed, and that over what was
+    /// inferred, whatever their moments; then the later `from`, then the later learned.
+    #[test]
+    fn a_stated_value_stands_over_an_observed_one_and_that_over_an_inferred_one(cs in proptest::collection::vec(candidate(), 0..12)) {
+        let live = live_values(&cs);
+        let order = [predicates::LANGUAGE, predicates::REGISTER, predicates::FORMALITY, predicates::STYLE];
+        let mut last = 0;
+        for winner in &live {
+            let at = order.iter().position(|p| p == &winner.predicate).expect("a predicate of the family");
+            prop_assert!(at >= last, "one value per predicate, in the family's order");
+            last = at + 1;
+            for c in cs.iter().filter(|c| c.predicate == winner.predicate) {
+                prop_assert!(expression::order(c) <= expression::order(winner));
+                if c.said_by < winner.said_by {
+                    prop_assert!(false, "a value of a higher source was passed over");
+                }
+            }
+        }
+        let predicates_with_values = order.iter().filter(|p| cs.iter().any(|c| &c.predicate == *p)).count();
+        prop_assert_eq!(live.len(), predicates_with_values);
+    }
+
+    /// Old lines 113 to 121: a value that holds from later than now is refused; from now or before is taken.
+    #[test]
+    fn a_value_holds_from_now_or_before_and_never_from_later(now in 0u64..1_000, from in proptest::option::of(0u64..2_000)) {
+        let got = expression::holds_from(from.map(Moment), Moment(now));
+        match from {
+            Some(f) if f > now => prop_assert_eq!(got.unwrap_err().word, words::FROM_LATER),
+            Some(f) => prop_assert_eq!(got.unwrap(), Moment(f)),
+            None => prop_assert_eq!(got.unwrap(), Moment(now)),
+        }
+    }
+
+    /// Old `valid_expression_language`: a lower-case language, a region in upper case, a script in title case.
+    #[test]
+    fn a_well_formed_language_tag_is_taken(lang in "[a-z]{2,8}", region in proptest::option::of("[A-Z]{2}"), script in proptest::option::of("[A-Z][a-z]{3}")) {
+        let tag = [Some(lang), script, region].into_iter().flatten().collect::<Vec<_>>().join("-");
+        prop_assert!(valid_language(&tag), "{tag}");
+        prop_assert_eq!(expression::from_claim(&predicates::LANGUAGE, &tag), Some(ExpressionValue::Language(tag.clone())));
+    }
+
+    /// The bound of a tag (35 bytes), a first subtag in upper case, a lower-case region, and bytes that are not ASCII
+    /// are each refused.
+    #[test]
+    fn a_language_tag_past_its_bounds_is_refused(lang in "[a-z]{2,8}", long in "[a-z0-9]{3,8}") {
+        let too_long = std::iter::repeat_n(long.as_str(), 8).fold(lang.clone(), |t, p| format!("{t}-{p}"));
+        prop_assert_eq!(valid_language(&too_long), too_long.len() <= expression::LANGUAGE_TAG_MAX_BYTES);
+        prop_assert!(!valid_language(&lang.to_uppercase()));
+        let lower_region = format!("{}-jp", lang);
+        prop_assert!(!valid_language(&lower_region));
+        let not_ascii = format!("{}-\u{e9}", lang);
+        prop_assert!(!valid_language(&not_ascii));
+        let refused = expression::to_claim(&ExpressionValue::Language(lang.to_uppercase())).unwrap_err();
+        prop_assert_eq!(refused.word, words::VALUE_REFUSED);
+    }
+
+    /// Old `valid_expression_style`: 1 to 64 bytes, a lower-case letter first, then letters, digits, `_` and `-`.
+    #[test]
+    fn a_style_token_is_taken_within_its_bounds_and_refused_past_them(token in "[a-z][a-z0-9_-]{0,80}") {
+        prop_assert_eq!(valid_style(&token), token.len() <= expression::STYLE_TOKEN_MAX_BYTES);
+        let digit_first = format!("9{}", token);
+        prop_assert!(!valid_style(&digit_first));
+        prop_assert!(!valid_style(&token.to_uppercase()) || token.to_uppercase() == token);
+    }
+
+    /// Old `standing_block` lines 412 to 425: whole claims are cut from the end of the ranking until the text fits;
+    /// a line is never cut in part.
+    #[test]
+    fn whole_claims_are_cut_from_the_end_until_the_block_fits(lines in proptest::collection::vec("[a-z ]{1,40}", 0..10), room in 0u32..120) {
+        let ranked: Vec<(RowKey, String)> = lines.iter().enumerate().map(|(i, l)| (key(i as u8), format!("persona.standing.holds: {l}"))).collect();
+        let (text, used, cut) = standing::compile(&ranked, room);
+        prop_assert!(standing::tokens(&text) <= room);
+        prop_assert_eq!(used.len() + cut as usize, ranked.len());
+        let kept: Vec<RowKey> = ranked.iter().take(used.len()).map(|(k, _)| k.clone()).collect();
+        prop_assert_eq!(&used, &kept, "the claims used are the head of the ranking");
+        let whole: Vec<String> = ranked.iter().take(used.len()).map(|(_, l)| l.clone()).collect();
+        prop_assert_eq!(text, whole.join("\n"));
+    }
+}
+
+/// The block's cut never drops a person's own statement while a model's accepted proposal stays, whatever their keys
+/// and moments (old `standing.rs` line 402: the least salient goes first).
+#[test]
+fn a_cut_never_drops_an_owners_stated_value_while_an_accepted_proposal_of_an_agent_stays() {
+    let line = |words: &str| format!("persona.standing.holds: {words}");
+    let claims = || {
+        vec![
+            standing::Ranked { persons_own: false, believed_from: Some(Moment(900)), key: key(1), line: line("keeps the harbour log") },
+            standing::Ranked { persons_own: true, believed_from: Some(Moment(100)), key: key(9), line: line("answers in short lines") },
+        ]
+    };
+    let ranked = standing::rank(claims());
+    let one = standing::tokens(&ranked[1].1).max(standing::tokens(&ranked[0].1));
+    let (text, used, cut) = standing::compile(&ranked, one);
+    assert_eq!((used, cut), (vec![key(9)], 1), "the Owner's statement stays and the accepted proposal is cut: {text}");
+    let mut reversed = claims();
+    reversed.reverse();
+    assert_eq!(standing::rank(reversed), ranked, "the order is the claims', not their order in the view");
+}
+
+#[test]
+fn every_value_of_the_family_is_read_back_as_written() {
+    let values = [
+        ExpressionValue::Register(Register::Casual),
+        ExpressionValue::Register(Register::Neutral),
+        ExpressionValue::Register(Register::Formal),
+        ExpressionValue::Formality(Formality::None),
+        ExpressionValue::Formality(Formality::Teineigo),
+        ExpressionValue::Formality(Formality::Sonkeigo),
+        ExpressionValue::Formality(Formality::Kenjogo),
+        ExpressionValue::Formality(Formality::Adaptive),
+        ExpressionValue::Language("zh-Hant-TW".into()),
+        ExpressionValue::Style("plain_words".into()),
+    ];
+    for value in values {
+        let (predicate, words) = expression::to_claim(&value).expect("a value of the family");
+        assert_eq!(expression::from_claim(&predicate, &words), Some(value));
+    }
+    assert_eq!(expression::from_claim(&predicates::REGISTER, "shouting"), None);
+}
+
+/// A count that counts too few lets a cut block pass its reserve: text outside ASCII costs one token a character at
+/// least, so a Japanese block cut to a room is inside it by the count. (Four bytes a token counted 8 for these ten
+/// characters, and kept a third line: thirty characters in a room of 25.)
+#[test]
+fn a_japanese_block_cut_to_its_room_is_inside_it_at_one_token_a_character() {
+    let line = "港の記録を毎朝つける";
+    assert_eq!(standing::tokens(line), 10, "one token for each of the ten characters");
+    assert_eq!(standing::tokens("abcdefgh"), 2, "ASCII: four bytes a token");
+    assert_eq!(standing::tokens("abcde港"), 3, "five ASCII bytes are two tokens, and one for the kanji");
+    let ranked: Vec<(RowKey, String)> = (0..4).map(|i| (key(i), line.to_string())).collect();
+    let (text, used, cut) = standing::compile(&ranked, 25);
+    assert_eq!((used.len(), cut), (2, 2), "two lines of ten characters and one break fit 25; a third does not");
+    assert_eq!((text.chars().count(), standing::tokens(&text)), (21, 21), "the cut block is inside its room of 25");
+}
+
+#[test]
+fn a_block_name_is_not_blank_and_at_most_128_bytes() {
+    assert!(standing::names_a_block("Ada at the harbour"));
+    assert!(!standing::names_a_block("   "));
+    assert!(!standing::names_a_block(&"n".repeat(129)));
+    assert!(standing::names_a_block(&"n".repeat(128)));
+}
+
+mod the_card {
+    use crate::card::{self, Candidate, Caps, Clamp};
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::scope::{Moment, level};
+    use core_pack_api::rows::store::RowKey;
+    use proptest::prelude::*;
+
+    const T: Purpose = Purpose::new("persona.test.card");
+
+    fn candidate() -> impl Strategy<Value = Candidate> {
+        (any::<u16>(), 0u8..6, proptest::option::of(0u8..3), "[a-z]{1,12}", any::<u8>()).prop_map(|(n, band, third, value, v)| Candidate {
+            claim: RowKey::new(Name::new("memory.claim"), n.to_be_bytes().to_vec()),
+            version: Id::of(T, &[&[v]]),
+            predicate: Name::new("persona.expression.style"),
+            value,
+            sources: Vec::new(),
+            level: match band { 5 => Some(level::SEALED), 4 => None, b => Some(b) },
+            third_person: third.map(|t| Id::of(T, &[&[t]])),
+        })
+    }
+
+    /// Candidates with one key each: a claim is one row.
+    fn candidates(most: usize) -> impl Strategy<Value = Vec<Candidate>> {
+        proptest::collection::vec(candidate(), 0..most).prop_map(|mut cs| {
+            let mut seen = std::collections::BTreeSet::new();
+            cs.retain(|c| seen.insert(c.claim.key.clone()));
+            cs
+        })
+    }
+
+    fn clamp() -> impl Strategy<Value = Clamp> {
+        (any::<bool>(), any::<bool>(), any::<bool>()).prop_map(|(of_a_live_owner, restricted, top_band)| Clamp { of_a_live_owner, restricted, top_band })
+    }
+
+    proptest! {
+        /// Sentence 9, its first part, on the rule, and the old clamp exactly: with both risky keys off no claim of the
+        /// restricted band or above enters a card; such a claim enters only for a live Owner with
+        /// `persona.snapshot.restricted` on, whatever `persona.snapshot.top_band` says; an unclear band never enters.
+        #[test]
+        fn with_both_risky_keys_off_no_claim_of_the_restricted_band_or_above_enters(cs in candidates(20), c in clamp(), owner in any::<bool>()) {
+            let off = Clamp { of_a_live_owner: owner, restricted: false, top_band: false };
+            let caps = Caps { claims: 100, per_relation: 100 };
+            for row in card::rows(&cs, off, caps, &[], &[]) {
+                let from = cs.iter().find(|x| x.claim == row.claim).expect("a row of a candidate");
+                prop_assert!(from.level.is_some_and(|band| band < level::RESTRICTED), "band {:?} entered with both keys off", from.level);
+            }
+            for row in card::rows(&cs, c, caps, &[], &[]) {
+                let from = cs.iter().find(|x| x.claim == row.claim).expect("a row of a candidate");
+                let band = from.level.expect("a claim of an unclear band never enters");
+                if band >= level::RESTRICTED { prop_assert!(c.of_a_live_owner && c.restricted, "band {band} entered a card by a rule the old code did not have"); }
+                if band > level::RESTRICTED { prop_assert!(c.top_band); }
+            }
+        }
+
+        /// A row about a third person is struck unless named in `add`; a row named in `strike` is struck; the caps
+        /// hold for what is not added.
+        #[test]
+        fn third_person_rows_are_struck_by_default_and_the_caps_hold(cs in candidates(30), claims in 0usize..6, per in 0usize..4, pick in any::<u16>()) {
+            let all = Clamp { of_a_live_owner: true, restricted: true, top_band: true };
+            let add: Vec<RowKey> = cs.iter().filter(|c| c.claim.key[1] as u16 % 7 == pick % 7).map(|c| c.claim.clone()).collect();
+            let rows = card::rows(&cs, all, Caps { claims, per_relation: per }, &add, &[]);
+            let own_not_added = rows.iter().filter(|r| cs.iter().any(|c| c.claim == r.claim && c.third_person.is_none()) && !add.contains(&r.claim)).count();
+            prop_assert!(own_not_added <= claims);
+            for row in &rows {
+                let third = cs.iter().find(|c| c.claim == row.claim).and_then(|c| c.third_person).is_some();
+                prop_assert_eq!(row.struck, third && !add.contains(&row.claim));
+            }
+            let struck_all = card::rows(&cs, all, Caps { claims, per_relation: per }, &[], &cs.iter().map(|c| c.claim.clone()).collect::<Vec<_>>());
+            prop_assert!(struck_all.iter().all(|r| r.struck));
+        }
+
+        /// Sentence 5, on the rule: a struck row is in neither rendering, and the copy with the refs left out has the
+        /// same rows; a new version of a source is a new stamp.
+        #[test]
+        fn a_struck_row_is_in_neither_rendering_and_a_changed_source_is_a_new_stamp(cs in candidates(10).prop_filter("a card of one row at least", |cs| !cs.is_empty()), which in any::<prop::sample::Index>()) {
+            let all = Clamp { of_a_live_owner: true, restricted: true, top_band: true };
+            let caps = Caps { claims: 100, per_relation: 100 };
+            let victim = cs[which.index(cs.len())].claim.clone();
+            let rows = card::rows(&cs, all, caps, &[], std::slice::from_ref(&victim));
+            let with = card::render("Ada", &rows, true);
+            let without = card::render("Ada", &rows, false);
+            let stripped: Vec<&str> = with.lines().map(|l| l.split(" (").next().unwrap_or(l)).collect();
+            prop_assert_eq!(stripped, without.lines().collect::<Vec<_>>(), "the two renderings hold the same rows");
+            let row_lines = without.lines().filter(|l| l.starts_with("- ")).count();
+            prop_assert_eq!(row_lines, rows.iter().filter(|r| !r.struck).count(), "a struck row is in neither rendering");
+            let hex: String = victim.key.iter().map(|b| format!("{b:02x}")).collect();
+            prop_assert!(!with.contains(&hex) || rows.iter().any(|r| !r.struck && r.sources.contains(&victim)), "the struck row's ref is in no rendering");
+            let versions: Vec<_> = rows.iter().map(|r| (r.clone(), cs.iter().find(|c| c.claim == r.claim).unwrap().version)).collect();
+            let bound = card::Bound { subject: Id::of(T, &[b"ada"]), identity: "Ada", for_contact: None, stale_after_secs: 2_592_000 };
+            let first = card::stamp(&bound, &versions);
+            prop_assert_eq!(first, card::stamp(&bound, &versions));
+            if let Some(((row, _), rest)) = versions.split_first() {
+                let mut changed = vec![(row.clone(), Id::of(T, &[b"a newer version"]))];
+                changed.extend(rest.iter().cloned());
+                prop_assert_ne!(first, card::stamp(&bound, &changed));
+            }
+        }
+
+        /// Old `markdown_safe_line` and `markdown_code_span`: a value never opens a new line, and no backtick inside a
+        /// span closes it early.
+        #[test]
+        fn a_value_stays_on_one_line_and_inside_its_span(text in "[a-z`\\n\\r\u{2028}\u{85} ]{0,40}") {
+            let line = card::one_line(&text);
+            let breaks = ['\n', '\r', '\u{2028}', '\u{85}'];
+            prop_assert!(!line.contains(breaks), "a break is left in the line");
+            let span = card::code_span(&text);
+            let fence = line.split(|c| c != '`').map(str::len).max().unwrap_or(0) + 1;
+            let mark = "`".repeat(fence);
+            prop_assert!(span.starts_with(&mark) && span.ends_with(&mark) && span.len() >= 2 * fence);
+            let inner = &span[fence..span.len() - fence];
+            prop_assert!(!inner.contains(&mark), "{span}");
+        }
+    }
+
+    /// The old clamp, by its cases: the restricted band with the top-band key on ALONE does not enter (no live Owner,
+    /// or `persona.snapshot.restricted` off), and a claim whose band is unclear enters under no key.
+    #[test]
+    fn the_top_band_key_alone_admits_no_restricted_claim_and_an_unclear_band_never_enters() {
+        let every_key = Clamp { of_a_live_owner: true, restricted: true, top_band: true };
+        for clamp in [Clamp { top_band: true, ..Clamp::default() }, Clamp { of_a_live_owner: true, top_band: true, ..Clamp::default() }, Clamp { restricted: true, top_band: true, ..Clamp::default() }] {
+            assert!(!clamp.admits(Some(level::RESTRICTED)), "{clamp:?} admits the restricted band");
+            assert!(!clamp.admits(Some(level::RESTRICTED + 1)), "{clamp:?} admits a band above the restricted one");
+        }
+        assert!(Clamp { of_a_live_owner: true, restricted: true, top_band: false }.admits(Some(level::RESTRICTED)));
+        assert!(!Clamp { of_a_live_owner: true, restricted: true, top_band: false }.admits(Some(level::RESTRICTED + 1)));
+        assert!(every_key.admits(Some(level::RESTRICTED + 1)));
+        assert!(!every_key.admits(None), "an unclear band is not the unstamped band");
+        assert!(Clamp::default().admits(Some(level::UNSTAMPED)));
+    }
+
+    /// The yes is bound to what the old stamp bound: another name on the identity line, another stale age, another
+    /// audience and another person are each another stamp, and a row's table and key are two parts.
+    #[test]
+    fn a_name_changed_between_preview_and_export_is_another_stamp() {
+        let row = |table: &'static str, key: &[u8]| (crate::forms::CardRow { claim: RowKey::new(Name::new(table), key.to_vec()), predicate: Name::new("persona.expression.style"), value: "plain".into(), sources: Vec::new(), struck: false }, Id::of(T, &[b"v"]));
+        let rows = [row("memory.claim", b"k")];
+        let bound = card::Bound { subject: Id::of(T, &[b"ada"]), identity: "Ada", for_contact: None, stale_after_secs: 2_592_000 };
+        let first = card::stamp(&bound, &rows);
+        assert_ne!(first, card::stamp(&card::Bound { identity: "Ada L.", ..bound }, &rows), "a changed name is a stale stamp");
+        assert_ne!(first, card::stamp(&card::Bound { stale_after_secs: 60, ..bound }, &rows), "a changed stale age is a stale stamp");
+        assert_ne!(first, card::stamp(&card::Bound { for_contact: Some(Id::of(T, &[b"bo"])), ..bound }, &rows));
+        assert_ne!(first, card::stamp(&card::Bound { subject: Id::of(T, &[b"bo"]), ..bound }, &rows));
+        assert_ne!(card::stamp(&bound, &[row("memory.claim", b"k")]), card::stamp(&bound, &[row("memory.clai", b"mk")]), "a table and a key are two parts");
+    }
+
+    #[test]
+    fn an_old_card_carries_a_hint_and_never_expires() {
+        let thirty_days = 2_592_000;
+        assert!(!card::stale(Moment(0), Moment(2_592_000_000), thirty_days));
+        assert!(card::stale(Moment(0), Moment(2_592_000_001), thirty_days));
+        assert!(!card::stale(Moment(5), Moment(1), thirty_days), "a clock that went back is no old card");
+    }
+}

@@ -1,12 +1,14 @@
-# pack-typed-judgments (pack `judge`): notes after the mend run of the second reading
+# pack-typed-judgments (pack `judge`): notes after the follow-up run of landing 20
 
-- Lines of Rust: 2,365 of code (src without `src/tests.rs`), 946 of tests; against 7,808 old lines of the pieces it
+- Lines of Rust: 2,396 of code (src without `src/tests.rs`), 1,020 of tests; against 7,808 old lines of the pieces it
   stands for (5,288 of the map's rows that are carried, 1,974 of the rung bodies the design names, 546 of the fit's
-  arithmetic). 3,854 old lines are dropped. The mend run added 83 lines of code and 343 of tests.
+  arithmetic). 3,854 old lines are dropped. The mend run of the first reading added 83 lines of code and 343 of tests;
+  the follow-up run after landing 20 added 32 of code and 74 of tests (net).
 - Seconds on the builders' machine (`tools/crate_seconds.sh`, median of 3, a shared machine at a load of about 50 to
   80, three measurements): check after a one-line edit 0.46 to 0.57 s, workspace check 0.66 to 0.75 s, tests 1.96 to
   3.42 s (build and run); `test_change.py`:
-  41 tests, 0 failed, 0 ignored.
+  41 tests, 0 failed, 0 ignored. After the follow-up run (a load of about 50): check after a one-line edit 0.55 s,
+  workspace check 0.82 s, tests 2.12 s; `test_change.py`: 45 tests, 0 failed, 0 ignored.
 - Gate's second half: 0 of 9 sentences passed; every one waits on a need the brief lists (G1, G9, G176, G15) or on
   the read verb `standing-questions` will publish for its labels. The pure rules behind each are proved as values.
 - The four every pack owes: 1 of 4 passed (installed and used with no step by hand). The other three (close, reopen
@@ -24,7 +26,7 @@
 | 4 | 100 options at 64: a tournament, every read on the receipt | NOT PASSED | G1, G9 | `a_hundred_options_at_a_bound_of_sixty_four_run_as_a_tournament_with_every_read_pinned` |
 | 5 | the job writes a fit; scores unchanged until `judge.fit.use`; reopen and tick run it once more | NOT PASSED | G15, the read verb and the label rows of `standing-questions` | as values: `the_job_writes_each_fit_at_the_place_of_its_labels_and_a_read_is_cut_to_the_calls_place`, `enough_labelled_answers_is_counted_for_the_group_that_is_fitted_not_for_the_question`, `a_fit_changes_no_chance_until_its_use_is_switched_on`, `a_fit_switched_on_moves_an_overconfident_chance` |
 | 6 | a rung is handed only what the caller's view served; `judge.fit.read` hides a fit of unreadable labels | NOT PASSED | G1, G9; G15, the read verb and the label rows | as values: `the_job_writes_each_fit_at_the_place_of_its_labels_and_a_read_is_cut_to_the_calls_place` (a fit sits at the place of its labels and is read by a call at that place only) |
-| 7 | an erase of a label removes the fit (or, by the kept reading, the next run leaves it out) | NOT PASSED | G15, the read verb and the label rows | as values: `the_next_run_fits_without_an_erased_label_and_a_fit_keeps_no_byte_of_a_label`, `a_label_row_that_does_not_read_is_counted_and_a_run_that_read_no_row_deletes_no_fit` |
+| 7 | an erase of a label removes the fit (or, by the kept reading, the next run leaves it out) | NOT PASSED | G15, the read verb and the label rows | as values: `the_next_run_fits_without_an_erased_label_and_a_fit_keeps_no_byte_of_a_label`, `a_label_row_that_does_not_read_is_counted_and_keeps_its_places_fits_and_an_unanswered_read_deletes_none`, `an_erase_of_every_label_takes_every_fit_whatever_stands_at_another_place` |
 | 8 | a paid rung at its cap abstains and the receipt says so; no verb declares money | NOT PASSED | G1, G9 | `the_declaration_names_only_the_keys_something_reads_and_marks_none_risky` (no verb declares money) |
 | 9 | a fitted chance lets no guarded act through | NOT PASSED | G1, G9 | `fit::chance_in_use` changes a chance only; the guard is the core's |
 
@@ -146,13 +148,16 @@ The fit and its place:
   of the place it runs at (so it deletes no fit of another run's place); `judge.fit.read` is cut to the call's place
   (equality, not "inside": a fit of a project is read by a call at that project).
 - A label row that does not read as its form is COUNTED (`FitsRun::unreadable`, a third field: the form of
-  `judge.fit.run`'s output changed), the place it sits at keeps its fits, and a run that read no label row deletes no
-  fit. So real rows landing in another form than `forms::LabelledAnswer` cost no fit and are said in the answer.
+  `judge.fit.run`'s output changed) and the place it sits at keeps its fits. So real rows landing in another form than
+  `forms::LabelledAnswer` cost no fit and are said in the answer.
+- A fit no longer fitted is deleted at every place the run reaches whenever the read of the labels ANSWERED, also when
+  it answered no label (an erase of every label takes every fit; a run at a place whose labels are all gone takes that
+  place's fit, whatever stands at another place). A read that did not answer (`fit_from` handed `None`; today every
+  run, as no read verb exists) deletes nothing.
 - `judge.fit.run` stays `Undo::Unstated` against the brief's line (OneWay): it is the true word. No verb undoes it and
   the next run makes the fit again from its rows; one-way would ask a person at every firing. The lead ruled it.
-- The Grant's read power: the lead ruled it stays beside `judge.fit.run`. With no read of another pack's table left
-  in the body, the job no longer leans on it; the power of the read verb of `standing-questions` is asked in its
-  place when that verb is published (a line for the lead).
+- The Grant asks `judge.fit.run` alone: the core's read power is out (second reading; the body reads no row of
+  another pack). The power of the read verb of `standing-questions` is asked when that verb is published.
 
 What the fit needs from the read verb of `standing-questions` (the chief ruled on 2 Dec 2026: a pack reads another
 pack's rows only through a read verb that pack declares, or a port; the view is the wall between packs). The body
@@ -201,10 +206,31 @@ rule is `note::note`; the bounds of a review's notes belong to the callers' prom
 Read by its failure and abstention lines and its seat provider only: `decision_host/adapters.rs`. Not compared: the
 numbered fixes 12262, 1586, 1587 (`types.rs`) and 9526, 2181, 303 (`read.rs`).
 
-The forms of `model-routing` (`src/model_forms.rs`) follow its names at its commit 1d3e86e4: `CallAsked` ends in
-`voice` and `Part` in the variant `ImageMask`. `the_forms_of_model_routing_are_spelt_byte_for_byte` compares the
-request of each verb this pack calls and one answer with the published bytes, written out by hand from the names. The
-same test against that pack's own crate (a dev-dependency) waits until it is in the tree.
+The forms of `model-routing` (`src/model_forms.rs`) follow its names at its commit 4c5f5bd5: `Unable` ends in
+`PaidNotCarried` and `AnswerKept`, `CooldownWhy` in `Cleared` and `Recovered`, `CallAnswered` in `partial` (a
+`Failure`), `ServedBy` in `model_answered`; `CallAsked` ends in `voice` and `Part` in `ImageMask`. The forms of the
+slot (`SlotRequest`, `Terminal`) are not this pack's: it calls no slot. `pack-model-routing` is a dev-dependency, and
+`the_forms_of_model_routing_read_byte_for_byte_as_its_own_crate_writes_them` writes the requests of `model.score`,
+`model.generate` and `model.offers` with this pack's forms and one answer of each with that crate's, reads each on
+the other side and writes it again, byte for byte. A role bound to a paid offer only (`PaidNotCarried`) or to offers
+that keep answers (`AnswerKept`) decodes, and `judge.rungs` reads the rung as not seated. A sentence that needs a
+paid model call is NOT PASSED with MW-1 (model-routing's need).
+
+## The follow-up run after landing 20 (the second reading's four MED lines and its half line)
+
+- A generated reply that is not JSON FAILS the read (`Read::Errored`), as old `generated.rs` `answers` did (its line
+  615), and the walk takes it as every rung's error: with work time left the walk ends refused and no rung after it
+  is read; once the time is spent it is the cut. `a_generated_reply_that_is_not_json_fails_the_rung_as_every_rungs_error_does`.
+- One label whose weight is missing, negative or not a number makes the generated read abstain (old `answers`, the
+  weights collected into an `Option`); the person question is read by the same rule and a reply that weighs one of
+  its labels only gives no reading (old `ladder/mod.rs` `joined`).
+  `a_label_whose_weight_is_missing_or_negative_makes_the_generated_read_abstain_never_count_as_zero`. A weight that is
+  not finite cannot be written in JSON; the reply then does not read and fails, as above.
+- The fit's delete rule, above. `an_erase_of_every_label_takes_every_fit_whatever_stands_at_another_place`.
+- The Grant, above. `the_grant_the_pack_asks_names_only_its_jobs_verb_and_no_read_power_of_the_core`.
+- Looked at for twins: the head's and the label read's scores already read a missing score as none (no reading, or
+  a failed read for the label read); the decision wire's choice takes the highest of the scores given and was not
+  compared again with its old file in this run.
 
 NOT carried, found in `seat.rs` and waiting for a ruling: the old single-seat path (`decide_at_remote_seat`, a typed
 decision at the decision wire's or the precision seat alone, apart from the ladder) asked a SECOND, fresh measurement
