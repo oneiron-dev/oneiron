@@ -169,3 +169,36 @@ fn a_held_send_names_the_requests_rows_and_a_draft_changed_before_the_yes_is_not
     let after = shown(&mut vault, edited.request);
     assert_eq!((after.state.status, after.document.fields.len()), (Status::Draft, 0), "the changed draft was not sent on the older yes");
 }
+
+/// The discard's inner delete names the request's row and its first event's record. An image is put only on a sent
+/// request, and the send writes the request's row: so a draft that was sent, and whose signer put an image, between
+/// a discard's ask and its yes is not deleted on the older yes, image and all.
+#[test]
+fn a_held_discard_deletes_nothing_of_a_draft_that_was_sent_and_given_an_image_before_the_yes() {
+    let mut vault = vault();
+    let (member, signer) = (vault.let_in("member-a", Some(home())), vault.let_in("signer-a", Some(home())));
+    let args = DraftArgs { document: document(&vault, false, &[("signer-a", &signer)], 3_600), originals: vec![Original::Pdf(ORIGINAL.to_vec())] };
+    let drafted: RequestState = vault.owner(verbs::DRAFT, &args, home());
+    let request = drafted.request;
+    let image = SignatureArgs { request, recipient: reference("signer-a"), image: png() };
+    // A draft holds no image: the turn of a recipient comes with the send.
+    let early = refused(vault.call_as(&signer.key, verbs::SIGNATURE_PUT, &image, home()));
+    assert_eq!((early.word, early.why.as_str()), (words::REQUEST_INVALID, "recipient turn unavailable"));
+    // A member who was given the core's delete by name asks to discard the Owner's draft: the delete of another
+    // person's records waits for a yes.
+    vault.give(Holder::person(member.person.0), None, &[core_pack_api::decls::grant::powers::DELETE], Reach::Vault);
+    let held = vault.call_as(&member.key, verbs::DRAFT_DISCARD, &RequestRef { request }, home());
+    assert!(matches!(held, CallAnswer::Held { .. }), "the discard of another person's draft waits: {held:?}");
+    // Before the yes the Owner sends the draft and the signer puts an image.
+    let _: RequestState = vault.owner(verbs::SEND, &RequestRef { request }, home());
+    done(vault.call_as(&signer.key, verbs::SIGNATURE_PUT, &image, home()), &verbs::SIGNATURE_PUT);
+    let (receipts, refusals) = vault.confirm_every_open_ask();
+    // The yes meets a named row that changed (the send wrote the request's row): the delete runs nothing.
+    let delete: Vec<_> = receipts.iter().filter(|receipt| receipt.verb.as_str() == "memory.delete").map(|receipt| receipt.word.clone()).collect();
+    assert_eq!(delete, [Some(Name::new("gate.envelope_changed"))], "the held delete is dropped: {receipts:?}");
+    assert_eq!(refusals.iter().map(|refusal| refusal.word.clone()).collect::<Vec<_>>(), [words::REQUEST_ENDED], "and the discard ends: a sent request is voided, not discarded");
+    let after = shown(&mut vault, request);
+    assert_eq!((after.state.status, words_of(&after)), (Status::Pending, vec!["drafted", "frozen"]), "the sent request stands");
+    assert_eq!(vault.stored_rows().iter().filter(|(key, _)| key.table == kinds::SIGNATURE_IMAGE).count(), 1, "and its image with it");
+    vault.reopen();
+}
