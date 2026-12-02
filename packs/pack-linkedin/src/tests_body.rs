@@ -85,6 +85,11 @@ struct TheBox {
     swallows: Cell<bool>,
     /// The box answers a look in two pages: the navigation first, the conversation after `next`.
     pages: Cell<bool>,
+    /// The Gate holds the press for an ask (beside `Site::PressIsHeld`, on any page).
+    holds_press: Cell<bool>,
+    /// The frame of the held press until the Owner's yes; then each applied press's kept answer by its frame (GA-3).
+    held_press: RefCell<Option<Vec<u8>>>,
+    kept: RefCell<Vec<(Vec<u8>, Vec<u8>)>>,
 }
 
 impl TheBox {
@@ -107,6 +112,9 @@ impl TheBox {
             journal_at_press: RefCell::default(),
             swallows: Cell::new(false),
             pages: Cell::new(false),
+            holds_press: Cell::new(false),
+            held_press: RefCell::default(),
+            kept: RefCell::default(),
         }
     }
 
@@ -114,6 +122,17 @@ impl TheBox {
         self.commits.set(self.commits.get() + 1);
         let stamp = Stamp { who: owner().id, when: at, basis: id(&format!("commit {}", self.commits.get())), machine: id("machine") };
         self.write.borrow_mut().apply(Change::from_batch(batch, &stamp)).expect("the batch lands over the view it was made from");
+    }
+
+    /// The Owner's yes on the held press: the Gate applies it ONCE and keeps its answer for the act that waited.
+    fn yes(&self) {
+        let frame = self.held_press.borrow_mut().take().expect("a press is held");
+        self.holds_press.set(false);
+        if self.site.get() == Site::PressIsHeld {
+            self.site.set(Site::Shows);
+        }
+        let InnerCall::Done(answer) = self.call_verb(&browser::PRESS_SEND, &frame) else { panic!("the press applies") };
+        self.kept.borrow_mut().push((frame, answer));
     }
 
     fn calls_of(&self, verb: &Name) -> Vec<Vec<RowKey>> {
@@ -265,7 +284,11 @@ impl CoreCalls for TheBox {
         assert_eq!(verb, &browser::PRESS_SEND, "the body calls the identity read, the box's look, act, step list, prepare and press, and its own journal");
         let PressStep { seat, step } = postcard::from_bytes(&frame.args).unwrap();
         assert!(frame.binds.contains(&record_key(RecordId(step))), "the press names its prepared step in the frame");
-        if self.site.get() == Site::PressIsHeld {
+        if let Some((_, kept)) = self.kept.borrow().iter().find(|(frame, _)| frame.as_slice() == input) {
+            return InnerCall::Done(kept.clone());
+        }
+        if self.site.get() == Site::PressIsHeld || self.holds_press.get() {
+            *self.held_press.borrow_mut() = Some(input.to_vec());
             return InnerCall::Held(HeldAct(id("held press")));
         }
         let journalled = self.store.snapshot().scan(&kinds::SEND, &[]).iter().any(|(_, row)| row.read_in_form::<SendRow>().is_ok_and(|row| row.state == SendState::Asked));
@@ -371,6 +394,12 @@ impl Bench {
         Ok(answer)
     }
 
+    /// The last act run again by the Gate (after a yes): the same act, the same frame.
+    fn again<T: serde::Serialize>(&mut self, entry: &Name, args: &T, recipients: Vec<Recipient>) -> Result<Encoded, Refusal> {
+        self.acts -= 1;
+        self.act(entry, args, recipients).map(|answer| postcard::from_bytes(&answer.output).expect("the entry answers its form"))
+    }
+
     fn run<T: serde::Serialize, A: serde::de::DeserializeOwned>(&mut self, entry: &Name, args: &T, recipients: Vec<Recipient>) -> Result<A, Refusal> {
         self.act(entry, args, recipients).map(|answer| postcard::from_bytes(&answer.output).expect("the entry answers its form"))
     }
@@ -437,8 +466,14 @@ fn the_journal_is_committed_before_the_page_is_touched_and_a_send_without_it_pre
     assert!(refused.send("send 1").is_err(), "no journal: the send is refused");
     assert_eq!((refused.typed(), refused.pressed(), refused.journal().len()), (0, 0, 0), "nothing typed, nothing pressed");
 
+    // The second write says the press is asked: refused, the press is never asked and the box is cleared.
+    let mut unsaid = Bench::new(Site::Shows);
+    unsaid.core.refuse_journal_from.set(Some(2));
+    assert_eq!(unsaid.send("send 1").unwrap(), Encoded::Failed { reason: "journal_not_written".into() });
+    assert_eq!((unsaid.pressed(), unsaid.core.composer.borrow().clone()), (0, None), "nothing pressed, the words cleared");
+
     let mut unknown = Bench::new(Site::Shows);
-    unknown.core.refuse_journal_from.set(Some(2));
+    unknown.core.refuse_journal_from.set(Some(3));
     assert_eq!(unknown.send("send 1").unwrap(), Encoded::Leaving, "the press was asked; its last write was refused");
     assert_eq!(unknown.journal()[0].state, SendState::Asked);
     unknown.core.refuse_journal_from.set(None);
@@ -627,6 +662,44 @@ fn a_held_press_makes_the_send_wait_on_it_with_its_journal_committed() {
     assert_eq!(answer.waits_on, Some(HeldAct(id("held press"))));
     assert_eq!(bench.journal().iter().map(|row| row.state.clone()).collect::<Vec<_>>(), vec![SendState::Asked]);
     assert_eq!((bench.send("send 1").unwrap(), bench.pressed()), (Encoded::Unknown, 0), "another act under the key: not confirmed, no press");
+}
+
+/// HIGH body.rs:263 (the second mend's reading): after the Owner's yes on a held press the Gate applies the press
+/// and runs the send again under the SAME act. ON A RUN AGAIN THE OUTCOME IS READ FIRST: it looks at, types and
+/// judges nothing anew, asks the same press (its kept answer), journals Pressed with the ids seen BEFORE the press,
+/// and answers Leaving; ONE message went, the look-up answers Taken, and another act under the key presses nothing.
+#[test]
+fn after_the_yes_on_a_held_press_the_run_again_reads_the_outcome_first_and_one_message_goes() {
+    let mut bench = Bench::new(Site::PressIsHeld);
+    let request = bench.request("send", "send 1", THREAD, WORDS);
+    assert_eq!(bench.act(&verbs::ENCODE, &request, one(ADA.1)).unwrap().waits_on, Some(HeldAct(id("held press"))));
+    let asked = bench.journal();
+    assert_eq!((asked.len(), &asked[0].state, asked[0].press.is_some()), (1, &SendState::Asked, true), "the journal says the press is asked before it is asked");
+    bench.core.yes();
+    bench.core.calls.borrow_mut().clear();
+    let encoded = bench.again(&verbs::ENCODE, &request, one(ADA.1)).unwrap();
+    let called: Vec<Name> = bench.core.calls.borrow().iter().map(|(verb, _)| verb.clone()).collect();
+    assert_eq!(called, vec![browser::PRESS_SEND, verbs::JOURNAL_PUT], "no look, no Type, no prepare: the same press (its kept answer), then the journal");
+    assert_eq!((encoded, bench.pressed(), bench.core.messages.borrow().len()), (Encoded::Leaving, 1, 2), "ONE message went");
+    let sent = bench.journal();
+    assert_eq!((sent.len(), &sent[0].state, &sent[0].before), (1, &SendState::Pressed, &asked[0].before), "the journal says sent, with the ids seen before the press");
+    let ask = LookupRequest { identity: id("identity"), key: id("send 1") };
+    assert_eq!(bench.run::<_, LookedUp>(&verbs::LOOKUP, &ask, Vec::new()).unwrap(), LookedUp::Taken { service_id: "urn:li:msg:2".into() });
+    assert_eq!((bench.send("send 1").unwrap(), bench.pressed()), (Encoded::Leaving, 1), "a second call under the same key presses nothing");
+}
+
+/// The twin of HIGH body.rs:263 for a request to connect: after the yes the run again does not read the target's
+/// control anew (it shows pending now) and answers the press it asked, not "already pending".
+#[test]
+fn after_the_yes_on_a_held_connect_the_run_again_answers_the_press_not_already_pending() {
+    let mut bench = Bench::new(Site::ProfileConnectable);
+    bench.core.holds_press.set(true);
+    let request = bench.request("connect", "connect 1", ADA.1, "");
+    assert!(bench.act(&verbs::ENCODE, &request, one(ADA.1)).unwrap().waits_on.is_some());
+    bench.core.yes();
+    assert_eq!((bench.again(&verbs::ENCODE, &request, one(ADA.1)).unwrap(), bench.pressed()), (Encoded::Leaving, 1));
+    let ask = LookupRequest { identity: id("identity"), key: id("connect 1") };
+    assert_eq!(bench.run::<_, LookedUp>(&verbs::LOOKUP, &ask, Vec::new()).unwrap(), LookedUp::Taken { service_id: format!("connect:{}", ADA.1) });
 }
 
 /// Sentence 7, the second loss: with `linkedin.sweeps` off, a send that names a list of people in one act is
