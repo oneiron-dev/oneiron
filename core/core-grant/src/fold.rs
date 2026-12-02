@@ -1235,7 +1235,7 @@ fn take_back(
             held.insert(at, (act, p.grant));
         }
     }
-    // GR-5: the last Owner can never be removed, on one machine or across two branches.
+    // GR-5: the last Owner is not removed, on one machine or across two branches; no Setting lets it through.
     if had_owner && owners(part, people).is_empty() {
         return keep_an_owner(part, people, p.grant, d);
     }
@@ -1253,7 +1253,7 @@ fn take_back(
 /// in whichever order the fold meets them.
 // TRIAL[grant-20]: "Vault's order of acts" is read as the order of the acts' ids, the order the lowerings of one moment are kept in; if Vault's one order is another, the Gate hands it.
 fn keep_an_owner(part: &mut GrantPart, people: &PeoplePart, target: GrantId, d: &Decided) -> Result<(), Refusal> {
-    let last = || refuse(words::LAST_OWNER, "the last Owner can never be removed");
+    let last = || refuse(words::LAST_OWNER, format!("this would take back the vault's last Owner's Grant; {}", core_people::start::LOCK_OUT_WAY));
     let (History::Ancestors(known), Some(this)) = (d.history, d.act_id) else { return Err(last()) };
     let of_root = |g: &GrantId| d.root_holder.is_some_and(|r| part.grants.get(g).is_some_and(|e| e.grant.holder == Holder::person(r)));
     let others: Vec<(ActId, GrantId)> = part

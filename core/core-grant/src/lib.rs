@@ -83,7 +83,7 @@ pub mod words {
     /// The Owner is fixed by structure: a person, the whole vault, no end, every power.
     pub const OWNER_BY_STRUCTURE: Name = Name::new("grant.owner_by_structure");
     pub const NOT_YOURS_TO_TAKE_BACK: Name = Name::new("grant.not_yours_to_take_back");
-    /// The last Owner can never be removed (GR-5).
+    /// The take-back of the last Owner's Grant (GR-5); no Setting lets it through.
     pub const LAST_OWNER: Name = Name::new("grant.last_owner");
     /// An end where the kind may carry none, or an end before the give (GR-7).
     pub const END_NOT_ALLOWED: Name = Name::new("grant.end_not_allowed");
