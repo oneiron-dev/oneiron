@@ -85,6 +85,8 @@ fn sentence_5_an_agent_that_tries_to_set_the_key_is_refused_and_the_owner_sets_i
     done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
     let described: Described = answer_of(ask(&mut vault, port::DESCRIBE, &()));
     assert_eq!(described.shapes, vec![AddressShape::OwnAddress]);
+    // The Owner's change is in the list of changes.
+    assert!(vault.tables_holding(server_stand_in::HOST.as_bytes()).iter().any(|table| table.starts_with("setting.change")));
 }
 
 /// G19: the host of every request is the value of `nativemail.server`, which no row of the declared requests can
