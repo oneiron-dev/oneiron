@@ -106,8 +106,10 @@ fn one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_w
     let mut vault = vault();
     set(&mut vault, keys::TRANSCRIPTS_KEEP, Value::Bool(false));
     set(&mut vault, keys::CLAUSE_MAX_BYTES, Value::Int(45));
-    let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &[]);
-    let (answered, receipt) = part(&mut vault, Some(started.state), 1_000, utterance(), &[]);
+    // A call with another person: the switch is read for such a call (the caller's own call keeps its turns).
+    let with = [Audience::Person(vault.let_in("guest-a", Some(home())).person.into())];
+    let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &with);
+    let (answered, receipt) = part(&mut vault, Some(started.state), 1_000, utterance(), &with);
     let (first, second) = REPLY_WORDS.split_at(REPLY_WORDS.find(" The second").expect("two sentences"));
     let sounds: Vec<_> = answered.parts.iter().filter_map(|out| if let PartOut::Sound { epoch: 1, sound } = out { Some((sound.clause, sound.pcm.clone())) } else { None }).collect();
     assert_eq!(answered.parts.first(), Some(&PartOut::Heard { text: HEARD_WORDS.to_string() }));
@@ -116,12 +118,12 @@ fn one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_w
     assert_eq!(receipt.word, None);
     assert_eq!(asked(&mut vault).iter().map(|asked| asked.kind).collect::<Vec<_>>(), [CallKind::Transcribe, CallKind::Generate, CallKind::Speak, CallKind::Speak], "one hearing call, one reply, one speech call a clause");
     // The person speaks over the reply for the cut hold with a word: the player is told to stop.
-    let (quiet, _) = part(&mut vault, Some(answered.state), 2_000, PartIn::Speaking { speaking: true, words: String::new() }, &[]);
+    let (quiet, _) = part(&mut vault, Some(answered.state), 2_000, PartIn::Speaking { speaking: true, words: String::new() }, &with);
     assert!(quiet.parts.is_empty());
-    let (cut, receipt) = part(&mut vault, Some(quiet.state), 2_130, PartIn::Speaking { speaking: true, words: "wait stop".to_string() }, &[]);
+    let (cut, receipt) = part(&mut vault, Some(quiet.state), 2_130, PartIn::Speaking { speaking: true, words: "wait stop".to_string() }, &with);
     assert_eq!(cut.parts, [PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_SPEAKER }]);
     assert_eq!(receipt.word, Some(receipt_words::CUT_BY_SPEAKER), "the receipt ends in the cut's word");
-    let (ended, receipt) = part(&mut vault, Some(cut.state.clone()), 3_000, PartIn::HangUp, &[]);
+    let (ended, receipt) = part(&mut vault, Some(cut.state.clone()), 3_000, PartIn::HangUp, &with);
     assert_eq!((ended.parts, receipt.word), (vec![PartOut::Ended], Some(receipt_words::ENDED)));
     // No turn was written and nothing of the call is in a row of this pack or in a kept answer of its verbs: the
     // sound as this pack hands it out is in no stored row.
@@ -136,8 +138,8 @@ fn one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_w
     let stored = vault.stored_rows();
     assert!(stored.iter().all(|(key, row)| !key.table.as_str().starts_with("voice.") && !key.table.as_str().starts_with("talk.") && !row.kind.as_str().starts_with("voice.")), "no turn and no row of the pack");
     vault.reopen();
-    // With the turns kept (the default) the same utterance is refused, and the refusal names the turn it could not write.
-    set(&mut vault, keys::TRANSCRIPTS_KEEP, Value::Bool(true));
+    // The caller's OWN call keeps its turns whatever the switch says, and the pack `talk` is not built: the same
+    // utterance with nobody else in the roster is refused, and the refusal names the turn it could not write.
     let (again, _) = part(&mut vault, None, 0, PartIn::Start(start()), &[]);
     let args = SessionPart { state: Some(again.state), at_ms: 1_000, part: utterance() };
     let refusal = refused(vault.owner_answer(verbs::SESSION, &args, home()));
@@ -151,15 +153,16 @@ fn one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_w
 fn after_a_close_a_reopen_and_a_tick_voice_sessions_lists_no_call_and_nothing_of_the_call_is_left_open() {
     let mut vault = vault();
     set(&mut vault, keys::TRANSCRIPTS_KEEP, Value::Bool(false));
-    let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &[]);
-    let (answered, _) = part(&mut vault, Some(started.state), 1_000, utterance(), &[]);
+    let with = [Audience::Person(vault.let_in("guest-a", Some(home())).person.into())];
+    let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &with);
+    let (answered, _) = part(&mut vault, Some(started.state), 1_000, utterance(), &with);
     vault.reopen();
     vault.ticks(1);
     let live: SessionsLive = vault.owner(verbs::SESSIONS, &(), home());
     assert_eq!(live, SessionsLive::default(), "no call is live");
     assert!(vault.open_asks().is_empty(), "no ask of the call is open");
     // The call lives in the state its caller holds: the next part is taken as before the close, once.
-    let (ended, receipt) = part(&mut vault, Some(answered.state), 2_000, PartIn::HangUp, &[]);
+    let (ended, receipt) = part(&mut vault, Some(answered.state), 2_000, PartIn::HangUp, &with);
     assert_eq!((ended.parts, receipt.word), (vec![PartOut::Ended], Some(receipt_words::ENDED)));
     assert_eq!(asked(&mut vault).len(), 4, "one hearing call, one reply and two clauses: the reopen and the tick started none again");
 }
@@ -172,30 +175,31 @@ fn with_a_rule_of_egress_policy_in_force_a_verdict_stop_cuts_the_reply_with_voic
     set(&mut vault, keys::CLAUSE_MAX_BYTES, Value::Int(45));
     let pattern: BTreeMap<String, Value> = [("name", "no-second-answer"), ("expression", "answer-9a2f"), ("action", "stop"), ("role", "decide")].into_iter().map(|(field, value)| (field.to_string(), Value::Text(value.to_string()))).collect();
     set(&mut vault, Name::new("egress.patterns"), Value::List(vec![Value::Map(pattern)]));
-    let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &[]);
-    let (answered, receipt) = part(&mut vault, Some(started.state), 1_000, utterance(), &[]);
+    let with = [Audience::Person(vault.let_in("guest-a", Some(home())).person.into())];
+    let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &with);
+    let (answered, receipt) = part(&mut vault, Some(started.state), 1_000, utterance(), &with);
     assert_eq!(answered.parts, [PartOut::Heard { text: HEARD_WORDS.to_string() }, PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_VERDICT }], "no sound of the stopped reply is handed out");
     assert_eq!(receipt.word, Some(receipt_words::CUT_BY_VERDICT), "the receipt ends in voice.cut_by_verdict");
     assert_eq!(asked(&mut vault).iter().map(|asked| asked.kind).collect::<Vec<_>>(), [CallKind::Transcribe, CallKind::Generate], "the stopped reply reached no speech call");
     // The same vault with the pattern taken away: the same question is answered in sound.
     set(&mut vault, Name::new("egress.patterns"), Value::List(Vec::new()));
-    let (spoken, receipt) = part(&mut vault, Some(answered.state), 2_000, utterance(), &[]);
+    let (spoken, receipt) = part(&mut vault, Some(answered.state), 2_000, utterance(), &with);
     assert_eq!(spoken.parts.iter().filter(|out| matches!(out, PartOut::Sound { .. })).count(), 2, "{:?}", spoken.parts.len());
     assert_eq!(receipt.word, None);
 }
 
-// Sentence 4, its last clause, as far as one part of a call carries it: a member who joins while a reply plays is
+// Sentence 4, its last clause, as far as one part of a call carries it: a second member who joins while a reply plays is
 // in the frame's audience of the next part; the Gate judges that audience, the reply is stopped, and the receipt
 // ends in `voice.cut_roster_changed`. (Whether the sound was played after the guest joined is the caller's player.)
 #[test]
 fn someone_who_joins_while_a_reply_plays_stops_it_and_the_receipt_ends_in_voice_cut_roster_changed() {
     let mut vault = vault();
     set(&mut vault, keys::TRANSCRIPTS_KEEP, Value::Bool(false));
-    let guest = vault.let_in("guest-a", Some(home()));
-    let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &[]);
-    let (answered, _) = part(&mut vault, Some(started.state), 1_000, utterance(), &[]);
+    let first = [Audience::Person(vault.let_in("guest-a", Some(home())).person.into())];
+    let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &first);
+    let (answered, _) = part(&mut vault, Some(started.state), 1_000, utterance(), &first);
     assert_eq!(answered.parts.last(), Some(&PartOut::ReplyRendered { epoch: 1 }));
-    let with_guest = [Audience::Person(guest.person.into())];
+    let with_guest = [first[0], Audience::Person(vault.let_in("guest-b", Some(home())).person.into())];
     let (joined, receipt) = part(&mut vault, Some(answered.state), 2_000, PartIn::Roster, &with_guest);
     assert_eq!(joined.parts, [PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_ROSTER_CHANGED }]);
     assert_eq!(receipt.word, Some(receipt_words::CUT_ROSTER_CHANGED));

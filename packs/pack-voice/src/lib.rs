@@ -74,7 +74,7 @@ pub mod keys {
     /// How many rows recall is asked for: `final` at the end of the speech (`early`, for a try on unfinished words,
     /// is read when recall on unfinished speech is built).
     pub const EARLY_RECALL_ROWS: Name = Name::new("voice.early_recall.rows");
-    /// For calls with other people: off, no turn of the call is written.
+    /// For a call with other people: off, no turn of the call is written. The caller's own call keeps its turns.
     pub const TRANSCRIPTS_KEEP: Name = Name::new("voice.transcripts.keep");
     /// The marks that end a clause of a reply on its way to speech.
     pub const CLAUSE_PUNCTUATION: Name = Name::new("voice.clause.punctuation");

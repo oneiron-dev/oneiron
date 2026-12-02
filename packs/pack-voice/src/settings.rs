@@ -74,8 +74,9 @@ impl InForce<'_> {
         u32::try_from(rows.unwrap_or(defaults::FINAL_ROWS)).unwrap_or(defaults::FINAL_ROWS as u32)
     }
 
-    /// `voice.transcripts.keep`: off, no turn of the call is written.
+    /// `voice.transcripts.keep`, for a call with other people: off, no turn of the call is written. A value that
+    /// does not read keeps none, as the old record did ("the choice did not read").
     pub fn transcripts_keep(&self) -> bool {
-        self.0.get(&keys::TRANSCRIPTS_KEEP).and_then(|v| v.as_bool()).unwrap_or(true)
+        self.0.get(&keys::TRANSCRIPTS_KEEP).and_then(|v| v.as_bool()).unwrap_or(false)
     }
 }

@@ -273,15 +273,31 @@ fn a_reply_whose_model_call_ended_without_a_stop_keeps_every_word_as_an_incomple
 }
 
 #[test]
-fn with_voice_transcripts_keep_off_no_turn_of_the_call_is_written() {
+fn with_voice_transcripts_keep_off_no_turn_of_a_call_with_other_people_is_written_and_the_callers_own_call_keeps_its_turns() {
+    // Old `voice_host/record.rs`, `keeps_turns`: the switch is read for a call with other people, at each turn.
+    let guest = [Audience::Contact(id("guest"))];
     let mut call = Call::new(Script::default());
     call.settings.insert(keys::TRANSCRIPTS_KEEP, Value::Bool(false));
-    call.part(0, start());
-    call.part(1_000, utterance(500));
-    call.part(1_100, speaking(""));
-    call.part(1_300, speaking("wait stop"));
-    call.part(2_000, PartIn::HangUp);
+    call.part_heard_by(0, start(), &guest).unwrap();
+    call.part_heard_by(1_000, utterance(500), &guest).unwrap();
+    call.part_heard_by(1_100, speaking(""), &guest).unwrap();
+    call.part_heard_by(1_300, speaking("wait stop"), &guest).unwrap();
     assert!(call.made().iter().all(|made| !matches!(made, Made::Turn { .. })), "{:?}", call.made());
+    // Switched on during the call: kept from the next turn; what was owed before is gone.
+    call.settings.insert(keys::TRANSCRIPTS_KEEP, Value::Bool(true));
+    call.part_heard_by(3_000, utterance(500), &guest).unwrap();
+    assert_eq!(call.made().iter().filter(|made| matches!(made, Made::Turn { .. })).cloned().collect::<Vec<_>>(), [turn("what is the plan", TurnEnd::Complete)]);
+    // A value that does not read keeps none.
+    call.script.made.borrow_mut().clear();
+    call.settings.insert(keys::TRANSCRIPTS_KEEP, Value::Int(1));
+    call.part_heard_by(4_000, PartIn::HangUp, &guest).unwrap();
+    assert!(call.made().is_empty(), "{:?}", call.made());
+    // The caller's own call (nobody else can hear) keeps its turns whatever the switch says.
+    let mut own = Call::new(Script::default());
+    own.settings.insert(keys::TRANSCRIPTS_KEEP, Value::Bool(false));
+    own.part(0, start());
+    own.part(1_000, utterance(500));
+    assert!(own.made().contains(&turn("what is the plan", TurnEnd::Complete)), "{:?}", own.made());
 }
 
 #[test]

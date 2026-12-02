@@ -209,8 +209,10 @@ impl At<'_> {
         let playback = reply.ledger.playback(reply.played);
         state.heard_note = heard_note(&playback, Some(&reply.written));
         // CHOICE[VOICE-2]: a reply that was cut is saved as an interrupted turn holding what was played.
+        // A turn is owed only when turns are kept at the moment it is made: one made while the keeping was off
+        // is not written later.
         let said = playback.heard_text();
-        if !said.is_empty() {
+        if !said.is_empty() && self.keeps_turns(state) {
             state.owed.push(OwedTurn { text: said, complete: false });
         }
     }
@@ -431,10 +433,18 @@ impl At<'_> {
         }
     }
 
-    /// Writes the turns owed through the pack `talk`, oldest first. With `voice.transcripts.keep` off no turn of
-    /// the call is written, and what was owed is dropped.
+    /// Whether the turns of this part are kept: always for the caller's own call; for a call with other people by
+    /// `voice.transcripts.keep`, read for this act.
+    fn keeps_turns(&self, state: &CallState) -> bool {
+        state.roster.is_empty() || self.settings().transcripts_keep()
+    }
+
+    /// Writes the turns owed through the pack `talk`, oldest first. The caller's own call keeps its turns. A call
+    /// with other people (someone is in the roster of this part) reads `voice.transcripts.keep` again at each
+    /// part, so switching it off during a call stops the keeping from the next turn: off, no turn is written and
+    /// what was owed is dropped. (Old `voice_host/record.rs`, `keeps_turns`.)
     fn post_owed(&self, state: &mut CallState) -> Result<Option<HeldAct>, Refusal> {
-        if !self.settings().transcripts_keep() {
+        if !self.keeps_turns(state) {
             state.owed.clear();
             return Ok(None);
         }
