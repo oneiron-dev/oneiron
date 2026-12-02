@@ -21,8 +21,10 @@ pub mod defaults {
     pub const REFRESH_RETRY_SECONDS: i64 = 300;
     /// `Q/artifact_refresh.rs` line 53, `ASK_DEADLINE`.
     pub const ASK_DEADLINE_SECONDS: i64 = 300;
-    /// The hour (UTC) the daily refresh runs at: one day, at night (the brief's section 2).
-    pub const REFRESH_HOUR_UTC: u8 = 3;
+    /// The refresh's cadence: one day (the brief's section 2: "one day, at night"). A wall time names a zone, and the
+    /// vault's zone is the Owner's: he sets the key to a wall time at night in his zone (`Trigger::Civil`); the
+    /// default runs every day from the install.
+    pub const REFRESH_EVERY_MS: u64 = 86_400_000;
 }
 
 /// The pack's declaration.
@@ -52,7 +54,7 @@ pub fn declaration() -> Declaration {
 // version. A row per version in a table of the pack's own keeps the form whole; the search over the words waits.
 pub fn declared_kinds() -> Vec<KindDecl> {
     let mut question = KindDecl::new(kinds::QUESTION, kinds::TABLE_QUESTION, Shape::Table);
-    question.erased_with = vec![kinds::HEAD];
+    question.erased_with = vec![kinds::QUESTION, kinds::HEAD];
     vec![
         question,
         KindDecl::new(kinds::HEAD, kinds::TABLE_HEAD, Shape::Table),
@@ -89,7 +91,7 @@ fn declared_keys() -> Vec<KeyDecl> {
     let vault = [PlaceKind::Vault];
     let int = |n: i64| Value::Int(n);
     let whole = |name, n: i64| KeyDecl::new(name, int(n), int(n), CompareRule::NotComparable).at(&vault);
-    let nightly = Trigger::Civil { hour: defaults::REFRESH_HOUR_UTC, minute: 0, zone: "UTC".to_string(), days: Vec::new() }.to_value();
+    let nightly = Trigger::Every { period_ms: defaults::REFRESH_EVERY_MS, first: None }.to_value();
     vec![
         KeyDecl::new(keys::REFRESH_EVERY, nightly.clone(), nightly, CompareRule::NotComparable)
             .at(&vault)

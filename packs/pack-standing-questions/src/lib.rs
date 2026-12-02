@@ -26,6 +26,9 @@ pub mod read_frontier;
 pub mod refresh_plan;
 pub mod unit_context;
 
+#[cfg(test)]
+mod tests;
+
 pub use body::StandqBody;
 pub use declaration::declaration;
 

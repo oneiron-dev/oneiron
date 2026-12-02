@@ -7,9 +7,9 @@
 //!   pump `Q/refresh/pump.rs` is the job).
 //! - [`labels`]: the read `standq.labels` and the job `standq.close` (PORT of `Q/windows.rs`).
 
-mod asking;
-mod labels;
-mod question;
+pub(crate) mod asking;
+pub(crate) mod labels;
+pub(crate) mod question;
 
 use crate::declaration::declaration;
 use crate::forms::{HeadRow, QuestionRow, QuestionState};
