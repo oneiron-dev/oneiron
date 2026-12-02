@@ -694,11 +694,14 @@ pub struct ActInput {
     #[serde(default)]
     pub recipients: Vec<Recipient>,
     /// The rows this act's run will bind (need BOUND-KEYS, MQ-N9): when the act is held, its ask freezes each named
-    /// row as the caller's view gives it then (absent from the vault included), and the Owner's yes is a yes to them; a
-    /// named row the vault holds and the caller's view does not give is refused at the ask (`gate.named_row_not_seen`),
-    /// never frozen. A yes runs the act only while every named row still stands as at the ask; below the act, an act
-    /// bound to a row goes with no second ask only when the ask carried that row or this list names it. It can NOT reach a row: naming one binds nothing, shows
-    /// nothing and gives the body no view it did not have; a row the body's view does not give is still not bound.
+    /// row as the caller's view gives it then (the view of the pack whose body made the call, as that body read it),
+    /// shows each on the ask with the version the caller was shown, and the Owner's yes is a yes to them; a named row
+    /// the caller's view does not give is answered as a row not there, at the ask and at the yes, and covers nothing.
+    /// A call of a core verb that no pack's body made names none (`pack.input_frame`). A yes runs the act only while
+    /// every named row still stands so in the caller's view; below the act, an act bound to a row goes with no second
+    /// ask only when the ask carried that row or this list names it with a version the caller was shown. It can NOT
+    /// reach a row: naming one binds nothing, shows the body nothing and gives it no view it did not have; the ask
+    /// shows a row's key and version, never its content; a row the body's view does not give is still not bound.
     /// Empty for a call that names none (every frame written before it).
     #[serde(default)]
     pub binds: Vec<RowKey>,

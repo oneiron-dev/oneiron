@@ -509,20 +509,25 @@ fn a_held_act_whose_named_row_was_put_after_the_ask_ends_at_the_seams_resume() {
     assert!(read_held(&snap, &held).is_none(), "the held act ended with its word");
 }
 
-/// The cover's rows are the caller's: a call that names among the rows its run binds a row the vault holds and the
-/// caller's view does not give (here the Gate's own row of another held act) is refused at the ask with a word of
-/// its own; nothing is held and no ask is opened for it.
+/// The cover's rows are the caller's: a call that names among the rows its run binds a
+/// row the vault holds and the caller's view does not give (here the Gate's own row of another held act) is held as
+/// for a row not there, with no word of its own; its ask shows the row as not there for the caller. That row's
+/// delete between the ask and the yes tells nothing either: the yes runs the act.
 #[test]
-fn a_call_naming_a_row_the_callers_view_does_not_give_is_refused_at_the_ask() {
+fn a_call_naming_a_row_the_callers_view_does_not_give_is_held_and_answered_as_for_a_row_not_there() {
     let mut gate = pack_gate();
     let (first, _) = held_of(run(&mut gate, req("job write first", NOTES_WRITE, text_frame("first"), None), job(NOTES_WRITE), at(30)));
-    let asks = gate.store.snapshot().scan(&core_checkin::TABLE_ASK, &[]).len();
-    let frame = ActInput { args: encode(&"second".to_string()), binds: vec![held_key(&first)], ..ActInput::default() }.encode();
-    let (refusal, _) = refused(run(&mut gate, req("job write naming a hidden row", NOTES_WRITE, frame, None), job(NOTES_WRITE), at(31)));
-    assert_eq!(refusal.word, super::words::NAMED_ROW_NOT_SEEN, "{refusal}");
-    let snap = gate.store.snapshot();
-    assert_eq!(snap.scan(&crate::kinds::TABLE_HELD, &[]).len(), 1, "only the first act is held");
-    assert_eq!(snap.scan(&core_checkin::TABLE_ASK, &[]).len(), asks, "no ask was opened for the refused call");
+    let hidden = held_key(&first);
+    let frame = ActInput { args: encode(&"second".to_string()), binds: vec![hidden.clone()], ..ActInput::default() }.encode();
+    let (second, _) = held_of(run(&mut gate, req("job write naming a hidden row", NOTES_WRITE, frame, None), job(NOTES_WRITE), at(31)));
+    let (row, _) = read_held(&gate.store.snapshot(), &second).expect("the second act is held");
+    assert_eq!(row.origin.named_rows(), vec![(hidden.clone(), None)], "frozen as a row not there");
+    approve(&mut gate, "approve the first", &first);
+    done(resume_held(&mut gate, first, at(40)));
+    assert!(gate.store.snapshot().get(&hidden).is_none(), "the hidden row went between the ask and the yes");
+    approve(&mut gate, "approve the second", &second);
+    let (_, applied) = done(resume_held(&mut gate, second, at(50)));
+    assert_eq!(applied.end, ReceiptEnd::Applied, "the hidden row's change tells nothing at the yes");
 }
 
 /// CK13 ("the ask and the held act's row land in ONE commit"): a call that is held moves the store's commit number
@@ -685,10 +690,11 @@ fn a_record_put_by_a_core_verb_is_found_by_the_cores_search_through_the_same_cal
 fn the_verbs_that_need_the_gates_hands_are_routed() {
     let gate = bench();
     // Part B's fifteen, People's way back in, part A's two listings (join A), the invitee's
-    // own accept (A2), and the pack tap's admission (signed with the installer's key).
-    assert_eq!(hands::ROUTES.len(), 20);
+    // own accept (A2), the pack tap's admission (signed with the installer's key), and the open asks with the rows
+    // each held call names.
+    assert_eq!(hands::ROUTES.len(), 21);
     let names: BTreeSet<&Name> = hands::ROUTES.iter().map(|r| &r.verb).collect();
-    assert_eq!(names.len(), 20, "each once");
+    assert_eq!(names.len(), 21, "each once");
     for r in hands::ROUTES {
         let row = gate.verbs.get(&r.verb).unwrap_or_else(|| panic!("{} is a declared core verb", r.verb));
         assert!(matches!(row.body, VerbBody::Core(_)), "{} has a core body", r.verb);

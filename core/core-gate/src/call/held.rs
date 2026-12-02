@@ -97,9 +97,10 @@ pub enum FrozenOrigin {
     /// there is such a row: a row written before it reads as before.
     ReadRows { act: Box<FrozenOrigin>, rows: Vec<(RowKey, Id)> },
     /// A held act whose call named the rows its run will bind (`ActInput::binds`, need BOUND-KEYS): the act as one of
-    /// the cases above keeps it, and each named row as it stood at the ask (`None`: absent then), sorted by key. The
-    /// yes runs the act only while each still stands so (need MQ-N9), and an act below it bound to one goes under the
-    /// yes ([`Cover`]). A case of its own, the last, written only when the call named a row.
+    /// the cases above keeps it, and each named row as the CALLER'S view gave it at the ask (`None`: not there for the
+    /// caller, absent or not given alike), sorted by key. The yes runs the act only while each still stands so in the
+    /// caller's view (need MQ-N9), and an act below it bound to one goes under the yes ([`Cover`]). A case of its own,
+    /// the last, written only when the call named a row.
     NamedRows { act: Box<FrozenOrigin>, rows: Vec<(RowKey, Option<Id>)> },
     /// A held act a pack's body called: the act as one of the cases above keeps it, and that pack, which the resume
     /// hands on as `CoreFacts::called_by` (c-gate-13c's reading, MED 10). A case of its own, the last, written only
@@ -174,33 +175,49 @@ impl FrozenOrigin {
     }
 
     /// The held act's origin with the rows its call `input` names (`ActInput::binds`), each as the caller's `view`
-    /// gives it at the ask (`None`: absent from the vault then); the origin as it is when the call names none (or its
-    /// frame is not the core's). A named row the vault holds and the caller's view does not give is refused
-    /// ([`super::words::NAMED_ROW_NOT_SEEN`]), never frozen: the yes is not given to a row the caller cannot see.
-    pub(crate) fn naming(self, input: &[u8], vault: &dyn View, view: &dyn View) -> Result<FrozenOrigin, Refusal> {
+    /// (`Judged::callers_view`) gives it at the ask; the origin as it is when the call names none (or its frame is not
+    /// the core's). A row the caller's view does not give is frozen as one not there, with no word of its own: the
+    /// ask tells the caller nothing of a row it cannot read. `core_verb_by_no_pack`: the held verb is the core's own
+    /// and no pack's body called it, so no view is the caller's but the whole vault's: a call that names rows is
+    /// refused (`pack.input_frame`), whatever the rows are.
+    pub(crate) fn naming(self, input: &[u8], view: &dyn View, core_verb_by_no_pack: bool) -> Result<FrozenOrigin, Refusal> {
         let mut named = postcard::from_bytes::<core_pack_api::ActInput>(input).map(|frame| frame.binds).unwrap_or_default();
+        if !named.is_empty() && core_verb_by_no_pack {
+            return Err(Refusal::new(core_pack_api::words::INPUT_FRAME, "a call of the core's own verb that no pack's body made names no row its run binds"));
+        }
         named.sort();
         named.dedup();
-        let mut rows = Vec::with_capacity(named.len());
-        for row in named {
+        let rows: Vec<(RowKey, Option<Id>)> = named.into_iter().map(|row| {
             let given = view.get(&row).map(|stands| stands.version());
-            if given.is_none() && vault.get(&row).is_some() {
-                return Err(Refusal::new(super::words::NAMED_ROW_NOT_SEEN, format!("the call names a row of {} among the rows its run binds, and the caller's view does not give it", row.table)));
-            }
-            rows.push((row, given));
-        }
+            (row, given)
+        }).collect();
         Ok(match rows.is_empty() {
             true => self,
             false => FrozenOrigin::NamedRows { act: Box::new(self), rows },
         })
     }
 
-    /// The rows the held act's call named, by key.
-    fn named(&self) -> Vec<RowKey> {
+    /// True while every row the held act's call named stands as the caller's view gave it at the ask, read through
+    /// the caller's view now (`Judged::callers_view` of the resumed act): a row the caller cannot read counts as not
+    /// there at both ends. True when the call named none.
+    pub(crate) fn named_rows_stand(&self, view: &dyn View) -> bool {
+        self.named_rows().iter().all(|(row, given)| view.get(row).map(|stands| stands.version()) == *given)
+    }
+
+    /// The rows the held act's call named, each with the version the caller's view gave at the ask (`None`: not
+    /// there for the caller): what the ask shows the person asked (`checkin.open_asks`).
+    pub(crate) fn named_rows(&self) -> Vec<(RowKey, Option<Id>)> {
         match self {
-            FrozenOrigin::NamedRows { rows, .. } => rows.iter().map(|(row, _)| row.clone()).collect(),
+            FrozenOrigin::NamedRows { rows, .. } => rows.clone(),
             _ => Vec::new(),
         }
+    }
+
+    /// The rows the held act's call named that its caller was shown at the ask, by key: the rows an act below it
+    /// bound to one goes under the yes for ([`Cover`]). A row not there for the caller covers nothing: a fill bound
+    /// to it asks again.
+    fn named(&self) -> Vec<RowKey> {
+        self.named_rows().into_iter().filter(|(_, shown)| shown.is_some()).map(|(row, _)| row).collect()
     }
 
     /// The outer act of an act a body started, whatever else its origin carries.
@@ -216,13 +233,13 @@ impl FrozenOrigin {
     /// False when the act is bound to a row that is gone, or that no longer stands at the version the act was
     /// admitted at (the packs' need CHAN-R5): its own fill's row, or the row of a fill it was started under, at any
     /// depth. False too when a row its request may have been made from was erased, or redacted since it was served
-    /// (the packs' need TAG-N8). False too when a row its call named was put or deleted since the ask (need MQ-N9).
-    /// Such an act is not resumed, it ends refused.
+    /// (the packs' need TAG-N8). The rows its call named are not read here: the resume reads them through the
+    /// caller's view ([`Self::named_rows_stand`], need MQ-N9). Such an act is not resumed, it ends refused.
     pub(crate) fn rows_stand(&self, view: &dyn View) -> bool {
         match self {
             FrozenOrigin::BoundFill { fill, row, revision } => stands_at(view, row, revision) && fill.rows_stand(view),
             FrozenOrigin::ReadRows { act, rows } => rows.iter().all(|(row, revision)| read_stands(view, row, revision)) && act.rows_stand(view),
-            FrozenOrigin::NamedRows { act, rows } => rows.iter().all(|(row, revision)| view.get(row).map(|stands| stands.version()) == *revision) && act.rows_stand(view),
+            FrozenOrigin::NamedRows { act, .. } => act.rows_stand(view),
             FrozenOrigin::CalledBy { act, .. } => act.rows_stand(view),
             _ => true,
         }
@@ -454,7 +471,9 @@ pub(super) fn hold_act(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &J
         Ok(facts) => facts,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
-    let origin = match FrozenOrigin::freeze(&f.origin).calling(f.from_outer.by_pack.as_ref()).naming(&f.input, &read.snapshot, &judged.view(read)) {
+    let by_pack = f.from_outer.by_pack.as_ref();
+    let core_verb_by_no_pack = judged.owner == core_pack::CORE && by_pack.is_none();
+    let origin = match FrozenOrigin::freeze(&f.origin).calling(by_pack).naming(&f.input, &judged.callers_view(read, by_pack), core_verb_by_no_pack) {
         Ok(origin) => origin,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };

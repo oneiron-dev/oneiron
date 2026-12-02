@@ -407,6 +407,10 @@ its entry in the vault's activity log.
 
 ## c-gate-15: the pack tap (the owner's ruling on nested signed acts)
 
-- core-gate `call::tests::the_verbs_that_need_the_gates_hands_are_routed` (baseline): the routes count 20, not 19:
+- core-gate `call::tests::the_verbs_that_need_the_gates_hands_are_routed` (baseline): the routes count 21, not 19:
   `pack.admit_agent` is the Gate's step, because the admission a pack's body asks for is signed with the key of the
-  person whose install act named the agent.
+  person whose install act named the agent; `checkin.open_asks` is the Gate's step, because each open ask shows the
+  rows its held call names, which only the Gate's held acts carry (need BOUND-KEYS).
+- core-gate `call::tests::a_call_naming_a_row_the_callers_view_does_not_give_is_refused_at_the_ask` (not a baseline)
+  is now `..._is_held_and_answered_as_for_a_row_not_there`: a named row the caller cannot read is answered as a row
+  not there at the ask and at the yes, so neither end tells of it; the word `gate.named_row_not_seen` is gone.

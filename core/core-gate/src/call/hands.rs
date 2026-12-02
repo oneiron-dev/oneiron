@@ -50,6 +50,8 @@ pub(crate) enum Hands {
     VerbTable,
     /// The key of the person whose install act named the agent a body admits (the pack tap).
     InstallersKey,
+    /// The Gate's held acts, for the rows each held call names (need BOUND-KEYS).
+    HeldActs,
 }
 
 /// The Gate's step for one route.
@@ -74,6 +76,7 @@ pub(crate) enum Step {
     ListVerbs,
     ListCatalogue,
     AdmitAgent,
+    OpenAsks,
 }
 
 /// One verb's route.
@@ -117,6 +120,7 @@ pub(crate) const ROUTES: &[HandRoute] = &[
     route("people.start_way_back", Hands::AfterSigning, Step::WayBack, true, "people::start_way_back", "the draft signed by the recovery root (core_people::signer_for, in sign::DraftToSign); the landing's due row armed about the signed act's id, in the same commit"),
     route("pack.list_verbs", Hands::VerbTable, Step::ListVerbs, false, "pack::verbs_here", "nothing: a read"),
     route("pack.list_catalogue", Hands::VerbTable, Step::ListCatalogue, false, "pack::listing_here", "nothing: a read"),
+    route("checkin.open_asks", Hands::HeldActs, Step::OpenAsks, false, "checkin::open_asks_seen", "nothing: a read"),
     route("pack.admit_agent", Hands::InstallersKey, Step::AdmitAgent, false, "pack_tap::tapped_admission", "nothing: the admission and the give signed by the installer's key, appended and folded in the act's commit"),
 ];
 
@@ -457,6 +461,16 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         Step::ListCatalogue => {
             let bodies: Vec<core_pack::BodyHere> = gate.bodies.iter().map(|b| b.pin()).map(|p| core_pack::BodyHere { name: p.name, version: p.version, hash: p.hash }).collect();
             Ok(plain(part_b::output(&pack_verbs::listing_here(&view, &gate.verbs, &bodies)), Batch::new(), &view))
+        }
+        // Each open ask shows the rows its held call names, as its caller was shown them (need BOUND-KEYS).
+        Step::OpenAsks => {
+            let mut seen = part_b::checkin::open_asks_seen(&cx, &view)?;
+            let held: Vec<super::HeldAct> = read.snapshot.scan(&crate::kinds::TABLE_HELD, b"").into_iter().filter_map(|(_, row)| row.read()).collect();
+            for ask in &mut seen {
+                let rows = held.iter().find(|h| h.ask == ask.ask).map(|h| h.origin.named_rows()).unwrap_or_default();
+                ask.named = rows.into_iter().map(|(key, shown)| part_b::checkin::NamedRowShown { key, shown }).collect();
+            }
+            Ok(plain(part_b::output(&seen), Batch::new(), &view))
         }
         // The pack tap: the admission the installer's act named, signed with the installer's key kept here.
         Step::AdmitAgent => {
