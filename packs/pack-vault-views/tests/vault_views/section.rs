@@ -56,17 +56,17 @@ fn a_row_of_the_section_quotes_a_bounded_line_a_count_names_bounded_rows_and_aft
     assert_eq!(rest.rows.iter().map(|r| r.key.clone()).collect::<Vec<_>>(), items[2..].to_vec(), "the rows that follow the cursor");
     let past_the_end = RowKey::new(pack_vault_views::kinds::ACTIVITY_ITEM, vec![0xFF; 67]);
     let none: SectionAnswer = v.owner(crate::board_caller::ASK, &SectionRequest { after: Some(past_the_end), ..request(Part::State) }, home());
-    assert_eq!((none.total, none.rows.len()), (0, 0), "a cursor that names no standing row is a position: nothing lies past it");
+    assert_eq!((none.total, none.rows.len()), (3, 0), "a cursor that names no standing row is a position: no row lies past it, and the total is the section's");
 }
 
-/// One fill reads ONE bounded window of the reader's slice past `after` (the rows the board asked for, or the key
-/// `views.scan_window` when it is more), never the slice to its end: its total and counts are of that window, and
-/// the board reads on with `after` to every row once.
+/// One fill counts the reader's WHOLE slice, whatever the key `views.scan_window` says (it sets the rows one read
+/// takes, never what is shown): the total and the counts are the section's in every fill, and the board reads on
+/// with `after` to every row once.
 #[test]
-fn one_fill_of_the_section_reads_one_bounded_window_and_after_reads_on_to_every_row_once() {
+fn a_fill_of_the_section_counts_the_whole_slice_whatever_the_window_and_after_reads_on_to_every_row_once() {
     let mut v = vault();
     let window = v.set(None, pack_vault_views::keys::SCAN_WINDOW, core_pack_api::decls::setting::Value::Int(2));
-    settle(&mut v, window);
+    settle(&mut v, window, setting_row(pack_vault_views::keys::SCAN_WINDOW));
     let mut items = Vec::new();
     for n in 0..5u8 {
         let about = note(&mut v, &format!("note {n}"), home());
@@ -76,7 +76,7 @@ fn one_fill_of_the_section_reads_one_bounded_window_and_after_reads_on_to_every_
     let (mut read, mut after, mut fills) = (Vec::new(), None, 0);
     loop {
         let answer: SectionAnswer = v.owner(crate::board_caller::ASK, &SectionRequest { rows_max: 2, after: after.clone(), ..request(Part::State) }, home());
-        assert!(answer.total <= 2 && answer.counts[0].count <= 2, "one fill counts one window of two rows, not the slice to its end: {}", answer.total);
+        assert_eq!((answer.total, answer.counts[0].count, answer.counts.len()), (5, 5, 2), "every fill counts the five rows of the slice, in windows of two, and no count says the walk was cut");
         if answer.rows.is_empty() {
             break;
         }
@@ -85,6 +85,32 @@ fn one_fill_of_the_section_reads_one_bounded_window_and_after_reads_on_to_every_
         fills += 1;
     }
     assert_eq!((read, fills), (items, 3), "five rows in three fills, each row once, in the order of the keys");
+}
+
+/// The INBOX is not empty behind rows its reader is not shown: more than one window (256 rows) of items the
+/// reader's view gives and the body passes over (they are addressed to another person) stand first in the order of
+/// the keys, and the two items for everyone lie past them. The reader's section holds those two and a total of
+/// two; the other person's holds its bounded rows and the total of the whole slice.
+#[test]
+fn the_inbox_is_not_empty_behind_more_than_a_window_of_items_its_reader_is_not_shown_and_the_total_is_of_the_whole_slice() {
+    let mut v = vault();
+    let ben = v.let_in("Ben", Some(home()));
+    let ben_id: Id = ben.person.into();
+    let notes = [note(&mut v, "the seed order", home()), note(&mut v, "the tool list", home())];
+    // One item for Ben alone on each thread tells which thread stands first in the order of the keys.
+    let probes: Vec<RowKey> = notes.iter().map(|about| add(&mut v, &add_args(about, b"probe", "for Ben alone", vec![ben_id]), home()).item).collect();
+    let (first, last) = if probes[0] < probes[1] { (&notes[0], &notes[1]) } else { (&notes[1], &notes[0]) };
+    for n in 0..256u16 {
+        add(&mut v, &add_args(first, &n.to_be_bytes(), "for Ben alone", vec![ben_id]), home());
+    }
+    let mut shown: Vec<RowKey> = [b"s1", b"s2"].iter().map(|event| add(&mut v, &add_args(last, *event, "for everyone", vec![]), home()).item).collect();
+    shown.sort();
+
+    let owners: SectionAnswer = v.owner(crate::board_caller::ASK, &request(Part::State), home());
+    assert_eq!(owners.rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>(), shown, "the two items past 257 rows the reader is not shown");
+    assert_eq!((owners.total, owners.counts[0].count, owners.counts.len()), (2, 2, 2), "the total and the count are the reader's whole slice");
+    let bens: SectionAnswer = outcome(v.call_as(&ben.key, crate::board_caller::ASK, &request(Part::State), home())).expect("a member asks the board");
+    assert_eq!((bens.rows.len(), bens.total, bens.counts[0].count, bens.counts[0].rows.len()), (16, 260, 260, 16), "bounded rows, and the total of a slice of more than one window");
 }
 
 /// The port's two forms against the bytes the board's published names give (postcard, the fields in the order

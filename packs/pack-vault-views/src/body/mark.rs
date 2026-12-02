@@ -37,7 +37,7 @@ pub(super) fn mark(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, a
     let row = view.get(&key);
     let stands = row.is_some();
     let kept = row.and_then(|r| r.read_in_form::<MarkRow>().ok());
-    let before = in_force(kept, cx.at, || newest_event(cx, view, thread_of(&args.item.key), &[reader]));
+    let before = in_force(kept, cx.at, || newest_event(cx, view, thread_of(&args.item.key), &reader));
     let (before_mark, before_until) = before.as_ref().map_or((Mark::Unmarked, None), |m| (m.mark, m.until));
     // A "later" with no end would hide the item as "done" does: it is refused (the reader names until when).
     if args.mark == Mark::Later && args.until.is_none() {
