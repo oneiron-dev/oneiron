@@ -59,6 +59,13 @@ pub fn speaker(author: Author, writers: &[Id], subject: Option<Subject>, turn_st
     }
 }
 
+/// A turn's stamp as [`speaker`] reads it (PORTED FROM old `source.rs`, `person_stamp`): `None` is a turn with no
+/// stamp; `Some(None)` a stamp that names no actor. An actor this vault KNOWS is not a person (the agent a turn is
+/// stamped for, old FIX 7129) reads as no actor; a person, or an id the vault does not know yet, is kept.
+pub fn person_stamp(stamp: Option<Option<Id>>, known_not_a_person: impl Fn(&Id) -> bool) -> Option<Option<Id>> {
+    stamp.map(|actor| actor.filter(|a| !known_not_a_person(a)))
+}
+
 /// One message of a source, as read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {

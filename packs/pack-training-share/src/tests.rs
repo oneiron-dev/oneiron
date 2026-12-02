@@ -231,6 +231,20 @@ fn the_jobs_looks_reach_every_utc_month() {
     assert_eq!(months.into_iter().collect::<Vec<_>>(), vec!["2026-01", "2026-02", "2026-03"]);
 }
 
+/// A turn stamped for a known agent reads as a stamp with no actor, so its person's message is proved; an actor the
+/// vault does not know yet is kept, and a person's message under it stays unproven (old `source.rs`, FIX 7129).
+#[test]
+fn a_stamp_naming_a_known_non_person_reads_as_no_actor_and_an_unknown_id_is_kept() {
+    use crate::select::person_stamp;
+    let (person, agent, unknown) = (id(1), id(2), id(3));
+    let known_agent = |a: &Id| *a == agent;
+    let stamped = |actor| speaker(Author::User, &[person], Some(Subject::Person(person)), person_stamp(Some(Some(actor)), known_agent));
+    assert_eq!(stamped(agent), Speaker::Person(person));
+    assert_eq!(stamped(unknown), Speaker::Unproven);
+    assert_eq!(stamped(person), Speaker::Person(person));
+    assert_eq!(person_stamp(None, known_agent), None, "an unstamped turn stays unstamped");
+}
+
 fn staged(piece: &[u8], source: &[u8], messages: &[(&[u8], u32)]) -> StagedPiece {
     StagedPiece { piece: piece.to_vec(), source: source.to_vec(), messages: messages.iter().map(|(m, len)| StagedMessage { message: m.to_vec(), len: *len }).collect() }
 }
