@@ -50,11 +50,11 @@ fn a_failover_under_a_caller_held_first_is_asked_once_and_the_second_offer_serve
 }
 
 /// A caller that names the fill turn of a place where NONE STANDS YET (a place inside the catalogue's own, where no
-/// walk ran): the ask holds the row as one not there, and a row not there covers no fill. The Owner's yes carries
-/// the call, the bind and the attempt; the fill, bound to the turn the bind has put, asks a second time, and after
-/// that yes the call is served with one request. The turn stands from then on: the next call there is asked once.
+/// walk ran): the Owner's one yes carries the call, the bind that puts the turn, the attempt and its fill (the hub
+/// marks the kind of the turn as one its callers may name, `Declaration::named_by_callers`): no second ask, one
+/// request. The next call there, where the turn stands, is asked once too.
 #[test]
-fn a_caller_held_first_where_no_turn_stands_yet_is_asked_a_second_time_for_the_fill_and_the_next_call_there_is_asked_once() {
+fn a_caller_held_first_where_no_turn_stands_yet_is_asked_once_and_the_next_call_there_is_asked_once_too() {
     let mut vault = vault_with(&[offered("filler-a", serves)]);
     let guest = vault.let_in("guest-a", None);
     vault.give(Holder::person(guest.person), None, &[verbs::GENERATE, verbs::BIND, verbs::ATTEMPT_FREE], Reach::Vault);
@@ -67,22 +67,15 @@ fn a_caller_held_first_where_no_turn_stands_yet_is_asked_a_second_time_for_the_f
         call.params.insert("temperature".to_string(), text.to_string());
         core_pack_api::ActInput { args: postcard::to_allocvec(&call).expect("plain data"), binds: vec![turn.clone()], ..core_pack_api::ActInput::default() }
     };
-    let answer = vault.call(Some(guest.key), verbs::GENERATE, frame("0"), inside);
-    assert!(matches!(answer, CallAnswer::Held { .. }), "the call waits for its ask: {answer:?}");
-    vault.answer_the_one_open_ask();
-    let (_, refusals) = vault.ticks_and_refusals(8);
-    assert!(refusals.is_empty(), "nothing refused: {refusals:?}");
-    assert_eq!((vault.open_asks().len(), requests_at(&mut vault, "filler-a")), (1, 0), "the fill asks a second time, and nothing was sent before its yes");
-    vault.answer_the_one_open_ask();
-    let (_, refusals) = vault.ticks_and_refusals(8);
-    assert!(refusals.is_empty() && vault.open_asks().is_empty(), "served after the second yes: {refusals:?}");
-    assert_eq!(requests_at(&mut vault, "filler-a"), 1, "one request in all");
-    let answer = vault.call(Some(guest.key), verbs::GENERATE, frame("1"), inside);
-    assert!(matches!(answer, CallAnswer::Held { .. }), "the next call waits for its ask: {answer:?}");
-    vault.answer_the_one_open_ask();
-    let (_, refusals) = vault.ticks_and_refusals(8);
-    assert!(refusals.is_empty() && vault.open_asks().is_empty(), "the turn stands now: one ask, no second: {refusals:?}");
-    assert_eq!(requests_at(&mut vault, "filler-a"), 2, "the second call's one request");
+    for (text, requests) in [("0", 1), ("1", 2)] {
+        let answer = vault.call(Some(guest.key), verbs::GENERATE, frame(text), inside);
+        assert!(matches!(answer, CallAnswer::Held { .. }), "the call waits for its ask: {answer:?}");
+        assert_eq!(vault.open_asks().len(), 1, "one ask: the call");
+        vault.answer_the_one_open_ask();
+        let (_, refusals) = vault.ticks_and_refusals(8);
+        assert!(refusals.is_empty() && vault.open_asks().is_empty(), "call {text}: one ask, no second: {refusals:?}");
+        assert_eq!(requests_at(&mut vault, "filler-a"), requests, "call {text}: its one request");
+    }
 }
 
 /// A pack that calls the hub from a verb of its own, as a pack that asks a model does: `caller.ask` calls
@@ -133,14 +126,13 @@ mod caller {
     }
 }
 
-/// MR13B-1, the hub's half, at the depth a pack calls the hub at: a guest's call of a caller pack's verb is held
-/// first; its `model.generate` is held second; the attempt's fill, bound to the turn the bind puts at a place where
-/// none stood, is held third. The third yes sends the one request; the fill's answer reaches the attempt, the walk
-/// that runs again takes the attempt's kept answer, and the caller's verb is served: nothing refused, nothing sent
-/// twice, each act applied once. (Tagging's chain loses that answer only where the Gate withholds the attempt's
-/// kept answer: MR13C-1 in CORE-CHANGE-REQUESTS.md.)
+/// The hub at the depth a pack calls it at: a guest's call of a caller pack's verb is held first, and its
+/// `model.generate`, which names the fill turn, is held second. The second yes carries the bind, the attempt and
+/// its fill (bound to the turn the call named): no third ask. The fill's answer reaches the attempt, the walk that
+/// runs again takes the attempt's kept answer, and the caller's verb is served: nothing refused, nothing sent
+/// twice, each act applied once.
 #[test]
-fn a_callers_verb_held_first_at_the_depth_a_pack_calls_is_served_after_the_last_yes_by_one_request() {
+fn a_callers_verb_held_first_at_the_depth_a_pack_calls_is_served_after_two_yeses_by_one_request() {
     let filler = offered("filler-a", serves);
     let (filler_declaration, filler_body) = filler_of(&filler);
     let (caller_declaration, caller_body) = caller::pack();
@@ -158,15 +150,15 @@ fn a_callers_verb_held_first_at_the_depth_a_pack_calls_is_served_after_the_last_
     let frame = core_pack_api::ActInput { args: postcard::to_allocvec(&chat()).expect("plain data"), binds: vec![turn], ..core_pack_api::ActInput::default() };
     let answer = vault.call(Some(guest.key), caller::ASK, frame, inside);
     assert!(matches!(answer, CallAnswer::Held { .. }), "the caller's verb waits for its ask: {answer:?}");
-    for (yes, waits) in [(1, &caller::ASK), (2, &verbs::GENERATE)] {
+    let mut yeses = 0;
+    while !vault.open_asks().is_empty() {
+        assert_eq!((vault.open_asks().len(), requests_at(&mut vault, "filler-a")), (1, 0), "after {yeses} yes: one ask stands and nothing was sent");
         vault.answer_the_one_open_ask();
-        let (ticked, refusals) = vault.ticks_and_refusals(8);
-        assert!(refusals.is_empty() && ticked.iter().any(|receipt| receipt.verb == *waits && receipt.end == ReceiptEnd::Held), "yes {yes}: {waits} waits on the next ask, nothing refused: {refusals:?}");
-        assert_eq!((vault.open_asks().len(), requests_at(&mut vault, "filler-a")), (1, 0), "yes {yes}: one ask stands and nothing was sent");
+        yeses += 1;
+        let (_, refusals) = vault.ticks_and_refusals(8);
+        assert!(refusals.is_empty() && yeses <= 3, "yes {yeses}: nothing refused: {refusals:?}");
     }
-    vault.answer_the_one_open_ask();
-    let (_, refusals) = vault.ticks_and_refusals(8);
-    assert!(refusals.is_empty() && vault.open_asks().is_empty(), "the answer of the one request reaches the caller's verb: {refusals:?}");
+    assert_eq!(yeses, 2, "the caller's verb, then the hub's call that names the turn: the fill asks no third time");
     assert_eq!(requests_at(&mut vault, "filler-a"), 1, "one request in all");
     let receipts: Vec<Receipt> = rows_in_form(&mut vault, &Name::new("gate.receipt"));
     let applied = |verb: &Name| receipts.iter().filter(|stored| stored.verb == *verb && stored.end == ReceiptEnd::Applied).count();
