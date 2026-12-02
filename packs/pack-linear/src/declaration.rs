@@ -47,7 +47,9 @@ pub fn declaration() -> Declaration {
     };
     // NAMES[tasks]: the verbs of `tasks` that an inbound change calls (its names, section 2: "a change from
     // outside is a call of these verbs ... under the caller's own Grant").
-    let tasks = ["tasks.get", "tasks.assign", "tasks.reassign", "tasks.finish", "tasks.cancel", "tasks.revise"].map(Name::new);
+    // No `tasks.finish`: a tracker's status never authors a completion or a result (old `task_verb/linear_store.rs`
+    // lines 219 to 222).
+    let tasks = ["tasks.get", "tasks.assign", "tasks.reassign", "tasks.cancel", "tasks.revise"].map(Name::new);
     // The core's read power: a nested `tasks.get` has this pack in its chain of readers, so the pack reads the task
     // itself (core-gate's call, the readers of a nested act; the guide's mistake 11: the job's power is not narrowed).
     let read = core_pack_api::decls::grant::powers::READ;

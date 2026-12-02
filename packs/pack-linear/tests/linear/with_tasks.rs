@@ -127,3 +127,18 @@ fn before_the_erase_the_link_and_its_issue_row_are_stored() {
     stored.sort();
     assert_eq!(stored, vec!["linear.issue", "linear.link"]);
 }
+
+/// The reading's HIGH 10: an issue released by one task and bound to ANOTHER would join the first task's lineage
+/// (its erase would take the live row). Until the core frees a key (ISSUE-KEY-RELEASE) that rebind is refused with
+/// a word of its own; the task that released the issue binds it again.
+#[test]
+fn an_issue_released_by_one_task_is_not_bound_to_another_until_the_key_is_freed() {
+    let mut vault = installed_with_tasks();
+    proofs_host::done(vault.set(None, keys::TEAM, Value::Text("team-1".into())), &core_pack_api::base::register::Name::new("setting.set"));
+    let first = a_bound_task(&mut vault, "first holder", "issue-9", home());
+    let _: LinkState = vault.owner(verbs::UNBIND, &TaskRef { task: first }, home());
+    let second = a_task(&mut vault, "second holder", home());
+    assert_eq!(refused(vault.owner_answer(verbs::BIND, &BindArgs { task: second, issue: Some(issue("issue-9")) }, home())).word, words::ISSUE_RELEASED);
+    let again: LinkState = vault.owner(verbs::BIND, &BindArgs { task: first, issue: Some(issue("issue-9")) }, home());
+    assert!(again.bound, "the task that released the issue binds it again");
+}

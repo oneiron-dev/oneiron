@@ -215,6 +215,13 @@ impl LinearBody {
             if held.task.is_some_and(|other| &other != task) {
                 return Err(Refusal::new(words::ISSUE_TAKEN, "another task links this issue"));
             }
+            // A released issue row still names the task that released it as its source: bound to ANOTHER task it
+            // would join that task's lineage, and that task's erase would take the live row. Until the core frees
+            // a key (ISSUE-KEY-RELEASE) such a rebind is refused; only the task that released it binds it again.
+            let only_this_task = |sources: core_pack_api::rows::memory::SourcesOf| sources.not_shown == 0 && sources.shown == [task_key(task)];
+            if held.task.is_none() && !core.memory().sources_of(view, &key).is_some_and(only_this_task) {
+                return Err(Refusal::new(words::ISSUE_RELEASED, "this issue was released by another task: binding it again waits for ISSUE-KEY-RELEASE"));
+            }
         }
         self.put_issue(cx, view, core, issue_id, task, place, Some(*task))
     }
@@ -479,10 +486,11 @@ impl LinearBody {
         self.call_tasks(cx, core, verb, &AssignArgs { task: *task, to })
     }
 
-    /// A status that says done or cancelled through `tasks.finish` or `tasks.cancel`; any other is not applied.
+    /// A status that says cancelled through `tasks.cancel`; any other is not applied and stays a clash for a person.
+    /// A tracker's status never authors a completion or a result of a task (old `task_verb/linear_store.rs` lines
+    /// 219 to 222): an inbound "done" calls no `tasks.finish`.
     fn apply_status(&self, cx: &ActContext, core: &dyn CoreCalls, task: &Id, status: &str) -> Result<bool, Refusal> {
         match status {
-            "done" => self.call_tasks(cx, core, "tasks.finish", &crate::tasks_forms::FinishArgs { task: *task, attempt: None, result: String::new(), behind: None, judged: None }),
             "cancelled" => self.call_tasks(cx, core, "tasks.cancel", &NoteArgs { task: *task, text: String::new() }),
             _ => Ok(false),
         }
