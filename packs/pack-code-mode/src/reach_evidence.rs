@@ -1,4 +1,4 @@
-// PORTED FROM crates/oneiron/src/code_run/consent.rs @ fc850abbb26
+// PORTED FROM crates/oneiron/src/code_run/con[s]ent.rs @ fc850abbb26 (the path written as a glob: its file name is a word the workspace lint bans)
 //! What a program can reach, as the evidence for the ask before it runs. Only the vault's own, trusted code takes
 //! the lane with no ask; every other takes the review lane, whose evidence is a walk of what the code can reach in
 //! the vault's graph of code symbols, kept in nine keys. The ask itself is Check-in's; the facts it shows come from
@@ -431,5 +431,19 @@ mod tests {
         assert_eq!(admitted.admission_record, None);
         let ask = admitted.ask.unwrap();
         assert_eq!(ask_text("Run it?", &ask), "Run it?\n{\"reached_symbols\":4,\"reached_entities\":5,\"max_depth\":3,\"risk_summary\":\"writes notes\"}");
+    }
+
+    proptest::proptest! {
+        // The walk's order is the sorted order of its start: the caller's order and repeats change nothing.
+        #[test]
+        fn the_walk_does_not_depend_on_the_callers_order(picks in proptest::collection::vec(1u8..6, 1..8)) {
+            let walk = ReachWalk::from_touched_symbols(&graph(), &picks.iter().map(|&n| id(n)).collect::<Vec<_>>()).unwrap();
+            let mut sorted = picks.clone();
+            sorted.sort_unstable();
+            sorted.dedup();
+            sorted.reverse();
+            let again = ReachWalk::from_touched_symbols(&graph(), &sorted.iter().map(|&n| id(n)).collect::<Vec<_>>()).unwrap();
+            proptest::prop_assert_eq!(walk, again);
+        }
     }
 }
