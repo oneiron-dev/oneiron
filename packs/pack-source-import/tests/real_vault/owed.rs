@@ -151,6 +151,11 @@ fn a_discarded_upload_is_gone_and_a_detached_source_runs_no_more_and_keeps_what_
     assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(handed), file_stem: None }, home())).word, words::NO_SUCH_UPLOAD);
     assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: None, file_stem: None }, home())).word, words::NO_ADAPTER, "a shipped adapter reads an upload");
 
+    // A source attached for one run is not a standing one: a later archive without the ledger's file retracts
+    // nothing of what the first brought.
+    assert_eq!(run(&mut vault, source, &zip_of(&[("other.md", b"another page")], &[]), None).counts, Counts { seen: 1, landed: 1, ..Counts::default() });
+    assert_eq!(documents_of(&mut vault, ran.batch).len(), 1, "the first archive's document stands");
+
     let stated: SourceStated = vault.owner(verbs::SOURCE_DETACH, &SourceNamed { source }, home());
     assert_eq!(stated.state, SourceState::Detached);
     let again = upload(&mut vault, &zip_of(&LEDGER, &[]));

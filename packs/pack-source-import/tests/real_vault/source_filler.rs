@@ -22,6 +22,7 @@ const LIST: Name = Name::new("drive-stand-in.list");
 const READ: Name = Name::new("drive-stand-in.read");
 const EFFECT: Name = Name::new("drive-stand-in.rows");
 const UNREADABLE: Name = Name::new("drive-stand-in.unreadable");
+const UNREACHABLE: &str = "~unreachable";
 /// A page of the list holds this many items, so that two files are two pages.
 const PAGE: usize = 1;
 
@@ -78,10 +79,12 @@ impl CompiledBody for Drive {
         if name == &LIST {
             let asked: ListAsked = postcard::from_bytes(&args).map_err(|_| unreadable())?;
             let from = asked.cursor.and_then(|cursor| postcard::from_bytes::<u32>(&cursor).ok()).unwrap_or(0) as usize;
-            let all = files();
+            // A file named `~unreachable` stands for a part of the drive that could not be listed: it is not an
+            // item, and while it is there the list says it is not complete.
+            let (cut_off, all): (Vec<_>, Vec<_>) = files().into_iter().partition(|(id, _)| id == UNREACHABLE);
             let items = all.iter().skip(from).take(PAGE).map(|(id, text)| ItemListed { id: id.clone(), hash: file_hash(text.as_bytes()) }).collect();
             let next = (from + PAGE < all.len()).then(|| postcard::to_allocvec(&((from + PAGE) as u32)).expect("plain data"));
-            return answer(encode(&Listed { items, next, complete: true }), Batch::new());
+            return answer(encode(&Listed { items, next, complete: cut_off.is_empty() }), Batch::new());
         }
         if name == &READ {
             let asked: ReadAsked = postcard::from_bytes(&args).map_err(|_| unreadable())?;
@@ -151,6 +154,18 @@ fn a_source_another_pack_fills_is_described_listed_and_read_through_the_port_and
     let ReadAnswer::Items(items) = read(&mut vault, Read::Items { batch: third.batch }) else { panic!("items") };
     let april = items.iter().filter_map(|item| item.document).map(|id| document(&mut vault, id)).find(|seen| seen.text.contains("April"));
     assert!(april.is_some(), "the new version is read back");
+
+    // Missing retracts only after a COMPLETE read: while the drive cannot list a part of itself, a file its list
+    // no longer names is not retracted; once the list is complete again, it is.
+    put(&mut vault, "notes.txt", Some("Notes of the turnstone watch."));
+    assert_eq!(run(&mut vault).counts.landed, 1);
+    put(&mut vault, UNREACHABLE, Some("a shelf the drive cannot reach"));
+    put(&mut vault, "notes.txt", None);
+    let cut_off = run(&mut vault);
+    assert!(!cut_off.complete, "the run says the read was not complete");
+    assert_eq!(cut_off.counts, Counts { seen: 1, known: 1, ..Counts::default() }, "nothing is retracted on a read that is not complete");
+    put(&mut vault, UNREACHABLE, None);
+    assert_eq!(run(&mut vault).counts, Counts { seen: 1, known: 1, retracted: 1, ..Counts::default() }, "the complete read retracts it");
 
     // What a filler hands over meets the parsers' bounds, as the Setting in force gives them: the Owner sets the
     // bound of a document low, and a new file past it is left out with its reason.
