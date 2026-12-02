@@ -134,6 +134,12 @@ words are in no stored row (proved by a scan in the test of the whole path).
   not compared byte for byte: that pack has not landed.
 - **Who speaks** (`speaker.match`, the mismatch Setting): see CHOICE[VOICE-mismatch].
 - **The agent's instructions** in a reply's request: they are a row of another pack; no read verb is named for them.
+- **What a reply's recall found and withheld, told to the caller's client** (the old first event of a turn): no part
+  of the answer carries it. What recall found goes into the reply's request as a message of the user's side before the
+  transcript, never as an instruction, in the text form the recall pack writes; the old fence around it is that pack's.
+- **A room that a missing entry holds starts no turn** (FIX 3342 of the old reply builder) and the entry barrier
+  before a chunk is played: they read who is present now (need G119). Today the roster is what the frame of each
+  part names.
 - **Clips with each call**: when `agentvoice.voice_for` answers clips, the hub's speech call has no field for them and
   the offer's own voice speaks.
 - **The offer to say more than a listener may hear** (the old `genui/voice_offer.rs`): not started.
