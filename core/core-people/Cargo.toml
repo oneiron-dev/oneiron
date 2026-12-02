@@ -11,6 +11,7 @@ row = 10
 
 [dependencies]
 core-base = { workspace = true }
+core-decls = { workspace = true }
 core-rows = { workspace = true }
 core-secret = { workspace = true }
 core-vault = { workspace = true }

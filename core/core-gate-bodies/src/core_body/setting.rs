@@ -35,7 +35,7 @@ use core_rows::scope::Axis;
 use core_scope::ParentChain;
 use core_decls::setting::{ChangeSigner, SetBy, Sync, Value};
 use core_grant::{Giver, Reach};
-use core_setting::{Actor, Caller, ChangeOf, Direction, InForce, Kin, MayChange, OwnerGrant, ReadAt, RowRelation, SettingActPayload, SettingPlace, SlotId, SlotStanding, SlotWrite, Source};
+use core_setting::{Actor, Caller, ChangeOf, Direction, InForce, Kin, MayChange, OwnerGrant, ReadAt, RowRelation, SettingActPayload, SettingPlace, SlotId, SlotWrite};
 pub use core_setting::MarkMove;
 use core_rows::store::{Batch, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -128,12 +128,9 @@ fn clear_at_row_decl() -> VerbDecl {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Nothing;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SlotValue {
-    pub key: Name,
-    pub place: SettingPlace,
-    pub value: Value,
-}
+/// The input of `setting.set` and the answer of `setting.read` are the seam's, where a pack's body names them for a
+/// nested call (the packs' need TRAIN-N1): defined once there.
+pub use core_decls::setting::{SlotValue, ValueInForce};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Slot {
@@ -163,15 +160,6 @@ pub struct RowSlotValue {
 pub struct ItemKey {
     pub key: Name,
     pub item: core_base::fingerprint::Id,
-}
-
-/// A value in force, with what decided it and the standing of the deciding row.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ValueInForce {
-    pub key: Name,
-    pub value: Value,
-    pub source: Source,
-    pub standing: SlotStanding,
 }
 
 /// A change, as Setting classifies it, and how it is written.
@@ -553,7 +541,7 @@ mod tests {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
         let first: ValueInForce = output(&b.call(&READ, ana, world(), &KEY_CAP).unwrap());
-        assert_eq!((first.value, first.source), (Value::Int(10), Source::Default), "the accepted default decides");
+        assert_eq!((first.value, first.source), (Value::Int(10), core_setting::Source::Default), "the accepted default decides");
 
         let lower = SlotValue { key: KEY_CAP, place: SettingPlace::Vault, value: Value::Int(4) };
         let change: Change = output(&b.call(&SET, ana, world(), &lower).unwrap());
