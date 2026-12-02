@@ -3,6 +3,7 @@
 //! is installed beside it (`lens_files.rs` writes its trees); the generator is a test filler, installed under three
 //! names.
 
+mod catalogue_heard;
 mod generator;
 mod lens_files;
 mod rules;
