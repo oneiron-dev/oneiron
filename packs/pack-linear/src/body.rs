@@ -434,7 +434,7 @@ impl LinearBody {
         if change.event_id.trim().is_empty() {
             return Err(Refusal::new(words::INPUT_UNREADABLE, "a change with a blank event id has no replay identity"));
         }
-        let ignored = || done(&Applied { task: None, how: ApplyHow::Ignored }, Batch::new());
+        let ignored = || Ok(Answer { ends_in: Some(words::IGNORED), ..done(&Applied { task: None, how: ApplyHow::Ignored }, Batch::new())? });
         // The configured team and the linked issue's identity are compared before a merge: a change of another
         // team, or one whose team or identifier differs from the link's, merges nothing.
         if change.issue.team_id != self.mapping(cx)?.team {
@@ -490,7 +490,13 @@ impl LinearBody {
         if let Some(more) = self.put_event(cx, view, core, row.place, &event)? {
             batch = batch.and(more);
         }
-        done(&Applied { task: Some(task), how }, batch)
+        let word = match how {
+            ApplyHow::Applied => words::APPLIED,
+            ApplyHow::Ignored => words::IGNORED,
+            ApplyHow::ClashKept => words::CLASH_KEPT,
+            ApplyHow::NoopEcho => words::NOOP_ECHO,
+        };
+        Ok(Answer { ends_in: Some(word), ..done(&Applied { task: Some(task), how }, batch)? })
     }
 
     /// A title and a description edited in Linear, through `tasks.revise` (by the task's owner: a refusal leaves both
@@ -593,7 +599,7 @@ impl LinearBody {
         let pushed = Draft::in_form(pushed_key(&cx.act), kinds::PUSHED, row.place, &PushedRow { task: args.task }).map_err(|_| unreadable_row(&pushed_key(&cx.act)))?;
         let pushed = core.memory().put_table_row(view, self.kind(&kinds::PUSHED), &Self::writer(cx), pushed, &[task_key(&args.task)])?;
         let batch = self.put_link(cx, view, core, &args.task, row.place, &pending)?.and(pushed);
-        done(&Pushed { task: args.task, how: PushHow::Journalled }, batch)
+        Ok(Answer { ends_in: Some(words::PUSHED), ..done(&Pushed { task: args.task, how: PushHow::Journalled }, batch)? })
     }
 
     /// The outcome of a push: "sent" only on the issue Linear's answer names; a failure leaves the push owed; an

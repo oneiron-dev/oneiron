@@ -102,6 +102,8 @@ fn an_approved_push_leaves_once_with_the_kept_login_and_settles_the_link_with_it
     let task = a_bound_task(&mut vault, "mirror me");
     let args = push_args(&mut vault, task);
     let answer = vault.owner_answer(verbs::PUSH, &args, home());
+    let CallAnswer::Done { receipt, .. } = &answer else { panic!("the Owner's own push goes at once: {answer:?}") };
+    assert_eq!(receipt.word, Some(words::PUSHED), "the receipt ends in the pack's declared word");
     vault.done_or_confirmed(answer, &verbs::PUSH);
     vault.ticks(4);
     let made = created.lock().expect("list").clone();

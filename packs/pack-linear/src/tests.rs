@@ -358,6 +358,9 @@ mod wire_shapes {
     fn a_refused_login_a_rate_limit_and_a_failure_answer_as_linear_documents_them() {
         let word = |status: u16, body: Value| wire::read_answer(&FarAnswer { status, body: serde_json::to_vec(&body).expect("JSON"), ..Default::default() }).expect_err("refused").word;
         assert_eq!(word(401, json!({ "errors": [{ "message": "Authentication required" }] })), words::LOGIN_REFUSED);
+        // Linear's rate-limiting page: HTTP 429 with the GraphQL error code `RATELIMITED`.
+        assert_eq!(word(429, json!({ "errors": [{ "message": "Rate limit exceeded", "extensions": { "code": "RATELIMITED" } }] })), words::RATE_LIMITED);
+        // Tolerated apart, as the old wire read it: a 400 that carries the same code.
         assert_eq!(word(400, json!({ "errors": [{ "message": "Rate limit exceeded", "extensions": { "code": "RATELIMITED" } }] })), words::RATE_LIMITED);
         assert_eq!(word(503, json!({})), words::SERVICE_ERROR);
     }
