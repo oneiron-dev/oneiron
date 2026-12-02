@@ -1,18 +1,20 @@
 # pack-tasks
 
-`cargo check -p pack-tasks` after a one-line edit: 0.59 s, and its tests 4.48 s, by `tools/crate_seconds.sh` in the
-sixth run; `tools/test_change.py`: build 3.9 s and run 2.3 s at a load of about 30 (68 tests: 36 of the declaration and the pure
-parts, 32 through the base host). Lines of Rust: 5,852, of which 3,648 are code and 2,204 tests (the sixth run added
-95 lines of code and 143 of tests for `AskSpec::about` and `CreateArgs::written_from`). Measured on the builders'
-machine with `tools/crate_seconds.sh pack-tasks` and `tools/check_budget.py` (fifth run: 0.39 to 1.18 s and 4.4 to
-8.0 s by load).
+`cargo check -p pack-tasks` after a one-line edit: 0.44 s, and its tests 7.12 s, by `tools/crate_seconds.sh` in the
+seventh run at a load of about 12; `tools/test_change.py`: build 0.2 s and run 2.2 s (71 tests: 36 of the declaration
+and the pure parts, 35 through the base host). Lines of Rust: 6,102, of which 3,707 are code and 2,395 tests (the
+seventh run added 59 lines of code and 191 of tests: the fill at the task's place, the caller's key on
+`tasks.create`, and a fixture hearer of `tasks.report`). Measured on the builders' machine with
+`tools/crate_seconds.sh pack-tasks` and `tools/check_budget.py` (sixth run: 0.59 s and 4.48 s).
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
 ask), the facts of who owns it, who it is assigned to and who holds it, its results, and its questions to people. A
-task's state is READ from its facts, its results and its reports; it is stored nowhere. Built in six runs: the first build, then three mend runs, each after a second reader read
+task's state is READ from its facts, its results and its reports; it is stored nowhere. Built in seven runs: the first build, then three mend runs, each after a second reader read
 it (the readings' lines and what became of each are in those runs' hand-ins), a fifth that tests the board's
 half of sentence 5 against the landed board pack, and a sixth that binds an ask to whom it is about and a task to
-the rows it is made from, so that each goes with their erase. Every declared verb runs.
+the rows it is made from, so that each goes with their erase, and a seventh, on the landed pack, for what other packs
+asked of it: the tracker's fill at the task's place, a caller's key on `tasks.create`, and `tasks.report` as a kind
+others hear. Every declared verb runs.
 
 ## Its gate, sentence by sentence
 
@@ -220,10 +222,15 @@ words with the body switched off. What does stay:
 - `tasks.cancel` leaves the task's open asks open, with their cutoffs armed: the old moves left them too
   (`TV/query_facade/cancel_effect.rs` stops a task's live tries and writes the Cancelled fact, nothing else), and the
   lead ruled to leave what the old code left. Each such ask settles by its own rule or its asker's default.
-- A filler of `tasks.tracker` cannot write its own row AT THE TASK'S PLACE: its entry runs inside this pack's
-  hearing job at the vault's level, and a put at the task's place is refused `gate.outside_the_place` (walked with
-  the fixture). The request names the task's place (`TrackerChanged::place`); a port call that names the place of
-  its fill is the need TASK-FILL-PLACE. Until then a filler's row sits at the vault's level and keeps the place.
+- The tracker's moves (TRACKER-MOVES, asked by the pack `linear`): `tasks.revise` and `tasks.cancel` called by the
+  BODY of the pack `tasks.tracker.filler` names should pass the owner's check, as the old mirrored edit did
+  (`TV/mirror_edit.rs`, `TV/linear_store.rs`), and `tasks.finish` stays closed to it (a tracker's status never
+  authors a completion). Not built: the core tells a body THAT a body called it (`called_by_a_body`), not WHICH
+  pack's body (need TASKS-CALLER-PACK). Until then a title, a description or a status from the tracker is refused
+  as any other caller's who is not the owner or the holder.
+- A task told to the tracker's filler as GONE (archived or erased) names no place: its fill runs at the vault's
+  level. A filler's row at the task's place goes with the task's erase when its kind declares
+  `goes_with(tasks.task)` and its key is the task's id, as the fixture's does.
 - The walk's ceilings (4,096 tasks loaded by one `tasks.list`, 65,536 by a tree or a section, 1,048,576 rows
   passed) are not walked by a test: a door test of hundreds of calls is not written. The cursor itself is proved
   with the count's cut, which answers the same `next`.
@@ -251,13 +258,20 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   from sets its reach): ask those who are shown that person, as the Owners are (TASK-ABOUT-READ). `origin` (the
   thread a task was made from) stays an id that binds nothing: a caller that wants the task to go with its thread
   names the thread's row in `written_from` too.
-- Kinds others hear: `tasks.task` (an Entity of Memory's; its key is the task's id), `tasks.fact` (`FactRow`) and
-  `tasks.result` (`ResultRow`), plain tables keyed by the task's 33 stored bytes, `/`, the row's own 33 bytes, in the
-  stored form by name. A hearer takes the task's id from the key and calls `tasks.get`.
+- Kinds others hear: `tasks.task` (an Entity of Memory's; its key is the task's id), `tasks.fact` (`FactRow`),
+  `tasks.result` (`ResultRow`) and, since the seventh run, `tasks.report` (`ReportRow`: progress, a block and a
+  GIVE-BACK of a try), plain tables keyed by the task's 33 stored bytes, `/`, the row's own 33 bytes, in the stored
+  form by name. A hearer is told the key alone; it takes the task's id from the key and calls `tasks.get` at the
+  heard row's place (`ActInput::place`), whose `TaskSeen::attempt` and `holder` name the live try (`None` once the
+  try was given back). Proved with a fixture hearer (`tests/tasks/report_hearer.rs`,
+  `owed::a_pack_that_hears_tasks_report_learns_of_a_give_back_and_reads_the_live_try_with_tasks_get`).
 - The port `tasks.tracker`, one operation `tasks.tracker.changed` (inside the vault; request `TrackerChanged`, answer
   `TrackerTold`), filled by the pack the RISKY key `tasks.tracker.filler` names and called by the pack's own hearing
-  job `tasks.tracker.tell` at the vault's level, for each task that changed. A change from outside is a call of the
-  verbs above. Proved with a fixture filler (`tests/tasks/tracker_filler.rs`,
+  job `tasks.tracker.tell` for each task that changed, AT THE TASK'S PLACE (`PortCall::at`, since the seventh run;
+  a task told as gone at the vault's level). A change from outside is a call of the verbs above under the caller's
+  own Grant (the owner's and the holder's checks hold for it: TRACKER-MOVES is not built). Until the core tells which
+pack calls (TASKS-CALLER-PACK), a tracker's change to a task it does not own or hold is refused, and the tracker
+keeps it as a clash for a person. Proved with a fixture filler (`tests/tasks/tracker_filler.rs`,
   `owed::a_changed_task_is_told_to_the_one_pack_the_owners_risky_key_names_and_to_nobody_while_it_names_none`).
 - The entry `tasks.board_section` fills `board.section` of the pack `board` with typed rows. The three rules the
   board's names give a filler, and how each is kept: (1) a typed row's key is a row the board's own view gives: it is
@@ -271,8 +285,14 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   to `Moved`; in no role preset: the vault's Owner's); `ListArgs::after` and `TasksSeen::next` (the cursor);
   `CheckedIn::partial`; `TrackerChanged::place`; the fact `Fact::CheckedIn` (last variant); the error word
   `tasks.no_such_revision`. The task's kind now declares a text document. A try's fact is keyed by what it says.
+- ADDED IN THE SEVENTH RUN, each at an end: `CreateArgs::caller_key: Option<Vec<u8>>` (at most 256 bytes; with it
+  the task's id is made from the key, the place and the maker, and a create that finds that task standing writes
+  nothing and answers it) and `Created::already_stood: bool` (true for that answer). `CreateArgs::written_from` is now
+  always written so that the key after it reads in its place; a caller's copy that ends at `origin` or at
+  `written_from` still calls (`CreateArgsFirst`, `CreateArgsSecond`), and a copy of `Created` that ends at `state`
+  reads the answer.
 - The stand-in of the tests: none of an outside service (the pack makes no request outside). The board's half of
-  sentence 5 runs the board pack itself; `tracker_filler` is a pack-shaped fixture of the tracker's port.
+  sentence 5 runs the board pack itself; `tracker_filler` is a pack-shaped fixture of the tracker's port, `report_hearer` one that hears `tasks.report`.
 
 - ADDED IN THE THIRD RUN, each at an end, with a new NAMES line: `TreeArgs.after` (the first form, which ends at
   `depth`, still reads: `TreeArgsFirst`), and `TasksSeen.next` is now also what `tasks.tree` answers with `more`.
@@ -295,7 +315,7 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
 ## Points (`id | kind | weight | one line`)
 
 tasks-1 | CONTRACT-GAP | medium | ANSWERED by the core (`read_document`): the brief is the entity's document now. What stays: a body reads the document whole, so every revision is kept in the newest text (each of Memory's edits holds all earlier revisions again).
-tasks-9 | CONTRACT-GAP | medium | A port call cannot name the place of its fill: a filler called from a job at the vault's level cannot write at the row's place (`gate.outside_the_place`). Need TASK-FILL-PLACE.
+tasks-9 | CONTRACT-GAP | medium | A port call cannot name the place of its fill: a filler called from a job at the vault's level cannot write at the row's place (`gate.outside_the_place`). Need TASK-FILL-PLACE. MENDED in the seventh run: the fill names the task's place (`PortCall::at`).
 tasks-10 | CONTRACT-GAP | light | A body cannot tell that its caller is the vault's Owner: the old rule "the vault owner may force a cancel" is a verb of its own that no role preset holds.
 tasks-2 | SILENT | medium | A put over a row that stands in a table with a reader rule is refused `memory.not_shown` unless the act's view gave the row by its key first: every draft of this pack reads its key first.
 tasks-3 | CROSS-NOTION | medium | A pack that calls a filler narrows the filler's view by its own Grant: a board that holds no `memory.read` is answered an empty TASKS section.
