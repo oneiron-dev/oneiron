@@ -123,7 +123,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let_go.losses = vec![Loss::DataWithNoCopy];
     // A pass leaves states and placements that the next pass reads: no verb takes a pass back.
     // It lets a box go when the rule of `gpu.box.let_go` allows it: a box nobody lets go costs until someone looks.
-    let place_loop = rent_port(write(jobs::LOOP_PLACE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &[effects::ROWS, effects::RENT]).calling(ports::DECIDE, ports::DECIDE_CHOOSE), &[ports::RENT_LOOK_UP, ports::RENT_DOWN]);
+    let mut place_loop = rent_port(write(jobs::LOOP_PLACE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &[effects::ROWS, effects::RENT]).calling(ports::DECIDE, ports::DECIDE_CHOOSE), &[ports::RENT_LOOK_UP, ports::RENT_DOWN]);
+    // The same request as `gpu.box.let_go` under the same rule, so the same loss: an output held only on the box.
+    place_loop.losses = vec![Loss::DataWithNoCopy];
     // The serving loop launches, watches, stops and collects in its own act: it is judged for the whole vault, so it
     // writes each attempt's row where its order lies.
     let serve_loop = scope(write(jobs::LOOP_SERVE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &[effects::ROWS, effects::LAUNCH, effects::STOP]), &[ports::SCOPE_DESCRIBE, ports::SCOPE_LAUNCH, ports::SCOPE_LOOK_UP, ports::SCOPE_OUTPUT, ports::SCOPE_STOP, ports::SCOPE_SIGNAL, ports::SCOPE_FORGET]);
