@@ -1,0 +1,20 @@
+[package]
+name = "pack-room-participation"
+description = "The room pack: who answers in a room. This run holds its pure rules only; the spine adds the declaration and the body."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. The modules of this run take plain values and give
+# plain values: no row, no call of the core, no clock (PORTED.md says which old file each module stands for).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

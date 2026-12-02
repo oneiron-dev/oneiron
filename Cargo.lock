@@ -2385,6 +2385,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-room-participation"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-saved-query"
 version = "0.0.1"
 dependencies = [
