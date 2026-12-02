@@ -118,7 +118,10 @@ pub mod receipt_words {
     pub const ON: Name = Name::new("agentdef.receipt.on");
     pub const OFF: Name = Name::new("agentdef.receipt.off");
     pub const RETIRED: Name = Name::new("agentdef.receipt.retired");
-    pub const ALL: &[Name] = &[SAVED, FORKED, ON, OFF, RETIRED];
+    /// An agent's new definition that names a model choice or reaches past the act's slice: saved off, a proposal
+    /// no dispatch runs until the Owner's `agentdef.set_on` (old `agent_def/doors.rs`, FIX 4472).
+    pub const PROPOSED: Name = Name::new("agentdef.receipt.proposed");
+    pub const ALL: &[Name] = &[SAVED, FORKED, ON, OFF, RETIRED, PROPOSED];
 }
 
 /// The words a refusal of this pack can end in. The brief's `agentdef.off` (a spawn from a definition that is off,

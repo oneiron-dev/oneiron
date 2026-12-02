@@ -12,7 +12,7 @@ use crate::{kinds, purposes, receipt_words, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{MemoryCalls, NewEntity, Source, WriterClass};
-use core_pack_api::rows::scope::level;
+use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 
@@ -21,10 +21,14 @@ impl AgentDefinitionsBody {
         let memory = core.memory();
         check_fields(&args.fields)?;
         let Some(definition) = args.definition else {
+            // Old `agent_def/doors.rs` (the agent-authored create, FIX 4472 "a grant lends no model choice"): an
+            // agent's new definition that names a model list, or reaches past its author's slice, is a proposal no
+            // dispatch runs: saved off until the Owner's `agentdef.set_on`. A person's lands on.
+            let proposal = is_agent(memory) && past_an_agents_slice(&args.fields, &cx.place);
             let definition = Id::of(purposes::DEFINITION, &[&cx.act.to_stored()]);
-            let state = StateRow { definition, newest: 1, on: true, retired: false, forked_from: None };
+            let state = StateRow { definition, newest: 1, on: !proposal, retired: false, forked_from: None };
             let saved = self.put_version(cx, view, memory, state, None, Change::default(), args.fields, Expected::Absent, None)?;
-            return Ok(saved.ending_in(receipt_words::SAVED));
+            return Ok(saved.ending_in(if proposal { receipt_words::PROPOSED } else { receipt_words::SAVED }));
         };
         // Old `agent_def/doors.rs` (the agent-authored create): an agent's save makes a new definition only.
         if is_agent(memory) {
@@ -171,6 +175,14 @@ impl AgentDefinitionsBody {
         let out = Saved { made, version_id: version_id.0, widened: change.widened(), tightened: change.tightened, narrowed: Vec::new(), still_to_narrow, on: state.on };
         Ok(Answer { output: encoded(&out), batch, ..Answer::default() })
     }
+}
+
+/// What of an agent's new definition its Grant cannot lend: a model choice (FIX 4472), a place past the act's, and the
+/// skills, connectors and verbs a body cannot yet judge against its author's Grant (ADEF-NEW-5): until it can, they
+/// count as past the slice, the side the old code takes when no grant is found.
+fn past_an_agents_slice(fields: &Definition, place: &Place) -> bool {
+    let bound = &fields.bound;
+    !fields.models.is_empty() || !fields.skills.is_empty() || !fields.connectors.is_empty() || !bound.verbs.is_empty() || bound.places.iter().any(|p| p != place)
 }
 
 /// Whether the act's writer is an agent, as Memory reads it for this act.

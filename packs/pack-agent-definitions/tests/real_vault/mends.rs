@@ -6,8 +6,8 @@ use core_gate::types::CallAnswer;
 use core_grant::Reach;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
-use pack_agent_definitions::forms::{DefinitionListed, DefinitionSeen, ForkArgs, GetArgs, ListArgs, SaveArgs, Saved, SwitchArgs, Switched};
-use pack_agent_definitions::{HUB_TAKER, PACK, declaration, powers, verbs, words};
+use pack_agent_definitions::forms::{Bound, Definition, DefinitionListed, DefinitionSeen, ForkArgs, GetArgs, ListArgs, MadeFromArgs, MadeSeen, SaveArgs, Saved, SwitchArgs, Switched};
+use pack_agent_definitions::{HUB_TAKER, PACK, declaration, powers, receipt_words, verbs, words};
 use proofs_host::decode;
 
 fn done_as<T: serde::de::DeserializeOwned>(answer: CallAnswer) -> T {
@@ -90,29 +90,50 @@ fn after_the_newest_version_is_erased_get_list_and_save_go_on_from_the_one_befor
     assert_eq!(vault.get(definition).made.version, 3);
 }
 
-/// Old `agent_def/doors.rs`: an agent's save makes a new definition only, and asserts no fork lineage. The Gate's
-/// door tells the body the writer is an agent.
+/// Old `agent_def/doors.rs` (the agent-authored create; FIX 4472, "a grant lends no model choice"): an agent's save
+/// makes a new definition only, and asserts no fork lineage. Its new definition that names a model list is a
+/// proposal: saved off, with the receipt word that says why, until the Owner's `agentdef.set_on`; one that names
+/// nothing past the act's place lands on, as a person's save of the same definition does.
 #[test]
-fn an_agent_saves_a_new_definition_and_neither_a_new_version_nor_a_fork() {
+fn an_agents_new_definition_that_names_a_model_list_is_saved_off_until_the_owner_switches_it_on() {
     let mut vault = Vault::installed();
     let agent = vault.let_in_agent("resident", Some(home()));
-    // An agent's act is asked; the Owner confirms it through the real ask, and a body's refusal comes back then.
+    // An agent's act is asked; the Owner confirms it through the real ask: the word it ended in comes back then.
     let settled = |vault: &mut Vault, answer: CallAnswer| match answer {
-        CallAnswer::Held { .. } => vault.confirm_every_open_ask().1.pop().map(|r| r.word.to_string()),
+        CallAnswer::Held { .. } => {
+            let (receipts, mut refusals) = vault.confirm_every_open_ask();
+            refusals.pop().map(|r| r.word.to_string()).or_else(|| receipts.iter().rev().find_map(|r| r.word.as_ref().map(|w| w.to_string())))
+        }
         CallAnswer::Refused { refusal, .. } => Some(refusal.word.to_string()),
-        _ => None,
+        CallAnswer::Done { .. } => Some(receipt_words::SAVED.to_string()),
     };
     let create = vault.call_as(&agent.key, verbs::SAVE, &SaveArgs { definition: None, after: None, fields: heron_counter() }, home());
-    assert_eq!(settled(&mut vault, create), None, "an agent's save of a new definition lands");
+    assert_eq!(settled(&mut vault, create).as_deref(), Some(receipt_words::PROPOSED.as_str()), "the agent's create ends in the word that says why it is off");
     let listed: Vec<DefinitionListed> = vault.owner(verbs::LIST, &ListArgs::default(), home());
     let definition = listed.first().expect("the agent's definition is listed").newest.definition;
+    assert!(!vault.get(definition).on, "an agent's new definition that names a model list does not act");
+    let made_from: Vec<MadeSeen> = vault.owner(verbs::MADE_FROM, &MadeFromArgs { definition }, home());
+    assert!(made_from.is_empty(), "nothing is made from the proposal");
+    let switched: Switched = vault.owner(verbs::SET_ON, &SwitchArgs { definition }, home());
+    assert!(switched.on && vault.get(definition).on, "the Owner's set_on switches the proposal on");
+    // The same create with no model choice and nothing past the act's place lands on.
+    let plain = Definition { models: Vec::new(), skills: Vec::new(), connectors: Vec::new(), bound: Bound { verbs: Vec::new(), places: Vec::new(), propose_only: true }, ..heron_counter() };
+    let create = vault.call_as(&agent.key, verbs::SAVE, &SaveArgs { definition: None, after: None, fields: plain }, home());
+    assert_eq!(settled(&mut vault, create).as_deref(), Some(receipt_words::SAVED.as_str()));
+    let listed: Vec<DefinitionListed> = vault.owner(verbs::LIST, &ListArgs::default(), home());
+    let plain = listed.iter().map(|l| l.newest.definition).find(|d| *d != definition).expect("the second definition is listed");
+    assert!(vault.get(plain).on, "an agent's new definition inside its slice lands on");
+    // A new version and a fork by an agent are refused.
     let again = vault.call_as(&agent.key, verbs::SAVE, &SaveArgs { definition: Some(definition), after: Some(1), fields: heron_counter() }, home());
     assert_eq!(settled(&mut vault, again).as_deref(), Some(words::AGENT_CREATES_ONLY.as_str()));
     let fork = vault.call_as(&agent.key, verbs::FORK, &ForkArgs { from: definition, version: None, name: "Copy".into() }, home());
     assert_eq!(settled(&mut vault, fork).as_deref(), Some(words::AGENT_CREATES_ONLY.as_str()));
+    // A person's save of the same definition is unchanged: on.
     let person = vault.let_in("member at home", Some(home()));
-    let by_a_person: Saved = done_as(vault.call_as(&person.key, verbs::SAVE, &SaveArgs { definition: Some(definition), after: Some(1), fields: heron_counter() }, home()));
-    assert_eq!(by_a_person.made.version, 2, "a person saves the next version");
+    let by_a_person: Saved = done_as(vault.call_as(&person.key, verbs::SAVE, &SaveArgs { definition: None, after: None, fields: heron_counter() }, home()));
+    assert!(by_a_person.on && vault.get(by_a_person.made.definition).on, "a person's new definition naming a model list lands on");
+    let next: Saved = done_as(vault.call_as(&person.key, verbs::SAVE, &SaveArgs { definition: Some(definition), after: Some(1), fields: heron_counter() }, home()));
+    assert_eq!(next.made.version, 2, "a person saves the next version");
 }
 
 /// Sentence 5, the arriving copy, as far as the test set-up carries it: a definition switched off on one machine; the
