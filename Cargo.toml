@@ -1,6 +1,6 @@
 # The engine's new workspace (branch `rebuild`). It started empty: no file of the old engine is in it.
 # core/    the 23 crates of the core, one notion's rules each, values apart from logic
-# leaves/  three leaf crates copied from the old engine as they are
+# leaves/  leaf crates: three copied from the old engine as they are, and leaf-fixed-shape-runtime (new)
 # packs/   packs; a pack names `core-pack-api` and nothing else of the core
 # proofs/  the harnesses and the Store pilot
 # hosts/   the base host: the one program that carries calls to the Gate
@@ -61,7 +61,7 @@ rmpv = "1"
 proc-macro2 = "1"
 quote = "1"
 syn = "2"
-# The three leaves (leaves/): outside crates that two of them share.
+# The leaves (leaves/): outside crates that two of them share.
 thiserror = "2"
 zeroize = { version = "=1.9.0", features = ["derive"] }
 serde_json = "1"
