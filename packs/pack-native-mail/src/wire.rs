@@ -202,10 +202,16 @@ pub fn account_make(account: &str, key: Id, name: &str, domain_id: &str) -> (&'s
     ("x:Account/set", json!({ "accountId": account, "create": { creation_id(key): { "@type": "User", "name": name, "domainId": domain_id } } }))
 }
 
-/// The creation id of the make: `m` and the first 16 bytes of the request's key in hex (RFC 8620 5.3: an id of
-/// 1 to 255 characters of the URL-safe base64 alphabet).
+/// The creation id of the make: `m` and the make key's stored form in hex (67 characters; RFC 8620 5.3: an id of 1
+/// to 255 characters of the URL-safe base64 alphabet). The WHOLE key: the outcome entry reads it back from the
+/// server's answer and tells the offerer under it (`identity.provider.make_told`).
 pub fn creation_id(key: Id) -> String {
-    format!("m{}", core_pack_api::base::hex::encode(&key.as_bytes()[..16]))
+    format!("m{}", core_pack_api::base::hex::encode(&key.to_stored()))
+}
+
+/// The make key a creation id of this wire names; none for any other text.
+fn creation_key(text: &str) -> Option<Id> {
+    text.strip_prefix('m').and_then(core_pack_api::base::hex::decode::<33>).and_then(|stored| Id::from_stored(&stored))
 }
 
 // The old driver sent no close (old `stalwart.rs` builds `x:Account/set` with `create` only), and no property of the
@@ -213,24 +219,27 @@ pub fn creation_id(key: Id) -> String {
 // `identity.not_offered`).
 
 /// The far side's answer to the make, read (MED 7 of the third reading; old `stalwart.rs` 290-298): the set's
-/// `created` must hold the ONE creation of the make, a creation id this wire makes (`m` and 32 hex digits), with its
-/// account's id; a `notCreated` creation, a set error or a status that is no success made nothing.
-pub fn make_read(answer: &FarAnswer) -> crate::forms::MakeRead {
+/// `created` must hold the ONE creation of the make, a creation id this wire makes (`m` and the make key), with its
+/// account's id; a `notCreated` that holds it is the server's proof that nothing was made. The key is named only
+/// then: an answer that names no creation of this wire (a set error, a status that is no success, bytes that do not
+/// read) proves nothing either way and names no key.
+pub fn make_read(answer: &FarAnswer) -> (Option<Id>, crate::forms::MakeRead) {
     use crate::forms::MakeRead;
     let result = match method_result(answer, "x:Account/set") {
         Ok(result) => result,
-        Err(fault) => return MakeRead::NotCreated { reason: fault.word().into() },
+        Err(fault) => return (None, MakeRead::NotCreated { reason: fault.word().into() }),
     };
-    let ours = |key: &String| key.len() == 33 && key.starts_with('m') && key[1..].bytes().all(|b| b.is_ascii_hexdigit());
     let one = |field: &str| match result.get(field).and_then(Value::as_object).map(|m| m.iter().collect::<Vec<_>>()).as_deref() {
-        Some([(key, value)]) if ours(key) => Some((*value).clone()),
+        Some([(key, value)]) => creation_key(key).map(|key| (key, (*value).clone())),
         _ => None,
     };
-    if let Some(account) = one("created").as_ref().and_then(|made| made.get("id")).and_then(Value::as_str).filter(|id| !id.is_empty()) {
-        return MakeRead::Created { account: account.into() };
+    if let Some((key, account)) = one("created").and_then(|(key, made)| made.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(|id| (key, id.to_string()))) {
+        return (Some(key), MakeRead::Created { account });
     }
-    let reason = one("notCreated").and_then(|e| e.get("type").and_then(Value::as_str).map(str::to_string)).unwrap_or_else(|| Fault::Unreadable.word().into());
-    MakeRead::NotCreated { reason }
+    match one("notCreated") {
+        Some((key, error)) => (Some(key), MakeRead::NotCreated { reason: error.get("type").and_then(Value::as_str).unwrap_or(Fault::Unreadable.word()).into() }),
+        None => (None, MakeRead::NotCreated { reason: Fault::Unreadable.word().into() }),
+    }
 }
 
 /// The result of the one method call of an answer (old `method_result`, `read_response`, `refused`).

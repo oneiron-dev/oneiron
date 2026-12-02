@@ -36,10 +36,12 @@ struct Scripted {
     /// The server clamps every query page to this many ids and names the effective `limit` (MED 5).
     page_at_most: Option<usize>,
     sent: RefCell<Vec<(Name, RequestFrame)>>,
+    /// Every call of the offerer's `make_told`: the filler named and the request's bytes.
+    told: RefCell<Vec<(Option<Name>, Vec<u8>)>>,
 }
 
 fn scripted(account: Option<&str>) -> Scripted {
-    Scripted { account: account.map(str::to_string), account_id: "a1", second_domain: false, member: true, page_at_most: None, sent: RefCell::default() }
+    Scripted { account: account.map(str::to_string), account_id: "a1", second_domain: false, member: true, page_at_most: None, sent: RefCell::default(), told: RefCell::default() }
 }
 
 fn reply(method: &str, result: Json) -> FarAnswer {
@@ -114,6 +116,10 @@ impl CoreCalls for Scripted {
         None
     }
     fn call_port(&self, call: &PortCall, request: &[u8], _: Option<&core_pack_api::BoundEnvelope>) -> PortAnswer {
+        if call.port == port::PROVIDER {
+            self.told.borrow_mut().push((call.filler.clone(), request.to_vec()));
+            return PortAnswer::Answered(Vec::new());
+        }
         let frame = RequestFrame::read(request).expect("the body hands the core a request frame");
         self.sent.borrow_mut().push((call.operation.clone(), frame.clone()));
         if call.operation == server_port::READ { PortAnswer::Answered(self.answer(&frame).encode()) } else { PortAnswer::Journalled(RequestKey { act: id("act"), number: 0 }) }
@@ -345,10 +351,126 @@ fn the_makes_answer_is_read_and_a_200_with_not_created_made_nothing() {
     }
     let unconfirmed = core_pack_api::OutcomeTold { outcome: core_pack_api::OutsideOutcome::NotConfirmed, ..told(FarAnswer::default()) };
     assert_eq!(run::<_, MakeRead>(&core, entries::MAKE_OUTCOME, &unconfirmed), MakeRead::NoAnswer);
-    assert!(core.sent.borrow().is_empty(), "the outcome entry sends nothing");
+    assert!(core.sent.borrow().is_empty() && core.told.borrow().is_empty(), "with no row of the make nothing is sent and nothing is told");
     let d = crate::declaration();
     let provision = d.verbs.iter().find(|v| v.name == entries::PROVISION).unwrap();
     let entry = d.verbs.iter().find(|v| v.name == entries::MAKE_OUTCOME).unwrap();
     assert_eq!(provision.on_outcome, Some(entries::MAKE_OUTCOME));
-    assert!(entry.callers == core_pack_api::Callers::CoreOnly && matches!(entry.access, core_pack_api::Access::Read), "only the core calls it; it writes nothing");
+    assert_eq!(entry.callers, core_pack_api::Callers::CoreOnly, "only the core calls it");
+    assert!(entry.ports.iter().any(|c| c.port == port::PROVIDER && c.operation == port::MAKE_TOLD), "it declares the call of the offerer's `make_told`");
+}
+
+/// A view that keeps the rows the entries' batches put (the Gate's commit, as values).
+#[derive(Default)]
+struct Kept(RefCell<std::collections::BTreeMap<Vec<u8>, (RowKey, Row)>>);
+impl Kept {
+    fn apply(&self, batch: &core_pack_api::rows::store::Batch) {
+        let stamp = core_pack_api::rows::store::Stamp { who: id("pack"), when: Moment(1), basis: id("act"), machine: id("machine") };
+        for want in &batch.wants {
+            if let core_pack_api::rows::store::Want::Put(draft) = want {
+                let (key, row) = draft.clone().stamped(&stamp);
+                self.0.borrow_mut().insert([key.table.as_str().as_bytes(), &key.key].concat(), (key, row));
+            }
+        }
+    }
+}
+impl View for Kept {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.0.borrow().get(&[key.table.as_str().as_bytes(), &key.key].concat()).map(|(_, row)| row.clone())
+    }
+    fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        Vec::new()
+    }
+    fn seq(&self) -> u64 {
+        0
+    }
+}
+
+/// The entry with rows kept between calls.
+fn call_kept<T: serde::Serialize>(core: &Scripted, view: &Kept, entry: Name, request: &T) -> core_pack_api::Answer {
+    let owner = Holder { kind: HolderKind::Person, id: id("owner") };
+    let settings: SettingsInForce = [(keys::SERVER, Value::Text(SERVER.into()))].into_iter().collect();
+    let cx = ActContext { actor: owner, for_whom: owner, place: Place::whole_world(id("home")), settings, at: Moment(1), act: id("act"), scope: ScopeValue::nothing(owner.id, Moment(1)) };
+    let input = ActInput { args: postcard::to_allocvec(request).unwrap(), ..ActInput::default() };
+    let answer = body().call(&entry, &cx, view, &postcard::to_allocvec(&input).unwrap(), core).expect("the entry answers");
+    view.apply(&answer.batch);
+    answer
+}
+
+/// The core's telling of the make's outcome: the request the scripted core journalled (act `act`, number 0).
+fn outcome(result: Json) -> core_pack_api::OutcomeTold {
+    core_pack_api::OutcomeTold { act: id("act"), request: 0, port: server_port::PORT, outcome: core_pack_api::OutsideOutcome::Sent { answer: reply("x:Account/set", result).encode() } }
+}
+
+/// What the offerer was told, read with the REAL offerer's form (`pack_channel_identity::forms::MakeTold`).
+fn told_to_offerer(core: &Scripted) -> Vec<pack_channel_identity::forms::MakeTold> {
+    core.told.borrow().iter().map(|(filler, bytes)| {
+        assert_eq!(filler.as_ref(), Some(&pack_channel_identity::PACK), "the offerer fills `make_told`");
+        postcard::from_bytes(bytes).expect("the offerer's form")
+    }).collect()
+}
+
+/// Item 1 (made) and item 2 of the lead's run: the server's `created` for this wire's creation is told to the offerer
+/// as made, under the make key, and kept; a `provision` asked again under that key sends nothing and answers the
+/// account the server made.
+#[test]
+fn a_made_make_is_told_to_the_offerer_and_a_provision_asked_again_answers_it_without_a_request() {
+    let (core, view) = (scripted(None), Kept::default());
+    let first: Provisioned = postcard::from_bytes(&call_kept(&core, &view, entries::PROVISION, &provision(&derived())).output).unwrap();
+    assert_eq!(first, Provisioned::Unknown { reference: reference(SERVER, "") });
+    let sent = core.sent.borrow().len();
+    let creation = crate::wire::creation_id(id("request-1"));
+    call_kept(&core, &view, entries::MAKE_OUTCOME, &outcome(json!({ "accountId": MANAGER, "created": { &creation: { "id": "a9" } } })));
+    assert_eq!(told_to_offerer(&core), vec![pack_channel_identity::forms::MakeTold { key: id("request-1"), made: true, reason: String::new() }]);
+    let again: Provisioned = postcard::from_bytes(&call_kept(&core, &view, entries::PROVISION, &provision(&derived())).output).unwrap();
+    assert_eq!(again, Provisioned::Held { login: None, reference: reference(SERVER, "a9") });
+    assert_eq!(core.sent.borrow().len(), sent, "the provision asked again sent no request");
+}
+
+/// Item 2: a `provision` asked again under one key before the outcome is told sends NO request (no second make for the
+/// server's unique key to refuse) and answers the first's `Unknown` from the make's row.
+#[test]
+fn a_provision_asked_again_under_one_key_sends_nothing_and_answers_from_the_makes_row() {
+    let (core, view) = (scripted(None), Kept::default());
+    let first: Provisioned = postcard::from_bytes(&call_kept(&core, &view, entries::PROVISION, &provision(&derived())).output).unwrap();
+    let makes = || methods(&core).iter().filter(|(op, _)| op == &server_port::MAKE).count();
+    let (sent, made) = (core.sent.borrow().len(), makes());
+    let again: Provisioned = postcard::from_bytes(&call_kept(&core, &view, entries::PROVISION, &provision(&derived())).output).unwrap();
+    assert_eq!((again, made), (first, 1));
+    assert_eq!((core.sent.borrow().len(), makes()), (sent, 1), "nothing left for the second provision");
+}
+
+/// Item 1 (not made, doubt): the server's `notCreated` for this wire's creation is told as NOT made with its word,
+/// and a provision asked again answers `Failed`; no answer, an answer naming no creation of this wire, and an answer
+/// for another request of the core's tell nothing and keep the row as it was.
+#[test]
+fn a_refused_make_is_told_not_made_and_a_doubt_or_a_strange_answer_tells_nothing() {
+    let creation = crate::wire::creation_id(id("request-1"));
+    let (core, view) = (scripted(None), Kept::default());
+    call_kept(&core, &view, entries::PROVISION, &provision(&derived()));
+    let row = || view.get(&crate::make_row_key(id("request-1"))).unwrap().read::<MakeRow>().unwrap();
+    let doubts = [
+        core_pack_api::OutcomeTold { outcome: core_pack_api::OutsideOutcome::NotConfirmed, ..outcome(json!({})) },
+        core_pack_api::OutcomeTold { outcome: core_pack_api::OutsideOutcome::Failed { word: Name::new("gate.outside_failed") }, ..outcome(json!({})) },
+        outcome(json!({ "accountId": MANAGER, "created": { "mailbox": { "id": "a9" } } })),
+        core_pack_api::OutcomeTold { request: 1, ..outcome(json!({ "accountId": MANAGER, "notCreated": { &creation: { "type": "forbidden" } } })) },
+    ];
+    for doubt in doubts {
+        call_kept(&core, &view, entries::MAKE_OUTCOME, &doubt);
+    }
+    assert!(core.told.borrow().is_empty() && row().read.is_none(), "a doubt tells nothing and gives nothing up");
+    call_kept(&core, &view, entries::MAKE_OUTCOME, &outcome(json!({ "accountId": MANAGER, "notCreated": { &creation: { "type": "invalidProperties" } } })));
+    assert_eq!(told_to_offerer(&core), vec![pack_channel_identity::forms::MakeTold { key: id("request-1"), made: false, reason: "invalidProperties".into() }]);
+    let again: Provisioned = postcard::from_bytes(&call_kept(&core, &view, entries::PROVISION, &provision(&derived())).output).unwrap();
+    assert_eq!(again, Provisioned::Failed { reason: "invalidProperties".into() });
+    assert_eq!(methods(&core).iter().filter(|(op, _)| op == &server_port::MAKE).count(), 1);
+}
+
+/// The names and the form of `make_told` are the REAL offerer's, byte for byte.
+#[test]
+fn make_told_is_the_offerers_operation_and_form_byte_for_byte() {
+    assert_eq!((port::PROVIDER, port::MAKE_TOLD, port::OFFERER), (pack_channel_identity::port::PROVIDER, pack_channel_identity::port::MAKE_TOLD, pack_channel_identity::PACK));
+    let ours = MakeTold { key: id("request-1"), made: false, reason: "invalidProperties".into() };
+    let theirs = pack_channel_identity::forms::MakeTold { key: id("request-1"), made: false, reason: "invalidProperties".into() };
+    assert_eq!(postcard::to_allocvec(&ours).unwrap(), postcard::to_allocvec(&theirs).unwrap());
 }

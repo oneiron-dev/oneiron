@@ -49,10 +49,23 @@ pub mod entries {
     pub const MAKE_OUTCOME: Name = Name::new("nativemail.make_outcome");
 }
 
-/// The effect the make declares: a mailbox made. It is not a row of the vault.
+/// The effect the make declares: a mailbox made. It is not a row of the vault. And the outcome entry's: what the
+/// server answered kept on the make's row, and told to the offerer.
 pub mod effects {
     use super::Name;
     pub const MAILBOX_MADE: Name = Name::new("nativemail.mailbox_made");
+    pub const MAKE_OUTCOME_KEPT: Name = Name::new("nativemail.make_outcome_kept");
+}
+
+/// The pack's one table: a row per make key (`forms::MakeRow`).
+pub mod kinds {
+    use super::Name;
+    pub const MAKE: Name = Name::new("nativemail.make");
+}
+
+/// The key of the row kept for the make journalled under `key` (the offerer's `ProvisionRequest.key`).
+pub fn make_row_key(key: Id) -> core_pack_api::rows::store::RowKey {
+    core_pack_api::rows::store::RowKey::by_id(kinds::MAKE, key)
 }
 
 /// The port the server's requests leave through. The base host fills it; no pack calls it.

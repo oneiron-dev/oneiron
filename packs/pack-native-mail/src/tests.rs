@@ -373,7 +373,8 @@ fn the_declaration_fills_one_port_and_its_two_keys_are_risky_at_one_place() {
     assert!(d.files.iter().any(|f| f.path == "skills/setup/SKILL.md"), "the setup skill is declared");
     let text = std::str::from_utf8(crate::declaration::SETUP_SKILL).unwrap();
     assert!(["nativemail.server", "nativemail.domain", "server_login", "nativemail.provision", "nativemail.prove"].iter().all(|n| text.contains(n)));
-    assert!(d.kinds.is_empty() && d.jobs.is_empty() && d.hooks.is_empty());
+    // One kind: the row per make key (no address, no name); no job, no hook.
+    assert!(d.kinds.iter().map(|k| k.name.clone()).eq([crate::kinds::MAKE]) && d.jobs.is_empty() && d.hooks.is_empty());
 }
 
 /// Old `split_email_address` and `normalize_domain`: the address reads as the old driver read it, so one mailbox
