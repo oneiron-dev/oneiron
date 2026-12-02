@@ -86,6 +86,7 @@ impl Gce {
     pub fn stops(&mut self, name: &str) {
         if let Some(instance) = self.instances.get_mut(name) {
             instance["status"] = json!("TERMINATED");
+            instance["lastStopTimestamp"] = json!(rfc3339(self.clock_s));
         }
     }
 }

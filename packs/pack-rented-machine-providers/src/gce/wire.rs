@@ -239,7 +239,8 @@ pub enum Status {
 pub enum Seen {
     /// It holds the box, with our two labels: its zone, its class (machine type), its status, and the rate it was
     /// rented at (its label `oneiron-rate`; `None` when the label does not read).
-    Box { zone: String, class: String, status: Status, rate: Option<u64> },
+    /// `stopped_ms`: the instance's `lastStopTimestamp` while it is stopped (where its machine stopped billing).
+    Box { zone: String, class: String, status: Status, rate: Option<u64>, stopped_ms: Option<u64> },
     /// A box of that name stands without our labels: not ours, never adopted, never deleted.
     NotOurs,
     /// It answers that no box of that name is there (404 to a get; a full listing without it).
@@ -271,7 +272,10 @@ fn seen_instance(instance: &Value, labels: &Labels) -> Seen {
     };
     let rate = label(RATE_LABEL).and_then(|rate| rate.parse::<u64>().ok());
     match (last_segment(instance, "zone"), status) {
-        (Some(zone), Some(status)) => Seen::Box { zone, class: last_segment(instance, "machineType").unwrap_or_default(), status, rate },
+        (Some(zone), Some(status)) => {
+            let stopped_ms = time_ms(instance, "lastStopTimestamp").filter(|_| status == Status::Ended);
+            Seen::Box { zone, class: last_segment(instance, "machineType").unwrap_or_default(), status, rate, stopped_ms }
+        }
         _ => Seen::CannotTell,
     }
 }

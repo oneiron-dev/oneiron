@@ -45,6 +45,12 @@ pub struct CreateRow {
     pub key: Id,
 }
 
+/// The row of a box GCE stopped by itself: the moment its machine stopped billing, in ms since the epoch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoppedRow {
+    pub stopped_ms: u64,
+}
+
 /// `rented.gce.box.list`'s answer: the boxes under the vault's tag, and whether GCE's listing was whole (a listing
 /// that is not whole proves no box absent).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

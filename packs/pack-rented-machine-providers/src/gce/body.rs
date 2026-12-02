@@ -8,7 +8,7 @@
 
 use super::classes::{self, ClassRow};
 use super::declaration::declaration;
-use super::forms::{AccountRow, AccountSeen, BoxesSeen, ConnectArgs, CreateRow};
+use super::forms::{AccountRow, AccountSeen, BoxesSeen, ConnectArgs, CreateRow, StoppedRow};
 use super::wire::{self, Labels, Operation, Seen, Status};
 use super::{PACK, keys, kinds, ports, purposes, verbs, words};
 use crate::rent_port::{self as rent, BOX_HAS_NO_END, TERMS_CHANGED, RentDown, RentLookUp, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold};
@@ -214,7 +214,7 @@ fn up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentUp) -> Re
             Operation::NotDone => RentState::Asked,
             Operation::Failed(word) => RentState::Refused { word },
             // Made and no longer held: gone after our own delete, else taken away; read as the look-up reads it.
-            Operation::Done { .. } => absent(core, &gce, &ask.key, Some(true), RentState::CannotTell)?,
+            Operation::Done { .. } => absent(core, &gce, &ask.key, Some(true), stopped_at(cx, view, &ask.key), RentState::CannotTell)?,
             Operation::CannotTell => RentState::CannotTell,
             // A create of this key journalled and not yet told (its row stands): one create per key, never a second.
             Operation::None if create_untold(cx, view, &ask.key) => RentState::Asked,
@@ -248,14 +248,15 @@ fn create_id(act: &Id, number: u32) -> Id {
 /// done; taken away after our create was done and no delete of ours was. With no operation of the key's create, GCE
 /// proves nothing (the core sends a journalled create after the act's commit, and again): not there ONLY on the
 /// offerer's word that the core told the create was not sent; else `unproven`.
-fn absent(core: &dyn CoreCalls, gce: &Gce, key: &Id, up_told: Option<bool>, unproven: RentState) -> Result<RentState, Refusal> {
+fn absent(core: &dyn CoreCalls, gce: &Gce, key: &Id, up_told: Option<bool>, stopped_ms: Option<u64>, unproven: RentState) -> Result<RentState, Refusal> {
     Ok(match deletes(core, gce, key, false)?.op {
         // Our delete done and no box: proof of gone. The billed time: from GCE's taking of the create (its
-        // operation's `insertTime`) to the end of our delete (its `endTime`); where GCE no longer gives either,
-        // nobody can tell, and nothing reads as owed nothing.
+        // operation's `insertTime`) to where GCE stopped billing the machine: the box's own stop when a Down saw it
+        // stopped (the kept span after it is the disk's, at `kept_disk_rate`), else the end of our delete (its
+        // `endTime`); where GCE no longer gives either, nobody can tell, and nothing reads as owed nothing.
         Operation::Done { ended_ms, .. } => match operation(core, gce, &insert_id(key))? {
             Operation::Done { inserted_ms: Some(from), .. } => match ended_ms {
-                Some(to) => RentState::Gone { billed_ms: Some(to.saturating_sub(from)) },
+                Some(to) => RentState::Gone { billed_ms: Some(stopped_ms.map_or(to, |stop| stop.min(to)).saturating_sub(from)) },
                 None => RentState::CannotTell,
             },
             _ => RentState::CannotTell,
@@ -285,7 +286,7 @@ fn look_up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentLook
         Seen::Box { zone, status, rate, .. } => state_of_box(&name, &zone, status, rate),
         Seen::NotOurs => UNKNOWN_BOX,
         Seen::CannotTell => RentState::CannotTell,
-        Seen::NotThere => absent(core, &gce, &ask.key, ask.up_told, RentState::CannotTell)?,
+        Seen::NotThere => absent(core, &gce, &ask.key, ask.up_told, stopped_at(cx, view, &ask.key), RentState::CannotTell)?,
     };
     answer(&state, Batch::new())
 }
@@ -293,6 +294,25 @@ fn look_up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentLook
 /// The told row of the failed delete `failed`: its word was answered once.
 fn told_key(failed: &str) -> RowKey {
     RowKey::by_id(kinds::DELETE_TOLD, Id::of(purposes::DELETE_TOLD, &[failed.as_bytes()]))
+}
+
+/// The key of a box's stop row.
+fn stopped_key(key: &Id) -> RowKey {
+    RowKey::by_id(kinds::BOX_STOPPED, Id::of(purposes::BOX_STOPPED, &[key.as_bytes()]))
+}
+
+/// Where GCE stopped billing the box of `key`, as a Down that saw it stopped kept it.
+fn stopped_at(cx: &ActContext, view: &dyn View, key: &Id) -> Option<u64> {
+    own_row::<StoppedRow>(cx, view, &stopped_key(key)).map(|(_, row)| row.stopped_ms)
+}
+
+/// `batch` with the box's stop row deleted and with every told row of the key's chain of deletes deleted: once the
+/// box is gone nothing of it is kept.
+fn forget_box(cx: &ActContext, view: &dyn View, key: &Id, mut batch: Batch) -> Batch {
+    if let Some((row, _)) = own_row::<StoppedRow>(cx, view, &stopped_key(key)) {
+        batch = batch.expect(stopped_key(key), Expected::Version(row.version())).delete(stopped_key(key));
+    }
+    forget_told(cx, view, key, batch)
 }
 
 /// `batch` with every told row of the key's chain of deletes deleted: once a delete is asked again, or the box is
@@ -321,18 +341,23 @@ fn down(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentDown) -
         Seen::CannotTell => RentState::CannotTell,
         // No box: gone only on proof (a 404 is none while a create or delete of ours may still be out, and in an
         // account the box was not made in nothing is found).
-        Seen::NotThere => match absent(core, &gce, &ask.key, ask.up_told, RentState::Asked)? {
+        Seen::NotThere => match absent(core, &gce, &ask.key, ask.up_told, stopped_at(cx, view, &ask.key), RentState::Asked)? {
             // Nothing was made: the create was told not sent, or GCE's operation of it failed.
             RentState::NotThere | RentState::Refused { .. } => RentState::Gone { billed_ms: Some(0) },
             // Gone: no told row of the key outlives the box.
             gone @ RentState::Gone { .. } => {
-                batch = forget_told(cx, view, &ask.key, batch);
+                batch = forget_box(cx, view, &ask.key, batch);
                 gone
             }
             // Asked, cannot tell, or taken away by GCE (its billed time unknown): as told.
             other => other,
         },
-        Seen::Box { zone, .. } => {
+        Seen::Box { zone, stopped_ms, .. } => {
+            // GCE stopped it by itself: where its machine stopped billing is kept until the box is gone.
+            if let (Some(stopped_ms), None) = (stopped_ms, stopped_at(cx, view, &ask.key)) {
+                let draft = Draft::in_form(stopped_key(&ask.key), kinds::BOX_STOPPED, cx.place, &StoppedRow { stopped_ms }).map_err(|_| unreadable("the stop row"))?;
+                batch = batch.expect(stopped_key(&ask.key), Expected::Absent).put(draft);
+            }
             let asked = deletes(core, &gce, &ask.key, true)?;
             let told = asked.failed.as_ref().map(|(failed, word)| (told_key(failed), word.clone()));
             match (asked.op, told) {

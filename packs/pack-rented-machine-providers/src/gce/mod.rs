@@ -37,7 +37,7 @@ pub mod verbs {
     pub const ACCOUNT_LIST: Name = Name::new("rented.gce.account.list");
 }
 
-/// Its three kinds of row: the account, a create not told yet, a failed delete told once. It keeps NO row of a box's
+/// Its four kinds of row: the account, a create not told yet, a failed delete told once, a box's own stop. It keeps NO row of a box's
 /// state (the one state of a box is gpu-jobs'); the last two are deleted when told, asked again, or the box is gone.
 pub mod kinds {
     use core_pack_api::base::register::Name;
@@ -47,6 +47,9 @@ pub mod kinds {
     pub const CREATE: Name = Name::new("rented.gce.create");
     /// A delete GCE failed whose failure Down has answered: the next Down asks again under a new request id.
     pub const DELETE_TOLD: Name = Name::new("rented.gce.delete_told");
+    /// When GCE stopped a box of ours by itself (its `lastStopTimestamp`, read by a Down that saw it stopped): where
+    /// the machine's billing ended. Keyed by gpu-jobs' key; deleted by the Down that finds the box gone.
+    pub const BOX_STOPPED: Name = Name::new("rented.gce.box_stopped");
 }
 
 /// Its Setting keys.
@@ -97,7 +100,9 @@ pub mod purposes {
     pub const CREATE: Purpose = Purpose::new("rented.gce.create");
     /// The id of a failed delete's told row: the failed delete's request id.
     pub const DELETE_TOLD: Purpose = Purpose::new("rented.gce.delete_told");
-    pub const ALL: [Purpose; 5] = [ACCOUNT, BOX, VAULT_TAG, CREATE, DELETE_TOLD];
+    /// The id of a box's stop row: gpu-jobs' key.
+    pub const BOX_STOPPED: Purpose = Purpose::new("rented.gce.box_stopped");
+    pub const ALL: [Purpose; 6] = [ACCOUNT, BOX, VAULT_TAG, CREATE, DELETE_TOLD, BOX_STOPPED];
 }
 
 /// Its words.

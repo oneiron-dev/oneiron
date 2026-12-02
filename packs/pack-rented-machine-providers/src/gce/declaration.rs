@@ -19,7 +19,7 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../../PACK.md");
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(kinds::ACCOUNT, kinds::ACCOUNT, Shape::Table), KindDecl::new(kinds::CREATE, kinds::CREATE, Shape::Table), KindDecl::new(kinds::DELETE_TOLD, kinds::DELETE_TOLD, Shape::Table)];
+    d.kinds = vec![KindDecl::new(kinds::ACCOUNT, kinds::ACCOUNT, Shape::Table), KindDecl::new(kinds::CREATE, kinds::CREATE, Shape::Table), KindDecl::new(kinds::DELETE_TOLD, kinds::DELETE_TOLD, Shape::Table), KindDecl::new(kinds::BOX_STOPPED, kinds::BOX_STOPPED, Shape::Table)];
     d.effects = [effects::ACCOUNT_ROWS, effects::BOX_AT_GCE, effects::REQUEST_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
     d.verbs = declared_verbs();
     d.keys = declared_keys();

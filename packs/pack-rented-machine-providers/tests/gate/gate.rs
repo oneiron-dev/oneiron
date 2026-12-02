@@ -329,6 +329,25 @@ fn a_failed_delete_is_told_by_its_word_and_the_next_takes_a_new_id() {
     assert!(matches!(up(&mut vault, "attempt 1"), RentState::Gone { .. }), "Up after our own delete says gone, as the look-up does");
 }
 
+/// The reading's MED body.rs:247: GCE stopped the box by itself (its end, or a spot box taken back) before gpu-jobs'
+/// Down. The billed time ends at the box's own stop, read while the stopped box is still seen; the kept span after
+/// it is the disk's (`kept_disk_rate`), not the machine's. Gone keeps no row of the box.
+#[test]
+fn the_billed_time_ends_where_gce_stopped_the_box() {
+    let mut vault = with_a_box_standing();
+    let name = wire::box_name(&a_key("attempt 1"));
+    {
+        let mut far = vault.far.lock().unwrap();
+        far.clock_s += 600;
+        far.stops(&name);
+        far.clock_s += 3_000;
+    }
+    assert_eq!(down(&mut vault, "attempt 1"), RentState::Asked);
+    vault.ticks(3);
+    assert_eq!(down(&mut vault, "attempt 1"), RentState::Gone { billed_ms: Some(600_000) }, "billed to the stop, not to the delete");
+    assert_eq!(rows_of_a_box(&mut vault), 0, "no row of the box remains");
+}
+
 /// The reading's new HIGH, the path it names: a second Up of one key while the first create has not left. The
 /// offerer sends one Up per key; this side refuses a second create too: while a create of the key is journalled and
 /// not told (its row stands), Up answers Asked and journals nothing.

@@ -147,11 +147,11 @@ fn a_listing_proves_not_there_only_when_it_is_whole() {
     assert_eq!(wire::read_find(&far(200, r#"{"items":{},"unreachables":["zones/us-east1-b"]}"#), name, &labels), Seen::CannotTell);
     assert_eq!(wire::read_find(&far(200, r#"{"items":{},"nextPageToken":"t"}"#), name, &labels), Seen::CannotTell);
     let found = r#"{"items":{"zones/us-central1-a":{"instances":[{"name":"oneiron-abc","zone":"https://example.invalid/zones/us-central1-a","machineType":"https://example.invalid/zones/us-central1-a/machineTypes/g2-standard-8","status":"TERMINATED","labels":{"oneiron-vault":"t1","oneiron-key":"k1"}}]}}}"#;
-    assert_eq!(wire::read_find(&far(200, found), name, &labels), Seen::Box { zone: "us-central1-a".into(), class: "g2-standard-8".into(), status: Status::Ended, rate: None });
+    assert_eq!(wire::read_find(&far(200, found), name, &labels), Seen::Box { zone: "us-central1-a".into(), class: "g2-standard-8".into(), status: Status::Ended, rate: None, stopped_ms: None });
     // The earlier MED 16: on its way up is not up; the rate is the box's own label.
     for (status, seen) in [("PROVISIONING", Status::Starting), ("STAGING", Status::Starting), ("REPAIRING", Status::Starting), ("RUNNING", Status::Running), ("SUSPENDED", Status::Ended)] {
         let found = found.replace("TERMINATED", status).replace(r#""oneiron-key":"k1""#, r#""oneiron-key":"k1","oneiron-rate":"7""#);
-        assert_eq!(wire::read_find(&far(200, &found), name, &labels), Seen::Box { zone: "us-central1-a".into(), class: "g2-standard-8".into(), status: seen, rate: Some(7) });
+        assert_eq!(wire::read_find(&far(200, &found), name, &labels), Seen::Box { zone: "us-central1-a".into(), class: "g2-standard-8".into(), status: seen, rate: Some(7), stopped_ms: None });
     }
     assert_eq!(wire::read_find(&far(200, &found.replace(r#""k1""#, r#""k2""#)), name, &labels), Seen::NotOurs, "another key's label");
     assert_eq!(wire::read_find(&far(200, &found.replace(r#","labels":{"oneiron-vault":"t1","oneiron-key":"k1"}"#, "")), name, &labels), Seen::NotOurs, "no labels");
@@ -203,7 +203,7 @@ fn up_and_down_are_declared_one_way_with_their_losses() {
     assert_eq!(down.access, Access::Write { class: classes::DELETE_ITEMS, undo: Undo::OneWay });
     assert_eq!(down.losses, vec![Loss::DataWithNoCopy]);
     let kinds: Vec<Name> = decl.kinds.iter().map(|kind| kind.name.clone()).collect();
-    assert_eq!(kinds, vec![crate::gce::kinds::ACCOUNT, crate::gce::kinds::CREATE, crate::gce::kinds::DELETE_TOLD], "no row of a box: the account, a create the core has not told, a failed delete told");
+    assert_eq!(kinds, vec![crate::gce::kinds::ACCOUNT, crate::gce::kinds::CREATE, crate::gce::kinds::DELETE_TOLD, crate::gce::kinds::BOX_STOPPED], "no row of a box's state: the account, a create the core has not told, a failed delete told, the moment GCE stopped a box");
 }
 
 /// The lead's ruling of 3 Dec (line 1): `up_told` stands at the END of `RentDown` and `RentLookUp` and is left out
