@@ -108,7 +108,7 @@ fn a_try_ends_and_its_agent_writes_one_seal_the_draw_asks_a_check_and_the_doer_c
     vault.reopen();
     // The doer holds the power to complete checks, and still cannot complete its own.
     vault.give(core_pack_api::decls::grant::Holder::person(doer.person), Some(roles::STEWARD), &[], core_grant::Reach::At(home()));
-    let complete = CompleteArgs { seal: sealed.seal, flaw_present: vec![true], pin: Id::of(TEST, &[b"pin"]) };
+    let complete = CompleteArgs { seal: sealed.seal, flaw_present: vec![true], pin: Id::of(TEST, &[b"pin"]), audit: false };
     let own = vault.call_as(&doer.key, verbs::CHECK_COMPLETE, &complete, home());
     assert_eq!(refused(own).word, words::CHECKER_IS_THE_DOER);
     let checked: Checked = owner_write(&mut vault, verbs::CHECK_COMPLETE, &complete, home());
@@ -147,7 +147,7 @@ fn a_check_a_doubt_asks_is_stamped_at_rate_one_and_a_change_of_the_audit_rate_le
     let mut vault = with_health();
     let (sealed, agent) = sealed_by_a_member(&mut vault, "rated");
     done(vault.set(None, keys::AUDIT_RATE, Value::Int(400)), &keys::AUDIT_RATE);
-    let complete = CompleteArgs { seal: sealed.seal, flaw_present: vec![true], pin: Id::of(TEST, &[b"pin"]) };
+    let complete = CompleteArgs { seal: sealed.seal, flaw_present: vec![true], pin: Id::of(TEST, &[b"pin"]), audit: false };
     let checked: Checked = owner_write(&mut vault, verbs::CHECK_COMPLETE, &complete, home());
     assert_eq!(checked.rate_per_mille, 1_000);
     let found: Findings = vault.owner(verbs::FINDINGS, &FindingsArgs { agent }, home());
@@ -162,7 +162,7 @@ fn a_check_a_doubt_asks_is_stamped_at_rate_one_and_a_change_of_the_audit_rate_le
 fn a_reader_without_the_power_or_at_another_place_reads_no_finding() {
     let mut vault = with_health();
     let (sealed, agent) = sealed_by_a_member(&mut vault, "seen");
-    owner_write::<_, Checked>(&mut vault, verbs::CHECK_COMPLETE, &CompleteArgs { seal: sealed.seal, flaw_present: vec![true], pin: Id::of(TEST, &[b"p"]) }, home());
+    owner_write::<_, Checked>(&mut vault, verbs::CHECK_COMPLETE, &CompleteArgs { seal: sealed.seal, flaw_present: vec![true], pin: Id::of(TEST, &[b"p"]), audit: false }, home());
     let mine: Findings = vault.owner(verbs::FINDINGS, &FindingsArgs { agent }, home());
     assert_eq!(mine.flaws, 1, "the finding is there for a reader who may see it");
     let member = vault.let_in("Member", Some(home()));
@@ -242,7 +242,7 @@ fn sealed_with_a_doubt(vault: &mut Vault, tries: &[(&proofs_host::LetIn, &str)])
 
 /// The Owner finds a hidden flaw in a drawn seal.
 fn a_hidden_flaw_found(vault: &mut Vault, seal: Id) {
-    let found = CompleteArgs { seal, flaw_present: vec![true], pin: Id::of(TEST, &[b"pin", &seal.to_stored()]) };
+    let found = CompleteArgs { seal, flaw_present: vec![true], pin: Id::of(TEST, &[b"pin", &seal.to_stored()]), audit: false };
     owner_write::<_, Checked>(vault, verbs::CHECK_COMPLETE, &found, home());
 }
 
@@ -384,21 +384,22 @@ fn the_agent_a_card_is_about_never_reads_lists_or_settles_it_and_a_member_who_ma
     assert_eq!(settled.state, CardState::Dismissed);
 }
 
-/// Sentence 3's child run, as far as an act can tell today: an agent's completion is refused with the doer's own word,
-/// whatever it holds, since any agent's run may be the doer's child (G76); the check stays open for another holder.
+/// Sentence 3's child run, as far as an act can tell today: an agent's completion is refused with a word that is
+/// true for it (its lineage is unread), whatever it holds, since any agent's run may be the doer's child (G76); the
+/// check stays open for another holder.
 #[test]
-fn an_agents_completion_is_refused_with_the_doers_word_until_a_runs_lineage_can_be_read() {
+fn an_agents_completion_is_refused_until_a_runs_lineage_can_be_read() {
     let mut vault = with_health();
     let args = ended_try(&mut vault, None, "checked", true);
     let sealed: Sealed = owner_write(&mut vault, verbs::SEAL_CONFESS, &args, home());
     let agent = vault.let_in_agent("Helper", Some(home()));
     vault.give(core_pack_api::decls::grant::Holder::person(agent.person), Some(roles::STEWARD), &[], core_grant::Reach::At(home()));
-    let complete = CompleteArgs { seal: sealed.seal, flaw_present: vec![true], pin: Id::of(TEST, &[b"pin"]) };
+    let complete = CompleteArgs { seal: sealed.seal, flaw_present: vec![true], pin: Id::of(TEST, &[b"pin"]), audit: false };
     let held = vault.call_as(&agent.key, verbs::CHECK_COMPLETE, &complete, home());
     assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "an agent's write waits for a person: {held:?}");
     let (receipts, refusals) = vault.confirm_every_open_ask();
     let ends: Vec<_> = receipts.iter().filter(|r| r.verb == verbs::CHECK_COMPLETE).map(|r| r.word.clone()).collect();
-    assert_eq!(ends, vec![Some(words::CHECKER_IS_THE_DOER)], "{refusals:?}");
+    assert_eq!(ends, vec![Some(words::LINEAGE_UNREAD)], "{refusals:?}");
     assert!(rows_of_checks(&mut vault)[0].completions.is_empty());
 }
 

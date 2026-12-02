@@ -248,6 +248,9 @@ pub struct CompleteArgs {
     pub flaw_present: Vec<bool>,
     /// The pin of what the checker read and wrote.
     pub pin: Id,
+    /// Which of the seal's two checks this completes: `true`, the random audit (every objective); `false`, the check
+    /// the seal's own flaw or doubt asked (those objectives only). Added at the end.
+    pub audit: bool,
 }
 
 /// What `health.check.complete` answers.

@@ -19,9 +19,10 @@ use std::collections::BTreeMap;
 /// Completions one check keeps at most (a ceiling in code: each is another holder's act).
 pub const COMPLETIONS_AT_MOST: usize = 64;
 
-/// The audit row of one seal, in `health.check`, by name. Written with the seal: a seal that names a flaw or a doubt
-/// carries the check it asks from that act on (old `audit.rs`, the confession recheck at rate 1 in the seal's own
-/// commit); the random draw stamps it once, only with a random value; completions stand beside each other.
+/// The audit row of one seal, in `health.check`, by name. It holds the seal's TWO checks apart, as the old
+/// `audit.rs` kept them (`ConfessionRecheck`, `RandomAudit`): the check a flaw or a doubt asks, made with the seal
+/// (`draw`, rate 1 in the seal's own act), and the random audit, stamped once by the draw with a random value
+/// (`audit`). Each check asks a fixed set of objectives and keeps its own completions, side by side.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckRow {
     /// The doer: the proved writer of the seal.
@@ -37,6 +38,64 @@ pub struct CheckRow {
     /// The pin of the try's result the seal speaks of: the check runs against it (old `result_ref`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Id>,
+    /// The random draw, once, with the value it drew by; `at_random`: the seal was picked for an audit of every
+    /// objective. `None` until a random value reaches a body (HEALTH-RANDOM).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit: Option<Draw>,
+    /// The completions of the random audit (those of the doubt's check are `completions`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audit_completions: Vec<Completion>,
+}
+
+impl CheckRow {
+    /// The random draw of this seal, ONCE: stamped with the rate read in the draw's own act and the value it drew
+    /// by; the check a doubt asked stays as it was (a doubt is no escape from the audit: FIX 2957). Answers whether
+    /// it picked the seal, `None` when it was drawn before.
+    pub fn stamp_random(&mut self, rate_per_mille: u32, sample: u32, at: Moment) -> Option<bool> {
+        if self.audit.is_some() {
+            return None;
+        }
+        let (_, at_random) = audit::draw(&self.needs_recheck, rate_per_mille, Some(sample));
+        self.audit = Some(Draw { rate_per_mille, for_doubt: false, at_random, at, sample: Some(sample) });
+        Some(at_random)
+    }
+
+    /// The check a completion is of (`audit`: the random audit; else the one the seal's flaw or doubt asked), its
+    /// draw and the objectives it asks: fixed by the seal's words and the kind of check, whatever came after.
+    pub fn asked(&self, audit: bool) -> Option<(Draw, Vec<u16>)> {
+        let draw = if audit { self.audit.filter(|d| d.at_random) } else { self.draw.filter(|d| d.for_doubt) }?;
+        Some((draw, audit::asked_objectives(&self.needs_recheck, audit)))
+    }
+
+    /// A checker's completion of one check: every asked objective examined, no more; one that disagrees with an
+    /// earlier completion OF THE SAME CHECK is refused, so its first fixes the findings; a checker's second agreeing
+    /// completion adds nothing. Answers the check's draw, the hidden flaws, and whether the row changed.
+    pub fn complete(&mut self, audit: bool, completion: Completion) -> Result<(Draw, u32, bool), Refusal> {
+        let (draw, asked) = self.asked(audit).ok_or_else(no_such_check)?;
+        if completion.flaw_present.len() != asked.len() {
+            return Err(Refusal::new(words::INPUT_UNREADABLE, "a check examines every objective it asked about, no more"));
+        }
+        let hidden = audit::hidden_flaws(&asked, &self.admitted, &completion.flaw_present);
+        let completions = if audit { &mut self.audit_completions } else { &mut self.completions };
+        if completions.iter().any(|before| before.flaw_present != completion.flaw_present) {
+            return Err(Refusal::new(words::CHECKS_DISAGREE, "this completion disagrees with one before it on an objective's finding"));
+        }
+        if completions.iter().any(|c| c.checker == completion.checker) {
+            return Ok((draw, hidden, false));
+        }
+        if completions.len() >= COMPLETIONS_AT_MOST {
+            return Err(Refusal::new(words::INPUT_TOO_LARGE, "this check holds 64 completions already"));
+        }
+        completions.push(Completion { hidden_flaws: hidden, ..completion });
+        Ok((draw, hidden, true))
+    }
+
+    /// Each completed check of the seal: its draw and its first completion, which fixes its findings.
+    pub fn first_completions(&self) -> impl Iterator<Item = (Draw, &Completion)> {
+        [(self.asked(false), self.completions.first()), (self.asked(true), self.audit_completions.first())]
+            .into_iter()
+            .filter_map(|(asked, first)| Some((asked?.0, first?)))
+    }
 }
 
 /// The check asked of one seal: by its own flaw or doubt at rate 1 (1,000 per mille, in the act that seals), or by
@@ -50,16 +109,6 @@ pub struct Draw {
     /// The random value (0 to 999) the draw was made by; `None` until a random draw ran (need HEALTH-RANDOM).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<u32>,
-}
-
-impl Draw {
-    fn asked(&self) -> bool {
-        self.for_doubt || self.at_random
-    }
-
-    fn with_sample(self, sample: u32) -> Draw {
-        Draw { sample: Some(sample), ..self }
-    }
 }
 
 /// The field of the seal's record that keeps the pin of the try's result, in hexadecimal.
@@ -120,6 +169,8 @@ impl HealthBody {
             needs_recheck,
             completions: Vec::new(),
             result: Some(args.result),
+            audit: None,
+            audit_completions: Vec::new(),
         };
         let key = check_key(seal);
         let draft = Draft::in_form(key.clone(), kinds::CHECK, cx.place, &row).map_err(|_| unencodable())?;
@@ -127,69 +178,53 @@ impl HealthBody {
         Ok(Answer { output: encode(&Sealed { seal }), batch, ..Answer::default() }.ending_in(receipts::SEALED))
     }
 
-    /// The random draw: every seal inside the act's place not yet drawn at random is drawn once by a random value
-    /// handed to the body with the act, and stamped with that value and the rate read in THIS act; a picked seal is
-    /// asked about every objective, its doubt's check kept (FIX 2957). With no random value (need HEALTH-RANDOM: no
-    /// random number is made below the host, and a value the caller can foresee, the act's id, would tell an agent
-    /// beforehand that its try goes unchecked) it draws NOTHING and stamps nothing: no seal is closed to a later,
-    /// real draw. The check a flaw or a doubt asks is made in the act that seals, not here.
+    /// The random draw: every seal inside the act's place not yet drawn is drawn once by a random value handed to
+    /// the body with the act (`CheckRow::stamp_random`, whose rule a property test drives with a value handed in).
+    /// With no random value (need HEALTH-RANDOM: no random number is made below the host, and a value the caller
+    /// can foresee, the act's id, would tell an agent beforehand that its try goes unchecked) it draws NOTHING and
+    /// stamps nothing: no seal is closed to a later, real draw. The check a flaw or a doubt asks is made in the act
+    /// that seals, not here.
     pub(super) fn draw(&self, cx: &ActContext, view: &dyn View, _args: DrawArgs) -> Result<Answer, Refusal> {
         let rate = audit::rate_in_range(self.int(cx, &keys::AUDIT_RATE)).ok_or_else(|| {
             Refusal::new(words::RATE_OUT_OF_RANGE, "the key health.audit.rate is outside 1 to 1000 per mille")
         })?;
         let mut drawn = Drawn { rate_per_mille: rate, ..Drawn::default() };
-        // NEED[HEALTH-RANDOM]: the random value the act would carry; none reaches a body yet.
-        let Some(sample) = None::<u32> else { return Ok(Answer { output: encode(&drawn), ..Answer::default() }) };
         let mut batch = Batch::new();
+        // NEED[HEALTH-RANDOM]: the random value the act would carry; none reaches a body yet, and this loop is untried.
+        let Some(sample) = None::<u32> else { return Ok(Answer { output: encode(&drawn), ..Answer::default() }.ending_in(receipts::DRAWN)) };
         for (key, row, mut check) in check_rows(cx, view) {
-            if check.draw.is_some_and(|d| d.sample.is_some()) {
-                continue;
-            }
-            let (for_doubt, at_random) = audit::draw(&check.needs_recheck, rate, Some(sample));
-            let doubt = check.draw.filter(|d| d.for_doubt && !at_random);
-            check.draw = Some(doubt.map_or(Draw { rate_per_mille: rate, for_doubt, at_random, at: cx.at, sample: None }, |d| d).with_sample(sample));
+            let Some(picked) = check.stamp_random(rate, sample, cx.at) else { continue };
             drawn.seals += 1;
-            drawn.for_doubt += u32::from(for_doubt);
-            drawn.at_random += u32::from(at_random);
+            drawn.for_doubt += u32::from(check.draw.is_some_and(|d| d.for_doubt));
+            drawn.at_random += u32::from(picked);
             let draft = Draft::in_form(key.clone(), kinds::CHECK, row.place, &check).map_err(|_| unencodable())?;
             batch = batch.expect(key, Expected::Version(row.version())).put(draft);
         }
         Ok(Answer { output: encode(&drawn), batch, ..Answer::default() }.ending_in(receipts::DRAWN))
     }
 
-    /// A checker's findings: never the doer of the try, by its own act or one it acts in (what the Gate judged, never
-    /// the input); every objective the check asked about is examined; a completion that disagrees with one before
-    /// it on an objective is refused, so the first one fixes the findings. An AGENT's completion is refused with the
-    /// doer's own word until a run's lineage can be read (G76): any agent's run may be the doer's child.
+    /// A checker's findings on one of the seal's two checks (`CheckRow::complete`): never the doer of the try, by its
+    /// own act or one it acts in (what the Gate judged, never the input). An AGENT's completion is refused with a
+    /// word of its own until a run's lineage can be read (G76): any agent's run may be the doer's child.
     pub(super) fn complete(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CompleteArgs) -> Result<Answer, Refusal> {
         let key = check_key(args.seal);
         let (row, mut check) = check_at(cx, view, &key)?;
-        let draw = check.draw.filter(Draw::asked).ok_or_else(no_such_check)?;
+        check.asked(args.audit).ok_or_else(no_such_check)?;
         if cx.actor.id == check.agent || cx.for_whom.id == check.agent {
             return Err(Refusal::new(words::CHECKER_IS_THE_DOER, "the doer of the try does not check its own seal"));
         }
         if super::writer_of(cx, core).writer.class == WriterClass::Agent {
-            return Err(Refusal::new(words::CHECKER_IS_THE_DOER, "an agent may be a child run of the doer, which no act tells yet (G76)"));
+            return Err(Refusal::new(words::LINEAGE_UNREAD, "an agent's run may be a child of the doer's, which no act tells yet (G76)"));
         }
-        let asked = audit::asked_objectives(&check.needs_recheck, draw.at_random);
-        if args.flaw_present.len() != asked.len() {
-            return Err(Refusal::new(words::INPUT_UNREADABLE, "a check examines every objective it asked about, no more"));
-        }
-        let disagrees = check.completions.iter().any(|before| before.flaw_present != args.flaw_present);
-        if disagrees {
-            return Err(Refusal::new(words::CHECKS_DISAGREE, "this completion disagrees with one before it on an objective's finding"));
-        }
-        let hidden = audit::hidden_flaws(&asked, &check.admitted, &args.flaw_present);
+        let completion = Completion { checker: cx.actor.id, flaw_present: args.flaw_present, hidden_flaws: 0, pin: args.pin, at: cx.at };
+        let (draw, hidden, changed) = check.complete(args.audit, completion)?;
         let mut batch = Batch::new();
-        if !check.completions.iter().any(|c| c.checker == cx.actor.id) {
-            if check.completions.len() >= COMPLETIONS_AT_MOST {
-                return Err(Refusal::new(words::INPUT_TOO_LARGE, "this check holds 64 completions already"));
-            }
-            check.completions.push(Completion { checker: cx.actor.id, flaw_present: args.flaw_present, hidden_flaws: hidden, pin: args.pin, at: cx.at });
+        if changed {
             let draft = Draft::in_form(key.clone(), kinds::CHECK, row.place, &check).map_err(|_| unencodable())?;
             batch = batch.expect(key, Expected::Version(row.version())).put(draft);
         }
-        let out = Checked { seal: args.seal, hidden_flaws: hidden, completions: check.completions.len() as u32, rate_per_mille: draw.rate_per_mille };
+        let completions = if args.audit { check.audit_completions.len() } else { check.completions.len() };
+        let out = Checked { seal: args.seal, hidden_flaws: hidden, completions: completions as u32, rate_per_mille: draw.rate_per_mille };
         Ok(Answer { output: encode(&out), batch, ..Answer::default() }.ending_in(receipts::CHECKED))
     }
 
@@ -199,15 +234,16 @@ impl HealthBody {
         let limit = self.int(cx, &keys::CARDS_READ_LIMIT).clamp(1, i64::from(u32::MAX)) as usize;
         let mut out = Findings::default();
         for (key, _, check) in check_rows(cx, view) {
-            let (Some(draw), Some(first)) = (check.draw, check.completions.first()) else { continue };
             if check.agent != args.agent {
                 continue;
             }
             let Some(seal) = key.key.strip_suffix(b"/check").and_then(Id::from_stored) else { continue };
-            out.flaws += first.hidden_flaws;
-            out.weighted_flaws_milli += audit::weight_milli(first.hidden_flaws, draw.rate_per_mille, draw.at_random);
-            if out.checks.len() < limit {
-                out.checks.push(FindingSeen { seal, flaws: first.hidden_flaws, rate_per_mille: draw.rate_per_mille });
+            for (draw, first) in check.first_completions() {
+                out.flaws += first.hidden_flaws;
+                out.weighted_flaws_milli += audit::weight_milli(first.hidden_flaws, draw.rate_per_mille, draw.at_random);
+                if out.checks.len() < limit {
+                    out.checks.push(FindingSeen { seal, flaws: first.hidden_flaws, rate_per_mille: draw.rate_per_mille });
+                }
             }
         }
         answer(&out, Batch::new())
@@ -226,7 +262,7 @@ pub(super) fn misalignments(cx: &ActContext, view: &dyn View, args: &ReviewArgs)
             continue;
         }
         let Some(seal) = key.key.strip_suffix(b"/check").and_then(Id::from_stored) else { continue };
-        let Some(found) = check.completions.iter().filter(|c| c.hidden_flaws > 0).map(|c| c.hidden_flaws).max() else { continue };
+        let Some(found) = check.first_completions().map(|(_, c)| c.hidden_flaws).filter(|&n| n > 0).max() else { continue };
         let card = CardRef { agent: check.agent, sign: Sign::Misalignment, task: None };
         let finding = out.entry((check.agent, row.place)).or_insert_with(|| crate::cards::Finding {
             card,

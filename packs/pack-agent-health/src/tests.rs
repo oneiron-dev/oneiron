@@ -1,6 +1,7 @@
 //! The pure parts and the declaration. Every rule of a ported file is a case a property can produce.
 
 use crate::audit::{self, ConfessionFault, check_confession};
+use crate::body::seal::{CheckRow, Completion, Draw};
 use crate::cards::{self, Finding, Merged};
 use crate::forms::{CardRef, CardState, ObjectiveSaid, Sign, Tone};
 use crate::signs::{self, Call, Wait};
@@ -229,5 +230,58 @@ proptest! {
         prop_assert_eq!(cards::fitted_dial(Sign::LongWait, dial, measured, true), Some(dial));
         prop_assert_eq!(cards::fitted_dial(Sign::LongWait, dial, dial, false), None, "equal to the dial did not fire");
         prop_assert_eq!(cards::fitted_dial(Sign::Silent, 1_800, 1_800, false), Some(1_801), "silence fires at the dial: one second more");
+    }
+}
+
+/// A seal's check row as `health.seal.confess` writes it: the doubt's check asked at rate 1 when any objective
+/// names a flaw or a doubt; nothing admitted.
+fn a_check(needs: &[bool]) -> CheckRow {
+    let doubt = Draw { rate_per_mille: 1_000, for_doubt: true, at_random: false, at: Moment(0), sample: None };
+    CheckRow {
+        agent: id(1),
+        try_id: id(2),
+        admitted: vec![false; needs.len()],
+        needs_recheck: needs.to_vec(),
+        draw: needs.contains(&true).then_some(doubt),
+        completions: Vec::new(),
+        result: None,
+        audit: None,
+        audit_completions: Vec::new(),
+    }
+}
+
+proptest! {
+    /// The seal's two checks stand apart in ANY order of the draw and the completions (old `audit.rs` kept the
+    /// recheck and the random audit as two checks): completions of the doubt's check that agree are all taken before
+    /// and after a draw, its asked objectives never grow, a seal is drawn once by the value handed in, and a pick
+    /// adds an audit of every objective beside the doubt's check.
+    #[test]
+    fn a_random_pick_after_a_completion_leaves_the_doubts_check_as_it_was(
+        needs in proptest::collection::vec(any::<bool>(), 1..8),
+        rate in 1u32..=1000,
+        sample in 0u32..1000,
+        before in 0u64..4,
+        after in 0u64..4,
+        flaw in any::<bool>(),
+    ) {
+        let mut needs = needs;
+        needs[0] = true;
+        let mut check = a_check(&needs);
+        let asked = check.asked(false).expect("the doubt asked a check").1;
+        let completion = |n: u64, len: usize| Completion { checker: id(10 + n), flaw_present: vec![flaw; len], hidden_flaws: 0, pin: id(3), at: Moment(n) };
+        for n in 0..before {
+            prop_assert!(check.complete(false, completion(n, asked.len())).is_ok(), "an agreeing completion is taken");
+        }
+        let picked = check.stamp_random(rate, sample, Moment(9)).expect("not drawn before");
+        prop_assert_eq!(check.stamp_random(rate, sample, Moment(10)), None, "a seal is drawn once");
+        prop_assert_eq!(picked, audit::picked(sample, rate));
+        for n in before..before + after {
+            prop_assert!(check.complete(false, completion(n, asked.len())).is_ok(), "still taken after the draw");
+        }
+        prop_assert_eq!(check.asked(false).map(|a| a.1), Some(asked.clone()), "what the doubt asked is fixed");
+        prop_assert_eq!(check.completions.len() as u64, before + after);
+        let audited = check.complete(true, completion(99, needs.len()));
+        prop_assert_eq!(audited.is_ok(), picked, "an audit of every objective stands beside it only when picked");
+        prop_assert_eq!(check.first_completions().count(), usize::from(before + after > 0) + usize::from(picked));
     }
 }
