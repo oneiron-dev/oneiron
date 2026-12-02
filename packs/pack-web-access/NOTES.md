@@ -1,8 +1,8 @@
 # pack-web-access: notes of the first build
 
-- Lines of Rust: 2605, of which code 1651 and tests 954 (`src/tests.rs`, `tests/gate/`), against 4,704 old lines in
-  scope (5,695 in the brief, less the 991 it drops). The mend runs after the second reading added 11 lines of code
-  net (web-access-3: +48 -37) and 256 of tests.
+- Lines of Rust: 2,605, of which code 1,651 and tests 954 (`src/tests.rs`, `tests/gate/`), against 4,704 old lines in
+  scope (5,695 in the brief, less the 991 it drops). This mend run (web-access-3) added 11 lines of code net
+  (+48 -37) and 256 of tests.
 - `cargo check -p pack-web-access` after a one-line edit: 0.25 s; `cargo test -p pack-web-access`: 1.96 s
   (`tools/crate_seconds.sh`, on the builders' machine with other builders running). First check with the three
   brought libraries: 7 s.
