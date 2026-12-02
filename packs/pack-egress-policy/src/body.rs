@@ -136,7 +136,8 @@ impl EgressBody {
             help,
         };
         let output = postcard::to_allocvec(&verdict).map_err(|_| no_such_entry("the verdict's form"))?;
-        Ok(Answer { output, batch, ..Answer::default() })
+        // The receipt ends in the verdict's word (sentence 5: a rule not judged ends in `egress.not_judged`).
+        Ok(Answer { output, batch, ..Answer::default() }.ending_in(verdict.word))
     }
 
     /// The rows of `egress.help` asked for, as stored, that the act's view gives at or inside the call's place; a row out

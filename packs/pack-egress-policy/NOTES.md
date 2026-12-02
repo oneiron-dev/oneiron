@@ -32,7 +32,7 @@ egress policy; old paths below are of the old engine repository.
 | 2 | With one rule that holds, a send appears once on the owner's list of asks; a yes sends it once; the receipt carries `egress.held` | NOT PASSED | G68 (a hook's ask is `gate.not_built`: the hook refuses with a skip that names the rule, 0 sends, proved by the doors' test), G9 |
 | 3 | A send the rule stops leaves a refusal whose reason names the rule; no text of the send in any row or kept answer | PART | A `decide` stop pattern in force: 0 sends, the refusal names the pattern and its key (the doors' test); that a send which does NOT match leaves is NOT PASSED with G33 (every send at that place is refused). The second half for the verb: `installed_with_no_step_by_hand_an_owners_pattern_stops_a_text_and_no_text_judged_is_in_any_stored_row` (a scan of every stored row) |
 | 4 | A send held before a close is still held after a reopen and goes out once on the owner's yes | NOT PASSED | G68 |
-| 5 | With the scorer down the receipt ends in `egress.not_judged`; delivered, or held where its rule says hold | PART | G9 (no scorer). On a send: a rule with `deliver` goes with the note `egress.not_judged; not judged: <name>` (one send), with `hold` it is refused naming the rule (0 sends): the doors' test. The verb's end word: `Answer::ending_in` is in the core; not used yet (NOT DONE) |
+| 5 | With the scorer down the receipt ends in `egress.not_judged`; delivered, or held where its rule says hold | PART | G9 (no scorer). On a send: a rule with `deliver` goes with the note `egress.not_judged; not judged: <name>` (one send), with `hold` it is refused naming the rule (0 sends): the doors' test. The verb's receipt ends in its verdict's word (`Answer::ending_in`): an unjudged rule's receipt ends in `egress.not_judged` (`installed_with_no_step_by_hand_an_owners_pattern_stops_a_text_and_no_text_judged_is_in_any_stored_row`) |
 | 6 | A rule with the tier "concern" stops a message: `egress.help` is committed with that tier and the refusal; a member neither Owner nor the person concerned reads no such row | NOT PASSED for a send | G177 (no enqueue with a stop), G33. The verb writes the row and a member without the power of `egress.help.read` is refused: `a_route_to_help_writes_one_row_of_egress_help_with_its_tier_that_stays_once_over_a_reopen_and_goes_with_the_erase_of_its_source`. "The person concerned reads their own row": NOT PASSED with G95 |
 | 7 | An erase of the judged act removes its row of `egress.help` | NOT PASSED for a send | G177. For the verb: the erase of the row the text came from takes the help row (the same test) |
 | 8 | A member, and the agent whose send a rule holds, cannot empty `egress.rules`, set `egress.on` to false or narrow `egress.reach`; an Owner can, and the change is a row in the list of changes | PASSED | `a_member_cannot_empty_the_rules_set_the_guard_off_or_narrow_its_reach_and_an_owner_can_and_the_change_is_a_row_in_the_list_of_changes`: a member and an agent (`let_in_agent`), each holding `setting.set`, are refused `setting.risky_needs_owner` naming each key; the Owner's changes of all four keys are each found in `setting.change` |
@@ -54,7 +54,8 @@ and an erase with the body switched off (the route-to-help test).
   there. In no role preset: the power is the Owner's until he gives it; a hearing pack asks it in its own Grant.
   The packs that hear the kind are told its key. No other verb answers a help row or its tier.
 - `egress.before_send` (hook): before `mail.message.send` and `channels.send`, each by its exact name (a send of a
-  pack that is not installed waits: shared core page 13, line 4; every host test installs the pack with no `channels`).
+  pack that is not installed waits: shared core page 13, line 4; the install's answer names `channels.send` as waiting,
+by `egress.before_send`: `the_install_beside_mail_alone_is_taken_and_names_the_send_of_channels_as_waiting_for_its_pack`).
   Blocking (it declares Skip), with Continue and AddNote; it asks `run_before(&VERB)` for each send and no power of the
   sends themselves (page 13, line 2). What it answers: "What is guarded", above.
 - The pure verdict (`verdict.rs`), the reader of the owner's values (`rules.rs`): see the table of old lines.
@@ -135,7 +136,6 @@ they are his, not the judged content.
 - "The person concerned reads their own row": G95 (a verb free for the subject a row names does not exist yet). The
   kind is declared `ReadersOfSources`.
 - A second pack that asked the power of `egress.help.read` reading a row by a nested call: not proved in this run.
-- The receipt's end word for `egress.judge` (`Answer::ending_in`, core page 06, landed): not used yet.
 - The tests reach mail's harness by `#[path]` into another pack's folder (the lead's ruling says not): mail's harness
   as a library is a need of the test set-up (a line in the lead's file); a copy would pass 40 lines.
 

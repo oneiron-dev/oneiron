@@ -100,6 +100,20 @@ fn the_hook_lets_a_send_go_with_nothing_in_force_notes_a_rule_that_delivers_and_
     assert!(refusal.why.contains("no-weir-plans") && refusal.why.contains(keys::RULES.as_str()), "{refusal:?}");
 }
 
+/// The hook names `channels.send` exactly while no pack declares it: the install is taken and its answer names what
+/// waits (shared core page 13, lines 4 and 6); the send of mail, which is installed, does not wait.
+#[test]
+fn the_install_beside_mail_alone_is_taken_and_names_the_send_of_channels_as_waiting_for_its_pack() {
+    let mut vault = Vault::open_beside(Mailbox::with(&[]), Build::default().with_pack(declaration(), body()));
+    vault.install();
+    let frame = core_pack_api::ActInput { args: declaration().encode(), ..core_pack_api::ActInput::default() };
+    let installed = vault.vault_mut().owner_frame(core_pack::verbs::INSTALL, frame, core_vault::log::log_place());
+    let answer: core_gate::core_body::part_a::pack::CatalogueAnswer = proofs_host::decode(&done(installed, &core_pack::verbs::INSTALL).0);
+    let waits: Vec<(String, String)> = answer.waits.iter().map(|w| (w.name.to_string(), w.by.to_string())).collect();
+    assert!(waits.contains(&("channels.send".to_string(), "egress.before_send".to_string())), "{waits:?}");
+    assert!(!waits.iter().any(|(name, _)| name == "mail.message.send"), "mail is installed: its send does not wait: {waits:?}");
+}
+
 /// Sentence 8.
 #[test]
 fn a_member_cannot_empty_the_rules_set_the_guard_off_or_narrow_its_reach_and_an_owner_can_and_the_change_is_a_row_in_the_list_of_changes() {
@@ -174,8 +188,11 @@ fn installed_with_no_step_by_hand_an_owners_pattern_stops_a_text_and_no_text_jud
     // says hold when not judged.
     let held = entry(&[("name", "no-weir-plans"), ("rule", "Nothing about the weir leaves."), ("action", "stop"), ("when_not_judged", "hold")]);
     done(vault.set(None, keys::RULES, Value::List(vec![held])), &SET);
-    let unjudged = judge(&mut vault, "until Sunday at the weir", None);
+    let answer = vault.owner_answer(verbs::JUDGE, &JudgeArgs { text: "until Sunday at the weir".into(), about: None }, home());
+    let (bytes, receipt) = done(answer, &verbs::JUDGE);
+    let unjudged: Verdict = proofs_host::decode(&bytes);
     assert_eq!((unjudged.word, unjudged.deliver, unjudged.not_judged), (words::NOT_JUDGED, false, vec!["no-weir-plans".to_string()]));
+    assert_eq!(receipt.word, Some(words::NOT_JUDGED), "the receipt ends in egress.not_judged, never as passed (sentence 5)");
     assert!(!vault.tables_holding(b"card-number").is_empty(), "the scan sees the Setting rows");
     for content in [text.as_bytes(), b"4111111111111111".as_slice(), b"until Sunday at the weir".as_slice()] {
         assert!(vault.tables_holding(content).is_empty(), "rows that hold the judged text: {:?}", vault.tables_holding(content));
