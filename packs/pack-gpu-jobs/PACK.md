@@ -12,6 +12,11 @@ This pack decides which machine runs a work order, and when.
 - Cancel an order (`gpu.order.cancel`): an open order is closed; a running attempt is stopped.
 - Read what came home (`gpu.output.read`): the outputs an attempt declared, each with its length and hash.
 
+A launch is not an act of its own yet: the act the Gate judges is the serving loop's, and the entry of the pack
+that fills `gpu.scope` is judged as an inner act with its own class. The same holds for a stop and for the
+placing loop's let-go of a box; a rent is a person's own act (`gpu.box.rent`), and the amount in its frame is
+the provider's quote, read first with `gpu.box.quote`.
+
 An order holds no device and no money while it waits. A machine runs work only when its own row
 `gpu.machine.execution` says `on`. A rented box is asked for only under an account that
 `gpu.rent.accounts` names, and only from a line that can pay the quote.
