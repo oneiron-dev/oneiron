@@ -59,6 +59,8 @@ impl TrainBody {
     fn take_run(&self, core: &dyn CoreCalls, run: Id, row: &Row, mut body: RunRow) -> Result<(Batch, RunState), Refusal> {
         let polled = match (&body.state, &body.runs_on) {
             (RunState::SentOut { key } | RunState::SentUnconfirmed { key } | RunState::Dispatching { key, .. }, RunsOn::Outside { filler }) => self.poll_outside(core, *key, body.spec.unwrap_or(*key), filler, body.probes.as_ref())?,
+            // THE run's order is the one under its key: an order the row names that is not it is no result of the run.
+            (RunState::Ordered { order }, RunsOn::Here) if *order != Self::keyed_order(row, &body, run) => return refuse(words::WRONG_STATE, "the run's row names an order that is not the one under the run's key: it is not taken as the run's result"),
             (RunState::Ordered { order }, RunsOn::Here) => self.outputs_here(core, *order)?,
             (RunState::Returned | RunState::KeptUnproved | RunState::Taken | RunState::CustodyFailed { .. } | RunState::GivenUp { .. } | RunState::Cancelled, _) => return Ok((Batch::new(), body.state)),
             _ => return refuse(words::WRONG_STATE, "only a started run is taken"),

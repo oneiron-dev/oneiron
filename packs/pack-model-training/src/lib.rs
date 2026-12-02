@@ -130,6 +130,8 @@ pub mod gpu {
     pub const ORDER_BY_KEY: Name = Name::new("gpu.order.by_key");
     /// A cancel by the caller's key under which no order stands: nothing was cancelled and nothing was placed.
     pub const NO_ORDER_UNDER_KEY: Name = Name::new("gpu.no_order_under_key");
+    /// A read or a cancel of an order id under which no order stands.
+    pub const NO_SUCH_ORDER: Name = Name::new("gpu.no_such_order");
     /// The kind of an order's state, heard to wake `train.take`.
     pub const ORDER_STATE: Name = Name::new("gpu.order_state");
 }

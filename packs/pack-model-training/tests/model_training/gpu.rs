@@ -334,17 +334,22 @@ fn a_held_place_ended_by(end: Name) -> (Vault, Id) {
     let Stopped { mut vault, person, holder, start, .. } = stopped_between_the_pin_and_the_place();
     vault.give(holder.clone(), None, &[gpu_names::ORDER_PLACE, verbs::CANCEL], core_grant::Reach::At(home()));
     may_give_up(&mut vault, holder);
+    ask_for_every_gpu_row(&mut vault);
+    let answer = vault.call_as(&person.key, verbs::START, &start, home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "the place waits on the Owner's yes: {answer:?}");
+    let (_, refused) = as_person(&mut vault, &person.key, end.clone(), &RunRef { run: start.run });
+    assert!(refused.is_empty(), "the {end} is taken: {refused:?}");
+    (vault, start.run)
+}
+
+/// The Owner's own row "always ask" for the rows of gpu-jobs: a place or a cancel at gpu-jobs waits on his yes.
+fn ask_for_every_gpu_row(vault: &mut Vault) {
     use core_checkin::{Author, Mode, ModeRow, Subject, Whom, mode_row_id};
     let (about, whom, author) = (Subject::Effect(pack_gpu_jobs::effects::ROWS), Whom::Everyone, Author::PolicyHolder(vault.owner_person()));
     let row = ModeRow { id: mode_row_id(&about, &core_grant::Reach::Vault, &whom, &author), about, at: core_grant::Reach::Vault, whom, mode: Mode::AlwaysAsk, author };
     let checkin = core_gate::core_body::part_b::checkin::WRITE_MODE_ROW;
     let written = vault.owner_answer(checkin.clone(), &core_gate::core_body::part_b::checkin::ModeChange::Put(row), core_vault::log::log_place());
     vault.done_or_confirmed(written, &checkin);
-    let answer = vault.call_as(&person.key, verbs::START, &start, home());
-    assert!(matches!(answer, CallAnswer::Held { .. }), "the place waits on the Owner's yes: {answer:?}");
-    let (_, refused) = as_person(&mut vault, &person.key, end.clone(), &RunRef { run: start.run });
-    assert!(refused.is_empty(), "the {end} is taken: {refused:?}");
-    (vault, start.run)
 }
 
 /// The yes of the held place, then the yes of the cancel the resumed start asks for (the same row asks for it): the
@@ -554,4 +559,67 @@ fn the_owners_give_up_cancels_the_order_of_the_runs_pinned_workload_and_not_anot
         let cancelled = read.state.state == pack_gpu_jobs::forms::OrderState::Cancelled;
         assert_eq!(cancelled, read.row.workload == workload, "only the run's own order is cancelled: {:?} of {:?}", read.state.state, read.row.workload);
     }
+}
+
+/// The id this pack spells for the order under a caller's key is gpu-jobs' own, byte for byte: the purpose, and the
+/// id of the order a start places under the run's key at the run's place for its starter.
+#[test]
+fn the_id_this_pack_spells_for_the_order_under_a_runs_key_is_the_one_gpu_jobs_gives_it() {
+    assert!(ours::ORDER_BY_KEY == pack_gpu_jobs::purposes::ORDER_BY_KEY, "the purpose of a keyed order's id is gpu-jobs' own");
+    assert_eq!(gpu_names::NO_SUCH_ORDER, pack_gpu_jobs::words::NO_SUCH_ORDER, "the word of a read of no order");
+    let mut vault = open_with_gpu();
+    let outcome = started_here(&mut vault);
+    let RunState::Ordered { order } = outcome.state else { panic!("the run is ordered: {:?}", outcome.state) };
+    let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: outcome.run }, home());
+    assert_eq!(ours::order_id_by_key(&home(), seen.row.started_by, &outcome.run.to_stored()), order, "the run's order is the one under its key");
+}
+
+/// The fourth reading's MED: a member's order of the run's OWN pinned workload that names the run, done, while the
+/// run's own place waits on the Owner's yes, and a member's open copy beside it. The run's order is the one under
+/// the starter's key alone, read by its exact id: the Owner's give-up neither takes the member's order as the run's
+/// result nor cancels either, and the yes then leaves the run's own order cancelled by its key: none stands open.
+#[test]
+fn the_owners_give_up_of_a_held_run_takes_and_cancels_no_members_order_of_its_workload_and_the_yes_leaves_none_open() {
+    use crate::trainer_scope::{FINISH, Finish};
+    use pack_gpu_jobs::forms::{OrderRef, OrderSeen, OrderState};
+    let Stopped { mut vault, person, holder, start, workload, .. } = stopped_in(open_with_a_trainer_scope(), None);
+    vault.give(holder.clone(), None, &[gpu_names::ORDER_PLACE], core_grant::Reach::At(home()));
+    may_give_up(&mut vault, holder);
+    let state = |vault: &mut Vault, order| vault.owner::<_, OrderSeen>(gpu_names::ORDER_READ, &OrderRef { order }, home());
+    let (place, _) = our_place(workload, start.run);
+    let (_, refused) = as_person(&mut vault, &person.key, gpu_names::ORDER_PLACE, &(place.clone(), b"a member's own key".to_vec()));
+    assert!(refused.is_empty(), "the member's order is placed: {refused:?}");
+    let stood = gpu_rows(&mut vault, pack_gpu_jobs::kinds::ORDER);
+    let [members] = stood.as_slice() else { panic!("one order stands: {stood:?}") };
+    let members = Id::from_stored(&members.key).expect("an order's key is its id");
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    let seen = state(&mut vault, members);
+    let [(1, placement)] = seen.placements.as_slice() else { panic!("one placement: {seen:?}") };
+    let files: Vec<(String, Vec<u8>)> = vec![("adapter_model.safetensors".into(), b"a member's weights".to_vec()), ("adapter_config.json".into(), b"{\"r\":8}".to_vec())];
+    proofs_host::done(vault.owner_answer(FINISH, &Finish { key: placement.key, outputs: files }, core_vault::log::log_place()), &FINISH);
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    assert_eq!(state(&mut vault, members).state.state, OrderState::Done, "the member's order of the run's workload, naming the run, is done");
+    let (_, refused) = as_person(&mut vault, &person.key, gpu_names::ORDER_PLACE, &(place, b"a member's open copy".to_vec()));
+    assert!(refused.is_empty(), "the member's open copy is placed: {refused:?}");
+    let stood = gpu_rows(&mut vault, pack_gpu_jobs::kinds::ORDER);
+    let copy = stood.iter().map(|key| Id::from_stored(&key.key).expect("an order's key is its id")).find(|order| *order != members).expect("the copy stands");
+    ask_for_every_gpu_row(&mut vault);
+    let answer = vault.call_as(&person.key, verbs::START, &start, home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "the run's own place waits on the Owner's yes: {answer:?}");
+    let answer = vault.owner_answer(verbs::GIVE_UP, &RunRef { run: start.run }, home());
+    assert!(matches!(answer, CallAnswer::Done { .. }), "the Owner's give-up reads the run's own order and cancels no member's order, so it asks for nothing: {answer:?}");
+    let run: RunSeen = vault.owner(verbs::READ, &RunRef { run: start.run }, home());
+    assert_eq!(run.row.state, RunState::GivenUp { why: words::GIVEN_UP }, "the run is given up, not ordered by a member's order");
+    assert_eq!(gpu_rows(&mut vault, pack_gpu_jobs::kinds::CANCEL).len(), 0, "no member's order is cancelled");
+    let (_, refused) = vault.confirm_every_open_ask();
+    let (_, more) = vault.confirm_every_open_ask();
+    let keyed = ours::order_id_by_key(&home(), run.row.started_by, &start.run.to_stored());
+    let own = state(&mut vault, keyed);
+    assert_eq!((own.state.state, own.cancelled.map(|c| c.why)), (OrderState::Cancelled, Some(words::GIVEN_UP)), "the run's own order, placed by the yes, is cancelled by its key: {refused:?} {more:?}");
+    assert_eq!(state(&mut vault, members).state.state, OrderState::Done, "the member's done order stays as it is");
+    assert_ne!(state(&mut vault, copy).state.state, OrderState::Cancelled, "the member's open copy is not cancelled");
 }
