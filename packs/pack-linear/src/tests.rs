@@ -294,6 +294,11 @@ mod wire_shapes {
         unmapped["state"] = json!({ "id": "state-unknown" });
         assert_eq!(refused(page(vec![unmapped], false, ""), 50, None), words::ANSWER_UNREADABLE, "a state the map does not hold");
         assert_eq!(refused(json!({ "errors": [{ "message": "x" }] }), 50, None), words::SERVICE_ERROR);
+        // `Issue.priority` is a `Float!` in Linear's schema: `3.0` reads as 3; `2.5` and `300` (past the old bound) are refused.
+        let with_priority = |p: Value| { let mut n = node("i1", "2026-01-01T00:00:00Z", "a"); n["priority"] = p; page(vec![n], false, "") };
+        assert_eq!(m.read_page(&with_priority(json!(3.0)), 50, None).expect("a page").0[0].fields.priority, Some(3));
+        assert_eq!(refused(with_priority(json!(2.5)), 50, None), words::ANSWER_UNREADABLE);
+        assert_eq!(refused(with_priority(json!(300)), 50, None), words::ANSWER_UNREADABLE);
     }
 
     #[test]

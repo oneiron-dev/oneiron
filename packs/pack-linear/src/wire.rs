@@ -108,8 +108,13 @@ impl Mapping {
         let priority = if priority.is_null() {
             None
         } else {
-            let value = priority.as_u64().ok_or_else(|| unreadable("an issue's priority is invalid"))?;
-            Some(u8::try_from(value).map_err(|_| unreadable("an issue's priority is out of range"))?)
+            // Linear's schema types `Issue.priority` as `Float!`: a whole number, written as an integer or as a
+            // float, is read; the old bound (a `u8`, old `oneiron-linear/src/source.rs`) stays.
+            let value = priority.as_f64().filter(|v| v.fract() == 0.0).ok_or_else(|| unreadable("an issue's priority is invalid"))?;
+            if !(0.0..=255.0).contains(&value) {
+                return Err(unreadable("an issue's priority is out of range"));
+            }
+            Some(value as u8)
         };
         let description = node.get("description").ok_or_else(|| unreadable("an issue has no description field"))?;
         let description = if description.is_null() { None } else { Some(description.as_str().ok_or_else(|| unreadable("an issue's description is invalid"))?.to_owned()) };
