@@ -158,7 +158,9 @@ erase with the body switched off is not tried yet).
   A short non-empty stretch before the pinned length is still accepted (NOT DONE: "full stretches except at the end").
 - Bounds of the take (rule 5): a pinned length above `take::FILE_BYTES_MAX` (256 MiB, while the core stages large bytes
   whole: GPU-N2) is refused before any fetch; a fetch that answers more than its stretch is refused naming
-  `FETCH_STRETCH`; each file is checked and staged as it arrives and its bytes dropped, so one file at most is held:
+  `FETCH_STRETCH`; each file is checked and staged as it arrives and the body drops its own copy, but the Gate keeps every staged
+  file until the act's commit, up to the core's bound on an act's staged sum (`gate.large_bytes_act_max_bytes`), and
+  sums them again at each staging (TRAIN-N3):
   `take::a_pinned_length_past_the_ceiling_is_refused_before_any_fetch_by_the_ceilings_name`,
   `take::a_fetch_answering_more_than_its_stretch_is_refused_train_too_large`.
 - `train.sources.others` stands before every row that ENTERS a set; the rows are read through the caller's view
