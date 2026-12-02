@@ -66,7 +66,8 @@ deleted (the sixth run): `whose_done_result_keeps::a_done_result_by_one_who_does
   done by its holder AND the evidence was written at or after the result that now closes the task. Otherwise the
   occurrence is open again, by the same code as an erased evidence (written without it, its phases armed for now),
   and is then judged as open for this stretch's result. So a keep told in one stretch and set aside in a later one
-  is undone (`a_result_the_owner_sets_aside_by_a_redo_after_a_tick_keeps_nothing_and_a_second_finish_after_the_lapse_does_not_keep_the_promise`),
+  is undone (`a_result_the_owner_sets_aside_by_a_redo_after_a_tick_keeps_nothing_and_a_second_finish_after_the_lapse_does_not_keep_the_promise`;
+  told in one stretch with a late finish: `a_keep_older_than_the_result_that_now_closes_the_task_is_undone_when_the_redo_and_a_late_finish_are_told_in_one_stretch`),
   which is what the same rows told in one stretch already gave. The old code is silent: a fulfilled promise never
   reopened, and nothing in it set a brief's completion aside (old `commitment_lifecycle.rs`, 270 to 320). The
   evidence record that no longer keeps stays, as a row of what was once said.

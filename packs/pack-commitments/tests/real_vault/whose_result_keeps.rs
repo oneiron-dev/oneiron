@@ -145,6 +145,29 @@ fn a_result_the_owner_sets_aside_by_a_redo_after_a_tick_keeps_nothing_and_a_seco
     assert_eq!(state_of(&mut vault, made.promise).state, Stated::Open);
 }
 
+/// The same redo told in ONE stretch with the second finish after the lapse moment, after a tick kept the occurrence:
+/// the keep is older than the result that now closes the task, so it is undone, and the late result keeps nothing.
+#[test]
+fn a_keep_older_than_the_result_that_now_closes_the_task_is_undone_when_the_redo_and_a_late_finish_are_told_in_one_stretch() {
+    let mut vault = vault();
+    let ben = vault.let_in("Ben", Some(home()));
+    let task = a_task(&mut vault, "a task", Some(&ben));
+    let made = names_a_task(&mut vault, &ben, task);
+    finish(&mut vault, Some(&ben), task);
+    vault.tick_after(1_000);
+    vault.ticks(8);
+    assert_eq!(kept_and_state(&mut vault, made.promise), (vec![true], Stated::Kept));
+    let _: TaskMoved = vault.owner(task_verbs::REDO, &NoteArgs { task, text: String::new() }, home());
+    let _: TaskMoved = vault.done_by(Some(ben.key), task_verbs::ACCEPT, &TaskRef { task }, home());
+    vault.machine.later(3 * DAY);
+    finish(&mut vault, Some(&ben), task);
+    vault.tick_after(1_000);
+    vault.ticks(8);
+    let seen = occurrences(&mut vault, made.promise);
+    assert_eq!(seen.iter().map(|o| (o.kept, o.phases.contains(&Phase::Lapsed))).collect::<Vec<_>>(), vec![(false, true)], "the keep rested on a result set aside; the one that closes came after the lapse");
+    assert_eq!(state_of(&mut vault, made.promise).state, Stated::Open);
+}
+
 #[test]
 fn over_a_close_and_a_reopen_across_the_due_moment_a_result_written_before_it_keeps_and_one_written_after_the_lapse_does_not() {
     let mut vault = vault();
