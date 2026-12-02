@@ -46,17 +46,17 @@ pub fn declaration() -> Declaration {
         JobDecl::hearing(verbs::HEARD).under_power(powers::WORK),
     ];
     d.words = Words {
-        purposes: vec![Name::new("volume.verb_subject")],
+        purposes: vec![Name::new("volume.verb_subject"), Name::new("volume.sweep_order")],
         receipt_words: Vec::new(),
         error_words: words::ERRORS.to_vec(),
         role_presets: role_presets(),
     };
-    // The Grant it asks for itself, only what its code uses: its job's act, that act's one nested call, and the
-    // read of the settlement row of `tasks` the sweep looks at, and the work of its entry that hears.
-    // NAMES[tasks]: `tasks.ask`.
+    // The Grant it asks for itself, only what its code uses: its job's act, that act's nested call, the read of
+    // the settlement row of `tasks` the sweep looks at, the work of its entry that hears and that entry's nested
+    // withdrawal of an ask. NAMES[tasks]: `tasks.ask`, `tasks.ask.withdraw`.
     // CHOICE[vol-2]: the count is the core's (two tallies, need G189) and is never kept by this pack; until G189 a
     // host reports, so the pack asks no power to report for itself.
-    d.grant_asked = GrantAsked { powers: [verbs::SWEEP, outside::TASKS_ASK, powers::READ, powers::WORK].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [verbs::SWEEP, outside::TASKS_ASK, outside::TASKS_ASK_WITHDRAW, powers::READ, powers::WORK].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -70,7 +70,6 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::SWEEP, form::SWEEP_ARGS, form::SWEPT, classes::REVERSIBLE_WORK, Undo::Unstated, &fx),
         // The entry that hears: only the core calls it, with the changes it made the frame of.
         VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::HEARD, form::HEARD, form::SCRUBBED, classes::STANDING_GRANT_WORK, Undo::Unstated, &fx) },
-        VerbDecl::write(verbs::ANSWER, form::ANSWER_ARGS, form::MOVED, classes::REVERSIBLE_WORK, Undo::Unstated, &fx),
         // A label replaces a label and cannot be taken back to none: no undo is stated.
         VerbDecl::write(verbs::LABEL, form::LABEL_ARGS, form::MOVED, classes::REVERSIBLE_WORK, Undo::Unstated, &fx),
         VerbDecl::read(verbs::QUESTIONS, form::QUESTIONS_ARGS, form::QUESTIONS_SEEN),

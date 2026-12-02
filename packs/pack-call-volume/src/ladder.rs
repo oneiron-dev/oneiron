@@ -6,7 +6,7 @@
 
 use crate::crossing;
 use crate::forms::tasks::{AskOption, AskSpec, Asked, DefaultBranch, Settled};
-use crate::forms::{AnsweredBy, Earlier, Label, Named, QuestionRow, QuestionState, ReportArgs, Subject, Verdict};
+use crate::forms::{AnsweredBy, Earlier, Label, Named, PURPOSE_SWEEP_ORDER, QuestionRow, QuestionState, ReportArgs, Subject, Verdict};
 use core_pack_api::InnerCall;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -69,17 +69,48 @@ pub fn is_open(state: &QuestionState) -> bool {
     matches!(state, QuestionState::Open | QuestionState::Asked { .. })
 }
 
-/// Whether a question's answer still covers a crossing raised at `at`: an open question covers every crossing of
-/// its subject and kind; an answered one covers until `covers_seconds` after the later of its answer and its last
-/// crossing. Old `HealthCheck::covers` (`COVER_SECS`).
+/// How often a question is asked of a person at most: once, and once again `volume.answer.covers_seconds` after
+/// that ask when its settlement gave neither answer; then it is left to a label.
+pub const ASKS_AT_MOST: u32 = 2;
+
+fn ms(seconds: u64) -> u64 {
+    seconds.saturating_mul(1_000)
+}
+
+/// Whether nobody will be asked about the question again: asked with no id read back (ASK-NO-ID), or asked
+/// `ASKS_AT_MOST` times with no answer. Such a question is left to a label and lapses like an answer.
+pub fn waits_on_nobody(row: &QuestionRow) -> bool {
+    matches!(row.state, QuestionState::Asked { ask: None }) || (row.state == QuestionState::Open && row.asks >= ASKS_AT_MOST)
+}
+
+/// Whether a question still covers a crossing raised at `at`: an open question that may still be asked covers
+/// every crossing of its subject and kind; an answered one covers until `covers_seconds` after the later of its
+/// answer and its last crossing; one that waits on nobody until `covers_seconds` after its last crossing, so that
+/// the next crossing opens a new question. Old `HealthCheck::covers` (`COVER_SECS`).
 pub fn covers(row: &QuestionRow, at: Moment, covers_seconds: u64) -> bool {
-    match row.state {
-        QuestionState::Answered { at: answered, .. } => {
-            let from = answered.0.max(row.last_raised.0);
-            at.0 <= from.saturating_add(covers_seconds.saturating_mul(1_000))
-        }
-        _ => true,
+    let from = match row.state {
+        QuestionState::Answered { at: answered, .. } => answered.0.max(row.last_raised.0),
+        _ if waits_on_nobody(row) => row.last_raised.0,
+        _ => return true,
+    };
+    at.0 <= from.saturating_add(ms(covers_seconds))
+}
+
+/// Whether the sweep has work on a question at `at`: an open one never asked, or asked once with no answer and
+/// more than `covers_seconds` since that ask; an asked one whose ask's id is known (its settlement is read).
+pub fn due(row: &QuestionRow, at: Moment, covers_seconds: u64) -> bool {
+    match (&row.state, row.last_asked) {
+        (QuestionState::Open, _) if row.asks == 0 => true,
+        (QuestionState::Open, Some(asked)) => row.asks < ASKS_AT_MOST && at.0 > asked.0.saturating_add(ms(covers_seconds)),
+        (QuestionState::Asked { ask: Some(_) }, _) => true,
+        _ => false,
     }
+}
+
+/// The question after the sweep moved it to `state` at `at`: an ask made counts once more, with its moment.
+pub fn moved(row: &QuestionRow, state: QuestionState, at: Moment) -> QuestionRow {
+    let asked = matches!(state, QuestionState::Asked { .. });
+    QuestionRow { asks: row.asks.saturating_add(u32::from(asked)), last_asked: if asked { Some(at) } else { row.last_asked }, state, ..row.clone() }
 }
 
 /// Folds one crossing into the question of its subject and kind (old `evidence.rs` `fold`): a question that is
@@ -88,12 +119,9 @@ pub fn covers(row: &QuestionRow, at: Moment, covers_seconds: u64) -> bool {
 /// label of the question it replaces are kept on it (`earlier`). Answers the row and whether it is new.
 pub fn fold(existing: Option<QuestionRow>, report: &ReportArgs, at: Moment, t: &Thresholds) -> (QuestionRow, bool) {
     let earlier = match existing {
-        Some(mut row) if covers(&row, at, t.covers_seconds) => {
-            row.crossings = row.crossings.saturating_add(1);
-            row.last_raised = Moment(row.last_raised.0.max(at.0));
-            return (row, false);
-        }
+        Some(row) if covers(&row, at, t.covers_seconds) => return (counted(row, report, at, t), false),
         Some(QuestionRow { state: QuestionState::Answered { verdict, by, at }, label, .. }) => Some(Earlier { verdict, by, at, label }),
+        // A lapsed question that nobody answered carries the answer before it: the last answer only.
         Some(row) => row.earlier,
         None => None,
     };
@@ -111,9 +139,29 @@ pub fn fold(existing: Option<QuestionRow>, report: &ReportArgs, at: Moment, t: &
             state: QuestionState::Open,
             label: None,
             earlier,
+            asks: 0,
+            last_asked: None,
         },
         true,
     )
+}
+
+/// A crossing a standing question covers: one more crossing, the later moment, and the report's names folded into
+/// the kept ones. A caller the question did not name before makes it a new check (old `evidence.rs` `superseded`,
+/// FIX 10868; every caller the crossing keeps is judged, FIX 9531): it is open again and asked afresh, and an answer
+/// it held is kept as the earlier one.
+fn counted(mut row: QuestionRow, report: &ReportArgs, at: Moment, t: &Thresholds) -> QuestionRow {
+    row.crossings = row.crossings.saturating_add(1);
+    row.last_raised = Moment(row.last_raised.0.max(at.0));
+    let before: Vec<Subject> = row.names.iter().map(|n| n.name.clone()).collect();
+    row.names = kept_names(&[row.names.as_slice(), report.names.as_slice()].concat(), t.max_names);
+    if row.names.iter().any(|n| matches!(n.name, Subject::Caller(_)) && !before.contains(&n.name)) {
+        if let QuestionState::Answered { verdict, by, at } = row.state {
+            row.earlier = Some(Earlier { verdict, by, at, label: row.label.take() });
+        }
+        (row.state, row.asks, row.last_asked) = (QuestionState::Open, 0, None);
+    }
+    row
 }
 
 /// The rung that answers an open question. The typed question (`checkin.decide`, need G9) is not built and has
@@ -167,7 +215,8 @@ pub fn ask_spec(row: &QuestionRow, who: Vec<Id>) -> AskSpec {
 
 /// What an ask that was MADE makes of its question, in the act that made it: asked, with the ask's id when the
 /// answer of `tasks.ask` reads back, and asked with no id when it does not (unreadable bytes, or done and not at
-/// hand). Never open again: a question left open after its ask left would be asked a second time by the next sweep.
+/// hand). Never open again: a question left open after its ask left would be asked a second time by the next sweep;
+/// one asked with no id waits on nobody and lapses (`covers`).
 pub fn asked(made: &InnerCall) -> QuestionState {
     let ask = match made {
         InnerCall::Done(bytes) => postcard::from_bytes::<Asked>(bytes).ok().map(|asked| asked.ask),
@@ -178,8 +227,8 @@ pub fn asked(made: &InnerCall) -> QuestionState {
 
 /// What the settlement of its ask makes of an asked question: one of the two answers, given by a person, answers
 /// it at the settlement's own moment (the old code kept the person's moment, not the sweep's); every other
-/// settlement (decided otherwise, a third option, no answer, a default, a conflict) puts it back to open, so that
-/// the next sweep asks again and no unanswered question covers later crossings for good.
+/// settlement (decided otherwise, a third option, no answer, a default, a conflict) puts it back to open: it is
+/// asked again once, `covers_seconds` after the first ask (`due`), then left to a label, and it lapses (`covers`).
 pub fn after_settlement(how: &Settled, settled_at: Moment) -> QuestionState {
     let word = match how {
         Settled::Collected { words } => words.first().and_then(|(by, option)| Some((Verdict::from_option(option)?, *by))),
@@ -201,10 +250,16 @@ pub fn label_in_horizon(row: &QuestionRow, at: Moment, horizon_seconds: u64) -> 
     at.0 <= from.0.saturating_add(horizon_seconds.saturating_mul(1_000))
 }
 
-/// The open questions one sweep takes: at most `page`, in key order, starting AFTER the last key the sweep before
-/// took and going round to the first, so that a full page of questions that wait on people starves no other (the
-/// old worker read every check, a page at a time: FIX 10866). Answers the positions taken, in the order taken.
-/// `keys` are in ascending order.
+/// Where a question stands in the sweep's order: a fingerprint of its whole key, so that the row that keeps where
+/// a sweep stopped holds no caller's id (an erase of the caller leaves nothing in it).
+pub fn sweep_order(key: &[u8]) -> Vec<u8> {
+    Id::of(PURPOSE_SWEEP_ORDER, &[key]).to_stored().to_vec()
+}
+
+/// The open questions one sweep takes: at most `page`, in the sweep's order, starting AFTER the last one the sweep
+/// before took and going round to the first, so that a full page of questions that wait on people starves no other
+/// (the old worker read every check, a page at a time: FIX 10866). Answers the positions taken, in the order taken.
+/// `keys` (each a `sweep_order`) are in ascending order.
 pub fn page_after(keys: &[&[u8]], last: &[u8], page: usize) -> Vec<usize> {
     let start = keys.partition_point(|k| *k <= last);
     (0..keys.len()).map(|i| (start + i) % keys.len()).take(page).collect()
@@ -226,4 +281,20 @@ pub fn without(mut row: QuestionRow, gone: &[Id]) -> QuestionRow {
     row.label = label(row.label);
     row.earlier = row.earlier.map(|e| Earlier { by: by(e.by), label: label(e.label), ..e });
     row
+}
+
+/// The ask to withdraw when an erase scrubs a question (old `wire_health.rs`, FIX 3520: the queued ask went with
+/// the check): the ask of a question asked with its id known whose kept names held an erased id (the ask's text
+/// carries them). After the withdrawal the question is open again over the scrubbed row (`withdrawn`).
+pub fn ask_to_withdraw(before: &QuestionRow, gone: &[Id]) -> Option<Id> {
+    let named = before.names.iter().any(|n| matches!(&n.name, Subject::Caller(id) if gone.contains(id)));
+    match before.state {
+        QuestionState::Asked { ask: Some(ask) } if named => Some(ask),
+        _ => None,
+    }
+}
+
+/// A question whose ask was withdrawn: open again, and the withdrawn ask not counted, so the next sweep asks anew.
+pub fn withdrawn(row: QuestionRow) -> QuestionRow {
+    QuestionRow { state: QuestionState::Open, asks: row.asks.saturating_sub(1), ..row }
 }

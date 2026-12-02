@@ -3,15 +3,16 @@
 //! answers at once.
 
 use crate::declaration::{PER_CALLER, PER_VERB, SWEEP_PAGE, declaration};
-use crate::forms::tasks::{AskArgs, Settled, SettlementRow};
+use crate::forms::tasks::{AskArgs, Settled, SettlementRow, TaskRef};
 use crate::forms::{
-    AnswerArgs, AnsweredBy, Label, LabelArgs, Moved, QuestionRef, QuestionRow, QuestionSeen, QuestionState, QuestionsArgs, QuestionsSeen,
-    ReportArgs, Reported, Scrubbed, SweepPlace, Swept, Verdict,
+    AnsweredBy, Label, LabelArgs, Moved, QuestionRef, QuestionRow, QuestionSeen, QuestionState, QuestionsArgs, QuestionsSeen, ReportArgs,
+    Reported, Scrubbed, Subject, SweepPlace, Swept, Verdict,
 };
 use crate::ladder::{self, Rung, Thresholds};
-use crate::{PACK, keys, kinds, outside, verbs, words};
+use crate::{keys, kinds, outside, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeardChanges, HeardHow, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, read_input};
@@ -115,10 +116,18 @@ impl VolumeBody {
     }
 
     /// `volume.report`: fold one crossing into the question of its subject and kind. The call that crossed is not
-    /// touched. The names are cut to the kept number, never refused.
-    fn report(&self, cx: &ActContext, view: &dyn View, args: ReportArgs) -> Result<Answer, Refusal> {
+    /// touched. The names are cut to the kept number, never refused. A caller (a person or an agent: the form's
+    /// one kind of caller) whose row of `people.person` the act's view does not give, erased or withheld from the
+    /// reporter, is no subject and no name (old `still_kept` and `health_crossing_drop_erased_in_write_txn`,
+    /// FIX 3520: a live window can count an erased actor into a crossing kept after its erase).
+    fn report(&self, cx: &ActContext, view: &dyn View, mut args: ReportArgs) -> Result<Answer, Refusal> {
         let t = self.thresholds(cx);
-        if !self.on(cx) || !ladder::crosses(&args.subject, &args.kind, args.tally, &t) {
+        let stands = |name: &Subject| match name {
+            Subject::Caller(id) => view.get(&RowKey::by_id(TABLE_ENTITY, *id)).is_some(),
+            Subject::Verb(_) => true,
+        };
+        args.names.retain(|n| stands(&n.name));
+        if !self.on(cx) || !stands(&args.subject) || !ladder::crosses(&args.subject, &args.kind, args.tally, &t) {
             return Ok(Answer { output: encode(&Reported { question: None, opened: false, crossings: 0 }), ..Answer::default() });
         }
         let id = args.subject.id();
@@ -174,8 +183,9 @@ impl VolumeBody {
         false
     }
 
-    /// `volume.sweep`, the job: the open questions in key order, at most `volume.sweep.page`, from after the last
-    /// one the sweep before took at this place (kept in the row `volume.sweep_place`) and round to the first.
+    /// `volume.sweep`, the job: the questions it has work on (`ladder::due`) in the sweep's order, at most
+    /// `volume.sweep.page`, from after the last one the sweep before took at this place (kept in the row
+    /// `volume.sweep_place` as a fingerprint of its key) and round to the first.
     fn sweep(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let mut swept = Swept::default();
         let mut batch = Batch::new();
@@ -183,21 +193,22 @@ impl VolumeBody {
             return Ok(Answer { output: encode(&swept), ..Answer::default() });
         }
         let page = self.page(cx);
-        let mut open: Vec<(Vec<u8>, Row, QuestionRow)> = view
+        let covers_seconds = self.thresholds(cx).covers_seconds;
+        let mut open: Vec<(Vec<u8>, Vec<u8>, Row, QuestionRow)> = view
             .scan(&kinds::TABLE_QUESTION, &[])
             .into_iter()
             .filter(|(_, row)| row.place.is_inside(&cx.place))
-            .filter_map(|(key, row)| row.read_in_form::<QuestionRow>().ok().map(|q| (key, row, q)))
-            .filter(|(_, _, q)| ladder::is_open(&q.state))
+            .filter_map(|(key, row)| row.read_in_form::<QuestionRow>().ok().map(|q| (ladder::sweep_order(&key), key, row, q)))
+            .filter(|(_, _, _, q)| ladder::due(q, cx.at, covers_seconds))
             .collect();
         open.sort_by(|a, b| a.0.cmp(&b.0));
         let place_key = sweep_place_key(&cx.place);
         let place_row = view.get(&place_key);
         let last = place_row.as_ref().and_then(|row| row.read_in_form::<SweepPlace>().ok()).unwrap_or_default().last;
-        let keys: Vec<&[u8]> = open.iter().map(|(key, _, _)| key.as_slice()).collect();
-        let taken = ladder::page_after(&keys, &last, page);
+        let orders: Vec<&[u8]> = open.iter().map(|(order, ..)| order.as_slice()).collect();
+        let taken = ladder::page_after(&orders, &last, page);
         for i in &taken {
-            let (key, read, q) = &open[*i];
+            let (_, key, read, q) = &open[*i];
             let next = match &q.state {
                 QuestionState::Open => match ladder::rung(&q.kind, self.known_under_grant(q)) {
                     Rung::Rule => Some(QuestionState::Answered { verdict: Verdict::ValidBurst, by: AnsweredBy::Rule, at: cx.at }),
@@ -207,6 +218,7 @@ impl VolumeBody {
                     },
                 },
                 QuestionState::Asked { ask: Some(ask) } => self.settled(view, ask).map(|(how, at)| ladder::after_settlement(&how, at)),
+                // Not due (`ladder::due`): never taken.
                 QuestionState::Asked { ask: None } | QuestionState::Answered { .. } => None,
             };
             match &next {
@@ -217,7 +229,7 @@ impl VolumeBody {
                 Some(QuestionState::Open) | None => swept.left_open += 1,
             }
             if let Some(state) = next {
-                let row = QuestionRow { state, ..q.clone() };
+                let row = ladder::moved(q, state, cx.at);
                 batch = batch.and(put(RowKey::new(kinds::TABLE_QUESTION, key.clone()), kinds::QUESTION, read.place, Some(read), &row)?);
             }
         }
@@ -226,25 +238,6 @@ impl VolumeBody {
             batch = batch.and(put(place_key, kinds::SWEEP_PLACE, cx.place, place_row.as_ref(), &SweepPlace { last: new_last })?);
         }
         Ok(Answer { output: encode(&swept), batch, ..Answer::default() })
-    }
-
-    /// `volume.answer`: the pack's own act; the answer and its source are read from `tasks`, never from the input.
-    fn answer(&self, cx: &ActContext, view: &dyn View, args: AnswerArgs) -> Result<Answer, Refusal> {
-        if !cx.is_own_act_of(&PACK) {
-            return Err(Refusal::new(words::NOT_OWN_ACT, "volume.answer is the pack's own act: its job reads the answer from tasks"));
-        }
-        let Some((read, mut q)) = question_at(view, &cx.place, &args.question)? else {
-            return Err(Refusal::new(words::NO_SUCH_QUESTION, "no such question here"));
-        };
-        let Some((how, at)) = (match q.state {
-            QuestionState::Asked { ask: Some(ask) } => self.settled(view, &ask),
-            _ => None,
-        }) else {
-            return Err(Refusal::new(words::NOT_SETTLED, "the question waits on no settled ask"));
-        };
-        q.state = ladder::after_settlement(&how, at);
-        let batch = put(question_key(&args.question.subject, &args.question.kind), kinds::QUESTION, read.place, Some(&read), &q)?;
-        Ok(Answer { output: encode(&Moved { question: args.question, state: q.state, label: q.label }), batch, ..Answer::default() })
     }
 
     /// `volume.label`: what happened next, while `volume.outcome.horizon_seconds` allows. It changes no Grant.
@@ -265,11 +258,12 @@ impl VolumeBody {
         Ok(Answer { output: encode(&Moved { question: args.question, state: q.state, label: q.label }), batch, ..Answer::default() })
     }
 
-    /// `volume.heard`, the entry that hears: when a person or an agent is erased or deleted, every question that
-    /// names that id inside its body is written again without it (old FIX 3520). The questions ABOUT that caller
-    /// went in the erase's own commit (the kind goes with the person). One read of the pack's own table for each
-    /// stretch that holds such an erase: linear in the questions kept, on a rare event.
-    fn heard(&self, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
+    /// `volume.heard`, the entry that hears: when a person or an agent is erased, every question that names that
+    /// id inside its body is written again without it (old FIX 3520), at the tick after the erase (not in its
+    /// commit); an ask that carried the id is withdrawn and its question is open again. The questions ABOUT that
+    /// caller went in the erase's own commit (the kind goes with the person). One read of the pack's own table for
+    /// each stretch that holds such an erase: linear in the questions kept, on a rare event.
+    fn heard(&self, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
         let gone: Vec<Id> = heard
             .changes
@@ -282,7 +276,15 @@ impl VolumeBody {
         let rows = if gone.is_empty() { Vec::new() } else { view.scan(&kinds::TABLE_QUESTION, &[]) };
         for (key, read) in rows {
             let Ok(q) = read.read_in_form::<QuestionRow>() else { continue };
-            let clean = ladder::without(q.clone(), &gone);
+            let mut clean = ladder::without(q.clone(), &gone);
+            if let Some(ask) = ladder::ask_to_withdraw(&q, &gone) {
+                // The inner call names the heard question's place, read through the view (C-9). A refusal leaves
+                // the question asked: its settlement is read as before.
+                let input = ActInput { place: Some(read.place), args: encode(&TaskRef { task: ask }), ..ActInput::default() }.encode();
+                if !matches!(core.call_verb(&outside::TASKS_ASK_WITHDRAW, &input), InnerCall::Refused(_)) {
+                    clean = ladder::withdrawn(clean);
+                }
+            }
             if clean != q {
                 questions += 1;
                 batch = batch.and(put(RowKey::new(kinds::TABLE_QUESTION, key), kinds::QUESTION, read.place, Some(&read), &clean)?);
@@ -330,14 +332,13 @@ impl CompiledBody for VolumeBody {
             return Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{name} is not an entry of the pack")));
         };
         if name == &verbs::HEARD {
-            return self.heard(view, input);
+            return self.heard(view, input, core);
         }
         let frame = read_input(decl, &cx.place, input)?;
         let args = &frame.args;
         match name.as_str() {
             n if n == verbs::REPORT.as_str() => self.report(cx, view, decode(args)?),
             n if n == verbs::SWEEP.as_str() => self.sweep(cx, view, core),
-            n if n == verbs::ANSWER.as_str() => self.answer(cx, view, decode(args)?),
             n if n == verbs::LABEL.as_str() => self.label(cx, view, decode(args)?),
             n if n == verbs::GET.as_str() => self.get(cx, view, decode(args)?),
             n if n == verbs::QUESTIONS.as_str() => self.questions(cx, view, decode(args)?),

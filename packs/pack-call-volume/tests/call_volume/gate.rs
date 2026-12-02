@@ -9,7 +9,7 @@ use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use pack_call_volume::forms::{
-    AnswerArgs, LabelArgs, Moved, Named, QuestionRef, QuestionRow, QuestionSeen, QuestionState, QuestionsArgs, QuestionsSeen, ReportArgs,
+    LabelArgs, Moved, Named, QuestionRef, QuestionRow, QuestionSeen, QuestionState, QuestionsArgs, QuestionsSeen, ReportArgs,
     Reported, Subject, SweepArgs, SweepPlace, Swept, Verdict,
 };
 use pack_call_volume::{body, crossing, declaration, keys, kinds, ladder, question_key, verbs, words};
@@ -32,8 +32,35 @@ fn installed() -> Vault {
     vault
 }
 
-fn a_caller(label: &str) -> Id {
-    Id::of(TEST, &[label.as_bytes()])
+/// A person of the vault, let in at the place: a report about a caller the reporter's view does not give is no
+/// question (old FIX 3520).
+fn a_caller(vault: &mut Vault, label: &str) -> Id {
+    vault.let_in(label, Some(place())).person.into()
+}
+
+/// Every stored row of every table the pack declares, its key and its body, after a close (the vault is reopened).
+fn the_packs_rows(vault: &mut Vault) -> Vec<(RowKey, core_pack_api::rows::store::Row)> {
+    let tables = [kinds::TABLE_QUESTION, kinds::TABLE_SWEEP_PLACE];
+    assert_eq!(declaration().kinds.len(), tables.len(), "every table the pack declares is scanned");
+    let rows = vault.stored_rows();
+    vault.reopen();
+    rows.into_iter().filter(|(k, r)| tables.contains(&k.table) && !r.body.is_empty()).collect()
+}
+
+/// How many of the pack's stored rows hold the id's 33 stored bytes: in their key, in their body as stored, or in
+/// their body read in its form and written plainly (a stored form need not hold an id's bytes in a row).
+fn rows_holding(vault: &mut Vault, id: Id) -> usize {
+    let id = id.to_stored();
+    let holds = |bytes: &[u8]| bytes.windows(id.len()).any(|w| w == id);
+    let plain = |k: &RowKey, row: &core_pack_api::rows::store::Row| -> Vec<u8> {
+        if k.table == kinds::TABLE_SWEEP_PLACE {
+            postcard::to_allocvec(&row.read_in_form::<SweepPlace>().expect("the sweep's place reads"))
+        } else {
+            postcard::to_allocvec(&row.read_in_form::<QuestionRow>().expect("a question reads"))
+        }
+        .expect("plain data")
+    };
+    the_packs_rows(vault).iter().filter(|(k, row)| holds(&k.key) || holds(&row.body) || holds(&plain(k, row))).count()
 }
 
 fn crossing_of(caller: Id, kind: Name, tally: u64) -> ReportArgs {
@@ -108,7 +135,7 @@ fn s1_a_real_callers_crossing_is_reported_its_own_calls_return_their_answers_and
 #[test]
 fn a_close_a_reopen_and_ticks_sweep_the_open_question_again_and_leave_one_question() {
     let mut vault = installed();
-    let caller = a_caller("bursty");
+    let caller = a_caller(&mut vault, "bursty");
     let _: Reported = vault.owner(verbs::REPORT, &crossing(caller, 5_000_000), place());
     let swept = |report: core_gate::tick::TickReport| {
         report.receipts.iter().filter(|r| r.verb == verbs::SWEEP && r.end == core_gate::ReceiptEnd::Applied && r.actor.kind == core_pack_api::decls::grant::HolderKind::Pack && r.outer.is_none()).count()
@@ -130,7 +157,7 @@ fn a_close_a_reopen_and_ticks_sweep_the_open_question_again_and_leave_one_questi
 #[test]
 fn s6_a_member_reads_no_question_an_admin_reads_and_labels_one_and_the_row_holds_counts_and_names() {
     let mut vault = installed();
-    let caller = a_caller("labelled");
+    let caller = a_caller(&mut vault, "labelled");
     let _: Reported = vault.owner(verbs::REPORT, &crossing(caller, 1_000_000), place());
     let member = vault.let_in("member", Some(place()));
     let no_power = refused(vault.call_as(&member.key, verbs::GET, &question(caller), place()));
@@ -163,7 +190,8 @@ const NO_POWER: &str = "grant.missing_power";
 fn s8_with_volume_on_off_no_call_is_treated_differently() {
     let mut vault = installed();
     assert!(is_done(&vault.set(None, keys::ON, Value::Bool(false))));
-    let r: Reported = vault.owner(verbs::REPORT, &crossing(a_caller("off"), 9_000_000), place());
+    let off = a_caller(&mut vault, "off");
+    let r: Reported = vault.owner(verbs::REPORT, &crossing(off, 9_000_000), place());
     assert_eq!(r, Reported { question: None, opened: false, crossings: 0 });
     assert!(open_questions(&mut vault).is_empty());
     assert!(stored_questions(&mut vault).is_empty());
@@ -173,7 +201,7 @@ fn s8_with_volume_on_off_no_call_is_treated_differently() {
 #[test]
 fn an_erase_of_a_question_leaves_no_row_of_the_pack() {
     let mut vault = installed();
-    let caller = a_caller("erased");
+    let caller = a_caller(&mut vault, "erased");
     // What only the question holds: the name of a verb the crossing names, and the subject's id in its key.
     let mut report = crossing(caller, 1_000_000);
     report.names = vec![Named { name: Subject::Verb(Name::new("notes.named_by_the_erased_question")), count: 7 }];
@@ -189,9 +217,10 @@ fn an_erase_of_a_question_leaves_no_row_of_the_pack() {
     assert_eq!(after, Vec::<String>::new(), "a scan of every stored row finds the name nowhere after the erase");
 }
 
-/// Sentence 7: an erase of the caller reaches the questions about it. A real caller has two questions (two kinds
-/// of crossing) and another caller has one; the Owner's erase of the first caller takes both of its questions in
-/// the same act and leaves the other's.
+/// Sentence 7: an erase of the caller reaches the questions about it and the sweep's place. A real caller has two
+/// questions (two kinds of crossing) and the job sweeps them before the erase; another caller has one; the Owner's
+/// erase of the first caller takes both of its questions in the same act and leaves the other's, and after the
+/// hearing no stored row of any table of the pack holds the erased caller's id.
 #[test]
 fn s7_an_erase_of_the_caller_reaches_every_question_about_it_and_no_other() {
     let mut vault = installed();
@@ -203,7 +232,11 @@ fn s7_an_erase_of_the_caller_reaches_every_question_about_it_and_no_other() {
     its_calls.names = vec![Named { name: Subject::Verb(Name::new("notes.only_the_erased_called")), count: 1_000_000 }];
     let _: Reported = vault.owner(verbs::REPORT, &its_calls, place());
     let _: Reported = vault.owner(verbs::REPORT, &ReportArgs { kind: SPEND, tally: 3, ..its_calls.clone() }, place());
+    // The job sweeps the erased caller's two questions: the sweep's place is written after one of them.
+    let _ = vault.tick_after(15_000);
+    assert_eq!(the_packs_rows(&mut vault).iter().filter(|(k, _)| k.table == kinds::TABLE_SWEEP_PLACE).count(), 1, "the sweep kept its place");
     let _: Reported = vault.owner(verbs::REPORT, &crossing(stays, 1_000_000), place());
+    assert_eq!(rows_holding(&mut vault, gone), 2, "before the erase the caller's id stands in the pack's rows (its two questions' keys)");
     assert_eq!(stored_questions(&mut vault).len(), 3, "one question per subject and kind");
     let before = vault.tables_holding(only_its);
     vault.reopen();
@@ -218,17 +251,21 @@ fn s7_an_erase_of_the_caller_reaches_every_question_about_it_and_no_other() {
     vault.reopen();
     let under_the_caller = rows.iter().filter(|(k, r)| k.table == kinds::TABLE_QUESTION && k.key.starts_with(&gone.to_stored()) && !r.body.is_empty()).count();
     assert_eq!(under_the_caller, 0, "no stored row of the pack is left under the erased caller's id");
+    vault.ticks(4);
+    assert_eq!(rows_holding(&mut vault, gone), 0, "after the hearing no stored row of any table of the pack holds the id, the sweep's place included");
+    assert_eq!(rows_holding(&mut vault, stays), 1, "the other caller's question stands");
 }
 
 /// Sentence 7, its other half (old FIX 3520): a caller's id stands in ANOTHER subject's question (a verb's, which
 /// names its callers); the Owner erases that caller the real way; the pack's entry that hears the erase writes
 /// the question again without the id. Read again, the question names the other caller alone, and no stored row
-/// of the pack's table holds the erased id. Both callers are let in AFTER the pack's install: the core tells an
-/// erase only of a row the pack was told of before (the need VOL-HEARD-ERASE covers the others).
+/// of the pack holds the erased id. The erased caller was let in BEFORE the pack's install: an erase of a row of a
+/// heard kind is told whether or not the pack was told of the row (VOL-HEARD-ERASE, mended in the core).
 #[test]
 fn s7_an_erase_of_a_caller_takes_its_id_out_of_another_subjects_question_that_names_it() {
-    let mut vault = installed();
-    let (_, gone) = a_real_caller(&mut vault, "named and erased");
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
+    let gone: Id = vault.let_in("named and erased", Some(place())).person.into();
+    vault.install(&declaration());
     let (_, stays) = a_real_caller(&mut vault, "named and kept");
     let verb = Subject::Verb(Name::new("notes.note.put"));
     let names = vec![Named { name: Subject::Caller(gone), count: 9 }, Named { name: Subject::Caller(stays), count: 5 }];
@@ -239,35 +276,33 @@ fn s7_an_erase_of_a_caller_takes_its_id_out_of_another_subjects_question_that_na
     let the_question = QuestionRef { subject: verb.id(), kind: crossing::CALLS };
     let before: QuestionSeen = vault.owner(verbs::GET, &the_question, place());
     assert_eq!(before.row.names, names, "the erased caller's id stands in the verb's question before the erase");
-    let rows_naming = |vault: &mut Vault, id: Id| -> usize {
+    let rows_naming = |vault: &mut Vault, id: Id, count: u64| -> usize {
         let rows = vault.stored_rows();
         vault.reopen();
-        rows.iter().filter(|(k, r)| k.table == kinds::TABLE_QUESTION && r.read_in_form::<QuestionRow>().is_ok_and(|q| q.names.contains(&Named { name: Subject::Caller(id), count: 9 }))).count()
+        rows.iter().filter(|(k, r)| k.table == kinds::TABLE_QUESTION && r.read_in_form::<QuestionRow>().is_ok_and(|q| q.names.contains(&Named { name: Subject::Caller(id), count }))).count()
     };
-    assert_eq!(rows_naming(&mut vault, gone), 2, "one at the vault's place, one at another place");
+    assert_eq!(rows_naming(&mut vault, gone, 9), 2, "one at the vault's place, one at another place");
+    assert_eq!(rows_naming(&mut vault, stays, 5), 2);
     vault.ticks(4);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, gone), place());
     vault.ticks(4);
     let after: QuestionSeen = vault.owner(verbs::GET, &the_question, place());
     assert_eq!(after.row.names, vec![Named { name: Subject::Caller(stays), count: 5 }], "the question names the other caller alone");
     assert_eq!(after.row.tally, 50_000_000, "the verb's own tally stays");
-    assert_eq!(rows_naming(&mut vault, gone), 0, "no stored question names the erased caller, at either place");
-    assert_eq!(rows_naming(&mut vault, stays), 0, "the other caller's name stands with its own count");
+    assert_eq!(rows_naming(&mut vault, gone, 9), 0, "no stored question names the erased caller, at either place");
+    assert_eq!(rows_holding(&mut vault, gone), 0, "no stored row of the pack holds the erased id");
+    assert_eq!(rows_naming(&mut vault, stays, 5), 2, "both rows still name the other caller with its own count");
     let far: QuestionSeen = vault.owner(verbs::GET, &QuestionRef { subject: far_verb.id(), kind: crossing::CALLS }, elsewhere());
     assert_eq!(far.row.names, vec![Named { name: Subject::Caller(stays), count: 5 }]);
 }
 
-/// Doors of the pack's own: `volume.answer` called by hand (even by the Owner, who holds every power) is refused,
-/// its answer is read from `tasks` by the pack's own act alone; a label past `volume.outcome.horizon_seconds` is
-/// refused naming that key; a report at a place the standing question is not inside is refused by a word of the
-/// pack's that says where the question stands.
+/// Doors of the pack's own: a label past `volume.outcome.horizon_seconds` is refused naming that key; a report at
+/// a place the standing question is not inside is refused by a word of the pack's that says where it stands.
 #[test]
-fn an_answer_by_hand_a_label_past_its_horizon_and_a_report_from_another_place_are_refused_by_their_words() {
+fn a_label_past_its_horizon_and_a_report_from_another_place_are_refused_by_their_words() {
     let mut vault = installed();
-    let caller = a_caller("door");
+    let caller = a_caller(&mut vault, "door");
     let _: Reported = vault.owner(verbs::REPORT, &crossing(caller, 1_000_000), place());
-    let by_hand = vault.owner_answer(verbs::ANSWER, &AnswerArgs { question: question(caller) }, place());
-    assert_eq!(refused(by_hand).word, words::NOT_OWN_ACT);
     let from_elsewhere = refused(vault.owner_answer(verbs::REPORT, &crossing(caller, 1_000_000), elsewhere()));
     assert_eq!(from_elsewhere.word, words::QUESTION_STANDS_ELSEWHERE, "{from_elsewhere:?}");
     // The horizon set to 0 seconds: the next call is 10 ms after the crossing, past it.
@@ -283,13 +318,14 @@ fn an_answer_by_hand_a_label_past_its_horizon_and_a_report_from_another_place_ar
 #[test]
 fn a_report_with_many_names_is_cut_not_refused_and_a_threshold_of_zero_reads_as_the_default() {
     let mut vault = installed();
-    let caller = a_caller("many names");
+    let caller = a_caller(&mut vault, "many names");
     let mut report = crossing(caller, 1_000_000);
     report.names = (0..5_000u64).map(|n| Named { name: Subject::Verb(Name::parse(&format!("notes.verb{n}")).expect("a name")), count: n }).collect();
     let cut: Reported = vault.owner(verbs::REPORT, &report, place());
     assert_eq!(cut, Reported { question: Some(caller), opened: true, crossings: 1 }, "5,000 names are taken in");
     assert!(is_done(&vault.set(None, keys::PER_CALLER, Value::Int(0))));
-    let small: Reported = vault.owner(verbs::REPORT, &crossing(a_caller("small"), 5), place());
+    let small = a_caller(&mut vault, "small");
+    let small: Reported = vault.owner(verbs::REPORT, &crossing(small, 5), place());
     assert_eq!(small, Reported { question: None, opened: false, crossings: 0 }, "a threshold of 0 does not make every report cross");
     let one: QuestionsSeen = vault.owner(verbs::QUESTIONS, &QuestionsArgs { open_only: false, count: u32::MAX }, place());
     assert_eq!((one.questions.len(), one.more), (1, false), "a count past the ceiling in code is read as the ceiling");
@@ -308,8 +344,9 @@ fn a_sweep_takes_its_page_from_after_the_last_key_swept_so_that_no_open_question
     let mut keys_in_order: Vec<Vec<u8>> = ["first", "second", "third"]
         .iter()
         .map(|label| {
-            let _: Reported = vault.owner(verbs::REPORT, &crossing(a_caller(label), 1_000_000), place());
-            question_key(&a_caller(label), &crossing::CALLS).key
+            let caller = a_caller(&mut vault, label);
+            let _: Reported = vault.owner(verbs::REPORT, &crossing(caller, 1_000_000), place());
+            ladder::sweep_order(&question_key(&caller, &crossing::CALLS).key)
         })
         .collect();
     keys_in_order.sort();
@@ -364,7 +401,7 @@ fn the_ask_this_pack_sends_is_taken_by_the_real_tasks_and_its_stored_settlement_
     vault.install(&pack_tasks::declaration());
     let project = elsewhere();
     let member = vault.let_in("answerer", Some(project));
-    let caller = a_caller("asked about");
+    let caller = a_caller(&mut vault, "asked about");
     let _: Reported = vault.owner(verbs::REPORT, &crossing(caller, 1_000_000), project);
     let seen: QuestionSeen = vault.owner(verbs::GET, &question(caller), project);
     let spec = ladder::ask_spec(&seen.row, vec![member.person.into()]);
@@ -378,4 +415,24 @@ fn the_ask_this_pack_sends_is_taken_by_the_real_tasks_and_its_stored_settlement_
     let settlement: SettlementRow = row.read_in_form().expect("the settlement of tasks reads in this pack's form");
     let state = ladder::after_settlement(&settlement.how, row.stamp.when);
     assert_eq!(state, QuestionState::Answered { verdict: Verdict::ABot, by: pack_call_volume::forms::AnsweredBy::Person(member.person.into()), at: row.stamp.when });
+}
+
+/// Old FIX 3520 (`still_kept`, `health_crossing_drop_erased_in_write_txn`): a caller is erased the real way; a
+/// report whose window still counts it opens no question under its id, and a verb's question it would be named in
+/// names the other caller alone. No stored row of the pack holds the erased id.
+#[test]
+fn a_report_after_the_erase_of_a_caller_opens_no_question_about_it_and_names_it_nowhere() {
+    let mut vault = installed();
+    let gone = a_caller(&mut vault, "erased, then still counted");
+    let stays = a_caller(&mut vault, "still a caller");
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, gone), place());
+    vault.ticks(4);
+    let about_it: Reported = vault.owner(verbs::REPORT, &crossing(gone, 9_000_000), place());
+    assert_eq!(about_it, Reported { question: None, opened: false, crossings: 0 }, "no question under the erased id");
+    let names = vec![Named { name: Subject::Caller(gone), count: 9 }, Named { name: Subject::Caller(stays), count: 5 }];
+    let verb = Subject::Verb(Name::new("notes.note.put"));
+    let _: Reported = vault.owner(verbs::REPORT, &ReportArgs { subject: verb.clone(), kind: crossing::CALLS, tally: 50_000_000, machine: None, names }, place());
+    let seen: QuestionSeen = vault.owner(verbs::GET, &QuestionRef { subject: verb.id(), kind: crossing::CALLS }, place());
+    assert_eq!(seen.row.names, vec![Named { name: Subject::Caller(stays), count: 5 }], "the verb's question names the kept caller alone");
+    assert_eq!(rows_holding(&mut vault, gone), 0, "no stored row of the pack holds the erased id");
 }

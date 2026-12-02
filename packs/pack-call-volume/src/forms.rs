@@ -17,7 +17,6 @@ pub mod names {
     /// The core's frame of heard changes (`HeardChanges`).
     pub const HEARD: Name = Name::new("volume.form.heard");
     pub const SCRUBBED: Name = Name::new("volume.form.scrubbed");
-    pub const ANSWER_ARGS: Name = Name::new("volume.form.answer_args");
     pub const LABEL_ARGS: Name = Name::new("volume.form.label_args");
     pub const MOVED: Name = Name::new("volume.form.moved");
     pub const QUESTIONS_ARGS: Name = Name::new("volume.form.questions_args");
@@ -28,6 +27,9 @@ pub mod names {
 
 /// The fingerprint purpose of a verb's subject id (a caller's subject id is the caller's own id).
 pub const PURPOSE_VERB_SUBJECT: Purpose = Purpose::new("volume.verb_subject");
+
+/// The fingerprint purpose of a question's place in the sweep's order (`ladder::sweep_order`, of its whole key).
+pub const PURPOSE_SWEEP_ORDER: Purpose = Purpose::new("volume.sweep_order");
 
 /// What a question is about: one caller's calls, or one verb's.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -88,7 +90,8 @@ pub enum QuestionState {
     /// Kept and not asked yet: the next sweep takes it.
     Open,
     /// Asked of a person: the ask of `tasks` it waits on. `None`: the ask was made and its id was not read back;
-    /// the sweep does not ask again, and a person's label is the question's later word.
+    /// the sweep does not ask again, a person's label is the question's later word, and the question lapses
+    /// `volume.answer.covers_seconds` after its last crossing (`ladder::covers`).
     Asked { ask: Option<Id> },
     /// Answered; the answer covers a later crossing of its subject for `volume.answer.covers_seconds`.
     Answered { verdict: Verdict, by: AnsweredBy, at: Moment },
@@ -142,12 +145,19 @@ pub struct QuestionRow {
     pub state: QuestionState,
     /// In the first form (no skip: the row also travels positionally inside `QuestionSeen`).
     pub label: Option<Label>,
-    /// The answer and label of the question before this one, when there was one.
+    /// The answer and label of the question before this one, when there was one (the last answer only).
     pub earlier: Option<Earlier>,
+    /// How often this question was asked of a person, and when last (`ladder::ASKS_AT_MOST`). Added with a
+    /// default and no skip: the row travels positionally inside `QuestionSeen`.
+    #[serde(default)]
+    pub asks: u32,
+    #[serde(default)]
+    pub last_asked: Option<Moment>,
 }
 
-/// The pack's one row of `volume.sweep_place` for each place a sweep ran at: the key of the last question swept,
-/// so that the next sweep starts after it and no open question waits behind a full page.
+/// The pack's one row of `volume.sweep_place` for each place a sweep ran at: the sweep order (`ladder::sweep_order`,
+/// a fingerprint of the whole key) of the last question swept, so that the next sweep starts after it and no open
+/// question waits behind a full page. It holds no caller's id.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SweepPlace {
     pub last: Vec<u8>,
@@ -196,12 +206,6 @@ pub struct Scrubbed {
     pub questions: u32,
 }
 
-/// `volume.answer`: the question, whose ask the pack reads from `tasks` itself.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AnswerArgs {
-    pub question: QuestionRef,
-}
-
 /// `volume.label`: an Owner's or an Admin's later word.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LabelArgs {
@@ -209,7 +213,7 @@ pub struct LabelArgs {
     pub verdict: Verdict,
 }
 
-/// What `volume.answer` and `volume.label` answer: the question and its state, never content.
+/// What `volume.label` answers: the question and its state, never content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Moved {
     pub question: QuestionRef,
@@ -296,6 +300,11 @@ pub mod tasks {
     pub struct AskArgs {
         pub task: Option<Id>,
         pub spec: AskSpec,
+    }
+    /// `tasks.form.task_ref`: the input of `tasks.ask.withdraw` (the ask's id).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct TaskRef {
+        pub task: Id,
     }
     /// `tasks.form.asked`.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

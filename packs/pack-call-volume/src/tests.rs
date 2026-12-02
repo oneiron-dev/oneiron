@@ -4,7 +4,7 @@
 
 use crate::declaration::{self, PER_CALLER, PER_VERB};
 use crate::forms::tasks::{AskArgs, Asked, Settled};
-use crate::forms::{AnsweredBy, Earlier, Label, Named, QuestionState, ReportArgs, Subject, Verdict};
+use crate::forms::{AnsweredBy, Earlier, Label, Named, QuestionRow, QuestionState, ReportArgs, Subject, Verdict};
 use crate::ladder::{self, Rung, Thresholds};
 use crate::{crossing, declaration as decl, keys, outside, question_key, verbs};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -52,7 +52,7 @@ fn the_declaration_is_stable_every_key_is_normal_and_it_asks_only_what_its_code_
     assert_eq!(int(&keys::SWEEP_PAGE), Some(256));
     // The Grant it asks for itself: its job's act, that act's one nested call, the read of the settlement.
     let asked: Vec<Name> = d.grant_asked.powers.iter().cloned().collect();
-    let mut owed = vec![verbs::SWEEP, outside::TASKS_ASK, core_pack_api::decls::grant::powers::READ, core_pack_api::decls::grant::powers::WORK];
+    let mut owed = vec![verbs::SWEEP, outside::TASKS_ASK, outside::TASKS_ASK_WITHDRAW, core_pack_api::decls::grant::powers::READ, core_pack_api::decls::grant::powers::WORK];
     owed.sort();
     assert_eq!(asked, owed, "no power that no code of the pack uses");
     assert!(d.words.receipt_words.is_empty(), "no receipt word is declared: no act ends in one");
@@ -171,6 +171,96 @@ fn a_question_without_an_erased_id_drops_its_name_and_keeps_the_answers_without_
     let unsigned = Some(Label { verdict: Verdict::ValidBurst, by: None, at: Moment(3) });
     assert_eq!((clean.label, clean.earlier), (unsigned, Some(Earlier { verdict: Verdict::ABot, by: AnsweredBy::ErasedPerson, at: Moment(0), label: unsigned })));
     assert!(!postcard::to_allocvec(&clean).unwrap().windows(33).any(|w| w == id(1).to_stored()), "no byte of the id is left in the row");
+}
+
+/// One hour of `volume.answer.covers_seconds`, in ms.
+const HOUR: u64 = 3_600_000;
+
+/// ASK-NO-ID: a question asked with no id read back waits on nobody: it covers later crossings until
+/// `covers_seconds` after its last crossing, and the next crossing after that opens a new question, which carries
+/// the answer before it (the last answer only).
+#[test]
+fn a_question_asked_with_no_id_lapses_its_seconds_after_its_last_crossing() {
+    let (mut row, _) = ladder::fold(None, &report(caller(1), 2_000_000), Moment(0), &t());
+    row.state = QuestionState::Asked { ask: None };
+    row.earlier = Some(Earlier { verdict: Verdict::ABot, by: AnsweredBy::Rule, at: Moment(0), label: None });
+    assert!(ladder::waits_on_nobody(&row) && !ladder::due(&row, Moment(HOUR * 9), 3_600), "nobody is asked again");
+    let (covered, new) = ladder::fold(Some(row.clone()), &report(caller(1), 2_000_000), Moment(HOUR), &t());
+    assert!(!new && covered.crossings == 2 && covered.last_raised == Moment(HOUR), "inside its seconds it counts the crossing");
+    let (fresh, new) = ladder::fold(Some(covered), &report(caller(1), 2_000_000), Moment(2 * HOUR + 1), &t());
+    assert!(new, "past its seconds after the last crossing the next crossing opens a new question");
+    assert_eq!((fresh.state, fresh.crossings, fresh.earlier), (QuestionState::Open, 1, row.earlier), "open, and the last answer carried");
+}
+
+/// A settlement that is no answer is asked again ONCE, `covers_seconds` after the first ask (not at the next
+/// sweep, 15 seconds on); a second such settlement leaves the question to a label, and it lapses like an answer.
+#[test]
+fn a_question_settled_with_no_answer_is_asked_again_once_after_its_seconds_then_left_to_a_label() {
+    let (row, _) = ladder::fold(None, &report(caller(1), 2_000_000), Moment(0), &t());
+    assert!(ladder::due(&row, Moment(0), 3_600), "a new question is asked at once");
+    let asked = ladder::moved(&row, QuestionState::Asked { ask: Some(id(8)) }, Moment(10));
+    assert_eq!((asked.asks, asked.last_asked), (1, Some(Moment(10))), "the row keeps how often and when it was asked");
+    assert!(ladder::due(&asked, Moment(25), 3_600), "its settlement is read");
+    let no = ladder::moved(&asked, ladder::after_settlement(&Settled::No, Moment(20)), Moment(25));
+    assert_eq!((no.state.clone(), no.asks), (QuestionState::Open, 1));
+    assert!(!ladder::due(&no, Moment(15_025), 3_600), "not asked again 15 seconds on");
+    assert!(!ladder::due(&no, Moment(10 + HOUR), 3_600) && ladder::due(&no, Moment(11 + HOUR), 3_600), "asked again once its seconds are past");
+    let again = ladder::moved(&no, QuestionState::Asked { ask: Some(id(9)) }, Moment(11 + HOUR));
+    let left = ladder::moved(&again, ladder::after_settlement(&Settled::NoAnswer, Moment(12 + HOUR)), Moment(13 + HOUR));
+    assert_eq!(left.asks, ladder::ASKS_AT_MOST);
+    assert!(!ladder::due(&left, Moment(100 * HOUR), 3_600), "a third time never");
+    assert!(ladder::covers(&left, Moment(HOUR), 3_600) && !ladder::covers(&left, Moment(HOUR + 1), 3_600), "it lapses its seconds after its last crossing");
+}
+
+/// Old FIX 10868 and FIX 9531: a covered crossing folds the report's names into the kept ones; a caller the
+/// question did not name before makes it a new check, open again and asked afresh, its answer kept as the earlier.
+#[test]
+fn a_covered_crossing_folds_its_names_in_and_a_caller_not_named_before_opens_the_question_again() {
+    let verb = Subject::Verb(Name::new("mail.send"));
+    let mut first = report(verb.clone(), 60_000_000);
+    first.names = vec![Named { name: caller(1), count: 9 }];
+    let (mut row, _) = ladder::fold(None, &first, Moment(0), &t());
+    row.state = QuestionState::Answered { verdict: Verdict::ValidBurst, by: AnsweredBy::Rule, at: Moment(5) };
+    let mut same = report(verb.clone(), 60_000_000);
+    same.names = vec![Named { name: caller(1), count: 12 }];
+    let (kept, new) = ladder::fold(Some(row.clone()), &same, Moment(6), &t());
+    assert!(!new);
+    assert_eq!((kept.names.clone(), kept.state.clone()), (vec![Named { name: caller(1), count: 12 }], row.state.clone()), "the same caller: its count folds in, the answer stands");
+    let mut joined = report(verb, 60_000_000);
+    joined.names = vec![Named { name: caller(2), count: 3 }];
+    let (reopened, new) = ladder::fold(Some(kept), &joined, Moment(7), &t());
+    assert!(!new, "the same row");
+    assert_eq!(reopened.names, vec![Named { name: caller(1), count: 12 }, Named { name: caller(2), count: 3 }]);
+    assert_eq!((reopened.state, reopened.asks, reopened.crossings), (QuestionState::Open, 0, 3), "a caller not named before: open again");
+    assert_eq!(reopened.earlier, Some(Earlier { verdict: Verdict::ValidBurst, by: AnsweredBy::Rule, at: Moment(5), label: None }));
+}
+
+/// Old `wire_health.rs` (FIX 3520): an erase withdraws the queued ask of each ASKED question whose kept names
+/// held the erased id, and that question is open again over the scrubbed row; no other question's ask is touched.
+#[test]
+fn an_erase_withdraws_the_ask_of_each_asked_question_that_named_the_id_and_no_other() {
+    let mut args = report(Subject::Verb(Name::new("mail.send")), 60_000_000);
+    args.names = vec![Named { name: caller(1), count: 9 }, Named { name: caller(2), count: 5 }];
+    let (open, _) = ladder::fold(None, &args, Moment(0), &t());
+    let asked = ladder::moved(&open, QuestionState::Asked { ask: Some(id(8)) }, Moment(1));
+    assert_eq!(ladder::ask_to_withdraw(&asked, &[id(1)]), Some(id(8)));
+    assert_eq!(ladder::ask_to_withdraw(&asked, &[id(7)]), None, "an ask that named no erased id stays");
+    assert_eq!(ladder::ask_to_withdraw(&open, &[id(1)]), None, "an open question has no ask");
+    assert_eq!(ladder::ask_to_withdraw(&QuestionRow { state: QuestionState::Asked { ask: None }, ..asked.clone() }, &[id(1)]), None, "no id, nothing to withdraw");
+    let back = ladder::withdrawn(ladder::without(asked, &[id(1)]));
+    assert_eq!((back.state.clone(), back.asks, back.names.clone()), (QuestionState::Open, 0, vec![Named { name: caller(2), count: 5 }]));
+    assert!(ladder::due(&back, Moment(2), 3_600), "the next sweep asks over the scrubbed row");
+}
+
+/// The sweep's place holds a fingerprint of the whole key swept, never the caller's id: the same key gives the
+/// same order, and no 33 bytes of the id stand in it.
+#[test]
+fn the_sweep_order_of_a_question_is_a_fingerprint_of_its_whole_key_with_no_byte_of_the_id() {
+    let key = question_key(&id(1), &crossing::CALLS).key;
+    let order = ladder::sweep_order(&key);
+    assert_eq!(order, ladder::sweep_order(&key));
+    assert_ne!(order, ladder::sweep_order(&question_key(&id(1), &SPEND).key), "a fingerprint of the whole key, not of the id alone");
+    assert!(!order.windows(33).any(|w| w == id(1).to_stored()));
 }
 
 proptest! {

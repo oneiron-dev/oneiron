@@ -54,8 +54,6 @@ pub mod verbs {
     pub const SWEEP: Name = Name::new("volume.sweep");
     /// The entry that hears the erase of a person or an agent: only the core calls it.
     pub const HEARD: Name = Name::new("volume.heard");
-    /// The pack's own act when the question it asked of a person is settled.
-    pub const ANSWER: Name = Name::new("volume.answer");
     /// An Owner's or an Admin's later word: a bot, or a valid burst.
     pub const LABEL: Name = Name::new("volume.label");
     pub const QUESTIONS: Name = Name::new("volume.questions");
@@ -84,6 +82,8 @@ pub mod outside {
     use core_pack_api::base::register::Name;
     // NAMES[tasks]
     pub const TASKS_ASK: Name = Name::new("tasks.ask");
+    /// The withdrawal of an ask the pack made, when an erase scrubs the question it asked about.
+    pub const TASKS_ASK_WITHDRAW: Name = Name::new("tasks.ask.withdraw");
     /// The table of `tasks` the sweep reads an ask's settlement from (key `<ask>/settlement`). NAMES[tasks], section 4.
     pub const TASKS_SETTLEMENT: Name = Name::new("tasks.settlement");
 }
@@ -98,17 +98,13 @@ pub mod words {
     pub const ROW_UNREADABLE: Name = Name::new("volume.row_unreadable");
     /// No question with that id at the call's place (or not shown to the caller).
     pub const NO_SUCH_QUESTION: Name = Name::new("volume.no_such_question");
-    /// `volume.answer` is the pack's own act only.
-    pub const NOT_OWN_ACT: Name = Name::new("volume.not_own_act");
-    /// The asked question is not settled yet, or settled with no answer of the two.
-    pub const NOT_SETTLED: Name = Name::new("volume.not_settled");
     /// A report at a place the standing question of its subject and kind is not inside.
     pub const QUESTION_STANDS_ELSEWHERE: Name = Name::new("volume.question_stands_elsewhere");
     /// A label past the key `volume.outcome.horizon_seconds`.
     pub const PAST_HORIZON: Name = Name::new("volume.past_horizon");
     /// The body was called with a name that is not one of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("volume.no_such_entry");
-    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_QUESTION, NOT_OWN_ACT, NOT_SETTLED, QUESTION_STANDS_ELSEWHERE, PAST_HORIZON, NO_SUCH_ENTRY];
+    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_QUESTION, QUESTION_STANDS_ELSEWHERE, PAST_HORIZON, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].
