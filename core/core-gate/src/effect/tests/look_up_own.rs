@@ -16,7 +16,7 @@ fn with_look_up(method: &str, path: &str) -> OutsideRequest {
 /// One unknown send with this look-up, against a port that answers the look-up's own request with 200: the script,
 /// the tick's report and the intent after it.
 fn unknown_send(method: &str, path: &str) -> (std::sync::Arc<Script>, EffectReport, IntentRow) {
-    let answered = LookUp::Answered { answer: FarAnswer { status: 200, body: b"{}".to_vec() }.encode() };
+    let answered = LookUp::Answered { answer: FarAnswer { status: 200, body: b"{}".to_vec(), ..Default::default() }.encode() };
     let script = Script::new().on_send(vec![SendOutcome::Unknown]).on_look_up(vec![answered]);
     let mut g = gate(&script);
     journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[with_look_up(method, path)], None, &JournalFacts::default(), 100);

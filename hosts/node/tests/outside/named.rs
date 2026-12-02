@@ -50,7 +50,7 @@ fn a_chunked_answer_over_tls_for_a_resolved_name_is_heard_once_and_kept_whole() 
     assert_eq!(seen.len(), 1, "heard once");
     assert_eq!((seen[0].path.as_str(), seen[0].header("host")), ("/send", Some(MAIL)));
     host.close();
-    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued".to_vec() })], "the chunks, joined");
+    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued".to_vec(), ..Default::default() })], "the chunks, joined");
     let mut host = open(opening());
     tick(&m, &mut host, 4_000);
     tick(&m, &mut host, 5_000);
@@ -91,7 +91,7 @@ fn a_malformed_chunked_answer_is_unknown_and_the_packs_own_look_up_is_asked() {
         assert!(recorded(&report), "{what}: {:?}", report.receipts);
         assert!(seen_as(&service, &[SENT_AS, ASKED_AS]), "{what}: one send, the pack's own look-up, no second send: {:?}", methods_and_paths(&service));
         host.close();
-        assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: FOUND.as_bytes().to_vec() })], "{what}: the look-up's answer, and no part of the malformed body");
+        assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: FOUND.as_bytes().to_vec(), ..Default::default() })], "{what}: the look-up's answer, and no part of the malformed body");
     }
 }
 

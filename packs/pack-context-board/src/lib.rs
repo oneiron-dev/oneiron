@@ -1,0 +1,114 @@
+//! The **context board**: it builds what an agent sees of the vault's present state before a model call (typed
+//! lines in sections, and their rendered text) and keeps a record of that frame.
+//!
+//! A host adds the pack with [`declaration`] and [`body`]. Every name the pack declares is a constant of this file;
+//! the forms of its verbs and of its port are in [`forms`].
+
+mod body;
+mod declaration;
+pub mod delta;
+pub mod forms;
+pub mod frame;
+pub mod layout;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::{BoardBody, count_tokens};
+pub use declaration::{VERSION, declaration};
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("board");
+
+/// Its kinds of row; each sits in a table of its own of the same name.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// One kept frame: what a step of a run was served.
+    pub const FRAME: Name = Name::new("board.frame");
+    /// One agent's own layout: shares, folded sections, filters, and the edits that wait for the next turn.
+    pub const LAYOUT: Name = Name::new("board.layout");
+    /// A row an agent or a room pinned, with the reason.
+    pub const PIN: Name = Name::new("board.pin");
+}
+
+/// Its verbs. Each is also the power a caller's Grant must name.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    pub const FRAME_BUILD: Name = Name::new("board.frame.build");
+    pub const FRAME_PEEK: Name = Name::new("board.frame.peek");
+    pub const FRAME_READ: Name = Name::new("board.frame.read");
+    pub const FRAME_FOLD: Name = Name::new("board.frame.fold");
+    pub const FRAME_DROP: Name = Name::new("board.frame.drop");
+    pub const EXPAND: Name = Name::new("board.expand");
+    pub const LAYOUT_SET: Name = Name::new("board.layout.set");
+    pub const PIN_PUT: Name = Name::new("board.pin.put");
+    pub const PIN_DROP: Name = Name::new("board.pin.drop");
+}
+
+/// The port other packs fill with a section of the frame, and its one operation.
+pub mod port {
+    use core_pack_api::base::register::Name;
+    pub const SECTION: Name = Name::new("board.section");
+    /// One section's rows for one reader: request [`crate::forms::SectionRequest`], answer [`crate::forms::SectionAnswer`].
+    pub const FILL: Name = Name::new("board.section.fill");
+}
+
+/// Its Setting keys.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// The total cap of a frame, in tokens.
+    pub const BUDGET_TOTAL: Name = Name::new("board.budget.total");
+    /// The share of the cap each section may take, by section key, in percent.
+    pub const BUDGET_SECTION: Name = Name::new("board.budget.section");
+    /// The most rows a section shows, by section key; the rest is behind a cursor.
+    pub const ROWS_SECTION: Name = Name::new("board.rows.section");
+    /// The order in which sections collapse under the cap.
+    pub const COLLAPSE_ORDER: Name = Name::new("board.collapse_order");
+    /// The Owner's default layout: the layout of a reader who has set none. A Map from a section key to a Map
+    /// with `share` (Int, percent) and `folded` (Bool).
+    pub const LAYOUT_DEFAULT: Name = Name::new("board.layout.default");
+    /// The Owner's override: its sections are laid over a reader's own layout. The same Map.
+    pub const LAYOUT_OVERRIDE: Name = Name::new("board.layout.override");
+    /// The rows a fold line names beside one count before it adds `+N`.
+    pub const FOLD_ATTENTION_ROWS: Name = Name::new("board.fold.attention_rows");
+    /// RISKY. True: the text of a row is escaped, quoted data inside a fence.
+    pub const OUTSIDE_TEXT_FENCED_AS_DATA: Name = Name::new("board.outside_text.fenced_as_data");
+}
+
+/// The effects its writes reach: rows of its own three kinds. Unguarded.
+pub mod effects {
+    use core_pack_api::base::register::Name;
+    pub const FRAME_ROWS: Name = Name::new("board.frame_rows");
+    pub const LAYOUT_ROWS: Name = Name::new("board.layout_rows");
+    pub const PIN_ROWS: Name = Name::new("board.pin_rows");
+}
+
+/// The words of its answers and refusals.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    /// A receipt word: the caller has nothing to read here; no frame and no row.
+    pub const NONE: Name = Name::new("board.none");
+    /// No kept frame of that id at the call's place.
+    pub const FRAME_GONE: Name = Name::new("board.frame_gone");
+    /// A source of the kept frame is missing or hidden from today's reader: the whole frame is refused.
+    pub const SOURCE_HIDDEN: Name = Name::new("board.source_hidden");
+    /// The line asked for is of an older frame than the reader's last.
+    pub const STALE_FRAME: Name = Name::new("board.stale_frame");
+    /// The frame's turn was folded: its hash stands, its lines are gone.
+    pub const BEYOND_FOLD: Name = Name::new("board.beyond_fold");
+    /// The input's arguments do not decode as the verb's input form.
+    pub const INPUT_UNREADABLE: Name = Name::new("board.input_unreadable");
+    /// A layout edit breaks a rule of the layout (a key, a share, a bound).
+    pub const LAYOUT_REFUSED: Name = Name::new("board.layout_refused");
+    /// The body was called with a name that is not one of its verbs.
+    pub const NO_SUCH_ENTRY: Name = Name::new("board.no_such_entry");
+
+    pub const ERRORS: &[Name] = &[FRAME_GONE, SOURCE_HIDDEN, STALE_FRAME, BEYOND_FOLD, INPUT_UNREADABLE, LAYOUT_REFUSED, NO_SUCH_ENTRY];
+}
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> BoardBody {
+    BoardBody::new()
+}
