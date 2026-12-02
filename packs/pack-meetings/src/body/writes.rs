@@ -183,7 +183,7 @@ impl MeetingsBody {
 }
 
 /// The place the event's row is shown at: the pack's claims about it are written there, citing it.
-fn event_place(view: &dyn View, event: Id) -> Result<Place, Refusal> {
+pub(super) fn event_place(view: &dyn View, event: Id) -> Result<Place, Refusal> {
     view.get(&event_key(event)).map(|row| row.place).ok_or_else(no_such_event)
 }
 
