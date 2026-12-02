@@ -540,3 +540,24 @@ fn a_field_on_a_page_its_item_lacks_is_refused_before_anything_is_written() {
     name_the_sealer(&mut vault, "no-such-sealer");
     assert_eq!(refused(vault.owner_answer(verbs::SEND, &RequestRef { request: drafted.request }, home())).word, words::NO_SEALER_HERE);
 }
+
+#[test]
+fn a_decline_owes_the_seal_and_rejected_is_written_only_with_a_sealed_copy_that_verified() {
+    let mut vault = vault();
+    name_the_sealer(&mut vault, DOWN);
+    let (mia, noa) = (vault.let_in("Mia", Some(home())), vault.let_in("Noa", Some(home())));
+    let request = sent(&mut vault, false, &[("mia", &mia), ("noa", &noa)], 3_600);
+    let declined = step(&mut vault, &mia, request, "mia", SignAction::Decline { reason: "the rent is not the rent we agreed".to_string() });
+    assert_eq!((declined.step, declined.state.status), (Step::AwaitingSeal, Status::AwaitingSeal));
+    // The other signer no longer signs, and nothing says "rejected" while no sealed copy verified.
+    assert_eq!(step(&mut vault, &noa, request, "noa", SignAction::Review).step, Step::AwaitingSeal);
+    vault.ticks_and_refusals(3);
+    assert_eq!(shown(&mut vault, request).state.status, Status::AwaitingSeal);
+    name_the_sealer(&mut vault, GOOD);
+    vault.tick_after(20_000);
+    vault.ticks_and_refusals(3);
+    let after = shown(&mut vault, request);
+    assert_eq!(after.state.status, Status::Rejected);
+    assert_eq!(words_of(&after)[2..], ["viewed", "declined", "viewed", "rejected"]);
+    assert!(after.sealed.len() == 1 && after.sealed[0].rejected, "the sealed copy of a declined request says so");
+}

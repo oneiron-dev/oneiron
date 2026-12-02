@@ -136,3 +136,26 @@ proptest! {
         prop_assert!(canonical_reference(&longer).is_err());
     }
 }
+
+/// One request and one answer of the port's `seal`, as bytes: a filler's builder compares its own copy of the forms
+/// with these, byte for byte (the same bytes stand in the pack's notes).
+#[test]
+fn the_ports_seal_request_and_answer_have_these_bytes() {
+    use crate::request_forms::{FieldGeometry, FieldMeta};
+    use crate::seal_port::{SealAnswer, SealField, SealRequest, SealValue};
+    let request = SealRequest {
+        operation: Id::from_stored(&[1; 33]).expect("a stored id"),
+        profile: SealProfile::BaselineT,
+        original: b"%PDF".to_vec(),
+        fields: vec![SealField { id: "f".to_string(), geometry: FieldGeometry { page: 1, x_percent: 10.0, y_percent: 20.0, width_percent: 30.0, height_percent: 5.0 }, meta: FieldMeta::Text { max_bytes: 64 }, value: SealValue::Text("Ann".to_string()) }],
+        evidence_lines: vec!["0 100 drafted".to_string()],
+        chain_head: [7; 32],
+    };
+    let answer = SealAnswer::Sealed(Sealed { bytes: b"%PDF+".to_vec(), requested: SealProfile::BaselineT, achieved: SealProfile::BaselineB, degraded: vec![SealDegrade { requested: SealProfile::BaselineT, achieved: SealProfile::BaselineB, reason: SealDegradeReason::TimestampUnavailable }], self_verify: report(SealVerdict::Passed, Some(SealProfile::BaselineB)) });
+    let hex = |bytes: Vec<u8>| core_pack_api::base::hex::encode(&bytes);
+    assert_eq!(hex(postcard::to_allocvec(&request).expect("plain data")), GOLDEN_SEAL_REQUEST);
+    assert_eq!(hex(postcard::to_allocvec(&answer).expect("plain data")), GOLDEN_SEAL_ANSWER);
+}
+
+const GOLDEN_SEAL_REQUEST: &str = "2101010101010101010101010101010101010101010101010101010101010101010101042550444601016601000000000000244000000000000034400000000000003e40000000000000144005400003416e6e010d302031303020647261667465640707070707070707070707070707070707070707070707070707070707070707";
+const GOLDEN_SEAL_ANSWER: &str = "0005255044462b0100010100000000010001000000";
