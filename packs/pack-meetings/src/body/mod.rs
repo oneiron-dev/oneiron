@@ -1,18 +1,59 @@
-//! The compiled body: one module per group of entries, and the parts they share.
+//! The compiled body: the reads, the writes of an outcome and an opt-in, the watch with its two jobs, and the parts
+//! they share (reading the event through `calendar.read`, the believed claims about it, the Settings in force).
 
-use crate::{declaration, words};
+mod jobs;
+mod reads;
+mod writes;
+
+use crate::calendar_forms::EventSeen;
+use crate::forms::{EventRef, OutcomeValue, WatchRow};
+use crate::{PACK, calendar, declaration, jobs as job, kinds, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin};
+use core_pack_api::rows::memory::{ClaimBody, EntityId, Filter, TABLE_CLAIM, TABLE_ENTITY, WriteContext, Writer, WriterClass, claim_of_key};
+use core_pack_api::rows::store::{KindDecl, RowKey, View};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 /// The body of the meetings pack.
 pub struct MeetingsBody {
     declaration: Declaration,
 }
 
+/// One believed claim about an event: its key and its stored form.
+pub(crate) struct Believed {
+    pub key: RowKey,
+    pub claim: ClaimBody,
+}
+
 impl MeetingsBody {
     pub fn new() -> MeetingsBody {
         MeetingsBody { declaration: declaration() }
+    }
+
+    fn kind(&self, name: &Name) -> &KindDecl {
+        self.declaration.kinds.iter().find(|kind| &kind.name == name).expect("a kind this pack declares")
+    }
+
+    /// The verb's own form: the frame read as the verb's declaration says, then its `args`.
+    fn args<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+        let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
+        let frame = read_input(decl, &cx.place, input)?;
+        postcard::from_bytes(&frame.args).map_err(|_| unreadable(&format!("the arguments of {verb}")))
+    }
+
+    /// A whole-number Setting in force (a value that does not read as one counts as the key's default).
+    fn int(&self, cx: &ActContext, key: &Name) -> u64 {
+        let decl = self.declaration.keys.iter().find(|k| &k.name == key).expect("a key this pack declares");
+        let n = cx.settings.get(key).and_then(|v| v.as_int()).or(decl.default.as_int()).unwrap_or(0);
+        u64::try_from(n).unwrap_or(0)
+    }
+
+    /// A switch in force.
+    fn switch(&self, cx: &ActContext, key: &Name) -> bool {
+        let decl = self.declaration.keys.iter().find(|k| &k.name == key).expect("a key this pack declares");
+        cx.settings.get(key).and_then(|v| v.as_bool()).or(decl.default.as_bool()).unwrap_or(true)
     }
 }
 
@@ -27,11 +68,105 @@ impl CompiledBody for MeetingsBody {
         self.declaration.pin()
     }
 
-    fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{name} is not built yet")))
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        match name {
+            n if n == &verbs::IS_MEETING => self.is_meeting(cx, view, self.args(n, cx, input)?, core),
+            n if n == &verbs::BRIEF_RENDER => self.render(cx, view, self.args(n, cx, input)?, core),
+            n if n == &verbs::OUTCOME_READ => self.outcome_read(cx, view, self.args(n, cx, input)?, core),
+            n if n == &verbs::OUTCOME_RECORD => self.outcome_record(cx, view, self.args(n, cx, input)?, core),
+            n if n == &verbs::OUTCOME_ANSWER => self.outcome_answer(cx, view, self.args(n, cx, input)?, core),
+            n if n == &verbs::OPT_IN_SET => self.opt_in(cx, view, self.args(n, cx, input)?, core),
+            n if n == &verbs::WATCH => {
+                let EventRef { event } = self.args(n, cx, input)?;
+                self.watch(cx, view, event, cx.place, core)
+            }
+            n if n == &job::BRIEF_DELIVER => self.deliver(cx, view, input, core),
+            n if n == &job::OUTCOME_ASK => self.ask(cx, view, input, core),
+            n if n == &job::HEARD => self.heard(cx, view, input, core),
+            other => Err(no_such_entry(other)),
+        }
     }
 
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the meetings pack declares no hook {hook}")))
+        Err(no_such_entry(hook))
     }
+}
+
+/// The proved writer of this act; until the Gate fills it (DOOR-2) the act's actor as a person.
+fn writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
+    WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Human }), at: cx.at }
+}
+
+/// The event as `calendar.read` gives it to this act: not shown, not there and refused are one answer.
+fn read_event(core: &dyn CoreCalls, event: Id) -> Result<EventSeen, Refusal> {
+    match core.call_verb(&calendar::READ, &ActInput { args: encode(&EventRef { event }), ..ActInput::default() }.encode()) {
+        InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| unreadable("the answer of calendar.read")),
+        InnerCall::Refused(_) | InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => Err(no_such_event()),
+    }
+}
+
+/// The claims about `event` that the act's view gives and that are believed at the act's moment.
+fn believed_about(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, event: Id) -> Vec<Believed> {
+    core.memory()
+        .read_rows(view, &TABLE_CLAIM, &Filter::default(), 0)
+        .into_iter()
+        .filter_map(|seen| {
+            let claim = seen.row.read::<ClaimBody>()?;
+            (claim.subject == EntityId(event) && claim.believed_at(cx.at)).then_some(Believed { key: seen.key, claim })
+        })
+        .collect()
+}
+
+/// The believed outcome claims among `claims`, each with its id and value (a value that does not decode is left out).
+fn outcomes(claims: &[Believed]) -> Vec<(Id, OutcomeValue)> {
+    claims
+        .iter()
+        .filter(|b| b.claim.predicate == kinds::OUTCOME)
+        .filter_map(|b| Some((claim_of_key(&b.key)?.1.0, OutcomeValue::decode(&b.claim.value)?)))
+        .collect()
+}
+
+/// The value of the newest believed opt-in claim (by its belief moment, then its key).
+fn opt_in_value(claims: &[Believed]) -> Option<&str> {
+    claims.iter().filter(|b| b.claim.predicate == kinds::OPT_IN).max_by_key(|b| (b.claim.believed.from, &b.key.key)).map(|b| b.claim.value.as_str())
+}
+
+/// The key of the watch row of one event: under the event's stored id, so it goes with the event.
+pub(crate) fn watch_key(event: Id) -> RowKey {
+    RowKey::new(kinds::WATCH, [event.to_stored().as_slice(), b"/watch"].concat())
+}
+
+/// The key of the event's entity.
+fn event_key(event: Id) -> RowKey {
+    RowKey::by_id(TABLE_ENTITY, event)
+}
+
+fn read_watch(view: &dyn View, key: &RowKey) -> Option<(core_pack_api::rows::store::Row, WatchRow)> {
+    let row = view.get(key)?;
+    let watch = row.read_in_form::<WatchRow>().ok()?;
+    Some((row, watch))
+}
+
+fn own_act(cx: &ActContext) -> bool {
+    cx.is_own_act_of(&PACK)
+}
+
+fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("a form of this pack encodes")
+}
+
+fn done<T: Serialize>(output: &T, batch: core_pack_api::rows::store::Batch) -> Answer {
+    Answer { output: encode(output), batch, ..Answer::default() }
+}
+
+fn unreadable(what: &str) -> Refusal {
+    Refusal::new(words::INPUT_UNREADABLE, format!("{what} do not read as the form"))
+}
+
+fn no_such_event() -> Refusal {
+    Refusal::new(words::NO_SUCH_EVENT, "no event with that id is shown at the call's place")
+}
+
+fn no_such_entry(name: &Name) -> Refusal {
+    Refusal::new(words::NO_SUCH_ENTRY, format!("the meetings pack has no verb, job or hook {name}"))
 }

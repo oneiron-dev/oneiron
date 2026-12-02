@@ -3,7 +3,7 @@
 use crate::forms::names as form;
 use crate::{PACK, calendar, effects, jobs, keys, kinds, receipts, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
+use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE};
 use core_pack_api::decls::schedule::{JobDecl, When};
@@ -39,18 +39,18 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
-    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::SENT_OUTSIDE, guarded: false }];
+    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.jobs = declared_jobs();
     // A new time arms the jobs again; a cancel before the start writes `cancelled_pre_start` (G2: only changes
     // after the install are told).
-    d.hears = vec![calendar::EVENT];
+    d.hears = vec![calendar::EVENT, calendar::STATUS];
     d.words = Words { purposes: Vec::new(), receipt_words: receipts::ALL.to_vec(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
     // The Grant it asks for itself: its two jobs and its hearing, the read that shows them the rows, Memory's write
     // of a claim and a record, and `calendar.read`. Nothing that sends.
     d.grant_asked = GrantAsked {
-        powers: [jobs::BRIEF_DELIVER, jobs::OUTCOME_ASK, jobs::HEARD, powers::READ, powers::WORK, calendar::READ].into_iter().collect(),
+        powers: [jobs::BRIEF_DELIVER, jobs::OUTCOME_ASK, jobs::HEARD, powers::READ, powers::WORK, calendar::READ, calendar::OCCURRENCES].into_iter().collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
@@ -74,10 +74,8 @@ fn declared_kinds() -> Vec<KindDecl> {
         claim(kinds::OUTCOME),
         claim(kinds::OPT_IN),
         derived(kinds::BRIEF, &[]),
-        derived(kinds::FOLLOW_UP, &[kinds::FOLLOW_UP_STATE]),
         // Keyed `<event stored id>/watch`: the erase and the delete of the event take it.
         KindDecl::new(kinds::WATCH, kinds::WATCH, Shape::Table).goes_with(&[calendar::EVENT]),
-        KindDecl::new(kinds::FOLLOW_UP_STATE, kinds::FOLLOW_UP_STATE, Shape::Table),
     ]
 }
 
@@ -85,11 +83,6 @@ fn declared_kinds() -> Vec<KindDecl> {
 fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [effects::ROWS];
     let write = |name, input, output, undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &fx);
-    // The approve sends through mail's verb: a send to a person outside, asked every time unless a row of the
-    // Owner's says otherwise; the recipients are the frame's.
-    let mut approve =
-        VerbDecl::write(verbs::FOLLOW_UP_APPROVE, form::APPROVE_ARGS, form::APPROVED, OUTBOUND_SEND, Undo::OneWay, &[effects::ROWS, effects::SENT_OUTSIDE]);
-    approve.reads_recipients = true;
     vec![
         VerbDecl::read(verbs::IS_MEETING, form::EVENT_REF, form::MEETING_SEEN),
         VerbDecl::read(verbs::BRIEF_RENDER, form::EVENT_REF, form::BRIEF_SEEN),
@@ -99,9 +92,6 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::OUTCOME_ANSWER, form::OUTCOME_ANSWER, form::OUTCOME_STATED, Undo::ByVerb { verb: verbs::OUTCOME_ANSWER }),
         write(verbs::OPT_IN_SET, form::OPT_IN, form::OPT_IN_STATED, Undo::ByVerb { verb: verbs::OPT_IN_SET }),
         write(verbs::WATCH, form::EVENT_REF, form::WATCHED, Undo::Unstated),
-        write(verbs::FOLLOW_UP_DRAFT, form::DRAFT_ARGS, form::DRAFTED, Undo::ByVerb { verb: verbs::FOLLOW_UP_DISCARD }),
-        write(verbs::FOLLOW_UP_DISCARD, form::FOLLOW_UP_REF, form::FOLLOW_UP_MOVED, Undo::Unstated),
-        approve,
         // The two armed jobs. A key a caller hands in is cut to the call's place like any other; only the pack's
         // own firing (`is_own_act_of`) ends quietly on a row it is not given.
         write(jobs::BRIEF_DELIVER, form::CORE_FRAME, form::BRIEF_DELIVERED, Undo::Unstated),
@@ -133,10 +123,9 @@ fn declared_jobs() -> Vec<JobDecl> {
     vec![armed(jobs::BRIEF_DELIVER), armed(jobs::OUTCOME_ASK), JobDecl::hearing(jobs::HEARD).under_power(jobs::HEARD)]
 }
 
-/// The Owner holds every power. An admin: all. An agent's Grant (`delegate`): all but the approve of a send.
+/// The Owner holds every power. An admin and an agent's Grant (`delegate`): all the verbs of this build (the
+/// follow-up's approve, which an agent's Grant would not hold, is not built: NOT-DONE in the notes).
 fn role_presets() -> Vec<RolePreset> {
-    let reads_and_writes =
-        [verbs::IS_MEETING, verbs::BRIEF_RENDER, verbs::OUTCOME_READ, verbs::OUTCOME_RECORD, verbs::OUTCOME_ANSWER, verbs::OPT_IN_SET, verbs::WATCH, verbs::FOLLOW_UP_DRAFT, verbs::FOLLOW_UP_DISCARD];
-    let admin = reads_and_writes.iter().cloned().chain([verbs::FOLLOW_UP_APPROVE]).collect();
-    vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: DELEGATE, powers: reads_and_writes.into_iter().collect() }]
+    let all = [verbs::IS_MEETING, verbs::BRIEF_RENDER, verbs::OUTCOME_READ, verbs::OUTCOME_RECORD, verbs::OUTCOME_ANSWER, verbs::OPT_IN_SET, verbs::WATCH];
+    [ADMIN, DELEGATE].into_iter().map(|role| RolePreset { role, powers: all.iter().cloned().collect() }).collect()
 }

@@ -7,6 +7,8 @@
 //! is the compiled body.
 
 mod body;
+pub mod brief;
+pub mod calendar_forms;
 mod declaration;
 pub mod forms;
 pub mod ladder;
@@ -34,7 +36,8 @@ pub mod kinds {
     /// The text of a brief that was delivered to one reader: a record of Memory's whose sources are the rows it
     /// cites.
     pub const BRIEF: Name = Name::new("meetings.brief");
-    /// A drafted follow-up for one person: a record of Memory's whose sources are the turns it rests on.
+    /// A drafted follow-up for one person: a record of Memory's whose sources are the turns it rests on. NOT
+    /// DECLARED in this build (it waits for `source-import`'s names and a paid call, MW-1).
     pub const FOLLOW_UP: Name = Name::new("meetings.follow_up");
     /// One meeting the pack watches: ids, times and the asks made, no word; keyed under the event's stored id,
     /// it goes with the event. The brief's and the question's jobs are armed for it.
@@ -61,7 +64,8 @@ pub mod verbs {
     pub const OPT_IN_SET: Name = Name::new("meetings.opt_in.set");
     /// Start watching one event: the pack reads it through `calendar.read` and arms the brief and the question.
     pub const WATCH: Name = Name::new("meetings.watch");
-    /// A drafted follow-up from a landed session of `source-import`, through `model-routing`'s verb.
+    /// NOT DECLARED in this build, with the two below: a drafted follow-up from a landed session of
+    /// `source-import`, through `model-routing`'s verb.
     pub const FOLLOW_UP_DRAFT: Name = Name::new("meetings.follow_up.draft");
     /// The draft is not sent.
     pub const FOLLOW_UP_DISCARD: Name = Name::new("meetings.follow_up.discard");
@@ -87,6 +91,8 @@ pub mod calendar {
     pub const EVENT: Name = Name::new("calendar.event");
     /// `calendar.read`: in `EventRef { event: Id }`, out `EventSeen`.
     pub const READ: Name = Name::new("calendar.read");
+    /// `calendar.occurrences`: in `OccurrencesQuery`, out `Occurrences`; asked for the zone's offset (BOOK-N1).
+    pub const OCCURRENCES: Name = Name::new("calendar.occurrences");
     /// A claim per attendee: `<role>;<partstat>;<address as said>`.
     pub const ATTENDEE: Name = Name::new("calendar.attendee");
     /// `<confirmed|cancelled>;<basis>;<UNIX seconds>`.
@@ -122,6 +128,7 @@ pub mod keys {
 pub mod effects {
     use core_pack_api::base::register::Name;
     pub const ROWS: Name = Name::new("meetings.rows");
+    /// NOT DECLARED in this build: the follow-up's send.
     pub const SENT_OUTSIDE: Name = Name::new("meetings.sent_outside");
 }
 
@@ -133,7 +140,8 @@ pub mod receipts {
     pub const ANSWERED: Name = Name::new("meetings.answered");
     pub const EARNED: Name = Name::new("meetings.earned");
     pub const DRAFTED: Name = Name::new("meetings.drafted");
-    pub const ALL: &[Name] = &[BRIEFED, ASKED, ANSWERED, EARNED, DRAFTED];
+    /// NOT DECLARED in this build: `meetings.drafted` (the follow-up).
+    pub const ALL: &[Name] = &[BRIEFED, ASKED, ANSWERED, EARNED];
 }
 
 /// The words a refusal of this pack can end in.
@@ -145,11 +153,9 @@ pub mod words {
     pub const INPUT_UNREADABLE: Name = Name::new("meetings.input_unreadable");
     /// No event with that id is shown to the caller at the call's place (`calendar.read` does not answer it).
     pub const NO_SUCH_EVENT: Name = Name::new("meetings.no_such_event");
-    /// No follow-up with that id at the call's place, or not in a state that allows the move.
-    pub const NO_SUCH_FOLLOW_UP: Name = Name::new("meetings.no_such_follow_up");
     /// The body was called with a name that is not one of its verbs or jobs.
     pub const NO_SUCH_ENTRY: Name = Name::new("meetings.no_such_entry");
-    pub const ALL: &[Name] = &[NO_EVIDENCE, INPUT_UNREADABLE, NO_SUCH_EVENT, NO_SUCH_FOLLOW_UP, NO_SUCH_ENTRY];
+    pub const ALL: &[Name] = &[NO_EVIDENCE, INPUT_UNREADABLE, NO_SUCH_EVENT, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].
