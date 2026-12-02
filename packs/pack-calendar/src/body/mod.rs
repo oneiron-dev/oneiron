@@ -90,6 +90,8 @@ impl CompiledBody for CalendarBody {
             event::cancel(&call, args(&frame.args)?)
         } else if name == &verbs::IMPORT {
             import::import(&call, args(&frame.args)?)
+        } else if name == &verbs::REVIEW_LIST {
+            import::review_list(&call, args(&frame.args)?)
         } else if name == &verbs::REVIEW_SETTLE {
             import::settle(&call, args(&frame.args)?)
         } else if name == &verbs::ACCOUNT_ATTACH {

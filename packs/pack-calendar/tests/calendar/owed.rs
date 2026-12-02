@@ -164,7 +164,7 @@ fn an_agents_put_over_an_event_a_person_wrote_is_refused_and_the_event_stands() 
 /// bounds in any event refuses the whole text and leaves nothing behind.
 #[test]
 fn an_absence_is_the_weakest_evidence_and_one_bad_value_refuses_the_whole_text() {
-    use pack_calendar::forms::{EventPutOutput, EventRef, ImportArgs, ImportOutput, SettleArgs, SettleOutput, StatusBasis, StatusSaid};
+    use pack_calendar::forms::{EventPutOutput, EventRef, ImportArgs, ImportOutput, StatusBasis, StatusSaid};
     let (mut vault, account) = opened_with_an_account();
     let (two, own) = ("two-sources-0001@example.com", "owner-cancelled-0001@example.com");
     let text = |uid: &str, extra: &str| format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//rules//EN\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260312T090000Z\r\nDTEND:20260312T100000Z\r\nSUMMARY:event {uid}\r\n{extra}END:VEVENT\r\nEND:VCALENDAR\r\n").into_bytes();
@@ -179,7 +179,7 @@ fn an_absence_is_the_weakest_evidence_and_one_bad_value_refuses_the_whole_text()
     let other = "file:other-0001.ics";
     whole(&mut vault, &[two, own]);
     let _: ImportOutput = owner(&mut vault, verbs::IMPORT, &ImportArgs { system: other.to_owned(), text: text(two, ""), whole_view: false });
-    let _: SettleOutput = owner(&mut vault, verbs::REVIEW_SETTLE, &SettleArgs { system: other.to_owned(), accept: true });
+    settle_as(&mut vault, other, true);
     assert_eq!(read(&mut vault, event_of(two)).passports.len(), 2, "one event, known by two systems");
 
     // The Owner cancels one event; then a whole view of the account carries neither.
@@ -199,11 +199,11 @@ fn an_absence_is_the_weakest_evidence_and_one_bad_value_refuses_the_whole_text()
 
     // The organiser's cancel in the text, then a later live revision: the cancel stands (never "confirmed").
     let _: ImportOutput = owner(&mut vault, verbs::IMPORT, &ImportArgs { system: other.to_owned(), text: text(two, "SEQUENCE:1\r\nSTATUS:CANCELLED\r\n"), whole_view: false });
-    let _: SettleOutput = owner(&mut vault, verbs::REVIEW_SETTLE, &SettleArgs { system: other.to_owned(), accept: true });
+    settle_as(&mut vault, other, true);
     let said = read(&mut vault, event_of(two));
     assert_eq!((said.status, said.status_basis), (StatusSaid::Cancelled, Some(StatusBasis::ImportedCancel)));
     let _: ImportOutput = owner(&mut vault, verbs::IMPORT, &ImportArgs { system: other.to_owned(), text: text(two, "SEQUENCE:2\r\n"), whole_view: false });
-    let _: SettleOutput = owner(&mut vault, verbs::REVIEW_SETTLE, &SettleArgs { system: other.to_owned(), accept: true });
+    settle_as(&mut vault, other, true);
     let later = read(&mut vault, event_of(two));
     assert_eq!((later.status, later.status_basis), (StatusSaid::Cancelled, Some(StatusBasis::ImportedCancel)), "a later live revision does not end the organiser's cancel");
 

@@ -81,6 +81,8 @@ pub mod verbs {
     pub const EVENT_PUT: Name = Name::new("calendar.event.put");
     pub const EVENT_CANCEL: Name = Name::new("calendar.event.cancel");
     pub const IMPORT: Name = Name::new("calendar.import");
+    /// What waits for the review of one source, with the version a settle names.
+    pub const REVIEW_LIST: Name = Name::new("calendar.review.list");
     pub const REVIEW_SETTLE: Name = Name::new("calendar.review.settle");
     pub const ACCOUNT_ATTACH: Name = Name::new("calendar.account.attach");
     pub const ACCOUNT_DETACH: Name = Name::new("calendar.account.detach");
@@ -126,7 +128,9 @@ pub mod purposes {
     pub const ACCOUNT: Purpose = Purpose::new("calendar.account");
     /// The last part of the key of an event's kept calendar text: the system it came from.
     pub const TEXT: Purpose = Purpose::new("calendar.text");
-    pub const ALL: &[Purpose] = &[UID, ACCOUNT, TEXT];
+    /// The version of one source's waiting list: the events and the claims that wait.
+    pub const REVIEW: Purpose = Purpose::new("calendar.review");
+    pub const ALL: &[Purpose] = &[UID, ACCOUNT, TEXT, REVIEW];
 }
 
 /// The words a refusal of this pack can end in, and the words of its receipts.
@@ -160,7 +164,9 @@ pub mod words {
     pub const PERSONS_WORD: Name = Name::new("calendar.persons_word");
     /// The account sits at a place inside the call's place: a pull runs at the account's own place.
     pub const ACCOUNT_ELSEWHERE: Name = Name::new("calendar.account_elsewhere");
-    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, ACCOUNT_EXISTS, WIRE_LATER, SERIES_TOO_DENSE, PERSONS_WORD, ACCOUNT_ELSEWHERE];
+    /// The list a settle names changed since it was read: nothing moves; the caller reads the list again.
+    pub const REVIEW_CHANGED: Name = Name::new("calendar.review_changed");
+    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, ACCOUNT_EXISTS, WIRE_LATER, SERIES_TOO_DENSE, PERSONS_WORD, ACCOUNT_ELSEWHERE, REVIEW_CHANGED];
 }
 
 /// The compiled body a host adds beside [`declaration`].

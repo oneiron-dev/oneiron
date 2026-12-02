@@ -21,6 +21,8 @@ pub mod names {
     pub const IMPORT_OUTPUT: Name = Name::new("calendar.form.import_output");
     pub const SETTLE_ARGS: Name = Name::new("calendar.form.settle_args");
     pub const SETTLE_OUTPUT: Name = Name::new("calendar.form.settle_output");
+    pub const REVIEW_REF: Name = Name::new("calendar.form.review_ref");
+    pub const REVIEW_LIST: Name = Name::new("calendar.form.review_list");
     pub const ACCOUNT_ARGS: Name = Name::new("calendar.form.account_args");
     pub const ACCOUNT_REF: Name = Name::new("calendar.form.account_ref");
     pub const ACCOUNT_SEEN: Name = Name::new("calendar.form.account_seen");
@@ -314,8 +316,28 @@ pub struct ImportAnswer {
 /// `calendar.review.settle`: one answer for every proposed fact of one system's events at the call's place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettleArgs {
+    /// The source as its passports name it (an account's system, or `file:<name>`).
     pub system: String,
     pub accept: bool,
+    /// The version of the list that was reviewed, as `calendar.review.list` gave it: a list that changed since is
+    /// refused with `calendar.review_changed`.
+    pub reviewed: Id,
+}
+
+/// `calendar.review.list`: the source whose waiting list is asked for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewRef {
+    pub system: String,
+}
+
+/// What waits for the review of one source at the call's place: ids and a count, no content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewList {
+    /// What a settle names as `reviewed`.
+    pub version: Id,
+    /// The events with a waiting revision of this source; each is read with `calendar.read`.
+    pub events: Vec<Id>,
+    pub claims: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -540,15 +562,21 @@ pub struct AccountRow {
     pub cursor: Option<String>,
 }
 
-/// `calendar.source_text`: keyed by the event's stored id, then `/text/`, then a fingerprint of the system. The calendar text
-/// of the event's newest revision from that system; it goes with the event's erase.
+/// `calendar.source_text`: keyed by the event's stored id, then `/text/`, then a fingerprint of the system: the calendar
+/// text of the ADMITTED revision from that system. The same key with `/waiting` after it: the revision of that system
+/// that waits for the review, apart from the admitted one until the decision. Both go with the event's erase.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceTextRow {
     pub system: String,
     /// The event's span on the UTC clock as the whole text gave it (`0, 0`: civil time).
     pub start_utc: u64,
     pub end_utc: u64,
-    /// One VCALENDAR that holds the event's own VEVENT, property by property as it came.
+    /// One VCALENDAR that holds the event's own VEVENT, property by property as it came. Empty on the row of an
+    /// absence that waits.
     pub text: Vec<u8>,
+    /// On the row of a revision that waits: the claims that revision stated. The review answers for exactly
+    /// these, and a newer revision of the same system replaces exactly these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claims: Vec<core_pack_api::rows::memory::ClaimId>,
 }
 

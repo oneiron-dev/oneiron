@@ -146,8 +146,14 @@ pub fn import(vault: &mut Vault, text: Vec<u8>, whole_view: bool) -> pack_calend
     owner(vault, verbs::IMPORT, &pack_calendar::forms::ImportArgs { system: FILE.to_owned(), text, whole_view })
 }
 
+/// The Owner reads the list that waits for `system` and answers for that version of it.
+pub fn settle_as(vault: &mut Vault, system: &str, accept: bool) -> pack_calendar::forms::SettleOutput {
+    let list: pack_calendar::forms::ReviewList = owner(vault, verbs::REVIEW_LIST, &pack_calendar::forms::ReviewRef { system: system.to_owned() });
+    owner(vault, verbs::REVIEW_SETTLE, &pack_calendar::forms::SettleArgs { system: system.to_owned(), accept, reviewed: list.version })
+}
+
 pub fn settle(vault: &mut Vault, accept: bool) -> pack_calendar::forms::SettleOutput {
-    owner(vault, verbs::REVIEW_SETTLE, &pack_calendar::forms::SettleArgs { system: FILE.to_owned(), accept })
+    settle_as(vault, FILE, accept)
 }
 
 /// The id the pack gives the event of `uid` at `home()`: the rule other packs read in the pack's notes.
@@ -191,5 +197,5 @@ pub fn pull(vault: &mut Vault, account: Id) -> pack_calendar::forms::PullOutput 
 }
 
 pub fn settle_system(vault: &mut Vault, system: &str) -> pack_calendar::forms::SettleOutput {
-    owner(vault, verbs::REVIEW_SETTLE, &pack_calendar::forms::SettleArgs { system: system.to_owned(), accept: true })
+    settle_as(vault, system, true)
 }

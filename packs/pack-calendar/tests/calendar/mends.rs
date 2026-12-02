@@ -1,7 +1,7 @@
 //! The doors of the mends after the second reading: one test for each rule a mend holds, through the base host.
 
 use crate::set_up::*;
-use pack_calendar::forms::{AccountArgs, AccountRef, AttendeeSaid, Busy, BusyQuery, EventPut, EventRef, ImportAnswer, ImportArgs, ImportOutput, PullOutput, StatusSaid, TimeKindSaid};
+use pack_calendar::forms::{AccountArgs, AccountRef, AttendeeSaid, Busy, BusyQuery, EventPut, EventRef, ImportAnswer, ImportArgs, ImportOutput, OriginSaid, PullOutput, ReviewList, ReviewRef, SettleArgs, StatusSaid, TimeKindSaid};
 use pack_calendar::{kinds, verbs, words};
 use proofs_host::refused;
 
@@ -170,4 +170,78 @@ fn an_attendees_role_and_status_with_a_separator_inside_read_back_as_they_were_s
     let guest = AttendeeSaid { who: "mailto:guest-0001@example.com".into(), role: "CHAIR;X-STAND-IN".into(), partstat: "NEEDS-ACTION;7:x".into() };
     let event = put(&mut vault, &EventPut { attendees: vec![guest.clone()], ..timed("guests-0001@example.com", "with a guest", clock(2026, 3, 4, 10, 0), clock(2026, 3, 4, 11, 0)) }).event;
     assert_eq!(read(&mut vault, event).attendees, vec![guest]);
+}
+
+fn waiting_list(vault: &mut proofs_host::Vault, system: &str) -> ReviewList {
+    owner(vault, verbs::REVIEW_LIST, &ReviewRef { system: system.to_owned() })
+}
+
+/// Every waiting claim, text and passport belongs to one source: two sources on one UID wait apart, a pull of one
+/// changes nothing of the other, and a settle of one answers for its own list alone.
+#[test]
+fn two_sources_on_one_uid_wait_apart_and_a_pull_or_a_settle_of_one_touches_no_claim_text_or_passport_of_the_other() {
+    let (mut vault, account) = opened_with_an_account();
+    far_holds(&mut vault, false, &[KEPT]);
+    pull(&mut vault, account);
+    let file = "file:other-0001.ics";
+    let _: ImportOutput = owner(&mut vault, verbs::IMPORT, &ImportArgs { system: file.to_owned(), text: resource(KEPT, "the event as the file says it", "20260312T110000Z", "20260312T120000Z"), whole_view: false });
+    let both = read(&mut vault, event_of(KEPT));
+    assert!(both.passports.len() == 2 && both.passports.iter().all(|passport| !passport.admitted), "{both:?}");
+    let of_file = waiting_list(&mut vault, file);
+    assert_eq!(of_file.events, vec![event_of(KEPT)]);
+    // The calendar says the event anew: its own waiting revision is replaced, and the file's stands as it was.
+    let resources = vec![("/calendars/team-0001/kept.ics".to_owned(), "\"etag-2\"".to_owned(), resource(KEPT, "the event as the calendar says it now", "20260312T140000Z", "20260312T150000Z"))];
+    let _: crate::wire_filler::Far = owner(&mut vault, crate::wire_filler::SET, &crate::wire_filler::Far { login_refused: false, resources });
+    assert_eq!(pull(&mut vault, account).import.updated, 1);
+    assert_eq!(waiting_list(&mut vault, file), of_file, "a pull of the account changed nothing of the file's waiting revision");
+    // The Owner declines the calendar's list: the file's still waits whole, with its text.
+    assert_eq!(settle_as(&mut vault, TEAM, false).events, 1);
+    assert_eq!(waiting_list(&mut vault, file), of_file, "a settle of the account touched no claim of the file");
+    let left = read(&mut vault, event_of(KEPT));
+    assert_eq!(left.passports.iter().map(|passport| (passport.system.as_str(), passport.admitted)).collect::<Vec<_>>(), vec![(file, false)], "{left:?}");
+    let gone = vault.tables_holding(b"the event as the calendar says it now");
+    vault.reopen();
+    // (The stand-in of the far calendar holds them still, and the call that set it: neither is the pack's.)
+    assert!(gone.iter().all(|table| !table.starts_with("calendar.") && !table.starts_with("memory.")), "the declined revision's words are in no row of the pack's and none of Memory's: {gone:?}");
+    // The file's list is accepted: the event stands as the file says it, with the file's words.
+    assert_eq!(settle_as(&mut vault, file, true).events, 1);
+    let stands = read(&mut vault, event_of(KEPT));
+    assert_eq!((stands.summary.as_str(), stands.span_utc, stands.origin, stands.proposed), ("the event as the file says it", Some((1_773_313_200, 1_773_316_799)), OriginSaid::Imported, false), "{stands:?}");
+    assert!(stands.passports.len() == 1 && stands.passports[0].admitted && stands.passports[0].system == file);
+}
+
+/// The text of a revision that waits is kept apart from the admitted revision's: declined, only its own copy goes.
+#[test]
+fn a_declined_revision_of_an_admitted_event_takes_only_its_own_text_and_the_admitted_text_stays() {
+    let mut vault = opened();
+    import(&mut vault, team_file(0, "quarterly review"), false);
+    settle(&mut vault, true);
+    import(&mut vault, team_file(1, "the review, moved"), false);
+    let kept = |vault: &mut proofs_host::Vault, words: &[u8]| -> usize {
+        let holding = vault.tables_holding(words);
+        vault.reopen();
+        holding.iter().filter(|table| table.starts_with("calendar.source_text")).count()
+    };
+    assert_eq!((kept(&mut vault, b"quarterly review"), kept(&mut vault, b"the review, moved")), (1, 1), "the admitted text and the waiting text stand apart");
+    settle(&mut vault, false);
+    assert_eq!((kept(&mut vault, b"quarterly review"), kept(&mut vault, b"the review, moved")), (1, 0), "the declined copy alone is gone");
+    let stands = read(&mut vault, event_of(REVIEW_UID));
+    assert_eq!((stands.summary.as_str(), stands.proposed, stands.passports.len(), stands.passports[0].revision, stands.passports[0].admitted), ("quarterly review", false, 1, 0, true));
+}
+
+/// A settle names the list that was reviewed: a list that changed since it was read is refused by a word of its
+/// own, and nothing moves.
+#[test]
+fn a_settle_names_the_list_it_reviewed_and_a_list_that_changed_since_is_refused_and_nothing_moves() {
+    let mut vault = opened();
+    import(&mut vault, team_file(0, "quarterly review"), false);
+    let read_list = waiting_list(&mut vault, FILE);
+    assert_eq!(read_list.events.len(), 2);
+    import(&mut vault, team_file(1, "the review, changed after the list was read"), false);
+    let stale = vault.owner_answer(verbs::REVIEW_SETTLE, &SettleArgs { system: FILE.to_owned(), accept: true, reviewed: read_list.version }, home());
+    assert_eq!(refused(stale).word, words::REVIEW_CHANGED);
+    let waits = read(&mut vault, event_of(REVIEW_UID));
+    assert!(waits.proposed && waits.summary.is_empty(), "nothing moved: {waits:?}");
+    assert_eq!(settle(&mut vault, true).events, 2);
+    assert_eq!(read(&mut vault, event_of(REVIEW_UID)).summary, "the review, changed after the list was read");
 }

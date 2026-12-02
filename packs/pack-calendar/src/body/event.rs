@@ -288,6 +288,8 @@ pub(crate) struct Written {
     pub id: EntityId,
     pub revision: u32,
     pub created: bool,
+    /// The claims this write stated.
+    pub stated: Vec<ClaimId>,
     pub batch: Batch,
 }
 
@@ -326,16 +328,25 @@ pub(crate) fn write_event(call: &Call, existing: Option<&EventState>, uid: &str,
     let place = existing.map_or(call.cx.place, |event| event.place);
     let (origin_bytes, id) = event_id(&place, uid);
     let mut to_state: Vec<Fact> = Vec::new();
+    let believed_origin = existing.is_some_and(|event| event.claims.iter().any(|claim| claim.believed && matches!(claim.fact, Fact::Origin(_))));
     match existing.and_then(EventState::origin) {
         // An event keeps the one origin it was made with (CAL-I1).
         Some(standing) if standing != origin => return Err(refuse(words::BAD_VALUE, "the event has another origin, and an event keeps the one it was made with")),
-        Some(_) => {}
-        None => to_state.push(Fact::Origin(origin)),
+        // A revision that waits beside another source's waiting revision states the origin itself: each stands
+        // or falls with its own source's decision.
+        Some(_) if believed_origin || land == Land::Now => {}
+        _ => to_state.push(Fact::Origin(origin)),
     }
-    if let (Some(said), standing) = (said, existing.map_or(&[][..], |event| event.claims.as_slice())) {
-        let decided = |claim: &&ClaimSeen| SAID_WHOLE.contains(&claim.fact.predicate()) && if land == Land::Now { claim.stands() } else { claim.proposed };
-        withdraw.extend(standing.iter().filter(decided).filter(|claim| !said.facts.contains(&claim.fact)).map(|claim| claim.id));
-        to_state.extend(said.facts.iter().filter(|fact| !standing.iter().filter(decided).any(|claim| &claim.fact == *fact)).cloned());
+    match (said, existing.map_or(&[][..], |event| event.claims.as_slice())) {
+        (Some(said), standing) if land == Land::Now => {
+            let decided = |claim: &&ClaimSeen| SAID_WHOLE.contains(&claim.fact.predicate()) && claim.stands();
+            withdraw.extend(standing.iter().filter(decided).filter(|claim| !said.facts.contains(&claim.fact)).map(|claim| claim.id));
+            to_state.extend(said.facts.iter().filter(|fact| !standing.iter().filter(decided).any(|claim| &claim.fact == *fact)).cloned());
+        }
+        // A revision that waits states its facts whole beside what stands. What it replaces is named by its
+        // caller: the claims its own source's waiting revision stated, and no claim of another source.
+        (Some(said), _) => to_state.extend(said.facts.iter().cloned()),
+        (None, _) => {}
     }
     to_state.extend(state);
     let (label, span, document) = match (said, existing) {
@@ -347,7 +358,7 @@ pub(crate) fn write_event(call: &Call, existing: Option<&EventState>, uid: &str,
     let changed = existing.is_none() || words_changed || !to_state.is_empty() || !withdraw.is_empty();
     let revision = existing.map_or(1, |event| if changed { event.revision().saturating_add(1) } else { event.revision() });
     if !changed {
-        return Ok(Written { id, revision, created: false, batch: Batch::new() });
+        return Ok(Written { id, revision, created: false, stated: Vec::new(), batch: Batch::new() });
     }
     let writer = call.writer();
     // What a person stated is replaced only by a person's act (Memory's rule for a claim, kept here for the whole
@@ -373,22 +384,27 @@ pub(crate) fn write_event(call: &Call, existing: Option<&EventState>, uid: &str,
         .collect();
     let new = NewEntity { origin: origin_bytes, place, label, fields: fields_of(uid, revision, span), level: level::PRIVATE, document, source, written_from };
     let memory = call.core.memory();
+    let mut stated = Vec::new();
     let mut batch = if existing.is_none() {
-        memory.put_entity_with_claims(call.view, call.kind(&kinds::EVENT), &writer, new, claims)?.2
+        let (_, ids, batch) = memory.put_entity_with_claims(call.view, call.kind(&kinds::EVENT), &writer, new, claims)?;
+        stated = ids;
+        batch
     } else {
         // An event that stands: the entity is put again and each new claim is stated about it, each a move of its
         // own. (One joined move over an entity that stands writes a key of the word index twice, and the Gate's
         // check of a move's batch then refuses the move's own steps: request CAL-N2.)
         let mut batch = memory.put_entity(call.view, call.kind(&kinds::EVENT), &writer, new)?.1;
         for (kind, claim) in claims {
-            batch = batch.and(memory.state_claim(call.view, kind, &writer, claim)?.1);
+            let (id, stating) = memory.state_claim(call.view, kind, &writer, claim)?;
+            stated.push(id);
+            batch = batch.and(stating);
         }
         batch
     };
     for claim in withdraw {
         batch = batch.and(memory.withdraw_claim(call.view, &writer, &claim_key(id, claim))?);
     }
-    Ok(Written { id, revision, created: existing.is_none(), batch })
+    Ok(Written { id, revision, created: existing.is_none(), stated, batch })
 }
 
 /// `calendar.event.put`.
@@ -443,7 +459,7 @@ pub(crate) fn cancel(call: &Call, args: EventRef) -> Result<Answer, Refusal> {
 pub(crate) fn set_status(call: &Call, event: &EventState, status: CalendarStatus, basis: CalendarStatusBasis, source: Source) -> Result<Written, Refusal> {
     let standing: Vec<&ClaimSeen> = event.claims.iter().filter(|claim| claim.stands() && matches!(claim.fact, Fact::Status(_))).collect();
     if standing.iter().any(|claim| matches!(&claim.fact, Fact::Status(value) if value.status == status && value.basis == basis)) {
-        return Ok(Written { id: event.id, revision: event.revision(), created: false, batch: Batch::new() });
+        return Ok(Written { id: event.id, revision: event.revision(), created: false, stated: Vec::new(), batch: Batch::new() });
     }
     let origin = event.origin().ok_or_else(|| refuse(words::NO_SUCH_EVENT, "the event's origin is not shown here"))?;
     let state = vec![Fact::Status(CalendarStatusValue { status, basis, recorded_at: call.now_secs() })];
@@ -465,7 +481,7 @@ pub(crate) fn read(call: &Call, args: EventRef) -> Result<Answer, Refusal> {
     // The wall time as it was said; a time said as a UTC instant has none, and is read from the row's span.
     // A revision that waits has not moved the row yet: its span is read from its kept text, for the review.
     let waiting_span = || {
-        let kept = call.view.scan(&kinds::SOURCE_TEXT, &event.id.0.to_stored()).into_iter().filter(|(_, row)| row.place.is_inside(&call.cx.place));
+        let kept = call.view.scan(&kinds::SOURCE_TEXT, &event.id.0.to_stored()).into_iter().filter(|(key, row)| key.ends_with(super::import::WAITING) && row.place.is_inside(&call.cx.place));
         kept.filter_map(|(_, row)| row.read_in_form::<crate::forms::SourceTextRow>().ok()).map(|row| (row.start_utc, row.end_utc)).find(|span| *span != (0, 0))
     };
     let span = Some(event.span()).filter(|span| *span != (0, 0)).or_else(|| event.claims.iter().any(|claim| claim.proposed).then(waiting_span).flatten());

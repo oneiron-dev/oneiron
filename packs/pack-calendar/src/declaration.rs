@@ -79,6 +79,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::READ, form::EVENT_REF, form::EVENT_SEEN),
         VerbDecl::read(verbs::OCCURRENCES, form::OCCURRENCES_QUERY, form::OCCURRENCES),
         VerbDecl::read(verbs::BUSY, form::BUSY_QUERY, form::BUSY),
+        VerbDecl::read(verbs::REVIEW_LIST, form::REVIEW_REF, form::REVIEW_LIST),
         // A put of the revision before writes the event back: the verb is its own undo.
         write(verbs::EVENT_PUT, form::EVENT_PUT, form::EVENT_PUT_OUTPUT, Undo::ByVerb { verb: verbs::EVENT_PUT }),
         // A cancel is a status claim and the row stays: a put writes the event confirmed again.
@@ -108,6 +109,6 @@ fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
     use verbs::*;
     let member = vec![READ, OCCURRENCES, BUSY, EVENT_PUT, EVENT_CANCEL, IMPORT];
-    let admin: Vec<Name> = member.iter().cloned().chain([REVIEW_SETTLE, ACCOUNT_ATTACH, ACCOUNT_DETACH, PULL]).collect();
+    let admin: Vec<Name> = member.iter().cloned().chain([REVIEW_LIST, REVIEW_SETTLE, ACCOUNT_ATTACH, ACCOUNT_DETACH, PULL]).collect();
     vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }]
 }
