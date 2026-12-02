@@ -232,6 +232,33 @@ proptest! {
     }
 }
 
+proptest! {
+    /// Old `stream.rs` `within_cap` (FIX 7415, FIX 7468): a head that fits stays as it is; one over the cap digests
+    /// the model first, cut on a character boundary, then the stack; a stack no longer than its digest keeps its own
+    /// value; nothing is dropped, and the head fits whenever the smallest form fits.
+    #[test]
+    fn a_head_over_the_cap_digests_its_model_then_its_stack(model in "\\PC{0,300}", stack in prop::option::of("\\PC{0,300}"), base in 0usize..9_000) {
+        use crate::cut::{HEAD_JSON_MAX, MODEL_PREVIEW_CHARS, digest_form, head_within_cap};
+        let len = |m: &str, s: Option<&str>| base + m.len() + s.map_or(0, str::len);
+        let (m, s) = head_within_cap(model.clone(), stack.clone(), len);
+        if len(&model, stack.as_deref()) <= HEAD_JSON_MAX {
+            prop_assert_eq!((&m, &s), (&model, &stack));
+        } else {
+            prop_assert!(m.starts_with("blake3:") && m.len() >= 72 && model.starts_with(&m[72..]) && m[72..].chars().count() <= MODEL_PREVIEW_CHARS);
+            prop_assert!(m.starts_with(&digest_form(&model, 0)));
+            if s != stack {
+                prop_assert_eq!(&m, &digest_form(&model, 0), "the stack is cut only after the model's preview is gone");
+                let st = stack.clone().unwrap();
+                prop_assert!(st.len() > digest_form(&st, 0).len() && s.as_deref().unwrap().starts_with(&digest_form(&st, 0)));
+            }
+            let smallest = len(&digest_form(&model, 0), stack.as_deref().map(|st| if st.len() > digest_form(st, 0).len() { digest_form(st, 0) } else { st.to_string() }).as_deref());
+            if smallest <= HEAD_JSON_MAX {
+                prop_assert!(len(&m, s.as_deref()) <= HEAD_JSON_MAX);
+            }
+        }
+    }
+}
+
 fn receipt(state: ReceiptState, revision: u64, at: u64) -> ReceiptRow {
     ReceiptRow { batch: id(9), code: "c".into(), state, signed_by: "k".into(), at, revision, reason: None, fenced: false }
 }
