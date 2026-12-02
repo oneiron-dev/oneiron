@@ -17,7 +17,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, EnqueueWork, HookOutcome, HookPoint, InnerCall, OutcomeTold, OutsideOutcome, Pin, PortAnswer, PortCall, WorkTry, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, EnqueueWork, HookOutcome, HookPoint, InnerCall, OutcomeTold, OutsideOutcome, Pin, PortCall, WorkTry, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -658,11 +658,7 @@ impl LinearBody {
         let before = if stored.team == mapping.team { stored.cursor.clone() } else { None };
         let last = self.int(cx, &keys::PAGE_SIZE).clamp(1, crate::defaults::PAGE_SIZE_MOST) as u32;
         let frame = self.with_login(view, wire::page(&mapping.team, before.as_deref(), last))?;
-        let answer = match core.call_port(&PortCall::new(ports::API, ports::QUERY), &frame.encode(), None) {
-            PortAnswer::Answered(bytes) => wire::far_answer(&bytes)?,
-            PortAnswer::Refused(refusal) => return Err(refusal),
-            _ => return Err(Refusal::new(words::SERVICE_ERROR, "a query was not answered inside the act")),
-        };
+        let answer = wire::far_answer(&core.call_port(&PortCall::new(ports::API, ports::QUERY), &frame.encode(), None).answered()?)?;
         let body = match wire::read_answer(&answer) {
             // A full rate window leaves the page to a later pass and moves nothing.
             Err(refusal) if refusal.word == words::RATE_LIMITED => return done(&pulled, Batch::new()),
@@ -715,11 +711,7 @@ pub fn state_name(state: TaskState) -> &'static str {
 }
 
 fn id_of_hex(hex: &str) -> Option<Id> {
-    if hex.len() % 2 != 0 {
-        return None;
-    }
-    let bytes: Option<Vec<u8>> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect();
-    Id::from_stored(&bytes?)
+    Id::from_stored(&core_pack_api::base::hex::decode_vec(hex)?)
 }
 
 fn no_such_entry(name: &Name) -> Refusal {

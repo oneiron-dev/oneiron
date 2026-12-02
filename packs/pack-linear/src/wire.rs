@@ -229,7 +229,7 @@ pub fn issue_id_of(operation: &Id) -> String {
     let mut b: [u8; 16] = operation.as_bytes()[..16].try_into().expect("an id holds 32 bytes");
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
-    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let hex = core_pack_api::base::hex::encode(&b);
     format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
 }
 
