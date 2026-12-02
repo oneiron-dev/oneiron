@@ -31,10 +31,33 @@ fn an_owner_who_shortens_the_destinations_floor_leaves_a_row_in_the_list_of_chan
     assert_eq!(changes(&mut vault), before + 1, "the Owner's change leaves one row in the list of changes, the member's none");
 }
 
-/// Sentences 2, 7 and 8 on the pack's side (a page that reached the pack through a filler of `web.render`): a keep
-/// of the same page twice leaves one version and writes nothing the second time; a changed text is a second version
-/// of the same page; a member at another place does not find it by words; the Owner's erase, with the pack's body
-/// switched off, leaves no word of any version anywhere.
+/// The version rows of one kept page: Memory's document edits of its Entity, with the source each was stored with.
+fn versions_of(vault: &mut Vault, page: core_pack_api::base::fingerprint::Id) -> Vec<core_memory::Source> {
+    let edits: Vec<core_memory::DocumentEdit> = vault.rows_of(&core_memory::shapes::TABLE_DOCUMENT);
+    vault.reopen();
+    edits.into_iter().filter(|edit| edit.entity.0 == page).map(|edit| edit.source).collect()
+}
+
+/// Memory's rows (entities, documents, the words index): what a keep that writes nothing must leave as it was.
+fn memory_rows(vault: &mut Vault) -> Vec<(core_pack_api::rows::store::RowKey, core_pack_api::rows::store::Row)> {
+    let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("memory.")).collect();
+    vault.reopen();
+    rows
+}
+
+fn words_query(words: &str) -> memory_verbs::SearchQuery {
+    memory_verbs::SearchQuery { words: Some(words.into()), vector: None, tables: vec![TABLE_ENTITY], limit: 0 }
+}
+
+/// Sentences 2, 7 and 8, PROVED ON ONE PATH ONLY: a page that reached the pack through a filler of `web.render`
+/// (the renderer pack of `harness.rs`). A page read from a web server the host runs is not proved (G26).
+/// Sentence 2: the first keep stores one version row whose stored source is `imported`; a keep of the same text
+/// leaves Memory's rows exactly as they were; a changed text is a second version row of the same page.
+/// Sentence 7: a member who cannot read the home place finds the page neither by words at her place, nor by a
+/// search or a read by its address aimed at the home place.
+/// Sentence 8: the Owner's search finds the page by its words before the erase and finds nothing after it, and a
+/// scan of every stored row holds no word of either version and not the address; the vault is opened again with no
+/// pack compiled in, so no body of this pack runs in the erase.
 #[test]
 fn a_kept_page_is_one_version_per_text_hidden_from_another_place_and_erased_whole() {
     let (mut vault, pages) = vault_with_renderer();
@@ -42,29 +65,47 @@ fn a_kept_page_is_one_version_per_text_hidden_from_another_place_and_erased_whol
     page(&pages, address, "Herons", "the grey heronry by the weir", &[]);
     let keep = KeepArgs { address: address.into() };
     let first: Kept = vault.owner(verbs::KEEP, &keep, home());
+    assert_eq!(versions_of(&mut vault, first.page), vec![core_memory::Source::Imported], "one version row, stored as imported");
+    let before = memory_rows(&mut vault);
     let again: Kept = vault.owner(verbs::KEEP, &keep, home());
     assert_eq!((first.word.clone(), again.word.clone(), again.page), (words::KEPT, words::SAME_VERSION, first.page), "the same text writes nothing");
+    assert!(memory_rows(&mut vault) == before, "a keep of the same text leaves Memory's rows as they were");
     page(&pages, address, "Herons", "the heronry moved upstream of the mill", &[]);
     let changed: Kept = vault.owner(verbs::KEEP, &keep, home());
     assert_eq!((changed.word.clone(), changed.page), (words::KEPT, first.page), "a changed text is a new version of the same page");
     assert_ne!(changed.hash, first.hash);
-    let query = memory_verbs::SearchQuery { words: Some("upstream".into()), vector: None, tables: vec![TABLE_ENTITY], limit: 0 };
-    let found: Vec<memory_verbs::SearchHit> = vault.owner(memory_verbs::SEARCH, &query, home());
-    assert_eq!(found.len(), 1, "the Owner finds the page by its words");
+    assert_eq!(versions_of(&mut vault, first.page).len(), 2, "two texts, two version rows");
+    for words in ["upstream", "heronry"] {
+        let found: Vec<memory_verbs::SearchHit> = vault.owner(memory_verbs::SEARCH, &words_query(words), home());
+        assert_eq!(found.iter().map(|hit| hit.key.clone()).collect::<Vec<_>>(), vec![core_pack_api::rows::store::RowKey::by_id(TABLE_ENTITY, first.page)], "the Owner finds the page by {words:?}");
+    }
     let mia = vault.let_in("Mia", Some(elsewhere()));
-    let hers: Vec<memory_verbs::SearchHit> = decode(&done(vault.call_as(&mia.key, memory_verbs::SEARCH, &query, elsewhere()), &memory_verbs::SEARCH).0);
-    assert!(hers.is_empty(), "a member of another place searches and does not find it by words");
+    let hers: Vec<memory_verbs::SearchHit> = decode(&done(vault.call_as(&mia.key, memory_verbs::SEARCH, &words_query("upstream"), elsewhere()), &memory_verbs::SEARCH).0);
+    assert!(hers.is_empty(), "a member of another place searches at hers and does not find it by words");
+    let page_key = core_pack_api::rows::store::RowKey::by_id(TABLE_ENTITY, first.page);
+    let aimed = refused(vault.call_as(&mia.key, memory_verbs::SEARCH, &words_query("upstream"), home()));
+    assert_eq!(aimed.word, core_grant::words::MISSING_POWER, "her search aimed at the home place: {aimed:?}");
+    let by_address = refused(vault.call_as(&mia.key, memory_verbs::READ_ROW, &page_key, home()));
+    assert_eq!(by_address.word, core_grant::words::MISSING_POWER, "her read of the page by its address at the home place: {by_address:?}");
+    let at_hers: Option<memory_verbs::SeenRow> = decode(&done(vault.call_as(&mia.key, memory_verbs::READ_ROW, &page_key, elsewhere()), &memory_verbs::READ_ROW).0);
+    assert_eq!(at_hers, None, "her read of the page by its address at her place answers nothing");
     assert!(!vault.tables_holding(b"heronry by the weir").is_empty() && !vault.tables_holding(b"upstream of the mill").is_empty(), "both versions' words are stored before the erase");
     // The erase is the core's: the vault is opened again with no pack compiled in, so no body of this pack runs.
     vault.build = Build::default();
     vault.reopen();
-    vault.erase(&core_pack_api::rows::store::RowKey::by_id(TABLE_ENTITY, first.page), home());
+    vault.erase(&page_key, home());
+    for words in ["upstream", "heronry", "weir", "mill"] {
+        let found: Vec<memory_verbs::SearchHit> = vault.owner(memory_verbs::SEARCH, &words_query(words), home());
+        assert!(found.is_empty(), "the Owner's search for {words:?} finds nothing after the erase: {found:?}");
+    }
     for words in [&b"heronry by the weir"[..], b"upstream of the mill", b"pages.example.com/heron"] {
         assert_eq!(vault.tables_holding(words), Vec::<String>::new(), "no row holds {:?} after the erase", String::from_utf8_lossy(words));
     }
 }
 
-/// Sentence 6 on the pack's side: a walk of three pages lands them in one commit; a second run writes nothing.
+/// Sentence 6, PROVED ON ONE PATH ONLY (pages through a filler of `web.render`; a web server the host runs is G26):
+/// a walk of three pages lands them in one commit (every page row carries the one act that wrote it); a second
+/// run writes nothing (Memory's rows are equal before and after it). The walk closed in the middle is not tried.
 #[test]
 fn a_walk_of_three_pages_lands_them_in_one_commit_and_a_second_run_writes_nothing() {
     let (mut vault, pages) = vault_with_renderer();
@@ -76,6 +117,11 @@ fn a_walk_of_three_pages_lands_them_in_one_commit_and_a_second_run_writes_nothin
     let walked: Walked = vault.owner(verbs::CRAWL, &walk, home());
     assert_eq!((walked.landed.len(), walked.failed.len(), walked.not_tried), (3, 0, 0), "three pages, the other site not walked: {walked:?}");
     assert!(walked.landed.iter().all(|kept| kept.word == words::KEPT));
+    let acts: std::collections::BTreeSet<_> = vault.stored_rows().into_iter().filter(|(key, _)| walked.landed.iter().any(|kept| *key == core_pack_api::rows::store::RowKey::by_id(TABLE_ENTITY, kept.page))).map(|(_, row)| row.stamp.basis).collect();
+    vault.reopen();
+    assert_eq!(acts.len(), 1, "the three pages are written by one act, in one commit");
+    let before = memory_rows(&mut vault);
     let again: Walked = vault.owner(verbs::CRAWL, &walk, home());
     assert!(again.landed.iter().all(|kept| kept.word == words::SAME_VERSION), "a second run writes nothing: {again:?}");
+    assert!(memory_rows(&mut vault) == before, "a second run leaves Memory's rows as they were");
 }
