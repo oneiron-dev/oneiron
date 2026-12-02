@@ -311,19 +311,22 @@ fn the_medium_call_is_described_to_channels_and_carries_no_word() {
 
 /// The agent, under the Owner's Grant of `phone.answer` and of `voice.session` (every holder on the chain holds the
 /// power of the nested call: the agent's Grant bounds the session), answers the call: its send asks the Owner, who
-/// says yes to every ask it opens; the refusals, and how many asks were answered.
-fn answered_by_the_agent(vault: &mut Vault, agent: &LetIn, call: &RowKey) -> (Vec<core_pack_api::base::register::Refusal>, usize) {
+/// says yes to every ask it opens; the refusals, how many asks were answered, and the rows those asks named with the
+/// version each was shown at (`None`: not there for the caller).
+fn answered_by_the_agent(vault: &mut Vault, agent: &LetIn, call: &RowKey) -> (Vec<core_pack_api::base::register::Refusal>, usize, Vec<(RowKey, Option<Id>)>) {
     vault.give(core_pack_api::decls::grant::Holder::person(agent.person), None, &[verbs::ANSWER, pack_channel_identity::verbs::READ_OWN, voice_stand_in::SESSION], core_grant::Reach::At(home()));
     let asked = CallRef { call: call.clone(), sample_rate: 8_000, channels: 1, language: "en".into() };
     let frame = ActInput { args: postcard::to_allocvec(&asked).expect("a form"), ..ActInput::default() };
     let answered = vault.call(Some(agent.key.clone()), verbs::ANSWER, frame, home());
     let CallAnswer::Held { .. } = answered else { panic!("an agent's answer of a call asks the Owner: {answered:?}") };
-    let (mut refusals, mut asks) = (Vec::new(), 0);
+    let (mut refusals, mut asks, mut named) = (Vec::new(), 0, Vec::new());
     while !vault.open_asks().is_empty() && asks < 4 {
-        asks += vault.open_asks().len();
+        let open = vault.open_asks();
+        asks += open.len();
+        named.extend(open.into_iter().flat_map(|ask| ask.named).map(|row| (row.key, row.shown)));
         refusals.extend(vault.confirm_every_open_ask().1);
     }
-    (refusals, asks)
+    (refusals, asks, named)
 }
 
 /// The stand-in's rows: who each session it started was shown to.
@@ -342,7 +345,7 @@ fn sentence_2_part_with_a_stand_in_of_voice_the_answer_starts_one_session_shown_
     let (mut vault, agent, line) = open_with(true);
     line_on(&mut vault, true);
     let rang = arrived(&mut vault, &report(line, "call-1", Some(CALLER), Reported::Rang));
-    let (refusals, asks) = answered_by_the_agent(&mut vault, &agent, &rang.call);
+    let (refusals, asks, _) = answered_by_the_agent(&mut vault, &agent, &rang.call);
     assert!(refusals.is_empty(), "{refusals:?}");
     // TODAY: the Owner is asked twice, for the answer (a send, G10) and for the agent's session (one yes covers acts
     // of the held act's own pack only). A pin of the core as it stands: it turns round when one yes covers both.
@@ -355,6 +358,22 @@ fn sentence_2_part_with_a_stand_in_of_voice_the_answer_starts_one_session_shown_
     assert!(matches!(started[0].audience.as_slice(), [Audience::Contact(_)]), "the caller alone, as a contact: {:?}", started[0].audience);
 }
 
+/// The chief's rule of landing 61 (PHONE-N4, closed by landing 70): the answer's call of `voice.session`, which may be
+/// held, names in `binds` the call row the request is made from (the caller's audience), and the ask shows that row
+/// as the CALLER's view gave it (a version, through no other pack): the yes is a yes to the session on that call.
+#[test]
+fn the_answer_names_the_call_row_and_the_ask_shows_it_as_the_callers_view_gave_it() {
+    let (mut vault, agent, line) = open_with(true);
+    line_on(&mut vault, true);
+    let rang = arrived(&mut vault, &report(line, "call-1", Some(CALLER), Reported::Rang));
+    let (refusals, _, named) = answered_by_the_agent(&mut vault, &agent, &rang.call);
+    assert!(refusals.is_empty(), "{refusals:?}");
+    let of_the_call: Vec<_> = named.iter().filter(|(key, _)| key == &rang.call).collect();
+    assert_eq!(of_the_call.len(), 1, "the session's ask names the call row once: {named:?}");
+    assert!(of_the_call[0].1.is_some(), "shown as the caller's view gave it: {named:?}");
+    assert_eq!(sessions_started(&mut vault).len(), 1, "the session started after the yes");
+}
+
 /// The answer reads the line again (old `answer_line_in_txn`): a number released while its call rings is held back,
 /// and the call is not answered: refused `phone.no_such_line`, no session starts, and the call rings on.
 #[test]
@@ -365,7 +384,7 @@ fn a_call_whose_number_is_released_while_it_rings_is_not_answered_and_no_session
     let release = pack_channel_identity::verbs::RELEASE;
     let released = vault.owner_answer(release.clone(), &pack_channel_identity::forms::AddressRef { identity: line }, home());
     vault.done_or_confirmed(released, &release);
-    let (refusals, _) = answered_by_the_agent(&mut vault, &agent, &rang.call);
+    let (refusals, _, _) = answered_by_the_agent(&mut vault, &agent, &rang.call);
     assert_eq!(refusals.iter().map(|refusal| refusal.word.clone()).collect::<Vec<_>>(), vec![words::NO_SUCH_LINE], "{refusals:?}");
     assert!(sessions_started(&mut vault).is_empty(), "no session started");
     assert_eq!(call_rows(&mut vault)[0].1.state, CallState::Rang, "the call was not answered");
