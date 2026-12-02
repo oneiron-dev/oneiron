@@ -12,4 +12,5 @@ pub mod member_fold;
 pub mod opt_out_line;
 pub mod stage_moves;
 pub mod step_rules;
+pub mod sticky_sender;
 pub mod unsubscribe_link;

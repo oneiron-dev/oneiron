@@ -75,6 +75,9 @@ Lines of Rust: 1,428 of code (doc comments included), 719 of tests (all in the m
   `judgment_sources(Id, Id, Id, Id, &[Id]) -> Result<Vec<Id>, &str>` | not kept: the dedup of signals was quadratic,
   now a set; the chunked read and the ask past a row count are the core's paging (`crm.judgment_rows.page_size`).
 - `fit_fold` | K/claims/store.rs lines 18-35 | `resolve_fit(Id, &[FitValue]) -> Option<FitVerdict>`.
+- `sticky_sender` | K/send_hygiene.rs lines 310-527, 560-572 | `bind_sticky_sender(&MemberValue, &str, Id, bool, bool,
+  Id) -> Result<SenderBinding, &str>` | not kept: the replacement head, the owners' notice on a rotation and the read
+  of the live head are writes and reads: spine; `crm.sender.rotate_on_dead` is passed in.
 
 Ceilings added (constants, process guards, no policy): 65,536 steps and 65,536 name bytes in a program; 4,096 heads
 in one fold; 4,096 stages, transitions or reply routes in a ladder; 4,096 signals in a judgment row.
@@ -97,8 +100,7 @@ in one fold; 4,096 stages, transitions or reply routes in a ladder; 4,096 signal
   226-708 (the send through mail's or channels' verb).
 - Copy review: copy_review.rs's reads, verdict store and judge; K/enrollment/copy_arms.rs (counts of sends by arm are
   a read over rows); K/house_voice_guide.rs (seeding and reading a note).
-- Suppression: K/send_hygiene.rs (suppression and the sender that stays are claim writes; `storable_channel` is
-  `normalize_token` with the step channel bound).
+- Suppression: K/send_hygiene.rs lines 1-309 (suppression and a hard bounce are claim writes).
 - The reads: K/surface/campaign.rs (create, read, update, launch, archive: rows), K/surface/membership.rs and
   membership/manual.rs (pages over claims; the old fold of membership events orders numbered epochs, which the
   published opaque epochs forbid).
