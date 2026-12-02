@@ -3,11 +3,12 @@
 //! pack's own tables keyed by the claim's key and a generation (`// CHOICE[AFFECT-1]`, `// CHOICE[AFFECT-5]`):
 //! no field of a core row is written (AFFECT-I6).
 
-use super::{AffectBody, done, refuse, writer};
+use super::readings::{TARGET_KINDS, reading_of};
+use super::{AffectBody, Stop, done, refuse, writer};
 use crate::forms::{ClaimRating, ClaimVadRow, MAX_ASKED, MAX_RESOLUTION_BYTES, ProcessedArgs, ProcessedOutput, ProcessedRow, RateOutcome, RateOutput, ReadArgs, ReadOutput, Standing};
 use crate::{PACK, kinds, receipts, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
-use crate::sums::ratable;
+use crate::sums::{plan_rating, ratable};
 use core_pack_api::rows::memory::{ClaimBody, claim_of_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
@@ -121,21 +122,47 @@ impl AffectBody {
 
     /// `affect.rate.pay`, armed for one claim or called by hand for one. A claim no longer ratable loses its rows
     /// (FIX 9598: the work owed settles with the cleared outputs) and the receipt ends in `affect.cleared`. A call
-    /// by hand is cut to the call's place: a claim it is not shown is not gone, and nothing is cleared for it. The
-    /// evidence turns of a ratable claim are its sources, which no call of the core reads yet (NEED[AFFECT-N2]):
-    /// the act ends refused, and the rating is written by `sums::plan_rating` once they are read.
-    pub(super) fn rate_pay(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    /// by hand is cut to the call's place: a claim it is not shown is not gone, and nothing is cleared for it. A
+    /// ratable claim is rated from its evidence turns, its sources as Memory gives them to this act (shared core
+    /// page 13, line 16): the readings of the turns and messages among them, by `sums::plan_rating`. A claim with a
+    /// source this act is not shown is NOT rated (the stricter side: a mean of part of the evidence would stand as
+    /// the claim's rating): nothing is written and the answer says `SourcesNotShown`.
+    pub(super) fn rate_pay(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Stop> {
         let claim = armed_about(input)?;
         let shown = claim_shown(view, core, &claim)?;
         if shown.is_none() && !cx.is_own_act_of(&PACK) {
-            return Err(refuse(words::NO_SUCH_ROW, "the claim is not shown to this act".into()));
-        }
-        if shown.is_some_and(|(_, body)| ratable(&body, cx.at)) {
-            return Err(refuse(words::EVIDENCE_UNREADABLE, "NEED[AFFECT-N2]: the core gives no read of a claim's sources (its evidence turns)".into()));
+            return Err(refuse(words::NO_SUCH_ROW, "the claim is not shown to this act".into()).into());
         }
         let standing = generations::<ClaimVadRow>(view, &kinds::CLAIM_VAD, &claim);
         let generation = standing.last().map_or(0, |(_, _, r)| r.generation);
-        let batch = standing.into_iter().fold(Batch::new(), |b, (key, _, _)| b.delete(key));
-        Ok(done(&RateOutput { outcome: RateOutcome::Cleared, generation }, batch)?.ending_in(receipts::CLEARED))
+        let Some((place, _)) = shown.filter(|(_, body)| ratable(body, cx.at)) else {
+            let batch = standing.into_iter().fold(Batch::new(), |b, (key, _, _)| b.delete(key));
+            return Ok(done(&RateOutput { outcome: RateOutcome::Cleared, generation }, batch)?.ending_in(receipts::CLEARED));
+        };
+        let sources = core.memory().sources_of(view, &claim).unwrap_or_default();
+        if sources.not_shown > 0 {
+            return Ok(done(&RateOutput { outcome: RateOutcome::SourcesNotShown, generation }, Batch::new())?);
+        }
+        let mut readings = Vec::new();
+        for source in sources.shown.into_iter().filter(|s| view.get(s).is_some_and(|row| TARGET_KINDS.contains(&row.kind))) {
+            if let Some(reading) = reading_of(cx, view, core, &source)? {
+                readings.push((source, reading));
+            }
+        }
+        let rows: Vec<ClaimVadRow> = standing.iter().map(|(_, _, r)| r.clone()).collect();
+        let (outcome, writes) = plan_rating(&rows, &claim, &readings, cx.at);
+        let kind = self.kind(&kinds::CLAIM_VAD);
+        let mut batch = Batch::new();
+        // Each generation stands at the claim's place and is written from the claim and its evidence turns: its
+        // readers are the readers of all of them (`ReaderRule::ReadersOfSources`), and an erase of any takes it.
+        for row in &writes {
+            let row_place = standing.iter().find(|(_, _, r)| r.generation == row.generation).map_or(place, |(_, p, _)| *p);
+            let draft = Draft::in_form(generation_key(&kinds::CLAIM_VAD, &claim, row.generation), kinds::CLAIM_VAD, row_place, row)
+                .map_err(|_| refuse(words::INPUT_UNREADABLE, "the rating's row".into()))?;
+            let from: Vec<RowKey> = std::iter::once(claim.clone()).chain(row.evidence.iter().cloned()).collect();
+            batch = batch.and(core.memory().put_table_row(view, kind, &writer(cx, core), draft, &from)?);
+        }
+        let generation = writes.last().map_or(generation, |r| r.generation);
+        Ok(done(&RateOutput { outcome, generation }, batch)?)
     }
 }

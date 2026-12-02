@@ -114,8 +114,12 @@ pub mod words {
     pub const NOT_A_TURN: Name = Name::new("affect.not_a_turn");
     /// The claim named is not a live coping claim.
     pub const NOT_COPING: Name = Name::new("affect.not_coping");
-    /// A claim's evidence (its sources) cannot be read on the core as it is (NEED[AFFECT-N2]).
-    pub const EVIDENCE_UNREADABLE: Name = Name::new("affect.evidence_unreadable");
+    /// `tag.read` was done and its answer is not at hand (a run again finds the read applied before): nothing is
+    /// read or rated from it.
+    pub const READING_NOT_AT_HAND: Name = Name::new("affect.reading_not_at_hand");
+    /// A coping claim's text holds a number that is not finite, a confidence over 1000, or more bytes than
+    /// `sums::MAX_COPING_TEXT`.
+    pub const COPING_TEXT_OUT_OF_RANGE: Name = Name::new("affect.coping_text_out_of_range");
 
     /// The two turns of a coping outcome are one turn, or the baseline's reading is newer than the later turn's,
     /// or a reading is from after now.
@@ -133,7 +137,8 @@ pub mod words {
         NO_READING,
         NOT_A_TURN,
         NOT_COPING,
-        EVIDENCE_UNREADABLE,
+        READING_NOT_AT_HAND,
+        COPING_TEXT_OUT_OF_RANGE,
         TURNS_NOT_ORDERED,
         NOT_THE_BASELINE,
     ];
