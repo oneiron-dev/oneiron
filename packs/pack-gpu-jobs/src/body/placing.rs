@@ -194,9 +194,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         write_state(call, &mut batch, id, OrderStateRow { state: OrderState::Open { blocked, earliest }, ..state.clone() })?;
         report.waiting += 1;
     }
-    if let Some(waits) = boxes_looked_up(call, &mut batch, now)? {
-        return Ok(waits);
-    }
+    boxes_looked_up(call, &mut batch, now)?;
     Ok(Answer { batch, ..answer(&report) })
 }
 
@@ -204,8 +202,11 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
 /// with ONE request at its provider, through the port as the rent went, and is not asked again; any other is looked
 /// up: a box that was asked for and is up is written up with its resource; a box the provider took away, or has
 /// none of under the key, is lost. What the provider cannot tell changes nothing: the box stays as it is and is
-/// asked again at the next pass. A let-go the filler's own act is held for makes the pass wait on it.
-fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<Option<Answer>, Refusal> {
+/// asked again at the next pass. A let-go whose fill is held for an ask (a provider's entry that asks) does not
+/// stop the pass, which places the orders of the whole vault: the box is written letting go, the held request is
+/// kept by this act that ends done, and the loop does not ask a second time; the look-up of a later pass reads what
+/// became of the box.
+fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Refusal> {
     for (key, row) in call.rows::<BoxRow>(&kinds::BOX, &[]) {
         let Some(box_id) = Id::from_stored(&key) else { continue };
         if matches!(row.state, BoxState::Gone | BoxState::Lost) {
@@ -213,11 +214,12 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<Option
         }
         let row_key = RowKey::by_id(kinds::BOX, box_id);
         if row.state != BoxState::LettingGo && super::renting::may_be_let_go(call, &row) {
-            match super::renting::taken_down(call, box_id, &row) {
-                Ok(state) => *batch = std::mem::take(batch).put(call.draft_beside(&row_key, row_key.clone(), &BoxRow { state, ..row.clone() })?),
-                Err(core_pack_api::PortAnswer::Held(held)) => return Ok(Some(Answer::waiting_on(held))),
-                Err(_) => {}
-            }
+            let state = match super::renting::taken_down(call, box_id, &row) {
+                Ok(state) => state,
+                Err(core_pack_api::PortAnswer::Held(_)) => BoxState::LettingGo,
+                Err(_) => continue,
+            };
+            *batch = std::mem::take(batch).put(call.draft_beside(&row_key, row_key.clone(), &BoxRow { state, ..row.clone() })?);
             continue;
         }
         let Ok(told) = call.ask_port::<_, RentState>(ports::RENT, ports::RENT_LOOK_UP, &row.provider, &RentLookUp { key: box_id, account: row.account }) else { continue };
@@ -232,7 +234,7 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<Option
         };
         *batch = std::mem::take(batch).put(call.draft_beside(&row_key, row_key.clone(), &after)?);
     }
-    Ok(None)
+    Ok(())
 }
 
 /// The order waits for an attempt whose end was not confirmed.
