@@ -49,7 +49,7 @@ pub(crate) fn keeper(pack: &'static str) -> Declaration {
     d.effects = vec![EffectDecl { name: of(pack, "keep"), guarded: false }];
     let form = of(pack, "form");
     let work = |item: &str| VerbDecl::write(of(pack, item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, item) }, &[of(pack, "keep")]);
-    d.verbs = vec![work("keep"), work("stage_only"), work("stage_and_refuse"), work("claim"), work("use_elsewhere"), work("drop"), work("replace"), work("keep_scan"), work("keep_by_core"), work("copy_scan"), VerbDecl::read(of(pack, "read_scan"), form.clone(), form.clone()), VerbDecl::read(of(pack, "read"), form.clone(), form.clone())];
+    d.verbs = vec![work("keep"), work("stage_only"), work("stage_and_refuse"), work("claim"), work("use_elsewhere"), work("drop"), work("replace"), work("keep_scan"), work("keep_by_core"), work("echo"), work("copy_scan"), VerbDecl::read(of(pack, "read_scan"), form.clone(), form.clone()), VerbDecl::read(of(pack, "read"), form.clone(), form.clone())];
     d
 }
 
@@ -110,16 +110,20 @@ impl CompiledBody for Keeper {
                 let (RecordId(record), put) = core.memory().put_record(view, &scan_kind(self.0), &writer, new)?;
                 Ok(Answer { batch: put.use_blob(RowKey::by_id(core_rows::memory::TABLE_RECORD, record), hash), ..Answer::default() })
             }
-            // A record put by the core's own write verb `memory.put_record`, which the body calls (`call_verb`).
+            // A record put by the core's own write verb `memory.put_record`, which the body calls (`call_verb`); its
+            // text is the name, whole, and its origin the name backwards (Memory makes no id from a record's text).
             "keep_by_core" => {
                 use crate::core_body::part_a::memory::PutRecordInput;
-                let args = PutRecordInput { kind: of(self.0, "scan"), text: format!("the scan {}", ask.name), fields: Default::default(), source: core_rows::memory::Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: ask.name.clone().into_bytes() };
+                let args = PutRecordInput { kind: of(self.0, "scan"), text: ask.name.clone(), fields: Default::default(), source: core_rows::memory::Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: ask.name.bytes().rev().collect() };
                 let frame = ActInput { place: Some(cx.place), args: postcard::to_allocvec(&args).map_err(|_| bad())?, ..ActInput::default() };
                 match core.call_verb(&Name::new("memory.put_record"), &frame.encode()) {
                     core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
-                    _ => Ok(Answer::default()),
+                    core_pack_api::InnerCall::Done(_) => Ok(Answer::default()),
+                    other => Err(Refusal::new(Name::new("shelf.inner_not_done"), format!("{other:?}"))),
                 }
             }
+            // A write that answers the name it was handed: the answer of a write verb is a kept one.
+            "echo" => Ok(Answer { output: ask.name.clone().into_bytes(), ..Answer::default() }),
             // A WRITE verb that answers a stretch of the bytes it read: the answer of a write verb is a kept one.
             "copy_scan" => {
                 let hash = ask.hash.ok_or_else(bad)?;

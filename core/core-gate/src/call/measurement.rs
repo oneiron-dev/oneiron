@@ -30,6 +30,16 @@ impl HookNote {
     pub(super) fn of(hook: &Name, note: String) -> HookNote {
         HookNote { hook: hook.clone(), note, took: Measured::NotMeasured(NotMeasured::NotSupportedHere) }
     }
+
+    /// Need SKILL-N4: a note is a pack's free text kept on a stored row. One that holds a value of a pattern of
+    /// Secret's scan other than `allowed` is kept as a line that names the pattern, never a byte of it; a hook's
+    /// note refuses nothing (PK21), so the act goes on.
+    fn scanned(&self, allowed: Option<&Name>) -> HookNote {
+        match core_secret::scan::first_pattern_in(self.note.as_bytes(), allowed) {
+            Some(pattern) => HookNote { note: format!("the note held a value of the pattern {pattern} and is not kept; the Setting {} lets one pattern through", core_secret::scan::KEY_SCAN_ALLOWS_PATTERN), ..self.clone() },
+            None => self.clone(),
+        }
+    }
 }
 
 /// A row of `gate.measurement`, keyed by the act's call.
@@ -55,14 +65,15 @@ pub fn read_measurement(view: &dyn View, call: &CallId) -> Option<Measurement> {
 /// (`keeps`) was made with a row of the view.
 /// `inside`: the keys the act's INNER acts read (a verb its body called, the filler of a port it called), recorded
 /// with its own: a kept answer made from an inner act's answer is given again only while those rows are there too.
-pub(super) fn row(f: &Flight, place: Place, notes: &[HookNote], served: &[ServedRow], inside: &[RowKey], keeps: bool) -> Batch {
+/// `allowed`: the one pattern of Secret's scan the Owner lets through ([`HookNote::scanned`]).
+pub(super) fn row(f: &Flight, place: Place, notes: &[HookNote], allowed: Option<&Name>, served: &[ServedRow], inside: &[RowKey], keeps: bool) -> Batch {
     if notes.is_empty() && !(keeps && !(served.is_empty() && inside.is_empty())) {
         return Batch::new();
     }
     let body = Measurement {
         call: f.call,
         verb: f.row.entry.decl.name.clone(),
-        hooks: notes.to_vec(),
+        hooks: notes.iter().map(|note| note.scanned(allowed)).collect(),
         served: served.iter().map(|s| s.key.clone()).chain(inside.iter().cloned()).collect(),
     };
     Batch::new().put(Draft::of(measurement_key(&f.call), KIND_MEASUREMENT, place, &body))

@@ -97,6 +97,8 @@ impl CompiledBody for MillBody {
             // The first try asks for another and leaves a word for it; the second refuses; the third is done.
             ("twice", 1) => Ok(landed.then(NextMove::TryAgainAfter { after_ms: 1_000, left: b"half ground".to_vec() })),
             ("twice", 2) => Err(Refusal::new(JAMMED, "the stone jammed")),
+            // A first try that leaves its next a string with the shape of a key (need SKILL-N4).
+            ("leave a key", 1) => Ok(landed.then(NextMove::TryAgainAfter { after_ms: 1_000, left: format!("AKIA{}", "Q".repeat(16)).into_bytes() })),
             ("give up", _) => Ok(landed.then(NextMove::GiveUp { word: SPOILED })),
             _ => Ok(landed),
         }

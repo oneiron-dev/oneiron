@@ -75,10 +75,17 @@ fn enqueue_one(gate: &Gate, read: &ReadState, here: &core_run::Here, pack: &Name
 /// one piece of work of the hook's own pack, at the act's place, started by this act. A hook after the verb
 /// refuses nothing: a call that is not taken (after a read; a verb that is no kind of work of the hook's own
 /// pack) is a note on the act, and the act goes on.
-pub(super) fn batch_of_hooks(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged, owed: &[super::hooks::HookWork], times: Times, notes: &mut Vec<super::measurement::HookNote>) -> Batch {
+/// Need SKILL-N4: a call whose key or bytes hold a value of a pattern of Secret's scan other than `allowed` is not
+/// taken either, and its note names the pattern, never a byte.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn batch_of_hooks(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged, owed: &[super::hooks::HookWork], allowed: Option<&Name>, times: Times, notes: &mut Vec<super::measurement::HookNote>) -> Batch {
     let here = core_run::Here { machine: MachineId(gate.machine), copy: gate.copy, now: times.authority };
     let mut out = Batch::new();
     for work in owed {
+        if let Some(pattern) = core_secret::scan::first_pattern_in(&work.piece.key, allowed).or_else(|| core_secret::scan::first_pattern_in(&work.piece.bytes, allowed)) {
+            notes.push(super::measurement::HookNote::of(&work.hook, format!("the hook's enqueued call was not taken: its key or bytes hold a value of the pattern {pattern}")));
+            continue;
+        }
         // No Grant is recorded as the start's: the act that started it ran under its CALLER's Grant, which is not
         // the hook's pack's, and each try of the work is judged anew under the pack's own Grant at the tick. After a
         // read too (the packs' needs RANK-N1, CE1-N1): the read stays a read, and the work is the pack's own later act.
