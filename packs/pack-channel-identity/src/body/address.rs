@@ -221,7 +221,7 @@ impl Run<'_> {
         let life = born.step(AddressStep::Bind(FulfilmentLane::Manual), at, NO_WINDOW).and_then(|life| life.step(AddressStep::Fulfil, at, NO_WINDOW)).map_err(life_refusal)?;
         // The mode its sends start at is the Setting's value at the binding.
         let start_mode = self.cx.settings.get(&keys::DELEGATED_START_MODE).and_then(Value::as_name).cloned().unwrap_or(crate::declaration::START_MODE_ALWAYS_ASK);
-        let row = AddressRow { platform: args.platform, address: text.address().to_owned(), face: Face::OwnerAccount, speaks_for: self.cx.for_whom.id, facet: args.facet, login: Some(args.login), provider: None, life, asked_under: None, start_mode: Some(start_mode), reference: Vec::new(), provider_released: false, asked: false, reads: 0, no_make: false, assignment: Some(assignment), born_under: None };
+        let row = AddressRow { platform: args.platform, address: text.address().to_owned(), face: Face::OwnerAccount, speaks_for: self.cx.for_whom.id, facet: args.facet, login: Some(args.login), provider: None, life, asked_under: None, start_mode: Some(start_mode), reference: Vec::new(), provider_released: false, asked: false, make_opened: false, reads: 0, no_make: false, assignment: Some(assignment), born_under: None };
         self.check_text_not_erased(identity, &row)?;
         let batch = self.with_text_row(identity, &row, self.put_address(identity, self.cx.place, was.as_ref(), &row)?)?;
         done(&Self::changed(identity, &row), Answer { batch, ..Answer::default() }.ending_in(words::BOUND))
@@ -243,26 +243,55 @@ impl Run<'_> {
         done(&Self::changed(args.identity, &row), Answer { batch, ..Answer::default() }.ending_in(words::UNBOUND))
     }
 
-    /// `identity.request`: an address of the vault's own. Two acts of this pack inside this one, each committed
-    /// before the next: the row is reserved ([`Self::reserve`]), then its one make is asked from the committed
-    /// row ([`Self::make`]). This act writes nothing itself.
+    /// `identity.request`: an address of the vault's own. Three acts of this pack inside this one, each committed
+    /// before the next: the row is reserved ([`Self::reserve`]), the row says that its make is asked
+    /// ([`Self::open_make`]), then its one make is asked from the committed row ([`Self::make`]). This act
+    /// writes nothing itself.
     pub(super) fn request(&self, args: RequestArgs) -> Result<Answer, Refusal> {
-        let fresh = own_address_id(args.speaks_for, self.cx.act);
-        let reserved = match self.inner(&verbs::RESERVE, &ReserveArgs { request: args, key: self.cx.act })? {
+        let reserved = match self.inner(&verbs::RESERVE, &ReserveArgs { request: args.clone(), key: self.cx.act })? {
             Asked::Answered(reserved) => reserved,
             Asked::Waits(answer) => return Ok(answer),
-            // Reserved in an earlier run of this act: the row it wrote is the one under this act's key.
-            Asked::NotKnown => Changed { identity: fresh, state: StateSeen::Requested, held_back_until: None },
+            // Reserved in an earlier run of this act and its answer is not at hand: the row is the one whose make
+            // key is this act's (a fresh row, or the last holder's old row taken again), else the person's open
+            // reservation that was answered, else the row under this act's own key.
+            Asked::NotKnown => {
+                let under_this_act = |(identity, row): &(Id, AddressRow)| row.asked_under == Some(make_key(*identity, self.cx.act));
+                match self.addresses().into_iter().find(under_this_act).or_else(|| self.open_reservation(&args)) {
+                    Some((identity, row)) => Self::changed(identity, &row),
+                    None => Changed { identity: own_address_id(args.speaks_for, self.cx.act), state: StateSeen::Requested, held_back_until: None },
+                }
+            }
         };
         // Live, provisioned or over: the address is its person's already and nothing is asked of a provider.
         if !matches!(reserved.state, StateSeen::Requested | StateSeen::Unresolved) {
             return done(&reserved, Answer::default());
         }
-        match self.inner(&verbs::MAKE, &AddressRef { identity: reserved.identity })? {
+        let address = AddressRef { identity: reserved.identity };
+        if let Asked::Waits(answer) = self.inner(&verbs::OPEN_MAKE, &address)? {
+            return Ok(answer);
+        }
+        match self.inner(&verbs::MAKE, &address)? {
             Asked::Answered(made) => done(&made, Answer::default()),
             Asked::Waits(answer) => Ok(answer),
             Asked::NotKnown => done(&reserved, Answer::default()),
         }
+    }
+
+    /// The open reservation of the person a request speaks for, when the request names a DOMAIN alone: a row
+    /// inside the call's place for the same platform, shape and provider, at that domain, whose make is not
+    /// settled (requested, with or without an answer of its provider). A request that names a whole address
+    /// names its row by its text and finds none here.
+    fn open_reservation(&self, args: &RequestArgs) -> Option<(Id, AddressRow)> {
+        if args.address.contains('@') {
+            return None;
+        }
+        let asked = AddressKey::of(args.platform.as_str(), &format!("a@{}", args.address));
+        let domain = asked.address().rsplit_once('@')?.1;
+        self.addresses().into_iter().find(|(_, row)| {
+            let open = row.life.state == AddressState::Requested && !row.no_make;
+            let same = (row.speaks_for, &row.platform, row.life.shape, row.provider.as_ref()) == (args.speaks_for, &args.platform, args.shape, Some(&args.provider));
+            open && same && row.address.rsplit_once('@').is_some_and(|(_, at)| at == domain)
+        })
     }
 
     /// `identity.reserve`: the row `requested` of an address of the vault's own, with the key its one make is
@@ -270,6 +299,12 @@ impl Run<'_> {
     pub(super) fn reserve(&self, ReserveArgs { request: args, key }: ReserveArgs) -> Result<Answer, Refusal> {
         if !args.shape.is_vault_held() {
             return Err(refuse(words::NOT_OFFERED, format!("an account a person already has is bound ({}), not requested", verbs::BIND)));
+        }
+        // The usual request names the domain alone, and its local part is derived from a NEW id each time. The
+        // same person's reservation at that domain from that provider whose make is still open (asked for, or
+        // unresolved) is answered instead: no second address is reserved, and no second one made, beside it.
+        if let Some((identity, row)) = self.open_reservation(&args) {
+            return done(&Self::changed(identity, &row), Answer::default());
         }
         let fresh = own_address_id(args.speaks_for, key);
         // The whole address, or a domain alone: then the local part is the one derived from the address's id.
@@ -289,9 +324,9 @@ impl Run<'_> {
         }
         let (identity, was, row) = match own {
             // The last holder takes the SAME giving of the address again inside its hold: the same row, a new make.
-            Some((identity, was, row)) => (identity, Some(was), AddressRow { life, login: None, asked_under: Some(make_key(identity, key)), reference: Vec::new(), provider_released: false, asked: false, reads: 0, ..row }),
+            Some((identity, was, row)) => (identity, Some(was), AddressRow { life, login: None, asked_under: Some(make_key(identity, key)), reference: Vec::new(), provider_released: false, asked: false, make_opened: false, reads: 0, ..row }),
             None => {
-                let row = AddressRow { platform: args.platform, address: text.address().to_owned(), face: args.face, speaks_for: args.speaks_for, facet: args.facet, login: None, provider: Some(args.provider), life, asked_under: Some(make_key(fresh, key)), start_mode: None, reference: Vec::new(), provider_released: false, asked: false, reads: 0, no_make: false, assignment: Some(fresh), born_under: Some(key) };
+                let row = AddressRow { platform: args.platform, address: text.address().to_owned(), face: args.face, speaks_for: args.speaks_for, facet: args.facet, login: None, provider: Some(args.provider), life, asked_under: Some(make_key(fresh, key)), start_mode: None, reference: Vec::new(), provider_released: false, asked: false, make_opened: false, reads: 0, no_make: false, assignment: Some(fresh), born_under: Some(key) };
                 (fresh, None, row)
             }
         };
@@ -312,6 +347,9 @@ impl Run<'_> {
         };
         if row.asked {
             return done(&Self::changed(args.identity, &row), Answer::default().arming(verbs::SETTLE, key, self.cx.at));
+        }
+        if !row.make_opened {
+            return Err(refuse(words::NO_SUCH_STEP, format!("the make of a reservation is opened ({}) before a provider is asked; {} does both", verbs::OPEN_MAKE, verbs::REQUEST)));
         }
         Self::check_its_own_rows(args.identity, &row)?;
         self.check_text_not_erased(args.identity, &row)?;
@@ -352,28 +390,70 @@ impl Run<'_> {
         done(&Self::changed(args.identity, &row), Answer { batch, ..answer })
     }
 
-    /// `identity.withdraw`: a reservation whose make was never asked is given up. Its row says "not made" for
-    /// good and holds nothing: the text is free for a fresh request. A make that WAS asked is not withdrawn: what
-    /// became of it at the provider is settled (`prove`) or told, never assumed.
+    /// `identity.make.open`: the row says that its make is asked. This act's commit stands BEFORE `identity.make`
+    /// asks the provider's `provision`, so no provision is ever out for a row that says "never asked": a withdraw
+    /// that arrives while the provision is on its way meets an opened row and frees nothing. What the provider
+    /// gives is read first: a make that would be refused for its price or its kind is not opened.
+    pub(super) fn open_make(&self, args: AddressRef) -> Result<Answer, Refusal> {
+        let (was, mut row) = self.address_or_refuse(args.identity)?;
+        let (AddressState::Requested, false, false, false, Some(_), Some(provider)) = (row.life.state, row.no_make, row.asked, row.make_opened, row.asked_under, row.provider.clone()) else {
+            return done(&Self::changed(args.identity, &row), Answer::default());
+        };
+        Self::check_its_own_rows(args.identity, &row)?;
+        self.check_text_not_erased(args.identity, &row)?;
+        if let Some(waits) = self.check_offered(&provider, &row.platform, row.life.shape)? {
+            return Ok(waits);
+        }
+        row.make_opened = true;
+        let batch = self.put_address(args.identity, was.place, Some(&was), &row)?;
+        done(&Self::changed(args.identity, &row), Answer { batch, ..Answer::default() })
+    }
+
+    /// The provider's `prove` for the make that is open under the row's key.
+    fn ask_prove(&self, identity: Id, row: &AddressRow, asked_under: Id, provider: &Name) -> Result<Asked<Proved>, Refusal> {
+        Self::check_its_own_rows(identity, row)?;
+        let request = ProveRequest { key: asked_under, identity, platform: row.platform.clone(), address: row.address.clone(), reference: row.reference.clone() };
+        self.ask::<Proved>(provider, port::PROVE, &encode(&request))
+    }
+
+    /// `identity.withdraw`: a reservation is given up. One whose make was never opened says "not made" for good
+    /// and holds nothing: the text is free for a fresh request. One whose make was opened or asked is NOT freed
+    /// on what this machine believes: the provider's `prove` is asked. "Not held" (the make never left): the row
+    /// says "not made" and the text is free. "Held": the account is there, the row is provisioned and then bound,
+    /// and it is given back as an account is (`identity.release`). No proof: refused, and the row stands.
     pub(super) fn withdraw(&self, args: AddressRef) -> Result<Answer, Refusal> {
-        let (was, row) = self.address_or_refuse(args.identity)?;
+        let (was, mut row) = self.address_or_refuse(args.identity)?;
         if row.no_make {
             return done(&Self::changed(args.identity, &row), Answer::default());
         }
         if row.life.state != AddressState::Requested || !row.life.shape.is_vault_held() {
             return Err(life_refusal(LifeRefusal::NotOnTable));
         }
-        if row.asked {
-            return Err(refuse(words::MAKE_UNRESOLVED, "the make of this address was asked of its provider: its outcome is settled or told, not withdrawn"));
+        if !(row.asked || row.make_opened) {
+            let (changed, answer) = self.not_made(args.identity, &was, row)?;
+            return done(&changed, answer);
         }
-        let (changed, answer) = self.not_made(args.identity, &was, row)?;
-        done(&changed, answer)
+        let unresolved = || refuse(words::MAKE_UNRESOLVED, "the make of this address was asked of its provider and the provider gives no proof of what became of it: it is settled or told, not withdrawn");
+        let (asked_under, provider) = row.asked_under.zip(row.provider.clone()).ok_or_else(unresolved)?;
+        match self.ask_prove(args.identity, &row, asked_under, &provider)? {
+            Asked::Waits(answer) => Ok(answer),
+            Asked::Answered(Proved::NotHeld) => {
+                let (changed, answer) = self.not_made(args.identity, &was, row)?;
+                done(&changed, answer)
+            }
+            Asked::Answered(Proved::Held { login, reference }) if reference.len() <= REFERENCE_CEILING => {
+                self.provisioned(&mut row, login, reference)?;
+                let batch = self.with_text_row(args.identity, &row, self.put_address(args.identity, was.place, Some(&was), &row)?)?;
+                done(&Self::changed(args.identity, &row), Answer { batch, ..Answer::default() }.arming(verbs::SETTLE, address_key(args.identity), self.cx.at).ending_in(words::PROVISIONED))
+            }
+            Asked::Answered(_) | Asked::NotKnown => Err(unresolved()),
+        }
     }
 
     /// The provider holds the address: requested becomes provisioned, and the row names its login's handle.
     fn provisioned(&self, row: &mut AddressRow, login: Option<Id>, reference: Vec<u8>) -> Result<(), Refusal> {
         row.life = row.life.step(AddressStep::Bind(FulfilmentLane::Api), secs(self.cx), NO_WINDOW).map_err(life_refusal)?;
-        (row.login, row.asked_under, row.reads) = (login, None, 0);
+        (row.login, row.asked_under, row.reads, row.make_opened) = (login, None, 0, false);
         Self::keep_reference(row, reference);
         Ok(())
     }
@@ -392,7 +472,7 @@ impl Run<'_> {
     /// else is told that no address waits. "Made" is a word and proves nothing: the provider's `prove` is asked.
     pub(super) fn make_told(&self, told: MakeTold) -> Result<Answer, Refusal> {
         let not_there = || refuse(words::NO_SUCH_ADDRESS, "no address waits for a make under that key here");
-        let waits = self.addresses().into_iter().find(|(_, row)| row.asked && row.asked_under == Some(told.key) && row.provider.as_ref().is_some_and(|provider| self.cx.is_own_act_of(provider)));
+        let waits = self.addresses().into_iter().find(|(_, row)| (row.asked || row.make_opened) && row.asked_under == Some(told.key) && row.provider.as_ref().is_some_and(|provider| self.cx.is_own_act_of(provider)));
         let (identity, _) = waits.ok_or_else(not_there)?;
         let (was, row) = self.address(identity).ok_or_else(not_there)?;
         if told.made {
@@ -413,10 +493,8 @@ impl Run<'_> {
                 row.life = row.life.step(AddressStep::Fulfil, secs(self.cx), NO_WINDOW).map_err(life_refusal)?;
                 answer = answer.ending_in(words::BOUND);
             }
-            (AddressState::Requested, Some(asked_under), Some(provider)) if row.asked && !row.no_make => {
-                Self::check_its_own_rows(identity, &row)?;
-                let request = ProveRequest { key: asked_under, identity, platform: row.platform.clone(), address: row.address.clone(), reference: row.reference.clone() };
-                let proved = match self.ask::<Proved>(&provider, port::PROVE, &encode(&request))? {
+            (AddressState::Requested, Some(asked_under), Some(provider)) if (row.asked || row.make_opened) && !row.no_make => {
+                let proved = match self.ask_prove(identity, &row, asked_under, &provider)? {
                     Asked::Answered(proved) => proved,
                     Asked::Waits(answer) => return Ok(answer),
                     Asked::NotKnown => Proved::CannotTell,

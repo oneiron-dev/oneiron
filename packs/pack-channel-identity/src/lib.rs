@@ -67,9 +67,12 @@ pub mod verbs {
     pub const REQUEST: Name = Name::new("identity.request");
     /// The row `requested` of an address of the vault's own, committed before any provider is asked to make it.
     pub const RESERVE: Name = Name::new("identity.reserve");
-    /// The one `provision` of a reserved address, asked from its committed row.
+    /// The row says that its make is asked: committed before [`MAKE`] asks any provider to make anything.
+    pub const OPEN_MAKE: Name = Name::new("identity.make.open");
+    /// The one `provision` of a reserved address whose make was opened, asked from its committed row.
     pub const MAKE: Name = Name::new("identity.make");
-    /// A reservation whose make was never asked is given up: its row says "not made" and holds nothing.
+    /// A reservation is given up: one whose make was never opened says "not made" and holds nothing; one whose
+    /// make was opened is settled by its provider's `prove`, never on this machine's belief.
     pub const WITHDRAW: Name = Name::new("identity.withdraw");
     pub const RELEASE: Name = Name::new("identity.release");
     /// The job armed for one requested address: it asks the provider's `prove` and settles the row.

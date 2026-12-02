@@ -430,12 +430,13 @@ fn a_make_the_provider_tells_made_nothing_is_not_made_for_good_on_both_machines_
 /// own waits for the Owner, nothing is reserved and nothing is asked of the provider before his yes, and ONE make
 /// is asked whatever he is asked. TODAY'S TRUTH of the core (need CHID-N6; this test turns round when it is
 /// mended): one yes covers only acts of the held act's own class, so an actor with no role is asked again for the
-/// reservation (reversible work) and then, the cover being over, for the make.
+/// reservation and for the opening of the make (reversible work, each an act of its own) and then, the cover
+/// being over, for the make.
 #[test]
-fn an_agents_request_reserves_nothing_and_asks_no_provider_before_the_owners_yes_and_one_make_is_asked_and_today_he_is_asked_again_for_the_reservation_and_the_make() {
+fn an_agents_request_reserves_nothing_and_asks_no_provider_before_the_owners_yes_and_one_make_is_asked_and_today_he_is_asked_again_for_the_reservation_the_opening_and_the_make() {
     let mut vault = open(Provides::AtOnce);
     let scout = vault.let_in_agent("Scout", Some(home()));
-    vault.give(Holder::person(scout.person), None, &[verbs::REQUEST, verbs::RESERVE, verbs::MAKE], Reach::Vault);
+    vault.give(Holder::person(scout.person), None, &[verbs::REQUEST, verbs::RESERVE, verbs::OPEN_MAKE, verbs::MAKE], Reach::Vault);
     let CallAnswer::Held { held, .. } = vault.call_as(&scout.key, verbs::REQUEST, &request_for(id_of(&scout), "scout@example.net"), home()) else { panic!("an agent's request waits for the Owner") };
     assert_eq!(provider_count(&mut vault, "provisions"), 0, "nothing is asked of the provider before the Owner's yes");
     assert!(stored::<AddressRow>(&mut vault, &kinds::ADDRESS).is_empty(), "and no row is reserved before it");
@@ -448,7 +449,8 @@ fn an_agents_request_reserves_nothing_and_asks_no_provider_before_the_owners_yes
         vault.confirm_every_open_ask();
         assert!(asked_again.len() < 6, "{asked_again:?}");
     }
-    assert_eq!(asked_again, [Name::new("checkin.class.reversible_work"), Name::new("checkin.class.outbound_send")], "today: the reservation, then the make");
+    let work = Name::new("checkin.class.reversible_work");
+    assert_eq!(asked_again, [work.clone(), work, Name::new("checkin.class.outbound_send")], "today: the reservation, the opening of the make, then the make");
     assert_eq!(provider_count(&mut vault, "provisions"), 1);
     let seen = addresses(&mut vault, None);
     assert!(matches!(seen.as_slice(), [seen] if (seen.state, seen.speaks_for, seen.address.as_str()) == (StateSeen::Bound, id_of(&scout), "scout@example.net")), "the agent's address: {seen:?}");
@@ -613,6 +615,8 @@ fn after_an_address_that_was_made_is_erased_the_same_reservation_played_again_an
     let reserved: Changed = call(&mut vault, None, verbs::RESERVE, &reserve);
     assert_eq!((reserved.identity, reserved.state), (own_address_id(scout, key), StateSeen::Requested), "the id is made from the holder and the key, not from the text");
     assert_eq!(provider_count(&mut vault, "provisions"), 0, "a reservation asks no make");
+    let opened: Changed = call(&mut vault, None, verbs::OPEN_MAKE, &AddressRef { identity: reserved.identity });
+    assert_eq!((opened.state, provider_count(&mut vault, "attempts")), (StateSeen::Requested, 0), "the opening of a make asks no make either");
     let made: Changed = call(&mut vault, None, verbs::MAKE, &AddressRef { identity: reserved.identity });
     vault.ticks(3);
     assert_eq!((made.state, provider_count(&mut vault, "attempts")), (StateSeen::Provisioned, 1), "the address was made, once");
@@ -703,6 +707,10 @@ fn a_provider_that_names_a_price_before_or_after_the_reservation_is_asked_to_mak
     let scout = id_of(&vault.let_in_agent("Scout", Some(home())));
     let reserved: Changed = call(&mut vault, None, verbs::RESERVE, &ReserveArgs { request: request_for(scout, "scout@example.net"), key: login_handle("a key") });
     assert_eq!(reserved.state, StateSeen::Requested, "reserved while the provider named no price");
+    // A make that was never opened asks no provider: the opening is committed first.
+    let unopened = refusal(&mut vault, None, verbs::MAKE, &AddressRef { identity: reserved.identity });
+    assert_eq!(unopened.word, words::NO_SUCH_STEP, "{unopened:?}");
+    let _: Changed = call(&mut vault, None, verbs::OPEN_MAKE, &AddressRef { identity: reserved.identity });
     vault.tick_after(PRICED_FROM_MS);
     let priced = refusal(&mut vault, None, verbs::MAKE, &AddressRef { identity: reserved.identity });
     assert_eq!(priced.word, words::PRICED_MAKE, "{priced:?}");

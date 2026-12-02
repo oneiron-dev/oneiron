@@ -45,8 +45,8 @@ pub fn declaration() -> Declaration {
     d.ports_filled = vec![port::PROVIDER];
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
     // The Grant it asks for itself: its job, the read its job needs, and the entries its port's tellings reach.
-    // `identity.request` calls the pack's own `reserve` and `make` as acts inside it: the pack is a holder on their way.
-    d.grant_asked = GrantAsked { powers: [verbs::SETTLE, verbs::MAKE_TOLD, verbs::SIGNAL, verbs::RESERVE, verbs::MAKE, powers::READ].into_iter().collect() };
+    // `identity.request` calls the pack's own `reserve`, `make.open` and `make` as acts inside it: the pack is a holder on their way.
+    d.grant_asked = GrantAsked { powers: [verbs::SETTLE, verbs::MAKE_TOLD, verbs::SIGNAL, verbs::RESERVE, verbs::OPEN_MAKE, verbs::MAKE, powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -95,7 +95,13 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // is `withdraw`: a reservation whose make was never asked holds nothing after it. A withdrawn row is
         // never opened again (a fresh reservation is another row), so `withdraw` names no way back itself.
         VerbDecl::write(verbs::RESERVE, form::RESERVE_ARGS, form::CHANGED, work.clone(), Undo::ByVerb { verb: verbs::WITHDRAW }, &rows).calling(port::PROVIDER, port::DESCRIBE),
-        VerbDecl::write(verbs::WITHDRAW, form::ADDRESS_REF, form::CHANGED, work.clone(), Undo::Unstated, &rows),
+        // A withdraw of a reservation whose make was opened asks the provider's `prove` (a read): it frees
+        // nothing that a provider may hold.
+        VerbDecl::write(verbs::WITHDRAW, form::ADDRESS_REF, form::CHANGED, work.clone(), Undo::Unstated, &rows).calling(port::PROVIDER, port::PROVE),
+        // "A make is asked", committed as an act of its own before `make` asks a provider: a row of the pack's own,
+        // after a read of what the provider gives. A make that was opened is never closed again by a verb: its
+        // provider's proof settles it.
+        VerbDecl::write(verbs::OPEN_MAKE, form::ADDRESS_REF, form::CHANGED, work.clone(), Undo::Unstated, &rows).calling(port::PROVIDER, port::DESCRIBE),
         VerbDecl::write(verbs::MAKE, form::ADDRESS_REF, form::CHANGED, classes::OUTBOUND_SEND, Undo::OneWay, &asked)
             .calling(port::PROVIDER, port::DESCRIBE)
             .calling(port::PROVIDER, port::PROVISION),
@@ -174,7 +180,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// selects. No role notes a signal: only an address's own provider tells one.
 fn role_presets() -> Vec<RolePreset> {
     let own = [verbs::READ_OWN, verbs::SELECT, verbs::PIN, verbs::BIND, verbs::UNBIND];
-    let manage = [verbs::READ, verbs::REQUEST, verbs::RESERVE, verbs::MAKE, verbs::WITHDRAW, verbs::RELEASE];
+    let manage = [verbs::READ, verbs::REQUEST, verbs::RESERVE, verbs::OPEN_MAKE, verbs::MAKE, verbs::WITHDRAW, verbs::RELEASE];
     vec![
         RolePreset { role: roles::ADMIN, powers: own.iter().chain(&manage).cloned().collect() },
         RolePreset { role: roles::MEMBER, powers: own.to_vec() },

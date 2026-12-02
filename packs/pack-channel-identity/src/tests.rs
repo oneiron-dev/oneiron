@@ -61,7 +61,7 @@ fn a_row_is_its_own_only_when_it_holds_the_address_its_key_is_made_from() {
     use core_pack_api::base::fingerprint::{Id, Purpose};
     let id = |of: &str| Id::of(Purpose::new("tests.identity"), &[of.as_bytes()]);
     let (scout, courier, key) = (id("scout"), id("courier"), id("a request"));
-    let row = |shape, address: &str, speaks_for, born_under| AddressRow { platform: Name::new("email"), address: address.into(), face: Face::AgentNamedAddress, speaks_for, facet: None, login: None, provider: None, life: AddressLife::requested(shape, 0), asked_under: None, start_mode: None, reference: Vec::new(), provider_released: false, asked: false, reads: 0, no_make: false, assignment: None, born_under };
+    let row = |shape, address: &str, speaks_for, born_under| AddressRow { platform: Name::new("email"), address: address.into(), face: Face::AgentNamedAddress, speaks_for, facet: None, login: None, provider: None, life: AddressLife::requested(shape, 0), asked_under: None, start_mode: None, reference: Vec::new(), provider_released: false, asked: false, make_opened: false, reads: 0, no_make: false, assignment: None, born_under };
     let account = address_id("email", " scout@EXAMPLE.net ");
     assert!(is_its_own_rows(account, &row(AddressShape::Delegated, "scout@example.net", scout, None)));
     assert!(!is_its_own_rows(account, &row(AddressShape::Delegated, "scout@example.org", scout, None)));

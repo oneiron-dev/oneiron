@@ -49,6 +49,9 @@ pub enum Provides {
     NothingAndTellsSo,
     /// Its make's answer is lost, and its own act says later that the address was made.
     LaterAndTellsSo,
+    /// It holds the address at once, and its `prove` can tell that a request under a key never arrived (the
+    /// mailbox provider cannot: a query that finds no account is no proof for it).
+    AtOnceAndProvesNotHeld,
 }
 
 /// The provider's own job, armed for one make whose answer nobody got: it tells the identity pack what became of it.
@@ -101,6 +104,9 @@ pub fn provider(provides: Provides) -> (Declaration, Provider) {
     d.verbs = vec![
         VerbDecl::read(entry("describe"), form::NOTHING, form::DESCRIBED).filling(port::PROVIDER, port::DESCRIBE),
         make,
+        // The commit of a `provision` alone, as it stands at the provider in the moment before the caller's own
+        // batch lands: a fill is reached by no call by hand, so a test that needs that moment calls this.
+        VerbDecl::write(entry("provision_committed"), form::PROVISION_REQUEST, form::PROVISIONED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]),
         VerbDecl::read(entry("prove"), form::PROVE_REQUEST, form::PROVED).filling(port::PROVIDER, port::PROVE),
         release,
         VerbDecl::read(entry("signals"), form::SIGNALS_REQUEST, form::SIGNALS_SEEN).filling(port::PROVIDER, port::SIGNALS),
@@ -220,7 +226,7 @@ impl CompiledBody for Provider {
                 let price = (self.1 == Provides::Priced || (self.1 == Provides::PricedLater && cx.at.0 >= PRICED_FROM_MS)).then_some(500);
                 out(&Described { platform: EMAIL, shapes: vec![AddressShape::OwnAddress], rotates: false, price_minor: price, currency: price.map(|_| "EUR".to_owned()) }, Batch::new())
             }
-            "mailboxes.provision" => {
+            "mailboxes.provision" | "mailboxes.provision_committed" => {
                 let asked: ProvisionRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
                 let (login, reference) = (login_handle(&asked.address), reference_of(asked.key));
                 // Under a key it holds a row for it makes nothing again and answers from that row.
@@ -230,7 +236,7 @@ impl CompiledBody for Provider {
                 }
                 let batch = counted(view, cx, "attempts", counted(view, cx, "provisions", Batch::new().put(Draft::of(made_key(asked.key), MADE, cx.place, &login))));
                 match self.1 {
-                    Provides::AtOnce | Provides::Priced | Provides::PricedLater | Provides::AtOnceAndNoRelease => out(&Provisioned::Held { login: Some(login), reference }, batch),
+                    Provides::AtOnce | Provides::Priced | Provides::PricedLater | Provides::AtOnceAndNoRelease | Provides::AtOnceAndProvesNotHeld => out(&Provisioned::Held { login: Some(login), reference }, batch),
                     Provides::WithNoAnswer | Provides::NeverTells => out(&Provisioned::Unknown { reference }, batch),
                     // Variant 0 (`Held`), a login that is none, and a reference said to be nine bytes long with none after it.
                     Provides::AnswersUnreadably => Ok(Answer { output: vec![0, 0, 9], batch, ..Answer::default() }),
@@ -242,6 +248,9 @@ impl CompiledBody for Provider {
                 let made = view.get(&made_key(asked.key)).and_then(|row| row.read::<Id>()).filter(|_| self.1 != Provides::NothingAndTellsSo && self.1 != Provides::NeverTells);
                 // Held only for the account it is handed the reference of: an empty or another reference proves nothing.
                 let its_own = asked.reference == reference_of(asked.key);
+                if self.1 == Provides::AtOnceAndProvesNotHeld && view.get(&made_key(asked.key)).is_none() {
+                    return out(&Proved::NotHeld, Batch::new());
+                }
                 out(&made.filter(|_| its_own).map_or(Proved::CannotTell, |login| Proved::Held { login: Some(login), reference: asked.reference }), Batch::new())
             }
             "mailboxes.release" if self.1 == Provides::AtOnceAndNoRelease => Err(Refusal::new(Name::new("identity.not_offered"), "this server closes no account")),

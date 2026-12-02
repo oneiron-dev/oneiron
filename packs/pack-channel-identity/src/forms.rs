@@ -109,7 +109,7 @@ impl StateSeen {
     pub fn of_row(row: &AddressRow) -> StateSeen {
         match row.life.state {
             AddressState::Requested if row.no_make => StateSeen::NotMade,
-            AddressState::Requested if row.asked && row.reads > 0 => StateSeen::Unresolved,
+            AddressState::Requested if (row.asked || row.make_opened) && row.reads > 0 => StateSeen::Unresolved,
             state => StateSeen::of(state),
         }
     }
@@ -397,6 +397,11 @@ pub struct AddressRow {
     /// True once the provider's `provision` was asked under `asked_under`: from then on only `prove` is asked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asked: bool,
+    /// True once a make of the address was OPENED (`identity.make.open`): committed before the provider's
+    /// `provision` is asked, so a provision is never out for a row that says nothing of it. From then on the row
+    /// is given up only on the provider's own proof.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub make_opened: bool,
     /// How often `prove` answered that it cannot tell, for the make that is open.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub reads: u32,
