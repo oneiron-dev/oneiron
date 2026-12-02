@@ -29,8 +29,10 @@
   for a person's `queue.land_reviewed`, held with `review_held` and `review_held:queue.review.filler_unset`. Proved
   through the base host: `under_review_only_the_filler_the_vaults_policy_names_gives_review_votes_and_with_none_named_the_change_waits_for_a_person`
   (red before the mend: the change went Green with no filler named).
-- Numbers: 15 lines of code added (the key, its declaration, the review branch), 2 changed in `overlap.rs`'s copy
-  plus 6 of fields; 34 lines of tests. 105 tests by `tools/test_change.py` at the tip.
+- Numbers: 22 lines of code added and 2 removed (13 for the key, its declaration and the review branch; 9 for the
+  copy's two ends), 39 lines of tests added and 13 removed. 104 tests by `tools/test_change.py` at the tip.
+  `cargo check -p pack-merge-queue` after a one-line edit 0.39 s, its tests 9.6 s (`tools/crate_seconds.sh` on the
+  builders' machine).
 
 NOT DONE IN THIS RUN:
 - The proposal's own review catalog beside the vault's key (the old rule's `QueueReviewPolicy.catalog`, kept per
