@@ -37,10 +37,9 @@ pub struct ClipKeepArgs {
     pub audio: Vec<u8>,
     /// The audio's media type (`audio/wav`).
     pub media_type: String,
-    /// The microphone's tag (`desk`, `phone`): evaluation stays honest across microphones.
+    /// The microphone's tag (`desk`, `phone`): evaluation stays honest across microphones. The clip's length is
+    /// read from the sound's own header, never from the caller.
     pub microphone: String,
-    /// The clip's length in milliseconds.
-    pub length_ms: u64,
 }
 
 /// What `asr.clip.keep` answers: the clip's id and the split it fell in, or that nothing was kept and why.

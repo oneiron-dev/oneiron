@@ -130,16 +130,29 @@ fn a_candidate_is_compared_with_the_stock_base_or_with_the_adapter_in_force_it_w
 
 #[test]
 fn a_clip_is_admitted_only_with_sound_a_length_an_audio_type_and_a_tag() {
-    let ok = ClipKeepArgs { audio: vec![1, 2], media_type: "audio/wav".into(), microphone: "desk-2".into(), length_ms: 10 };
-    assert_eq!(clip_admitted(&ok), Ok(()));
+    use crate::body::clips::{CLIP_BYTES_MAX, CLIP_MS_MAX};
+    // A RIFF/WAVE sound of `rate` bytes a second whose `data` chunk says `said` bytes and holds `held`.
+    let wav = |rate: u32, said: u32, held: usize| {
+        let fmt = [&1u16.to_le_bytes()[..], &1u16.to_le_bytes(), &rate.to_le_bytes(), &rate.to_le_bytes(), &1u16.to_le_bytes(), &8u16.to_le_bytes()].concat();
+        [&b"RIFF"[..], &0u32.to_le_bytes(), b"WAVE", b"fmt ", &16u32.to_le_bytes(), &fmt, b"data", &said.to_le_bytes(), &vec![0u8; held]].concat()
+    };
+    let ok = ClipKeepArgs { audio: wav(8_000, 4_000, 4_000), media_type: "audio/wav".into(), microphone: "desk-2".into() };
+    assert_eq!(clip_admitted(&ok), Ok(500), "the length is the header's: 4,000 bytes at 8,000 a second");
+    let longest = (CLIP_MS_MAX * 8) as u32;
+    assert_eq!(clip_admitted(&ClipKeepArgs { audio: wav(8_000, longest, longest as usize), ..ok.clone() }), Ok(CLIP_MS_MAX));
     for bad in [
         ClipKeepArgs { audio: Vec::new(), ..ok.clone() },
-        ClipKeepArgs { length_ms: 0, ..ok.clone() },
+        ClipKeepArgs { audio: b"RIFF-made-up-audio".to_vec(), ..ok.clone() },
+        ClipKeepArgs { audio: wav(8_000, 30 * 60 * 8_000, 4_000), ..ok.clone() },
+        ClipKeepArgs { audio: wav(8_000, longest + 8, longest as usize + 8), ..ok.clone() },
+        ClipKeepArgs { audio: wav(1_000, 0, 0), ..ok.clone() },
+        ClipKeepArgs { audio: wav(0, 4_000, 4_000), ..ok.clone() },
+        ClipKeepArgs { audio: wav(8_000, 4_000, CLIP_BYTES_MAX), ..ok.clone() },
         ClipKeepArgs { media_type: "text/plain".into(), ..ok.clone() },
         ClipKeepArgs { microphone: "Desk Mic".into(), ..ok.clone() },
         ClipKeepArgs { microphone: "m".repeat(65), ..ok.clone() },
     ] {
-        assert!(clip_admitted(&bad).is_err(), "{bad:?}");
+        assert!(clip_admitted(&bad).is_err(), "{:?}", (bad.audio.len(), &bad.media_type, &bad.microphone));
     }
     assert_eq!(rows::split_of(&id(1)), rows::split_of(&id(1)));
     assert!([Split::Train, Split::Dev, Split::HeldOut].contains(&rows::split_of(&id(2))));

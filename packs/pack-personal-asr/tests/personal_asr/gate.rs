@@ -155,3 +155,19 @@ fn the_way_back_with_no_adapter_in_force_says_there_is_no_earlier_version() {
 }
 
 
+
+#[test]
+fn a_clips_length_is_read_from_its_own_header_and_a_clip_over_a_bound_or_with_no_header_is_refused_with_asr_bad_clip() {
+    let mut vault = installed();
+    set_own(&mut vault, None, pack_personal_asr::keys::RETAIN_AUDIO, Value::Bool(true));
+    let _ = kept(keep(&mut vault, None, "four-seconds"));
+    assert_eq!(listed(vault.owner_answer(verbs::CLIPS_LIST, &(), place())).clips[0].length_ms, 4_000, "the header's four seconds");
+    // A header that says thirty minutes over four seconds of data: refused, so no clip claims minutes it lacks.
+    let mut claims = super::clip("claims-thirty-minutes");
+    claims.audio[40..44].copy_from_slice(&(30 * 60 * 8_000u32).to_le_bytes());
+    assert_eq!(refused(vault.owner_answer(verbs::CLIP_KEEP, &claims, place())).word, words::BAD_CLIP);
+    // Bytes with no header of a sound: refused.
+    let raw = pack_personal_asr::forms::ClipKeepArgs { audio: b"RIFF-made-up-audio".to_vec(), ..super::clip("no-header") };
+    assert_eq!(refused(vault.owner_answer(verbs::CLIP_KEEP, &raw, place())).word, words::BAD_CLIP);
+    assert_eq!(listed(vault.owner_answer(verbs::CLIPS_LIST, &(), place())).clips.len(), 1, "nothing more was kept");
+}

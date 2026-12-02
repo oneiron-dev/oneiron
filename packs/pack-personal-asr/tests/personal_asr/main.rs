@@ -64,9 +64,13 @@ pub fn set_own(vault: &mut Vault, who: Option<(&KeyHandle, core_pack_api::base::
     vault.done_or_confirmed(answer, &SET);
 }
 
-/// Made-up audio: bytes no other row of a test holds.
+/// Made-up audio: a RIFF/WAVE sound of four seconds at 8,000 bytes a second whose data begins with `marker`, so no
+/// other row of a test holds its bytes.
 pub fn clip(marker: &str) -> ClipKeepArgs {
-    ClipKeepArgs { audio: format!("RIFF-made-up-audio-{marker}").into_bytes(), media_type: "audio/wav".into(), microphone: "desk".into(), length_ms: 4_000 }
+    let data = [format!("made-up-audio-{marker}").into_bytes(), vec![0u8; 32_000]].concat()[..32_000].to_vec();
+    let fmt = [&1u16.to_le_bytes()[..], &1u16.to_le_bytes(), &8_000u32.to_le_bytes(), &8_000u32.to_le_bytes(), &1u16.to_le_bytes(), &8u16.to_le_bytes()].concat();
+    let audio = [&b"RIFF"[..], &0u32.to_le_bytes(), b"WAVE", b"fmt ", &16u32.to_le_bytes(), &fmt, b"data", &32_000u32.to_le_bytes(), &data].concat();
+    ClipKeepArgs { audio, media_type: "audio/wav".into(), microphone: "desk".into() }
 }
 
 /// A clip kept by `who` (`None`: the Owner).

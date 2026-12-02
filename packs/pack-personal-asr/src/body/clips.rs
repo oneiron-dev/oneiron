@@ -21,10 +21,38 @@ fn tag_admitted(tag: &str) -> bool {
     !tag.is_empty() && tag.len() <= TAG_BYTES && tag.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
-/// A clip is kept only when it holds sound, says how long it is, and names an audio media type and a tag.
-pub(crate) fn clip_admitted(args: &ClipKeepArgs) -> Result<(), &'static str> {
-    if args.audio.is_empty() || args.length_ms == 0 {
-        return Err("a clip holds sound and says its length");
+/// The most bytes of sound one clip holds: 8 MiB (two minutes of 16 kHz 16-bit mono is under 4 MiB).
+pub(crate) const CLIP_BYTES_MAX: usize = 8 * 1024 * 1024;
+
+/// The longest a clip plays, in milliseconds: two minutes, longer than one dictated utterance.
+pub(crate) const CLIP_MS_MAX: u64 = 120_000;
+
+/// A clip's length in milliseconds, read from its own bytes: a RIFF/WAVE sound's `fmt ` chunk gives its bytes a
+/// second, and its `data` chunk, held whole, its size. A sound of another kind cannot be read here.
+pub(crate) fn wav_length_ms(audio: &[u8]) -> Option<u64> {
+    if audio.get(0..4)? != b"RIFF" || audio.get(8..12)? != b"WAVE" {
+        return None;
+    }
+    let (mut at, mut byte_rate) = (12usize, None);
+    while let Some(head) = audio.get(at..at.checked_add(8)?) {
+        let size = u32::from_le_bytes(head[4..8].try_into().ok()?) as usize;
+        let body = audio.get(at + 8..(at + 8).checked_add(size)?)?;
+        match &head[0..4] {
+            b"fmt " => byte_rate = Some(u32::from_le_bytes(body.get(8..12)?.try_into().ok()?)).filter(|r| *r > 0),
+            b"data" => return Some(size as u64 * 1_000 / u64::from(byte_rate?)),
+            _ => {}
+        }
+        // A chunk of odd size is padded to an even one.
+        at += 8 + size + (size & 1);
+    }
+    None
+}
+
+/// A clip is kept only when it holds sound within the bounds, its own header says how long it plays, and it names
+/// an audio media type and a tag. The length it answers is the header's.
+pub(crate) fn clip_admitted(args: &ClipKeepArgs) -> Result<u64, &'static str> {
+    if args.audio.is_empty() || args.audio.len() > CLIP_BYTES_MAX {
+        return Err("a clip holds 1 byte to 8 MiB of sound (CLIP_BYTES_MAX)");
     }
     if !args.media_type.starts_with("audio/") || args.media_type.len() > TAG_BYTES {
         return Err("a clip's media type is an audio type of at most 64 bytes");
@@ -32,7 +60,11 @@ pub(crate) fn clip_admitted(args: &ClipKeepArgs) -> Result<(), &'static str> {
     if !tag_admitted(&args.microphone) {
         return Err("a microphone's tag is 1 to 64 bytes of a-z, 0-9, - and _");
     }
-    Ok(())
+    let length_ms = wav_length_ms(&args.audio).ok_or("a clip is a RIFF/WAVE sound whose header gives its rate and whose data it holds whole")?;
+    if length_ms == 0 || length_ms > CLIP_MS_MAX {
+        return Err("a clip plays more than 0 ms and at most two minutes (CLIP_MS_MAX)");
+    }
+    Ok(length_ms)
 }
 
 impl AsrBody {
@@ -43,13 +75,13 @@ impl AsrBody {
         if !self.flag(cx, &keys::RETAIN_AUDIO) {
             return Err(Refusal::new(words::AUDIO_NOT_RETAINED, "asr.retain_audio is off for this person: nothing of their speech is kept"));
         }
-        clip_admitted(&args).map_err(|why| Refusal::new(words::BAD_CLIP, why))?;
+        let length_ms = clip_admitted(&args).map_err(|why| Refusal::new(words::BAD_CLIP, why))?;
         // The id is a fingerprint of the person and the act that kept it, never of the sound.
         let clip = Id::of(rows::CLIP_PURPOSE, &[&person.to_stored(), &cx.act.to_stored()]);
         let audio = core.stage_blob(&args.audio)?;
         let split = rows::split_of(&clip);
         let bytes = args.audio.len() as u64;
-        let row = ClipRow { clip, media_type: args.media_type, microphone: args.microphone, length_ms: args.length_ms, split, splits_version: rows::SPLITS_VERSION, audio, bytes, kept_at: cx.at };
+        let row = ClipRow { clip, media_type: args.media_type, microphone: args.microphone, length_ms, split, splits_version: rows::SPLITS_VERSION, audio, bytes, kept_at: cx.at };
         let key = rows::clip_key(person, clip);
         let batch = Batch::new().put(draft(key.clone(), kinds::CLIP, cx.place, &row)).use_blob(key, audio);
         Ok(answer(&ClipKept { clip, split, bytes }, batch))
