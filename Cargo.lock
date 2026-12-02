@@ -2638,9 +2638,11 @@ name = "pack-browser-automation"
 version = "0.0.1"
 dependencies = [
  "core-gate",
+ "core-grant",
  "core-pack",
  "core-pack-api",
  "core-secret",
+ "core-vault",
  "postcard",
  "proofs-host",
  "proptest",

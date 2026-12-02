@@ -6,11 +6,11 @@
 //! - a listed site action may raise a control's class, and it classes a control whose name gives none; it never
 //!   lowers the class a name gives;
 //! - a control that cannot be classed (a blank name) and is no listed site action, on an origin the box is signed
-//!   in to, goes under the strictest press verb that needs no amount, unless the Owner set
+//!   in to, is of the strictest class (money may stand behind it), unless the Owner set
 //!   `browser.signed_in.unlisted_effect` to `act`;
 //! - every other control is of no class: `browser.act` clicks it.
 
-use crate::effect_class::{ControlTextTooLong, EFFECT_ACCOUNT, EFFECT_DESTRUCTIVE, EFFECT_PAY, EFFECT_PUBLISH, EFFECT_SEND, EFFECT_UNKNOWN, effect_class_on, receipt_class};
+use crate::effect_class::{ControlTextTooLong, EFFECT_ACCOUNT, EFFECT_DESTRUCTIVE, EFFECT_PAY, EFFECT_PUBLISH, EFFECT_SEND, effect_class_on, receipt_class};
 use crate::verbs;
 use core_pack_api::base::register::Name;
 
@@ -24,9 +24,8 @@ pub fn press_verb_of(class: &str) -> Name {
         EFFECT_PUBLISH => verbs::PRESS_PUBLISH,
         EFFECT_ACCOUNT => verbs::PRESS_ACCOUNT,
         EFFECT_DESTRUCTIVE => verbs::PRESS_DESTRUCTIVE,
-        // CHOICE[unknown-class]: a control that cannot be classed names no amount, and a pay press must name one;
-        // it goes under the strictest verb that needs none.
-        EFFECT_UNKNOWN => verbs::PRESS_DESTRUCTIVE,
+        // A control that cannot be classed (`browser.unknown`) is the strictest too: the pay press, which no role
+        // preset holds.
         _ => verbs::PRESS_PAY,
     }
 }

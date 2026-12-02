@@ -10,6 +10,7 @@
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::BlobHash;
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the declaration gives them.
@@ -189,12 +190,12 @@ pub struct OfferArgs {
     pub reason: String,
 }
 
-/// `browser.takeover.release`: the person hands the guest back. `signed_in`: they signed in at the page's site,
-/// so its origin counts as signed in from now. It says what kind of thing was done, never what was typed.
+/// `browser.takeover.release`: the person hands the guest back. `signed_in`: the origin (`scheme://host:port`)
+/// they signed in to, which counts as signed in from now. It says what kind of thing was done, never what was typed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseArgs {
     pub seat: Id,
-    pub signed_in: bool,
+    pub signed_in: Option<String>,
 }
 
 /// `browser.site_action.put`: a known control of one site. `class`: `None` for a control of no class (a click
@@ -216,7 +217,7 @@ pub struct SiteActionPut {
 /// The picture of the page a step kept: large bytes bound to the step's row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Picture {
-    pub hash: [u8; 32],
+    pub hash: BlobHash,
     pub len: u64,
 }
 
@@ -258,17 +259,33 @@ pub struct SeatRow {
     /// Who opened it: the run's agent or person.
     pub opener: Id,
     pub opened_at: Moment,
-    /// The last sequence number given to a step.
-    pub steps: u64,
     /// When the agent asked for a person; none while nobody is awaited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_at: Option<Moment>,
     /// When the person who holds it took it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken_at: Option<Moment>,
-    /// The origins a person said they signed in to.
+    /// The origins a person said they signed in to, each as a fingerprint (`purposes::ORIGIN`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub signed_in: Vec<String>,
+    pub signed_in: Vec<Id>,
+}
+
+/// The state of one step, in the stored form by name. No word of a page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepStateRow {
+    /// The step's record.
+    pub step: Id,
+    /// The step is a press of a classed control (else an act of no class).
+    pub press: bool,
+    pub state: Name,
+    /// The act and the number of the request the step left under, while its outcome is not told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_under: Option<(Id, u32)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
+    pub at: Moment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_at: Option<Moment>,
 }
 
 // NAMES[web-access]: the forms of `web.render.render`, spelt again from that pack's names page.
@@ -309,23 +326,6 @@ pub mod web {
     }
 }
 
-// NAMES[vault-views]: the forms of `views.activity.add`, spelt again from that pack's names page.
-pub mod views {
-    use core_pack_api::base::fingerprint::Id;
-    use core_pack_api::base::register::Name;
-    use core_pack_api::rows::store::RowKey;
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ActivityAddArgs {
-        pub about: RowKey,
-        pub what: Name,
-        pub event: Id,
-        pub line: String,
-        pub concerns: Vec<Id>,
-    }
-}
-
 /// What the client and the driver of a guest exchange: JSON, in the old contract's field names.
 pub mod driver {
     use crate::row::Row;
@@ -340,6 +340,7 @@ pub mod driver {
     pub const PATH_RECEIPT: &str = "/receipt";
     pub const PATH_RENDER: &str = "/render";
     pub const PATH_RECORDED: &str = "/recorded";
+    pub const PATH_IMAGE: &str = "/image";
 
     /// The page as rows (old `Observation`, the fields the client reads; a field it does not read is skipped).
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,7 +371,8 @@ pub mod driver {
         pub target_name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub effect_class: Option<String>,
-        /// The picture taken as the effect's evidence: PNG bytes in base64 (old `screenshot`).
+        /// The id of the picture taken as the effect's evidence (old `screenshot`): the driver holds its PNG bytes
+        /// and gives them by this id (old `BrowserDriver::image_bytes`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub screenshot: Option<String>,
         /// The act's input was sent and what it came to is not known (old `ReceiptOutcome::Unknown`, FIX 10426):

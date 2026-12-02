@@ -1,13 +1,13 @@
 //! The declaration of the pack `browser`: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{PACK, effects, keys, kinds, ports, verbs, views, web, words};
+use crate::{PACK, effects, keys, kinds, ports, purposes, verbs, web, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::{BILLING, DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
+use core_pack_api::decls::checkin::classes::{BILLING, OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
-use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
+use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 use std::collections::BTreeMap;
 
@@ -50,10 +50,10 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     d.ports_offered = vec![driver_port()];
     d.ports_filled = vec![web::RENDER];
-    d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPT_WORDS.to_vec(), error_words: words::ERROR_WORDS.to_vec(), role_presets: role_presets() };
-    // The Grant the pack asks for itself: its two entries only the core calls, the read of the rows the outcome's
-    // entry settles, and the verb the takeover's ask is shown through.
-    d.grant_asked = GrantAsked { powers: [verbs::STEP_SETTLE, verbs::WEB_RENDER, core_pack_api::decls::grant::powers::READ, views::ACTIVITY_ADD].into_iter().collect() };
+    d.words = Words { purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(), receipt_words: words::RECEIPT_WORDS.to_vec(), error_words: words::ERROR_WORDS.to_vec(), role_presets: role_presets() };
+    // The Grant the pack asks for itself: its two entries only the core calls, and the read of the rows the
+    // outcome's entry settles.
+    d.grant_asked = GrantAsked { powers: [verbs::STEP_SETTLE, verbs::WEB_RENDER, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d.requests = requests();
     d
@@ -62,14 +62,16 @@ pub fn declaration() -> Declaration {
 fn declared_kinds() -> Vec<KindDecl> {
     // A step is evidence: a record of Memory's, found by no search of words. A seat's first step is its run: the
     // seat's row hangs on it (`<id>/seat`) and every later step names it as its source, so an erase of the run
-    // takes the seat, the steps and their pictures with the body switched off.
+    // takes the seat, the steps, their states and their pictures with the body switched off.
     let mut step = KindDecl::new(kinds::STEP, TABLE_RECORD, Shape::Record);
-    step.erased_with = vec![kinds::SEAT, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    step.erased_with = vec![kinds::SEAT, kinds::STEP_STATE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let mut site_action = KindDecl::new(kinds::SITE_ACTION, TABLE_RECORD, Shape::Record);
     site_action.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    // The seat's row is given to the readers of its run's opening step and to nobody else.
-    let seat = KindDecl::new(kinds::SEAT, kinds::TABLE_SEAT, Shape::Table).read_by(ReaderRule::ReadersOfSources);
-    vec![seat, step, site_action]
+    // The seat's row and a step's state hold ids, states and moments, and no word of a page; a verb that reads one
+    // by its id cuts it to the call's place.
+    let seat = KindDecl::new(kinds::SEAT, kinds::TABLE_SEAT, Shape::Table);
+    let step_state = KindDecl::new(kinds::STEP_STATE, kinds::TABLE_STEP_STATE, Shape::Table);
+    vec![seat, step_state, step, site_action]
 }
 
 /// The port the driver answers. A read is sent inside the act; an act and a press leave after the act's commit,
@@ -81,13 +83,14 @@ fn driver_port() -> PortDecl {
         .with(read(ports::DRIVER_OBSERVE))
         .with(read(ports::DRIVER_RENDER))
         .with(read(ports::DRIVER_RECORDED))
+        .with(read(ports::DRIVER_IMAGE))
         .with(effect(ports::DRIVER_ACT))
         .with(effect(ports::DRIVER_PRESS))
 }
 
 /// One row per request the client shapes for the driver.
 fn requests() -> RequestTable {
-    use crate::forms::driver::{HOST, PATH_ACT, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER};
+    use crate::forms::driver::{HOST, PATH_ACT, PATH_IMAGE, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER};
     let shape = |method: &str, path: &str, class: RequestClass| RequestShape { host: HOST.into(), method: method.into(), path: path.into(), class };
     RequestTable {
         shapes: vec![
@@ -95,6 +98,7 @@ fn requests() -> RequestTable {
             shape("GET", PATH_RENDER, RequestClass::Read),
             shape("GET", PATH_RECORDED, RequestClass::Read),
             shape("GET", PATH_RECEIPT, RequestClass::Read),
+            shape("GET", PATH_IMAGE, RequestClass::Read),
             shape("POST", PATH_ACT, RequestClass::Write),
             shape("POST", PATH_PRESS, RequestClass::Send),
         ],
@@ -121,13 +125,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // The fill of a secret: declared for its callers; its body refuses until the core has the use `fill` (G5).
     let mut fill = VerbDecl::write(verbs::FILL_SECRET, form::FILL_ARGS, form::STEP_STARTED, OUTBOUND_SEND, Undo::OneWay, &[effects::PAGE_FILL, effects::STEP_ROWS]).calling(ports::DRIVER, ports::DRIVER_OBSERVE);
     fill.losses = vec![Loss::SecretLeaving];
-    let settle = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::STEP_SETTLE, form::OUTCOME_TOLD, form::NOTHING, STANDING_GRANT_WORK, Undo::OneWay, &[effects::STEP_ROWS]) };
+    let settle = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::STEP_SETTLE, form::OUTCOME_TOLD, form::NOTHING, STANDING_GRANT_WORK, Undo::OneWay, &[effects::STEP_ROWS]).calling(ports::DRIVER, ports::DRIVER_IMAGE) };
     // NAMES[web-access]: a filler's entry is a read, so the Gate keeps no page's text in a row of its own.
     let render = VerbDecl::read(verbs::WEB_RENDER, web::FORM_RENDER_REQUEST, web::FORM_RENDER_ANSWER).calling(ports::DRIVER, ports::DRIVER_RENDER).filling(web::RENDER, web::RENDER_RENDER);
     vec![
         // A close undoes an open: the seat ends. An open after a close is another seat, so a close names no way back.
         work(verbs::OPEN, form::OPEN_ARGS, form::SEAT_SEEN, by(verbs::CLOSE), &[effects::SEAT_ROWS, effects::STEP_ROWS]),
         work(verbs::CLOSE, form::SEAT_REF, form::SEAT_SEEN, Undo::Unstated, &[effects::SEAT_ROWS]),
+        VerbDecl::read(verbs::SEAT_READ, form::SEAT_REF, form::SEAT_SEEN),
         VerbDecl::read(verbs::OBSERVE, form::OBSERVE_ARGS, form::OBSERVED).calling(ports::DRIVER, ports::DRIVER_OBSERVE),
         act,
         press(verbs::PRESS_SEND, OUTBOUND_SEND, Undo::Unstated, &[Loss::SecretLeaving]),
@@ -135,11 +140,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // CHOICE[account-class]: a pack cannot declare a check-in class of its own, so a change of an account at a
         // site is judged as a send. The loss named is the nearest of the four: the person locked out of the account.
         press(verbs::PRESS_ACCOUNT, OUTBOUND_SEND, Undo::Unstated, &[Loss::OwnerLockedOut]),
-        press(verbs::PRESS_DESTRUCTIVE, DELETE_ITEMS, Undo::OneWay, &[Loss::DataWithNoCopy]),
+        // CHOICE[destructive-class]: the brief names `checkin.class.delete_items`, and its gate says the press asks.
+        // By the core's shipped table a member's and a delegate's delete of items goes with no ask (it is a delete
+        // inside the vault), so a delete at a site, one-way and with no copy, is judged as a send: it asks.
+        press(verbs::PRESS_DESTRUCTIVE, OUTBOUND_SEND, Undo::OneWay, &[Loss::DataWithNoCopy]),
         pay,
         fill,
         // The takeover: an offer and a take are each undone by a release; a release names no way back.
-        work(verbs::TAKEOVER_OFFER, form::OFFER_ARGS, form::SEAT_SEEN, by(verbs::TAKEOVER_RELEASE), &[effects::SEAT_ROWS]),
+        work(verbs::TAKEOVER_OFFER, form::OFFER_ARGS, form::SEAT_SEEN, by(verbs::TAKEOVER_RELEASE), &[effects::SEAT_ROWS, effects::STEP_ROWS]),
         work(verbs::TAKEOVER_TAKE, form::SEAT_REF, form::SEAT_SEEN, by(verbs::TAKEOVER_RELEASE), &[effects::SEAT_ROWS]),
         work(verbs::TAKEOVER_RELEASE, form::RELEASE_ARGS, form::SEAT_SEEN, Undo::Unstated, &[effects::SEAT_ROWS]),
         // A control is listed again with its earlier class: the newest row for an origin and a control counts.
@@ -179,7 +187,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{DELEGATE, MEMBER};
     use verbs::*;
-    let agent = vec![OPEN, CLOSE, OBSERVE, ACT, PRESS_SEND, PRESS_PUBLISH, PRESS_ACCOUNT, PRESS_DESTRUCTIVE, FILL_SECRET, TAKEOVER_OFFER, STEP_LIST, RECORDED_READ];
+    let agent = vec![OPEN, CLOSE, SEAT_READ, OBSERVE, ACT, PRESS_SEND, PRESS_PUBLISH, PRESS_ACCOUNT, PRESS_DESTRUCTIVE, FILL_SECRET, TAKEOVER_OFFER, STEP_LIST, RECORDED_READ];
     let member: Vec<Name> = agent.iter().cloned().chain([TAKEOVER_TAKE, TAKEOVER_RELEASE, SITE_ACTION_PUT]).collect();
     vec![RolePreset { role: MEMBER, powers: member }, RolePreset { role: DELEGATE, powers: agent }]
 }

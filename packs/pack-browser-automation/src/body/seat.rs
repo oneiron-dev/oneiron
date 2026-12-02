@@ -1,0 +1,195 @@
+//! The seat (one guest for one run), the takeover, the site actions and the read of a seat's steps.
+//!
+//! PORT of the old `crates/oneiron-browser/src/session/lifecycle.rs` (who has the browser: `take_over`,
+//! `hand_back`, `agent_has`) and of `crates/oneiron/src/inbox/takeover_ask.rs` (the ask). Not carried: the seat's
+//! lock and lease (the run's claim), the start of the guest (the runner's port), the notification rows (the ask
+//! is to be an item of the pack `vault-views`; today its reason is a record of the run).
+
+use super::{BrowserBody, agent_has, done, seat_key, seat_row, step_state_prefix, write_context};
+use crate::declaration::defaults::{ENGINE_FULL, ENGINE_LIGHT};
+use crate::effect_class::EFFECT_CLASSES;
+use crate::forms::{OfferArgs, OpenArgs, ReleaseArgs, SeatHolder, SeatRef, SeatRow, SeatSeen, SiteAction, SiteActionPut, StepSeen, StepStateRow, Steps};
+use crate::page_origin::origin_of;
+use crate::{keys, kinds, purposes, verbs, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::grant::HolderKind;
+use core_pack_api::rows::memory::{Filter, NewRecord, RecordBody, RecordId, Source, TABLE_RECORD, WriterClass, record_key};
+use core_pack_api::rows::scope::level;
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, View};
+use core_pack_api::{ActContext, Answer, CoreCalls};
+use std::collections::BTreeMap;
+
+/// The longest line of a takeover's reason: the bound of an activity item's line.
+pub const REASON_BYTES_AT_MOST: usize = 16_384;
+/// The most site actions one click reads.
+pub const SITE_ACTIONS_READ_AT_MOST: usize = 4_096;
+
+fn seen(view: &dyn View, seat: Id, row: &SeatRow) -> SeatSeen {
+    let steps = view.scan(&kinds::TABLE_STEP_STATE, &step_state_prefix(seat)).len() as u64;
+    SeatSeen { seat, state: row.state.clone(), holder: row.holder, engine: row.engine.clone(), steps }
+}
+
+/// The seat's row written again as the caller's act read it.
+pub(super) fn put_seat(seat: Id, stored: &Row, row: &SeatRow) -> Result<Batch, Refusal> {
+    let key = seat_key(seat);
+    let draft = Draft::in_form(key.clone(), kinds::SEAT, stored.place, row).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the seat's row does not encode"))?;
+    Ok(Batch::new().expect(key, Expected::Version(stored.version())).put(draft))
+}
+
+fn settled(view: &dyn View, seat: Id, stored: &Row, row: &SeatRow, word: Name) -> Result<Answer, Refusal> {
+    Ok(done(&seen(view, seat, row), put_seat(seat, stored, row)?)?.ending_in(word))
+}
+
+/// The fingerprint a seat keeps of an origin a person signed in to.
+pub(super) fn origin_mark(origin: &str) -> Id {
+    Id::of(purposes::ORIGIN, &[origin.as_bytes()])
+}
+
+/// `browser.open`: one seat for one run. Its first step is the run: a record every later row hangs on.
+pub(super) fn open(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: OpenArgs) -> Result<Answer, Refusal> {
+    let first = body.setting(cx, &keys::ENGINE_FIRST).as_name().cloned();
+    let engine = args.engine.or(first).filter(|engine| [ENGINE_LIGHT, ENGINE_FULL].contains(&engine.as_str()));
+    let engine = engine.ok_or_else(|| Refusal::new(words::INPUT_UNREADABLE, "a browser seat starts on the engine `light` or `full`"))?;
+    let fields = BTreeMap::from([("verb".to_string(), verbs::OPEN.as_str().to_string()), ("engine".to_string(), engine.as_str().to_string())]);
+    let run = NewRecord { place: cx.place, text: "a browser seat was opened".into(), fields, source: Source::Observed, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
+    let (RecordId(seat), batch) = core.memory().put_record(view, body.kind(&kinds::STEP), &write_context(cx, core), run)?;
+    let row = SeatRow { engine, holder: SeatHolder::Agent, state: words::OPENED, opener: cx.actor.id, opened_at: cx.at, asked_at: None, taken_at: None, signed_in: Vec::new() };
+    let draft = Draft::in_form(seat_key(seat), kinds::SEAT, cx.place, &row).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the seat's row does not encode"))?;
+    Ok(done(&seen(view, seat, &row), batch.expect(seat_key(seat), Expected::Absent).put(draft))?.ending_in(words::OPENED))
+}
+
+/// `browser.seat.read`: the seat as it stands.
+pub(super) fn read(cx: &ActContext, view: &dyn View, args: SeatRef) -> Result<Answer, Refusal> {
+    let (_, row) = seat_row(cx, view, args.seat)?;
+    done(&seen(view, args.seat, &row), Batch::new())
+}
+
+/// `browser.close`: the seat ends, and its sign-ins with it. A takeover still asked or held ends with it (the old
+/// `abandon_takeover`).
+pub(super) fn close(cx: &ActContext, view: &dyn View, args: SeatRef) -> Result<Answer, Refusal> {
+    let (stored, mut row) = seat_row(cx, view, args.seat)?;
+    (row.state, row.holder, row.asked_at, row.taken_at) = (words::ENDED, SeatHolder::Nobody, None, None);
+    row.signed_in.clear();
+    settled(view, args.seat, &stored, &row, words::ENDED)
+}
+
+/// `browser.takeover.offer`: the agent asks a person to take the guest. One ask that names the run and the
+/// agent's reason: the reason is kept as a record written from the run, so an erase of the run takes it, and the
+/// seat's row holds no word of it.
+// NAMES[vault-views]: the ask is not shown through `views.activity.add` yet. Inside a member's act that nested call
+// is refused (the power is in no role preset), so it has to be made from an act of the pack's own.
+pub(super) fn offer(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: OfferArgs) -> Result<Answer, Refusal> {
+    let (stored, mut row) = seat_row(cx, view, args.seat)?;
+    if row.holder != SeatHolder::Agent {
+        return Err(agent_has(cx, &row).err().unwrap_or_else(|| Refusal::new(words::HELD_BY_PERSON, "a person has the browser (held)")));
+    }
+    if args.reason.len() > REASON_BYTES_AT_MOST {
+        return Err(Refusal::new(words::TOO_LARGE, format!("the reason of a takeover is one line of at most {REASON_BYTES_AT_MOST} bytes")));
+    }
+    let fields = BTreeMap::from([("verb".to_string(), verbs::TAKEOVER_OFFER.as_str().to_string())]);
+    // The reason is the caller's own words: a person's are stated, an agent's are generated.
+    let writer = write_context(cx, core);
+    let source = if writer.writer.class == WriterClass::Human { Source::UserStated } else { Source::Generated };
+    let reason = NewRecord { place: stored.place, text: args.reason, fields, source, level: level::PRIVATE, written_from: vec![record_key(RecordId(args.seat))], origin: cx.act.to_stored().to_vec() };
+    let (_, batch) = core.memory().put_record(view, body.kind(&kinds::STEP), &writer, reason)?;
+    (row.state, row.holder, row.asked_at) = (words::NEEDS_PERSON, SeatHolder::Awaited, Some(cx.at));
+    Ok(done(&seen(view, args.seat, &row), batch.and(put_seat(args.seat, &stored, &row)?))?.ending_in(words::NEEDS_PERSON))
+}
+
+/// The human who calls: the proved writer of the act as the vault's own row of that person classes it. An agent
+/// of the vault, a machine and a pack are none.
+fn a_person(cx: &ActContext, core: &dyn CoreCalls) -> Result<Id, Refusal> {
+    let human = cx.actor.kind == HolderKind::Person && core.memory().writer().is_none_or(|writer| writer.class == WriterClass::Human);
+    human.then_some(cx.actor.id).ok_or_else(|| Refusal::new(words::PERSON_ONLY, "a person takes a browser and hands it back"))
+}
+
+/// `browser.takeover.take` (the old `take_over`): a person takes the guest, asked or not. Taking it again is no
+/// change; a guest another person holds is refused.
+pub(super) fn take(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SeatRef) -> Result<Answer, Refusal> {
+    let by = a_person(cx, core)?;
+    let (stored, mut row) = seat_row(cx, view, args.seat)?;
+    match row.holder {
+        SeatHolder::Agent | SeatHolder::Awaited => {}
+        SeatHolder::Person(holder) if holder == by => return done(&seen(view, args.seat, &row), Batch::new()),
+        SeatHolder::Person(_) => return Err(Refusal::new(words::HELD_BY_PERSON, "another person has the browser (held)")),
+        SeatHolder::Nobody => return Err(Refusal::new(words::SEAT_ENDED, "the browser seat has ended")),
+    }
+    (row.state, row.holder, row.taken_at) = (words::TAKEN_OVER, SeatHolder::Person(by), Some(cx.at));
+    settled(view, args.seat, &stored, &row, words::TAKEN_OVER)
+}
+
+/// `browser.takeover.release` (the old `hand_back`): the person hands the guest back, from holding it or from an
+/// ask they never took. It says what kind of thing was done (a sign-in at an origin), never what was typed.
+pub(super) fn release(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ReleaseArgs) -> Result<Answer, Refusal> {
+    let by = a_person(cx, core)?;
+    let (stored, mut row) = seat_row(cx, view, args.seat)?;
+    match row.holder {
+        SeatHolder::Person(holder) if holder == by => {}
+        SeatHolder::Awaited => {}
+        SeatHolder::Person(_) => return Err(Refusal::new(words::HELD_BY_PERSON, "another person has the browser (held)")),
+        SeatHolder::Agent => return Err(Refusal::new(words::AGENT_HAS_IT, "the agent has the browser")),
+        SeatHolder::Nobody => return Err(Refusal::new(words::SEAT_ENDED, "the browser seat has ended")),
+    }
+    if let Some(address) = &args.signed_in {
+        let origin = origin_of(address).ok().flatten().ok_or_else(|| Refusal::new(words::INPUT_UNREADABLE, "the origin signed in to reads as scheme://host:port"))?;
+        let mark = origin_mark(&origin);
+        if !row.signed_in.contains(&mark) {
+            row.signed_in.push(mark);
+        }
+    }
+    (row.state, row.holder, row.asked_at, row.taken_at) = (words::OPENED, SeatHolder::Agent, None, None);
+    settled(view, args.seat, &stored, &row, words::RELEASED)
+}
+
+/// The words of a control's name, lower case, joined by one space: how a listed control is compared.
+pub(super) fn control_words(name: &str) -> String {
+    name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect::<Vec<_>>().join(" ")
+}
+
+/// `browser.site_action.put`: a known control of one site and its class. The newest row for an origin and a
+/// control counts.
+pub(super) fn site_action_put(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SiteAction) -> Result<Answer, Refusal> {
+    let unreadable = |why: &str| Refusal::new(words::INPUT_UNREADABLE, why.to_string());
+    let origin = origin_of(&args.origin).ok().flatten().ok_or_else(|| unreadable("the origin of a site action reads as scheme://host:port"))?;
+    let control = control_words(&args.control);
+    if control.is_empty() || args.control.len() > crate::effect_class::CONTROL_NAME_BYTES_CEILING {
+        return Err(unreadable("a site action names its control by the words a row shows"));
+    }
+    let class = args.class.as_ref().map(Name::as_str).unwrap_or_default();
+    if args.class.is_some() && !EFFECT_CLASSES.contains(&class) {
+        return Err(unreadable("the class of a site action is one of the five classes of a click, or none"));
+    }
+    let fields = BTreeMap::from([("origin".to_string(), origin.clone()), ("control".to_string(), control.clone()), ("class".to_string(), class.to_string())]);
+    let new = NewRecord { place: cx.place, text: format!("{control} at {origin}"), fields, source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
+    let (RecordId(action), batch) = core.memory().put_record(view, body.kind(&kinds::SITE_ACTION), &write_context(cx, core), new)?;
+    done(&SiteActionPut { action }, batch)
+}
+
+/// The listed site actions of an origin, the newest for each control: the control's words, then its class
+/// (`None`: of no class).
+pub(super) fn listed_at(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, origin: &str) -> BTreeMap<String, Option<String>> {
+    let filter = Filter { kinds: vec![kinds::SITE_ACTION], inside: Some(cx.place), ..Filter::default() };
+    let mut rows: Vec<_> = core.memory().read_rows(view, &TABLE_RECORD, &filter, SITE_ACTIONS_READ_AT_MOST).into_iter().filter_map(|seen| {
+        let record = seen.row.read::<RecordBody>()?;
+        let field = |name: &str| record.fields.get(name).cloned().unwrap_or_default();
+        (field("origin") == origin).then(|| (seen.row.stamp.when, field("control"), field("class")))
+    }).collect();
+    rows.sort_by_key(|(when, _, _)| *when);
+    rows.into_iter().map(|(_, control, class)| (control, (!class.is_empty()).then_some(class))).collect()
+}
+
+/// `browser.step.list`: the steps of a seat, oldest first, each with its state and what set its press.
+pub(super) fn step_list(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SeatRef) -> Result<Answer, Refusal> {
+    seat_row(cx, view, args.seat)?;
+    let prefix = step_state_prefix(args.seat);
+    let steps = view.scan(&kinds::TABLE_STEP_STATE, &prefix).into_iter().filter_map(|(key, stored)| {
+        let state = stored.read_in_form::<StepStateRow>().ok()?;
+        let sequence = u64::from_be_bytes(key.get(prefix.len()..)?.try_into().ok()?);
+        let record = core.memory().read_row(view, &record_key(RecordId(state.step)))?.read::<RecordBody>()?;
+        let field = |name: &str| record.fields.get(name).filter(|value| !value.is_empty()).cloned();
+        let name = |name: &str| field(name).and_then(|value| Name::parse(&value).ok());
+        Some(StepSeen { step: state.step, sequence, verb: name("verb")?, class: name("class"), origin: field("origin"), control: field("control"), state: state.state, picture: state.picture, at: state.at })
+    });
+    done(&Steps { steps: steps.collect() }, Batch::new())
+}

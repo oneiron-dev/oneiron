@@ -42,6 +42,18 @@ pub mod kinds {
     pub const STEP: Name = Name::new("browser.step");
     /// A known control of one site and its class: a record of Memory's.
     pub const SITE_ACTION: Name = Name::new("browser.site_action");
+    /// The state of one step: a row of the pack's own table, keyed under its seat's run (`<id>/step/<n>`). It
+    /// holds ids, a state and moments, and the step's picture is bound to it.
+    pub const STEP_STATE: Name = Name::new("browser.step_state");
+    pub const TABLE_STEP_STATE: Name = Name::new("browser.step_state");
+}
+
+/// The purposes of the ids the pack makes.
+pub mod purposes {
+    use core_pack_api::base::fingerprint::Purpose;
+    /// An origin the box is signed in to, as the seat's row keeps it: a fingerprint, never the address.
+    pub const ORIGIN: Purpose = Purpose::new("browser.origin");
+    pub const ALL: [Purpose; 1] = [ORIGIN];
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -49,6 +61,8 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const OPEN: Name = Name::new("browser.open");
     pub const CLOSE: Name = Name::new("browser.close");
+    /// The seat as it stands: its state and who has the guest.
+    pub const SEAT_READ: Name = Name::new("browser.seat.read");
     pub const OBSERVE: Name = Name::new("browser.observe");
     /// An act of no class: open an address, scroll, type plain text, click a target of no class.
     pub const ACT: Name = Name::new("browser.act");
@@ -108,6 +122,8 @@ pub mod ports {
     pub const DRIVER_RENDER: Name = Name::new("browser.driver.render");
     /// What the recorder kept.
     pub const DRIVER_RECORDED: Name = Name::new("browser.driver.recorded");
+    /// The bytes of a picture the driver holds, by the id a receipt names.
+    pub const DRIVER_IMAGE: Name = Name::new("browser.driver.image");
 }
 
 // NAMES[web-access]: the port this pack fills, from that pack's published names.
@@ -117,12 +133,6 @@ pub mod web {
     pub const RENDER_RENDER: Name = Name::new("web.render.render");
     pub const FORM_RENDER_REQUEST: Name = Name::new("web.form.render_request");
     pub const FORM_RENDER_ANSWER: Name = Name::new("web.form.render_answer");
-}
-
-// NAMES[vault-views]: the verb the takeover's ask is shown through, from that pack's published names.
-pub mod views {
-    use core_pack_api::base::register::Name;
-    pub const ACTIVITY_ADD: Name = Name::new("views.activity.add");
 }
 
 /// The effects its verbs reach. None is guarded by a row of the core's.
@@ -183,10 +193,12 @@ pub mod words {
     pub const AGENT_HAS_IT: Name = Name::new("browser.agent_has_it");
     /// A pay press names its amount and its payer.
     pub const AMOUNT_NOT_NAMED: Name = Name::new("browser.amount_not_named");
+    /// A person takes a guest and hands it back; an agent, a machine or a pack does neither.
+    pub const PERSON_ONLY: Name = Name::new("browser.person_only");
 
     pub const ERROR_WORDS: &[Name] = &[
         USE_PRESS_VERB, USE_FILL_SECRET, HELD_BY_PERSON, ORIGIN_DIFFERS, FILL_NOT_BUILT, INPUT_UNREADABLE, NO_SUCH_SEAT, SEAT_ENDED, NO_SUCH_TARGET,
-        NO_SUCH_ENTRY, DRIVER_FAILED, TOO_LARGE, AGENT_HAS_IT, AMOUNT_NOT_NAMED,
+        NO_SUCH_ENTRY, DRIVER_FAILED, TOO_LARGE, AGENT_HAS_IT, AMOUNT_NOT_NAMED, PERSON_ONLY,
     ];
 }
 
