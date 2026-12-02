@@ -190,6 +190,12 @@ pub(crate) fn seal_derived_keys(
 
 /// Puts a record of a kind whose shape is `Record`.
 pub fn put_record(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord) -> Result<(RecordId, Batch), Refusal> {
+    put_record_read(view, kind, cx, new, &|written_from| lineage_for(view, written_from))
+}
+
+/// [`put_record`] with the reading of the sources handed in (`read`): the vault's as `view` gives it, or the reading
+/// of `crate::source_in_batch`, which takes a source the same batch puts.
+pub(crate) fn put_record_read(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord, read: &dyn Fn(&[RowKey]) -> Result<Lineage, Refusal>) -> Result<(RecordId, Batch), Refusal> {
     check_shape(kind, &TABLE_RECORD, kind.shape == Shape::Record)?;
     source_fits_writer(cx.writer.class, new.source)?;
     let content: Vec<&str> = std::iter::once(new.text.as_str()).chain(new.fields.values().map(String::as_str)).collect();
@@ -197,7 +203,7 @@ pub fn put_record(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewR
     let id = record_id(&kind.name, &new.origin);
     let key = record_key(id);
     refuse_if_there(view, &key)?;
-    let lineage = lineage_for(view, &new.written_from)?;
+    let lineage = read(&new.written_from)?;
     let state = birth(&lineage)?;
     let body = RecordBody { text: new.text, fields: new.fields, writer: cx.writer, source: new.source, level: new.level };
     let mut batch = Batch::new().expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), kind.name.clone(), new.place, &body));

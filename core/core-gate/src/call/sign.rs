@@ -145,6 +145,24 @@ fn key_for(gate: &Gate, read: &ReadState, actor: &ProvedActor, signer: MustSign)
 /// the heads of the log as its parents; each later one names the one before; each signer's
 /// number counts on from its last act in the log and from the drafts it signed before in this run.
 pub(crate) fn sign_drafts(gate: &Gate, read: &ReadState, actor: &ProvedActor, drafts: &[ActDraft], times: Times) -> Result<Vec<SignedAct>, Refusal> {
+    sign_in_order(gate, read, actor, None, drafts, times)
+}
+
+/// The pack tap: the key this machine keeps that signs for `person`, the person whose install act named the agent
+/// a pack's body admits. `None` when no key here speaks for them. It can NOT sign as anyone else: the fold judges
+/// the act as that person's own, under their powers.
+pub(crate) fn key_of_person(gate: &Gate, folded: &crate::folded::Folded, person: core_people::PersonId) -> Option<(KeyHandle, PublicKey)> {
+    let key = gate.signing_key?;
+    let public = gate.keystore.public(&key)?;
+    (core_grant::person_signing(&folded.grant, &folded.people, &folded.rooting(), &public).ok() == Some(person)).then_some((key, public))
+}
+
+/// [`sign_drafts`] with every draft signed by `key` ([`key_of_person`]), in order, as that key's own acts.
+pub(crate) fn sign_drafts_with(gate: &Gate, read: &ReadState, actor: &ProvedActor, key: (KeyHandle, PublicKey), drafts: &[ActDraft], times: Times) -> Result<Vec<SignedAct>, Refusal> {
+    sign_in_order(gate, read, actor, Some(key), drafts, times)
+}
+
+fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Option<(KeyHandle, PublicKey)>, drafts: &[ActDraft], times: Times) -> Result<Vec<SignedAct>, Refusal> {
     if drafts.is_empty() {
         return Ok(Vec::new());
     }
@@ -158,7 +176,7 @@ pub(crate) fn sign_drafts(gate: &Gate, read: &ReadState, actor: &ProvedActor, dr
     for to_sign in drafts.iter().map(|d| DraftToSign::of(&read.folded.people, d)) {
         // "Sign this first": the acting key is on the caller's own device. The act is the device's to sign, one
         // act a round: it is framed here, and taken only as the device signed exactly that frame for this call.
-        if let Some(device) = own_device_key(gate, read, actor).filter(|_| to_sign.signer == MustSign::ActingKey) {
+        if let Some(device) = own_device_key(gate, read, actor).filter(|_| fixed.is_none() && to_sign.signer == MustSign::ActingKey) {
             let seq = next_seq.entry(device).or_insert_with(|| read.folded.vault.seq_of(&device).map_or(0, |(n, _)| n));
             *seq += 1;
             let framed = ActBody { vault: Some(vault), kind: to_sign.draft.kind, payload: to_sign.draft.payload, signer: device, seq: *seq, parents, at: times.authority, actor: None };
@@ -167,10 +185,13 @@ pub(crate) fn sign_drafts(gate: &Gate, read: &ReadState, actor: &ProvedActor, dr
             out.push(act);
             continue;
         }
-        let (key, public) = key_for(gate, read, actor, to_sign.signer)?;
+        let (key, public) = match fixed.clone() {
+            Some(fixed) => fixed,
+            None => key_for(gate, read, actor, to_sign.signer)?,
+        };
         let seq = next_seq.entry(public).or_insert_with(|| read.folded.vault.seq_of(&public).map_or(0, |(n, _)| n));
         *seq += 1;
-        let named = if to_sign.signer == MustSign::ActingKey { named_actor(&read.folded, actor, &public) } else { None };
+        let named = if fixed.is_none() && to_sign.signer == MustSign::ActingKey { named_actor(&read.folded, actor, &public) } else { None };
         let body = ActBody { vault: Some(vault), kind: to_sign.draft.kind, payload: to_sign.draft.payload, signer: public, seq: *seq, parents, at: times.authority, actor: named };
         let act = SignedAct::sign(body, &gate.keystore, &key).ok_or_else(|| no_key("the keystore did not sign with the key this act needs"))?;
         parents = vec![act.id()];

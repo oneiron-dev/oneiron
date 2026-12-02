@@ -188,7 +188,7 @@ impl MadeByMemory {
 
     /// The moves `batch` takes: those whose claim or edge, as drafted, it holds.
     fn taken<'a>(&'a self, batch: &'a Batch) -> impl Iterator<Item = &'a Batch> {
-        self.moves.iter().filter(move |made| made.wants.iter().any(|want| matches!(want, Want::Put(d) if Self::only_by_a_move(&d.key.table)) && batch.wants.contains(want)))
+        self.moves.iter().filter(move |made| made.wants.iter().any(|want| (matches!(want, Want::Put(d) if Self::only_by_a_move(&d.key.table)) || Self::deletes(made)) && batch.wants.contains(want)))
     }
 
     /// True when `step` is, as it stands, a step of a move `batch` takes. A side row of a claim or an edge (its
@@ -196,6 +196,19 @@ impl MadeByMemory {
     /// there (`accept_claim`, `withdraw_claim`) leaves no key for [`Self::touched_beside`] to guard.
     pub fn made_step(&self, step: &Want, batch: &Batch) -> bool {
         self.taken(batch).any(|made| made.wants.contains(step))
+    }
+
+    /// True when `step` is a step of a move of Memory's that deleted a row of the pack's kind in this act
+    /// (`MemoryCalls::delete_own_kind`) and `batch` holds everything that move answered: the move judged the row and
+    /// what goes with it against the act's own view, so the commit takes its delete, marks and index upkeep as made.
+    pub fn deleted_step(&self, step: &Want, batch: &Batch) -> bool {
+        self.moves.iter().any(|made| Self::deletes(made) && made.wants.contains(step) && made.wants.iter().all(|want| batch.wants.contains(want)) && made.expects.iter().all(|e| batch.expects.contains(e)))
+    }
+
+    /// True for a batch that deletes a row of Memory's content tables: only Memory's delete answers one to a body.
+    fn deletes(batch: &Batch) -> bool {
+        let content = [core_rows::memory::TABLE_RECORD, core_rows::memory::TABLE_ENTITY, core_rows::memory::TABLE_CLAIM, core_rows::memory::TABLE_EDGE];
+        batch.wants.iter().any(|want| matches!(want, Want::Delete(key) if content.contains(&key.table)))
     }
 
     /// True for a table whose rows enter only by a move of Memory's: a claim and an edge carry their approval,
@@ -251,7 +264,7 @@ impl NarrowedView {
         made.expects.extend(batch.expects.iter().cloned());
         // A move that drafts a claim or an edge, and a restore (it takes an archive mark back, which no body does by hand).
         let restores = batch.wants.iter().any(|want| matches!(want, Want::Delete(key) if key.table == core_memory::shapes::TABLE_ARCHIVED));
-        if restores || batch.wants.iter().any(|want| matches!(want, Want::Put(draft) if MadeByMemory::only_by_a_move(&draft.key.table))) {
+        if restores || MadeByMemory::deletes(batch) || batch.wants.iter().any(|want| matches!(want, Want::Put(draft) if MadeByMemory::only_by_a_move(&draft.key.table))) {
             made.moves.push(batch.clone());
         }
     }

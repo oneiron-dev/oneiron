@@ -496,6 +496,7 @@ impl Gate {
         gate.bodies = bodies;
         // A number of this process (Run's journal tells this boot's tries from an earlier one's).
         gate.boot = Id::of(PURPOSE_BOOT, &[&extra.fresh.draw(b"boot")]);
+        gate.fresh = extra.fresh.clone();
 
         // 4. The first commit, the same in all three starts.
         if empty {

@@ -126,6 +126,11 @@ fn a_detached_thread_is_offered_the_places_where_its_exact_words_stand_and_is_pu
     assert_eq!((thread.locator, thread.detached_text, thread.offers.len()), (offered, None, 0));
 }
 
+/// The rows whose content goes into a publish of a file's version: the version's, the artifact's and the pointer's.
+fn rows_of_the_publish(publish: &Publish, file: Id) -> Vec<RowKey> {
+    vec![version_key(file, publish.version), publish.artifact.clone(), pointer_key(&publish.artifact, publish.pointer)]
+}
+
 fn serve_of(artifact: &RowKey) -> Serve {
     Serve { artifact: artifact.clone(), pointer: Pointer::Published, link: None, path: String::new(), from: 0, len: None }
 }
@@ -139,8 +144,8 @@ fn a_publish_to_one_named_person_is_held_as_an_outbound_send_until_admitted_that
     let up: Uploaded = vault.done_by(Some(ada.key), verbs::UPLOAD, &text_file(None, "the plan, as published"), home());
     let file = file_key(up.file);
     let publish = Publish { artifact: file.clone(), version: 1, pointer: Pointer::Published, tier: Some(Tier::Named) };
-    // The call names the one reader in its frame, and the row its request is made from.
-    let frame = ActInput { audience: vec![Audience::Person(ben.person.0)], binds: vec![version_key(up.file, 1)], ..frame_of(&publish) };
+    // The call names the one reader in its frame, and every row its request is made from.
+    let frame = ActInput { audience: vec![Audience::Person(ben.person.0)], binds: rows_of_the_publish(&publish, up.file), ..frame_of(&publish) };
     let held = match vault.call(Some(ada.key), verbs::PUBLISH, frame, home()) {
         CallAnswer::Held { held, .. } => held,
         other => panic!("a member's publish is held as an outbound send: {other:?}"),
@@ -154,10 +159,23 @@ fn a_publish_to_one_named_person_is_held_as_an_outbound_send_until_admitted_that
     assert_eq!((served.bytes.as_slice(), served.name.as_str(), served.media_type.as_str(), served.version, served.hash), (b"the plan, as published".as_slice(), "notes.txt", "text/plain", 1, up.hash));
     assert_eq!(word(vault.call_as(&cy.key, verbs::SERVE, &serve_of(&file), home())), words::NOT_PUBLISHED, "a reader the publish did not name is not served");
     // A reader whose scope does not admit the artifact cannot be named: the Gate narrows a publish to what its
-    // audience may see, and refuses the ask.
+    // audience may see. The ask is held and shows each named row as a row not there, so it tells nothing of them;
+    // after the yes the narrowed act is not shown the artifact and ends refused: no pointer is written.
     let dee = vault.let_in("Dee", Some(elsewhere()));
-    let to_dee = ActInput { audience: vec![Audience::Person(dee.person.0)], binds: vec![version_key(up.file, 1)], ..frame_of(&Publish { pointer: Pointer::Preview, ..publish.clone() }) };
-    assert_eq!(word(vault.call(Some(ada.key), verbs::PUBLISH, to_dee, home())), Name::new("gate.named_row_not_seen"), "a reader is shown only what their scope allows");
+    let preview = Publish { pointer: Pointer::Preview, ..publish.clone() };
+    let to_dee = ActInput { audience: vec![Audience::Person(dee.person.0)], binds: rows_of_the_publish(&preview, up.file), ..frame_of(&preview) };
+    let held_for_dee = match vault.call(Some(ada.key), verbs::PUBLISH, to_dee, home()) {
+        CallAnswer::Held { held, .. } => held,
+        other => panic!("a publish to a reader outside the artifact's scope is held as an outbound send: {other:?}"),
+    };
+    assert!(vault.open_asks().iter().all(|ask| ask.named.iter().all(|row| row.shown.is_none())), "the ask tells nothing of a row the audience may not see");
+    vault.answer_the_ask_of(held_for_dee);
+    let (receipts, _) = vault.ticks_and_refusals(8);
+    let ended = |end: ReceiptEnd| receipts.iter().filter(|receipt| receipt.verb == verbs::PUBLISH && receipt.end == end).count();
+    assert_eq!((ended(ReceiptEnd::Applied), ended(ReceiptEnd::Refused)), (0, 1), "after the yes the publish is not shown the artifact: {receipts:?}");
+    assert!(receipts.iter().any(|receipt| receipt.verb == verbs::PUBLISH && receipt.word == Some(words::NO_SUCH_ARTIFACT)), "{receipts:?}");
+    assert!(vault.open_asks().is_empty(), "the yes closed the ask");
+    assert_eq!(word(vault.call_as(&ada.key, verbs::SERVE, &Serve { pointer: Pointer::Preview, ..serve_of(&file) }, home())), words::NOT_PUBLISHED, "no preview pointer stands");
     assert_eq!(word(vault.call_as(&dee.key, verbs::SERVE, &serve_of(&file), elsewhere())), words::NOT_PUBLISHED, "and a pointer is not served outside its place");
 
     // A repoint of a pointer that names people names the same people in its frame, or it is refused.
@@ -176,7 +194,7 @@ fn a_publish_to_one_named_person_is_held_as_an_outbound_send_until_admitted_that
 /// ask, and where it is held for his own confirm he confirms it.
 fn publish_for_the_place(vault: &mut Vault, file: Id, version: u64) {
     let publish = Publish { artifact: file_key(file), version, pointer: Pointer::Published, tier: Some(Tier::PlaceMembers) };
-    let published = vault.owner_frame(verbs::PUBLISH, ActInput { binds: vec![version_key(file, version)], ..frame_of(&publish) }, home());
+    let published = vault.owner_frame(verbs::PUBLISH, ActInput { binds: rows_of_the_publish(&publish, file), ..frame_of(&publish) }, home());
     vault.done_or_confirmed(published, &verbs::PUBLISH);
 }
 
@@ -223,7 +241,7 @@ fn a_reader_who_may_not_read_the_artifacts_place_gets_nothing_from_the_list_the_
     let at = locator_of(&mut vault, &file, 1, HERON);
     let _: Commented = vault.owner(verbs::COMMENT, &CommentAsked { artifact: file.clone(), on: CommentOn::NewThread { version: 1, locator: at }, text: "a comment for the place".into() }, home());
     let private = Publish { artifact: file.clone(), version: 1, pointer: Pointer::Published, tier: Some(Tier::Private) };
-    let published = vault.owner_frame(verbs::PUBLISH, ActInput { binds: vec![version_key(up.file, 1)], ..frame_of(&private) }, home());
+    let published = vault.owner_frame(verbs::PUBLISH, ActInput { binds: rows_of_the_publish(&private, up.file), ..frame_of(&private) }, home());
     vault.done_or_confirmed(published, &verbs::PUBLISH);
 
     let (asked, version, read, list) = (ArtifactAsked { artifact: file.clone() }, VersionAsked { artifact: file.clone(), version: 1 }, ReadAsked { artifact: file.clone(), version: None, from: 0, len: None }, ListAsked { after: None, count: 10 });
@@ -265,7 +283,7 @@ fn a_member_who_names_the_publisher_as_the_one_the_act_is_for_is_not_served_the_
     vault.install(&declaration());
     let (file, up) = uploaded(&mut vault, None, "for the publisher alone");
     let private = Publish { artifact: file.clone(), version: 1, pointer: Pointer::Published, tier: Some(Tier::Private) };
-    let published = vault.owner_frame(verbs::PUBLISH, ActInput { binds: vec![version_key(up.file, 1)], ..frame_of(&private) }, home());
+    let published = vault.owner_frame(verbs::PUBLISH, ActInput { binds: rows_of_the_publish(&private, up.file), ..frame_of(&private) }, home());
     vault.done_or_confirmed(published, &verbs::PUBLISH);
     let owner = vault.host().gate().first_person().expect("a hosted vault has its first person");
     let ned = vault.let_in_by_account("Ned", Some(home()));
@@ -349,7 +367,7 @@ fn a_pointer_published_again_between_the_ask_and_the_yes_is_not_moved_under_that
     let (file, first) = uploaded(&mut vault, None, "first draft");
     uploaded(&mut vault, Some(first.file), "second draft");
     let private = Publish { artifact: file.clone(), version: 1, pointer: Pointer::Published, tier: Some(Tier::Private) };
-    let published = vault.owner_frame(verbs::PUBLISH, ActInput { binds: vec![version_key(first.file, 1)], ..frame_of(&private) }, home());
+    let published = vault.owner_frame(verbs::PUBLISH, ActInput { binds: rows_of_the_publish(&private, first.file), ..frame_of(&private) }, home());
     vault.done_or_confirmed(published, &verbs::PUBLISH);
 
     let repoint = Repoint { artifact: file.clone(), pointer: Pointer::Published, expected: 1, version: 2 };
