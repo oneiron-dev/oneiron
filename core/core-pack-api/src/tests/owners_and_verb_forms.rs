@@ -116,11 +116,11 @@ fn the_arguments_of_the_cores_verbs_written_before_the_forms_moved_read_as_the_f
     );
     reads_and_writes_as_before(
         "0b6d6f64656c2e726f6c657302056a75646765000001",
-        ValueInForce { key: roles, value: Value::Text("judge".into()), source: Source::Row(SettingPlace::Vault), standing: SlotStanding::Settled },
+        ValueInForce { key: roles, value: Value::Text("judge".into()), source: Source::Row(SettingPlace::Vault), standing: SlotStanding::Settled, mark: None },
     );
-    reads_and_writes_as_before("0a6a756467652e6865616401080100", ValueInForce { key: head.clone(), value: Value::Int(4), source: Source::Default, standing: SlotStanding::Empty });
+    reads_and_writes_as_before("0a6a756467652e6865616401080100", ValueInForce { key: head.clone(), value: Value::Int(4), source: Source::Default, standing: SlotStanding::Empty, mark: None });
     reads_and_writes_as_before(
         "0a6a756467652e68656164010002010321018b9083d5a34e2b3fa9188f240a6576bfdcf63a7c6471b3cc4ae4488fa293972105",
-        ValueInForce { key: head, value: Value::Int(0), source: Source::Unreadable(Some(SettingPlace::Machine(test("a machine")))), standing: SlotStanding::Unreadable },
+        ValueInForce { key: head, value: Value::Int(0), source: Source::Unreadable(Some(SettingPlace::Machine(test("a machine")))), standing: SlotStanding::Unreadable, mark: None },
     );
 }

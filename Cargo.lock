@@ -2431,6 +2431,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-agent-buyers"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-notes",
+ "proofs-host",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-agent-definitions"
 version = "0.0.1"
 dependencies = [
@@ -2439,6 +2453,23 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-agent-health"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-agent-definitions",
+ "pack-tasks",
  "postcard",
  "proofs-host",
  "proptest",

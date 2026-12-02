@@ -134,6 +134,10 @@ pub struct NarrowedView {
 pub struct MadeByMemory {
     pub expects: Vec<Expectation>,
     pub moves: Vec<Batch>,
+    /// Every batch a body handed a move that reads its sources from it (`put_table_row_in_batch`), kept when the
+    /// move answered: the commit takes the act's batch only where it holds each of them as the move read it
+    /// ([`MadeByMemory::handed_whole`]).
+    pub handed: Vec<Batch>,
 }
 
 impl MadeByMemory {
@@ -143,6 +147,21 @@ impl MadeByMemory {
     pub fn made_whole(&self, draft: &Draft, batch: &Batch) -> bool {
         let drafted = |made: &Batch| made.wants.iter().any(|want| matches!(want, Want::Put(d) if d == draft));
         self.moves.iter().any(|made| drafted(made) && made.wants.iter().all(|want| batch.wants.contains(want)) && made.expects.iter().all(|e| batch.expects.contains(e)))
+    }
+
+    /// True when `batch` holds every batch handed to a move that read its sources from it, as that move read it:
+    /// each of its steps and expectations, and at each key it puts, its put as the LAST step there (the move reads
+    /// the last put of a key). A body that handed one draft of a source and answers with another, or with none,
+    /// lands no row read from the draft it did not answer with.
+    pub fn handed_whole(&self, batch: &Batch) -> bool {
+        let last_at = |key: &RowKey| batch.wants.iter().rev().find(|want| matches!(want, Want::Put(d) if d.key == *key) || matches!(want, Want::Delete(k) if k == key));
+        self.handed.iter().all(|handed| {
+            let steps = handed.wants.iter().all(|want| match want {
+                Want::Put(draft) => last_at(&draft.key) == Some(want),
+                other => batch.wants.contains(other),
+            });
+            steps && handed.expects.iter().all(|e| batch.expects.contains(e))
+        })
     }
 
     /// The first step of `batch` at a key that a move it takes wrote, which is not that move's own step: a row
@@ -216,10 +235,17 @@ impl NarrowedView {
     }
 
     /// Keeps what one move of Memory's answered with. Only the act's door to Memory calls it.
+    /// Keeps a batch a body handed a move that read its sources from it ([`MadeByMemory::handed`]).
+    pub(crate) fn keep_handed(&self, batch: &Batch) {
+        self.made.borrow_mut().handed.push(batch.clone());
+    }
+
     pub(crate) fn keep_made(&self, batch: &Batch) {
         let mut made = self.made.borrow_mut();
         made.expects.extend(batch.expects.iter().cloned());
-        if batch.wants.iter().any(|want| matches!(want, Want::Put(draft) if MadeByMemory::only_by_a_move(&draft.key.table))) {
+        // A move that drafts a claim or an edge, and a restore (it takes an archive mark back, which no body does by hand).
+        let restores = batch.wants.iter().any(|want| matches!(want, Want::Delete(key) if key.table == core_memory::shapes::TABLE_ARCHIVED));
+        if restores || batch.wants.iter().any(|want| matches!(want, Want::Put(draft) if MadeByMemory::only_by_a_move(&draft.key.table))) {
             made.moves.push(batch.clone());
         }
     }
@@ -434,16 +460,25 @@ impl View for NarrowedView {
         out
     }
 
-    /// The range is read whole, narrowed, and only then cut at `limit`, so a withheld row never
-    /// takes the place of a row the body may see.
+    /// The range is read in windows, each narrowed before the cut at `limit`, so a withheld row never
+    /// takes the place of a row the body may see. The first window holds `limit` rows and each next
+    /// one twice the last, from just after the last key read: a page costs the rows up to its last
+    /// given row and at most as many again, not the rest of the table (need VIEWS-N5).
     fn scan_range(&self, table: &Name, from: &[u8], to: Option<&[u8]>, limit: usize) -> Vec<(Vec<u8>, Row)> {
-        let out: Vec<(Vec<u8>, Row)> = self
-            .base
-            .scan_range(table, from, to, usize::MAX)
-            .into_iter()
-            .filter(|(k, row)| self.gives(&RowKey::new(table.clone(), k.clone()), row))
-            .take(limit)
-            .collect();
+        let (mut out, mut cursor, mut window) = (Vec::new(), from.to_vec(), limit);
+        while out.len() < limit {
+            let rows = self.base.scan_range(table, &cursor, to, window);
+            let ended = rows.len() < window;
+            if let Some((last, _)) = rows.last() {
+                cursor = [last.as_slice(), &[0]].concat();
+            }
+            out.extend(rows.into_iter().filter(|(k, row)| self.gives(&RowKey::new(table.clone(), k.clone()), row)));
+            if ended {
+                break;
+            }
+            window = window.saturating_mul(2);
+        }
+        out.truncate(limit);
         for (k, row) in &out {
             self.record(&RowKey::new(table.clone(), k.clone()), row);
         }

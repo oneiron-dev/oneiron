@@ -1407,7 +1407,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         core_grant::Reach::Vault => commit::Within::Read(&read_at),
         core_grant::Reach::At(judged_at) => commit::Within::Judged(judged_at),
     };
-    if let Err(r) = commit::check_side_rows_over(&seen, within, &judged.owner, &judged.verb, &out.batch, &gate.tables, &|key| out.served.iter().any(|served| served.key == *key), &out.made) {
+    if let Err(r) = commit::check_side_rows_over(&seen, within, &judged.owner, &judged.verb, &out.batch, &gate.tables, &|key| out.served.iter().any(|served| served.key == *key), &out.made, times.recording) {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     if !judged.verb.is_write() && !out.outside.is_empty() {

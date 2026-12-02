@@ -271,3 +271,23 @@ the row of the act that waits on it; that act's next run is handed it, and the c
   that waited is asserted to be handed the inner act's answer at its run after the yes, where it was asserted to be
   told "done, not at hand: NotKept". It still asserts that the inner act was applied once, and now also that the
   waiting row is gone and the inner call's own row keeps no answer.
+- core-memory (need SUM-ERASED-KEY, ENTRES-N6, ENTRES-N7; the lead's ruling of 2 Dec 2026, as taken back that evening:
+  a key closed by an erase stays closed for good, for the erased row and every row that went with it): a put at such
+  a key of the calling pack's own table, or under an erased row of that same table, now answers `memory.row_erased`
+  where these tests asserted the one word `memory.not_shown`; a deleted key, a key that hangs only on an erased row of
+  another table (a person), a row that stands unseen and a lineage that names a row not shown still answer
+  `memory.not_shown`, one answer among them:
+  `second_reading::a_body_whose_view_hides_a_plain_rows_side_rows_rewrites_it_and_never_makes_a_removed_one_again`,
+  `third_reading::a_body_puts_no_row_under_the_key_of_an_erased_row`,
+  `third_reading::a_door_made_for_one_pack_answers_a_body_one_word_and_no_byte_of_what_it_read_in_the_side_rows`,
+  `body_moves::a_row_of_a_plain_table_names_its_sources_and_is_sealed_and_erased_with_them`.
+  Two keep their names by the lead's ruling of 2 Dec 2026 20:40, and assert the word at the erased key (the
+  caller's judged place holds it, and it is the pack's own table) beside the one word for the rest:
+  `fifth_mend::a_body_that_hands_the_very_row_that_stands_unseen_is_answered_as_for_an_erased_row`,
+  `fourth_reading::two_calls_with_two_views_do_not_tell_a_row_that_stands_unseen_from_an_erased_or_a_deleted_one`.
+
+## The Gate's door over a key an erase closed (fan-out, need ENTRES-N6, Dec 2026)
+
+The commit check answers the erase's word for a draft at the key of an erased row or under it (`core_memory::closed_by_a_mark`).
+- proofs-host `example_packs::memory_from_a_body::a_bare_draft_at_an_erased_rows_key_and_one_under_it_are_refused`: both
+  drafts are still refused, now with `memory.row_erased` where the test asserted `memory.not_shown`.
