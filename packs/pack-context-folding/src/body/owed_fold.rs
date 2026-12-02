@@ -127,7 +127,9 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     // try's inner call is named by the work and the request, so a retry with the same request would find the
     // earlier call again instead of asking the writer anew.
     let failed = tried.left.as_deref().and_then(|left| SummaryCheck::ALL.iter().copied().find(|check| check.as_str().as_bytes() == left));
-    let mut request = summary_checks::request_input(order.from, &steps, &[], None, budget, failed);
+    // The agent's note of its asks to fold goes to the writer (old `driver/request.rs`): the asks the work is shown.
+    let note = asks_of(call, order.run).into_iter().filter_map(|(_, ask)| ask.asked_note).reduce(|a, b| format!("{a}\n{b}"));
+    let mut request = summary_checks::request_input(order.from, &steps, &[], note.as_deref(), budget, failed);
     if failed.is_some() {
         request["try"] = serde_json::Value::from(tried.number);
     }

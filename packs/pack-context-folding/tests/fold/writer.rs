@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 
 const WRITER: &str = "writer";
 const SUMMARY: &str = "Planned the heirloom tomato beds from the catalogue and the soil test.";
+const NOTE: &str = "keep the variety list";
 
 /// The stand-in writer: `describe` says its one model is ready; `serve` reads the span asked in the request (the
 /// user message, JSON) and answers one JSON object for it, as the writer's instructions ask.
@@ -60,6 +61,10 @@ impl CompiledBody for Writer {
         let request: SlotRequest = postcard::from_bytes(&args).map_err(|_| unreadable())?;
         let asked = request.messages.last().and_then(|message| message.parts.iter().find_map(|part| if let Part::Text { text, .. } = part { Some(text.clone()) } else { None })).ok_or_else(unreadable)?;
         let asked: serde_json::Value = serde_json::from_str(&asked).map_err(|_| unreadable())?;
+        // The agent's note reaches the writer: the summary is answered only to a request that carries it.
+        if asked["note"] != serde_json::Value::from(NOTE) {
+            return Err(Refusal::new(Name::new("writer.unreadable"), "the request carries no note of the agent's"));
+        }
         let summary = if self.1 == Replies::Summary { SUMMARY } else { "beds" };
         let reply = serde_json::json!({ "from": asked["from"], "through": asked["through"], "summary": summary }).to_string();
         let usage = Usage { input: InputUsage { total: 12, cache_read: 0, cache_write: 0 }, output: OutputUsage { total: 5, text: 5, reasoning: 0 } };
@@ -115,7 +120,7 @@ fn fold_write_lands_the_epoch_and_its_stub_in_one_batch_and_the_window_names_the
     let mut vault = vault_with_a_writer(Replies::Summary);
     let texts = ["read the heirloom seed catalogue page by page and listed the tomato varieties to sow this spring", "ran the soil test of the three raised beds and noted acidity, nitrogen and drainage for each", "planned which variety goes in which bed by sun hours", "water the beds", "check the seedlings"];
     let turns = log(&mut vault, &texts, home());
-    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: None }, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
     let landed: Vec<_> = vault.ticks(6).into_iter().filter(|receipt| receipt.verb == verbs::WRITE && receipt.actor.kind == HolderKind::Pack).collect();
     assert_eq!(landed.len(), 2, "two tries of the work: the landing, then the owed board fold: {landed:?}");
     assert_eq!(epochs(&mut vault), 1, "one epoch landed");
@@ -136,13 +141,13 @@ fn fold_write_lands_the_epoch_and_its_stub_in_one_batch_and_the_window_names_the
 fn after_a_close_a_reopen_and_a_tick_fold_window_names_the_same_epoch_and_no_second_epoch_stands_for_the_span() {
     let mut vault = vault_with_a_writer(Replies::Summary);
     let turns = log(&mut vault, &TEXTS, home());
-    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: None }, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
     vault.ticks(6);
     let before = window_of(&mut vault, &turns).epoch.expect("an epoch stands");
     vault.reopen();
     vault.ticks(3);
     // The same ask again: the span past the standing epoch is the hot tail, so no work is owed.
-    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: None }, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
     vault.ticks(6);
     assert_eq!(window_of(&mut vault, &turns).epoch, Some(before), "the same epoch, by key and version");
     assert_eq!(epochs(&mut vault), 1, "no second epoch for the span");
@@ -153,7 +158,7 @@ fn after_a_close_a_reopen_and_a_tick_fold_window_names_the_same_epoch_and_no_sec
 fn a_reader_who_may_not_read_one_turn_of_the_span_is_not_shown_the_epoch_and_reads_the_raw_turns() {
     let mut vault = vault_with_a_writer(Replies::Summary);
     let turns = log(&mut vault, &TEXTS, home());
-    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: None }, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
     vault.ticks(6);
     assert!(window_of(&mut vault, &turns).epoch.is_some(), "the Owner is shown the epoch");
     // A member of another world, who holds the power there and is shown no turn of this log.
@@ -168,7 +173,7 @@ fn a_reader_who_may_not_read_one_turn_of_the_span_is_not_shown_the_epoch_and_rea
 fn after_fold_tries_failed_summaries_no_further_call_is_made_the_raw_window_stays_with_fold_kept_raw_and_nothing_is_dropped() {
     let mut vault = vault_with_a_writer(Replies::TooShort);
     let turns = log(&mut vault, &TEXTS, home());
-    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: None }, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
     let receipts = vault.ticks(10);
     assert_eq!(tries_of_the_work(&receipts), 3, "three tries, each with one writer's call");
     assert_eq!(tries_of_the_work(&vault.ticks(4)), 0, "and no further one");
@@ -197,7 +202,7 @@ fn after_the_owed_board_fold_the_board_refuses_the_folded_turns_frame_and_no_sec
     let kept: board::Frame = vault.owner(pack_context_board::verbs::FRAME_BUILD, &of_turn, home());
     let before: board::Frame = vault.owner(pack_context_board::verbs::FRAME_READ, &board::FrameRef { run: run(), frame: kept.frame.expect("a kept frame") }, home());
     assert_eq!(before, kept, "before the fold the frame reads back whole");
-    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: None }, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
     vault.ticks(8);
     assert_eq!(epochs(&mut vault), 1, "the epoch landed once, and no try wrote a second");
     let beyond = proofs_host::refused(vault.owner_answer(pack_context_board::verbs::FRAME_READ, &board::FrameRef { run: run(), frame: kept.frame.expect("a kept frame") }, home()));
