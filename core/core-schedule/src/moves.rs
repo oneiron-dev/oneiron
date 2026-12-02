@@ -260,9 +260,14 @@ pub fn arm_about(view: &dyn View, job: &JobDecl, about: &RowKey, due_at: Moment,
     let (trigger, lapse) = armed_with(job, Some(Trigger::At(due_at)), &InForce::new(), &NO_ZONE)?;
     match find(view, &key)? {
         // Armed again while its run is in flight (the firing arms its own job again, or another act arms it while
-        // the firing waits for a person): the run's end keeps the row, due then at the time of this arming.
+        // the firing waits for a person): the run's end keeps the row, due then at the time of this arming. An arming
+        // for the very moment in flight is an arming too (need CHID-N3): it fires at the next tick, once.
         Some(found) if found.due.started_at.is_some() => {
-            let Some(mut row) = found.due.armed_again(job, trigger, lapse, arming.now, &NO_ZONE) else { return Ok(Batch::new()) };
+            let again = found.due.armed_again(job, trigger, lapse, arming.now, &NO_ZONE);
+            if again.is_none() && found.due.armed_again_in_flight {
+                return Ok(Batch::new());
+            }
+            let mut row = again.unwrap_or_else(|| found.due.clone());
             found.go(arming.now, Move::Arm, State::Started)?;
             row.armed_again_in_flight = true;
             Ok(write(Some(&found), &key, Some(&row), found.stored.place))
@@ -361,9 +366,11 @@ pub fn finish_with_zones(view: &dyn View, key: &DueKey, now: Moment, zones: &Kno
     let floor = found.due.floor(now);
     // A one-time row is removed even when a run asked for now came before its moment (the table's row "finish"),
     // unless it was armed again for another moment while this run was in flight: then it stays, due at that moment,
-    // which its trigger kept while `next_due` stayed the occurrence in flight (need TAG-N7).
+    // which its trigger kept while `next_due` stayed the occurrence in flight (need TAG-N7). An arming at or before the
+    // occurrence in flight is a new occurrence after it, due at once: its own piece of work, fired once (need CHID-N3).
     let next = if found.due.armed_again_in_flight {
-        found.due.trigger.first_due(floor, zone_of(&found.due.trigger, zones)?)
+        let after = Moment(floor.0.max(found.due.next_due.0.saturating_add(1)));
+        found.due.trigger.first_due(floor, zone_of(&found.due.trigger, zones)?).map(|at| if at <= found.due.next_due { after } else { at })
     } else if found.due.trigger.is_once() {
         None
     } else {
