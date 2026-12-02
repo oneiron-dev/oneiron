@@ -64,6 +64,15 @@ impl Tasks {
         Tasks { vault }
     }
 
+    /// The same vault with the fixture that hears `tasks.report` and reads the live try with `tasks.get`.
+    pub fn open_with_a_report_hearer() -> Tasks {
+        use super::report_hearer;
+        let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(report_hearer::declaration(), report_hearer::body()));
+        vault.install(&declaration());
+        vault.install(&report_hearer::declaration());
+        Tasks { vault }
+    }
+
     /// What the tracker's fixture keeps of a task, as it is stored.
     pub fn told(&mut self, task: Id) -> Option<super::tracker_filler::Told> {
         let key = super::tracker_filler::told_key(task);

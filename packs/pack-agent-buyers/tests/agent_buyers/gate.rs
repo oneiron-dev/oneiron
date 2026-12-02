@@ -4,6 +4,7 @@
 //! the Owner started in the rooted vault; the brief's artifact waits for the pack `artifacts` (`// NAMES[artifacts]`).
 
 use core_gate::core_body::part_a::pack::{self as pack_verbs, CatalogueAnswer, CatalogueListing, Nothing, VerbListed};
+use core_gate::kinds::{TABLE_CALL, TABLE_MEASUREMENT, TABLE_RECEIPT, TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE};
 use core_gate::tick::TickReport;
 use core_gate::types::Receipt;
 use core_gate::{CallAnswer, ReceiptEnd};
@@ -18,7 +19,8 @@ use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey};
 use core_pack_api::{ActInput, Declaration};
 use pack_agent_buyers::{PACK, SKILLS, declaration, skills};
-use pack_notes::forms::{ListArgs, NoteSeen, PutArgs};
+use pack_notes::forms::{DigestArgs, FindArgs, ListArgs, NoteSeen, PutArgs};
+use pack_skills::forms::{FindArgs as FindSkills, Origin, SaveArgs, Saved, SkillFound, SkillState};
 use proofs_host::{Build, LetIn, Vault, decode, done, refused_with_receipt};
 use std::collections::BTreeMap;
 
@@ -29,13 +31,13 @@ const DESCRIPTION: &str = "For agents: Quillmoor Ledger keeps a small studio's i
 /// The tables of the core's own bookkeeping that the Owner's act of install writes beside the catalogue's row of
 /// the pack, each with why: what every act of the Gate leaves, none of it a row of this pack or a word of its files.
 /// Any other table in the install's writes fails sentence 1.
-const BOOKKEEPING_OF_AN_ACT: [(&str, &str); 6] = [
-    ("gate.receipt", "the receipt every act leaves: verb, actor, place, end and the keys it changed"),
-    ("gate.receipt_line", "one line of that receipt for each row the act's commit put, at that row's place"),
-    ("gate.receipt_line_here", "the lines of that receipt that stay on this machine"),
-    ("gate.call", "the key of the call already made, so a repeat of it is answered and not run again"),
-    ("gate.measurement", "what was observed of the act and is no part of what replays"),
-    ("grant.nonce", "the nonce of the Owner's signed act, so the same signed call is not taken twice"),
+const BOOKKEEPING_OF_AN_ACT: [(Name, &str); 6] = [
+    (TABLE_RECEIPT, "the receipt every act leaves: verb, actor, place, end and the keys it changed"),
+    (TABLE_RECEIPT_LINE, "one line of that receipt for each row the act's commit put, at that row's place"),
+    (TABLE_RECEIPT_LINE_HERE, "the lines of that receipt that stay on this machine"),
+    (TABLE_CALL, "the key of the call already made, so a repeat of it is answered and not run again"),
+    (TABLE_MEASUREMENT, "what was observed of the act and is no part of what replays"),
+    (core_grant::replay::TABLE_NONCE, "the nonce of the Owner's signed act, so the same signed call is not taken twice"),
 ];
 
 /// The vault's own place, where the core's install and listing verbs are called.
@@ -69,13 +71,16 @@ fn owner_installs(vault: &mut Vault, d: &Declaration) -> (CatalogueAnswer, Recei
 /// An agent, a member at the project by `notes`' preset, puts the description there. An agent's write waits for a
 /// person's yes (the core's Check-in; the skills say to stop and tell the owner): the Owner answers the one open
 /// ask through the core's own verb and the ticks resume the put. The record's key is read from the put's receipt,
-/// so no read verb keeps an answer that holds the words.
+/// so no read verb keeps an answer that holds the words. No receipt of the call or of the ticks in which the put ran
+/// is of an act of this pack.
 fn agent_writes_the_description(vault: &mut Vault, project: Place) -> (LetIn, RowKey) {
     let agent = vault.let_in_agent("an agent of the studio", Some(project));
     let answer = vault.call_as(&agent.key, pack_notes::verbs::PUT, &PutArgs { text: DESCRIPTION.into() }, project);
     let CallAnswer::Held { receipt, .. } = answer else { panic!("an agent's write waits for a person's yes: {answer:?}") };
     assert_eq!(receipt.verb, pack_notes::verbs::PUT);
+    assert!(!of_this_pack(&receipt), "the agent's call is not an act of this pack");
     let receipts = vault.confirm_the_one_open_ask();
+    assert!(!receipts.iter().any(of_this_pack), "no receipt of the ticks in which the put ran is of this pack");
     let put = receipts.iter().find(|r| r.verb == pack_notes::verbs::PUT && r.end == ReceiptEnd::Applied).expect("the put is applied once confirmed");
     let record = put.changed.iter().find(|k| k.table == TABLE_RECORD).expect("the put wrote one record").clone();
     (agent, record)
@@ -108,7 +113,7 @@ fn changed_between(before: &[(RowKey, Row)], after: &[(RowKey, Row)]) -> Vec<Row
 /// The keys an Owner's act on this pack's catalogue row wrote, by the difference of every stored row and by its
 /// receipt, that are neither that row nor a table of `BOOKKEEPING_OF_AN_ACT`; and whether that row is among them.
 fn written_beside_the_catalogue_row(before: &[(RowKey, Row)], after: &[(RowKey, Row)], receipt: &Receipt) -> (bool, Vec<RowKey>) {
-    let allowed = |key: &RowKey| *key == row_key(&PACK) || BOOKKEEPING_OF_AN_ACT.iter().any(|(table, _)| key.table.as_str() == *table);
+    let allowed = |key: &RowKey| *key == row_key(&PACK) || BOOKKEEPING_OF_AN_ACT.iter().any(|(table, _)| key.table == *table);
     let written = changed_between(before, after);
     let catalogue_row = written.contains(&row_key(&PACK)) && receipt.changed.contains(&row_key(&PACK));
     (catalogue_row, written.iter().chain(&receipt.changed).filter(|k| !allowed(k)).cloned().collect())
@@ -141,8 +146,14 @@ fn record_key_of(note: &NoteSeen) -> RowKey {
 /// No receipt of these ticks is of an act of this pack: none whose verb is under the pack's name, and none whose
 /// actor or whose person it was for is the pack's own holder.
 fn nothing_of_this_pack_ran(reports: &[TickReport]) -> bool {
+    !reports.iter().flat_map(|r| &r.receipts).any(of_this_pack)
+}
+
+/// A receipt is of an act of this pack when its verb is under the pack's name, or its actor or the one it was for
+/// is the pack's own holder.
+fn of_this_pack(receipt: &Receipt) -> bool {
     let pack = pack_holder(&PACK);
-    reports.iter().flat_map(|r| &r.receipts).all(|r| !r.verb.is_under(&PACK) && r.actor != pack && r.for_whom != pack)
+    receipt.verb.is_under(&PACK) || receipt.actor == pack || receipt.for_whom == pack
 }
 
 /// Sentence 1, first half (and the first of the four every pack owes: installed with no step by hand), AT THE
@@ -266,25 +277,33 @@ fn after_a_close_a_reopen_and_ticks_the_same_whole_read_of_the_note_and_no_act_o
 }
 
 /// Sentence 5, what is proved while it waits for AB-G1 (an erase of a whole project) and `artifacts`, and the third
-/// and fourth of the four every pack owes: two projects in one world; a member of the SAME project whose Grant there
-/// names `notes`' writes and not its reads (her own put there is judged and, on the Owner's yes, done), and a member of the other project, are
-/// refused the read at the project;
-/// the latter's read at her own project is empty; after the core's erase of the description's row the exact record
-/// is not stored, the Owner's read is empty, and no stored row holds its words.
+/// and fourth of the four every pack owes: two projects in one world; a person let in with no place, whose one Grant
+/// (the Owner's, at the project) names `notes`' writes and not its reads (her own put there is judged and, on the
+/// Owner's yes, done), and a member of the other project, are refused every read of `notes` at the project (the
+/// list, the find and the digest's read); the latter's list at her own project is empty; after the core's erase of
+/// the description's row the exact record is not stored, the Owner's read is empty, and no stored row holds its words.
 #[test]
-fn a_member_of_the_project_without_the_read_power_reads_no_note_and_after_its_erase_no_row_holds_it() {
+fn one_with_a_grant_at_the_project_without_the_read_power_reads_no_note_and_after_its_erase_no_row_holds_it() {
     let (mut vault, project) = vault_with_notes_and_a_project();
     let other = vault.start_project("another product", world());
     let (_, record) = agent_writes_the_description(&mut vault, project);
-    let writes_only = vault.let_in("a member who may write and not read", None);
+    let writes_only = vault.let_in("a person whose Grant at the project names the writes alone", None);
     vault.give(Holder::person(writes_only.person), None, &[pack_notes::verbs::PUT, pack_notes::verbs::ARCHIVE], Reach::At(project));
     let her_note = PutArgs { text: "a member's own note".into() };
     let her_put = vault.call_as(&writes_only.key, pack_notes::verbs::PUT, &her_note, project);
     vault.done_or_confirmed(her_put, &pack_notes::verbs::PUT);
     let of_the_other = vault.let_in("a member of the other project", Some(other));
+    let find = FindArgs { words: "Quillmoor".into(), count: None };
     for reader in [&writes_only, &of_the_other] {
-        let (refusal, _) = refused_with_receipt(vault.call_as(&reader.key, pack_notes::verbs::LIST, &ListArgs::default(), project));
-        assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "{}", refusal.why);
+        let reads = [
+            (pack_notes::verbs::LIST, vault.call_as(&reader.key, pack_notes::verbs::LIST, &ListArgs::default(), project)),
+            (pack_notes::verbs::FIND, vault.call_as(&reader.key, pack_notes::verbs::FIND, &find, project)),
+            (pack_notes::verbs::DIGEST_READ, vault.call_as(&reader.key, pack_notes::verbs::DIGEST_READ, &DigestArgs {}, project)),
+        ];
+        for (verb, answer) in reads {
+            let (refusal, _) = refused_with_receipt(answer);
+            assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "{}: {}", verb.as_str(), refusal.why);
+        }
     }
     let theirs: Vec<NoteSeen> = vault.done_by(Some(of_the_other.key), pack_notes::verbs::LIST, &ListArgs::default(), other);
     assert!(theirs.is_empty(), "with the power at the other project, the description is not given");
@@ -329,6 +348,55 @@ fn removed_by_the_owner_its_files_are_refused_a_note_made_before_stays_and_no_ro
     vault.reopen();
     assert_eq!(notes_at(&mut vault, project), before, "the note reads back the same after the removal");
     assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new());
+}
+
+/// Sentence 2 through the real pack `skills` (`pack-skills`), as far as it carries it today. After the install its
+/// find gives none of this pack's skills: the core hands no pack's declared file to another pack and this pack has no
+/// body to hand the bytes to `skills.save` (G14, by the notes of `skills`). Each declared file, saved whole by the
+/// Owner at the door, is one its reader takes: in use, under the hash the catalogue pins for that file, and given by
+/// the find. Such a version is the Owner's (`Origin::Written`), not this pack's, so the find still gives it after the
+/// Owner removes this pack: the half "gone from the find" waits for G14 as well.
+#[test]
+fn the_find_of_skills_gives_no_skill_of_this_pack_and_each_declared_file_saved_by_the_owner_is_in_use_under_its_pin() {
+    let mut vault = Vault::open(Build::default().with_pack(pack_skills::declaration(), pack_skills::body()));
+    vault.install(&pack_skills::declaration());
+    vault.install(&declaration());
+    vault.ticks(3);
+    let place = Place::whole_world(world());
+    let find = |words: &str| FindSkills { words: words.to_owned(), page: None, task_type: None, count: None };
+    let pin = pinned(&mut vault);
+    vault.reopen();
+    for (name, _) in SKILLS {
+        let found: Vec<SkillFound> = vault.owner(pack_skills::verbs::FIND, &find(name), place);
+        assert_eq!(found.iter().map(|f| f.seen.name.as_str()).collect::<Vec<_>>(), Vec::<&str>::new(), "G14: the find gives no skill of this pack");
+    }
+    let mut saved_by_the_owner = Vec::new();
+    for (name, bytes) in SKILLS {
+        let file = std::str::from_utf8(bytes).expect("UTF-8").to_owned();
+        let args = SaveArgs { file, files: Vec::new(), protected: false, shipped_by: Some(PACK) };
+        let saved: Saved = vault.owner(pack_skills::verbs::SAVE, &args, place);
+        let declared = pin.files.iter().find(|f| f.path == format!("skills/{name}/SKILL.md")).expect("declared");
+        let hex: String = declared.hash.0.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!((saved.state, saved.hash.as_str()), (SkillState::InUse, hex.as_str()), "{name}: in use under the pinned hash");
+        saved_by_the_owner.push((name, saved.skill));
+    }
+    let found_now = |vault: &mut Vault| -> Vec<(String, Origin)> {
+        saved_by_the_owner
+            .iter()
+            .map(|(name, skill)| {
+                let found: Vec<SkillFound> = vault.owner(pack_skills::verbs::FIND, &find(name), place);
+                let hit = found.into_iter().find(|f| f.seen.skill == *skill).unwrap_or_else(|| panic!("{name} is found"));
+                assert!(hit.line.starts_with(&format!("{name}: ")), "{name}: the find gives its own line: {}", hit.line);
+                (hit.seen.name, hit.seen.origin)
+            })
+            .collect()
+    };
+    let before = found_now(&mut vault);
+    assert!(before.iter().all(|(_, origin)| *origin == Origin::Written), "the Owner's save is no act of this pack: {before:?}");
+    done(vault.owner_answer(pv::REMOVE, &PACK, vault_place()), &pv::REMOVE);
+    vault.reopen();
+    vault.ticks(3);
+    assert_eq!(found_now(&mut vault), before, "after the removal the Owner's versions are found as before: \"gone from the find\" waits for G14");
 }
 
 /// Sentence 6: no payment is set up, offered or taken; no secret leaves; nothing is held or deleted. The

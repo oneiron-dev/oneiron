@@ -40,6 +40,11 @@ impl Act<'_> {
     /// one takes the entity and, with it, every row of the pack keyed by the task (`erased_with`).
     pub fn put_task(&self, line: String, meta: &Meta, sort: &[u8], brief: Option<&Brief>, written_from: Vec<RowKey>) -> Result<(Id, Batch), Refusal> {
         let origin = Id::of(purposes::TASK, &[&self.cx.act.to_stored(), &self.me().to_stored(), sort]).to_stored().to_vec();
+        self.put_task_of(origin, line, meta, brief, written_from)
+    }
+
+    /// The same put, with the origin named: a caller's key makes it from the key, the place and the maker.
+    fn put_task_of(&self, origin: Vec<u8>, line: String, meta: &Meta, brief: Option<&Brief>, written_from: Vec<RowKey>) -> Result<(Id, Batch), Refusal> {
         let meta = Meta { made_as: origin.clone(), revision: u32::from(brief.is_some()), ..meta.clone() };
         self.write_entity(origin, self.cx.place, line, &meta, brief.map(|brief| revisions::block(1, brief)), written_from)
     }
@@ -187,6 +192,9 @@ impl Act<'_> {
         self.fits_a_brief(&args.brief)?;
         self.fits("what it waits on", args.waits_on.len(), ceilings::WAITS_ON)?;
         self.fits("the rows it is written from", args.written_from.len(), ceilings::SOURCES)?;
+        if let Some(key) = &args.caller_key {
+            self.fits("a caller's key", key.len(), ceilings::CALLER_KEY_BYTES)?;
+        }
         if matches!(args.role, Role::Ask | Role::Checkin) {
             return Err(refuse(words::ROLE_NOT_A_CHILD, "an ask is made by tasks.ask and a check-in by tasks.checkin"));
         }
@@ -204,13 +212,26 @@ impl Act<'_> {
         // NEED[roster]: the partner of a task a person leads (the key `tasks.partner`: the person's companion, else
         // the project's lead) is no value a body can read, so no partner is written.
         let meta = Meta { parent: args.parent, waits_on: args.waits_on, due: args.due, type_ref: args.type_ref, open_to_take, watch: args.watch, origin: args.origin, ..Meta::of_role(args.role) };
-        let (task, mut batch) = self.put_task(args.line, &meta, b"task", Some(&args.brief), args.written_from)?;
+        let (task, mut batch) = match &args.caller_key {
+            None => self.put_task(args.line, &meta, b"task", Some(&args.brief), args.written_from)?,
+            Some(key) => {
+                let place = postcard::to_allocvec(&self.cx.place).expect("a place encodes: plain data");
+                let origin = Id::of(purposes::TASK, &[b"caller key", key, &place, &self.me().to_stored()]).to_stored().to_vec();
+                self.put_task_of(origin, args.line, &meta, Some(&args.brief), args.written_from)?
+            }
+        };
+        // The task of this caller's key stands: nothing is written, and the answer is the standing task.
+        if args.caller_key.is_some()
+            && let Some(standing) = self.try_load(task)
+        {
+            return done(&Created { task, state: standing.state, already_stood: true }, Batch::new());
+        }
         batch = batch.put(self.fact(task, self.cx.place, Fact::Owner { owner: self.me() })?);
         if let Some(to) = args.assignee {
             // NEED[roster]: "only someone on the project's roster can be named" is not checked: the roster is no value a body can read.
             batch = batch.put(self.fact(task, self.cx.place, Fact::Assigned { to, by: self.me(), replaces: None, sets_aside: None })?);
         }
-        let answer = done(&Created { task, state: if args.assignee.is_some() { TaskState::Assigned } else { TaskState::Open } }, batch)?;
+        let answer = done(&Created { task, state: if args.assignee.is_some() { TaskState::Assigned } else { TaskState::Open }, already_stood: false }, batch)?;
         Ok(match (args.watch, args.due) {
             (true, Some(due)) => answer.arming(jobs::WATCH, task_key(task), due),
             _ => answer,
