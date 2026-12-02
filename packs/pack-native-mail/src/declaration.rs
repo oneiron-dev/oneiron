@@ -18,7 +18,7 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     d.effects = vec![EffectDecl { name: effects::MAILBOX_MADE, guarded: false }];
     d.verbs = declared_entries();
-    d.keys = vec![server_key()];
+    d.keys = server_keys().to_vec();
     // The ONE port filled; the one port offered is the door the server's requests leave through (the base host fills it).
     d.ports_filled = vec![port::PROVIDER];
     d.ports_offered = vec![server_api()];
@@ -34,9 +34,11 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// One key, risky (ruling (a)): the broker places the server's key into requests to the host it names.
-fn server_key() -> KeyDecl {
-    KeyDecl::new(keys::SERVER, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Machine]).risky()
+/// Two keys, risky (ruling (a)), at the same places: the broker places the server's key into requests to the host
+/// `nativemail.server` names; `nativemail.domain` binds the mail domain a mailbox is made on.
+fn server_keys() -> [KeyDecl; 2] {
+    let text = |key: Name| KeyDecl::new(key, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Machine]).risky();
+    [text(keys::SERVER), text(keys::DOMAIN)]
 }
 
 /// One entry per operation of `identity.provider`. The make changes the server: a write with its effect; the

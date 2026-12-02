@@ -79,41 +79,49 @@ fn answer<T: Serialize>(output: &T) -> Answer {
     Answer { output: postcard::to_allocvec(output).expect("a port form is plain data"), ..Answer::default() }
 }
 
-/// The server, the session read and its interface's path, then reads by method: one act of one entry.
+/// The domain the Owner bound at the act's place (`nativemail.domain`); empty: none bound.
+fn domain_of(cx: &ActContext) -> Option<String> {
+    match cx.settings.get(&keys::DOMAIN) {
+        Some(Value::Text(domain)) if !domain.trim().is_empty() => Some(domain.trim().trim_end_matches('.').to_ascii_lowercase()),
+        _ => None,
+    }
+}
+
+/// The server, the session read (its interface's path and the login's management account), then reads by method.
 struct Session<'a> {
     core: &'a dyn CoreCalls,
     server: String,
-    api: String,
+    api: wire::Interface,
 }
 
 impl<'a> Session<'a> {
     fn open(core: &'a dyn CoreCalls, server: String) -> Result<Session<'a>, Stop> {
         let session = read(core, &wire::session(&server))?;
-        let api = wire::api_path(&server, &session)?;
+        let api = wire::interface(&server, &session)?;
         Ok(Session { core, server, api })
     }
 
     fn ask(&self, (method, arguments): (&str, serde_json::Value)) -> Result<serde_json::Value, Stop> {
-        let far = read(self.core, &wire::call(&self.server, &self.api, method, arguments))?;
+        let far = read(self.core, &wire::call(&self.server, &self.api.path, method, arguments))?;
         Ok(wire::method_result(&far, method)?)
     }
 
-    /// The server's one eligible domain, which must be the asked one; its id.
-    fn domain(&self, domain: &str) -> Result<String, Stop> {
-        let ids = wire::domain_ids(&self.ask(wire::domain_query())?)?;
-        Ok(wire::domain_fits(&self.ask(wire::domain_get(&ids))?, domain)?)
+    /// The asked domain's id, read from the server's whole list: the Owner's bound domain, or else its one eligible.
+    fn domain(&self, domain: &str, configured: Option<&str>) -> Result<String, Stop> {
+        let ids = wire::domain_ids(&self.ask(wire::domain_query(&self.api.account))?)?;
+        Ok(wire::domain_fits(&self.ask(wire::domain_get(&self.api.account, &ids))?, &ids, domain, configured)?)
     }
 
-    /// The account of this name on the domain, read back and checked; none when the server holds none.
+    /// The account of this name on the domain, read back and checked; none when the server's whole page holds none.
     fn account(&self, name: &str, domain_id: &str) -> Result<Option<String>, Stop> {
-        let Some(id) = wire::one_id(&self.ask(wire::account_query(name, domain_id))?)? else { return Ok(None) };
-        wire::account_fits(&self.ask(wire::account_get(&id))?, name, domain_id)?;
+        let Some(id) = wire::one_id(&self.ask(wire::account_query(&self.api.account, name, domain_id))?)? else { return Ok(None) };
+        wire::account_fits(&self.ask(wire::account_get(&self.api.account, &id))?, &id, name, domain_id)?;
         Ok(Some(id))
     }
 
     /// An effect: journalled with the act, sent after its commit.
     fn effect(&self, operation: Name, (method, arguments): (&str, serde_json::Value)) -> Result<(), Stop> {
-        let frame = wire::call(&self.server, &self.api, method, arguments);
+        let frame = wire::call(&self.server, &self.api.path, method, arguments);
         self.core.call_port(&PortCall::new(server_port::PORT, operation), &frame.encode(), None).journalled().map(|_| ()).map_err(Stop::Refused)
     }
 }
@@ -151,13 +159,13 @@ fn provision(declared: &Declaration, cx: &ActContext, core: &dyn CoreCalls, inpu
     let run = || -> Result<Provisioned, Stop> {
         let (name, domain) = mailbox(&asked.platform, &asked.address, asked.identity)?;
         let session = Session::open(core, server.clone())?;
-        let domain_id = session.domain(&domain)?;
+        let domain_id = session.domain(&domain, domain_of(cx).as_deref())?;
         match session.account(&name, &domain_id)? {
             Some(account) => Ok(Provisioned::Held { login: None, reference: reference(&server, &account)? }),
             None => {
                 // The binding is known before the make leaves: the server of now; the account is read by `prove`.
                 let kept = reference(&server, "")?;
-                session.effect(server_port::MAKE, wire::account_make(&name, &domain_id))?;
+                session.effect(server_port::MAKE, wire::account_make(&session.api.account, asked.key, &name, &domain_id))?;
                 Ok(Provisioned::Unknown { reference: kept })
             }
         }
@@ -185,7 +193,7 @@ fn prove(declared: &Declaration, cx: &ActContext, core: &dyn CoreCalls, input: &
     let run = || -> Result<Proved, Stop> {
         let (name, domain) = mailbox(&asked.platform, &asked.address, asked.identity)?;
         let session = Session::open(core, server.clone())?;
-        let domain_id = session.domain(&domain)?;
+        let domain_id = session.domain(&domain, domain_of(cx).as_deref())?;
         // A query that finds no account is not documented by the server as proof that a make never landed: it
         // is answered as "cannot tell", never as "not held" (the guide, "AN UNKNOWN OUTCOME").
         // A reference that names an account binds it: another account at the same address is refused, held nothing.

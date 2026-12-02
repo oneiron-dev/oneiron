@@ -20,14 +20,23 @@ const CORE: &str = "urn:ietf:params:jmap:core";
 const MAIL: &str = "urn:ietf:params:jmap:mail";
 const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
 const STALWART: &str = "urn:stalwart:jmap";
-/// The capabilities a session must offer, and the `using` of every call, in the old driver's order.
+/// The `using` of every POST, in the old driver's order (old `stalwart.rs` `raw_call`).
 pub const USING: [&str; 4] = [CORE, MAIL, SUBMISSION, STALWART];
+/// The capabilities the session must list at its top level (the old driver's check, less the management one).
+const SERVER_CAPABILITIES: [&str; 3] = [CORE, MAIL, SUBMISSION];
+/// The management capability: the server lists it in the signed-in account's `accountCapabilities` and names that
+/// account in `primaryAccounts`, NOT among the top-level `capabilities` (HIGH 1 of the third reading, by the second
+/// reader's citation of the server's release 0.16.0 `crates/jmap/src/api/session.rs` 31-58 and 92-115, not read by
+/// this run). The old driver looked for it at the top level (old `stalwart.rs` 157-167).
+pub const MANAGEMENT: &str = STALWART;
 /// The tag of the one method call of a request (old `"mail"`).
 const CALL_TAG: &str = "mail";
 /// The longest reference this pack hands back (old `native_mail.rs` 305-309: a receipt over 512 bytes was refused).
 pub const REFERENCE_AT_MOST: usize = 512;
 /// The most domains one query reads: a server that answers this many may hold another eligible one (MED 5).
 const DOMAINS_AT_MOST: usize = 16;
+/// The most accounts one query of a name reads: two is "absent or ambiguous" (old `stalwart.rs` `mailbox`).
+const ACCOUNTS_AT_MOST: usize = 2;
 
 /// Why a request could not be built or an answer did not read: one word, the `reason` of `Failed`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +49,9 @@ pub enum Fault {
     Unreadable,
     /// The session lacks a capability the pack needs.
     NoCapability,
+    /// The login cannot manage accounts on this server: its session names no management account, or the server
+    /// answers `forbidden` to a registry call on it.
+    NotManager,
     /// The session's `apiUrl` leaves the server's origin.
     OtherOrigin,
     /// The server's list does not hold exactly one eligible domain, or it is not the asked one.
@@ -65,6 +77,7 @@ impl Fault {
             Fault::Refused => "refused",
             Fault::Unreadable => "unreadable",
             Fault::NoCapability => "no_capability",
+            Fault::NotManager => "not_manager",
             Fault::OtherOrigin => "other_origin",
             Fault::DomainUnfit => "domain_unfit",
             Fault::AddressUnfit => "address_unfit",
@@ -88,16 +101,34 @@ pub fn session(server: &str) -> RequestFrame {
     RequestFrame { host: server.into(), method: "GET".into(), path: SESSION_PATH.into(), login: Some(login_of(server)), ..RequestFrame::default() }
 }
 
+/// What the session gives every later call: the interface's path and the management account of the signed-in login.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Interface {
+    pub path: String,
+    /// The id the session names in `primaryAccounts` for the management capability: every registry call names it
+    /// (HIGH 2 of the third reading: no literal id; the old driver sent `"0"`, old `stalwart.rs` 204 and 274-290).
+    pub account: String,
+}
+
+/// The management account of the signed-in login: `primaryAccounts[MANAGEMENT]`, an account the session lists with
+/// the management capability in its own `accountCapabilities` (RFC 8620 2, `accounts` and `primaryAccounts`).
+fn management_account(session: &Value) -> Result<String, Fault> {
+    let id = session.get("primaryAccounts").and_then(|p| p.get(MANAGEMENT)).and_then(Value::as_str).filter(|id| !id.is_empty()).ok_or(Fault::NotManager)?;
+    let listed = session.get("accounts").and_then(|a| a.get(id)).and_then(|a| a.get("accountCapabilities")).and_then(|c| c.get(MANAGEMENT));
+    listed.map(|_| id.to_string()).ok_or(Fault::NotManager)
+}
+
 /// The path of the interface, read from the server's own session answer: joined to the session's address and kept
 /// only on its origin, with no user part (old `connect`: `session_url.join(apiUrl)`, `require_same_origin`), by the
 /// URL library the old driver's client used. The session's address is `https://<server>/jmap/session`: the old
 /// driver's loopback `http` exception has no place here, the host is a Setting. A query or a fragment is refused: a
 /// request frame carries a path, and the old driver never sent one.
-pub fn api_path(server: &str, answer: &FarAnswer) -> Result<String, Fault> {
+pub fn interface(server: &str, answer: &FarAnswer) -> Result<Interface, Fault> {
     let session = read_json(answer)?;
-    if !USING.iter().all(|cap| session.get("capabilities").and_then(|caps| caps.get(*cap)).is_some()) {
+    if !SERVER_CAPABILITIES.iter().all(|cap| session.get("capabilities").and_then(|caps| caps.get(*cap)).is_some()) {
         return Err(Fault::NoCapability);
     }
+    let account = management_account(&session)?;
     let base = url::Url::parse(&format!("https://{server}{SESSION_PATH}")).map_err(|_| Fault::OtherOrigin)?;
     let api = base.join(text(&session, "apiUrl")?).map_err(|_| Fault::OtherOrigin)?;
     if api.origin() != base.origin() || !api.username().is_empty() || api.password().is_some() || api.query().is_some() || api.fragment().is_some() {
@@ -108,7 +139,7 @@ pub fn api_path(server: &str, answer: &FarAnswer) -> Result<String, Fault> {
     // The server routes its interface with and without the final slash (release 0.16.0, `crates/http/src/request.rs`);
     // the path is sent without it (NMAIL-PATH-SLASH, light: it bites a server that takes the slashed path alone).
     let path = api.path();
-    Ok(path.strip_suffix('/').filter(|p| !p.is_empty()).unwrap_or(path).to_string())
+    Ok(Interface { path: path.strip_suffix('/').filter(|p| !p.is_empty()).unwrap_or(path).to_string(), account })
 }
 
 /// One JMAP method call, as the old `raw_call` built it.
@@ -127,36 +158,54 @@ pub fn call(server: &str, api_path: &str, method: &str, arguments: Value) -> Req
 
 /// The server's domains (the old driver was handed the instance's one domain and its id, old `stalwart.rs` 202-209;
 /// no place names it here, so the server's own list must hold exactly one eligible domain).
-pub fn domain_query() -> (&'static str, Value) {
-    ("x:Domain/query", json!({ "accountId": "0", "limit": DOMAINS_AT_MOST }))
+pub fn domain_query(account: &str) -> (&'static str, Value) {
+    ("x:Domain/query", json!({ "accountId": account, "limit": DOMAINS_AT_MOST }))
 }
 
 /// The domains read back, with the properties the old `check_domain` read.
-pub fn domain_get(ids: &[String]) -> (&'static str, Value) {
-    ("x:Domain/get", json!({ "accountId": "0", "ids": ids, "properties": ["id", "name", "isEnabled", "catchAllAddress", "memberTenantId"] }))
+pub fn domain_get(account: &str, ids: &[String]) -> (&'static str, Value) {
+    ("x:Domain/get", json!({ "accountId": account, "ids": ids, "properties": ["id", "name", "isEnabled", "catchAllAddress", "memberTenantId"] }))
 }
 
-/// The ids a domain query answered, when fewer than the query's limit (so no domain is left unread).
-pub fn domain_ids(result: &Value) -> Result<Vec<String>, Fault> {
+/// The ids of a query's page, only when the page is WHOLE: a page as long as the query's limit, or as long as the
+/// lower `limit` the server answers when it clamps the asked one, or shorter than the `total` it answers, may be cut
+/// short and is no list (MED 5; the clamp and its `limit` by the second reader's citation of the server's release
+/// 0.16.0 `crates/jmap/src/api/query.rs` 33-65, not read by this run; `total`: RFC 8620 5.5). `cut`: the fault then.
+fn whole_ids(result: &Value, asked: usize, cut: Fault) -> Result<Vec<String>, Fault> {
     let ids = result.get("ids").and_then(Value::as_array).ok_or(Fault::Unreadable)?;
     let ids: Vec<String> = ids.iter().map(|id| id.as_str().filter(|id| !id.is_empty()).map(str::to_string).ok_or(Fault::Unreadable)).collect::<Result<_, _>>()?;
-    if ids.is_empty() || ids.len() >= DOMAINS_AT_MOST { Err(Fault::DomainUnfit) } else { Ok(ids) }
+    let limit = result.get("limit").and_then(Value::as_u64).map_or(asked, |l| asked.min(l as usize));
+    let total = result.get("total").and_then(Value::as_u64).map(|t| t as usize);
+    if ids.len() >= limit || total.is_some_and(|t| t > ids.len()) { Err(cut) } else { Ok(ids) }
+}
+
+/// The ids a domain query answered, when the page is whole and holds one or more (so no domain is left unread).
+pub fn domain_ids(result: &Value) -> Result<Vec<String>, Fault> {
+    let ids = whole_ids(result, DOMAINS_AT_MOST, Fault::DomainUnfit)?;
+    if ids.is_empty() { Err(Fault::DomainUnfit) } else { Ok(ids) }
 }
 
 /// The account looked for by its name on the domain (old `mailbox`, `provision_mailbox`).
-pub fn account_query(name: &str, domain_id: &str) -> (&'static str, Value) {
-    ("x:Account/query", json!({ "accountId": "0", "filter": { "name": name, "domainId": domain_id }, "limit": 2 }))
+pub fn account_query(account: &str, name: &str, domain_id: &str) -> (&'static str, Value) {
+    ("x:Account/query", json!({ "accountId": account, "filter": { "name": name, "domainId": domain_id }, "limit": ACCOUNTS_AT_MOST }))
 }
 
 /// The account read back (old `mailbox`).
-pub fn account_get(account_id: &str) -> (&'static str, Value) {
-    ("x:Account/get", json!({ "accountId": "0", "ids": [account_id], "properties": ["id", "name", "domainId", "@type", "memberTenantId"] }))
+pub fn account_get(account: &str, account_id: &str) -> (&'static str, Value) {
+    ("x:Account/get", json!({ "accountId": account, "ids": [account_id], "properties": ["id", "name", "domainId", "@type", "memberTenantId"] }))
 }
 
 /// The make of the account, as the old `provision_mailbox` sent it. No mailbox password: the server's key acts
-/// for the account; the agent never receives a credential.
-pub fn account_make(name: &str, domain_id: &str) -> (&'static str, Value) {
-    ("x:Account/set", json!({ "accountId": "0", "create": { "mailbox": { "@type": "User", "name": name, "domainId": domain_id } } }))
+/// for the account; the agent never receives a credential. The creation id is made from the request's key (never a
+/// clock), so the same request made twice sends the same bytes and the answer is bound to the request (MED 4).
+pub fn account_make(account: &str, key: Id, name: &str, domain_id: &str) -> (&'static str, Value) {
+    ("x:Account/set", json!({ "accountId": account, "create": { creation_id(key): { "@type": "User", "name": name, "domainId": domain_id } } }))
+}
+
+/// The creation id of the make: `m` and the first 16 bytes of the request's key in hex (RFC 8620 5.3: an id of
+/// 1 to 255 characters of the URL-safe base64 alphabet).
+pub fn creation_id(key: Id) -> String {
+    format!("m{}", core_pack_api::base::hex::encode(&key.as_bytes()[..16]))
 }
 
 // The old driver sent no close (old `stalwart.rs` builds `x:Account/set` with `create` only), and no property of the
@@ -169,36 +218,47 @@ pub fn method_result(answer: &FarAnswer, method: &str) -> Result<Value, Fault> {
     let responses = reply.get("methodResponses").and_then(Value::as_array).ok_or(Fault::Unreadable)?;
     let response = responses.iter().find(|r| r.get(2).and_then(Value::as_str) == Some(CALL_TAG)).ok_or(Fault::Unreadable)?;
     if response.get(0).and_then(Value::as_str) != Some(method) {
-        return Err(Fault::Refused);
+        // A registry call on an account the login is no member of (and does not impersonate): `forbidden` (by the
+        // second reader's citation of the server's release 0.16.0 `crates/jmap/src/api/auth.rs` 31-39 and
+        // `crates/common/src/auth/access_token.rs` 473-477, not read by this run).
+        let forbidden = response.get(0).and_then(Value::as_str) == Some("error") && response.get(1).and_then(|e| e.get("type")).and_then(Value::as_str) == Some("forbidden");
+        return Err(if forbidden { Fault::NotManager } else { Fault::Refused });
     }
     response.get(1).filter(|v| v.is_object()).cloned().ok_or(Fault::Unreadable)
 }
 
-/// The one id a query answered: none, or the id (old: "absent or ambiguous" for two).
+/// The one id an account query answered: none, or the id (old: "absent or ambiguous" for two). None only when the
+/// page is whole: a page the server cut short is no "no account yet" (MED 4).
 pub fn one_id(result: &Value) -> Result<Option<String>, Fault> {
-    let ids = result.get("ids").and_then(Value::as_array).ok_or(Fault::Unreadable)?;
-    match ids.as_slice() {
-        [] => Ok(None),
-        [id] => id.as_str().filter(|id| !id.is_empty()).map(|id| Some(id.to_string())).ok_or(Fault::Unreadable),
-        _ => Err(Fault::AccountUnfit),
-    }
+    let ids = whole_ids(result, ACCOUNTS_AT_MOST, Fault::AccountUnfit)?;
+    Ok(ids.into_iter().next())
 }
 
-/// The domain fits (old `check_domain`, old `mailbox_local_part`'s managed domain): of the server's list exactly ONE
-/// is eligible (enabled, no catch-all, of no tenant), and it is the asked domain by its exact name. Its id.
-pub fn domain_fits(result: &Value, domain: &str) -> Result<String, Fault> {
+/// The domain fits (old `check_domain`, old `mailbox_local_part`'s managed domain): every object answered is one
+/// the get asked for by its id (MED 8's twin), and of the eligible ones (enabled, no catch-all, of no tenant):
+/// with the Owner's `nativemail.domain` set (`configured`), the asked domain is it and the list holds it by its exact
+/// name; with it empty, exactly ONE is eligible and it is the asked domain. Its id, read back at each provision.
+pub fn domain_fits(result: &Value, asked_ids: &[String], domain: &str, configured: Option<&str>) -> Result<String, Fault> {
     let list = result.get("list").and_then(Value::as_array).ok_or(Fault::Unreadable)?;
+    if !list.iter().all(|d| d.get("id").and_then(Value::as_str).is_some_and(|id| asked_ids.iter().any(|a| a == id))) {
+        return Err(Fault::Unreadable);
+    }
     let eligible = |d: &&Value| d.get("isEnabled").and_then(Value::as_bool) == Some(true) && d.get("catchAllAddress").is_none_or(Value::is_null) && d.get("memberTenantId").is_none_or(Value::is_null);
-    match list.iter().filter(eligible).collect::<Vec<_>>().as_slice() {
-        [one] if one.get("name").and_then(Value::as_str) == Some(domain) => text(one, "id").map(str::to_string),
-        _ => Err(Fault::DomainUnfit),
-    }
+    let eligible: Vec<&Value> = list.iter().filter(eligible).collect();
+    let named = |d: &&&Value| d.get("name").and_then(Value::as_str) == Some(domain);
+    let found = match configured {
+        Some(bound) if bound != domain => None,
+        Some(_) => match eligible.iter().filter(named).collect::<Vec<_>>().as_slice() { [one] => Some(**one), _ => None },
+        None => match eligible.as_slice() { [one] if named(&one) => Some(*one), _ => None },
+    };
+    found.ok_or(Fault::DomainUnfit).and_then(|one| text(one, "id").map(str::to_string))
 }
 
-/// The account fits (old `mailbox`): exactly one, the name, the domain, a user, of no tenant.
-pub fn account_fits(result: &Value, name: &str, domain_id: &str) -> Result<(), Fault> {
+/// The account fits (old `mailbox`): exactly one, the one asked for by its id (MED 8: an object with no id or another
+/// id is refused before anything binds it), the name, the domain, a user, of no tenant.
+pub fn account_fits(result: &Value, account_id: &str, name: &str, domain_id: &str) -> Result<(), Fault> {
     let list = result.get("list").and_then(Value::as_array).ok_or(Fault::Unreadable)?;
-    let fits = |a: &Value| a.get("name").and_then(Value::as_str) == Some(name) && a.get("domainId").and_then(Value::as_str) == Some(domain_id) && a.get("@type").and_then(Value::as_str) == Some("User") && a.get("memberTenantId").is_none_or(Value::is_null);
+    let fits = |a: &Value| a.get("id").and_then(Value::as_str) == Some(account_id) && a.get("name").and_then(Value::as_str) == Some(name) && a.get("domainId").and_then(Value::as_str) == Some(domain_id) && a.get("@type").and_then(Value::as_str) == Some("User") && a.get("memberTenantId").is_none_or(Value::is_null);
     if list.len() == 1 && fits(&list[0]) { Ok(()) } else { Err(Fault::AccountUnfit) }
 }
 

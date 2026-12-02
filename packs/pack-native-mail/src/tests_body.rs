@@ -17,6 +17,8 @@ use serde_json::{Value as Json, json};
 use std::cell::RefCell;
 
 const SERVER: &str = "mail.example.test";
+/// The management account of the signed-in login, as the server's session names it: not `0`.
+const MANAGER: &str = "c7";
 
 fn id(text: &str) -> Id {
     Id::of(Purpose::new("nativemail.test"), &[text.as_bytes()])
@@ -29,11 +31,13 @@ struct Scripted {
     account_id: &'static str,
     /// The server lists a second eligible domain beside `example.test`.
     second_domain: bool,
+    /// The login's key opens the session but it is no member of the management account the session names.
+    member: bool,
     sent: RefCell<Vec<(Name, RequestFrame)>>,
 }
 
 fn scripted(account: Option<&str>) -> Scripted {
-    Scripted { account: account.map(str::to_string), account_id: "a1", second_domain: false, sent: RefCell::default() }
+    Scripted { account: account.map(str::to_string), account_id: "a1", second_domain: false, member: true, sent: RefCell::default() }
 }
 
 fn reply(method: &str, result: Json) -> FarAnswer {
@@ -49,12 +53,22 @@ impl Scripted {
             return FarAnswer { status: 307, ..FarAnswer::default() };
         }
         if frame.method == "GET" {
-            let caps: serde_json::Map<String, Json> = crate::wire::USING.iter().map(|c| (c.to_string(), json!({}))).collect();
-            let body = serde_json::to_vec(&json!({ "capabilities": caps, "apiUrl": format!("https://{SERVER}/jmap/"), "downloadUrl": "/d" })).unwrap();
+            // The server's session shape (HIGH 1 of the third reading, by the second reader's citation of release
+            // 0.16.0 `crates/jmap/src/api/session.rs` 31-58, 92-115, not read by this run): the management capability
+            // is on the signed-in account (`c7`, not `0`) and in `primaryAccounts`, never at the top level.
+            let caps = json!({ "urn:ietf:params:jmap:core": {}, "urn:ietf:params:jmap:mail": {}, "urn:ietf:params:jmap:submission": {} });
+            let account = json!({ "name": "admin", "isPersonal": true, "isReadOnly": false, "accountCapabilities": { "urn:ietf:params:jmap:mail": {}, "urn:stalwart:jmap": {} } });
+            let primary = json!({ "urn:ietf:params:jmap:mail": MANAGER, "urn:stalwart:jmap": MANAGER });
+            let body = serde_json::to_vec(&json!({ "capabilities": caps, "accounts": { MANAGER: account }, "primaryAccounts": primary, "apiUrl": format!("https://{SERVER}/jmap/"), "downloadUrl": "/d" })).unwrap();
             return FarAnswer { status: 200, body, ..FarAnswer::default() };
         }
         let asked: Json = serde_json::from_slice(&frame.body).unwrap();
         let method = asked["methodCalls"][0][0].as_str().unwrap().to_string();
+        // A registry call on an account the login is no member of (no impersonation): `forbidden` (by the second
+        // reader's citation of release 0.16.0 `crates/jmap/src/api/auth.rs` 31-39, not read by this run).
+        if !self.member || asked["methodCalls"][0][1]["accountId"] != MANAGER {
+            return reply("error", json!({ "type": "forbidden" }));
+        }
         match method.as_str() {
             "x:Domain/query" => reply(&method, json!({ "ids": if self.second_domain { json!(["d1", "d2"]) } else { json!(["d1"]) } })),
             "x:Domain/get" => {
@@ -157,6 +171,28 @@ fn the_provision_reads_session_domain_and_account_then_journals_one_make() {
     assert!(core.sent.borrow().iter().all(|(_, f)| f.host == SERVER && f.login.as_ref().map(|l| l.destination.host.as_str()) == Some(SERVER)));
     assert!(core.sent.borrow().iter().skip(1).all(|(_, f)| f.path == "/jmap"));
     assert!(core.sent.borrow().iter().all(|(_, f)| f.path != "/.well-known/jmap"), "the redirecting path is asked nowhere");
+}
+
+/// HIGH 2 of the third reading: the signed-in login's management account is `c7` (no impersonation): every read and
+/// the one make name it, and the make's creation id is the request key's.
+#[test]
+fn every_registry_call_names_the_management_account_the_session_gave() {
+    let core = scripted(None);
+    let _: Provisioned = run(&core, entries::PROVISION, &provision(&derived()));
+    let posts: Vec<Json> = core.sent.borrow().iter().skip(1).map(|(_, f)| serde_json::from_slice(&f.body).unwrap()).collect();
+    assert_eq!(posts.len(), 4, "domain query, domain get, account query, make");
+    assert!(posts.iter().all(|p| p["methodCalls"][0][1]["accountId"] == MANAGER), "{posts:?}");
+    assert!(posts[3]["methodCalls"][0][1]["create"].get(crate::wire::creation_id(id("request-1"))).is_some());
+}
+
+/// HIGH 2: a key that opens the session but is no member of the management account ends in the pack's word: the
+/// login cannot manage accounts on this server (`not_manager`); nothing is made.
+#[test]
+fn a_login_that_is_no_member_of_the_management_account_makes_nothing() {
+    let core = Scripted { member: false, ..scripted(None) };
+    let answered: Provisioned = run(&core, entries::PROVISION, &provision(&derived()));
+    assert_eq!(answered, Provisioned::Failed { reason: "not_manager".into() });
+    assert!(core.sent.borrow().iter().all(|(op, _)| *op == server_port::READ), "nothing is made");
 }
 
 /// The make landed and its answer was lost: the server holds the derived account. A provision asked again finds it,

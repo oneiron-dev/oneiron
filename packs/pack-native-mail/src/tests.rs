@@ -57,10 +57,15 @@ fn the_forms_of_identity_provider_are_byte_for_byte_those_of_the_names_file() {
 /// broker places the key is not proved here (sentence 7: G19, G27).
 #[test]
 fn the_make_frame_is_the_old_drivers_body_and_names_the_login_only_by_its_handle() {
-    let (method, args) = wire::account_make("agent", "d1");
+    // The old body, but the account is the session's management account (HIGH 2) and the creation id is the request
+    // key's (MED 4): the same request makes the same bytes.
+    let key = id("request-1");
+    let (method, args) = wire::account_make("c7", key, "agent", "d1");
     let frame = wire::call("mail.example.test", "/jmap", method, args);
-    let old = r#"{"methodCalls":[["x:Account/set",{"accountId":"0","create":{"mailbox":{"@type":"User","domainId":"d1","name":"agent"}}},"mail"]],"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail","urn:ietf:params:jmap:submission","urn:stalwart:jmap"]}"#;
+    let old = format!(r#"{{"methodCalls":[["x:Account/set",{{"accountId":"c7","create":{{"{}":{{"@type":"User","domainId":"d1","name":"agent"}}}}}},"mail"]],"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail","urn:ietf:params:jmap:submission","urn:stalwart:jmap"]}}"#, wire::creation_id(key));
     assert_eq!(String::from_utf8(frame.body.clone()).unwrap(), old);
+    assert_eq!(wire::account_make("c7", key, "agent", "d1"), wire::account_make("c7", key, "agent", "d1"));
+    assert_ne!(wire::creation_id(key), wire::creation_id(id("request-2")));
     assert_eq!((frame.method.as_str(), frame.path.as_str(), frame.host.as_str()), ("POST", "/jmap", "mail.example.test"));
     assert!(frame.headers.iter().all(|(name, _)| !name.eq_ignore_ascii_case("authorization")));
     let login = frame.login.expect("the server's kept login, by its handle");
@@ -71,7 +76,7 @@ proptest! {
     /// No request this wire builds carries a `destroy` or an `update`, and none is a `DELETE`: the frames only.
     #[test]
     fn no_request_this_wire_builds_destroys_or_updates(name in "[a-z0-9._-]{1,20}", ident in "[a-zA-Z0-9]{1,20}") {
-        let built = [wire::domain_query(), wire::domain_get(std::slice::from_ref(&ident)), wire::account_query(&name, &ident), wire::account_get(&ident), wire::account_make(&name, &ident)];
+        let built = [wire::domain_query("c7"), wire::domain_get("c7", std::slice::from_ref(&ident)), wire::account_query("c7", &name, &ident), wire::account_get("c7", &ident), wire::account_make("c7", id(&ident), &name, &ident)];
         for (method, args) in built {
             prop_assert!(args.get("destroy").is_none() && args.get("update").is_none());
             let frame = wire::call("mail.example.test", "/jmap", method, args);
@@ -85,25 +90,25 @@ proptest! {
     /// The interface's address is taken from the session only on the server's own origin (old `require_same_origin`).
     #[test]
     fn the_api_address_is_kept_only_on_the_same_origin(other in "[a-z]{1,12}\\.(test|example)", path in "/[a-z]{1,8}/") {
-        let caps = json!({"urn:ietf:params:jmap:core": {}, "urn:ietf:params:jmap:mail": {}, "urn:ietf:params:jmap:submission": {}, "urn:stalwart:jmap": {}});
-        let session = |api: String| ok(json!({"capabilities": caps, "apiUrl": api, "downloadUrl": "/d"}));
+        let (caps, accounts, primary) = server_session_parts();
+        let session = |api: String| ok(json!({"capabilities": caps, "accounts": accounts, "primaryAccounts": primary, "apiUrl": api, "downloadUrl": "/d"}));
         // MED 18: the path is kept without its final slash (the server routes both).
-        let sent = path.trim_end_matches('/').to_string();
-        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("https://mail.example.test{path}"))), Ok(sent.clone()));
-        prop_assert_eq!(wire::api_path("mail.example.test", &session(path.clone())), Ok(sent.clone()));
+        let sent = wire::Interface { path: path.trim_end_matches('/').to_string(), account: "c7".into() };
+        prop_assert_eq!(wire::interface("mail.example.test", &session(format!("https://mail.example.test{path}"))), Ok(sent.clone()));
+        prop_assert_eq!(wire::interface("mail.example.test", &session(path.clone())), Ok(sent.clone()));
         prop_assume!(other != "mail.example.test");
-        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("https://{other}{path}"))), Err(Fault::OtherOrigin));
-        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("https://u@mail.example.test{path}"))), Err(Fault::OtherOrigin));
-        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("http://mail.example.test{path}"))), Err(Fault::OtherOrigin));
-        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("//{other}{path}"))), Err(Fault::OtherOrigin));
+        prop_assert_eq!(wire::interface("mail.example.test", &session(format!("https://{other}{path}"))), Err(Fault::OtherOrigin));
+        prop_assert_eq!(wire::interface("mail.example.test", &session(format!("https://u@mail.example.test{path}"))), Err(Fault::OtherOrigin));
+        prop_assert_eq!(wire::interface("mail.example.test", &session(format!("http://mail.example.test{path}"))), Err(Fault::OtherOrigin));
+        prop_assert_eq!(wire::interface("mail.example.test", &session(format!("//{other}{path}"))), Err(Fault::OtherOrigin));
         // Joined by the URL library as the old `session_url.join` did: the default port, a host in capitals and a
         // relative path are the same origin; another port, a query or a fragment are not kept.
-        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("https://MAIL.example.test:443{path}"))), Ok(sent.clone()));
-        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("..{path}"))), Ok(sent.clone()));
-        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("https://mail.example.test:8443{path}"))), Err(Fault::OtherOrigin));
-        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("{path}?x=1"))), Err(Fault::OtherOrigin));
+        prop_assert_eq!(wire::interface("mail.example.test", &session(format!("https://MAIL.example.test:443{path}"))), Ok(sent.clone()));
+        prop_assert_eq!(wire::interface("mail.example.test", &session(format!("..{path}"))), Ok(sent.clone()));
+        prop_assert_eq!(wire::interface("mail.example.test", &session(format!("https://mail.example.test:8443{path}"))), Err(Fault::OtherOrigin));
+        prop_assert_eq!(wire::interface("mail.example.test", &session(format!("{path}?x=1"))), Err(Fault::OtherOrigin));
         // Old `connect`: a session with no download address is refused.
-        prop_assert_eq!(wire::api_path("mail.example.test", &ok(json!({"capabilities": caps, "apiUrl": path}))), Err(Fault::Unreadable));
+        prop_assert_eq!(wire::interface("mail.example.test", &ok(json!({"capabilities": caps, "accounts": accounts, "primaryAccounts": primary, "apiUrl": path}))), Err(Fault::Unreadable));
     }
 
     /// Old `mailbox_local_part` (32 hex digits): a derived `mail-<32 hex>` local part is the identity's own or it is
@@ -204,17 +209,73 @@ fn an_observation_key_is_one_per_identity_and_observation() {
     assert_eq!(observation_key(me, "obs-1"), observation_key(me, &String::from("obs-1")));
 }
 
+/// The session of the server's shape (by the second reader's citation of its release 0.16.0
+/// `crates/jmap/src/api/session.rs` 31-58, 92-115, not read by this run): the management capability only in the
+/// signed-in account's `accountCapabilities` and in `primaryAccounts`; that account's id is `c7`, not `0`.
+fn server_session_parts() -> (Value, Value, Value) {
+    let caps = json!({"urn:ietf:params:jmap:core": {}, "urn:ietf:params:jmap:mail": {}, "urn:ietf:params:jmap:submission": {}});
+    let accounts = json!({"c7": {"name": "admin", "isPersonal": true, "isReadOnly": false, "accountCapabilities": {"urn:ietf:params:jmap:mail": {}, "urn:ietf:params:jmap:submission": {}, "urn:stalwart:jmap": {}}}});
+    let primary = json!({"urn:ietf:params:jmap:mail": "c7", "urn:ietf:params:jmap:submission": "c7", "urn:stalwart:jmap": "c7"});
+    (caps, accounts, primary)
+}
+
+/// HIGH 1 and HIGH 2 of the third reading: the management capability is looked for on the signed-in account (no
+/// top-level one is asked), and its account is the one every registry call names; a session that names no
+/// management account for the login is `not_manager`, a session lacking a capability of the server `no_capability`.
+#[test]
+fn the_session_gives_the_management_account_of_the_signed_in_login() {
+    let (caps, accounts, primary) = server_session_parts();
+    let session = |caps: &Value, accounts: &Value, primary: &Value| wire::interface("mail.example.test", &ok(json!({"capabilities": caps, "accounts": accounts, "primaryAccounts": primary, "apiUrl": "/jmap/", "downloadUrl": "/d"})));
+    assert_eq!(session(&caps, &accounts, &primary), Ok(wire::Interface { path: "/jmap".into(), account: "c7".into() }));
+    let no_primary = json!({"urn:ietf:params:jmap:mail": "c7"});
+    assert_eq!(session(&caps, &accounts, &no_primary), Err(Fault::NotManager), "no management account named for the login");
+    let not_listed = json!({"c7": {"name": "admin", "accountCapabilities": {"urn:ietf:params:jmap:mail": {}}}});
+    assert_eq!(session(&caps, &not_listed, &primary), Err(Fault::NotManager), "the named account lacks the capability");
+    assert_eq!(session(&json!({"urn:ietf:params:jmap:core": {}}), &accounts, &primary), Err(Fault::NoCapability));
+    // A registry call on an account the login is no member of answers `forbidden`: the login cannot manage accounts.
+    let forbidden = ok(json!({"methodResponses": [["error", {"type": "forbidden"}, "mail"]]}));
+    assert_eq!(wire::method_result(&forbidden, "x:Domain/query"), Err(Fault::NotManager));
+}
+
+/// MED 5 of the third reading: a page that may be cut short is no list: as long as the asked limit, as long as the
+/// lower `limit` the server answers, or shorter than its `total`. An account page cut short is no "none".
+#[test]
+fn a_query_page_that_may_be_cut_short_is_no_list() {
+    assert_eq!(wire::domain_ids(&json!({"ids": ["d1"]})), Ok(vec!["d1".to_string()]));
+    assert_eq!(wire::domain_ids(&json!({"ids": ["d1", "d2"], "limit": 2})), Err(Fault::DomainUnfit), "the server clamped the page to 2");
+    assert_eq!(wire::domain_ids(&json!({"ids": ["d1"], "total": 3})), Err(Fault::DomainUnfit));
+    assert_eq!(wire::domain_ids(&json!({"ids": (0..16).map(|i| format!("d{i}")).collect::<Vec<_>>()})), Err(Fault::DomainUnfit));
+    assert_eq!(wire::one_id(&json!({"ids": []})), Ok(None));
+    assert_eq!(wire::one_id(&json!({"ids": [], "limit": 0})), Err(Fault::AccountUnfit), "an empty page of limit 0 says nothing");
+    assert_eq!(wire::one_id(&json!({"ids": ["a1"], "limit": 1})), Err(Fault::AccountUnfit), "a second may stand past the page");
+}
+
+/// MED 5: with `nativemail.domain` set, the asked domain must be it and the list must hold it by name (another
+/// eligible domain beside it is no bar); empty, the one eligible domain must be the asked one.
+#[test]
+fn the_bound_domain_is_read_back_by_name_and_another_asked_one_is_refused() {
+    let ids = ["d1".to_string(), "d2".to_string()];
+    let two = json!({"list": [{"id": "d1", "name": "example.test", "isEnabled": true}, {"id": "d2", "name": "other.example.test", "isEnabled": true}]});
+    assert_eq!(wire::domain_fits(&two, &ids, "example.test", Some("example.test")), Ok("d1".into()));
+    assert_eq!(wire::domain_fits(&two, &ids, "other.example.test", Some("example.test")), Err(Fault::DomainUnfit));
+    assert_eq!(wire::domain_fits(&two, &ids, "example.test", None), Err(Fault::DomainUnfit), "two eligible and none bound");
+    let gone = json!({"list": [{"id": "d2", "name": "other.example.test", "isEnabled": true}]});
+    assert_eq!(wire::domain_fits(&gone, &ids, "example.test", Some("example.test")), Err(Fault::DomainUnfit));
+    assert_eq!(wire::domain_fits(&two, &ids[..1], "example.test", Some("example.test")), Err(Fault::Unreadable), "an object not asked for");
+}
+
 /// Old `check_domain` and `mailbox`: every condition of the binding refuses on its own.
 #[test]
 fn the_domain_and_the_account_fit_only_as_the_old_driver_required() {
-    let domain = |d: Value| wire::domain_fits(&json!({"list": [d]}), "example.test");
+    let domain = |d: Value| wire::domain_fits(&json!({"list": [d]}), &["d1".to_string()], "example.test", None);
     assert_eq!(domain(json!({"id": "d1", "name": "example.test", "isEnabled": true})), Ok("d1".into()));
     for unfit in [json!({"id": "d1", "name": "other.test", "isEnabled": true}), json!({"id": "d1", "name": "example.test", "isEnabled": false}), json!({"id": "d1", "name": "example.test", "isEnabled": true, "catchAllAddress": "x@example.test"}), json!({"id": "d1", "name": "example.test", "isEnabled": true, "memberTenantId": "t"})] {
         assert_eq!(domain(unfit), Err(Fault::DomainUnfit));
     }
-    let account = |a: Value| wire::account_fits(&json!({"list": [a]}), "agent", "d1");
-    assert_eq!(account(json!({"name": "agent", "domainId": "d1", "@type": "User"})), Ok(()));
-    for unfit in [json!({"name": "other", "domainId": "d1", "@type": "User"}), json!({"name": "agent", "domainId": "d2", "@type": "User"}), json!({"name": "agent", "domainId": "d1", "@type": "Group"}), json!({"name": "agent", "domainId": "d1", "@type": "User", "memberTenantId": "t"})] {
+    let account = |a: Value| wire::account_fits(&json!({"list": [a]}), "a1", "agent", "d1");
+    assert_eq!(account(json!({"id": "a1", "name": "agent", "domainId": "d1", "@type": "User"})), Ok(()));
+    // MED 8 of the third reading: the object must carry the id asked for; none or another is refused.
+    for unfit in [json!({"name": "agent", "domainId": "d1", "@type": "User"}), json!({"id": "a2", "name": "agent", "domainId": "d1", "@type": "User"}), json!({"id": "a1", "name": "other", "domainId": "d1", "@type": "User"}), json!({"id": "a1", "name": "agent", "domainId": "d2", "@type": "User"}), json!({"id": "a1", "name": "agent", "domainId": "d1", "@type": "Group"}), json!({"id": "a1", "name": "agent", "domainId": "d1", "@type": "User", "memberTenantId": "t"})] {
         assert_eq!(account(unfit), Err(Fault::AccountUnfit));
     }
     assert_eq!(wire::one_id(&json!({"ids": ["a", "b"]})), Err(Fault::AccountUnfit), "two accounts of one name are ambiguous");
@@ -243,11 +304,11 @@ fn the_pace_rows_are_values_in_the_row_form_of_delivery_pace() {
     assert_eq!(numbers, [("new".into(), 25), ("warming".into(), 100), ("constrained".into(), 50), ("degraded".into(), 10)]);
 }
 
-/// MED 5 of the reading: no place names the permitted domain, so a domain is taken only when the server's own list
-/// holds exactly ONE eligible domain and it is the asked one (old `native_mail.rs` 432-442, `stalwart.rs` 202-209).
+/// MED 5 of the reading: with `nativemail.domain` empty, a domain is taken only when the server's own list holds
+/// exactly ONE eligible domain and it is the asked one (old `native_mail.rs` 432-442, `stalwart.rs` 202-209).
 #[test]
 fn a_domain_is_taken_only_when_it_is_the_servers_one_eligible_domain() {
-    let fits = |list: Value| wire::domain_fits(&json!({ "list": list }), "example.test");
+    let fits = |list: Value| wire::domain_fits(&json!({ "list": list }), &["d1".to_string(), "d2".to_string()], "example.test", None);
     let mine = json!({"id": "d1", "name": "example.test", "isEnabled": true});
     let other = json!({"id": "d2", "name": "other.test", "isEnabled": true});
     let disabled = json!({"id": "d2", "name": "other.test", "isEnabled": false});
@@ -281,10 +342,12 @@ fn provision_is_declared_one_way_and_not_reversible_work() {
 }
 
 #[test]
-fn the_declaration_fills_one_port_and_its_one_key_is_risky() {
+fn the_declaration_fills_one_port_and_its_two_keys_are_risky_at_one_place() {
     let d = crate::declaration();
     assert_eq!(d.ports_filled, vec![port::PROVIDER]);
-    assert_eq!(d.keys.iter().map(|k| (k.name.clone(), k.set_by)).collect::<Vec<_>>(), vec![(crate::keys::SERVER, core_pack_api::decls::setting::SetBy::Risky)]);
+    let risky = core_pack_api::decls::setting::SetBy::Risky;
+    assert_eq!(d.keys.iter().map(|k| (k.name.clone(), k.set_by)).collect::<Vec<_>>(), vec![(crate::keys::SERVER, risky), (crate::keys::DOMAIN, risky)]);
+    assert_eq!(d.keys[0].places, d.keys[1].places, "the domain is offered at the place the server is read");
     assert!(d.kinds.is_empty() && d.jobs.is_empty() && d.hooks.is_empty());
 }
 

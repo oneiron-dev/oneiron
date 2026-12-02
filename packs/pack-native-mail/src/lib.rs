@@ -25,12 +25,16 @@ use core_pack_api::base::register::Name;
 /// The pack's name.
 pub const PACK: Name = Name::new("nativemail");
 
-/// The pack's one Setting key.
+/// The pack's Setting keys.
 pub mod keys {
     use super::Name;
     /// The mail server the pack's requests go to: a host name, default empty. With it empty the pack offers no
     /// address. RISKY: the broker places the server's key into requests to the host this key names.
     pub const SERVER: Name = Name::new("nativemail.server");
+    /// The mail domain the Owner bound for that server: Text, default empty. Set: a mailbox is made only on it, and
+    /// only when the server's whole list holds it by name; empty: the server's one eligible domain. RISKY, the same
+    /// places as `nativemail.server` (the lead's ruling on MED 5 of the third reading; old `native_mail.rs` 432-442).
+    pub const DOMAIN: Name = Name::new("nativemail.domain");
 }
 
 /// The entries that fill `identity.provider`: one per operation.
