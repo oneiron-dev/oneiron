@@ -26,31 +26,8 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The standing of a signed slot (step 3, 1.7; ARCH-0086 1.6 "Fold states").
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SlotStanding {
-    /// No act on the slot yet (not a state of step 3's table: the start of every slot).
-    Empty,
-    /// Every head counts in full and every value is here.
-    Settled,
-    /// A head waits for a proof, a yes or a holder's tap; it changes nothing meanwhile.
-    Pending,
-    /// The log proves a head and this machine's own counting keeps it back: a safe move here.
-    Held,
-    /// Two acts that did not see each other, on a key with no order, give different values.
-    Conflict,
-    /// Not a standing of its own in step 3: a value that does not decode or does not fit its key.
-    Unreadable,
-}
-
-impl SlotStanding {
-    /// The worse of two standings, for a read that several rows take part in: a row in conflict or that cannot be read
-    /// is never hidden by a healthy one (SG-2).
-    pub fn worse(self, other: SlotStanding) -> SlotStanding {
-        let rank = |s: SlotStanding| s as u8;
-        if rank(other) > rank(self) { other } else { self }
-    }
-}
+/// The standing of a signed slot is a form of the seam (a pack reads it in the answer of `setting.read`): defined once there.
+pub use core_decls::setting::SlotStanding;
 
 /// The moves of a signed slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

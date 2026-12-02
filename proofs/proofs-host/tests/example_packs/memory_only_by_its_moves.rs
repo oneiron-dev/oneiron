@@ -55,11 +55,28 @@ fn a_claim_a_body_drafts_by_hand_is_refused_and_one_a_move_of_memorys_made_lands
         }
     }
     assert!(tried >= 2 && landed.is_empty(), "every step by hand at a key the move wrote is refused; tried {tried}, landed (row, replaced): {landed:?}");
+    // A fifth way (the second reading of the run that built the fourth): `accept_claim` and `withdraw_claim` READ the
+    // claim's lineage and write none, so no step of theirs stands at that key. Their batch taken whole, with a
+    // lineage row by hand that names no source, is refused, and the lineage of the claim stands as the move made it.
+    let waits: Id = vault.owner(verbs::IMPORT_FACT, &super::library::FactArgs { topic, value: "gardens need shade".into(), page }, home());
+    let lineage_of = |vault: &mut proofs_host::Vault| -> Vec<(Vec<u8>, Vec<u8>)> {
+        let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table == Name::new("memory.lineage") && key.key.windows(waits.to_stored().len()).any(|part| part == waits.to_stored())).map(|(key, row)| (key.key, row.body)).collect();
+        vault.reopen();
+        rows
+    };
+    let stands = lineage_of(&mut vault);
+    assert_eq!(stands.len(), 1, "the imported claim has its one lineage row");
+    for withdraw in [false, true] {
+        let answer = vault.owner_answer(verbs::SETTLE_FACT_WITH_LINEAGE, &(topic, waits, withdraw, stands[0].0.clone()), home());
+        assert!(matches!(&answer, CallAnswer::Refused { refusal, .. } if refusal.word.as_str() == "gate.not_memorys_move"), "a lineage row by hand beside a move that reads the lineage (withdraw: {withdraw}): {answer:?}");
+        assert_eq!(lineage_of(&mut vault), stands, "the claim's lineage stands as the move made it");
+    }
+    let () = vault.owner(verbs::WITHDRAW_FACT, &(topic, waits), home());
     let fact: Id = vault.owner(verbs::STATE_FACT, &super::library::FactArgs { topic, value: "gardens need water".into(), page }, home());
     let read: Option<(String, String, bool)> = vault.owner(verbs::READ_FACT, &(topic, fact), home());
     assert_eq!(read, Some(("library.says".into(), "gardens need water".into(), true)));
     let claims = vault.stored_rows().iter().filter(|(key, _)| key.table == Name::new("memory.claim")).count();
-    assert_eq!(claims, 1, "the one claim the move made, and none a body made its own way");
+    assert_eq!(claims, 2, "the claim the import made (withdrawn since) and the one the statement made, and none a body made its own way");
     let draft = b"gardens need no water";
     assert!(!vault.stored_rows().iter().any(|(_, row)| row.body.windows(draft.len()).any(|part| part == draft)), "and no byte of the draft");
 }

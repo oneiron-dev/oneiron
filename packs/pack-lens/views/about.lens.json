@@ -1,0 +1,10 @@
+{
+  "slot": {
+    "pack": "lens",
+    "view": "about"
+  },
+  "tree": "{\"kit_version\":3,\"apps_contract_version\":1,\"root\":{\"id\":\"root\",\"atom\":{\"kind\":\"dossier_section\",\"props\":{\"title\":\"Views\",\"lines\":[\"A view is a tree of atoms and the reads it names.\",\"Every row it shows is read as its viewer.\"]}},\"fallbackText\":\"Views\",\"bindings\":[],\"$bind\":[],\"children\":[]}}",
+  "reads": [],
+  "actions": [],
+  "intent": "say what a view is"
+}

@@ -1,0 +1,26 @@
+[package]
+name = "pack-owner-ops"
+description = "Words and skills that help an owner decide delegation, authority, guard rails, cash runway and hiring."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack of words and skills with no body: a declaration, `PACK.md` and five skill files. It names
+# `core-pack-api` and nothing else of the core.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+
+# The tests: the pack through the base host in a rooted vault (`tests/owner_ops/`, one binary), with the set-up
+# of `proofs-host`; Grant, Setting and Line for the forms of the core's verbs the skills name.
+[dev-dependencies]
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-line = { workspace = true }
+core-pack = { workspace = true }
+core-setting = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
