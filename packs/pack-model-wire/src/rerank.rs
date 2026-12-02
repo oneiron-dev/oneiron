@@ -5,11 +5,10 @@
 //! `BATCH_DOCUMENTS`, 50: a transport's batch, never a limit on the call), in order; each batch's scores land at
 //! their documents' places, every document scored once, in the caller's order and never cut to a top few (FIX 9514).
 //!
-//! NAMES[model-routing]: the port's answer has no partial (a line for the lead, MW-11). The old call answered the
-//! scores of its finished batches as a PARTIAL when a later batch failed, never as a full list (`rerank/outcome.rs`,
-//! 109, FIX 11228). Until the form carries one, a batch that fails fails the call with that batch's failure: no
-//! finished score is ever shown as a full list. The old check of the call's line before a later batch
-//! (`line_admits`) is the walk's and the payer's, not a wire's.
+//! The old call answered the scores of its finished batches as a PARTIAL when a later batch failed, never as a full
+//! list (`rerank/outcome.rs`, 109, FIX 11228): [`ended`] answers them with the failure as the terminal's `partial`
+//! (the port's form since the offering pack's names of its third mend run). The old check of the call's line
+//! before a later batch (`line_admits`) is the walk's and the payer's, not a wire's.
 
 use crate::wire_common::{fail, is_limit_status, limit_failure};
 use crate::forms::{CallKind, Failure, FailureClass, Message, Part, Role, SlotRequest, WireReply, WireRequest, WireResult};
@@ -117,6 +116,20 @@ pub fn merge(scores: &mut [Option<f32>], batch: &Batch<'_>, answered: Vec<f32>) 
     Some(())
 }
 
+/// How a call whose batches ended answers (old `generate`'s end, FIX 11228). Every document scored: a whole
+/// answer. A LATER batch failed: the scores of the batches before it, each under its document's own index, with
+/// that failure as the terminal's `partial`, never a full list. The first batch failed: the call failed. A
+/// document no batch scored, with no failure: an empty answer, never a shorter list.
+pub fn ended(scores: &[Option<f32>], failed: Option<Failure>) -> WireResult<(Vec<Part>, Option<Failure>)> {
+    let parts: Vec<Part> = scores.iter().enumerate().filter_map(|(index, score)| Some(Part::Score { index: u32::try_from(index).ok()?, score: (*score)? })).collect();
+    match failed {
+        Some(failure) if parts.is_empty() => Err(failure),
+        Some(failure) => Ok((parts, Some(failure))),
+        None if parts.len() == scores.len() => Ok((parts, None)),
+        None => Err(fail(FailureClass::Empty, "scores")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,5 +206,20 @@ mod tests {
         assert_eq!(reply(401, &[], json!({})).unwrap_err().class, FailureClass::Auth);
         assert_eq!(reply(422, &[], json!({})).unwrap_err().class, FailureClass::InvalidRequest);
         assert_eq!(reply(503, &[], json!({})).unwrap_err().class, FailureClass::ServerError);
+    }
+
+    /// Old FIX 11228 (`crates/oneiron-server/src/models/rerank.rs`, the end of `generate`): a later batch that
+    /// fails leaves the finished batches' scores, each at its own document, as a partial answer with the failure
+    /// beside it; a first batch that fails fails the call; a document nobody scored is never a whole answer.
+    #[test]
+    fn a_later_batch_that_fails_leaves_the_finished_scores_at_their_own_places_as_a_partial_answer() {
+        let failure = Failure::of(FailureClass::ServerError);
+        let (parts, partial) = ended(&[Some(0.5), Some(0.25), None, None], Some(failure.clone())).unwrap();
+        assert_eq!(parts, vec![Part::Score { index: 0, score: 0.5 }, Part::Score { index: 1, score: 0.25 }]);
+        assert_eq!(partial, Some(failure.clone()));
+        assert_eq!(ended(&[None, None], Some(failure.clone())), Err(failure), "the first batch failed: the call failed");
+        let (whole, partial) = ended(&[Some(0.5), Some(0.25)], None).unwrap();
+        assert_eq!((whole.len(), partial), (2, None));
+        assert_eq!(ended(&[Some(0.5), None], None).unwrap_err().class, FailureClass::Empty, "an unscored document is never a whole answer");
     }
 }

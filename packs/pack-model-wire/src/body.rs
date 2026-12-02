@@ -304,31 +304,31 @@ impl WireBody {
         };
         let size = usize::try_from(self.number(cx, &keys::RERANK_BATCH_DOCUMENTS)).unwrap_or(usize::MAX);
         let base = request.route.base_path.trim_end_matches('/');
-        let (mut scores, mut tokens) = (vec![None; documents.len()], None::<u64>);
+        let (mut scores, mut tokens, mut stopped) = (vec![None; documents.len()], None::<u64>, None::<Failure>);
         for batch in rerank::batches(&documents, size) {
             let built = rerank::batch_request(&request.model, query, &batch);
             let far = match self.send(request, host, WireRequest { path: format!("{base}{}", built.path), ..built }, core) {
                 Ok(far) => far,
                 Err(answer) => return answer,
             };
-            // NAMES[model-routing]: the port's answer has no partial (MW-11): a batch that fails fails the call, and
-            // the scores of the batches before it are never shown as a full list (old FIX 11228 answered a partial).
-            let (answered_scores, more) = match rerank::batch_answer(WireReply { status: far.status, headers: &far.headers, body: &far.body }, batch.documents.len()) {
-                Ok(read) => read,
-                Err(failure) => return Ok(answered(&SlotAnswer::Failed(bounded(failure)))),
-            };
-            if rerank::merge(&mut scores, &batch, answered_scores).is_none() {
-                return Ok(answered(&failed(FailureClass::Empty, "scores")));
-            }
-            if let Some(more) = more {
-                tokens = Some(tokens.unwrap_or(0).saturating_add(more));
+            // Old FIX 11228: a batch that fails ends the call there; what the batches before it scored is answered
+            // as a partial (`rerank::ended`), never as a full list. A batch the provider answered is counted,
+            // whatever it answered.
+            let read = rerank::batch_answer(WireReply { status: far.status, headers: &far.headers, body: &far.body }, batch.documents.len()).and_then(|(answered_scores, more)| {
+                if let Some(more) = more {
+                    tokens = Some(tokens.unwrap_or(0).saturating_add(more));
+                }
+                rerank::merge(&mut scores, &batch, answered_scores).ok_or_else(|| Failure { detail: "scores".into(), ..Failure::of(FailureClass::Empty) })
+            });
+            if let Err(failure) = read {
+                stopped = Some(bounded(failure));
+                break;
             }
         }
-        let Some(scores) = scores.into_iter().collect::<Option<Vec<f32>>>() else {
-            return Ok(answered(&failed(FailureClass::Empty, "scores")));
-        };
-        let parts = scores.into_iter().enumerate().map(|(index, score)| crate::forms::Part::Score { index: u32::try_from(index).unwrap_or(u32::MAX), score }).collect();
-        Ok(answered(&SlotAnswer::Served { parts, terminal: counted(tokens) }))
+        match rerank::ended(&scores, stopped) {
+            Ok((parts, partial)) => Ok(answered(&SlotAnswer::Served { parts, terminal: Terminal { partial, ..counted(tokens) } })),
+            Err(failure) => Ok(answered(&SlotAnswer::Failed(bounded(failure)))),
+        }
     }
 }
 
