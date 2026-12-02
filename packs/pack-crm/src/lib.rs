@@ -3,6 +3,7 @@
 //! This first part holds the pure rules ported ahead of the pack's first build (`PORTED.md`); the declaration, the
 //! body and the names come with the spine.
 
+pub mod arm_outcomes;
 pub mod consultancy_ladder;
 pub mod copy_review_rule;
 pub mod fit_fold;

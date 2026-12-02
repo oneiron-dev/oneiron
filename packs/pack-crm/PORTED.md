@@ -71,6 +71,10 @@ Lines of Rust: 1,428 of code (doc comments included), 719 of tests (all in the m
   bool`, `copy_review_hold<R>(&CopyReviewRule<R>, Option<bool>, bool) -> Option<CopyReviewHold>`,
   `CopyReviewHold::receipt_reason` | not kept: the judge's call, the stored verdicts, the judge's seat and the house
   guide's seeding are rows and `typed-judgments`' verb (G9): spine. `crm.copy_review` (on) replaces the old skip key.
+- `arm_outcomes` | K/enrollment/copy_arms.rs | `arm_send_to_record(Option<&ArmSend>, Option<&str>, Id, Id) ->
+  Option<ArmSend>`, `arm_outcomes<'a>(impl IntoIterator<Item = (&'a str, Option<&'a str>)>) -> Vec<ArmOutcome>` | not
+  kept: the arm rows of a side table and the erased-row check are the spine's (a row about a person goes with the
+  person).
 - `judgment_rows` | K/judgments.rs lines 1-104 | `membership_takes_part(&MemberValue, Id) -> bool`,
   `judgment_sources(Id, Id, Id, Id, &[Id]) -> Result<Vec<Id>, &str>` | not kept: the dedup of signals was quadratic,
   now a set; the chunked read and the ask past a row count are the core's paging (`crm.judgment_rows.page_size`).
@@ -98,8 +102,7 @@ in one fold; 4,096 stages, transitions or reply routes in a ladder; 4,096 signal
   target.rs (resolving a member's address is a read of `channel-identity`); K/step_body.rs (the step's words as a
   document of the entity, filed and read again at the send, FIX 11513: rows and blobs); K/sender.rs lines 1-99 and
   226-708 (the send through mail's or channels' verb).
-- Copy review: copy_review.rs's reads, verdict store and judge; K/enrollment/copy_arms.rs (counts of sends by arm are
-  a read over rows); K/house_voice_guide.rs (seeding and reading a note).
+- Copy review: copy_review.rs's reads, verdict store and judge; K/house_voice_guide.rs (seeding and reading a note).
 - Suppression: K/send_hygiene.rs lines 1-309 (suppression and a hard bounce are claim writes).
 - The reads: K/surface/campaign.rs (create, read, update, launch, archive: rows), K/surface/membership.rs and
   membership/manual.rs (pages over claims; the old fold of membership events orders numbered epochs, which the
