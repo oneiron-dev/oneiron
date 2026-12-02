@@ -107,3 +107,43 @@ fn an_erase_of_the_drafts_record_takes_its_parts() {
         assert!(holding.is_empty(), "rows that still hold an erased part: {holding:?}");
     }
 }
+
+/// `mail.draft.put` reads the bytes it read before a draft could carry parts: its form did not change. The bytes
+/// below are the arguments of one put as the form writes them, recorded; they read back as that draft.
+#[test]
+fn the_recorded_bytes_of_a_draft_put_still_read_as_the_same_draft() {
+    use core_pack_api::{Recipient, RecipientRole};
+    use pack_mail::forms::DraftArgs;
+    const RECORDED: &str = "0021019271ab7587b3cca345ee5c223ffd5740b791638c47a24366566b383859300da801000f626f62406578616d706c652e6f72670653756e6461790d556e74696c2053756e6461792e00";
+    let args = DraftArgs { outgoing: None, account: Vault::account(), recipients: vec![Recipient { role: RecipientRole::To, address: "bob@example.org".into() }], subject: "Sunday".into(), text: "Until Sunday.".into(), answers: None };
+    assert_eq!(core_pack_api::base::hex::encode(&postcard::to_allocvec(&args).expect("plain data")), RECORDED);
+    let recorded = core_pack_api::base::hex::decode_vec(RECORDED).expect("hex");
+    assert_eq!(postcard::from_bytes::<DraftArgs>(&recorded).ok(), Some(args));
+}
+
+/// The ceilings are ones the door, Memory and the one request carry: parts past the bytes of one part or of all
+/// parts are refused at the door by their words, and two files of exactly the most one part holds (together the
+/// most one draft holds) are drafted, sent and arrive whole.
+#[test]
+fn files_at_the_ceilings_are_sent_whole_and_one_byte_more_is_refused_at_the_door() {
+    let mut vault = connected();
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "The plans are attached.");
+    let most = pack_mail::parse::PartBounds::DEFAULT.part;
+    let full: Vec<u8> = (0..most).map(|n| (n % 251) as u8).collect();
+    let over: Vec<u8> = vec![7; most + 1];
+    let kind = "application/octet-stream";
+    for (files, word) in [(vec![("a.bin", kind, over.as_slice())], words::PART_TOO_LARGE), (vec![("a.bin", kind, full.as_slice()); 3], words::PARTS_TOO_LARGE)] {
+        let refusal = refused(vault.owner_answer(verbs::DRAFT_PUT_PARTS, &DraftParts { calendar: None, ..parts(&draft, &files) }, home()));
+        assert_eq!(refusal.word, word, "{}", refusal.why);
+    }
+    let handed = DraftParts { calendar: None, ..parts(&draft, &[("a.bin", kind, &full), ("b.bin", kind, &full)]) };
+    let _: DraftOutput = vault.owner(verbs::DRAFT_PUT_PARTS, &handed, home());
+    let current = vault.read_draft(draft.outgoing);
+    assert!(matches!(vault.send(None, &current), CallAnswer::Done { .. }), "the Owner's own send is journalled");
+    vault.ticks(6);
+    assert_eq!(vault.far.lock().expect("the mailbox").sent.len(), 1, "one message at the far side");
+    let raw = vault.far.lock().expect("the mailbox").sent[0].clone();
+    let message = MimeMessage::parse(&raw, &ParseBounds::DEFAULT);
+    let arrived: Vec<Vec<u8>> = message.body().attachments.iter().map(|a| message.part_bytes(&a.part_id).unwrap_or_default()).collect();
+    assert!(arrived == [full.clone(), full], "both files arrive byte for byte");
+}
