@@ -915,7 +915,8 @@ pub fn projection(view: &dyn View, part: &SettingPart, keys: &KeyTable) -> Batch
 /// the part holds no move of it (left from before the root, or written by no signed act). The open loosens nothing:
 /// such a row STAYS, and is read as it stands, where its removal would loosen (a value stricter than the accepted
 /// default at the vault, a bound below the vault, a row that cannot be read, a mark of risky on a key declared
-/// normal) or cannot be compared on a key that has an order; any other is removed WITH its entry in the list of
+/// normal) or cannot be compared on a key that has an order, and on a key with no order where it reads the key's
+/// declared strictest (it holds it, or cannot be read); any other is removed WITH its entry in the list of
 /// changes ([`record_change`]; the entry names no Grant, and its stamp is the open's commit), never without one. It
 /// keeps what the fold never writes: a row of a `sync: install` key, a value at a row of a pack's kind that no slot
 /// holds (a row with no making is never signed) and every row of a key this build does not know. It may share the
@@ -936,7 +937,13 @@ pub fn projection_at_open(view: &dyn View, part: &SettingPart, keys: &KeyTable, 
     };
     for (slot, decl, stored) in stored_values(view, keys).filter(|(slot, ..)| slot.place.row().is_none() && !part.slots.contains_key(slot)) {
         let of = change_of(decl, keys.supplied(&slot.key), slot.place, &stored, None, &default_of(decl));
-        if !matches!(of, ChangeOf::Value { direction: Direction::Loosens | Direction::CannotCompare, .. }) {
+        let stays = match &of {
+            ChangeOf::Value { direction: Direction::Loosens | Direction::CannotCompare, .. } => true,
+            // A key with no order declares one stricter side, its strictest: a row that reads it stays.
+            ChangeOf::Value { direction: Direction::Changed, from, .. } => from.as_ref() == Some(&decl.strictest),
+            _ => false,
+        };
+        if !stays {
             batch = removal(batch, value_row_key(&slot.key, &slot.place), &slot.key, of);
         }
     }
