@@ -5,8 +5,8 @@
 Numbers on the builders' machine at the last commit of code of this run (shared, load 27 to 38): `cargo check -p
 pack-calendar` after a warm one-line edit 0.73, 1.68 and 0.89 s; `cargo test -p pack-calendar` by the wall clock 8.6
 and 4.5 s for 128 tests: 42 in the crate, 86 through the base host (`tools/test_change.py` counts them at the tip). The
-crate holds 9,523 lines of Rust under `src/` apart from its two test files (this run: 525 added, 127 taken away)
-and 3,624 lines of tests (736 added, 51 taken away).
+crate holds 9,532 lines of Rust under `src/` apart from its two test files (this run: 541 added, 134 taken away)
+and 3,678 lines of tests (790 added, 51 taken away).
 
 What it mended, each with a door that was run red before its mend unless said otherwise:
 - THE PUSH'S INTENT STANDS BEFORE THE WRITE (sentence 5; `body/push.rs`; old `connectors/outbound.rs`, the outbox
