@@ -1,10 +1,13 @@
 //! The sentences of the gate (the brief's section 6), one test each, named as the sentence, and the four every
 //! pack owes. Sentence 7 (money leaving through the nested judgment) is NOT PASSED: needs G83 and G9. A fork is a
-//! project's and the set-up starts no project (SETUP-PROJECT); a split, a merge and a promotion rest on the outcomes
-//! of runs, which wait for the read verb of the pack that owns them (READ-RUNS). So a new version is made here by
-//! an authored tree or a restore, and the rules of a split and a promotion are proved on values (`src/tests.rs`).
+//! project's, and the Gate refuses every call at a place whose project no birth made (`project.unknown_project`);
+//! the set-up starts no project (SETUP-PROJECT), so no fork is made here: its rules are proved on values and on
+//! rows (`src/tests.rs`). A split, a merge and a promotion rest on the outcomes of runs, which wait for the read
+//! verb of the pack that owns them (READ-RUNS): sentence 8 is proved on the rule with values handed in
+//! (`src/tests.rs`), not here. So a new version is made here by an authored tree or a restore.
 
-use crate::{a_task, at, done_as, here, home, installed, project};
+use crate::{a_task, at, done_as, here, home, installed, other_world, project};
+use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::RowKey;
 use pack_task_types::forms::{
@@ -132,7 +135,7 @@ fn a_pin_stands_over_a_judgment_and_after_unpin_the_judgments_type_is_read_again
 
 #[test]
 fn after_a_new_version_old_placements_name_the_old_version_and_a_close_reopen_and_tick_change_no_row() {
-    // Sentence 4 but its fork half: the test set-up starts no project, so "a project's fork" is NOT PASSED here.
+    // Sentence 4 but its fork half: the set-up starts no project, so "a project's fork" is NOT PASSED here.
     let mut vault = installed();
     let garden = project("garden");
     let task = a_task(&mut vault, "fix the gate", garden);
@@ -311,10 +314,11 @@ fn erasing_a_task_removes_its_placement() {
 }
 
 #[test]
-fn a_proposed_split_with_fewer_than_3_runs_for_one_winner_is_refused_and_names_the_key_and_rows_that_are_no_runs_outcome_count_for_nothing() {
-    // Sentence 8's refusal through the host, on a proposal with no run at all. "With the key at 1 the same proposal
-    // lands" is proved on the rule with values handed in (`src/tests.rs`); through the host it waits for the read
-    // verb of the pack that owns the outcomes of runs.
+fn a_proposal_that_rests_on_rows_that_are_no_runs_outcome_is_refused_at_every_value_of_the_key() {
+    // NOT sentence 8: that one is proved on the rule with values handed in (`src/tests.rs`) and waits, through the
+    // host, for the read verb of the pack that owns the outcomes of runs. This proves what holds until then: a
+    // caller's own rows are no runs, whatever the key is at. (A split with no evidence at all is refused and names
+    // the key at every value of the key: that names the key and does not prove it is read.)
     let mut vault = installed();
     let seed = tree_here(&mut vault, home()).tree;
     let split = |evidence: Vec<Evidence>| ProposeArgs { based_on: seed.version, change: Change::Split { node: "solve".into(), axis: Axis::WinningModel, evidence } };
@@ -353,4 +357,43 @@ fn a_proposal_read_from_an_old_version_is_refused_and_restore_proposes_the_versi
     assert_eq!(back.number, 3);
     let now = tree_here(&mut vault, home()).tree;
     assert_eq!((now.version, &now.nodes), (back, &seed.nodes), "the shape of version 1, as version 3");
+}
+
+#[test]
+fn a_tree_belongs_to_the_world_it_was_proposed_in_and_a_reader_in_another_world_reads_the_seeded_tree_and_no_authored_name() {
+    let mut vault = installed();
+    let (one, other) = (home(), other_world());
+    let member = vault.let_in("a member of the first world", Some(one));
+    vault.give(Holder::person(member.person), None, &[verbs::PROPOSE], core_grant::Reach::At(one));
+    vault.never_ask_for_reversible_work();
+    let reader = vault.let_in("a reader of the other world", Some(other));
+    let seed = Tree::seeded();
+    let read_as = |vault: &mut Vault, who, version, place| here(vault, Some(who), &verbs::TREE_READ, &TreeArgs { version }, place);
+    // The member of the first world, who holds the power there alone, authors a type there.
+    let second = done_as::<Proposed>(here(&mut vault, Some(member.key), &verbs::PROPOSE, &authored(&seed, "write"), one), &verbs::PROPOSE).version.expect("a version was written");
+    let there: TreeSeen = done_as(read_as(&mut vault, member.key, None, one), &verbs::TREE_READ);
+    assert!(there.tree.version == second && second.number == 2 && there.tree.node("write").is_some(), "first: the authored type is in force in its own world");
+    // A reader in the other world reads the seeded tree: no authored name, under no name and at no version.
+    let seen: TreeSeen = done_as(read_as(&mut vault, reader.key, None, other), &verbs::TREE_READ);
+    assert_eq!(seen.tree, seed);
+    assert_eq!(refused(read_as(&mut vault, reader.key, Some(second), other)).word, words::NO_SUCH_VERSION, "the first world's version is no version there");
+    assert_eq!(refused(here(&mut vault, Some(reader.key), &verbs::PATH, &PathArgs { node: "write".into(), version: None }, other)).word, words::UNKNOWN_TYPE);
+    // The member's power ends at the first world: a proposal for the other is refused by the Gate.
+    assert_eq!(refused(here(&mut vault, Some(member.key), &verbs::PROPOSE, &authored(&seed, "paint"), other)).word.as_str(), NO_POWER);
+    // The first world's version number moves nothing in the other: a proposal read from the seed lands there as
+    // that world's own version 2, and each world keeps its own tree.
+    let theirs = propose(&mut vault, &authored(&seed, "paint"), other).version.expect("written in the other world");
+    assert!(theirs.number == 2 && theirs != second);
+    let (in_one, in_other) = (tree_here(&mut vault, one).tree, tree_here(&mut vault, other).tree);
+    assert!(in_one.version == second && in_one.node("paint").is_none(), "the first world's tree did not move");
+    assert!(in_other.version == theirs && in_other.node("write").is_none());
+    // A task of the other world is judged in that world's tree.
+    let task = a_task(&mut vault, "paint the fence", other);
+    assert_eq!(place_it(&mut vault, &task, "paint the fence", other).type_ref.version, theirs);
+    // Each version sits at the whole of its own world.
+    let mut kept_at: Vec<_> = pack_rows(&mut vault).into_iter().filter(|(key, _)| key.table == kinds::TREE).map(|(_, row)| row.place).collect();
+    kept_at.sort();
+    let mut worlds = vec![one, other];
+    worlds.sort();
+    assert_eq!(kept_at, worlds);
 }

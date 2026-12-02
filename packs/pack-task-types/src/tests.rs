@@ -6,10 +6,10 @@ use crate::declaration;
 use crate::forms::{AuthoredType, Axis, PlacedBy, Promotion, Scope, Seed, Tree, Version};
 use crate::placement::{self, Request};
 use crate::tree::{self, ROOT, Wins};
-use crate::{kinds, words};
+use crate::{keys, kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::{Axis as PlaceAxis, Moment, Place};
 use core_pack_api::rows::store::{Draft, Row, RowKey, Stamp, View};
 use core_pack_api::{Access, Undo};
 use proptest::prelude::*;
@@ -38,6 +38,17 @@ impl View for Rows {
     fn seq(&self) -> u64 {
         0
     }
+}
+
+/// One version as a stored row: under the key of the tree kept at `keyed_for`, under the name `name`, sitting at
+/// `at` (the three agree in a row the pack wrote; a row another machine sent is data and may say anything).
+fn stored_row(keyed_for: &Place, at: Place, name: &Version, tree: &Tree) -> (RowKey, Row) {
+    let stamp = Stamp { who: Id::of(tree::TYPE_PURPOSE, &[b"who"]), when: Moment(1), basis: Id::of(tree::TYPE_PURPOSE, &[b"basis"]), machine: Id::of(tree::TYPE_PURPOSE, &[b"machine"]) };
+    let mut key = vec![if matches!(keyed_for.project, PlaceAxis::One(_)) { b'p' } else { b'v' }];
+    key.extend(postcard::to_allocvec(keyed_for).unwrap());
+    key.extend_from_slice(&(!name.number).to_be_bytes());
+    key.extend_from_slice(&name.mark.to_stored());
+    Draft::in_form(RowKey::new(kinds::TREE, key), kinds::TREE, at, tree).unwrap().stamped(&stamp)
 }
 
 fn split_solve(tree: &mut Tree, a: u64, b: u64, min: u64) -> Result<Vec<crate::forms::TypeRef>, tree::Refused> {
@@ -70,14 +81,77 @@ fn the_seeded_tree_is_version_one_with_the_root_and_seven_types_under_it() {
 }
 
 #[test]
-fn a_split_with_fewer_runs_than_the_key_is_refused_and_names_the_key() {
+fn a_split_whose_winner_has_2_runs_is_refused_with_the_key_at_3_and_names_the_key_and_lands_with_the_key_at_1() {
+    // Sentence 8 on the rule, with the runs handed in as values (through the host it waits for the read verb of
+    // the pack that owns the outcomes of runs). The key's default is the old constant.
+    assert_eq!(crate::declaration::SPLIT_MIN_RUNS_PER_WINNER, 3);
     let mut tree = Tree::seeded();
     let refused = split_solve(&mut tree, 5, 2, 3).unwrap_err();
-    assert_eq!(refused.key, Some("tasktype.split.min_runs_per_winner"));
+    assert_eq!(refused.key, Some(keys::SPLIT_MIN_RUNS_PER_WINNER.as_str()), "the refusal names the declared key, by the one name the body reads it under");
     assert_eq!(tree, Tree::seeded(), "a refused split changes nothing");
+    // The same split one step along the key: at 2 the winner with 2 runs qualifies, so the key alone decided.
+    assert!(split_solve(&mut tree.clone(), 5, 2, 2).is_ok());
     let made = split_solve(&mut tree, 5, 2, 1).expect("with the key at 1 the same split lands");
     assert_eq!(made.len(), 2);
     assert_eq!(tree.version.number, 2);
+}
+
+#[test]
+fn a_worlds_tree_is_read_at_that_worlds_place_only_and_a_world_with_none_of_its_own_stands_on_the_seed() {
+    let world = |name: &[u8]| Place::whole_world(Id::of(tree::TYPE_PURPOSE, &[name]));
+    let (one, other) = (world(b"one world"), world(b"another world"));
+    let mut second = Tree::seeded();
+    split_solve(&mut second, 3, 3, 3).unwrap();
+    let mut view = Rows(BTreeMap::from([stored_row(&one, one, &second.version, &second)]));
+    let read = |view: &Rows, place: &Place, name: Option<Version>| crate::body::asked_tree(view, place, name);
+    assert_eq!(read(&view, &one, None).unwrap(), second, "first: the version is in force in its own world");
+    assert_eq!(read(&view, &other, None).unwrap(), Tree::seeded(), "another world's version moves nothing here");
+    assert_eq!(read(&view, &other, Some(second.version)).unwrap_err().word, words::NO_SUCH_VERSION, "nor is it a version here under its name");
+    // A row is data, not proof: a version under the other world's key that sits at the first world's place (only
+    // another machine could send it) is no version of the other world's tree, read as newest or by its name.
+    let forged = stored_row(&other, one, &second.version, &second);
+    view.0.insert(forged.0, forged.1);
+    assert_eq!(read(&view, &other, None).unwrap(), Tree::seeded());
+    assert_eq!(read(&view, &other, Some(second.version)).unwrap_err().word, words::NO_SUCH_VERSION);
+    // A place inside a world reads that world's tree.
+    let inside = Place { facet: PlaceAxis::One(Id::of(tree::TYPE_PURPOSE, &[b"a facet"])), ..one };
+    assert_eq!(read(&view, &inside, None).unwrap(), second);
+}
+
+#[test]
+fn a_forks_versions_are_read_inside_its_project_only_in_their_own_counting_and_the_worlds_tree_moves_nothing_there() {
+    // On rows as a body's view gives them: through the host a fork waits for a set-up that starts a project.
+    let id = |name: &[u8]| Id::of(tree::TYPE_PURPOSE, &[name]);
+    let home = Place::whole_world(id(b"a world"));
+    let (project, other_project) = (Place { project: PlaceAxis::One(id(b"a project")), ..home }, Place { project: PlaceAxis::One(id(b"another project")), ..home });
+    let inside = Place { facet: PlaceAxis::One(id(b"a facet")), ..project };
+    let read = |view: &Rows, place: &Place, name: Option<Version>| crate::body::asked_tree(view, place, name);
+    // The fork left the seed (for both values of the flag: the current shape, the next number, the version left).
+    let fork = Tree::seeded().fork(false);
+    assert_eq!(Tree::seeded().fork(true).scope, Scope::Project { forked_from_version: Tree::seeded().version, seeded_at_birth: true });
+    assert_eq!((Tree::seeded().fork(true).version.number, Tree::seeded().fork(true).nodes), (fork.version.number, fork.nodes.clone()));
+    let mut next = fork.clone();
+    split_solve(&mut next, 3, 3, 3).unwrap();
+    // The world's tree moved on its own to a number above the fork's.
+    let t = |node: &str, parent: Option<&str>| AuthoredType { node: node.into(), parent: parent.map(Into::into), name: node.into() };
+    let mut worlds = Tree::seeded();
+    for one_more in ["write", "paint", "carve", "weave"] {
+        let mut nodes: Vec<AuthoredType> = worlds.nodes.iter().map(|n| t(&n.node, n.parent.as_deref())).collect();
+        nodes.push(t(one_more, Some(ROOT)));
+        worlds = worlds.authored(&nodes).unwrap();
+    }
+    assert!(worlds.version.number > next.version.number);
+    let mut view = Rows(BTreeMap::from([stored_row(&project, project, &fork.version, &fork), stored_row(&project, project, &next.version, &next), stored_row(&home, home, &worlds.version, &worlds)]));
+    assert_eq!((read(&view, &project, None).unwrap(), read(&view, &inside, None).unwrap()), (next.clone(), next.clone()), "the fork's newest version is in force in its project");
+    assert_eq!(read(&view, &inside, Some(fork.version)).unwrap(), fork, "its earlier version reads under its name there");
+    assert_eq!(read(&view, &inside, Some(worlds.version)).unwrap_err().word, words::NO_SUCH_VERSION, "a version of the world's tree is none of the fork's");
+    assert_eq!((read(&view, &home, None).unwrap(), read(&view, &other_project, None).unwrap()), (worlds.clone(), worlds.clone()), "outside the project the world's tree stands");
+    assert_eq!(read(&view, &home, Some(next.version)).unwrap_err().word, words::NO_SUCH_VERSION);
+    // A row is data, not proof: a fork's version under another project's key that sits at the first project's
+    // place is no version of the other project's fork.
+    let forged = stored_row(&other_project, project, &next.version, &next);
+    view.0.insert(forged.0, forged.1);
+    assert_eq!(read(&view, &other_project, None).unwrap(), worlds);
 }
 
 #[test]
@@ -246,13 +320,7 @@ fn fix_5216_two_versions_of_one_number_are_two_names_that_each_keep_their_struct
     theirs.split("build", Axis::WinningModel, &Wins::of([ev("build", Axis::WinningModel, "x", 3), ev("build", Axis::WinningModel, "y", 3)]), 3).unwrap();
     assert_eq!((ours.version.number, theirs.version.number), (2, 2));
     assert_ne!(ours.version, theirs.version, "one number, two structures: two names");
-    let stamp = Stamp { who: Id::of(tree::TYPE_PURPOSE, &[b"who"]), when: Moment(1), basis: Id::of(tree::TYPE_PURPOSE, &[b"basis"]), machine: Id::of(tree::TYPE_PURPOSE, &[b"machine"]) };
-    let keyed = |name: &Version, tree: &Tree| {
-        let mut key = vec![b'v'];
-        key.extend_from_slice(&(!name.number).to_be_bytes());
-        key.extend_from_slice(&name.mark.to_stored());
-        Draft::in_form(RowKey::new(kinds::TREE, key), kinds::TREE, home, tree).unwrap().stamped(&stamp)
-    };
+    let keyed = |name: &Version, tree: &Tree| stored_row(&home, home, name, tree);
     let stored = |tree: &Tree| keyed(&tree.version, tree);
     let mut view = Rows(BTreeMap::from([stored(&ours), stored(&theirs)]));
     let read = |view: &Rows, name: Option<Version>| crate::body::asked_tree(view, &home, name);

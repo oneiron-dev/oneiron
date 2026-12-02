@@ -26,9 +26,15 @@ pub fn home() -> Place {
     Place::whole_world(Id::of(TEST, &[b"home world"]))
 }
 
+/// The whole of a second world of the same vault.
+pub fn other_world() -> Place {
+    Place::whole_world(Id::of(TEST, &[b"other world"]))
+}
+
 /// A narrower place of that world: a facet. It is NOT a project: `proofs-host` has no helper that starts one (its
-/// birth is a revision signed with a device key of the Owner's), so no test here makes a fork: a fork is a
-/// project's, and one asked for here is refused.
+/// birth is a revision signed with a device key of the Owner's), and the Gate refuses every call at a place whose
+/// project no birth made (`project.unknown_project`; tried with `tasktype.tree.read`, `tasktype.tree.propose` and
+/// `memory.put_record`). So no test here makes a fork: a fork is a project's, and one asked for here is refused.
 pub fn project(name: &str) -> Place {
     Place { facet: Axis::One(Id::of(TEST, &[name.as_bytes()])), ..home() }
 }

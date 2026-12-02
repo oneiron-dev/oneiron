@@ -2,9 +2,11 @@
 //! answers bytes and a batch, and writes nothing itself. A write answers ids, stamps and states, never words.
 //!
 //! The rows (each is written once; no row is written over):
-//! - a version of a tree is a row of `tasktype.tree`: the vault's at the vault's place (key `v`, then the version's
-//!   own key), a project's fork at the project's place (key `p`, the place, the version's key). A version's key is
-//!   made from what the version IS ([`version_key`]): the newest sorts first, and one read decodes one version;
+//! - a version of a tree is a row of `tasktype.tree` at the place its tree is kept at: a WORLD's tree at the whole
+//!   of that world (key `v`, that place, the version's key), a project's fork at the project's place (key `p`, the
+//!   place, the version's key). A tree is read and changed in its own world only; a world with no version of its
+//!   own reads the seed. A version's key is made from what the version IS ([`version_key`]): the newest sorts
+//!   first, and one read decodes one version;
 //! - a placement is a row of `tasktype.placement` at the PLACED ROW's place that names that row as its source (key:
 //!   the placed row's table, a zero byte, its key, then `/judged/`, the version's number, `v` or `p` and the act; or
 //!   `/pin/` and the act; an unpin is the row `/unpin/` and the act of the pin it lifts). The read orders them.
@@ -185,8 +187,8 @@ impl TaskTypesBody {
             }
             // An act stays where it was judged: the fork is read only inside the call's place and through the act's
             // view. A fork out of reach is answered in the words of one that is not there.
-            let fork_tree = match tree_in_force(view, fork)? {
-                (tree, Some(kept_at)) if kept_at.is_inside(&cx.place) => tree,
+            let fork_tree = match fork_in_force(view, fork)? {
+                Some((tree, kept_at)) if kept_at.is_inside(&cx.place) => tree,
                 _ => return Err(refused_change("there is no fork at that place to promote from", None)),
             };
             let wins = runs(won)?;
@@ -211,14 +213,9 @@ impl TaskTypesBody {
                 if current.version != args.based_on {
                     return Err(moved(&current, args.based_on));
                 }
-                let fork = if *seeded_at_birth {
-                    // A birth fork for a domain known to be different: the seeded shape, from the project's start.
-                    let seed = Tree::seeded();
-                    Tree::sealed(tree::SEEDED_VERSION, Scope::Project { forked_from_version: seed.version, seeded_at_birth: true }, seed.nodes)
-                } else {
-                    current.fork(false)
-                };
-                (fork, cx.place, Vec::new(), words::FORKED)
+                // For both values of the flag the fork carries the current shape and names the version it left (old
+                // `task_type/mod.rs` `fork_for_project`).
+                (current.fork(*seeded_at_birth), cx.place, Vec::new(), words::FORKED)
             }
             change => {
                 if current.version != args.based_on {
@@ -248,8 +245,9 @@ impl TaskTypesBody {
                     }
                     Change::Fork { .. } | Change::Promote { .. } => unreachable!("matched above"),
                 };
-                // A version of a tree is written where that tree's rows sit: the vault's at the vault's place, a
-                // fork at its own. A call made elsewhere is refused by the Gate (`gate.outside_the_place`).
+                // A version of a tree is written where that tree's rows sit: a world's tree at the whole of the
+                // call's own world, a fork at its own place. A call made elsewhere is refused by the Gate
+                // (`gate.outside_the_place`), so a proposal changes the tree of the world it was judged in only.
                 (new, fork_at.unwrap_or(vault_place), types, words::RESHAPED)
             }
         };
@@ -325,16 +323,18 @@ fn judged_key(placed: &RowKey, stamp: &TypeRef, forked: bool, act: Id) -> RowKey
     RowKey::new(kinds::PLACEMENT, key)
 }
 
-/// The start of the keys of one tree's rows: `v` (the vault's) or `p` and the place (the fork made there).
-fn tree_prefix(fork: Option<&Place>) -> Result<Vec<u8>, Refusal> {
-    match fork {
-        None => Ok(vec![b'v']),
-        Some(at) => {
-            let mut key = vec![b'p'];
-            key.extend(postcard::to_allocvec(at).map_err(|_| unreadable("a place does not encode"))?);
-            Ok(key)
-        }
-    }
+/// True when a tree kept at this place is a project's fork; else the place is the whole of a world, and the tree
+/// kept there is that world's.
+fn keeps_a_fork(kept_at: &Place) -> bool {
+    matches!(kept_at.project, scope::Axis::One(_))
+}
+
+/// The start of the keys of one tree's rows: `v` (a world's tree) or `p` (a project's fork), then the place the
+/// tree is kept at: the whole of its world, or the project's place. Each world has its own tree's keys.
+fn tree_prefix(kept_at: &Place) -> Result<Vec<u8>, Refusal> {
+    let mut key = vec![if keeps_a_fork(kept_at) { b'p' } else { b'v' }];
+    key.extend(postcard::to_allocvec(kept_at).map_err(|_| unreadable("a place does not encode"))?);
+    Ok(key)
 }
 
 /// The key of one version inside its tree's keys: the complement of its number, then its mark. What a version IS
@@ -351,26 +351,27 @@ fn version_key(version: &Version) -> Vec<u8> {
 /// The row of a new version, under the key its name gives. A tree that is not whole is not written (old FIX 9566).
 fn put_tree(tree: &Tree, at: &Place) -> Result<Batch, Refusal> {
     tree.check_whole().map_err(|why| refused_change(why, None))?;
-    let mut key = tree_prefix(is_fork(tree).then_some(at))?;
+    let mut key = tree_prefix(at)?;
     key.extend(version_key(&tree.version));
     let key = RowKey::new(kinds::TREE, key);
     let draft = Draft::in_form(key.clone(), kinds::TREE, *at, tree).map_err(|_| unreadable("a tree does not encode"))?;
     Ok(Batch::new().expect(key, Expected::Absent).put(draft))
 }
 
-/// One stored version, through the strict reader: of the tree and under the name its key gives, at its fork's
-/// place, and whole with the mark of what it is (old FIX 9566, FIX 5216); else it is not a version (a row is data,
-/// not proof).
-fn read_version(named: &[u8], row: &Row, fork: Option<&Place>) -> Option<Tree> {
-    let tree: Tree = row.read_in_form().ok().filter(|_| row.kind == kinds::TREE && fork.is_none_or(|at| at == &row.place))?;
-    (version_key(&tree.version) == named && is_fork(&tree) == fork.is_some() && tree.check_whole().is_ok()).then_some(tree)
+/// One stored version, through the strict reader: of the tree and under the name its key gives, AT THE PLACE ITS
+/// TREE IS KEPT AT (a world's tree at the whole of that world, a fork at its project's place: a row that sits
+/// anywhere else is no version of this tree, whatever its key says), and whole with the mark of what it is (old
+/// FIX 9566, FIX 5216); else it is not a version (a row is data, not proof).
+fn read_version(named: &[u8], row: &Row, kept_at: &Place) -> Option<Tree> {
+    let tree: Tree = row.read_in_form().ok().filter(|_| row.kind == kinds::TREE && &row.place == kept_at)?;
+    (version_key(&tree.version) == named && is_fork(&tree) == keeps_a_fork(kept_at) && tree.check_whole().is_ok()).then_some(tree)
 }
 
-/// The newest stored version of one tree (the vault's, or the fork kept at a place): the first row of its keys,
+/// The newest stored version of the one tree kept at a place (a world's, or a project's fork): the first row of its keys,
 /// asked as a range of that tree's keys with a limit of one. One row is decoded; a row that is no version of this
 /// tree is passed over, within a ceiling.
-fn newest(view: &dyn View, fork: Option<&Place>) -> Result<Option<Tree>, Refusal> {
-    let prefix = tree_prefix(fork)?;
+fn newest(view: &dyn View, kept_at: &Place) -> Result<Option<Tree>, Refusal> {
+    let prefix = tree_prefix(kept_at)?;
     // The first key after every key of this tree: the prefix with its last byte below 255 raised by one.
     let end = prefix.iter().rposition(|byte| *byte < u8::MAX).map(|last| [&prefix[..last], &[prefix[last] + 1]].concat());
     let mut from = prefix.clone();
@@ -378,7 +379,7 @@ fn newest(view: &dyn View, fork: Option<&Place>) -> Result<Option<Tree>, Refusal
         let Some((key, row)) = view.scan_range(&kinds::TREE, &from, end.as_deref(), 1).pop().filter(|(key, _)| key.starts_with(&prefix)) else {
             return Ok(None);
         };
-        if let Some(tree) = read_version(&key[prefix.len()..], &row, fork) {
+        if let Some(tree) = read_version(&key[prefix.len()..], &row, kept_at) {
             return Ok(Some(tree));
         }
         from = key;
@@ -397,29 +398,31 @@ fn project_of(place: &Place) -> Option<Place> {
 /// project's place. A place in no project reads nothing.
 fn fork_in_force(view: &dyn View, place: &Place) -> Result<Option<(Tree, Place)>, Refusal> {
     let Some(project) = project_of(place) else { return Ok(None) };
-    Ok(newest(view, Some(&project))?.map(|tree| (tree, project)))
+    Ok(newest(view, &project)?.map(|tree| (tree, project)))
 }
 
-/// The tree in force at a place: the fork the place belongs to, else the newest version of the vault's tree, else
-/// the seed. With the fork's place (`None` for the vault's tree).
+/// The tree in force at a place: the fork the place belongs to, else the newest version of the tree of the place's
+/// OWN WORLD, else the seed (a world that has no version of its own stands on the seeded tree, whatever another
+/// world's tree is at). With the fork's place (`None` for the world's tree).
 fn tree_in_force(view: &dyn View, place: &Place) -> Result<(Tree, Option<Place>), Refusal> {
     match fork_in_force(view, place)? {
         Some((tree, at)) => Ok((tree, Some(at))),
-        None => Ok((newest(view, None)?.unwrap_or_else(Tree::seeded), None)),
+        None => Ok((newest(view, &Place::whole_world(place.world))?.unwrap_or_else(Tree::seeded), None)),
     }
 }
 
-/// The tree in force at the place, or the version of that same tree under the name asked, read by its key (the
-/// vault's seed is data in the crate).
+/// The tree in force at the place, or the version of that same tree under the name asked, read by its key (a
+/// world's seed is data in the crate).
 pub(crate) fn asked_tree(view: &dyn View, place: &Place, version: Option<Version>) -> Result<Tree, Refusal> {
     let (current, fork) = tree_in_force(view, place)?;
     let Some(version) = version.filter(|v| *v != current.version) else {
         return Ok(current);
     };
     let named = version_key(&version);
-    let mut key = tree_prefix(fork.as_ref())?;
+    let kept_at = fork.unwrap_or(Place::whole_world(place.world));
+    let mut key = tree_prefix(&kept_at)?;
     key.extend_from_slice(&named);
-    match view.get(&RowKey::new(kinds::TREE, key)).and_then(|row| read_version(&named, &row, fork.as_ref())) {
+    match view.get(&RowKey::new(kinds::TREE, key)).and_then(|row| read_version(&named, &row, &kept_at)) {
         Some(tree) => Ok(tree),
         None if fork.is_none() && version == Tree::seeded().version => Ok(Tree::seeded()),
         None => Err(Refusal::new(words::NO_SUCH_VERSION, format!("no version {} of the tree in force here under that name", version.number))),
