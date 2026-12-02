@@ -73,7 +73,28 @@ fn part(n: u8, speaker: Speaker) -> Part {
 }
 
 fn room(parts: Vec<Part>, members: Vec<Id>) -> Source {
-    Source { key: b"room".to_vec(), world: Some(id(100)), off_the_record: false, member_persons: members, parts }
+    Source { key: b"room".to_vec(), hidden_or_unreadable: false, imported: false, world: Some(id(100)), off_the_record: false, member_persons: members, parts }
+}
+
+/// Old `source.rs` 185 to 196 and 371 to 421: a hidden, deleted, foreign or unreadable room gives nothing; an
+/// imported room imports every message; a message is imported when its turn has no stamp or an imported one, its room
+/// is imported, or it is not the system's and has no writer.
+#[test]
+fn a_hidden_unreadable_or_imported_room_gives_nothing_and_unstamped_turns_import() {
+    use crate::select::imported;
+    let shared = room(vec![part(1, Speaker::Person(id(1))), part(2, Speaker::Agent)], vec![id(1)]);
+    let whole = |reason| vec![crate::forms::Removal { source: b"room".to_vec(), message: None, span: None, reason }];
+    assert_eq!(select(&Source { hidden_or_unreadable: true, ..shared.clone() }, &open()), (None, whole(Reason::HiddenOrImported)));
+    let (none, removals) = select(&Source { imported: true, ..shared.clone() }, &open());
+    assert!(none.is_none() && removals.len() == 2 && removals.iter().all(|r| r.reason == Reason::HiddenOrImported));
+    assert!(select(&shared, &open()).0.is_some(), "the same room, readable and not imported, gives");
+    let one = [id(1)];
+    assert!(imported(None, false, Author::User, &one), "a turn with no stamp, or one that does not read");
+    assert!(imported(Some(true), false, Author::User, &one), "a turn stamped imported");
+    assert!(imported(Some(false), true, Author::Companion, &one), "an imported room");
+    assert!(imported(Some(false), false, Author::User, &[]), "no writer");
+    assert!(!imported(Some(false), false, Author::System, &[]), "the system's own message needs no writer");
+    assert!(!imported(Some(false), false, Author::User, &one));
 }
 
 fn open() -> Vaults {

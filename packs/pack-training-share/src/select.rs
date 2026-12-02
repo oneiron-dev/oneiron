@@ -66,6 +66,13 @@ pub fn person_stamp(stamp: Option<Option<Id>>, known_not_a_person: impl Fn(&Id) 
     stamp.map(|actor| actor.filter(|a| !known_not_a_person(a)))
 }
 
+/// Whether a message reads as imported (PORTED FROM old `source.rs`, `messages`): its turn has no stamp, or a stamp
+/// marked imported (`turn_stamp_imported`: `None` for no stamp, and for a turn whose body does not read, which stamps
+/// nothing); its room carries the import stamp; or it is not the system's and no writer edge names who wrote it.
+pub fn imported(turn_stamp_imported: Option<bool>, room_imported: bool, author: Author, writers: &[Id]) -> bool {
+    turn_stamp_imported.is_none_or(|imported| imported) || room_imported || (author != Author::System && writers.is_empty())
+}
+
 /// One message of a source, as read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
@@ -85,6 +92,11 @@ pub struct Part {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
     pub key: Vec<u8>,
+    /// The room carries a hidden or deleted mark, is not a conversation, or its body does not read: it gives nothing
+    /// (old `source.rs` 185 to 196, fail closed).
+    pub hidden_or_unreadable: bool,
+    /// The room's body carries the import stamp: every message of it reads as imported.
+    pub imported: bool,
     pub world: Option<Id>,
     pub off_the_record: bool,
     /// The persons among the room's members.
@@ -130,6 +142,9 @@ pub fn part_withheld(part: &Part, out: bool) -> Option<Reason> {
 /// `None` for the selection and one removal of the whole source.
 pub fn select(source: &Source, judge: &dyn Judge) -> (Option<Selected>, Vec<Removal>) {
     let whole = |reason| (None, vec![Removal { source: source.key.clone(), message: None, span: None, reason }]);
+    if source.hidden_or_unreadable {
+        return whole(Reason::HiddenOrImported);
+    }
     if source.off_the_record {
         return whole(Reason::OffTheRecord);
     }
@@ -149,7 +164,7 @@ pub fn select(source: &Source, judge: &dyn Judge) -> (Option<Selected>, Vec<Remo
     let mut removals = Vec::new();
     for part in &source.parts {
         let out = matches!(part.speaker, Speaker::Person(p) if left_out.contains(&p));
-        let reason = part_withheld(part, out).or(if part.world.is_none() { Some(Reason::PrivateWorld) } else { None });
+        let reason = if source.imported { Some(Reason::HiddenOrImported) } else { part_withheld(part, out).or(if part.world.is_none() { Some(Reason::PrivateWorld) } else { None }) };
         if let Some(reason) = reason {
             removals.push(Removal { source: source.key.clone(), message: Some(part.message.clone()), span: None, reason });
             continue;
