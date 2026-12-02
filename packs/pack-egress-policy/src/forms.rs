@@ -11,6 +11,8 @@ pub mod names {
     use core_pack_api::base::register::Name;
     pub const JUDGE_ARGS: Name = Name::new("egress.form.judge_args");
     pub const VERDICT: Name = Name::new("egress.form.verdict");
+    pub const HELP_READ_ARGS: Name = Name::new("egress.form.help_read_args");
+    pub const HELP_ROWS: Name = Name::new("egress.form.help_rows");
 }
 
 /// The input of `egress.judge`: the text the caller will show, as it will show it.
@@ -102,4 +104,11 @@ pub struct HelpRow {
     pub tier: Tier,
     /// The person concerned: the one the judged act is for.
     pub person: Id,
+}
+
+/// The input of `egress.help.read`: the key of a row of `egress.help`, or the key of the judged row (`about`) whose help
+/// rows are asked for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelpReadArgs {
+    pub key: RowKey,
 }

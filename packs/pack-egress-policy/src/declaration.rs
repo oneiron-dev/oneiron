@@ -35,7 +35,7 @@ pub fn declaration() -> Declaration {
     // It answers the verdict for a text, not ids alone: the answer is not kept for a repeat of the call.
     judge.answer_not_kept = true;
     d.effects = vec![EffectDecl { name: EFFECT_HELP_ROWS, guarded: false }];
-    d.verbs = vec![judge];
+    d.verbs = vec![judge, VerbDecl::read(verbs::HELP_READ, form::HELP_READ_ARGS, form::HELP_ROWS)];
     d.keys = declared_keys();
     d.hooks = vec![before_send()];
     d.words = Words { purposes: Vec::new(), receipt_words: words::OUTCOMES.to_vec(), error_words: words::REFUSALS.to_vec(), role_presets: Vec::new() };

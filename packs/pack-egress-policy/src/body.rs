@@ -2,7 +2,7 @@
 //! Settings and hand them to the pure verdict ([`crate::verdict::judge`]).
 
 use crate::declaration::{NAME_MAX_BYTES, PATTERN_MAX_BYTES, declaration};
-use crate::forms::{Action, HelpRow, JudgeArgs, Verdict};
+use crate::forms::{Action, HelpReadArgs, HelpRow, JudgeArgs, Verdict};
 use crate::rules::{self, Bounds, Pattern, Rule};
 use crate::verdict::{self, Judgement, TEXT_CEILING_BYTES};
 use crate::{PACK, SENDS_JUDGED, hooks, keys, kinds, verbs, words};
@@ -139,6 +139,25 @@ impl EgressBody {
         Ok(Answer { output, batch, ..Answer::default() })
     }
 
+    /// The rows of `egress.help` asked for, as stored, that the act's view gives at or inside the call's place; a row out
+    /// of reach is answered as not there.
+    fn help_read(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let decl = self.declaration.verbs.iter().find(|v| v.name == verbs::HELP_READ).ok_or_else(|| no_such_entry(verbs::HELP_READ))?;
+        let frame = read_input(decl, &cx.place, input)?;
+        let args: HelpReadArgs = postcard::from_bytes(&frame.args)
+            .map_err(|_| Refusal::new(core_pack_api::words::INPUT_FRAME, format!("the arguments of {} do not read as its input form", verbs::HELP_READ)))?;
+        let asked = if args.key.table == kinds::HELP { vec![args.key] } else { core.memory().rows_written_from(view, &args.key) };
+        let rows: Vec<HelpRow> = asked
+            .iter()
+            .filter(|key| key.table == kinds::HELP)
+            .filter_map(|key| view.get(key))
+            .filter(|row| row.place.is_inside(&cx.place))
+            .filter_map(|row| row.read_in_form::<HelpRow>().ok())
+            .collect();
+        let output = postcard::to_allocvec(&rows).map_err(|_| no_such_entry("the help rows' form"))?;
+        Ok(Answer { output, ..Answer::default() })
+    }
+
     fn before_send(&self, cx: &ActContext, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         // The selector is by prefix: a verb under a send's name is judged as that send.
         let Some((_, class)) = SENDS_JUDGED.iter().find(|(verb, _)| point.verb.is_under(verb)) else { return Err(no_such_entry(&point.verb)) };
@@ -162,7 +181,11 @@ impl CompiledBody for EgressBody {
     }
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        if name == &verbs::JUDGE { self.judge(cx, view, input, core) } else { Err(no_such_entry(name)) }
+        match name {
+            n if n == &verbs::JUDGE => self.judge(cx, view, input, core),
+            n if n == &verbs::HELP_READ => self.help_read(cx, view, input, core),
+            _ => Err(no_such_entry(name)),
+        }
     }
 
     fn hook(&self, hook: &Name, cx: &ActContext, _view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {

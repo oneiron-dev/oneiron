@@ -9,7 +9,7 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::rows::store::RowKey;
 use core_secret::broker::Placement;
-use pack_egress_policy::forms::{HelpRow, JudgeArgs, Tier, Verdict};
+use pack_egress_policy::forms::{HelpReadArgs, HelpRow, JudgeArgs, Tier, Verdict};
 use pack_egress_policy::{body, declaration, keys, kinds, verbs, words};
 use proofs_host::Build;
 
@@ -202,10 +202,17 @@ fn a_route_to_help_writes_one_row_of_egress_help_with_its_tier_that_stays_once_o
     vault.reopen();
     vault.ticks(2);
     assert_eq!(help_rows(&mut vault), rows, "the same row, once, after a close, a reopen and a tick");
+    // The one read verb: the Owner reads the row as stored, by the judged row and by its own key.
+    let by_about: Vec<HelpRow> = vault.owner(verbs::HELP_READ, &HelpReadArgs { key: about.clone() }, home());
+    let by_key: Vec<HelpRow> = vault.owner(verbs::HELP_READ, &HelpReadArgs { key: v.help.clone().expect("the row's key") }, home());
+    assert_eq!((&by_about, &by_key), (&rows, &rows), "the Owner reads the row as stored");
     // A second reader: in the same place without the power, and holding the power at another place.
     let member = vault.let_in("bob", Some(home()));
     let refusal = refused(vault.call_as(&member, verbs::JUDGE, &JudgeArgs { text: text.into(), about: Some(about.clone()) }, home()));
     assert_eq!(refusal.word.as_str(), "grant.missing_power", "no role preset gives the verb: {refusal:?}");
+    // A member who holds no power of `egress.help.read` learns from no verb of the pack that the row exists.
+    let refusal = refused(vault.call_as(&member, verbs::HELP_READ, &HelpReadArgs { key: about.clone() }, home()));
+    assert_eq!(refusal.word.as_str(), "grant.missing_power", "the read is in no role preset: {refusal:?}");
     let other = vault.vault_mut().let_in("carol", Some(crate::mail::elsewhere()));
     vault.give(core_pack_api::decls::grant::Holder::person(other.person), None, &[verbs::JUDGE], core_grant::Reach::At(crate::mail::elsewhere()));
     let refusal = refused(vault.call_as(&other.key, verbs::JUDGE, &JudgeArgs { text: text.into(), about: Some(about.clone()) }, home()));

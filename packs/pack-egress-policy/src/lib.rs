@@ -41,6 +41,9 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     /// The verdict for a text the caller shows and does not send through a verb.
     pub const JUDGE: Name = Name::new("egress.judge");
+    /// The one read of `egress.help`: the rows as stored (the tier, the person concerned, the judged act; no word of the
+    /// message), cut to the call's place. In no role preset: the power is the Owner's until he gives it.
+    pub const HELP_READ: Name = Name::new("egress.help.read");
 }
 
 /// The one effect its verb reaches: rows of `egress.help` are written. Unguarded.
