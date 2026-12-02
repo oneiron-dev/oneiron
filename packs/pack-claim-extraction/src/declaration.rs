@@ -83,7 +83,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // One way: a dropped hint's words stand in no row and no answer (an answer carries counts, never words), and
         // the core's undo by verb carries no answer; each hint goes by the core's `memory.delete`, itself one way.
         VerbDecl::write(verbs::HINT_DROP, form::HINTS_ASKED, form::HINTS_CHANGED, REVERSIBLE_WORK, Undo::OneWay, &hint_fx),
-        // The entry that hears: only the core calls it, never held.
+        // The entry that hears: only the core calls it, never held. CHOICE[CE2-SWEEP-CLASS]: the brief names
+        // `checkin.class.reversible_work`; the core opens no vault whose entry that hears and writes has another class
+        // than `checkin.class.standing_grant_work` (`pack.hearing_entry`).
         VerbDecl {
             callers: Callers::CoreOnly,
             ..VerbDecl::write(verbs::SWEEP, form::HEARD, form::SWEPT, STANDING_GRANT_WORK, Undo::Unstated, &owed_fx)
@@ -128,6 +130,8 @@ fn declared_hooks() -> Vec<HookDecl> {
 }
 
 fn role_presets() -> Vec<RolePreset> {
+    // CHOICE[CE2-MEMBER-PHRASE]: a member also holds `extract.phrase.read` (the brief's list leaves it out): it reads
+    // one phrase against a reference the caller hands in and reaches no row.
     let member = vec![verbs::CANDIDATES, verbs::SCREEN, verbs::PHRASE_READ, verbs::OWED_PAGE, verbs::OWED_DONE, verbs::OWED_REOPEN];
     let steward = member.iter().cloned().chain([verbs::HINT_PUT, verbs::HINT_DROP]).collect();
     vec![RolePreset { role: roles::MEMBER, powers: member }, RolePreset { role: roles::STEWARD, powers: steward }]

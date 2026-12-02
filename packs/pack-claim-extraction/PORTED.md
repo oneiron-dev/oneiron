@@ -45,17 +45,8 @@ the spine shows (any `Ord + Clone` value).
   of the mint are the spine's, handed in as `ServedTurn::served_live_turn`; the admitted speakers are the Setting
   `extract.speakers`, handed in. Brings `icu_normalizer` and `icu_casemap` 2.3.0 (the old analyzer's NFKC and case
   fold), as `leaves/leaf-analyzer` does.
-- `relation_candidates` (PORT, 170) | `crates/oneiron/src/dreamer_consolidation/relation_extraction.rs` 269 to 455 |
-  `RelationReply::add_turn(&mut, &CallLabelMap<Id>, &BTreeMap<String, String>, &CitedTurnTags<Id>)`, with
-  `SavedRelation`, `SavedMention<Id>`, `RelationCandidate`, `RelationCounts` | not kept: the reply is no longer
-  written as JSON and read back through the wire; the candidates are plain values. The message text, the cited
-  turn's layout and "minted by its own words" are the spine's reads, handed in. The saved forms are `tagging`'s
-  (marked `NAMES[tagging]`).
-- `document_segments` (PORT, 45) | `crates/oneiron/src/ingest/docs_deep.rs` 103 to 107, 312 to 407, 535, 715 to 737
-  (125 old lines) | `segments_to_read(usize, usize, usize) -> SegmentRead`, `transport_normalized_text(&str) ->
-  String`, `segment_claim_refusal(&str, &str, &str, &str) -> Option<&'static str>` | not kept: the 60 seconds after
-  which no batch started (the core's wait); the receipt's resume reconciliation (lines 440 to 470) reads a row; a
-  `segments_per_read` of 0 (the Setting allows it; the old constant was 32) reads one segment, so a reading moves.
+- `relation_candidates` and `document_segments`: ported by the first build, CUT by the mend run (no caller: saved tags
+  map to candidates in the body; no document kind is heard). They come back from the old files when a caller lands.
 - `hint_text` (PORT, 50) | `crates/oneiron-store/src/write_envelope/claim_body/lexical_query_hint.rs` 34 to 54, the
   rule `crates/oneiron/src/batch/lexical_query_hints.rs` writes hints with | `normalize_hints(&[&str]) ->
   Result<Vec<String>, HintRefusal>` | not kept, as the brief says: the silent stop at eight hints; in its place a

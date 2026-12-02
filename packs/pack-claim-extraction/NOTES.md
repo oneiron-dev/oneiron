@@ -52,7 +52,7 @@ asks"; no kept answer and no row of the pack holds the passage's words after it.
 ## Rules of the old files left out, one line each
 - `dreamer_prefilter/mod.rs` 27 to 29: a skip was final; now a skipped span stays listed and its state is read against the floor in force (CHOICE[EXTR-3]).
 - `dreamer_prefilter/score.rs`: the novelty axis read a window of the turns before it in one batch; the sweep scores each row with an empty window, because a stretch's boundaries are the order of arrival (the same rows must give the same state), and `talk` gives no thread order to read the turns before from (NAMES-GAP[talk]). So the novelty weight's default is 0 (CHOICE[CE2-NOVELTY]; the old 250), also when `extract.screen.w` does not read: an axis every span scores the same on ranks nothing.
-- `dreamer_consolidation/relation_extraction.rs`: a relation's subject was a listed entity or a person the save minted (`linked`, `minted_person_by_own_words`). Kept in the new form: the head's link in `entity-resolution` (`resolve.read`) gives the entity when it knows one and is not unsure (door `saved_tags::a_head_whose_link_knows_an_entity_names_that_entity_as_the_candidates_subject`); else the subject is the head mention's words, of the kind the label map in force gives (a label not in it names nothing), where the old code filed nothing (`no_subject`). The ported `relation_candidates.rs` is not called by the body: its inputs (`SavedMention.linked`) are the old tag rows' and the new reads give the same rule directly; a next run may cut it.
+- `dreamer_consolidation/relation_extraction.rs`: a relation's subject was a listed entity or a person the save minted (`linked`, `minted_person_by_own_words`). Kept in the new form: the head's link in `entity-resolution` (`resolve.read`) gives the entity when it knows one and is not unsure (door `saved_tags::a_head_whose_link_knows_an_entity_names_that_entity_as_the_candidates_subject`); else the subject is the head mention's words, of the kind the label map in force gives (a label not in it names nothing), where the old code filed nothing (`no_subject`). The ported `relation_candidates.rs` was not called by the body (its inputs, `SavedMention.linked`, are the old tag rows'; the new reads give the same rule directly): cut by the mend run.
 - `batch/lexical_query_hints.rs`: the silent stop at eight hints (brief); a hint's id is no longer derived from its text (Memory refuses an id made from content): it is made from the claim and the act, and a hint put twice is found by reading the claim's hints.
 
 ## What stays after an erase, and why
@@ -79,7 +79,8 @@ asks"; no kept answer and no row of the pack holds the passage's words after it.
 - Each reading names in `ActInput::binds` the rows its request is made from (the source and each text row): a yes is
   judged on them, and a named row changed between the ask and the yes ends the reading `gate.envelope_changed`.
 - Candidates from a document's segments: no document kind is heard or named (`source-import` brings documents in,
-  no names); the ported `document_segments` waits, and `extract.docs.segments_per_read` with it.
+  no names); the ported `document_segments` was cut by the mend run (no caller) and comes back with a document kind,
+  and `extract.docs.segments_per_read` with it.
 - The sieve's thirteen policy numbers (`dreamer_wake/sieve/policy.rs`, interests and confidences) are not ported:
   the rules' flags are counted as features and do not change the score (brief section 9 leaves the join open).
 - `extract.prior.project` (the projector and its key `extract.prior.every`): NOT STARTED. The claim it writes is
@@ -92,6 +93,11 @@ asks"; no kept answer and no row of the pack holds the passage's words after it.
 - `extract.sweep.every`: not declared: G2 is built, the entry that hears keeps the list.
 - Hearing by the property "source content": kinds are heard by name (`notes.note`, `talk.turn`).
 - The two hooks after `consolidate.settle` enqueue nothing (NAMES[memory-consolidation]).
+- CHOICES of the mend run: `extract.sweep` keeps the class `checkin.class.standing_grant_work`, not the brief's
+  `reversible_work` (CHOICE[CE2-SWEEP-CLASS]: the core opens no vault whose entry that hears and writes has another,
+  `pack.hearing_entry`). The member preset holds `extract.phrase.read` too, which the brief's list for members leaves
+  out (CHOICE[CE2-MEMBER-PHRASE]): a read of one phrase against a reference the caller hands in, reaching no row; a
+  member who may read the owed list may read what a phrase in it means.
 
 ## The names other packs lean on
 `NAMES.md` in the job folder is the whole page: the verbs `extract.candidates`, `extract.screen`, `extract.phrase.read`

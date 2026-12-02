@@ -4,7 +4,7 @@
 //! 288, 319 to 362, 463 to 541 of the old file). A shape fault refuses a reply; a well-formed label or quote that
 //! binds nothing is a named result. No model-chosen id reaches a candidate. The old file's second shapes, for a
 //! reply authored before its call (a fallback, FIX 7577) or from saved tags, are not carried: saved tags file
-//! candidates directly (`relation_candidates`), and a fallback reply is the model verb's.
+//! candidates directly (the body's saved-tags map), and a fallback reply is the model verb's.
 
 use std::collections::BTreeMap;
 
