@@ -509,3 +509,51 @@ fn a_checks_named_output_is_kept_for_its_tree_and_read_back_only_by_a_caller_who
     let member = vault.let_in("a member", Some(home()));
     refused(call_as(&mut vault, &member.key, verbs::CONTRACT_OUTPUT, &read(OUTPUT_NAME), home()));
 }
+
+/// A twin of the moved head: the GREEN pointer moved under a landed batch. Green waits (it follows in the order of
+/// commits, with no gap) and the batch stays landed; the step is not refused, so the line goes on: a change that
+/// enters afterwards is staged on the landed head and lands.
+#[test]
+fn a_green_pointer_that_moved_under_a_landed_batch_holds_green_and_the_line_still_lands_the_next_change() {
+    let (mut vault, repository) = checked_vault(&["checker"], &["checker:slow"]);
+    let first_tree = commit_id(repository, base(), &[id("change one")]);
+    let one: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    // Another holder of the pointer moves green before the queue's own advance.
+    let another = id("a commit nobody queued");
+    let _: PointerAdvanced = owner(&mut vault, POINTER_ADVANCE, &PointerAdvanceArgs { repository, pointer: "green".into(), expected: Some(base()), to: another });
+    let (_, refusals) = vault.ticks_and_refusals(12);
+    assert_eq!(refusals, vec![], "no step of the queue is refused");
+    let held = status(&mut vault, repository);
+    assert_eq!((held.batches[0].state, held.head, held.green), (BatchState::Landed, Some(first_tree), None), "the head carries the change; green did not follow");
+    assert_eq!(pointer(&mut vault, repository, "green").to, another);
+
+    let two: Moved = owner(&mut vault, verbs::ENTER, &pack_merge_queue::forms::EnterArgs { base: first_tree, ..change(repository, "change two", &[], None) });
+    run(&mut vault, 10);
+    let after = status(&mut vault, repository);
+    let state_of = |proposal: Id| after.proposals.iter().find(|row| row.proposal == proposal).expect("the proposal").state;
+    assert_eq!((state_of(one.proposal), state_of(two.proposal)), (ProposalState::Landed, ProposalState::Landed));
+    assert_eq!(pointer(&mut vault, repository, "head").to, commit_id(repository, first_tree, &[id("change two")]));
+}
+
+/// Sentence 7, with a check's rows: with the pack's body switched off, the Owner's erase of the repository takes
+/// the verdicts of the queue's own checks and the named outputs kept for their trees (`queue.contract`), beside
+/// the proposals and the batches. Every stored row is scanned.
+#[test]
+fn an_erase_of_the_repository_takes_the_verdicts_of_its_checks_and_their_named_outputs_with_the_body_switched_off() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 8);
+    let tables = [kinds::PROPOSAL, kinds::BATCH, kinds::VERDICT, kinds::HOLD, kinds::CONTRACT];
+    let of_the_queue = |vault: &mut Vault| -> Vec<String> {
+        let rows = vault.stored_rows().into_iter().filter(|(key, _)| tables.contains(&key.table)).map(|(key, _)| key.table.to_string()).collect();
+        vault.reopen();
+        rows
+    };
+    let before = of_the_queue(&mut vault);
+    for table in [kinds::PROPOSAL, kinds::BATCH, kinds::VERDICT, kinds::CONTRACT] {
+        assert!(before.contains(&table.to_string()), "a row of {table} is stored before the erase: {before:?}");
+    }
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_merge_queue::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, repository), home());
+    assert_eq!(of_the_queue(&mut vault), Vec::<String>::new(), "no row of the queue is left");
+}

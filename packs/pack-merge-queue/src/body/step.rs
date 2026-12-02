@@ -649,7 +649,7 @@ fn green_follows(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
         let bound = bound(&verdicts);
         let judged: Vec<Option<BoundVerdict>> = owed.iter().map(|check| checks::verdict_for(check, &bound).cloned()).collect();
         if let Some(failed) = judged.iter().flatten().find(|verdict| verdict.outcome == CheckOutcome::Fail) {
-            return roll_back_the_suffix(act, batches, Some((landed_batch.batch, failed.verdict))).map(Some);
+            return or_waits_on_a_moved_pointer(roll_back_the_suffix(act, batches, Some((landed_batch.batch, failed.verdict))), batch.batch).map(Some);
         }
         slow.push((landed, owed, judged, verdicts));
     }
@@ -665,12 +665,26 @@ fn green_follows(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
         };
     }
     let args = PointerAdvanceArgs { repository, pointer: POINTER_GREEN.to_owned(), expected: Some(green.unwrap_or(batch.base)), to: landed };
-    match leaned::call::<_, PointerAdvanced>(act.cx, act.core, &names::CODE_POINTER_ADVANCE, &args)? {
+    let advanced = match leaned::call::<_, PointerAdvanced>(act.cx, act.core, &names::CODE_POINTER_ADVANCE, &args) {
+        Ok(advanced) => advanced,
+        Err(refusal) => return or_waits_on_a_moved_pointer(Err(refusal), batch.batch).map(Some),
+    };
+    match advanced {
         Called::Held(held) => Ok(Some(StepEnd::WaitsOn(held, Batch::new()))),
         Called::Done(_) | Called::DoneBefore => {
             let rows = put_batch_as_read(act, &BatchRow { state: BatchState::Green, ..batch.clone() })?.and(move_proposals(act, repository, landed_of(batch), in_state(ProposalState::Green))?);
             did(Step::Green, Some(batch.batch), rows, true).map(Some)
         }
+    }
+}
+
+/// A pointer that moved under the queue stops green, not the step: green waits (the batch stays landed, which is
+/// what the head carries), and the rest of the step goes on, so the line is not stopped by a pointer the queue
+/// cannot read. Where the pointer stands is `code-history`'s to tell (NAMES[code-history]: a pointer's read verb).
+fn or_waits_on_a_moved_pointer(end: Result<StepEnd, Refusal>, batch: Id) -> Result<StepEnd, Refusal> {
+    match end {
+        Err(refusal) if refusal.word.as_str() == "code.pointer_moved" => did(Step::Waiting, Some(batch), Batch::new(), false),
+        other => other,
     }
 }
 
