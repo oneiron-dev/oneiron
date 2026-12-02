@@ -1115,6 +1115,13 @@ fn to_the_end(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<Aske
     if !f.went_on_before()
         && let Waits::Ask { plan, ladder } = &judged.wait
     {
+        // TRUST-N7: a frame its own pack cannot read as the verb's input form is refused here, never held.
+        if let VerbBody::Pack(body) = &f.row.body
+            && !body.reads_input(&judged.verb.name, &judged.input.args)
+        {
+            let unreadable = Refusal::new(crate::words::INPUT_UNREADABLE, format!("the pack of {} cannot read this frame as the verb's input form; nothing of it is held", judged.verb.name));
+            return refuse(gate, &f, Some(&judged), unreadable, Stage::Judging, times);
+        }
         return held::hold_act(gate, &read, &f, &judged, plan, ladder.clone(), times);
     }
     if let Err(r) = hold_money(gate, &read, &mut f, &judged, times) {

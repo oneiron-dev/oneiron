@@ -184,6 +184,10 @@ impl CompiledBody for Body {
     fn pin(&self) -> Pin {
         declaration().pin()
     }
+    /// `gatecase.post` takes nothing: any other frame does not read as its input form (TRUST-N7).
+    fn reads_input(&self, verb: &Name, args: &[u8]) -> bool {
+        verb != &POST || args.is_empty()
+    }
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let wrote = |batch: Batch| Ok(Answer { batch, ..Answer::default() });
         match name.as_str() {
@@ -522,6 +526,25 @@ impl core_checkin::port::DecisionModel for CountingModel {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         core_checkin::port::TypedAnswer::Abstain
     }
+}
+
+/// TRUST-N7 (lead 1): a frame the verb's own pack cannot read as its input form is refused before the hold, with
+/// `gate.input_unreadable`, and no held row keeps it; the same send with a frame it reads is held for its ask.
+#[test]
+fn a_frame_its_pack_cannot_read_is_refused_before_the_hold_and_never_held() {
+    use crate::kinds::TABLE_HELD;
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed_with(&dir, Ports::default());
+    let call = CallId::of(&[b"a send with a frame post does not read"]);
+    let input = ActInput { args: b"a text where nothing is read".to_vec(), ..ActInput::default() }.encode();
+    let req = CallReq { call, verb: POST, input, presented: core_people::Presented::OneMachine, for_whom: None, place: home() };
+    let origin = crate::types::Origin::Job { pack: PACK, job: POST, work: Id::of(Purpose::new("test.gate.g1"), &[b"unreadable"]) };
+    match crate::call::run(&mut gate, req, origin, at(2_000)) {
+        CallAnswer::Refused { refusal, .. } => assert_eq!(refusal.word, crate::words::INPUT_UNREADABLE, "{refusal}"),
+        other => panic!("refused before the hold: {other:?}"),
+    }
+    assert!(gate.store.snapshot().scan(&TABLE_HELD, &[]).is_empty(), "nothing of the frame is held");
+    assert!(matches!(fire(&mut gate, "a send post reads", &POST, at(2_100)), CallAnswer::Held { .. }), "a frame it reads is held for its ask");
 }
 
 /// Card T13 ("A job under the pack's Grant does reversible work with no ask, and tells") and card T10 (a row of
