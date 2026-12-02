@@ -12,7 +12,7 @@ of a Grant of his that names its key. Such a Grant lets its holder change the Se
 included, and the Owner is not asked because the key is risky: say so before he gives one, and propose naming a
 risky key (such as `line.cap`) only for someone who may relax it. Moving a Setting's mark takes the Owner. On a
 vault that is hosted for him, a change of a risky Setting or of a mark asks the person who makes it for more than
-a sign-in: a key of their own on a device, or their kit.
+a sign-in (a key of their own on a device, or their kit), unless the Owner has switched that ask off.
 
 A guard rail is a default the Owner may change, not a block. Say what the default is and why, in one plain line.
 

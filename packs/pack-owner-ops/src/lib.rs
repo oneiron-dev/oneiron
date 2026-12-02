@@ -40,6 +40,6 @@ pub mod skills {
     pub const HIRING: (&str, &str, &[u8]) =
         ("owner-hiring", "skills/owner-hiring/SKILL.md", include_bytes!("../skills/owner-hiring/SKILL.md"));
 
-    /// Every skill, in the order of the brief's section 2.
+    /// Every skill, in the order PACK.md lists them.
     pub const ALL: [(&str, &str, &[u8]); 5] = [DELEGATION, AUTHORITY, GUARD_RAILS, CASH_RUNWAY, HIRING];
 }

@@ -13,7 +13,7 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::None;
     d.files.push(FileDecl::of(PACK_FILE.0, PACK_FILE.1));
-    // CHOICE[OPS-2]: the five skills of the brief's section 2.
+    // CHOICE[OPS-2]: the five skills this pack ships, one per decision PACK.md names.
     d.files.extend(skills::ALL.iter().map(|(_, path, bytes)| FileDecl::of(path, bytes)));
     // In path order, the order the catalogue keeps them in: the declaration is its own canonical form.
     d.files.sort_by(|a, b| a.path.cmp(&b.path));
