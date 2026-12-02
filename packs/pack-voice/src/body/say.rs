@@ -3,6 +3,7 @@
 use super::{At, Inner, Step, done, refused};
 use crate::called::{Bind, CallAnswered, CallAsked, Message, Role, VoiceFor, VoiceGiven, names};
 use crate::forms::{Said, SayAsked, SoundPart, VoiceWanted};
+use crate::heard::MAX_HEARD_CLAUSES;
 use crate::speakable::pieces;
 use crate::speech_answer::{SpokenSound, spoken_sound};
 use crate::words;
@@ -18,6 +19,10 @@ impl At<'_> {
         let pieces = pieces(&asked.text, max_bytes);
         if pieces.is_empty() {
             return Err(Refusal::new(words::TEXT_EMPTY, "the text holds no word to say"));
+        }
+        // A ceiling set high, in code: each piece is one nested call. A longer text is said with a second call.
+        if pieces.len() > MAX_HEARD_CLAUSES {
+            return Err(Refusal::new(words::PART_REFUSED, format!("the text is more than {MAX_HEARD_CLAUSES} pieces of {} bytes (MAX_HEARD_CLAUSES); say it with more than one call", crate::keys::CLAUSE_MAX_BYTES)));
         }
         let voice = match self.voice_of(asked.voice.as_ref())? {
             Step::Went(voice) => voice,

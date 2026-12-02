@@ -17,7 +17,7 @@ use crate::forms::{CallStart, PartIn, PartOut, SessionPart, SessionParts, read_e
 use crate::heard::{HeardLedger, heard_note};
 use crate::pcm::{CutUtterance, PcmFormat, UtteranceBuffer};
 use crate::speakable::pieces;
-use crate::speech_answer::{HeardWords, heard_words};
+use crate::speech_answer::{HeardWords, MAX_SPOKEN_CLIP_BYTES, heard_words};
 use crate::stop_plan::{StopPlan, StopStep};
 use crate::{receipt_words, words};
 use base64::Engine;
@@ -28,6 +28,11 @@ use serde::{Deserialize, Serialize};
 
 /// The form of the state, as its first byte says it: a state of another form is not read.
 const STATE_FORM: u8 = 1;
+
+/// Ceilings of what a state handed in may hold, set high: a state is data from the caller, and each entry of these
+/// lists is one nested call. A state past one is not a state this pack handed out.
+pub const MAX_OWED_TURNS: usize = 1_024;
+pub const MAX_HEARD_STRETCHES: usize = 4_096;
 
 /// A call between two parts.
 #[derive(Serialize, Deserialize)]
@@ -92,10 +97,14 @@ fn floor_refused(refusal: FloorRefusal) -> Refusal {
 impl CallState {
     fn read(bytes: &[u8]) -> Result<CallState, Refusal> {
         let unreadable = || Refusal::new(words::STATE_UNREADABLE, "the state handed in is not the state this pack handed out with the part before");
-        match bytes.split_first() {
-            Some((&STATE_FORM, rest)) => read_exactly(rest).ok_or_else(unreadable),
-            _ => Err(unreadable()),
+        let state: CallState = match bytes.split_first() {
+            Some((&STATE_FORM, rest)) => read_exactly(rest).ok_or_else(unreadable)?,
+            _ => return Err(unreadable()),
+        };
+        if state.owed.len() > MAX_OWED_TURNS || state.heard.len() > MAX_HEARD_STRETCHES {
+            return Err(Refusal::new(words::STATE_UNREADABLE, format!("the state handed in holds more than {MAX_OWED_TURNS} turns owed or {MAX_HEARD_STRETCHES} stretches heard (MAX_OWED_TURNS, MAX_HEARD_STRETCHES)")));
         }
+        Ok(state)
     }
 
     fn encode(&self) -> Vec<u8> {
@@ -217,6 +226,9 @@ impl At<'_> {
         let holds = settings.floor_holds()?;
         let listen = settings.listen_words()?;
         let sound_refused = |why| Refusal::new(words::SOUND_REFUSED, format!("the sound does not fit the call's start ({why:?})"));
+        if pcm.len() > MAX_SPOKEN_CLIP_BYTES {
+            return Err(Refusal::new(words::SOUND_REFUSED, format!("one part carries more than {MAX_SPOKEN_CLIP_BYTES} bytes of sound (MAX_SPOKEN_CLIP_BYTES); hand it in in parts")));
+        }
         let mut clips: Vec<CutUtterance> = state.utterance.accept_audio(pcm, settings.utterance_max_seconds()?).map_err(sound_refused)?;
         if stopped {
             clips.extend(state.utterance.cut().map_err(sound_refused)?);

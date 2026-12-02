@@ -425,6 +425,11 @@ fn a_part_is_refused_when_it_does_not_follow_from_the_state() {
         call.state = Some(bad);
         assert_eq!(call.part_heard_by(800, PartIn::Roster, &[]).unwrap_err().word, words::STATE_UNREADABLE);
     }
+    // A text of more pieces than the ceiling is refused before any speech call, and the refusal names the ceiling.
+    call.settings.insert(keys::CLAUSE_MAX_BYTES, Value::Int(1));
+    let long = SayAsked { text: "a".repeat(crate::heard::MAX_HEARD_CLAUSES + 1), voice: None };
+    let refusal = call.body_call(&verbs::SAY, postcard::to_allocvec(&long).unwrap(), &[]).unwrap_err();
+    assert!(refusal.word == words::PART_REFUSED && refusal.why.contains("MAX_HEARD_CLAUSES") && call.made().is_empty(), "{refusal}");
     let unheard = CallStart { sample_rate: 0, channels: 1, language: "en".into(), thread: None, voice: None };
     call.state = None;
     assert_eq!(call.part_heard_by(0, PartIn::Start(unheard), &[]).unwrap_err().word, words::SOUND_REFUSED);
