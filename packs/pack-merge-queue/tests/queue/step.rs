@@ -572,8 +572,16 @@ fn an_erase_of_the_repository_takes_the_verdicts_of_its_checks_and_their_named_o
     let holding_the_log = vault.tables_holding(check_filler::LOG);
     vault.reopen();
     assert!(!holding_the_log.is_empty() && holding_the_log.iter().all(|table| table.starts_with("memory.")), "{holding_the_log:?}");
+    // A named output's bytes are large bytes of its `queue.contract` row: stored before the erase.
+    let holding_the_output = vault.large_bytes_holding(check_filler::OUTPUT);
+    vault.reopen();
+    assert!(!holding_the_output.is_empty(), "the named output's bytes are stored large bytes before the erase");
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_merge_queue::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, repository), home());
+    // The scan of the large bytes proves an erase at the first open after it: it comes before every other scan.
+    let output_left = vault.large_bytes_holding(check_filler::OUTPUT);
+    vault.reopen();
+    assert_eq!(output_left, Vec::<String>::new(), "no stored large bytes hold the named output after the erase");
     assert_eq!(of_the_queue(&mut vault), Vec::<String>::new(), "no row of the queue is left");
     let still_holding = vault.tables_holding(check_filler::LOG);
     assert_eq!(still_holding, Vec::<String>::new(), "no stored row holds a word of the log after the erase");

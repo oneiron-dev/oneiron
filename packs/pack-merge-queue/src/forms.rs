@@ -158,7 +158,8 @@ pub struct CheckAnswer {
     /// The machine the check ran on; `None` when it ran nowhere.
     pub machine: Option<Id>,
     pub fence: Fence,
-    /// The check's log. The queue keeps it as large bytes of the verdict's row.
+    /// The check's log. The queue keeps the log of an answer that decides as a record of Memory's, which the
+    /// verdict's row names; the log of a "no verdict" answer is not kept.
     pub log: Vec<u8>,
     /// The outputs a contract compares between trees; empty when the check declares none.
     pub outputs: Vec<NamedOutput>,
