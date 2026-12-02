@@ -5,8 +5,8 @@
 Numbers on the builders' machine at the last commit of code of this run (shared, load 27 to 38): `cargo check -p
 pack-calendar` after a warm one-line edit 0.73, 1.68 and 0.89 s; `cargo test -p pack-calendar` by the wall clock 8.6
 and 4.5 s for 126 tests: 42 in the crate, 84 through the base host (`tools/test_change.py` counts them at the tip). The
-crate holds 9,528 lines of Rust under `src/` apart from its two test files (this run: 521 added, 118 taken away)
-and 3,625 lines of tests (737 added, 51 taken away).
+crate holds 9,523 lines of Rust under `src/` apart from its two test files (this run: 525 added, 127 taken away)
+and 3,624 lines of tests (736 added, 51 taken away).
 
 What it mended, each with a door that was run red before its mend unless said otherwise:
 - THE PUSH'S INTENT STANDS BEFORE THE WRITE (sentence 5; `body/push.rs`; old `connectors/outbound.rs`, the outbox
@@ -75,7 +75,13 @@ What it mended, each with a door that was run red before its mend unless said ot
   the body before); an imported event with no SUMMARY is named by its UID (old `event_name`); a fetched resource
   with two UIDs, or a UID in two resources, does not move the cursor; the claims' decoder refuses what a write
   refuses (a wall time out of range, an empty or unbounded text; old `claims/codec.rs`); the per-claim list
-  searches are sets (no door: a cost).
+  searches are sets (no door: a cost). One LOW line beside them: the conversion of civil fields to the UTC carrier
+  stood three times and stands once (`series::civil_start_key`).
+- FOUND AND NOT BUILT (the lead's line: what needs the verdict inside the same act stays not done): the batch that
+  Memory's move answers with carries each claim it states, and the claim's stored form reads with the contract's
+  `ClaimBody`: its approval is `Approved` under the Owner's own admission and `Proposed` under a member's set (seen
+  in a probe that was taken out again). If a body may read that, the pull can know Memory's verdict before it
+  writes the event's words.
 - THE TESTS' FILLER counts every request to put it is sent, the refused ones too; a collection under `/garbled/`
   takes a put and answers bytes that do not read; a put that lands moves the collection's sync state on, as a set
   does. It is still a test pack of the port's forms and no CalDAV on the wire (the second reading's three lines on
