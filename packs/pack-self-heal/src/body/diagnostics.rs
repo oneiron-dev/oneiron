@@ -11,14 +11,21 @@ use core_pack_api::rows::memory::WriterClass;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
 
-/// The key of a diagnostic, made from what it holds, so the same finding is the same row: under the case it is about
-/// (`<case>/diagnostic/<id>`: it goes with the case's erase), else under the person or agent it names as its actor
-/// (`<actor>/diagnostic/<id>`: it goes with that one's erase, `goes_with`), else its id alone.
-pub fn diagnostic_key(diagnostic: Id, case: Option<Id>, actor: Option<Id>) -> RowKey {
-    match case.or(actor) {
-        Some(under) => RowKey::new(kinds::DIAGNOSTIC, [under.to_stored().as_slice(), b"/diagnostic/", &diagnostic.to_stored()].concat()),
-        None => RowKey::new(kinds::DIAGNOSTIC, diagnostic.to_stored().to_vec()),
+/// The part of a diagnostic's key before its place: under the case it is about (`<case>/diagnostic/<id>`: it goes
+/// with the case's erase), else under the person or agent it names as its actor (`<actor>/diagnostic/<id>`: it goes
+/// with that one's erase, `goes_with`), else its id alone.
+fn diagnostic_stem(diagnostic: Id, under: Option<Id>) -> Vec<u8> {
+    match under {
+        Some(under) => [under.to_stored().as_slice(), b"/diagnostic/", &diagnostic.to_stored()].concat(),
+        None => diagnostic.to_stored().to_vec(),
     }
+}
+
+/// The key of a diagnostic, made from what it holds and where it was filed (`<stem>/at/<place digest>`): the same
+/// finding at the same place is the same row, and the same finding at another place never lands on that one.
+pub fn diagnostic_key(diagnostic: Id, case: Option<Id>, actor: Option<Id>, place: &Place) -> RowKey {
+    let at = Id::of(crate::diagnostic::DIAGNOSTIC_ID_PURPOSE, &[b"place", &postcard::to_allocvec(place).expect("a place encodes: plain data")]);
+    RowKey::new(kinds::DIAGNOSTIC, [diagnostic_stem(diagnostic, case.or(actor)).as_slice(), b"/at/", &at.to_stored()].concat())
 }
 
 /// The tier `heal.observe` writes: 2 or 3, whatever the caller said. Tier 1 is the pack's own job's alone.
@@ -34,27 +41,32 @@ impl Act<'_> {
         Some((row, stored))
     }
 
-    /// A diagnostic by its id (and its case, when it is kept under one): the key under its case, or its id alone, or
-    /// the one row of the table within reach whose key ends in its id (kept under its actor).
+    /// A diagnostic by its id (and its case, when it is kept under one), within reach: the rows under its case, or
+    /// its id alone, or under its actor (a bounded scan for `/diagnostic/<id>/at/`). Of several places within reach,
+    /// the row at the call's own place first, then the first by key.
     pub fn find_diagnostic(&self, diagnostic: Id, case: Option<Id>) -> Option<(RowKey, Row, DiagnosticRow)> {
-        let direct = diagnostic_key(diagnostic, case, None);
-        if let Some((row, stored)) = self.diagnostic(&direct) {
-            return Some((direct, row, stored));
-        }
-        if case.is_some() {
-            return None;
-        }
-        let tail = [b"/diagnostic/".as_slice(), &diagnostic.to_stored()].concat();
-        self.view
-            .scan(&kinds::DIAGNOSTIC, b"")
-            .into_iter()
-            .take(ceilings::ROWS_WALKED)
-            .filter(|(key, _)| key.ends_with(&tail))
-            .find_map(|(key, _)| {
-                let key = RowKey::new(kinds::DIAGNOSTIC, key);
-                let (row, stored) = self.diagnostic(&key)?;
-                Some((key, row, stored))
-            })
+        let found = |prefix: Vec<u8>, inside: bool| -> Vec<(RowKey, Row, DiagnosticRow)> {
+            let rows = if inside { self.view.scan(&kinds::DIAGNOSTIC, b"") } else { self.view.scan(&kinds::DIAGNOSTIC, &prefix) };
+            rows.into_iter()
+                .take(ceilings::ROWS_WALKED)
+                .filter(|(key, _)| if inside { key.windows(prefix.len()).any(|part| part == prefix.as_slice()) } else { key.starts_with(&prefix) })
+                .filter_map(|(key, _)| {
+                    let key = RowKey::new(kinds::DIAGNOSTIC, key);
+                    let (row, stored) = self.diagnostic(&key)?;
+                    Some((key, row, stored))
+                })
+                .collect()
+        };
+        let at = |stem: Vec<u8>| [stem.as_slice(), b"/at/"].concat();
+        let mut rows = match case {
+            Some(case) => found(at(diagnostic_stem(diagnostic, Some(case))), false),
+            None => {
+                let alone = found(at(diagnostic_stem(diagnostic, None)), false);
+                if alone.is_empty() { found([b"/diagnostic/".as_slice(), &diagnostic.to_stored(), b"/at/"].concat(), true) } else { alone }
+            }
+        };
+        rows.sort_by_key(|(key, row, _)| (row.place != self.cx.place, key.key.clone()));
+        rows.into_iter().next()
     }
 
     pub fn put_diagnostic(&self, key: RowKey, place: Place, row: &DiagnosticRow) -> Result<Draft, Refusal> {
@@ -76,7 +88,7 @@ impl Act<'_> {
         if let Some(case) = args.case {
             self.entity(&kinds::CASE, case).ok_or_else(|| refuse(words::NO_SUCH_CASE, "no case with that id at this place"))?;
         }
-        let key = diagnostic_key(id, args.case, canonical.actor);
+        let key = diagnostic_key(id, args.case, canonical.actor, &self.cx.place);
         if let Some((_, stood)) = self.diagnostic(&key) {
             return Ok(done(&Observed { diagnostic: id, tier: stood.tier, state: stood.state, already_stood: true }, Batch::new())?.ending_in(receipts::OBSERVED));
         }

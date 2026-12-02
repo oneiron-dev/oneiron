@@ -112,3 +112,18 @@ fn a_diagnostic_about_an_agent_goes_with_the_erase_of_that_agent_and_one_about_n
     let left: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert_eq!(left.diagnostics.iter().map(|seen| seen.diagnostic).collect::<Vec<_>>(), vec![nobody.diagnostic], "the finding about nobody stands");
 }
+
+/// An act stays where it was judged: the same finding filed at two places is two rows with the same id, each listed
+/// at its own place, and a close at one leaves the other open.
+#[test]
+fn the_same_finding_at_two_places_is_two_rows_and_a_close_at_one_leaves_the_other() {
+    use pack_self_heal::forms::{DiagnosticClosed, DiagnosticRef, DiagnosticState};
+    let mut heal = Heal::open();
+    let here: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, None));
+    let there: Observed = heal.vault.owner(verbs::OBSERVE, &a_finding(2, None), elsewhere());
+    assert_eq!((here.diagnostic, here.already_stood, there.already_stood), (there.diagnostic, false, false), "one id, two rows");
+    assert_eq!(heal.rows_of(&pack_self_heal::kinds::DIAGNOSTIC).len(), 2);
+    let _: DiagnosticClosed = heal.vault.owner(verbs::DIAGNOSTIC_CLOSE, &DiagnosticRef { diagnostic: there.diagnostic, case: None }, elsewhere());
+    let listed: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
+    assert_eq!(listed.diagnostics.iter().map(|seen| seen.state).collect::<Vec<_>>(), vec![DiagnosticState::Open], "the project's own stays open");
+}
