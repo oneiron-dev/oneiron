@@ -1,7 +1,7 @@
 //! The pure parts, the declaration, and the body on a bench over the real store (the Gate's place taken by `apply`).
 
-use crate::forms::{BudgetHit, TellRow, Told, period_prefix};
-use crate::ladder::{Level, Mark, Tells, default_levels, levels_value, percent_used, read_levels, step};
+use crate::forms::{BudgetHit, Passed, Said, TellArgs, TellRow, Told, cap_prefix, told_key};
+use crate::ladder::{Level, Tells, default_levels, levels_value, percent_used, read_levels, step};
 use crate::*;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -9,7 +9,7 @@ use core_pack_api::decls::grant::{Holder, pack_holder};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{Change, Stamp, View};
-use core_pack_api::{ActContext, CompiledBody, CoreCalls, HookOutcome, HookPoint, Phase, SettingsInForce};
+use core_pack_api::{ActContext, ActInput, Callers, CompiledBody, CoreCalls, HookOutcome, HookPoint, Phase, SettingsInForce, WorkTry};
 use core_store::{Store, WriteHandle};
 use proptest::prelude::*;
 
@@ -41,8 +41,17 @@ fn the_declaration_validates_joins_the_core_and_its_pin_is_stable() {
     core_pack::validate(&d).expect("the declaration validates");
     let core = core_pack_api::Declaration::new(core_pack::CORE, core_pack_api::Version::new(0, 0, 1));
     let tables = core_pack::put_together(&core, &[d.clone()]).expect("it fits a build of the core with no change to it");
-    assert_eq!(tables.verbs_of(&PACK).count(), 2);
+    assert_eq!(tables.verbs_of(&PACK).count(), 1);
     assert_eq!(d.pin(), declaration().pin());
+}
+
+#[test]
+fn budget_tell_is_an_entry_only_the_core_calls_and_the_one_power_the_pack_asks() {
+    let d = declaration();
+    let [tell] = d.verbs.as_slice() else { panic!("one verb: {:?}", d.verbs) };
+    assert_eq!((&tell.name, tell.callers), (&verbs::TELL, Callers::CoreOnly));
+    assert_eq!(d.work.iter().map(|w| &w.name).collect::<Vec<_>>(), [&verbs::TELL], "the hook enqueues work of this one kind");
+    assert_eq!(d.grant_asked.powers.iter().collect::<Vec<_>>(), [&verbs::TELL], "no read of Memory is asked: the view serves the pack's own table");
 }
 
 #[test]
@@ -63,8 +72,9 @@ fn the_default_levels_are_the_old_thresholds_and_read_back() {
     let key = declaration().keys.into_iter().find(|k| k.name == keys::LEVELS).unwrap();
     assert_eq!(read_levels(&key.default).unwrap(), default_levels());
     // The old Silent50 gives no words; Plan80 and Land95 give theirs.
-    let words: Vec<Option<&str>> = default_levels().iter().map(Level::words).collect();
-    assert_eq!(words, [None, Some(texts::PLAN), Some(texts::LAND)]);
+    let said: Vec<Said> = default_levels().iter().map(Level::says).collect();
+    assert_eq!(said, [Said::Nothing, Said::Plan, Said::Land]);
+    assert_eq!(said.into_iter().map(Said::text).collect::<Vec<_>>(), [None, Some(texts::PLAN), Some(texts::LAND)]);
 }
 
 #[test]
@@ -85,8 +95,8 @@ fn levels_that_cannot_be_read_are_refused_with_why() {
 // The ladder: PORT of crates/oneiron-model/src/llm/budget/ladders.rs, as properties.
 // ------------------------------------------------------------------------------------------------
 
-fn marks_of(passed: &[u8], cap: u64) -> Vec<Mark> {
-    passed.iter().map(|&share| Mark { share, cap }).collect()
+fn shares(passed: &[Passed]) -> Vec<u8> {
+    passed.iter().map(|p| p.share).collect()
 }
 
 proptest! {
@@ -102,58 +112,58 @@ proptest! {
     #[test]
     fn a_level_fires_once(held in any::<u64>(), spent in any::<u64>(), cap in 1u64..1_000_000) {
         let first = step(&default_levels(), held, spent, cap, &[]);
-        let again = step(&default_levels(), held, spent, cap, &marks_of(&first.passed, cap));
-        prop_assert!(again.is_empty());
-        prop_assert_eq!(again.words, None);
+        let again = step(&default_levels(), held, spent, cap, &shares(&first.passed));
+        prop_assert!(again.passed.is_empty());
+        prop_assert_eq!(again.said, Said::Nothing);
     }
 
-    /// Levels fire lowest first; a step that passes two gives the higher one's words; the payer is told at `land`.
+    /// Levels fire lowest first; a step that passes two gives the higher one's words; the payer is owed at `land`.
     #[test]
     fn levels_fire_lowest_first_and_the_highest_words_are_given(from in 0u64..=100, to in 0u64..=100) {
         let marked: Vec<u8> = default_levels().iter().map(|l| l.share).filter(|s| u64::from(*s) <= from).collect();
-        let s = step(&default_levels(), to, 0, 100, &marks_of(&marked, 100));
+        let s = step(&default_levels(), to, 0, 100, &marked);
         let expect: Vec<u8> = [50u8, 80, 95].into_iter().filter(|l| u64::from(*l) <= to && u64::from(*l) > from).collect();
-        prop_assert_eq!(&s.passed, &expect);
-        let words = default_levels().into_iter().filter(|l| expect.contains(&l.share)).filter_map(|l| l.words()).last();
-        prop_assert_eq!(s.words, words);
-        prop_assert_eq!(s.payer_told, expect.contains(&95));
+        prop_assert_eq!(&shares(&s.passed), &expect);
+        let said = default_levels().into_iter().filter(|l| expect.contains(&l.share)).map(|l| l.says()).filter(|s| *s != Said::Nothing).last();
+        prop_assert_eq!(s.said, said.unwrap_or_default());
+        prop_assert_eq!(s.passed.iter().filter(|p| p.payer_owed).map(|p| p.share).collect::<Vec<_>>(), expect.iter().copied().filter(|l| *l == 95).collect::<Vec<_>>());
+        prop_assert!(s.passed.iter().filter(|p| p.agent_told).count() <= 1, "of two levels passed in one step only the higher one's words are given");
     }
 
-    /// A hold given back at the same cap removes no mark and tells nothing; taken again, it tells nothing either.
+    /// A hold given back at the same cap tells nothing; taken again, it tells nothing either.
     #[test]
     fn a_hold_given_back_tells_nothing(high in 50u64..=100, back in 0u64..=100) {
         let low = high.saturating_sub(back);
-        let first = step(&default_levels(), high, 0, 100, &[]);
-        let marks = marks_of(&first.passed, 100);
-        prop_assert!(step(&default_levels(), low, 0, 100, &marks).is_empty());
-        prop_assert!(step(&default_levels(), high, 0, 100, &marks).is_empty());
+        let told = shares(&step(&default_levels(), high, 0, 100, &[]).passed);
+        prop_assert!(step(&default_levels(), low, 0, 100, &told).passed.is_empty());
+        prop_assert!(step(&default_levels(), high, 0, 100, &told).passed.is_empty());
     }
 
-    /// A cap raised: the marks above the present share are removed, the rest measured again, none told twice.
+    /// Sentence 3, on the bench: at a changed cap the first hold or settle tells every level at or under the new
+    /// share anew, whatever was told under the cap before, and no mark of the cap before is removed.
     #[test]
-    fn a_new_cap_removes_the_marks_above_the_share(used in 0u64..=100, cap in 1u64..=400) {
-        let marks = marks_of(&[50, 80, 95], 100);
-        let s = step(&default_levels(), used, 0, cap, &marks);
-        let share = percent_used(used, cap);
-        if cap == 100 {
-            prop_assert!(s.removed.is_empty() && s.remeasured.is_empty());
-        } else {
-            prop_assert_eq!(s.removed, [50u8, 80, 95].into_iter().filter(|m| *m > share).collect::<Vec<_>>());
-            prop_assert_eq!(s.remeasured, [50u8, 80, 95].into_iter().filter(|m| *m <= share).collect::<Vec<_>>());
-        }
-        prop_assert!(s.passed.is_empty(), "a mark that stands or is removed is never passed again in the same step");
+    fn a_changed_cap_tells_the_levels_passed_anew_and_removes_no_mark(before in 0u64..=100, cap in 101u64..=400, after in 0u64..=400) {
+        let mut b = Bench::new();
+        b.moment(before, 0, 100, 1);
+        let under_the_old_cap = b.marks(1, 100);
+        let notes = b.moment(after, 0, cap, 1);
+        let share = percent_used(after, cap);
+        prop_assert_eq!(b.marks(1, cap), [50u8, 80, 95].into_iter().filter(|l| *l <= share).collect::<Vec<_>>());
+        let words = if share >= 95 { vec![texts::LAND] } else if share >= 80 { vec![texts::PLAN] } else { vec![] };
+        prop_assert_eq!(notes, words);
+        prop_assert_eq!(b.marks(1, 100), under_the_old_cap);
     }
 }
 
 #[test]
 fn a_quiet_level_is_marked_and_gives_no_words() {
     let s = step(&default_levels(), 60, 0, 100, &[]);
-    assert_eq!((s.passed, s.words, s.payer_told), (vec![50], None, false));
+    assert_eq!((s.passed, s.said), (vec![Passed { share: 50, agent_told: false, payer_owed: false }], Said::Nothing));
 }
 
 #[test]
 fn a_level_that_tells_nobody_gives_no_words_whatever_its_word() {
-    assert_eq!(Level::new(80, "plan", Tells::Nobody).words(), None);
+    assert_eq!(Level::new(80, "plan", Tells::Nobody).says(), Said::Nothing);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -187,12 +197,14 @@ struct Bench {
     write: WriteHandle,
     body: BudgetBody,
     acts: u64,
+    /// The word the receipt of the last tell would end in.
+    ended_in: Option<Name>,
 }
 
 impl Bench {
     fn new() -> Bench {
         let (store, write) = Store::open_in_memory();
-        Bench { store, write, body: body(), acts: 0 }
+        Bench { store, write, body: body(), acts: 0, ended_in: None }
     }
 
     fn place() -> Place {
@@ -214,13 +226,16 @@ impl Bench {
         self.body.hook(&HOOK_LEVEL, &cx, &self.store.snapshot(), &point).expect("the hook answers")
     }
 
-    /// The enqueued `budget.tell` run as the pack's own act, its batch applied.
-    fn tell(&mut self, input: &[u8], actor: Holder) -> Result<Told, Refusal> {
-        let cx = self.cx(actor);
-        let answer = self.body.call(&verbs::TELL, &cx, &self.store.snapshot(), input, &NoCalls)?;
+    /// One try of the work `budget.tell` as the core runs it: its frame around the bytes the hook gave, the pack's
+    /// own act, the batch applied. Answers the count and the word the receipt would end in.
+    fn tell(&mut self, bytes: &[u8]) -> Result<(Told, Option<Name>), Refusal> {
+        let cx = self.cx(pack_holder(&PACK));
+        let work = WorkTry { key: b"stand-in-work-0001".to_vec(), bytes: bytes.to_vec(), number: 1, left: None };
+        let input = ActInput { args: postcard::to_allocvec(&work).unwrap(), ..ActInput::default() }.encode();
+        let answer = self.body.call(&verbs::TELL, &cx, &self.store.snapshot(), &input, &NoCalls)?;
         let stamp = Stamp { who: cx.actor.id, when: cx.at, basis: cx.act, machine: id("machine") };
         self.write.apply(Change::from_batch(answer.batch, &stamp)).expect("the batch lands");
-        Ok(postcard::from_bytes(&answer.output).unwrap())
+        Ok((postcard::from_bytes(&answer.output).unwrap(), answer.ends_in))
     }
 
     /// A hit and, when the hook enqueued it, the tell. Answers the notes the agent was given.
@@ -229,19 +244,35 @@ impl Bench {
         for outcome in self.hit(held, spent, cap, period) {
             match outcome {
                 HookOutcome::AddNote(text) => notes.push(text),
-                HookOutcome::Enqueue { verb, input } if verb == verbs::TELL => {
-                    self.tell(&input, pack_holder(&PACK)).expect("the pack's own tell is done");
-                }
+                HookOutcome::Enqueue { verb, input } if verb == verbs::TELL => self.ended_in = self.tell(&input).expect("the pack's own tell is done").1,
                 other => panic!("an outcome the hook does not declare: {other:?}"),
             }
         }
         notes
     }
 
-    fn marks(&self, period: u64) -> Vec<u8> {
-        let prefix = period_prefix(LINE, period);
-        self.store.snapshot().scan(&kinds::TABLE_TOLD, &prefix).into_iter().map(|(k, _)| *k.last().unwrap()).collect()
+    /// The shares marked for the line in a period under a cap.
+    fn marks(&self, period: u64, cap: u64) -> Vec<u8> {
+        self.store.snapshot().scan(&kinds::TABLE_TOLD, &cap_prefix(LINE, period, cap)).into_iter().map(|(k, _)| *k.last().unwrap()).collect()
     }
+
+    fn mark(&self, period: u64, cap: u64, share: u8) -> TellRow {
+        self.store.snapshot().get(&told_key(LINE, period, cap, share)).expect("the mark stands").read_in_form().expect("a mark reads")
+    }
+}
+
+/// What a hit gave: the notes, and the bytes of the enqueued work.
+fn given(outcomes: Vec<HookOutcome>) -> (Vec<String>, Vec<u8>) {
+    let mut notes = Vec::new();
+    let mut work = Vec::new();
+    for outcome in outcomes {
+        match outcome {
+            HookOutcome::AddNote(text) => notes.push(text),
+            HookOutcome::Enqueue { input, .. } => work = input,
+            other => panic!("an outcome the hook does not declare: {other:?}"),
+        }
+    }
+    (notes, work)
 }
 
 #[test]
@@ -249,8 +280,10 @@ fn holds_of_thirty_thirty_thirty_mark_fifty_and_eighty_and_give_plan_once() {
     let mut b = Bench::new();
     assert!(b.moment(30, 0, 100, 1).is_empty());
     assert!(b.moment(60, 0, 100, 1).is_empty(), "the quiet level tells nobody");
+    assert_eq!(b.ended_in, Some(receipts::TOLD), "a mark with no words ends in budget.told");
     assert_eq!(b.moment(90, 0, 100, 1), [texts::PLAN]);
-    assert_eq!(b.marks(1), [50, 80]);
+    assert_eq!(b.ended_in, Some(receipts::PLAN));
+    assert_eq!(b.marks(1, 100), [50, 80]);
     assert!(b.moment(90, 0, 100, 1).is_empty(), "plan is given once");
 }
 
@@ -259,28 +292,61 @@ fn one_settle_from_forty_to_ninety_six_gives_land_once_and_writes_every_mark() {
     let mut b = Bench::new();
     b.moment(40, 0, 100, 1);
     assert_eq!(b.moment(0, 96, 100, 1), [texts::LAND]);
-    assert_eq!(b.marks(1), [50, 80, 95]);
-    let row: TellRow = b.store.snapshot().get(&forms::told_key(LINE, 1, 95)).unwrap().read_in_form().unwrap();
-    assert!(row.payer_told && row.agent_told);
+    assert_eq!(b.ended_in, Some(receipts::LAND));
+    assert_eq!(b.marks(1, 100), [50, 80, 95]);
+    // The payer is OWED a notice at the last level: none exists (G84), and no mark says he was told.
+    let (plan, land) = (b.mark(1, 100, 80), b.mark(1, 100, 95));
+    assert_eq!((land.agent_told, land.payer_owed), (true, true));
+    assert_eq!((plan.agent_told, plan.payer_owed), (false, false), "the higher level's words were given, not plan's");
+    assert!(b.moment(0, 96, 100, 1).is_empty(), "land is given once");
 }
 
 #[test]
-fn a_raised_cap_and_a_new_period_tell_again() {
+fn a_raise_from_100_to_200_at_ninety_held_then_one_hold_to_170_tells_plan_anew() {
+    let mut b = Bench::new();
+    assert_eq!(b.moment(90, 0, 100, 1), [texts::PLAN]);
+    // The cap is raised to 200 with 90 held. No moment fires for the raise: the next one is the hold to 170.
+    assert_eq!(b.moment(170, 0, 200, 1), [texts::PLAN], "80 percent of the new cap was passed anew");
+    assert_eq!(b.marks(1, 200), [50, 80]);
+    assert_eq!(b.marks(1, 100), [50, 80], "no mark of the cap before is removed: nothing to come back from another machine");
+    assert!(b.moment(175, 0, 200, 1).is_empty(), "and told once under the new cap");
+}
+
+#[test]
+fn a_new_period_starts_with_no_marks_and_tells_again() {
     let mut b = Bench::new();
     b.moment(90, 0, 100, 1);
-    assert!(b.moment(90, 0, 200, 1).is_empty());
-    assert!(b.marks(1).is_empty(), "every mark sat above 45 percent of 200");
-    assert_eq!(b.moment(170, 0, 200, 1), [texts::PLAN]);
-    assert!(b.marks(2).is_empty(), "a new period starts with no marks");
+    assert!(b.marks(2, 100).is_empty());
     assert_eq!(b.moment(90, 0, 100, 2), [texts::PLAN]);
 }
 
 #[test]
-fn two_moments_before_the_first_tell_commits_write_each_mark_once() {
+fn two_moments_before_the_first_tell_runs_write_each_mark_once_and_give_the_words_twice() {
+    // NEED[BUDGET-N4]: sentences 1 and 4 say the words are given ONCE. The mark lands when the core runs the
+    // entry, at the tick after the act; a second hold before that tick is given the same words. This test says what
+    // the pack does today; it turns round when the mark lands in the commit of the act that passed the level.
     let mut b = Bench::new();
-    let enqueued = |outcomes: Vec<HookOutcome>| outcomes.into_iter().find_map(|o| if let HookOutcome::Enqueue { input, .. } = o { Some(input) } else { None }).unwrap();
-    let first = enqueued(b.hit(90, 0, 100, 1));
-    let second = enqueued(b.hit(91, 0, 100, 1));
-    assert_eq!(b.tell(&first, pack_holder(&PACK)).unwrap().marks_written, 2);
-    assert_eq!(b.tell(&second, pack_holder(&PACK)).unwrap(), Told::default());
+    let (first_notes, first) = given(b.hit(90, 0, 100, 1));
+    let (second_notes, second) = given(b.hit(91, 0, 100, 1));
+    assert_eq!((first_notes, second_notes), (vec![texts::PLAN.to_owned()], vec![texts::PLAN.to_owned()]));
+    assert_eq!(b.tell(&first).unwrap(), (Told { marks_written: 2 }, Some(receipts::PLAN)));
+    assert_eq!(b.tell(&second).unwrap(), (Told::default(), None), "the second piece writes no mark and its receipt ends in no word");
+    assert_eq!(b.marks(1, 100), [50, 80]);
+}
+
+#[test]
+fn a_telling_with_a_share_over_100_out_of_order_twice_or_too_long_is_refused_and_writes_nothing() {
+    let mut b = Bench::new();
+    let passed = |shares: &[u8]| shares.iter().map(|&share| Passed { share, agent_told: false, payer_owed: false }).collect::<Vec<_>>();
+    let telling = |line: &[u8], shares: &[u8]| postcard::to_allocvec(&TellArgs { line: line.to_vec(), period: 1, cap: 100, passed: passed(shares), said: Said::Nothing }).unwrap();
+    let too_many: Vec<u8> = (0..=crate::body::MOST_LEVELS as u8).collect();
+    let long_line = vec![7u8; crate::body::MOST_LINE_KEY_BYTES + 1];
+    for bytes in [telling(LINE, &[101]), telling(LINE, &[80, 50]), telling(LINE, &[50, 50]), telling(LINE, &too_many), telling(&long_line, &[50]), b"not a telling".to_vec()] {
+        assert_eq!(b.tell(&bytes).unwrap_err().word, words::INPUT_UNREADABLE);
+    }
+    // Bytes that are not the core's frame of a try never reach the reading of a telling.
+    let cx = b.cx(pack_holder(&PACK));
+    let by_hand = ActInput { args: telling(LINE, &[50]), ..ActInput::default() }.encode();
+    assert!(b.body.call(&verbs::TELL, &cx, &b.store.snapshot(), &by_hand, &NoCalls).is_err());
+    assert!(b.store.snapshot().scan(&kinds::TABLE_TOLD, &[]).is_empty());
 }

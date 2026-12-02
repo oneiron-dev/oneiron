@@ -2433,10 +2433,10 @@ dependencies = [
 name = "pack-budget-presets"
 version = "0.0.1"
 dependencies = [
+ "core-grant",
  "core-pack",
  "core-pack-api",
  "core-store",
- "core-vault",
  "postcard",
  "proofs-host",
  "proptest",

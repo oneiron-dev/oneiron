@@ -1,18 +1,22 @@
-//! The compiled body: the hook at `BudgetHit` compares and enqueues; `budget.tell` writes the marks in one batch;
-//! `budget.left` reads the caller's own line. A body does not write: it answers a batch.
+//! The compiled body: the hook at `BudgetHit` compares and enqueues; the entry `budget.tell` writes the marks in one
+//! batch. A body does not write: it answers a batch.
 
 use crate::declaration::declaration;
-use crate::forms::{BudgetHit, LeftArgs, TellArgs, TellRow, Told, period_prefix, told_key};
-use crate::ladder::{Mark, read_levels, step};
+use crate::forms::{BudgetHit, TellArgs, TellRow, Told, cap_prefix, told_key};
+use crate::ladder::{read_levels, step};
 use crate::{HOOK_LEVEL, keys, kinds, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Draft, View};
-use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Phase, Pin, read_input};
-use serde::de::DeserializeOwned;
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, Phase, Pin, WorkTry};
+
+/// The ceiling on the levels one telling names: a share is a whole percent from 0 to 100. It keeps the entry's loop
+/// short; it is no policy.
+pub const MOST_LEVELS: usize = 101;
+/// The ceiling on the bytes of a line's key in a mark's key.
+pub const MOST_LINE_KEY_BYTES: usize = 256;
 
 #[derive(Clone, Debug)]
 pub struct BudgetBody {
-    declaration: Declaration,
     pin: Pin,
 }
 
@@ -24,84 +28,69 @@ impl Default for BudgetBody {
 
 impl BudgetBody {
     pub fn new() -> BudgetBody {
-        let declaration = declaration();
-        let pin = declaration.pin();
-        BudgetBody { declaration, pin }
+        BudgetBody { pin: declaration().pin() }
     }
 
-    fn args_of<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
-        let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
-        let frame = read_input(decl, &cx.place, input)?;
-        postcard::from_bytes(&frame.args).map_err(|e| Refusal::new(words::INPUT_UNREADABLE, format!("{verb}: {e}")))
+    /// The shares told for one line in one period under one cap, as this act's view gives them.
+    fn told(view: &dyn View, line: &[u8], period: u64, cap: u64) -> Vec<u8> {
+        let prefix = cap_prefix(line, period, cap);
+        let share = |key: Vec<u8>| match key.strip_prefix(prefix.as_slice()) {
+            Some([share]) => Some(*share),
+            _ => None,
+        };
+        view.scan(&kinds::TABLE_TOLD, &prefix).into_iter().filter_map(|(key, _)| share(key)).collect()
     }
 
-    /// The marks that stand for one line in one period, as this act's view gives them.
-    fn marks(view: &dyn View, line: &[u8], period: u64) -> Vec<(u8, TellRow)> {
-        let prefix = period_prefix(line, period);
-        view.scan(&kinds::TABLE_TOLD, &prefix)
-            .into_iter()
-            .filter_map(|(key, row)| {
-                let [share] = key.strip_prefix(prefix.as_slice())? else { return None };
-                Some((*share, row.read_in_form::<TellRow>().ok()?))
-            })
-            .collect()
-    }
-
-    /// `budget.tell`: enqueued by the hook under the pack's own Grant, or called by a holder of its power (no role
-    /// is given it: the Owner, or a Grant of his that names it), always at the act's own place. In one batch: a mark
-    /// for each level newly passed that has none yet, the marks measured again at this cap, the marks above the
-    /// present share removed. A repeat (two moments before the first telling committed) writes nothing again.
-    fn tell(&self, cx: &ActContext, view: &dyn View, args: TellArgs) -> Result<Answer, Refusal> {
-        let standing = Self::marks(view, &args.line, args.period);
+    /// `budget.tell`, the entry of the pack's one kind of work: only the core calls it, with the bytes the hook
+    /// gave, as the pack's own act at the place of the act the hook ran after. In one batch: a mark for each level
+    /// newly passed that has none yet under this cap. It deletes nothing. A second piece for the same levels (two
+    /// moments before the first piece ran) writes nothing again.
+    fn tell(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
+        let unreadable = |why: String| Refusal::new(words::INPUT_UNREADABLE, format!("budget.tell: {why}"));
+        let args: TellArgs = postcard::from_bytes(&WorkTry::read(input)?.bytes).map_err(|e| unreadable(e.to_string()))?;
+        if args.passed.len() > MOST_LEVELS || args.line.len() > MOST_LINE_KEY_BYTES {
+            return Err(unreadable(format!("more than {MOST_LEVELS} levels, or a line's key over {MOST_LINE_KEY_BYTES} bytes")));
+        }
+        if args.passed.iter().any(|p| p.share > 100) || args.passed.windows(2).any(|w| w[0].share >= w[1].share) {
+            return Err(unreadable("the levels passed are shares from 0 to 100, lowest first, none twice".into()));
+        }
+        let standing = Self::told(view, &args.line, args.period, args.cap);
         let mut batch = Batch::new();
         let mut told = Told::default();
-        for share in &args.passed {
-            if standing.iter().any(|(s, _)| s == share) {
-                continue;
-            }
-            let row = TellRow { at: cx.at, cap: args.cap, agent_told: true, payer_told: args.payer_told };
-            batch = batch.put(self.draft(cx, &args, *share, &row)?);
+        for passed in args.passed.iter().filter(|p| !standing.contains(&p.share)) {
+            // NEED[G84]: a notice to the payer that is no ask has no form; the mark says the payer is owed it.
+            let row = TellRow { at: cx.at, agent_told: passed.agent_told, payer_owed: passed.payer_owed };
+            let key = told_key(&args.line, args.period, args.cap, passed.share);
+            batch = batch.put(Draft::in_form(key, kinds::TOLD, cx.place.clone(), &row).map_err(|e| unreadable(format!("a mark does not encode: {e:?}")))?);
             told.marks_written += 1;
         }
-        for (share, row) in standing.iter().filter(|(s, _)| args.remeasured.contains(s)) {
-            batch = batch.put(self.draft(cx, &args, *share, &TellRow { cap: args.cap, ..row.clone() })?);
-        }
-        for share in args.removed.iter().filter(|s| standing.iter().any(|(m, _)| m == *s)) {
-            batch = batch.delete(told_key(&args.line, args.period, *share));
-            told.marks_removed += 1;
-        }
-        // NEED[G84]: a notice to the payer that is no ask has no form; the mark records that the payer is owed it.
-        let output = postcard::to_allocvec(&told).expect("counts encode");
-        Ok(Answer { output, batch, ..Answer::default() })
+        let answer = Answer { output: postcard::to_allocvec(&told).expect("a count encodes"), batch, ..Answer::default() };
+        Ok(if told.marks_written == 0 { answer } else { answer.ending_in(args.said.receipt()) })
     }
 
-    fn draft(&self, cx: &ActContext, args: &TellArgs, share: u8, row: &TellRow) -> Result<Draft, Refusal> {
-        Draft::in_form(told_key(&args.line, args.period, share), kinds::TOLD, cx.place.clone(), row)
-            .map_err(|e| Refusal::new(words::INPUT_UNREADABLE, format!("a mark does not encode: {e:?}")))
-    }
-
-    /// The hook after `BudgetHit`: compare held plus spent with the levels in force and the marks; for a level newly
-    /// passed, its words as a note and the enqueue of `budget.tell`; a mark above the present share at a new cap is
-    /// removed by the same verb.
+    /// The hook after `BudgetHit`: compare held plus spent with the levels in force and the marks of the present
+    /// cap and period; for a level newly passed, its words as a note and one piece of the work `budget.tell`.
     fn level(&self, cx: &ActContext, view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         let unreadable = || Refusal::new(words::HOOK_POINT_UNREADABLE, "budget.level reads the moment BudgetHit after a hold or a settle");
         if point.phase != Phase::After {
             return Err(unreadable());
         }
         let hit: BudgetHit = postcard::from_bytes(&point.args).map_err(|_| unreadable())?;
+        if hit.line.len() > MOST_LINE_KEY_BYTES {
+            return Err(unreadable());
+        }
         let value = cx.settings.get(&keys::LEVELS).ok_or_else(|| Refusal::new(words::LEVELS_UNREADABLE, "budget.levels has no value in force"))?;
         let levels = read_levels(value).map_err(|why| Refusal::new(words::LEVELS_UNREADABLE, format!("budget.levels: {why}")))?;
-        let marks: Vec<Mark> = Self::marks(view, &hit.line, hit.period).into_iter().map(|(share, row)| Mark { share, cap: row.cap }).collect();
-        let step = step(&levels, hit.held, hit.spent, hit.cap, &marks);
+        let step = step(&levels, hit.held, hit.spent, hit.cap, &Self::told(view, &hit.line, hit.period, hit.cap));
         let mut out = Vec::new();
-        if let Some(text) = step.words {
+        // NEED[BUDGET-N4]: the mark lands when the core runs the entry, after this act: a second moment before
+        // that gives the same words again. "Once" needs the mark in the commit of the act that passed the level.
+        if let Some(text) = step.said.text() {
             out.push(HookOutcome::AddNote(text.to_owned()));
         }
-        if !step.is_empty() {
-            let args = TellArgs { line: hit.line, period: hit.period, cap: hit.cap, passed: step.passed, payer_told: step.payer_told, removed: step.removed, remeasured: step.remeasured };
-            // The enqueued input is the core's whole frame, as every call of the body is handed (`read_input`).
-            let args = postcard::to_allocvec(&args).expect("a tell encodes");
-            out.push(HookOutcome::Enqueue { verb: verbs::TELL, input: ActInput { args, ..ActInput::default() }.encode() });
+        if !step.passed.is_empty() {
+            let args = TellArgs { line: hit.line, period: hit.period, cap: hit.cap, passed: step.passed, said: step.said };
+            out.push(HookOutcome::Enqueue { verb: verbs::TELL, input: postcard::to_allocvec(&args).expect("a tell encodes") });
         }
         Ok(out)
     }
@@ -113,15 +102,10 @@ impl CompiledBody for BudgetBody {
     }
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        if name == &verbs::TELL {
-            self.tell(cx, view, self.args_of(name, cx, input)?)
-        } else if name == &verbs::LEFT {
-            let LeftArgs {} = self.args_of(name, cx, input)?;
-            // NEED[G151]: no read of the line the caller's own work is paid on; nothing stands in for it.
-            Err(Refusal::new(words::LINE_NOT_READ, "the core gives no read of the line this act is paid on (need G151)"))
-        } else {
-            Err(no_such_entry(name))
+        if name != &verbs::TELL {
+            return Err(no_such_entry(name));
         }
+        self.tell(cx, view, input)
     }
 
     fn hook(&self, hook: &Name, cx: &ActContext, view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {

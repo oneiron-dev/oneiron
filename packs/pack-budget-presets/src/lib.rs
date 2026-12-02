@@ -24,18 +24,17 @@ pub const PACK: Name = Name::new("budget");
 pub mod kinds {
     use core_pack_api::base::register::Name;
     /// That a level of a line was told in a period: when and to whom; no amount, no word of content. It travels, so
-    /// that another machine does not tell again. Keyed by line, period and level ([`crate::forms::told_key`]).
+    /// that another machine does not tell again. Keyed by line, period, cap and level ([`crate::forms::told_key`]).
     pub const TOLD: Name = Name::new("budget.told");
     pub const TABLE_TOLD: Name = Name::new("budget.told");
 }
 
-/// Its verbs. Each is also the power a caller's Grant must name.
+/// Its one verb. The brief's read `budget.left` (what is left of the line the caller's own work is paid on) is not
+/// declared: the core gives a body no read of that line (need G151), and a verb no code ends in is a promise not kept.
 pub mod verbs {
     use core_pack_api::base::register::Name;
-    /// Read: what is left of the line the caller's own work is paid on (the cap, what is held, what is spent).
-    pub const LEFT: Name = Name::new("budget.left");
-    /// Write, enqueued by the hook: writes the marks of the levels newly passed and removes the marks above the
-    /// present share, in one commit; tells the people the level names.
+    /// The entry of the pack's one kind of work, of the same name: the hook enqueues a piece and only the core
+    /// runs it. It writes the marks of the levels newly passed, in one commit. Nobody calls it by hand.
     pub const TELL: Name = Name::new("budget.tell");
 }
 
@@ -54,21 +53,27 @@ pub const HOOK_LEVEL: Name = Name::new("budget.level");
 /// The one effect `budget.tell` reaches: the rows of `budget.told` change. Unguarded.
 pub const EFFECT_TOLD_ROWS: Name = Name::new("budget.told_rows");
 
-/// The refusals the pack can end in. The brief's receipt words (`budget.plan`, `budget.land`, `budget.told`) are not
-/// declared: a body's answer carries no receipt word, so no code would end in them.
+/// The words the receipt of a telling ends in: the words the agent was given, or `budget.told` for a mark with none.
+pub mod receipts {
+    use core_pack_api::base::register::Name;
+    pub const PLAN: Name = Name::new("budget.plan");
+    pub const LAND: Name = Name::new("budget.land");
+    pub const TOLD: Name = Name::new("budget.told");
+    pub const ALL: &[Name] = &[PLAN, LAND, TOLD];
+}
+
+/// The refusals the pack can end in.
 pub mod words {
     use core_pack_api::base::register::Name;
-    /// The input's arguments do not decode as the verb's input form.
+    /// The bytes handed to `budget.tell` are not a telling the hook made.
     pub const INPUT_UNREADABLE: Name = Name::new("budget.input_unreadable");
     /// The value of `budget.levels` in force is not a list of levels.
     pub const LEVELS_UNREADABLE: Name = Name::new("budget.levels_unreadable");
     /// The hook was handed a point that is not the moment `BudgetHit` with a line's numbers.
     pub const HOOK_POINT_UNREADABLE: Name = Name::new("budget.hook_point_unreadable");
-    /// The core gives no read of the line the caller's own work is paid on (need G151).
-    pub const LINE_NOT_READ: Name = Name::new("budget.line_not_read");
     /// The body was called with a name that is not one of its verbs or hooks.
     pub const NO_SUCH_ENTRY: Name = Name::new("budget.no_such_entry");
-    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, LEVELS_UNREADABLE, HOOK_POINT_UNREADABLE, LINE_NOT_READ, NO_SUCH_ENTRY];
+    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, LEVELS_UNREADABLE, HOOK_POINT_UNREADABLE, NO_SUCH_ENTRY];
 }
 
 /// The pack's files, word for word from the old templates (COPY of `crates/oneiron-model/src/llm/budget/templates.rs`).

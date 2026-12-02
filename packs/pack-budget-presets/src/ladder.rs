@@ -6,9 +6,11 @@
 //! share is at or above it; a level fires ONCE (the fired set; here the rows of `budget.told`, keyed by line and
 //! period, so each line owns its set, as each old row owned its own); levels fire lowest first; a level with no words
 //! (the old `Silent50`) fires all the same and gives no words. Changed by the brief: when one step passes two levels
-//! the higher one's words are given (the old ladder queued both); a mark measured against another cap and above the
-//! present share is removed (the cap was raised), as the trial's `climb` reset its rungs at a new cap.
+//! the higher one's words are given (the old ladder queued both); the fired set is kept for each cap of the line
+//! (a mark names the cap it was told under), so a changed cap starts with none, as the trial's `climb` reset its
+//! rungs at a new cap, and no mark is ever removed.
 
+use crate::forms::{Passed, Said};
 use core_pack_api::decls::setting::Value;
 use std::collections::BTreeMap;
 
@@ -56,14 +58,12 @@ impl Level {
     }
 
     /// The level's words for the agent: the pack's file of that word, when the level tells the agent.
-    pub fn words(&self) -> Option<&'static str> {
-        if self.tells == Tells::Nobody {
-            return None;
-        }
-        match self.word.as_str() {
-            "plan" => Some(crate::texts::PLAN),
-            "land" => Some(crate::texts::LAND),
-            _ => None,
+    pub fn says(&self) -> Said {
+        match (self.tells, self.word.as_str()) {
+            (Tells::Nobody, _) => Said::Nothing,
+            (_, "plan") => Said::Plan,
+            (_, "land") => Said::Land,
+            _ => Said::Nothing,
         }
     }
 
@@ -120,46 +120,29 @@ pub fn percent_used(used: u64, cap: u64) -> u8 {
     share.min(100) as u8
 }
 
-/// A mark that stands: the level's share and the cap it was measured against.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Mark {
-    pub share: u8,
-    pub cap: u64,
-}
-
 /// What one moment does to one line's levels.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Step {
     /// The levels newly passed, lowest first: each gets a mark.
-    pub passed: Vec<u8>,
+    pub passed: Vec<Passed>,
     /// The words of the highest newly passed level that has words.
-    pub words: Option<&'static str>,
-    /// Some newly passed level tells the payer.
-    pub payer_told: bool,
-    /// Marks measured against another cap and above the present share: removed.
-    pub removed: Vec<u8>,
-    /// Marks measured against another cap and at or below the present share: kept, measured again at this cap.
-    pub remeasured: Vec<u8>,
+    pub said: Said,
 }
 
-impl Step {
-    pub fn is_empty(&self) -> bool {
-        self.passed.is_empty() && self.removed.is_empty() && self.remeasured.is_empty()
-    }
-}
-
-/// The step at a moment: the line's held and spent against its cap, the levels in force and the marks that stand.
-pub fn step(levels: &[Level], held: u64, spent: u64, cap: u64, marks: &[Mark]) -> Step {
+/// The step at a moment: the line's held and spent against its cap, the levels in force, and the shares already
+/// told for this line in this period UNDER THIS CAP. A mark of another cap or period decides nothing.
+pub fn step(levels: &[Level], held: u64, spent: u64, cap: u64, told: &[u8]) -> Step {
     let share = percent_used(held.saturating_add(spent), cap);
     let mut out = Step::default();
-    for mark in marks.iter().filter(|m| m.cap != cap) {
-        if mark.share > share { out.removed.push(mark.share) } else { out.remeasured.push(mark.share) }
+    let mut spoke = None;
+    for level in levels.iter().filter(|l| share >= l.share && !told.contains(&l.share)) {
+        if level.says() != Said::Nothing {
+            (out.said, spoke) = (level.says(), Some(out.passed.len()));
+        }
+        out.passed.push(Passed { share: level.share, agent_told: false, payer_owed: level.tells == Tells::AgentAndPayer });
     }
-    let stands = |s: u8| marks.iter().any(|m| m.share == s) && !out.removed.contains(&s);
-    for level in levels.iter().filter(|l| share >= l.share && !stands(l.share)) {
-        out.passed.push(level.share);
-        out.words = level.words().or(out.words);
-        out.payer_told |= level.tells == Tells::AgentAndPayer;
+    if let Some(n) = spoke {
+        out.passed[n].agent_told = true;
     }
     out
 }
