@@ -1,9 +1,9 @@
 # pack-e-sign: the pure parts, ported ahead of the pack's first build
 
-The pack `e-sign` cannot make its first build yet (its brief, section 5: G16, G8, G1, G4 and more). What does not
-depend on the core is ported here, values in and values out, so that the spine builder finds the pure parts done.
-No declaration, body, verb, job or Gate test is in this crate. Old paths are relative to the old repository at
-fc850abbb26; `E/` stands for `crates/oneiron/src/blob_artifact/esign/`. Lines are code lines, tests apart.
+The pure parts of the pack, ported before its first build: values in, values out. The first build (`NOTES.md`)
+added the declaration, the forms and the body, and calls these modules; what it changed in them is in `NOTES.md`
+("Changed in the ported modules"). Old paths are relative to the old repository at fc850abbb26; `E/` stands for
+`crates/oneiron/src/blob_artifact/esign/`. Lines are code lines, tests apart, as they stood at the port.
 
 ## The modules
 
@@ -92,6 +92,8 @@ fc850abbb26; `E/` stands for `crates/oneiron/src/blob_artifact/esign/`. Lines ar
   Option<PromiseMove>`. The promises themselves move through the `commitments` pack's verbs: the spine's.
 
 ## Left for the spine
+
+As it stood at the port. What the first build did of this list, and what is still left, is in `NOTES.md`.
 
 - `E/ledger.rs` (the rest): the rows, the claims, the held chain, the drafter's admission: rows and the core.
 - `E/ceremony.rs` (the rest): `enqueue_seal`, `sign`'s notice, `inspect_act_pages` (the port's "inspect a PDF's
