@@ -10,7 +10,7 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::decls::grant::roles::DELEGATE;
-use core_pack_api::rows::memory::{ApprovalState, ClaimBody, Source, WriterClass};
+use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, Source, WriterClass};
 use pack_persona::forms::{Card, CardArgs, CardExportArgs, CardGetArgs, CardPreview, ClaimState, ExpressionChange, ExpressionGetArgs, ExpressionRef, ExpressionSet, ExpressionValue, ExpressionWritten, Register, SaidBy, StandingBlock, StandingClaimArgs, StandingCompileArgs, StandingRef, StandingWritten};
 use pack_persona::{PACK, body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, holds, refused};
@@ -353,9 +353,21 @@ fn a_stated_value_stands_over_an_observed_one_and_after_its_retract_the_observed
     let _: pack_persona::forms::ExpressionRetracted = did(&mut vault, Some(ada), verbs::EXPRESSION_RETRACT, &ExpressionRef { claim: casual.claim });
     let _: pack_persona::forms::ExpressionRetracted = did(&mut vault, Some(ada), verbs::EXPRESSION_RETRACT, &ExpressionRef { claim: stated.claim });
     assert_eq!(values(&mut vault, Some(ada), her), [formal.clone()], "after her retracts the observed register stands again; the observed language still waits for her");
-    let accepted: ExpressionWritten = did(&mut vault, Some(ada), verbs::EXPRESSION_ACCEPT, &ExpressionRef { claim: english });
+    let accepted: ExpressionWritten = did(&mut vault, Some(ada), verbs::EXPRESSION_ACCEPT, &ExpressionRef { claim: english.clone() });
     assert_eq!(accepted.state, ClaimState::Live);
     assert_eq!(values(&mut vault, Some(ada), her), [(ExpressionValue::Language("en".into()), SaidBy::Observed), formal], "from her accept on the observed language stands");
+
+    // What the body's "accepted" rests on (body/mod.rs, `standing_values`): after every move of this pack, the one
+    // believed claim whose row another than its writer stamped is the claim she accepted. A move that stamps a
+    // believed claim again, for any other reason, turns this red.
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let stamped_by_another: Vec<RowKey> = rows
+        .iter()
+        .filter(|(_, row)| row.kind == kinds::EXPRESSION)
+        .filter_map(|(key, row)| row.read::<ClaimBody>().filter(|claim| claim.belief == BeliefState::Believed && row.stamp.who != claim.writer.id).map(|_| key.clone()))
+        .collect();
+    assert_eq!(stamped_by_another, [english], "only a person's accept stamps a believed claim of another writer");
 }
 
 /// Sentence 2. An agent proposes a standing claim about itself: it waits, `persona.standing.compile` does not show it,
