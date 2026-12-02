@@ -87,6 +87,8 @@ impl CompiledBody for BrowserBody {
             seat::step_list(cx, view, core, self.args(name, cx, input)?)
         } else if name == &OBSERVE {
             page::observe(self, cx, view, core, self.args(name, cx, input)?)
+        } else if name == &PICTURE_READ {
+            page::picture(cx, view, core, self.args(name, cx, input)?)
         } else if name == &ACT {
             page::act(self, cx, view, core, self.args(name, cx, input)?)
         } else if PRESSES.contains(name) {

@@ -9,9 +9,9 @@
 use super::seat::{control_words, listed_at, origin_mark};
 use super::{BrowserBody, agent_has, done, seat_key, seat_row, step_state_key, step_state_prefix, write_context};
 use crate::effect_class::ControlTextTooLong;
-use crate::forms::driver::{DriverAct, DriverFailure, EffectReceipt, HOST, Observation, PATH_ACT, PATH_IMAGE, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER, RenderedPage};
+use crate::forms::driver::{DriverAct, DriverFailure, EffectReceipt, HOST, Observation, PATH_ACT, PATH_IMAGE, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER, PATH_SCREENSHOT, RenderedPage, Screenshot};
 use crate::forms::web::{RenderAnswer, RenderFailure, RenderRequest, Rendered};
-use crate::forms::{Act, ActArgs, FillArgs, ObserveArgs, Observed, ObservedRow, Picture, PressArgs, Recorded, ScrollDirection, SeatHolder, SeatRef, SeatRow, StepStarted, StepStateRow};
+use crate::forms::{Act, ActArgs, FillArgs, ObserveArgs, Observed, ObservedRow, Picture, PictureArgs, Pictured, PressArgs, Recorded, ScrollDirection, SeatHolder, SeatRef, SeatRow, StepStarted, StepStateRow};
 use crate::outline::is_control;
 use crate::page_origin::{origin_of, parse_address};
 use crate::press::{Control, class_of_click, class_of_press_verb, press_verb_of};
@@ -176,6 +176,22 @@ pub(super) fn observe(body: &BrowserBody, cx: &ActContext, view: &dyn View, core
     let mut masked_here = 0;
     let rows = observation.rows.into_iter().map(|row| shown(row, &page, mask, &mut masked_here)).collect::<Result<Vec<_>, _>>()?;
     done(&Observed { address: observation.url.clone(), title: observation.title, origin: page.origin.clone(), rows, next: observation.next, masked_here }, Batch::new())
+}
+
+/// `browser.picture.read`: a picture of the page for one of the named reasons, taken, masked and held by the
+/// driver and read by its id. Nothing is written: the vault keeps a picture only with the step of an effect.
+pub(super) fn picture(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PictureArgs) -> Result<Answer, Refusal> {
+    let (_, seat) = seat_row(cx, view, args.seat)?;
+    agent_has(cx, &seat)?;
+    let taken: Screenshot = read_json(&read_driver(core, ports::DRIVER_SCREENSHOT, PATH_SCREENSHOT, vec![("seat", args.seat.to_hex()), ("trigger", args.trigger.as_str().to_string())])?)?;
+    if taken.bytes > crate::outline::OUTLINE_TEXT_BYTES_CEILING as u64 {
+        return Err(too_large("the picture"));
+    }
+    let bytes = read_driver(core, ports::DRIVER_IMAGE, PATH_IMAGE, vec![("seat", args.seat.to_hex()), ("image", taken.image)])?;
+    if !(200..300).contains(&bytes.status) || bytes.body.len() as u64 != taken.bytes {
+        return Err(Refusal::new(words::DRIVER_FAILED, "the driver holds no picture of the length it named"));
+    }
+    done(&Pictured { media_type: taken.media_type, width: taken.width, height: taken.height, bytes: bytes.body }, Batch::new())
 }
 
 /// The row a target names on the page as it is now: a live handle, or a locator, which names the first row

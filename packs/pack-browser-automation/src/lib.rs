@@ -66,6 +66,8 @@ pub mod verbs {
     /// The seat as it stands: its state and who has the guest.
     pub const SEAT_READ: Name = Name::new("browser.seat.read");
     pub const OBSERVE: Name = Name::new("browser.observe");
+    /// A picture of the page, for one of the named reasons. A read: nothing of it is kept.
+    pub const PICTURE_READ: Name = Name::new("browser.picture.read");
     /// An act of no class: open an address, scroll, type plain text, click a target of no class.
     pub const ACT: Name = Name::new("browser.act");
     pub const PRESS_SEND: Name = Name::new("browser.press.send");
@@ -127,6 +129,8 @@ pub mod ports {
     pub const DRIVER_RENDER: Name = Name::new("browser.driver.render");
     /// What the recorder kept.
     pub const DRIVER_RECORDED: Name = Name::new("browser.driver.recorded");
+    /// A picture of the page as it is, taken and held by the driver.
+    pub const DRIVER_SCREENSHOT: Name = Name::new("browser.driver.screenshot");
     /// The bytes of a picture the driver holds, by the id a receipt names.
     pub const DRIVER_IMAGE: Name = Name::new("browser.driver.image");
 }

@@ -173,6 +173,16 @@ pub fn routes(guest: &Arc<Mutex<Guest>>) -> Vec<Route> {
             Some(bytes) => Answer::new(200, bytes),
             None => Answer::new(404, json!({ "code": "browser_no_image", "message": "this session holds no such image" }).to_string()),
         })),
+        // The old `screenshot`: a picture is taken for a named trigger and held under an id (old `ScreenshotOutput`).
+        Route::new("GET", "/screenshot", with(guest, |guest, seen| {
+            let trigger = asked(&seen.path, "trigger").unwrap_or_default();
+            if !["outline_thin", "no_postcondition", "decider_reobserve", "no_accessibility_tree"].contains(&trigger.as_str()) {
+                return Answer::new(409, json!({ "code": "browser_input_invalid", "message": "a screenshot needs a named trigger" }).to_string());
+            }
+            let image = format!("shot-{}", guest.images.len() + 1);
+            guest.images.insert(image.clone(), PICTURE.to_vec());
+            Answer::new(200, json!({ "image": image, "media_type": "image/png", "width": 1280, "height": 800, "bytes": PICTURE.len(), "trigger": trigger, "url": guest.url, "title": guest.title, "capture_id": format!("cap-{image}") }).to_string())
+        })),
         Route::new("GET", "/render", with(guest, |_, seen| {
             let address = asked(&seen.path, "address").unwrap_or_default();
             let text = format!("{PAGE_WORDS} {}", "and more words of the page ".repeat(12));

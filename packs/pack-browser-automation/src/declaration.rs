@@ -89,6 +89,7 @@ fn driver_port() -> PortDecl {
         .with(read(ports::DRIVER_OBSERVE))
         .with(read(ports::DRIVER_RENDER))
         .with(read(ports::DRIVER_RECORDED))
+        .with(read(ports::DRIVER_SCREENSHOT))
         .with(read(ports::DRIVER_IMAGE))
         .with(effect(ports::DRIVER_ACT))
         .with(effect(ports::DRIVER_PRESS))
@@ -96,7 +97,7 @@ fn driver_port() -> PortDecl {
 
 /// One row per request the client shapes for the driver.
 fn requests() -> RequestTable {
-    use crate::forms::driver::{HOST, PATH_ACT, PATH_IMAGE, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER};
+    use crate::forms::driver::{HOST, PATH_ACT, PATH_IMAGE, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER, PATH_SCREENSHOT};
     let shape = |method: &str, path: &str, class: RequestClass| RequestShape { host: HOST.into(), method: method.into(), path: path.into(), class };
     RequestTable {
         shapes: vec![
@@ -105,6 +106,7 @@ fn requests() -> RequestTable {
             shape("GET", PATH_RECORDED, RequestClass::Read),
             shape("GET", PATH_RECEIPT, RequestClass::Read),
             shape("GET", PATH_IMAGE, RequestClass::Read),
+            shape("GET", PATH_SCREENSHOT, RequestClass::Read),
             shape("POST", PATH_ACT, RequestClass::Write),
             shape("POST", PATH_PRESS, RequestClass::Send),
         ],
@@ -142,6 +144,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         work(verbs::CLOSE, form::SEAT_REF, form::SEAT_SEEN, Undo::Unstated, &[effects::SEAT_ROWS]),
         VerbDecl::read(verbs::SEAT_READ, form::SEAT_REF, form::SEAT_SEEN),
         VerbDecl::read(verbs::OBSERVE, form::OBSERVE_ARGS, form::OBSERVED).calling(ports::DRIVER, ports::DRIVER_OBSERVE),
+        VerbDecl::read(verbs::PICTURE_READ, form::PICTURE_ARGS, form::PICTURED).calling(ports::DRIVER, ports::DRIVER_SCREENSHOT).calling(ports::DRIVER, ports::DRIVER_IMAGE),
         act,
         press(verbs::PRESS_SEND, OUTBOUND_SEND, Undo::Unstated, &[Loss::SecretLeaving]),
         press(verbs::PRESS_PUBLISH, OUTBOUND_SEND, Undo::Unstated, &[Loss::SecretLeaving]),
@@ -195,7 +198,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{DELEGATE, MEMBER};
     use verbs::*;
-    let agent = vec![OPEN, CLOSE, SEAT_READ, OBSERVE, ACT, PRESS_SEND, PRESS_PUBLISH, PRESS_ACCOUNT, PRESS_DESTRUCTIVE, FILL_SECRET, TAKEOVER_OFFER, STEP_LIST, RECORDED_READ];
+    let agent = vec![OPEN, CLOSE, SEAT_READ, OBSERVE, PICTURE_READ, ACT, PRESS_SEND, PRESS_PUBLISH, PRESS_ACCOUNT, PRESS_DESTRUCTIVE, FILL_SECRET, TAKEOVER_OFFER, STEP_LIST, RECORDED_READ];
     let member: Vec<Name> = agent.iter().cloned().chain([TAKEOVER_TAKE, TAKEOVER_RELEASE, SITE_ACTION_PUT]).collect();
     vec![RolePreset { role: MEMBER, powers: member }, RolePreset { role: DELEGATE, powers: agent }]
 }

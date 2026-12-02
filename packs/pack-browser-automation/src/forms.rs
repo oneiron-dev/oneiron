@@ -22,6 +22,8 @@ pub mod names {
     pub const SEAT_SEEN: Name = Name::new("browser.form.seat_seen");
     pub const OBSERVE_ARGS: Name = Name::new("browser.form.observe_args");
     pub const OBSERVED: Name = Name::new("browser.form.observed");
+    pub const PICTURE_ARGS: Name = Name::new("browser.form.picture_args");
+    pub const PICTURED: Name = Name::new("browser.form.pictured");
     pub const ACT_ARGS: Name = Name::new("browser.form.act_args");
     pub const PRESS_ARGS: Name = Name::new("browser.form.press_args");
     pub const FILL_ARGS: Name = Name::new("browser.form.fill_args");
@@ -123,6 +125,49 @@ pub struct Observed {
     pub next: Option<String>,
     /// How many values the client masked itself because the driver had left them readable.
     pub masked_here: u32,
+}
+
+/// Why a picture may be taken (the old `ScreenshotTrigger`). There is no picture by default: a step reads the
+/// rows, and a picture needs one of these named reasons. The picture of an effect is the pack's own and is asked
+/// for by no caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PictureTrigger {
+    /// The rows are too thin to act on.
+    OutlineThin,
+    /// The step's postcondition has no predicate to check.
+    NoPostcondition,
+    /// A routine choice answered "none" or "look again" for the second time.
+    DeciderReobserve,
+    /// The page has no accessibility tree.
+    NoAccessibilityTree,
+}
+
+impl PictureTrigger {
+    /// The trigger's name as the driver's contract spells it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OutlineThin => "outline_thin",
+            Self::NoPostcondition => "no_postcondition",
+            Self::DeciderReobserve => "decider_reobserve",
+            Self::NoAccessibilityTree => "no_accessibility_tree",
+        }
+    }
+}
+
+/// `browser.picture.read`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PictureArgs {
+    pub seat: Id,
+    pub trigger: PictureTrigger,
+}
+
+/// A picture of the page: its bytes as the driver took and masked them. Nothing of it is kept in the vault.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pictured {
+    pub media_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: Vec<u8>,
 }
 
 /// The direction of a scroll.
@@ -370,6 +415,7 @@ pub mod driver {
     pub const PATH_RENDER: &str = "/render";
     pub const PATH_RECORDED: &str = "/recorded";
     pub const PATH_IMAGE: &str = "/image";
+    pub const PATH_SCREENSHOT: &str = "/screenshot";
 
     /// The page as rows (old `Observation`, the fields the client reads; a field it does not read is skipped).
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -431,6 +477,17 @@ pub mod driver {
         /// Whether a picture is taken as the effect's evidence (`browser.step.picture`).
         #[serde(default)]
         pub screenshot: bool,
+    }
+
+    /// A screenshot the driver holds (old `ScreenshotOutput`, the fields the client reads): `image` names its bytes
+    /// for a read of the image.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Screenshot {
+        pub image: String,
+        pub media_type: String,
+        pub width: u32,
+        pub height: u32,
+        pub bytes: u64,
     }
 
     /// A failure of the driver: one of the old stable codes (`BrowserError::code` in the old `lib.rs`) and a line.

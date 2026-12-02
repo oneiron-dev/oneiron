@@ -392,3 +392,23 @@ fn without_the_views_pack_an_offer_stands_and_the_ask_is_shown_to_nobody() {
     let still: SeatSeen = vault.done_by(None, verbs::SEAT_READ, &SeatRef { seat }, home());
     assert_eq!(still.holder, SeatHolder::Awaited);
 }
+
+/// The picture half of the look: a picture needs one of the named reasons, it reaches the caller as the driver
+/// took it, and the vault keeps nothing of it (a picture is kept only with the step of an effect).
+#[test]
+fn a_picture_of_the_page_is_read_for_a_named_reason_and_nothing_of_it_is_kept() {
+    use pack_browser_automation::forms::{PictureArgs, PictureTrigger, Pictured};
+    let mut vault = Vault::installed();
+    let mia = vault.let_in("Mia", Some(home())).key;
+    let seat = vault.open_seat(Some(mia)).seat;
+    let picture: Pictured = vault.done_by(Some(mia), verbs::PICTURE_READ, &PictureArgs { seat, trigger: PictureTrigger::OutlineThin }, home());
+    assert_eq!((picture.bytes.as_slice(), picture.media_type.as_str(), picture.width, picture.height), (PICTURE, "image/png", 1280, 800));
+    assert!(vault.service.seen().iter().any(|seen| seen.path.starts_with("/screenshot?") && seen.path.contains("trigger=outline_thin")), "the driver was told the reason");
+    // While a person holds the guest the picture is refused like every call of the agent's.
+    seat_seen(vault.call_with(Some(mia), verbs::TAKEOVER_OFFER, &OfferArgs { seat, reason: "a puzzle only a person solves".into() }, home()), &verbs::TAKEOVER_OFFER);
+    let refusal = refused(vault.call_with(None, verbs::PICTURE_READ, &PictureArgs { seat, trigger: PictureTrigger::NoAccessibilityTree }, home()));
+    assert_eq!(refusal.word, words::HELD_BY_PERSON);
+    assert_eq!(vault.tables_holding(PICTURE), Vec::<String>::new(), "no stored row holds the picture");
+    vault.reopen();
+    assert!(vault.large_bytes_holding(PICTURE).is_empty(), "and no large bytes do");
+}
