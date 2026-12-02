@@ -1,8 +1,10 @@
-//! `fold.compact` and the owed work `fold.write`. The ask is a row of the run (its note joins an earlier ask's, as
-//! the old ledger did); the work is keyed by the run, so ONE fold is in flight for a run (old
-//! `compaction/driver/mod.rs` lines 609 to 615). The work's order carries each folded turn's version as read: a
-//! turn gone or changed before the landing ends the work and nothing lands (the epoch's batch expects every source
-//! at the version read).
+//! `fold.compact` and the owed work `fold.write`. The ask is a row of the run (its note joins an earlier waiting
+//! ask's, as the old ledger did). ONE fold is in flight for a run, not one fold ever (old `compaction/driver/mod.rs`
+//! lines 609 to 615): the ask that owes the work is marked in flight and the work is keyed by that ask's own row,
+//! so each fold is a new piece of work; an ask made while one is in flight waits, and the landing or the give-up
+//! of the fold in flight owes the next. The work's order carries each folded turn's version as read: a turn gone
+//! or changed before the landing ends the work and nothing lands (the epoch's batch expects every source at the
+//! version read).
 
 use super::ledger_rows::{StubRow, new_key, run_rows};
 use super::{Call, output, unreadable};
@@ -28,6 +30,8 @@ pub(crate) struct CompactAsk {
     pub run: Id,
     pub asked_note: Option<String>,
     pub asked_on: Vec<RowKey>,
+    /// This ask owes the fold in flight (its work is keyed by this row's key).
+    pub in_flight: bool,
 }
 
 /// The run's asks to fold at the call's place.
@@ -48,36 +52,78 @@ fn hot_steps(call: &Call<'_>) -> u64 {
     }
 }
 
+/// The order of the next fold over `turns`: the turns from `from` to the last before the hot tail, each at its
+/// version as this act reads it. `None` when nothing is left to fold.
+fn order_over(call: &Call<'_>, run: Id, turns: Vec<RowKey>, from: u64, ask: (RowKey, Option<String>), reader: Option<Id>) -> Result<Option<WriteOrder>, Refusal> {
+    let last = (turns.len() as u64).saturating_sub(1).saturating_sub(hot_steps(call));
+    if turns.len() as u64 <= hot_steps(call) || from > last {
+        return Ok(None);
+    }
+    let span = &turns[from as usize..=last as usize];
+    let versions = span.iter().map(|turn| call.view.get(turn).map(|row| row.version()).ok_or_else(|| Refusal::new(words::SOURCE_GONE, "a turn of the span is not shown to this act"))).collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(WriteOrder { run, turns, from, through: last, versions, reader, asks: vec![ask.0], note: ask.1 }))
+}
+
+/// The ask's row put at its key, with the turns it was made on as its sources.
+fn put_ask(call: &Call<'_>, key: RowKey, place: core_pack_api::rows::scope::Place, ask: &CompactAsk) -> Result<Batch, Refusal> {
+    let draft = Draft::in_form(key, kinds::PENDING, place, ask).map_err(|_| unreadable("the ask's row"))?;
+    call.core.memory().put_table_row(call.view, call.kind(&kinds::PENDING), &call.writer(), draft, &ask.asked_on)
+}
+
+/// The answer that owes `order`: the work keyed by the ask's own row, so a run folds again after a fold ended.
+fn owing(answer: Answer, order: &WriteOrder) -> Answer {
+    let key = order.asks.first().map(|ask| ask.key.clone()).unwrap_or_default();
+    answer.enqueuing(verbs::WRITE, &key, output(order))
+}
+
 /// `fold.compact`: records the ask and owes the work `fold.write` over the turns past the standing epoch and before
-/// the hot tail. With nothing to fold, the ask stands and no work is owed.
+/// the hot tail. With nothing to fold, or with a fold of the run in flight, the ask stands and no work is owed now.
 pub(crate) fn compact(call: &Call<'_>, args: CompactArgs) -> Result<Answer, Refusal> {
     let rows = run_rows(call, args.run);
     let asks = asks_of(call, args.run);
-    // A second ask before the fold starts joins its note to the first (old `folds.rs`, `SelfFoldCall::Compact`).
-    let earlier = asks.iter().filter_map(|(_, ask)| ask.asked_note.clone()).reduce(|a, b| format!("{a}\n{b}"));
+    let in_flight = asks.iter().any(|(_, ask)| ask.in_flight);
+    // A second ask before its fold starts joins its note to the waiting one (old `folds.rs`, `SelfFoldCall::Compact`);
+    // the ask in flight keeps its own: its note is in its order.
+    let waiting: Vec<&(RowKey, CompactAsk)> = asks.iter().filter(|(_, ask)| !ask.in_flight).collect();
+    let earlier = waiting.iter().filter_map(|(_, ask)| ask.asked_note.clone()).reduce(|a, b| format!("{a}\n{b}"));
     let note = match (earlier, args.note) {
         (Some(earlier), Some(note)) => Some(format!("{earlier}\n{note}")),
         (earlier, note) => note.or(earlier),
     };
-    let mut batch = asks.iter().fold(Batch::new(), |batch, (key, _)| batch.delete(key.clone()));
+    let mut batch = waiting.iter().fold(Batch::new(), |batch, (key, _)| batch.delete(key.clone()));
     if args.turns.is_empty() {
         return Err(Refusal::new(words::OVERLAP, "an ask to fold names the log's turns; this one names none"));
     }
-    let ask = CompactAsk { run: args.run, asked_note: note, asked_on: args.turns.clone() };
     let key = new_key(kinds::PENDING, args.run, call.cx.act);
-    let draft = Draft::in_form(key, kinds::PENDING, call.cx.place, &ask).map_err(|_| unreadable("the ask's row"))?;
-    batch = batch.and(call.core.memory().put_table_row(call.view, call.kind(&kinds::PENDING), &call.writer(), draft, &args.turns)?);
+    let from = rows.prefix_end().map_or(0, |end| end.saturating_add(1));
+    let order = if in_flight { None } else { order_over(call, args.run, args.turns.clone(), from, (key.clone(), note.clone()), Some(call.cx.for_whom.id))? };
+    let ask = CompactAsk { run: args.run, asked_note: note, asked_on: args.turns, in_flight: order.is_some() };
+    batch = batch.and(put_ask(call, key, call.cx.place, &ask)?);
     let folds = rows.marks.iter().map(|(_, row)| row.mark.fold).collect();
     let answer = Answer { output: output(&CompactAsked { folds }), batch, ..Answer::default() };
-    let from = rows.prefix_end().map_or(0, |end| end.saturating_add(1));
-    let last = (args.turns.len() as u64).saturating_sub(1).saturating_sub(hot_steps(call));
-    if args.turns.len() as u64 <= hot_steps(call) || from > last {
-        return Ok(answer);
+    Ok(match order {
+        Some(order) => owing(answer, &order),
+        None => answer,
+    })
+}
+
+/// The asks of `order` go (the old ledger took an ask when its fold started) and an ask that waited while it was in
+/// flight is owed next, from `from` (past the epoch just landed, or where the ended fold began). An ask whose next
+/// span cannot be read waits for the next `fold.compact`.
+fn answered_and_next(call: &Call<'_>, order: &WriteOrder, from: u64, mut answer: Answer) -> Result<Answer, Refusal> {
+    let asks = asks_of(call, order.run);
+    for (key, _) in asks.iter().filter(|(key, _)| order.asks.contains(key)) {
+        answer.batch = std::mem::take(&mut answer.batch).delete(key.clone());
     }
-    let span = &args.turns[from as usize..=last as usize];
-    let versions = span.iter().map(|turn| call.view.get(turn).map(|row| row.version()).ok_or_else(|| Refusal::new(words::SOURCE_GONE, "a turn of the span is not shown to this act"))).collect::<Result<Vec<_>, _>>()?;
-    let order = WriteOrder { run: args.run, turns: args.turns, from, through: last, versions, reader: Some(call.cx.for_whom.id) };
-    Ok(answer.enqueuing(verbs::WRITE, &args.run.to_stored(), output(&order)))
+    let Some((key, ask)) = asks.into_iter().find(|(key, ask)| !ask.in_flight && !order.asks.contains(key)) else {
+        return Ok(answer);
+    };
+    let place = call.view.get(&key).map_or(call.cx.place, |row| row.place);
+    let Ok(Some(next)) = order_over(call, order.run, ask.asked_on.clone(), from, (key.clone(), ask.asked_note.clone()), order.reader) else {
+        return Ok(answer);
+    };
+    answer.batch = std::mem::take(&mut answer.batch).and(put_ask(call, key, place, &CompactAsk { in_flight: true, ..ask })?);
+    Ok(owing(answer, &next))
 }
 
 /// The writer's instructions: the request is JSON (the span's turns, the pins, the note, the summary's budget); the
@@ -102,7 +148,8 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     let tried = WorkTry::read(input)?;
     let order: WriteOrder = postcard::from_bytes(&tried.bytes).map_err(|_| unreadable("the order of the fold"))?;
     let span = order.turns.get(order.from as usize..=order.through as usize).filter(|span| span.len() == order.versions.len()).ok_or_else(|| unreadable("the order's span"))?;
-    let give_up = |word| Ok(Answer::default().then(NextMove::GiveUp { word }));
+    // A fold that ends unlanded answers its asks and owes the one that waited, from where it began.
+    let give_up = |word| answered_and_next(call, &order, order.from, Answer::default().then(NextMove::GiveUp { word }));
     // A span that has its epoch is never written again (old `compaction/tables.rs`: no second epoch for a span);
     // what is left of the work is the board's fold. A try after a held board fold is handed no `left`.
     let landed = run_rows(call, order.run).stubs.iter().any(|(_, row)| row.epoch.as_ref().is_some_and(|epoch| (epoch.from, epoch.through) == (order.from, order.through)));
@@ -127,9 +174,8 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     // try's inner call is named by the work and the request, so a retry with the same request would find the
     // earlier call again instead of asking the writer anew.
     let failed = tried.left.as_deref().and_then(|left| SummaryCheck::ALL.iter().copied().find(|check| check.as_str().as_bytes() == left));
-    // The agent's note of its asks to fold goes to the writer (old `driver/request.rs`): the asks the work is shown.
-    let note = asks_of(call, order.run).into_iter().filter_map(|(_, ask)| ask.asked_note).reduce(|a, b| format!("{a}\n{b}"));
-    let mut request = summary_checks::request_input(order.from, &steps, &[], note.as_deref(), budget, failed);
+    // The agent's note of its asks to fold goes to the writer (old `driver/request.rs`), as the order holds it.
+    let mut request = summary_checks::request_input(order.from, &steps, &[], order.note.as_deref(), budget, failed);
     if failed.is_some() {
         request["try"] = serde_json::Value::from(tried.number);
     }
@@ -194,13 +240,11 @@ fn land(call: &Call<'_>, order: &WriteOrder, span: &[RowKey], summary: String) -
     for (turn, version) in span.iter().zip(&order.versions) {
         batch = batch.expect(turn.clone(), Expected::Version(*version));
     }
-    // The ask is answered: it goes with the landing (the old ledger took it when its fold started).
-    for (key, _) in asks_of(call, order.run) {
-        batch = batch.delete(key);
-    }
     let written = Written { word: words::LANDED, epoch: Some(key), stubs: vec![StubPut { fold: ledger.last, key: stub_key }] };
     // CHOICE[FOLD-12]: the folded turns' frames are folded by one owed call after the epoch's own commit: the next try.
-    Ok(Answer { output: output(&written), batch, ..Answer::default() }.ending_in(words::LANDED).then(NextMove::TryAgainAfter { after_ms: 0, left: BOARD_STEP.to_vec() }))
+    let landed = Answer { output: output(&written), batch, ..Answer::default() }.ending_in(words::LANDED).then(NextMove::TryAgainAfter { after_ms: 0, left: BOARD_STEP.to_vec() });
+    // The asks this fold answers go with the landing; an ask made while it was in flight is folded next.
+    answered_and_next(call, order, order.through.saturating_add(1), landed)
 }
 
 /// What a landed fold leaves for the next try of its work: the owed call of the board's fold.

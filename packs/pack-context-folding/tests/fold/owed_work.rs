@@ -26,18 +26,19 @@ fn epochs(vault: &mut Vault) -> usize {
     rows
 }
 
+/// One fold in flight: the first ask owes the work with its own note in the order; a second ask made while it is
+/// in flight waits beside it and is owed next when the first ends (here unlanded: no writer is reachable).
 #[test]
-fn two_asks_to_fold_one_run_owe_one_work_whose_note_joins_both_and_with_no_writer_reachable_no_epoch_lands_and_the_raw_window_stays() {
+fn a_second_ask_while_a_fold_is_in_flight_waits_and_is_owed_next_and_with_no_writer_reachable_no_epoch_lands() {
     let mut vault = vault();
     let turns = log(&mut vault, &["one", "two", "three", "four", "five"], home());
     let ask = |note: &str| CompactArgs { run: run(), turns: turns.clone(), note: Some(note.to_string()) };
     let _: CompactAsked = vault.owner(verbs::COMPACT, &ask("keep the seed list"), home());
     let _: CompactAsked = vault.owner(verbs::COMPACT, &ask("and the bed plan"), home());
-    assert_eq!(rows_in(&mut vault, &kinds::PENDING), 1, "one ask stands for the run");
-    assert!(!vault.tables_holding(b"keep the seed list\nand the bed plan").is_empty(), "the second ask joined its note to the first");
-    vault.reopen();
-    assert_eq!(fold_write_tries(&mut vault), 1, "one work for the run, one try");
+    assert_eq!(rows_in(&mut vault, &kinds::PENDING), 2, "the ask in flight and the ask that waits");
+    assert_eq!(fold_write_tries(&mut vault), 2, "one work for each fold, one after the other, one try each");
     assert!(work_ended_with(&mut vault, "fold.writer_unreachable"), "the try gave up by name where the writer's call would be");
+    assert_eq!(rows_in(&mut vault, &kinds::PENDING), 0, "each ended fold answered its ask");
     assert_eq!(epochs(&mut vault), 0, "no epoch landed");
 }
 

@@ -239,6 +239,10 @@ pub struct WriteOrder {
     pub versions: Vec<Id>,
     /// Whose kept frames of the folded turns the owed `board.frame.fold` folds: the one the ask was for.
     pub reader: Option<Id>,
+    /// The asks this fold answers: the landing deletes these and no ask made while it was in flight.
+    pub asks: Vec<RowKey>,
+    /// The asks' note as it stood when the work was enqueued: every try's request is made from the order alone.
+    pub note: Option<String>,
 }
 
 /// The answer of `fold.write`: `fold.landed` with the epoch's key, or `fold.kept_raw` with none.

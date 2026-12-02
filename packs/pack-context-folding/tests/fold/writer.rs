@@ -14,14 +14,19 @@ use pack_model_routing::forms::names as form;
 use pack_model_routing::forms::{CacheWindows, CallKind, Finish, InputUsage, Locality, Model, ModelHere, Offer, OutputUsage, PaidBy, Part, Prices, Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest, Terminal, Usage};
 use proofs_host::Vault;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 const WRITER: &str = "writer";
 const SUMMARY: &str = "Planned the heirloom tomato beds from the catalogue and the soil test.";
 const NOTE: &str = "keep the variety list";
 
 /// The stand-in writer: `describe` says its one model is ready; `serve` reads the span asked in the request (the
-/// user message, JSON) and answers one JSON object for it, as the writer's instructions ask.
-struct Writer(Declaration, Replies);
+/// user message, JSON) and answers one JSON object for it, as the writer's instructions ask. It keeps the note of
+/// every request it served, in order.
+struct Writer(Declaration, Replies, Heard);
+
+/// The notes the stand-in writer was asked with, one per call.
+type Heard = Arc<Mutex<Vec<String>>>;
 
 /// How the stand-in writer replies.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -30,9 +35,11 @@ enum Replies {
     Summary,
     /// A summary shorter than the checks' floor of 16 tokens, every time.
     TooShort,
+    /// Too short for the first three calls (one fold's tries), then a summary that passes.
+    TooShortThenSummary,
 }
 
-fn writer(replies: Replies) -> (Declaration, Writer) {
+fn writer(replies: Replies, heard: Heard) -> (Declaration, Writer) {
     let (describe, serve) = (Name::new("writer.describe"), Name::new("writer.serve"));
     let mut d = Declaration::new(Name::new(WRITER), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
@@ -43,7 +50,7 @@ fn writer(replies: Replies) -> (Declaration, Writer) {
     d.ports_filled = vec![pack_model_routing::port::SLOT];
     d.grant_asked.powers = [describe, serve].into_iter().collect();
     d.words.error_words = vec![Name::new("writer.unreadable")];
-    (d.clone(), Writer(d, replies))
+    (d.clone(), Writer(d, replies, heard))
 }
 
 impl CompiledBody for Writer {
@@ -61,11 +68,20 @@ impl CompiledBody for Writer {
         let request: SlotRequest = postcard::from_bytes(&args).map_err(|_| unreadable())?;
         let asked = request.messages.last().and_then(|message| message.parts.iter().find_map(|part| if let Part::Text { text, .. } = part { Some(text.clone()) } else { None })).ok_or_else(unreadable)?;
         let asked: serde_json::Value = serde_json::from_str(&asked).map_err(|_| unreadable())?;
-        // The agent's note reaches the writer: the summary is answered only to a request that carries it.
-        if asked["note"] != serde_json::Value::from(NOTE) {
+        // The agent's note reaches the writer: the summary is answered only to a request that carries one.
+        let Some(note) = asked["note"].as_str() else {
             return Err(Refusal::new(Name::new("writer.unreadable"), "the request carries no note of the agent's"));
-        }
-        let summary = if self.1 == Replies::Summary { SUMMARY } else { "beds" };
+        };
+        let calls = {
+            let mut heard = self.2.lock().unwrap();
+            heard.push(note.to_owned());
+            heard.len()
+        };
+        let summary = match self.1 {
+            Replies::Summary => SUMMARY,
+            Replies::TooShortThenSummary if calls > 3 => SUMMARY,
+            _ => "beds",
+        };
         let reply = serde_json::json!({ "from": asked["from"], "through": asked["through"], "summary": summary }).to_string();
         let usage = Usage { input: InputUsage { total: 12, cache_read: 0, cache_write: 0 }, output: OutputUsage { total: 5, text: 5, reasoning: 0 } };
         let served = SlotAnswer::Served { parts: vec![Part::Text { text: reply, signature: None }], terminal: Terminal { finish: Finish::Stop, usage: Some(usage), model_answered: None, partial: None } };
@@ -80,7 +96,13 @@ impl CompiledBody for Writer {
 /// A vault with context folding, the hub, the stand-in writer, the catalogue that binds the role `compaction` to the
 /// writer's free offer, and the Owner's row "reversible work never asks".
 fn vault_with_a_writer(replies: Replies) -> Vault {
-    let (declaration, body) = writer(replies);
+    vault_with_a_writer_heard(replies).0
+}
+
+/// The same vault, with the notes the writer hears.
+fn vault_with_a_writer_heard(replies: Replies) -> (Vault, Heard) {
+    let heard = Heard::default();
+    let (declaration, body) = writer(replies, heard.clone());
     let first = [pack_model_routing::declaration(), declaration.clone()];
     let mut vault = vault_with(|build| build.with_pack(pack_model_routing::declaration(), pack_model_routing::body()).with_pack(declaration, body), &first);
     let place = home();
@@ -95,7 +117,7 @@ fn vault_with_a_writer(replies: Replies) -> Vault {
     // The hub learns from the filler's own `describe` that its entry keeps no answer (its job, run here by hand).
     let _: RowsChanged = vault.owner(pack_model_routing::verbs::HERE_REPORT, &(), place);
     vault.never_ask_for_reversible_work();
-    vault
+    (vault, heard)
 }
 
 const TEXTS: [&str; 5] = ["read the heirloom seed catalogue page by page and listed the tomato varieties to sow this spring", "ran the soil test of the three raised beds and noted acidity, nitrogen and drainage for each", "planned which variety goes in which bed by sun hours", "water the beds", "check the seedlings"];
@@ -136,6 +158,58 @@ fn fold_write_lands_the_epoch_and_its_stub_in_one_batch_and_the_window_names_the
     // An erase of one covered turn takes the epoch's words and the stub's.
     vault.erase(&turns[1], home());
     assert!(holding(&mut vault, SUMMARY.as_bytes()).is_empty(), "no stored row holds the summary after the erase: {:?}", holding(&mut vault, SUMMARY.as_bytes()));
+}
+
+/// Turns that come after the first five, long enough that a summary of three of them fits its budget.
+const MORE: [&str; 5] = ["sowed the first tray of heirloom tomato seeds under the grow light and labelled each cell by its variety name", "moved the seedlings of the first tray to the cold frame for an afternoon to harden them before the beds", "staked the tallest of the hardened seedlings in the first raised bed and watered them in with the rain barrel", "check the cold frame", "close the cold frame"];
+
+/// The run's epochs as the Owner lists them: (number, from, through).
+fn epoch_spans(vault: &mut Vault) -> Vec<(u64, u64, u64)> {
+    let listed: pack_context_folding::forms::FoldList = vault.owner(verbs::LIST, &pack_context_folding::forms::ListArgs { run: run() }, home());
+    listed.folds.iter().filter_map(|line| line.epoch.as_ref().map(|epoch| (epoch.number, epoch.from, epoch.through))).collect()
+}
+
+/// One fold in flight, not one fold ever (old `compaction/driver/mod.rs` 609 to 615): a run folds again after a fold landed.
+#[test]
+fn one_run_folds_twice_one_fold_after_the_other_the_second_epoch_past_the_first() {
+    let mut vault = vault_with_a_writer(Replies::Summary);
+    let mut turns = log(&mut vault, &TEXTS, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    vault.ticks(6);
+    turns.extend(log(&mut vault, &MORE, home()));
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    vault.ticks(6);
+    assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2), (2, 3, 7)], "a second epoch past the first, before the hot tail");
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "both asks were answered");
+}
+
+/// A fold given up (`fold.kept_raw`) does not end the run's folding: its next ask owes a new piece of work.
+#[test]
+fn a_run_whose_fold_ended_kept_raw_folds_again_at_its_next_ask() {
+    let mut vault = vault_with_a_writer(Replies::TooShortThenSummary);
+    let turns = log(&mut vault, &TEXTS, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    assert_eq!(tries_of_the_work(&vault.ticks(10)), 3, "three tries, then the work ends kept raw");
+    assert_eq!(epochs(&mut vault), 0, "no epoch after the give-up");
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    vault.ticks(6);
+    assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2)], "the next ask folded the span");
+}
+
+/// An ask made while a fold is in flight is not lost: the landing deletes only the asks its span answered, and the
+/// longer span is folded next, with the later ask's own note (the order of the fold in flight holds the first note).
+#[test]
+fn an_ask_made_while_a_fold_is_in_flight_is_folded_next_with_its_own_note() {
+    const OTHER: &str = "and the hardening dates";
+    let (mut vault, heard) = vault_with_a_writer_heard(Replies::Summary);
+    let mut turns = log(&mut vault, &TEXTS, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    turns.extend(log(&mut vault, &MORE, home()));
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(OTHER.into()) }, home());
+    vault.ticks(12);
+    assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2), (2, 3, 7)], "the first span, then the longer one");
+    assert_eq!(*heard.lock().unwrap(), vec![NOTE.to_string(), OTHER.to_string()], "one writer's call each, each with its own ask's note");
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "both asks were answered");
 }
 
 /// Sentence 4.
