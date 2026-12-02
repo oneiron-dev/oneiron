@@ -501,6 +501,33 @@ pub trait CoreCalls {
     /// the act's own rules would withhold from `call_port`; it runs no entry and opens no ask. No default body: a
     /// core that answered `None` without looking would hand a pack a fill it may start a second time.
     fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer>;
+    /// Needs HEALTH-RANDOM and ESIGN-LINK of the fan-out: the NEXT 32 random bytes of this act (a link's token, the
+    /// draw of a sample). The Gate draws them for the act and keeps them with it: every run of the same act (after a
+    /// hold, a refusal of an inner act, a close and reopen) is handed the same bytes in the same order, so a request
+    /// made from them reads the same each time; another act, and another pack's body inside this act, draws others.
+    /// No caller can choose or foresee them.
+    /// It can NOT reach: a clock, a host's own source of random numbers, or the bytes another act or pack drew.
+    /// The default body refuses (`pack.no_act_random`): a stand-in of a test hands its own.
+    fn act_random(&self) -> Result<[u8; 32], Refusal> {
+        Err(Refusal::new(words::NO_ACT_RANDOM, "this core draws no random bytes for an act"))
+    }
+    /// Need RANK-N2 of the fan-out: the microseconds this run of the act's body has taken so far, as the Gate
+    /// measures them on the host's steady clock (a clock that never goes back) from the moment it handed the body
+    /// its act. A body measures its own deadline against it (a Setting of its pack, or a deadline its caller named in
+    /// the input): the Gate sets no deadline of its own on a body, and the act's moment is `ActContext::at`.
+    /// It can NOT reach any other clock, nor tell the time of day. Refused (`pack.no_act_time`) where the host
+    /// filled no steady clock, and by the default body.
+    fn act_spent_micros(&self) -> Result<u64, Refusal> {
+        Err(Refusal::new(words::NO_ACT_TIME, "this core measures no time of an act"))
+    }
+    /// Need TASKS-CALLER-PACK of the fan-out: the pack whose BODY made the call this body runs for (a nested call of
+    /// the verb, or a fill), as the Gate proved it; `None` when no body called ([`CoreCalls::called_by_a_body`] is
+    /// false). An offerer lets ONE named pack make a move no other caller may by asking this.
+    /// It can NOT tell the packs further out, the first holder of the chain (that is `ActContext::actor`), the
+    /// calling body's verb, or what that body read. The default body says `None`.
+    fn calling_pack(&self) -> Option<Name> {
+        None
+    }
 }
 
 /// The trait a COMPILED body implements (DESIGN.md 4.6, the fourth form).
