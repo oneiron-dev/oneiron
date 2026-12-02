@@ -49,7 +49,7 @@ pub fn declaration() -> Declaration {
         role_presets: role_presets(),
     };
     // The Grant it asks for itself: what its body calls nested (every holder on the way of a nested call holds it).
-    d.grant_asked = GrantAsked { powers: [calls::MEMORY_READ, calls::TALK_READ_THREAD, calls::TALK_READ_SPAN, calls::MODEL_GENERATE].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [calls::MEMORY_READ, calls::TALK_READ_THREAD, calls::TALK_READ_SPAN, calls::MODEL_GENERATE].into_iter().chain(calls::MODEL_INSIDE_GENERATE).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("WRITER.md", WRITER_TEXT.as_bytes())];
     d
 }
