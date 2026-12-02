@@ -70,6 +70,11 @@ pub(crate) struct PortFacts<'g> {
     pub audience: Vec<core_pack_api::Audience>,
     /// The door to Memory over the act's own view (`core_gate_read::memory_door`).
     pub memory: crate::memory_door::ActMemory<'g>,
+    /// The Owners who are in, by the state the act was read and judged on (`Folded::owners`), read when the body
+    /// asks (`CoreCalls::owners`; the packs' needs CRIT-OWNER and HEALTH-OWNER-ID).
+    pub owners: Box<dyn Fn() -> Vec<core_base::fingerprint::Id> + 'g>,
+    /// The Owner's yes this act ran under, or was covered by: an act its body starts may go under it (ruling R1).
+    pub cover: Option<super::held::Cover>,
 }
 
 /// The Gate's `CoreCalls` for one run of one pack's body.
@@ -152,20 +157,30 @@ impl<'g> GateCalls<'g> {
         InnerCall::Refused(refusal)
     }
 
-    fn inner_call(&self, verb: &Name) -> CallId {
+    /// What the ids of this body's inner calls are made from: the outer act; for a try of a pack's work (ruling R3,
+    /// the packs' need DISP-N4) the WORK and the request, so the next try of the same work finds, for the same
+    /// request, the held or done act its earlier try made (one ask, one send), and another request is a new act.
+    fn slot_base(&self, request: &[u8]) -> Vec<u8> {
+        match &self.header.act.origin {
+            Origin::Work { work, .. } => [crate::tick::pack_work::CALL_PREFIX, &work.to_stored()[..], request].concat(),
+            _ => self.outer.0.to_stored().to_vec(),
+        }
+    }
+
+    fn inner_call(&self, verb: &Name, input: &[u8]) -> CallId {
         let n = self.next.get();
         self.next.set(n.saturating_add(1));
-        CallId::of(&[&self.outer.0.to_stored()[..], &n.to_le_bytes()[..], verb.as_str().as_bytes()])
+        CallId::of(&[&self.slot_base(input)[..], &n.to_le_bytes()[..], verb.as_str().as_bytes()])
     }
 
     /// The stable slot of a fill: the outer act, the port operation, and the number of this body's call of that
     /// operation (taken by every call of it, also one refused before a filler ran). Neither the filler named nor an earlier call of a verb moves it, so when the outer act runs again
     /// the same fill finds its first act; the slot is bound to that act's filler and request by the digest of its
     /// call (GA-3), and another binding is refused ([`super::words::FILL_CHANGED`]).
-    fn fill_slot(&self, line: &PortCall) -> CallId {
+    fn fill_slot(&self, line: &PortCall, request: &[u8]) -> CallId {
         let mut slots = self.fill_slots.borrow_mut();
         let n = slots.entry(line.clone()).or_insert(0);
-        let call = CallId::of(&[&self.outer.0.to_stored()[..], b"fill", line.port.as_str().as_bytes(), line.operation.as_str().as_bytes(), &n.to_le_bytes()[..]]);
+        let call = CallId::of(&[&self.slot_base(request)[..], b"fill", line.port.as_str().as_bytes(), line.operation.as_str().as_bytes(), &n.to_le_bytes()[..]]);
         *n = n.saturating_add(1);
         call
     }
@@ -193,16 +208,17 @@ impl<'g> GateCalls<'g> {
     /// operation it called, with the slot that call took. `chain`: the holders the inner act is judged under.
     /// `bound`: the row a fill is bound to, at the version this act's own view gave ([`Self::bound_row`]). The inner
     /// act carries it after every row THIS act is bound to, whether it is a fill or a verb this body called.
-    fn inner_act(&self, verb: &Name, input: Vec<u8>, chain: Vec<Holder>, fills: Option<(PortCall, CallId)>, bound: Option<(RowKey, core_base::fingerprint::Id)>) -> InnerCall {
+    /// `at`: the place the body named for it ([`Self::place_named`]); none: this act's own place.
+    fn inner_act(&self, verb: &Name, input: Vec<u8>, chain: Vec<Holder>, fills: Option<(PortCall, CallId)>, bound: Option<(RowKey, core_base::fingerprint::Id)>, at: Option<Place>) -> InnerCall {
         let (fills, slot) = fills.unzip();
         let req = CallReq {
-            call: slot.unwrap_or_else(|| self.inner_call(verb)),
+            call: slot.unwrap_or_else(|| self.inner_call(verb, &input)),
             verb: verb.clone(),
             input,
             // Not read: a nested call is proved by the outer act's holders (`judge::prove_actor`).
             presented: core_people::Presented::OneMachine,
             for_whom: self.for_whom,
-            place: self.place,
+            place: at.unwrap_or(self.place),
         };
         let inner_held = crate::judge::held_of(req.call);
         if let Some((held, refusal)) = &self.dropped
@@ -214,7 +230,7 @@ impl<'g> GateCalls<'g> {
         let Ok(mut gate) = self.gate.try_borrow_mut() else {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
         };
-        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some() };
+        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), cover: self.header.cover.clone(), ..Default::default() };
         // The logical depth of a fill: it travels in the origin, also of a held fill, so a chain of fills that is held
         // at each hop (one go, one more fill) ends at the same bound as one stack of calls.
         // How deep the calling act stands: its own depth when it is a fill, else what it carries as a verb called
@@ -266,6 +282,34 @@ impl<'g> GateCalls<'g> {
         }
     }
 
+    /// The packs' needs C-9 and TASK-FILL-PLACE: the place a body named for an inner act of its own. Only a pack's
+    /// OWN act may name one (no person started the chain), and only a place inside the place it was judged at. The
+    /// firing of a job at the vault's level (so every entry that hears) names a place where a row its view served
+    /// stands: the commit door's own rule for such a job's writes, and the heard row's place. The inner act is then
+    /// judged AT that place like every act: each holder's Grant must reach it.
+    fn place_named(&self, gate: &Gate, place: Place) -> Result<Place, Refusal> {
+        let whole_vault = matches!(&self.header.act.origin, Origin::Job { job, .. } if gate.tables.jobs.get(job).is_some_and(|d| d.place == core_decls::schedule::JobPlace::Vault));
+        let own = self.chain.first().is_some_and(|first| first.kind == core_decls::grant::HolderKind::Pack);
+        let inside = || if whole_vault { (self.header.shown)().iter().any(|row| place.is_inside(&row.place)) } else { place.is_inside(&self.place) };
+        match place == self.place || (own && inside()) {
+            true => Ok(place),
+            false => Err(Refusal::new(crate::core_body::part_a::words::OUTSIDE_THE_PLACE, "the call names a place outside the place its calling act was judged at (for a job at the vault's level: a place where it read no row), or a person started that act: only a pack's own act names a place, inside its own")),
+        }
+    }
+
+    /// The input of a verb this body calls, and the place its frame named when the verb acts at the call's place
+    /// and this is a pack's own act ([`Self::place_named`]). Every other frame goes on as it came.
+    fn placed(&self, verb: &Name, input: &[u8]) -> Result<(Vec<u8>, Option<Place>), Refusal> {
+        let own = self.chain.first().is_some_and(|first| first.kind == core_decls::grant::HolderKind::Pack);
+        let Some(mut frame) = postcard::from_bytes::<ActInput>(input).ok().filter(|frame| own && frame.place.is_some()) else { return Ok((input.to_vec(), None)) };
+        let gate = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
+        if !gate.tables.verbs.get(verb).is_some_and(|v| v.decl.place == core_pack_api::PlaceFrom::Call) {
+            return Ok((input.to_vec(), None));
+        }
+        let at = frame.place.take().map(|place| self.place_named(&gate, place)).transpose()?;
+        Ok((frame.encode(), at))
+    }
+
     /// Need G1: the ONE pack this call names as the filler of an operation inside, as a holder, and the name of
     /// its entry for the operation. Refused, with a word that says what is missing, when the call names no filler
     /// (the core keeps no default), when the named pack is not installed, is switched off or was removed, and
@@ -284,13 +328,13 @@ impl<'g> GateCalls<'g> {
     // CHOICE[G1-grant]: the first caller and every pack on the way STAY holders of the fill, each with its limits (the design's A16), and the filler is added. The entry's power is asked of the filler pack's own Grant alone (`judge::judge_fill_power`): what lets the others reach it is the port line (the caller's verb lists the operation, the entry fills it, the port's pack and the filler are in force), a leave for this ONE entry. It opens nothing else: the holders the calling act was judged under are asked again, at every judgement of the fill, for the power they called under (`types::OnTheWay`); the sights of every holder narrow the entry's view; and each onward call of its body, a verb or another port, is judged under all of them.
     /// Runs the filler's entry as an inner act of this one. The entry is handed the request as the arguments of a
     /// frame made here: no place, audience, payer, amount or recipient of the caller's reaches it.
-    fn fill(&self, call: &PortCall, slot: CallId, filler: Holder, entry: &Name, request: &[u8], bound: Option<(RowKey, core_base::fingerprint::Id)>) -> PortAnswer {
+    fn fill(&self, call: &PortCall, slot: CallId, filler: Holder, entry: &Name, request: &[u8], bound: Option<(RowKey, core_base::fingerprint::Id)>, at: Option<Place>) -> PortAnswer {
         let mut chain = self.chain.clone();
         if !chain.contains(&filler) {
             chain.push(filler);
         }
         let input = ActInput { args: request.to_vec(), ..ActInput::default() }.encode();
-        match self.inner_act(entry, input, chain, Some((call.line(), slot)), bound) {
+        match self.inner_act(entry, input, chain, Some((call.line(), slot)), bound, at) {
             InnerCall::Done(output) => PortAnswer::Answered(output),
             InnerCall::Held(held) => PortAnswer::Held(held),
             InnerCall::DoneNotAtHand(why) => PortAnswer::DoneNotAtHand(why),
@@ -300,6 +344,25 @@ impl<'g> GateCalls<'g> {
             }
             InnerCall::Refused(refusal) => PortAnswer::Refused(refusal),
         }
+    }
+
+    /// The reader of a Setting for this act at `place`: the chain of parents of the place's project, the person the
+    /// act is for and this machine, as the values handed with the act are read (`judge::settings_in_force`).
+    /// A project the vault does not hold has no chain (an empty one): `core_setting::value_at_place` then checks the
+    /// key first and refuses the place in the word it gives a project beyond the judged place, so a body cannot tell
+    /// a project that is nowhere from one outside its place, whatever key it asks with.
+    fn setting_reader(&self, place: &Place) -> Result<(&crate::view::NarrowedView, core_setting::ReadAt), Refusal> {
+        if let Some(refusal) = self.stopped.borrow().clone() {
+            return Err(refusal);
+        }
+        let machine = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?.machine;
+        let view = self.header.memory.act_view();
+        let chain = match place.project {
+            core_rows::scope::Axis::One(project) => core_project::parent_chain(view.whole(), core_project::ProjectId(project)).unwrap_or_default(),
+            core_rows::scope::Axis::Whole => core_scope::ParentChain::alone(*place),
+        };
+        let person = self.for_whom.or(self.chain.first().copied()).and_then(|h| h.person_id());
+        Ok((view, core_setting::ReadAt { chain, person, machine: Some(machine), item: None, row: None }))
     }
 }
 
@@ -357,6 +420,12 @@ impl CoreCalls for GateCalls<'_> {
         &self.header.memory
     }
 
+    // Need G4: Run's own word for failed work of the CALLING pack that an enqueue would not ask again here.
+    fn work_not_asked_again(&self, kind: &Name, key: &[u8]) -> Option<Name> {
+        let gate = self.gate.try_borrow().ok()?;
+        let here = core_run::Here { machine: core_machine::MachineId(gate.machine), copy: gate.copy, now: self.times.authority };
+        core_run::pack_work_not_asked_again(&gate.store.snapshot(), &here, core_run::pack_work_id(&self.pack, kind, key))
+    }
     // Need G80: the calling pack's own key at a row of its own kind, read through the act's own view and snapshot.
     fn setting_at_row(&self, key: &Name, kind: &Name, row: &RowKey, person: Option<core_base::fingerprint::Id>) -> Result<core_decls::setting::Value, Refusal> {
         if let Some(refusal) = self.stopped.borrow().clone() {
@@ -376,6 +445,15 @@ impl CoreCalls for GateCalls<'_> {
         crate::judge::setting_at_row(self.header.memory.act_view(), machine, &self.pack, key, kind, row, person, &fits)
     }
 
+    // The packs' needs CRIT-OWNER and HEALTH-OWNER-ID: Grant's own answer on the state this act was judged on.
+    fn owners(&self) -> Result<Vec<core_base::fingerprint::Id>, Refusal> {
+        Ok((self.header.owners)())
+    }
+
+    fn called_by_a_body(&self) -> bool {
+        matches!(self.header.act.origin, Origin::Nested { .. })
+    }
+
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
         // After a port operation the verb did not declare or a request that carried a login, the act is stopped:
         // every later call of the core by this body answers that refusal and starts nothing, whatever the body did
@@ -383,7 +461,10 @@ impl CoreCalls for GateCalls<'_> {
         if let Some(refusal) = self.stopped.borrow().clone() {
             return InnerCall::Refused(refusal);
         }
-        self.inner_act(verb, input.to_vec(), self.chain.clone(), None, None)
+        match self.placed(verb, input) {
+            Ok((input, at)) => self.inner_act(verb, input, self.chain.clone(), None, None, at),
+            Err(refusal) => InnerCall::Refused(refusal),
+        }
     }
 
     // Need G3. Staged bytes wait in this body's working memory, bounded by two Settings; they are sealed into the
@@ -449,6 +530,40 @@ impl CoreCalls for GateCalls<'_> {
             Err(refusal) => PortAnswer::Refused(refusal),
         }
     }
+
+    // Need TAG-N4 of the fan-out: the calling pack's own key at a place inside the place this act was judged at.
+    fn setting_at(&self, key: &Name, place: &Place) -> Result<core_decls::setting::Value, Refusal> {
+        let (view, at) = self.setting_reader(place)?;
+        Ok(core_setting::value_at_place(view.whole(), &view.tables().keys, &self.pack, key, &self.place, place, &at)?.value)
+    }
+
+    // Need SHARE-PERSON-KEY of the fan-out: one person's value of the calling pack's own key. The pack's own act is
+    // the one whose first caller is the pack itself and that no body called: a body of another pack that calls back
+    // into this pack's verb inside the pack's own job reads as an act by hand of that job's first caller.
+    fn setting_of_person(&self, key: &Name, person: core_base::fingerprint::Id) -> Result<core_decls::setting::Value, Refusal> {
+        let (view, at) = self.setting_reader(&self.place)?;
+        let reader = match self.chain.first() {
+            Some(first) if *first == core_decls::grant::pack_holder(&self.pack) && !self.called_by_a_body() => core_setting::PersonReader::PacksOwnAct,
+            Some(first) => core_setting::PersonReader::ByHand { actor: first.id, for_whom: self.for_whom.map_or(first.id, |h| h.id) },
+            None => return Err(Refusal::new(core_setting::words::ANOTHER_PERSONS_VALUE, "an act with no proved caller reads no person's value")),
+        };
+        Ok(core_setting::value_of_person(view.whole(), &view.tables().keys, &self.pack, key, person, reader, &at)?.value)
+    }
+
+    // Needs AV-3, C-4 and OPS-MARK-READ of the fan-out: the value with the signed acts that set it, each named from
+    // the vault's log of acts (its moment, and the person its frame names, else the person its key speaks for), and
+    // the key's mark. An act whose person People cannot name is left out.
+    fn setting_origin(&self, key: &Name) -> Result<core_pack_api::SettingOrigin, Refusal> {
+        let (view, at) = self.setting_reader(&self.place)?;
+        let gate = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
+        let origin = core_setting::value_with_origin(view.whole(), &gate.folded.setting, &view.tables().keys, &self.pack, key, &at, gate.folded.rooted)?;
+        let named = |act: &core_base::fingerprint::Id| {
+            let signed = core_vault::log::act(view.whole(), &core_vault::ActId(*act))?;
+            let who = signed.body.actor.or_else(|| gate.folded.people.person_of_key(&signed.body.signer).map(Into::into))?;
+            Some(core_pack_api::SigningAct { act: *act, at: signed.body.at, who: Holder::person(who) })
+        };
+        Ok(core_pack_api::SettingOrigin { value: origin.in_force.value, mark: origin.mark, acts: origin.acts.iter().filter_map(named).collect() })
+    }
 }
 
 impl GateCalls<'_> {
@@ -482,7 +597,7 @@ impl GateCalls<'_> {
         // Every call of a declared operation takes its number here, whether or not it is refused below: a call
         // refused at the door (its filler off, not a filler, none named) must not move the numbers of the calls
         // after it between two runs of one body, or a fill that landed would be done again under a new number.
-        let slot = self.fill_slot(&call.line());
+        let slot = self.fill_slot(&call.line(), request);
         let lent = || Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body");
         let reach = {
             let gate = self.gate.try_borrow().map_err(|_| lent())?;
@@ -495,8 +610,9 @@ impl GateCalls<'_> {
             if reach == Reach::Inside {
                 // Need G1: the one pack the call names fills it. A host fills no port that answers inside.
                 let (filler, entry) = self.filler_entry(&gate, call)?;
+                let at = call.at.map(|place| self.place_named(&gate, place)).transpose()?;
                 drop(gate);
-                return Ok(self.fill(call, slot, filler, &entry, request, self.bound_row(bound)?));
+                return Ok(self.fill(call, slot, filler, &entry, request, self.bound_row(bound)?, at));
             }
             if let Some(filler) = &call.filler {
                 return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("the operation {} of the port {} leaves the vault: a host fills it, and the call names the pack {filler} as its filler", call.operation, call.port)));

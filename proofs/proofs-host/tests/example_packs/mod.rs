@@ -28,16 +28,20 @@
 //! - THE WRITER IS THE PROVED ACTOR: [`library`] writes "a human" into every move, and an agent's call of its verb
 //!   neither accepts a claim held for a person nor is stored as a person's (`writer_from_the_proved_actor`);
 //! - A SEALED EDIT THAT GOES: a leaflet of [`library`] is found again by the words that stand after the source of
-//!   one of its edits was redacted and then erased (`sealed_edit_then_erase`).
+//!   one of its edits was redacted and then erased (`sealed_edit_then_erase`);
+//! - THE OWNERS, AND THE CORE'S OWN VERBS FROM A BODY: [`usher`] asks who the vault's Owners are, and sets and reads
+//!   another pack's Setting by nested calls with the forms the contract names (`owners_and_the_cores_verbs_from_a_body`).
 //!
 //! Each test is named as the sentence it proves.
 
 pub mod label_maker;
+pub mod model_hub;
 pub mod library;
 pub mod labels;
 pub mod platform_filler;
 pub mod platforms;
 pub mod shelf_watch;
+pub mod usher;
 
 mod held_firing_and_refused_work;
 mod both_together;
@@ -50,6 +54,11 @@ mod receipt_word;
 mod delete_of_another_notions_row;
 mod large_bytes_on_two_machines;
 mod setting_at_a_row;
+mod setting_reads_beside_the_act;
+mod setting_at_the_open_on_two_machines;
+mod entity_at_an_erased_origin;
+mod source_put_in_the_same_batch;
+mod role_preset_on_a_joining_machine;
 mod sealed_formats;
 mod sealed_edit_then_erase;
 mod document_with_a_hidden_edit;
@@ -63,6 +72,13 @@ mod held_act_that_read_an_erased_row;
 mod held_inner_act_ends_with_its_outer_act;
 mod packs_row_and_the_cores_delete;
 mod sources_door_and_own_sealed_row;
+mod owners_and_the_cores_verbs_from_a_body;
+pub mod shelf_reader;
+mod heard_row_asked_for_at_its_place;
+mod erase_of_a_row_never_told;
+mod held_acts_in_depth;
+mod held_cover_limits;
+mod idle_reader_keeps_its_place;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;

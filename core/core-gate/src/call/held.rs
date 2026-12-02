@@ -217,11 +217,99 @@ pub(crate) fn owed_by_a_redaction(view: &dyn View, batch: &Batch, arrived: &[cor
         return Batch::new();
     }
     let held = view.scan(&TABLE_HELD, &[]).into_iter().filter_map(|(_, row)| row.read::<HeldAct>()).map(|act| act.origin);
-    let waiting = view.scan(&crate::kinds::TABLE_WAITING, &[]).into_iter().filter_map(|(_, row)| row.read::<super::WaitingAct>()).map(|act| act.origin);
-    let origins: Vec<FrozenOrigin> = held.chain(waiting).collect();
+    let waiting: Vec<super::WaitingAct> = view.scan(&crate::kinds::TABLE_WAITING, &[]).into_iter().filter_map(|(_, row)| row.read::<super::WaitingAct>()).collect();
+    // A waiting act is asked for the rows its handed answer was made from too; an intent, for the row it is bound to.
+    let handed: Vec<RowKey> = waiting.iter().flat_map(|act| act.handed.iter().flat_map(|handed| handed.read.iter().map(|(row, _)| row.clone()))).collect();
+    let origins: Vec<FrozenOrigin> = held.chain(waiting.into_iter().map(|act| act.origin)).collect();
     let read: Vec<RowKey> = view.scan(&crate::kinds::TABLE_MEASUREMENT, &[]).into_iter().filter_map(|(_, row)| row.read::<super::Measurement>()).flat_map(|measured| measured.served).collect();
-    let named = rows.into_iter().filter(|row| read.contains(row) || origins.iter().any(|origin| origin.names_row(row)));
+    let named = rows.into_iter().filter(|row| read.contains(row) || handed.contains(row) || origins.iter().any(|origin| origin.names_row(row)) || !crate::effect::drop_kept_of_row(view, row).is_empty());
     named.fold(Batch::new(), |batch, row| batch.owe(crate::kinds::WORK_REDACTION_SWEEP, postcard::to_allocvec(&row).expect("a row's key encodes")))
+}
+
+/// Ruling R1 of the Gate's chain (the packs' needs TAG-N10, CHAN-R1, GPU-N1): what the Owner's yes to a held act
+/// covers below it, in the run that the yes starts. An act its own chain starts goes with no second ask when it is of
+/// the same class, reaches no guarded effect the ask did not name, makes no more money leave than the ask named (in
+/// its unit) together with the held act's own hold and every act gone under this yes before it (everything that
+/// leaves under one yes is at most what the yes named), is a verb of the held act's own pack or the fill of an
+/// operation a verb on the chain lists, is bound only to rows as they stood at the ask (a row the ask carried, at the
+/// revision it froze; any other row, only when no commit between the ask and the yes put it, read at the yes: a row
+/// another act changed in between never goes under the yes, whatever this run puts after it), and is the first act
+/// of its verb under this yes (the held act is the first of its own; a second act of the same verb is another
+/// request). Anything else asks again. The limits (c-gate-10's departure, kept, and the chief's word asked): a row
+/// the ask did not carry that the body picks after the yes passes when it stood unchanged since before the ask; a
+/// row this run puts after the yes passes whatever it puts; a row absent at the yes (never there, or deleted in
+/// between) passes when the run puts it. The cover is handed on only from the held act and from an act it covered
+/// (`FromOuter::covered`). It can NOT reach: an act below an act of the chain that went with no ask (another pack's
+/// verb), a later run of the held act (after it waited), a try of a pack's work, or an act whose wait is no ask (a
+/// refusal stays a refusal).
+#[derive(Clone)]
+pub(crate) struct Cover {
+    pack: Name,
+    class: Name,
+    reaches: Vec<Name>,
+    money: Option<(Name, u64)>,
+    /// The rows the ask carried, each at the revision it froze.
+    bound: Vec<(RowKey, Id)>,
+    /// The commit the hold's judgement read (`HeldAct::seq`), and the moment the resumed act read (the yes): a row
+    /// last put in between, at the yes, was changed by another act since the ask.
+    asked: u64,
+    at_the_yes: core_store::Snapshot,
+    /// The acts gone under this yes so far, the held act first, shared down the chain; written where an act goes on
+    /// ([`Cover::spend`]).
+    spent: std::rc::Rc<std::cell::RefCell<Vec<Spent>>>,
+}
+
+/// One act gone under a yes: its verb, its call and the money it held.
+#[derive(Clone, Debug)]
+struct Spent {
+    verb: Name,
+    call: CallId,
+    held: Option<(Name, u64)>,
+}
+
+fn held_money(judged: &Judged) -> Option<(Name, u64)> {
+    match &judged.money {
+        judge::Money::Hold { unit, amount, .. } => Some((unit.clone(), *amount)),
+        _ => None,
+    }
+}
+
+impl Cover {
+    /// The cover of the yes to `held`, resumed and judged now on `now`; none for a read.
+    pub(crate) fn of(held: &HeldAct, judged: &Judged, origin: &Origin, now: &core_store::Snapshot) -> Option<Cover> {
+        let core_pack_api::Access::Write { class, .. } = &judged.verb.access else { return None };
+        let bound = match origin {
+            Origin::Nested { bound, .. } => bound.clone(),
+            _ => Vec::new(),
+        };
+        let own = Spent { verb: held.verb.clone(), call: held.call, held: held_money(judged) };
+        Some(Cover { pack: judged.owner.clone(), class: class.clone(), reaches: held.reaches.clone(), money: held_money(judged), bound, asked: held.seq, at_the_yes: now.clone(), spent: std::rc::Rc::new(std::cell::RefCell::new(vec![own])) })
+    }
+
+    /// True when the act judged with `facts` would ask and this yes covers it (the rules above). It reads what went
+    /// under the yes so far and writes nothing: the act judged again (after a hook's rewrite) is the same request.
+    pub(crate) fn covers(&self, facts: &judge::WaitFacts, judged: &Judged, origin: &Origin) -> bool {
+        let Origin::Nested { fills, bound, .. } = origin else { return false };
+        let spent = self.spent.borrow();
+        let before: Vec<&Spent> = spent.iter().filter(|gone| gone.call != judged.call).collect();
+        let named = facts.act.guarded(facts.actor.kind).into_iter().all(|g| self.reaches.contains(&g.name()));
+        let money = match held_money(judged) {
+            Some((unit, amount)) => self.money.as_ref().is_some_and(|(u, cap)| *u == unit && before.iter().filter_map(|gone| gone.held.as_ref().filter(|(v, _)| *v == unit)).fold(amount, |sum, (_, a)| sum.saturating_add(*a)) <= *cap),
+            None => true,
+        };
+        let as_at_the_ask = |(key, _): &(RowKey, Id)| !self.bound.iter().any(|(carried, _)| carried == key) && core_rows::store::WholeView::written_at(&self.at_the_yes, key).is_none_or(|at| at <= self.asked);
+        let rows = bound.iter().all(|row| self.bound.contains(row) || as_at_the_ask(row));
+        let again = before.iter().any(|gone| gone.verb == judged.verb.name);
+        facts.act.class == self.class && named && money && (judged.owner == self.pack || fills.is_some()) && rows && !again
+    }
+
+    /// The act judged as `judged` goes on under this yes: written where it goes on, once for its call.
+    pub(crate) fn spend(&self, judged: &Judged) {
+        let mut spent = self.spent.borrow_mut();
+        if !spent.iter().any(|gone| gone.call == judged.call) {
+            spent.push(Spent { verb: judged.verb.name.clone(), call: judged.call, held: held_money(judged) });
+        }
+    }
 }
 
 /// A row of `gate.held`, keyed by the held id. It stays on this machine (CK-11).

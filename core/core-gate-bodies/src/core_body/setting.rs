@@ -35,7 +35,7 @@ use core_rows::scope::Axis;
 use core_scope::ParentChain;
 use core_decls::setting::{ChangeSigner, SetBy, Sync, Value};
 use core_grant::{Giver, Reach};
-use core_setting::{Actor, Caller, ChangeOf, Direction, InForce, Kin, MayChange, OwnerGrant, ReadAt, RowRelation, SettingActPayload, SettingPlace, SlotId, SlotStanding, SlotWrite, Source};
+use core_setting::{Actor, Caller, ChangeOf, Direction, InForce, Kin, MayChange, OwnerGrant, ReadAt, RowRelation, SettingActPayload, SettingPlace, SlotId, SlotWrite};
 pub use core_setting::MarkMove;
 use core_rows::store::{Batch, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -128,12 +128,9 @@ fn clear_at_row_decl() -> VerbDecl {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Nothing;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SlotValue {
-    pub key: Name,
-    pub place: SettingPlace,
-    pub value: Value,
-}
+/// The input of `setting.set` and the answer of `setting.read` are the seam's, where a pack's body names them for a
+/// nested call (the packs' need TRAIN-N1): defined once there.
+pub use core_decls::setting::{SlotValue, ValueInForce};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Slot {
@@ -165,15 +162,6 @@ pub struct ItemKey {
     pub item: core_base::fingerprint::Id,
 }
 
-/// A value in force, with what decided it and the standing of the deciding row.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ValueInForce {
-    pub key: Name,
-    pub value: Value,
-    pub source: Source,
-    pub standing: SlotStanding,
-}
-
 /// A change, as Setting classifies it, and how it is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
@@ -184,8 +172,8 @@ pub struct Change {
     pub signed: bool,
 }
 
-fn in_force(key: Name, f: InForce) -> ValueInForce {
-    ValueInForce { key, value: f.value, source: f.source, standing: f.standing }
+fn in_force(view: &dyn View, facts: &CoreFacts<'_>, key: Name, f: InForce) -> Result<ValueInForce, Refusal> {
+    Ok(ValueInForce { mark: Some(mark_now(view, facts, &key)?), key, value: f.value, source: f.source, standing: f.standing })
 }
 
 /// Where a value is read for this act: along the chain of the act's project (Project's links), for
@@ -253,7 +241,7 @@ fn item_within_reach(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, ke
 
 fn read_one(view: &dyn View, facts: &CoreFacts<'_>, key: Name, at: &ReadAt) -> Result<CoreAnswer, Refusal> {
     let f = core_setting::value_in_force(view, &facts.tables.keys, &key, at)?;
-    Ok(read_answer(&in_force(key, f)))
+    Ok(read_answer(&in_force(view, facts, key, f)?))
 }
 
 fn list(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -264,18 +252,18 @@ fn list(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -
 fn list_item(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let item: core_base::fingerprint::Id = args(&list_item_decl(), cx, input)?;
     let at = read_at(view, cx, facts)?;
-    list_each(facts, |key| core_setting::value_in_force(view, &facts.tables.keys, key, &ReadAt { item: item_within_reach(cx, view, facts, key, item), ..at.clone() }))
+    list_each(view, facts, |key| core_setting::value_in_force(view, &facts.tables.keys, key, &ReadAt { item: item_within_reach(cx, view, facts, key, item), ..at.clone() }))
 }
 
 fn list_all(view: &dyn View, facts: &CoreFacts<'_>, at: &ReadAt) -> Result<CoreAnswer, Refusal> {
-    list_each(facts, |key| core_setting::value_in_force(view, &facts.tables.keys, key, at))
+    list_each(view, facts, |key| core_setting::value_in_force(view, &facts.tables.keys, key, at))
 }
 
-fn list_each(facts: &CoreFacts<'_>, read: impl Fn(&Name) -> Result<core_setting::InForce, Refusal>) -> Result<CoreAnswer, Refusal> {
+fn list_each(view: &dyn View, facts: &CoreFacts<'_>, read: impl Fn(&Name) -> Result<core_setting::InForce, Refusal>) -> Result<CoreAnswer, Refusal> {
     let keys = &facts.tables.keys;
     let mut out = Vec::with_capacity(keys.len());
     for decl in keys.iter() {
-        out.push(in_force(decl.name.clone(), read(&decl.name)?));
+        out.push(in_force(view, facts, decl.name.clone(), read(&decl.name)?)?);
     }
     Ok(read_answer(&out))
 }
@@ -553,7 +541,7 @@ mod tests {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
         let first: ValueInForce = output(&b.call(&READ, ana, world(), &KEY_CAP).unwrap());
-        assert_eq!((first.value, first.source), (Value::Int(10), Source::Default), "the accepted default decides");
+        assert_eq!((first.value, first.source), (Value::Int(10), core_setting::Source::Default), "the accepted default decides");
 
         let lower = SlotValue { key: KEY_CAP, place: SettingPlace::Vault, value: Value::Int(4) };
         let change: Change = output(&b.call(&SET, ana, world(), &lower).unwrap());
@@ -570,6 +558,39 @@ mod tests {
         let cleared: Change = output(&b.call(&CLEAR, ana, world(), &Slot { key: KEY_CAP, place: SettingPlace::Vault }).unwrap());
         assert_eq!(cleared.direction, Direction::Loosens, "back to the default of 10 loosens the cap");
         assert!(b.view().get(&core_setting::value_row_key(&KEY_CAP, &SettingPlace::Vault)).is_none());
+    }
+
+    /// The door: `setting.read` and `setting.list` (need OPS-MARK-READ of the fan-out). The promise: each value in force
+    /// names the key's mark as a change of it is judged, the declared one until the Owner moves it; an answer written
+    /// before the mark was named still reads (with no mark), and is written again to the same bytes.
+    #[test]
+    fn a_read_and_a_list_name_the_keys_mark_and_an_answer_written_before_still_reads() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let declared = b.tables.keys.require(&KEY_CAP).unwrap().set_by;
+        let read = |b: &mut Bench| output::<ValueInForce>(&b.call(&READ, owner, world(), &KEY_CAP).unwrap()).mark;
+        assert_eq!((declared, read(&mut b)), (SetBy::Normal, Some(SetBy::Normal)), "the declared mark");
+        b.call(&MOVE_MARK, owner, world(), &MarkMove { key: KEY_CAP, to: SetBy::Risky }).unwrap();
+        assert_eq!(read(&mut b), Some(SetBy::Risky), "the mark as the Owner moved it");
+        let listed: Vec<ValueInForce> = output(&b.call(&LIST, owner, world(), &Nothing).unwrap());
+        for v in &listed {
+            let want = if v.key == KEY_CAP { SetBy::Risky } else { b.tables.keys.require(&v.key).unwrap().set_by };
+            assert_eq!(v.mark, Some(want), "{}", v.key);
+        }
+        // The answer's form before this field: the same names, with no mark.
+        #[derive(serde::Serialize)]
+        struct Before {
+            key: Name,
+            value: Value,
+            source: core_setting::Source,
+            standing: core_setting::SlotStanding,
+        }
+        // Written as every core verb's output is (postcard, positional), and read as a pack reads it.
+        let before = encode(&Before { key: KEY_CAP, value: Value::Int(10), source: core_setting::Source::Default, standing: core_setting::SlotStanding::Settled });
+        let read_back: ValueInForce = postcard::from_bytes(&before).unwrap();
+        assert_eq!(encode(&read_back), before, "written again to the same bytes");
+        assert_eq!((read_back.value, read_back.mark), (Value::Int(10), None));
     }
 
     #[test]

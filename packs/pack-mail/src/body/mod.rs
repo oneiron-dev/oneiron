@@ -132,6 +132,10 @@ impl CompiledBody for MailBody {
             send::draft_put(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::DRAFT_READ {
             send::draft_read(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::DRAFT_PUT_PARTS {
+            send::draft_put_parts(self, cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::DRAFT_READ_PARTS {
+            send::draft_read_parts(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::DRAFT_DISCARD {
             send::draft_discard(cx, view, self.args(name, cx, input)?)
         } else if name == &verbs::MESSAGE_SEND {

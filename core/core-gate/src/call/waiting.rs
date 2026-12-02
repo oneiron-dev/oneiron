@@ -76,7 +76,9 @@ impl Handed {
     /// version that stands now; the version its own view served, and the one its caller's body was served, stand
     /// over that.
     pub(super) fn of(answer: Vec<u8>, origin: &crate::types::Origin, now: &dyn View, served: &[crate::types::ServedRow], inside: &[RowKey], sources: &core_scope::reader::Sources, read_bytes: bool) -> Handed {
-        let mut read: std::collections::BTreeMap<RowKey, Id> = inside.iter().filter_map(|key| Some((key.clone(), now.get(key)?.version()))).collect();
+        // A row that is gone keeps its key (with the answer's own digest as its version): `read_stands` asks its mark alone.
+        let gone = Id::of(crate::tick::PURPOSE_TICK, &[b"a read row that is gone", &answer]);
+        let mut read: std::collections::BTreeMap<RowKey, Id> = inside.iter().map(|key| (key.clone(), now.get(key).map_or(gone, |row| row.version()))).collect();
         read.extend(served.iter().map(|row| (row.key.clone(), row.version)));
         if let crate::types::Origin::Nested { read: above, .. } = origin {
             read.extend(above.iter().cloned());
@@ -144,12 +146,12 @@ pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, 
     // held act of its own: its end owes this act's next run the same way (`Flight::ends_the_wait`).
     let own = super::read_held(&view, &inner).is_some_and(|(held, _)| held.origin.outer() == Some(f.call)) || waits_under(&view, &inner, &f.call);
     // An act that was itself held for an ask and resumed spends its answer in the commit that keeps it
-    // waiting (below): run again, it goes on as an act that asked before and asks nobody again.
-    // TRIAL[join-inner-of-held]: an act resumed from its own ask that a further outer act waits on is not kept waiting (its end would have to owe that outer act's next run from a row it no longer has); it ends refused with this word, as before. So does a read (GA-8: a read never waits).
-    let awaited_itself = f.resumed.as_ref().is_some_and(|(held, _)| read_waiting(&view, &held.id).is_some());
-    if !own || awaited_itself || !judged.verb.is_write() {
+    // waiting (below): run again, it goes on as an act that asked before and asks nobody again. Ruling R2: an act
+    // that a further act waits on is kept waiting too, at any depth; its end owes that act's next run by the held id
+    // of its own call (`Flight::ends_the_wait`). A read never waits (GA-8).
+    if !own || !judged.verb.is_write() {
         let verb = &judged.verb.name;
-        let r = Refusal::new(super::words::NESTED_ACT_HELD, format!("the body of {verb} waits on the act {}, which the Gate cannot keep it waiting on (no held inner act of this act, a read, or an act another act waits on)", inner.0));
+        let r = Refusal::new(super::words::NESTED_ACT_HELD, format!("the body of {verb} waits on the act {}, which the Gate cannot keep it waiting on (no held inner act of this act, or a read)", inner.0));
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     if let Err(r) = GATE_LIFE.go(ActState::Go, ActMove::WaitOnInner, ActState::Held) {

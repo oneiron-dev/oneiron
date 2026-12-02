@@ -47,7 +47,8 @@ pub(crate) struct MarkRow {
 }
 
 impl MarkRow {
-    pub fn in_force(&self) -> MarkInForce {
+    /// The kept row in the form the rule reads, whether it stands or gave way (`activity::in_force` says which).
+    pub fn kept(&self) -> MarkInForce {
         MarkInForce { mark: self.mark, until: self.until, set_at: self.set_at }
     }
 }
@@ -93,7 +94,7 @@ impl CompiledBody for ViewsBody {
         } else if name == &verbs::ACTIVITY {
             activity::read_activity(cx, view, args_of(name, cx, input)?)
         } else if name == &verbs::AGENT_INBOX {
-            activity::read_agent_inbox(cx, view, memory, args_of(name, cx, input)?)
+            activity::read_agent_inbox(cx, view, core, args_of(name, cx, input)?)
         } else if name == &verbs::NEEDS_YOU {
             activity::read_needs_you(cx, view, args_of(name, cx, input)?)
         } else if name == &verbs::MARK {

@@ -1,5 +1,5 @@
 //! The **tasktype** pack: the learned tree of task types (ARCH-0079 `#task-type`). It answers one question once,
-//! for every reader: what kind of task is this? It keeps one tree of types with its versions and a project's fork,
+//! for every reader: what kind of task is this? It keeps the world's tree of types, with its versions and a project's fork,
 //! and places each task and each spawn in it.
 //!
 //! - [`tree`]: the tree's vocabulary and its upkeep rules (a split, a merge, a fork, a promotion), values in and
@@ -28,7 +28,7 @@ pub const PACK: Name = Name::new("tasktype");
 /// Its kinds of row.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// One version of the tree (the vault's, or one project's fork): a row of the pack's own table, written once.
+    /// One version of a tree (a world's, or one project's fork): a row of the pack's own table, written once.
     pub const TREE: Name = Name::new("tasktype.tree");
     /// This task or this spawn is of this type in this version of the tree, by a judgment or by a person's pin. A
     /// row of the pack's own table that names the placed row as its source: read by the readers of that row, and

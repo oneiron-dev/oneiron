@@ -16,6 +16,16 @@ fn the_declaration_validates_and_its_pin_is_stable() {
     assert_eq!(d.pin(), declaration().pin());
 }
 
+/// An agent's Grant (`delegate`) holds every power of the pack but `commitments.keep`: the body refuses a keep by
+/// hand to every caller who is not a person, so the preset offers none.
+#[test]
+fn the_delegate_preset_holds_every_power_but_keep_and_a_member_holds_keep() {
+    use core_pack_api::decls::grant::roles::{DELEGATE, MEMBER};
+    let presets = declaration().words.role_presets;
+    let holds = |role, verb| presets.iter().any(|preset| preset.role == role && preset.powers.contains(&verb));
+    assert!(!holds(DELEGATE, crate::verbs::KEEP) && holds(DELEGATE, crate::verbs::MAKE) && holds(MEMBER, crate::verbs::KEEP));
+}
+
 #[test]
 fn every_key_is_normal_and_holds_todays_number() {
     let d = declaration();

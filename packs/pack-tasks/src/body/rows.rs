@@ -25,6 +25,8 @@ pub mod ceilings {
     pub const LIST_ITEMS: usize = 64;
     /// The most tasks one task waits on (today's 256 of a wait set).
     pub const WAITS_ON: usize = 256;
+    /// The most rows of Memory one task is written from.
+    pub const SOURCES: usize = 64;
     /// The most tasks ONE call of `tasks.list` loads at a place; the answer then names where the next call goes on.
     pub const TASKS_READ: usize = 4_096;
     /// The most tasks a tree and a section of the board load at a place; the answer then says where it was cut.
@@ -158,7 +160,7 @@ impl Meta {
             watch: fields.contains_key("watch"),
             partner: id("partner"),
             origin: id("origin"),
-            ask: fields.get("ask").and_then(|text| hex::decode_vec(text)).and_then(|bytes| postcard::from_bytes(&bytes).ok()),
+            ask: fields.get("ask").and_then(|text| hex::decode_vec(text)).and_then(|bytes| AskSpec::from_stored(&bytes)),
             context: ids("context"),
         })
     }
@@ -344,7 +346,7 @@ impl Act<'_> {
             };
             AskSeen {
                 asker: task.standing.owner.unwrap_or(task.id),
-                spec: spec.clone(),
+                spec: spec.clone().into(),
                 words: task.answers.iter().map(|(seen, row)| WordSeen { by: seen.by, option: row.option.clone(), evidence: row.evidence.clone(), counted: counted.contains(&seen.id) }).collect(),
                 settlement: task.settled.as_ref().map(|(how, _)| how.clone()),
             }

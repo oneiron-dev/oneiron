@@ -249,7 +249,8 @@ pub(super) fn sweep(gate: &mut Gate, item: &DueItem, times: Times) -> Result<Cor
 /// the same sweep an erase does"): every held or waiting act that is bound to a row which no longer stands, or
 /// whose request may have been made from a row that was redacted since, ends in the commit of its own drop; the
 /// log is compacted, so the old carriers of what the Gate kept of them leave as they do after an erase; then the
-/// marker is cleared. A drop that refuses keeps the marker: the sweep is tried again at the next tick.
+/// marker is cleared. A drop that refuses keeps the marker: the sweep is tried again at the next tick. The kept
+/// request and answer of every intent bound to the redacted row leave too (`effect::drop_kept_of_row`).
 /// The same for what the Gate kept of an act that is DONE and had read the redacted row (the marker's key): its
 /// measurement row, with the hooks' notes, and the answer kept for a repeat of its call leave in a commit of
 /// their own before the compaction, as after an erase ([`crate::call::drop_kept_of_rows_read`]). The limit: an act
@@ -257,22 +258,38 @@ pub(super) fn sweep(gate: &mut Gate, item: &DueItem, times: Times) -> Result<Cor
 /// answered "done, the answer is not kept".
 pub(super) fn sweep_after_redactions(gate: &mut Gate, pass: &mut Pass<'_>) {
     let work = crate::kinds::WORK_REDACTION_SWEEP;
+    let mut swept = Vec::new();
     for marker in gate.store.markers(&work) {
         if !pass.take() {
-            return;
+            break;
         }
-        let swept = crate::call::drop_acts_of_rows_gone(gate, pass.times).and_then(|receipts| {
-            if let Ok(redacted) = row_key_of(&marker) {
-                let read = crate::call::drop_kept_of_rows_read(&gate.store.snapshot(), std::slice::from_ref(&redacted));
-                if !read.is_empty() {
-                    land(gate, CoreCommit::new(gate, work.clone(), &marker.key).batch(read), pass.times)?;
-                }
+        // As the erase's sweep: what the Gate kept of the row (the request and answer of an intent bound to it, the
+        // kept answer of an act that read it) leaves BEFORE a refused drop is answered.
+        let dropped = crate::call::drop_acts_of_rows_gone(gate, pass.times);
+        let kept = row_key_of(&marker).map_or(Ok(()), |redacted| {
+            let sent = crate::effect::drop_kept_of_row(&gate.store.snapshot(), &redacted);
+            if !sent.is_empty() {
+                land(gate, CoreCommit::new(gate, work.clone(), &marker.key).batch(sent), pass.times)?;
             }
-            crate::commit::compact_when_larger(gate, 0)?;
-            let c = CoreCommit::new(gate, work.clone(), &marker.key).clear(marker.clone());
-            Ok((receipts, land(gate, c, pass.times)?))
+            let read = crate::call::drop_kept_of_rows_read(&gate.store.snapshot(), std::slice::from_ref(&redacted));
+            if !read.is_empty() {
+                land(gate, CoreCommit::new(gate, work.clone(), &marker.key).batch(read), pass.times)?;
+            }
+            Ok(())
         });
-        match swept {
+        swept.push((marker, dropped.and_then(|receipts| kept.map(|()| receipts))));
+    }
+    if swept.is_empty() {
+        return;
+    }
+    // One compaction for every marker of this tick, also while a drop refuses; a marker is cleared after it.
+    let compacted = crate::commit::compact_when_larger(gate, 0).map(|_| ());
+    for (marker, dropped) in swept {
+        let done = dropped.and_then(|receipts| {
+            compacted.clone()?;
+            Ok((receipts, land(gate, CoreCommit::new(gate, work.clone(), &marker.key).clear(marker.clone()), pass.times)?))
+        });
+        match done {
             Ok((receipts, done)) => {
                 receipts.into_iter().for_each(|receipt| pass.receipt(receipt));
                 pass.landed(done);

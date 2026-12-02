@@ -4,7 +4,7 @@
 use super::{annotate, elsewhere, home, observe, owner_done, person, rows_in_form, sealed_turn, turn, vad, with_affect};
 use core_pack_api::rows::memory::{ClaimBody, EntityId, TABLE_CLAIM, claim_of_key};
 use core_pack_api::rows::store::RowKey;
-use pack_affect::forms::{CopingOutput, CopingRecordArgs, CopingUpdateArgs, CopingWithdrawArgs, LookupArgs, LookupOutput, ProcessedArgs, ProcessedOutput, ProcessedRow, Standing, VadRow, Way};
+use pack_affect::forms::{ClaimVadRow, CopingOutput, CopingRecordArgs, CopingUpdateArgs, CopingWithdrawArgs, LookupArgs, LookupOutput, ProcessedArgs, ProcessedOutput, ProcessedRow, Standing, VadRow, Way};
 use pack_affect::{kinds, sums, verbs};
 use proofs_host::{Vault, done, refused};
 
@@ -395,10 +395,12 @@ fn a_read_answers_nothing_for_an_unrated_or_unshown_claim_and_a_rating_by_hand_c
     let _held = vault.call_as(&member.key, verbs::RATE_PAY, &far.claim, home());
     let refusals = vault.confirm_every_open_ask().1;
     assert!(refusals.iter().any(|r| r.word == pack_affect::words::NO_SUCH_ROW), "not shown is not gone: {refusals:?}");
-    assert_eq!(refused(vault.owner_answer(verbs::RATE_PAY, &here.claim, home())).word, pack_affect::words::EVIDENCE_UNREADABLE);
+    let rated: RateOutput = owner_done(&mut vault, verbs::RATE_PAY, &here.claim, home());
+    assert_eq!(rated, RateOutput { outcome: RateOutcome::Rated, generation: 1 }, "the claim he is shown is rated");
     let _: CopingOutput = owner_done(&mut vault, verbs::COPING_WITHDRAW, &CopingWithdrawArgs { claim: here.claim.clone() }, home());
     let (output, receipt) = done(vault.owner_answer(verbs::RATE_PAY, &here.claim, home()), &verbs::RATE_PAY);
-    assert_eq!(proofs_host::decode::<RateOutput>(&output), RateOutput { outcome: RateOutcome::Cleared, generation: 0 });
+    assert_eq!(proofs_host::decode::<RateOutput>(&output), RateOutput { outcome: RateOutcome::Cleared, generation: 1 });
+    assert!(rows_in_form::<ClaimVadRow>(&mut vault, &kinds::CLAIM_VAD).is_empty(), "the withdrawn claim's rating is cleared");
     assert_eq!(receipt.word, Some(pack_affect::receipts::CLEARED), "the receipt ends in the pack's word");
 }
 
@@ -457,4 +459,49 @@ fn a_second_reading_by_hand_replaces_the_first_and_its_removal_leaves_none() {
     let d = pack_affect::declaration();
     let annotate = d.verbs.iter().find(|v| v.name == verbs::ANNOTATE).expect("declared");
     assert!(matches!(annotate.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::Unstated, .. }), "{:?}", annotate.access);
+}
+
+/// Sentence 2's rating (shared core page 13, line 16): `affect.rate.pay` rates a claim from the evidence turns
+/// Memory gives as its sources (here a reading by hand and the tagger's), and `affect.read` answers that rating. The
+/// same evidence again writes nothing; a new reading of one turn writes the next generation, the old one superseded.
+#[test]
+fn a_claim_is_rated_from_its_evidence_turns_and_the_read_answers_the_rating() {
+    use pack_affect::forms::{RateOutcome, RateOutput, ReadArgs, ReadOutput};
+    let mut vault = with_affect();
+    let (_, before, after, here) = one_outcome_and_its_baseline(&mut vault);
+    let (output, receipt) = done(vault.owner_answer(verbs::RATE_PAY, &here.claim, home()), &verbs::RATE_PAY);
+    assert_eq!(proofs_host::decode::<RateOutput>(&output), RateOutput { outcome: RateOutcome::Rated, generation: 1 });
+    assert_eq!(receipt.word, Some(pack_affect::receipts::RATED), "the receipt ends in the pack's word");
+    let read: ReadOutput = owner_done(&mut vault, verbs::READ, &ReadArgs { claims: vec![here.claim.clone()] }, home());
+    let [first] = read.ratings.as_slice() else { panic!("one rating: {:?}", read.ratings) };
+    assert_eq!((first.generation, first.evidence, first.stale), (1, 2, false));
+    assert_eq!(first.vad, vad(-0.125, 0.525, 0.375), "the mean of the reading by hand before and the tagger's after");
+    let again: RateOutput = owner_done(&mut vault, verbs::RATE_PAY, &here.claim, home());
+    assert_eq!(again, RateOutput { outcome: RateOutcome::Unchanged, generation: 1 }, "the same evidence writes nothing");
+    annotate(&mut vault, &after, vad(0.75, 0.25, 0.5), home());
+    let next: RateOutput = owner_done(&mut vault, verbs::RATE_PAY, &here.claim, home());
+    assert_eq!(next, RateOutput { outcome: RateOutcome::Rated, generation: 2 });
+    let read: ReadOutput = owner_done(&mut vault, verbs::READ, &ReadArgs { claims: vec![here.claim.clone()] }, home());
+    assert_eq!((read.ratings[0].generation, read.ratings[0].vad), (2, vad(0.125, 0.525, 0.375)));
+    let rows = rows_in_form::<ClaimVadRow>(&mut vault, &kinds::CLAIM_VAD);
+    assert!(rows.iter().any(|r| r.generation == 1 && r.standing == Standing::Superseded), "the old rating stays in history");
+    let mut evidence = vec![before, after];
+    evidence.sort();
+    assert!(rows.iter().all(|r| r.evidence == evidence), "each generation names its two evidence turns");
+}
+
+/// An update that landed and is asked again (the act run again after its inner supersede was applied, or the same
+/// update called twice) reads what stands and answers done with the claim that replaced the one named: no second
+/// claim, the count not raised twice.
+#[test]
+fn an_update_asked_again_after_it_landed_answers_done_with_the_claim_that_stands() {
+    let mut vault = with_affect();
+    let (_, before, _, first) = one_outcome_and_its_baseline(&mut vault);
+    let later = turn(&mut vault, 3, "a later turn", home());
+    annotate(&mut vault, &later, vad(0.5, 0.25, 0.5), home());
+    let args = CopingUpdateArgs { claim: first.claim.clone(), before, after: later, confidence: 900 };
+    let landed: CopingOutput = owner_done(&mut vault, verbs::COPING_UPDATE, &args, home());
+    let again: CopingOutput = owner_done(&mut vault, verbs::COPING_UPDATE, &args, home());
+    assert_eq!(again, landed, "the repeat answers the claim that stands");
+    assert_eq!(coping_claims(&mut vault).len(), 2, "no second supersede");
 }
