@@ -463,16 +463,25 @@ impl View for NarrowedView {
         out
     }
 
-    /// The range is read whole, narrowed, and only then cut at `limit`, so a withheld row never
-    /// takes the place of a row the body may see.
+    /// The range is read in windows, each narrowed before the cut at `limit`, so a withheld row never
+    /// takes the place of a row the body may see. The first window holds `limit` rows and each next
+    /// one twice the last, from just after the last key read: a page costs the rows up to its last
+    /// given row and at most as many again, not the rest of the table (need VIEWS-N5).
     fn scan_range(&self, table: &Name, from: &[u8], to: Option<&[u8]>, limit: usize) -> Vec<(Vec<u8>, Row)> {
-        let out: Vec<(Vec<u8>, Row)> = self
-            .base
-            .scan_range(table, from, to, usize::MAX)
-            .into_iter()
-            .filter(|(k, row)| self.gives(&RowKey::new(table.clone(), k.clone()), row))
-            .take(limit)
-            .collect();
+        let (mut out, mut cursor, mut window) = (Vec::new(), from.to_vec(), limit);
+        while out.len() < limit {
+            let rows = self.base.scan_range(table, &cursor, to, window);
+            let ended = rows.len() < window;
+            if let Some((last, _)) = rows.last() {
+                cursor = [last.as_slice(), &[0]].concat();
+            }
+            out.extend(rows.into_iter().filter(|(k, row)| self.gives(&RowKey::new(table.clone(), k.clone()), row)));
+            if ended {
+                break;
+            }
+            window = window.saturating_mul(2);
+        }
+        out.truncate(limit);
         for (k, row) in &out {
             self.record(&RowKey::new(table.clone(), k.clone()), row);
         }
