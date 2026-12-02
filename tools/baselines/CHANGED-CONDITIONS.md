@@ -404,3 +404,20 @@ its entry in the vault's activity log.
   fill turn at its place (`ActInput::binds`). The call by hand puts that row between the ask and the yes, so the yes
   runs nothing: the pin asserted (1 call, 1 open ask: a dead ask whose yes sent nothing) and now asserts (1 call, 0).
   The six TAG-N10 pins hold unchanged with the named row.
+
+## The pack tap: one act per pack names its agents
+
+- core-gate `call::tests::the_verbs_that_need_the_gates_hands_are_routed` (baseline): the routes count 21, not 19:
+  `pack.admit_agent` is the Gate's step, because the admission a pack's body asks for is signed with the key of the
+  person whose install act named the agent; `checkin.open_asks` is the Gate's step, because each open ask shows the
+  rows its held call names, which only the Gate's held acts carry (need BOUND-KEYS).
+- core-gate `call::tests::a_call_naming_a_row_the_callers_view_does_not_give_is_refused_at_the_ask` (not a baseline)
+  is now `..._is_held_and_answered_as_for_a_row_not_there`: a named row the caller cannot read is answered as a row
+  not there at the ask and at the yes, so neither end tells of it; the word `gate.named_row_not_seen` is gone.
+- core-gate `call::fill_tests::a_waiting_row_written_before_the_handed_answer_reads_as_before`: a waiting row with no
+  answer is now the bytes written before and ONE byte for no answer, so the seed of the act's random bytes after it
+  reads in its place (needs HEALTH-RANDOM, ESIGN-LINK); a row written before still reads as it did, and a row with a
+  seed reads back whole.
+- core-gate `call::fill_tests::a_fill_outcome_made_from_a_row_the_fill_was_served_is_told_as_withheld`: `fill_outcome`
+  now hands the kept answer of a fill made from served rows, judged as `call_port` judges it on a run again, for the
+  fill's own request (need MR-9); before, it was told withheld and the body's `call_port` handed it.

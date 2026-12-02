@@ -316,7 +316,10 @@ impl Within<'_> {
 /// A verb that writes at a place its caller names declares `PlaceFrom::Input`: the act is then judged there.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name, verb: &VerbDecl, batch: &Batch, tables: &Tables, given: &dyn Fn(&RowKey) -> bool, made: &MadeByMemory, written: Moment, readers: &[crate::view::Reader]) -> Result<(), Refusal> {
-    check_batch(owner, verb, batch, tables)?;
+    // Needs SHARE-PIECE-PURGE, CAL-N3, CE1-N2: the steps of a delete Memory made in this act for a row of the pack's
+    // kinds its reader was shown (`MemoryCalls::delete_own_kind`, taken whole) are Memory's; the rest is checked here.
+    let by_hand = &Batch { wants: batch.wants.iter().filter(|want| !made.deleted_step(want, batch)).cloned().collect(), ..batch.clone() };
+    check_batch(owner, verb, by_hand, tables)?;
     if owner == &CORE || !verb.is_write() {
         return Ok(());
     }
@@ -356,7 +359,7 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
     if let Some(Want::Put(Draft { key, .. }) | Want::Delete(key)) = batch.wants.iter().find(|want| beside_a_moves_row(want) && !made.made_step(want, batch)) {
         return refuse(crate::words::NOT_MEMORYS_MOVE, format!("{} answered with a step of its own in {} beside a claim or an edge: the lineage row and the index entries of a row of Memory's claim or edge table are written by the move that put or read that row, and by nothing else", verb.name, key.table));
     }
-    for want in &batch.wants {
+    for want in &by_hand.wants {
         let (key, new) = match want {
             Want::Put(d) => (&d.key, Some(d.place)),
             Want::Delete(key) => (key, None),
@@ -381,7 +384,7 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
             return refuse(OUTSIDE_THE_PLACE, format!("{} answered with a row of {} to write {cure}", verb.name, key.table));
         }
     }
-    let side = MemorySide::of(owner, batch, tables);
+    let side = MemorySide::of(owner, by_hand, tables);
     for row in side.named.iter().filter(|r| !side.own.contains(*r)) {
         let kind = view.get(row).map(|r| r.kind);
         if kind.as_ref().and_then(|k| tables.kinds.owner_of(k)) != Some(owner) {
@@ -395,11 +398,11 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
         return refuse(core_memory::words::NOT_SHOWN, "no document can be written at this entity by this reader".to_string());
     }
     // The rows this batch puts a lineage row for: Memory's moves make one beside every plain row written from a source.
-    let with_sources: BTreeSet<RowKey> = batch.wants.iter().filter_map(|w| match w {
+    let with_sources: BTreeSet<RowKey> = by_hand.wants.iter().filter_map(|w| match w {
         Want::Put(l) if l.kind == KIND_LINEAGE => row_of_lineage_key(&l.key),
         _ => None,
     }).collect();
-    for want in &batch.wants {
+    for want in &by_hand.wants {
         // A bare delete passes no move of Memory's either: a row that stands, of a kind with a reader rule, is
         // deleted only where the act's own view gave it (Memory's judgement, the one word of a put at that key).
         if let Want::Delete(key) = want {

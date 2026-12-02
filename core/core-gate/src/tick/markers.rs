@@ -440,8 +440,8 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
     // The packs' needs CHAN-R5 and TAG-N8, by the same path: a held act bound to a row that is gone or changed, or
     // made from a row that was erased or redacted since, does not go on, whatever the ask's answer says. It ends
     // dropped with the word of a changed envelope.
-    let view = gate.store.snapshot();
-    if is_go(&ask) && crate::call::read_held(&view, &held).is_some_and(|(row, _)| !row.origin.rows_stand(&view)) {
+    let read = gate.read_state(pass.times);
+    if is_go(&ask) && crate::call::read_held(&read.snapshot, &held).is_some_and(|(row, _)| !crate::call::held_rows_stand(gate, &read, &row)) {
         let receipt = crate::call::drop_held_clearing(gate, held, crate::effect::words::ENVELOPE_CHANGED, Vec::new(), pass.times)?;
         pass.receipt(receipt);
         return Ok(true);
