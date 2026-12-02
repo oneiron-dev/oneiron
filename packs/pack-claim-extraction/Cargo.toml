@@ -21,6 +21,9 @@ serde_json = { workspace = true }
 # NFKC and case folding. Brought at the versions and features `leaves/leaf-analyzer` already builds.
 icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
 icu_casemap = { version = "2.2", default-features = false, features = ["compiled_data"] }
+# The old sieve rules (`dreamer_wake/sieve/rules.rs`) matched their nine date patterns with `regex`: at the
+# version the workspace's lock already holds, with only the Unicode classes and case folding the patterns use.
+regex = { version = "1.13.1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
 
 [dev-dependencies]
 proptest = { workspace = true }

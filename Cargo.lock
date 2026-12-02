@@ -2287,6 +2287,7 @@ dependencies = [
  "icu_normalizer",
  "postcard",
  "proptest",
+ "regex",
  "serde",
  "serde_json",
 ]
