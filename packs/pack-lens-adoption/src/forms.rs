@@ -24,12 +24,12 @@ pub mod names {
     pub const GENERATE_REQUEST: Name = Name::new("lensadopt.form.generate_request");
     pub const GENERATED: Name = Name::new("lensadopt.form.generated");
     pub const GENERATOR_ARGS: Name = Name::new("lensadopt.form.generator_args");
-    // NAMES[lens]: the two forms of the port `lens.live`, as lens' names publish them.
+    // The two forms of the port `lens.live`, as `pack-lens` names them.
     pub const LIVE_REQUEST: Name = Name::new("lens.form.live_request");
     pub const LIVE_ANSWER: Name = Name::new("lens.form.live_answer");
 }
 
-// ---- the forms of `lens` (NAMES[lens], as of its forms at c573689f) ---------------------------------------------------
+// ---- the forms of `lens`: copies of `pack-lens`'s own; a gate test compares them byte for byte with lens' answers -----
 
 /// One view of one pack: `view` is a wire token (`inbox`) of the pack `pack`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

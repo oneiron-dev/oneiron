@@ -56,7 +56,7 @@ pub mod port {
     pub const GENERATE: Name = Name::new("lensadopt.generator.generate");
 }
 
-/// The names of `lens` this pack calls and fills (NAMES[lens]).
+/// The names of `lens` this pack calls and fills (as `pack-lens` declares them).
 pub mod lens {
     use core_pack_api::base::register::Name;
     pub const CHECK: Name = Name::new("lens.check");
