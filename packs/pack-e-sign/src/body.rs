@@ -88,6 +88,12 @@ fn sealed_key(request: Id, item: u32) -> RowKey {
     under(kinds::SEALED, request, b"/sealed/", &item.to_be_bytes())
 }
 
+/// The row of one signature image: under its request, then its recipient, then the stored id its reference spells.
+fn image_key(request: Id, recipient: &str, image_ref: &str) -> Option<RowKey> {
+    let image = core_pack_api::base::hex::decode::<33>(image_ref)?;
+    Some(under(kinds::SIGNATURE_IMAGE, request, format!("/image/{recipient}/").as_bytes(), &image))
+}
+
 fn status_of(state: &EsignState) -> Status {
     match state.status {
         DocumentStatus::Draft => Status::Draft,
@@ -156,6 +162,15 @@ impl Loaded {
     fn request_key(&self) -> RowKey {
         RowKey::by_id(kinds::REQUEST, self.id)
     }
+
+    /// The caller is the person this recipient names: a person of the vault signs in their own name.
+    fn acts_as(&self, cx: &ActContext, recipient: &str) -> Result<(), Refusal> {
+        let named = self.state.document.recipients.iter().find(|known| known.id == recipient).and_then(|known| known.principal_ref.as_deref());
+        if named != Some(cx.actor.id.to_hex().as_str()) {
+            return Err(refusal(words::NOT_THIS_RECIPIENT, "the caller is not the person this recipient names"));
+        }
+        Ok(())
+    }
 }
 
 impl EsignBody {
@@ -204,7 +219,7 @@ impl EsignBody {
         }
         let prefix = request.id.to_stored();
         let mut batch = Batch::new().delete(request.request_key());
-        for table in [kinds::EVENT, kinds::ITEM] {
+        for table in [kinds::EVENT, kinds::ITEM, kinds::SIGNATURE_IMAGE] {
             for (key, _) in view.scan(&table, &prefix) {
                 batch = batch.delete(RowKey::new(table.clone(), key));
             }
@@ -246,9 +261,13 @@ impl EsignBody {
     /// `esign.sign`: one step of the ceremony by a person of the vault whom the recipient names.
     fn sign(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SignArgs) -> Result<Answer, Refusal> {
         let mut request = Loaded::read(cx, view, args.request)?;
-        let named = request.state.document.recipients.iter().find(|recipient| recipient.id == args.recipient).and_then(|recipient| recipient.principal_ref.clone());
-        if named.as_deref() != Some(cx.actor.id.to_hex().as_str()) {
-            return Err(refusal(words::NOT_THIS_RECIPIENT, "the caller is not the person this recipient names"));
+        request.acts_as(cx, &args.recipient)?;
+        // A signature's image is evidence only once it is bound to this recipient of this request.
+        if let SignAction::SaveField { value: FieldValue::Signature { image_ref }, .. } = &args.action {
+            let bound = image_key(request.id, &args.recipient, image_ref).and_then(|key| view.get(&key));
+            if bound.is_none() {
+                return Err(refusal(words::REQUEST_INVALID, "signature image is not bound to this recipient"));
+            }
         }
         // Who acts is the PROVED writer of the act: an act no human made is an automated one, whatever the input says.
         let caller = match core.memory().writer().map(|writer| writer.class) {
@@ -293,6 +312,21 @@ impl EsignBody {
         Ok(if owed { answer.enqueuing(verbs::SEAL_STEP, &id.to_stored(), Vec::new()) } else { answer })
     }
 
+    /// `esign.signature.put`: the recipient and the turn are judged BEFORE the bytes are decoded; the image is then
+    /// decoded whole under its ceilings, written again as PNG and kept under this recipient of this request.
+    fn put_signature(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SignatureArgs) -> Result<Answer, Refusal> {
+        let request = Loaded::read(cx, view, args.request)?;
+        request.acts_as(cx, &args.recipient)?;
+        request.state.require_turn(&args.recipient, seconds(cx)).map_err(invalid)?;
+        let png = crate::signature_image::canonical_signature_png(&args.image).map_err(invalid)?;
+        let hash = core.stage_blob(&png)?;
+        let image_ref = Id::of(purposes::SIGNATURE_IMAGE, &[&request.id.to_stored(), args.recipient.as_bytes(), &hash.0]).to_hex();
+        let key = image_key(request.id, &args.recipient, &image_ref).ok_or_else(|| unreadable("the image's reference"))?;
+        let kept = ItemRow { hash: hash.0, len: png.len() as u64 };
+        let batch = Batch::new().put(Draft::in_form(key.clone(), kinds::SIGNATURE_IMAGE, request.place, &kept).map_err(|_| unreadable("an image's row"))?).use_blob(key, hash);
+        Ok(Answer { output: encode(&SignaturePut { image_ref }), batch, ..Answer::default() })
+    }
+
     /// The pack that fills the port here, from the Setting; none when it names none.
     fn sealer(&self, cx: &ActContext) -> Option<Name> {
         cx.settings.get(&keys::SEALER).and_then(|value| value.as_text()).filter(|name| !name.is_empty()).and_then(|name| Name::parse(name).ok())
@@ -332,16 +366,22 @@ impl EsignBody {
                 return Ok(Answer::default().then(NextMove::GiveUp { word: words::VERSION_CHANGED }));
             };
             let original = core.read_blob(view, &key, &BlobHash(kept.hash), ByteRange { from: 0, len: kept.len })?;
-            let fields = request.state.document.fields.iter().filter(|field| field.item == item).filter_map(|field| {
-                let value = match &request.state.signatures.get(&field.id)?.value {
+            let mut fields = Vec::new();
+            for field in request.state.document.fields.iter().filter(|field| field.item == item) {
+                let Some(saved) = request.state.signatures.get(&field.id) else { continue };
+                let value = match &saved.value {
                     FieldValue::Text(text) => SealValue::Text(text.clone()),
                     FieldValue::Checked(checked) => SealValue::Checked(*checked),
-                    // A signature's image is not kept by this build yet: no value of this kind is saved.
-                    FieldValue::Signature { .. } => return None,
+                    // The image as it was bound to its recipient: the PNG bytes this pack wrote.
+                    FieldValue::Signature { image_ref } => {
+                        let image = image_key(id, &saved.recipient, image_ref).and_then(|key| Some((view.get(&key)?.read_in_form::<ItemRow>().ok()?, key)));
+                        let Some((kept, key)) = image else { return Ok(Answer::default().then(NextMove::GiveUp { word: words::VERSION_CHANGED })) };
+                        SealValue::SignaturePng(core.read_blob(view, &key, &BlobHash(kept.hash), ByteRange { from: 0, len: kept.len })?)
+                    }
                 };
-                Some(SealField { id: field.id.clone(), geometry: field.geometry.clone(), meta: field.meta.clone(), value })
-            });
-            let asked = SealRequest { operation: Id::of(purposes::SEAL_OPERATION, &[&id.to_stored(), &item.to_be_bytes()]), profile, original, fields: fields.collect(), evidence_lines: evidence_lines.clone(), chain_head };
+                fields.push(SealField { id: field.id.clone(), geometry: field.geometry.clone(), meta: field.meta.clone(), value });
+            }
+            let asked = SealRequest { operation: Id::of(purposes::SEAL_OPERATION, &[&id.to_stored(), &item.to_be_bytes()]), profile, original, fields, evidence_lines: evidence_lines.clone(), chain_head };
             let to = PortCall::new(port::SEAL, port::SEAL_ITEM).filled_by(filler.clone());
             let sealed = match core.call_port(&to, &encode(&asked), None) {
                 PortAnswer::Answered(bytes) => match decode::<SealAnswer>(&bytes, "the sealer's answer") {
@@ -459,6 +499,7 @@ impl CompiledBody for EsignBody {
             n if n == &verbs::EXTEND => self.extend(cx, view, decode(&args, "the new window")?),
             n if n == &verbs::VOID => self.void(cx, view, decode(&args, "the void")?),
             n if n == &verbs::SIGN => self.sign(cx, view, core, decode(&args, "the sign act")?),
+            n if n == &verbs::SIGNATURE_PUT => self.put_signature(cx, view, core, decode(&args, "the signature image")?),
             n if n == &verbs::EXPIRE => self.expire(cx, view, input, &args),
             n if n == &verbs::READ => self.read(cx, view, decode(&args, "the request")?),
             n if n == &verbs::LIST => self.list(cx, view),

@@ -51,8 +51,8 @@ fn seal_port() -> PortDecl {
 fn declared_kinds() -> Vec<KindDecl> {
     let mut request = KindDecl::new(kinds::REQUEST, kinds::REQUEST, Shape::Table);
     // An event and a sealed copy are keyed under their request's stored id and go with it.
-    request.erased_with = vec![kinds::EVENT, kinds::ITEM, kinds::SEALED];
-    vec![request, KindDecl::new(kinds::EVENT, kinds::EVENT, Shape::Table), KindDecl::new(kinds::ITEM, kinds::ITEM, Shape::Table), KindDecl::new(kinds::SEALED, kinds::SEALED, Shape::Table)]
+    request.erased_with = vec![kinds::EVENT, kinds::ITEM, kinds::SEALED, kinds::SIGNATURE_IMAGE];
+    vec![request, KindDecl::new(kinds::EVENT, kinds::EVENT, Shape::Table), KindDecl::new(kinds::ITEM, kinds::ITEM, Shape::Table), KindDecl::new(kinds::SEALED, kinds::SEALED, Shape::Table), KindDecl::new(kinds::SIGNATURE_IMAGE, kinds::SIGNATURE_IMAGE, Shape::Table)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -73,6 +73,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::EXTEND, form::EXTEND_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::EXTEND }),
         write(verbs::VOID, form::VOID_ARGS, form::REQUEST_STATE, Undo::OneWay),
         write(verbs::SIGN, form::SIGN_ARGS, form::SIGN_OUTPUT, Undo::OneWay),
+        // An image stays with its request: no verb takes one back.
+        write(verbs::SIGNATURE_PUT, form::SIGNATURE_ARGS, form::SIGNATURE_PUT, Undo::Unstated),
         core_only(verbs::SEAL_STEP, form::WORK_TRY).calling(port::SEAL, port::SEAL_ITEM),
         // The expiry's verb: the job's firing, or a holder of its power by hand. No verb takes an expiry back and
         // none is named: declared one-way, every firing would wait for the Owner's yes.
@@ -95,5 +97,5 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// A member reads, drafts and signs in their own name; `esign.send`, `esign.void` and `esign.extend` are given by name.
 fn role_presets() -> Vec<RolePreset> {
     let reads = [verbs::LIST, verbs::READ, verbs::VERIFY, verbs::SEALED_READ];
-    vec![RolePreset { role: roles::MEMBER, powers: reads.into_iter().chain([verbs::DRAFT, verbs::FIELDS_PLACE, verbs::DRAFT_DISCARD, verbs::SIGN]).collect() }]
+    vec![RolePreset { role: roles::MEMBER, powers: reads.into_iter().chain([verbs::DRAFT, verbs::FIELDS_PLACE, verbs::DRAFT_DISCARD, verbs::SIGN, verbs::SIGNATURE_PUT]).collect() }]
 }

@@ -70,7 +70,8 @@ impl CompiledBody for StandSealer {
                 Mode::Seals => {
                     let mut bytes = asked.original.clone();
                     bytes.extend_from_slice(SEAL_MARK);
-                    bytes.extend_from_slice(format!("{} fields, {} evidence lines, operation {}", asked.fields.len(), asked.evidence_lines.len(), asked.operation.to_hex()).as_bytes());
+                    let images = asked.fields.iter().filter(|field| matches!(&field.value, SealValue::SignaturePng(png) if png.starts_with(b"\x89PNG"))).count();
+                    bytes.extend_from_slice(format!("{} fields, {images} signature images, {} evidence lines, operation {}", asked.fields.len(), asked.evidence_lines.len(), asked.operation.to_hex()).as_bytes());
                     SealAnswer::Sealed(Sealed { bytes, requested: asked.profile, achieved: asked.profile, degraded: Vec::new(), self_verify: verdict(true, asked.profile) })
                 }
             };

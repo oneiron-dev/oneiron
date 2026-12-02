@@ -22,6 +22,8 @@ pub mod names {
     pub const ITEM_REF: Name = Name::new("esign.form.item_ref");
     pub const SEALED_RANGE: Name = Name::new("esign.form.sealed_range");
     pub const BYTES: Name = Name::new("esign.form.bytes");
+    pub const SIGNATURE_ARGS: Name = Name::new("esign.form.signature_args");
+    pub const SIGNATURE_PUT: Name = Name::new("esign.form.signature_put");
     pub const WORK_TRY: Name = Name::new("esign.form.work_try");
     pub const ARMED: Name = Name::new("esign.form.armed");
 }
@@ -101,6 +103,20 @@ pub struct SignArgs {
     pub request: Id,
     pub recipient: String,
     pub action: SignAction,
+}
+
+/// `esign.signature.put`: a signature image (PNG or JPEG) of the recipient the caller acts as.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignatureArgs {
+    pub request: Id,
+    pub recipient: String,
+    pub image: Vec<u8>,
+}
+
+/// The reference a signature field's value names the image by (`FieldValue::Signature { image_ref }`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignaturePut {
+    pub image_ref: String,
 }
 
 /// Where the ceremony stands after a step.

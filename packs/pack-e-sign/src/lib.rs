@@ -67,6 +67,9 @@ pub mod kinds {
     /// One frozen item of a request: the hash and length of its bytes; the row uses the bytes. It goes with its
     /// request.
     pub const ITEM: Name = Name::new("esign.item");
+    /// One signature image of one recipient: PNG bytes this pack decoded and wrote again; the row uses them. It
+    /// goes with its request.
+    pub const SIGNATURE_IMAGE: Name = Name::new("esign.signature_image");
     /// One sealed copy of one item of a request: its hash, length and level; the row uses the sealed bytes. It
     /// goes with its request. Others hear it.
     pub const SEALED: Name = Name::new("esign.sealed");
@@ -88,6 +91,8 @@ pub mod verbs {
     pub const VOID: Name = Name::new("esign.void");
     /// A person of the vault who is a recipient signs in their own name.
     pub const SIGN: Name = Name::new("esign.sign");
+    /// A recipient's signature image, bound to that recipient before a field may name it.
+    pub const SIGNATURE_PUT: Name = Name::new("esign.signature.put");
     /// The entry of the seal work; only the core calls it.
     pub const SEAL_STEP: Name = Name::new("esign.seal.step");
     /// The job armed for a request's window; its verb of the same name.
@@ -117,7 +122,9 @@ pub mod purposes {
     pub const EVENT_HASH: Purpose = Purpose::new("esign.event_hash");
     /// The id that binds one seal to one item of one request.
     pub const SEAL_OPERATION: Purpose = Purpose::new("esign.seal_operation");
-    pub const NAMES: &[Name] = &[Name::new("esign.request_id"), Name::new("esign.event_hash"), Name::new("esign.seal_operation")];
+    /// The reference a field's value names a signature image by: the request, the recipient and the image's bytes.
+    pub const SIGNATURE_IMAGE: Purpose = Purpose::new("esign.signature_image_ref");
+    pub const NAMES: &[Name] = &[Name::new("esign.request_id"), Name::new("esign.event_hash"), Name::new("esign.seal_operation"), Name::new("esign.signature_image_ref")];
 }
 
 /// The effect its writes reach: its own rows change. Unguarded.

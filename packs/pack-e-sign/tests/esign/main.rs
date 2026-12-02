@@ -95,7 +95,12 @@ fn document(vault: &Vault, sequential: bool, signers: &[(&str, &LetIn)], window:
 
 /// The Owner drafts and sends a request for these signers.
 fn sent(vault: &mut Vault, sequential: bool, signers: &[(&str, &LetIn)], window: u64) -> Id {
-    let args = DraftArgs { document: document(vault, sequential, signers, window), originals: vec![ORIGINAL.to_vec()] };
+    let document = document(vault, sequential, signers, window);
+    send_document(vault, document)
+}
+
+fn send_document(vault: &mut Vault, document: EsignDocument) -> Id {
+    let args = DraftArgs { document, originals: vec![ORIGINAL.to_vec()] };
     let drafted: RequestState = vault.owner(verbs::DRAFT, &args, home());
     assert_eq!(drafted.status, Status::Draft);
     let state: RequestState = vault.owner(verbs::SEND, &RequestRef { request: drafted.request }, home());
@@ -367,4 +372,46 @@ fn an_agents_esign_sign_ends_in_an_ask_to_a_human_and_with_the_dial_closed_in_es
     let after = shown(&mut vault, request);
     assert!(words_of(&after).contains(&"signed"));
     assert_eq!(after.state.status, Status::AwaitingSeal);
+}
+
+fn png() -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(3, 2, image::Rgba([10, 20, 30, 255])).write_to(&mut out, image::ImageFormat::Png).expect("a small image encodes");
+    out.into_inner()
+}
+
+#[test]
+fn a_signature_image_is_decoded_written_again_and_bound_to_its_recipient_before_it_is_evidence() {
+    let mut vault = vault();
+    name_the_sealer(&mut vault, GOOD);
+    let (mia, noa) = (vault.let_in("Mia", Some(home())), vault.let_in("Noa", Some(home())));
+    let mut document = document(&vault, false, &[("mia", &mia), ("noa", &noa)], 3_600);
+    for field in &mut document.fields {
+        field.meta = FieldMeta::Signature;
+    }
+    let request = send_document(&mut vault, document);
+    let put = |vault: &mut Vault, who: &LetIn, label: &str, image: Vec<u8>| vault.call_as(&who.key, verbs::SIGNATURE_PUT, &SignatureArgs { request, recipient: reference(label), image }, home());
+    // Who puts it is judged before a byte is decoded; bytes that are no image are refused by the decoder's own word.
+    assert_eq!(refused(put(&mut vault, &noa, "mia", png())).word, words::NOT_THIS_RECIPIENT);
+    let no_image = refused(put(&mut vault, &mia, "mia", b"not an image".to_vec()));
+    assert_eq!((no_image.word, no_image.why.as_str()), (words::REQUEST_INVALID, "signature image format"));
+    let mias: SignaturePut = proofs_host::decode(&done(put(&mut vault, &mia, "mia", png()), &verbs::SIGNATURE_PUT).0);
+    // Noa cannot sign with Mia's image: it is bound to Mia.
+    let borrowed = SignArgs { request, recipient: reference("noa"), action: SignAction::SaveField { field: reference("noa/place"), value: FieldValue::Signature { image_ref: mias.image_ref.clone() } } };
+    let not_bound = refused(vault.call_as(&noa.key, verbs::SIGN, &borrowed, home()));
+    assert_eq!((not_bound.word, not_bound.why.as_str()), (words::REQUEST_INVALID, "signature image is not bound to this recipient"));
+    let noas: SignaturePut = proofs_host::decode(&done(put(&mut vault, &noa, "noa", png()), &verbs::SIGNATURE_PUT).0);
+    assert_ne!(mias.image_ref, noas.image_ref, "the same pixels under another recipient are another reference");
+    for (who, label, image_ref) in [(&mia, "mia", mias.image_ref), (&noa, "noa", noas.image_ref)] {
+        let saved = SignAction::SaveField { field: reference(&format!("{label}/place")), value: FieldValue::Signature { image_ref } };
+        assert_eq!(step(&mut vault, who, request, label, saved).step, Step::Page);
+        step(&mut vault, who, request, label, SignAction::Review);
+        step(&mut vault, who, request, label, SignAction::Complete { stated_yes: true });
+    }
+    vault.ticks(4);
+    let after = shown(&mut vault, request);
+    assert_eq!(after.state.status, Status::Completed);
+    let bytes: Vec<u8> = done(vault.owner_answer(verbs::SEALED_READ, &SealedRange { request, item: 0, from: 0, len: after.sealed[0].len }, home()), &verbs::SEALED_READ).0;
+    let appended = String::from_utf8_lossy(&bytes[ORIGINAL.len()..]).to_string();
+    assert!(appended.contains("2 fields, 2 signature images"), "the sealer was handed both images as PNG: {appended}");
 }
