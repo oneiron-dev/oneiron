@@ -48,7 +48,8 @@ impl Act<'_> {
     }
 
     /// `tasks.tree`: a task and what hangs under it, depth first, each task after its parent, from the row after
-    /// `after`.
+    /// `after`. A part of a ROOTED tree that does not hold the root (a later part) gives the part's tasks under that
+    /// root, each at its depth under the root.
     pub fn tree(&self, args: TreeArgs) -> Result<Answer, Refusal> {
         let walked = self.walk(args.after, ceilings::TASKS_WALKED, |_| true);
         let (tasks, next, unreadable) = (walked.tasks, walked.next, walked.unreadable);
@@ -62,8 +63,28 @@ impl Act<'_> {
         }
         let mut out = Vec::new();
         // An explicit stack: a chain of parents a caller made cannot overflow the call stack, and a cycle ends at the depth.
+        // How deep under the root a task of this part hangs: its parents are climbed, one outside the part read once
+        // through this act's view, as far as the depth asked. `None`: it does not hang under the root.
+        let mut parents: BTreeMap<Id, Option<Id>> = BTreeMap::new();
+        let mut depth_under = |root: Id, mut at: Id| -> Option<u32> {
+            for depth in 1..=depth_most {
+                at = match by_id.get(&at) {
+                    Some(task) => task.meta.parent,
+                    None => *parents.entry(at).or_insert_with(|| self.try_load(at).and_then(|task| task.meta.parent)),
+                }?;
+                if at == root {
+                    return Some(depth);
+                }
+            }
+            None
+        };
         let mut stack: Vec<(u32, Id)> = match args.root {
-            Some(root) => vec![(0, self.load(root)?.id)],
+            // The root, where this part holds it, and every task of the part that hangs under the root by a parent
+            // the part does not hold (the root or a task between them was in another part).
+            Some(root) => {
+                let root = self.load(root)?.id;
+                children.get(&None).into_iter().flatten().rev().filter(|top| **top != root).filter_map(|top| Some((depth_under(root, *top)?, *top))).chain([(0, root)]).collect()
+            }
             None => children.get(&None).into_iter().flatten().rev().map(|id| (0, *id)).collect(),
         };
         while let Some((depth, id)) = stack.pop() {
@@ -73,8 +94,8 @@ impl Act<'_> {
                 stack.extend(children.get(&Some(id)).into_iter().flatten().rev().map(|child| (depth + 1, *child)));
             }
         }
-        // Cut at the ceiling of one walk: `next` is where the next call goes on (its `after`); a task whose parent
-        // was in an earlier part hangs at the top of its own part.
+        // Cut at the ceiling of one walk: `next` is where the next call goes on (its `after`); with no root, a task
+        // whose parent was in an earlier part hangs at the top of its own part.
         done(&TasksSeen { tasks: out, more: next.is_some(), unreadable, next }, Batch::new())
     }
 }

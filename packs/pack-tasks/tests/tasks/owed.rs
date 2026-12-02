@@ -391,3 +391,47 @@ fn a_done_acts_receipt_ends_in_the_packs_word_for_what_happened() {
         "a report of progress ends in no word of its own; a word after the settlement is answered, not settled"
     );
 }
+
+/// `tasks.tree` with a root AND a cursor: a later part of a rooted tree gives the part's tasks under that root, each
+/// at its depth under the root and after its parent, and no task outside it. One part holds 65,536 tasks, so the
+/// later part is asked by its cursor: for EVERY task of the place as `after`, the answer is the whole rooted tree's
+/// rows behind that cursor; with the root itself as the cursor the part does not hold the root and is not empty.
+#[test]
+fn a_later_part_of_a_rooted_tree_gives_the_tasks_under_the_root_behind_the_cursor_each_at_its_depth_and_none_outside_it() {
+    use pack_tasks::forms::{Role, TasksSeen, TreeArgs};
+    use std::collections::BTreeSet;
+    let mut tasks = Tasks::open();
+    let under = |tasks: &mut Tasks, role: Role, parent: Option<Id>, line: &str| tasks.create(None, &CreateArgs { role, parent, ..CreateArgs::line(line) });
+    // A goal with a milestone whose key is BEHIND the goal's: the pairs made before it are trees beside the root.
+    let mut pair = None;
+    for _ in 0..24 {
+        let goal = under(&mut tasks, Role::Goal, None, "a kitchen garden");
+        let milestone = under(&mut tasks, Role::Milestone, Some(goal), "beds dug");
+        if milestone.to_stored() > goal.to_stored() {
+            pair = Some((goal, milestone));
+            break;
+        }
+    }
+    let (goal, milestone) = pair.expect("of 24 goals one has a milestone whose key is behind its own");
+    let other = under(&mut tasks, Role::Milestone, Some(goal), "seeds sown");
+    for (parent, line) in [(milestone, "dig the first bed"), (milestone, "dig the second bed"), (other, "sow the carrots")] {
+        under(&mut tasks, Role::Task, Some(parent), line);
+    }
+    under(&mut tasks, Role::Task, None, "a task under no goal");
+    let rows = |seen: &TasksSeen| seen.tasks.iter().map(|(depth, task)| (*depth, task.task)).collect::<Vec<_>>();
+    let whole: TasksSeen = tasks.done(None, verbs::TREE, &TreeArgs { root: Some(goal), depth: 0, after: None });
+    let whole = rows(&whole);
+    assert_eq!((whole.len(), whole[0], whole.iter().filter(|(depth, _)| *depth == 2).count()), (6, (0, goal), 3));
+    let place: TasksSeen = tasks.done(None, verbs::TREE, &TreeArgs::default());
+    for (_, cursor) in rows(&place) {
+        let part: TasksSeen = tasks.done(None, verbs::TREE, &TreeArgs { root: Some(goal), depth: 0, after: Some(cursor) });
+        let behind: BTreeSet<(u32, Id)> = whole.iter().copied().filter(|(_, task)| task.to_stored() > cursor.to_stored()).collect();
+        assert_eq!(rows(&part).into_iter().collect::<BTreeSet<_>>(), behind, "the part behind a cursor is the rooted tree's rows behind it, at their depths under the root");
+        assert_eq!(part.tasks.len(), behind.len(), "no task is given twice");
+        for (at, (_, seen)) in part.tasks.iter().enumerate() {
+            let parent_at = part.tasks.iter().position(|(_, parent)| Some(parent.task) == seen.parent);
+            assert!(parent_at.is_none_or(|parent_at| parent_at < at), "each task comes after its parent");
+        }
+        assert!(cursor != goal || behind.contains(&(1, milestone)), "behind the root itself the part holds no root and is not empty");
+    }
+}
