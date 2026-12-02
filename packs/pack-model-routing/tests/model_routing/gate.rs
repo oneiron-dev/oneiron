@@ -449,8 +449,9 @@ fn the_offer_erased_or_changed_while_its_fill_is_held_ends_the_fill_refused_and_
     vault.erase_confirmed(&offer_row, home());
     // The erase is taken on: the held fill is dropped with it, and the attempt that waited runs again and ends refused.
     let (_, at_the_erase) = vault.ticks_and_refusals(8);
-    // Its kept binding is withheld after the erase, so it knows that it ran before and not whether its fill had run
-    // by then (request MR-8): the word is the one that claims nothing, and the count below says that nothing left.
+    // It reads from the core that a fill of its act stood (`CoreCalls::fill_outcome`), and the offer's row, which
+    // would say whose answer it is, is gone: the word is the one that claims nothing, and the count below says
+    // that nothing left.
     assert!(at_the_erase.iter().any(|refusal| refusal.word == words::NOT_CONFIRMED), "the attempt that waited ends refused: {at_the_erase:?}");
     let _ = vault.confirm_every_open_ask();
     assert!(vault.tick_after(HOUR_MS).refused.is_empty());
@@ -538,8 +539,8 @@ fn a_facet_of_home() -> core_pack_api::rows::scope::Place {
 
 // The one deadline of a call binds every attempt, a direct one too (old `models/ladder/sends.rs`): no request is
 // started past it. A call ALREADY past its deadline at its first run ends as a timeout, and that word is true: the
-// deadline is tested against the moment of the bind, which a run again is handed as its first run had it, so this
-// end is never the end of a run that waited on a fill.
+// walk tests it against the moment of its bind, which a run again is handed as its first run had it, and an attempt
+// only after the core said that no fill of its act stands: this end is never the end of a run that waited on a fill.
 #[test]
 fn an_attempt_and_a_generate_already_past_the_calls_deadline_at_their_first_run_start_no_request_and_end_as_a_timeout() {
     let mut vault = vault_with(&[offered("filler-a", serves)]);

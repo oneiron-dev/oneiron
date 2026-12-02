@@ -4,8 +4,8 @@
 //! THE POLICY OF EVERY DOOR HERE: the DEFAULT asking policy, for a MEMBER who calls. The caller's own verb is
 //! reversible work and is not held for itself; only the filler's entry, a one-way send, asks (the Owner's own call
 //! is not asked about at all: his fill runs at once). A caller that is itself held first (a pack's job under the
-//! default policy) may now wait on a held act below it (the Gate's held acts in depth). No door of this pack proves
-//! what one yes covers below such a caller: a first try saw the hub's own binding ask again, and is not pinned.
+//! default policy) may now wait on a held act below it (the Gate's held acts in depth). What one yes covers below
+//! such a caller is the Gate builder's door, `held_first_caller.rs`: an attempt makes no nested call of its own.
 
 use super::fillers::*;
 use core_checkin::{ProofKind, Reply};
@@ -131,10 +131,10 @@ fn limited_then_serves(n: u64, at: core_pack_api::rows::scope::Moment) -> SlotAn
     if n == 0 { rate_limited(n, at) } else { serves(n, at) }
 }
 
-// Under the default asking policy, for a member who calls. An attempt that waited decides, when it runs again, as its
-// first run did (its binding is a kept nested `model.bind`): the offer began to rest DURING the hold (the Owner's own
-// attempt, which nobody is asked about, was rate limited), and the member's attempt still reads the answer of the
-// request the yes sent.
+// Under the default asking policy, for a member who calls. An attempt that waited asks the core for its fill before
+// the rows decide (`CoreCalls::fill_outcome`): the offer began to rest DURING the hold (the Owner's own attempt,
+// which nobody is asked about, was rate limited), and the member's attempt still reads the answer of the request
+// the yes sent.
 #[test]
 fn an_offer_that_began_to_rest_while_an_attempts_fill_was_held_does_not_lose_the_answer_of_the_request_the_yes_sent() {
     let mut vault = vault_with(&[Offered { asks_first: true, ..offered("filler-b", limited_then_serves) }]);
@@ -200,9 +200,9 @@ fn an_offer_marked_as_an_outside_agent_while_an_earlier_rung_waited_on_its_held_
 }
 
 // Under the default asking policy, for a member who calls. The yes comes AFTER the call's deadline: the held fill
-// runs (its request leaves), and the attempt and the walk that waited run again past the deadline. The attempt's
-// binding carries the moment it was bound at, before the deadline: this is a run again, so it asks for its fill FIRST
-// and is handed the answer of the request the yes sent. The call ends SERVED, never as a timeout, and no other offer
+// runs (its request leaves), and the attempt and the walk that waited run again past the deadline. The attempt asks
+// the core for its fill FIRST: one stands, so the deadline ends nothing, and it is handed the answer of the request
+// the yes sent. The call ends SERVED, never as a timeout, and no other offer
 // is asked.
 #[test]
 fn after_a_yes_that_comes_past_the_calls_deadline_the_generate_that_waited_is_served_the_answer_of_the_request_the_yes_sent_and_no_other_offer_is_asked() {
@@ -231,7 +231,8 @@ fn a_facet_of_home() -> core_pack_api::rows::scope::Place {
 // held fill, a row the binding read is erased (the second offer's model: the fill is not bound to it) AND the rung's
 // offer is marked as an outside agent by a row of the facet's own (the fill is bound to the world's row, which
 // stands). After the yes the rung's request may have left. (1) The rung itself, called as a walk of another pack
-// calls it: it ends `model.not_confirmed`, never with a word a walk hands on for. (2) The hub's own walk: the call
+// calls it: it ends `model.not_confirmed` (a walk takes no answer of an offer marked since), never with a word a
+// walk hands on for. (2) The hub's own walk: the call
 // ends `model.not_confirmed` and no request reaches the next offer.
 #[test]
 fn after_an_erase_of_a_row_the_binding_read_and_a_mark_on_the_rungs_offer_while_its_fill_was_held_the_rung_and_the_walk_end_not_confirmed_and_no_request_reaches_the_next_offer() {
