@@ -39,6 +39,25 @@ fn not_confirmed(what: &str) -> Refusal {
     Refusal::new(words::NOT_CONFIRMED, format!("{what}: a request this attempt waited on before may have left, and nothing is sent again"))
 }
 
+/// The Gate's word for a held fill it DROPPED because the row the fill was bound to was changed or erased.
+const ENVELOPE_CHANGED: &str = "gate.envelope_changed";
+
+/// What a REFUSED outcome of a fill this act started before ends the attempt as. Only a refusal by which the Gate
+/// dropped the held fill before its entry ran proves that nothing left: the bound offer's row changed or erased
+/// (one event, one word), or a person's no (handed as it is). Every other word (the filler's route shut since, the
+/// nesting, any word a later core gives) says nothing about whether the fill ran: not confirmed, never "not sent",
+/// so no rest is counted and no walk hands on.
+fn of_refused_standing(refusal: Refusal) -> Refusal {
+    match refusal.word.as_str() {
+        ENVELOPE_CHANGED => Refusal::new(words::OFFER_CHANGED, "the offer was changed or erased while its filler's entry was held: nothing was sent under the old request"),
+        ASK_DENIED => refusal,
+        // The fill stands and its kept answer is asked for with a request made from rows that changed since it was
+        // started (the core tells no body the request a fill was started with): its answer is not at hand.
+        FILL_CHANGED => not_confirmed("the rows this attempt's request is made from changed while it waited, and the kept answer of its fill is handed only for the same request"),
+        word => not_confirmed(&format!("the fill this attempt started is refused now with {word}, which does not say whether it ran")),
+    }
+}
+
 /// The fill THIS act already started (it waited on its filler's held entry and runs again), asked of the core
 /// before any row decides: the filler it stands at and its outcome. `None`: this act started none that stands, so
 /// this run may refuse with a word a walk hands on for, or start one. The filler the offer's rows name now is asked
@@ -111,6 +130,11 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
                 _ => Refusal::new(words::OFFER_NOT_BOUND, "this offer is not among those the caller's role is bound to here"),
             });
         }
+    }
+    // BEFORE the rows: a fill of this act that comes back refused is read by its word alone. A fill the Gate
+    // dropped left nothing, though the offer's row it was bound to may be gone.
+    if let Some((_, PortAnswer::Refused(refusal))) = &standing {
+        return Err(of_refused_standing(refusal.clone()));
     }
     // The rows as they stand now. Where a fill stands, a row that has gone since leaves its answer with no offer
     // to tell it as: not confirmed. Where none stands, nothing is sent.
@@ -186,15 +210,15 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         // The filler's act waits for an ask: this act waits on it. After the yes this body runs again and this same
         // call is the fill's answer (handed once when the filler keeps none); after the no it is the refusal below.
         PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
+        // A fill that stands (done, its answer asked for again) comes back refused: read by its word alone.
+        PortAnswer::Refused(refusal) if ran_before => return Err(of_refused_standing(refusal)),
         // The person asked said no: the filler's entry did not run, nothing was sent, and the no is the caller's to
         // read as it is. No rest is counted against the offer.
         PortAnswer::Refused(refusal) if refusal.word.as_str() == ASK_DENIED => return Err(refusal),
-        // The fill stands and its kept answer is asked for with a request made from rows that changed since it was
-        // started (the core tells no body the request a fill was started with): its answer is not at hand.
-        PortAnswer::Refused(refusal) if ran_before && refusal.word.as_str() == FILL_CHANGED => return Err(not_confirmed("the rows this attempt's request is made from changed while it waited, and the kept answer of its fill is handed only for the same request")),
-        // The row the fill was bound to is gone or was changed while it was held: it was not done.
-        PortAnswer::Refused(refusal) if refusal.word.as_str() == "gate.envelope_changed" => return Err(Refusal::new(words::OFFER_CHANGED, "the offer was changed or erased while its filler's entry was held: nothing was sent under the old request")),
-        // The filler's act was refused: only a word of the Gate from before its entry proves that nothing left.
+        // The row the fill would be bound to changed under this act: it was not done.
+        PortAnswer::Refused(refusal) if refusal.word.as_str() == ENVELOPE_CHANGED => return Err(of_refused_standing(refusal)),
+        // THE FIRST CALL of this act's fill was refused: only a word of the Gate from before its entry proves that
+        // nothing left.
         PortAnswer::Refused(refusal) => failed(FailureClass::of_refused_fill(refusal.word.as_str()), refusal.word.as_str()),
         // The filler was asked before in this act and its answer is not at hand.
         _ => return Err(Refusal::new(words::NOT_CONFIRMED, "the filler was asked before and its answer is not at hand: nothing is sent again")),

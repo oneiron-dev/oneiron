@@ -449,10 +449,11 @@ fn the_offer_erased_or_changed_while_its_fill_is_held_ends_the_fill_refused_and_
     vault.erase_confirmed(&offer_row, home());
     // The erase is taken on: the held fill is dropped with it, and the attempt that waited runs again and ends refused.
     let (_, at_the_erase) = vault.ticks_and_refusals(8);
-    // It reads from the core that a fill of its act stood (`CoreCalls::fill_outcome`), and the offer's row, which
-    // would say whose answer it is, is gone: the word is the one that claims nothing, and the count below says
-    // that nothing left.
-    assert!(at_the_erase.iter().any(|refusal| refusal.word == words::NOT_CONFIRMED), "the attempt that waited ends refused: {at_the_erase:?}");
+    // It reads from the core that the Gate dropped its fill before the filler's entry ran (`CoreCalls::fill_outcome`
+    // hands the drop's refusal): nothing left, so the word is the one a changed offer gets too, and never the one
+    // that says a request may have left.
+    assert!(at_the_erase.iter().any(|refusal| refusal.word == words::OFFER_CHANGED), "the attempt that waited ends refused: {at_the_erase:?}");
+    assert!(at_the_erase.iter().all(|refusal| refusal.word != words::NOT_CONFIRMED), "a dropped fill is not told as one that may have left: {at_the_erase:?}");
     let _ = vault.confirm_every_open_ask();
     assert!(vault.tick_after(HOUR_MS).refused.is_empty());
     assert_eq!(requests_at(&mut vault, "filler-b"), 0, "no request under the erased offer");
