@@ -456,3 +456,72 @@ pub struct JobDone {
     pub written: u32,
     pub already_stood: u32,
 }
+
+// ---------------------------------------------------------------------------------------------
+// The stored forms of the pack's own rows (by name). None holds a word of the vault but the issue's fields and the
+// case's (Entities of Memory's: an erase reaches them).
+// ---------------------------------------------------------------------------------------------
+
+/// A row of `heal.diagnostic`: the canonical draft's postcard bytes (its id is made over them), and what is not in the
+/// id: the tier, the state, the case it is kept under, the close and the writer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticRow {
+    pub draft: Vec<u8>,
+    pub tier: Tier,
+    pub state: DiagnosticState,
+    pub case: Option<Id>,
+    pub valid_to: Option<Moment>,
+    pub writer: Id,
+}
+
+/// A row of `heal.repair`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepairRow {
+    pub mends: Mended,
+    pub by: MendedBy,
+    pub proposer: Id,
+    pub state: RepairState,
+    pub at: Moment,
+}
+
+/// A row of `heal.label`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelRow {
+    pub diagnostic: Id,
+    pub real: bool,
+    pub by: Id,
+}
+
+/// The field `case` of a `heal.case` entity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseRow {
+    pub task: Id,
+    pub try_id: Id,
+    pub result: Id,
+    pub class: String,
+    pub evidence: Vec<Id>,
+    pub blocks: Vec<Id>,
+    pub checkpoint: Option<String>,
+    pub transient_before: u32,
+    pub diagnosis: Option<Diagnosis>,
+    pub state: CaseState,
+    pub opened_at: Moment,
+    pub woken: Option<Id>,
+}
+
+/// The field `issue` of a `heal.issue` entity; its note is the entity's document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueRow {
+    pub category: IssueCategory,
+    pub subject: String,
+    pub fix: Option<ProposedFix>,
+    pub refs: Vec<String>,
+    pub reporter: Id,
+    pub state: IssueState,
+    pub follows: Option<Id>,
+    pub task: Option<Id>,
+    pub try_id: Option<Id>,
+    pub filed_at: Moment,
+    /// What the entity was made from: it is written again in place from the same origin.
+    pub origin: Vec<u8>,
+}

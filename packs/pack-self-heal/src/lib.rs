@@ -17,6 +17,7 @@ pub mod proof;
 pub mod question;
 pub mod residue;
 pub mod rules;
+pub mod tasks_forms;
 
 #[cfg(test)]
 mod tests;
