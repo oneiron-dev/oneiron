@@ -1,27 +1,32 @@
-# pack-meetings: notes of the build (the second mend run, after the reading of the first mend's tip)
+# pack-meetings: notes of the build (the third mend run, after the reading of the second mend's tip)
 
-- Lines of Rust: 1,877 of code (tests apart), 1,137 of tests (pure, and through the base host with a test pack
-  in the place of `calendar`). This mend run added 171 lines of code and 227 of tests (net). The built pieces stand for
-  3,406 old lines (table below); the follow-up's 1,113 are not built.
-- Seconds on the builders' machine (`tools/crate_seconds.sh pack-meetings`): `cargo check -p pack-meetings` after a
-  one-line edit 0.73 s (0.77 s for the workspace's check; 0.34 s in the budget's own run: the machine was shared); its
-  tests with their build 2.53 s; the 35 tests run in about 1.5 s.
+- Lines of Rust: 1,927 of code (tests apart), 1,332 of tests (pure, and through the base host with a test pack
+  in the place of `calendar`). The third mend run added 50 lines of code and 195 of tests (net). The built pieces stand
+  for 3,406 old lines (table below); the follow-up's 1,113 are not built.
+- Seconds on the builders' machine (`tools/crate_seconds.sh pack-meetings`, the machine shared): `cargo check -p
+  pack-meetings` after a one-line edit 0.55 s (0.70 s for the workspace's check); its tests with their build 2.42 s;
+  the 39 tests run in about 1.4 s.
 - Files opened outside the crate: counted in the builder's hand-in.
 
 `calendar` has not landed. EVERY test through the base host runs against `tests/meetings/calendar_stand_in.rs`, a test
 pack that writes and answers the PUBLISHED forms of `calendar` (the entity `calendar.event` with its fields, the claims
 `calendar.time_kind`, `calendar.attendee`, `calendar.status` with their value forms, `calendar.read` -> `EventSeen` field
 for field, `calendar.occurrences` in the zone `UTC`, `calendar.event.put` and `calendar.event.cancel` in their own
-forms, absolute time alone). The forms this pack decodes are copied in `src/calendar_forms.rs`; the test with
-`calendar` as a dev-dependency, comparing one request and one answer byte for byte, is owed after its landing.
+forms, absolute time alone). The test pack answers from ITS OWN copies of calendar's `EventSeen` and `AttendeeSaid`
+(three fields an attendee, as calendar's branch writes them), so the pack's copy in `src/calendar_forms.rs` is read
+against them: `calendars_published_answer_with_attendees_reads_field_for_field_in_the_packs_form` (red while the pack's
+copy had a fourth field). The test with `calendar` as a dev-dependency is owed after its landing.
 
 ## What the pack reads of other packs
 - The event's facts are what `calendar.read` ANSWERS (time kind, attendees, status), at the heard row's place in the
   entry that hears and at the watch row's place in a job (page 15, C-9 landed). The body reads no claim of another pack
-  for them; of Memory's claims it reads its own kinds only (`meetings.outcome`, `meetings.opt_in`).
+  for them; of Memory's claims it reads its own kinds (`meetings.outcome`, `meetings.opt_in`) and, for the KEYS a brief
+  cites, the believed `calendar.attendee` claims under the event's own key prefix that the act's view shows, matched to
+  each attendee `calendar.read` names by the published value `<role>;<partstat>;<address as said>` (calendar's names:
+  one claim for each attendee). A claim the reader is not shown gives no line.
 - The one row of another pack it reads by key is the evidence a caller cites: a `calendar.status` claim (calendar's
   names publish its claims as rows to read), checked to be about the event, believed, `cancelled` on an explicit
-  basis, said before the start.
+  basis, said before the start: when it is cited and again at EVERY read of the machine outcome that cites it.
 - `commitments`: its names tie a promise to a task, never to an event; nothing is read. `crm`: not built
   (`NAMES[crm]`), nothing read.
 
@@ -35,14 +40,44 @@ proves, and no further.
 | 1 | an event with an attendee is a meeting and says why; one with only the owner is none, nothing armed or written | NOT PASSED: MEET-N4, MEET-N2 | `an_event_none_of_whose_attendees_is_shown_outside_the_vault_is_no_meeting_and_arms_nothing_until_the_owner_opts_it_in`: no fixture proves anyone's identity; every attendee (the owner's address, the vault's people, an outside address) is no meeting: no watch, no stored row, no job receipt; the opt-in makes one and arms in its own commit. In part only |
 | 2 | the brief is delivered once at the start less the lead, promises first, at most the words, no row before; blank with nothing to say | NOT PASSED: G84 (no notice reaches a person) | `at_the_start_less_the_lead_the_brief_is_delivered_once_and_blank_with_nothing_to_say`: the due moment, one record once (none a second before), no row for a blank brief; its text is not decoded. `the_brief_holds_at_most_the_ceiling_promises_first` is on made-up items: no promise is read (no name ties one to an event). In part only |
 | 3 | move the event: the old time delivers nothing, the new time once | NOT PASSED: waits for the pack calendar (a test pack stands in its place) and G84 (no notice reaches the Owner) | `move_the_event_after_the_brief_was_armed_and_the_old_time_delivers_nothing_and_the_new_time_delivers_once` proves the timer: no record and no receipt at the old moment, the watch armed again at the new start less the lead, one record there |
-| 4 | a landed session writes `held` with the session as its source, once; no question | NOT PASSED: NAMES[source-import], MEET-N1 | nothing of a session is built; `meetings.outcome.record` refuses held and no show (`meetings.evidence_not_landed`). Of the hearing: `a_cancel_heard_before_the_start_states_cancelled_pre_start_from_the_status_claim_and_no_question_is_asked` (one stored cancel, no ask, no watch; lineage not inspected) |
+| 4 | a landed session writes `held` with the session as its source, once; no question | NOT PASSED: NAMES[source-import], MEET-N1 | nothing of a session is built; `meetings.outcome.record` refuses held and no show (`meetings.evidence_not_landed`). Of the hearing: `a_cancel_heard_before_the_start_states_cancelled_pre_start_from_the_status_claim_and_no_question_is_asked` (one stored cancel, no ask, no watch; lineage not inspected); `a_cancel_heard_after_the_owners_held_is_kept_beside_it_and_the_owner_stays_the_head` |
 | 5 | asked after the grace, once more the next morning, then `unknown` with no ask open; exactly twice across a close, a reopen and a tick | NOT PASSED: G9 (no typed question reaches the Owner) | `with_no_evidence_the_question_is_asked_after_the_grace_once_more_the_next_morning_and_then_rests`: the job's receipts (after the grace, not before the morning's hour, once at it, then settled, twice across a reopen); no question to a person exists |
-| 6 | the owner answers `no_show` a day later over a machine's `held`: the owner's is the head, the machine's still read | NOT PASSED: NAMES[source-import], MEET-N1 | `the_owners_newest_answer_is_his_answer_and_his_unknown_after_his_no_show_clears_it` (his newest answer is the head; the withdrawn one is kept as a row); `an_outcome_that_lands_proposed_settles_nothing_and_the_cited_status_is_written_once` (a heard cancel goes over his OLDER unknown, lands proposed, the head stays his; the same status is stated once). No believed machine `held` exists |
-| 7 | a reader who may not see a note gets a brief without it; a member with no power reads no outcome, brief or draft | NOT PASSED: NAMES[recall-ranking] | `a_member_with_no_power_at_the_events_place_reads_no_outcome_brief_or_draft`: three verbs refused for a member with no power (any refusal; no draft exists, no Memory read, no other-place reader). In part only |
-| 8 | erase the event: outcome and opt-in go; erase a turn a draft rests on: the draft and a brief citing it go | NOT PASSED: NAMES[source-import] (no draft, no turn) | `erase_the_event_and_its_outcome_opt_in_and_watch_are_gone_after_the_erases_ticks` (renamed: it looks after eight ticks, not in the erase's commit): the outcome, the opt-in and the watch are gone and no row of the pack names the event. `the_erase_of_an_attendee_claim_takes_the_brief_that_copied_its_words`: the erase of the attendee's claim takes the brief. In part only |
+| 6 | the owner answers `no_show` a day later over a machine's `held`: the owner's is the head, the machine's still read | NOT PASSED: NAMES[source-import], MEET-N1 | `the_owners_newest_answer_is_his_answer_and_his_unknown_after_his_no_show_clears_it` (his newest answer is the head; the withdrawn one is kept as a row); `an_outcome_that_lands_proposed_settles_nothing_and_the_cited_status_is_written_once` (a heard cancel goes over his OLDER unknown, lands proposed, the head stays his; the same status is stated once); `a_cancel_heard_after_the_owners_held_is_kept_beside_it_and_the_owner_stays_the_head` (a cancel heard after the Owner's `held` is kept beside it and lands proposed; the Owner's answer stays the head). No believed machine `held` exists |
+| 7 | a reader who may not see a note gets a brief without it; a member with no power reads no outcome, brief or draft | NOT PASSED: NAMES[recall-ranking] | `a_member_with_no_power_at_the_events_place_reads_no_outcome_brief_or_draft`: three verbs refused for a member with no power (any refusal; no draft exists). `the_owners_answer_and_opt_in_sit_at_the_events_place_and_a_reader_not_shown_the_event_reads_neither`: a reader whose Grant reaches a project inside the event's place, not shown the event, reads neither claim by `memory.read_by_kind` or `memory.read_row`; the Owner acting at that project writes neither (`gate.outside_the_place`). In part only |
+| 8 | erase the event: outcome and opt-in go; erase a turn a draft rests on: the draft and a brief citing it go | NOT PASSED: NAMES[source-import] (no draft, no turn) | `erase_the_event_and_its_outcome_opt_in_and_watch_are_gone_after_the_erases_ticks` (renamed: it looks after eight ticks, not in the erase's commit): the outcome, the opt-in and the watch are gone and no row of the pack names the event. `the_erase_of_an_attendee_claim_takes_the_brief_that_copied_its_words`: the erase of the attendee's claim takes the brief (calendar's three-field answer; the key read through Memory). In part only |
 | 9 | the losses: the draft held on `model-routing`'s line; the approve held as an outbound send, exactly one message | NOT PASSED: MW-1, NAMES[source-import] (the follow-up is not built) | nothing of the four losses is reached: no verb sends, pays or holds a secret |
 
-Doors proved by this run (the second reading's HIGH lines, each test red before its mend):
+Doors proved by the third mend run (the third reading's lines, each test red before its mend):
+- calendar's real answer reads: the pack's `AttendeeSaid` is calendar's three fields; the key a brief line cites is
+  read through Memory (`calendars_published_answer_with_attendees_reads_field_for_field_in_the_packs_form`; the lineage
+  and attendee-erase tests now run against the three-field answer);
+- a machine's outcome counts only as this build earns one (`a_claim_a_member_states_through_memorys_generic_door_changes_no_head_arm_or_ask`,
+  now with a member's `held` and `cancelled_pre_start` on the machine's basis citing the event's confirmed status):
+  the value `cancelled_pre_start`, the writer as below, and the cited status earning that same value again by
+  `cancel_earned` at every read;
+- a read of calendar with no answer tries again on the core's ladder of refused work (page 12 of the core's news: a
+  minute after the first try, doubling, an hour at most, counted from the firing's first moment) and the question
+  rests `unknown` once the catch-up window after its moment has ended
+  (`a_question_with_no_answer_of_calendar_backs_off_and_rests_unknown_when_the_catch_up_window_ends`: 5 tries in half an
+  hour, 31 before); a watch that does not write in its form refuses the hearing instead of passing as done;
+- a cancel heard after an Owner's `held` is kept beside it as machine evidence (old
+  `calendar/ingest/admission/host_cancel.rs` 366 to 394 through `calendar/outcome/conditional.rs` 189 to 215) and the
+  Owner's answer stays the head (`a_cancel_heard_after_the_owners_held_is_kept_beside_it_and_the_owner_stays_the_head`);
+- the Owner's answer and opt-in sit at the event's place
+  (`the_owners_answer_and_opt_in_sit_at_the_events_place_and_a_reader_not_shown_the_event_reads_neither`).
+
+What Memory's stamp tells of a claim's writer, and what it does not (the third reading's second HIGH):
+- It TELLS the proved writer's id and class (page 09). The pack's own act (its hearing) is written with the pack's
+  holder as the writer (`pack_holder(meetings)`, class Outside): no person and no other pack can act as that holder,
+  so a claim with that writer was written by this pack's body in an act of its own. An Owner in person is a Human
+  writer among the Owners the Gate reads.
+- It does NOT tell WHICH VERB wrote the claim: an agent's or a member's `meetings.outcome.record` and the same hand
+  through Memory's generic `memory.state_claim` carry one stamp. So a machine's outcome in an agent's or a member's hand
+  is written and kept, but counts at no head and settles no watch, until the core tells them apart (CLAIM-KIND-DOOR,
+  filed by the lead). Nor does it tell whether a person's accept changed the writer of a claim the pack's job wrote
+  (every such claim lands proposed today, MEET-N1: no test has a believed one).
+
+Doors proved by the second mend run (the second reading's HIGH lines, each test red before its mend):
 - a claim counts by Memory's stamp, never by the words of its value: a member with `memory.write` states a believed
   `meetings.opt_in` and an "owner's" `meetings.outcome` through Memory's generic door; neither makes a meeting, arms,
   heads or stops the ask (`a_claim_a_member_states_through_memorys_generic_door_changes_no_head_arm_or_ask`). Which
@@ -52,7 +87,7 @@ Doors proved by this run (the second reading's HIGH lines, each test red before 
 - a question armed before the grace was raised is not used up at the old moment and asks at the new one
   (`a_question_armed_before_the_grace_was_raised_fires_at_the_new_moment_not_the_old`); the arms following a change of
   the key at once: NOT PASSED, MEET-N6;
-- no answer of calendar is no "no meeting": a firing arms itself again a minute later and asks once calendar answers
+- no answer of calendar is no "no meeting": a firing arms itself again (now on the core's ladder) and asks once calendar answers
   (`a_question_whose_read_of_calendar_gives_no_answer_is_asked_once_calendar_answers`); a hearing whose read of a heard
   event gets no answer is REFUSED, `meetings.calendar_no_answer`: nothing of the stretch is acknowledged (the guide's
   mistake 13), the core tells it again, and the timer follows the move once calendar answers
@@ -62,7 +97,8 @@ Doors proved by this run (the second reading's HIGH lines, each test red before 
 - a proposed event (an import not yet approved) is no meeting and gets no brief
   (`a_proposed_event_is_no_meeting_and_gets_no_brief_until_it_is_approved`, on calendar's form; a real import before and
   after its approval waits for the pack calendar);
-- a heard lifecycle cancel goes over silence or an older unknown only (`a_heard_cancel_goes_over_silence_or_an_older_unknown_only`).
+- a heard lifecycle cancel goes over silence or an older unknown (`a_heard_cancel_goes_over_silence_or_an_older_unknown_only`);
+  beside an Owner's answer it is kept (third run).
 
 Other doors: a job's verb called by hand is refused first, `meetings.job_only`, alike for a watched key and for none
 (`a_call_by_hand_of_the_jobs_is_refused_alike_for_a_watched_key_and_for_none`); each firing reads the event again and runs
@@ -90,8 +126,9 @@ the pack's body switched off (sentence 8's test).
 | `calendar`'s forms this pack reads | copy of published names | none | `calendar_forms.rs` 128 |
 
 Rules each port kept (each a property or a case in `src/tests.rs`): the Owner's answer only from the end plus the grace
-(old `calendar/meeting/mod.rs`, `CalendarCheckInDue`); a heard lifecycle cancel over silence or an older `unknown`
-only, never over a held, a no show, a newer claim or itself (`calendar/outcome/conditional.rs` 219 to 245); a key's
+(old `calendar/meeting/mod.rs`, `CalendarCheckInDue`); a heard cancel over silence or an older `unknown`, never over
+a machine's held or no show, a newer claim or itself (`calendar/outcome/conditional.rs` 219 to 245), and kept beside an
+Owner's answer as the old imported cancel was (`calendar/outcome/conditional.rs` 189 to 215); a key's
 value outside the old range reads as its default (word cap 1 to `u32::MAX`, windows 1 to 2^53 - 1, the hour 0 to 23:
 `calendar/prep/setting_keys.rs` 19 to 69); silence is `unknown`; elapsed time earns nothing;
 a cancel earns `cancelled_pre_start` only before the start; the owner's answer other than `unknown` is the head over

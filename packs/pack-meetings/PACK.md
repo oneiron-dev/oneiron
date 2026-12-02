@@ -23,9 +23,14 @@ claim about the event that says it was cancelled on an explicit basis (an import
 moment before the start, in the publisher's hand (an import, a tool's output, or an Owner's own cancel). A transcript
 or a provider's no-show waits for `source-import`. A claim that lands proposed waits for a person's accept: it settles
 nothing and stops no question. An event calendar shows as proposed (an import not yet approved) is no meeting.
+The head counts a machine's outcome only as this build earns one: cancelled before the start, written by the pack's own
+hearing or an Owner in person, while the status it cites still earns it when it is read. One an agent or a member
+records is kept but counts nothing until the core can tell which verb wrote a claim. A cancel heard after the owner
+answered is kept beside the owner's answer, which stays the head.
 
-When calendar gives no answer to a read (switched off, for one), nothing is concluded: a timed job arms itself again a
-minute later, and the hearing of a change is refused, so the core tells the change again until calendar answers.
+When calendar gives no answer to a read (switched off, for one), nothing is concluded: a timed job tries again a minute
+later, then after twice as long each time, an hour at most; the question rests unknown once the catch-up window after
+its moment has passed. The hearing of a change is refused, so the core tells the change again until calendar answers.
 
 The Settings: a value outside its range reads as the key's default: the re-ask hour 0 to 23, the word cap 1 to
 4,294,967,295, the catch-up and rested windows 1 to 2^53 - 1 seconds, the lead and the grace any whole number of

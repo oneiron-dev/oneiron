@@ -702,11 +702,11 @@ fn a_cancel_heard_after_the_owners_held_is_kept_beside_it_and_the_owner_stays_th
 }
 
 /// The HALF line of the third reading on writes.rs 71 (HIGH 3 of the reading before): the Owner's answer and his
-/// opt-in name the event as their source and sit at the EVENT's place, never at a place he acted at. The event sits at
-/// the home place; the Owner acting at a started project inside it writes neither (the core refuses a write outside
-/// the place it judged the act at, `gate.outside_the_place`); acting at the event's place he writes both there. A
+/// opt-in name the event as their source and sit at the EVENT's place, never at the place the Owner acted at. The event
+/// sits at the home place; the Owner acting at a started project inside it writes neither (the core refuses a write
+/// outside the place it judged the act at, `gate.outside_the_place`); acting at the event's place writes both there. A
 /// reader whose Grant reaches only the project is not shown the event, and the core's generic reads (by kind, by key)
-/// give him neither claim.
+/// give that reader neither claim.
 #[test]
 fn the_owners_answer_and_opt_in_sit_at_the_events_place_and_a_reader_not_shown_the_event_reads_neither() {
     use core_gate::core_body::part_a::memory::{self as memory_verbs, KindSelection, SeenRow};
