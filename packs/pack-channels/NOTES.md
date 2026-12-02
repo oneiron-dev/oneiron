@@ -1,10 +1,80 @@
-# pack-channels: notes after the second mend run
+# pack-channels: notes after the third mend run
 
-Three numbers, measured three times on the builders' machine (shared with other builders, load 30 to 61):
-`cargo check -p pack-channels` after a one-line edit 1.67, 0.57, 0.62 s; `cargo test -p pack-channels` 9.4 (built
-again), 3.7, 2.7 s (70 tests then; 72 at the tip); 4,444 lines of Rust in the crate: 1,448 the declaration, the forms and the body
-(1,362 before this run), 841 the five pure modules ported from the old code (482 before), and 2,155 tests (753 of
-them the pure modules' own).
+Three numbers, measured three times on the builders' machine (shared with other builders, load about 20):
+`cargo check -p pack-channels` after a one-line edit 0.38, 0.48, 0.48 s; `cargo test -p pack-channels` 2.2 (built
+again), 1.5, 1.4 s (78 tests: 42 unit, 36 through the base host); 4,723 lines of Rust in the crate: 1,525 the
+declaration, the forms and the body, 841 the five pure modules ported from the old code, the rest tests. This run
+changed 187 lines of code (110 taken out) and 268 lines of tests (66 taken out).
+
+## OPEN after the third mend run (read this first)
+- ON TWO MACHINES AN UNBOUND THREAD'S BINDING COMES BACK FROM THE OTHER MACHINE AND A SEND CAN LEAVE: NOT PASSED,
+  waits for the core's delete that travels. The unbind is a plain delete, as designed; nothing is built around
+  the limit. Today's behaviour is pinned (`today_on_two_machines_an_unbound_threads_binding_comes_back_from_the_
+  other_machine_and_a_send_leaves`) and is turned round when the core's delete travels.
+- THE TURN IS EDITED (not erased) WHILE A SEND WAITS FOR THE OWNER'S ANSWER: his yes is not stopped by it. The
+  fill's envelope names ONE row, and it names the thread's binding row. Where the send itself is held (a member's
+  send), its body runs after the yes and reads the turn as it stands then; where a fill is held, the request the
+  Gate kept leaves. Either way the words that leave need not be the turn's words as he was asked about them.
+  Waits for an envelope of more than one row (request CHAN-R9, the lead's; the core's newest page still names it as
+  not built). NOT PINNED BY A TEST: the turn of the tests is a note, and no verb of that pack edits one; said here
+  from the code, not seen.
+- THE AUDIENCE IS NOT JUDGED BY THE GATE FOR THE THREAD'S CONTACTS (the second reading's line 1). The send declares
+  what the mail pack's send declares (`reads_recipients`, and `ShownTo::Caller` by default): the Gate judges the
+  source turn for the caller. The body's check that the frame's recipients are exactly the contacts of the binding
+  is an equality of addresses, not a judgement of what a contact may be shown. The Gate judges a named audience by
+  the ids of people and of contact entities; a platform's contact is an address. Waits for request CHAN-R4 (the
+  roster worked out by Scope). No judgement of the pack's own was built, and no test claims it.
+- THE DESTINATION IN USE IS HELD BY NO ROW (the second reading's line 25): a thread's key is still made from its
+  first destination, two threads can be bound to one destination by a bind again, and a first destination let go
+  cannot start a new thread. Not built in this run: the row keyed by the destination has to go with its thread's
+  erase, which asks for a row and its source in one batch; that call's way through the Gate was not proved in this
+  run, and a half-built reservation would leave rows an erase misses.
+- A FILLER'S KEPT ANSWER OUTLIVES THE THREAD'S ERASE (request CHAN-R10, new). The Gate keeps the answer of the
+  platform pack's `encode` entry for a repeat; the erase of the thread does not take it (seen: `gate.call` held the
+  platform's id of the message, which holds the conversation's id, after a confirmed erase and eight ticks). Until
+  the core takes it, the port's rule is that a platform pack declares that entry's answer as not kept; the tests'
+  platform does, and with it no table of the Gate's holds the id.
+- A WIRE'S FILLER CANNOT SAY "THE OWNER IS ASKED": the new answer of the look-up, "waits for a person", is proved on
+  the tests' row platform. A platform that owns a wire does not read that the Gate holds an ask about its request
+  (the read of the outcome of a held act is not in the core), so on the tests' wire platform a send whose answer
+  was lost still reads `sending` and is asked again every 60 seconds.
+- NOT REACHED, each as the second reading left it (its line numbers): 28 (a filler that describes itself as metered
+  is still called; no word of `Described` says "metered", so the refusal needs a field of the port first), 31, 21,
+  20, 22, 23, 30, 18, 19 (the old rules of the pure modules the reading names: none carried in this run), 17 (the
+  wire stand-in still accepts any body and a call with no bearer, and its recovery of a send reads the fixture's
+  own rows, not the provider), 24 (the quadratic fold over a turn's reactions: no code for speed now, by the
+  beacons), 29 (`turn_at` takes any record of Memory's as a turn: it waits for the names of the pack `talk`), and
+  the LOW lines 32 to 37.
+
+## What the third mend run changed (the second reading's lines 2 to 7, 26 and 27)
+- A DELIVERY KEEPS ITS ROUTE (`forms::Route`): the version of the thread's binding row as the send read it, the
+  conversation, the address that spoke. A word about a message (edit, reply, react) takes its target only from a
+  delivery whose platform and route are the thread's binding as it reads now; else `channels.target_elsewhere`,
+  and nothing is sent (`send::target_of`). The delivery names its thread as a source beside its turn: the erase of
+  either takes the row, with its route and the platform's id of the message.
+- A SEND'S FILL IS BOUND TO THE THREAD'S BINDING ROW (`send::send`, `BoundEnvelope::of_row`), no longer to the
+  turn's. A bind again or an unbind while a send waits for the Owner sends nothing under his yes; a bind again makes
+  the fill ask again, for the binding as it stands. The turn's erase ends a held fill by itself: the body reads the
+  turn's row before it calls the port.
+- ONCE THE FILLER'S ACT IS DONE THE SEND DOES NOT END REFUSED (`send::carry`): an answer that does not read as the
+  port's form is a delivery in the unknown state, with its route, settled by the look-up.
+- THE SEND'S ANSWER NAMES NO ID OF THE PLATFORM (`forms::Sent`): the delivery row's key and its state. The id
+  stands in the delivery row alone.
+- THE CONTACTS BELONG TO THE BINDING (`forms::BindingRow`, `read::bind`): a bind to another destination names that
+  destination's contacts in the same act (`channels.no_contacts` when none), an unbind takes them, and a send is
+  checked against the audience of the binding its request goes to. The thread's record holds no field.
+- A HELD DELIVERY IS TOLD APART FROM ONE IN FLIGHT (`LookedUp::WaitsForAPerson`, the state `Held`, the key
+  `channels.lookup.held_after_ms`, 300,000: old `outbound/send_lookup.rs`, `UNCERTAIN_SEND_ANSWER_POLL_SECS`).
+- `Delivery::sender` is gone: nothing read it.
+- TWO TESTS WERE TURNED ROUND after the merge of the core's held acts in depth: a member's send asks the Owner once
+  (it pinned two asks), and the erase of a turn under a held fill is reached through the fill that asks again after
+  a bind again (it was reached through the platform pack's own second ask, which is gone).
+- Each new door test was run with its mend taken out and seen to fail (the route, the envelope, the unknown
+  delivery; the erase test with the filler's answer kept). Two were not seen failing, because without the mend they
+  do not compile: the contacts' test names the new word `channels.no_contacts`, the held delivery's test the new
+  answer of the port.
+- STORED FORMS CHANGED IN THEIR MIDDLE (`Delivery`: `route` where `sender` stood; the binding row): the pack has
+  not landed and no vault holds a row of it. After a landing a field is added only at the end, with a default.
 
 ## What the second mend run changed (the second reading's eight lines on the ported modules, and the binding)
 - ONE RULE SAYS WHICH PUT OF A REACTION STANDS (`reaction_chain::standing_puts`), for the write, the pills and the
@@ -66,15 +136,15 @@ waits for (CHAN-R3, G24, G87). They are kept with their tests so that the verb t
 ## The gate, sentence by sentence (the pack brief, section 6)
 | # | State | Proved by, or blocked by |
 | --- | --- | --- |
-| 1 | NOT PASSED as a whole | Proved: one request at the platform (counted at the platform: its send entry ran once for three calls of the same act, before the close and after the reopen), the delivery `delivered` with the service's id, and the receipt ends in `delivered_to_channel` (`a_send_makes_one_request_at_the_platform_its_delivery_is_delivered_with_the_services_id_and_the_same_call_again_sends_nothing`; with a real request on loopback `a_platform_that_owns_its_wire_sends_one_request_after_the_commit_and_the_look_up_settles_the_delivery_with_the_services_id`). Blocked: "a thread with one contact" is a contact of the core's (need G87; the thread's contacts here are addresses in its own row); "one intent, one receipt" in one commit with the delivery is request CHAN-R7 (on a platform that owns a wire the intent and the outcome are the platform pack's, and the delivery learns it by the look-up). |
-| 2 | NOT PASSED | The door in (need G24), a secret that verifies a signature that came in (need G5), and a turn of talk: the pack `talk` is not built. No test stands in for it. |
-| 3 | NOT PASSED as a whole | Proved: a send with no answer is `unknown`, and after a close and a reopen one tick looks it up by its key through the platform's `lookup` and settles it; nothing is sent twice; a platform that cannot tell is asked once (`a_send_whose_service_gave_no_answer_is_unknown_and_after_a_reopen_one_tick_looks_it_up_by_its_key_and_settles_it_and_nothing_is_sent_twice`; `a_send_whose_outcome_the_platform_cannot_tell_rests_unknown_and_is_never_sent_again`; `a_look_up_that_comes_before_the_outcome_was_heard_asks_again_and_the_delivery_is_settled_once_it_was`). On a platform that owns a wire, a request whose answer was LOST is made once, the Owner is asked, and the delivery rests `sending` until he answers: on "send again" one more request leaves and the delivery is `delivered` (`a_send_whose_answer_was_lost_on_the_wire_waits_for_the_owner_and_on_his_yes_one_more_request_leaves`); on "leave it" it rests `unknown` and nothing is sent again (`a_send_whose_answer_was_lost_on_the_wire_is_unknown_once_the_owner_says_leave_it_and_nothing_is_sent_again`). Not built: the pull job (it waits for the landing). The look-up of the tests' platforms is a read of the platform pack's own rows, not a provider's route. |
-| 4 | NOT PASSED as worded | Proved: with two platforms the thread's row picks the filler, and NO entry of the other is called, `describe` included; a word the filler does not carry is refused with the words it offers (`with_two_platforms_the_threads_row_picks_the_filler_and_the_other_is_not_called_and_a_word_it_does_not_carry_is_refused_with_the_words_it_offers`). Who speaks is `identity.select`'s answer, and where none fits nothing is sent (`who_speaks_in_a_thread_is_the_answer_of_identity_select_and_where_none_fits_nothing_is_sent`). Blocked: "the identity's row picks the filler" needs the real selector, the pack `channel-identity`, which is NOT BUILT; the tests answer `identity.select` with a stand-in that proves the pack asks, not how an identity is chosen. |
-| 5 | NOT PASSED as a whole | Proved: a member who is not in the thread's place reads no thread and no delivery of it and sends nothing into it (`a_member_who_is_not_in_the_threads_place_reads_no_thread_and_no_delivery_of_it`); inside one world, a member of one room reads no thread and no delivery of the sibling room's thread (`a_member_of_one_room_reads_no_thread_and_no_delivery_of_the_thread_in_the_sibling_room`); a turn of a sibling room is not sent into the thread (`a_turn_of_a_sibling_room_is_not_sent_into_the_chosen_thread_by_a_call_at_the_place_that_holds_both`); a send is taken only for the thread's own contacts (`a_send_whose_frame_names_other_recipients_than_the_threads_contacts_is_refused_before_the_platform_is_called`). Blocked, the second half: the Gate reads a frame's recipients only to compare an envelope with them; it resolves no address to a person or a contact and judges no source against them, so a send whose frame names the true audience is applied whatever its sources (request CHAN-R4, need G87). Events and reactions are not built. |
-| 6 | NOT PASSED as a whole | Proved: an erase of the turn removes its delivery row with the body switched off, and no stored row holds the turn's words (`an_erase_of_the_turn_removes_its_delivery_row_with_the_body_switched_off_and_no_row_holds_its_words`). Blocked: a reaction is a claim about a turn, and a claim cannot name a record (request CHAN-R3); "a taken-back reaction is gone from the pills and stays in the chain's history" is proved for the pure rule only (`pills_count_each_live_reactor_once_in_the_order_of_the_first_live_put`, `a_take_back_takes_back_every_put_of_the_chain_that_stands`). The event that became the turn: no event is landed; the landing waits for the names of the pack `talk` (the turn an event becomes), not for the core. |
-| 7 | NOT PASSED | A contact and its stop marks (need G87); the landing of an event is not built. The stop's own rules are tested as pure functions only: the word, the subject, the proved mention, who is opted out (`fix_12101_a_stop_word_is_the_whole_message_folded_and_trimmed`, `fix_12240_a_reply_subject_is_a_stop_after_its_prefixes`, `a_stop_after_a_mention_counts_only_with_the_platforms_proof_of_the_receiving_bot`, `a_stop_opts_out_the_member_who_wrote_it_and_never_the_conversation`). |
-| 8 | NOT PASSED as a whole | Proved, a secret leaving: the platform's login is kept by the Owner with the core's verb, the platform pack's row holds its handle, the broker places it as a bearer in the one request that leaves, and no stored row holds a byte of it (`the_platforms_login_is_placed_by_the_broker_and_is_in_no_stored_row_and_in_nothing_this_pack_holds`). Blocked: money, a filler's own quote (need G73); text that comes in: the landing is not built. |
-| 9 | NOT PASSED | The landing of a tap is not built; `channels.ask.answer_over_platform` is not declared (no code would read it). No test stands in for it. |
+| 1 | NOT PASSED | Proved: `a_send_makes_one_request_at_the_platform_its_delivery_is_delivered_with_the_services_id_and_the_same_call_again_sends_nothing` asserts the caller's receipt, one row and one call of the send entry at the tests' platform, and the stored delivery (delivered, the service's id, its route) after a replay and a reopen; `a_platform_that_owns_its_wire_sends_one_request_after_the_commit_and_the_look_up_settles_the_delivery_with_the_services_id` counts the actual HTTP requests and checks the delivery, not the count of intents or the final receipt. Third run: once the filler's act is done the send does not end refused (`a_filler_that_took_the_send_and_answers_what_does_not_read_leaves_one_unknown_delivery_that_the_look_up_settles`). Waits for: a real contact of a roster (G87) and the delivery settled in the outcome's own commit (CHAN-R7: the outcome is told to the wire's owner). |
+| 2 | NOT PASSED | No test in a vault, no pushed door, no `land` entry. `a_push_and_a_pull_of_one_event_make_one_key` tests pure keys. Waits for G24 and G5 (the door in and a signature that came in) and the turn of the pack `talk`; then the event twice through the real door, and a bad signature refused with no rows. |
+| 3 | NOT PASSED | Proved: `a_send_whose_service_gave_no_answer_is_unknown_and_after_a_reopen_one_tick_looks_it_up_by_its_key_and_settles_it_and_nothing_is_sent_twice` asserts unknown, then delivered, and one row at the tests' platform; the look-up reads the fixture's rows, not a provider. `a_send_whose_answer_was_lost_on_the_wire_waits_for_the_owner_and_on_his_yes_one_more_request_leaves` and `a_send_whose_answer_was_lost_on_the_wire_is_unknown_once_the_owner_says_leave_it_and_nothing_is_sent_again` count two HTTP requests on the Owner's yes and one on his no; neither recovers the first request from the service: they prove the Owner's decision, a proof of its own. Third run: `a_delivery_that_waits_for_a_persons_answer_is_held_and_is_looked_up_at_the_slower_pace`, on the tests' row platform only. Waits for: a platform's own look-up at the provider, the pull job, and a wire's filler that can read that the Owner is asked. |
+| 4 | NOT PASSED | Proved: `with_two_platforms_the_threads_row_picks_the_filler_and_the_other_is_not_called_and_a_word_it_does_not_carry_is_refused_with_the_words_it_offers` asserts the row at B, zero calls and rows at A, and the refusal with the offered words. `who_speaks_in_a_thread_is_the_answer_of_identity_select_and_where_none_fits_nothing_is_sent` uses a list fixture, and the binding has chosen the platform before the selector is asked. Waits for: a real identity row as the selector, proved to determine the filler (the names of `channel-identity`). |
+| 5 | NOT PASSED | Proved: `a_member_who_is_not_in_the_threads_place_reads_no_thread_and_no_delivery_of_it` and `a_member_of_one_room_reads_no_thread_and_no_delivery_of_the_thread_in_the_sibling_room` assert that the caller is given nothing or lacks the power, with positive controls; not a nonparticipant in the same room. `a_send_whose_frame_names_other_recipients_than_the_threads_contacts_is_refused_before_the_platform_is_called` asserts the mismatch of addresses and no send, not the source's visibility. Third run: the audience checked is that of the binding the request goes to (`a_bind_to_another_destination_names_that_destinations_contacts_and_a_send_is_checked_against_them`). NOT PROVED: a turn the caller reads and a contact may not be shown is refused. The Gate judges the source for the caller alone; it narrows named audiences of people and contact entities, not addresses. Waits for CHAN-R4. |
+| 6 | NOT PASSED | Proved: `an_erase_of_the_turn_removes_its_delivery_row_with_the_body_switched_off_and_no_row_holds_its_words` asserts the stored words and the delivery before and both gone after. Third run: `an_erase_of_a_thread_leaves_its_conversations_id_and_its_address_in_no_row_of_the_pack_or_of_memory_or_of_the_gate` (the binding, its contacts, the delivery with its route and the platform's id of the message, which holds the conversation's id; no kept answer holds them, with the filler's answer declared not kept: CHAN-R10). `a_pill_stands_while_one_put_of_its_reactor_stands` and `a_take_back_takes_back_every_put_of_the_chain_that_stands` are pure; no event is landed. Waits for CHAN-R3 (a claim's subject is an entity's id, a turn is a record), landed events and real claims; on two machines an unbind does not travel yet. |
+| 7 | NOT PASSED | `fix_12101_a_stop_word_is_the_whole_message_folded_and_trimmed`, `fix_12240_a_reply_subject_is_a_stop_after_its_prefixes`, `a_stop_after_a_mention_counts_only_with_the_platforms_proof_of_the_receiving_bot` and `a_stop_opts_out_the_member_who_wrote_it_and_never_the_conversation` test pure rules only: not a committed contact mark, a wake, or the next send. Waits for G87: Memory's seam for a pack offers no move of a contact or a stop, and the send does not consult marks; then a refusal's receipt before the fill. |
+| 8 | NOT PASSED | Proved: `the_platforms_login_is_placed_by_the_broker_and_is_in_no_stored_row_and_in_nothing_this_pack_holds` checks the bearer of the HTTP request, every stored row for the login's bytes, and the delivered row. No test of a wake by a contact's authority or of money held and released. Waits for the landing, the dispatch and a platform's quotes (G73). |
+| 9 | NOT PASSED | No test of a tap or an ask; only the look-up's two paces are declared keys, and a name constant is not a key that is off by default. Waits for the tap's wiring: declare the key risky with the default false, prove that a tap cannot settle an ask, then answer at the vault. |
 | owed | PASSED for what is built | "An erase reaches every stored word": a turn, a thread (its binding row with the conversation's id, and its contacts' addresses: `an_erase_of_a_thread_leaves_its_conversations_id_and_its_address_in_no_row_of_the_pack_or_of_memory`, and after a bind again and an unbind `a_thread_is_bound_again_to_another_platform_and_unbound_in_place_and_its_erase_takes_the_binding`), a turn whose send waits at the send's own ask, a turn whose send is held at the platform pack's own ask (`an_erase_of_a_turn_whose_send_is_held_at_the_platforms_own_ask_leaves_no_word_and_nothing_is_sent`), and a turn whose request was journalled and has not left (`a_turn_erased_between_the_call_and_the_tick_stops_the_request_and_nothing_reaches_the_service`). |
 
 Beside the gate: nothing waits in a row of the pack and a release or a cancel by hand finds no verb
@@ -156,7 +226,7 @@ Telegram manifest.
   with its mark and writes no claim; the rules a claim will keep stand in the pure modules.
 - An agent's bind has no test: under the installed roles an agent holds no power to bind.
 - `channels.settle` as the brief says it: request CHAN-R7. The audience judged by the Gate: CHAN-R4. One ask for
-  one send: CHAN-R1. The wait of a rate limit: CHAN-R6. Money: need G73. The notifier: need G84.
+  one send: built by the core (CHAN-R1), proved in the third run. The wait of a rate limit: CHAN-R6. Money: need G73. The notifier: need G84.
 - `decode`, `sender_check` and `pull_plan` are declared operations of the port that no verb calls yet.
 
 ## The names other packs lean on

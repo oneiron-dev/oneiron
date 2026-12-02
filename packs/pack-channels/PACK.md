@@ -4,7 +4,9 @@ An exchange with people over a service the vault does not run: a chat platform, 
 Each platform is a pack of its own that fills this pack's port; this pack holds the form every platform shares.
 
 - `channels.thread.bind` ties one outside conversation (a platform, its own id of the conversation, and the
-  addresses of the people in it) to the place you call it at. `channels.read` lists the threads bound here, the
+  addresses of the people in it) to the place you call it at. The addresses belong to the conversation: bind a
+  thread to another conversation and you name the people of THAT conversation in the same call, or it is refused;
+  unbind a thread and its addresses go with the binding. `channels.read` lists the threads bound here, the
   deliveries of a turn, the deliveries that rest in one state, and what an installed platform can carry.
 - `channels.send` sends one word of the vocabulary (`send`, `reply`, `react`, `edit`, `retract` and the others a
   platform lists) about one turn into a thread. Name the thread's contacts, exactly, as the recipients of the call:
@@ -12,11 +14,24 @@ Each platform is a pack of its own that fills this pack's port; this pack holds 
   its mark. The person is asked before it leaves, every time, unless they said otherwise. A word the thread's
   platform does not carry is refused with the words it does carry. Who speaks in the thread is not yours to say:
   the identity pack answers it, and where no identity fits nothing is sent.
+- A send answers the key of its delivery row and the row's state. The platform's own id of the message is in the
+  row: read it with `channels.read`.
+- An edit, a reply or a reaction is about a message that was delivered under the thread's binding as it stands
+  now. If the thread was bound to another conversation since, or another account speaks in it, the word is refused
+  (`channels.target_elsewhere`): send the turn again first.
 - Every send has one delivery row. It is `delivered` only when the service named the message; `failed` with the
   service's reason; `unknown` when no answer came. An unknown send is looked up, never sent again: if it stays
   unknown, tell the person and let them decide. A new send is a new message. Where a service took a send and its
   answer was lost, and the platform cannot find the message again, the person is asked: until they answer, the
   delivery rests `sending` (its look-up is asked again every `channels.lookup.after_ms`; no count and no age ends
   it); on "send again" one more request leaves, on "leave it" the delivery rests `unknown`.
+- Where a platform says its own act waits for a person's answer, the delivery is `held` and is asked again every
+  `channels.lookup.held_after_ms`.
+- If a thread is bound again or unbound while a send waits for the person's yes, nothing leaves under that yes; a
+  thread bound again makes the send ask again. If the turn is erased meanwhile, nothing leaves.
+- OPEN: if the turn is EDITED while a send waits for the person's yes, the send is not stopped. Tell the person
+  when a turn was edited after they were asked.
+- OPEN: on a vault with two machines an unbound thread can read as bound again after the machines exchange, and a
+  send into it can leave. Check `channels.read` before a send into a thread that was unbound.
 - A send that left cannot be taken back here: there is no cancel and no undo window in this pack.
 - Nothing comes in through this pack yet: it sends, and it does not receive.

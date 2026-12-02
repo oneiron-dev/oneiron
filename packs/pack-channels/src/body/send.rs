@@ -57,6 +57,8 @@ fn reason_of(reason: String) -> String {
 /// act's view gives and that sits inside `place`, THE THREAD'S OWN PLACE. A turn of another place (a sibling room
 /// under the place the call was judged at, too) is not sent into this thread: it answers as a turn that is not
 /// there.
+// NAMES[talk]: any record of Memory's is taken as a turn until the pack `talk` publishes its turn's kind; then the
+// row's kind is checked against it.
 fn turn_at(place: &Place, view: &dyn View, key: &RowKey) -> Result<(String, Id), Refusal> {
     let none = || Refusal::new(words::NO_SUCH_TURN, "no turn stands in the thread's place under that key for this reader");
     let row = view.get(key).filter(|row| key.table == TABLE_RECORD && row.place.is_inside(place)).ok_or_else(none)?;
