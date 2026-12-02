@@ -159,6 +159,15 @@ reader gives it:
   reads bytes that end before the field as an offer that is not marked (`catalogue::read_offer`), so a caller's copy of
   the six fields still puts. Tests: `outside_agent::an_offer_marked_as_an_outside_agent_...`,
   `outside_agent::a_role_whose_one_offer_is_marked_...`, `tests::unable_has_eleven_variants_in_the_published_order_...`.
+- AN ATTEMPT THAT WAITED DECIDES AS ITS FIRST RUN DID (the closing reading's MED, the binding half). The attempt took
+  its binding from the rows as they stood at each run: an offer that began to rest, or left the binding, while its
+  fill was held ended the attempt `model.offer_cooling` or `model.offer_not_bound` AFTER the yes had sent the request,
+  and the answer was not read. The attempt's binding is now a nested `model.bind` of its own (still not its caller's
+  word), which the Gate keeps with the attempt's act: the run again reads the same binding and then its fill's answer.
+  When the kept binding is withheld (a row it read was erased since), the rows as they stand decide, as before. An
+  offer's or a provider's row that has gone since is refused `model.offer_changed` and no longer indexes a map. Test:
+  `held_fill::an_offer_that_began_to_rest_while_an_attempts_fill_was_held_...` (run against the attempt before the
+  mend: it ended `model.offer_cooling` after the yes). COST: one more nested act for each attempt.
 - SENTENCE 8 PASSES: the gate's table.
 
 ## Open: every MED line of the two readings that is not mended, one line each
@@ -196,10 +205,11 @@ Second reading (its line number):
   `model.not_confirmed` (nothing is handed over two deep): `held_fill::off_the_record_...`.
 - A CALLER THAT IS ITSELF HELD FIRST (a pack's job under the default asking policy) meets `gate.nested_act_held` below
   it and no model call is made: the core's TAG-N10 ("held acts in depth"); nothing here builds round it.
-- AN ATTEMPT THAT WAITED RUNS ITS CHECKS AGAIN BEFORE IT READS ITS FILL'S ANSWER (the closing reading's MED): the call's
-  deadline passed during the hold, or the offer began to rest or left the binding, ends the attempt refused after the
-  request was sent, and its answer is not read. A body cannot tell a run again from a first run before it calls the
-  port, and the Gate has no read of a held act's outcome yet: NOT DONE in the fifth run (it is not the same few lines).
+- AN ATTEMPT THAT WAITED RUNS ITS OTHER CHECKS AGAIN BEFORE IT READS ITS FILL'S ANSWER (the rest of the closing
+  reading's MED; the binding half is mended, above). Still so: the call's deadline that passed during the hold ends the
+  attempt as a timeout after the yes sent the request (a filler is handed the deadline and may refuse to send); the
+  filler's report that changed, or the provider's row removed, ends it refused. A body cannot tell a run again from a
+  first run before it calls the port, and the Gate has no read of a held act's outcome yet.
 - MR-7 (a filler's own refusal after its request left reads as not sent or as a refused route when its word is one of
   the nine) and THE FILLER'S OWN WORD for a call off the record (sentence 8's limit) stay open as they were.
 - CLOSED by the fifth run: "a refused walk leaves the filler's ask open". No walk and no attempt ends while its

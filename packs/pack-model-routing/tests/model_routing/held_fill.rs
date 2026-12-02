@@ -11,7 +11,7 @@ use super::fillers::*;
 use core_checkin::{ProofKind, Reply};
 use core_gate::core_body::part_b::checkin::{self, AnswerArgs};
 use core_gate::types::{CallAnswer, ReceiptEnd};
-use pack_model_routing::forms::{AttemptAsked, CallKind, Cooldown, FailureClass};
+use pack_model_routing::forms::{AttemptAnswered, AttemptAsked, CallKind, Cooldown, FailureClass, SlotAnswer};
 use pack_model_routing::{kinds, verbs, words};
 use proofs_host::{done, refused};
 
@@ -120,4 +120,28 @@ fn off_the_record_an_attempt_that_waited_is_handed_its_held_fills_answer_once_an
     assert_eq!(vault.tables_holding(ANSWER_WORDS.as_bytes()), Vec::<String>::new(), "no row holds the answer of a call off the record");
     vault.reopen();
     assert_eq!(requests_at(&mut vault, "filler-b"), 2, "ONE more request, and none sent again");
+}
+
+fn limited_then_serves(n: u64, at: core_pack_api::rows::scope::Moment) -> SlotAnswer {
+    if n == 0 { rate_limited(n, at) } else { serves(n, at) }
+}
+
+// Under the default asking policy, for a member who calls. An attempt that waited decides, when it runs again, as its
+// first run did (its binding is a kept nested `model.bind`): the offer began to rest DURING the hold (the Owner's own
+// attempt, which nobody is asked about, was rate limited), and the member's attempt still reads the answer of the
+// request the yes sent.
+#[test]
+fn an_offer_that_began_to_rest_while_an_attempts_fill_was_held_does_not_lose_the_answer_of_the_request_the_yes_sent() {
+    let mut vault = vault_with(&[Offered { asks_first: true, ..offered("filler-b", limited_then_serves) }]);
+    let member = vault.let_in("member-a", Some(home()));
+    let asked = AttemptAsked { offer: offer_of("filler-b"), kind: CallKind::Generate, call: chat(), ends_when_held: false };
+    let held = vault.call_as(&member.key, verbs::ATTEMPT_FREE, &asked, home());
+    let CallAnswer::Held { receipt: waiting, .. } = held else { panic!("the attempt waits on its filler's held entry: {held:?}") };
+    let limited: AttemptAnswered = vault.owner(verbs::ATTEMPT_FREE, &asked, home());
+    assert!(matches!(limited.answer, SlotAnswer::Failed(_)), "the Owner's attempt was rate limited: {limited:?}");
+    let resting = refused(vault.owner_answer(verbs::ATTEMPT_FREE, &asked, home()));
+    assert_eq!(resting.word, words::OFFER_COOLING, "the offer rests now: {resting}");
+    let receipts = vault.confirm_the_one_open_ask();
+    assert_eq!(receipts.iter().filter(|receipt| receipt.call == waiting.call && receipt.end == ReceiptEnd::Applied).count(), 1, "the attempt that waited read its answer and is done: {receipts:?}");
+    assert_eq!(requests_at(&mut vault, "filler-b"), 2, "the Owner's request and the one the yes sent");
 }

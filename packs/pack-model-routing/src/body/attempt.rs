@@ -9,11 +9,11 @@ use super::catalogue::{ATTESTED_ROUTE, cooldown_key, no_role, recovered_key};
 use super::{Act, bounded_name, encode, read, unreadable};
 use crate::call_deadline::CallDeadline;
 use crate::cooldown::{self, AfterAnswer};
-use crate::forms::{AttemptAnswered, AttemptAsked, Cooldown, CooldownWhy, Failure, FailureClass, Finish, Locality, ModelLimits, Route, SlotAnswer, SlotRequest, Terminal, Unable, bounds, raw_control_needs, raw_controls_admitted, wire_params};
+use crate::forms::{AttemptAnswered, AttemptAsked, Cooldown, CooldownWhy, Failure, FailureClass, Finish, Locality, ModelLimits, OffersAsked, OffersShown, Route, SlotAnswer, SlotRequest, Terminal, Unable, bounds, raw_control_needs, raw_controls_admitted, wire_params};
 use crate::{kinds, port, verbs, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::{Batch, Draft};
-use core_pack_api::{Answer, BoundEnvelope, PortAnswer, PortCall};
+use core_pack_api::{ActInput, Answer, BoundEnvelope, InnerCall, PortAnswer, PortCall};
 use std::collections::BTreeMap;
 
 /// The Gate's word for a fill whose ask a person answered with a no.
@@ -43,20 +43,37 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         return Err(Refusal::new(FailureClass::Timeout.word(), "the call's deadline has passed: nothing is sent"));
     }
     let catalogue = act.catalogue();
-    // It binds again itself: the caller's word that an offer is bound to the role is not taken.
-    let binding = act.binding(&catalogue, &asked.call.bind, asked.kind).ok_or_else(|| no_role(&asked.call.bind))?;
+    // It binds again itself: the caller's word that an offer is bound to the role is not taken. The binding is a
+    // nested `model.bind` of its own, kept by the Gate with this act: an attempt that waited on a held fill and runs
+    // again decides as its first run did, so an offer that began to rest during the hold does not lose the answer
+    // of the request that was sent.
+    let (able, unable) = match act.core.call_verb(&verbs::BIND, &ActInput { args: encode(&OffersAsked { bind: asked.call.bind.clone(), kind: asked.kind }), ..ActInput::default() }.encode()) {
+        InnerCall::Done(bytes) => {
+            let bound: OffersShown = read(&bytes, "the binding")?;
+            (bound.able.into_iter().map(|able| able.offer).collect(), bound.unable)
+        }
+        InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+        // The kept binding is withheld (a row it read was erased since): the rows as they stand now decide.
+        InnerCall::DoneNotAtHand(_) => {
+            let binding = act.binding(&catalogue, &asked.call.bind, asked.kind).ok_or_else(|| no_role(&asked.call.bind))?;
+            (binding.able, binding.unable)
+        }
+        InnerCall::Refused(refusal) => return Err(refusal),
+    };
     // An offer marked as an outside agent is among those passed over for every walk, and for that reason alone: this
     // attempt names it, so it is served.
-    let passed = binding.unable.iter().find(|passed| passed.offer == asked.offer).map(|passed| &passed.why);
-    if !binding.able.contains(&asked.offer) && passed != Some(&Unable::OutsideAgent) {
+    let passed = unable.iter().find(|passed| passed.offer == asked.offer).map(|passed| &passed.why);
+    if !able.contains(&asked.offer) && passed != Some(&Unable::OutsideAgent) {
         return Err(match passed {
             Some(Unable::Cooling { until, .. }) => Refusal::new(words::OFFER_COOLING, format!("this offer rests until {} ms; {} puts it back", until.0, verbs::COOLDOWN_CLEAR)),
             Some(Unable::PaidNotCarried) => Refusal::new(words::OFFER_PAID_BY_USE, format!("this offer is paid by use, and a paid request cannot be sent and answered inside its act yet ({})", words::PAID_NOT_CARRIED)),
             _ => Refusal::new(words::OFFER_NOT_BOUND, "this offer is not among those the caller's role is bound to here"),
         });
     }
-    let offer = &catalogue.offers[&asked.offer];
-    let provider = &catalogue.providers[&offer.provider];
+    // The rows as they stand now: a binding kept from before a hold may name an offer whose row has gone since.
+    let gone = || Refusal::new(words::OFFER_CHANGED, "the offer's row or its provider's does not stand here any more: nothing is sent");
+    let offer = catalogue.offers.get(&asked.offer).ok_or_else(gone)?;
+    let provider = catalogue.providers.get(&offer.provider).ok_or_else(gone)?;
     let (Some(locality), Some(codec)) = (catalogue.locality(offer), provider.codecs.get(&asked.kind)) else {
         return Err(Refusal::new(words::OFFER_NOT_BOUND, "this offer's provider names no codec for this kind of call"));
     };
