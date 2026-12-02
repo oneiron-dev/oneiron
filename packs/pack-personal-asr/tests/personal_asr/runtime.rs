@@ -24,7 +24,7 @@ pub const ADAPTER_ONE: &[u8] = b"adapter-bytes-one";
 pub const ADAPTER_TWO: &[u8] = b"adapter-bytes-two";
 pub const ADAPTER_THREE: &[u8] = b"adapter-bytes-three";
 /// What the person said in every held-out clip of the tests, as they corrected it.
-pub const SAID: &str = "kubo tuned-words-8e07";
+pub const SAID: &str = "termzq tuned-words-8e07";
 
 fn decoded_with(adapter: Option<core_pack_api::rows::store::BlobHash>) -> String {
     use core_pack_api::rows::store::BlobHash;

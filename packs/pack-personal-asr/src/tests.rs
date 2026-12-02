@@ -50,16 +50,16 @@ fn the_word_error_rate_counts_substitutions_insertions_and_deletions() {
     assert_eq!(scoring::word_edits("a b c", "a c"), 1);
     assert_eq!(scoring::word_edits("a b c", "a b c d"), 1);
     assert_eq!(scoring::word_edits("", "a b"), 2);
-    assert_eq!(scoring::word_edits("Kubo Ito", "kubo ito"), 0, "case is not a word's difference");
-    let n = scoring::numbers(&[Pair { reference: "call kubo now", hypothesis: "call cuba now" }], &["Kubo".to_string()]);
+    assert_eq!(scoring::word_edits("Termzq Termxv", "termzq termxv"), 0, "case is not a word's difference");
+    let n = scoring::numbers(&[Pair { reference: "call termzq now", hypothesis: "call cuba now" }], &["Termzq".to_string()]);
     assert_eq!(n, Numbers { word_error: 3_333, vocabulary_recall: 0, clips: 1 });
-    let n = scoring::numbers(&[Pair { reference: "call kubo now", hypothesis: "call kubo now" }], &["Kubo".to_string()]);
+    let n = scoring::numbers(&[Pair { reference: "call termzq now", hypothesis: "call termzq now" }], &["Termzq".to_string()]);
     assert_eq!(n, Numbers { word_error: 0, vocabulary_recall: 10_000, clips: 1 });
     assert_eq!(scoring::numbers(&[], &[]), Numbers { word_error: 0, vocabulary_recall: 10_000, clips: 0 });
 }
 
 fn words() -> impl Strategy<Value = String> {
-    prop::collection::vec(prop::sample::select(vec!["a", "b", "kubo", "ito", "c"]), 0..12).prop_map(|w| w.join(" "))
+    prop::collection::vec(prop::sample::select(vec!["a", "b", "termzq", "termxv", "c"]), 0..12).prop_map(|w| w.join(" "))
 }
 
 fn numbers() -> impl Strategy<Value = Numbers> {
