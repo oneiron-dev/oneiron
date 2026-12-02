@@ -56,7 +56,7 @@ pub struct WaitingAct {
     /// Needs HEALTH-RANDOM and ESIGN-LINK: the seed of the random bytes this act's body drew
     /// (`CoreCalls::act_random`), so that its next run is handed the same bytes. The last field: a row written
     /// before it has none, and its act draws a new seed.
-    #[serde(default, deserialize_with = "random_if_written")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "random_if_written")]
     pub random: Option<[u8; 32]>,
 }
 
