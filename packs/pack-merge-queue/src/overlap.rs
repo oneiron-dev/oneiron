@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 /// The token of `ProposalRow::held_for` of a change that overlaps another change of its batch.
 pub const HELD_OVERLAP: &str = "overlap";
 /// The start of the token that names the overlap's one task: `overlap_task:` and the task's id in hex. It is
-/// missing only when the task was made by an act that ran again and its answer was not at hand.
+/// missing when the task's id was not at hand: the task was made by an act that ran again, or its making waits
+/// for a person's yes.
 pub const HELD_OVERLAP_TASK: &str = "overlap_task:";
 
 /// The changes of `path` (the changes of one path `code-history` would not commit, in the batch's order) that
