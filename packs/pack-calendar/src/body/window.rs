@@ -124,6 +124,15 @@ fn rows(call: &Call) -> Vec<(EventState, CalendarEventRow)> {
     load_all(call).into_iter().filter_map(|event| event.row().map(|row| (event, row))).collect()
 }
 
+/// True for a detached occurrence that VANISHED from its source: it is cancelled, and every inbound passport that
+/// stands on it says absent. Its mask goes with the absence that ended it, so the master's own occurrence is told
+/// and busy again (old `ingest/admission.rs`: the exception's mask is retracted with the absence's cancel). An
+/// occurrence its source still carries as cancelled, or one a person cancelled here, keeps masking.
+fn masks_nothing(event: &EventState, row: &CalendarEventRow) -> bool {
+    let mut carried = event.claims.iter().filter(|claim| claim.believed && claim.imported).filter_map(|claim| if let crate::claim_text::Fact::Passport(value) = &claim.fact { (!value.outbound).then_some(value.present) } else { None }).peekable();
+    row.facts.exception().is_some() && row.facts.is_cancelled() && carried.peek().is_some() && carried.all(|present| !present)
+}
+
 /// The span of a lone event in civil time, placed in the zone the caller named: a floating event happens at its
 /// wall time in the reader's zone, and an all-day one on its days there when it names no zone of its own.
 fn civil_in_zone(event: &EventState, zone: &str) -> Option<TimeRange> {
@@ -179,8 +188,8 @@ fn walked<'q>(call: &Call, query: &'q OccurrencesQuery) -> Result<(AnswerZone<'q
     let zone = AnswerZone::new(&query.zone)?;
     let (slices, mut next) = page(query.from_utc, query.to_utc, query.cursor.as_deref())?;
     let rows = rows(call);
-    // Every exception masks its series' occurrence, a cancelled one too.
-    let exceptions: Vec<CalendarSeriesExceptionValue> = rows.iter().filter_map(|(_, row)| row.facts.exception().cloned()).collect();
+    // Every exception masks its series' occurrence, a cancelled one too; not one that vanished from its source.
+    let exceptions: Vec<CalendarSeriesExceptionValue> = rows.iter().filter(|(event, row)| !masks_nothing(event, row)).filter_map(|(_, row)| row.facts.exception().cloned()).collect();
     // The one event asked for, and nothing cancelled, before any expansion and any budget.
     let rows: Vec<(EventState, CalendarEventRow)> = rows.into_iter().filter(|(_, row)| !(query.event.is_some_and(|only| only != row.id.0) || row.facts.is_cancelled())).collect();
     let nothing_withheld = BTreeSet::new();
@@ -251,6 +260,10 @@ pub(crate) fn busy_in(call: &Call, query: BusyQuery) -> Result<Answer, Refusal> 
             // The calendars the caller named, before any expansion and before any ceiling: a calendar that was
             // not asked for never refuses the answer.
             let Some(row) = event.row().filter(|row| crate::busy::matches_selectors(row.facts.systems(), &selectors)) else { continue };
+            // A detached occurrence that vanished from its source is no slot and no mask.
+            if masks_nothing(event, &row) {
+                continue;
+            }
             match civil_in_zone(event, &query.zone) {
                 // A lone event in civil time is busy where it falls in the caller's zone.
                 Some(span) if row.facts.blocks_time() && !row.facts.is_cancelled() => {

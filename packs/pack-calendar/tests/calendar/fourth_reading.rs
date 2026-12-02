@@ -48,3 +48,38 @@ fn an_unchanged_event_seen_at_another_resource_is_known_there_no_claim_is_rewrit
     assert_eq!(gone.import.cancelled, 1, "the tombstone of the resource the event moved to ends it: {gone:?}");
     assert_eq!(read(&mut vault, event).status, StatusSaid::Cancelled);
 }
+
+const SERIES_UID: &str = "series-0002@example.com";
+/// The occurrence of 9 March moved to 10 March 13:00 UTC, and the occurrence of 16 March cancelled, each as a
+/// detached instance of the series' own UID.
+const MOVED: &str = "BEGIN:VEVENT\r\nUID:series-0002@example.com\r\nRECURRENCE-ID:20260309T080000Z\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260310T130000Z\r\nDTEND:20260310T133000Z\r\nSUMMARY:the stand-up of the week\\, moved\r\nEND:VEVENT\r\n";
+const DROPPED: &str = "BEGIN:VEVENT\r\nUID:series-0002@example.com\r\nRECURRENCE-ID:20260316T080000Z\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260316T080000Z\r\nDTEND:20260316T083000Z\r\nSTATUS:CANCELLED\r\nSUMMARY:the stand-up of the week\\, dropped\r\nEND:VEVENT\r\n";
+
+/// One resource, one UID: a series on every Monday from 2 March 2026 08:00 UTC, with these detached instances.
+fn series_with(instances: &str) -> Vec<u8> {
+    format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//caldav//EN\r\nBEGIN:VEVENT\r\nUID:{SERIES_UID}\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260302T080000Z\r\nDTEND:20260302T083000Z\r\nRRULE:FREQ=WEEKLY;BYDAY=MO\r\nSUMMARY:the stand-up of the week\r\nEND:VEVENT\r\n{instances}END:VCALENDAR\r\n").into_bytes()
+}
+
+/// A detached occurrence that VANISHED from its source no longer masks its master (old `crates/oneiron/src/
+/// calendar/ingest/admission.rs`: the mask is retracted with the absence's cancel): the master's own occurrence
+/// is visible and busy again. An occurrence the source still carries as cancelled stays cancelled.
+#[test]
+fn a_detached_occurrence_that_vanished_from_its_source_no_longer_masks_its_master_and_one_the_source_still_carries_as_cancelled_stays_cancelled() {
+    let (mut vault, account) = opened_with_a_synced_account();
+    admit(&mut vault, account);
+    let week = 7 * 24 * 3600;
+    let (first, moved_to) = (1_772_438_400, 1_773_147_600);
+    let starts = |vault: &mut Vault| occurrences(vault, "UTC").items.iter().map(|item| item.start.utc).collect::<Vec<_>>();
+    let busy_starts = |vault: &mut Vault| busy(vault, "UTC").spans.iter().map(|span| span.start.utc).collect::<Vec<_>>();
+    synced_holds_as(&mut vault, &[("series", "1", series_with(&format!("{MOVED}{DROPPED}")))]);
+    let landed = pull(&mut vault, account);
+    assert_eq!((landed.import.landed, landed.import.refused), (3, 0), "the series and its two detached instances: {landed:?}");
+    assert_eq!(starts(&mut vault), vec![first, moved_to, first + 3 * week, first + 4 * week], "9 March is moved and 16 March is cancelled");
+    // The source no longer carries the moved instance; it still carries the cancelled one.
+    synced_holds_as(&mut vault, &[("series", "2", series_with(DROPPED))]);
+    let after = pull(&mut vault, account);
+    assert_eq!(after.import.cancelled, 1, "the vanished instance is ended by its absence: {after:?}");
+    let expected = vec![first, first + week, first + 3 * week, first + 4 * week];
+    assert_eq!(starts(&mut vault), expected, "the master's own occurrence of 9 March is visible again, and 16 March stays cancelled");
+    assert_eq!(busy_starts(&mut vault), expected, "and it is busy again");
+}
