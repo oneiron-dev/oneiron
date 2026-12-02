@@ -142,6 +142,32 @@ pub const EFFECT_ROWS: Name = Name::new("esign.rows");
 /// The effect of `esign.send`: the request is shown outside the vault.
 pub const EFFECT_SENT_OUTSIDE: Name = Name::new("esign.sent_outside");
 
+/// The words a receipt of a write ends in: the word of the last event the act wrote, under the pack's name.
+pub mod receipts {
+    use core_pack_api::base::register::Name;
+    pub const ALL: &[Name] = &[
+        Name::new("esign.drafted"),
+        Name::new("esign.sent"),
+        Name::new("esign.viewed"),
+        Name::new("esign.access_verified"),
+        Name::new("esign.field_saved"),
+        Name::new("esign.reviewed"),
+        Name::new("esign.signed"),
+        Name::new("esign.declined"),
+        Name::new("esign.voided"),
+        Name::new("esign.expired"),
+        Name::new("esign.extended"),
+        Name::new("esign.completed"),
+        Name::new("esign.rejected"),
+        Name::new("esign.reseal_requested"),
+    ];
+
+    /// The receipt word of an event's own word (`EsignEvent::receipt_word`), when the pack declares it.
+    pub fn of(word: &str) -> Option<Name> {
+        ALL.iter().find(|name| name.as_str().strip_prefix("esign.") == Some(word)).cloned()
+    }
+}
+
 /// The words a refusal of this pack ends in.
 pub mod words {
     use core_pack_api::base::register::Name;

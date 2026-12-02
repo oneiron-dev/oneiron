@@ -37,7 +37,7 @@ pub fn declaration() -> Declaration {
     d.jobs = vec![JobDecl::new(verbs::EXPIRE, When::PerArming).at_its_subject().under_power(verbs::EXPIRE)];
     // The seal is work the last answer owes: tried again without a person until a sealed copy verifies.
     d.work = vec![WorkDecl::new(verbs::SEAL_STEP).may_be_taken_again(&[])];
-    d.words = Words { purposes: crate::purposes::NAMES.to_vec(), receipt_words: Vec::new(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
+    d.words = Words { purposes: crate::purposes::NAMES.to_vec(), receipt_words: crate::receipts::ALL.to_vec(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
     // The Grant the pack asks for itself: the seal work and the expiry job, and not `esign.send`.
     d.grant_asked = GrantAsked { powers: [verbs::SEAL_STEP, verbs::EXPIRE, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("rules_seed_v1.json", RULES_SEED)];

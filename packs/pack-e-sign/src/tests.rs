@@ -159,3 +159,14 @@ fn the_ports_seal_request_and_answer_have_these_bytes() {
 
 const GOLDEN_SEAL_REQUEST: &str = "2101010101010101010101010101010101010101010101010101010101010101010101042550444601016601000000000000244000000000000034400000000000003e40000000000000144005400003416e6e010d302031303020647261667465640707070707070707070707070707070707070707070707070707070707070707";
 const GOLDEN_SEAL_ANSWER: &str = "0005255044462b0100010100000000010001000000";
+
+#[test]
+fn every_event_the_body_writes_has_a_declared_receipt_word_and_none_is_an_error_word() {
+    for word in ["drafted", "sent", "viewed", "access_verified", "field_saved", "reviewed", "signed", "declined", "voided", "expired", "extended", "completed", "rejected", "reseal_requested"] {
+        let name = receipts::of(word).unwrap_or_else(|| panic!("{word} is a declared receipt word"));
+        assert!(declaration().words.receipt_words.contains(&name) && !words::ALL.contains(&name));
+    }
+    // No reminder is written by this build: its word is not declared.
+    assert_eq!(receipts::of("reminded"), None);
+    assert_eq!(receipts::ALL.len(), 14);
+}

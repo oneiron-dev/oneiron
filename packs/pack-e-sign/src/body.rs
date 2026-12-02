@@ -142,6 +142,8 @@ struct Loaded {
     row: RequestRow,
     place: Place,
     events: Vec<EsignEventRow>,
+    /// How many events stood when the act read the request: the ones after them are this act's.
+    read_events: usize,
     state: EsignState,
 }
 
@@ -159,7 +161,7 @@ impl Loaded {
             return Err(invalid(Refused("broken document hash chain")));
         }
         let state = fold_event_rows(&events).map_err(invalid)?.ok_or_else(gone)?;
-        Ok(Loaded { id, row, place: stored.place, events, state })
+        Ok(Loaded { id, row, place: stored.place, read_events: events.len(), events, state })
     }
 
     /// Applies `event` at the act's moment and puts its row after the chain's last: written once (the key is
@@ -190,7 +192,9 @@ impl Loaded {
         self.row.events = shown.events;
         self.row.head = self.events.last().map_or([0; 32], event_hash);
         let draft = Draft::in_form(RowKey::by_id(kinds::REQUEST, self.id), kinds::REQUEST, self.place, &self.row).map_err(|_| unreadable("the request's row"))?;
-        Ok(Answer { output: encode(&shown), batch: batch.put(draft), ..Answer::default() })
+        // The receipt of the act ends in the word of the last event it wrote; an act that wrote none names none.
+        let ends_in = self.events.get(self.read_events..).and_then(|wrote| wrote.last()).and_then(|row| crate::receipts::of(row.event.receipt_word()));
+        Ok(Answer { output: encode(&shown), batch: batch.put(draft), ends_in, ..Answer::default() })
     }
 
     fn request_key(&self) -> RowKey {
@@ -310,7 +314,7 @@ impl EsignBody {
         // The id is made from the act: the same call, told again, drafts the same request.
         let id = Id::of(purposes::REQUEST_ID, &[cx.act.as_bytes()]);
         let row = RequestRow { status: Status::Draft, events: 0, head: [0; 32], drafted_by: cx.actor.id, frozen: Vec::new() };
-        let mut loaded = Loaded { id, row, place: cx.place, events: Vec::new(), state };
+        let mut loaded = Loaded { id, row, place: cx.place, events: Vec::new(), read_events: 0, state };
         let mut batch = loaded.put_event(cx, EsignEvent::Drafted { document }, Batch::new())?;
         for (item, bytes) in originals.iter().enumerate() {
             let hash = core.stage_blob(bytes)?;

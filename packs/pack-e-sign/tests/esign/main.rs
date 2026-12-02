@@ -105,8 +105,10 @@ fn send_document(vault: &mut Vault, document: EsignDocument) -> Id {
     let args = DraftArgs { document, originals: vec![Original::Pdf(ORIGINAL.to_vec())] };
     let drafted: RequestState = vault.owner(verbs::DRAFT, &args, home());
     assert_eq!(drafted.status, Status::Draft);
-    let state: RequestState = vault.owner(verbs::SEND, &RequestRef { request: drafted.request }, home());
+    let (answer, receipt) = done(vault.owner_answer(verbs::SEND, &RequestRef { request: drafted.request }, home()), &verbs::SEND);
+    let state: RequestState = proofs_host::decode(&answer);
     assert!(matches!(state.status, Status::Pending | Status::AwaitingSeal), "a sent request waits for its signers or its seal: {state:?}");
+    assert_eq!(receipt.word, Some(Name::new("esign.sent")), "the receipt of a write ends in the word of the event it wrote");
     drafted.request
 }
 
@@ -139,7 +141,8 @@ fn the_seal_through_the_port_the_sealed_version_completed_and_the_newer_status_a
     let signed = signs(&mut vault, &mia, request, "mia");
     assert_eq!((signed.step, signed.state.status), (Step::AwaitingSeal, Status::AwaitingSeal), "the seal is owed, not written inline");
     assert!(shown(&mut vault, request).sealed.is_empty());
-    vault.ticks(4);
+    let ticked = vault.ticks(4);
+    assert_eq!(ticked.iter().filter(|receipt| receipt.word == Some(Name::new("esign.completed"))).count(), 1, "the seal's own act ends in completed, once: {ticked:?}");
     assert!(vault.open_asks().is_empty(), "the seal asks nobody");
     let after = shown(&mut vault, request);
     assert_eq!(after.state.status, Status::Completed);
