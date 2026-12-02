@@ -24,6 +24,9 @@ use std::collections::BTreeMap;
 /// The purpose `model-routing` binds the writer's call to.
 pub const WRITER_PURPOSE: &str = "consolidation";
 
+/// `model-routing`'s word for a call that may have been sent and whose answer is not confirmed (its names file).
+const MODEL_NOT_CONFIRMED: core_pack_api::base::register::Name = core_pack_api::base::register::Name::new("model.not_confirmed");
+
 /// The sentence of a call that WAS made (and may be paid) whose reply is not the contract's.
 const REPLY_DOES_NOT_READ: &str = "the writer was called and answered, and its reply does not read as the writer's contract: no text is made up";
 
@@ -66,6 +69,8 @@ impl At<'_> {
             },
             InnerCall::Held(held) => return Ok(Composing::Held(held)),
             InnerCall::DoneNotAtHand(_) => return Ok(Composing::AnswerNotAtHand),
+            // The hub's word for a call that may have been sent: this pack never calls the writer again by itself.
+            InnerCall::Refused(refusal) if refusal.word == MODEL_NOT_CONFIRMED => return Ok(Composing::NoWriter(format!("{}: the writer's call may have been made and its answer is not confirmed; no text is made up and this pack does not call the writer again by itself", refusal.word))),
             InnerCall::Refused(refusal) => return Ok(Composing::NoWriter(format!("{}: the writer's call was refused, no writer answered and no text is made up", refusal.word))),
         };
         // The durable name of a record: its key's own bytes (its id), in hex. No label of the call lands.
@@ -125,6 +130,7 @@ impl At<'_> {
             schema: Some(schema()),
             deadline: None,
             nobody_waits: true,
+            voice: None,
         }
     }
 

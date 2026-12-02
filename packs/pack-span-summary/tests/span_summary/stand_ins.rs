@@ -1,7 +1,7 @@
-//! The test packs in the place of `talk`, `notes` and `model-routing` (none has landed). Each answers in the form
-//! the summary pack calls: `talk.read.thread` and a turn as a Record of Memory's (talk's brief, section 2);
-//! `notes.note` as an Entity with a text document (notes' brief, section 2); `model.generate` with the forms of
-//! model-routing's names file, declared as that file declares it (write, reversible work, undo one-way).
+//! The test packs in the place of `talk` and `notes`, and the OUTSIDE writer behind the real `model-routing`
+//! (landed; a dev-dependency). Each answers in the form the summary pack calls: `talk.read.thread` and a turn as a
+//! Record of Memory's (talk's brief, section 2); `notes.note` as an Entity with a text document (notes' brief,
+//! section 2); the writer as a filler of the hub's port `model.slot`, as the hub's own tests' fillers are.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -11,7 +11,6 @@ use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, RolePreset, Undo, VerbDecl, Version};
 use core_pack_api::decls::grant::roles;
-use pack_span_summary::model_forms::{CallAnswered, CallAsked, Finish, Locality, Part, ServedBy};
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
@@ -24,7 +23,6 @@ pub const READ_THREAD: Name = Name::new("talk.read.thread");
 pub const READ_SPAN: Name = Name::new("talk.read.span");
 pub const NOTE: Name = Name::new("notes.note");
 pub const NOTE_PUT: Name = Name::new("notes.create");
-pub const GENERATE: Name = Name::new("model.generate.unkept");
 const FORM: Name = Name::new("test.form");
 
 #[derive(Serialize, Deserialize)]
@@ -180,55 +178,106 @@ pub fn note_key(id: Id) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, id)
 }
 
-// ----- model -----
+// ----- the outside writer behind the real `model-routing` -----
 
 /// The words every line of the stand-in writer begins with: bytes no record holds, found again by a scan.
 pub const WRITER_WORDS: &str = "Quillfeather recounts";
 
-/// The stand-in writer: `model.generate.unkept` as model-routing declares it, answering one line per record shown,
-/// each citing that record's label and saying how many bytes the record has (so a changed record gives a changed
-/// line), in exactly the form of `model.form.call_answered`. It counts its calls. With `asks` its call is an
-/// outbound send, which is held for an ask before it is made, as a call that makes money leave is.
-pub fn model(offers: bool, asks: bool) -> (Declaration, ModelBody, Arc<AtomicUsize>) {
-    let mut d = Declaration::new(Name::new("model"), Version::new(0, 1, 0));
-    d.body = BodyForm::Compiled;
-    let fx = Name::new("model.request_sent");
-    d.effects = vec![EffectDecl { name: fx.clone(), guarded: false }];
-    let generate = VerbDecl { answer_not_kept: true, ..VerbDecl::write(GENERATE, Name::new("model.form.call_asked"), Name::new("model.form.call_answered"), if asks { classes::OUTBOUND_SEND } else { classes::REVERSIBLE_WORK }, Undo::OneWay, &[fx]) };
-    d.verbs = vec![generate];
-    // As model-routing's role presets would: a member may call the writer.
-    d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: vec![GENERATE] }];
-    let calls = Arc::new(AtomicUsize::new(0));
-    (d.clone(), ModelBody(d, calls.clone(), offers), calls)
-}
+/// The OUTSIDE writer behind the real pack `model-routing`: a filler of its port `model.slot`, as the fillers of
+/// that pack's own tests are. It answers one line per record shown, each citing that record's label and saying how
+/// many bytes the record has (so a changed record gives a changed line), and counts the requests it was handed.
+/// With `asks` its entry is a one-way send, held for an ask before it runs (as a call that makes money leave is).
+/// It keeps no answer either way: `model.generate.unkept` walks only among such fillers.
+pub mod writer {
+    use super::*;
+    use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+    use core_pack_api::rows::scope::Place;
+    use pack_model_routing::forms::names as form;
+    use pack_model_routing::forms::{CacheWindows, CallKind, Finish, Locality, Model, ModelHere, Offer, PaidBy, Part, Prices, Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest, Terminal};
+    use pack_model_routing::{port, verbs};
+    use proofs_host::Vault;
 
-/// The stand-in writer; with no offer it answers as model-routing does when a role is bound to nothing.
-pub struct ModelBody(Declaration, Arc<AtomicUsize>, bool);
+    pub const PACK: Name = Name::new("writer");
+    const DESCRIBE: Name = Name::new("writer.describe");
+    const SERVE: Name = Name::new("writer.serve");
+    const ROWS: Name = Name::new("writer.request_rows");
+    /// The model the writer serves, and its offer; the season binds the role of the purpose `consolidation` to it.
+    pub const MODEL: &str = "stand-in/writer-v1";
+    pub const OFFER: &str = "offer-stand-in-writer";
+    const ROLE: &str = "consolidation";
 
-impl CompiledBody for ModelBody {
-    fn pin(&self) -> Pin {
-        self.0.pin()
+    pub fn declaration(asks: bool) -> Declaration {
+        let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
+        d.body = BodyForm::Compiled;
+        d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
+        let (class, undo) = if asks { (OUTBOUND_SEND, Undo::OneWay) } else { (REVERSIBLE_WORK, Undo::Unstated) };
+        let mut serve = VerbDecl::write(SERVE, form::SLOT_REQUEST, form::SLOT_ANSWER, class, undo, &[ROWS]).filling(port::SLOT, port::SERVE);
+        serve.answer_not_kept = true;
+        d.verbs = vec![VerbDecl::read(DESCRIBE, form::NOTHING, form::SLOT_DESCRIBED).filling(port::SLOT, port::DESCRIBE), serve];
+        d.ports_filled = vec![port::SLOT];
+        d.grant_asked.powers = [DESCRIBE, SERVE].into_iter().collect();
+        d.words.error_words = vec![Name::new("writer.unreadable")];
+        d
     }
-    fn call(&self, _name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let asked: CallAsked = args(input)?;
-        self.1.fetch_add(1, Ordering::SeqCst);
-        if !self.2 {
-            return Err(Refusal::new(Name::new("model.no_offer"), "no offer serves the role this call binds"));
+
+    pub fn body(asks: bool) -> (WriterBody, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        (WriterBody(declaration(asks), calls.clone()), calls)
+    }
+
+    /// The catalogue of the real hub, put by the Owner at `place` through that pack's own verbs: one provider (this
+    /// filler), one model, one free offer, and the season that binds the role of the writer's purpose to it.
+    pub fn catalogue_at(vault: &mut Vault, place: Place) {
+        fn put<T: Serialize>(vault: &mut Vault, verb: Name, row: &T, place: Place) {
+            let changed: RowsChanged = vault.owner(verb, row, place);
+            assert_eq!(changed, RowsChanged { put: 1, removed: 0 });
         }
-        let user: String = asked.messages.iter().flat_map(|m| &m.parts).filter_map(|p| if let Part::Text { text, .. } = p { Some(text.clone()) } else { None }).collect();
-        // Each record is shown as `\n[T<n>] <words>\n`: the label is cited, never written in the line's words.
-        let shown = user.split("\n[T").skip(1).filter_map(|rest| rest.split_once("] "));
-        let lines: Vec<serde_json::Value> = shown.map(|(n, words)| serde_json::json!({"text": format!("{WRITER_WORDS} a record of {} bytes.", words.trim_end().len()), "turn_refs": [format!("T{n}")]})).collect();
-        let reply = serde_json::json!({"lines": lines, "keep": ""}).to_string();
-        let answered = CallAnswered {
-            parts: vec![Part::Text { text: reply, signature: None }],
-            finish: Finish::Stop,
-            usage: None,
-            served: ServedBy { offer: "stand-in".into(), model: "stand-in".into(), locality: Locality::OnDevice, passed_over: Vec::new(), cost: None, attempt: cx.act },
+        let provider = Provider {
+            name: "writer".into(),
+            filler: PACK,
+            locality: Locality::ThirdParty,
+            host: Some("writer.example.com".into()),
+            base_path: "/v1".into(),
+            login: None,
+            codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".to_string())]),
+            requests_a_minute: 0,
+            cache: CacheWindows::default(),
+            prepaid: false,
+            sends_output_cap: false,
+            max_output_tokens: 0,
         };
-        done(&answered, Default::default())
+        put(vault, verbs::PROVIDER_PUT, &provider, place);
+        let model = Model { id: MODEL.into(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 100_000, max_output_tokens: 4_000, prices: Prices::default(), descriptions: ["a writer".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
+        put(vault, verbs::MODEL_PUT, &model, place);
+        put(vault, verbs::OFFER_PUT, &Offer { name: OFFER.into(), model: MODEL.into(), provider: "writer".into(), wire_model: MODEL.into(), kinds: vec![CallKind::Generate], paid: PaidBy::Free }, place);
+        put(vault, verbs::SEASON_PUT, &Season { name: "latest".into(), roles: BTreeMap::from([(ROLE.to_string(), vec![OFFER.to_string()])]), replaced: None }, place);
     }
-    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
+
+    pub struct WriterBody(Declaration, Arc<AtomicUsize>);
+
+    impl CompiledBody for WriterBody {
+        fn pin(&self) -> Pin {
+            self.0.pin()
+        }
+        fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+            let unreadable = || Refusal::new(Name::new("writer.unreadable"), "the request does not read as the port's form");
+            let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
+            if *name == DESCRIBE {
+                let here = SlotDescribed { models: vec![ModelHere { model: MODEL.into(), ready: true, kinds: vec![CallKind::Generate] }], serve_keeps_no_answer: true };
+                return Ok(Answer { output: postcard::to_allocvec(&here).expect("plain data"), ..Answer::default() });
+            }
+            let request: SlotRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
+            self.1.fetch_add(1, Ordering::SeqCst);
+            let user: String = request.messages.iter().flat_map(|m| &m.parts).filter_map(|p| if let Part::Text { text, .. } = p { Some(text.clone()) } else { None }).collect();
+            // Each record is shown as `\n[T<n>] <words>\n`: the label is cited, never written in the line's words.
+            let shown = user.split("\n[T").skip(1).filter_map(|rest| rest.split_once("] "));
+            let lines: Vec<serde_json::Value> = shown.map(|(n, words)| serde_json::json!({"text": format!("{WRITER_WORDS} a record of {} bytes.", words.trim_end().len()), "turn_refs": [format!("T{n}")]})).collect();
+            let reply = serde_json::json!({"lines": lines, "keep": ""}).to_string();
+            let answered = SlotAnswer::Served { parts: vec![Part::Text { text: reply, signature: None }], terminal: Terminal { finish: Finish::Stop, usage: None, model_answered: None, partial: None } };
+            Ok(Answer { output: postcard::to_allocvec(&answered).expect("plain data"), ..Answer::default() })
+        }
+        fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
     }
 }

@@ -84,6 +84,9 @@ pub mod calls {
     /// `model-routing`'s verb (its names file, part 2), the twin whose answer the Gate keeps nowhere: the writer's
     /// words would otherwise stay in the Gate's kept answer past an erase of a cover.
     pub const MODEL_GENERATE: Name = Name::new("model.generate.unkept");
+    /// The hub's verbs its walk of `model.generate.unkept` calls inside this pack's act (its names file, part 2):
+    /// every holder on the way of a nested call holds their powers, so this pack's Grant asks them too.
+    pub const MODEL_INSIDE_GENERATE: [Name; 3] = [Name::new("model.bind"), Name::new("model.attempt.free.unkept"), Name::new("model.attempt.paid.unkept")];
     /// The core's read of Memory: the power every holder on the way of a nested read holds.
     pub const MEMORY_READ: Name = Name::new("memory.read");
 }

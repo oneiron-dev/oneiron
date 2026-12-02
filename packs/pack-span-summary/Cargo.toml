@@ -23,6 +23,7 @@ core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
+pack-model-routing = { path = "../pack-model-routing" }
 
 [[test]]
 name = "span_summary"
