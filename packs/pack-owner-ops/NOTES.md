@@ -89,6 +89,8 @@ paths, hashes and lengths, no words of a file) after a removal, as the core keep
 - Sentences 2 to 7 as wholes: they need the pack `skills` in the workspace and then G14 (a file of one pack read by
   another). No stand-in is built for either.
 - Until then a person saves a skill of this pack by hand with the save verb of `skills`.
+- No verb reads a Setting's mark (request OPS-MARK-READ): the skill on guard rails tells the agent to say that it
+  could not read the mark.
 
 ## Names others lean on
 The pack `owner-ops`; its files `PACK.md` and `skills/<name>/SKILL.md` for the five skills above. No verb, kind, port
