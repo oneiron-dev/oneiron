@@ -4,12 +4,12 @@ use crate::forms::names as form;
 use crate::slot_forms::names as slot_form;
 use crate::{EFFECT_ROWS, PACK, keys, kinds, other, ports, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{AbsentEnd, ChangeHook, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
-    BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words,
+    BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words,
 };
 use std::collections::BTreeMap;
 
@@ -82,7 +82,9 @@ fn runtime_port() -> PortDecl {
 fn declared_verbs() -> Vec<VerbDecl> {
     let rows = [EFFECT_ROWS];
     let write = |name, input, output, undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &rows);
-    let job = |name| VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(name, form::NOTHING, form::JOB_DONE, STANDING_GRANT_WORK, Undo::Unstated, &rows) };
+    // A job's verb is reversible work: its rows are put again at the next firing. In no role preset: by hand only
+    // the Owner calls it, and then the body reads only the rows inside the call's place.
+    let job = |name| VerbDecl::write(name, form::NOTHING, form::JOB_DONE, REVERSIBLE_WORK, Undo::Unstated, &rows);
     let decode = |verb: VerbDecl| verb.calling(ports::RUNTIME, ports::RUNTIME_DECODE);
     let mut serve = VerbDecl::write(verbs::SLOT_SERVE, slot_form::SLOT_REQUEST, slot_form::SLOT_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &rows)
         .filling(other::SLOT, other::SLOT_SERVE)

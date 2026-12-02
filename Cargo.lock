@@ -3264,6 +3264,7 @@ dependencies = [
  "core-grant",
  "core-pack",
  "core-pack-api",
+ "core-secret",
  "core-vault",
  "pack-model-routing",
  "postcard",
