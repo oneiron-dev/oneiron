@@ -116,7 +116,7 @@ fn header_of(row: &IntentRow) -> ActHeader {
         place: row.place,
         under: row.under.clone(),
         origin: match row.outer {
-            Some(outer) => Origin::Nested { outer, chain: Vec::new(), fills: None, in_fill: 0, audience: Vec::new() },
+            Some(outer) => Origin::Nested { outer, chain: Vec::new(), fills: None, in_fill: 0, audience: Vec::new(), bound: Vec::new(), read: Vec::new() },
             None => Origin::Host,
         },
         proved: None,
@@ -293,6 +293,12 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
             return Ok(Next::Stop);
         }
         if let Err(refusal) = broker::preflight(gate, &view, &broker::Leaving::of(&row)) {
+            // A try before this one was sent, and only a look-up's "not there" says that nothing arrived.
+            let not_there = core_run::ClosedAs::Ended(EndHow::Failed { cause: words::SEND_NOT_THERE });
+            let surely_not_sent = work.latest().and_then(|t| core_run::read_try(&view, t.id)).is_some_and(|t| t.closed_as() == Some(&not_there));
+            if row.tries > 0 && !surely_not_sent {
+                return refused_after_a_send(gate, row, refusal, times, report);
+            }
             return refused_before_send(gate, row, TryAt::None, Batch::new(), refusal, times, report);
         }
         if core_run::executor_state(&work, here.now) == ExecutorState::Free {
@@ -678,6 +684,16 @@ fn refused_before_send(gate: &mut Gate, row: IntentRow, at: TryAt, extra: Batch,
     let outcome = IntentOutcome::Failed { word: refusal.word.clone(), why: refusal.why.clone(), before_send: true };
     report.refused.push(refusal);
     let receipt = record(gate, row, at, outcome, extra, Vec::new(), times, report)?;
+    report.receipts.push(receipt);
+    Ok(Next::Stop)
+}
+
+/// Refused at a later try, when a try before it was sent and nobody could tell how it ended (the verb is sent
+/// again by its declaration, or the Owner said "send again"): the refusal is reported, and the intent is closed as
+/// NOT CONFIRMED, never as "nothing left". Its hold stays held (LN-5), and its pack is told "not confirmed".
+fn refused_after_a_send(gate: &mut Gate, row: IntentRow, refusal: Refusal, times: Times, report: &mut EffectReport) -> Result<Next, Refusal> {
+    report.refused.push(refusal);
+    let receipt = record(gate, row, TryAt::None, IntentOutcome::NotConfirmed, Batch::new(), Vec::new(), times, report)?;
     report.receipts.push(receipt);
     Ok(Next::Stop)
 }

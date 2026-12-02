@@ -318,6 +318,34 @@ fn origin_or_act(origin: Vec<u8>, cx: &ActContext) -> Vec<u8> {
     if origin.is_empty() { cx.act.to_stored().to_vec() } else { origin }
 }
 
+/// Refuses a delete or an erase ASKED for a row of a core notion other than Memory (a Grant, a Setting, a person's
+/// key, a row of the catalogue): its table sits under one of the notions' names (`core_pack::CORE_PREFIXES`), which
+/// no pack may take. Each notion takes its own rows out by its own verbs and its own judgement; Memory's move would
+/// take one by its key alone, since the register in force holds every notion's kinds. Answered before the view is
+/// read, with the word of a row that is not there. A row of Memory's and a row of a pack's table pass on to Memory.
+fn not_another_notions(key: &RowKey) -> Result<(), Refusal> {
+    let another_notions = !key.table.is_under(&core_rows::memory::MEMORY) && core_pack::CORE_PREFIXES.iter().any(|notion| key.table.is_under(notion));
+    if another_notions { Err(Refusal::new(core_memory::words::NO_SUCH_ROW, "no such row")) } else { Ok(()) }
+}
+
+/// The packs' need COMP-CC3: a row of a PACK'S OWN TABLE is that pack's to remove and to archive, by its own verbs
+/// and under their powers: a pack's rule, relation or decision is not taken out of force by whoever holds the
+/// core's power to delete, to delete one's own or to archive (the Member role holds the last two). The core's
+/// three verbs leave such a row alone, and the word's line names the pack. NOT refused: the pack's OWN act (its
+/// job, its entry: `ActContext::is_own_act_of`) calling the core's verb for a row of its own table; a row in
+/// Memory's own content tables, of whatever kind (a person's content is theirs to delete and to archive, as
+/// before); and an erase, a redaction and its restore, which reach every row. That is meant: a person's words leave
+/// a pack's row as they leave any row. The pack's rule row is the pack's to write; its words are not the pack's
+/// to keep.
+fn not_a_packs_own(cx: &ActContext, facts: &CoreFacts<'_>, key: &RowKey, row: &Row, verb: &Name) -> Result<(), Refusal> {
+    match facts.tables.kinds.owner_of(&row.kind) {
+        Some(pack) if *pack != core_pack::CORE && !key.table.is_under(&core_rows::memory::MEMORY) && !cx.is_own_act_of(pack) => {
+            Err(Refusal::new(super::words::ROW_OF_A_PACKS_KIND, format!("the row is of the kind {}, in a table of the pack {pack}: its rows are removed and archived by that pack's own verbs, not by {verb}", row.kind)))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// A row that is there, inside the act's place.
 fn row_inside(view: &dyn View, cx: &ActContext, key: &RowKey) -> Result<Row, Refusal> {
     let row = view.get(key).ok_or_else(|| Refusal::new(core_memory::words::NO_SUCH_ROW, "no such row"))?;
@@ -460,7 +488,7 @@ fn search(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>
 
 fn archive(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&archive_decl(), cx, input)?;
-    row_inside(view, cx, &key)?;
+    not_a_packs_own(cx, facts, &key, &row_inside(view, cx, &key)?, &ARCHIVE)?;
     let batch = core_memory::archive(view, &write_context(cx, facts)?, &key)?;
     Ok(answer(&key, batch))
 }
@@ -501,7 +529,8 @@ fn judge_reach(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, power: N
 
 fn delete(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&delete_decl(), cx, input)?;
-    row_inside(view, cx, &key)?;
+    not_another_notions(&key)?;
+    not_a_packs_own(cx, facts, &key, &row_inside(view, cx, &key)?, &DELETE)?;
     delete_row(cx, view, facts, key, powers::DELETE)
 }
 
@@ -509,7 +538,9 @@ fn delete(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>)
 // TRIAL[verbs-a-10]: a `VerbDecl` names one power, so "delete" and "delete one's own" are two verbs; whether a row is one's own is read from the stamp by the body.
 fn delete_own(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&delete_own_decl(), cx, input)?;
+    not_another_notions(&key)?;
     let row = row_inside(view, cx, &key)?;
+    not_a_packs_own(cx, facts, &key, &row, &DELETE_OWN)?;
     if row.stamp.who != cx.actor.id {
         return Err(Refusal::new(super::words::NOT_OWN_ROW, "the row was written by someone else"));
     }
@@ -523,6 +554,7 @@ fn delete_own(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
 /// every roster that names them (SC5).
 fn erase(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&erase_decl(), cx, input)?;
+    not_another_notions(&key)?;
     // TRIAL[verbs-a-11]: a deleted row is gone with its place, so an erase of it cannot be held to the act's place; only the guarded effect fences it.
     let found = view.get(&key);
     if let Some(row) = &found {

@@ -6,6 +6,10 @@
 //! and NEVER of the view the body hands in. A plain row's mark and lineage are read through the act's whole shown
 //! view (`core_memory::SideRows`), of which the body is answered one word and no byte. The kind of each move is the
 //! register's declaration of that name, and it must be the calling pack's own.
+//! The WRITER of every move is the act's proved actor (`NarrowedView::written_by`; persona's need W1): its id
+//! always, and its class wherever the body wrote "a human" for an act no human of the vault made. So an agent's
+//! call of a pack's verb writes as an agent and accepts no claim held for a person. A class a body wrote that is
+//! NOT "a human" stands: a person's act may land a model's output as an agent's, or fetched content as outside's.
 //! It can NOT reach: a row the act's view does not give, a kind of another pack, a table of Memory's by a draft.
 
 use crate::view::{BodyOf, NarrowedView};
@@ -13,8 +17,8 @@ use core_base::register::{Name, Refusal};
 use core_memory::read::{Filter, Found, Seen};
 use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::{SideRows, narrowed, words};
-use core_rows::memory::{ClaimId, EntityId, MemoryCalls, NewClaim, NewEntity, NewRecord, Query, RecordId, WriteContext};
-use core_rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
+use core_rows::memory::{ClaimId, EntityId, MemoryCalls, NewClaim, NewEntity, NewRecord, Query, RecordId, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass};
+use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, Row, RowKey, View};
 
 /// Memory's moves for the body of one act, over the view the Gate made for it.
 pub struct ActMemory<'a>(&'a NarrowedView);
@@ -44,10 +48,48 @@ impl ActMemory<'_> {
         kinds.get(&handed.name).filter(|_| kinds.owner_of(&handed.name) == Some(pack)).ok_or_else(|| Refusal::new(words::WRONG_SHAPE, format!("the kind {} is not a kind the pack {pack} declares", handed.name)))
     }
 
+    /// True when the calling pack declared the kind of this name.
+    fn own_kind_named(&self, kind: &Name) -> bool {
+        matches!(self.0.body(), BodyOf::Pack(pack) if self.0.tables().kinds.owner_of(kind) == Some(pack))
+    }
+
     /// True when the act's own view gives the row at `key`. Asking serves the row: it counts among what the act
     /// was shown.
     fn shown(&self, key: &RowKey) -> bool {
         self.0.get(key).is_some()
+    }
+
+    /// The ARCHIVED row at `key` of the calling pack's own kind that EVERY reader of the act would be given but for
+    /// its archive, each with that reader's own value (`core_memory::read::read_row_ignoring_archive`), read from the
+    /// whole view: the act's view gives no archived row (needs ENTRES-N5, LENS-N5).
+    fn archived_of_own_kind(&self, key: &RowKey) -> Option<(Row, Vec<core_rows::scope::ScopeValue>)> {
+        let whole = self.0.whole();
+        let row = whole.get(key)?;
+        let values = self.0.values_for_row(key, &row);
+        let given = !values.is_empty() && values.iter().all(|scope| core_memory::read::read_row_ignoring_archive(whole, scope, key).is_some());
+        (given && core_memory::is_archived(whole, key) && self.own_kind_named(&row.kind)).then_some((row, values))
+    }
+
+    /// What a move of Memory's answered, kept by the act's view before the body is handed it
+    /// (`view::MadeByMemory`): the commit check takes the move's own expectations and its claim and edge rows
+    /// from there, never from the body's word. Every move of this door that answers with a batch passes through it.
+    fn kept<T>(&self, answered: Result<T, Refusal>, batch: impl Fn(&T) -> &Batch) -> Result<T, Refusal> {
+        if let Ok(answer) = &answered {
+            self.0.keep_made(batch(answer));
+        }
+        answered
+    }
+
+    /// The context a move of Memory's is called with: the moment the body names, and the writer by ONE rule. The door
+    /// writes the proved actor's id always. A body may say that what it writes is an agent's, the outside's or
+    /// generated (it claims no person), and it may never say `Human` for an act no human made: there the proved
+    /// class is written. A body that writes `Human` in a person's own act keeps `Human`.
+    /// A view made for no act (a bench of this crate's own tests) has no proved writer: the context passes as handed.
+    // CHOICE[writer-class]: built as the lead ruled (option A); option B, the proved class always whatever the body wrote, is in NOTES.md under "Not built as designed" (fo-gate4-1).
+    fn proved(&self, cx: &WriteContext) -> WriteContext {
+        let Some(proved) = self.0.writer() else { return *cx };
+        let claims_a_person = cx.writer.class == WriterClass::Human && proved.class != WriterClass::Human;
+        WriteContext { writer: Writer { id: proved.id, class: if claims_a_person { proved.class } else { cx.writer.class } }, at: cx.at }
     }
 
     /// The act's view gives every edit of a document or none, so through it a document its readers are not shown
@@ -63,10 +105,10 @@ impl ActMemory<'_> {
 
 impl MemoryCalls for ActMemory<'_> {
     fn put_record(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord) -> Result<(RecordId, Batch), Refusal> {
-        core_memory::put_record(self.0, self.own_kind(kind)?, cx, new)
+        self.kept(core_memory::put_record(self.0, self.own_kind(kind)?, &self.proved(cx), new), |(_, batch)| batch)
     }
     fn archive(&self, _handed: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
-        core_memory::archive(self.0, cx, key)
+        self.kept(core_memory::archive(self.0, &self.proved(cx), key), |batch| batch)
     }
     fn put_entity(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
         self.put_entity_with_claims(_handed, kind, cx, new, Vec::new()).map(|(id, _, batch)| (id, batch))
@@ -75,19 +117,86 @@ impl MemoryCalls for ActMemory<'_> {
         let kind = self.own_kind(kind)?;
         self.document_shown(kind, &new)?;
         let claims = claims.into_iter().map(|(kind, claim)| Ok((self.own_kind(kind)?, claim))).collect::<Result<Vec<_>, Refusal>>()?;
-        core_memory::put_entity_with_claims(self.0, &|key| self.shown(key), kind, cx, new, claims)
+        self.kept(core_memory::put_entity_with_claims_over(self.0, core_memory::SideRows(self.0.whole()), &|key| self.shown(key), kind, &self.proved(cx), new, claims), |(_, _, batch)| batch)
     }
     fn state_claim(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
-        core_memory::state_claim_from_shown(self.0, &|key| self.shown(key), self.own_kind(kind)?, cx, new)
+        self.kept(core_memory::state_claim_from_shown(self.0, &|key| self.shown(key), self.own_kind(kind)?, &self.proved(cx), new), |(_, batch)| batch)
     }
     fn put_table_row(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
-        core_memory::put_table_row(self.0, SideRows(self.0.whole()), &|key| self.shown(key), self.own_kind(kind)?, cx, row, written_from)
+        self.kept(core_memory::put_table_row(self.0, SideRows(self.0.whole()), &|key| self.shown(key), self.own_kind(kind)?, &self.proved(cx), row, written_from), |batch| batch)
+    }
+    /// Over the act's own view. A source the batch puts, and one in a plain table, is taken only of a kind the calling
+    /// pack declared, and never of a kind read by its subject and the Owner: a source's reading carries no subject,
+    /// so the row written from it would be read more widely than its source. The handed batch is kept beside the
+    /// answer: the commit takes the act's batch only where it holds the handed one as the move read it, and reads
+    /// every source the batch puts at the moment the Gate stamps (`core_memory::sources_read_as_the_batch_writes`).
+    fn put_table_row_in_batch(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey], batch: &Batch) -> Result<Batch, Refusal> {
+        let kinds = &self.0.tables().kinds;
+        let own = |name: &Name| self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner);
+        let answered = core_memory::put_table_row_in_batch(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|_| true, &own, self.own_kind(kind)?, &self.proved(cx), row, written_from, batch);
+        if answered.is_ok() {
+            self.0.keep_handed(batch);
+        }
+        self.kept(answered, |batch| batch)
+    }
+    /// Over the act's own view, never the view handed in. That view gives every edit of a document or none, so a
+    /// document with an edit its readers are not shown is answered `None`, not as an empty text.
+    fn read_document(&self, _handed: &dyn View, entity: EntityId) -> Option<String> {
+        let edits_of = entity.0.to_stored();
+        let every_edit_given = self.0.whole().scan(&TABLE_DOCUMENT, &edits_of).len() == self.0.scan(&TABLE_DOCUMENT, &edits_of).len();
+        every_edit_given.then(|| narrowed::read_document(self.0, entity)).flatten()
+    }
+    /// Over the act's own view, and for a kind the calling pack declared. Memory's rule "a person accepts" reads a
+    /// class no body can raise to a person's ([`Self::proved`]): an agent's act accepts nothing, whatever its body wrote.
+    fn accept_claim(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, subject: EntityId, id: ClaimId) -> Result<Batch, Refusal> {
+        self.kept(core_memory::accept_claim_shown(self.0, &|key| self.shown(key), self.own_kind(kind)?, &self.proved(cx), subject, id), |batch| batch)
+    }
+    /// Over the act's own view; a claim of a kind the calling pack did not declare answers as one that is not shown.
+    fn withdraw_claim(&self, _handed: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
+        let own = |key: &RowKey| self.shown(key) && self.0.get(key).is_some_and(|claim| self.own_kind_named(&claim.kind));
+        self.kept(core_memory::withdraw_claim_shown(self.0, &own, &self.proved(cx), key), |batch| batch)
+    }
+    /// The act's proved actor, with the class the Gate read for it from People's part: never a word of the body's.
+    fn writer(&self) -> Option<Writer> {
+        self.0.writer()
+    }
+    /// For a row of a kind the calling pack declared whose own place admits every reader of the act, read through
+    /// the act's whole shown view: three counts.
+    fn sources_seen(&self, _handed: &dyn View, row: &RowKey) -> Option<SourcesSeen> {
+        let stands = self.0.whole().get(row).filter(|stands| self.own_kind_named(&stands.kind))?;
+        core_memory::sources_seen(SideRows(self.0.whole()), &|key| self.shown(key), &self.0.values_for_row(row, &stands), row)
+    }
+    /// The sources of a row the act's own view gives, read through the act's whole shown view: each by its key
+    /// where the act's view gives it, counted where not.
+    fn sources_of(&self, _handed: &dyn View, row: &RowKey) -> Option<SourcesOf> {
+        core_memory::sources_of(SideRows(self.0.whole()), &|key| self.shown(key), row)
+    }
+    /// The rows of a kind the calling pack declared that the act's own view gives and that were written from a
+    /// source it gives.
+    fn rows_written_from(&self, _handed: &dyn View, source: &RowKey) -> Vec<RowKey> {
+        core_memory::rows_written_from(SideRows(self.0.whole()), &|key| self.shown(key), &|kind| self.own_kind_named(kind), source)
+    }
+    fn restore(&self, _handed: &dyn View, _cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
+        self.archived_of_own_kind(key).ok_or_else(|| Refusal::new(words::NOT_SHOWN, "no archived row of this pack's kind that this act's readers are shown stands at this key"))?;
+        self.kept(core_memory::restore(self.0.whole(), key), |batch| batch)
+    }
+    fn read_archived_row(&self, _handed: &dyn View, key: &RowKey) -> Option<Row> {
+        self.archived_of_own_kind(key).map(|(row, _)| row)
+    }
+    fn read_archived_document(&self, _handed: &dyn View, entity: EntityId) -> Option<String> {
+        let (_, values) = self.archived_of_own_kind(&core_memory::entity_key(entity))?;
+        // As `read_document`: every reader of the act reads the same text, or the act is answered none.
+        let texts = values.iter().map(|scope| core_memory::read::read_document_ignoring_archive(self.0.whole(), scope, entity)).collect::<Option<Vec<String>>>()?;
+        texts.windows(2).all(|pair| pair[0] == pair[1]).then(|| texts.into_iter().next()).flatten()
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         narrowed::read_row(view, key)
     }
     fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
         narrowed::read_rows(view, table, filter, limit)
+    }
+    fn read_rows_after(&self, view: &dyn View, table: &Name, filter: &Filter, prefix: &[u8], after: Option<&[u8]>, limit: usize) -> Vec<Seen> {
+        narrowed::read_rows_after(view, table, filter, prefix, after, limit)
     }
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
         narrowed::plain_search(view, query)

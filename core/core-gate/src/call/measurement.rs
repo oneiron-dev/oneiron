@@ -33,7 +33,6 @@ impl HookNote {
 }
 
 /// A row of `gate.measurement`, keyed by the act's call.
-// TRIAL[join-T11-note-erased]: an erase of a row this measurement names removes the note (cards T11 and T21); the erase's sweep does not read this table yet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Measurement {
     pub call: CallId,
@@ -67,4 +66,28 @@ pub(super) fn row(f: &Flight, place: Place, notes: &[HookNote], served: &[Served
         served: served.iter().map(|s| s.key.clone()).chain(inside.iter().cloned()).collect(),
     };
     Batch::new().put(Draft::of(measurement_key(&f.call), KIND_MEASUREMENT, place, &body))
+}
+
+/// For an erase's sweep (the audit's H14; cards T11 and T21): what the Gate kept of every act that READ one of the
+/// erased rows leaves the store. A measurement row names the rows its act's view served and the rows the acts
+/// inside it read; each one that names an erased row is deleted (a hook's note is free text, made from what the
+/// hook was handed), and the answer kept for a repeat of that act leaves its row of `gate.call`. That row stays,
+/// with the request's digest: a repeat starts no second act and is answered "done, the answer is not kept". No
+/// list of acts is kept by hand: the erased keys find them. It reads every measurement row, once for an erase.
+pub(crate) fn drop_kept_of_rows_read(view: &dyn View, erased: &[RowKey]) -> Batch {
+    use crate::commit::KeptCall;
+    use core_rows::store::Expected;
+    let mut batch = Batch::new();
+    for (_, row) in view.scan(&TABLE_MEASUREMENT, &[]) {
+        let Some(measured) = row.read::<Measurement>().filter(|measured| measured.served.iter().any(|served| erased.contains(served))) else { continue };
+        let at = measurement_key(&measured.call);
+        batch = batch.expect(at.clone(), Expected::Version(row.version())).delete(at);
+        let call_at = RowKey::by_id(crate::kinds::TABLE_CALL, measured.call.0);
+        let Some(stored) = view.get(&call_at) else { continue };
+        if let Some(mut kept) = stored.read::<KeptCall>().filter(|kept| kept.answer.is_some()) {
+            kept.answer = None;
+            batch = batch.expect(call_at.clone(), Expected::Version(stored.version())).put(Draft::of(call_at, crate::kinds::KIND_CALL, stored.place, &kept));
+        }
+    }
+    batch
 }
