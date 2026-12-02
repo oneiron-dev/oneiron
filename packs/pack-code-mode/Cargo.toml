@@ -1,0 +1,25 @@
+[package]
+name = "pack-code-mode"
+description = "Code mode: how a program an agent wrote calls the vault's verbs. Its pure parts, ported ahead of its first build."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. The pure modules here take values and give values;
+# the declaration and the body come with the pack's first build (brief code-mode, sections 2 and 5).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# The old screen of a foreign pack's Python script parsed with these (crates/oneiron/Cargo.toml at fc850abbb26).
+tree-sitter = "0.26.10"
+tree-sitter-python = "=0.25.0"
+# The old grant prelude and the old ask's facts were encoded with it.
+serde_json = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
