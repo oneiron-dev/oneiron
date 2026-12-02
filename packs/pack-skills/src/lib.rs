@@ -28,6 +28,7 @@ pub mod life;
 mod tests;
 
 pub use body::SkillsBody;
+pub use body::content_hash;
 pub use declaration::{VERSION, declaration};
 
 use core_pack_api::base::register::Name;

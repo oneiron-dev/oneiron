@@ -47,10 +47,11 @@ fn declared_kinds() -> Vec<KindDecl> {
     let mut skill = KindDecl::new(kinds::SKILL, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     skill.indexed.words = true;
     skill.erased_with = vec![kinds::STATE, kinds::LOAD, kinds::FILE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    // A state and a load hold ids, a state and moments: anyone in the place reads them, so another pack can hear
-    // them. A file's row holds a path and its bytes: only the readers of its version read it.
-    let derived = |kind: Name, rule: ReaderRule| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(rule);
-    vec![skill, derived(kinds::STATE, ReaderRule::AnyoneInThePlace), derived(kinds::LOAD, ReaderRule::AnyoneInThePlace), derived(kinds::FILE, ReaderRule::ReadersOfSources)]
+    // The rows under a version hold ids, a state, moments and a file's path: anyone in the version's place reads
+    // them, so another pack can hear a state and a load. (A row read by the readers of its sources names a source
+    // its act is shown, and the version is born in the same act as its rows.)
+    let derived = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
+    vec![skill, derived(kinds::STATE), derived(kinds::LOAD), derived(kinds::FILE)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -64,10 +65,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::FIND, form::FIND_ARGS, form::FOUND_LIST).calling(port::RANK, port::SCORE),
         VerbDecl::read(verbs::LOADS, form::LOADS_ARGS, form::LOAD_LIST),
         VerbDecl::read(verbs::CALL, form::CALL_ARGS, form::RESOLVED),
-        // A load records what a run was shown: no verb takes that back.
-        write(verbs::LOAD, form::LOAD_ARGS, form::LOADED, Undo::OneWay),
-        write(verbs::SAVE, form::SAVE_ARGS, form::SAVED, by(verbs::ARCHIVE)),
-        write(verbs::FORK, form::FORK_ARGS, form::SAVED, by(verbs::ARCHIVE)),
+        // A load records what a run was shown: no verb takes that back. The three answers name the content hash, a
+        // fingerprint of the text: they are not kept for a repeat of the call, so an erase leaves none behind.
+        VerbDecl { answer_not_kept: true, ..write(verbs::LOAD, form::LOAD_ARGS, form::LOADED, Undo::OneWay) },
+        VerbDecl { answer_not_kept: true, ..write(verbs::SAVE, form::SAVE_ARGS, form::SAVED, by(verbs::ARCHIVE)) },
+        VerbDecl { answer_not_kept: true, ..write(verbs::FORK, form::FORK_ARGS, form::SAVED, by(verbs::ARCHIVE)) },
         moved(verbs::ADMIT, verbs::REVERT),
         moved(verbs::REJECT, verbs::RESTORE),
         moved(verbs::REVERT, verbs::ADMIT),

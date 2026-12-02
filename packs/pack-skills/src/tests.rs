@@ -1,7 +1,8 @@
 //! The pack's own tests of its declaration and of the pure parts that have no module of their own.
 
 use crate::forms::SkillState as S;
-use crate::life::{LIFE, Move, born, loads, next, restored};
+use crate::forms::{FilePart, Origin};
+use crate::life::{LIFE, Move, born, is_optimizer_target, loads, next, restored};
 use crate::skill_file::{FileRole, SkillFileFault, read_skill_file};
 use crate::*;
 use core_pack::validate;
@@ -50,4 +51,29 @@ fn a_skill_file_reads_its_fields_and_refuses_what_it_does_not_know() {
     let call = read_skill_file(callable).expect("a callable reads").call.expect("its call");
     assert_eq!(call.reference, "run.js");
     assert_eq!(read_skill_file(&callable.replace("role: callable\n", "")), Err(SkillFileFault("a callable names its call, and only a callable does")));
+}
+
+/// The old `skill_optimize/mod.rs`, lines 64 to 91: exclusion is structural and fails closed.
+#[test]
+fn a_protected_skill_is_not_a_target_and_a_missing_mark_is_never_read_as_standard() {
+    let hub = Origin::FromHub { hub_ref: "hub.example/skills/triage".into() };
+    for origin in [Origin::Written, Origin::FromTalk, hub.clone(), Origin::Shipped { pack: PACK }] {
+        assert!(!is_optimizer_target(Some(true), &origin), "marked protected: never a target ({origin:?})");
+        assert!(is_optimizer_target(Some(false), &origin), "marked standard: eligible ({origin:?})");
+    }
+    assert!(is_optimizer_target(None, &Origin::FromTalk) && is_optimizer_target(None, &hub), "unmarked, born by an ordinary road: standard by its birth");
+    assert!(!is_optimizer_target(None, &Origin::Written) && !is_optimizer_target(None, &Origin::Shipped { pack: PACK }), "unmarked, and its birth cannot say: it waits for a person's mark");
+}
+
+#[test]
+fn the_hash_of_one_file_is_the_hash_the_core_pins_a_declared_file_by_and_a_changed_byte_moves_it() {
+    let pinned = core_pack_api::FileDecl::of("skills/triage-inbox/SKILL.md", TRIAGE.as_bytes()).hash;
+    let hex: String = pinned.0.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(content_hash(TRIAGE, &[]), hex);
+    assert_ne!(content_hash(&TRIAGE.replace("ten", "two"), &[]), hex);
+    let part = |path: &str, bytes: &[u8]| FilePart { path: path.into(), bytes: bytes.to_vec() };
+    let (a, b) = (part("a.txt", b"one"), part("b.txt", b"two"));
+    assert_eq!(content_hash(TRIAGE, &[a.clone(), b.clone()]), content_hash(TRIAGE, &[b.clone(), a.clone()]), "the order handed in decides nothing");
+    assert_ne!(content_hash(TRIAGE, &[a.clone()]), content_hash(TRIAGE, &[part("a.txt", b"onf")]));
+    assert_ne!(content_hash(TRIAGE, &[a]), content_hash(TRIAGE, &[part("c.txt", b"one")]), "a file's path is part of the tree");
 }

@@ -1,0 +1,176 @@
+// PORTED FROM crates/oneiron/src/skill/call.rs @ fc850abbb26 (a callable resolved by exact hash; it is not run here)
+// PORTED FROM crates/oneiron/src/skill_hub/site.rs @ fc850abbb26 (site skills found by a page's exact origin)
+//! The reads: one version, the versions at a place, the versions in use that fit a task's words, the loads
+//! recorded, and a callable resolved for its runner. A read answers what the act's view gives and nothing more.
+
+use super::{Act, Version, decode, encode, file_key, no_such_skill, refuse};
+use crate::callable::{Ancestor, GuestTier, callable_script, callable_tier, matches_shape};
+use crate::forms::{CallArgs, FileRow, FindArgs, GetArgs, Got, ListArgs, LoadSeen, LoadsArgs, Origin, RANK_CANDIDATES_AT_MOST, RankAnswer, RankCandidate, RankRequest, Resolved, SkillFound, SkillState, Tier};
+use crate::site_folder::{SITE_FILE, SiteFolder, SitePage};
+use crate::{NO_FILLER, keys, kinds, port, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::{EntityId, Query, TABLE_ENTITY};
+use core_pack_api::rows::store::{BlobHash, ByteRange};
+use core_pack_api::{Answer, PortAnswer, PortCall};
+use std::collections::BTreeMap;
+
+/// The most loads one call of `skills.loads` answers.
+pub const LOADS_AT_MOST: usize = 4096;
+
+/// A token of the index line is counted as four bytes.
+// CHOICE[skills-line]: the old code named no measure for the one line; four bytes a token is the plain estimate.
+const BYTES_PER_TOKEN: usize = 4;
+
+fn read<T: serde::Serialize>(output: &T) -> Result<Answer, Refusal> {
+    Ok(Answer { output: encode(output), ..Answer::default() })
+}
+
+fn at_most(asked: Option<u32>) -> usize {
+    asked.map_or(RANK_CANDIDATES_AT_MOST, |count| (count as usize).min(RANK_CANDIDATES_AT_MOST))
+}
+
+pub(crate) fn hash_bytes(hex: &str) -> Option<[u8; 32]> {
+    let mut bytes = [0u8; 32];
+    if hex.len() != 64 {
+        return None;
+    }
+    for (at, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(hex.get(at * 2..at * 2 + 2)?, 16).ok()?;
+    }
+    Some(bytes)
+}
+
+/// The bytes of one file of a version, read whole through the core: the act's view must give the file's row.
+pub(crate) fn file_bytes(act: &Act, id: Id, file: &FileRow) -> Result<Vec<u8>, Refusal> {
+    let hash = BlobHash(hash_bytes(&file.hash).ok_or_else(no_such_skill)?);
+    act.core.read_blob(act.view, &file_key(id, &file.path), &hash, ByteRange { from: 0, len: file.len })
+}
+
+fn file_of(act: &Act, id: Id, path: &str) -> Option<FileRow> {
+    act.view.get(&file_key(id, path)).filter(|row| row.place.is_inside(&act.cx.place))?.read_in_form::<FileRow>().ok()
+}
+
+/// `skills.get`.
+pub(crate) fn get(act: &Act, args: GetArgs) -> Result<Answer, Refusal> {
+    let version = act.version(args.skill).ok_or_else(no_such_skill)?;
+    let text = if args.text { Some(act.memory().read_document(act.view, EntityId(version.id)).ok_or_else(no_such_skill)?) } else { None };
+    read(&Got { seen: version.seen(), text })
+}
+
+/// `skills.list`.
+pub(crate) fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
+    let wanted = |version: &Version| {
+        args.name.as_ref().is_none_or(|name| &version.name == name)
+            && if args.states.is_empty() { version.state.state == SkillState::InUse } else { args.states.contains(&version.state.state) }
+    };
+    let seen: Vec<_> = act.versions().iter().filter(|version| wanted(version)).take(at_most(args.count)).map(Version::seen).collect();
+    read(&seen)
+}
+
+/// `skills.find`: the versions in use that the core's search finds by the task's words, or, for a page, the site
+/// skills whose `site.json` names the page's exact origin; ranked by the filler of `skills.rank` when one is named.
+pub(crate) fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
+    let limit = at_most(args.count);
+    let in_use: BTreeMap<Id, Version> = act.versions().into_iter().filter(|version| version.state.state == SkillState::InUse).map(|version| (version.id, version)).collect();
+    let mut found: Vec<&Version> = if args.words.trim().is_empty() {
+        in_use.values().collect()
+    } else {
+        // The search's own order: by score, then by key. The cut is the body's, after hits of other kinds dropped.
+        let query = Query { words: Some(args.words.clone()), vector: None, vector_space: None, tables: vec![TABLE_ENTITY], limit: 0 };
+        let mut hits: Vec<(f32, &Version)> = act.memory().plain_search(act.view, &query).into_iter().filter_map(|hit| Some((hit.hit.score, in_use.get(&Id::from_stored(&hit.hit.row.key)?)?))).collect();
+        hits.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
+        hits.into_iter().map(|(_, version)| version).collect()
+    };
+    if let Some(page) = &args.page {
+        // Only the exact origin in `site.json` matches; a page that does not read matches no skill.
+        let page = SitePage::parse(page).ok();
+        found.retain(|version| {
+            let site = file_of(act, version.id, SITE_FILE).and_then(|file| file_bytes(act, version.id, &file).ok());
+            matches!((&page, site), (Some(page), Some(site)) if SiteFolder::read(&site).matches(page))
+        });
+    }
+    found.truncate(limit);
+    let scores = scores(act, &args, &found);
+    // A scored version comes before every unscored one; equal scores and the unscored keep the search's order.
+    let mut order: Vec<(usize, &Version)> = found.into_iter().enumerate().collect();
+    order.sort_by_key(|(place, version)| (std::cmp::Reverse(scores.get(&version.id).map(|score| (1, *score)).unwrap_or((0, 0))), *place));
+    let line_bytes = act.int(&keys::INDEX_LINE_TOKENS).saturating_mul(BYTES_PER_TOKEN);
+    let answer: Vec<SkillFound> = order
+        .into_iter()
+        .map(|(_, version)| {
+            let line = format!("{}: {}", version.name, version.meta.description);
+            let mut cut = line.len().min(line_bytes);
+            while !line.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            SkillFound { seen: version.seen(), line: line[..cut].to_owned(), score: scores.get(&version.id).copied() }
+        })
+        .collect();
+    read(&answer)
+}
+
+/// The scores of the filler `skills.rank.filler` names, for the versions found. No filler named, a filler that
+/// is not there, is held or refuses, and an answer that does not read give no score: a filler never fails a find.
+fn scores(act: &Act, args: &FindArgs, found: &[&Version]) -> BTreeMap<Id, i64> {
+    let mut scores = BTreeMap::new();
+    let Some(filler) = act.name(&keys::RANK_FILLER).filter(|filler| filler != &NO_FILLER && !found.is_empty()) else { return scores };
+    let request = RankRequest { task_type: args.task_type.clone(), found: found.iter().map(|version| RankCandidate { skill: version.id, name: version.name.clone(), hash: version.meta.hash.clone() }).collect() };
+    let to = PortCall::new(port::RANK, port::SCORE).filled_by(filler);
+    if let PortAnswer::Answered(bytes) = act.core.call_port(&to, &encode(&request), None)
+        && let Ok(answer) = decode::<RankAnswer>(&bytes, "the filler's answer")
+    {
+        // A score for a version that was not handed in is dropped, and so is a second score for one version.
+        for score in answer.scores.into_iter().take(RANK_CANDIDATES_AT_MOST) {
+            if found.iter().any(|version| version.id == score.skill) {
+                scores.entry(score.skill).or_insert(score.score);
+            }
+        }
+    }
+    scores
+}
+
+/// `skills.loads`: what each run was shown, by run, by version or both.
+pub(crate) fn loads(act: &Act, args: LoadsArgs) -> Result<Answer, Refusal> {
+    let prefix = args.skill.map(|skill| [skill.to_stored().as_slice(), b"/load/"].concat()).unwrap_or_default();
+    let seen: Vec<LoadSeen> = act
+        .view
+        .scan(&kinds::LOAD, &prefix)
+        .into_iter()
+        .filter(|(_, row)| row.place.is_inside(&act.cx.place))
+        .filter_map(|(_, row)| row.read_in_form::<LoadSeen>().ok())
+        .filter(|load| args.run.is_none_or(|run| load.run == run))
+        .take(LOADS_AT_MOST)
+        .collect();
+    read(&seen)
+}
+
+/// `skills.call`: a callable in use, resolved by exact hash to its program with the arguments of this call and to
+/// its sandbox tier. Nothing is run here: the runner makes the program's calls as its caller's own acts.
+pub(crate) fn call(act: &Act, args: CallArgs) -> Result<Answer, Refusal> {
+    let version = act.version(args.skill).ok_or_else(no_such_skill)?;
+    if version.meta.hash != args.hash {
+        return refuse(words::HASH_MOVED, "the hash named is not the hash of this version");
+    }
+    if version.state.state != SkillState::InUse {
+        return refuse(words::NOT_IN_USE, format!("a version that is {:?} is not called", version.state.state));
+    }
+    let Some((reference, arguments, returns)) = version.meta.call.clone() else {
+        return refuse(words::NOT_CALLABLE, "this version is no callable");
+    };
+    let unfit = || Refusal::new(words::ARGUMENTS_UNFIT, "the arguments do not fit the callable's declared shape");
+    let given: serde_json::Value = serde_json::from_str(&args.arguments).map_err(|_| unfit())?;
+    let shape: serde_json::Value = serde_json::from_str(&arguments).map_err(|_| unfit())?;
+    if !matches_shape(&given, &shape) {
+        return Err(unfit());
+    }
+    let file = file_of(act, version.id, &reference).ok_or_else(no_such_skill)?;
+    let source = String::from_utf8(file_bytes(act, version.id, &file)?).map_err(|_| Refusal::new(words::NOT_CALLABLE, "the program is not UTF-8"))?;
+    let script = callable_script(&given, &source).map_err(|_| unfit())?;
+    // Foreign when it or any ancestor was taken from outside; an ancestor that is not shown fails the walk.
+    let ancestor = |version: &Version| Ancestor { imported: !matches!(version.meta.origin, Origin::Written | Origin::FromTalk), parent: version.seen().parent };
+    let tier = callable_tier(&version.id, ancestor(&version), |id| act.version(*id).map(|parent| ancestor(&parent)))
+        .map_err(|fault| Refusal::new(words::NOT_CALLABLE, format!("the ancestry of this callable does not read: {fault:?}")))?;
+    let tier = if tier == GuestTier::Foreign { Tier::Foreign } else { Tier::Native };
+    read(&Resolved { skill: version.id, hash: args.hash, script, tier, returns })
+}

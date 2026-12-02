@@ -1,9 +1,23 @@
-//! The compiled body of the skills pack: it runs a verb by name, after the Gate judged the call.
+//! The compiled body of the skills pack: it runs a verb by name, after the Gate judged the call. A read answers
+//! what the act's view gives, cut to the call's place; a write answers ids, states and counts and a batch.
 
-use crate::words;
+mod read;
+mod write;
+
+pub use write::content_hash;
+
+use crate::forms::{Needs, Origin, Role, SkillSeen, SkillState, StateRow};
+use crate::needs::CapabilitySurface;
+use crate::{kinds, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{EntityBody, MemoryCalls, TABLE_ENTITY};
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::{Row, RowKey, View};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 /// The body, with the declaration it was compiled with (its pin is the declaration's).
 pub struct SkillsBody(Declaration);
@@ -20,16 +34,233 @@ impl Default for SkillsBody {
     }
 }
 
+/// The field of a version's Entity that holds what the pack knows of it beside its name and its text.
+pub(crate) const FIELD: &str = "skill";
+
+/// What a version's Entity keeps in its one field, as JSON: read by name, so a later field takes a default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Meta {
+    pub version: String,
+    pub description: String,
+    pub hash: String,
+    /// The stored id of the version it was forked from, in hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    pub role: Role,
+    pub needs: Needs,
+    pub origin: Origin,
+    /// The name's tier as a person marked it: `Some(true)` protected (identity, alignment), `Some(false)` standard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected: Option<bool>,
+    /// A callable's contract: the path of its program, and the JSON shapes of its arguments and its answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<(String, String, String)>,
+    /// The fit step's analysis at its birth, cut to `skills.fit.analysis_bytes`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fit: String,
+}
+
+/// One version as this act's view gives it: its row, what it says, where it stands.
+pub(crate) struct Version {
+    pub id: Id,
+    pub row: Row,
+    pub name: String,
+    pub meta: Meta,
+    pub state_row: Row,
+    pub state: StateRow,
+}
+
+impl Version {
+    pub fn seen(&self) -> SkillSeen {
+        let parent = self.meta.parent.as_deref().and_then(unhex).and_then(|bytes| Id::from_stored(&bytes));
+        SkillSeen {
+            skill: self.id,
+            name: self.name.clone(),
+            version: self.meta.version.clone(),
+            description: self.meta.description.clone(),
+            hash: self.meta.hash.clone(),
+            parent,
+            role: self.meta.role,
+            needs: self.meta.needs.clone(),
+            origin: self.meta.origin.clone(),
+            protected: self.meta.protected == Some(true),
+            state: self.state.state,
+            writer: self.row.stamp.who,
+            written: self.row.stamp.when,
+        }
+    }
+    pub fn surface(&self) -> CapabilitySurface {
+        surface_of(&self.meta.needs)
+    }
+}
+
+pub(crate) fn surface_of(needs: &Needs) -> CapabilitySurface {
+    let set = |list: &[String]| list.iter().cloned().collect();
+    CapabilitySurface { bins: set(&needs.bins), env: set(&needs.env), mcp: set(&needs.mcp), allowed_tools: set(&needs.allowed_tools) }
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    (text.len() % 2 == 0).then(|| (0..text.len()).step_by(2).map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok()).collect::<Option<Vec<u8>>>())?
+}
+
+pub(crate) fn skill_key(id: Id) -> RowKey {
+    RowKey::by_id(TABLE_ENTITY, id)
+}
+
+/// The key of a row that goes with its version: the version's stored id, then a part that begins with `/`.
+fn under(kind: Name, id: Id, part: &[&[u8]]) -> RowKey {
+    RowKey::new(kind, [id.to_stored().as_slice()].iter().chain(part).flat_map(|bytes| bytes.iter().copied()).collect::<Vec<u8>>())
+}
+
+pub(crate) fn state_key(id: Id) -> RowKey {
+    under(kinds::STATE, id, &[b"/state"])
+}
+
+pub(crate) fn load_key(id: Id, run: Id) -> RowKey {
+    under(kinds::LOAD, id, &[b"/load/", &run.to_stored()])
+}
+
+pub(crate) fn file_key(id: Id, path: &str) -> RowKey {
+    under(kinds::FILE, id, &[b"/file/", path.as_bytes()])
+}
+
+pub(crate) fn refuse<T>(word: Name, why: impl Into<String>) -> Result<T, Refusal> {
+    Err(Refusal::new(word, why.into()))
+}
+
+pub(crate) fn no_such_skill() -> Refusal {
+    Refusal::new(words::NO_SUCH_SKILL, "no version of a skill with that id is shown at this place")
+}
+
+pub(crate) fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("plain data")
+}
+
+pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
+    postcard::from_bytes(bytes).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("{what} does not read as its form")))
+}
+
+/// What the body reads through: the act's context, its narrowed view and the core's calls.
+pub(crate) struct Act<'a> {
+    pub decl: &'a Declaration,
+    pub cx: &'a ActContext,
+    pub view: &'a dyn View,
+    pub core: &'a dyn CoreCalls,
+}
+
+impl Act<'_> {
+    pub fn memory(&self) -> &dyn MemoryCalls {
+        self.core.memory()
+    }
+
+    pub fn kind(&self, name: &Name) -> &core_pack_api::rows::store::KindDecl {
+        self.decl.kinds.iter().find(|kind| &kind.name == name).expect("a kind this pack declares")
+    }
+
+    /// The value in force of a key; one that does not read counts as the key's strictest, one not handed in as
+    /// its default.
+    fn setting(&self, key: &Name) -> Option<Value> {
+        let decl = self.decl.keys.iter().find(|decl| &decl.name == key)?;
+        Some(match self.cx.settings.get(key) {
+            Some(value) if core_pack_api::decls::setting::ValueType::of(value) == decl.value_type => value.clone(),
+            Some(_) => decl.strictest.clone(),
+            None => decl.default.clone(),
+        })
+    }
+
+    pub fn flag(&self, key: &Name) -> bool {
+        self.setting(key).and_then(|value| value.as_bool()).unwrap_or(false)
+    }
+
+    pub fn int(&self, key: &Name) -> usize {
+        self.setting(key).and_then(|value| value.as_int()).map_or(0, |n| usize::try_from(n.max(0)).unwrap_or(usize::MAX))
+    }
+
+    pub fn name(&self, key: &Name) -> Option<Name> {
+        self.setting(key).and_then(|value| value.as_name().cloned())
+    }
+
+    /// A version by its id, as this act's view gives it and inside the call's place.
+    pub fn version(&self, id: Id) -> Option<Version> {
+        version_at(self.view, &self.cx.place, id)
+    }
+
+    /// Every version this act's view gives inside the call's place, in key order.
+    pub fn versions(&self) -> Vec<Version> {
+        versions_at(self.view, &self.cx.place)
+    }
+}
+
+/// A version by its id, as `view` gives it and inside `place`. A version out of reach, one that is not there and
+/// a row of another kind answer the same: `None`.
+pub(crate) fn version_at(view: &dyn View, place: &Place, id: Id) -> Option<Version> {
+    let row = view.get(&skill_key(id)).filter(|row| row.kind == kinds::SKILL && row.place.is_inside(place))?;
+    let body = row.read::<EntityBody>()?;
+    let meta: Meta = serde_json::from_str(body.fields.get(FIELD)?).ok()?;
+    let state_row = view.get(&state_key(id)).filter(|state| state.place.is_inside(place))?;
+    let state = state_row.read_in_form::<StateRow>().ok()?;
+    Some(Version { id, row, name: body.label, meta, state_row, state })
+}
+
+/// Every version `view` gives inside `place`, in key order: one state row stands for each version, and its key
+/// begins with the version's stored id.
+pub(crate) fn versions_at(view: &dyn View, place: &Place) -> Vec<Version> {
+    view.scan(&kinds::STATE, &[])
+        .into_iter()
+        .filter_map(|(key, _)| version_at(view, place, Id::from_stored(key.get(..STORED_ID_BYTES)?)?))
+        .collect()
+}
+
+/// The version of `name` in use at exactly `place`: a name has one head at a place.
+pub(crate) fn in_use<'a>(versions: &'a [Version], name: &str, place: &Place) -> Option<&'a Version> {
+    versions.iter().find(|version| version.name == name && &version.row.place == place && version.state.state == SkillState::InUse)
+}
+
+/// The length of an id's stored form, the start of every key under a version.
+const STORED_ID_BYTES: usize = 33;
+
 impl CompiledBody for SkillsBody {
     fn pin(&self) -> Pin {
         self.0.pin()
     }
 
-    fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the skills pack has no entry {name} yet")))
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let Some(verb) = self.0.verbs.iter().find(|verb| &verb.name == name) else {
+            return refuse(words::NO_SUCH_ENTRY, format!("the skills pack has no entry {name}"));
+        };
+        let args = read_input(verb, &cx.place, input)?.args;
+        let act = Act { decl: &self.0, cx, view, core };
+        if name == &verbs::GET {
+            read::get(&act, decode(&args, "the arguments of skills.get")?)
+        } else if name == &verbs::LIST {
+            read::list(&act, decode(&args, "the arguments of skills.list")?)
+        } else if name == &verbs::FIND {
+            read::find(&act, decode(&args, "the arguments of skills.find")?)
+        } else if name == &verbs::LOADS {
+            read::loads(&act, decode(&args, "the arguments of skills.loads")?)
+        } else if name == &verbs::CALL {
+            read::call(&act, decode(&args, "the arguments of skills.call")?)
+        } else if name == &verbs::LOAD {
+            write::load(&act, decode(&args, "the arguments of skills.load")?)
+        } else if name == &verbs::SAVE {
+            write::save(&act, decode(&args, "the arguments of skills.save")?)
+        } else if name == &verbs::FORK {
+            write::fork(&act, decode(&args, "the arguments of skills.fork")?)
+        } else {
+            write::life_move(&act, name, decode(&args, "the version named")?)
+        }
     }
 
-    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(vec![HookOutcome::Continue])
+    /// Before `skills.admit` by an agent or the system: a candidate that names more needs than the version in use
+    /// asks a person, while `skills.admit.ask_on_more_needs` is on. A hook gives no power.
+    fn hook(&self, hook: &Name, cx: &ActContext, view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        if hook != &crate::HOOK_ASK_ON_MORE_NEEDS {
+            return Ok(vec![HookOutcome::Continue]);
+        }
+        Ok(vec![write::ask_on_more_needs(&self.0, cx, view, point)])
     }
 }

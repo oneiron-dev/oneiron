@@ -24,6 +24,10 @@ url = "=2.5.9"
 # The pack's tests: its declaration beside the core (`src/tests.rs`) and the pack in a real, rooted vault through the
 # Gate (`tests/real_vault/`, one binary), with the set-up of `proofs-host`. Only the tests see these crates.
 [dev-dependencies]
+core-gate = { workspace = true }
+core-grant = { workspace = true }
 core-pack = { workspace = true }
+core-people = { workspace = true }
+core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

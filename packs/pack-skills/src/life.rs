@@ -2,7 +2,7 @@
 //! end in the same two states, and every later move is a row here. The old code kept it as two fields (a lifecycle
 //! and an approval); here it is one state.
 
-use crate::forms::SkillState;
+use crate::forms::{Origin, SkillState};
 
 /// A move of the life. `Replace` and `ComeBack` are the other side of an admit and of a revert: no caller asks
 /// for them by name.
@@ -65,4 +65,15 @@ pub fn born(by_a_person: bool, fit_ready: bool) -> SkillState {
 /// in use (a run reads exactly the hash it named).
 pub fn loads(state: SkillState, this_run_loaded_it: bool) -> bool {
     state == S::InUse || (state == S::Replaced && this_run_loaded_it)
+}
+
+/// Whether the optimizer's loop may take a version as its target (the old `skill_optimize/mod.rs`, lines 64 to
+/// 91): never one marked protected; one marked standard; an unmarked one only when its birth shows it came by an
+/// ordinary road (made from talk, taken from a hub). An unmarked version whose birth cannot say waits for a
+/// person's mark: a missing mark is never read as "standard".
+pub fn is_optimizer_target(protected: Option<bool>, origin: &Origin) -> bool {
+    match protected {
+        Some(protected) => !protected,
+        None => matches!(origin, Origin::FromTalk | Origin::FromHub { .. }),
+    }
 }

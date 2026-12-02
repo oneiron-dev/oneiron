@@ -1,0 +1,328 @@
+// PORTED FROM crates/oneiron/src/skill/doors.rs @ fc850abbb26 (the life of a version: save, fork, admit, reject, revert, archive, restore)
+// PORTED FROM crates/oneiron/src/skill_hub/install_transition.rs @ fc850abbb26 (the state after the fit step)
+// PORTED FROM crates/oneiron/src/skill/pack_load.rs @ fc850abbb26 (the load a run names by exact hash)
+//! The writes: a version is born (save, fork), a run is shown it (load), and it moves in its life.
+//!
+//! One life for every birth. A changed byte is a new version beside the old one. What the caller or the file says
+//! of the bytes decides nothing: the proved writer of the act and the fit step decide the state at birth.
+
+use super::{Act, Meta, Version, encode, file_key, hex, in_use, load_key, no_such_skill, refuse, skill_key, state_key, surface_of, version_at, versions_at};
+use crate::fit_rule::{FitInput, FitKind, FitOutcome, ScanGovernance, ScanRisk, ScanVerdict, StaticScan, fit_package};
+use crate::fork_identity::fork_instruction_text;
+use crate::forms::{FilePart, FileRow, ForkArgs, LoadArgs, LoadSeen, Loaded, Moved, Needs, Origin, Role, SaveArgs, Saved, SkillState, StateRow, VersionArgs};
+use crate::life::{self, Move};
+use crate::needs::{admit_widens_needs, permission_labels};
+use crate::skill_file::{FileRole, read_skill_file};
+use crate::{fit_kinds, keys, kinds, receipt_words, verbs, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::memory::{EntityId, NewEntity, Source, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::scope::level;
+use core_pack_api::rows::store::{Batch, Draft, Expected, View};
+use core_pack_api::{ActContext, Answer, ContentHash, Declaration, HookOutcome, HookPoint};
+
+/// Ceilings of a package, in code: the old bounds of a hub's package, and a count that keeps a save bounded.
+pub const FILES_CEILING: usize = 256;
+pub const PATH_MAX_BYTES: usize = 1024;
+pub const FILE_PART_MAX_BYTES: usize = 16 * 1024 * 1024;
+pub const PACKAGE_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+/// A save by hand was scanned by nobody: the scan of taken bytes is the hub's. // NAMES[hubs]
+const NO_SCAN: StaticScan = StaticScan { verdict: ScanVerdict::Clean, risk: ScanRisk::None, governance: ScanGovernance::Recommended };
+
+fn done<T: serde::Serialize>(output: &T, batch: Batch, word: Name) -> Result<Answer, Refusal> {
+    Ok(Answer { output: encode(output), batch, ..Answer::default() }.ending_in(word))
+}
+
+/// A row of one of the pack's own tables, in its stored form by name.
+fn row<T: serde::Serialize>(key: core_pack_api::rows::store::RowKey, kind: Name, _act: &Act, place: core_pack_api::rows::scope::Place, value: &T) -> Result<Draft, Refusal> {
+    Draft::in_form(key, kind.clone(), place, value).or_else(|_| refuse(words::INPUT_UNREADABLE, format!("a row of {kind} does not encode")))
+}
+
+/// A plain relative path inside a skill's folder: no empty, `.` or `..` segment, no backslash, no control character.
+fn plain_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= PATH_MAX_BYTES
+        && path != "SKILL.md"
+        && !path.chars().any(|c| c.is_control() || c == '\\')
+        && path.split('/').all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+}
+
+fn check_files(files: &[FilePart]) -> Result<(), Refusal> {
+    if files.len() > FILES_CEILING {
+        return refuse(words::PAST_CEILING, format!("a skill has at most {FILES_CEILING} files beside SKILL.md"));
+    }
+    let mut total = 0usize;
+    let mut paths = std::collections::BTreeSet::new();
+    for file in files {
+        if !plain_path(&file.path) {
+            return refuse(words::FILE_UNREADABLE, format!("a file's path is a plain relative path of at most {PATH_MAX_BYTES} bytes"));
+        }
+        if !paths.insert(file.path.as_str()) {
+            return refuse(words::FILE_UNREADABLE, "a file's path is named twice");
+        }
+        total = total.saturating_add(file.bytes.len());
+        if file.bytes.len() > FILE_PART_MAX_BYTES || total > PACKAGE_MAX_BYTES {
+            return refuse(words::PAST_CEILING, format!("a file of a skill has at most {FILE_PART_MAX_BYTES} bytes and a skill {PACKAGE_MAX_BYTES} in all"));
+        }
+    }
+    Ok(())
+}
+
+/// The content hash of a version, 64 hex digits. A skill of one file: the hash of its `SKILL.md`, which is the
+/// hash the core pins a declared file by. With files beside it: the hash of every file's path and hash, in path
+/// order, `SKILL.md` among them.
+pub fn content_hash(text: &str, files: &[FilePart]) -> String {
+    if files.is_empty() {
+        return hex(&ContentHash::of(text.as_bytes()).0);
+    }
+    let mut tree: Vec<(&str, [u8; 32])> = files.iter().map(|file| (file.path.as_str(), ContentHash::of(&file.bytes).0)).collect();
+    tree.push(("SKILL.md", ContentHash::of(text.as_bytes()).0));
+    tree.sort_unstable();
+    hex(&ContentHash::of(&encode(&tree)).0)
+}
+
+/// What a birth is made of, whoever asked.
+struct Birth {
+    text: String,
+    files: Vec<FilePart>,
+    protect: bool,
+    origin: Origin,
+    parent: Option<Id>,
+}
+
+/// `skills.save`.
+pub(crate) fn save(act: &Act, args: SaveArgs) -> Result<Answer, Refusal> {
+    // What the caller says of the bytes is data: the origin is a pack's only when the act is proved that pack's own.
+    let origin = match args.shipped_by {
+        Some(pack) if act.cx.is_own_act_of(&pack) => Origin::Shipped { pack },
+        _ => Origin::Written,
+    };
+    birth(act, Birth { text: args.file, files: args.files, protect: args.protected, origin, parent: None })
+}
+
+/// `skills.fork`: the parent's real files under a name and a version of the fork's own. The identity is changed
+/// in `SKILL.md` before the tree is hashed, and the parent's stored needs are declared again in it.
+pub(crate) fn fork(act: &Act, args: ForkArgs) -> Result<Answer, Refusal> {
+    let parent = act.version(args.parent).ok_or_else(no_such_skill)?;
+    let text = match args.file {
+        Some(text) => text,
+        None => act.memory().read_document(act.view, EntityId(parent.id)).ok_or_else(no_such_skill)?,
+    };
+    let text = fork_instruction_text(&text, &args.name, &args.version, &parent.surface())
+        .or_else(|_| refuse(words::FILE_UNREADABLE, "the frontmatter of the fork's SKILL.md does not read"))?;
+    let mut files = Vec::new();
+    for (_, stored) in act.view.scan(&kinds::FILE, &[parent.id.to_stored().as_slice(), b"/file/"].concat()) {
+        let Ok(file) = stored.read_in_form::<FileRow>() else { continue };
+        let blob = super::read::file_bytes(act, parent.id, &file)?;
+        files.push(FilePart { path: file.path, bytes: blob });
+    }
+    birth(act, Birth { text, files, protect: false, origin: Origin::Written, parent: Some(parent.id) })
+}
+
+fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
+    let cx = act.cx;
+    let file = read_skill_file(&born.text).map_err(|fault| Refusal::new(words::FILE_UNREADABLE, fault.0))?;
+    check_files(&born.files)?;
+    if let Some(call) = &file.call
+        && !born.files.iter().any(|part| part.path == call.reference && std::str::from_utf8(&part.bytes).is_ok())
+    {
+        return refuse(words::FILE_UNREADABLE, "call reference must name a UTF-8 file in the exact skill tree");
+    }
+    let hash = content_hash(&born.text, &born.files);
+    let versions = versions_at(act.view, &cx.place);
+    let here: Vec<&Version> = versions.iter().filter(|version| version.name == file.name && version.row.place == cx.place).collect();
+    // An exact duplicate writes nothing.
+    if let Some(same) = here.iter().find(|version| version.meta.hash == hash) {
+        let saved = Saved { skill: same.id, hash, state: same.state.state, wrote: false, hits: same.state.hits };
+        return done(&saved, Batch::new(), receipt_words::DUPLICATE);
+    }
+    let head = in_use(&versions, &file.name, &cx.place);
+    let proved = act.memory().writer();
+    let by_a_person = proved.as_ref().is_some_and(|writer| writer.class == WriterClass::Human);
+
+    // The fit step reads the bytes and decides the state. A person states the needs of what they save themselves;
+    // for every other writer a need the version in use does not name is one the caller does not hold.
+    let surface = file.needs.clone();
+    let held: Vec<String> = head.map(|version| permission_labels(&version.surface())).unwrap_or_default();
+    let holds = |label: &str| by_a_person || held.iter().any(|held| held == label);
+    let paths: Vec<String> = born.files.iter().map(|part| part.path.clone()).collect();
+    let kind = match act.name(&keys::FIT_KIND) {
+        Some(kind) if kind == fit_kinds::RULE_FIT => FitKind::RuleFit,
+        Some(kind) if kind == fit_kinds::UNREAD => FitKind::Unread,
+        _ => FitKind::OwnerAsked,
+    };
+    let fit = fit_package(&FitInput { kind, file_paths: &paths, surface: &surface, scan: &NO_SCAN, caller_holds: &holds, advisory_ids: &[], advisory_ask: act.flag(&keys::FIT_ADVISORY_ASK), analysis_bytes: act.int(&keys::FIT_ANALYSIS_BYTES) });
+    // Code that the fit cleared still waits while `skills.fit.code_lands_in_use` is off.
+    let code = file.role == FileRole::Callable || paths.iter().any(|path| path.starts_with("scripts/"));
+    let ready = fit.outcome == FitOutcome::Ready && (!code || act.flag(&keys::FIT_CODE_LANDS_IN_USE));
+    let state = life::born(by_a_person, ready);
+    let hits = u32::from(!ready);
+
+    // A name's tier is a person's mark: a save may set it, and no save clears it.
+    let protected = if born.protect { Some(true) } else { here.iter().filter_map(|version| version.meta.protected).max() };
+    let list = |set: &std::collections::BTreeSet<String>| set.iter().cloned().collect();
+    let meta = Meta {
+        version: file.version.clone().unwrap_or_else(|| hash[..16].to_owned()),
+        description: file.description.clone(),
+        hash: hash.clone(),
+        parent: born.parent.map(|parent| hex(&parent.to_stored())),
+        role: match file.role {
+            FileRole::Knowledge => Role::Knowledge,
+            FileRole::Workflow => Role::Workflow,
+            FileRole::Callable => Role::Callable,
+        },
+        needs: Needs { bins: list(&surface.bins), env: list(&surface.env), mcp: list(&surface.mcp), allowed_tools: list(&surface.allowed_tools) },
+        origin: born.origin,
+        protected,
+        call: file.call.as_ref().map(|call| (call.reference.clone(), call.arguments.to_string(), call.returns.to_string())),
+        fit: fit.analysis,
+    };
+    let writer = WriteContext { writer: proved.unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Outside }), at: cx.at };
+    let source = match writer.writer.class {
+        WriterClass::Human => Source::UserStated,
+        WriterClass::Agent => Source::Generated,
+        _ => Source::Imported,
+    };
+    let new = NewEntity {
+        // One version per act: the id is made from the act that saved it, never from the text or its hash.
+        origin: [b"skill/".as_slice(), &cx.act.to_stored()].concat(),
+        place: cx.place,
+        label: file.name,
+        fields: [(super::FIELD.to_owned(), serde_json::to_string(&meta).expect("plain data"))].into(),
+        level: level::PRIVATE,
+        document: Some(born.text),
+        source,
+        written_from: Vec::new(),
+    };
+    let (EntityId(id), mut batch) = act.memory().put_entity(act.view, act.kind(&kinds::SKILL), &writer, new)?;
+    let mut standing = StateRow { state, since: cx.at, by: cx.actor.id, earlier: None, before: None, hits };
+    if let (SkillState::InUse, Some(head)) = (state, head) {
+        standing.earlier = Some(head.id);
+        batch = batch.and(moved(act, head, Move::Replace, None)?);
+    }
+    batch = batch.put(row(state_key(id), kinds::STATE, act, cx.place, &standing)?);
+    for part in &born.files {
+        let blob = act.core.stage_blob(&part.bytes)?;
+        let key = file_key(id, &part.path);
+        let file_row = FileRow { path: part.path.clone(), len: part.bytes.len() as u64, hash: hex(&blob.0) };
+        batch = batch.put(row(key.clone(), kinds::FILE, act, cx.place, &file_row)?).use_blob(key, blob);
+    }
+    let word = match (state, hits) {
+        (SkillState::InUse, _) => receipt_words::ADMITTED,
+        (_, 0) => receipt_words::CANDIDATE,
+        _ => receipt_words::CANDIDATE_ON_HIT,
+    };
+    done(&Saved { skill: id, hash, state, wrote: true, hits }, batch, word)
+}
+
+/// The batch that moves `version` by `by` in the life, written only while its state row is the one read.
+fn moved(act: &Act, version: &Version, by: Move, earlier: Option<Id>) -> Result<Batch, Refusal> {
+    let Some(state) = life::next(version.state.state, by) else {
+        return refuse(words::NOT_IN_LIFE, format!("a version that is {:?} is not moved by {by:?}", version.state.state));
+    };
+    let keeps_before = matches!(by, Move::Archive | Move::Reject | Move::MarkStale).then_some(version.state.state);
+    let standing = StateRow { state, since: act.cx.at, by: act.cx.actor.id, earlier: earlier.or(version.state.earlier.filter(|_| by != Move::Admit)), before: keeps_before, hits: version.state.hits };
+    let key = state_key(version.id);
+    Ok(Batch::new().expect(key.clone(), Expected::Version(version.state_row.version())).put(row(key, kinds::STATE, act, version.state_row.place, &standing)?))
+}
+
+/// Whether a source this version was made from is gone (a skill made from talk whose message was deleted).
+fn source_gone(act: &Act, version: &Version) -> bool {
+    act.memory().sources_seen(act.view, &skill_key(version.id)).is_some_and(|seen| seen.gone > 0)
+}
+
+/// `skills.admit`, `reject`, `revert`, `archive`, `restore` and `mark_stale`.
+pub(crate) fn life_move(act: &Act, verb: &Name, args: VersionArgs) -> Result<Answer, Refusal> {
+    let version = act.version(args.skill).ok_or_else(no_such_skill)?;
+    let versions = act.versions();
+    let head = in_use(&versions, &version.name, &version.row.place).filter(|head| head.id != version.id);
+    let answer = |state: SkillState, other: Option<Id>| Moved { skill: version.id, state, other };
+    if verb == &verbs::ADMIT {
+        let by_a_person = act.memory().writer().is_some_and(|writer| writer.class == WriterClass::Human);
+        // Not by the writer of the candidate: an agent does not bring its own text into use.
+        if !by_a_person && (act.cx.actor.id == version.row.stamp.who || act.cx.for_whom.id == version.row.stamp.who) {
+            return refuse(words::WRITER_ADMITS, "the writer of a candidate does not admit it: a person does, or another holder of skills.admit");
+        }
+        if !by_a_person && version.meta.protected == Some(true) && !act.flag(&keys::PROTECTED_AGENT_ADMIT) {
+            return refuse(words::PROTECTED, format!("a protected skill is admitted by a person; the Setting {} would let an agent admit it", keys::PROTECTED_AGENT_ADMIT));
+        }
+        let mut batch = moved(act, &version, Move::Admit, head.map(|head| head.id))?;
+        if let Some(head) = head {
+            batch = batch.and(moved(act, head, Move::Replace, None)?);
+        }
+        done(&answer(SkillState::InUse, head.map(|head| head.id)), batch, receipt_words::ADMITTED)
+    } else if verb == &verbs::REVERT {
+        // The earlier version is in use again and the later one is a candidate.
+        let earlier = version.state.earlier.and_then(|earlier| versions.iter().find(|other| other.id == earlier));
+        let Some(earlier) = earlier.filter(|earlier| earlier.state.state == SkillState::Replaced) else {
+            return refuse(words::NOTHING_EARLIER, "this version replaced no version that can come back");
+        };
+        let batch = moved(act, &version, Move::Revert, None)?.and(moved(act, earlier, Move::ComeBack, None)?);
+        done(&answer(SkillState::Candidate, Some(earlier.id)), batch, receipt_words::REVERTED)
+    } else if verb == &verbs::REJECT {
+        done(&answer(SkillState::Rejected, None), moved(act, &version, Move::Reject, None)?, receipt_words::REJECTED)
+    } else if verb == &verbs::ARCHIVE {
+        done(&answer(SkillState::Archived, None), moved(act, &version, Move::Archive, None)?, receipt_words::ARCHIVED)
+    } else if verb == &verbs::MARK_STALE {
+        // What the caller says is no proof: a version is stale only when a source of it is really gone.
+        if !source_gone(act, &version) {
+            return refuse(words::NOT_IN_LIFE, "no source of this version is gone: it is not stale");
+        }
+        done(&answer(SkillState::Stale, None), moved(act, &version, Move::MarkStale, None)?, receipt_words::STALE)
+    } else {
+        let Some(state) = life::restored(version.state.state, version.state.before, head.is_some()) else {
+            return refuse(words::NOT_IN_LIFE, format!("a version that is {:?} is not restored", version.state.state));
+        };
+        if version.state.state == SkillState::Stale && source_gone(act, &version) {
+            return refuse(words::SOURCE_GONE, "a source this version was made from is still gone");
+        }
+        let standing = StateRow { state, since: act.cx.at, by: act.cx.actor.id, earlier: None, before: None, hits: version.state.hits };
+        let key = state_key(version.id);
+        let batch = Batch::new().expect(key.clone(), Expected::Version(version.state_row.version())).put(row(key, kinds::STATE, act, version.state_row.place, &standing)?);
+        done(&answer(state, None), batch, receipt_words::RESTORED)
+    }
+}
+
+/// `skills.load`: the run is shown exactly the hash it names. A version in use loads; one replaced since loads
+/// for the run that loaded it while it was in use; a stale one does not load.
+pub(crate) fn load(act: &Act, args: LoadArgs) -> Result<Answer, Refusal> {
+    let version = act.version(args.skill).ok_or_else(no_such_skill)?;
+    if version.meta.hash != args.hash {
+        return refuse(words::HASH_MOVED, "the hash named is not the hash of this version");
+    }
+    let key = load_key(version.id, args.run);
+    let before = act.view.get(&key).filter(|row| row.place.is_inside(&act.cx.place)).and_then(|row| row.read_in_form::<LoadSeen>().ok());
+    if version.state.state == SkillState::Stale || source_gone(act, &version) {
+        return refuse(words::SOURCE_GONE, "a source this version was made from is gone: it is stale and does not load");
+    }
+    if !life::loads(version.state.state, before.is_some()) {
+        return refuse(words::NOT_IN_USE, format!("a version that is {:?} does not load", version.state.state));
+    }
+    let loaded = Loaded { run: args.run, skill: version.id, hash: args.hash.clone(), whole: args.whole || before.as_ref().is_some_and(|load| load.whole) };
+    // The first load is the record; a later one changes it only when the whole body is loaded after the line.
+    let batch = match before {
+        Some(load) if load.whole == loaded.whole => Batch::new(),
+        before => {
+            let seen = LoadSeen { run: args.run, skill: version.id, hash: args.hash, whole: loaded.whole, at: before.map_or(act.cx.at, |load| load.at) };
+            Batch::new().put(row(key, kinds::LOAD, act, version.row.place, &seen)?)
+        }
+    };
+    done(&loaded, batch, receipt_words::LOADED)
+}
+
+/// The hook before `skills.admit` by an agent or the system: a candidate that names more needs than the version
+/// in use asks a person, while `skills.admit.ask_on_more_needs` is on.
+pub(crate) fn ask_on_more_needs(decl: &Declaration, cx: &ActContext, view: &dyn View, point: &HookPoint) -> HookOutcome {
+    let on = cx.settings.get(&keys::ASK_ON_MORE_NEEDS).map_or(true, |value| value.as_bool().unwrap_or(true));
+    let _ = decl;
+    let Ok(args) = postcard::from_bytes::<VersionArgs>(&point.args) else { return HookOutcome::Continue };
+    let Some(candidate) = version_at(view, &cx.place, args.skill).filter(|_| on) else { return HookOutcome::Continue };
+    let versions = versions_at(view, &cx.place);
+    let head = in_use(&versions, &candidate.name, &candidate.row.place).map(|head| surface_of(&head.meta.needs));
+    if admit_widens_needs(&candidate.surface(), head.as_ref()) {
+        HookOutcome::Ask { question: "skills.admit.ask_on_more_needs: this candidate names more needs than the version in use".to_owned() }
+    } else {
+        HookOutcome::Continue
+    }
+}
