@@ -81,6 +81,9 @@ fn candidates(vault: &mut Vault, sources: Vec<SourceAt>) -> CandidatesFound {
 fn extract_candidates_over_a_turn_with_saved_tags_and_no_model_returns_candidates_each_with_its_passage_and_a_quote_found_exactly_once() {
     let mut vault = vault();
     let turn = tagged_turn(&mut vault, "t1", "A", WORDS);
+    // The turn of talk is listed in the owed list too, after the tick that heard it.
+    let listed: pack_claim_extraction::forms::OwedPage = vault.owner(verbs::OWED_PAGE, &pack_claim_extraction::forms::OwedPageAsked { state: None, after: None, limit: 0 }, home());
+    assert_eq!(listed.spans.iter().map(|s| &s.source).collect::<Vec<_>>(), vec![&turn], "the turn is owed at the version read");
     let found = candidates(&mut vault, vec![turn.clone()]);
     let [one] = found.candidates.as_slice() else { panic!("one candidate: {found:?}") };
     assert_eq!(one.subject, Subject::Named { kind: "person".into(), name: "Marguerite".into() });
