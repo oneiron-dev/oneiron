@@ -351,3 +351,41 @@ fn a_task_holding_the_kept_login_is_stopped_by_the_cores_scan_and_the_login_reac
     assert!(!holding.is_empty(), "the planted value is stored where the test put it (the task): {holding:?}");
     assert!(holding.iter().all(|table| !table.starts_with("linear.") && !table.starts_with("gate.")), "no row of the pack or the Gate holds it: {holding:?}");
 }
+
+/// One ask for one create: with this pack named the tracker, the fill and the hearing both hear one change of a bound
+/// task with no issue, and the Owner is asked once, not once per path; after the yes one create leaves.
+#[test]
+fn a_change_told_by_the_fill_and_heard_by_the_hearing_asks_the_owner_once() {
+    let created = Arc::new(Mutex::new(Vec::new()));
+    let service = linear(created.clone());
+    let mut vault = connected_as_the_tracker(&service);
+    let task = a_bound_task(&mut vault, "told and heard");
+    ticks_waiting_on_the_owner(&mut vault, 4);
+    assert_eq!(vault.open_asks().len(), 1, "one ask for one create");
+    let _ = vault.confirm_every_open_ask();
+    ticks_waiting_on_the_owner(&mut vault, 8);
+    assert_eq!(created.lock().expect("list").len(), 1, "one create left");
+    assert!(mapping(&mut vault, task).link.and_then(|link| link.issue).is_some(), "the link holds its issue");
+}
+
+/// Landing 61's rule: the owed push's call names in its frame the rows its request is made from (the task's row and
+/// the link's). The task is revised between the ask and the yes: nothing leaves under that yes, and the revise's own
+/// work asks again; after that yes the revised words leave once.
+#[test]
+fn a_task_revised_between_the_ask_and_the_yes_ends_the_held_push_and_asks_again() {
+    let created = Arc::new(Mutex::new(Vec::new()));
+    let service = linear(created.clone());
+    let mut vault = connected_as_the_tracker(&service);
+    let task = a_bound_task(&mut vault, "the words asked about");
+    ticks_waiting_on_the_owner(&mut vault, 4);
+    assert!(!vault.open_asks().is_empty(), "the work's push asks the Owner");
+    let revise = ReviseArgs { line: Some("the words after the ask".into()), ..ReviseArgs::of(task) };
+    proofs_host::done(vault.owner_answer(pack_tasks::verbs::REVISE, &revise, home()), &pack_tasks::verbs::REVISE);
+    let _ = vault.confirm_every_open_ask();
+    assert_eq!(created.lock().expect("list").len(), 0, "nothing left under the old yes");
+    assert!(!vault.open_asks().is_empty(), "the revise's own work asks again");
+    let _ = vault.confirm_every_open_ask();
+    ticks_waiting_on_the_owner(&mut vault, 8);
+    let made = created.lock().expect("list").clone();
+    assert_eq!((made.len(), made[0]["title"].as_str()), (1, Some("the words after the ask")), "asked again, the new words leave once");
+}
