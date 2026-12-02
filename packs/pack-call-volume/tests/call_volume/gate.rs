@@ -609,6 +609,36 @@ fn s7_a_held_withdrawal_leaves_the_ask_owed_and_one_ask_standing_and_sends_no_se
     assert_eq!(asks_open_with(&mut vault, owner.into()), vec![first], "one ask stands and no second went out");
 }
 
+/// The lead's ruling on a new check (MED 2, old `Superseded { question, unit }`), in a vault under the Owner's row:
+/// a verb's question is asked of the Owner; a covered crossing brings a caller not named before; the ask's id stays
+/// on the row, owed, and the count stays; the next sweep withdraws it and only then asks the new question (one ask
+/// stands, `asks` 2). A third new caller: the second ask is withdrawn and no third goes out (`ASKS_AT_MOST`).
+#[test]
+fn a_caller_not_named_before_keeps_the_ask_owed_until_the_sweep_withdraws_it_and_no_third_ask_goes_out() {
+    let mut vault = with_tasks(true);
+    let owner: Id = vault.owner_person().into();
+    let callers = [a_caller(&mut vault, "first"), a_caller(&mut vault, "second"), a_caller(&mut vault, "third")];
+    let verb = Subject::Verb(Name::new("notes.note.put"));
+    let report = |who: Id| ReportArgs { subject: verb.clone(), kind: crossing::CALLS, tally: 50_000_000, machine: None, names: vec![Named { name: Subject::Caller(who), count: 9 }] };
+    let of = QuestionRef { subject: verb.id(), kind: crossing::CALLS };
+    let _: Reported = vault.owner(verbs::REPORT, &report(callers[0]), place());
+    sweep_and_confirm(&mut vault);
+    let QuestionState::Asked { ask: Some(first) } = the_question(&mut vault, &of).state else { panic!("asked") };
+    let _: Reported = vault.owner(verbs::REPORT, &report(callers[1]), place());
+    let owed = the_question(&mut vault, &of);
+    assert_eq!((owed.state, owed.asks), (QuestionState::Withdrawing { ask: first }, 1), "the ask's id stays, owed, and the count stays");
+    assert_eq!(asks_open_with(&mut vault, owner), vec![first], "one ask stands until the sweep");
+    sweep_and_confirm(&mut vault);
+    let QuestionState::Asked { ask: Some(second) } = the_question(&mut vault, &of).state else { panic!("asked anew") };
+    assert_eq!(asks_open_with(&mut vault, owner), vec![second], "the first withdrawn, one ask stands");
+    let _: Reported = vault.owner(verbs::REPORT, &report(callers[2]), place());
+    sweep_and_confirm(&mut vault);
+    sweep_and_confirm(&mut vault);
+    let last = the_question(&mut vault, &of);
+    assert_eq!((last.state, last.asks), (QuestionState::Open, 2), "withdrawn, and no third ask: left to a label");
+    assert!(asks_open_with(&mut vault, owner).is_empty(), "no ask stands");
+}
+
 /// The second LOW: a report naming a row of `memory.entity` that is no person (a task of `tasks`) opens no
 /// question and names it nowhere.
 #[test]

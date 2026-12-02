@@ -2,9 +2,9 @@
 
 ## The three numbers (on the builders' machine, shared with other builders)
 - Check after a one-line edit: 0.38 s (4 jobs).
-- Tests: 37 tests (18 pure, 19 through the base host), 1.6 s to run the host's; ONE test binary
+- Tests: 38 tests (18 pure, 20 through the base host), about 1.6 s to run; ONE test binary
   `tests/call_volume/main.rs`. `tools/test_change.py`'s seconds are in the hand-in.
-- Lines of Rust: 2,304 by `wc -l`, of them 1,256 code and 1,048 tests. The code stands for 1,149 old lines; 80 of the
+- Lines of Rust: 2,334 by `wc -l`, of them 1,256 code and 1,078 tests. The code stands for 1,149 old lines; 80 of the
   1,256 are the forms of `tasks` spelt again (NAMES[tasks]), which a pack cannot name. This run added 51 lines of
   code: the Owners on the last rung, the owed withdrawal made by the sweep, the kept ask on a new check, the empty
   sweep place after an erase, and an ask text with no caller's id.
@@ -27,6 +27,8 @@ Also: `an_erase_of_a_question_leaves_no_row_of_the_pack`;
 `a_report_with_many_names_is_cut_not_refused_and_a_threshold_of_zero_reads_as_the_default`;
 `a_sweep_takes_its_page_from_after_the_last_key_swept_so_that_no_open_question_starves`;
 `a_report_naming_a_tasks_id_opens_no_question` (a row of `memory.entity` that is no `people.person` is no caller);
+`a_caller_not_named_before_keeps_the_ask_owed_until_the_sweep_withdraws_it_and_no_third_ask_goes_out` (the new check
+in a vault, under the Owner's row: owed, withdrawn, asked anew, at most two asks);
 `the_ask_this_pack_sends_is_taken_by_the_real_tasks_and_its_stored_settlement_reads_in_this_packs_form`. Pure:
 `a_flood_whose_callers_churn_through_the_kept_names_is_asked_at_most_twice_and_never_twice_at_once` and its property
 `under_any_churn_of_callers_a_question_is_asked_at_most_twice_and_never_twice_at_once` (the reader's case as the seed),
