@@ -13,7 +13,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use pack_gpu_jobs::declaration::UNIT_OF_PAYER;
-use pack_gpu_jobs::forms::{BoxOutcome, BoxQuote, BoxRef, BoxRow, BoxState, NETWORK_NONE, OrderOutcome, OrderRef, OrderSeen, PlaceArgs, RentArgs, RentState, WorkloadRef};
+use pack_gpu_jobs::forms::{BoxOutcome, BoxQuote, BoxRef, BoxRow, BoxState, NETWORK_NONE, OrderOutcome, OrderRef, OrderSeen, PlaceArgs, RentArgs, RentState, UpTold, WorkloadRef};
 use pack_gpu_jobs::{body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, refused};
 use std::collections::BTreeMap;
@@ -29,7 +29,12 @@ fn account() -> Id {
 
 /// A rooted vault with the pack and one provider, the Owner's cash line, and an order that may rent from it.
 fn vault_with(ends_box: bool) -> (Vault, LineId, Id) {
-    let (provider, provider_body) = rent_filler::provider(ends_box);
+    vault_told(ends_box, Some(true))
+}
+
+/// The same vault, with a provider of whose create the core tells `word` (`None`: nothing yet).
+fn vault_told(ends_box: bool, word: Option<bool>) -> (Vault, LineId, Id) {
+    let (provider, provider_body) = rent_filler::provider_told(ends_box, word);
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(provider.clone(), provider_body));
     vault.install(&declaration());
     vault.install(&provider);
@@ -239,11 +244,15 @@ fn a_rent_is_refused_for_an_attempt_that_is_not_the_orders_next_for_a_line_the_o
     assert_eq!(asked(&mut vault).iter().map(|one| one.ups).sum::<u32>(), 1, "the provider was asked for one box");
     assert_eq!(counted(&mut vault, line), (0, AMOUNT), "and the line counts one amount, not two");
     // The order closes with no attempt: no box is rented for it, and the box of the attempt that never was is let go.
-    let closed: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &pack_gpu_jobs::forms::CancelArgs { order, why: words::STOPPED }, home());
+    let closed: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &pack_gpu_jobs::forms::CancelArgs { order, why: words::STOPPED, key: None }, home());
     assert_eq!(closed.state, pack_gpu_jobs::forms::OrderState::Cancelled);
     assert_eq!(refused(rent(&mut vault, order, line)).word, words::ORDER_CLOSED);
     let let_go = vault.owner_answer(verbs::BOX_LET_GO, &BoxRef { box_id: rented.box_id }, home());
     vault.done_or_confirmed(let_go, &verbs::BOX_LET_GO);
+    // The let-go came before the word on the box's create: it is owed, and the pass after the word sends it.
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
     assert_eq!(asked(&mut vault).iter().map(|one| one.downs).sum::<u32>(), 1, "the box of an attempt that never was is not kept for ever");
 }
 
@@ -295,4 +304,336 @@ fn the_frame_of_a_rent_carries_the_providers_quote_and_a_frame_that_carries_more
     // The frame of the quote: the line counts the quote as spent, and nothing more.
     done(rent_with(&mut vault, order, 1, line, quoted.amount), &verbs::BOX_RENT);
     assert_eq!(counted(&mut vault, line), (0, quoted.amount));
+}
+
+/// One box rented at a provider of whose create the core tells `word`; the box's id.
+fn a_box_whose_create_is_told(word: Option<bool>) -> (Vault, Id) {
+    let (mut vault, line, order) = vault_told(true, word);
+    name_the_account(&mut vault, line);
+    let rented: BoxOutcome = decode(&done(rent(&mut vault, order, line), &verbs::BOX_RENT).0);
+    (vault, rented.box_id)
+}
+
+fn downs(vault: &mut Vault) -> u32 {
+    asked(vault).iter().map(|one| one.downs).sum()
+}
+
+fn the_core_tells(vault: &mut Vault, box_id: Id, sent: bool) {
+    done(vault.owner_answer(rent_filler::CORE_TELLS, &UpTold { key: box_id, sent, word: String::new(), not_confirmed: false }, home()), &rent_filler::CORE_TELLS);
+}
+
+/// The word on a create. A provider's create leaves after the act that asked for it; a request to take the box down
+/// before it left would find nothing, be answered as gone, and the create would then make a box nobody deletes.
+#[test]
+fn a_let_go_that_comes_before_the_word_on_the_create_is_owed_and_nothing_is_sent_and_the_word_sent_releases_it_with_one_down() {
+    let (mut vault, box_id) = a_box_whose_create_is_told(None);
+    // The end the box was asked with passes: the loop's rule lets it go, and so does the Owner. Neither sends.
+    let ends_at = boxes(&mut vault)[0].ends_at;
+    vault.tick_after(ends_at.0);
+    vault.tick_after(31_000);
+    let let_go = vault.owner_answer(verbs::BOX_LET_GO, &BoxRef { box_id }, home());
+    vault.done_or_confirmed(let_go, &verbs::BOX_LET_GO);
+    vault.tick_after(31_000);
+    assert_eq!(downs(&mut vault), 0, "no request to take the box down leaves before the word on its create");
+    let [row] = boxes(&mut vault).try_into().expect("one box row");
+    assert_eq!((row.let_go_owed, row.up_told), (true, None), "the let-go is owed on the row");
+    assert_eq!(row.state, BoxState::UpNotTold, "the word stayed out past the offer's stale time: the state says so, and silence settled nothing");
+    // The provider hands on the core's word: the create was sent. The pass after it sends the owed let-go, once.
+    the_core_tells(&mut vault, box_id, true);
+    for _ in 0..4 {
+        vault.tick_after(31_000);
+    }
+    let [one] = asked(&mut vault).try_into().expect("one box at the provider");
+    assert_eq!((one.downs, one.down_told), (1, Some(true)), "one request, which carries the word");
+    let [row] = boxes(&mut vault).try_into().expect("one box row");
+    assert_eq!((row.state, row.let_go_owed, row.up_told), (BoxState::Gone, false, Some(true)));
+}
+
+#[test]
+fn the_word_not_sent_ends_the_box_and_no_request_to_take_it_down_is_sent() {
+    let (mut vault, _) = a_box_whose_create_is_told(Some(false));
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    let [row] = boxes(&mut vault).try_into().expect("one box row");
+    assert_eq!((row.state, row.up_told), (BoxState::Gone, Some(false)), "no box was made: it is gone with nothing to delete");
+    assert_eq!(downs(&mut vault), 0, "nothing is asked of the provider for a box that was never made");
+}
+
+#[test]
+fn a_second_word_for_a_box_already_told_changes_nothing() {
+    let (mut vault, box_id) = a_box_whose_create_is_told(Some(true));
+    for _ in 0..2 {
+        vault.tick_after(31_000);
+    }
+    let [told] = boxes(&mut vault).try_into().expect("one box row");
+    assert_eq!((told.state, told.up_told), (BoxState::Asked, Some(true)), "the first word is on the row");
+    the_core_tells(&mut vault, box_id, false);
+    for _ in 0..2 {
+        vault.tick_after(31_000);
+    }
+    let [one] = asked(&mut vault).try_into().expect("one box at the provider");
+    assert!(one.handed_on, "the second word was handed on and answered");
+    assert_eq!(boxes(&mut vault), vec![told], "the row is as the first word left it");
+    assert_eq!(downs(&mut vault), 0);
+}
+
+#[test]
+fn a_box_whose_create_is_never_told_is_written_off_by_the_owner_only_after_the_wait_and_a_late_word_sent_still_takes_it_down() {
+    let (mut vault, box_id) = a_box_whose_create_is_told(None);
+    vault.tick_after(31_000);
+    assert_eq!(refused(vault.owner_answer(verbs::BOX_WRITE_OFF, &BoxRef { box_id }, home())).word, words::BOX_STANDS, "a box inside the offer's stale time waits for its word");
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::UpNotTold], "the word is out past the stale time: the state says so");
+    assert_eq!(refused(vault.owner_answer(verbs::BOX_WRITE_OFF, &BoxRef { box_id }, home())).word, words::WRITE_OFF_TOO_EARLY, "not before the wait");
+    vault.tick_after(3_600_000);
+    assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::UpNotTold], "silence settles nothing");
+    let written = vault.owner_answer(verbs::BOX_WRITE_OFF, &BoxRef { box_id }, home());
+    vault.done_or_confirmed(written, &verbs::BOX_WRITE_OFF);
+    vault.tick_after(31_000);
+    assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::Lost], "the Owner's word ends it");
+    assert_eq!(downs(&mut vault), 0, "nothing was asked of the provider");
+    // The word comes after all, and says that the create was sent: a box bills. The owed let-go goes out, once.
+    the_core_tells(&mut vault, box_id, true);
+    for _ in 0..4 {
+        vault.tick_after(31_000);
+    }
+    assert_eq!(downs(&mut vault), 1, "the box that was made after all is taken down");
+    assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::Gone]);
+}
+
+/// The core could not confirm the create of the box: the provider hands the doubt on, never as "not sent".
+fn the_core_cannot_confirm(vault: &mut Vault, box_id: Id) {
+    let doubt = UpTold { key: box_id, sent: false, word: "the create is not confirmed".into(), not_confirmed: true };
+    done(vault.owner_answer(rent_filler::CORE_TELLS, &doubt, home()), &rent_filler::CORE_TELLS);
+}
+
+/// A create the core could not confirm may have made a box. Told as "not sent" it was written gone with no look-up
+/// and no request to take it down: a box that may stand billed to its end.
+#[test]
+fn a_create_told_not_confirmed_is_not_written_gone_and_a_look_up_that_finds_the_box_makes_it_up_and_an_owed_let_go_goes_out_once() {
+    let (mut vault, box_id) = a_box_whose_create_is_told(None);
+    the_core_cannot_confirm(&mut vault, box_id);
+    // The end the box was asked with passes while the provider shows no box: a let-go is owed, and nothing is sent.
+    let ends_at = boxes(&mut vault)[0].ends_at;
+    vault.tick_after(ends_at.0);
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    let [row] = boxes(&mut vault).try_into().expect("one box row");
+    assert_eq!((row.state, row.up_told, row.let_go_owed), (BoxState::CreateNotKnown, None, true), "the box is not gone: its state says the create is not known");
+    assert_eq!(downs(&mut vault), 0, "no request to take a box down leaves on a doubt");
+    // The provider shows a box under the key: the look-up of the next pass finds it, and the create was sent.
+    let up = RentState::Up { resource: "box-0002".into(), rate: RATE, machine: None };
+    done(vault.owner_answer(rent_filler::BECOMES, &rent_filler::Becomes { key: box_id, state: up }, home()), &rent_filler::BECOMES);
+    vault.tick_after(31_000);
+    let [row] = boxes(&mut vault).try_into().expect("one box row");
+    assert_eq!((row.state, row.resource.as_deref(), row.up_told), (BoxState::Up, Some("box-0002"), Some(true)), "a look-up was asked and found the box: it is up");
+    for _ in 0..4 {
+        vault.tick_after(31_000);
+    }
+    let [one] = asked(&mut vault).try_into().expect("one box at the provider");
+    assert_eq!((one.downs, one.down_told), (1, Some(true)), "the owed let-go goes out once, and carries the word");
+    let [row] = boxes(&mut vault).try_into().expect("one box row");
+    assert_eq!((row.state, row.let_go_owed), (BoxState::Gone, false));
+}
+
+#[test]
+fn a_create_told_not_confirmed_whose_provider_shows_no_box_stays_for_the_owners_write_off_after_the_wait() {
+    let (mut vault, box_id) = a_box_whose_create_is_told(None);
+    the_core_cannot_confirm(&mut vault, box_id);
+    for _ in 0..4 {
+        vault.tick_after(31_000);
+    }
+    let states = |vault: &mut Vault| boxes(vault).iter().map(|row| (row.state, row.up_told)).collect::<Vec<_>>();
+    assert_eq!(states(&mut vault), vec![(BoxState::CreateNotKnown, None)], "a look-up that cannot tell settles nothing: the box is neither gone nor lost");
+    assert_eq!(refused(vault.owner_answer(verbs::BOX_WRITE_OFF, &BoxRef { box_id }, home())).word, words::WRITE_OFF_TOO_EARLY, "not before the wait");
+    vault.tick_after(3_600_000);
+    assert_eq!(states(&mut vault), vec![(BoxState::CreateNotKnown, None)]);
+    let written = vault.owner_answer(verbs::BOX_WRITE_OFF, &BoxRef { box_id }, home());
+    vault.done_or_confirmed(written, &verbs::BOX_WRITE_OFF);
+    vault.tick_after(31_000);
+    assert_eq!(states(&mut vault), vec![(BoxState::Lost, None)], "the Owner's word ends it, as a create never told");
+    assert_eq!(downs(&mut vault), 0, "nothing was asked to be taken down");
+}
+
+/// A caller whose placing was interrupted cancels by its key. With no order standing the cancel places nothing.
+#[test]
+fn a_cancel_by_the_callers_key_with_none_standing_places_nothing_and_of_a_standing_order_ends_it_as_a_cancel_by_id() {
+    let (mut vault, line, other) = vault_with(true);
+    let orders = |vault: &mut Vault| {
+        let count = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::ORDER).count();
+        vault.reopen();
+        count
+    };
+    // The id in the form's first field is not read beside a key: here it names another order, which stays open.
+    let by_key = pack_gpu_jobs::forms::CancelArgs { order: other, why: words::STOPPED, key: Some(b"run-0003".to_vec()) };
+    assert_eq!(refused(vault.owner_answer(verbs::ORDER_CANCEL, &by_key, home())).word, words::NO_ORDER_UNDER_KEY, "none stands under the key: a word says so");
+    assert_eq!((orders(&mut vault), counted(&mut vault, line)), (1, (0, 0)), "no order row was placed and the line holds nothing");
+    let untouched: OrderSeen = vault.owner(verbs::ORDER_READ, &OrderRef { order: other }, home());
+    assert!(untouched.cancelled.is_none(), "the order named in the unread field is not cancelled");
+    // A later place under the same key is a new order; the cancel by its key closes it as a cancel by its id does.
+    let args = PlaceArgs { rent_from: Some(line.0), cutoff_ms: Some(CUTOFF_MS), ..order_of(untouched.row.workload) };
+    let placed: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &(args, b"run-0003".to_vec()), home());
+    let cancelled: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &by_key, home());
+    assert_eq!((cancelled.order, cancelled.state), (placed.order, pack_gpu_jobs::forms::OrderState::Cancelled));
+    let read: OrderSeen = vault.owner(verbs::ORDER_READ, &OrderRef { order: placed.order }, home());
+    assert_eq!(read.cancelled.map(|row| row.why), Some(words::STOPPED), "the cancel's row is the one a cancel by id writes");
+    assert_eq!(refused(vault.owner_answer(verbs::ORDER_CANCEL, &by_key, home())).word, words::ORDER_CLOSED, "and a closed order is refused as by its id");
+    assert_eq!((orders(&mut vault), counted(&mut vault, line)), (2, (0, 0)));
+}
+
+/// What a provider's sweep shows is recorded and sends nothing: a box no row knows may be a stranger's or a lost
+/// one of the vault's, and only the Owner's own verb takes it down.
+#[test]
+fn a_box_a_sweep_shows_that_no_row_knows_is_shown_to_the_owner_and_only_his_verb_takes_it_down_once_and_a_box_a_row_knows_is_left_alone() {
+    use pack_gpu_jobs::forms::{ReportedBox, RentReport, UnknownBoxSeen, UnknownBoxState::{Gone, Shown}, key_label};
+    let (mut vault, box_id) = a_box_whose_create_is_told(Some(true));
+    // The sweep shows the box a row knows and the named strays; the Owner's list after the provider's next own act.
+    let shows = |vault: &mut Vault, whole: bool, strays: &[&str]| {
+        let stray = |resource: &&str| ReportedBox { resource: resource.to_string(), key_label: key_label(Id::of(Purpose::new("gpu.test_stray"), &[resource.as_bytes()])), status: "RUNNING".into() };
+        let known = ReportedBox { resource: "box-known".into(), key_label: key_label(box_id), status: "RUNNING".into() };
+        let report = RentReport { account: account(), whole, boxes: std::iter::once(known).chain(strays.iter().map(stray)).collect() };
+        done(vault.owner_answer(rent_filler::SWEEP_SHOWS, &report, home()), &rent_filler::SWEEP_SHOWS);
+        vault.tick_after(31_000);
+        vault.tick_after(31_000);
+        let listed: Vec<UnknownBoxSeen> = vault.owner(verbs::UNKNOWN_BOX_LIST, &(), home());
+        listed.into_iter().map(|one| (one.row.resource, (one.row.state, one.unknown))).collect::<BTreeMap<_, _>>()
+    };
+    let states = |shown: &BTreeMap<String, (pack_gpu_jobs::forms::UnknownBoxState, Id)>| shown.iter().map(|(resource, (state, _))| (resource.clone(), *state)).collect::<Vec<_>>();
+    let shown = shows(&mut vault, false, &["box-other", "box-stray"]);
+    assert_eq!(states(&shown), vec![("box-other".to_string(), Shown), ("box-stray".to_string(), Shown)], "the boxes no row knows are shown; the box a row knows is not among them");
+    assert_eq!(downs(&mut vault), 0, "a report sends nothing");
+    // A report that is not whole proves no absence.
+    assert_eq!(states(&shows(&mut vault, false, &[])), states(&shown));
+    // Only the Owner's verb lets an unknown box go: one request, by the provider's name of the box.
+    for _ in 0..2 {
+        let let_go = vault.owner_answer(verbs::UNKNOWN_BOX_LET_GO, &BoxRef { box_id: shown["box-stray"].1 }, home());
+        vault.done_or_confirmed(let_go, &verbs::UNKNOWN_BOX_LET_GO);
+    }
+    let taken_down: Vec<_> = asked(&mut vault).into_iter().filter(|one| one.downs > 0).map(|one| (one.downs, one.down_resource, one.down_told)).collect();
+    assert_eq!(taken_down, vec![(1, Some("box-stray".to_string()), Some(true))], "one request, for the stray alone");
+    assert_eq!(refused(vault.owner_answer(verbs::UNKNOWN_BOX_LET_GO, &BoxRef { box_id }, home())).word, words::NO_SUCH_BOX, "a box a row knows is no unknown box");
+    // A whole report that no longer shows an unknown box proves it gone, and asks nothing.
+    assert_eq!(states(&shows(&mut vault, true, &[])), vec![("box-other".to_string(), Gone), ("box-stray".to_string(), Gone)]);
+    assert_eq!(downs(&mut vault), 1);
+    assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::Asked], "the box a row knows is left to its own loop");
+}
+
+/// What arrives is data, not proof: a report is heard only from a provider the Owner named for the account.
+#[test]
+fn a_report_of_a_provider_the_owner_did_not_name_for_the_account_writes_nothing_and_a_delete_the_provider_refuses_leaves_the_box_shown() {
+    use pack_gpu_jobs::forms::{ReportedBox, RentReport, UnknownBoxSeen, UnknownBoxState, key_label};
+    let (mut vault, line, _) = vault_with(true);
+    let stray = ReportedBox { resource: rent_filler::KEPT_BY_THE_PROVIDER.into(), key_label: key_label(account()), status: "RUNNING".into() };
+    done(vault.owner_answer(rent_filler::SWEEP_SHOWS, &RentReport { account: account(), whole: true, boxes: vec![stray] }, home()), &rent_filler::SWEEP_SHOWS);
+    let listed = |vault: &mut Vault| {
+        vault.tick_after(31_000);
+        vault.tick_after(31_000);
+        let listed: Vec<UnknownBoxSeen> = vault.owner(verbs::UNKNOWN_BOX_LIST, &(), home());
+        listed.into_iter().map(|one| (one.unknown, one.row.state)).collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&mut vault), Vec::new(), "the provider is not named for the account: its report is not heard and writes no row");
+    // The Owner names it: the same report, handed on again at the provider's next own act, is heard.
+    name_the_account(&mut vault, line);
+    let shown = listed(&mut vault);
+    let [(unknown, UnknownBoxState::Shown)] = shown.as_slice() else { panic!("the box no row knows is shown once the provider is named: {shown:?}") };
+    let unknown = *unknown;
+    // The provider refuses to take it down: the Owner is told its word, and the box is still shown.
+    let word = match vault.owner_answer(verbs::UNKNOWN_BOX_LET_GO, &BoxRef { box_id: unknown }, home()) {
+        // The verb asks first (a loss of data with no copy): the Owner says yes, and the act then runs.
+        CallAnswer::Held { held, .. } => {
+            vault.answer_the_ask_of(held);
+            vault.ticks_and_refusals(8).1.into_iter().map(|refusal| refusal.word).next()
+        }
+        other => Some(refused(other).word),
+    };
+    assert_eq!(word, Some(rent_filler::DELETE_REFUSED), "the provider's word");
+    assert_eq!(listed(&mut vault), vec![(unknown, UnknownBoxState::Shown)], "the box is still shown: the Owner may ask again");
+}
+
+/// The Owner's list of unknown boxes after the provider's next own act handed on `boxes` as its sweep's report.
+fn the_sweep_shows(vault: &mut Vault, whole: bool, boxes: Vec<pack_gpu_jobs::forms::ReportedBox>) -> Vec<pack_gpu_jobs::forms::UnknownBoxSeen> {
+    let report = pack_gpu_jobs::forms::RentReport { account: account(), whole, boxes };
+    done(vault.owner_answer(rent_filler::SWEEP_SHOWS, &report, home()), &rent_filler::SWEEP_SHOWS);
+    vault.tick_after(31_000);
+    vault.tick_after(31_000);
+    vault.owner(verbs::UNKNOWN_BOX_LIST, &(), home())
+}
+
+fn running(resource: &str, key_label: String) -> pack_gpu_jobs::forms::ReportedBox {
+    pack_gpu_jobs::forms::ReportedBox { resource: resource.into(), key_label, status: "RUNNING".into() }
+}
+
+/// A report is the provider's own word that a box stands. A box the Owner wrote off on a doubt was counted as known
+/// for good and left to a loop that never looked at it again: it billed to its end.
+#[test]
+fn a_box_written_off_on_a_doubt_that_a_report_then_shows_reads_its_create_as_sent_and_its_owed_let_go_goes_out_once() {
+    let (mut vault, box_id) = a_box_whose_create_is_told(None);
+    the_core_cannot_confirm(&mut vault, box_id);
+    vault.tick_after(3_600_000);
+    let written = vault.owner_answer(verbs::BOX_WRITE_OFF, &BoxRef { box_id }, home());
+    vault.done_or_confirmed(written, &verbs::BOX_WRITE_OFF);
+    vault.tick_after(31_000);
+    let [row] = boxes(&mut vault).try_into().expect("one box row");
+    assert_eq!((row.state, row.up_told, row.let_go_owed, downs(&mut vault)), (BoxState::Lost, None, true, 0), "written off: lost, a let-go owed, nothing sent");
+    // The provider's sweep shows the box under the label of its key.
+    let listed = the_sweep_shows(&mut vault, true, vec![running("box-0003", pack_gpu_jobs::forms::key_label(box_id))]);
+    assert!(listed.is_empty(), "the box of a row whose let-go is owed is no unknown box");
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    let [one] = asked(&mut vault).try_into().expect("one box at the provider");
+    assert_eq!((one.downs, one.down_told, one.down_resource.as_deref()), (1, Some(true), Some("box-0003")), "one request, with the word and the provider's name of the box");
+    let [row] = boxes(&mut vault).try_into().expect("one box row");
+    assert_eq!((row.state, row.up_told, row.let_go_owed), (BoxState::Gone, Some(true), false));
+    // The same box shown once more stands past what its row believes: no loop looks at a gone row, so the Owner is
+    // shown it, and his verb lets it go.
+    let listed = the_sweep_shows(&mut vault, true, vec![running("box-0003", pack_gpu_jobs::forms::key_label(box_id))]);
+    let [shown] = listed.as_slice() else { panic!("the box that stands past its gone row is shown: {listed:?}") };
+    assert_eq!((shown.row.resource.as_str(), shown.row.state), ("box-0003", pack_gpu_jobs::forms::UnknownBoxState::Shown));
+    let let_go = vault.owner_answer(verbs::UNKNOWN_BOX_LET_GO, &BoxRef { box_id: shown.unknown }, home());
+    vault.done_or_confirmed(let_go, &verbs::UNKNOWN_BOX_LET_GO);
+    assert_eq!(downs(&mut vault), 2, "his verb sends one request for it");
+}
+
+/// A request to take an unknown box down that the provider took and that did not take: the box stayed "letting go"
+/// for as long as a sweep showed it, and the verb then sent nothing.
+#[test]
+fn an_unknown_box_still_shown_after_its_let_go_is_asked_for_again_by_the_owners_verb_and_the_state_says_since_when() {
+    use pack_gpu_jobs::forms::UnknownBoxState::LettingGoSince;
+    let (mut vault, line, _) = vault_with(true);
+    name_the_account(&mut vault, line);
+    let stray = || vec![running(rent_filler::DELETE_DOES_NOT_TAKE, pack_gpu_jobs::forms::key_label(account()))];
+    let listed = the_sweep_shows(&mut vault, true, stray());
+    let unknown = listed[0].unknown;
+    let let_go = |vault: &mut Vault| {
+        let let_go = vault.owner_answer(verbs::UNKNOWN_BOX_LET_GO, &BoxRef { box_id: unknown }, home());
+        vault.done_or_confirmed(let_go, &verbs::UNKNOWN_BOX_LET_GO);
+        let listed: Vec<pack_gpu_jobs::forms::UnknownBoxSeen> = vault.owner(verbs::UNKNOWN_BOX_LIST, &(), home());
+        listed[0].row.state
+    };
+    let LettingGoSince { since, still_shown: false } = let_go(&mut vault) else { panic!("the provider took the request: the box is letting go") };
+    // With no report since, the request may yet take: a second call sends nothing.
+    assert_eq!((let_go(&mut vault), downs(&mut vault)), (LettingGoSince { since, still_shown: false }, 1));
+    // A later report still shows the box: the request did not take, and the Owner's verb asks again.
+    let listed = the_sweep_shows(&mut vault, true, stray());
+    assert_eq!(listed[0].row.state, LettingGoSince { since, still_shown: true }, "the state says since when, and that it is still shown");
+    assert_eq!((let_go(&mut vault), downs(&mut vault)), (LettingGoSince { since, still_shown: false }, 2), "a second request went out, and the first moment is kept");
+}
+
+/// The label is the port's. A report whose label has another form (here the 40 hex characters a filler once made)
+/// proves nothing about any box: before, the vault's own running box was then shown to the Owner as a stray.
+#[test]
+fn a_report_with_a_label_of_another_form_is_refused_whole_and_no_row_changes() {
+    let (mut vault, box_id) = a_box_whose_create_is_told(Some(true));
+    vault.tick_after(31_000);
+    let before = boxes(&mut vault);
+    let stray = running("box-stray", pack_gpu_jobs::forms::key_label(account()));
+    let listed = the_sweep_shows(&mut vault, true, vec![running("box-known", box_id.to_hex()[..40].to_string()), stray]);
+    assert!(listed.is_empty(), "nothing of the report is recorded: neither the vault's own box nor the stray beside it is shown as unknown");
+    assert_eq!((boxes(&mut vault), downs(&mut vault)), (before, 0), "no row of a box changed and nothing was sent");
+    assert!(!pack_gpu_jobs::forms::is_key_label(&box_id.to_hex()[..40]) && pack_gpu_jobs::forms::is_key_label(&pack_gpu_jobs::forms::key_label(box_id)));
 }

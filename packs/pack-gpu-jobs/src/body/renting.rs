@@ -3,7 +3,7 @@
 //! `gpu.rent.accounts` names for the paying line, and only when it ends a box by itself.
 
 use super::{Call, answer, encode, not_answered, numbered, part, refuse};
-use crate::forms::{AttemptRow, OpenRow, BoxOutcome, BoxQuote, BoxRef, BoxRow, BoxState, OrderRow, OutputRow, RentArgs, RentDown, RentQuoteAsk, RentState, RentTerms, RentUp, WorkloadRow};
+use crate::forms::{RentReport, UnknownBoxRow, UnknownBoxSeen, UnknownBoxState, is_key_label, key_label, AttemptRow, OpenRow, BoxOutcome, BoxQuote, BoxRef, BoxRow, BoxState, OrderRow, OutputRow, RentArgs, RentDown, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold, WorkloadRow};
 use crate::{keys, kinds, ports, purposes, quote, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -69,7 +69,7 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
     if args.n != next {
         return Err(refuse(words::NO_SUCH_ATTEMPT, format!("a box is rented for the order's next attempt, which is attempt {next}")));
     }
-    let stands = |row: &BoxRow| row.order == args.order && row.n == args.n && matches!(row.state, BoxState::Asked | BoxState::Up | BoxState::Stopped | BoxState::LettingGo);
+    let stands = |row: &BoxRow| row.order == args.order && row.n == args.n && matches!(row.state, BoxState::Asked | BoxState::Up | BoxState::Stopped | BoxState::LettingGo | BoxState::UpNotTold | BoxState::CreateNotKnown);
     if call.rows::<BoxRow>(&kinds::BOX, &[]).iter().any(|(_, row)| stands(row)) {
         return Err(refuse(words::BOX_STANDS, "a box already stands for this attempt of the order"));
     }
@@ -104,7 +104,7 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
         Err(other) => return not_answered(other),
     };
     // CHOICE[GQ-3]: a box goes with its job: it is for one attempt, and is let go after it.
-    let row = BoxRow { provider: args.provider, account: args.account, line: *line, order: args.order, n: args.n, state, resource, machine, ends_at: quoted.ends_at, keep_until: None, rate: terms.rate, quote: quoted.amount, hold: None };
+    let row = BoxRow { provider: args.provider, account: args.account, line: *line, order: args.order, n: args.n, state, resource, machine, ends_at: quoted.ends_at, keep_until: None, rate: terms.rate, quote: quoted.amount, hold: None, up_told: None, let_go_owed: false, rented_at: Some(call.cx.at) };
     let batch = Batch::new().put(call.draft(RowKey::by_id(kinds::BOX, box_id), &row)?);
     Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state, ends_at: quoted.ends_at }) })
 }
@@ -134,7 +134,7 @@ pub(super) fn taken_down(call: &Call, box_id: Id, row: &BoxRow) -> Result<BoxSta
         Some(stands) if call.own => down.at(stands.place),
         _ => down,
     };
-    match call.core.call_port(&down, &encode(&RentDown { key: box_id, account: row.account, resource: row.resource.clone() }), None) {
+    match call.core.call_port(&down, &encode(&RentDown { key: box_id, account: row.account, resource: row.resource.clone(), up_told: row.up_told }), None) {
         PortAnswer::Answered(bytes) if matches!(postcard::from_bytes::<RentState>(&bytes), Ok(RentState::Gone { .. } | RentState::NotThere)) => Ok(BoxState::Gone),
         // The request was made and its outcome is not known: the look-up of a later pass settles the box.
         PortAnswer::Answered(_) | PortAnswer::DoneNotAtHand(_) => Ok(BoxState::LettingGo),
@@ -154,11 +154,209 @@ pub(super) fn let_go(call: &Call) -> Result<Answer, Refusal> {
     if !may_be_let_go(call, &row) {
         return Err(refuse(words::OUTPUTS_NOT_HELD, format!("the outputs of the box's attempt are not held in the vault yet, and the time of the Setting {} has not passed", keys::RENT_KEEP_OUTPUT_MS)));
     }
-    let state = match taken_down(call, box_id, &row) {
-        Ok(state) => state,
-        Err(other) => return not_answered(other),
+    let state = match row.up_told {
+        // The word on the box's create has not come: a request to take it down now would find no box, be answered
+        // as gone, and the create could still leave afterwards. The let-go is owed on the row, nothing is sent,
+        // and the placing loop sends it in the pass after the word.
+        None => {
+            let batch = call.put_as_read(Batch::new(), call.draft(key, &BoxRow { let_go_owed: true, ..row.clone() })?);
+            return Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state: row.state, ends_at: row.ends_at }) });
+        }
+        // The create was never sent: no box was made, and there is nothing to take down.
+        Some(false) => BoxState::Gone,
+        Some(true) => match taken_down(call, box_id, &row) {
+            Ok(state) => state,
+            Err(other) => return not_answered(other),
+        },
     };
     // The box's row is expected as this call read it: the placing loop writes the same row at its look-up.
-    let batch = call.put_as_read(Batch::new(), call.draft(key, &BoxRow { state, ..row.clone() })?);
+    let batch = call.put_as_read(Batch::new(), call.draft(key, &BoxRow { state, let_go_owed: false, ..row.clone() })?);
     Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state, ends_at: row.ends_at }) })
+}
+
+/// `gpu.box.up_told`, the entry that fills `gpu.rent.up_told`: the box's provider hands on, from the outcome entry
+/// of its create, what the core told it. The word is written on the box's row, expected as read, and nothing else
+/// is done here: the placing loop's next pass sends an owed let-go or ends a box that was never made. Only the
+/// provider of the box is heard, in an act of its own, and only for a box that waits for the word: a second word
+/// changes nothing. A create told "not confirmed" may have made a box: it is no word that settles the box, which is
+/// written `CreateNotKnown` (the placing loop then asks its provider what it shows) and still waits for a word; a
+/// box the Owner wrote off stays as his word left it.
+pub(super) fn up_told(call: &Call) -> Result<Answer, Refusal> {
+    let UpTold { key: box_id, sent, not_confirmed, .. } = call.args()?;
+    let key = RowKey::by_id(kinds::BOX, box_id);
+    let none = || refuse(words::NO_SUCH_BOX, "no box of this key waits here for the word on its create");
+    let row: BoxRow = call.row(&key).ok_or_else(none)?;
+    if !call.cx.is_own_act_of(&row.provider) {
+        return Err(none());
+    }
+    if row.up_told.is_some() {
+        return Ok(Answer::default());
+    }
+    let told = match (sent, not_confirmed) {
+        (false, true) if matches!(row.state, BoxState::Lost | BoxState::CreateNotKnown) => return Ok(Answer::default()),
+        (false, true) => BoxRow { state: BoxState::CreateNotKnown, ..row },
+        _ => BoxRow { up_told: Some(sent), ..row },
+    };
+    let batch = call.put_as_read(Batch::new(), call.draft_beside(&key, key.clone(), &told)?);
+    Ok(Answer { batch, ..Answer::default() })
+}
+
+/// `gpu.box.write_off`: the Owner ends a box whose create's word never came, or came as "not confirmed" and whose
+/// provider shows no box, as he writes off an attempt whose end cannot be confirmed: not before the wait of `gpu.write_off.wait_ms` has passed since the rent. Nothing is asked
+/// of the provider, whose answer before the create left proves nothing: the box is written lost by his word. Its
+/// let-go stays owed: should the word "sent" still come, the placing loop sends it.
+pub(super) fn write_off(call: &Call) -> Result<Answer, Refusal> {
+    let BoxRef { box_id } = call.args()?;
+    let key = RowKey::by_id(kinds::BOX, box_id);
+    let row: BoxRow = call.row(&key).ok_or_else(|| refuse(words::NO_SUCH_BOX, "no box of this id is rented here"))?;
+    if !matches!(row.state, BoxState::UpNotTold | BoxState::CreateNotKnown) || row.up_told.is_some() {
+        return Err(refuse(words::BOX_STANDS, "only a box whose create's word did not come is written off: this box stands, or its word came"));
+    }
+    let from = row.rented_at.map_or(0, |at| at.0).saturating_add(call.setting_int(&keys::WRITE_OFF_WAIT_MS, crate::declaration::defaults::WRITE_OFF_WAIT_MS));
+    if call.cx.at < Moment(from) {
+        return Err(refuse(words::WRITE_OFF_TOO_EARLY, format!("the box may be written off from the moment {from}: the wait is the Setting {}", keys::WRITE_OFF_WAIT_MS)));
+    }
+    let batch = call.put_as_read(Batch::new(), call.draft_beside(&key, key.clone(), &BoxRow { state: BoxState::Lost, let_go_owed: true, ..row.clone() })?);
+    Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state: BoxState::Lost, ends_at: row.ends_at }) })
+}
+
+/// The most boxes of one report and the most bytes of one of its texts. They bound what a filler's report makes this
+/// body read and store; they are no policy.
+const REPORT_BOXES_CEILING: usize = 4_096;
+const REPORT_TEXT_BYTES_CEILING: usize = 256;
+
+/// The keys of the boxes the vault's rows know, by the label of each, wherever this act's view reaches them.
+fn known_boxes(call: &Call) -> std::collections::BTreeMap<String, Id> {
+    call.view.scan(&kinds::BOX, &[]).into_iter().filter_map(|(key, _)| Id::from_stored(&key)).map(|id| (key_label(id), id)).collect()
+}
+
+/// What the vault's rows say of a box that a provider shows under a label.
+enum Known {
+    /// No row holds a key of this label.
+    No,
+    /// A row a loop still looks at, or a row outside the place of the call, which this act does not read.
+    LeftToItsLoop,
+    /// A lost row whose let-go is owed: no loop looks at it until its create reads as sent.
+    LetGoOwed(Id, BoxRow),
+    /// A row that is gone, or lost with no let-go owed: no loop looks at it again.
+    PastItsRow,
+}
+
+fn known(call: &Call, boxes: &std::collections::BTreeMap<String, Id>, label: &str) -> Known {
+    let Some(id) = boxes.get(label) else { return Known::No };
+    match call.row::<BoxRow>(&RowKey::by_id(kinds::BOX, *id)) {
+        Some(row) if row.state == BoxState::Lost && row.let_go_owed => Known::LetGoOwed(*id, row),
+        Some(row) if matches!(row.state, BoxState::Lost | BoxState::Gone) => Known::PastItsRow,
+        _ => Known::LeftToItsLoop,
+    }
+}
+
+/// `gpu.box.report`, the entry that fills `gpu.rent.report`: a provider hands on what its sweep shows under the
+/// vault's label at one account. What a report shows is recorded and NOTHING is sent. Only a provider the Owner
+/// named for that account in `gpu.rent.accounts` is heard, in an act of its own, and only a report whose labels all
+/// have the port's form (`key_label`): a label of another form proves nothing about any box, and nothing of such a
+/// report is recorded. A report is the provider's own word that a box it shows STANDS, whole or not. A box whose
+/// `gpu.box` row a loop still looks at is left to that loop. A lost row whose let-go is owed reads its create as
+/// sent from then on, so the placing loop's next pass sends the let-go, once. Any other box (no row knows it, or its
+/// row is gone or lost with nothing owed, so it stands past what the vault believed) becomes a `gpu.unknown_box`
+/// row, which the Owner is shown and which only his verb lets go; one he let go and that is still shown is marked
+/// so, and his verb asks again. A whole report that no longer shows an unknown box proves it gone; a report that is
+/// not whole proves no absence.
+pub(super) fn report(call: &Call) -> Result<Answer, Refusal> {
+    let RentReport { account, whole, boxes } = call.args()?;
+    if boxes.len() > REPORT_BOXES_CEILING || boxes.iter().any(|shown| [&shown.resource, &shown.key_label, &shown.status].iter().any(|text| text.len() > REPORT_TEXT_BYTES_CEILING)) {
+        return Err(refuse(words::INPUT_UNREADABLE, format!("a report holds at most {REPORT_BOXES_CEILING} boxes, and each of a box's texts at most {REPORT_TEXT_BYTES_CEILING} bytes")));
+    }
+    let hex = account.to_hex();
+    let named = call.setting(&keys::RENT_ACCOUNTS).and_then(Value::as_map).map(|entries| entries.keys().filter_map(|entry| entry.strip_suffix(hex.as_str())?.strip_suffix('/')).filter_map(|name| core_pack_api::base::register::Name::parse(name).ok()).collect::<Vec<_>>()).unwrap_or_default();
+    let provider = named.into_iter().find(|provider| call.cx.is_own_act_of(provider)).ok_or_else(|| refuse(words::NO_ACCOUNT, format!("a report is heard only from a provider the Setting {} names for this account, in an act of its own", keys::RENT_ACCOUNTS)))?;
+    if !boxes.iter().all(|shown| is_key_label(&shown.key_label)) {
+        return Err(refuse(words::RENT_LABEL_MALFORMED, "a box's label in a report is the port's: its key's 32 bytes in base32, 52 characters; a report with a label of another form proves nothing about any box, and nothing of it is recorded"));
+    }
+    let rows = known_boxes(call);
+    let unknown_id = |resource: &str| Id::of(purposes::UNKNOWN_BOX, &[provider.as_str().as_bytes(), account.as_bytes(), resource.as_bytes()]);
+    let mut batch = Batch::new();
+    let mut shown_now = std::collections::BTreeSet::new();
+    for shown in boxes {
+        match known(call, &rows, &shown.key_label) {
+            Known::LeftToItsLoop => continue,
+            // The provider's word that the box stands: its create did land. The row of this provider and account
+            // reads the create as sent and holds the provider's name of the box; the placing loop then sends the
+            // owed let-go.
+            Known::LetGoOwed(box_id, row) => {
+                let landed = BoxRow { up_told: Some(true), resource: row.resource.clone().or(Some(shown.resource)), ..row.clone() };
+                if row.provider == provider && row.account == account && landed != row && shown_now.insert(box_id) {
+                    let key = RowKey::by_id(kinds::BOX, box_id);
+                    batch = call.put_as_read(batch, call.draft_beside(&key, key.clone(), &landed)?);
+                }
+                continue;
+            }
+            Known::No | Known::PastItsRow => {}
+        }
+        let id = unknown_id(&shown.resource);
+        if !shown_now.insert(id) {
+            continue;
+        }
+        let key = RowKey::by_id(kinds::UNKNOWN_BOX, id);
+        let before: Option<UnknownBoxRow> = call.row(&key);
+        let state = match before.as_ref().map(|row| row.state) {
+            // The Owner let it go and it is still shown: the request did not take, and his verb asks again.
+            Some(UnknownBoxState::LettingGoSince { since, .. }) => UnknownBoxState::LettingGoSince { since, still_shown: true },
+            Some(UnknownBoxState::LettingGo) => UnknownBoxState::LettingGoSince { since: call.cx.at, still_shown: true },
+            // A box that was gone is shown again.
+            _ => UnknownBoxState::Shown,
+        };
+        let after = UnknownBoxRow { provider: provider.clone(), account, resource: shown.resource, key_label: shown.key_label, status: shown.status, since: before.as_ref().map_or(call.cx.at, |row| row.since), state };
+        if before.as_ref() != Some(&after) {
+            batch = call.put_as_read(batch, call.draft(key, &after)?);
+        }
+    }
+    for (key, row) in call.rows::<UnknownBoxRow>(&kinds::UNKNOWN_BOX, &[]).into_iter().filter(|_| whole) {
+        let Some(id) = Id::from_stored(&key) else { continue };
+        if row.provider == provider && row.account == account && row.state != UnknownBoxState::Gone && !shown_now.contains(&id) {
+            let key = RowKey::by_id(kinds::UNKNOWN_BOX, id);
+            batch = call.put_as_read(batch, call.draft_beside(&key, key.clone(), &UnknownBoxRow { state: UnknownBoxState::Gone, ..row })?);
+        }
+    }
+    Ok(Answer { batch, ..Answer::default() })
+}
+
+/// `gpu.unknown_box.list`: the boxes a sweep showed that no row knows, inside the place of the call.
+pub(super) fn unknown_list(call: &Call) -> Result<Answer, Refusal> {
+    let rows = call.rows::<UnknownBoxRow>(&kinds::UNKNOWN_BOX, &[]).into_iter();
+    Ok(answer(&rows.filter_map(|(key, row)| Some(UnknownBoxSeen { unknown: Id::from_stored(&key)?, row })).collect::<Vec<_>>()))
+}
+
+/// `gpu.unknown_box.let_go`: the Owner lets an unknown box go, with ONE request to its provider for each call that
+/// sends. The provider takes it down by its own name of the box (`resource`); the key of the request is the unknown
+/// box's id, since no row that a loop looks at holds the box's key. A shown box is asked for; a box in "letting go"
+/// is asked for AGAIN only when a report showed it after the last request (that request did not take), and the state
+/// keeps the moment of the first request. A box a `gpu.box` row still looks after is refused: its own verb and loop
+/// let it go.
+pub(super) fn let_go_unknown(call: &Call) -> Result<Answer, Refusal> {
+    let BoxRef { box_id } = call.args()?;
+    let key = RowKey::by_id(kinds::UNKNOWN_BOX, box_id);
+    let row: UnknownBoxRow = call.row(&key).ok_or_else(|| refuse(words::NO_SUCH_BOX, "no unknown box of this id is shown here"))?;
+    let since = match row.state {
+        UnknownBoxState::Shown => call.cx.at,
+        UnknownBoxState::LettingGoSince { since, still_shown: true } => since,
+        _ => return Ok(answer(&row)),
+    };
+    if matches!(known(call, &known_boxes(call), &row.key_label), Known::LeftToItsLoop | Known::LetGoOwed(..)) {
+        return Err(refuse(words::BOX_STANDS, format!("a row of the vault looks after this box: it is let go with {}", verbs::BOX_LET_GO)));
+    }
+    let down = RentDown { key: box_id, account: row.account, resource: Some(row.resource.clone()), up_told: Some(true) };
+    let state = match call.core.call_port(&PortCall::new(ports::RENT, ports::RENT_DOWN).filled_by(row.provider.clone()), &encode(&down), None) {
+        PortAnswer::Answered(bytes) => match postcard::from_bytes::<RentState>(&bytes) {
+            Ok(RentState::Gone { .. } | RentState::NotThere) => UnknownBoxState::Gone,
+            // The provider took no request: the box stays as it was, and the Owner may ask again.
+            Ok(RentState::Refused { word }) => return Err(refuse(word, "the provider refused to take the box down: it is still shown")),
+            _ => UnknownBoxState::LettingGoSince { since, still_shown: false },
+        },
+        // The request was made and its outcome is not known: the next report settles the box.
+        PortAnswer::DoneNotAtHand(_) => UnknownBoxState::LettingGoSince { since, still_shown: false },
+        other => return not_answered(other),
+    };
+    let after = UnknownBoxRow { state, ..row };
+    Ok(Answer { batch: call.put_as_read(Batch::new(), call.draft_beside(&key, key.clone(), &after)?), ..answer(&after) })
 }

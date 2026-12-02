@@ -11,7 +11,7 @@ use core_pack_api::decls::grant::{Holder, roles};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use pack_gpu_jobs::forms::{AttemptPhase, AttemptRow, CancelArgs, DeviceClaim, Limits, NETWORK_NONE, OrderClass, OrderListed, OrderOutcome, OrderRef, OrderSeen, OrderState, OutputAsk, OutputsSeen, PlaceArgs, PlacementRow, Request, ScopeKey, ScopeState, Sharing, Wait, Wishes, WorkloadPin, WorkloadRef};
+use pack_gpu_jobs::forms::{AttemptPhase, AttemptRow, CancelArgs, DeviceClaim, Limits, NETWORK_NONE, OrderClass, OrderFound, OrderListed, OrderOutcome, OrderRef, OrderSeen, OrderState, OutputAsk, OutputsSeen, PlaceArgs, PlacementRow, Request, ScopeKey, ScopeState, Sharing, Wait, Wishes, WorkloadPin, WorkloadRef};
 use pack_gpu_jobs::{body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, refused};
 use serde::Serialize;
@@ -266,7 +266,7 @@ fn an_erase_of_an_order_removes_its_rows_of_open_cancel_state_placement_attempt_
     let waiting = placed(&mut vault);
     let open = rows_of_the_order(&mut vault, waiting);
     assert!(open.contains(&kinds::OPEN.to_string()), "a waiting order has its open row: {open:?}");
-    let _: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order: waiting, why: words::STOPPED }, home());
+    let _: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order: waiting, why: words::STOPPED, key: None }, home());
     // A third order that is still open at the erase: placed after the last pass, so no loop closed or cancelled it.
     let still_open = placed(&mut vault);
     let (ran, cancelled) = (rows_of_the_order(&mut vault, done_order), rows_of_the_order(&mut vault, waiting));
@@ -320,7 +320,7 @@ fn a_machine_whose_execution_is_off_launches_nothing_and_a_members_change_of_tha
 fn a_cancel_of_an_order_whose_attempt_runs_waits_for_that_attempts_end_and_the_attempt_is_stopped_at_the_scope() {
     let mut vault = vault();
     let order = running(&mut vault);
-    let cancelled: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order, why: words::STOPPED }, home());
+    let cancelled: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order, why: words::STOPPED, key: None }, home());
     assert_eq!(cancelled.state, OrderState::Placed { n: 1 }, "the cancel is recorded, and the order stays where its attempt's end can still land");
     let pending = seen(&mut vault, order);
     assert!(pending.cancelled.is_some() && pending.attempts[0].1.end.is_none(), "recorded, while the attempt still runs: {pending:?}");
@@ -330,7 +330,7 @@ fn a_cancel_of_an_order_whose_attempt_runs_waits_for_that_attempts_end_and_the_a
     assert_eq!((attempt.phase, attempt.end.as_ref().map(|end| end.cause.clone())), (AttemptPhase::Ended, Some(words::STOPPED)), "the serving loop stopped it");
     assert!(matches!(runs(&mut vault).as_slice(), [Run { state: ScopeState::Ended { .. }, asked: 1, .. }]), "the scope ended the one workload it was asked for");
     assert_eq!((read.state.state, read.placements.len()), (OrderState::Cancelled, 1), "the order stays cancelled and is not placed again");
-    assert_eq!(refused(vault.owner_answer(verbs::ORDER_CANCEL, &CancelArgs { order, why: words::STOPPED }, home())).word, words::ORDER_CLOSED, "a closed order is not cancelled twice");
+    assert_eq!(refused(vault.owner_answer(verbs::ORDER_CANCEL, &CancelArgs { order, why: words::STOPPED, key: None }, home())).word, words::ORDER_CLOSED, "a closed order is not cancelled twice");
 }
 
 #[test]
@@ -521,7 +521,7 @@ fn nothing_is_placed_on_a_machine_whose_offer_is_older_than_the_setting_allows_a
     let OrderState::Open { blocked, .. } = seen(&mut vault, second).state.state else { panic!("the second order waits for a machine") };
     assert!(blocked.iter().any(|reason| reason.word == words::MACHINE_NOT_READY && reason.key.as_ref().map(Name::as_str) == Some("gpu.offer.stale_after_ms")), "a machine whose offer is old is not ready: {blocked:?}");
     assert!(runs(&mut vault).is_empty(), "and nothing was launched");
-    let _: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order: second, why: words::STOPPED }, home());
+    let _: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order: second, why: words::STOPPED, key: None }, home());
     // The machine comes back. Its own pass says that its scope does not hold the key: only now does attempt one end
     // as never started, at zero seconds, and the after rule places attempt two, which runs.
     set(&mut vault, keys::SCOPE_FILLED_BY, Value::Text(FILLER.into()));
@@ -537,7 +537,7 @@ fn a_stop_the_scope_refuses_leaves_that_attempt_as_it_is_and_the_pass_goes_on_to
     let mut vault = vault();
     let order = running(&mut vault);
     done(vault.owner_answer(scope_filler::STOPS_REFUSED, &(), vault_place()), &scope_filler::STOPS_REFUSED);
-    let _: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order, why: words::STOPPED }, home());
+    let _: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order, why: words::STOPPED, key: None }, home());
     let before: Vec<pack_gpu_jobs::forms::MachineSeen> = vault.owner(verbs::MACHINE_LIST, &(), home());
     passes(&mut vault, 2);
     let after: Vec<pack_gpu_jobs::forms::MachineSeen> = vault.owner(verbs::MACHINE_LIST, &(), home());
@@ -593,7 +593,7 @@ fn a_cancel_of_an_order_whose_placement_no_machine_took_closes_it_once_the_start
     set(&mut vault, keys::SCOPE_FILLED_BY, Value::Text(String::new()));
     let order = placed(&mut vault);
     passes(&mut vault, 1);
-    let cancelled: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order, why: words::STOPPED }, home());
+    let cancelled: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order, why: words::STOPPED, key: None }, home());
     assert_eq!(cancelled.state, OrderState::Placed { n: 1 }, "recorded while the placement is open");
     passes(&mut vault, 4);
     let read = seen(&mut vault, order);
@@ -677,7 +677,7 @@ fn a_cancel_of_an_order_whose_output_is_owed_ends_the_attempt_and_closes_the_ord
     let mut vault = vault();
     let order = running(&mut vault);
     an_attempt_whose_output_is_owed(&mut vault, order);
-    let _: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order, why: words::STOPPED }, home());
+    let _: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order, why: words::STOPPED, key: None }, home());
     passes(&mut vault, 3);
     let read = seen(&mut vault, order);
     assert_eq!((read.state.state.clone(), read.attempts[0].1.phase, read.attempts[0].1.end.as_ref().map(|end| (end.cause.clone(), end.occupied_ms))), (OrderState::Cancelled, AttemptPhase::Ended, Some((words::EXITED, 1_000))), "the end the scope told is written though an output is owed: {read:?}");
@@ -728,7 +728,7 @@ fn the_same_callers_key_under_two_acts_places_one_order_another_member_with_that
     assert_ne!(plain.order, again.order);
     assert_eq!(stored::<pack_gpu_jobs::forms::OrderRow>(&mut vault, &kinds::ORDER).len(), 4);
     // The cancel after the second place finds the order; the key then answers the standing order as it is now.
-    let closed: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order: second.order, why: words::STOPPED }, home());
+    let closed: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order: second.order, why: words::STOPPED, key: None }, home());
     assert_eq!(closed.state, OrderState::Cancelled);
     let third: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &keyed, home());
     assert_eq!((third.order, third.state), (first.order, OrderState::Cancelled), "no new order is placed over a standing one");
@@ -738,4 +738,48 @@ fn the_same_callers_key_under_two_acts_places_one_order_another_member_with_that
     assert_eq!(stored::<pack_gpu_jobs::forms::OrderRow>(&mut vault, &kinds::ORDER).len(), 4, "the refused call placed no order");
     let too_long = (order_of(workload), vec![7u8; 257]);
     assert_eq!(refused(vault.owner_answer(verbs::ORDER_PLACE, &too_long, home())).word, words::INPUT_UNREADABLE, "a key above the ceiling is refused");
+}
+
+#[test]
+fn by_the_callers_key_the_standing_order_is_read_and_another_member_with_the_same_key_reads_nothing() {
+    let mut vault = vault();
+    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
+    let key = b"run-0002".to_vec();
+    let before: OrderFound = vault.owner(verbs::ORDER_BY_KEY, &key, home());
+    assert_eq!((before, stored::<pack_gpu_jobs::forms::OrderRow>(&mut vault, &kinds::ORDER).len()), (None, 0), "no order stands under the key, and the read placed none");
+    let placed: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &(order_of(workload), key.clone()), home());
+    let found: OrderFound = vault.owner(verbs::ORDER_BY_KEY, &key, home());
+    assert_eq!(found, Some(seen(&mut vault, placed.order)), "the standing order, as the read by its id answers it");
+    // Another member with the same key in the same place, and the same caller at another place: nothing.
+    let bea = vault.let_in("Bea", Some(home()));
+    let hers: OrderFound = vault.done_by(Some(bea.key), verbs::ORDER_BY_KEY, &key, home());
+    let elsewhere_found: OrderFound = vault.owner(verbs::ORDER_BY_KEY, &key, elsewhere());
+    assert_eq!((hers, elsewhere_found), (None, None), "the id is made of the caller and of the place too");
+    assert_eq!(refused(vault.owner_answer(verbs::ORDER_BY_KEY, &vec![7u8; 257], home())).word, words::INPUT_UNREADABLE, "a key above the ceiling is refused");
+    assert_eq!(stored::<pack_gpu_jobs::forms::OrderRow>(&mut vault, &kinds::ORDER).len(), 1, "no read placed an order");
+}
+
+#[test]
+fn the_named_read_answers_one_outputs_stretch_with_its_row_alone_and_refuses_a_stretch_past_its_end() {
+    let mut vault = vault();
+    serving(&mut vault);
+    let two = WorkloadPin { outputs: vec!["model.bin".into(), "train.log".into()], ..pin(NETWORK_NONE) };
+    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &two, home());
+    let OrderOutcome { order, .. } = vault.owner(verbs::ORDER_PLACE, &order_of(workload), home());
+    passes(&mut vault, 3);
+    let key = seen(&mut vault, order).placements[0].1.key;
+    let (model, log) = (b"the bytes of the model that came home".to_vec(), b"the lines of the log".to_vec());
+    done(vault.owner_answer(FINISH, &Finish { key, exit: 0, occupied_ms: 1_000, outputs: vec![("model.bin".into(), model.clone()), ("train.log".into(), log.clone())] }, vault_place()), &FINISH);
+    passes(&mut vault, 3);
+    assert_eq!(seen(&mut vault, order).outputs.len(), 2, "both outputs came home");
+    let ask = |from: u64, len: u64| OutputAsk { order, n: 1, name: Some("train.log".into()), from, len };
+    let read: OutputsSeen = vault.owner(verbs::OUTPUT_READ, &ask(4, 5), home());
+    assert_eq!(read.bytes, log[4..9].to_vec(), "the stretch of the named output");
+    assert_eq!(read.outputs.iter().map(|(n, name, row)| (*n, name.as_str(), row.bytes)).collect::<Vec<_>>(), vec![(1, "train.log", log.len() as u64)], "its row alone: the manifest is not answered at each stretch");
+    let whole: OutputsSeen = vault.owner(verbs::OUTPUT_READ, &ask(0, log.len() as u64), home());
+    assert_eq!(whole.bytes, log);
+    let past = vault.owner_answer(verbs::OUTPUT_READ, &ask(4, log.len() as u64), home());
+    assert_eq!(refused(past).word.as_str(), "gate.range_past_the_end", "a stretch that ends past the output's end is refused with the core's word");
+    assert_eq!(refused(vault.owner_answer(verbs::OUTPUT_READ, &OutputAsk { name: Some("no-such.bin".into()), ..ask(0, 1) }, home())).word, words::NO_SUCH_ATTEMPT, "an output with no row is answered with its word");
+    assert_eq!(refused(vault.owner_answer(verbs::OUTPUT_READ, &ask(0, 1), elsewhere())).word, words::NO_SUCH_ORDER, "an output the call is not shown is answered as not there");
 }
