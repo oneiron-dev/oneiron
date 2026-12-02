@@ -58,7 +58,7 @@ Old paths are relative to the old repository at fc850abbb26; `C/` is `crates/one
 | `body/window.rs` (188) | `C/query/service.rs` (398), `window.rs` (357), `pages.rs` (267), `mod.rs` (61), `requests.rs` (10) | not opened |
 | `body/import.rs` (250) | `C/ingest/admission.rs` (774), `admission/absence_sweep.rs` (122), `recurrence.rs` (151), `source_events.rs` (144), `import_claim.rs` (191), the reconcile half of `property_claims.rs` (about 120), the old file of the first import's review under `C/ingest/` (679), `C/ingest/door.rs` (307), the index and revise half of `C/passport/feed_diff.rs` (about 280) | `absence_sweep.rs` and `recurrence.rs` whole; of `admission.rs` only its list of numbered fixes |
 | `body/wire.rs` (162) | `C/ingest/poll.rs` (726), `calendar_source.rs` (315), `feed_door.rs` (525), `fetch.rs` (244), `C/setting_keys.rs` (243), and the dropped server loops (878) | not opened (REWRITE: the brief's cases) |
-| `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` (931) | `C/mod.rs` (443), the old verb forms (1,155) and record forms (343) of the calendar | not opened (REWRITE) |
+| `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` (934) | `C/mod.rs` (443), the old verb forms (1,155) and record forms (343) of the calendar | not opened (REWRITE) |
 
 The 2,274 new lines stand for about 9,800 old ones. A SECOND READING MUST COMPARE the files marked "not opened":
 this build wrote them from the brief's "kept" lines and from the ported pure modules, under the clock.
