@@ -395,24 +395,25 @@ fn check_install(view: &dyn View, facts: &CoreFacts<'_>, decl: &core_pack_api::D
 
 /// One of Pack's moves of the catalogue, with what the declaration it brings into force owes in the
 /// same commit: the first due rows of its jobs, and at the first time the give of its own Grant. An
-/// install and an upgrade carry the give of their hash on the row, by the act's proved actor.
+/// install and an upgrade carry the give of their hash on the row, by the act's proved actor, and whether no pack's body
+/// made the call (only an act by the person's own hand names the agents the declaration brings).
 fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<Moved, Refusal> {
     let mut waits = Vec::new();
     let (pack, row, widening, batch) = if *verb == pv::INSTALL {
         let decl = declaration(verb, cx, input)?;
         waits = check_install(view, facts, &decl)?;
         let (row, batch) = core_pack::install(view, &decl, cx.place)?;
-        (decl.name.clone(), Some(row), None, core_pack::carry_give(batch, &decl, cx.actor))
+        (decl.name.clone(), Some(row), None, core_pack::carry_give(batch, &decl, cx.actor, facts.called_by.is_none()))
     } else if *verb == pv::REPLACE {
         let decl = declaration(verb, cx, input)?;
         waits = check_install(view, facts, &decl)?;
         let (row, batch) = core_pack::replace(view, &decl, cx.place)?;
-        (decl.name.clone(), Some(row), None, core_pack::carry_give(batch, &decl, cx.actor))
+        (decl.name.clone(), Some(row), None, core_pack::carry_give(batch, &decl, cx.actor, facts.called_by.is_none()))
     } else if *verb == pv::UPGRADE {
         let decl = declaration(verb, cx, input)?;
         waits = check_install(view, facts, &decl)?;
         let (widening, batch) = core_pack::upgrade(view, &decl, cx.place)?;
-        (decl.name.clone(), None, Some(widening), core_pack::carry_give(batch, &decl, cx.actor))
+        (decl.name.clone(), None, Some(widening), core_pack::carry_give(batch, &decl, cx.actor, facts.called_by.is_none()))
     } else if *verb == RECORD_VERDICT {
         let a: VerdictArgs = args(&record_verdict_decl(), cx, input)?;
         let batch = core_pack::record_verdict(view, &a.pack, Verdict { hash: a.hash, passed: a.passed }, cx.place)?;

@@ -53,6 +53,9 @@ pub struct PackWorkRow {
     /// that knows fewer tries is older than the ask, and its failure does not take this row away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asked_for_try: Option<u32>,
+    /// The proved actor of the act that enqueued the work (need CRIT-RUN-ACTOR): the run's tries tell their bodies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<core_decls::grant::Holder>,
 }
 
 impl PackWorkRow {
@@ -65,6 +68,11 @@ impl PackWorkRow {
     pub fn left(&self) -> Option<&[u8]> {
         self.left.as_ref().map(|left| left.0.as_slice())
     }
+}
+
+/// The queued row of one piece of a pack's work, while it is queued (need CRIT-RUN-ACTOR: a try reads who started it).
+pub fn read_pack_work(view: &dyn View, work: WorkId) -> Option<PackWorkRow> {
+    view.get(&queued_key(work))?.read_in_form().ok()
 }
 
 /// The work of the kind `kind` of `pack` under `key`: one kind and key, one piece of work.
@@ -93,6 +101,8 @@ pub struct NewPackWork<'a> {
     /// enqueue (an act of a person, or of the pack's own job). `None` for a hook's enqueued call: it asks nothing
     /// again, so it enqueues nothing while the key's work stands failed.
     pub asker: Option<Asker>,
+    /// The proved actor of the act that enqueues, kept on the queued row ([`PackWorkRow::started_by`]).
+    pub started_by: Option<core_decls::grant::Holder>,
 }
 
 /// Enqueue: the work's row, its first try (ready on this machine, its executor at fence 1) and its row in the
@@ -104,7 +114,7 @@ pub fn enqueue_pack_work(view: &dyn View, here: &Here, new: NewPackWork<'_>, lea
     let work = pack_work_id(new.pack, new.kind, new.key);
     let key = queued_key(work);
     let queued = |batch: Batch, expected: Expected, not_before: Option<Moment>, asked_for_try: Option<u32>| {
-        let row = PackWorkRow { pack: new.pack.clone(), kind: new.kind.clone(), key: Bytes(new.key.to_vec()), bytes: Bytes(new.bytes.to_vec()), left: None, not_before, asked_for_try };
+        let row = PackWorkRow { pack: new.pack.clone(), kind: new.kind.clone(), key: Bytes(new.key.to_vec()), bytes: Bytes(new.bytes.to_vec()), left: None, not_before, asked_for_try, started_by: new.started_by };
         Ok(batch.expect(key.clone(), expected).put(in_form(key.clone(), KIND_PACK_WORK, new.place, &row)?))
     };
     if let Some((again, not_before, number)) = asked_again(view, here, work, &new, lease_ms)? {

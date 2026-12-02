@@ -125,6 +125,8 @@ pub mod verbs {
     pub const ARCHIVE_FACT: Name = Name::new("library.fact.archive");
     /// A topic and one fact about it in ONE move (`put_entity_with_claims`), written from a page: [`super::TopicArgs`].
     pub const PUT_TOPIC_WITH_FACT: Name = Name::new("library.topic.put_with_fact");
+    /// A page taken away by a person's act, whoever put it (`MemoryCalls::delete_own_kind`).
+    pub const DROP_PAGE: Name = Name::new("library.page.drop");
 }
 
 /// How many days a book of one shelf is lent for: a value at the vault, and one at each shelf.
@@ -217,7 +219,7 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
-    let writes = [verbs::ADD_PAGE, verbs::PUT_AT_ORIGIN, verbs::UNARCHIVE_BY_HAND, verbs::ADD_PAGE_WITH_CARD, verbs::ARCHIVE_TOPIC, verbs::RESTORE_TOPIC, verbs::PUT_TOPIC_WITH_FACT, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT, verbs::SETTLE_FACT_WITH_LINEAGE, verbs::ARCHIVE_FACT];
+    let writes = [verbs::ADD_PAGE, verbs::PUT_AT_ORIGIN, verbs::UNARCHIVE_BY_HAND, verbs::ADD_PAGE_WITH_CARD, verbs::ARCHIVE_TOPIC, verbs::RESTORE_TOPIC, verbs::PUT_TOPIC_WITH_FACT, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT, verbs::SETTLE_FACT_WITH_LINEAGE, verbs::ARCHIVE_FACT, verbs::DROP_PAGE];
     let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::LOAN_DAYS_BESIDE, verbs::PAGES_AFTER, verbs::READ_ARCHIVED_TOPIC, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES, verbs::CARD_SOURCES_OF, verbs::CARDS_FROM];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
@@ -305,6 +307,9 @@ impl CompiledBody for LibraryBody {
             let new = NewRecord { place: cx.place, text: page.text, fields: Default::default(), source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
             let (RecordId(id), batch) = memory.put_record(view, self.kind(&kinds::PAGE), &writer(cx), new)?;
             done(&id, batch)
+        } else if name == &verbs::DROP_PAGE {
+            let page: Id = args(input)?;
+            done(&(), memory.delete_own_kind(view, &writer(cx), &record_key(RecordId(page)))?)
         } else if name == &verbs::ADD_PAGE_WITH_CARD {
             // The card names the page this very batch puts: Memory reads the page from the batch, and the two land in one commit.
             let (text, answer): (String, BesideItsPage) = args(input)?;

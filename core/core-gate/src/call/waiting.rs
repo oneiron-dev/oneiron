@@ -49,9 +49,15 @@ pub struct WaitingAct {
     /// with the commit that ends this wait (the row leaves, or is written again without it). The limits: kept for
     /// one hand-over and no longer; never on the inner act's own row; never for a repeat of either call. The log's
     /// carrier of the row leaves too, at the tick that runs this act again (a compaction after the hand-over). The
-    /// last field, written only when there is one: a row written before it reads as before.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "handed_if_written")]
+    /// Written whether or not there is one, so that the field after it is read in its place; a row written before
+    /// it reads as before.
+    #[serde(default, deserialize_with = "handed_if_written")]
     pub handed: Option<Handed>,
+    /// Needs HEALTH-RANDOM and ESIGN-LINK: the seed of the random bytes this act's body drew
+    /// (`CoreCalls::act_random`), so that its next run is handed the same bytes. The last field: a row written
+    /// before it has none, and its act draws a new seed.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "random_if_written")]
+    pub random: Option<[u8; 32]>,
 }
 
 /// An answer that is handed over once ([`WaitingAct::handed`]), with the rows the inner act's request may have been
@@ -110,6 +116,11 @@ fn handed_if_written<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Opti
     Ok(Option::<Handed>::deserialize(reader).unwrap_or_default())
 }
 
+/// The reader of the seed of a waiting row's random bytes: the seed where one was written, else none.
+fn random_if_written<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Option<[u8; 32]>, D::Error> {
+    Ok(Option::<[u8; 32]>::deserialize(reader).unwrap_or_default())
+}
+
 /// What a flight that is run again carries of its row: the row's key and version (its commit ends
 /// the wait, expecting the row as read), the inner act, and how that act ended when it was dropped.
 pub(crate) struct Waited {
@@ -119,6 +130,8 @@ pub(crate) struct Waited {
     pub(super) inner_dropped: Option<Name>,
     /// The inner act's answer that is not kept, handed to this run alone ([`WaitingAct::handed`]).
     pub(super) handed: Option<Handed>,
+    /// The seed of the act's random bytes its row kept ([`WaitingAct::random`]).
+    pub(super) random: Option<[u8; 32]>,
 }
 
 impl Waited {
@@ -140,7 +153,7 @@ pub fn read_waiting(view: &dyn View, inner: &HeldId) -> Option<(WaitingAct, Id)>
 
 /// The body of `f` answered that it waits on `inner`: ONE commit keeps the act, with its receipt and
 /// the key of its call at the stage "held" (GA-1). Nothing the body answered is applied.
-pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, times: Times) -> CallAnswer {
+pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, random: [u8; 32], times: Times) -> CallAnswer {
     let view = gate.store.snapshot();
     // The inner act is held for its ask, or (a wait two deep, the packs' need MR-5) is itself kept waiting on a
     // held act of its own: its end owes this act's next run the same way (`Flight::ends_the_wait`).
@@ -165,11 +178,14 @@ pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, 
         at: judged.input.place,
         actor: FrozenActor::freeze(&f.actor),
         for_whom: f.for_whom,
-        origin: FrozenOrigin::freeze(&f.origin),
+        // With the pack whose body called this act, as a held act keeps it, so its run again is told the same calling
+        // pack (`run_again`).
+        origin: FrozenOrigin::freeze(&f.origin).calling(f.from_outer.by_pack.as_ref()),
         request: f.request,
         inner,
         inner_dropped: None,
         handed: None,
+        random: Some(random),
     };
     let key = waiting_key(&inner);
     // Run again and waiting again: on the same inner act the row is written over as read; on another, the old row leaves.

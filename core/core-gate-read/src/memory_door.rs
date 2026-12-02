@@ -164,7 +164,7 @@ impl MemoryCalls for ActMemory<'_> {
         self.kept(core_memory::put_entity_with_claims_admitted(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), &|key| self.import_admitted(key), kind, &self.proved(cx), new, claims), |(_, _, batch)| batch)
     }
     fn state_claim(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
-        self.kept(core_memory::state_claim_from_shown_admitted(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|key| self.import_admitted(key), self.own_kind(kind)?, &self.proved(cx), new), |(_, batch)| batch)
+        self.kept(core_memory::state_claim_from_shown_for(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), &|key| self.import_admitted(key), self.own_kind(kind)?, &self.proved(cx), new), |(_, batch)| batch)
     }
     /// At a key an erase closed: the erase's word only for a row of the pack's own kind that every reader of the act
     /// could have been shown ([`Self::erase_word_seen`]), else the one word.
@@ -186,6 +186,23 @@ impl MemoryCalls for ActMemory<'_> {
             self.0.keep_handed(batch);
         }
         self.kept(answered, |batch| batch)
+    }
+    /// Over the act's own view, with the sources read as [`Self::put_table_row_in_batch`] reads them; the handed batch
+    /// is kept beside the answer the same way.
+    fn put_record_in_batch(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord, batch: &Batch) -> Result<(RecordId, Batch), Refusal> {
+        let kinds = &self.0.tables().kinds;
+        let own = |name: &Name| self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner);
+        let sees_reading = |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
+        let answered = core_memory::put_record_in_batch(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &sees_reading, &own, self.own_kind(kind)?, &self.proved(cx), new, batch);
+        if answered.is_ok() {
+            self.0.keep_handed(batch);
+        }
+        self.kept(answered, |(_, batch)| batch)
+    }
+    /// Over the whole view, for a row of the calling pack's kinds that the act's own view gives, whoever wrote it.
+    fn delete_own_kind(&self, _handed: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
+        let deleted = core_memory::delete_of_own_kind(SideRows(self.0.whole()), &|key| self.shown(key), &|kind| self.own_kind_named(kind), &self.0.tables().kinds, &self.proved(cx), key);
+        self.kept(deleted, |batch| batch)
     }
     /// Over the act's own view, never the view handed in. That view gives every edit of a document or none, so a
     /// document with an edit its readers are not shown is answered `None`, not as an empty text.
