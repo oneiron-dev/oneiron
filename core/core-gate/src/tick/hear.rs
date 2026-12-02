@@ -242,7 +242,8 @@ fn arm_from_one_page(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &Jo
         // moves the cursor in a commit of its own only when it held a change of a heard kind or half a page of
         // others: a commit for every few of the Gate's own receipts would write a receipt, which the next tick
         // would read, and the tick would feed itself; one commit for a full page cannot.
-        let passed = found.more || found.heard_kinds || found.others >= FEED_PAGE / 2;
+        // Need C-3: a cursor idle for longer than the feed is kept moves too (`upkeep::idle_past_retention`).
+        let passed = found.more || found.heard_kinds || found.others >= FEED_PAGE / 2 || super::upkeep::idle_past_retention(gate, &reader, pass.times.recording);
         if passed {
             let mut c = CoreCommit::new(gate, VERB_HEAR, &[reader.as_slice(), &found.through.to_be_bytes()].concat());
             c.arrived.push(Op::Acknowledge { reader, through: found.through, at: pass.times.recording });

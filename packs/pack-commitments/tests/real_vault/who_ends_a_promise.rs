@@ -160,9 +160,9 @@ fn a_keep_and_the_erase_of_the_row_it_rested_on_between_two_ticks_leave_the_occu
     let shown = turn(&mut vault, "the lease came back signed");
     let _: Settled = vault.owner(verbs::KEEP, &KeepArgs { promise: made.promise, occurrence, reference: Some(shown.clone()) }, home());
     vault.erase_confirmed(&shown, home());
-    ticks_allowing_the_cores_feed_gap(&mut vault);
+    ticks_with_no_refusal(&mut vault);
     assert_eq!((state_of(&mut vault, made.promise).state, occurrences(&mut vault, made.promise)[0].kept), (Stated::Open, false), "no evidence stands");
     vault.tick_after(3 * DAY);
-    ticks_allowing_the_cores_feed_gap(&mut vault);
+    ticks_with_no_refusal(&mut vault);
     assert_eq!(phases_of(&due_rows(&mut vault), occurrence), vec![Phase::ComingDue, Phase::Due, Phase::Lapsed], "open again, it comes due and lapses");
 }
