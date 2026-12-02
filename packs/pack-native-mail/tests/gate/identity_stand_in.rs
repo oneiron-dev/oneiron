@@ -5,7 +5,7 @@
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version};
+use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version};
 use pack_native_mail::forms::port;
 
 pub const ASK: Name = Name::new("identity.ask");
@@ -44,11 +44,12 @@ impl CompiledBody for IdentityStandIn {
     fn pin(&self) -> Pin {
         self.0.pin()
     }
-    fn call(&self, _name: &Name, _cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, _name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let unreadable = || Refusal::new(Name::new("identity.unreadable"), "not an ask");
-        let (operation, request): Ask = postcard::from_bytes(&postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args).map_err(|_| unreadable())?;
+        // The contract's own reader of the input frame; the filler's bytes are the answer as they came.
+        let (operation, request): Ask = postcard::from_bytes(&core_pack_api::read_input(&self.0.verbs[0], &cx.place, input)?.args).map_err(|_| unreadable())?;
         match core.call_port(&PortCall::new(port::PROVIDER, operation).filled_by(pack_native_mail::PACK), &request, None) {
-            PortAnswer::Answered(output) => Ok(Answer { output: postcard::to_allocvec(&output).expect("bytes"), ..Answer::default() }),
+            PortAnswer::Answered(output) => Ok(Answer { output, ..Answer::default() }),
             PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
             other => Err(other.answered().err().unwrap_or_else(unreadable)),
         }

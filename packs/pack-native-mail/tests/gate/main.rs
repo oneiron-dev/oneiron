@@ -41,8 +41,7 @@ fn ask<T: serde::Serialize>(vault: &mut Vault, operation: Name, request: &T) -> 
 
 fn answer_of<T: serde::de::DeserializeOwned>(answer: core_gate::types::CallAnswer) -> T {
     let (output, _) = done(answer, &ASK);
-    let bytes: Vec<u8> = postcard::from_bytes(&output).expect("the filler's bytes");
-    postcard::from_bytes(&bytes).expect("the port's form")
+    postcard::from_bytes(&output).expect("the port's form")
 }
 
 fn provision_request(address: &str) -> ProvisionRequest {
