@@ -183,14 +183,16 @@ fn when_two_machines_each_admitted_another_candidate_the_version_both_saw_stays_
     };
     let (here, there) = (candidate(&mut first, "1.0.1"), candidate(&mut first, "1.0.2"));
     let bea = first.let_in("Bea", Some(home()));
-    // By name: on the second machine the pack's preset for her role is not in force (her list there is refused
-    // `grant.missing_power`), so the powers she uses there are given her one by one.
-    first.give(Holder::person(bea.person), None, &[verbs::ADMIT, verbs::GET, core_pack_api::decls::grant::powers::READ], Reach::At(home()));
+    // A member's role preset holds `skills.get` and the core's read on the paired second machine too, once that
+    // machine was opened again after the copy that brought the pack in; the admit is an admin's power, given her
+    // by name.
+    first.give(Holder::person(bea.person), None, &[verbs::ADMIT], Reach::At(home()));
     // The Owner's row "reversible work never asks": Bea's admit on the second machine, where the Owner holds no
     // key to answer an ask with, then goes on.
     first.never_ask_for_reversible_work();
     let mut second = first.pair_a_second_machine();
     first.give_a_full_copy(&mut second);
+    second.reopen();
 
     // Before they meet again: the Owner admits one candidate on the first machine, Bea the other on the second.
     let _: Moved = first.owner(verbs::ADMIT, &VersionArgs { skill: here.skill }, home());
