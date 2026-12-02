@@ -101,6 +101,9 @@ pub mod verbs {
     pub const LOAN_DAYS: Name = Name::new("library.shelf.loan_days_of");
     /// The read of ONE PERSON'S own value of the Setting at one shelf: the person is named in the input.
     pub const LOAN_DAYS_OF_PERSON: Name = Name::new("library.shelf.loan_days_of_person");
+    /// The reads of the pack's key beside the values handed with the act: at a named place (0), of one person (1),
+    /// with its origin (2), and of a key of the core's at a named place (3). The input: which, a place, a person.
+    pub const LOAN_DAYS_BESIDE: Name = Name::new("library.loan_days_beside");
 }
 
 /// How many days a book of one shelf is lent for: a value at the vault, and one at each shelf.
@@ -179,7 +182,7 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
     let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT, verbs::SETTLE_FACT_WITH_LINEAGE];
-    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES, verbs::CARD_SOURCES_OF, verbs::CARDS_FROM];
+    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::LOAN_DAYS_BESIDE, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES, verbs::CARD_SOURCES_OF, verbs::CARDS_FROM];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
     // value at a pack's row is kept on the machine it was set on (so is this key's value at the vault).
@@ -426,6 +429,20 @@ impl CompiledBody for LibraryBody {
             let (shelf, person): (Vec<u8>, core_pack_api::base::fingerprint::Id) = args(input)?;
             let days = core.setting_at_row(&KEY_LOAN_DAYS, &kinds::SHELF, &RowKey::new(kinds::SHELF, shelf), Some(person))?;
             done(&days.as_int().unwrap_or(LOAN_DAYS_DEFAULT), Batch::new())
+        } else if name == &verbs::LOAN_DAYS_BESIDE {
+            // The reads beside the values handed with the act: each is one call, and each refusal is the core's own.
+            let (which, place, person): (u8, core_pack_api::rows::scope::Place, Id) = args(input)?;
+            let days = |value: Value| value.as_int().unwrap_or(LOAN_DAYS_DEFAULT);
+            let read: (i64, bool, u64) = match which {
+                0 => (days(core.setting_at(&KEY_LOAN_DAYS, &place)?), false, 0),
+                1 => (days(core.setting_of_person(&KEY_LOAN_DAYS, person)?), false, 0),
+                2 => {
+                    let origin = core.setting_origin(&KEY_LOAN_DAYS)?;
+                    (days(origin.value), origin.mark == core_pack_api::decls::setting::SetBy::Risky, origin.acts.len() as u64)
+                }
+                _ => (days(core.setting_at(&Name::new("gate.undo_send_window_ms"), &place)?), false, 0),
+            };
+            done(&read, Batch::new())
         } else if name == &verbs::CRATE_OVER_SHELF {
             // The shelf is read first, as for the delete above: a put over a row is taken only where this act's view gave it.
             let over: BareArgs = args(input)?;

@@ -477,8 +477,9 @@ pub trait CoreCalls {
     /// Need SHARE-PERSON-KEY of the fan-out: the value in force for ONE person of one of the calling pack's OWN
     /// keys that is kept at a person's place, at this act's place and on this machine.
     /// It can NOT read: a key another pack declared (`setting.unknown_key`); a key that admits no person's place
-    /// (`setting.place_not_admitted`); and, unless the act is the pack's own (`ActContext::is_own_act_of`), the
-    /// value of any person but the act's actor and the one the act is for (`setting.another_persons_value`).
+    /// (`setting.place_not_admitted`); and, unless the act is the pack's own (`ActContext::is_own_act_of`) and no
+    /// body called it ([`CoreCalls::called_by_a_body`]), the value of any person but the act's actor and the one the
+    /// act is for (`setting.another_persons_value`).
     fn setting_of_person(&self, _key: &Name, _person: Id) -> Result<Value, Refusal> {
         Err(Refusal::new(words::NO_SETTING_AT_ROW, "this core reads no Setting of a named person"))
     }
