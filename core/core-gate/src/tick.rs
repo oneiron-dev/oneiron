@@ -29,7 +29,7 @@ mod armed_tests;
 pub(crate) mod deposits;
 mod due;
 mod erase;
-mod hear;
+pub(crate) mod hear;
 #[cfg(test)]
 pub(crate) mod hear_tests;
 #[cfg(test)]

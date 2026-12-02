@@ -144,21 +144,26 @@ impl JudgeBody {
 
     /// `judge.fit.run`. The labelled answers are another pack's rows, and a pack reads another pack's rows only through
     /// a read verb that pack declares (a nested call under the caller's audience): never its table through the view.
-    // NAMES[standing-questions]: it has published no read verb for its labels yet, so a run takes in no labelled
-    // answer and fits nothing (NOT PASSED: "waits for the read verb of standing-questions"). `NOTES.md` lists the
-    // fields the fit needs from that verb; its answer is handed to [`JudgeBody::fit_from`] as it is.
+    // NAMES[standing-questions]: it has published no read verb for its labels yet, so a run's read does not answer
+    // and the run fits and deletes nothing (NOT PASSED: "waits for the read verb of standing-questions"). `NOTES.md`
+    // lists the fields the fit needs from that verb; its answer is handed to [`JudgeBody::fit_from`] as it is.
     fn fit_run(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
-        self.fit_from(cx, view, Vec::new())
+        self.fit_from(cx, view, None)
     }
 
-    /// The fit of `labels`: each labelled answer with the place its label row sits at, `None` for a row that did not
-    /// read as its form. A fit is fitted from the labelled answers of ONE place and its row sits at that place. The
-    /// pack's own job, judged for the whole vault, fits every place handed in and writes each fit at the place of its
-    /// labels; a run by hand touches only the rows of the place it runs at. The row of a group that is no longer
-    /// fitted (its labels were erased, or too few stand) is deleted, except: a run that read no labelled answer
-    /// deletes nothing, and a place where a row did not read keeps its fits. A row that does not read is counted in
-    /// the answer, never left out in silence.
-    pub(crate) fn fit_from(&self, cx: &ActContext, view: &dyn View, labels: Vec<(Place, Option<LabelledAnswer>)>) -> Result<Answer, Refusal> {
+    /// The fit of `labels`, the answer of the read of the labelled answers: each labelled answer with the place its
+    /// label row sits at, `None` for a row that did not read as its form; `None` whole when the read did not answer.
+    /// A fit is fitted from the labelled answers of ONE place and its row sits at that place. The pack's own job,
+    /// judged for the whole vault, fits every place handed in and writes each fit at the place of its labels; a run by
+    /// hand touches only the rows of the place it runs at. The row of a group that is no longer fitted (its labels were
+    /// erased, or too few stand) is deleted at every place the run reaches, also when the read answered no label at
+    /// all (an erase of every label takes every fit), except: a place where a row did not read keeps its fits, and a
+    /// read that did not answer deletes nothing. A row that does not read is counted in the answer, never left out in
+    /// silence.
+    pub(crate) fn fit_from(&self, cx: &ActContext, view: &dyn View, labels: Option<Vec<(Place, Option<LabelledAnswer>)>>) -> Result<Answer, Refusal> {
+        let Some(labels) = labels else {
+            return Ok(Answer { output: encode(&FitsRun::default()), ..Answer::default() });
+        };
         if labels.len() > LABELS_READ_CEILING {
             return Err(Refusal::new(words::LABELS_OVER_CEILING, format!("{} labelled answers; one run takes in at most {LABELS_READ_CEILING}", labels.len())));
         }
@@ -191,12 +196,10 @@ impl JudgeBody {
             }
         }
         let mut removed = 0u32;
-        if !by_place.is_empty() {
-            for (key, place, _) in self.fit_rows(view, reached)? {
-                if !kept.contains(&key) && !unread_at.contains(&place) {
-                    batch = batch.delete(key);
-                    removed += 1;
-                }
+        for (key, place, _) in self.fit_rows(view, reached)? {
+            if !kept.contains(&key) && !unread_at.contains(&place) {
+                batch = batch.delete(key);
+                removed += 1;
             }
         }
         let run = FitsRun { written: u32::try_from(kept.len()).unwrap_or(u32::MAX), removed, unreadable };
