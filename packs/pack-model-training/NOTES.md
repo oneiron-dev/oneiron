@@ -1,4 +1,4 @@
-# pack-model-training: notes of the first build, its three mend runs and a follow-up run on the landed pack
+# pack-model-training: notes of the first build, its three mend runs and two follow-up runs on the landed pack
 
 The three numbers (on the builders' machine, `tools/crate_seconds.sh pack-model-training`, after the second mend run,
 while other builders compiled): SEE `HAND-IN.md` of the run for the seconds; about 3,800 lines of Rust in the crate.
@@ -17,7 +17,7 @@ the cancel and the discard, and the reads. `train.test`, `train.bind` and `train
 | # | Sentence (short) | State | Test, or why not |
 | --- | --- | --- | --- |
 | 1 | twenty rows, twenty sources, no shared item or source, others left out while off | PASSED | `gate::a_set_cut_from_twenty_rows_names_twenty_sources_its_parts_share_no_item_and_no_source_and_a_source_of_others_is_left_out_while_off` (reads the stored large bytes: EVERY one of the twenty lines is in the one stored part whose hash the run pins for its source's side; the member's words in none while off; one switched-on family lets in that source alone; two rows derived from ONE real source through the core's `memory.put_record` sit with it in the one part their family's side names). It does not read the parts' `written_from` lists: the source keys are proved by the side each line lands on |
-| 2 | a run through an order of `gpu-jobs`: only the training hash handed; a wrong file hash or a flipped probe ends in `train.custody_failed` | NOT PASSED | waits for the pack's own replay of the pinned probes (needs a serve of a checkpoint by its pin with token and logit reads: `local-inference`) and for the entry that hears the order's end (not declared; TRAIN-N2 is withdrawn). Against the real `gpu-jobs` (landed): one order under the run's key, the same arguments answered that order, a stopped start placed later from the stored workload, every form byte for byte with the crate (`gpu::*`); the workload names the recipe's files as its outputs, and they come home kept through a full serve on a stand-in of the trainer's scope (`gpu::a_local_order_of_an_adapter_recipe_names_the_adapters_files_as_its_outputs_not_the_bases`, `gpu::an_adapter_recipes_order_served_to_its_end_comes_home_with_the_adapters_files_kept`); the base is kept by the pack and checked before a dispatch (`base::*`); the report covers exactly the pack's pinned probes (`take::a_probe_report_with_a_probe_the_pack_did_not_pin_fails_the_custody_and_keeps_nothing`); only the recipe's load files are admitted (`take::a_returned_file_the_recipe_does_not_write_fails_the_custody_and_keeps_nothing`). Proved in part, on the outside path: a wrong file hash, a flipped probe and an end for another spec end in `train.custody_failed` (`take::a_returned_file_with_one_wrong_hash_ends_the_run_in_train_custody_failed_and_keeps_nothing`, `take::a_flipped_probe_or_an_end_for_another_spec_fails_the_custody_and_keeps_nothing`); the trainer's workload names its outputs and the base and never the held-out part (`tests::the_trainers_workload_names_its_outputs_and_the_base_and_never_the_held_out_part`). A custody that holds ends `KeptUnproved`, never `Returned` |
+| 2 | a run through an order of `gpu-jobs`: only the training hash handed; a wrong file hash or a flipped probe ends in `train.custody_failed` | NOT PASSED | on ANY real model it waits for GPU-N2 as well: `train.base.keep_file`, and with it `train.start` on a real base, is refused above 256 MiB a file (see the second follow-up run); waits for the pack's own replay of the pinned probes (needs a serve of a checkpoint by its pin with token and logit reads: `local-inference`) and for the entry that hears the order's end (not declared; TRAIN-N2 is withdrawn). Against the real `gpu-jobs` (landed): one order under the run's key, the same arguments answered that order, a stopped start placed later from the stored workload, every form byte for byte with the crate (`gpu::*`); the workload names the recipe's files as its outputs, and they come home kept through a full serve on a stand-in of the trainer's scope (`gpu::a_local_order_of_an_adapter_recipe_names_the_adapters_files_as_its_outputs_not_the_bases`, `gpu::an_adapter_recipes_order_served_to_its_end_comes_home_with_the_adapters_files_kept`); the base is kept by the pack and checked before a dispatch (`base::*`); the report covers exactly the pack's pinned probes (`take::a_probe_report_with_a_probe_the_pack_did_not_pin_fails_the_custody_and_keeps_nothing`); only the recipe's load files are admitted (`take::a_returned_file_the_recipe_does_not_write_fails_the_custody_and_keeps_nothing`). Proved in part, on the outside path: a wrong file hash, a flipped probe and an end for another spec end in `train.custody_failed` (`take::a_returned_file_with_one_wrong_hash_ends_the_run_in_train_custody_failed_and_keeps_nothing`, `take::a_flipped_probe_or_an_end_for_another_spec_fails_the_custody_and_keeps_nothing`); the trainer's workload names its outputs and the base and never the held-out part (`tests::the_trainers_workload_names_its_outputs_and_the_base_and_never_the_held_out_part`). A custody that holds ends `KeptUnproved`, never `Returned` |
 | 3 | `train.test` writes `train.score`; an overlap is `train.overlap` and cannot be bound | NOT PASSED | `train.test` is not built (the scorer's order waits for `gpu-jobs`); the overlap rule is a property, `tests::an_overlap_is_never_bound` |
 | 4 | an Owner's `train.bind` sets `model.roles` with no ask; a member is refused | NOT PASSED | TRAIN-N1 with PACK-TAP (nested signed acts: the pack tap, not landed) |
 | 5 | closed between "binding" and the nested set; settled at the next read; unbind only while the seat names this result | NOT PASSED | TRAIN-N1 with PACK-TAP; the rules are pure and proved: `tests::a_bind_settles_from_the_seat_and_an_unbind_puts_back_only_while_the_seat_names_it` |
@@ -218,8 +218,8 @@ erase with the body switched off is not tried yet).
   the run is given up once the cancel answers it cancelled. This carries `train.cancel`'s rule (gpu-jobs may only
   record a stop while an attempt is open: the run stays as it is until the order is closed, and a later give-up
   ends it). No order under the key (or `gpu.no_order_under_key` at the cancel), or a closed one: given up at once,
-  nothing placed and nothing cancelled. The Owner's give-up or cancel of a run ANOTHER person left dispatching is
-  refused `train.dispatch_not_settled`; the starter settles it (`gpu::a_give_up_while_the_runs_order_stands_at_gpu_jobs_cancels_that_order_once_by_the_runs_key`,
+  nothing placed and nothing cancelled. The Owner's cancel of a run ANOTHER person left dispatching is refused
+  `train.dispatch_not_settled`; the Owner's give-up of it finds its order otherwise (the second follow-up run) (`gpu::a_give_up_while_the_runs_order_stands_at_gpu_jobs_cancels_that_order_once_by_the_runs_key`,
   `gpu::a_give_up_with_no_order_under_the_runs_key_places_nothing_and_cancels_nothing_and_the_discard_follows`,
   `gpu::a_cancel_of_a_run_still_dispatching_places_no_order_and_only_the_starters_cancel_settles_it`).
 - The Grant the pack asks names `gpu.order.by_key` (the landed crate declares it). A person who gives up or cancels
@@ -232,12 +232,43 @@ erase with the body switched off is not tried yet).
   a yes is then refused whole. So no row is named (what the core takes today), and THE RUN'S ROW IS OWED on those
   three calls. Measured on the base host with the binds left out: a start held at its place, the run given up by its
   starter before the yes, and the yes still places one order behind the given-up run (the start's resume is then
-  refused `train.wrong_state`). NOT PASSED until those needs land.
+  refused `train.wrong_state`). The second follow-up run cancels that order in the start's resume (below); the bind
+  itself stays owed until those needs land.
 - `train.base.keep_file` is bounded by the take's ceiling `FILE_BYTES_MAX` (256 MiB), checked on the pin and on the
   bytes before a byte is hashed: `train.too_large`, nothing kept
   (`base::a_base_file_pinned_above_the_ceiling_is_refused_train_too_large_and_keeps_nothing`). The old rule
   (`custody/stream.rs` lines 49 to 95) read each file through a reader bounded by its pinned length and held none
   whole, with no maximum; stretches across acts wait for the core's staging in parts (GPU-N2).
+
+## The second follow-up run on the landed pack (the second reading of the follow-up)
+- THE RUN'S OWN PLACE. gpu-jobs keeps a keyed order at the place of the act that placed it, and a nested call runs at
+  the act's place. `for_the_starter` (shared by `train.start`, `train.cancel` and `train.give_up` of a run that runs
+  here) also refuses `train.dispatch_not_settled` unless the act is at the run's own place, so the place, the read by
+  key and the cancel by key are the run's (`gpu::a_give_up_from_a_place_that_holds_the_runs_place_is_refused_and_at_the_runs_own_place_cancels_its_order_once`).
+- THE YES THAT COMES AFTER A GIVE-UP (Landing 61). A start whose place waits on a yes leaves no order; the starter's
+  give-up finds none and ends the run; the yes places the order under the run's key and resumes the start. The
+  start's resume now finds the run given up (or cancelled), reads `gpu.order.by_key` and cancels an open order BY THE
+  KEY before it refuses `train.wrong_state`: no order stands behind the ended run
+  (`gpu::a_held_place_whose_run_is_given_up_before_the_yes_leaves_no_order_standing_behind_the_run`). The bind that
+  would stop the yes itself stays owed (BIND-CALLER-VIEW, FOLD-BINDS-ASK).
+- NO RUN IS LEFT WITH NO WAY OUT. The Owner's own `train.give_up` of a run another started (the starter has left, or
+  holds no `train.give_up`) finds the run's order by gpu-jobs' published reads: `gpu.order.list`, then
+  `gpu.order.read` of each order not closed, the one whose `output_to` is the run; it cancels it BY ITS ID
+  (`gpu::the_owners_give_up_of_a_run_another_started_finds_its_order_by_gpu_jobs_list_and_cancels_it_by_its_id`).
+  gpu-jobs that cannot answer the list, a read or the cancel: the run is given up under the state's word
+  `train.given_up.order_may_stand` (a receipt word), the loss the verb declares (`DataWithNoCopy`). No test reaches
+  that branch yet: on the base host gpu-jobs answers whenever a run can be dispatching here. The Grant the pack asks
+  names `gpu.order.list`.
+- A DONE ORDER IS NOT THROWN AWAY. A give-up (the starter's or the Owner's) that finds the run's order done writes the
+  run `Ordered` by it: a finished, paid result stands at gpu-jobs, and `train.take` settles it. No test reaches it
+  yet (an order is served to its end only after a start has written `Ordered`).
+- THE RULE OF AN OPEN ATTEMPT, now with a test of its own: while an attempt of the run's order is open, gpu-jobs only
+  records the stop; the run stays dispatching with one CANCEL row; after the attempt has ended a later give-up ends
+  the run (`gpu::a_give_up_while_an_attempt_of_the_runs_order_is_open_records_the_stop_and_a_later_give_up_ends_the_run`).
+- THE CEILING OF A BASE FILE STAYS. `train.base.keep_file` refuses a file above 256 MiB (`train.too_large`): one act
+  cannot take gigabytes. A real base weights file is about 1 GB for a 0.5B model in bf16, and shards are 2 to 5 GB.
+  So `train.base.keep_file`, and with it `train.start` on ANY real base, waits for the core's staging of large bytes
+  in parts (GPU-N2), and the gate's sentence 2 cannot pass on a real model until then.
 
 ## Names other packs lean on
 `NAMES.md` in the builder's folder: the verbs with their forms, the port `train.compute` with its three operations, the

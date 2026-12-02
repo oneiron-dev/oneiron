@@ -143,7 +143,11 @@ pub(crate) fn stopped_between_the_pin_and_the_place() -> Stopped {
 
 /// The same, with the run prepared and started at a project of that name started inside home (`None`: at home).
 fn stopped_at(project: Option<&str>) -> Stopped {
-    let mut vault = open_with_gpu();
+    stopped_in(open_with_gpu(), project)
+}
+
+/// The same, in this vault.
+fn stopped_in(mut vault: Vault, project: Option<&str>) -> Stopped {
     let place = project.map_or_else(home, |name| vault.start_project(name, home().world));
     let person = vault.let_in("a person", None);
     let holder = core_pack_api::decls::grant::Holder::person(person.person.0);
@@ -373,11 +377,10 @@ fn a_local_order_of_an_adapter_recipe_names_the_adapters_files_as_its_outputs_no
     assert_eq!(workload.row.pin.outputs, adapter_writes().into_iter().map(|(_, name)| name).collect::<Vec<_>>(), "the adapter's files are the outputs kept");
 }
 
-/// HIGH 3's other half, through a full serve: an adapter recipe's order is placed, launched on the trainer's scope,
-/// ended with the adapter's files, and taken: those files are kept beside the run, each checked against its hash.
-#[test]
-fn an_adapter_recipes_order_served_to_its_end_comes_home_with_the_adapters_files_kept() {
-    use crate::trainer_scope::{self, FINISH, Finish};
+/// A vault with `gpu-jobs` served by the test's trainer scope, its machine execution on: an order is placed and its
+/// attempt launched by the ticks.
+fn open_with_a_trainer_scope() -> Vault {
+    use crate::trainer_scope;
     let (scope, scope_body) = trainer_scope::filler();
     let build = Build::default()
         .with_pack(pack_notes::declaration(), pack_notes::body())
@@ -394,6 +397,54 @@ fn an_adapter_recipes_order_served_to_its_end_comes_home_with_the_adapters_files
     };
     set(&mut vault, pack_gpu_jobs::keys::SCOPE_FILLED_BY, core_pack_api::decls::setting::Value::Text(trainer_scope::FILLER.into()));
     set(&mut vault, pack_gpu_jobs::keys::MACHINE_EXECUTION, core_pack_api::decls::setting::Value::Name(Name::new("on")));
+    vault
+}
+
+/// The reading's LOW at this file: the rule the give-up carries from `train.cancel`. While an attempt of the run's
+/// order is open, gpu-jobs only records the stop: the run stays dispatching, with one CANCEL row. Once the attempt has
+/// ended, a later give-up ends the run.
+#[test]
+fn a_give_up_while_an_attempt_of_the_runs_order_is_open_records_the_stop_and_a_later_give_up_ends_the_run() {
+    use crate::trainer_scope::{FINISH, Finish};
+    let Stopped { mut vault, person, holder, start, workload, .. } = stopped_in(open_with_a_trainer_scope(), None);
+    vault.give(holder.clone(), None, &[gpu_names::ORDER_PLACE], core_grant::Reach::At(home()));
+    let (_, refused) = as_person(&mut vault, &person.key, gpu_names::ORDER_PLACE, &our_place(workload, start.run));
+    assert!(refused.is_empty(), "the order is placed: {refused:?}");
+    let stood = gpu_rows(&mut vault, pack_gpu_jobs::kinds::ORDER);
+    let [order] = stood.as_slice() else { panic!("one order stands: {stood:?}") };
+    let order = Id::from_stored(&order.key).expect("an order's key is its id");
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    let seen: pack_gpu_jobs::forms::OrderSeen = vault.owner(gpu_names::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, home());
+    let [(1, placement)] = seen.placements.as_slice() else { panic!("one placement: {seen:?}") };
+    assert_eq!(seen.attempts.len(), 1, "an attempt is open: {seen:?}");
+    may_give_up(&mut vault, holder);
+    let (_, refused) = as_person(&mut vault, &person.key, verbs::GIVE_UP, &RunRef { run: start.run });
+    assert!(refused.is_empty(), "the give-up is taken: {refused:?}");
+    let run: RunSeen = vault.owner(verbs::READ, &RunRef { run: start.run }, home());
+    assert!(matches!(run.row.state, RunState::Dispatching { .. }), "the run stays dispatching while the attempt is open: {:?}", run.row.state);
+    assert_eq!(gpu_rows(&mut vault, pack_gpu_jobs::kinds::CANCEL).len(), 1, "the stop is recorded once");
+    let finished = vault.owner_answer(FINISH, &Finish { key: placement.key, outputs: Vec::new() }, core_vault::log::log_place());
+    proofs_host::done(finished, &FINISH);
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    let (_, refused) = as_person(&mut vault, &person.key, verbs::GIVE_UP, &RunRef { run: start.run });
+    assert!(refused.is_empty(), "the later give-up is taken: {refused:?}");
+    let run: RunSeen = vault.owner(verbs::READ, &RunRef { run: start.run }, home());
+    assert_eq!(run.row.state, RunState::GivenUp { why: words::GIVEN_UP }, "the later give-up ends the run");
+    let read: pack_gpu_jobs::forms::OrderSeen = vault.owner(gpu_names::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, home());
+    assert_ne!(read.state.state, pack_gpu_jobs::forms::OrderState::Done, "no finished result was taken for the run given up: {:?}", read.state);
+    assert_eq!(gpu_rows(&mut vault, pack_gpu_jobs::kinds::CANCEL).len(), 1, "still one CANCEL row");
+}
+
+/// HIGH 3's other half, through a full serve: an adapter recipe's order is placed, launched on the trainer's scope,
+/// ended with the adapter's files, and taken: those files are kept beside the run, each checked against its hash.
+#[test]
+fn an_adapter_recipes_order_served_to_its_end_comes_home_with_the_adapters_files_kept() {
+    use crate::trainer_scope::{FINISH, Finish};
+    let mut vault = open_with_a_trainer_scope();
     let started = started_here(&mut vault);
     let RunState::Ordered { order } = started.state else { panic!("ordered: {:?}", started.state) };
     for _ in 0..3 {
