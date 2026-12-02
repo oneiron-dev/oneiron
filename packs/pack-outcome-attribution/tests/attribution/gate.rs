@@ -1,0 +1,120 @@
+//! The sentences of the gate (the brief's section 6) and the four every pack owes, each through the base host.
+
+use super::*;
+use pack_outcome_attribution::forms::{JudgeArgs, Judged, LabelArgs, OutcomeState, WithdrawArgs};
+use pack_outcome_attribution::labels::OutcomeLabel;
+use pack_outcome_attribution::{PACK, kinds, words};
+use proofs_host::refused;
+
+/// Sentence 1 (the try's lane) and the first of the four: installed with the core's verb, used with no step by hand.
+/// The end of a try is heard; after one tick there is one judgment, its shares over the six labels sum to one, and a
+/// judgment held unclear changes no estimate.
+#[test]
+fn installed_and_used_with_no_step_by_hand_a_failed_try_is_heard_and_one_judgment_holds_shares_that_sum_to_one() {
+    let mut vault = open();
+    let doer = vault.let_in("Doer", Some(home()));
+    a_try(&mut vault, Some(doer.key), "a try that fails", true);
+    vault.ticks(2);
+    let seen = outcomes(&mut vault);
+    assert_eq!(seen.len(), 1, "one judgment for one ended try");
+    let judged = &seen[0];
+    assert!(!judged.succeeded);
+    assert_eq!(judged.shares.iter().map(|(_, share)| u32::from(*share)).sum::<u32>(), 1000, "the shares sum to one");
+    // No rule settles a failure whose facts are on the run's record (G15): it is held unclear (the model tier is G9).
+    assert_eq!(judged.state, OutcomeState::Unclear);
+    assert_eq!(reliability(&mut vault, doer.person.into()).runs, 0, "an unclear judgment changes no number");
+}
+
+/// Sentence 2 (the doer's own run): the doer of a try is refused at `attribution.judge` for that try, and at
+/// `attribution.label`; the pack's own entry that hears judged it.
+#[test]
+fn the_doers_own_run_is_refused_at_judge_and_at_label_and_the_packs_own_entry_judged_it() {
+    let mut vault = open();
+    // The Owner holds every power by his own proof: a refusal here is the doer's rule, not a missing power.
+    a_try(&mut vault, None, "the Owner's own try", false);
+    vault.ticks(2);
+    let seen = outcomes(&mut vault);
+    assert_eq!(seen.len(), 1, "the pack's own entry judged the try");
+    let outcome = seen[0].row.clone();
+    let result_row = result_key_of(&mut vault, &outcome);
+    let refusal = refused(vault.owner_answer(verbs::JUDGE, &JudgeArgs { outcome: result_row }, home()));
+    assert_eq!(refusal.word, words::DOER_JUDGES, "{}", refusal.why);
+    let refusal = refused(vault.owner_answer(verbs::LABEL, &LabelArgs { judgment: outcome.clone(), label: OutcomeLabel::Environment }, home()));
+    assert_eq!(refusal.word, words::DOER_JUDGES, "{}", refusal.why);
+    let refusal = refused(vault.owner_answer(verbs::JUDGE_WITHDRAW, &WithdrawArgs { judgment: outcome }, home()));
+    assert_eq!(refusal.word, words::DOER_JUDGES, "{}", refusal.why);
+}
+
+/// Sentence 4 and the second of the four: after a close and a reopen a tick judges no outcome twice; an unclear
+/// judgment's label by a person settles it, with the answerer as its source, and the estimate then counts it.
+#[test]
+fn after_a_close_and_a_reopen_a_tick_judges_no_outcome_twice_and_a_persons_label_settles_the_unclear_judgment() {
+    let mut vault = open();
+    let doer = vault.let_in("Doer", Some(home()));
+    a_try(&mut vault, Some(doer.key), "a try that fails", true);
+    vault.ticks(2);
+    let before = outcomes(&mut vault);
+    vault.reopen();
+    vault.ticks(3);
+    assert_eq!(outcomes(&mut vault), before, "the same judgment, once, after a close and a reopen");
+    assert_eq!(rows_in(&mut vault, &kinds::JUDGMENT), 1);
+
+    let judgment = before[0].row.clone();
+    let labelled: Judged = vault.owner(verbs::LABEL, &LabelArgs { judgment: judgment.clone(), label: OutcomeLabel::ExecutionLapse }, home());
+    assert_eq!(labelled.state, OutcomeState::Judged);
+    let after = outcomes(&mut vault);
+    assert_eq!(after[0].shares, vec![(OutcomeLabel::ExecutionLapse, 1000)]);
+    // The answerer is the label's source: the row was written by the Owner's act.
+    let owner = vault.owner_person();
+    let stored = vault.stored_rows().into_iter().find(|(key, _)| key == &judgment).expect("the judgment is stored").1;
+    vault.reopen();
+    assert_eq!(stored.stamp.who, Id::from(owner), "the label's row is the answerer's write");
+    let estimate = reliability(&mut vault, doer.person.into());
+    assert_eq!(estimate.runs, 1, "the settled judgment counts");
+    assert!(estimate.beta_milli > estimate.alpha_milli, "a lapse charges the agent: {estimate:?}");
+    // A changed preference judges no try: refused in this lane.
+    let refusal = refused(vault.owner_answer(verbs::LABEL, &LabelArgs { judgment, label: OutcomeLabel::PreferenceShift }, home()));
+    assert_eq!(refusal.word, words::LABEL_OUTSIDE_LANE, "{}", refusal.why);
+}
+
+/// Sentence 5 (first half) and the third of the four: a reader who may not read an outcome reads no judgment of it.
+/// In the same place without the power he is refused; in another place with the power he is shown nothing.
+#[test]
+fn a_reader_who_may_not_read_an_outcomes_row_reads_no_judgment_of_it() {
+    let mut vault = open();
+    a_try(&mut vault, None, "a try at home", false);
+    vault.ticks(2);
+    assert_eq!(outcomes(&mut vault).len(), 1, "the Owner reads it");
+    let stranger = vault.let_in("Stranger", None);
+    let asked = OutcomesAsked { type_id: None, rows: Vec::new(), count: 0 };
+    let refusal = refused(vault.call_as(&stranger.key, verbs::OUTCOMES, &asked, home()));
+    assert!(refusal.word.as_str().starts_with("grant."), "{}: {}", refusal.word, refusal.why);
+    let elsewhere_member = vault.let_in("Elsewhere", Some(elsewhere()));
+    let seen: OutcomesSeen = decoded(vault.call_as(&elsewhere_member.key, verbs::OUTCOMES, &asked, elsewhere()), &verbs::OUTCOMES);
+    assert!(seen.outcomes.is_empty() && !seen.more, "nothing of home is shown elsewhere: {seen:?}");
+}
+
+/// Sentence 6 (first half) and the fourth of the four: an erase of a judged outcome, with this pack switched off,
+/// takes its judgment; the estimate is read again without it.
+#[test]
+fn an_erase_of_the_judged_outcome_takes_its_judgment_with_the_body_switched_off_and_the_estimate_is_read_again_without_it() {
+    let mut vault = open();
+    let doer = vault.let_in("Doer", Some(home()));
+    let task = a_try(&mut vault, Some(doer.key), "a try that will be erased", false);
+    vault.ticks(2);
+    assert_eq!(reliability(&mut vault, doer.person.into()).runs, 1, "the win counts before the erase");
+    assert_eq!(rows_in(&mut vault, &kinds::JUDGMENT), 1, "the judgment is stored before the erase");
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, vault_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase(&key_of_task(task), home());
+    assert_eq!(rows_in(&mut vault, &kinds::JUDGMENT), 0, "the judgment went with the outcome it judged");
+    done(vault.owner_answer(core_pack::verbs::SWITCH_ON, &PACK, vault_place()), &core_pack::verbs::SWITCH_ON);
+    vault.ticks(2);
+    assert_eq!(reliability(&mut vault, doer.person.into()).runs, 0, "the estimate is read again without it");
+}
+
+/// The key of the outcome row a judgment was written from, read from the store.
+fn result_key_of(vault: &mut Vault, judgment: &RowKey) -> RowKey {
+    let stored = vault.stored_rows().into_iter().find(|(key, _)| key == judgment).expect("the judgment is stored").1;
+    vault.reopen();
+    stored.read_in_form::<pack_outcome_attribution::forms::JudgmentRow>().expect("a judgment reads").outcome
+}

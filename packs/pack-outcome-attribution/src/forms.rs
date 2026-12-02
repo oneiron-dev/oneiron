@@ -39,9 +39,6 @@ pub mod names {
     /// The hearing entry's input is the core's stretch of heard changes; it answers counts.
     pub const HEARD_ARGS: Name = Name::new("attribution.form.heard_args");
     pub const HEARD: Name = Name::new("attribution.form.heard");
-    /// The two jobs: no arguments; they answer counts.
-    pub const SWEEP_ARGS: Name = Name::new("attribution.form.sweep_args");
-    pub const SWEPT: Name = Name::new("attribution.form.swept");
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -286,10 +283,87 @@ pub struct Heard {
     pub skipped: u32,
 }
 
-/// What one pass of a job did; the rest stays owed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Swept {
-    pub judged: u32,
-    pub unclear: u32,
-    pub owed: u32,
+
+// ---------------------------------------------------------------------------------------------------------------
+// The stored forms of the pack's rows (written by name: `Draft::in_form`).
+
+/// A row of `attribution.judgment`: one outcome, judged. Key: the judgment's id (made from the outcome's row key).
+/// Written from the outcome's row alone, so it is read by the readers of that row and goes with its erase.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JudgmentRow {
+    /// The outcome's row (a `tasks.result`).
+    pub outcome: RowKey,
+    /// The try: the result's attempt, else its task.
+    pub run: Id,
+    pub task: Id,
+    /// Who did the try (the result's writer): the executor its estimate is kept for.
+    pub doer: Id,
+    pub type_id: Option<Id>,
+    pub succeeded: bool,
+    pub state: OutcomeState,
+    /// Per mille, only labels with a share, in [`OutcomeLabel::ALL`] order.
+    pub shares: Vec<(OutcomeLabel, u16)>,
+    /// The versions the run used (witnessed), by id.
+    pub skills: Vec<Id>,
+    /// The pin of the judge that answered: the rule tier's, or `label` for a person's word.
+    pub judge: String,
+    /// The person whose label settled it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labelled_by: Option<Id>,
+}
+
+/// A row of `attribution.use`: a run used a version. Key: made from the load's row key. Written from the load.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UseRow {
+    pub run: Id,
+    pub skill: Id,
+    pub hash: String,
+    pub how: UseHow,
+}
+
+// The forms of other packs this pack reads, spelt again as their names pages publish them.
+
+/// `tasks`' `Outcome` (shared/names/tasks.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskOutcome {
+    Done,
+    Failed,
+}
+
+/// `tasks`' `Judged`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskJudged {
+    pub brief_revision: u32,
+    pub by: Id,
+}
+
+/// A row of `tasks.result`, by name (shared/names/tasks.md): the end of a try.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskResultRow {
+    pub task: Id,
+    pub attempt: Option<Id>,
+    pub outcome: TaskOutcome,
+    pub text: String,
+    pub by: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judged: Option<TaskJudged>,
+}
+
+/// `skills`' `LoadSeen`, the JSON of a `skills.load` record's field `load` (shared/names/skills.md part 4).
+// NAMES[skills]: `pack-skills` is not on the branch; read by field name as the page says.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadSeen {
+    pub run: Id,
+    pub skill: Id,
+    pub hash: String,
+    pub whole: bool,
+    pub at: Moment,
+}
+
+/// `task-types`' `PlacedRef`, the question of `tasktype.of`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacedRef {
+    pub placed: RowKey,
 }

@@ -1,0 +1,71 @@
+//! The witness of a use: a run's load of a version (a `skills.load` record the caller is shown) was a use. A load
+//! alone is not a use and a use is not a cause: only a witnessed use puts a version among what a judged run rode.
+
+use super::{AttributionBody, done, row_in_form, writer};
+use crate::forms::{LoadSeen, RetractArgs, UseRow, WitnessArgs, Witnessed};
+use crate::{kinds, others, verbs, words};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::{RecordBody, TABLE_RECORD};
+use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
+use core_pack_api::{ActContext, Answer, CoreCalls};
+
+/// Ceiling in code on the bytes of a load's field (the JSON of five short fields; rule 5).
+const MAX_LOAD_FIELD_BYTES: usize = 16 * 1024;
+
+impl AttributionBody {
+    pub(super) fn witness(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let args: WitnessArgs = self.args(&verbs::WITNESS, cx, input)?;
+        let row = view
+            .get(&args.load)
+            .filter(|row| args.load.table == TABLE_RECORD && row.kind == others::SKILLS_LOAD && row.place.is_inside(&cx.place))
+            .ok_or_else(|| Refusal::new(words::NO_SUCH_ROW, "no load of a skill with that key at this place"))?;
+        let load = load_of(&row.read::<RecordBody>().ok_or_else(|| unreadable_load("the record does not read"))?)?;
+        let key = use_key(&args.load);
+        let used = UseRow { run: load.run, skill: load.skill, hash: load.hash, how: args.how };
+        let draft = Draft::in_form(key.clone(), kinds::USE, row.place, &used).map_err(|_| Refusal::new(words::ROW_UNREADABLE, "a row of the pack does not encode"))?;
+        let batch = core.memory().put_table_row(view, self.kind(&kinds::USE), &writer(cx, core), draft, std::slice::from_ref(&args.load))?;
+        done(&Witnessed { use_row: key }, batch)
+    }
+
+    pub(super) fn retract(&self, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let args: RetractArgs = self.args(&verbs::WITNESS_RETRACT, cx, input)?;
+        let row = view
+            .get(&args.use_row)
+            .filter(|row| args.use_row.table == kinds::USE && row.place.is_inside(&cx.place))
+            .ok_or_else(|| Refusal::new(words::NO_SUCH_ROW, "no witnessed use with that key at this place"))?;
+        let _: UseRow = row_in_form(&row)?;
+        done(&Witnessed { use_row: args.use_row.clone() }, Batch::new().delete(args.use_row))
+    }
+}
+
+/// The key of the one use a load witnesses: made from the load's key.
+fn use_key(load: &RowKey) -> RowKey {
+    RowKey::by_id(kinds::USE, Id::of(Purpose::new("attribution.use.id"), &[&load.key]))
+}
+
+/// The load a `skills.load` record holds: its one field `load`, the JSON of `LoadSeen` in lower-case hex.
+fn load_of(record: &RecordBody) -> Result<LoadSeen, Refusal> {
+    let field = record.fields.get("load").ok_or_else(|| unreadable_load("the record has no field `load`"))?;
+    if field.len() > MAX_LOAD_FIELD_BYTES * 2 {
+        return Err(unreadable_load("the field `load` is past its ceiling in code"));
+    }
+    let bytes = unhex(field).ok_or_else(|| unreadable_load("the field `load` is no lower-case hex"))?;
+    serde_json::from_slice(&bytes).map_err(|_| unreadable_load("the field `load` does not read as a load"))
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 {
+        return None;
+    }
+    let digit = |byte: u8| match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    };
+    text.as_bytes().chunks(2).map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?)).collect()
+}
+
+fn unreadable_load(why: &str) -> Refusal {
+    Refusal::new(words::ROW_UNREADABLE, format!("a load of a skill does not read: {why}"))
+}

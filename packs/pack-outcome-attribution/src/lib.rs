@@ -75,34 +75,15 @@ pub mod verbs {
     pub const HEARD: Name = Name::new("attribution.heard");
 }
 
-/// Its two jobs; each is also a write verb of its name.
-pub mod jobs {
-    use core_pack_api::base::register::Name;
-    pub const SWEEP: Name = Name::new("attribution.sweep");
-    pub const MINE: Name = Name::new("attribution.mine");
-}
-
 /// Its Setting keys (all NORMAL, at the vault).
 pub mod keys {
     use core_pack_api::base::register::Name;
-    pub const SWEEP_EVERY: Name = Name::new("attribution.sweep.every");
-    pub const SWEEP_PAGE: Name = Name::new("attribution.sweep.page");
-    pub const SWEEP_RECEIPT_CHUNK: Name = Name::new("attribution.sweep.receipt_chunk");
-    pub const SWEEP_SKILL_PAGE: Name = Name::new("attribution.sweep.skill_page");
+    /// Below this confidence (per mille) a judgment is held as unclear.
     pub const UNCLEAR_UNDER: Name = Name::new("attribution.unclear.under");
-    pub const PRIOR_VETTED: Name = Name::new("attribution.prior.vetted");
-    pub const PRIOR_HUMAN: Name = Name::new("attribution.prior.human");
+    /// Where an estimate starts when the origin of what it is about is not known here.
     pub const PRIOR_UNVETTED: Name = Name::new("attribution.prior.unvetted");
-    pub const PRIOR_GENERATED: Name = Name::new("attribution.prior.generated");
+    /// How much an uncertain skill is preferred when skills are ranked, per mille.
     pub const PICK_EXPLORE: Name = Name::new("attribution.pick.explore");
-    pub const RETIRE_UNDER: Name = Name::new("attribution.retire.under");
-    pub const RETIRE_AFTER: Name = Name::new("attribution.retire.after");
-    pub const PATTERN_TIMES: Name = Name::new("attribution.pattern.times");
-    pub const PATTERN_AFTER_NO: Name = Name::new("attribution.pattern.after_no");
-    pub const LINEAGE_SHARE: Name = Name::new("attribution.lineage.share");
-    pub const TRIAGE_REJECTIONS: Name = Name::new("attribution.triage.rejections_in_a_row");
-    pub const TRIAGE_MAX_RECEIPTS: Name = Name::new("attribution.triage.max_receipts");
-    pub const LESSON_NOTE_BYTES: Name = Name::new("attribution.lesson.note_bytes");
 }
 
 /// The names of other packs and of the core this pack calls, hears or fills.
@@ -116,6 +97,8 @@ pub mod others {
     pub const SKILLS_LOAD: Name = Name::new("skills.load");
     /// Heard: the version itself (an Entity of Memory's).
     pub const SKILLS_SKILL: Name = Name::new("skills.skill");
+    /// Heard: the end of a try (`tasks`' result of a task, read by anyone in its place).
+    pub const TASKS_RESULT: Name = Name::new("tasks.result");
     /// Heard: a correction of changed work (`correction-record`).
     pub const CORRECTION_RECORD: Name = Name::new("correction.record");
     pub const SKILLS_SAVE: Name = Name::new("skills.save");
@@ -164,5 +147,12 @@ pub mod words {
     pub const NOT_BUILT: Name = Name::new("attribution.not_built");
     /// The body was called with a name that is none of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("attribution.no_such_entry");
-    pub const ALL: &[Name] = &[INPUT_UNREADABLE, INPUT_TOO_LARGE, NO_SUCH_ROW, ROW_UNREADABLE, NOT_BUILT, NO_SUCH_ENTRY];
+    /// The doer of a try judges, labels or withdraws the judgment of its own outcome.
+    pub const DOER_JUDGES: Name = Name::new("attribution.doer_judges");
+    /// A label for a judgment that is neither held unclear nor labelled by a person.
+    pub const NOT_UNCLEAR: Name = Name::new("attribution.not_unclear");
+    /// A label the lane of the judgment does not admit (a changed preference judges no try).
+    pub const LABEL_OUTSIDE_LANE: Name = Name::new("attribution.label_outside_lane");
+    pub const ALL: &[Name] =
+        &[INPUT_UNREADABLE, INPUT_TOO_LARGE, NO_SUCH_ROW, ROW_UNREADABLE, NOT_BUILT, NO_SUCH_ENTRY, DOER_JUDGES, NOT_UNCLEAR, LABEL_OUTSIDE_LANE];
 }

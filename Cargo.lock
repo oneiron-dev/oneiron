@@ -3124,11 +3124,19 @@ dependencies = [
 name = "pack-outcome-attribution"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
  "core-pack",
  "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-critic-review",
+ "pack-task-types",
+ "pack-tasks",
  "postcard",
+ "proofs-host",
  "proptest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
