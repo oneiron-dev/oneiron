@@ -1,17 +1,18 @@
 # identity (`pack-channel-identity`): notes of the builder
 
 Which outside address or number speaks for whom: how someone of the vault comes to hold one, which one stands on a
-thread, how a binding ends. Four runs made it: the pure rules ported ahead (`PORTED.md`), a first body with its gate
-tests, a spine run (the port's forms the fillers asked for, the offerer's checks), and the FIRST MEND RUN after a
-second reading of the spine (this page's sections "What the mend run changed" and the table of the gate).
+thread, how a binding ends. Five runs made it: the pure rules ported ahead (`PORTED.md`), a first body with its gate
+tests, a spine run (the port's forms the fillers asked for, the offerer's checks), the FIRST MEND RUN after a
+second reading of the spine (this page's section "What the mend run changed"), and a SECOND MEND RUN of 45 minutes
+after a reading of the first (the section "What the second mend run changed"; the table of the gate is of its tip).
 
 ## The three numbers (on the builders' machine, load about 30 on 30 threads)
 
-- Lines of Rust: 3,175 code (with doc comments) in 14 files, 2,022 tests (454 beside the ported modules, 218 in
-  `src/tests.rs`, 1,350 in `tests/identity/`). The old code it stands for: 11,020 lines, tests apart (table below).
-- `cargo check -p pack-channel-identity` after a one-line edit: 2.0 s (the first), 0.74 s, 0.70 s. Its tests, built
-  and run by `tools/test_change.py`: 9.1 s at load 30 and 4.4 s at load 15 (67 tests: 39 pure, 28 through the base
-  host).
+- Lines of Rust: 3,268 code (with doc comments) in 14 files, 2,187 tests (454 beside the ported modules, 218 in
+  `src/tests.rs`, 1,515 in `tests/identity/`). The second mend run added 125 lines of code and took out 32, and
+  added 198 lines of tests and took out 33. The old code it stands for: 11,020 lines, tests apart (table below).
+- `cargo check -p pack-channel-identity` after a one-line edit: 0.54 s and 0.45 s (load about 30). Its tests, built
+  and run by `tools/test_change.py`: 2.6 s warm at load 33 (71 tests: 39 pure, 32 through the base host).
 - No outside crate. One more dev-dependency: `pack-native-mail`, the real filler of the port, for one test.
 
 ## The gate, sentence by sentence
@@ -21,7 +22,7 @@ second reading of the spine (this page's sections "What the mend run changed" an
 | 1 | a person binds an account they have; select gives it by a rule row; the passport is written at the first send; the send asks; no rotate, no hold; unbind takes the login out of custody | NOT PASSED: G18 (custody), G172 (the send's ask) | what holds: `a_person_binds_an_account_they_have_select_gives_it_by_a_rule_row_a_pin_writes_the_passport_it_is_never_held_back_and_after_the_unbind_nobody_speaks` (no verb rotates any address) |
 | 2 | after the rule row is changed a send on the same thread goes under the old mask; two machines leave one passport | NOT PASSED as a sentence: PART. No pack that sends stands beside this one (`pack-channels` is not in the tree), so no SEND is proved | what holds: `after_the_rule_row_is_changed_select_on_a_thread_with_a_passport_still_gives_the_passports_address`, `two_machines_that_pin_first_on_one_thread_with_two_addresses_leave_one_passport` |
 | 3 | a send by someone whose Grant does not name the address is refused by the Gate before any filler is called | NOT PASSED: G20 | what holds: `an_address_that_speaks_for_another_person_is_never_selected_for_a_caller_and_an_address_has_one_holder` |
-| 4 | one request at the provider; requested, provisioned on the outcome, bound; an unknown outcome is looked up through `prove`; asked once after a close, a reopen and a tick | PASSED against the test provider (its entry's calls are counted, not only its makes); against the real filler the make is not reached (its need G19) | `a_request_makes_one_request_at_the_provider_the_address_is_requested_then_provisioned_on_the_outcome_then_bound_an_unknown_outcome_is_looked_up_through_prove_and_after_a_close_a_reopen_and_a_tick_the_provider_was_asked_once`; `real_filler.rs` |
+| 4 | one request at the provider; requested, provisioned on the outcome, bound; an unknown outcome is looked up through `prove`; asked once after a close, a reopen and a tick | PASSED against the test provider (its entry's calls are counted, not only its makes); against the real filler the usual request reserves one row, opens its make and is stopped at the filler's first read of its server: an account made, `provisioned`, `bound`, the look-up through `prove` and the count are not reached there (its need G19) | against the real filler: `the_usual_request_against_the_real_filler_reserves_one_row_opens_its_make_and_stops_at_the_fillers_first_read_of_its_server_and_asked_again_it_reserves_no_second_row`; against the test provider: `a_request_makes_one_request_at_the_provider_the_address_is_requested_then_provisioned_on_the_outcome_then_bound_an_unknown_outcome_is_looked_up_through_prove_and_after_a_close_a_reopen_and_a_tick_the_provider_was_asked_once`; `real_filler.rs` |
 | 5 | a released address is held back; another agent's request inside the hold answers `identity.held_back`; what arrives is routed; an agent cannot shorten the hold, the Owner can, the change is listed | PART: all but "what arrives is still routed" (no message arrives in any test: the READ of who would be handed it names the last holder) | `a_released_address_of_the_vaults_own_is_held_back_a_request_for_it_for_another_agent_inside_the_hold_answers_identity_held_back_the_route_read_still_names_its_last_holder_an_agent_cannot_shorten_the_hold_the_owner_can_and_the_change_is_in_the_list_of_changes` |
 | 6 | deliveries heard from `channels` and `mail` are written as signals; bounces over 20 per mille constrain; `delivery-policy` reads that standing | NOT PASSED: CHID-N4, CHID-N2 (the hearing is not built) | what holds: `signals_are_noted_only_by_the_addresss_own_provider_and_with_the_default_marks_an_address_whose_bounces_pass_20_per_mille_is_constrained_and_a_sender_reads_that_standing` |
 | 7 | a Member with no `identity.read` at the place lists no address and reads no signal; `identity.none_fits` and no other face | PASSED, in another place and in the SAME place | `a_member_who_holds_no_identity_read_at_the_place_lists_no_address_and_reads_no_signal_in_another_place_and_in_the_same_place_and_with_no_fitting_address_select_answers_identity_none_fits_and_no_other_face` |
@@ -113,6 +114,38 @@ elsewhere, and a second member of the same place); an erase with the body switch
   `a_make_the_provider_tells_was_made_is_looked_up_through_prove_at_once_and_only_its_answer_settles_the_row`,
   `a_make_told_by_a_pack_that_does_not_provide_the_address_is_refused_and_the_requested_address_stands`.
 
+## What the second mend run changed, and the door of each change
+
+- A MAKE IS OPENED BEFORE ITS PROVISION. `identity.request` is three acts of this pack inside it, each committed
+  before the next: `identity.reserve`, `identity.make.open` (the row says that its make is asked: the field
+  `make_opened`), `identity.make`. The make asks no provider for a row whose make was not opened
+  (`identity.no_such_step`, which names the verb). So no `provision` is out for a row that says "never asked",
+  and a withdraw that commits between a provision's own commit and the make's batch meets an opened row. Before,
+  that withdraw freed the row and its text while the provider kept the account, and nothing released it.
+- A WITHDRAW FREES NOTHING ON THIS MACHINE'S BELIEF. `identity.withdraw` of a row whose make was opened or asked
+  asks the provider's `prove`: "not held" (the make never left) writes "not made" and frees the text; "held"
+  makes the row provisioned, then bound, and it is given back as an account is (`identity.release`); no proof:
+  refused with `identity.make_unresolved`, and the row stands with its make's key. A reservation whose make was
+  never opened is withdrawn as before. The provider's telling (`make_told`) and the job `identity.settle` hear a
+  make that was opened and never written as asked, too. Doors (`tests/identity/open_make.rs`):
+  `a_withdraw_between_the_provisions_own_commit_and_the_makes_batch_frees_nothing_the_row_still_knows_the_account_and_the_request_asked_again_binds_that_one_account`
+  (run red with the mend switched off: the withdraw was done and freed the text) and
+  `a_withdraw_of_a_reservation_whose_make_was_opened_is_settled_by_prove_not_held_frees_the_text_and_held_keeps_the_account_under_its_row`.
+  The moment "the provision is committed, the make's batch is not" cannot be made through `identity.make` on one
+  machine: the test makes it with a door of the test provider that commits what its `provision` commits.
+- ONE RESERVATION FOR THE USUAL REQUEST. A request that names the domain alone derives its local part from a new
+  id, so a second one, asked while the first make was unresolved, reserved and made a second mailbox. The same
+  person's reservation for that platform, shape, provider and domain whose make is still open is now answered
+  instead, and its read is asked once more past the bound. Door (run red with the mend switched off: a second id):
+  `the_usual_request_asked_twice_by_the_same_caller_while_the_first_is_unresolved_is_one_reservation_and_one_make_at_the_provider`.
+  A live address at the domain does not stop a new request: a second address for one agent is asked as before.
+- AN INNER RESERVE WHOSE ANSWER IS NOT AT HAND names the row it wrote by its make key (a fresh row, or the last
+  holder's old row taken again), not always the fresh id. No door of its own: the base host gives no way to lose
+  an inner act's answer in a test.
+- THE TEST PROVIDER'S RELEASE answers as the real filler's (it closes no account); and ONE DOOR OF SENTENCE 4
+  runs against the real filler:
+  `the_usual_request_against_the_real_filler_reserves_one_row_opens_its_make_and_stops_at_the_fillers_first_read_of_its_server_and_asked_again_it_reserves_no_second_row`.
+
 ## The old code, piece by piece (lines at the old repository's commit the brief names)
 
 | piece | mark | old lines | here |
@@ -161,13 +194,21 @@ binding is an agent's, by the shown row of the person or the act's proved writer
   Memory keeps the old address among its sources (CHID-N8). An erase of the OLD address then takes the row and
   shuts the text: the new address stands and speaks, but after a release its holder cannot take it again, and
   nobody is given that text again. Safe, and too strict.
-- An agent's `identity.request` is asked three times today for one make (CHID-N6). An agent that calls
-  `identity.reserve` and then `identity.make` itself is asked twice.
+- An agent's `identity.request` is asked FOUR times today for one make (the send; the reservation; the opening
+  of the make; the make): CHID-N6, one more than before the second mend run, because the opening is an act of its
+  own. An agent that calls `identity.reserve`, `identity.make.open` and `identity.make` itself is asked three times.
 - Two acts of `identity.make` for one reserved row in one moment each ask `provision` under the row's one make
   key before either writes that it was asked (the second act's batch is then refused by the Store): the port's
   rule "provision once under a key" is what keeps that to one make, as before this run.
-- A reserved row whose make a provider REFUSED outright (the real filler's "name not derived", a filler switched
-  off) stays reserved until someone withdraws it (`identity.withdraw`): nothing withdraws it by itself.
+- A reserved row whose make was OPENED and then REFUSED outright by its provider (the real filler's "name not
+  derived", a filler switched off, the Gate's refusal of the filler's read of its server) stays reserved with its
+  make open. A refusal of a fill is no proof that nothing left under the key, so `identity.withdraw` asks `prove`,
+  and the real filler's `prove` proves nothing without a reference of its own and never says "not held": against
+  it such a row is given up by nobody (the same request asked again is answered that row and asks the make again
+  under the same key). What would end it: a filler whose `prove` or `make_told` says "not held" for a key it never
+  took. This is stricter than before the second mend run (a line for the lead).
+- THE TEST PROVIDER STILL TAKES ANY NAME: the real filler refuses a local part that is not the derived one. 67
+  places of the tests name an address whole; they were not turned in the minutes of the second mend run.
 - Hearing the deliveries of `channels` and `mail` (sentence 6), and the signals of a bound account: above.
 - The port's `signals` operation is called by no code. It is not withdrawn: the landed filler declares its entry.
 - The provider's own telling of a make (`make_told`) is called by the test provider only: the mailbox provider's
@@ -200,8 +241,11 @@ A small pack `mailboxes` that fills `identity.provider`. Its shapes are read fro
 provider's pack (the one filler that is built): the make is a send with no way back
 (`checkin.class.outbound_send`, `OneWay`); `provision` answers `Held { login, reference }` or `Unknown { reference }`
 and, under a key it holds a row for, makes nothing again; `prove` answers `Held` only when it is handed its own
-reference back, else `CannotTell`, and never `NotHeld`; in one mode `release` is a read entry that refuses with
-`identity.not_offered`; in others it names a price, never tells, or answers bytes that are not the port's form. Its
+reference back, else `CannotTell`, and `NotHeld` in ONE mode only (for a key it holds no row of; the real filler
+never says it); `release` is a read entry that refuses with `identity.not_offered`, as the real filler's, unless a
+test opens a provider that closes accounts (`open_releasing`: three doors of what a release hands over); in other
+modes it names a price, never tells, or answers bytes that are not the port's form. A plain verb of its own,
+`mailboxes.provision_committed`, commits what its `provision` commits: a fill is reached by no call by hand. Its
 own jobs tell what became of a make and the signals it was shown. It counts every call of its make (`attempts`)
 beside its makes. It differs from the real filler in three things, said here: it takes the name it is asked for
 (the real one makes only the derived local part: `real_filler.rs`), its reference is derived from the request's key
@@ -210,7 +254,7 @@ beside its makes. It differs from the real filler in three things, said here: it
 ## The names other packs lean on
 
 Verbs: `identity.select`, `identity.pin`, `identity.repin`, `identity.bind`, `identity.unbind`, `identity.request`
-(with `identity.reserve` and `identity.make` inside it), `identity.withdraw`, `identity.release`, `identity.read` and
+(with `identity.reserve`, `identity.make.open` and `identity.make` inside it), `identity.withdraw`, `identity.release`, `identity.read` and
 `identity.read.own` (the standing a sender reads: `ReadArgs::Address`, field `standing`). The job
 `identity.settle`. Kinds: `identity.address`, `identity.address_text`, `identity.passport`, `identity.signal`.
 Keys: `identity.select.rules`, `identity.release.hold` (risky), `identity.delegated.start_mode` (risky),
