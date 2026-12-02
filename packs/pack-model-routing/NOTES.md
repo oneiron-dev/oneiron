@@ -103,9 +103,13 @@ reader gives it:
   a parameter spells a control the model's row lacks (`gate::a_raw_parameter_that_spells_a_typed_control_...`); and
   `SlotRequest::raw_controls` names the spellings the model admits, for a filler's own forwarding. (`CallAsked` has no
   field for provider options yet, so `provider_options` stays empty: open.) (3)
-  `ModelAbility::Prefill` and `ReasoningHistory` to `ModelLimits::prefill` and `reasoning_history`. (4) the model
-  ADMITTED: NO new field of the port. The filler is handed the admitted name (`SlotRequest::model`) and this pack
-  accounts usage to the offer's model; what was missing was the provider's echo beside it:
+  `ModelAbility::Prefill` and `ReasoningHistory` to `ModelLimits::prefill` and `reasoning_history`: the old
+  `LlmCapability::AssistantPrefill` and `ReasoningContentHistory` (read in this run: the second says how history is
+  sent, and without it a filler sends an assistant's reasoning as ordinary text). The old list's `voice` and
+  `token_logprobs` (FIX 1557) have no ability here: open. (4) the model
+  ADMITTED: NO new field of the port. The old backend bound an answer's usage to the model the call was admitted for
+  (old `crates/oneiron-llm/src/openai_compat/backend.rs`, FIX 8314, read in this run); here the filler is handed
+  that name (`SlotRequest::model`) and this pack accounts usage to the offer's model; what was missing was the provider's echo beside it:
   `ServedBy::model_answered` (old `models/served.rs`, FIX 8314;
   `gate::a_served_call_names_the_model_admitted_and_beside_it_...`). (5) `Provider::max_output_tokens` to
   `ModelLimits::provider_max_output_tokens`: the old `OutputCap`'s ceiling (old `models/output_cap.rs`, read in this

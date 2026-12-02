@@ -195,9 +195,12 @@ pub struct ModelLimits {
     pub reasoning: bool,
     pub context_tokens: u64,
     pub max_output_tokens: u64,
-    /// The model takes a last assistant message as the start of its own reply (the old prefill rule of the chat codec).
+    /// The model continues a trailing assistant message as its own answer (old `LlmCapability::AssistantPrefill`), so
+    /// an interrupted reply resumes from its saved text.
     pub prefill: bool,
-    /// The model takes its earlier reasoning parts back in a request (the old reasoning-history rule).
+    /// The offer reads an assistant message's reasoning back as a field of its own, apart from its content (old
+    /// `LlmCapability::ReasoningContentHistory`). It says how history is sent, never a request to reason: without it
+    /// a filler sends that reasoning as ordinary text content.
     pub reasoning_history: bool,
     /// The provider row's own ceiling of output tokens, 0 for none stated: a filler sends the lower of this and the
     /// caller's figure, and sends this one also when the caller asked none (old `models/output_cap.rs`).

@@ -105,9 +105,10 @@ pub enum ModelAbility {
     ToolResults,
     JsonResponse,
     Reasoning,
-    /// It takes a last assistant message as the start of its own reply.
+    /// It continues a trailing assistant message as its own answer (old `LlmCapability::AssistantPrefill`).
     Prefill,
-    /// It takes its earlier reasoning parts back in a request.
+    /// It reads an assistant message's reasoning back as a field of its own, apart from the content (old
+    /// `LlmCapability::ReasoningContentHistory`): how history is sent, never a request to reason.
     ReasoningHistory,
 }
 
