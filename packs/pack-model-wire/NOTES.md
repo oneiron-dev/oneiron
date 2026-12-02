@@ -111,7 +111,8 @@ in about 45 of `speech_hosted.rs`; the checks and settings of the old ComfyUI `r
 
 ## The second reader's second reading (no HIGH, 35 MED, 10 LOW): what the third mend run did
 
-First: `rebuild` merged (the lock file's one conflict kept both members), nothing red. The port's new fields are
+First: `rebuild` merged (the lock file's one conflict kept both members), nothing red; and merged again at the end
+of the run for the Gate's runs five to seven, nothing red (this pack pinned none of the holes that landing closed). The port's new fields are
 TAKEN from the offering pack's names (its third mend run): `SlotRequest.raw_controls`; `ModelLimits.prefill`,
 `.reasoning_history`, `.provider_max_output_tokens`; `Terminal.partial`; `SlotDescribed.serve_keeps_no_answer`.
 
@@ -161,6 +162,11 @@ Read and found to be no fault of this pack:
   secret, data with no copy and a locked-out owner; none says "a person's words left for a provider". The question:
   which class does a filler's entry have when it sends a caller's content to a provider, and what does it state as
   lost? Until it is answered no such send leaves: the act ends refused for MW-1.
+  SINCE THE CORE'S LATEST LANDING (the Gate's runs five to seven, merged at this tip, nothing red): a wait two deep
+  works, and an answer that is not kept is handed once to the act that waited on a held inner call. So an entry
+  that is HELD for an ask could now be waited on by the offering pack's attempt, which the older text of its names
+  ruled out. That landing does not hand a send's answer back inside the act: the door tests still meet MW-1's word.
+  `serve` is not changed here; whether it becomes an asked send is the answer this question waits for.
 - The spelling of the cap a chat provider reads (`max_completion_tokens`): the port carries no choice of the field;
   `max_tokens` is written. `// NAMES[model-routing]` in `chat.rs`.
 - The prefill flag (`"prefix": true`, old FIX 3187): the port says the model continues a last assistant message,
