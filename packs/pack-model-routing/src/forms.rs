@@ -649,6 +649,12 @@ pub struct AttemptAsked {
     /// too): the attempt waits on the held entry, bound to the offer's row as it stands, and is handed its answer
     /// after the yes.
     pub ends_when_held: bool,
+    /// This attempt is a rung of a WALK: it is never served by an offer that is marked as an outside agent at the
+    /// moment of the rung, whatever the walk's binding listed (`model.offer_outside_agent`). The hub's walk sets it
+    /// for every rung; a caller who sets it narrows its own attempt and gains nothing. Left out of the bytes when
+    /// not set: a caller's copy of the form from before the field writes an attempt of its own, which names its offer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rung_of_walk: bool,
 }
 
 /// The output of an attempt: the filler's answer, and what the walk needs to go on.

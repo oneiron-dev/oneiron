@@ -194,6 +194,8 @@ pub mod words {
     pub const OFFER_CHANGED: Name = Name::new("model.offer_changed");
     /// An attempt off the record names an offer whose filler has not said that its entry keeps no answer.
     pub const ANSWER_KEPT: Name = Name::new("model.answer_kept");
+    /// A rung of a walk met an offer that is marked as an outside agent: the walk passes it over.
+    pub const OFFER_OUTSIDE_AGENT: Name = Name::new("model.offer_outside_agent");
 
     /// The closed list of failure classes, as words: `model.failure.<class>`.
     pub mod failure {

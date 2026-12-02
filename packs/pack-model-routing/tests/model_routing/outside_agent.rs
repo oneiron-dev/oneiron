@@ -31,7 +31,7 @@ fn an_offer_marked_as_an_outside_agent_and_bound_under_chat_is_passed_over_by_a_
     assert_eq!((walked.served.offer.clone(), walked.served.passed_over.clone()), (offer_of("filler-b"), passed_over));
     assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 1), "the walk after the mark handed the marked offer's filler nothing");
     // An attempt that names it is served by it.
-    let asked = AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: chat(), ends_when_held: false };
+    let asked = AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: chat(), ends_when_held: false, rung_of_walk: false };
     let attempted: AttemptAnswered = vault.done_by(Some(member.key), verbs::ATTEMPT_FREE, &asked, home());
     assert!(matches!(attempted.answer, SlotAnswer::Served { .. }), "{attempted:?}");
     assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (2, 1));
@@ -45,4 +45,18 @@ fn a_role_whose_one_offer_is_marked_as_an_outside_agent_serves_no_walk_and_the_c
     let refusal = refused(vault.call_as(&member.key, verbs::GENERATE, &chat(), home()));
     assert_eq!(refusal.word, words::NO_OFFER, "{refusal}");
     assert_eq!(requests_at(&mut vault, "filler-a"), 0);
+}
+
+// The PUBLISHED form of the answer (`OffersShown`, whose `Unable` has eleven variants since the mark): a list with
+// one able offer and one marked offer names the able one, and the marked one under the eleventh variant, which is
+// byte 10 of the form. A caller's copy of the form with ten variants cannot read that byte: it takes the variant.
+#[test]
+fn a_list_with_one_able_offer_and_one_marked_offer_names_the_able_one_and_the_marked_one_under_the_eleventh_variant_of_the_published_form() {
+    let mut vault = vault_with(&[offered("filler-a", serves), offered("filler-b", serves)]);
+    mark(&mut vault, "filler-a");
+    let member = vault.let_in("member-a", Some(home()));
+    let shown: OffersShown = vault.done_by(Some(member.key), verbs::OFFERS, &OffersAsked { bind: Bind::Role("chat".to_string()), kind: CallKind::Generate }, home());
+    assert_eq!(shown.able.iter().map(|able| able.offer.as_str()).collect::<Vec<_>>(), vec![offer_of("filler-b")], "the able offer is named: {shown:?}");
+    assert_eq!(shown.unable, vec![PassedOver { offer: offer_of("filler-a"), why: Unable::OutsideAgent }]);
+    assert_eq!(postcard::to_allocvec(&Unable::OutsideAgent).expect("plain data"), vec![10], "the eleventh variant of the published form");
 }

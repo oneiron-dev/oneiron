@@ -46,10 +46,9 @@ pub(super) fn check(call: &CallAsked) -> Result<(), Refusal> {
 pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     let asked: CallAsked = read(&act.input.args, "the call")?;
     check(&asked)?;
+    // The deadline is held where a request would be STARTED, at the entry of each attempt, and not here: a walk that
+    // waited on a held fill and runs again past its deadline reads what its attempt answered first.
     let deadline = CallDeadline::of_caller(asked.deadline);
-    if deadline.expired(act.cx.at) {
-        return Err(Refusal::new(FailureClass::Timeout.word(), "the call's deadline has passed"));
-    }
     // The first call of every run: at the first run it binds, at a later one the Gate hands the kept binding.
     let bound: OffersShown = match act.core.call_verb(&verbs::BIND, &ActInput { args: encode(&OffersAsked { bind: asked.bind.clone(), kind }), ..ActInput::default() }.encode()) {
         InnerCall::Done(bytes) => read(&bytes, "the binding")?,
@@ -74,7 +73,7 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
         let pass = |passed: &mut Vec<PassedOver>, why: Unable| passed.push(PassedOver { offer: name.clone(), why });
         // An attempt whose filler asks a person first WAITS on that fill, and the walk waits on the attempt: the
         // yes has an act to hand the answer to, and the no ends the call refused with nothing sent.
-        let input = ActInput { args: encode(&AttemptAsked { offer: name.clone(), kind, call: asked.clone(), ends_when_held: false }), ..ActInput::default() }.encode();
+        let input = ActInput { args: encode(&AttemptAsked { offer: name.clone(), kind, call: asked.clone(), ends_when_held: false, rung_of_walk: true }), ..ActInput::default() }.encode();
         // One offer is asked again only for a reply that does not fit its schema, at most `model.schema.attempts`
         // times in all, and only over a route the Gate attests is no third party's: none is today (need G35).
         for asking in 1..=schema_attempts {
@@ -93,6 +92,12 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                     // A rest an attempt of this very walk started is not in the walk's own view: what the walk met says it.
                     let (until, why) = met.rests.get(name).copied().or_else(|| act.rest_of(name)).unwrap_or((act.cx.at, CooldownWhy::RateWindow));
                     pass(&mut passed, Unable::Cooling { until, why });
+                    break;
+                }
+                // The offer was marked as an outside agent after this walk was bound (it waited on an earlier rung):
+                // the rung handed it nothing, and it is passed over as every marked offer is.
+                InnerCall::Refused(refusal) if refusal.word == words::OFFER_OUTSIDE_AGENT => {
+                    pass(&mut passed, Unable::OutsideAgent);
                     break;
                 }
                 // A call off the record is not handed to a filler that keeps its answer: the next offer is tried.
