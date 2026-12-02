@@ -193,37 +193,45 @@ fn the_offering_packs_make_reaches_the_make_entry_with_one_request_and_the_look_
     assert_eq!((seen(&service, "POST", "/v1/voices/add"), seen(&service, "GET", "/v1/voices")), (1, 1), "no second make; one look");
 }
 
-/// Gate 8: the drop's DELETE leaves under the delete entry, of class destructive, once; the pointer is the ONE
-/// row of the vault that goes, and the designed clips and every other row stand as they were.
+/// Gate 8: the drop's DELETE leaves under the delete entry, of class destructive, once, and only after a yes:
+/// a Deputy, whom the core asks on `checkin.class.delete_items` (the Owner it never asks), drops the voice; the
+/// ONE open ask is of that class; nothing reaches the provider before the yes, and ONE delete after it. The
+/// pointer is the ONE row of the vault that goes; the designed clips and every other row stand as they were.
 #[test]
-fn the_offering_packs_drop_deletes_the_voice_at_the_provider_once_and_removes_no_other_row() {
+fn a_deputys_drop_is_asked_as_a_delete_and_after_the_yes_deletes_the_voice_once_and_removes_no_other_row() {
+    use core_grant::{Holder, Reach};
     let service = elevenlabs();
     let (mut vault, login) = vault_reaching(&service, &[ELEVENLABS], &ELEVENLABS_PROVIDER);
     let _ = done(vault.owner_frame(verbs::TARGET_MAKE, make(&ELEVENLABS_PROVIDER, ELEVENLABS, login), home()), &verbs::TARGET_MAKE);
     vault.ticks(4);
     let _: TargetLooked = vault.owner(verbs::TARGET_LOOK, &look(&ELEVENLABS_PROVIDER), home());
+    let deputy = vault.let_in("deputy-1", None);
+    vault.give(Holder::person(deputy.person), Some(core_pack_api::decls::grant::roles::DEPUTY), &[verbs::TARGET_DROP], Reach::At(home()));
+    vault.ticks(2);
     let before = vault.stored_rows();
     vault.reopen();
     let drop = TargetDrop { voice: "narrator".into(), provider: Name::new("elevenlabs") };
     let frame = ActInput { args: postcard::to_allocvec(&drop).expect("plain data"), ..ActInput::default() };
-    let (output, receipt) = done(vault.owner_frame(verbs::TARGET_DROP, frame, home()), &verbs::TARGET_DROP);
-    let dropped: TargetDropped = decode(&output);
-    // The DELETE is journalled to leave at the commit, so its end is not known inside the drop: the offerer reads
-    // the entry's `deleted: false` as NOT KNOWN YET (`deleted: None`), never as "not deleted".
-    assert_eq!(dropped, TargetDropped { asked_provider: true, deleted: None, word: String::new() });
-    let ticked = vault.ticks(4);
-    assert_eq!(seen(&service, "DELETE", &format!("/v1/voices/{VOICE_ID}")), 1, "ONE delete at the provider: {:?}", service.seen());
-    // Under which verb and class: the drop's receipt names the offerer's drop; the entry the DELETE left by is the
-    // wire's delete entry, declared destructive (`checkin.class.delete_items`) and the only one that reaches the
-    // provider port's delete operation.
+    let held = vault.call(Some(deputy.key.clone()), verbs::TARGET_DROP, frame, home());
+    let core_gate::host::CallAnswer::Held { receipt, .. } = held else { panic!("the Deputy's drop waits for a yes: {held:?}") };
     assert_eq!(receipt.verb, verbs::TARGET_DROP);
+    let asks = vault.open_asks();
+    assert_eq!(asks.iter().map(|ask| ask.class.as_str()).collect::<Vec<_>>(), ["checkin.class.delete_items"], "ONE ask, of the destructive class");
+    vault.ticks(2);
+    assert_eq!(seen(&service, "DELETE", &format!("/v1/voices/{VOICE_ID}")), 0, "nothing leaves before the yes");
+    vault.reopen();
+    let ticked = vault.confirm_the_one_open_ask();
+    vault.ticks(4);
+    assert_eq!(seen(&service, "DELETE", &format!("/v1/voices/{VOICE_ID}")), 1, "ONE delete at the provider: {:?}", service.seen());
+    // Under which verb and class: the entry the DELETE left by is the wire's delete entry, declared destructive
+    // (`checkin.class.delete_items`) and the only one that reaches the provider port's delete operation.
     let delete_entry = Wire::SpeechHosted.clone_entry("clone_delete");
     let declared = declaration(Wire::SpeechHosted);
     let entry = declared.verbs.iter().find(|verb| verb.name == delete_entry).expect("the delete entry");
     assert_eq!(entry.access, core_pack_api::Access::Write { class: Name::new("checkin.class.delete_items"), undo: core_pack_api::Undo::OneWay });
-    let verbs_seen: Vec<String> = std::iter::once(&receipt).chain(&ticked).map(|receipt| receipt.verb.as_str().to_string()).collect();
-    let of_delete: Vec<_> = std::iter::once(&receipt).chain(&ticked).filter(|receipt| receipt.verb == delete_entry).collect();
-    assert!(!of_delete.is_empty(), "a receipt of the drop or its ticks names the delete entry: {verbs_seen:?}");
+    let verbs_seen: Vec<String> = ticked.iter().map(|receipt| receipt.verb.as_str().to_string()).collect();
+    let of_delete: Vec<_> = ticked.iter().filter(|receipt| receipt.verb == delete_entry).collect();
+    assert!(!of_delete.is_empty(), "a receipt after the yes names the delete entry: {verbs_seen:?}");
     // Under the delete entry the core keeps only its own record of the request (`gate.*`, `run.*`): no row of a
     // pack's table, the offerer's or this wire's, changes.
     let packs = [pack_agent_voices::PACK, Wire::SpeechHosted.pack()];

@@ -33,5 +33,8 @@ pack-agent-voices = { path = "../pack-agent-voices" }
 core-gate = { workspace = true }
 core-secret = { workspace = true }
 core-vault = { workspace = true }
-# The narrowed Memory a scripted core hands the body in the unit doors (`src/tests_entries.rs`), as the mail pack's do.
+# The Reach of the Grant the Owner gives a Deputy with the core's verb (gate 8's asked drop), as agent-voices' tests do.
+core-grant = { workspace = true }
+# The narrowed Memory a scripted core hands the body in the unit doors (`src/tests_entries.rs`), as the native mail
+# pack's do.
 core-memory = { workspace = true }
