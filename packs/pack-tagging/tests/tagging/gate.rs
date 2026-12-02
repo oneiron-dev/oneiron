@@ -138,19 +138,6 @@ pub(crate) fn pay_words(receipts: &[core_gate::Receipt]) -> Vec<Name> {
     receipts.iter().filter(|receipt| receipt.verb == verbs::PAY && receipt.end == ReceiptEnd::Applied).filter_map(|receipt| receipt.word.clone()).collect()
 }
 
-/// MR-11, today with the Gate of c-gate-15b; it turns back to one ask when the Gate lets a callee mark its kind
-/// nameable. The serving pack's fill, held first, is asked a second time: the Owner says yes to the one ask that
-/// stands; after the ticks nothing has reached the tagger and nothing more is saved, and one ask stands, the fill's.
-/// He says yes to it too: the receipts and refusals of the ticks after the second yes.
-pub(crate) fn both_yeses_today(vault: &mut Vault) -> (Vec<core_gate::Receipt>, Vec<core_pack_api::base::register::Refusal>) {
-    let (calls, saved) = (stored_in(vault, &tagger::CALLS), observations(vault).len());
-    vault.answer_the_one_open_ask();
-    vault.ticks_and_refusals(8);
-    assert_eq!((stored_in(vault, &tagger::CALLS), observations(vault).len(), vault.open_asks().len()), (calls, saved, 1), "MR-11 today: after the first yes nothing is sent and nothing more is saved, and the held fill is asked a second time");
-    vault.answer_the_one_open_ask();
-    vault.ticks_and_refusals(8)
-}
-
 pub(crate) fn tag_now(vault: &mut Vault, turn: &RowKey) -> TurnOutput {
     vault.owner(verbs::TURN, &TurnArgs { turn: turn.clone(), held: None }, home())
 }
@@ -630,44 +617,41 @@ fn an_observation_is_not_answered_once_a_message_it_was_read_from_is_deleted() {
     assert!(read(&mut vault, &turn).turns.is_empty(), "the observation of a turn whose message is gone is not answered");
 }
 
-/// MR-11, today: the serving pack's fill, held first, is asked a second time; this turns back to one ask when the
-/// Gate lets a callee mark its kind nameable.
 /// Need G10, as the core stands: with no row of the Owner's about asking, a firing of `tag.pay` waits at its call
 /// of `model.tag` for the Owner's yes. Nothing is lost by the wait: after the yes the turn is observed, once, by
 /// one call (TAG-N10: the serving pack's own attempt goes under the same yes).
 #[test]
-fn today_with_no_row_of_the_owners_a_reading_waits_for_his_yes_at_model_tag_and_after_it_the_turn_is_observed_once_by_one_call() {
+fn with_no_row_of_the_owners_a_reading_waits_for_his_yes_at_model_tag_and_after_it_the_turn_is_observed_once_by_one_call() {
     let mut vault = vault_as_installed();
     turn(&mut vault, "t1", None, WORDS);
     vault.ticks_and_refusals(4);
     assert!(observations(&mut vault).is_empty(), "nothing is saved before the Owner's yes");
     assert_eq!(vault.open_asks().len(), 1, "one ask on the Owner's list for the one reading");
     assert_eq!(armed(&mut vault).armed.len(), 1, "the turn stays armed while it waits");
+    vault.answer_the_one_open_ask();
     // TAG-N10, MENDED in the core: his yes runs the held model.tag, and the one-way attempt its body makes goes
-    // under the same yes. MR-11 today: the serving pack's fill is asked a second time; after that yes, one
-    // observation by one call.
-    let (_, refusals) = both_yeses_today(&mut vault);
+    // under the same yes: after the yes, one observation by one call.
+    let (_, refusals) = vault.ticks_and_refusals(8);
     assert!(refusals.iter().all(|refusal| refusal.word.as_str() != "gate.nested_act_held"), "TAG-N10: model.tag is not refused after the yes: {refusals:?}");
     assert_eq!(observations(&mut vault).len(), 1, "TAG-N10: the turn is observed once after the yes");
     assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1, "TAG-N10: one request reached the tagger");
     assert_eq!(armed(&mut vault).armed.len(), 0, "the turn is no longer armed");
 }
 
-/// MR-11, today: the serving pack's fill, held first, is asked a second time; this turns back to one ask when the
-/// Gate lets a callee mark its kind nameable.
 /// The old rule of the settle: an answer settles against the text it tagged. A turn edited while its reading
 /// waits for the Owner's yes never gets the tags of its earlier text under the fingerprint of its new text: the
 /// act that runs again is refused at `model.tag` (its request changed) at every try, so the firing ends done in
 /// `tag.reading_refused` and leaves its row as refused. The reading of the text as it is now is a new act, armed
 /// by the next run of `tag.remark` and by nothing else: the edit, heard after the firing ended, leaves the row.
 #[test]
-fn today_a_turn_edited_while_its_reading_waits_gets_no_observation_of_its_earlier_text() {
+fn a_turn_edited_while_its_reading_waits_gets_no_observation_of_its_earlier_text() {
     let mut vault = vault_as_installed();
     let first = turn(&mut vault, "t1", None, WORDS);
     vault.ticks_and_refusals(4);
     assert_eq!(vault.open_asks().len(), 1, "the reading waits for the Owner");
     write_message(&mut vault, "t1", &first, "Marguerite saw Jonas in Lisbon", home());
-    both_yeses_today(&mut vault);
+    vault.answer_the_one_open_ask();
+    vault.ticks_and_refusals(8);
     assert!(read(&mut vault, &first).turns.is_empty(), "nothing is saved of an answer made for the earlier text");
     // TAG-N10, mended in the core: the yes pays the one request the Owner was shown (the earlier text), once;
     // nothing of its answer is saved (above). OPEN, noted for the contract: a pack has no way to end its own held act.
