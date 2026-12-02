@@ -92,8 +92,8 @@ fn the_grant_rule_answers_a_crossing_of_calls_alone_and_each_kind_has_its_own_qu
 
 /// The ask to a person says what it is about (a caller, or the verb by its name), the kind, the tally, the window
 /// and the kept names with their counts, and names no caller: no id of the subject or of a kept name (the lead's
-/// ruling on ASK-ABOUT-ERASED, part a). Its request and the answer of `tasks.ask` are the forms of `tasks`, byte
-/// for byte.
+/// ruling on ASK-ABOUT-ERASED, part a). A caller's ask is `about` that caller; a verb's is about nobody, in the
+/// bytes of the first form. Its request and the answer of `tasks.ask` are the forms of `tasks`, byte for byte.
 #[test]
 fn the_ask_names_no_callers_id_and_its_forms_are_those_of_tasks_byte_for_byte() {
     let mut args = report(caller(4), 2_000_000);

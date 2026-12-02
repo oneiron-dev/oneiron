@@ -315,8 +315,8 @@ impl VolumeBody {
     /// commit); an ask that carried the id is marked owed a withdrawal, which the sweep makes (this entry calls
     /// nothing that can be held). Every row `volume.sweep_place` is written back to empty: its fingerprint may be of
     /// a key that began with the id (the next sweep starts at the first question). The questions ABOUT that caller
-    /// went in the erase's own commit (the kind goes with the person); their asks wait for a read of `tasks` (LEAD
-    /// line ASK-ABOUT-ERASED). One read of each of the pack's two tables for each stretch that holds such an erase.
+    /// went in the erase's own commit (the kind goes with the person); their asks are `about` that caller and go with
+    /// the same erase in `tasks`. One read of each of the pack's two tables for each stretch that holds such an erase.
     fn heard(&self, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
         let gone: Vec<Id> = heard
