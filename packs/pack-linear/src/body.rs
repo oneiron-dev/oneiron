@@ -17,7 +17,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, OutcomeTold, OutsideOutcome, Pin, PortAnswer, PortCall, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, EnqueueWork, HookOutcome, HookPoint, InnerCall, OutcomeTold, OutsideOutcome, Pin, PortAnswer, PortCall, WorkTry, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -365,9 +365,27 @@ impl LinearBody {
         match self.link(cx, view, &told.task)? {
             Some((row, link)) if !link.opted_out => {
                 let batch = if link.owed { Batch::new() } else { self.put_link(cx, view, core, &told.task, row.place, &LinkRow { owed: true, ..link })? };
-                done(&TrackerTold { mirrored: true }, batch)
+                // One push per owed revision: the work's key is the task and the version of its row as told.
+                let version = view.get(&task_key(&told.task)).map(|task| task.version().to_stored().to_vec()).unwrap_or_default();
+                let work = EnqueueWork { kind: verbs::PUSH_OWED, key: [&told.task.to_stored()[..], &version[..]].concat(), bytes: encode(&told.task) };
+                Ok(Answer { work: vec![work], ..done(&TrackerTold { mirrored: true }, batch)? })
             }
             _ => done(&TrackerTold { mirrored: false }, Batch::new()),
+        }
+    }
+
+    /// The try of an owed push: `linear.push` with what it is asked under now, at the task's place. A push held for
+    /// the Owner is waited on (the try ends and the next one finds the same held push); a task no longer owed, bound
+    /// or pushable ends the work.
+    fn push_owed(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, work: WorkTry) -> Result<Answer, Refusal> {
+        let task: Id = postcard::from_bytes(&work.bytes).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the work names no task"))?;
+        let (Some((_, link)), Some(task_row)) = (self.link(cx, view, &task)?, view.get(&task_key(&task))) else { return Ok(Answer::default()) };
+        let Some(args) = self.push_args(cx, view, &task, &task_row, &link) else { return Ok(Answer::default()) };
+        let input = ActInput { args: encode(&args), place: Some(cx.place), ..ActInput::default() }.encode();
+        match core.call_verb(&verbs::PUSH, &input) {
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(Answer::default()),
+            InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+            InnerCall::Refused(refusal) => Err(refusal),
         }
     }
 
@@ -732,6 +750,8 @@ impl CompiledBody for LinearBody {
             self.apply(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::PUSH {
             self.push(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::PUSH_OWED {
+            self.push_owed(cx, view, core, WorkTry::read(input)?)
         } else if name == &verbs::PUSH_OUTCOME {
             self.push_outcome(cx, view, core, self.args(name, cx, input)?)
         } else if name == &JOB_PULL {

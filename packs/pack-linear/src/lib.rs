@@ -63,6 +63,8 @@ pub mod verbs {
     pub const PUSH_OUTCOME: Name = Name::new("linear.push.outcome");
     /// The filler's entry of `tasks.tracker.changed`: notes that a push is owed; sends nothing.
     pub const TASK_CHANGED: Name = Name::new("linear.task_changed");
+    /// The entry of the work that pushes one owed revision of a task: only the core calls it, once per try.
+    pub const PUSH_OWED: Name = Name::new("linear.push_owed");
     /// One issue change, from the pull or from a verified delivery, through the merge.
     pub const APPLY: Name = Name::new("linear.apply");
     pub const MAPPING: Name = Name::new("linear.mapping");

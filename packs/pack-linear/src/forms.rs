@@ -18,6 +18,8 @@ pub mod names {
     pub const LINK_STATE: Name = Name::new("linear.form.link_state");
     pub const PUSHED: Name = Name::new("linear.form.pushed");
     pub const PUSH_ARGS: Name = Name::new("linear.form.push_args");
+    /// The contract's own frame of a try of work: `core_pack_api::WorkTry`.
+    pub const WORK_TRY: Name = Name::new("linear.form.work_try");
     /// The contract's own form: `core_pack_api::OutcomeTold`.
     pub const OUTCOME_TOLD: Name = Name::new("linear.form.outcome_told");
     pub const ISSUE_CHANGE: Name = Name::new("linear.form.issue_change");

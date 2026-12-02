@@ -53,13 +53,25 @@ fn connected(service: &Service) -> Vault {
     vault.install(&declaration());
     vault.install(&pack_tasks::declaration());
     proofs_host::done(vault.set(None, keys::TEAM, SettingValue::Text(TEAM.into())), &Name::new("setting.set"));
-    // `tasks` tells the filler its key names (a risky key: the Owner's own act).
-    let filler = vault.set(None, Name::new("tasks.tracker.filler"), SettingValue::Text("linear".into()));
-    vault.done_or_confirmed(filler, &Name::new("setting.set"));
     let bindings = [verbs::PUSH, JOB_PULL].map(|purpose| Binding { account: account_id(), destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
     let kept: PutDone = vault.owner(Name::new("secret.put"), &PutArgs { bindings, placement: Placement::Header("authorization".into()), paid: false, value: KEPT.as_bytes().to_vec() }, core_vault::log::log_place());
     let _: Connected = vault.owner(verbs::CONNECT, &ConnectArgs { login: kept.secret.0 }, home());
     vault
+}
+
+/// The same, with this pack named the tracker of `tasks` (`tasks.tracker.filler`, a risky key: the Owner's own act):
+/// `tasks` tells it every change of a task from now on.
+fn connected_as_the_tracker(service: &Service) -> Vault {
+    let mut vault = connected(service);
+    let filler = vault.set(None, Name::new("tasks.tracker.filler"), SettingValue::Text("linear".into()));
+    vault.done_or_confirmed(filler, &Name::new("setting.set"));
+    vault
+}
+
+/// Ticks whose only refusal is a try of the owed push's work that waits on its held push (page 19 of the core).
+fn ticks_waiting_on_the_owner(vault: &mut Vault, n: usize) {
+    let (_, refusals) = vault.ticks_and_refusals(n);
+    assert!(refusals.iter().all(|r| r.word.as_str() == "gate.work_entry_guarded"), "{refusals:?}");
 }
 
 /// A task of the Owner's, bound with no issue: its next push creates one.
@@ -165,14 +177,15 @@ fn a_push_under_another_login_team_or_link_generation_is_refused_and_nothing_lea
 fn a_real_task_edit_after_a_settled_push_marks_the_push_owed_at_the_tasks_place() {
     let created = Arc::new(Mutex::new(Vec::new()));
     let service = linear(created.clone());
-    let mut vault = connected(&service);
+    let mut vault = connected_as_the_tracker(&service);
     let task = a_bound_task(&mut vault, "mirror me");
-    // `tasks` tells the task's making first: a change told while a push is out stays owed.
-    vault.ticks(4);
+    // `tasks` tells the task's making first: a change told while a push is out stays owed. Its work's push waits
+    // for the Owner; the Owner's own push goes at once, and the work's later try finds the link pending.
+    ticks_waiting_on_the_owner(&mut vault, 4);
     let args = push_args(&mut vault, task);
     let answer = vault_push(&mut vault, &args);
-    vault.done_or_confirmed(answer, &verbs::PUSH);
-    vault.ticks(4);
+    let CallAnswer::Done { .. } = answer else { panic!("the Owner's own push goes at once: {answer:?}") };
+    ticks_waiting_on_the_owner(&mut vault, 4);
     let owed = |vault: &mut Vault| {
         // The scan closes the vault; it is opened again for the next step.
         let links: Vec<LinkRow> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::LINK).filter_map(|(_, row)| row.read_in_form::<LinkRow>().ok()).collect();
@@ -182,7 +195,31 @@ fn a_real_task_edit_after_a_settled_push_marks_the_push_owed_at_the_tasks_place(
     assert_eq!(owed(&mut vault), Some((false, true)), "settled: nothing owed");
     let revise = ReviseArgs { line: Some("an edit after the push".into()), ..ReviseArgs::of(task) };
     proofs_host::done(vault.owner_answer(pack_tasks::verbs::REVISE, &revise, home()), &pack_tasks::verbs::REVISE);
-    vault.ticks(2);
+    ticks_waiting_on_the_owner(&mut vault, 2);
     assert_eq!(owed(&mut vault), Some((true, true)), "the real edit marked the push owed");
     assert_eq!(created.lock().expect("list").len(), 1, "and sent nothing by itself");
+}
+
+/// The reading's HIGH 8, its second half: an owed change is PUSHED as work of the pack's own. A real edit of a bound
+/// task enqueues one push of that revision; its try calls `linear.push`, which asks the Owner as a send; nothing
+/// leaves before the yes; after it the create leaves ONCE, and not again at later ticks or after a reopen.
+#[test]
+fn an_owed_push_is_the_packs_own_work_that_asks_and_leaves_once_after_the_yes() {
+    let created = Arc::new(Mutex::new(Vec::new()));
+    let service = linear(created.clone());
+    let mut vault = connected_as_the_tracker(&service);
+    let task = a_bound_task(&mut vault, "pushed by its work");
+    let revise = ReviseArgs { line: Some("pushed by its work, edited".into()), ..ReviseArgs::of(task) };
+    proofs_host::done(vault.owner_answer(pack_tasks::verbs::REVISE, &revise, home()), &pack_tasks::verbs::REVISE);
+    ticks_waiting_on_the_owner(&mut vault, 4);
+    assert_eq!(created.lock().expect("list").len(), 0, "nothing leaves before the Owner's yes");
+    let asks = vault.open_asks();
+    assert!(!asks.is_empty(), "the work's push asks the Owner");
+    let _ = vault.confirm_every_open_ask();
+    ticks_waiting_on_the_owner(&mut vault, 8);
+    let made = created.lock().expect("list").clone();
+    assert_eq!(made.len(), 1, "one create left after the yes: {made:?}");
+    vault.reopen();
+    ticks_waiting_on_the_owner(&mut vault, 6);
+    assert_eq!(created.lock().expect("list").len(), 1, "and never again");
 }
