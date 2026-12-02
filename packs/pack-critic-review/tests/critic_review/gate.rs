@@ -319,3 +319,25 @@ fn after_a_verdict_the_reviewed_row_is_still_there_and_reads_as_before() {
     let after = vault.stored_rows().into_iter().find(|(key, _)| key == &work).expect("the work is still stored");
     assert_eq!(before.1.body, after.1.body);
 }
+
+#[test]
+fn an_outcome_is_written_from_its_triage_and_the_erase_of_the_triage_takes_it_with_the_pack_switched_off() {
+    // CRIT-DERIVED-SOURCE (landed with the core's page 14): the outcome names the triage it settles as a source the
+    // same move writes from, so an erase of the triage alone takes the outcome with no body of ours.
+    let mut vault = open();
+    let work = put_work(&mut vault, "work whose triage will be erased");
+    let started = review(&mut vault, &work);
+    let triaged = triage(&mut vault, started.review);
+    let settled = OutcomeArgs { review: started.review, triage: triaged.triage, held: false, anchor: Some(Anchor::World { reference: "world-reference-0002".into() }) };
+    let _: OutcomeRecorded = vault.owner(verbs::OUTCOME_RECORD, &settled, home());
+    assert_eq!(rows_in(&mut vault, &kinds::OUTCOME), 1, "the outcome is there before the erase");
+    let triage_row = vault.stored_rows().into_iter().map(|(key, _)| key).find(|key| key.table == kinds::TRIAGE).expect("the triage is stored");
+    vault.reopen();
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, vault_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase(&triage_row, home());
+    assert_eq!(rows_in(&mut vault, &kinds::TRIAGE), 0, "the triage is erased");
+    assert_eq!(rows_in(&mut vault, &kinds::OUTCOME), 0, "the outcome written from the triage went with it");
+    let left = tables_holding(&mut vault, b"world-reference-0002");
+    assert!(left.is_empty(), "no stored row of the vault keeps the outcome's reference: {left:?}");
+    assert_eq!(rows_in(&mut vault, &kinds::REVIEW), 1, "the review, written from the reviewed row only, stands");
+}

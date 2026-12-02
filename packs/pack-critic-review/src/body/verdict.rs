@@ -135,7 +135,10 @@ impl CriticBody {
         let scoring = scoring_of(anchor.as_ref());
         let body = OutcomeBody { review: *review, triage: *triage, held, anchor, by: cx.actor.id, scoring };
         let row = draft(key, kinds::OUTCOME, place, &body)?;
-        let batch = core.memory().put_table_row(view, self.kind(&kinds::OUTCOME), &writer(cx, core), row, &[subject.clone()])?;
+        // Written from the reviewed row AND the triage it settles (a standing row of the pack's own table, page 14 of
+        // the core): an erase of the triage alone takes the outcome, with no body of ours.
+        let sources = [subject.clone(), part_key(kinds::TRIAGE, review, triage)];
+        let batch = core.memory().put_table_row_in_batch(view, self.kind(&kinds::OUTCOME), &writer(cx, core), row, &sources, &Batch::new())?;
         Ok((outcome, batch))
     }
 
