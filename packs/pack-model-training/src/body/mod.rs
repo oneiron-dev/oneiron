@@ -461,38 +461,49 @@ impl TrainBody {
         }
     }
 
-    /// The Owner's own give-up of a run another started (the starter has left, or holds no `train.give_up`): gpu-jobs
-    /// keeps the key's order for the starter, so the Owner finds it by its published reads: each order of
-    /// `gpu.order.list` not closed whose `output_to` (by `gpu.order.read`) is the run, cancelled by its id. A list or a
-    /// read that does not answer: `CannotTell`.
-    fn owners_cancel(core: &dyn CoreCalls, run: Id) -> Result<Result<Behind, Answer>, Refusal> {
+    /// The Owner's own give-up of a run another started (the starter has left, or holds no `train.give_up`), or of
+    /// one he started when gpu-jobs does not answer the read by the key: he finds the run's orders by gpu-jobs'
+    /// published reads. An order is THE RUN'S only when its `output_to` (which any placer writes freely) is the run
+    /// AND its workload is the run's pinned `workload`: each such order of `gpu.order.list` not closed is cancelled by
+    /// its id, and only then is a done one answered. A cancel refused because the order closed since the read is
+    /// read again. A list or a read that does not answer: `CannotTell`.
+    fn owners_cancel(core: &dyn CoreCalls, run: Id, workload: Option<Id>) -> Result<Result<Behind, Answer>, Refusal> {
         let listed: Vec<gpu::OrderListed> = match nested(core, &gpu_names::ORDER_LIST, &()) {
             InnerCall::Done(bytes) => match postcard::from_bytes(&bytes) { Ok(listed) => listed, Err(_) => return Ok(Ok(Behind::CannotTell)) },
             InnerCall::Held(held) => return Ok(Err(Answer::waiting_on(held))),
             _ => return Ok(Ok(Behind::CannotTell)),
         };
+        let read = |order: Id| match nested(core, &gpu_names::ORDER_READ, &gpu::OrderRef { order }) {
+            InnerCall::Done(bytes) => Ok(postcard::take_from_bytes::<gpu::OrderSeenHead>(&bytes).ok().map(|(seen, _)| seen)),
+            InnerCall::Held(held) => Err(Answer::waiting_on(held)),
+            _ => Ok(None),
+        };
+        let mut finished = None;
         for order in listed.into_iter().filter(|o| !matches!(o.state, gpu::OrderState::GivenUp { .. } | gpu::OrderState::Cancelled)).map(|o| o.order) {
-            let seen = match nested(core, &gpu_names::ORDER_READ, &gpu::OrderRef { order }) {
-                InnerCall::Done(bytes) => postcard::take_from_bytes::<gpu::OrderSeenHead>(&bytes).ok().map(|(seen, _)| seen),
-                InnerCall::Held(held) => return Ok(Err(Answer::waiting_on(held))),
-                _ => None,
-            };
-            let Some(seen) = seen else { return Ok(Ok(Behind::CannotTell)) };
-            if seen.row.output_to != Some(run) {
+            let Some(seen) = (match read(order) { Ok(seen) => seen, Err(wait) => return Ok(Err(wait)) }) else { return Ok(Ok(Behind::CannotTell)) };
+            if seen.row.output_to != Some(run) || Some(seen.row.workload) != workload {
                 continue;
             }
-            if seen.state.state == gpu::OrderState::Done {
-                return Ok(Ok(Behind::Done(order)));
-            }
-            match nested(core, &gpu_names::ORDER_CANCEL, &gpu::CancelArgs { order, why: words::GIVEN_UP, key: None }) {
-                InnerCall::Refused(_) => return Ok(Ok(Behind::CannotTell)),
-                answer => match Self::cancelled(answer) {
-                    Ok(Behind::Nothing) => {}
-                    other => return Ok(other),
+            let state = match seen.state.state {
+                gpu::OrderState::Done => gpu::OrderState::Done,
+                _ => match nested(core, &gpu_names::ORDER_CANCEL, &gpu::CancelArgs { order, why: words::GIVEN_UP, key: None }) {
+                    // Closed between the read and the cancel: what it closed as.
+                    InnerCall::Refused(_) => match read(order) {
+                        Ok(Some(again)) if matches!(again.state.state, gpu::OrderState::Done | gpu::OrderState::Cancelled | gpu::OrderState::GivenUp { .. }) => again.state.state,
+                        Ok(_) => return Ok(Ok(Behind::CannotTell)),
+                        Err(wait) => return Ok(Err(wait)),
+                    },
+                    answer => match Self::cancelled(answer) {
+                        Ok(Behind::Nothing) => gpu::OrderState::Cancelled,
+                        other => return Ok(other),
+                    },
                 },
+            };
+            if state == gpu::OrderState::Done {
+                finished.get_or_insert(order);
             }
         }
-        Ok(Ok(Behind::Nothing))
+        Ok(Ok(finished.map_or(Behind::Nothing, Behind::Done)))
     }
 
     /// A start resumed by a held place's yes after its run ended: the order under the run's key is cancelled BY THAT
@@ -676,8 +687,19 @@ impl TrainBody {
         }
         let mut why = words::GIVEN_UP;
         if matches!(body.state, RunState::Dispatching { .. }) && body.runs_on == RunsOn::Here {
-            let owners = cx.for_whom.id != body.started_by && core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners));
-            let behind = if owners { Self::owners_cancel(core, run)? } else { Self::for_the_starter(cx, &row, &body).and_then(|()| Self::cancel_under_key(core, run, words::GIVEN_UP))? };
+            let owner = core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners));
+            let workload = match body.state { RunState::Dispatching { workload, .. } => workload, _ => None };
+            let behind = if owner && cx.for_whom.id != body.started_by {
+                Self::owners_cancel(core, run, workload)?
+            } else {
+                Self::for_the_starter(cx, &row, &body)?;
+                match Self::cancel_under_key(core, run, words::GIVEN_UP) {
+                    // gpu-jobs does not answer the read or the cancel by the key: the Owner, also the run's starter,
+                    // has the same exit by gpu-jobs' list.
+                    Err(_) if owner => Self::owners_cancel(core, run, workload)?,
+                    other => other?,
+                }
+            };
             match behind {
                 Ok(Behind::Nothing) => {}
                 Ok(Behind::CannotTell) => why = words::GIVEN_UP_ORDER_MAY_STAND,

@@ -103,6 +103,8 @@ fn every_form_this_pack_spells_for_a_verb_of_gpu_jobs_is_the_crates_own_byte_for
     assert!(same_bytes::<_, pack_gpu_jobs::forms::CallerKey>(&id.to_stored().to_vec()), "gpu.order.by_key's input");
     assert_eq!((gpu_names::ORDER_BY_KEY, gpu_names::NO_ORDER_UNDER_KEY), (pack_gpu_jobs::verbs::ORDER_BY_KEY, pack_gpu_jobs::words::NO_ORDER_UNDER_KEY), "the read's and the word's names");
     assert!(same_bytes::<_, pack_gpu_jobs::forms::OrderRef>(&ours::OrderRef { order: id }), "gpu.order.read's input");
+    let listed = vec![ours::OrderListed { order: id, class: ours::OrderClass::Background, state: ours::OrderState::Placed { n: 2 } }];
+    assert!(same_bytes::<_, Vec<pack_gpu_jobs::forms::OrderListed>>(&listed), "gpu.order.list's answer");
     assert!(same_bytes::<_, pack_gpu_jobs::forms::OutputAsk>(&ours::OutputAsk { order: id, n: 1, name: Some("adapter_config.json".into()), from: 3, len: 4 }), "gpu.output.read's input");
     let row = ours::OutputRow { hash: core_pack_api::rows::store::BlobHash::of(b"x"), bytes: 1, declared: true, refused: None };
     assert!(same_bytes::<_, pack_gpu_jobs::forms::OutputsSeen>(&ours::OutputsSeen { outputs: vec![(1, "adapter_config.json".into(), row)], bytes: b"x".to_vec() }), "gpu.output.read's answer");
@@ -523,4 +525,33 @@ fn an_adapter_recipes_order_served_to_its_end_comes_home_with_the_adapters_files
     let mut kept: Vec<String> = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == pack_model_training::kinds::RESULT).filter_map(|(_, row)| row.read_in_form::<pack_model_training::forms::FilePin>().ok()).map(|pin| pin.name).collect();
     kept.sort();
     assert_eq!(kept, vec!["adapter_config.json".to_string(), "adapter_model.safetensors".to_string()], "the adapter's files are kept beside the run");
+}
+
+/// The third reading's first MED: gpu-jobs keeps an order's `output_to` as its placer wrote it. A member places an
+/// order of their OWN workload whose `output_to` is the run, beside the run's own order: the Owner's give-up cancels
+/// the run's own order (of its pinned workload) and neither cancels the member's nor takes it for the run's.
+#[test]
+fn the_owners_give_up_cancels_the_order_of_the_runs_pinned_workload_and_not_another_that_names_the_run() {
+    let Stopped { mut vault, person, holder, start, workload, .. } = stopped_between_the_pin_and_the_place();
+    vault.give(holder, None, &[gpu_names::ORDER_PLACE], core_grant::Reach::At(home()));
+    let pin = ours::WorkloadPin { spec: b"a member's own work".to_vec(), scope_form: Name::new("train.scope.trainer"), args: Vec::new(), request: request(), network: Name::new("none"), require: Vec::new(), outputs: Vec::new(), retry_safe: true, resumable: false };
+    let theirs: ours::WorkloadRef = vault.done_by(Some(person.key), gpu_names::WORKLOAD_PIN, &pin, home());
+    assert_ne!(theirs.workload, workload, "another workload");
+    let (place, _) = our_place(theirs.workload, start.run);
+    let (_, refused) = as_person(&mut vault, &person.key, gpu_names::ORDER_PLACE, &(place, b"a member's own key".to_vec()));
+    assert!(refused.is_empty(), "the member's order is placed: {refused:?}");
+    let (_, refused) = as_person(&mut vault, &person.key, gpu_names::ORDER_PLACE, &our_place(workload, start.run));
+    assert!(refused.is_empty(), "the run's order is placed: {refused:?}");
+    let answer = vault.owner_answer(verbs::GIVE_UP, &RunRef { run: start.run }, home());
+    vault.done_or_confirmed(answer, &verbs::GIVE_UP);
+    let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: start.run }, home());
+    assert_eq!(seen.row.state, RunState::GivenUp { why: words::GIVEN_UP }, "the run is given up, not ordered by another's order");
+    let stood = gpu_rows(&mut vault, pack_gpu_jobs::kinds::ORDER);
+    assert_eq!(stood.len(), 2, "two orders stand: {stood:?}");
+    for key in stood {
+        let order = Id::from_stored(&key.key).expect("an order's key is its id");
+        let read: pack_gpu_jobs::forms::OrderSeen = vault.owner(gpu_names::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, home());
+        let cancelled = read.state.state == pack_gpu_jobs::forms::OrderState::Cancelled;
+        assert_eq!(cancelled, read.row.workload == workload, "only the run's own order is cancelled: {:?} of {:?}", read.state.state, read.row.workload);
+    }
 }
