@@ -485,6 +485,15 @@ pub struct ChangeOpenArgs {
     pub intent: String,
     /// The paths of the files the change brings (the plain test).
     pub paths: Vec<String>,
+    /// For a kept counterexample: where its input was found, as fields a program reads (asked of `code-history`).
+    pub counterexample: Option<CounterexampleOrigin>,
+}
+
+/// Where a kept counterexample's input was found: the plain test counts only when it fails on `found_on`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CounterexampleOrigin {
+    pub found_on: Id,
+    pub input_digest: [u8; 32],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

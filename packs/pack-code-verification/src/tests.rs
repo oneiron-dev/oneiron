@@ -867,9 +867,22 @@ mod bench {
         assert_eq!(postcard::from_bytes::<Kept>(&answer.output), Ok(Kept { change: Some(id(5)), proposal: Some(id(8)) }));
         let open: ChangeOpenArgs = postcard::from_bytes(&core.args_of(&leaned::CODE_CHANGE_OPEN)[0]).expect("the published form");
         assert_eq!((open.repository, open.paths), (id(1), vec!["tests/kept/frame_1.rs".to_owned()]));
-        assert!(open.intent.contains(&id(7).to_hex()) && open.intent.contains(&"ab".repeat(32)), "{}", open.intent);
+        assert_eq!(open.counterexample, Some(CounterexampleOrigin { found_on: id(7), input_digest: [0xab; 32] }), "fields a program reads");
         let enter: QueueEnterArgs = postcard::from_bytes(&core.args_of(&leaned::QUEUE_ENTER)[0]).expect("the published form");
         assert_eq!((enter.repository, enter.change, enter.base), (id(1), id(5), id(6)));
+    }
+
+    /// A `test_path` that names no file a tree can hold is refused with its declared word before anything starts.
+    #[test]
+    fn a_test_path_that_names_no_file_is_refused_before_anything_starts() {
+        for path in ["", "/tmp/kept.rs", "../kept.rs", "tests//kept.rs", "tests\\kept.rs", "tests/kept/frame_1.txt", "tests/./kept.rs"] {
+            let core = Scripted::default();
+            let mut args = keep_args();
+            args.counterexample.test_path = path.to_owned();
+            let refusal = act(&verbs::KEEP_COUNTEREXAMPLE, &args, &core).expect_err("refused");
+            assert_eq!(refusal.word, words::TEST_PATH_NOT_IN_TREE, "{path:?}");
+            assert!(core.args_of(&leaned::CODE_CHANGE_OPEN).is_empty(), "{path:?}: no change opened");
+        }
     }
 
     /// A read of the repository that is HELD is waited on: the verb answers that it waits on that act and starts

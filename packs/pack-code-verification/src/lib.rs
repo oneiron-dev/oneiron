@@ -111,7 +111,10 @@ pub mod words {
     pub const NOT_ONE_RUNG_UP: Name = Name::new("verification.not_one_rung_up");
     /// The body was called with a name that is none of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("verification.no_such_entry");
-    pub const ERROR_ALL: &[Name] = &[NO_ADAPTER, NOT_CHECKED_HERE, INPUT_UNREADABLE, NOT_ONE_RUNG_UP, NO_SUCH_ENTRY];
+    /// A kept counterexample's `test_path` names no file a tree can hold: empty, absolute, with a `..` step or a
+    /// backslash, or not a Rust file. Whether it names a file of the tree `found_on` waits for `code-history`.
+    pub const TEST_PATH_NOT_IN_TREE: Name = Name::new("verification.test_path_not_in_tree");
+    pub const ERROR_ALL: &[Name] = &[NO_ADAPTER, NOT_CHECKED_HERE, INPUT_UNREADABLE, NOT_ONE_RUNG_UP, NO_SUCH_ENTRY, TEST_PATH_NOT_IN_TREE];
 }
 
 /// Names of other packs this pack reaches: ports and verbs, spelled from their published names.

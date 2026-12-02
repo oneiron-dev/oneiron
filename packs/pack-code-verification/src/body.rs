@@ -183,6 +183,17 @@ fn task(line: String, objective: String, repository: Id, at: &Standing, mut limi
     }
 }
 
+/// A path a tree can hold, of a file an adapter of this build reads: relative, with no `..` step, no backslash, no
+/// empty step.
+fn test_path_named(path: &str) -> Result<(), Refusal> {
+    let steps_hold = !path.is_empty() && !path.starts_with('/') && !path.contains('\\') && path.split('/').all(|s| !s.is_empty() && s != ".." && s != ".");
+    if steps_hold && crate::adapters::reads(path) && path.len() <= direction::TEXT_BYTES_AT_MOST {
+        Ok(())
+    } else {
+        Err(Refusal::new(words::TEST_PATH_NOT_IN_TREE, format!("the test path {path:?} names no file a tree can hold")))
+    }
+}
+
 /// A statement no adapter of this build reads is refused before any task starts.
 fn adapter_reads(s: &StatementRef) -> Result<(), Refusal> {
     if crate::adapters::reads(&s.file) {
@@ -287,21 +298,20 @@ impl VerificationBody {
     }
 
     /// The plain test `replay` wrote, opened as a change and entered. A kept counterexample counts only when it
-    /// fails on the tree where its input was found: this verb reads no file and runs no test, so it hands the tree
-    /// (`found_on`) and the input's digest on in the change's intent, and the queue's check of that change (the
-    /// adapter's `run` over the pinned tree) is what checks it. A step done before whose answer is not at hand is
-    /// done, once: the answer then names no id of it.
+    /// fails on the tree where its input was found: the change carries that tree (`found_on`) and the input's
+    /// digest as FIELDS (`ChangeOpenArgs::counterexample`), and the queue's check of that change (the adapter's
+    /// `run` over the pinned tree) is what checks it. A `test_path` that names no file a tree can hold is refused
+    /// before anything starts; whether it names a file of `found_on` is read where the tree's files can be read
+    /// (`code-history`, not landed: owed). A step done before whose answer is not at hand is done, once: the answer
+    /// then names no id of it.
     fn keep_counterexample(&self, cx: &ActContext, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let a: KeepArgs = self.args_of(&verbs::KEEP_COUNTEREXAMPLE, cx, input)?;
+        test_path_named(&a.counterexample.test_path)?;
         let place = Some(cx.place);
         let kept = |change, proposal| Ok(Answer { output: encode(&Kept { change, proposal }), ..Answer::default() }.ending_in(words::COUNTEREXAMPLE_KEPT));
-        let intent = format!(
-            "keep the counterexample {} as a plain test; it counts only when it fails on the tree {} where its input {} was found: the queue's check of this change runs it there",
-            a.counterexample.test_path,
-            a.found_on.to_hex(),
-            a.counterexample.input_digest.iter().map(|b| format!("{b:02x}")).collect::<String>()
-        );
-        let open = ChangeOpenArgs { repository: a.repository, intent, paths: vec![a.counterexample.test_path.clone()] };
+        let intent = format!("keep the counterexample {} as a plain test; it counts only when it fails on the tree where its input was found", a.counterexample.test_path);
+        let origin = CounterexampleOrigin { found_on: a.found_on, input_digest: a.counterexample.input_digest };
+        let open = ChangeOpenArgs { repository: a.repository, intent, paths: vec![a.counterexample.test_path.clone()], counterexample: Some(origin) };
         let opened: ChangeOpened = match nested(core, &leaned::CODE_CHANGE_OPEN, place, &open)? {
             Nested::Held(held) => return Ok(Answer::waiting_on(held)),
             Nested::Done(o) => o,
