@@ -43,7 +43,8 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     // Armed for one request at the end of its window, as the pack's own act at the request's place.
-    d.jobs = vec![JobDecl::new(verbs::EXPIRE, When::PerArming).at_its_subject().under_power(verbs::EXPIRE)];
+    // A firing that failed is tried again without a person. It fires on the machine where it was armed.
+    d.jobs = vec![JobDecl::new(verbs::EXPIRE, When::PerArming).at_its_subject().under_power(verbs::EXPIRE).may_be_taken_again()];
     // The seal is work the last answer owes: tried again without a person until a sealed copy verifies.
     d.work = vec![WorkDecl::new(verbs::SEAL_STEP).may_be_taken_again(&[])];
     d.words = Words { purposes: crate::purposes::NAMES.to_vec(), receipt_words: crate::receipts::ALL.to_vec(), error_words: words::ALL.to_vec(), role_presets: role_presets() };

@@ -605,8 +605,12 @@ impl EsignBody {
         };
         let now = seconds(cx);
         let today = day_text(now);
-        let agent_may_sign = cx.settings.get(&keys::AGENT_MAY_SIGN).and_then(|value| value.as_bool()).unwrap_or(false);
-        let moment = SigningMoment { now, today: &today, agent_may_sign };
+        // An automated sign act lands only with BOTH halves open: the Owner's risky dial for the vault, and the
+        // request's own rule for this recipient (`automated`, which the sender sets; closed by default). The old
+        // rule asked each principal's own policy: that half waits for the rows of a principal.
+        let dial_open = cx.settings.get(&keys::AGENT_MAY_SIGN).and_then(|value| value.as_bool()).unwrap_or(false);
+        let opened_by_the_request = request.state.document.recipients.iter().any(|known| known.id == args.recipient && known.automated);
+        let moment = SigningMoment { now, today: &today, agent_may_sign: dial_open && opened_by_the_request };
         // A person of the vault brings no link: nothing is revoked, and the recipient's window alone ends the turn.
         let link = LinkStanding { revoked: false, hard_expires_at: u64::MAX };
         let mut plan = plan_signing_action(&request.state, &args.recipient, link, &action, caller, moment).map_err(|refused| match refused.0 {
@@ -622,7 +626,8 @@ impl EsignBody {
             // An ended request answers its status; what the step wrote before it met the end ("viewed") is kept.
             SigningStep::Ended { .. } => Step::Ended,
             // CHOICE[SIGN-6]: an automated sign act with the dial closed goes to a human; nothing is written.
-            SigningStep::NeedsAHuman { .. } => return Err(refusal(words::NEEDS_A_HUMAN, format!("an automated sign act: the Setting {} is closed", keys::AGENT_MAY_SIGN))),
+            SigningStep::NeedsAHuman { .. } if !dial_open => return Err(refusal(words::NEEDS_A_HUMAN, format!("an automated sign act: the Setting {} is closed", keys::AGENT_MAY_SIGN))),
+            SigningStep::NeedsAHuman { .. } => return Err(refusal(words::NEEDS_A_HUMAN, "an automated sign act: this request does not open this recipient to one")),
         };
         let mut batch = Batch::new();
         for mut event in std::mem::take(&mut plan.events) {

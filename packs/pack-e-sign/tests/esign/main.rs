@@ -431,10 +431,10 @@ fn agent_step(vault: &mut Vault, who: &LetIn, request: Id, label: &str, action: 
 #[test]
 fn an_agents_esign_sign_ends_in_an_ask_to_a_human_and_with_the_dial_closed_in_esign_needs_a_human() {
     let mut vault = vault();
-    let scout = vault.let_in_agent("Scout", Some(home()));
+    let scout = vault.let_in_agent("agent-a", Some(home()));
     let request = sent(&mut vault, false, &[("scout", &scout)], 3_600);
     let saved = SignAction::SaveField { field: reference("scout/place"), value: FieldValue::Text("Orchard Lane".to_string()) };
-    assert!(agent_step(&mut vault, &scout, request, "scout", saved).is_empty());
+    assert!(agent_step(&mut vault, &scout, request, "scout", saved.clone()).is_empty());
     assert!(agent_step(&mut vault, &scout, request, "scout", SignAction::Review).is_empty());
     // An agent's act is never "viewed" (the old fix 7855): its access is proven, and the chain says so.
     assert_eq!(words_of(&shown(&mut vault, request)), ["drafted", "frozen", "access_verified", "field_saved", "reviewed"]);
@@ -442,12 +442,28 @@ fn an_agents_esign_sign_ends_in_an_ask_to_a_human_and_with_the_dial_closed_in_es
     let refused_with = agent_step(&mut vault, &scout, request, "scout", YES);
     assert_eq!(refused_with, [words::NEEDS_A_HUMAN.as_str()]);
     assert!(!words_of(&shown(&mut vault, request)).contains(&"signed"), "nothing is signed while the dial is closed");
-    // The dial is a risky Setting: the Owner opens it, and the agent's next act lands after the Gate's own ask.
+    // The Owner opens the dial (a risky Setting). That is one half: this request does not open this recipient
+    // to an automated sign act, so the agent's act still goes to a human.
     done(vault.set(None, keys::AGENT_MAY_SIGN, Value::Bool(true)), &Name::new("setting.set"));
+    assert_eq!(agent_step(&mut vault, &scout, request, "scout", YES), [words::NEEDS_A_HUMAN.as_str()]);
+    assert!(!words_of(&shown(&mut vault, request)).contains(&"signed"), "the dial alone opens nothing: the request's own rule for the recipient is closed by default");
+    // A request whose sender opened this recipient to an automated act, under the open dial: the agent's act
+    // lands after the Gate's own ask.
+    let mut opened = document(&vault, false, &[("scout", &scout)], 3_600);
+    opened.recipients[0].automated = true;
+    let request = send_document(&mut vault, opened.clone());
+    assert!(agent_step(&mut vault, &scout, request, "scout", saved.clone()).is_empty());
+    assert!(agent_step(&mut vault, &scout, request, "scout", SignAction::Review).is_empty());
     assert!(agent_step(&mut vault, &scout, request, "scout", YES).is_empty());
     let after = shown(&mut vault, request);
     assert!(words_of(&after).contains(&"signed"));
     assert_eq!(after.state.status, Status::AwaitingSeal);
+    // The request's rule alone opens nothing either: with the dial closed again the same kind of request waits.
+    done(vault.set(None, keys::AGENT_MAY_SIGN, Value::Bool(false)), &Name::new("setting.set"));
+    let request = send_document(&mut vault, opened);
+    assert!(agent_step(&mut vault, &scout, request, "scout", saved).is_empty());
+    assert!(agent_step(&mut vault, &scout, request, "scout", SignAction::Review).is_empty());
+    assert_eq!(agent_step(&mut vault, &scout, request, "scout", YES), [words::NEEDS_A_HUMAN.as_str()]);
 }
 
 fn png() -> Vec<u8> {
