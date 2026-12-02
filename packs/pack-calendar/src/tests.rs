@@ -34,6 +34,16 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
     let of_mail = { use forms::mail::*; [ACCOUNT_LIST, DRAFT_DISCARD, DRAFT_PUT, DRAFT_PUT_PARTS, DRAFT_READ, MESSAGE_SEND] };
     let unresolved: Vec<Name> = decl.unresolved(&TheCore).into_iter().map(|used| used.name).collect();
     assert_eq!(unresolved, of_mail.to_vec(), "the only names of another pack are mail's six verbs");
+    // The undos, said truly: no verb names an undo that does not write back what it changed. A first put of an
+    // event has no put before it, a detach drops the cursor an attach cannot bring back, and what a push or an
+    // invitation sent is not taken back (a correcting send is a fresh act with its own approval).
+    let undo_of = |verb: &Name| decl.verbs.iter().find(|declared| &declared.name == verb).and_then(|declared| if let core_pack_api::Access::Write { undo, .. } = &declared.access { Some(undo.clone()) } else { None });
+    for verb in [verbs::EVENT_PUT, verbs::ACCOUNT_DETACH] {
+        assert_eq!(undo_of(&verb), Some(core_pack_api::Undo::Unstated), "{verb} states no undo");
+    }
+    for verb in [verbs::PUSH, verbs::INVITE_SEND] {
+        assert_eq!(undo_of(&verb), Some(core_pack_api::Undo::OneWay), "{verb} is one-way");
+    }
     for word in words::ERROR_WORDS {
         assert!(word.is_under(&PACK), "{word} sits under the pack's name");
     }

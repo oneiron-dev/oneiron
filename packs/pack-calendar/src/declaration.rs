@@ -96,16 +96,18 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::BUSY, form::BUSY_QUERY, form::BUSY),
         VerbDecl::read(verbs::TITLES, form::OCCURRENCES_QUERY, form::TITLES),
         VerbDecl::read(verbs::REVIEW_LIST, form::REVIEW_REF, form::REVIEW_LIST),
-        // A put of the revision before writes the event back: the verb is its own undo.
-        write(verbs::EVENT_PUT, form::EVENT_PUT, form::EVENT_PUT_OUTPUT, Undo::ByVerb { verb: verbs::EVENT_PUT }),
+        // No true inverse is declared: a FIRST put has no put before it to write back, and a put over an event
+        // writes back only what its caller still holds of the revision before. The undo is not stated.
+        write(verbs::EVENT_PUT, form::EVENT_PUT, form::EVENT_PUT_OUTPUT, Undo::Unstated),
         // A cancel is a status claim and the row stays: a put writes the event confirmed again.
         write(verbs::EVENT_CANCEL, form::EVENT_REF, form::EVENT_PUT_OUTPUT, Undo::ByVerb { verb: verbs::EVENT_PUT }),
         // No verb takes an import back yet: the undo is not stated.
         write(verbs::IMPORT, form::IMPORT_ARGS, form::IMPORT_OUTPUT, Undo::Unstated),
         write(verbs::REVIEW_SETTLE, form::SETTLE_ARGS, form::SETTLE_OUTPUT, Undo::OneWay),
         write(verbs::ACCOUNT_ATTACH, form::ACCOUNT_ARGS, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_DETACH }),
-        // A detach writes the row detached and drops its cursor; an attach after it writes the row attached again.
-        write(verbs::ACCOUNT_DETACH, form::ACCOUNT_REF, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_ATTACH }),
+        // A detach writes the row detached and DROPS ITS CURSOR; an attach after it writes the row attached again
+        // and cannot bring the cursor back (the next pull lists the calendar whole). The undo is not stated.
+        write(verbs::ACCOUNT_DETACH, form::ACCOUNT_REF, form::ACCOUNT_SEEN, Undo::Unstated),
         // A pause writes the row paused and disarms its pull; the attach of the same account takes it up again.
         write(verbs::ACCOUNT_PAUSE, form::ACCOUNT_REF, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_ATTACH }),
         // The pull writes rows and reads the far calendar through the port's `list` and `fetch`.
