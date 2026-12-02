@@ -452,6 +452,19 @@ pub trait MemoryCalls {
     fn put_table_row(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _row: Draft, _written_from: &[RowKey]) -> Result<Batch, Refusal> {
         move_not_made("put_table_row")
     }
+    /// [`MemoryCalls::put_table_row`] for a row written in the SAME batch as a source it names, and for a source that
+    /// is a row of the calling pack's own plain table. `batch` is what the act's body has so far, the source's put
+    /// in it (an empty batch where every source already stands); the answer is the row and its lineage, to join to
+    /// `batch`. The readers of the row are judged from each such source as `batch` writes it (its place, this act's
+    /// moment, its band) and from that source's own sources, and an erase of a source takes the row, across one
+    /// step or two. Refused: a source that `batch` does not put and the reader is not shown, a source `batch`
+    /// deletes, a ring (the row and a source of one batch that name each other), all `memory.source_not_shown`; a
+    /// source of a plain table that is not of the calling pack's own kind (`memory.source_not_memory`). It can NOT
+    /// reach: a row the reader is not shown, a row of another pack's kind, a table of Memory's for the row itself,
+    /// a looser reading of a source than `batch` writes. A Memory that does not make it: `memory.move_not_made`.
+    fn put_table_row_in_batch(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _row: Draft, _written_from: &[RowKey], _batch: &Batch) -> Result<Batch, Refusal> {
+        move_not_made("put_table_row_in_batch")
+    }
     /// The whole text document of an entity the act's view shows: its edits folded in order (`""` for an entity
     /// with no edit). `None` when the entity is not there, withheld or not shown, the same as a read of the
     /// entity, and when the document has an edit this reader is not shown. It reaches no entity and no edit
