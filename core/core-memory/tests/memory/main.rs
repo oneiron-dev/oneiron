@@ -21,6 +21,7 @@ mod restore_sealed;
 mod rows;
 mod second_pass;
 mod second_reading;
+mod source_in_batch;
 mod sources_by_key;
 mod standing;
 mod third_pass;

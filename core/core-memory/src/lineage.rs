@@ -205,9 +205,16 @@ pub(crate) fn lineage_draft(row: &RowKey, place: Place, lineage: &Lineage) -> Dr
 /// (table 1.5, last row; ME-13). A source the view does not hold is `Unknown` and admits no one. A
 /// proposed or rejected claim is not built on.
 pub fn lineage_for(view: &dyn View, written_from: &[RowKey]) -> Result<Lineage, Refusal> {
+    lineage_read(view, written_from, &BTreeSet::new())
+}
+
+/// [`lineage_for`] where some sources are rows of a plain table (`plain`; `crate::source_in_batch` says which it
+/// takes). Such a row carries no band of its own: it is read at the band every plain row is judged at
+/// (`level::UNSTAMPED`), with its place, its moment and the sources of its own lineage beside it.
+pub(crate) fn lineage_read(view: &dyn View, written_from: &[RowKey], plain: &BTreeSet<RowKey>) -> Result<Lineage, Refusal> {
     let mut out = Lineage::default();
     for key in written_from {
-        if !is_content_table(&key.table) {
+        if !is_content_table(&key.table) && !plain.contains(key) {
             return Err(Refusal::new(words::SOURCE_NOT_MEMORY, format!("a source in {} is not a row of Memory", key.table)));
         }
         out.written_from.insert(key.clone());
@@ -237,7 +244,8 @@ pub fn lineage_for(view: &dyn View, written_from: &[RowKey]) -> Result<Lineage, 
                 return Err(Refusal::new(words::SOURCE_NOT_APPROVED, "a proposed or rejected claim is not built on"));
             }
         }
-        let mark = match level_of(view, key, &row) {
+        let band = if plain.contains(key) { Some(level::UNSTAMPED) } else { level_of(view, key, &row) };
+        let mark = match band {
             Some(level) => SourceMark::Seen { place: row.place, written: row.stamp.when, level },
             None => SourceMark::Unknown,
         };
@@ -264,7 +272,7 @@ pub(crate) fn canonical_marks(marks: impl IntoIterator<Item = SourceMark>) -> Ve
 
 /// Scope's `Shown` names a row by an id that the reader rule never compares, and the marks
 /// Memory keeps of a source hold none: every `Shown` made here carries this one.
-static UNNAMED: std::sync::LazyLock<Id> = std::sync::LazyLock::new(|| Id::of(crate::index::PURPOSE_SOURCES, &[]));
+pub(crate) static UNNAMED: std::sync::LazyLock<Id> = std::sync::LazyLock::new(|| Id::of(crate::index::PURPOSE_SOURCES, &[]));
 
 fn shown(place: Place, written: Moment, level: u8) -> Shown {
     Shown { row: *UNNAMED, place, written, level }

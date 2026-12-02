@@ -258,6 +258,24 @@ impl ScopedMemory<'_> {
         let admitted = |row: &Row| opened(&self.reader).is_some_and(|scope| crate::lineage::admits(scope, row, level::UNSTAMPED, &crate::lineage::lineage_held(side, key)));
         side.get(key).is_some_and(|row| plain(&row) && admitted(&row))
     }
+    /// The two puts of a row of a plain table through this door: `batch` is `None` for `put_table_row`, and for
+    /// `put_table_row_in_batch` what the body has so far.
+    fn table_row(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, row: core_rows::store::Draft, written_from: &[RowKey], batch: Option<&core_rows::store::Batch>) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        let (side, pack) = self.side.as_ref().ok_or_else(side_rows_not_handed)?;
+        if !kind.table.is_under(pack) {
+            return Err(core_base::register::Refusal::new(crate::words::WRONG_SHAPE, format!("the kind {} is not a kind of the pack {pack}, and this door was made for that pack", kind.name)));
+        }
+        // A row counts as shown only when the reader's sealed scope also admits it over the whole view: the
+        // view is the body's to hand in, and what this move reads in the side rows must not follow a view of its making.
+        // The row that stands at the key is judged the same way, by the rule of its kind: the body's view giving
+        // its very bytes does not make it a row this reader is shown.
+        let key = row.key.clone();
+        let stands_shown = |stands: &Row| opened(&self.reader).is_some_and(|scope| crate::lineage::plain_row_shown_to(side.0, kind, &key, stands, [scope]));
+        match batch {
+            None => crate::body_moves::put_table_row_over(view, *side, &|key| self.shows(view, key) && self.shows(side.0, key), &stands_shown, kind, cx, row, written_from),
+            Some(batch) => crate::source_in_batch::put_table_row_in_batch(view, *side, &|key| self.gives(view, side.0, key), &stands_shown, &|kind| kind.is_under(pack), kind, cx, row, written_from, batch),
+        }
+    }
 }
 
 /// True when the narrowed view gives the row at `key` and it is shown. An edit of a document is asked only by a
@@ -297,17 +315,12 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         crate::body_moves::state_claim_from_shown(view, &|key| self.shows(view, key), kind, cx, new)
     }
     fn put_table_row(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, row: core_rows::store::Draft, written_from: &[RowKey]) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
-        let (side, pack) = self.side.as_ref().ok_or_else(side_rows_not_handed)?;
-        if !kind.table.is_under(pack) {
-            return Err(core_base::register::Refusal::new(crate::words::WRONG_SHAPE, format!("the kind {} is not a kind of the pack {pack}, and this door was made for that pack", kind.name)));
-        }
-        // A row counts as shown only when the reader's sealed scope also admits it over the whole view: the
-        // view is the body's to hand in, and what this move reads in the side rows must not follow a view of its making.
-        // The row that stands at the key is judged the same way, by the rule of its kind: the body's view giving
-        // its very bytes does not make it a row this reader is shown.
-        let key = row.key.clone();
-        let stands_shown = |stands: &Row| opened(&self.reader).is_some_and(|scope| crate::lineage::plain_row_shown_to(side.0, kind, &key, stands, [scope]));
-        crate::body_moves::put_table_row_over(view, *side, &|key| self.shows(view, key) && self.shows(side.0, key), &stands_shown, kind, cx, row, written_from)
+        self.table_row(view, kind, cx, row, written_from, None)
+    }
+    /// A source the batch puts, or one in a plain table, is taken where its kind's name sits under the pack's: this
+    /// door holds no register, so it cannot refuse a kind read by its subject and the Owner as the Gate's door does.
+    fn put_table_row_in_batch(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, row: core_rows::store::Draft, written_from: &[RowKey], batch: &core_rows::store::Batch) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        self.table_row(view, kind, cx, row, written_from, Some(batch))
     }
     fn accept_claim(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, subject: crate::EntityId, id: crate::ClaimId) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
         crate::body_moves::accept_claim_shown(view, &|key| self.shows(view, key), kind, cx, subject, id)
