@@ -3,7 +3,7 @@
 Three numbers, measured at the end of the second mend run on the builders' machine (load 13 to 15): `cargo check -p
 pack-gpu-jobs` after a warm one-line edit **0.48 s** | `cargo test -p pack-gpu-jobs` **3.8 s** by
 `tools/test_change.py` (58 unit tests and ONE binary of 39 doors through the base host; the doors alone 1.9 to 3.1 s;
-11.8 s with the build after an edit, by `tools/crate_seconds.sh`) | **5,991** lines of Rust, 2,226 of them
+11.8 s with the build after an edit, by `tools/crate_seconds.sh`) | **5,993** lines of Rust, 2,226 of them
 tests (the budget tool's count). The first build measured 1.15 s, 6.5 s and
 5,411 lines under load 37 to 45.
 
