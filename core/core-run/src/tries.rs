@@ -7,10 +7,10 @@
 //! the Gate before the move is called; a holder's move here checks only that it names the try, its
 //! fence number and its holder.
 
-use crate::executor::fence_stands;
+use crate::executor::{Home, fence_stands, renewed_or_taken_again, taken_again};
 use crate::record::{end_owned, journal_says_started, spawn_key};
 use crate::rows::{
-    ClosedAs, EndHow, Executor, Holder, JournalEntry, Loaded, NewWork, RunRecord, TryRef, TryRow, WorkOutcome, WorkRow,
+    ClosedAs, EndHow, Executor, Holder, JournalEntry, Loaded, NewWork, RunRecord, StartedUnder, TryRef, TryRow, WorkOutcome, WorkRow,
     done_with_a_hold_draft, done_with_a_hold_key, governing, in_form, journal_key, load_root, load_try, load_work, open_draft,
     open_key, read_try, read_work,
     ready_draft, ready_key, state_of, try_draft, try_id_of, try_key, work_draft, work_key,
@@ -36,7 +36,8 @@ pub(crate) fn later(now: Moment, ms: u64) -> Moment {
 // ---------------------------------------------------------------------------------------------
 
 /// Makes the next try of a work in memory, under `executor`'s fence number, on this machine. Its
-/// record takes the act and the Grant the work started under and never swaps them (RN-10); a hold
+/// record takes the act and the Grant the work stands under and never swaps them (RN-10: the ones it
+/// started under, or those of the later act that asked a pack's failed work again); a hold
 /// is taken anew for each try (CHOICE C75).
 pub(crate) fn new_try(work: &mut WorkRow, executor: Executor, here: &Here, goes_on_from: Option<TryId>) -> TryRow {
     let number = work.tries + 1;
@@ -67,6 +68,7 @@ pub(crate) fn new_try(work: &mut WorkRow, executor: Executor, here: &Here, goes_
         end_act: None,
         took: None,
         waited: None,
+        next_not_before: None,
     };
     work.tries = number;
     work.open_try = Some(id);
@@ -634,7 +636,10 @@ pub enum Asker {
     /// The core, for a failure whose cause the kind declared as tried again, or a lapse, of a kind
     /// that may be taken again (RN-5).
     Core,
-    /// The one who started the work, or a holder of the power over it, as the Gate judged.
+    /// The one who started the work, or a holder of the power over it, as the Gate judged. For a pack's failed
+    /// work asked again by an enqueue it is the actor of the act that enqueues: a person, or the pack itself in
+    /// an act of its own job or entry. RN-5's "a person asks again" is then the pack asking on its own timer, also
+    /// for a kind not taken again: spaced by the refused try's back-off, and only after a try that landed nothing.
     Person(Id),
 }
 
@@ -642,9 +647,24 @@ pub enum Asker {
 /// never while try n is unconfirmed (RN-4), never after a cancel (RN-14), and by the core only as
 /// RN-5 allows. Always a person after a write-off.
 pub fn next_try(view: &dyn View, here: &Here, work: WorkId, asker: Asker) -> Result<(TryId, Batch), Refusal> {
+    next_try_as(view, here, work, asker, None)
+}
+
+/// [`next_try`], and for an ask that is an act of its own (`ask`: its act and Grant, and the lease's length; a
+/// pack's failed work enqueued again): the work stands under that later act from here on, so the try's record
+/// names it. The executor's lease is set for the ask in this one batch: its own running lease renewed, one that
+/// ran out taken again first, under the checks of [`take_again`](crate::take_again).
+pub(crate) fn next_try_as(view: &dyn View, here: &Here, work: WorkId, asker: Asker, ask: Option<(StartedUnder, u64)>) -> Result<(TryId, Batch), Refusal> {
     let stored = load_work(view, work)?;
     let root = load_root(view, &stored.value)?;
     let mut row = stored.value.clone();
+    if let Some((under, lease_ms)) = ask {
+        row.started_under = under;
+        row.executor = Some(match row.executor.filter(|e| e.machine == here.machine) {
+            Some(own) => renewed_or_taken_again(&row, own, here, lease_ms)?,
+            None => taken_again(&row, here, Home::default(), lease_ms)?,
+        });
+    }
     if row.is_cancelled() {
         return Err(Refusal::new(words::CANCELLED, "a cancel is never followed by a next try (RN-14)"));
     }

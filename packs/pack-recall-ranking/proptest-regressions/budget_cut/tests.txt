@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 3b986eb2aab01fec9161030a32cf541e9176fa196b93ff965d904053c148c78e # shrinks to results = [CutRow { kind: Claim, non_base_world: false, critical: false, matched: false }, CutRow { kind: Turn, non_base_world: false, critical: false, matched: false }, CutRow { kind: Claim, non_base_world: true, critical: true, matched: false }, CutRow { kind: Turn, non_base_world: false, critical: true, matched: false }, CutRow { kind: Summary, non_base_world: false, critical: true, matched: false }, CutRow { kind: Claim, non_base_world: false, critical: false, matched: false }, CutRow { kind: Claim, non_base_world: false, critical: false, matched: false }, CutRow { kind: Claim, non_base_world: true, critical: true, matched: false }, CutRow { kind: Claim, non_base_world: true, critical: true, matched: false }], neighbours = [CutRow { kind: Claim, non_base_world: false, critical: false, matched: false }, CutRow { kind: Claim, non_base_world: false, critical: false, matched: false }, CutRow { kind: Claim, non_base_world: false, critical: true, matched: false }], budget = BudgetCounts { claims: 6, turns: 2, summaries: 1, facets: 0, other: 0 }, limits = (7, 4), share = Some(0.34)

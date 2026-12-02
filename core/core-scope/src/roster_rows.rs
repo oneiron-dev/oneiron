@@ -94,6 +94,16 @@ pub fn erasure_in(act: &ActParts) -> Option<Id> {
     }
 }
 
+/// The person a line of a roster adds, if the act carries such a line: the one person the Gate asks People about, and
+/// hands in as [`crate::acts::Mover::let_back_in`] when People let them back in as this act knew it.
+pub fn addition_in(act: &ActParts) -> Option<Id> {
+    let line = core_rows::form::decode::<LineOfAct>(&act.payload).ok()?;
+    match line.line.what() {
+        ChangeWhat::Add { who, .. } => Some(*who),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
