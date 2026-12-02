@@ -54,8 +54,9 @@ fn stored_claims(vault: &mut Vault, kind: &Name) -> Vec<(RowKey, ClaimBody)> {
 
 /// An agent's write is held for a person's confirm, and the ask climbs Check-in's ladder: first the people who hold
 /// the verb's power at the place (a member holds `persona.expression.set`), and after a day of their silence the
-/// Owner, who says yes to that act; the ticks resume it. What the ticks refused.
-fn confirmed(vault: &mut Vault, agent: proofs_host::LetIn, verb: Name, args: &impl Serialize) -> Vec<core_pack_api::base::register::Refusal> {
+/// Owner, who says yes to that act; the ticks resume it and refuse nothing. The word the applied act's receipt ends
+/// in: `persona.proposed` when the pack answered that the claim waits, none when it answered that it is live.
+fn confirmed(vault: &mut Vault, agent: proofs_host::LetIn, verb: Name, args: &impl Serialize) -> Option<Name> {
     let answer = vault.call(Some(agent.key), verb.clone(), framed(args, home()), home());
     let seen = format!("{answer:?}");
     let core_gate::types::CallAnswer::Held { held, .. } = answer else { panic!("an agent's {verb} is held for a person's confirm: {seen}") };
@@ -63,7 +64,11 @@ fn confirmed(vault: &mut Vault, agent: proofs_host::LetIn, verb: Name, args: &im
         vault.tick_after(86_400_001);
     }
     vault.answer_the_ask_of(held);
-    vault.ticks_and_refusals(8).1
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    assert_eq!(refusals, [], "the agent's {verb} is driven to its end");
+    let applied: Vec<_> = receipts.iter().filter(|r| r.verb == verb && r.end == core_gate::types::ReceiptEnd::Applied).collect();
+    let [receipt] = applied.as_slice() else { panic!("the agent's {verb} is applied once: {receipts:?}") };
+    receipt.word.clone()
 }
 
 /// A call at the home world that is done at once: its output. `who`: a person let in; `None`: the Owner.
@@ -306,38 +311,46 @@ fn a_member_who_states_another_members_preference_is_refused_and_writes_nothing(
     assert!(stored_claims(&mut vault, &kinds::EXPRESSION).is_empty(), "no claim was written");
 }
 
-/// Sentence 1. A person states a language; an agent then observes another: `persona.expression.get` gives the stated
-/// one. The agent's write is driven to its end and its stored claim read: written by the agent, as observed, and HELD
-/// by Memory beside the person's word (what an agent observes where no person's word stands goes ahead: its register
-/// is live). After the stated value is retracted and the person accepts the observed one, the observed one stands.
+/// Sentence 1, as far as it holds. A person states a language; an agent then observes another:
+/// `persona.expression.get` gives the stated one. The agent's write is driven to its end and its stored claim read:
+/// written by the agent, as observed, and HELD by Memory beside the person's word (the pack answers that it waits).
+/// So after the stated value is retracted the observed one does NOT stand by itself: it stands from her accept on.
+/// In the other order (the agent observed first, where no word of hers stood, and it went ahead) her stated value
+/// stands over the observed one whatever their moments, and after her retract the observed one stands again.
 #[test]
-fn a_stated_language_stands_over_an_observed_one_and_after_its_retract_the_observed_one_stands() {
+fn a_stated_value_stands_over_an_observed_one_and_after_its_retract_the_observed_one_stands_once_it_is_live() {
     let mut vault = installed();
     let ada = vault.let_in("Ada", Some(home()));
     let scout = vault.let_in_agent("Scout", Some(home()));
     let her: Id = ada.person.into();
+    let register = |register: Register, from: u64| ExpressionChange { subject: her, value: ExpressionValue::Register(register), from: Some(core_pack_api::rows::scope::Moment(from)), sources: Vec::new() };
     let stated: ExpressionWritten = did(&mut vault, Some(ada), verbs::EXPRESSION_SET, &language_of(her, "ja"));
     assert_eq!(stated.state, ClaimState::Live);
 
-    for change in [language_of(her, "en"), ExpressionChange { value: ExpressionValue::Register(Register::Formal), ..language_of(her, "en") }] {
-        assert_eq!(confirmed(&mut vault, scout, verbs::EXPRESSION_SET, &change), [], "the agent's write is driven to its end");
-    }
-    let claims = stored_claims(&mut vault, &kinds::EXPRESSION);
-    let by_value = |value: &str| claims.iter().find(|(_, claim)| claim.value == value).unwrap_or_else(|| panic!("the claim {value} is stored: {claims:?}")).clone();
-    let (english, observed) = by_value("en");
-    assert_eq!((observed.writer.id, observed.writer.class, observed.source), (scout.person.into(), WriterClass::Agent, Source::Observed), "the agent's write is the agent's, as observed");
+    assert_eq!(confirmed(&mut vault, scout, verbs::EXPRESSION_SET, &language_of(her, "en")), Some(words::PROPOSED), "the pack answers that the observed language waits");
+    // The agent's register holds from a moment long before it was learned: a back-dated observation is still one.
+    assert_eq!(confirmed(&mut vault, scout, verbs::EXPRESSION_SET, &register(Register::Formal, 2)), None, "the pack answers that the observed register is live");
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let by_value = |value: &str| rows.iter().find_map(|(key, row)| Some((key.clone(), row.stamp.who, row.read::<ClaimBody>().filter(|claim| row.kind == kinds::EXPRESSION && claim.value == value)?))).unwrap_or_else(|| panic!("the claim {value} is stored"));
+    let (english, stamped_by, observed) = by_value("en");
+    assert_eq!((observed.writer.id, observed.writer.class, observed.source, stamped_by), (scout.person.into(), WriterClass::Agent, Source::Observed, scout.person.into()), "the agent's write is the agent's, as observed");
     assert_eq!(observed.approval, ApprovalState::Proposed, "a model's value that differs from the person's word waits beside it");
-    assert_eq!(by_value("formal").1.approval, ApprovalState::Approved, "what an agent notices where no word of the person stands goes ahead");
+    assert_eq!(by_value("formal").2.approval, ApprovalState::Approved, "what an agent notices where no word of the person stands goes ahead");
 
     let ja = (ExpressionValue::Language("ja".into()), SaidBy::Stated);
     let formal = (ExpressionValue::Register(Register::Formal), SaidBy::Observed);
-    assert_eq!(values(&mut vault, Some(ada), her), [ja, formal.clone()], "the stated language stands over the observed one");
+    assert_eq!(values(&mut vault, Some(ada), her), [ja.clone(), formal.clone()], "the stated language stands over the observed one");
 
+    // The other order, on the register: her word, held from an EARLIER moment than the agent's, stands over it.
+    let casual: ExpressionWritten = did(&mut vault, Some(ada), verbs::EXPRESSION_SET, &register(Register::Casual, 1));
+    assert_eq!(values(&mut vault, Some(ada), her), [ja, (ExpressionValue::Register(Register::Casual), SaidBy::Stated)], "what she stated stands over what was observed, whatever their moments");
+    let _: pack_persona::forms::ExpressionRetracted = did(&mut vault, Some(ada), verbs::EXPRESSION_RETRACT, &ExpressionRef { claim: casual.claim });
     let _: pack_persona::forms::ExpressionRetracted = did(&mut vault, Some(ada), verbs::EXPRESSION_RETRACT, &ExpressionRef { claim: stated.claim });
-    assert_eq!(values(&mut vault, Some(ada), her), [formal.clone()], "the retracted value is gone; the observed language still waits for her");
+    assert_eq!(values(&mut vault, Some(ada), her), [formal.clone()], "after her retracts the observed register stands again; the observed language still waits for her");
     let accepted: ExpressionWritten = did(&mut vault, Some(ada), verbs::EXPRESSION_ACCEPT, &ExpressionRef { claim: english });
     assert_eq!(accepted.state, ClaimState::Live);
-    assert_eq!(values(&mut vault, Some(ada), her), [(ExpressionValue::Language("en".into()), SaidBy::Observed), formal], "the observed language stands");
+    assert_eq!(values(&mut vault, Some(ada), her), [(ExpressionValue::Language("en".into()), SaidBy::Observed), formal], "from her accept on the observed language stands");
 }
 
 /// Sentence 2. An agent proposes a standing claim about itself: it waits, `persona.standing.compile` does not show it,
@@ -352,7 +365,8 @@ fn an_agents_own_standing_claim_waits_its_own_accept_is_refused_and_an_owners_ac
         let set = vault.set(None, key.clone(), value);
         vault.done_or_confirmed(set, &Name::new("setting.set"));
     }
-    assert_eq!(confirmed(&mut vault, scout, verbs::STANDING_PROPOSE, &StandingClaimArgs { agent, text: "keeps the harbour log".into(), sources: Vec::new() }), []);
+    let word = confirmed(&mut vault, scout, verbs::STANDING_PROPOSE, &StandingClaimArgs { agent, text: "keeps the harbour log".into(), sources: Vec::new() });
+    assert_eq!(word, Some(words::PROPOSED), "the pack's answer says the claim waits, read from what Memory did");
     let claims = stored_claims(&mut vault, &kinds::STANDING);
     let [(claim, stored)] = claims.as_slice() else { panic!("one standing claim is stored: {claims:?}") };
     assert_eq!((stored.writer.class, stored.source, stored.approval), (WriterClass::Agent, Source::Generated, ApprovalState::Proposed), "an agent's claim about itself waits at birth");
@@ -383,7 +397,7 @@ fn a_proposed_style_leaves_the_acting_value_unchanged_until_the_person_accepts_i
     vault.give(Holder::person(miner.person), None, &[verbs::EXPRESSION_PROPOSE], Reach::At(home()));
     let her: Id = ada.person.into();
     let _: ExpressionWritten = did(&mut vault, Some(ada), verbs::EXPRESSION_SET, &style_of(her, "plain"));
-    assert_eq!(confirmed(&mut vault, miner, verbs::EXPRESSION_PROPOSE, &style_of(her, "terse")), []);
+    assert_eq!(confirmed(&mut vault, miner, verbs::EXPRESSION_PROPOSE, &style_of(her, "terse")), Some(words::PROPOSED));
     let claims = stored_claims(&mut vault, &kinds::EXPRESSION);
     let (terse, stored) = claims.iter().find(|(_, claim)| claim.value == "terse").expect("the proposal is stored").clone();
     assert_eq!((stored.source, stored.approval), (Source::Inferred, ApprovalState::Proposed), "what a miner infers is a proposal");
@@ -421,6 +435,8 @@ fn the_section_for_a_room_with_a_guest_holds_no_claim_of_a_world_the_guest_may_n
     assert!(!format!("{frame:?}").contains(STYLE), "no word of the other world's claim is in the frame");
     assert!(frame.sections.iter().flat_map(|section| &section.lines).all(|line| line.row.as_ref() != Some(&hidden.claim)), "nor is it a source");
 
+    let no_reach = refused(vault.call(Some(guest.key), verbs::EXPRESSION_GET, framed(&ExpressionGetArgs { subject: me }, elsewhere()), elsewhere()));
+    assert_eq!(no_reach.word, Name::new("grant.missing_power"), "the other world is one the guest may not see: {no_reach:?}");
     // The same entry, for a reader of the other world, at that world: the claim is there to be shown.
     let owners: Frame = vault.owner(pack_context_board::verbs::FRAME_BUILD, &build(b"the owner's step"), elsewhere());
     assert!(format!("{owners:?}").contains(STYLE), "the Owner, at that world, is shown it: {owners:?}");

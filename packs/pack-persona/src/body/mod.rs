@@ -57,9 +57,11 @@ fn standing_values(live: &[&Read]) -> Vec<ExpressionLive> {
         .filter_map(|r| {
             let value = expression::from_claim(&r.claim.predicate, &r.claim.value)?;
             let said_by = expression::said_by(r.claim.source)?;
-            // CHOICE[persona-accepted-proposal]: a claim held at birth (a model's inference, a model's value beside
-            // the person's word) is live only by the person's own accept: from that moment it ranks as their word.
-            let accepted = r.claim.writer.class != WriterClass::Human && r.claim.believed.from > r.claim.holds.from;
+            // CHOICE[persona-accepted-proposal]: a claim a model wrote that waited (a model's inference, a model's
+            // value beside the person's word) is live only by a person's accept, which stamps its row: from that
+            // moment it ranks as the person's word. A model's claim that was live at birth carries its own stamp and
+            // ranks as what it is, whatever moment it says it holds from.
+            let accepted = r.claim.writer.class != WriterClass::Human && r.stamped_by != r.claim.writer.id;
             let (rank, from) = if accepted { (SaidBy::Stated, moment(r.claim.believed.from)) } else { (said_by, moment(r.claim.holds.from)) };
             Some((Candidate { predicate: r.claim.predicate.clone(), said_by: rank, from, learned: moment(r.claim.believed.from), claim: r.key.clone() }, value, said_by))
         })

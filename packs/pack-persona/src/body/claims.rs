@@ -27,6 +27,9 @@ pub struct Read {
     pub key: RowKey,
     /// The version of the claim's row as read.
     pub version: Id,
+    /// Whose act wrote the row as it stands (the Gate's stamp). A believed claim whose row another than its writer
+    /// stamped was accepted by that one: no other move of Memory's writes a claim again and leaves it believed.
+    pub stamped_by: Id,
     pub subject: Id,
     pub claim: ClaimBody,
 }
@@ -42,7 +45,7 @@ impl Claims<'_> {
     pub fn one(&self, kind: &Name, key: &RowKey) -> Option<Read> {
         let row = self.memory.read_row(self.view, key).filter(|row| &row.kind == kind && key.table == TABLE_CLAIM)?;
         let claim = row.read::<ClaimBody>()?;
-        Some(Read { key: key.clone(), version: row.version(), subject: self.subject_of(&claim.subject)?, claim })
+        Some(Read { key: key.clone(), version: row.version(), stamped_by: row.stamp.who, subject: self.subject_of(&claim.subject)?, claim })
     }
 
     /// Every claim of `kind` the view gives AT THE PLACE OF THE ACT that stands now: approved, believed and holding at
@@ -51,10 +54,10 @@ impl Claims<'_> {
     pub fn live(&self, kind: &Name) -> Vec<Read> {
         let of_kind = Filter { kinds: vec![kind.clone()], inside: Some(self.cx.place), ..Filter::default() };
         let rows = self.memory.read_rows(self.view, &TABLE_CLAIM, &of_kind, 0).into_iter();
-        let claims = rows.filter_map(|seen| Some((seen.key, seen.row.version(), seen.row.read::<ClaimBody>()?)));
+        let claims = rows.filter_map(|seen| Some((seen.key, seen.row.version(), seen.row.stamp.who, seen.row.read::<ClaimBody>()?)));
         let now = self.cx.at;
-        let live = claims.filter(|(_, _, claim)| claim.belief == BeliefState::Believed && claim.believed_at(now) && claim.holds_at(now));
-        live.filter_map(|(key, version, claim)| Some(Read { key, version, subject: self.subject_of(&claim.subject)?, claim })).collect()
+        let live = claims.filter(|(_, _, _, claim)| claim.belief == BeliefState::Believed && claim.believed_at(now) && claim.holds_at(now));
+        live.filter_map(|(key, version, stamped_by, claim)| Some(Read { key, version, stamped_by, subject: self.subject_of(&claim.subject)?, claim })).collect()
     }
 
     /// The live claims of `kind` about `subject`.
