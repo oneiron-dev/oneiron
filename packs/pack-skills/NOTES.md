@@ -91,8 +91,11 @@ shut: the pack writes no row again under an erased version (a new save is a new 
 version's id and the keys of its rows: ids and numbers) and the Gate's receipts (keys, no content). The answers of
 `skills.save`, `skills.fork` and `skills.load` name the content hash, a fingerprint of the text, so the three verbs
 say `answer_not_kept`: the first erase test found the hash in the Gate's kept answers. A read's answer is not kept.
-NOT COVERED: a run's id in a load row is the caller's statement (G15: no read of a run's record); a load row goes with
-the version's erase and not with the run's.
+NOT COVERED: a run's id in a load is the caller's statement (G15: no read of a run's record); a load goes with the
+version's erase and not with the run's. And an erase of ONE load's Record alone leaves the row that load is looked
+up by (ids, the version's hash, a moment): the row is written from the version, not from the Record. Naming the
+Record as a second source would take the row with it, but the same run's next load of that version would then put
+a Record at a key the erase closed, and a closed key stays shut: it wants a design word before it is built.
 
 ## Old lines (the old repository at fc850abbb26)
 | piece | new (code) | old it stands for |
