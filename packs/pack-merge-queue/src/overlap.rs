@@ -28,17 +28,21 @@ pub fn held_for(task: Option<Id>) -> Vec<String> {
     std::iter::once(HELD_OVERLAP.to_owned()).chain(task.map(|task| format!("{HELD_OVERLAP_TASK}{}", task.to_hex()))).collect()
 }
 
-/// The request of the one task of one overlap. It carries handles and no content of a change.
+/// The request of the one task of one overlap. The task holds NO COPIED FACT: the pack `tasks` writes a brief
+/// with no source, so an erase of the repository would not reach a word copied into it. The line and the brief
+/// are fixed sentences, the same for every overlap; `read_first` names the repository and the overlapping changes
+/// by the KEYS of the queue's rows and nothing else: no path, no symbol, no count, no word of a change or of the
+/// repository. Whoever takes the task reads the overlap with `queue.status` under their own sight.
 // CHOICE[MQ-10]: the queue makes the task as itself (the Gate judges `tasks.create` under the queue's own Grant,
 // or under the Grant of the person who drives by hand) and assigns it to the one who entered the last of the
 // overlapping changes: the task is held for that creator, who accepts or declines it.
 pub fn task_for(repository: Id, overlapping: &[ProposalRow]) -> CreateArgs {
     let handles = std::iter::once(format!("code.repository:{}", repository.to_hex())).chain(overlapping.iter().map(|proposal| format!("queue.proposal:{}", proposal.proposal.to_hex())));
     CreateArgs {
-        line: format!("Reconcile {} changes that overlap in the merge queue", overlapping.len()),
+        line: "Reconcile changes that overlap in the merge queue".to_owned(),
         role: Role::Task,
         brief: Brief {
-            objective: "The changes named below change the same file and do not commit together on the queue's head. Make one change that carries what they all mean.".to_owned(),
+            objective: "The changes whose keys are named below overlap and do not commit together on the queue's head. Read them with queue.status at the repository's project, and make one change that carries what they all mean.".to_owned(),
             intent: "The merge queue rebases nothing by itself: a real overlap is reconciled by its writer.".to_owned(),
             limits: vec!["The queue lands none of the overlapping changes as they stand.".to_owned()],
             read_first: handles.collect(),

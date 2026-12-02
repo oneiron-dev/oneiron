@@ -35,6 +35,8 @@ pub mod names {
     /// The firing of the armed job `queue.hold.ends` is handed the core's frame of the hold's key and answers
     /// [`super::HoldMoved`].
     pub const ARMED: Name = Name::new("queue.form.armed");
+    /// The entry that hears is handed the core's frame of heard changes and answers [`super::HoldMoved`].
+    pub const HEARD: Name = Name::new("queue.form.heard");
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -186,8 +188,12 @@ pub struct EnterArgs {
     pub files: Vec<Id>,
     /// The ids of the `code.symbol` entities the change names.
     pub symbols: Vec<Id>,
-    /// The try that made the change; `None` for a change no try made (a received push).
+    /// The try that made the change; `None` for a change no try made (a received push). It is the caller's word
+    /// until `made_by_task` proves it.
     pub made_by_try: Option<Id>,
+    /// The task of the pack `tasks` whose open try `made_by_try` is. The queue reads the task: the try is kept on
+    /// the proposal only when the caller holds it; else the proposal names no try and no hold counts it as its own.
+    pub made_by_task: Option<Id>,
 }
 
 /// `queue.withdraw` and `queue.land_reviewed`: one proposal of one repository.
@@ -208,11 +214,15 @@ pub struct Moved {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HoldArgs {
     pub repository: Id,
-    /// The try that holds them. One hold for each try and repository: declared again, it replaces the symbols.
+    /// The task of the pack `tasks` the try is of, at the repository's project.
+    pub task: Id,
+    /// That task's open try (`TaskSeen::attempt`), which the CALLER holds (`TaskSeen::holder`): the queue reads the
+    /// task and refuses `queue.try_not_held` otherwise. One hold for each try and repository: declared again, it
+    /// replaces the symbols.
     pub held_by_try: Id,
     pub symbols: Vec<Id>,
-    /// The moment the hold ends. `None` reads the key `queue.hold.lasts` from the moment of this act. A moment
-    /// that has passed is refused.
+    /// The moment the hold ends: the caller hands it. `None` and the moment zero are refused
+    /// `queue.hold_names_no_end` (there is no default); a moment that has passed is refused `queue.input_unreadable`.
     pub until: Option<Moment>,
 }
 
@@ -238,9 +248,10 @@ pub struct StatusArgs {
 /// What `queue.status` answers: the rows of the repository the caller's view gives.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
-    /// The commit the queue last advanced the head to; `None` before the first landing.
+    /// The commit the repository's head names, read from `code-history` in this act; `None` where the caller is
+    /// not shown the pointer.
     pub head: Option<Id>,
-    /// The commit the queue last advanced the green pointer to: what a mirror may push. `None`: green names no tree.
+    /// The commit the green pointer names, read the same way: what a mirror may push.
     pub green: Option<Id>,
     pub proposals: Vec<ProposalRow>,
     pub batches: Vec<BatchRow>,
@@ -437,6 +448,26 @@ pub struct BatchRow {
     /// The batch its survivors were queued in again; a quarantined batch has at most one.
     pub survivors: Option<Id>,
     pub formed_at: Moment,
+    /// What the batch owes, pinned when it was staged. (The row is also part of what `queue.status` answers, a
+    /// form of fields in order: the field is always written, and a stored row from before it reads the default.)
+    #[serde(default)]
+    pub owes: Owes,
+}
+
+/// What a batch owes, written with its staging and read from there by every later step: the repository's fast
+/// list, its slow list and the window's width as the Settings gave them at that moment. A list or a width changed
+/// since changes nothing for a staged batch. A stored batch that pins nothing (width 0) is never a pass.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Owes {
+    pub fast: Vec<String>,
+    pub slow: Vec<String>,
+    pub width: u32,
+}
+
+impl Owes {
+    pub fn is_unpinned(&self) -> bool {
+        self.width == 0
+    }
 }
 
 /// A row of `queue.verdict`, keyed by the verdict's id.
@@ -482,10 +513,13 @@ pub struct HoldRow {
     pub symbols: Vec<Id>,
     /// When it was declared: an earlier hold orders a later proposal behind its try's own.
     pub declared_at: Moment,
-    /// The moment it ends: the one its declarer named, else the declaration's moment and `queue.hold.lasts`.
+    /// The moment it ends: the one its declarer named, or the moment the queue heard that its try ended.
     pub ends_at: Moment,
     /// False once it ended: the row keeps the declared symbols and orders nobody. Declared again, it holds again.
     pub held: bool,
+    /// The task of the pack `tasks` whose open try held it when it was declared.
+    #[serde(default)]
+    pub task: Option<Id>,
 }
 
 /// A row of `queue.contract`: one named output of a check of one tree, keyed by the repository, then the tree and

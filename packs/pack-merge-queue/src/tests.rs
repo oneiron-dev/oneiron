@@ -53,7 +53,7 @@ mod order {
     }
 
     fn hold(by_try: u8, declared_at: u64, symbols: &[u8]) -> HoldRow {
-        HoldRow { repository: id("repository", 0), held_by_try: id("try", by_try), symbols: stored(symbols), declared_at: Moment(declared_at), ends_at: Moment(u64::MAX), held: true }
+        HoldRow { repository: id("repository", 0), held_by_try: id("try", by_try), symbols: stored(symbols), declared_at: Moment(declared_at), ends_at: Moment(u64::MAX), held: true, task: None }
     }
 
     #[test]
@@ -294,7 +294,7 @@ mod commit_order {
     }
 
     fn batch(n: u8, formed_at: u64, follows: Option<u8>, state: BatchState) -> BatchRow {
-        BatchRow { batch: id("batch", n), repository: id("repository", 0), base: id("commit", 0), proposals: Vec::new(), paths: Vec::new(), state, follows: follows.map(|n| id("batch", n)), landed: Some(id("landed", n)), landed_through: 0, decisions: Vec::new(), quarantine: None, survivors: None, formed_at: Moment(formed_at) }
+        BatchRow { batch: id("batch", n), repository: id("repository", 0), base: id("commit", 0), proposals: Vec::new(), paths: Vec::new(), state, follows: follows.map(|n| id("batch", n)), landed: Some(id("landed", n)), landed_through: 0, decisions: Vec::new(), quarantine: None, survivors: None, formed_at: Moment(formed_at), owes: Default::default() }
     }
 
     #[test]
@@ -315,6 +315,13 @@ mod commit_order {
     }
 }
 
+fn undo_of_withdraw(d: &core_pack_api::Declaration) -> Option<core_pack_api::Undo> {
+    match &d.verbs.iter().find(|verb| verb.name == crate::verbs::WITHDRAW).expect("declared").access {
+        core_pack_api::Access::Write { undo, .. } => Some(undo.clone()),
+        core_pack_api::Access::Read => None,
+    }
+}
+
 /// What the declaration says of itself, as a second reader asks it: one risky key, every verb called at the
 /// repository's project, the work's entry only the core's, nothing declared that no code ends in.
 #[test]
@@ -324,9 +331,14 @@ fn the_declaration_has_one_risky_key_calls_every_verb_at_the_input_place_and_kee
     let d = declaration();
     let risky: Vec<_> = d.keys.iter().filter(|key| !key.set_by.is_normal()).map(|key| key.name.clone()).collect();
     assert_eq!(risky, vec![keys::CHECK_NETWORK], "the network of a repository's own command is the one risky key");
-    assert_eq!(d.keys.len(), 15);
-    assert!(d.verbs.iter().filter(|verb| verb.name != crate::jobs::HOLD_ENDS).all(|verb| verb.place == PlaceFrom::Input), "every verb a caller calls is called at the repository's project");
-    assert!(d.jobs.iter().map(|job| &job.name).eq([&crate::jobs::HOLD_ENDS]) && d.grant_asked.powers.contains(&crate::jobs::HOLD_ENDS), "the one job, a hold's end, fired by the core at the hold's own place under the pack's Grant");
+    assert_eq!(d.keys.len(), 14, "the key `queue.hold.lasts` is gone: a hold's caller hands its time");
+    let jobs = [crate::jobs::HOLD_ENDS, crate::jobs::TRY_ENDS];
+    assert!(d.verbs.iter().filter(|verb| !jobs.contains(&verb.name)).all(|verb| verb.place == PlaceFrom::Input), "every verb a caller calls is called at the repository's project");
+    assert!(d.jobs.iter().map(|job| &job.name).eq(jobs.iter()) && jobs.iter().all(|job| d.grant_asked.powers.contains(job)), "two jobs under the pack's Grant: a hold's end, fired at the hold's own place, and the one entry that hears");
+    // The Grant the pack asks for itself names the read a filler makes inside the queue's own check, and the read
+    // that proves who holds a try.
+    assert!(d.grant_asked.powers.contains(&verbs::CONTRACT_OUTPUT) && d.grant_asked.powers.contains(&crate::leaned::TASKS_GET));
+    assert_eq!(undo_of_withdraw(&d), Some(Undo::Unstated), "a withdrawn change a batch listed is not queued again by any verb");
     let undo_of = |name: &core_pack_api::base::register::Name| match &d.verbs.iter().find(|verb| &verb.name == name).expect("declared").access {
         Access::Write { undo, .. } => Some(undo.clone()),
         Access::Read => None,
@@ -341,11 +353,11 @@ fn the_declaration_has_one_risky_key_calls_every_verb_at_the_input_place_and_kee
     }
     assert_eq!(undo_of(&verbs::STATUS), None, "the status is a read");
     assert_eq!(d.ports_offered.iter().map(|port| (port.name.clone(), port.operations.len())).collect::<Vec<_>>(), vec![(port::CHECK, 1)]);
-    assert!(d.hears.is_empty() && d.jobs.len() == 1 && d.hooks.is_empty() && d.requests.shapes.is_empty(), "no hearing, the one job, no hook, no outside request");
+    assert!(d.hears == vec![crate::leaned::TASKS_RESULT] && d.hooks.is_empty() && d.requests.shapes.is_empty(), "it hears the results of the pack tasks; no hook, no outside request");
     assert!(d.words.error_words.contains(&words::RED) && d.words.error_words.contains(&words::WIDTH_OVER_CEILING));
     // The Member's preset is the design's: a member enters a change and reads the queue, and nothing else.
     let presets: Vec<_> = d.words.role_presets.iter().map(|preset| (preset.role.clone(), preset.powers.clone())).collect();
-    assert_eq!(presets, vec![(core_pack_api::decls::grant::roles::MEMBER, vec![verbs::ENTER, verbs::STATUS])]);
+    assert_eq!(presets, vec![(core_pack_api::decls::grant::roles::MEMBER, vec![verbs::ENTER, verbs::WITHDRAW, verbs::STATUS, verbs::CONTRACT_OUTPUT])]);
 }
 
 /// `share_one` (the symbols of a change against those of a hold; the files of two changes) walks both lists once:

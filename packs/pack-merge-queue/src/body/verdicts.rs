@@ -4,7 +4,7 @@ use super::rows::{contract_output_key, repository_row, verdict_key};
 use super::{Act, done, read, step};
 use crate::check_inputs::{self, CheckEnvironment, CheckInputs};
 use crate::declaration::{NETWORK_NONE, PEER_CHECKS_PROJECT};
-use crate::forms::{CheckOutcome, CheckPhase, ContractOutputArgs, ContractOutputRow, Fence, NamedOutput, RecheckArgs, Rechecked, RecordArgs, Recorded, ReuseArgs, Reused, VerdictRow};
+use crate::forms::{BatchState, CheckOutcome, CheckPhase, ContractOutputArgs, ContractOutputRow, Fence, NamedOutput, RecheckArgs, Rechecked, RecordArgs, Recorded, ReuseArgs, Reused, VerdictRow};
 use crate::{keys, kinds, purposes, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
@@ -134,6 +134,7 @@ pub fn record(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     if a.environment_names.len() > ENVIRONMENT_NAMES_CEILING || a.environment_names.iter().any(|name| name.len() > ITEM_BYTES_CEILING) {
         return Err(over("the names of the environment", ENVIRONMENT_NAMES_CEILING));
     }
+    act.repository_here(a.repository)?;
     // What a caller says is data, not proof. The fence's name is kept; that it HELD is not taken on the caller's
     // word: the row says "not proved" until the runner's own answer proves a fence (NAMES[sandbox-runner]). So a
     // recorded check counts for the caller's own try and is reused for no other (`reuse` asks for a proved fence).
@@ -174,6 +175,7 @@ pub fn record(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
 /// reuse an unfenced check" rests on no flag a caller sets.
 pub fn reuse(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     let a: ReuseArgs = read(args, "the reuse a run asks for")?;
+    act.repository_here(a.repository)?;
     let none = Reused { verdict: None, source: None, source_try: None };
     // A value that does not read is the strictest: `off`.
     if act.text(&keys::REUSE_PEER_CHECKS) != Some(PEER_CHECKS_PROJECT) {
@@ -197,11 +199,23 @@ pub fn reuse(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     Ok(done(&Reused { verdict: Some(verdict), source: Some(source.verdict), source_try: source.ran_by_try }, act.put_verdict(&row)?).ending_in(words::REUSED))
 }
 
-/// `queue.recheck`: the verdict stays readable and stands for nothing; the check is owed again.
+/// `queue.recheck`: the verdict stays readable and stands for nothing; the check is owed again. Only a verdict the
+/// step would ask for again is taken: the queue's own, on a tree a batch in line or a landed batch that is not
+/// green yet still owes. A verdict of a green batch, of a batch that ended, or one a run recorded or reused would
+/// stand for nothing and never be asked again: it is refused `queue.not_ready`.
 pub fn recheck(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     let a: RecheckArgs = read(args, "the verdict to check again")?;
+    act.repository_here(a.repository)?;
     let key = verdict_key(a.repository, a.verdict);
     let row: VerdictRow = act.row(&key).ok_or_else(|| Refusal::new(words::NO_SUCH_ROW, "no such verdict here"))?;
+    let owed = act.batches(a.repository).iter().any(|batch| match batch.state {
+        BatchState::Staged | BatchState::Ready => row.phase == CheckPhase::Fast && batch.paths.iter().any(|path| path.tree == row.tree),
+        BatchState::Landed => row.phase == CheckPhase::Slow && batch.landed == Some(row.tree),
+        _ => false,
+    });
+    if row.ran_by_try.is_some() || !owed {
+        return Err(Refusal::new(words::NOT_READY, "no batch that is still to land or to turn green owes this check: it would not be asked again"));
+    }
     let expected = act.view.get(&key).map_or(Expected::Absent, |stored| Expected::Version(stored.version()));
     let batch = act.put_verdict(&VerdictRow { stands: false, ..row })?.expect(key, expected);
     Ok(step::owing_a_step(act, a.repository, done(&Rechecked { verdict: a.verdict }, batch)))

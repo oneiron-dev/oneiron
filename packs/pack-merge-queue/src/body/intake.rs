@@ -1,15 +1,14 @@
 //! How a change enters and leaves, the holds on symbols, and the read of a repository's queue.
 
-use super::rows::{hold_key, proposal_key};
+use super::leaned::{self, POINTER_GREEN, POINTER_HEAD};
+use super::rows::{hold_key, proposal_key, repository_row};
 use super::{Act, done, read, step};
 use crate::forms::{BatchState, EnterArgs, HoldArgs, HoldMoved, HoldRef, HoldRow, Moved, ProposalRef, ProposalRow, ProposalState, Status, StatusArgs};
-use crate::declaration::HOLD_LASTS_MS;
-use crate::{jobs, keys, kinds, purposes, words};
-use core_pack_api::rows::scope::Moment;
-use core_pack_api::Answer;
+use crate::{jobs, kinds, purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::store::{Batch, Expected};
+use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey};
+use core_pack_api::{Answer, HeardChanges, HeardHow};
 
 /// The most files and the most symbols one change or one hold names. A ceiling that keeps the process alive, set
 /// high and no policy: the old lease observed a long declaration and kept it whole.
@@ -35,6 +34,7 @@ pub fn enter(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     let a: EnterArgs = read(args, "the change that enters")?;
     within_ceiling(&a.files, "files")?;
     within_ceiling(&a.symbols, "symbols")?;
+    act.repository_here(a.repository)?;
     let proposal = Id::of(purposes::PROPOSAL, &[&a.repository.to_stored(), &a.change.to_stored()]);
     let key = proposal_key(a.repository, proposal);
     match act.row::<ProposalRow>(&key) {
@@ -47,6 +47,10 @@ pub fn enter(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
         Some(row) => return Ok(done(&Moved { proposal, state: row.state }, Batch::new())),
         None => {}
     }
+    // WHO MADE IT, proved: a try named in the input is the caller's word. It is kept only when the real pack
+    // `tasks` says that the caller holds that open try of the task named beside it; else the proposal names no try,
+    // and no hold counts it as its own try's change.
+    let made_by_try = a.made_by_try.filter(|made_by| a.made_by_task.is_some_and(|task| leaned::open_try(act.core, task, None) == Some(Some((act.cx.actor.id, *made_by)))));
     let row = ProposalRow {
         proposal,
         repository: a.repository,
@@ -54,7 +58,7 @@ pub fn enter(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
         base: a.base,
         files: sorted(a.files),
         symbols: sorted(a.symbols),
-        made_by_try: a.made_by_try,
+        made_by_try,
         entered_by: act.cx.actor.id,
         entered_at: act.cx.at,
         state: ProposalState::Queued,
@@ -70,6 +74,7 @@ pub fn enter(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
 /// `queue.withdraw`: by its writer, before it is staged or landed.
 pub fn withdraw(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     let a: ProposalRef = read(args, "the proposal")?;
+    act.repository_here(a.repository)?;
     let key = proposal_key(a.repository, a.proposal);
     let row: ProposalRow = act.row(&key).ok_or_else(|| Refusal::new(words::NO_SUCH_ROW, "no such proposal here"))?;
     if row.entered_by != act.cx.actor.id {
@@ -101,19 +106,27 @@ fn declared_by_the_caller(act: &Act, key: &core_pack_api::rows::store::RowKey) -
 
 /// `queue.hold.declare`: one hold for each try and repository; declared again it replaces the symbols and keeps
 /// the moment it was first declared at. It orders later proposals and refuses nobody.
+///
+/// WHO HOLDS, proved (the old lease, `task_verb/symbol_lease/run.rs`, named the run a declaration was made under:
+/// its try and that try's owner): a hold names a task of the pack `tasks` and its open try, and the queue reads
+/// the task in this act. The hold is taken only when the act's proved caller holds that open try; a try named in
+/// the input proves nothing. The caller hands the moment the hold ends, as the old lease was handed its time:
+/// none, or zero, is refused, and there is no default.
 pub fn hold_declare(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     let a: HoldArgs = read(args, "the hold")?;
     within_ceiling(&a.symbols, "symbols")?;
-    let key = hold_key(a.repository, a.held_by_try);
-    let stands = act.row::<HoldRow>(&key);
-    declared_by_the_caller(act, &key)?;
-    // The hold ends at the moment its declarer names, else `queue.hold.lasts` after this act: the old lease
-    // expired by its own clock. The job armed for this row and that moment ends it.
-    let ends_at = a.until.unwrap_or(Moment(act.cx.at.0.saturating_add(act.int(&keys::HOLD_LASTS, HOLD_LASTS_MS).max(1) as u64)));
+    act.repository_here(a.repository)?;
+    let Some(ends_at) = a.until.filter(|until| until.0 > 0) else { return Err(Refusal::new(words::HOLD_NAMES_NO_END, "a hold names the moment it ends: its caller hands the time, and there is no default")) };
     if ends_at <= act.cx.at {
         return Err(Refusal::new(words::INPUT_UNREADABLE, "the moment the hold ends has passed"));
     }
-    let row = HoldRow { repository: a.repository, held_by_try: a.held_by_try, symbols: sorted(a.symbols), declared_at: stands.as_ref().map_or(act.cx.at, |row| row.declared_at), ends_at, held: true };
+    if leaned::open_try(act.core, a.task, None) != Some(Some((act.cx.actor.id, a.held_by_try))) {
+        return Err(Refusal::new(words::TRY_NOT_HELD, "a hold is taken by the holder of its task's open try: the caller does not hold that try of that task here"));
+    }
+    let key = hold_key(a.repository, a.held_by_try);
+    let stands = act.row::<HoldRow>(&key);
+    declared_by_the_caller(act, &key)?;
+    let row = HoldRow { repository: a.repository, held_by_try: a.held_by_try, symbols: sorted(a.symbols), declared_at: stands.as_ref().map_or(act.cx.at, |row| row.declared_at), ends_at, held: true, task: Some(a.task) };
     let answer = done(&HoldMoved { symbols: row.symbols.len() as u32 }, act.put(kinds::HOLD, a.repository, key.clone(), &row)?).arming(jobs::HOLD_ENDS, key, ends_at);
     // A declaration that replaces one, or that holds again after its end, changes who waits behind whom: the
     // order is worked out again.
@@ -136,11 +149,44 @@ pub fn hold_ends(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
     Ok(step::owing_a_step(act, ended.repository, done(&HoldMoved { symbols: ended.symbols.len() as u32 }, batch)))
 }
 
+/// The entry that hears a result of the pack `tasks` (sentence 3, its second half: a try that ended holds nothing).
+/// For each heard result it reads the task AT THE HEARD ROW'S PLACE and, where the task was read, every hold of
+/// that task whose try is no longer the task's open try: such a hold ends now. The hold's row is written at its
+/// own place with this moment as its end, and the job `queue.hold.ends` is armed for it and for now: that job
+/// fires at the hold's place, ends it and owes the repository's step there. A task that cannot be read ends no
+/// hold: the hold then ends at the moment its declarer named.
+pub fn try_ends(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
+    if !act.cx.is_own_act_of(&crate::PACK) {
+        return Err(Refusal::new(words::NO_SUCH_ENTRY, "queue.try.ends is run by the pack's own hearing job alone"));
+    }
+    let heard = HeardChanges::read(input)?;
+    let holds = act.view.scan(&kinds::HOLD, &[]);
+    let (mut rows, mut ended) = (Batch::new(), Vec::<RowKey>::new());
+    for change in heard.changes.iter().filter(|change| change.kind == crate::leaned::TASKS_RESULT && matches!(change.how, HeardHow::Written | HeardHow::Changed)) {
+        // The key of a result: the task's 33 stored bytes, then `/` and the result's own part.
+        let (Some(result), Some(task)) = (act.view.get(&change.key), change.key.key.get(..33).and_then(Id::from_stored)) else { continue };
+        let Some(open) = leaned::open_try(act.core, task, Some(result.place)) else { continue };
+        for (key, stored) in &holds {
+            let key = RowKey::new(kinds::HOLD, key.clone());
+            let Ok(hold) = stored.read_in_form::<HoldRow>() else { continue };
+            if !hold.held || hold.task != Some(task) || open.map(|(_, attempt)| attempt) == Some(hold.held_by_try) || hold.ends_at <= act.cx.at || ended.contains(&key) {
+                continue;
+            }
+            let draft = Draft::in_form(key.clone(), kinds::HOLD, stored.place, &HoldRow { ends_at: act.cx.at, ..hold.clone() }).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the row does not encode in its stored form"))?;
+            rows = rows.and(act.core.memory().put_table_row(act.view, act.kind(&kinds::HOLD), &act.writer(), draft, &[repository_row(hold.repository)])?.expect(key.clone(), Expected::Version(stored.version())));
+            ended.push(key);
+        }
+    }
+    let answer = done(&HoldMoved { symbols: ended.len() as u32 }, rows);
+    Ok(ended.into_iter().fold(answer, |answer, key| answer.arming(jobs::HOLD_ENDS, key, act.cx.at)))
+}
+
 /// `queue.hold.release`: the hold is gone, and the order of the queued proposals is worked out again. Only its
 /// declarer releases it by this verb. `queue.hold.clear` (`whoever_declared_it`) releases any hold: the Gate
 /// judged that verb's power, which no preset gives.
 pub fn hold_release(act: &Act, args: &[u8], whoever_declared_it: bool) -> Result<Answer, Refusal> {
     let a: HoldRef = read(args, "the hold")?;
+    act.repository_here(a.repository)?;
     let key = hold_key(a.repository, a.held_by_try);
     if act.row::<HoldRow>(&key).is_none() {
         return Err(Refusal::new(words::NO_SUCH_ROW, "no such hold here"));
@@ -156,8 +202,9 @@ pub fn hold_release(act: &Act, args: &[u8], whoever_declared_it: bool) -> Result
 pub fn status(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     let a: StatusArgs = read(args, "the repository")?;
     let batches = act.batches(a.repository);
-    // The two pointers as the queue last moved them, by the one order of commits the step lands in.
-    let (head, green) = (step::head_by_rows(&batches), step::newest_landed(&batches, &[BatchState::Green]));
+    // The two pointers as `code-history` says they stand now, read under the caller's own sight: never a view the
+    // queue works out from its own rows.
+    let (head, green) = (step::pointer(act, a.repository, POINTER_HEAD), step::pointer(act, a.repository, POINTER_GREEN));
     let status = Status {
         head,
         green,

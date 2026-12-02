@@ -73,7 +73,8 @@ pub mod verbs {
     pub const RECHECK: Name = Name::new("queue.recheck");
     pub const CHECK_RECORD: Name = Name::new("queue.check.record");
     pub const CHECK_REUSE: Name = Name::new("queue.check.reuse");
-    /// A read: one named output that a check of one tree left, as far as the queue holds it. In no preset.
+    /// A read: one named output that a check of one tree left, as far as the queue holds it. In the Member's
+    /// preset, and in the Grant the pack asks for itself (a filler reads it inside the queue's own check).
     pub const CONTRACT_OUTPUT: Name = Name::new("queue.contract.output");
     /// The entry of the pack's own work [`super::WORK_STEP`]: only the core calls it.
     pub const STEP: Name = Name::new("queue.step");
@@ -82,11 +83,14 @@ pub mod verbs {
 /// The work of the pack's own: one piece for each proposal that entered; each try is one step of its repository.
 pub const WORK_STEP: Name = verbs::STEP;
 
-/// The pack's one job. It is also a verb of its name, run by the core alone.
+/// The pack's two jobs. Each is also a verb of its name, run by the core alone.
 pub mod jobs {
     use core_pack_api::base::register::Name;
     /// Armed for one hold at the moment it ends: the hold orders nobody from then on and keeps its symbols.
     pub const HOLD_ENDS: Name = Name::new("queue.hold.ends");
+    /// The entry that hears a result of the pack `tasks`: the hold of a try that is no longer its task's open try
+    /// ends now.
+    pub const TRY_ENDS: Name = Name::new("queue.try.ends");
 }
 
 /// The port other packs fill, its one operation and its two forms.
@@ -119,8 +123,6 @@ pub mod keys {
     pub const REUSE_PEER_CHECKS: Name = Name::new("queue.reuse.peer_checks");
     pub const BLAME_AFTER: Name = Name::new("queue.blame.after");
     pub const DRIVE_EVERY: Name = Name::new("queue.drive.every");
-    /// How long a hold lasts when its declarer names no end, in milliseconds.
-    pub const HOLD_LASTS: Name = Name::new("queue.hold.lasts");
 }
 
 /// The one effect its writes reach: the queue's rows change. Unguarded.
@@ -133,8 +135,14 @@ pub mod leaned {
     // The power of each is its own name: a build declares no power `code.head.advance`.
     pub const CODE_COMMIT_RECORD: Name = Name::new("code.commit.record");
     pub const CODE_POINTER_ADVANCE: Name = Name::new("code.pointer.advance");
+    /// A pointer's read verb, and the kind of a repository's row.
+    pub const CODE_POINTER_READ: Name = Name::new("code.pointer.read");
+    pub const CODE_REPOSITORY: Name = Name::new("code.repository");
     /// The verb of the pack `tasks` the step hands a real overlap off with (its published names page).
     pub const TASKS_CREATE: Name = Name::new("tasks.create");
+    /// The read by which a hold's try is proved, and the kind whose rows say that a try ended.
+    pub const TASKS_GET: Name = Name::new("tasks.get");
+    pub const TASKS_RESULT: Name = Name::new("tasks.result");
 }
 
 /// The purposes of the ids the pack makes.
@@ -183,7 +191,14 @@ pub mod words {
     /// The value of `queue.speculation.width` is over the ceiling in code (`staging::WINDOW_CEILING`): a window of
     /// `w` changes stages `2^w - 1` paths.
     pub const WIDTH_OVER_CEILING: Name = Name::new("queue.width_over_ceiling");
-    pub const ERRORS: &[Name] = &[NOT_READY, CHECK_COULD_NOT_RUN, RED, INPUT_UNREADABLE, NO_SUCH_ROW, NO_SUCH_ENTRY, WIDTH_OVER_CEILING];
+    /// The caller does not hold the open try of the task a hold names.
+    pub const TRY_NOT_HELD: Name = Name::new("queue.try_not_held");
+    /// A hold names no moment it ends at: the caller hands the time, and there is no default.
+    pub const HOLD_NAMES_NO_END: Name = Name::new("queue.hold_names_no_end");
+    /// The value of a Setting that is a count does not fit one (`queue.review.critics`, `queue.review.votes`): the
+    /// step is refused and names the key.
+    pub const SETTING_OUT_OF_RANGE: Name = Name::new("queue.setting_out_of_range");
+    pub const ERRORS: &[Name] = &[NOT_READY, CHECK_COULD_NOT_RUN, RED, INPUT_UNREADABLE, NO_SUCH_ROW, NO_SUCH_ENTRY, WIDTH_OVER_CEILING, TRY_NOT_HELD, HOLD_NAMES_NO_END, SETTING_OUT_OF_RANGE];
 }
 
 /// The compiled body a host adds beside [`declaration`].

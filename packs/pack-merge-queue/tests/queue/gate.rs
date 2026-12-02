@@ -3,7 +3,8 @@
 //! call the modules of rules whose bodies are ported on other branches: their sentences have no test here yet.
 
 use crate::code_stand_in::{POINTER, REGISTER, RegisterArgs};
-use crate::{base, call_as, change, done_as, elsewhere, home, id, owner, owner_answer, pointer, repository, run, status, vault};
+use crate::{a_try, base, call_as, change, done_as, elsewhere, hold_of, home, id, owner, owner_answer, pointer, repository, run, status, vault};
+use core_pack_api::rows::scope::Moment;
 use core_grant::Reach;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::rows::memory::TABLE_ENTITY;
@@ -28,7 +29,7 @@ fn with_no_check_named_a_change_waits_then_the_owner_lands_it_expecting_the_head
     run(&mut vault, 3);
     let waiting = status(&mut vault, repository);
     assert_eq!((waiting.proposals.len(), waiting.proposals[0].state, waiting.proposals[0].held_for.clone()), (1, ProposalState::HeldForPerson, vec!["no_check".to_owned()]));
-    assert_eq!((waiting.head, waiting.green, pointer(&mut vault, repository, "head").to), (None, None, base()), "no head moved while the change waits");
+    assert_eq!((waiting.head, waiting.green, pointer(&mut vault, repository, "head").moves), (Some(base()), Some(base()), 1), "the status reads the two real pointers; no head moved while the change waits");
 
     let landed: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &ProposalRef { repository, proposal: entered.proposal });
     assert_eq!(landed.state, ProposalState::Landed);
@@ -112,7 +113,8 @@ fn a_reader_who_may_not_read_the_repositorys_project_gets_no_proposal_no_verdict
     // A batch exists when the outsider reads: the change waited, and the Owner landed it.
     run(&mut vault, 3);
     let _: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &ProposalRef { repository, proposal: entered.proposal });
-    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: id("a try"), symbols: vec![id("a symbol")], until: None });
+    let a_real_try = a_try(&mut vault, None, "a task");
+    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &hold_of(repository, a_real_try, &[id("a symbol")]));
     let _: Recorded = owner(&mut vault, verbs::CHECK_RECORD, &record_args(repository, "a tree", "a try", true));
     let seen = status(&mut vault, repository);
     assert_eq!((seen.proposals.len(), seen.batches.len(), seen.holds.len(), seen.verdicts.len(), seen.head.is_some()), (1, 1, 1, 1, true), "the Owner is shown what the others must not see");
@@ -136,7 +138,8 @@ fn a_member_of_the_project_who_is_not_shown_the_repository_gets_no_row_of_its_qu
     let mut vault = vault();
     let repository: core_pack_api::base::fingerprint::Id = owner(&mut vault, REGISTER, &RegisterArgs { name: "a sealed repository".into() });
     let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[id("a symbol")], None));
-    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: id("a try"), symbols: vec![id("a symbol")], until: None });
+    let a_real_try = a_try(&mut vault, None, "a task");
+    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &hold_of(repository, a_real_try, &[id("a symbol")]));
     let _: Recorded = owner(&mut vault, verbs::CHECK_RECORD, &record_args(repository, "a tree", "a try", true));
     let seen = status(&mut vault, repository);
     assert_eq!((seen.proposals.len(), seen.holds.len(), seen.verdicts.len()), (1, 1, 1), "the Owner is shown the rows");
@@ -192,10 +195,12 @@ fn an_erase_of_the_repository_takes_its_proposals_batches_verdicts_and_holds_wit
     let mut vault = vault();
     let repository = repository(&mut vault);
     let entered: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[id("a symbol")], None));
-    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: id("a try"), symbols: vec![id("a symbol")], until: None });
+    let a_real_try = a_try(&mut vault, None, "a task");
+    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &hold_of(repository, a_real_try, &[id("a symbol")]));
     // A hold that was released before the erase: its row is gone, and what Memory kept of it goes with the erase.
-    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: id("a released try"), symbols: vec![id("a symbol")], until: None });
-    let _: HoldMoved = owner(&mut vault, verbs::HOLD_RELEASE, &HoldRef { repository, held_by_try: id("a released try") });
+    let released_try = a_try(&mut vault, None, "a task whose hold is released");
+    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &hold_of(repository, released_try, &[id("a symbol")]));
+    let _: HoldMoved = owner(&mut vault, verbs::HOLD_RELEASE, &HoldRef { repository, held_by_try: released_try.1 });
     let _: Recorded = owner(&mut vault, verbs::CHECK_RECORD, &record_args(repository, "a tree", "a try", true));
     run(&mut vault, 3);
     let _: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &ProposalRef { repository, proposal: entered.proposal });
@@ -226,22 +231,35 @@ fn an_erase_of_the_repository_takes_its_proposals_batches_verdicts_and_holds_wit
 fn a_hold_on_symbols_is_declared_replaced_and_released_and_a_change_that_names_a_held_symbol_is_not_refused() {
     let mut vault = vault();
     let repository = repository(&mut vault);
-    let (first_try, second_try, symbol) = (id("the first try"), id("the second try"), id("a symbol"));
-    let held: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: first_try, symbols: vec![symbol, id("another symbol")], until: None });
+    vault.never_ask_for_reversible_work();
+    let (second_try, symbol) = (id("a try nobody opened"), id("a symbol"));
+    let first = a_try(&mut vault, None, "the first task");
+    let first_try = first.1;
+    // WHO HOLDS, proved against the real pack `tasks`: a try that is not the task's open try takes no hold, and a
+    // hold names its end (none, or zero, is refused: there is no default).
+    let in_word = HoldArgs { held_by_try: second_try, ..hold_of(repository, first, &[symbol]) };
+    assert_eq!(refused(owner_answer(&mut vault, verbs::HOLD_DECLARE, &in_word)).word.as_str(), "queue.try_not_held", "a try named in the input proves nothing");
+    for until in [None, Some(Moment(0))] {
+        let endless = HoldArgs { until, ..hold_of(repository, first, &[symbol]) };
+        assert_eq!(refused(owner_answer(&mut vault, verbs::HOLD_DECLARE, &endless)).word.as_str(), "queue.hold_names_no_end");
+    }
+    let held: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &hold_of(repository, first, &[symbol, id("another symbol")]));
     assert_eq!(held.symbols, 2);
-    let again: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: first_try, symbols: vec![symbol], until: None });
+    let again: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &hold_of(repository, first, &[symbol]));
     assert_eq!((again.symbols, status(&mut vault, repository).holds.len()), (1, 1), "declared again, the hold is replaced");
     let second: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "the second try's change", &[symbol], Some(second_try)));
     assert_eq!(second.state, ProposalState::Queued, "a hold refuses nobody");
-    // The Member's preset gives the entry and the read: a hold is declared or released under a Grant that names it.
-    vault.never_ask_for_reversible_work();
+    assert_eq!(status(&mut vault, repository).proposals[0].made_by_try, None, "a try no task proves is not kept: it changes no order");
+    // The Member's preset gives no hold: a hold is declared or released under a Grant that names it.
     let member = vault.let_in("a member", Some(home()));
-    let members_hold = HoldArgs { repository, held_by_try: id("a member's try"), symbols: vec![symbol], until: None };
+    let members_try = a_try(&mut vault, Some(&member.key), "a member's task");
+    let members_hold = hold_of(repository, members_try, &[symbol]);
     refused(call_as(&mut vault, &member.key, verbs::HOLD_DECLARE, &members_hold, home()));
     vault.give(Holder::person(member.person), None, &[verbs::HOLD_DECLARE, verbs::HOLD_RELEASE], Reach::At(home()));
     // A hold is bound to the one who declared it: a member of the same project neither replaces nor releases it.
     assert_eq!(refused(call_as(&mut vault, &member.key, verbs::HOLD_RELEASE, &HoldRef { repository, held_by_try: first_try }, home())).word.as_str(), "queue.not_ready");
-    assert_eq!(refused(call_as(&mut vault, &member.key, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: first_try, symbols: vec![], until: None }, home())).word.as_str(), "queue.not_ready");
+    let the_owners = hold_of(repository, first, &[]);
+    assert_eq!(refused(call_as(&mut vault, &member.key, verbs::HOLD_DECLARE, &the_owners, home())).word.as_str(), "queue.try_not_held", "the member does not hold the Owner's try");
     assert_eq!(status(&mut vault, repository).holds[0].symbols, vec![symbol], "the hold stands as its declarer left it");
     let released: HoldMoved = owner(&mut vault, verbs::HOLD_RELEASE, &HoldRef { repository, held_by_try: first_try });
     assert_eq!((released.symbols, status(&mut vault, repository).holds.len()), (0, 0));
@@ -270,22 +288,25 @@ fn a_change_is_entered_once_withdrawn_by_its_writer_alone_and_queued_again_by_en
     assert_eq!((first.proposal, status(&mut vault, repository).proposals.len()), (second.proposal, 1));
     let member = vault.let_in("a member", Some(home()));
     let of_it = ProposalRef { repository, proposal: first.proposal };
-    // By the preset a member enters and reads; given the power to withdraw, he still withdraws only his own.
-    refused(call_as(&mut vault, &member.key, verbs::WITHDRAW, &of_it, home()));
+    // By the preset a member enters, reads and withdraws: the verb refuses anyone but the one who entered the change.
     vault.never_ask_for_reversible_work();
-    vault.give(Holder::person(member.person), None, &[verbs::WITHDRAW], Reach::At(home()));
     assert_eq!(refused(call_as(&mut vault, &member.key, verbs::WITHDRAW, &of_it, home())).word.as_str(), "queue.not_ready");
+    // A member's own change: entered and taken back under the preset alone, with no power given by name.
+    let members: Moved = done_as(call_as(&mut vault, &member.key, verbs::ENTER, &change(repository, "a member's change", &[], None), home()));
+    let taken_back: Moved = done_as(call_as(&mut vault, &member.key, verbs::WITHDRAW, &ProposalRef { repository, proposal: members.proposal }, home()));
+    assert_eq!(taken_back.state, ProposalState::Withdrawn);
     let withdrawn: Moved = owner(&mut vault, verbs::WITHDRAW, &of_it);
     assert_eq!(withdrawn.state, ProposalState::Withdrawn);
     run(&mut vault, 3);
-    assert_eq!(status(&mut vault, repository).proposals[0].state, ProposalState::Withdrawn, "a withdrawn change is not driven");
+    let of_the_first = |vault: &mut proofs_host::Vault| status(vault, repository).proposals.into_iter().find(|row| row.proposal == first.proposal).expect("the first proposal");
+    assert_eq!(of_the_first(&mut vault).state, ProposalState::Withdrawn, "a withdrawn change is not driven");
     // Entered again, it takes the NEW arguments: the base, the files, the symbols and the try its writer names now.
     let anew = pack_merge_queue::forms::EnterArgs { base: id("a newer commit"), files: vec![id("another file")], symbols: vec![id("a symbol")], made_by_try: Some(id("a try")), ..args };
     assert_eq!(refused(call_as(&mut vault, &member.key, verbs::ENTER, &anew, home())).word.as_str(), "queue.not_ready", "another holder of queue.enter does not take a withdrawn change from its writer");
     let again: Moved = owner(&mut vault, verbs::ENTER, &anew);
     assert_eq!((again.proposal, again.state), (first.proposal, ProposalState::Queued));
-    let row = status(&mut vault, repository).proposals.remove(0);
-    assert_eq!((row.base, row.files, row.symbols, row.made_by_try), (anew.base, anew.files, anew.symbols, anew.made_by_try));
+    let row = of_the_first(&mut vault);
+    assert_eq!((row.base, row.files, row.symbols, row.made_by_try), (anew.base, anew.files, anew.symbols, None), "the try it names is proved by no task, and is not kept");
 }
 
 /// The undo the declaration names for a landing is true, and sentence 8, "data with no copy": the Owner's step
@@ -308,7 +329,7 @@ fn a_landing_is_undone_by_a_roll_back_to_green_and_every_commit_and_change_is_st
     assert_eq!((pointer(&mut vault, repository, "head").to, pointer(&mut vault, repository, "green").to), (base(), base()), "the head names green's commit again");
     run(&mut vault, 3);
     let after = status(&mut vault, repository);
-    assert_eq!((after.head, after.green), (None, None), "the queue's own rows name no landed head");
+    assert_eq!((after.head, after.green), (Some(base()), Some(base())), "the status reads the real pointers: both name green's commit");
     assert_eq!(after.batches.iter().map(|batch| (batch.state, batch.landed)).collect::<Vec<_>>(), vec![(BatchState::RolledBack, Some(landed))], "the rolled-back batch is still readable");
     assert_eq!(after.proposals[0].state, ProposalState::HeldForPerson, "the change is queued again and waits as before");
     let commits = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str() == "code.commit").count();
@@ -371,6 +392,6 @@ fn a_recorded_check_keeps_names_and_one_digest_is_bound_to_its_caller_and_is_reu
     assert_eq!(done_as::<Reused>(call_as(&mut vault, &member.key, verbs::CHECK_REUSE, &ask("a tree", "the second try"), home())), none);
     let outsider = vault.let_in("a member of another world", Some(elsewhere()));
     vault.give(Holder::person(outsider.person), None, &[verbs::CHECK_REUSE], Reach::At(elsewhere()));
-    assert_eq!(done_as::<Reused>(call_as(&mut vault, &outsider.key, verbs::CHECK_REUSE, &ask("a tree", "a try of another project"), elsewhere())), none, "a run of another project gets no reuse");
+    assert_eq!(refused(call_as(&mut vault, &outsider.key, verbs::CHECK_REUSE, &ask("a tree", "a try of another project"), elsewhere())).word.as_str(), "queue.no_such_row", "a run of another project names no repository of its own place, and gets no reuse");
     assert_eq!(status(&mut vault, repository).verdicts.len(), 2, "no reuse wrote a verdict");
 }

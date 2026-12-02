@@ -5,7 +5,7 @@
 
 use crate::check_filler::{self, Checker, MARK_FOR_A_PERSON, MARK_RED, MARK_SLOW_RED, REMOVED_NAME, RUNS, SET_ACCEPTS, SET_UNDECIDED};
 use crate::code_stand_in::{self, CodeStandIn, POINTER_ADVANCE, PointerAdvanceArgs, PointerAdvanced, commit_id};
-use crate::{base, call_as, change, elsewhere, home, id, owner, owner_answer, pointer, repository, run, run_and_words, status};
+use crate::{a_try, base, call_as, change, change_of, elsewhere, hold_of, home, id, owner, owner_answer, pointer, repository, run, run_and_words, status};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::setting::Value;
 use pack_merge_queue::forms::{BatchState, CheckOutcome, CheckPhase, Moved, ProposalRef, ProposalState, RecheckArgs, Rechecked, Status};
@@ -227,24 +227,51 @@ fn a_speculation_width_of_40_is_refused_with_the_word_that_names_the_ceiling_and
     assert_eq!(status(&mut vault, repository).proposals[0].state, ProposalState::Green);
 }
 
-/// Sentence 3, its first half, through the base host: two tries hold symbols that overlap; the second try's change
-/// entered first and names a symbol the first try holds, so it is staged behind the first try's change, and
-/// neither is refused: both land. (A hold that ends WITH its try is need G89: here a hold ends by its verb.)
+/// Sentence 3, its first half, through the base host, with two REAL tries of the real pack `tasks`: each holds a
+/// set of symbols, and the two sets intersect. The second try's change entered first and names a symbol the first
+/// try holds, so it is staged behind the first try's change; neither is refused, and both land.
 #[test]
 fn two_tries_hold_symbols_that_overlap_the_second_proposal_is_staged_behind_the_first_and_neither_is_refused() {
     let (mut vault, repository) = checked_vault(&["checker"], &[]);
-    let (first_try, second_try, shared, other) = (id("the first try"), id("the second try"), id("a shared symbol"), id("another symbol"));
-    for (held_by_try, symbols) in [(first_try, vec![shared]), (second_try, vec![other])] {
-        let _: pack_merge_queue::forms::HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &pack_merge_queue::forms::HoldArgs { repository, held_by_try, symbols, until: None });
+    let (shared, of_the_first, of_the_second) = (id("a symbol both hold"), id("a symbol of the first try"), id("a symbol of the second try"));
+    let (first_try, second_try) = (a_try(&mut vault, None, "the first task"), a_try(&mut vault, None, "the second task"));
+    for (of, symbols) in [(first_try, [shared, of_the_first]), (second_try, [shared, of_the_second])] {
+        let _: pack_merge_queue::forms::HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &hold_of(repository, of, &symbols));
     }
-    let second: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "the second try's change", &[shared, other], Some(second_try)));
-    let first: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "the first try's change", &[shared], Some(first_try)));
+    let second: Moved = owner(&mut vault, verbs::ENTER, &change_of(repository, "the second try's change", &[of_the_first, of_the_second], second_try));
+    let first: Moved = owner(&mut vault, verbs::ENTER, &change_of(repository, "the first try's change", &[of_the_first], first_try));
     assert_eq!((first.state, second.state), (ProposalState::Queued, ProposalState::Queued), "neither is refused");
+    let entered = status(&mut vault, repository);
+    assert_eq!(entered.proposals.iter().filter(|row| row.made_by_try.is_some()).count(), 2, "each change's try is proved by its task and kept");
     run(&mut vault, 14);
     let seen = status(&mut vault, repository);
     assert_eq!(seen.batches.iter().map(|batch| batch.proposals.clone()).collect::<Vec<_>>(), vec![vec![first.proposal, second.proposal]], "the second proposal is ordered behind the first, though it entered before it");
     assert!(seen.proposals.iter().all(|proposal| proposal.state == ProposalState::Green), "both landed");
     assert_eq!(pointer(&mut vault, repository, "head").to, commit_id(repository, base(), &[id("the first try's change"), id("the second try's change")]));
+}
+
+/// Sentence 3, its second half: a try that ended holds nothing. A real try holds a symbol for an hour; a change
+/// of nobody's try that names the symbol waits behind the hold. The holder finishes the task at the pack `tasks`;
+/// the queue hears the result, reads the task at the heard row's place, and the hold of the try that is no longer
+/// open ends: its row keeps the symbols and holds no longer, and the change behind it is staged and lands.
+#[test]
+fn the_hold_of_a_try_that_ended_at_the_pack_tasks_ends_when_the_queue_hears_the_result_and_the_change_behind_it_lands() {
+    use pack_tasks::forms as tasks;
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let symbol = id("a held symbol");
+    let holding = a_try(&mut vault, None, "the holding task");
+    let _: pack_merge_queue::forms::HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &hold_of(repository, holding, &[symbol]));
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "a change behind the hold", &[symbol], None));
+    run(&mut vault, 4);
+    let waiting = status(&mut vault, repository);
+    assert_eq!((waiting.proposals[0].state, waiting.batches.len(), waiting.holds[0].held), (ProposalState::Queued, 0, true), "behind the hold, and not refused");
+    let finish = tasks::FinishArgs { task: holding.0, attempt: Some(holding.1), result: "done".into(), behind: None, judged: None };
+    let frame = core_pack_api::ActInput { args: postcard::to_allocvec(&finish).expect("plain data"), ..core_pack_api::ActInput::default() };
+    let _: tasks::Moved = crate::done_as(vault.owner_frame(pack_tasks::verbs::FINISH, frame, home()));
+    run(&mut vault, 12);
+    let after = status(&mut vault, repository);
+    assert_eq!((after.holds[0].held, after.holds[0].symbols.clone()), (false, vec![symbol]), "the try ended: the hold ended long before the hour, its symbols kept");
+    assert_eq!(after.proposals[0].state, ProposalState::Green, "the order was worked out again and the change landed");
 }
 
 /// Sentence 8, the queue's side of "nothing lands as a pass": a check whose filler is not there could not run. The
@@ -371,7 +398,7 @@ fn a_failed_slow_check_never_moves_green_rolls_the_landed_head_back_and_returns_
     let words = run_and_words(&mut vault, 12);
     assert_eq!(words.iter().filter(|word| word.as_str() == "queue.landed" || word.as_str() == "queue.rolled_back").collect::<Vec<_>>(), vec!["queue.landed", "queue.rolled_back"], "the receipts say that it landed and was rolled back");
     let seen = status(&mut vault, repository);
-    assert_eq!((seen.batches[0].state, seen.batches[0].landed, seen.head, seen.green), (BatchState::RolledBack, Some(tree), None, None), "the batch landed and was rolled back; green names no tree of the queue's");
+    assert_eq!((seen.batches[0].state, seen.batches[0].landed, seen.head, seen.green), (BatchState::RolledBack, Some(tree), Some(base()), Some(base())), "the batch landed and was rolled back; the status reads the real pointers, both at the base");
     let slow = seen.verdicts.iter().find(|row| row.phase == CheckPhase::Slow).expect("the slow verdict");
     assert_eq!((slow.outcome, slow.tree), (CheckOutcome::Fail, tree));
     assert_eq!(seen.verdicts.iter().filter(|row| row.phase == CheckPhase::Fast).map(|row| row.outcome).collect::<Vec<_>>(), vec![CheckOutcome::Pass]);
@@ -405,14 +432,17 @@ fn a_head_that_moved_under_a_staged_batch_ends_the_batch_its_change_says_it_need
     assert_eq!((moved.proposals[0].state, moved.proposals[0].held_for.clone()), (ProposalState::HeldForPerson, vec!["needs_new_base".to_owned()]));
     assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: another, moves: 2 }, "nothing landed and nothing was rebased");
 
-    // The head names the queue's base again, and a change that enters now is staged, checked and landed.
-    let _: PointerAdvanced = owner(&mut vault, POINTER_ADVANCE, &PointerAdvanceArgs { repository, pointer: "head".into(), expected: Some(another), to: base() });
+    // Nobody puts the head back: a change that enters now is staged on the head as `code-history` reads it (the
+    // commit the outside move left), checked and landed there. `queue.status` reports that real head.
+    assert_eq!(moved.head, Some(another), "the status reads the real pointer");
     let two: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change two", &[], None));
     run(&mut vault, 8);
     let after = status(&mut vault, repository);
     let state_of = |proposal: Id| after.proposals.iter().find(|row| row.proposal == proposal).expect("the proposal").state;
-    assert_eq!((state_of(one.proposal), state_of(two.proposal)), (ProposalState::HeldForPerson, ProposalState::Green), "the ended batch's change still waits for a fresh proposal; the line moved on");
-    assert_eq!(pointer(&mut vault, repository, "head").to, commit_id(repository, base(), &[id("change two")]));
+    // The line moved on: the change landed on the real head. Green does not follow: the head carries a commit the
+    // queue never checked, and green advances with no gap or not at all.
+    assert_eq!((state_of(one.proposal), state_of(two.proposal)), (ProposalState::HeldForPerson, ProposalState::Landed), "the ended batch's change still waits for a fresh proposal; the line moved on");
+    assert_eq!(pointer(&mut vault, repository, "head").to, commit_id(repository, another, &[id("change two")]));
 }
 
 /// Nothing is formed beside a batch that waits: while a ready batch waits for a person, a change that enters stays
@@ -509,8 +539,8 @@ fn under_review_a_passed_change_lands_only_when_its_verdict_counts_as_many_accep
 
 /// The read a filler of the port leans on: the named output a check of one tree left is kept for that tree and
 /// read back with its status and bytes by `queue.contract.output`. A reader in another place who holds the power
-/// is given none (he is not shown the repository), like a caller who asks for a name the queue does not hold; the
-/// power is in no preset.
+/// is refused (the repository is not that place's); a name the queue does not hold reads `None`. The Member's
+/// preset gives the read: a member of the repository's own project reads the output with no power given by name.
 #[test]
 fn a_checks_named_output_is_kept_for_its_tree_and_read_back_only_by_a_caller_who_is_shown_the_repository() {
     use crate::check_filler::{OUTPUT, OUTPUT_NAME};
@@ -533,7 +563,8 @@ fn a_checks_named_output_is_kept_for_its_tree_and_read_back_only_by_a_caller_who
     assert_eq!(refused(vault.owner_frame(verbs::CONTRACT_OUTPUT, crate::frame(&read(OUTPUT_NAME), elsewhere()), elsewhere())).word.as_str(), "queue.no_such_row", "the Owner at another place");
     assert_eq!(refused(owner_answer(&mut vault, verbs::CONTRACT_OUTPUT, &ContractOutputArgs { repository: id("no repository"), ..read(OUTPUT_NAME) })).word.as_str(), "queue.no_such_row");
     let member = vault.let_in("a member", Some(home()));
-    refused(call_as(&mut vault, &member.key, verbs::CONTRACT_OUTPUT, &read(OUTPUT_NAME), home()));
+    let theirs: Option<NamedOutput> = crate::done_as(call_as(&mut vault, &member.key, verbs::CONTRACT_OUTPUT, &read(OUTPUT_NAME), home()));
+    assert_eq!(theirs, kept, "a member of the repository's own project reads it under the preset");
 }
 
 /// A twin of the moved head: the GREEN pointer moved under a landed batch. Green waits (it follows in the order of
@@ -550,7 +581,7 @@ fn a_green_pointer_that_moved_under_a_landed_batch_holds_green_and_the_line_stil
     let (_, refusals) = vault.ticks_and_refusals(12);
     assert_eq!(refusals, vec![], "no step of the queue is refused");
     let held = status(&mut vault, repository);
-    assert_eq!((held.batches[0].state, held.head, held.green), (BatchState::Landed, Some(first_tree), None), "the head carries the change; green did not follow");
+    assert_eq!((held.batches[0].state, held.head, held.green), (BatchState::Landed, Some(first_tree), Some(another)), "the head carries the change; the queue's green did not follow, and the status reads the pointer where the other holder left it");
     assert_eq!(pointer(&mut vault, repository, "green").to, another);
 
     let two: Moved = owner(&mut vault, verbs::ENTER, &pack_merge_queue::forms::EnterArgs { base: first_tree, ..change(repository, "change two", &[], None) });
@@ -645,7 +676,14 @@ fn a_real_overlap_is_handed_off_once_as_one_task_of_the_pack_tasks_and_the_chang
     let asked = overlap::task_for(repository, &[held_one.clone(), held_two.clone()]);
     assert_eq!((read.line.as_str(), read.state, read.assignee), (asked.line.as_str(), pack_tasks::state::TaskState::Assigned, Some(held_two.entered_by)), "held for the one who entered the later change");
     let brief = read.brief.expect("tasks.get gives the brief");
-    assert_eq!((brief.objective, brief.read_first.len()), (asked.brief.objective.clone(), 3), "the repository and the two changes, as handles");
+    assert_eq!((brief.objective.clone(), brief.read_first.len()), (asked.brief.objective.clone(), 3), "the repository and the two changes, by the keys of the queue's rows");
+    // The task holds no copied fact: its line is one fixed sentence, and no word of it or of its brief names a
+    // file, a symbol or a change of the repository (the keys it names are the queue's own).
+    assert_eq!(read.line, "Reconcile changes that overlap in the merge queue");
+    let said = format!("{} {brief:?}", read.line);
+    for content in [shared, id("a second file"), one, two] {
+        assert!(!said.contains(&content.to_hex()), "the task names no file and no change: {said}");
+    }
 
     // One request and one answer, byte for byte against the real pack's forms.
     let real = tasks::CreateArgs {
@@ -682,11 +720,12 @@ fn a_hold_ends_at_the_moment_its_declarer_names_keeps_its_symbols_and_the_change
     use pack_merge_queue::forms::{HoldArgs, HoldMoved};
     let (mut vault, repository) = checked_vault(&["checker"], &[]);
     let symbol = id("a held symbol");
-    let hold = |until: u64| HoldArgs { repository, held_by_try: id("the holding try"), symbols: vec![symbol], until: Some(Moment(until)) };
+    let holding = a_try(&mut vault, None, "the holding task");
+    let hold = |until: u64| HoldArgs { repository, task: holding.0, held_by_try: holding.1, symbols: vec![symbol], until: Some(Moment(until)) };
     assert_eq!(refused(owner_answer(&mut vault, verbs::HOLD_DECLARE, &hold(1))).word.as_str(), "queue.input_unreadable", "an end that has passed");
     let ends = vault.now() + 6_000;
     let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &hold(ends));
-    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "a change of another try", &[symbol], Some(id("another try"))));
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "a change of nobody's try", &[symbol], None));
     run(&mut vault, 2);
     let waiting = status(&mut vault, repository);
     assert_eq!((waiting.proposals[0].state, waiting.batches.len(), waiting.holds[0].held), (ProposalState::Queued, 0, true), "behind the hold, and not refused");
@@ -694,4 +733,118 @@ fn a_hold_ends_at_the_moment_its_declarer_names_keeps_its_symbols_and_the_change
     let after = status(&mut vault, repository);
     assert_eq!((after.holds[0].held, after.holds[0].symbols.clone(), after.holds[0].ends_at), (false, vec![symbol], Moment(ends)), "ended, the declared symbols kept");
     assert_eq!(after.proposals[0].state, ProposalState::Green, "the order was worked out again and the change landed");
+}
+
+/// What a batch owes is pinned when it is staged (the old plan was frozen with the base): the Owner empties the
+/// fast list AFTER the staging, and the staged batch is still judged by the list it was staged under. Its one
+/// change fails that check and goes back to its writer with the failing verdict; nothing lands. (Read from the
+/// live Setting, the emptied list would owe nothing, and a batch that owes nothing must never read as a pass.)
+#[test]
+fn a_fast_list_emptied_after_the_staging_turns_no_red_batch_green_the_batch_is_judged_by_the_list_it_was_staged_under() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let _: () = owner(&mut vault, MARK_RED, &commit_id(repository, base(), &[id("a bad change")]));
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "a bad change", &[], None));
+    run(&mut vault, 2);
+    let staged = status(&mut vault, repository);
+    assert_eq!((staged.batches[0].state, staged.batches[0].owes.fast.clone(), staged.batches[0].owes.width), (BatchState::Staged, vec!["checker".to_owned()], 6), "the list and the width are written with the staging");
+    done(vault.set(None, keys::CHECKS_FAST, Value::List(Vec::new())), &keys::CHECKS_FAST);
+    run(&mut vault, 10);
+    let after = status(&mut vault, repository);
+    assert_eq!(after.proposals[0].state, ProposalState::Returned, "a red stays red");
+    assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "nothing landed");
+    assert_eq!(after.verdicts.iter().map(|row| row.outcome).collect::<Vec<_>>(), vec![CheckOutcome::Fail], "the pinned check ran");
+}
+
+/// The width is pinned with the staging too: two changes are staged at the width of 6 (three paths); the Owner
+/// sets the width to 1 before a check ran; the batch is checked on the three paths it was staged with and lands.
+#[test]
+fn a_width_changed_after_the_staging_changes_nothing_for_the_staged_batch_which_lands_on_the_paths_it_was_staged_with() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    for name in ["change one", "change two"] {
+        let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, name, &[], None));
+    }
+    run(&mut vault, 2);
+    assert_eq!(status(&mut vault, repository).batches[0].paths.len(), 3);
+    done(vault.set(None, keys::SPECULATION_WIDTH, Value::Int(1)), &keys::SPECULATION_WIDTH);
+    run(&mut vault, 12);
+    let after = status(&mut vault, repository);
+    assert!(after.proposals.iter().all(|row| row.state == ProposalState::Green), "both landed: {:?}", after.proposals.iter().map(|row| row.state).collect::<Vec<_>>());
+    assert_eq!(after.verdicts.len(), 3, "the three staged paths were checked, each once");
+}
+
+/// The doors: a write names a `code.repository` row AT the act's place. The Owner, who is shown every row, is
+/// refused `queue.no_such_row` at another project, at the vault's level (a place that holds the repository's), and
+/// for a row that is no repository (a task); nothing is written, and the same change enters at the repository's
+/// own project.
+#[test]
+fn a_change_a_hold_and_a_step_are_refused_where_the_repository_is_not_a_code_repository_row_at_the_acts_place() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let a_task = a_try(&mut vault, None, "a task that is no repository");
+    let entering = change(repository, "change one", &[], None);
+    for place in [elsewhere(), core_vault::log::log_place()] {
+        assert_eq!(refused(vault.owner_frame(verbs::ENTER, crate::frame(&entering, place), place)).word.as_str(), "queue.no_such_row", "entered at {place:?}");
+        let drive = pack_merge_queue::forms::DriveArgs { repository, roll_back_to_green: false };
+        assert_eq!(refused(vault.owner_frame(verbs::DRIVE, crate::frame(&drive, place), place)).word.as_str(), "queue.no_such_row");
+        let hold = hold_of(repository, a_task, &[]);
+        assert_eq!(refused(vault.owner_frame(verbs::HOLD_DECLARE, crate::frame(&hold, place), place)).word.as_str(), "queue.no_such_row");
+    }
+    assert_eq!(refused(owner_answer(&mut vault, verbs::ENTER, &change(a_task.0, "change one", &[], None))).word.as_str(), "queue.no_such_row", "a task is no repository");
+    assert_eq!(status(&mut vault, repository).proposals.len(), 0, "nothing was written");
+    let entered: Moved = owner(&mut vault, verbs::ENTER, &entering);
+    assert_eq!(entered.state, ProposalState::Queued);
+}
+
+/// The door by hand, against the real pack `tasks`: a person's own `queue.drive` meets a real overlap and hands
+/// it off as one task. `tasks.create` acts at the call's place, so the queue's frame names none (a person's act
+/// that names a place is refused `pack.input_frame`). No tick runs: every step here is the Owner's own call.
+#[test]
+fn a_persons_own_queue_drive_hands_a_real_overlap_off_as_one_task_of_the_real_pack_tasks() {
+    use pack_merge_queue::forms::{DriveArgs, Driven};
+    use pack_merge_queue::overlap;
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let [one, two] = code_stand_in::overlapping_changes();
+    for (name, change_id) in [("overlap one", one), ("overlap two", two)] {
+        let mut args = change(repository, name, &[], None);
+        (args.files, args.change) = (vec![id("a file two changes change")], change_id);
+        let _: Moved = owner(&mut vault, verbs::ENTER, &args);
+    }
+    for _ in 0..2 {
+        let _: Driven = owner(&mut vault, verbs::DRIVE, &DriveArgs { repository, roll_back_to_green: false });
+    }
+    let seen = status(&mut vault, repository);
+    assert!(seen.proposals.iter().all(|row| row.state == ProposalState::HeldForPerson && row.held_for.len() == 2 && row.held_for[1].starts_with(overlap::HELD_OVERLAP_TASK)), "both wait and name the one task: {:?}", seen.proposals.iter().map(|row| row.held_for.clone()).collect::<Vec<_>>());
+    assert_eq!(seen.proposals[0].held_for, seen.proposals[1].held_for);
+}
+
+/// A threshold that does not fit a count is refused where it is read, and the refusal names the key: under
+/// `queue.review` = `review` with `queue.review.critics` set to 4,294,967,296 (which would wrap to zero), a change
+/// whose review counted NO accepting critic does not land. The step fails closed.
+#[test]
+fn a_review_threshold_that_does_not_fit_a_count_refuses_the_step_names_its_key_and_nothing_lands() {
+    use pack_merge_queue::forms::DriveArgs;
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    done(vault.set(None, keys::REVIEW, Value::Text("review".into())), &keys::REVIEW);
+    done(vault.set(None, keys::REVIEW_CRITICS, Value::Int(4_294_967_296)), &keys::REVIEW_CRITICS);
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    let (_, refusals) = vault.ticks_and_refusals(10);
+    assert!(refusals.iter().any(|refusal| refusal.word.as_str() == "queue.setting_out_of_range"), "the queue's own step is refused: {refusals:?}");
+    assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "nothing landed");
+    assert_eq!(status(&mut vault, repository).proposals[0].state, ProposalState::Staged);
+    let refusal = refused(owner_answer(&mut vault, verbs::DRIVE, &DriveArgs { repository, roll_back_to_green: false }));
+    assert_eq!(refusal.word.as_str(), "queue.setting_out_of_range");
+    assert!(refusal.why.contains("queue.review.critics"), "the refusal names the key: {}", refusal.why);
+}
+
+/// Under the queue's OWN scheduled check, a filler reads a named output through `queue.contract.output`: the
+/// nested read is judged under every holder on the way, the queue's own Grant too, and that Grant names the read.
+/// The filler of this test reads the base's list before it answers and fails its check when the read is refused;
+/// no test gives a power. Where no list is kept yet the read answers `None`, and the check passes and lands.
+#[test]
+fn a_filler_reads_a_named_output_through_the_queues_read_verb_inside_the_queues_own_scheduled_check() {
+    let (mut vault, repository) = checked_vault(&["checker:reads_the_list"], &[]);
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 8);
+    let seen = status(&mut vault, repository);
+    assert_eq!(seen.verdicts.iter().map(|row| (row.item.as_str(), row.outcome, row.person_sees.clone())).collect::<Vec<_>>(), vec![("checker:reads_the_list", CheckOutcome::Pass, Vec::new())], "the filler's nested read was done");
+    assert_eq!(seen.proposals[0].state, ProposalState::Green);
 }

@@ -70,6 +70,16 @@ impl Act<'_> {
         self.rows_of(kinds::HOLD, repository)
     }
 
+    /// Before a write, an enqueue or a nested call: the repository a caller names is a `code.repository` row AT the
+    /// act's place. Any other row, one at another place (a place the act's place holds too), and one the act is not
+    /// shown are refused alike: a row of the queue never sits at a place its repository does not.
+    pub fn repository_here(&self, repository: Id) -> Result<(), Refusal> {
+        match self.view.get(&repository_row(repository)) {
+            Some(row) if row.kind == crate::leaned::CODE_REPOSITORY && row.place == self.cx.place => Ok(()),
+            _ => Err(Refusal::new(words::NO_SUCH_ROW, "no such repository at this place")),
+        }
+    }
+
     /// A kind of the pack's own, as its declaration has it.
     pub fn kind(&self, kind: &Name) -> &core_pack_api::rows::store::KindDecl {
         self.body.declaration.kinds.iter().find(|decl| &decl.name == kind).expect("a kind of the pack's own")

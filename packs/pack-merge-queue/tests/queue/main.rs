@@ -16,7 +16,8 @@ use core_pack_api::rows::scope::Place;
 use core_secret::KeyHandle;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use pack_merge_queue::forms::{EnterArgs, Status, StatusArgs};
+use core_pack_api::rows::scope::Moment;
+use pack_merge_queue::forms::{EnterArgs, HoldArgs, Status, StatusArgs};
 use pack_merge_queue::{body, declaration, verbs};
 use proofs_host::{Build, Vault, decode};
 
@@ -61,7 +62,35 @@ pub fn repository(vault: &mut Vault) -> Id {
 }
 
 pub fn change(repository: Id, name: &str, symbols: &[Id], made_by_try: Option<Id>) -> EnterArgs {
-    EnterArgs { repository, change: id(name), base: base(), files: vec![id(&format!("the file of {name}"))], symbols: symbols.to_vec(), made_by_try }
+    EnterArgs { repository, change: id(name), base: base(), files: vec![id(&format!("the file of {name}"))], symbols: symbols.to_vec(), made_by_try, made_by_task: None }
+}
+
+/// A REAL try of the real pack `tasks` at the repository's project: a task that the Owner (`None`) or a person
+/// with their own key makes and takes. It answers the task and its open try, as `tasks.get` reads them. A verb of
+/// `tasks` acts at the call's place: its frame names none.
+pub fn a_try(vault: &mut Vault, who: Option<&KeyHandle>, line: &str) -> (Id, Id) {
+    use pack_tasks::forms as tasks;
+    let mut call = |verb: Name, args: Vec<u8>| vault.call(who.cloned(), verb, ActInput { args, ..ActInput::default() }, home());
+    let brief = tasks::Brief { objective: "A change of the repository.".into(), intent: String::new(), limits: Vec::new(), read_first: Vec::new(), done_means: Vec::new(), ask_when: Vec::new() };
+    let create = tasks::CreateArgs { line: line.into(), role: pack_tasks::tree::Role::Task, brief, parent: None, waits_on: Vec::new(), due: None, type_ref: None, assignee: None, open_to_take: Some(true), watch: false, origin: None };
+    let created: tasks::Created = done_as(call(pack_tasks::verbs::CREATE, postcard::to_allocvec(&create).expect("plain data")));
+    let of_it = postcard::to_allocvec(&tasks::TaskRef { task: created.task }).expect("plain data");
+    let _: tasks::Moved = done_as(call(pack_tasks::verbs::TAKE, of_it.clone()));
+    let seen: tasks::TaskSeen = done_as(call(pack_tasks::verbs::GET, of_it));
+    (created.task, seen.attempt.expect("the take opened a try"))
+}
+
+/// The moment the holds of these tests end at: far after every test's clock. Its caller hands a hold its time.
+pub const HOLDS_END: Moment = Moment(4_102_444_800_000);
+
+/// The hold of the try `of` (a task and its open try) on `symbols`, ending at [`HOLDS_END`].
+pub fn hold_of(repository: Id, of: (Id, Id), symbols: &[Id]) -> HoldArgs {
+    HoldArgs { repository, task: of.0, held_by_try: of.1, symbols: symbols.to_vec(), until: Some(HOLDS_END) }
+}
+
+/// The change `name` of the try `of`, proved by its task.
+pub fn change_of(repository: Id, name: &str, symbols: &[Id], of: (Id, Id)) -> EnterArgs {
+    EnterArgs { made_by_try: Some(of.1), made_by_task: Some(of.0), ..change(repository, name, symbols, None) }
 }
 
 pub fn status(vault: &mut Vault, repository: Id) -> Status {

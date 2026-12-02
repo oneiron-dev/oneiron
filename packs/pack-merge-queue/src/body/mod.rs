@@ -89,6 +89,9 @@ impl CompiledBody for QueueBody {
         if name == &crate::jobs::HOLD_ENDS {
             return intake::hold_ends(&act, input);
         }
+        if name == &crate::jobs::TRY_ENDS {
+            return intake::try_ends(&act, input);
+        }
         let args = read_input(verb, &cx.place, input)?.args;
         match name {
             n if n == &verbs::ENTER => intake::enter(&act, &args),

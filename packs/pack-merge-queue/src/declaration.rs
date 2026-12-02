@@ -24,10 +24,6 @@ pub const REVIEW_CRITICS: i64 = 2;
 pub const REVIEW_VOTES: i64 = 64;
 pub const BLAME_AFTER: i64 = 3;
 pub const DRIVE_EVERY_MS: i64 = 1000;
-/// A hold whose declarer names no end lasts an hour. The old lease was handed its time by its caller; the
-/// default is this build's own number and a Setting.
-pub const HOLD_LASTS_MS: i64 = 3_600_000;
-
 /// The values of `queue.review`, the strictest last.
 pub const REVIEW_LAND_ON_GREEN: &str = "land_on_green";
 pub const REVIEW_REVIEW: &str = "review";
@@ -63,9 +59,14 @@ pub fn declaration() -> Declaration {
     // that names a power nobody in it declares, so a verb is asked for here only when this body calls it.
     // CHOICE[MQ-4]: "the head is the queue's" is a Grant: the pack holds the power of `code.pointer.advance` and
     // writes no pointer row.
-    d.grant_asked.powers = [verbs::STEP, powers::READ, leaned::CODE_COMMIT_RECORD, leaned::CODE_POINTER_ADVANCE, leaned::TASKS_CREATE, jobs::HOLD_ENDS].into_iter().collect();
-    // A hold ends by the guide's job armed for one row and time: the hold's own row, at the moment it names.
-    d.jobs = vec![JobDecl::new(jobs::HOLD_ENDS, When::PerArming).at_its_subject().under_power(jobs::HOLD_ENDS)];
+    // `tasks.get` proves who holds a try; `code.pointer.read` says where a pointer stands. `queue.contract.output`
+    // is asked for the pack itself: a filler of the port reads a named output by a nested call inside the queue's
+    // own scheduled check, and that call is judged under every holder on the way, the queue's Grant too.
+    d.grant_asked.powers = [verbs::STEP, powers::READ, leaned::CODE_COMMIT_RECORD, leaned::CODE_POINTER_ADVANCE, leaned::CODE_POINTER_READ, leaned::TASKS_CREATE, leaned::TASKS_GET, verbs::CONTRACT_OUTPUT, jobs::HOLD_ENDS, jobs::TRY_ENDS].into_iter().collect();
+    // A hold ends by the guide's job armed for one row and time: the hold's own row, at the moment it names. The
+    // one job that hears is told of the results of the pack `tasks`: a try that ended holds nothing.
+    d.hears = vec![leaned::TASKS_RESULT];
+    d.jobs = vec![JobDecl::new(jobs::HOLD_ENDS, When::PerArming).at_its_subject().under_power(jobs::HOLD_ENDS), JobDecl::hearing(jobs::TRY_ENDS).under_power(jobs::TRY_ENDS)];
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -90,7 +91,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let step_calls = |verb: VerbDecl| verb.calling(port::CHECK, port::RUN);
     let mut declared = vec![
         write(verbs::ENTER, form::ENTER_ARGS, form::MOVED, by(verbs::WITHDRAW)),
-        write(verbs::WITHDRAW, form::PROPOSAL_REF, form::MOVED, by(verbs::ENTER)),
+        // A withdrawn change that a batch listed is not queued again by `queue.enter`: no verb undoes that.
+        write(verbs::WITHDRAW, form::PROPOSAL_REF, form::MOVED, Undo::Unstated),
         write(verbs::HOLD_DECLARE, form::HOLD_ARGS, form::HOLD_MOVED, by(verbs::HOLD_RELEASE)),
         write(verbs::HOLD_RELEASE, form::HOLD_REF, form::HOLD_MOVED, by(verbs::HOLD_DECLARE)),
         // The Owner's way out of a hold whose declarer is gone, before the hold's own end: it releases a hold
@@ -119,10 +121,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // A job is also a verb of its name: the core fires it at the hold's own place, and the body refuses a call
     // of it by hand. What it writes is set aside by declaring the hold again.
     declared.push(write(jobs::HOLD_ENDS, form::ARMED, form::HOLD_MOVED, by(verbs::HOLD_DECLARE)));
+    // The entry that hears: only the core calls it, at the vault's level, under the pack's own Grant.
+    declared.push(VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(jobs::TRY_ENDS, form::HEARD, form::HOLD_MOVED, classes::STANDING_GRANT_WORK, Undo::Unstated, &fx) });
     declared
 }
 
-/// The fifteen keys. One is risky: the network of a repository's own command.
+/// The fourteen keys. One is risky: the network of a repository's own command.
 fn declared_keys() -> Vec<KeyDecl> {
     let project = [PlaceKind::Vault, PlaceKind::Project];
     let text = |value: &str| Value::Text(value.to_owned());
@@ -154,14 +158,13 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::BLAME_AFTER, Value::Int(BLAME_AFTER), Value::Int(BLAME_AFTER), CompareRule::NotComparable).at(&project),
         // The wait between two steps of one repository's work while a declared `hears` wakes nothing.
         KeyDecl::new(keys::DRIVE_EVERY, Value::Int(DRIVE_EVERY_MS), Value::Int(DRIVE_EVERY_MS), CompareRule::NotComparable).at(&project),
-        // How long a hold lasts when its declarer names no end. A hold is work a Grant already covers: no ask.
-        KeyDecl::new(keys::HOLD_LASTS, Value::Int(HOLD_LASTS_MS), Value::Int(HOLD_LASTS_MS), CompareRule::NotComparable).at(&project),
     ]
 }
 
-/// A member enters a change and reads the queue, as the pack's design gives the preset. Every other verb is held
-/// by the Owner or under a Grant that names it: `queue.recheck` makes a verdict stand for nothing, a hold orders
-/// other people's changes, and a recorded check is a run's.
+/// A member enters a change, takes back a change of their own (`queue.withdraw` refuses anyone but the one who
+/// entered it), reads the queue, and reads a check's named output (a filler's nested read inside a member's act).
+/// Every other verb is held by the Owner or under a Grant that names it: `queue.recheck` makes a verdict stand for
+/// nothing, a hold orders other people's changes, and a recorded check is a run's.
 fn role_presets() -> Vec<RolePreset> {
-    vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::ENTER, verbs::STATUS] }]
+    vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::ENTER, verbs::WITHDRAW, verbs::STATUS, verbs::CONTRACT_OUTPUT] }]
 }

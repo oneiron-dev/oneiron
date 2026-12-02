@@ -62,7 +62,8 @@ pub fn all_paths_pass(count: usize, width: usize, staged: &[u64], owed: &[OwedCh
     let mut every_path: Vec<u64> = staged.to_vec();
     every_path.sort_unstable();
     every_path.dedup();
-    let all_staged = every_path == crate::staging::speculative_masks(count, width) && staged.iter().all(|mask| owed.is_empty() || owed.iter().any(|check| check.mask == *mask));
+    // A staged path that owes no check is no pass: a batch whose list of checks reads empty never lands by it.
+    let all_staged = every_path == crate::staging::speculative_masks(count, width) && staged.iter().all(|mask| owed.iter().any(|check| check.mask == *mask));
     if !failing.is_empty() {
         PathsAgree::Red { failing }
     } else if !missing.is_empty() || !all_staged {

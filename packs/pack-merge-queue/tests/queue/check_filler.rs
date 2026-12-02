@@ -34,6 +34,8 @@ const RAN: Name = Name::new("checker.ran");
 const ROWS: Name = Name::new("checker.rows");
 /// The one named output every check of this filler leaves, with the tree's short id after its bytes.
 pub const OUTPUT_NAME: &str = "statements";
+/// The check that reads the base's list through `queue.contract.output` before it answers.
+pub const READS_THE_LIST: &str = "reads_the_list";
 pub const OUTPUT: &[u8] = b"the statement list of ";
 /// The log every check of this filler leaves, with the tree's short id after it.
 pub const LOG: &[u8] = b"the log of the stand-in check of ";
@@ -54,7 +56,10 @@ pub fn declaration() -> Declaration {
         VerbDecl { place: PlaceFrom::Input, ..VerbDecl::read(RUNS, form("nothing"), form("runs")) },
     ];
     d.ports_filled = vec![port::CHECK];
-    d.grant_asked.powers = [CHECK].into_iter().collect();
+    // The filler's own Grant names the queue's read: a nested call is judged under every holder on the way.
+    // The core's read power too: the filler's own view must give the repository's row, or the read names no
+    // repository of the place.
+    d.grant_asked.powers = [CHECK, pack_merge_queue::verbs::CONTRACT_OUTPUT, core_pack_api::decls::grant::powers::READ].into_iter().collect();
     d
 }
 
@@ -79,7 +84,7 @@ impl CompiledBody for Checker {
         self.0.clone()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let args = postcard::from_bytes::<ActInput>(input).expect("the core's frame").args;
         if name == &MARK_RED {
             let tree: Id = postcard::from_bytes(&args).expect("a tree");
@@ -100,7 +105,19 @@ impl CompiledBody for Checker {
             let request: CheckRequest = postcard::from_bytes(&args).expect("the port's request form");
             let undecided = view.get(&RowKey::by_id(UNDECIDED, request.tree)).and_then(|row| row.read::<bool>()) == Some(true);
             let red = view.get(&RowKey::by_id(RED, request.tree)).is_some() || (request.phase == CheckPhase::Slow && view.get(&RowKey::by_id(SLOW_RED, request.tree)).is_some());
-            let outcome = match (undecided, red) {
+            // The check `reads_the_list` reads a named output of the BASE through the queue's own read verb, as a
+            // filler that compares two lists does: where no list is kept yet the read is done and answers `None`;
+            // a read that is refused fails the check.
+            let read_refused = (request.check == READS_THE_LIST).then(|| {
+                let args = pack_merge_queue::forms::ContractOutputArgs { repository: request.repository, tree: request.base, name: OUTPUT_NAME.into() };
+                let frame = ActInput { place: Some(cx.place), args: postcard::to_allocvec(&args).expect("plain data"), ..ActInput::default() };
+                match core.call_verb(&pack_merge_queue::verbs::CONTRACT_OUTPUT, &frame.encode()) {
+                    core_pack_api::InnerCall::Done(bytes) if postcard::from_bytes::<Option<NamedOutput>>(&bytes) == Ok(None) => None,
+                    core_pack_api::InnerCall::Refused(refusal) => Some(refusal.word.to_string()),
+                    _ => Some("the read answered something else".to_owned()),
+                }
+            }).flatten();
+            let outcome = match (undecided, red || read_refused.is_some()) {
                 (true, _) => CheckOutcome::NoVerdict,
                 (false, true) => CheckOutcome::Fail,
                 (false, false) => CheckOutcome::Pass,
@@ -110,7 +127,8 @@ impl CompiledBody for Checker {
             let count = before.as_ref().and_then(|row| row.read::<u32>()).unwrap_or(0) + 1;
             let expected = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
             let log = [LOG, request.tree.short().as_bytes()].concat();
-            let person_sees = if view.get(&RowKey::by_id(FOR_A_PERSON, request.tree)).is_some() { vec![REMOVED_NAME.to_owned()] } else { Vec::new() };
+            let mut person_sees = if view.get(&RowKey::by_id(FOR_A_PERSON, request.tree)).is_some() { vec![REMOVED_NAME.to_owned()] } else { Vec::new() };
+            person_sees.extend(read_refused);
             let accepts = view.get(&RowKey::by_id(ACCEPTS, request.tree)).and_then(|row| row.read::<u32>()).unwrap_or(0);
             let check = CheckAnswer { tree: request.tree, inputs: request.inputs, outcome, machine: None, fence: Fence { name: "a-test-fence".into(), proved: true }, log, outputs: vec![NamedOutput { name: OUTPUT_NAME.into(), status: 0, bytes: [OUTPUT, request.tree.short().as_bytes()].concat() }], person_sees, accepts, votes: accepts };
             answer(&check, Batch::new().expect(key.clone(), expected).put(Draft::of(key, RAN, cx.place, &count)))
