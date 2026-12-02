@@ -29,7 +29,7 @@ fn a_claim_a_member_states_through_memorys_generic_door_changes_no_head_arm_or_a
     use core_gate::core_body::part_a::memory::{STATE_CLAIM, StateClaimInput};
     use core_pack_api::rows::memory::{EntityId, Source, Stake};
     use core_pack_api::rows::scope::{Window, level};
-    let mut vault = vault();
+    let mut vault = stand_in_vault(); // the real pack has no verb that states a confirmed status by hand (`calendar.example_confirmed`)
     let owner = owner_hex(&mut vault);
     let lone = put_event(&mut vault, "uid-forged-opt-in", 2 * HOUR, &[owner.as_str()]);
     let event = meeting(&mut vault, "uid-forged-answer", MINUTE, &["ada@example.com"]);
@@ -89,7 +89,7 @@ fn the_core_refuses_a_claim_at_the_hearings_id_and_an_archive_of_the_hearings_cl
     let event = meeting(&mut vault, "uid-squatted", 2 * HOUR, &["ada@example.com"]);
     let member = vault.let_in("member", Some(home()));
     vault.give(core_pack_api::decls::grant::Holder::person(member.person), Some(core_pack_api::decls::grant::roles::MEMBER), &[core_pack_api::decls::grant::powers::WORK], core_grant::Reach::At(home()));
-    cancel(&mut vault, calendar_stand_in::CANCEL, event);
+    cancel(&mut vault, pack_calendar::verbs::EVENT_CANCEL, event);
     let status = status_claim(&mut vault, event);
     let value = pack_meetings::forms::OutcomeValue { outcome: Outcome::Held, basis: pack_meetings::forms::Basis::Machine, recorded_at: vault.now() / 1_000 };
     let squat = StateClaimInput {

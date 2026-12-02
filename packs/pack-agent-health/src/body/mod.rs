@@ -149,13 +149,21 @@ impl HealthBody {
         let cause = Cause { kind: kinds::CARD, row: card_key(&card, row.place) };
         let from = stored.seals.first().map(|&seal| record_key(RecordId(seal)));
         let wake = WakeArgs { agent, cause, line: None, class: None, job: None, from };
-        let input = ActInput { args: encode(&wake), ..ActInput::default() }.encode();
-        match core.call_verb(&others::DISPATCH_WAKE, &input) {
+        match core.call_verb(&others::DISPATCH_WAKE, &wake_frame(&wake).encode()) {
             InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => answer(&CardAsked { card, woken: true }, Batch::new()),
             InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
             InnerCall::Refused(inner) => Err(Refusal::new(words::NESTED_CALL_REFUSED, format!("dispatch.wake refused: {}", inner.word))),
         }
     }
+}
+
+/// The frame of the nested `dispatch.wake`, a call that may be held: it names in `binds` every row of this pack's
+/// whose content goes into the wake (the core's landing 61): the card (its key is the cause, its first seal the
+/// source) and that seal's record. The agent woken is read from rows of `agent-definitions` whose keys that pack
+/// does not publish: those rows are owed (NOTES.md).
+pub(crate) fn wake_frame(wake: &WakeArgs) -> ActInput {
+    let binds = std::iter::once(wake.cause.row.clone()).chain(wake.from.clone()).collect();
+    ActInput { args: encode(wake), binds, ..ActInput::default() }
 }
 
 /// A concern opened (or opened again) is asked of the vault's Owners through `tasks.ask`, AT THE CARD'S PLACE: the
@@ -299,16 +307,21 @@ pub(crate) fn in_reach(cx: &ActContext, row: &Row) -> bool {
     cx.is_own_act_of(&crate::PACK) || row.place.is_inside(&cx.place)
 }
 
-/// The card of that reference at the call's place or at any place inside it (the guide, part 3); one about the
-/// caller, or out of the call's reach, answers as one that is not there. Cards of one reference at SEVERAL places
-/// inside the call's place are not picked between: the caller calls at the card's own place (`CardSeen::place`).
+/// The card of that reference AT the call's own place; with none there, the one at a place inside it (the guide,
+/// part 3). A card at a place inside the call's place is another card: it is never taken while one stands at the
+/// call's own place. One about the caller, or out of the call's reach, answers as one that is not there. With none
+/// at the call's place, cards of one reference at SEVERAL places inside it are not picked between: the caller calls
+/// at the card's own place (`CardSeen::place`).
 fn card_at(cx: &ActContext, view: &dyn View, card: &CardRef) -> Result<(Row, CardRow), Refusal> {
-    let mut found = card_rows(cx, view, &cards_of(card)).into_iter().filter(|(_, stored)| stored.card == *card);
-    let first = found.next().ok_or_else(no_such_card)?;
-    if found.next().is_some() {
-        return Err(Refusal::new(words::CARD_AT_SEVERAL_PLACES, "this card stands at several places inside the call's place: call at its own place"));
+    let mut found: Vec<(Row, CardRow)> = card_rows(cx, view, &cards_of(card)).into_iter().filter(|(_, stored)| stored.card == *card).collect();
+    if let Some(own) = found.iter().position(|(row, _)| row.place == cx.place) {
+        return Ok(found.swap_remove(own));
     }
-    Ok(first)
+    match found.len() {
+        0 => Err(no_such_card()),
+        1 => Ok(found.remove(0)),
+        _ => Err(Refusal::new(words::CARD_AT_SEVERAL_PLACES, "this card stands at several places inside the call's place: call at its own place")),
+    }
 }
 
 fn encode<T: Serialize>(value: &T) -> Vec<u8> {

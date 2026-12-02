@@ -13,17 +13,19 @@ fn record_at(vault: &mut Vault, event: Id, status: &RowKey, place: Place) -> Cal
 }
 
 /// The HIGH: the Owner records calendar's cancel at a started project inside the event's place, before the hearing
-/// runs and before any watch stands (no tick since the event was put). The record is not stated where he called (the cited status row sits outside that place, and the core
-/// refuses a write outside the judged place, `gate.outside_the_place`); the hearing of the same evidence then ends
-/// done, is refused by no word of its own, and the stretch is not told again.
+/// runs and before any watch stands (no tick since the event was put). The record is not stated where he called: the
+/// real `calendar.read` shows no event at that project (`calendar.no_such_event`), so the body refuses
+/// `meetings.no_such_event` before it writes (the core's own `gate.outside_the_place` stands behind it, reached only
+/// by a stand-in that answered across places); the hearing of the same evidence then ends done, is refused by no
+/// word of its own, and the stretch is not told again.
 #[test]
 fn an_owners_record_at_another_place_leaves_the_hearing_done_once_and_its_stretch_not_told_again() {
     let mut vault = vault();
     let inner = vault.start_project("inner", home().world);
     let event = put_event(&mut vault, "uid-record-place", 2 * HOUR, &["attendee-a@example.org"]);
-    cancel(&mut vault, calendar_stand_in::CANCEL, event);
+    cancel(&mut vault, pack_calendar::verbs::EVENT_CANCEL, event);
     let status = status_claim(&mut vault, event);
-    assert_eq!(refused(record_at(&mut vault, event, &status, inner)).word.as_str(), "gate.outside_the_place", "not stated where he called");
+    assert_eq!(refused(record_at(&mut vault, event, &status, inner)).word.as_str(), "meetings.no_such_event", "not stated where he called");
     let (receipts, refusals) = vault.ticks_and_refusals(4);
     assert!(refusals.iter().all(|r| r.word.as_str() == "store.feed_gap"), "the hearing is not refused: {refusals:?}");
     assert!(receipts.iter().any(|r| r.verb == jobs::HEARD && r.end == ReceiptEnd::Applied), "the hearing ends done");
@@ -42,12 +44,12 @@ fn a_reader_of_the_callers_place_not_shown_the_event_reads_no_recorded_outcome()
     let mut vault = vault();
     let inner = vault.start_project("inner", home().world);
     let event = put_event(&mut vault, "uid-record-reader", 2 * HOUR, &["attendee-a@example.org"]);
-    cancel(&mut vault, calendar_stand_in::CANCEL, event);
+    cancel(&mut vault, pack_calendar::verbs::EVENT_CANCEL, event);
     let status = status_claim(&mut vault, event);
     // Both records before any tick: the hearing has not stated its claim at the same id yet.
     let at_his_place = record_at(&mut vault, event, &status, inner);
     let at_the_events: OutcomeStated = vault.owner(verbs::OUTCOME_RECORD, &OutcomeEvidence { event, evidence: Evidence::CancelReceived, sources: vec![status.clone()] }, home());
-    assert_eq!(refused(at_his_place).word.as_str(), "gate.outside_the_place", "not stated where he called");
+    assert_eq!(refused(at_his_place).word.as_str(), "meetings.no_such_event", "not stated where he called");
     let outcomes = rows_of_kind(&mut vault, &kinds::OUTCOME);
     assert_eq!(outcomes.len(), 1, "the record called at the event's place is stated, once: {outcomes:?}");
     assert!(outcomes[0].0.key.ends_with(&at_the_events.claim.to_stored()), "the claim its answer names");
@@ -66,8 +68,9 @@ fn a_reader_of_the_callers_place_not_shown_the_event_reads_no_recorded_outcome()
 
 /// The twin of the record's place (the last run's line M7-1, `meetings.watch` at body/jobs.rs 35): the watch row is
 /// written at the EVENT's place, the place the hearing writes the same key at, never at the caller's. The Owner's
-/// watch called at a started project inside the event's place is refused by the Gate (`gate.outside_the_place`)
-/// before anything is written; called at the event's place it stands there, the hearing finds that one row, and a
+/// watch called at a started project inside the event's place is refused before anything is written: the real
+/// `calendar.read` shows no event at that project, so the body refuses `meetings.no_such_event` (the Gate's
+/// `gate.outside_the_place` stands behind it); called at the event's place it stands there, the hearing finds that one row, and a
 /// reader of the project who is not shown the event reads no watch.
 #[test]
 fn a_watch_is_written_at_the_events_place_and_a_reader_of_the_callers_place_reads_none() {
@@ -75,7 +78,7 @@ fn a_watch_is_written_at_the_events_place_and_a_reader_of_the_callers_place_read
     let inner = vault.start_project("inner", home().world);
     let event = put_event(&mut vault, "uid-watch-place", 2 * HOUR, &["attendee-a@example.org"]);
     let watch = EventRef { event };
-    assert_eq!(refused(vault.owner_answer(verbs::WATCH, &watch, inner)).word.as_str(), "gate.outside_the_place", "not written where he called");
+    assert_eq!(refused(vault.owner_answer(verbs::WATCH, &watch, inner)).word.as_str(), "meetings.no_such_event", "not written where he called");
     assert!(rows_of_kind(&mut vault, &kinds::WATCH).is_empty(), "nothing written");
     let _: pack_meetings::forms::Watched = vault.owner(verbs::WATCH, &watch, home());
     vault.ticks(2);

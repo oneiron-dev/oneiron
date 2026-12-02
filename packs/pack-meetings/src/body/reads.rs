@@ -82,7 +82,8 @@ impl MeetingsBody {
 }
 
 /// The believed `calendar.attendee` claims about `event` that the act's view shows, each with its value
-/// (`<role>;<partstat>;<address as said>`, calendar's published names), read under the event's own key prefix (page 14).
+/// (calendar's COUNTED form `<n>:<role><m>:<partstat><address as said>`, its published names), read under the event's
+/// own key prefix (page 14). Read only after `calendar.read` answered the event not proposed (`rendered`).
 fn attendee_claims(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, event: Id) -> Vec<(RowKey, String)> {
     let filter = Filter { kinds: vec![calendar::ATTENDEE], ..Filter::default() };
     core.memory()
