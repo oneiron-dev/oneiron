@@ -454,3 +454,19 @@ pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
     }
     done(&output, batch)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::own_lines;
+
+    /// The promise of the kept text: each event's own lines are cut out of a text byte for byte, in the text's order;
+    /// a folded line that reads like the end of an event is a part of a value, and what stands between two events
+    /// belongs to neither.
+    #[test]
+    fn the_own_lines_of_each_event_are_cut_out_of_a_text_byte_for_byte() {
+        let first = "BEGIN:VEVENT\r\nUID:a-0001@example.com\r\nDESCRIPTION:a line that folds\r\n END:VEVENT\r\nEND:VEVENT\r\n";
+        let second = "begin:vevent\nUID:b-0001@example.com\nEND:VEVENT\n";
+        let text = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{first}X-BETWEEN:kept out\r\n{second}END:VCALENDAR\r\n");
+        assert_eq!(own_lines(text.as_bytes()), vec![first.as_bytes(), second.as_bytes()]);
+    }
+}
