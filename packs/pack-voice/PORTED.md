@@ -117,12 +117,27 @@ section 2 of the brief names. The state types (`Floor`, `HeardLedger`, `EarlyRec
   Option<String>`; `ended_entry(said: Option<String>, ReplyEnd) -> Option<String>`; `announced_entry(line: &str) ->
   String`.
 
+- **clauses** (PORT, by the run of the spine) | the old model crate's `src/llm/subscribers.rs` 50-125 (the voice
+  chunker) | `Cadence::new(punctuation: &str, min_words: usize) -> Option<Cadence>` (`voice.clause.punctuation`,
+  `voice.clause.min_words`; `None` for no words, as before); `ClauseCutter::new(Cadence)`; `.text(&mut self, &str) ->
+  Vec<String>`; `.done(&mut self) -> Option<String>` | not kept: the flush after `max_wait_ms` with no new text, a
+  timer of the host (a caller with a clock asks `done`).
+
+## What the spine calls, and what waits
+
+Called by `src/body/`: `speakable`, `listen_words`, `floor`, `stop_plan`, `heard`, `pcm` (the format and the utterance
+buffer), `speech_answer`, `clauses`. Ported and not called yet, each with what it waits for (`NOTES.md`):
+`early_recall` and `extraction_answer` (recall on unfinished words), `live_words`, `playout`, `render_buffer` and the
+stream meter of `pcm` (an act that stays open for the length of a call), `call_wording` and `reply_marks` (the turns
+and the thread of the pack `talk`).
+
 ## A rule of the old code that the brief reads otherwise
 
 - The sustained hold: old `C/session.rs` lines 33 to 37 cut on ANY speech held to 600 ms, whatever it says; the brief
   (`voice.cut.sustained` and gate sentence 3) says a listener's sound does not take the floor however long. The port
-  keeps the old rule (`floor::tests::fix_4899_words_settle_a_pending_cut`). The spine decides; if the brief's reading
-  holds, `observe_speech` needs the run's last words.
+  keeps the old rule (`floor::tests::fix_4899_words_settle_a_pending_cut`). The spine built the brief's reading
+  (`// CHOICE[VOICE-sustained]`): a run whose words so far are only a listener's sound is handed to the floor as no
+  speech, and the floor itself is unchanged.
 
 ## Left for the spine
 
