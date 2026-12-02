@@ -2,7 +2,7 @@
 //! of the vault whether or not anything is sent (sending stays with `maker-feedback`); filing one fails no task.
 
 use super::{Act, done, field_of, read_field, refuse};
-use crate::forms::{BlockedArgs, DiagnosticRow, DiagnosticState, IssueClose, IssueCloseArgs, IssueMoved, IssueRow, IssueSeen, IssueState, Issues, IssuesArgs, ReportArgs, Reported};
+use crate::forms::{BlockedArgs, DiagnosticRow, DiagnosticState, IssueMoved, IssueRef, IssueRow, IssueSeen, IssueState, Issues, IssuesArgs, ReportArgs, Reported};
 use crate::issue::{blocked_finding, check_report, report_issue_id};
 use crate::{kinds, words};
 use crate::diagnostic::{canonical_draft, diagnostic_id};
@@ -84,16 +84,17 @@ impl Act<'_> {
         done(&Reported { issue, state, already_stood, diagnostic: Some(diagnostic) }, batch)
     }
 
-    /// `heal.issue.close`: the reporter withdraws it, or another closes it as no fault.
-    pub fn close_issue(&self, args: IssueCloseArgs) -> Result<Answer, Refusal> {
+    /// `heal.issue.close`: the reporter withdraws it; `heal.issue.dismiss`: a diagnoser (its own power) closes it as
+    /// no fault.
+    pub fn close_issue(&self, args: IssueRef, as_no_fault: bool) -> Result<Answer, Refusal> {
         let (place, mut row) = self.issue(args.issue).ok_or_else(|| refuse(words::NO_SUCH_ISSUE, "no issue with that id at this place"))?;
         if row.state != IssueState::Open {
             return Err(refuse(words::WRONG_STATE, "the issue is closed: a new report follows it"));
         }
-        row.state = match args.how {
-            IssueClose::Withdraw if row.reporter != self.cx.actor.id => return Err(refuse(words::NOT_THE_REPORTER, "only the reporter withdraws an issue")),
-            IssueClose::Withdraw => IssueState::Withdrawn,
-            IssueClose::NoFault => IssueState::NoFault,
+        row.state = match as_no_fault {
+            true => IssueState::NoFault,
+            false if row.reporter != self.cx.actor.id => return Err(refuse(words::NOT_THE_REPORTER, "only the reporter withdraws an issue (a diagnoser dismisses it with heal.issue.dismiss)")),
+            false => IssueState::Withdrawn,
         };
         // The issue is written again in place: from the origin it was made from.
         let origin = row.origin.clone();

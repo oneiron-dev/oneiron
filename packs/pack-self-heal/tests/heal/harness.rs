@@ -77,6 +77,20 @@ impl Heal {
         }
     }
 
+    /// An agent's act, asked of the Owner (Check-in's table asks for an agent's act) and answered yes through the
+    /// core's own ask: the word its receipt ends in, or its refusal's.
+    pub fn agent_act<T: Serialize>(&mut self, agent: &Person, verb: Name, args: &T) -> Option<Name> {
+        match self.answer(Some(agent), verb, args, project()) {
+            CallAnswer::Done { receipt, .. } => receipt.word,
+            CallAnswer::Refused { refusal, .. } => Some(refusal.word),
+            CallAnswer::Held { held, receipt } => {
+                self.vault.answer_the_ask_of(held);
+                let (ends, refused) = self.vault.confirm_every_open_ask();
+                refused.last().map(|refusal| refusal.word.clone()).or_else(|| ends.into_iter().filter(|end| end.call == receipt.call).next_back().and_then(|end| end.word))
+            }
+        }
+    }
+
     /// A call that must be done at the project: by the Owner (`None`) or a person.
     pub fn done<T: Serialize, O: DeserializeOwned>(&mut self, who: Option<&Person>, verb: Name, args: &T) -> O {
         self.vault.done_by(who.map(|person| person.key), verb, args, project())

@@ -55,6 +55,7 @@ pub mod verbs {
     pub const REPORT: Name = Name::new("heal.report");
     pub const REPORT_BLOCKED: Name = Name::new("heal.report_blocked");
     pub const ISSUE_CLOSE: Name = Name::new("heal.issue.close");
+    pub const ISSUE_DISMISS: Name = Name::new("heal.issue.dismiss");
     pub const CASE_NOTE: Name = Name::new("heal.case.note");
     pub const CASE_HAND: Name = Name::new("heal.case.hand");
     pub const CASE_CLOSE: Name = Name::new("heal.case.close");

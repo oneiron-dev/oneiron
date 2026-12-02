@@ -2,7 +2,6 @@
 //! sentences that do not pass are in `NOTES.md` with the need that stops them; no test stands in for them.
 
 use super::harness::{Heal, a_finding, project};
-use core_gate::types::CallAnswer;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
@@ -20,11 +19,11 @@ fn an_agent_files_a_diagnostic_saying_tier_1_and_the_stored_row_is_tier_2_with_n
     let agent = heal.agent("Finder", project());
     // On this vault Check-in asks the Owner for an agent's act, also under his never-ask row (HEAL-AGENT-ASK): he says
     // yes through the core's own ask, as the set-up's helper does.
-    let first = agent_files(&mut heal, &agent, &a_finding(1, None));
+    let first = heal.agent_act(&agent, verbs::OBSERVE, &a_finding(1, None));
     assert_eq!(first, Some(pack_self_heal::receipts::OBSERVED), "the diagnostic is filed");
     let seen: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert_eq!(seen.diagnostics.iter().map(|seen| (seen.tier, seen.state, seen.writer)).collect::<Vec<_>>(), vec![(2, DiagnosticState::Proposed, agent.id)], "tier 1 is the pack's own job's alone; a model's finding lands as proposed");
-    agent_files(&mut heal, &agent, &a_finding(3, None));
+    heal.agent_act(&agent, verbs::OBSERVE, &a_finding(3, None));
     let again: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert_eq!(again, seen, "the same content filed twice is one row, its tier as first written");
     let rows = heal.rows_of(&kinds::DIAGNOSTIC);
@@ -39,20 +38,12 @@ fn an_agent_files_a_diagnostic_saying_tier_1_and_the_stored_row_is_tier_2_with_n
     sentence.replay.run_ref = Some("the run that went wrong".into());
     assert_eq!(heal.refused(None, verbs::OBSERVE, &sentence).word, words::DRAFT_REFUSED, "fix 6: a coordinate is an id, never prose");
     assert!(heal.holding(b"seed tray").is_empty(), "no word of a refused finding is kept");
+    // The model that wrote the finding does not close it.
+    let diagnostic = seen.diagnostics[0].diagnostic;
+    let close = pack_self_heal::forms::DiagnosticRef { diagnostic, case: None };
+    assert_eq!(heal.agent_act(&agent, verbs::DIAGNOSTIC_CLOSE, &close), Some(words::NOT_BY_THE_WRITER));
 }
 
-/// An agent's act, asked of the Owner and answered yes through the core's own ask: the word its receipt ends in.
-fn agent_files<T: serde::Serialize>(heal: &mut Heal, agent: &super::harness::Person, args: &T) -> Option<core_pack_api::base::register::Name> {
-    match heal.answer(Some(agent), verbs::OBSERVE, args, project()) {
-        CallAnswer::Done { receipt, .. } => receipt.word,
-        CallAnswer::Refused { refusal, .. } => Some(refusal.word),
-        CallAnswer::Held { held, receipt } => {
-            heal.vault.answer_the_ask_of(held);
-            let (ends, refused) = heal.vault.confirm_every_open_ask();
-            refused.last().map(|refusal| refusal.word.clone()).or_else(|| ends.into_iter().filter(|end| end.call == receipt.call).next_back().and_then(|end| end.word))
-        }
-    }
-}
 
 /// Sentence 2, the part the core lets pass: the case names the try and its task and leaves them unchanged. The wake
 /// of the one `heal.case.route` names is NOT PASSED (agent-dispatch is not in the build; NOTES.md).

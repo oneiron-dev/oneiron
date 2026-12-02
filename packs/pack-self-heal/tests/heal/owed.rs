@@ -48,7 +48,7 @@ fn the_owners_erase_of_an_issue_leaves_no_word_of_its_note_in_any_stored_row_wit
 /// it is noted; a case is handed to a person through `tasks.ask` at its place.
 #[test]
 fn the_moves_of_an_issue_a_diagnostic_and_a_case_keep_their_rules() {
-    use pack_self_heal::forms::{CaseHandArgs, CaseMoved, CaseNoteArgs, CaseRef, CaseState, DiagnosticClosed, DiagnosticRef, IssueClose, IssueCloseArgs, IssueMoved, IssueState, Reported, ReportArgs};
+    use pack_self_heal::forms::{CaseHandArgs, CaseMoved, CaseNoteArgs, CaseRef, CaseState, DiagnosticClosed, DiagnosticRef, IssueMoved, IssueRef, IssueState, Reported, ReportArgs};
     let mut heal = Heal::open();
     let gil = heal.person("Gil", Some(roles::GUEST), project());
     let gwen = heal.person("Gwen", Some(roles::GUEST), project());
@@ -56,8 +56,10 @@ fn the_moves_of_an_issue_a_diagnostic_and_a_case_keep_their_rules() {
     let filed: Reported = heal.done(Some(&gil), verbs::REPORT, &report);
     let again: Reported = heal.done(Some(&gil), verbs::REPORT, &report);
     assert_eq!((again.issue, again.already_stood), (filed.issue, true), "the same open report is the same issue");
-    let withdraw = IssueCloseArgs { issue: filed.issue, how: IssueClose::Withdraw };
+    let withdraw = IssueRef { issue: filed.issue };
     assert_eq!(heal.refused(Some(&gwen), verbs::ISSUE_CLOSE, &withdraw).word, words::NOT_THE_REPORTER);
+    let refusal = heal.refused(Some(&gwen), verbs::ISSUE_DISMISS, &withdraw);
+    assert_ne!(refusal.word, words::WRONG_STATE, "a guest holds no power to dismiss another's issue: {refusal:?}");
     let closed: IssueMoved = heal.done(Some(&gil), verbs::ISSUE_CLOSE, &withdraw);
     assert_eq!(closed.state, IssueState::Withdrawn);
     let next: Reported = heal.done(Some(&gil), verbs::REPORT, &report);
@@ -66,12 +68,14 @@ fn the_moves_of_an_issue_a_diagnostic_and_a_case_keep_their_rules() {
     assert_eq!(listed.issues.iter().map(|seen| (seen.issue, seen.follows)).collect::<Vec<_>>(), vec![(next.issue, Some(filed.issue))], "linked to the old one");
 
     let sam = heal.person("Sam", Some(roles::STEWARD), project());
+    let dismissed: IssueMoved = heal.done(Some(&sam), verbs::ISSUE_DISMISS, &IssueRef { issue: next.issue });
+    assert_eq!(dismissed.state, IssueState::NoFault, "a diagnoser closes it as no fault");
+    // A person closes a finding of their own (only a model's is closed by another); a closed one is closed.
     let finding: Observed = heal.done(Some(&sam), verbs::OBSERVE, &a_finding(2, None));
-    let by_writer = DiagnosticRef { diagnostic: finding.diagnostic, case: None };
-    assert_eq!(heal.refused(Some(&sam), verbs::DIAGNOSTIC_CLOSE, &by_writer).word, words::NOT_BY_THE_WRITER);
-    let closed: DiagnosticClosed = heal.done(None, verbs::DIAGNOSTIC_CLOSE, &by_writer);
+    let own = DiagnosticRef { diagnostic: finding.diagnostic, case: None };
+    let closed: DiagnosticClosed = heal.done(Some(&sam), verbs::DIAGNOSTIC_CLOSE, &own);
     assert_eq!(closed.diagnostic, finding.diagnostic);
-    assert_eq!(heal.refused(None, verbs::DIAGNOSTIC_CLOSE, &by_writer).word, words::ALREADY_CLOSED);
+    assert_eq!(heal.refused(None, verbs::DIAGNOSTIC_CLOSE, &own).word, words::ALREADY_CLOSED);
 
     let bea = heal.person("Bea", None, project());
     let (_, ended) = heal.failed_try(&bea, "earth up the potatoes");

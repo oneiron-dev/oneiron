@@ -106,8 +106,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::DIAGNOSTIC_CLOSE, form::DIAGNOSTIC_REF, form::DIAGNOSTIC_CLOSED, Undo::Unstated),
         write(verbs::REPORT, form::REPORT_ARGS, form::REPORTED, by(verbs::ISSUE_CLOSE)),
         write(verbs::REPORT_BLOCKED, form::BLOCKED_ARGS, form::REPORTED, by(verbs::ISSUE_CLOSE)),
-        // A closed issue is not opened again: a new report follows it (`ReportArgs::follows`).
-        write(verbs::ISSUE_CLOSE, form::ISSUE_CLOSE_ARGS, form::ISSUE_MOVED, by(verbs::REPORT)),
+        // A closed issue is not opened again: a new report follows it (`ReportArgs::follows`). The reporter
+        // withdraws (`close`); a diagnoser closes it as no fault (`dismiss`), a power apart from the reporter's.
+        write(verbs::ISSUE_CLOSE, form::ISSUE_REF, form::ISSUE_MOVED, by(verbs::REPORT)),
+        write(verbs::ISSUE_DISMISS, form::ISSUE_REF, form::ISSUE_MOVED, by(verbs::REPORT)),
         // A later note stands over the earlier one.
         write(verbs::CASE_NOTE, form::CASE_NOTE_ARGS, form::CASE_MOVED, Undo::Unstated),
         // The ask it makes is a row of `tasks`, withdrawn there (`tasks.ask.withdraw`); no verb of this pack takes a
@@ -166,7 +168,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// Owner holds every power. An agent's Grant (delegate) is what a Steward holds: a diagnoser observes and links.
 fn role_presets() -> Vec<RolePreset> {
     let base: Vec<Name> = [verbs::REPORT, verbs::REPORT_BLOCKED, verbs::ISSUE_CLOSE].into_iter().chain(verbs::READS.iter().cloned()).collect();
-    let steward: Vec<Name> = base.iter().cloned().chain([verbs::OBSERVE, verbs::DIAGNOSTIC_CLOSE, verbs::CASE_NOTE, verbs::CASE_HAND, verbs::REPAIR_LINK]).collect();
+    let steward: Vec<Name> = base.iter().cloned().chain([verbs::OBSERVE, verbs::DIAGNOSTIC_CLOSE, verbs::ISSUE_DISMISS, verbs::CASE_NOTE, verbs::CASE_HAND, verbs::REPAIR_LINK]).collect();
     let admin: Vec<Name> = steward.iter().cloned().chain([verbs::REVERT_RUN, verbs::LABEL, verbs::REPAIR_SETTLE, verbs::CASE_CLOSE, verbs::CASE_REOPEN]).collect();
     vec![
         RolePreset { role: roles::GUEST, powers: base.clone() },

@@ -89,14 +89,15 @@ impl Act<'_> {
         Ok(done(&Observed { diagnostic: id, tier, state, already_stood: false }, batch)?.ending_in(receipts::OBSERVED))
     }
 
-    /// `heal.diagnostic.close`: sets "valid to"; not by the writer of the finding (its lineage: G76).
+    /// `heal.diagnostic.close`: sets "valid to"; not by the model that wrote the finding (a proposed one; its
+    /// lineage: G76). A person closes a finding of their own.
     pub fn close_diagnostic(&self, args: DiagnosticRef) -> Result<Answer, Refusal> {
         let (key, row, mut stored) = self.find_diagnostic(args.diagnostic, args.case).ok_or_else(|| refuse(words::NO_SUCH_DIAGNOSTIC, "no diagnostic with that id at this place"))?;
         if stored.state == DiagnosticState::Closed {
             return Err(refuse(words::ALREADY_CLOSED, "the diagnostic is closed: a later diagnostic stands beside it"));
         }
-        if stored.writer == self.cx.actor.id {
-            return Err(refuse(words::NOT_BY_THE_WRITER, "the writer of a finding does not close it"));
+        if stored.state == DiagnosticState::Proposed && stored.writer == self.cx.actor.id {
+            return Err(refuse(words::NOT_BY_THE_WRITER, "the model that wrote a finding does not close it"));
         }
         stored.state = DiagnosticState::Closed;
         stored.valid_to = Some(self.cx.at);

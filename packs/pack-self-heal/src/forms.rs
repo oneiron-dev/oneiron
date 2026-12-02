@@ -19,7 +19,7 @@ pub mod names {
     pub const REPORT_ARGS: Name = Name::new("heal.form.report_args");
     pub const BLOCKED_ARGS: Name = Name::new("heal.form.blocked_args");
     pub const REPORTED: Name = Name::new("heal.form.reported");
-    pub const ISSUE_CLOSE_ARGS: Name = Name::new("heal.form.issue_close_args");
+    pub const ISSUE_REF: Name = Name::new("heal.form.issue_ref");
     pub const ISSUE_MOVED: Name = Name::new("heal.form.issue_moved");
     pub const CASE_REF: Name = Name::new("heal.form.case_ref");
     pub const CASE_NOTE_ARGS: Name = Name::new("heal.form.case_note_args");
@@ -161,17 +161,10 @@ pub enum IssueState {
     NoFault,
 }
 
-/// How an issue is closed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum IssueClose {
-    Withdraw,
-    NoFault,
-}
-
+/// `heal.issue.close` (the reporter withdraws it) and `heal.issue.dismiss` (a diagnoser closes it as no fault).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IssueCloseArgs {
+pub struct IssueRef {
     pub issue: Id,
-    pub how: IssueClose,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
