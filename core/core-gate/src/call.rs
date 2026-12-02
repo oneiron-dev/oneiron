@@ -1117,7 +1117,7 @@ fn to_the_end(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<Aske
     {
         // TRUST-N7: a frame its own pack cannot read as the verb's input form is refused here, never held.
         if let VerbBody::Pack(body) = &f.row.body
-            && !body.reads_input(&judged.verb.name, &judged.input.args)
+            && !body.reads_input(&judged.verb.name, &f.input)
         {
             let unreadable = Refusal::new(crate::words::INPUT_UNREADABLE, format!("the pack of {} cannot read this frame as the verb's input form; nothing of it is held", judged.verb.name));
             return refuse(gate, &f, Some(&judged), unreadable, Stage::Judging, times);
@@ -1724,7 +1724,10 @@ fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal
 fn end_awaited_inner(gate: &Gate, f: &Flight, word: &Name, batch: Batch, times: Times) -> (Batch, bool) {
     let Some((held, version)) = &f.resumed else { return (batch, false) };
     let read = gate.read_state(times);
-    if read_waiting(&read.snapshot, &held.id).is_none() {
+    // TRUST-N7 4b (a row held before 4a): a resumed act whose own pack can no longer read its frame ends here too,
+    // and the frame leaves with its held row.
+    let unreadable = matches!(&f.row.body, VerbBody::Pack(body) if !body.reads_input(&held.verb, &f.input));
+    if read_waiting(&read.snapshot, &held.id).is_none() && !unreadable {
         return (batch, false);
     }
     let key = held_key(&held.id);
