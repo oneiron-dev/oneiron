@@ -79,7 +79,7 @@ pub mod words {
     pub const INPUT_UNREADABLE: Name = Name::new("tasktype.input_unreadable");
     /// The input is over a ceiling of the code (named in the refusal's text).
     pub const INPUT_TOO_LARGE: Name = Name::new("tasktype.input_too_large");
-    /// No version of the tree with that number at the call's place.
+    /// No version of the tree under that name at the call's place.
     pub const NO_SUCH_VERSION: Name = Name::new("tasktype.no_such_version");
     /// A proposal read from a version that is no longer the newest at the call's place.
     pub const VERSION_MOVED: Name = Name::new("tasktype.version_moved");
@@ -87,13 +87,16 @@ pub mod words {
     pub const CHANGE_REFUSED: Name = Name::new("tasktype.change_refused");
     /// The placed row is not there, or the caller is not shown it.
     pub const NO_SUCH_ROW: Name = Name::new("tasktype.no_such_row");
+    /// A row a proposal rests on is not proved to be a run's outcome. Only the read verb of the pack that owns the
+    /// outcomes of runs says so; until one is published, every proposal that rests on rows is refused with this.
+    pub const NOT_A_RUN: Name = Name::new("tasktype.not_a_run");
     /// A stored row of the pack does not read as its form.
     pub const ROW_UNREADABLE: Name = Name::new("tasktype.row_unreadable");
     /// The body was called with a name that is not one of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("tasktype.no_such_entry");
     pub const ERRORS: &[Name] = &[
         UNKNOWN_TYPE, INPUT_UNREADABLE, INPUT_TOO_LARGE, NO_SUCH_VERSION, VERSION_MOVED, CHANGE_REFUSED, NO_SUCH_ROW,
-        ROW_UNREADABLE, NO_SUCH_ENTRY,
+        NOT_A_RUN, ROW_UNREADABLE, NO_SUCH_ENTRY,
     ];
 }
 

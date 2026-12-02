@@ -18,9 +18,11 @@ postcard = { workspace = true }
 # The pack's tests: the declaration and the pure rules on their own (`src/tests.rs`), and the pack in a real,
 # rooted vault through the base host (`tests/task_types/`, one binary). `core-gate` names Memory's own verb that
 # puts the row a test places, and the answer of a call; `core-secret` the key of a person on the device;
-# `core-pack` and `core-vault` the core's own verb that switches the pack off, and the vault's place it is called at.
+# `core-pack` and `core-vault` the core's own verb that switches the pack off, and the vault's place it is called at;
+# `core-grant` the reach of the Grant the Owner gives a paired machine.
 [dev-dependencies]
 core-gate = { workspace = true }
+core-grant = { workspace = true }
 core-pack = { workspace = true }
 core-secret = { workspace = true }
 core-vault = { workspace = true }

@@ -3,7 +3,7 @@
 //! 9053), is a case a property can produce.
 
 use crate::declaration;
-use crate::forms::{AuthoredType, Axis, PlacedBy, Promotion, Scope, Seed, Tree};
+use crate::forms::{AuthoredType, Axis, PlacedBy, Promotion, Scope, Seed, Tree, Version};
 use crate::placement::{self, Request};
 use crate::tree::{self, ROOT, Wins};
 use crate::{kinds, words};
@@ -59,13 +59,12 @@ fn every_undo_names_a_declared_verb_and_every_word_and_key_declared_is_one_the_c
 #[test]
 fn the_seeded_tree_is_version_one_with_the_root_and_seven_types_under_it() {
     let tree = Tree::seeded();
-    assert_eq!(tree.version, tree::SEEDED_VERSION);
+    assert_eq!(tree.version.number, tree::SEEDED_VERSION);
     assert_eq!(tree.scope, Scope::Vault);
     assert_eq!(tree.check_whole(), Ok(()));
     assert_eq!(tree.children(ROOT).len(), 7);
     for seed in Seed::ALL {
         assert_eq!(tree.node(seed.word()).and_then(|n| n.parent.as_deref()), Some(ROOT));
-        assert_eq!(Seed::parse(seed.word()), Some(seed));
     }
     assert_eq!(tree.path("judge").iter().map(|n| n.node.as_str()).collect::<Vec<_>>(), ["judge", ROOT]);
 }
@@ -78,7 +77,7 @@ fn a_split_with_fewer_runs_than_the_key_is_refused_and_names_the_key() {
     assert_eq!(tree, Tree::seeded(), "a refused split changes nothing");
     let made = split_solve(&mut tree, 5, 2, 1).expect("with the key at 1 the same split lands");
     assert_eq!(made.len(), 2);
-    assert_eq!(tree.version, 2);
+    assert_eq!(tree.version.number, 2);
 }
 
 #[test]
@@ -99,7 +98,7 @@ fn fix_2971_a_type_whose_children_merged_splits_again_into_fresh_children() {
     assert!(tree.resolve(&first[0].node).is_some_and(|n| n.node == "solve"), "an old placement reads through the tombstone");
     let second = split_solve(&mut tree, 4, 4, 3).unwrap();
     assert!(second.iter().all(|c| first.iter().all(|f| f.node != c.node)), "a fresh id for each generation");
-    assert_eq!(tree.version, 4);
+    assert_eq!(tree.version.number, 4);
 }
 
 #[test]
@@ -120,8 +119,8 @@ fn a_fork_names_the_version_it_left() {
     let mut vault = Tree::seeded();
     split_solve(&mut vault, 3, 3, 3).unwrap();
     let fork = vault.fork(false);
-    assert_eq!(fork.scope, Scope::Project { forked_from_version: 2, seeded_at_birth: false });
-    assert_eq!(fork.version, 3);
+    assert_eq!(fork.scope, Scope::Project { forked_from_version: vault.version, seeded_at_birth: false });
+    assert_eq!((vault.version.number, fork.version.number), (2, 3));
     assert_eq!(fork.nodes, vault.nodes);
 }
 
@@ -196,7 +195,9 @@ fn fix_9566_a_tree_that_is_not_whole_is_refused() {
         change(&mut t);
         t.check_whole()
     };
-    assert!(with(&|t| t.version = 0).is_err(), "a version starts at 1");
+    assert!(with(&|t| *t = Tree::sealed(0, t.scope, t.nodes.clone())).is_err(), "a version starts at 1");
+    assert!(with(&|t| t.version.number = 2).is_err(), "a name that is not the mark of what the tree is");
+    assert!(with(&|t| t.nodes.iter_mut().for_each(|n| if n.node == "judge" { n.name = "another structure".into() })).is_err(), "one name, one structure");
     assert!(with(&|t| t.nodes.retain(|n| n.node != ROOT)).is_err(), "a root");
     assert!(with(&|t| t.nodes.iter_mut().for_each(|n| if n.node == ROOT { n.parent = Some("judge".into()) })).is_err(), "a root with no parent");
     assert!(with(&|t| t.nodes.iter_mut().for_each(|n| if n.node == "judge" { n.parent = Some("nowhere".into()) })).is_err(), "a stored parent");
@@ -211,7 +212,7 @@ fn an_authored_tree_is_the_next_version_when_it_is_whole() {
     let t = |node: &str, parent: Option<&str>| AuthoredType { node: node.into(), parent: parent.map(Into::into), name: node.into() };
     let tree = Tree::seeded();
     let authored = tree.authored(&[t(ROOT, None), t("write", Some(ROOT)), t("poems", Some("write"))]).unwrap();
-    assert_eq!((authored.version, authored.nodes.len()), (2, 3));
+    assert_eq!((authored.version.number, authored.nodes.len()), (2, 3));
     assert!(tree.authored(&[t("write", Some(ROOT))]).is_err(), "no root");
     assert!(tree.authored(&[t(ROOT, None), t("write", None)]).is_err(), "only the root has no parent");
     assert!(tree.authored(&[t(ROOT, None), t("write", Some("nowhere"))]).is_err(), "a parent is authored");
@@ -230,39 +231,49 @@ fn the_whole_check_walks_the_longest_chain_with_visited_sets_and_finds_a_cycle_a
     assert_eq!(long.path(&id(tree::MAX_NODES - 1)).len(), tree::MAX_NODES);
     let last = id(tree::MAX_NODES - 1);
     long.nodes.iter_mut().find(|n| n.node == "t0001").unwrap().parent = Some(last);
+    let long = Tree::sealed(long.version.number, long.scope, long.nodes);
     assert_eq!(long.check_whole(), Err("a type's parent chain comes back on itself"));
     assert!(long.path("t0002").len() < tree::MAX_NODES, "a walk of a chain that loops ends");
 }
 
 #[test]
-fn fix_5216_a_clashing_version_moves_to_the_highest_number_plus_one_so_no_number_names_two_structures() {
-    // Two machines each proposed a version 2 from version 1, one went on to a version 3, and then they met.
+fn fix_5216_two_versions_of_one_number_are_two_names_that_each_keep_their_structure_whatever_is_written_later() {
+    // Two machines each proposed a version 2 from version 1, and then they met.
     let home = Place::whole_world(Id::of(tree::TYPE_PURPOSE, &[b"a world"]));
     let mut ours = Tree::seeded();
     split_solve(&mut ours, 3, 3, 3).unwrap();
     let mut theirs = Tree::seeded();
     theirs.split("build", Axis::WinningModel, &Wins::of([ev("build", Axis::WinningModel, "x", 3), ev("build", Axis::WinningModel, "y", 3)]), 3).unwrap();
-    let mut ours_next = ours.clone();
-    ours_next.split("judge", Axis::WinningModel, &Wins::of([ev("judge", Axis::WinningModel, "x", 3), ev("judge", Axis::WinningModel, "y", 3)]), 3).unwrap();
-    assert_eq!((ours.version, theirs.version, ours_next.version), (2, 2, 3));
+    assert_eq!((ours.version.number, theirs.version.number), (2, 2));
+    assert_ne!(ours.version, theirs.version, "one number, two structures: two names");
     let stamp = Stamp { who: Id::of(tree::TYPE_PURPOSE, &[b"who"]), when: Moment(1), basis: Id::of(tree::TYPE_PURPOSE, &[b"basis"]), machine: Id::of(tree::TYPE_PURPOSE, &[b"machine"]) };
-    let stored = |tree: &Tree, act: &[u8]| {
+    let keyed = |name: &Version, tree: &Tree| {
         let mut key = vec![b'v'];
-        key.extend_from_slice(&tree.version.to_be_bytes());
-        key.extend_from_slice(&Id::of(tree::TYPE_PURPOSE, &[act]).to_stored());
+        key.extend_from_slice(&(!name.number).to_be_bytes());
+        key.extend_from_slice(&name.mark.to_stored());
         Draft::in_form(RowKey::new(kinds::TREE, key), kinds::TREE, home, tree).unwrap().stamped(&stamp)
     };
-    // The same structure proposed twice under one number shares it; another structure does not.
-    let view = Rows(BTreeMap::from([stored(&ours, b"act 1"), stored(&ours, b"act 2"), stored(&theirs, b"act 3"), stored(&ours_next, b"act 4")]));
-    let numbered = crate::body::versions(&view, None).unwrap();
-    let read = |number: u64| numbered.get(&number).map(|row| row.read_in_form::<Tree>().unwrap().nodes);
-    assert_eq!(numbered.keys().copied().collect::<Vec<_>>(), [2, 3, 4], "the clashing tree moved to the highest number plus one");
-    assert_eq!(read(3), Some(ours_next.nodes.clone()), "an occupied number is not taken");
-    let (two, four) = (read(2).unwrap(), read(4).unwrap());
-    assert_ne!(two, four);
-    assert!([&two, &four].contains(&&ours.nodes) && [&two, &four].contains(&&theirs.nodes), "both structures are kept, each under a number of its own");
-    // The same rows give the same numbers, whatever order a machine got them in: the map is ordered by key.
-    assert_eq!(crate::body::versions(&view, None).unwrap(), numbered);
+    let stored = |tree: &Tree| keyed(&tree.version, tree);
+    let mut view = Rows(BTreeMap::from([stored(&ours), stored(&theirs)]));
+    let read = |view: &Rows, name: Option<Version>| crate::body::asked_tree(view, &home, name);
+    // Which of the two is in force is fixed by what they are: the one whose mark sorts first.
+    let first = if ours.version.mark < theirs.version.mark { ours.clone() } else { theirs.clone() };
+    assert_eq!(read(&view, None).unwrap(), first);
+    // A row is data, not proof: a structure stored under another version's name is no version, and is passed over.
+    let forged = keyed(&Version { number: 9, mark: ours.version.mark }, &theirs);
+    view.0.insert(forged.0, forged.1);
+    assert_eq!(read(&view, None).unwrap(), first);
+    // A version made from the one in force comes into force, and every name still reads the structure it was
+    // shown with: nothing is numbered at a read.
+    let mut next = first.clone();
+    next.split("judge", Axis::WinningModel, &Wins::of([ev("judge", Axis::WinningModel, "x", 3), ev("judge", Axis::WinningModel, "y", 3)]), 3).unwrap();
+    let row = stored(&next);
+    view.0.insert(row.0, row.1);
+    assert_eq!(read(&view, None).unwrap(), next);
+    assert_eq!((read(&view, Some(ours.version)).unwrap(), read(&view, Some(theirs.version)).unwrap()), (ours.clone(), theirs.clone()));
+    assert_eq!(read(&view, Some(Tree::seeded().version)).unwrap(), Tree::seeded(), "the seed is version 1");
+    let no_such = Version { number: 2, mark: next.version.mark };
+    assert_eq!(read(&view, Some(no_such)).unwrap_err().word, words::NO_SUCH_VERSION, "a number alone names no version");
 }
 
 proptest! {

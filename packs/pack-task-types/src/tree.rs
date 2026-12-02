@@ -6,7 +6,7 @@
 //! attribution's rows; a proposal names them, the body counts the rows it is given, and these rules judge the counts
 //! (`// CHOICE[split-evidence]`). A threshold is a Setting's value, handed in.
 
-use crate::forms::{AuthoredType, Axis, Node, Promotion, Scope, Seed, Tree, TypeRef};
+use crate::forms::{AuthoredType, Axis, Node, Promotion, Scope, Seed, Tree, TypeRef, Version};
 use core_pack_api::base::register::Name;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,6 +17,8 @@ pub const ROOT: &str = "root";
 pub const SEEDED_VERSION: u64 = 1;
 /// The fingerprint's purpose of a type's id: the same node id gives the same id in every tree.
 pub const TYPE_PURPOSE: Purpose = Purpose::new("tasktype.type");
+/// The fingerprint's purpose of a version's mark.
+pub const VERSION_PURPOSE: Purpose = Purpose::new("tasktype.version");
 /// The fingerprint's purpose of a split child's node id.
 pub const SPLIT_CHILD_PURPOSE: Purpose = Purpose::new("tasktype.split_child");
 /// A ceiling of the code, not a policy: the most types one tree holds, and so the longest chain a read walks. It
@@ -51,11 +53,6 @@ impl Seed {
             Seed::Negotiate => "negotiate",
         }
     }
-
-    /// `None` for the root and for learned types.
-    pub fn parse(word: &str) -> Option<Seed> {
-        Seed::ALL.into_iter().find(|seed| seed.word() == word)
-    }
 }
 
 impl Axis {
@@ -89,6 +86,12 @@ pub fn type_id(node: &str) -> Id {
 /// same way spell the same child alike; two winners are never folded into one spelling.
 pub fn split_child_id(parent: &str, axis: Axis, winner: &str, generation: u64) -> String {
     Id::of(SPLIT_CHILD_PURPOSE, &[parent.as_bytes(), axis.decision().as_bytes(), winner.as_bytes(), &generation.to_le_bytes()]).to_hex()
+}
+
+/// A version's mark: the fingerprint of its number, its scope and its types as they are stored.
+fn mark(number: u64, scope: &Scope, nodes: &[Node]) -> Id {
+    let what_it_is = postcard::to_allocvec(&(number, scope, nodes)).expect("numbers, texts and options encode");
+    Id::of(VERSION_PURPOSE, &[&what_it_is])
 }
 
 fn node(id: &str, parent: Option<&str>, name: &str, seed: Option<Seed>) -> Node {
@@ -151,7 +154,17 @@ impl Tree {
         let mut nodes = vec![node(ROOT, None, "any task", None)];
         nodes.extend(Seed::ALL.into_iter().map(|seed| node(seed.word(), Some(ROOT), seed.word(), Some(seed))));
         nodes.sort_by(|a, b| a.node.cmp(&b.node));
-        Tree { version: SEEDED_VERSION, scope: Scope::Vault, nodes }
+        Tree::sealed(SEEDED_VERSION, Scope::Vault, nodes)
+    }
+
+    /// A tree under the name that says what it is: the number and the mark of this number, scope and types.
+    pub fn sealed(number: u64, scope: Scope, nodes: Vec<Node>) -> Tree {
+        Tree { version: Version { number, mark: mark(number, &scope, &nodes) }, scope, nodes }
+    }
+
+    /// The next version of this tree, after its types changed: the next number and the mark of what it now is.
+    fn seal_next(&mut self) {
+        *self = Tree::sealed(self.version.number.saturating_add(1), self.scope, std::mem::take(&mut self.nodes));
     }
 
     pub fn node(&self, id: &str) -> Option<&Node> {
@@ -176,13 +189,17 @@ impl Tree {
         self.type_ref(ROOT)
     }
 
-    /// A tree is whole (old FIX 9566, checked on every store and every read): a version from 1, each type once and
+    /// A tree is whole (old FIX 9566, checked on every store and every read): a version from 1 whose mark is the
+    /// fingerprint of what the tree is (old FIX 5216: a name stands for one structure), each type once and
     /// in order within the ceiling, a root with no parent, every parent a stored type and every parent chain ending
     /// at the root, every merge chain ending at a live type. A self link, a cycle or a missing target is refused,
     /// found with visited sets.
     pub fn check_whole(&self) -> Result<(), &'static str> {
-        if self.version == 0 {
+        if self.version.number == 0 {
             return Err("a tree's version starts at 1");
+        }
+        if self.version.mark != mark(self.version.number, &self.scope, &self.nodes) {
+            return Err("a version's mark is the fingerprint of its number, scope and types");
         }
         if self.nodes.len() > MAX_NODES {
             return Err("a tree holds at most tree::MAX_NODES types");
@@ -311,7 +328,7 @@ impl Tree {
         if created.is_empty() {
             return Err(refused("the split made no new type"));
         }
-        self.version = self.version.saturating_add(1);
+        self.seal_next();
         Ok(created.iter().map(|c| self.type_ref(c)).collect())
     }
 
@@ -343,7 +360,7 @@ impl Tree {
                 n.merged_into = Some(parent.clone());
             }
         }
-        self.version = self.version.saturating_add(1);
+        self.seal_next();
         Ok(self.type_ref(&parent))
     }
 
@@ -360,13 +377,14 @@ impl Tree {
         if nodes.iter().any(|n| n.parent.is_none() && n.node != ROOT) {
             return Err(refused("only the root has no parent"));
         }
-        let mut new = Tree { version: self.version.saturating_add(1), scope: self.scope, nodes: Vec::new() };
+        let mut new = Tree { version: self.version, scope: self.scope, nodes: Vec::new() };
         for n in nodes {
             if new.node(&n.node).is_some() {
                 return Err(refused("a type is authored twice"));
             }
             new.insert(Node { node: n.node.clone(), parent: n.parent.clone(), name: n.name.clone(), seed: None, split_axis: None, split_winner: None, merged_into: None });
         }
+        new.seal_next();
         new.check_whole().map_err(refused)?;
         Ok(new)
     }
@@ -374,7 +392,7 @@ impl Tree {
     /// Forks this (vault) tree for one project: the fork carries the current shape and names the version it left;
     /// its versions advance on their own from here.
     pub fn fork(&self, seeded_at_birth: bool) -> Tree {
-        Tree { version: self.version.saturating_add(1), scope: Scope::Project { forked_from_version: self.version, seeded_at_birth }, nodes: self.nodes.clone() }
+        Tree::sealed(self.version.number.saturating_add(1), Scope::Project { forked_from_version: self.version, seeded_at_birth }, self.nodes.clone())
     }
 
     /// Offers a leaf of this fork to `upstream`: promoted only when its held-out wins outnumber its losses over at
@@ -401,7 +419,7 @@ impl Tree {
             return Err(refused("the tree holds the most types the code reads (tree::MAX_NODES)"));
         }
         upstream.insert(leaf.clone());
-        upstream.version = upstream.version.saturating_add(1);
+        upstream.seal_next();
         Ok((Promotion::Promoted(upstream.type_ref(id)), true))
     }
 

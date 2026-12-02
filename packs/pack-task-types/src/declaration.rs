@@ -28,8 +28,8 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.words = Words {
-        // The fingerprints it makes: a type's id, a split child's node id.
-        purposes: vec![Name::new("tasktype.type"), Name::new("tasktype.split_child")],
+        // The fingerprints it makes: a type's id, a split child's node id, a version's mark.
+        purposes: vec![Name::new("tasktype.type"), Name::new("tasktype.split_child"), Name::new("tasktype.version")],
         receipt_words: words::RECEIPTS.to_vec(),
         error_words: words::ERRORS.to_vec(),
         role_presets: role_presets(),
@@ -43,8 +43,9 @@ fn declared_kinds() -> Vec<KindDecl> {
     // CHOICE[tree-rows]: the tree is a row of a table of the pack's own, one row per version of a tree (the vault's,
     // or a project's fork at the project's place), written once; versions stand beside each other. The seed (version 1) is data in
     // the crate until the core reads a pack's file by its kind (G14). It holds no person's words: types, the
-    // decision axes and the winners' names. A body cannot read an entity's document back, so the brief's entity
-    // with a document of the form `Tree` is a request (CORE-CHANGE-REQUESTS.md, TT-1).
+    // decision axes and the winners' names. A vault-level entity's document is not read back for a caller at a place
+    // inside the entity's, who must read the vault's tree, so the brief's entity with a document of the form `Tree`
+    // is a request (CORE-CHANGE-REQUESTS.md, TT-1).
     let tree = KindDecl::new(kinds::TREE, kinds::TREE, Shape::Table);
     // A placement names the placed row as its source: it is read by whoever may read that row and its place, and
     // goes with that row on an erase. Each is written once: a judgment, a pin and the lifting of a pin are rows of

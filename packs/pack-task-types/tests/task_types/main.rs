@@ -27,7 +27,8 @@ pub fn home() -> Place {
 }
 
 /// A narrower place of that world: a facet. It is NOT a project: `proofs-host` has no helper that starts one (its
-/// birth is a revision signed with a device key of the Owner's), so no test here counts for "a project's fork".
+/// birth is a revision signed with a device key of the Owner's), so no test here makes a fork: a fork is a
+/// project's, and one asked for here is refused.
 pub fn project(name: &str) -> Place {
     Place { facet: Axis::One(Id::of(TEST, &[name.as_bytes()])), ..home() }
 }

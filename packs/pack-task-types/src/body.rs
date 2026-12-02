@@ -2,16 +2,17 @@
 //! answers bytes and a batch, and writes nothing itself. A write answers ids, stamps and states, never words.
 //!
 //! The rows (each is written once; no row is written over):
-//! - a version of a tree is a row of `tasktype.tree`: the vault's at the vault's place (key `v`, the version, the
-//!   act), a project's fork at the place it was made at (key `p`, the place, the version, the act);
-//! - a placement is a row of `tasktype.placement` at the call's place that names the placed row as its source (key:
-//!   the placed row's table, a zero byte, its key, then `/judged/`, the version, `v` or `p` and the act; or `/pin/`
-//!   and the act; an unpin is the row `/unpin/` and the act of the pin it lifts). The read orders them.
+//! - a version of a tree is a row of `tasktype.tree`: the vault's at the vault's place (key `v`, then the version's
+//!   own key), a project's fork at the project's place (key `p`, the place, the version's key). A version's key is
+//!   made from what the version IS ([`version_key`]): the newest sorts first, and one read decodes one version;
+//! - a placement is a row of `tasktype.placement` at the PLACED ROW's place that names that row as its source (key:
+//!   the placed row's table, a zero byte, its key, then `/judged/`, the version's number, `v` or `p` and the act; or
+//!   `/pin/` and the act; an unpin is the row `/unpin/` and the act of the pin it lifts). The read orders them.
 
 use crate::declaration::{PROMOTE_MIN_HELD_OUT_RUNS, SPLIT_MIN_RUNS_PER_WINNER, THIN_LEAF_MIN_RECEIPTS, declaration};
 use crate::forms::{
     Change, Evidence, PathArgs, PathSeen, PinArgs, PlaceArgs, Placed, PlacedBy, PlacedRef, PlacementRow, ProposeArgs, Proposed, Scope, Tree, TreeArgs,
-    TreeSeen, TypeOf, TypeRef,
+    TreeSeen, TypeOf, TypeRef, Version,
 };
 use crate::placement::{self, Request};
 use crate::tree::{self, Wins};
@@ -20,7 +21,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{MemoryCalls, WriteContext, Writer, WriterClass};
-use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::scope::{self, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
@@ -29,6 +30,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// A ceiling of the code: the most pieces of evidence and references one proposal hands in.
 pub const MAX_EVIDENCE: usize = 4096;
+/// A ceiling of the code: the most stored rows that are no version of a tree (data another machine sent) a read
+/// passes over before it reaches the tree's newest version.
+pub const MAX_PASSED_OVER: usize = 64;
 
 /// The compiled body. It holds its own declaration, so its kinds are read from the one source the core carries the
 /// pack by.
@@ -62,8 +66,8 @@ impl TaskTypesBody {
     }
 
     fn place(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: PlaceArgs) -> Result<Answer, Refusal> {
-        shown_inside(memory, view, cx, &args.placed)?;
-        let (tree, fork) = tree_in_force(view, &cx.place)?;
+        let at = shown_inside(memory, view, cx, &args.placed)?.place;
+        let (tree, fork) = tree_in_force(view, &at)?;
         let options = placement::options(&tree);
         // NEED[G9]: no `checkin.decide` reaches a pack yet, so no model is in hand and the rule rung reads alone, as
         // the old code did where no ladder was in hand.
@@ -73,38 +77,39 @@ impl TaskTypesBody {
         let forked = fork.is_some();
         let row = PlacementRow { placed: args.placed.clone(), type_ref: Some(stamp.clone()), forked, by };
         // The rule made this placement: it is no person's statement, whoever called.
-        let batch = self.put_placement(cx, view, memory, judged_key(&args.placed, &stamp, forked, cx.act), &row, true)?;
+        let batch = self.put_placement(view, memory, &writer(memory, cx, true), at, judged_key(&args.placed, &stamp, forked, cx.act), &row)?;
         done(&placed_of(stamp, forked, by), batch).map(|answer| answer.ending_in(words::PLACED))
     }
 
     fn pin_type(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: PinArgs) -> Result<Answer, Refusal> {
-        shown_inside(memory, view, cx, &args.placed)?;
-        let (tree, fork) = tree_in_force(view, &cx.place)?;
+        let at = shown_inside(memory, view, cx, &args.placed)?.place;
+        let (tree, fork) = tree_in_force(view, &at)?;
         let stamp = tree.type_ref(&args.node);
         tree.check_current(&stamp).map_err(|why| Refusal::new(words::UNKNOWN_TYPE, format!("{why}: {}", cut(&args.node, 80))))?;
         let forked = fork.is_some();
         let row = PlacementRow { placed: args.placed.clone(), type_ref: Some(stamp.clone()), forked, by: PlacedBy::Pin };
-        let batch = self.put_placement(cx, view, memory, pin_key(&args.placed, b"/pin/", &cx.act.to_stored()), &row, false)?;
+        let batch = self.put_placement(view, memory, &writer(memory, cx, false), at, pin_key(&args.placed, b"/pin/", &cx.act.to_stored()), &row)?;
         done(&placed_of(stamp, forked, PlacedBy::Pin), batch).map(|answer| answer.ending_in(words::PINNED))
     }
 
     /// An unpin lifts the newest pin that stands, by a row of its own: what stood before that pin (an earlier pin,
     /// else the judgment) is read again. With no pin standing it writes nothing.
     fn unpin(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: PlacedRef) -> Result<Answer, Refusal> {
-        shown_inside(memory, view, cx, &args.placed)?;
+        let at = shown_inside(memory, view, cx, &args.placed)?.place;
         let Some((pin, _)) = pin_in_force(view, cx, &args.placed, None) else {
             return done(&TypeOf { placed: newest_judgment(view, cx, &args.placed) }, Batch::new());
         };
         let row = PlacementRow { placed: args.placed.clone(), type_ref: None, forked: false, by: PlacedBy::Pin };
-        let batch = self.put_placement(cx, view, memory, pin_key(&args.placed, b"/unpin/", &pin), &row, false)?;
+        let batch = self.put_placement(view, memory, &writer(memory, cx, false), at, pin_key(&args.placed, b"/unpin/", &pin), &row)?;
         let placed = pin_in_force(view, cx, &args.placed, Some(&pin)).map(|(_, placed)| placed).or_else(|| newest_judgment(view, cx, &args.placed));
         done(&TypeOf { placed }, batch)
     }
 
-    /// One placement row, written once (a key that stands refuses the act).
-    fn put_placement(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, key: RowKey, row: &PlacementRow, by_rule: bool) -> Result<Batch, Refusal> {
-        let draft = Draft::in_form(key.clone(), kinds::PLACEMENT, cx.place, row).map_err(|_| unreadable("a placement does not encode"))?;
-        let batch = memory.put_table_row(view, self.kind(&kinds::PLACEMENT), &writer(memory, cx, by_rule), draft, std::slice::from_ref(&row.placed))?;
+    /// One placement row, written once (a key that stands refuses the act), at the place of the row it is about
+    /// (`at`, inside the call's place): a reader at that row's place reads it, wherever the caller stood.
+    fn put_placement(&self, view: &dyn View, memory: &dyn MemoryCalls, writer: &WriteContext, at: Place, key: RowKey, row: &PlacementRow) -> Result<Batch, Refusal> {
+        let draft = Draft::in_form(key.clone(), kinds::PLACEMENT, at, row).map_err(|_| unreadable("a placement does not encode"))?;
+        let batch = memory.put_table_row(view, self.kind(&kinds::PLACEMENT), writer, draft, std::slice::from_ref(&row.placed))?;
         Ok(batch.expect(key, Expected::Absent))
     }
 
@@ -123,7 +128,7 @@ impl TaskTypesBody {
     fn path(&self, cx: &ActContext, view: &dyn View, args: PathArgs) -> Result<Answer, Refusal> {
         let tree = asked_tree(view, &cx.place, args.version)?;
         if tree.node(&args.node).is_none() {
-            return Err(Refusal::new(words::UNKNOWN_TYPE, format!("the type is not in version {} of the tree: {}", tree.version, cut(&args.node, 80))));
+            return Err(Refusal::new(words::UNKNOWN_TYPE, format!("the type is not in version {} of the tree: {}", tree.version.number, cut(&args.node, 80))));
         }
         let path = tree.path(&args.node).into_iter().map(|n| (tree::type_id(&n.node), tree.type_ref(&n.node))).collect();
         let thin = int_key(cx, &keys::THIN_LEAF_MIN_RECEIPTS, THIN_LEAF_MIN_RECEIPTS).max(0) as u64;
@@ -152,18 +157,24 @@ impl TaskTypesBody {
         let (current, fork_at) = tree_in_force(view, &cx.place)?;
         let vault_place = Place::whole_world(cx.place.world);
         // What a caller types is data, not proof: a count is the number of rows the proposal rests on that the
-        // act's view gives at the call's place, each counted once in a proposal.
+        // act's view gives at the call's place, each counted once in a proposal, and each a run's outcome.
         let mut counted = BTreeSet::new();
         let mut runs = |rests_on: &[RowKey]| -> Result<u64, Refusal> {
             if rests_on.is_empty() {
                 return Err(refused_change("evidence names the rows it rests on: an empty list proves nothing", None));
             }
+            let mut proved = 0;
             for key in rests_on {
-                if memory.read_row(view, key).is_none_or(|row| !row.place.is_inside(&cx.place)) || !counted.insert(key.clone()) {
+                let row = memory.read_row(view, key).filter(|row| row.place.is_inside(&cx.place));
+                let Some(row) = row.filter(|_| counted.insert(key.clone())) else {
                     return Err(refused_change("every row the evidence rests on is there at the call's place, and is counted once", None));
+                };
+                if !is_a_runs_outcome(&row) {
+                    return Err(Refusal::new(words::NOT_A_RUN, "a proposal rests on the outcomes of runs, as the read verb of the pack that owns them gives them; no such verb is published, so no row counts as a run yet"));
                 }
+                proved += 1;
             }
-            Ok(rests_on.len() as u64)
+            Ok(proved)
         };
         if let Change::Promote { fork, node, won, lost } = &args.change {
             if fork_at.is_some() {
@@ -175,7 +186,7 @@ impl TaskTypesBody {
             // An act stays where it was judged: the fork is read only inside the call's place and through the act's
             // view. A fork out of reach is answered in the words of one that is not there.
             let fork_tree = match tree_in_force(view, fork)? {
-                (tree, Some(_)) if fork.is_inside(&cx.place) => tree,
+                (tree, Some(kept_at)) if kept_at.is_inside(&cx.place) => tree,
                 _ => return Err(refused_change("there is no fork at that place to promote from", None)),
             };
             let wins = runs(won)?;
@@ -186,23 +197,24 @@ impl TaskTypesBody {
             if !changed {
                 return done(&Proposed { version: None, types: Vec::new(), promotion: Some(promotion) }, Batch::new());
             }
-            let batch = put_tree(&upstream, &vault_place, cx.act)?;
+            let batch = put_tree(&upstream, &vault_place)?;
             return done(&Proposed { version: Some(upstream.version), types: vec![upstream.type_ref(node)], promotion: Some(promotion) }, batch).map(|answer| answer.ending_in(words::RESHAPED));
         }
         let (new, at, types, word) = match &args.change {
             Change::Fork { seeded_at_birth } => {
+                if project_of(&cx.place) != Some(cx.place) {
+                    return Err(refused_change("a fork is a project's: call at the project's place", None));
+                }
                 if fork_at.is_some() {
                     return Err(refused_change("this place already holds a fork of the tree", None));
-                }
-                if cx.place == vault_place {
-                    return Err(refused_change("a fork is a project's: call at the project's place", None));
                 }
                 if current.version != args.based_on {
                     return Err(moved(&current, args.based_on));
                 }
                 let fork = if *seeded_at_birth {
                     // A birth fork for a domain known to be different: the seeded shape, from the project's start.
-                    Tree { scope: Scope::Project { forked_from_version: tree::SEEDED_VERSION, seeded_at_birth: true }, ..Tree::seeded() }
+                    let seed = Tree::seeded();
+                    Tree::sealed(tree::SEEDED_VERSION, Scope::Project { forked_from_version: seed.version, seeded_at_birth: true }, seed.nodes)
                 } else {
                     current.fork(false)
                 };
@@ -227,8 +239,7 @@ impl TaskTypesBody {
                     Change::Merge { a, b, evidence } => vec![new.merge(a, b, &wins(evidence)?, min).map_err(|r| refused_change(r.rule, r.key))?],
                     Change::Restore { version } => {
                         let before = asked_tree(view, &cx.place, Some(*version))?;
-                        new.nodes = before.nodes;
-                        new.version = current.version.saturating_add(1);
+                        new = Tree::sealed(current.version.number.saturating_add(1), current.scope, before.nodes);
                         Vec::new()
                     }
                     Change::Author { nodes } => {
@@ -242,7 +253,7 @@ impl TaskTypesBody {
                 (new, fork_at.unwrap_or(vault_place), types, words::RESHAPED)
             }
         };
-        let batch = put_tree(&new, &at, cx.act)?;
+        let batch = put_tree(&new, &at)?;
         done(&Proposed { version: Some(new.version), types, promotion: None }, batch).map(|answer| answer.ending_in(word))
     }
 }
@@ -308,7 +319,7 @@ fn pin_key(placed: &RowKey, part: &[u8], pinned_by: &[u8]) -> RowKey {
 
 fn judged_key(placed: &RowKey, stamp: &TypeRef, forked: bool, act: Id) -> RowKey {
     let mut key = placed_prefix(placed, b"/judged/");
-    key.extend_from_slice(&stamp.version.to_be_bytes());
+    key.extend_from_slice(&stamp.version.number.to_be_bytes());
     key.push(if forked { b'p' } else { b'v' });
     key.extend_from_slice(&act.to_stored());
     RowKey::new(kinds::PLACEMENT, key)
@@ -326,96 +337,87 @@ fn tree_prefix(fork: Option<&Place>) -> Result<Vec<u8>, Refusal> {
     }
 }
 
-/// The row of a new version: its key ends with the act's id, so two versions of one number proposed apart (on two
-/// machines) both stay, and [`versions`] numbers them apart. A tree that is not whole is not written (old FIX 9566).
-fn put_tree(tree: &Tree, at: &Place, act: Id) -> Result<Batch, Refusal> {
+/// The key of one version inside its tree's keys: the complement of its number, then its mark. What a version IS
+/// gives its key, so nothing is numbered at a read (old FIX 5216, and "the same rows give the same state"): one
+/// version proposed on two machines is one row, two versions of one number are two rows that both stay under their
+/// own names, and a tree's keys sort its newest version first: the highest number, and of two with one number the
+/// one whose mark sorts first, on every machine.
+fn version_key(version: &Version) -> Vec<u8> {
+    let mut key = (!version.number).to_be_bytes().to_vec();
+    key.extend_from_slice(&version.mark.to_stored());
+    key
+}
+
+/// The row of a new version, under the key its name gives. A tree that is not whole is not written (old FIX 9566).
+fn put_tree(tree: &Tree, at: &Place) -> Result<Batch, Refusal> {
     tree.check_whole().map_err(|why| refused_change(why, None))?;
     let mut key = tree_prefix(is_fork(tree).then_some(at))?;
-    key.extend_from_slice(&tree.version.to_be_bytes());
-    key.extend_from_slice(&act.to_stored());
+    key.extend(version_key(&tree.version));
     let key = RowKey::new(kinds::TREE, key);
     let draft = Draft::in_form(key.clone(), kinds::TREE, *at, tree).map_err(|_| unreadable("a tree does not encode"))?;
     Ok(Batch::new().expect(key, Expected::Absent).put(draft))
 }
 
-/// The stored versions of one tree (the vault's, or the fork made at a place), each under the number it is read by.
-/// Old FIX 5216: no number ever names two structures. Two rows that carry one number and differ (two machines
-/// proposed apart) do not share it: the first in key order keeps it, and each other moves to the highest number
-/// plus one, in key order, so the same rows give the same numbers on every machine. Only keys are read here; no
-/// row is decoded.
-pub(crate) fn versions(view: &dyn View, fork: Option<&Place>) -> Result<BTreeMap<u64, Row>, Refusal> {
+/// One stored version, through the strict reader: of the tree and under the name its key gives, at its fork's
+/// place, and whole with the mark of what it is (old FIX 9566, FIX 5216); else it is not a version (a row is data,
+/// not proof).
+fn read_version(named: &[u8], row: &Row, fork: Option<&Place>) -> Option<Tree> {
+    let tree: Tree = row.read_in_form().ok().filter(|_| row.kind == kinds::TREE && fork.is_none_or(|at| at == &row.place))?;
+    (version_key(&tree.version) == named && is_fork(&tree) == fork.is_some() && tree.check_whole().is_ok()).then_some(tree)
+}
+
+/// The newest stored version of one tree (the vault's, or the fork kept at a place): the first row of its keys,
+/// asked as a range of that tree's keys with a limit of one. One row is decoded; a row that is no version of this
+/// tree is passed over, within a ceiling.
+fn newest(view: &dyn View, fork: Option<&Place>) -> Result<Option<Tree>, Refusal> {
     let prefix = tree_prefix(fork)?;
-    let mut by_number: BTreeMap<u64, Row> = BTreeMap::new();
-    let mut clashing = Vec::new();
-    for (key, row) in view.scan(&kinds::TREE, &prefix) {
-        let number = key.get(prefix.len()..prefix.len() + 8).and_then(|bytes| bytes.try_into().ok()).map(u64::from_be_bytes);
-        let Some(number) = number.filter(|_| key.len() == prefix.len() + 8 + 33 && row.kind == kinds::TREE && fork.is_none_or(|at| at == &row.place)) else {
-            continue;
+    // The first key after every key of this tree: the prefix with its last byte below 255 raised by one.
+    let end = prefix.iter().rposition(|byte| *byte < u8::MAX).map(|last| [&prefix[..last], &[prefix[last] + 1]].concat());
+    let mut from = prefix.clone();
+    for _ in 0..MAX_PASSED_OVER {
+        let Some((key, row)) = view.scan_range(&kinds::TREE, &from, end.as_deref(), 1).pop().filter(|(key, _)| key.starts_with(&prefix)) else {
+            return Ok(None);
         };
-        match by_number.get(&number) {
-            None => {
-                by_number.insert(number, row);
-            }
-            Some(first) if first.body != row.body => clashing.push(row),
-            Some(_) => {}
+        if let Some(tree) = read_version(&key[prefix.len()..], &row, fork) {
+            return Ok(Some(tree));
         }
+        from = key;
+        from.push(0);
     }
-    let mut highest = by_number.keys().next_back().copied().unwrap_or(0);
-    for row in clashing {
-        // A tree already at the last number has no next one (the old rule's one exception): it is not read.
-        let Some(next) = highest.checked_add(1) else { break };
-        highest = next;
-        by_number.insert(next, row);
-    }
-    Ok(by_number)
+    Err(unreadable("more stored rows than body::MAX_PASSED_OVER stand before the tree's newest version and are no version of it"))
 }
 
-/// One stored version under its number, through the strict reader: whole (old FIX 9566) and of the tree its key
-/// names; else it is not a tree (a row is data, not proof).
-fn read_version(number: u64, row: &Row, fork: bool) -> Option<Tree> {
-    let mut tree: Tree = row.read_in_form().ok()?;
-    if is_fork(&tree) != fork || tree.check_whole().is_err() {
-        return None;
-    }
-    tree.version = number;
-    Some(tree)
+/// The project a place sits in, as a place: where that project's fork of the tree is kept when it has one. A fork
+/// is a project's, so the fork a place belongs to is found by its key, with no scan of every fork.
+fn project_of(place: &Place) -> Option<Place> {
+    matches!(place.project, scope::Axis::One(_)).then(|| Place { project: place.project, ..Place::whole_world(place.world) })
 }
 
-/// The places that hold a fork's rows, each once. Read from the rows' places alone: no row is decoded.
-fn fork_places(view: &dyn View) -> Vec<Place> {
-    let mut places: Vec<Place> = view.scan(&kinds::TREE, b"p").into_iter().map(|(_, row)| row.place).collect();
-    places.dedup();
-    places
-}
-
-/// The fork a place belongs to: the narrowest place that holds it and holds a fork's rows.
-fn fork_holding(view: &dyn View, place: &Place) -> Option<Place> {
-    fork_places(view).into_iter().filter(|at| place.is_inside(at)).reduce(|a, b| if b.is_inside(&a) { b } else { a })
-}
-
-/// The tree in force at a place: the newest version of the fork the place belongs to, else the newest version of
-/// the vault's tree, else the seed. With the fork's place (`None` for the vault's tree). Only the version chosen is
-/// decoded and checked.
+/// The tree in force at a place: the newest version of the fork of the project the place sits in, else the newest
+/// version of the vault's tree, else the seed. With the fork's place (`None` for the vault's tree).
 fn tree_in_force(view: &dyn View, place: &Place) -> Result<(Tree, Option<Place>), Refusal> {
-    for at in fork_holding(view, place).map(Some).into_iter().chain([None]) {
-        let newest = versions(view, at.as_ref())?.iter().rev().find_map(|(number, row)| read_version(*number, row, at.is_some()));
-        if let Some(tree) = newest {
-            return Ok((tree, at));
+    if let Some(project) = project_of(place) {
+        if let Some(tree) = newest(view, Some(&project))? {
+            return Ok((tree, Some(project)));
         }
     }
-    Ok((Tree::seeded(), None))
+    Ok((newest(view, None)?.unwrap_or_else(Tree::seeded), None))
 }
 
-/// The tree in force at the place, or the version asked of that same tree (the vault's version 1 is the seed).
-fn asked_tree(view: &dyn View, place: &Place, version: Option<u64>) -> Result<Tree, Refusal> {
+/// The tree in force at the place, or the version of that same tree under the name asked, read by its key (the
+/// vault's seed is data in the crate).
+pub(crate) fn asked_tree(view: &dyn View, place: &Place, version: Option<Version>) -> Result<Tree, Refusal> {
     let (current, fork) = tree_in_force(view, place)?;
     let Some(version) = version.filter(|v| *v != current.version) else {
         return Ok(current);
     };
-    match versions(view, fork.as_ref())?.get(&version).and_then(|row| read_version(version, row, fork.is_some())) {
+    let named = version_key(&version);
+    let mut key = tree_prefix(fork.as_ref())?;
+    key.extend_from_slice(&named);
+    match view.get(&RowKey::new(kinds::TREE, key)).and_then(|row| read_version(&named, &row, fork.as_ref())) {
         Some(tree) => Ok(tree),
-        None if fork.is_none() && version == tree::SEEDED_VERSION => Ok(Tree::seeded()),
-        None => Err(Refusal::new(words::NO_SUCH_VERSION, format!("no version {version} of the tree in force here"))),
+        None if fork.is_none() && version == Tree::seeded().version => Ok(Tree::seeded()),
+        None => Err(Refusal::new(words::NO_SUCH_VERSION, format!("no version {} of the tree in force here under that name", version.number))),
     }
 }
 
@@ -445,15 +447,16 @@ fn pin_in_force(view: &dyn View, cx: &ActContext, placed: &RowKey, lifted_now: O
 
 /// The judgment in force for a placed row: one made in the tree its place belongs to now (the fork's while a fork
 /// holds the place, else the vault's) stands before one made in the other tree, whatever their numbers: a fork's
-/// versions and the vault's are two countings. Then the highest version, the later stamp, the key.
+/// versions and the vault's are two countings. Then the highest number, the later stamp, the key.
 fn newest_judgment(view: &dyn View, cx: &ActContext, placed: &RowKey) -> Option<Placed> {
-    let forks = fork_places(view);
+    // Whether a fork holds a place now, read once for each place the judgments sit at (the placed row's).
+    let mut forked_now = BTreeMap::new();
     placement_rows(view, cx, placed, b"/judged/")
         .into_iter()
         .filter_map(|(end, row, p)| {
             let stamp = p.type_ref.filter(|_| p.by != PlacedBy::Pin)?;
-            let of_its_tree = p.forked == forks.iter().any(|at| row.place.is_inside(at));
-            Some(((of_its_tree, stamp.version, row.stamp.when, end), placed_of(stamp, p.forked, p.by)))
+            let fork_holds = *forked_now.entry(row.place).or_insert_with(|| matches!(tree_in_force(view, &row.place), Ok((_, Some(_)))));
+            Some(((p.forked == fork_holds, stamp.version.number, row.stamp.when, end), placed_of(stamp, p.forked, p.by)))
         })
         .max_by(|a, b| a.0.cmp(&b.0))
         .map(|(_, placed)| placed)
@@ -470,6 +473,14 @@ fn shown_inside(memory: &dyn MemoryCalls, view: &dyn View, cx: &ActContext, plac
 // ---------------------------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------------------------
+
+/// What counts as a run is a row that IS a run's outcome, as the read verb of the pack that owns such rows gives it.
+// NAMES[outcome-attribution]: that verb (`attribution.outcomes` in its brief) is not published, and a pack reads
+// another pack's rows only through that pack's verb. Until it is, no row is proved to be a run under this type won
+// by this winner: a note of the caller's own must not let a split, a merge or a promotion in.
+fn is_a_runs_outcome(_row: &Row) -> bool {
+    false
+}
 
 fn is_fork(tree: &Tree) -> bool {
     matches!(tree.scope, Scope::Project { .. })
@@ -491,8 +502,9 @@ fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
     Ok(Answer { output, batch, ..Answer::default() })
 }
 
-fn moved(current: &Tree, based_on: u64) -> Refusal {
-    Refusal::new(words::VERSION_MOVED, format!("the proposal was read from version {based_on}; the tree here is at version {}", current.version))
+fn moved(current: &Tree, based_on: Version) -> Refusal {
+    let (from, now) = (based_on.number, current.version.number);
+    Refusal::new(words::VERSION_MOVED, format!("the proposal was read from version {from}; the tree here is at version {now}, or at another version of that number: read the tree again"))
 }
 
 fn refused_change(rule: &str, key: Option<&str>) -> Refusal {

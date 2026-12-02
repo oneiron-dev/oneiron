@@ -70,17 +70,27 @@ pub enum Scope {
     Vault,
     Project {
         /// The vault tree's version this fork left.
-        forked_from_version: u64,
+        forked_from_version: Version,
         /// True when the fork was made at the project's birth (a domain known to be different), false when
         /// divergent receipts earned it.
         seeded_at_birth: bool,
     },
 }
 
-/// One version of a tree: its types in node-id order.
+/// The name of one version of a tree: what the version IS. `number` counts from 1; `mark` is the fingerprint of
+/// the number, the scope and the types. Two machines that propose apart can each make a version of one number: they
+/// are two versions under two names, and no name ever stands for two structures (old FIX 5216). The same rows give
+/// the same names on every machine and at every read: a version keeps its name for ever. Carry it whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Version {
+    pub number: u64,
+    pub mark: Id,
+}
+
+/// One version of a tree: its types in node-id order. `version` is its name (`tree::Tree::sealed` makes the mark).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tree {
-    pub version: u64,
+    pub version: Version,
     pub scope: Scope,
     pub nodes: Vec<Node>,
 }
@@ -89,7 +99,7 @@ pub struct Tree {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct TypeRef {
     pub node: String,
-    pub version: u64,
+    pub version: Version,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -158,8 +168,8 @@ pub struct TypeOf {
 /// each run (attribution's rows). The form carries no count: the verb counts the rows its act's view gives at the
 /// call's place, each once in a proposal, and a reference it is not given refuses the proposal.
 // CHOICE[split-evidence]: the numbers are `outcome-attribution`'s rows; the input names the rows and the verb counts
-// them. What a row says (which winner it is a run of) is still the caller's word until that pack publishes a read
-// verb for its rows.
+// them. What counts as a run is a row that pack's read verb gives as a run's outcome. No such verb is published
+// yet, so a proposal that rests on rows is refused today (`tasktype.not_a_run`): a row of another kind is no run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {
     pub node: String,
@@ -175,7 +185,7 @@ pub enum Change {
     Split { node: String, axis: Axis, evidence: Vec<Evidence> },
     /// Merge two siblings that agree on every decision back into their parent.
     Merge { a: String, b: String, evidence: Vec<Evidence> },
-    /// Fork the vault's tree for the project the call is made at.
+    /// Fork the vault's tree for the project the call is made at. Refused at a place that is not a project.
     Fork { seeded_at_birth: bool },
     /// Offer a leaf of the fork in force at `fork` (a place inside the call's) to the tree the call is made at (the
     /// vault's): it takes the upstream name when the held-out runs it won (`won`, one row each) outnumber those it
@@ -183,7 +193,7 @@ pub enum Change {
     /// place; the vault's new version is written at the vault's place.
     Promote { fork: Place, node: String, won: Vec<RowKey>, lost: Vec<RowKey> },
     /// Propose the shape of an earlier version again, as a new version (the undo of a proposal).
-    Restore { version: u64 },
+    Restore { version: Version },
     /// A person's authored tree (old Owner's door `pin_tree_as`), as the next version of the tree in force: its
     /// structure only (no seed, split or merge marks). Added at the end of the form after its first publication.
     Author { nodes: Vec<AuthoredType> },
@@ -197,10 +207,11 @@ pub struct AuthoredType {
     pub name: String,
 }
 
-/// `tasktype.tree.propose`: a change of the tree in force at the call's place, read from version `based_on`.
+/// `tasktype.tree.propose`: a change of the tree in force at the call's place, read from the version `based_on`
+/// (the name `tasktype.tree.read` answered: `TreeSeen::tree.version`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposeArgs {
-    pub based_on: u64,
+    pub based_on: Version,
     pub change: Change,
 }
 
@@ -219,7 +230,7 @@ pub enum Promotion {
 /// not carry, or one whose type the vault already holds), the types it made or names, and a promotion's end.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proposed {
-    pub version: Option<u64>,
+    pub version: Option<Version>,
     pub types: Vec<TypeRef>,
     pub promotion: Option<Promotion>,
 }
@@ -232,7 +243,7 @@ pub struct Proposed {
 /// version asked of that tree.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TreeArgs {
-    pub version: Option<u64>,
+    pub version: Option<Version>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,7 +255,7 @@ pub struct TreeSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PathArgs {
     pub node: String,
-    pub version: Option<u64>,
+    pub version: Option<Version>,
 }
 
 /// The path from the type (first) to the root (last), each with its type id, and the thin-leaf number in force
@@ -259,7 +270,7 @@ pub struct PathSeen {
 // The stored forms (by name)
 // ---------------------------------------------------------------------------------------------
 
-/// A row of `tasktype.placement`, written once. Key: the placed row's table, a zero byte, its key bytes, then
+/// A row of `tasktype.placement`, written once, at the placed row's own place. Key: the placed row's table, a zero byte, its key bytes, then
 /// `/judged/`, the tree's version (8 bytes, big-endian), `v` (vault) or `p` (a project's fork) and the act's id; or
 /// `/pin/` and the act's id; or, for the row that lifts a pin, `/unpin/` and the id of the act that pinned.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
