@@ -266,9 +266,9 @@ impl TrainBody {
     }
 
     /// The spec handed to the compute: the training part's hash, the base pin and the recipe. Never the held-out part.
+    /// The base is named by its digest (its files sorted by name): the caller's order of the files changes nothing.
     fn spec_of(body: &RunRow, base: &crate::forms::CheckpointPin, recipe: &str) -> Id {
-        let base = postcard::to_allocvec(base).expect("a pin encodes");
-        Id::of(pure::PURPOSE_SPEC, &[&body.training.hash.0, &base, recipe.as_bytes()])
+        Id::of(pure::PURPOSE_SPEC, &[&body.training.hash.0, &pure::checkpoint_digest(base).to_stored(), recipe.as_bytes()])
     }
 
     /// `train.start`: an order of `gpu-jobs` on the owner's own machines. The workload is pinned with the training

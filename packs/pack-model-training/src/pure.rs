@@ -210,16 +210,25 @@ pub struct ProbeRead {
 
 /// How many probes of the export reproduce the checkpoint's (ported from old
 /// `crates/oneiron-server/src/ai_host/training_pack/parity.rs` `candle_parity`): the same tokens, every logit within
-/// the tolerance of a finite reference, the same argmax. A probe the export did not read is a mismatch; a
-/// tolerance that is not finite or below zero matches nothing.
+/// the tolerance of a finite reference, the same argmax. The export must cover the probes EXACTLY (old
+/// `connector.rs` lines 126 to 173): a probe it did not read, one it read twice, or one the reference does not hold
+/// matches nothing at all; so does a tolerance that is not finite or below zero. Both sets are indexed by id once.
 pub fn probes_matched(reference: &[ProbeRead], export: &[ProbeRead], tolerance: f64) -> u32 {
     if !tolerance.is_finite() || tolerance < 0.0 {
+        return 0;
+    }
+    let mut by_id = BTreeMap::new();
+    if export.iter().any(|read| by_id.insert(read.id.as_str(), read).is_some()) {
+        return 0;
+    }
+    let ids: BTreeSet<&str> = reference.iter().map(|probe| probe.id.as_str()).collect();
+    if ids.len() != reference.len() || !by_id.keys().copied().eq(ids.iter().copied()) {
         return 0;
     }
     reference
         .iter()
         .filter(|probe| {
-            export.iter().find(|read| read.id == probe.id).is_some_and(|read| {
+            by_id.get(probe.id.as_str()).is_some_and(|read| {
                 read.tokens == probe.tokens
                     && read.logits.len() == probe.logits.len()
                     && probe.logits.iter().zip(&read.logits).all(|(r, a)| r.is_finite() && (a - r).abs() <= tolerance)

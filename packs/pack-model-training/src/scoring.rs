@@ -59,8 +59,8 @@ pub struct RoleScore {
     pub calibration: Option<(f64, f64, f64)>,
 }
 
-/// Scores the held-out margins; `training` is read only for a probability seat's temperature. No held-out margin:
-/// nothing to score.
+/// Scores the held-out margins; `training` is read only for a probability seat's temperature. No held-out margin,
+/// or margins whose sum is not finite: nothing to score.
 pub fn role_score(training: &[f64], held_out: &[f64], criterion: Criterion, probability_seat: bool) -> Option<RoleScore> {
     if held_out.is_empty() {
         return None;
@@ -68,6 +68,10 @@ pub fn role_score(training: &[f64], held_out: &[f64], criterion: Criterion, prob
     let n = held_out.len() as f64;
     let accuracy = held_out.iter().filter(|m| **m > 0.0).count() as f64 / n;
     let mean_margin = held_out.iter().sum::<f64>() / n;
+    // Old `role_evaluation.rs` lines 578 to 591: margins whose sum overflows are refused, each finite or not.
+    if !mean_margin.is_finite() {
+        return None;
+    }
     let calibration = (probability_seat && !training.is_empty()).then(|| {
         let fit = calibration::fit(&both_orders(training));
         let probabilities: Vec<(f64, bool)> = both_orders(held_out).into_iter().map(|(l, y)| (calibration::yes_probability(l, fit.temperature), y)).collect();

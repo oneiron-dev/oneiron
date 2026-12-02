@@ -161,15 +161,19 @@ fn probe(id: &str, logits: Vec<f64>) -> ProbeRead {
     ProbeRead { id: id.into(), tokens: [7; 32], logits, argmax }
 }
 
-/// parity.rs: tokens, every logit within the tolerance of a finite reference, the same argmax; a probe missing or a
-/// tolerance that is not finite matches nothing.
+/// parity.rs: tokens, every logit within the tolerance of a finite reference, the same argmax; the coverage is exact,
+/// and a tolerance that is not finite matches nothing.
 #[test]
 fn a_flipped_or_missing_probe_does_not_match() {
     let reference = vec![probe("a", vec![0.1, 0.9]), probe("b", vec![0.8, 0.2])];
     assert_eq!(pure::probes_matched(&reference, &reference, 0.01), 2);
     let flipped = vec![probe("a", vec![0.9, 0.1]), probe("b", vec![0.8, 0.2])];
     assert_eq!(pure::probes_matched(&reference, &flipped, 0.01), 1);
-    assert_eq!(pure::probes_matched(&reference, &reference[..1], 0.01), 1, "a probe the export did not read is a mismatch");
+    assert_eq!(pure::probes_matched(&reference, &reference[..1], 0.01), 0, "an export that misses a probe matches none");
+    let twice = vec![reference[0].clone(), reference[0].clone(), reference[1].clone()];
+    assert_eq!(pure::probes_matched(&reference, &twice, 0.01), 0, "a probe read twice matches none");
+    let extra = vec![reference[0].clone(), reference[1].clone(), probe("c", vec![0.5, 0.5])];
+    assert_eq!(pure::probes_matched(&reference, &extra, 0.01), 0, "a probe the reference does not hold matches none");
     assert_eq!(pure::probes_matched(&reference, &reference, f64::NAN), 0);
     assert_eq!(pure::probes_matched(&reference, &reference, -1.0), 0);
     let other_tokens = vec![ProbeRead { tokens: [8; 32], ..reference[0].clone() }, reference[1].clone()];
@@ -340,6 +344,12 @@ mod scoring {
         assert!(!floor.passed);
         assert!(Criterion::new(Some(1.5)).is_err() && Criterion::new(Some(f64::NAN)).is_err());
         assert!(role_score(&[], &[], Criterion::default(), false).is_none());
+    }
+
+    /// Old `role_evaluation.rs` lines 578 to 591: finite margins whose sum overflows are refused, not scored infinite.
+    #[test]
+    fn finite_margins_whose_sum_overflows_are_not_scored() {
+        assert!(role_score(&[], &[f64::MAX, f64::MAX], Criterion::default(), false).is_none());
     }
 
     #[test]
