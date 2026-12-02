@@ -49,7 +49,9 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     // `buildcache.share` (RISKY: who shares the outputs beyond one vault) is not declared while no code shares: it
     // comes back, risky, with the code that reads it (the pack `vault-federation`).
-    /// Which results another run may use: `named_commit_and_proved_fence` or `any`.
+    /// Which results another caller may use. `named_commit_and_proved_fence` (the default): none until the core
+    /// proves a run tree and a fence (need BCACHE-N4), so a result is used by the one whose act stored it. `any`:
+    /// every result the caller is shown.
     pub const REUSE: Name = Name::new("buildcache.reuse");
 }
 
