@@ -8,7 +8,8 @@ ported ahead of it), and 1,651 lines of tests.
 
 After the first mend (below): 103 tests (77 in the crate, 26 through the base host); `cargo check -p pack-artifacts`
 after a one-line edit 0.31 to 0.48 s and `cargo test -p pack-artifacts` 1.7 s, on the builders' machine at a load of
-about 4 of 32 threads; the mend added 55 lines of Rust in `src/` and 140 lines of tests.
+about 4 of 32 threads; the mend added 56 lines of Rust in `src/` (and took out 29) and 136 lines of tests; the crate holds 2,778 lines
+of Rust up to each file's test module, and 1,993 lines of tests.
 
 What it is: the brief's section 1. An artifact is the row of its own kind; this pack gives every kind numbered
 versions (for plain files), threads of review, an export and a published pointer, and asks the kind's own pack for
