@@ -97,7 +97,7 @@ impl CompiledBody for Usher {
 
     fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         if name == &OWNERS {
-            return done(&OwnersSeen { actor_is_owner: cx.actor_is_owner(core), owners: core.owners() });
+            return done(&OwnersSeen { actor_is_owner: cx.actor_is_owner(&core.owners()?), owners: core.owners()? });
         }
         if name == &BIND {
             let (key, value): (Name, Value) = args(input)?;

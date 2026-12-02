@@ -69,15 +69,16 @@ impl ActContext {
         self.actor == core_decls::grant::pack_holder(pack)
     }
 
-    /// True when the act's proved actor (`actor`) is a person who is an Owner of the vault, by the list the Gate
-    /// read for this act ([`CoreCalls::owners`]; the packs' need CRIT-OWNER). False for a pack's own act, for a
+    /// True when the act's proved actor (`actor`) is a person among `owners`, the list the Gate read for this act
+    /// (`cx.actor_is_owner(&core.owners()?)`; the packs' need CRIT-OWNER). False for a pack's own act, for a
     /// machine, and for an agent or a member who acts FOR an Owner: `for_whom` is not asked.
     /// Like [`ActContext::is_own_act_of`] it says who STARTED the chain of calls, not who called last: a verb that
     /// another pack's body calls inside an Owner's act is told "an Owner", with arguments that other pack chose.
+    /// "The Owner decided this call" is `actor_is_owner(..) && !core.called_by_a_body()`.
     /// It can NOT tell how the actor was proved (a sign-in or the Owner's key: an act that needs the key is the
     /// core's to ask), whether that Owner is a human or an agent, or anything of any other person.
-    pub fn actor_is_owner(&self, core: &dyn CoreCalls) -> bool {
-        self.actor.person_id().is_some_and(|person| core.owners().contains(&person))
+    pub fn actor_is_owner(&self, owners: &[Id]) -> bool {
+        self.actor.person_id().is_some_and(|person| owners.contains(&person))
     }
 }
 
@@ -432,13 +433,22 @@ pub trait CoreCalls {
     }
     /// The ids of the vault's Owners who are in, in id order, as the Gate read them for this act (the packs' needs
     /// CRIT-OWNER, HEALTH-OWNER-ID, SPKR-N1, VIEWS-N6): the people an ask to the Owner goes to, and the list a
-    /// body holds an id against ([`ActContext::actor_is_owner`] does that for the proved actor). The default body
-    /// is a core that tells of none (a stand-in of a test).
+    /// body holds an id against ([`ActContext::actor_is_owner`] does that for the proved actor). `Ok` of an empty
+    /// list: no Owner is in. `Err` (`pack.owners_not_told`): this core tells of none (the default body, a
+    /// stand-in of a test), which is not "no Owner".
     /// It can NOT tell: the role, the Grants or the kind (human or agent) of anyone, an Owner included; who else is
     /// in the vault; an Owner's name, key or account; how any act was proved. It gives no power: an ask, and
     /// every act of the Owner's, is still judged by the Gate. A hook is handed no core and cannot ask.
-    fn owners(&self) -> Vec<Id> {
-        Vec::new()
+    fn owners(&self) -> Result<Vec<Id>, Refusal> {
+        Err(Refusal::new(words::OWNERS_NOT_TOLD, "this core tells of no Owners"))
+    }
+    /// True when the call this body runs for was made by ANOTHER BODY while it ran (a nested call of the verb, or
+    /// a fill), with an input that body chose; false when it came through the Gate's door or from the core's own
+    /// tick. The proved actor of a nested call is the chain's first holder, so an "Owner only" verb asks both:
+    /// `cx.actor_is_owner(&core.owners()?) && !core.called_by_a_body()`.
+    /// It can NOT tell which pack called, or anything of the acts further out. The default body says false.
+    fn called_by_a_body(&self) -> bool {
+        false
     }
 }
 
@@ -605,6 +615,11 @@ pub enum Audience {
 // TRIAL[pack-10]: an opaque input cannot be read by data alone; the place, audience, amount and payer are read from this frame the core defines, never from the pack's bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ActInput {
+    /// The place of the act, for a verb that reads it from its input (`PlaceFrom::Input`). For a verb that acts at
+    /// the call's place it stays `None`, with one exception (the packs' need C-9): an INNER call made by a pack's
+    /// own act (its job's firing, its entry that hears, an act inside one) may name a place inside the place that
+    /// act was judged at (a job at the vault's level: any place, so the heard row's own), and is judged there
+    /// under the calling pack's own Grant. From an act of a person it is refused (`gate.outside_the_place`).
     pub place: Option<Place>,
     pub audience: Vec<Audience>,
     /// The payer's line, by its plain id ("an id is not a lean").

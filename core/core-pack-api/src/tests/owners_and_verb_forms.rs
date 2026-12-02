@@ -36,8 +36,8 @@ impl CoreCalls for OwnersAre {
     fn memory(&self) -> &dyn MemoryCalls {
         &NoMemory
     }
-    fn owners(&self) -> Vec<Id> {
-        self.0.clone()
+    fn owners(&self) -> Result<Vec<Id>, Refusal> {
+        Ok(self.0.clone())
     }
 }
 
@@ -47,18 +47,21 @@ fn act_of(reader: &str) -> ActContext {
 
 /// The door: "is the proved actor an Owner" is answered from the list the core hands and from the proved actor
 /// alone. An act made FOR an Owner, a machine or a pack whose id equals an Owner's, and a pack's own act are not
-/// the Owner's; a core that tells of no Owner (the default body) makes nobody one.
+/// the Owner's. A core that tells of no Owners (the default body) refuses with a word: "not told" is not "no
+/// Owner is in", which is `Ok` of an empty list.
 #[test]
 fn the_proved_actor_is_an_owner_only_as_a_person_on_the_list_the_core_hands() {
-    let core = OwnersAre(vec![id("ann"), id("cleo")]);
-    assert!(act_of("ann").actor_is_owner(&core) && act_of("cleo").actor_is_owner(&core));
-    assert!(!act_of("bob").actor_is_owner(&core));
+    let owners = OwnersAre(vec![id("ann"), id("cleo")]).owners().expect("told");
+    assert!(act_of("ann").actor_is_owner(&owners) && act_of("cleo").actor_is_owner(&owners));
+    assert!(!act_of("bob").actor_is_owner(&owners));
     let for_the_owner = ActContext { for_whom: Holder::person(id("ann")), ..act_of("bob") };
-    assert!(!for_the_owner.actor_is_owner(&core), "whom the act is for is not asked");
+    assert!(!for_the_owner.actor_is_owner(&owners), "whom the act is for is not asked");
     for not_a_person in [Holder::machine(id("ann")), Holder::pack(id("ann")), pack_holder(&Name::new("postbox"))] {
-        assert!(!ActContext { actor: not_a_person, ..act_of("ann") }.actor_is_owner(&core), "{not_a_person:?}");
+        assert!(!ActContext { actor: not_a_person, ..act_of("ann") }.actor_is_owner(&owners), "{not_a_person:?}");
     }
-    assert!(TestCore::default().owners().is_empty() && !act_of("ann").actor_is_owner(&TestCore::default()));
+    assert_eq!(TestCore::default().owners().unwrap_err().word, crate::words::OWNERS_NOT_TOLD);
+    assert_eq!(OwnersAre(Vec::new()).owners(), Ok(Vec::new()), "no Owner is in: told, and empty");
+    assert!(!TestCore::default().called_by_a_body(), "the default body: the call came through the door");
 }
 
 /// Reads `old`, bytes the form had BEFORE it was named in the seam (written by the Gate's own form of that day, as
