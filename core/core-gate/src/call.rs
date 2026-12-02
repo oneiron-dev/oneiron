@@ -441,6 +441,8 @@ pub(crate) struct FromOuter {
     /// This act would ask and its last judgement found it under `cover`: it is spent under the yes where it goes on,
     /// and it hands the cover on to the acts its body starts. An act that went with no ask hands nothing on.
     pub(crate) covered: std::cell::Cell<bool>,
+    /// The pack whose body called this act (`CoreFacts::called_by`).
+    pub(crate) by_pack: Option<Name>,
 }
 
 /// What an inner act read, handed up to the act whose body called it (need G1, the second reading's fourth heavy
@@ -928,7 +930,7 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
     // at the resume of a wait (no running call hands the act in), so the body refuses it here, before the ask.
     // TRIAL[cw2-g8-sign-before-the-hold]: it goes when the signature is taken before the hold.
     let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
-    let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
+    let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), called_by: f.from_outer.by_pack.as_ref() };
     body(&judged.context(), &judged.view(read), &f.input, &core).map(|_| ())
 }
 
@@ -947,7 +949,7 @@ pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judg
     let mut more = BTreeSet::new();
     if let VerbBody::Core(_) = &f.row.body {
         let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
-        let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
+        let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), called_by: f.from_outer.by_pack.as_ref() };
         let reached = core_gate_bodies::core_body::reaches(&judged.verb.name, &judged.context(), &judged.view(read), &f.input, &core)?;
         let declared = judged.verb.effects.iter().cloned().collect();
         more.extend(core_checkin::undeclared_guarded(&declared, &reached).into_iter().map(GuardedEffect::name));
@@ -1350,7 +1352,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 return hands::run(gate, route, *body, &read, judged, f, times).map(Ran::Answered);
             }
             let signer = sign::acting_key(gate, &read, &judged.actor);
-            let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
+            let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), called_by: f.from_outer.by_pack.as_ref() };
             // Check-in judges whose answer counts by the strength of the proof the Gate took (CK-2, card
             // T10): a holder's key counts only when the caller proved a key. The declared body is the
             // same call with the weakest strength.

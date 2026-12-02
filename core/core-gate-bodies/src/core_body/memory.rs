@@ -346,6 +346,19 @@ fn not_a_packs_own(cx: &ActContext, facts: &CoreFacts<'_>, key: &RowKey, row: &R
     }
 }
 
+/// Need CLAIM-KIND-DOOR of the fan-out: a Claim of a kind a PACK declares is that pack's to state, supersede and
+/// withdraw, by its own acts (`ActContext::is_own_act_of`), by its body through the Memory door, which takes only
+/// the pack's own kinds, and by its body's call of these verbs (`CoreFacts::called_by`). The core's generic claim
+/// verbs leave such a kind alone to every other caller, whoever holds the power to write,
+/// the Owner included: the pack's claim head may decide something (an ask stopped, a piece of evidence), and a claim
+/// stated through the core's verb is no act of that pack's. A claim of the core's own kind passes on to Memory.
+fn not_a_packs_claim_kind(cx: &ActContext, facts: &CoreFacts<'_>, kind: &Name, verb: &Name) -> Result<(), Refusal> {
+    match facts.tables.kinds.owner_of(kind) {
+        Some(pack) if *pack != core_pack::CORE && !cx.is_own_act_of(pack) && facts.called_by != Some(pack) => Err(Refusal::new(super::words::ROW_OF_A_PACKS_KIND, format!("the claim kind {kind} is declared by the pack {pack}: its claims are stated, superseded and withdrawn by that pack's own verbs, not by {verb}"))),
+        _ => Ok(()),
+    }
+}
+
 /// A row that is there, inside the act's place.
 fn row_inside(view: &dyn View, cx: &ActContext, key: &RowKey) -> Result<Row, Refusal> {
     let row = view.get(key).ok_or_else(|| Refusal::new(core_memory::words::NO_SUCH_ROW, "no such row"))?;
@@ -424,6 +437,7 @@ fn edit_document(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
 
 fn state_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: StateClaimInput = args(&state_claim_decl(), cx, input)?;
+    not_a_packs_claim_kind(cx, facts, &a.kind, &STATE_CLAIM)?;
     let kind = kind_decl(facts, &a.kind)?;
     let wcx = write_context(cx, facts)?;
     let subject = a.subject;
@@ -433,7 +447,9 @@ fn state_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
 
 fn supersede_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: SupersedeClaimInput = args(&supersede_claim_decl(), cx, input)?;
-    row_inside(view, cx, &claim_key(a.claim.subject, a.old))?;
+    let old = row_inside(view, cx, &claim_key(a.claim.subject, a.old))?;
+    not_a_packs_claim_kind(cx, facts, &old.kind, &SUPERSEDE_CLAIM)?;
+    not_a_packs_claim_kind(cx, facts, &a.claim.kind, &SUPERSEDE_CLAIM)?;
     let kind = kind_decl(facts, &a.claim.kind)?;
     let wcx = write_context(cx, facts)?;
     let subject = a.claim.subject;
@@ -444,7 +460,7 @@ fn supersede_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreF
 fn withdraw_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: ClaimRef = args(&withdraw_claim_decl(), cx, input)?;
     let key = claim_key(a.subject, a.id);
-    row_inside(view, cx, &key)?;
+    not_a_packs_claim_kind(cx, facts, &row_inside(view, cx, &key)?.kind, &WITHDRAW_CLAIM)?;
     let batch = core_memory::withdraw_claim(view, &write_context(cx, facts)?, a.subject, a.id)?;
     Ok(answer(&key, batch))
 }

@@ -1,0 +1,46 @@
+//! Need CLAIM-KIND-DOOR of the fan-out, through the Gate in a rooted vault: a Claim kind a PACK declares is stated,
+//! superseded and withdrawn only by that pack's own acts and its body's Memory door. The core's generic claim verbs
+//! refuse it to whoever holds the core's power to write, the Owner included, as a delete of a row of a pack's table
+//! is refused (`gate.row_of_a_packs_kind`); a claim of the core's own kind still goes through them.
+
+use super::library::{FactArgs, TopicArgs, kinds, verbs};
+use super::memory_from_a_body::{elsewhere, vault};
+use super::sealed_edit_then_erase::frame;
+use core_gate::core_body::part_a::memory::{ClaimRef, STATE_CLAIM, SUPERSEDE_CLAIM, StateClaimInput, SupersedeClaimInput, WITHDRAW_CLAIM};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EntityId, Source, Stake, claim_key};
+use core_pack_api::rows::scope::{Window, level};
+use proofs_host::refused;
+
+fn claim(kind: Name, topic: Id, value: &str) -> StateClaimInput {
+    let origin = format!("a claim of {} words", value.split(' ').count() + kind.as_str().len()).into_bytes();
+    StateClaimInput { kind, subject: EntityId(topic), predicate: Name::new("library.says"), value: value.into(), holds: Window::ALWAYS, source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE, written_from: Vec::new(), origin }
+}
+
+fn at<T: serde::Serialize>(args: &T) -> core_pack_api::ActInput {
+    core_pack_api::ActInput { place: Some(elsewhere()), ..frame(args) }
+}
+
+#[test]
+fn the_cores_generic_claim_verbs_refuse_a_claim_kind_a_pack_declares_and_take_the_cores_own() {
+    let mut vault = vault();
+    let page: Id = vault.owner(verbs::ADD_PAGE, &super::library::PageArgs { text: "a page".into() }, elsewhere());
+    let topic: Id = vault.owner(verbs::PUT_TOPIC, &TopicArgs { name: "cellars".into(), text: "a text".into(), page, made_up_view: false }, elsewhere());
+    let fact: Id = vault.owner(verbs::IMPORT_FACT, &FactArgs { topic, value: "cellars are cool".into(), page }, elsewhere());
+
+    let stated = refused(vault.owner_frame(STATE_CLAIM, at(&claim(kinds::FACT, topic, "cellars are warm")), elsewhere()));
+    assert_eq!(stated.word.as_str(), "gate.row_of_a_packs_kind", "a new claim of the pack's kind through the core's verb: {stated}");
+    let newer = SupersedeClaimInput { old: ClaimId(fact), claim: claim(Name::new("memory.claim"), topic, "cellars are damp") };
+    let superseded = refused(vault.owner_frame(SUPERSEDE_CLAIM, at(&newer), elsewhere()));
+    assert_eq!(superseded.word.as_str(), "gate.row_of_a_packs_kind", "the pack's claim superseded through the core's verb: {superseded}");
+    let withdrawn = refused(vault.owner_frame(WITHDRAW_CLAIM, at(&ClaimRef { subject: EntityId(topic), id: ClaimId(fact) }), elsewhere()));
+    assert_eq!(withdrawn.word.as_str(), "gate.row_of_a_packs_kind", "the pack's claim withdrawn through the core's verb: {withdrawn}");
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let kept = rows.into_iter().find(|(key, _)| *key == claim_key(EntityId(topic), ClaimId(fact))).and_then(|(_, row)| row.read::<ClaimBody>()).expect("the pack's claim stands");
+    assert_ne!(kept.belief, BeliefState::Withdrawn, "the pack's claim is as it was");
+
+    let cores = vault.owner_frame(STATE_CLAIM, at(&claim(Name::new("memory.claim"), topic, "cellars are dry")), elsewhere());
+    proofs_host::done(cores, &STATE_CLAIM);
+}

@@ -78,6 +78,7 @@ mod heard_row_asked_for_at_its_place;
 mod erase_of_a_row_never_told;
 mod held_acts_in_depth;
 mod fill_outcome;
+mod claim_kind_door;
 mod held_cover_limits;
 mod idle_reader_keeps_its_place;
 
