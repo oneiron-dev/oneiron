@@ -124,7 +124,7 @@ fn root_only(work: &WorkRow) -> Result<(), Refusal> {
     }
 }
 
-fn own_executor(work: &WorkRow, here: MachineId) -> Result<Executor, Refusal> {
+pub(crate) fn own_executor(work: &WorkRow, here: MachineId) -> Result<Executor, Refusal> {
     match work.executor {
         Some(e) if e.machine == here => Ok(e),
         Some(_) => Err(Refusal::new(words::NOT_THE_EXECUTOR, "another machine is the executor")),
@@ -288,6 +288,18 @@ pub fn take_again_as(view: &dyn View, here: &Here, home: Home, work: WorkId, lea
     }
     row.executor = Some(executor);
     Ok((made, batch.put(work_draft(stored.place(), &row)?)))
+}
+
+/// The executor's own machine (`old`) goes on with work it holds no open try of: its lease renewed while it runs,
+/// never moved earlier, else the work taken again under the next fence number with the checks of [`taken_again`]
+/// (the first table's "renew" and "take again"). The one place of that choice: a job fired again, and an ask again
+/// of a pack's failed work.
+pub(crate) fn renewed_or_taken_again(row: &WorkRow, old: Executor, here: &Here, lease_ms: u64) -> Result<Executor, Refusal> {
+    if !old.lease_live(here.now) {
+        return taken_again(row, here, Home::default(), lease_ms);
+    }
+    EXECUTOR_LIFE.go(ExecutorState::Held, ExecutorMove::Renew, ExecutorState::Held)?;
+    Ok(Executor { lease_end: old.lease_end.max(Moment(here.now.0.saturating_add(lease_ms))), ..old })
 }
 
 /// The checks of "take again" and the executor it names: this machine again, under the next fence number. The

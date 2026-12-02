@@ -1,0 +1,515 @@
+//! The moves of a task: create, assign, accept, take, decline, report, wait, give back, refuse, finish, redo, fail,
+//! cancel, a habit's check-in and the watcher's job. Each writes the fact, the report or the result of its row in
+//! the design's table of moves, and nothing else; the state is read, never written.
+// PORTED FROM crates/oneiron/src/task_verb/highway.rs, highway_accept.rs, highway_block.rs, highway_post.rs,
+// highway_redo.rs, highway_report.rs, highway_status.rs, lifecycle_facade.rs, cancel_settlement.rs and
+// watch_task.rs @ fc850abbb26 (the rules; the queue, the lease and the receipts around them are the core's)
+
+use super::rows::{Loaded, Meta, act_row_id, ceilings, fact_id, id_key, streak_key, task_key, task_of_key};
+use super::{Act, done, refuse};
+use crate::facts::{self, Fact, FactSeen, Holder};
+use crate::forms::{AssignArgs, Brief, BriefRef, BriefSeen, CheckedIn, CheckinArgs, CreateArgs, Created, FinishArgs, Moved, NoteArgs, ReportArgs, ReportRow, ResultRow, ReviseArgs, Revised, StreakRow, TaskRef, WaitArgs};
+use crate::refusal::{self, RefusalDomain, RefusalLevel, RefusalOutcome, VaultKind};
+use crate::state::{self, Outcome, ReportKind, TaskState};
+use crate::tree::{self, Role};
+use crate::{PACK, jobs, keys, kinds, purposes, receipts, revisions, verbs, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{EntityId, NewEntity, Source, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::scope::{Place, level};
+use core_pack_api::rows::store::{Batch, Draft, Expected};
+use core_pack_api::{Answer, armed_about};
+
+/// A day on the recording clock, for a habit's streak.
+const DAY_MS: u64 = 86_400_000;
+
+impl Act<'_> {
+    /// The proved caller.
+    pub fn me(&self) -> Id {
+        self.cx.actor.id
+    }
+
+    pub fn fits(&self, what: &str, bytes: usize, most: usize) -> Result<(), Refusal> {
+        if bytes <= most { Ok(()) } else { Err(refuse(words::INPUT_TOO_LARGE, format!("{what} is over its ceiling of {most}"))) }
+    }
+
+    /// Puts a task's entity through Memory's move: the id is Memory's, made from who made the task and by which act.
+    /// `brief`: the first revision of its brief, for a task that has one (an ask and a check-in have none).
+    pub fn put_task(&self, line: String, meta: &Meta, sort: &[u8], brief: Option<&Brief>) -> Result<(Id, Batch), Refusal> {
+        let origin = Id::of(purposes::TASK, &[&self.cx.act.to_stored(), &self.me().to_stored(), sort]).to_stored().to_vec();
+        let meta = Meta { made_as: origin.clone(), revision: u32::from(brief.is_some()), ..meta.clone() };
+        self.write_entity(origin, self.cx.place, line, &meta, brief.map(|brief| revisions::block(1, brief)))
+    }
+
+    /// Puts a task's entity, or writes it again in place (the same `origin`); with `document` its brief's
+    /// document as it reads after this write.
+    fn write_entity(&self, origin: Vec<u8>, place: Place, line: String, meta: &Meta, document: Option<String>) -> Result<(Id, Batch), Refusal> {
+        // The writer is the act's PROVED writer, and the source's label follows its class: a person states, an
+        // agent's words are a model's, and anything else (a machine, a connector) is a tool's output. Memory judges
+        // the label against the proved class when a document is written.
+        let writer = self.core.memory().writer().unwrap_or(Writer { id: self.me(), class: WriterClass::Human });
+        let source = match writer.class {
+            WriterClass::Human => Source::UserStated,
+            WriterClass::Agent => Source::Generated,
+            _ => Source::ToolOutput,
+        };
+        let new = NewEntity { origin, place, label: line, fields: meta.fields(), level: level::PRIVATE, document, source, written_from: Vec::new() };
+        let writer = WriteContext { writer, at: self.cx.at };
+        let (EntityId(id), batch) = self.core.memory().put_entity(self.view, self.body.kind(&kinds::TASK), &writer, new)?;
+        Ok((id, batch))
+    }
+
+    fn fits_a_brief(&self, brief: &Brief) -> Result<(), Refusal> {
+        let lists = [&brief.limits, &brief.read_first, &brief.done_means, &brief.ask_when];
+        self.fits("the brief", brief.objective.len() + brief.intent.len() + lists.iter().flat_map(|list| list.iter()).map(String::len).sum::<usize>(), ceilings::TEXT_BYTES)?;
+        self.fits("a list of the brief", lists.iter().map(|list| list.len()).max().unwrap_or(0), ceilings::LIST_ITEMS)
+    }
+
+    /// `tasks.revise`: the line, the parts of the brief and the priority, each left as it is when not named. A
+    /// changed brief is a NEW REVISION, appended to the entity's document (Memory's edit replaces the document
+    /// whole, and every edit goes with the entity's erase); the line and the priority are replaced in place. The
+    /// answer is the task and the newest revision's number, never words.
+    // CHOICE[TASK-G5]: the task's owner alone, until a power over one's own rows exists (the project's lead with
+    // him when the roster can be read: TASK-ROSTER).
+    pub fn revise(&self, args: ReviseArgs) -> Result<Answer, Refusal> {
+        let task = self.load(args.task)?;
+        self.owner_only(&task)?;
+        if matches!(task.meta.role, Role::Ask | Role::Checkin) {
+            return Err(refuse(words::NOT_IN_THAT_STATE, "an ask's words are its form and a check-in has no brief: neither is revised"));
+        }
+        let line = args.line.unwrap_or_else(|| task.line.clone());
+        self.not_blank("a task's line", &line)?;
+        self.fits("the line", line.len(), ceilings::LINE_BYTES)?;
+        let before = self.briefs(&task);
+        if before.len() != task.meta.revision as usize {
+            return Err(refuse(words::ROW_UNREADABLE, "the brief's document does not hold the revisions the task counts: it is not shown whole to this act"));
+        }
+        let held = before.last().cloned().unwrap_or_default();
+        let brief = Brief {
+            objective: args.objective.unwrap_or_else(|| held.objective.clone()),
+            intent: args.intent.unwrap_or_else(|| held.intent.clone()),
+            limits: args.limits.unwrap_or_else(|| held.limits.clone()),
+            read_first: args.read_first.unwrap_or_else(|| held.read_first.clone()),
+            done_means: args.done_means.unwrap_or_else(|| held.done_means.clone()),
+            ask_when: args.ask_when.unwrap_or_else(|| held.ask_when.clone()),
+        };
+        self.fits_a_brief(&brief)?;
+        let priority = args.priority.or(task.meta.priority);
+        let revised = brief != held || before.is_empty();
+        if !revised && line == task.line && priority == task.meta.priority {
+            return done(&Revised { task: task.id, revision: task.meta.revision }, Batch::new());
+        }
+        self.fits("the revisions of a brief", before.len() + usize::from(revised), ceilings::REVISIONS)?;
+        let number = task.meta.revision + u32::from(revised);
+        // The document after this write: every revision before, then the new one.
+        let document = revised.then(|| before.iter().zip(1u32..).map(|(brief, number)| revisions::block(number, brief)).chain([revisions::block(number, &brief)]).collect::<String>());
+        let meta = Meta { revision: number, priority, ..task.meta.clone() };
+        let (_, batch) = self.write_entity(task.meta.made_as.clone(), task.place, line, &meta, document)?;
+        done(&Revised { task: task.id, revision: number }, batch)
+    }
+
+    /// `tasks.brief`: one revision of a task's brief, by its number (0: the newest).
+    pub fn brief(&self, args: BriefRef) -> Result<Answer, Refusal> {
+        let task = self.load(args.task)?;
+        let briefs = self.briefs(&task);
+        let newest = briefs.len() as u32;
+        let revision = if args.revision == 0 { newest } else { args.revision };
+        let brief = (revision as usize).checked_sub(1).and_then(|at| briefs.get(at)).cloned().ok_or_else(|| refuse(words::NO_SUCH_REVISION, format!("the brief has {newest} revisions")))?;
+        done(&BriefSeen { task: task.id, revision, newest, brief, priority: task.meta.priority }, Batch::new())
+    }
+
+    /// Two Assigned facts that name different people: no move but the owner's goes on, and the refusal names the
+    /// task and both.
+    fn not_forked(&self, task: &Loaded) -> Result<(), Refusal> {
+        match task.standing.fork {
+            Some((one, other)) => Err(fork(task.id, one, other)),
+            None => Ok(()),
+        }
+    }
+
+    // CHOICE[TASK-G5]: until a power over one's own rows exists, the body refuses the owner's moves to all but the
+    // task's owner. CHOICE[S3-Q2]: answer A also lets the project's lead; the lead is no value a body can read yet.
+    fn owner_only(&self, task: &Loaded) -> Result<(), Refusal> {
+        if task.standing.owner == Some(self.me()) { Ok(()) } else { Err(refuse(words::NOT_OWNER, "only the task's owner makes this move")) }
+    }
+
+    fn holder_only(&self, task: &Loaded) -> Result<Holder, Refusal> {
+        self.not_forked(task)?;
+        match task.standing.holder {
+            Some(holder) if holder.by == self.me() => Ok(holder),
+            Some(holder) => Err(refuse(words::NOT_HOLDER, format!("the task is held by {}", holder.by.to_hex()))),
+            None => Err(refuse(words::NOT_HOLDER, format!("nobody holds the task: it reads as {}", task.state.word()))),
+        }
+    }
+
+    /// A watcher is assigned to no one and held by no one: its job writes its result.
+    fn no_watcher(&self, task: &Loaded, verb: &Name) -> Result<(), Refusal> {
+        if task.meta.watch { Err(refuse(words::NOT_IN_THAT_STATE, format!("the task is a watcher: its own job writes its result at its due time, and {verb} is no move of it"))) } else { Ok(()) }
+    }
+
+    fn in_state(&self, task: &Loaded, verb: &Name, allowed: &[TaskState]) -> Result<(), Refusal> {
+        self.not_forked(task)?;
+        if allowed.contains(&task.state) { Ok(()) } else { Err(refuse(words::NOT_IN_THAT_STATE, format!("the task reads as {}, and {verb} is no move from there", task.state.word()))) }
+    }
+
+    fn report(&self, task: &Loaded, attempt: Option<Id>, kind: ReportKind, text: String, on: Vec<Id>) -> Result<Draft, Refusal> {
+        self.fits("the text", text.len(), ceilings::TEXT_BYTES)?;
+        let row = ReportRow { task: task.id, attempt, kind, text, on, by: self.me() };
+        self.draft(&kinds::REPORT, id_key(&kinds::REPORT, task.id, act_row_id(self.cx.act, b"report")), task.place, &row)
+    }
+
+    fn result(&self, task: Id, place: Place, attempt: Option<Id>, outcome: Outcome, text: String, args: Option<&FinishArgs>) -> Result<(Id, Draft), Refusal> {
+        self.fits("the result", text.len(), ceilings::TEXT_BYTES)?;
+        // One result for each try: a second finish of the same try meets the first one's key.
+        let own = attempt.map_or_else(|| act_row_id(self.cx.act, b"result"), |attempt| Id::of(purposes::ROW, &[&attempt.to_stored(), b"result"]));
+        let row = ResultRow { task, attempt, outcome, text, by: self.me(), behind: args.and_then(|args| args.behind), judged: args.and_then(|args| args.judged) };
+        Ok((own, self.draft(&kinds::RESULT, id_key(&kinds::RESULT, task, own), place, &row)?))
+    }
+
+    fn moved(&self, task: Id, state: TaskState, attempt: Option<Id>, batch: Batch) -> Result<Answer, Refusal> {
+        done(&Moved { task, state, attempt }, batch)
+    }
+
+    /// A text a move must carry: the line of a task, the reason of a give-back, the cause of a failure.
+    fn not_blank(&self, what: &str, text: &str) -> Result<(), Refusal> {
+        if text.trim().is_empty() { Err(refuse(words::INPUT_UNREADABLE, format!("{what} must not be blank"))) } else { Ok(()) }
+    }
+
+    pub fn create(&self, args: CreateArgs) -> Result<Answer, Refusal> {
+        self.not_blank("a task's line", &args.line)?;
+        self.fits("the line", args.line.len(), ceilings::LINE_BYTES)?;
+        if args.due.is_some_and(|due| due <= self.cx.at) {
+            return Err(refuse(words::INPUT_UNREADABLE, "a task's due time must be in the future"));
+        }
+        self.fits_a_brief(&args.brief)?;
+        self.fits("what it waits on", args.waits_on.len(), ceilings::WAITS_ON)?;
+        if matches!(args.role, Role::Ask | Role::Checkin) {
+            return Err(refuse(words::ROLE_NOT_A_CHILD, "an ask is made by tasks.ask and a check-in by tasks.checkin"));
+        }
+        // A watcher's work is its own job's at its due time: one with no due time would never fire, and one
+        // assigned to someone would start work nobody does.
+        if args.watch && (args.due.is_none() || args.assignee.is_some()) {
+            return Err(refuse(words::INPUT_UNREADABLE, "a watcher needs a due time and is assigned to no one: set due and leave the assignee out, or drop watch"));
+        }
+        // The parent is read through this act's view: a parent the caller is not shown is no parent.
+        let parent = args.parent.map(|parent| self.load(parent)).transpose()?;
+        if !tree::may_be_child_of(args.role, parent.as_ref().map(|parent| parent.meta.role)) {
+            return Err(refuse(words::ROLE_NOT_A_CHILD, format!("a {} does not hang there", args.role.word())));
+        }
+        let open_to_take = args.open_to_take.unwrap_or_else(|| self.cx.settings.get(&keys::OPEN_TO_TAKE).and_then(Value::as_bool).unwrap_or(false));
+        // NEED[roster]: the partner of a task a person leads (the key `tasks.partner`: the person's companion, else
+        // the project's lead) is no value a body can read, so no partner is written.
+        let meta = Meta { parent: args.parent, waits_on: args.waits_on, due: args.due, type_ref: args.type_ref, open_to_take, watch: args.watch, origin: args.origin, ..Meta::of_role(args.role) };
+        let (task, mut batch) = self.put_task(args.line, &meta, b"task", Some(&args.brief))?;
+        batch = batch.put(self.fact(task, self.cx.place, Fact::Owner { owner: self.me() })?);
+        if let Some(to) = args.assignee {
+            // NEED[roster]: "only someone on the project's roster can be named" is not checked: the roster is no value a body can read.
+            batch = batch.put(self.fact(task, self.cx.place, Fact::Assigned { to, by: self.me(), replaces: None, sets_aside: None })?);
+        }
+        let answer = done(&Created { task, state: if args.assignee.is_some() { TaskState::Assigned } else { TaskState::Open } }, batch)?;
+        Ok(match (args.watch, args.due) {
+            (true, Some(due)) => answer.arming(jobs::WATCH, task_key(task), due),
+            _ => answer,
+        })
+    }
+
+    /// The owner's word on a FORK: an Assigned that stands in place of the forked ones. Every open try of anyone
+    /// but the one named is closed as given back (it must not stand in a next try's way); a result either of them
+    /// wrote is kept and still closes the task. The answer's state is the one the task then reads as.
+    fn resolve_fork(&self, task: &Loaded, to: Id) -> Result<Answer, Refusal> {
+        let assigned = Fact::Assigned { to, by: self.me(), replaces: task.standing.assignment, sets_aside: None };
+        let mut batch = Batch::new().put(self.fact(task.id, task.place, assigned.clone())?);
+        let (mut closed, mut given_back) = (task.closed.clone(), state::given_back_tries(&task.reports.iter().map(|(seen, _)| seen.clone()).collect::<Vec<_>>()));
+        for open in task.standing.tries.iter().filter(|holder| holder.by != to && !task.closed.contains(&holder.attempt)) {
+            let row = ReportRow { task: task.id, attempt: Some(open.attempt), kind: ReportKind::GivenBack, text: String::new(), on: Vec::new(), by: self.me() };
+            batch = batch.put(self.draft(&kinds::REPORT, id_key(&kinds::REPORT, task.id, Id::of(purposes::ROW, &[&self.cx.act.to_stored(), b"report", &open.attempt.to_stored()])), task.place, &row)?);
+            closed.insert(open.attempt);
+            given_back.insert(open.attempt);
+        }
+        let mut facts = task.facts.clone();
+        facts.push(FactSeen { id: fact_id(task.id, &assigned), fact: assigned, written_by: self.me(), at: self.cx.at });
+        let (results, reports): (Vec<_>, Vec<_>) = (task.results.iter().map(|(seen, _)| seen.clone()).collect(), task.reports.iter().map(|(seen, _)| seen.clone()).collect());
+        let set_aside = facts.iter().filter_map(|seen| if let Fact::Assigned { sets_aside, .. } = &seen.fact { *sets_aside } else { None }).collect();
+        let after = state::state_of(task.meta.role, &facts::fold(&facts, &closed, &given_back, &task.rules), &results, &reports, &set_aside, false);
+        self.moved(task.id, after, None, batch)
+    }
+
+    pub fn assign(&self, verb: &Name, args: AssignArgs) -> Result<Answer, Refusal> {
+        let task = self.load(args.task)?;
+        self.owner_only(&task)?;
+        self.no_watcher(&task, verb)?;
+        if task.standing.fork.is_some() {
+            return self.resolve_fork(&task, args.to);
+        }
+        // A task takes one assignee: a second, different assignment by its owner is refused before it commits, and
+        // the refusal names the task and both people. Over a TAKE the owner's Assigned stands, as the fold has it:
+        // the taker named itself, the owner names the one who does the work.
+        let over_a_take = task.standing.by_take;
+        if let (TaskState::Assigned | TaskState::Taken | TaskState::Blocked, Some(held)) = (task.state, task.standing.assignee) {
+            if held != args.to && !over_a_take {
+                return Err(fork(task.id, held, args.to));
+            }
+        }
+        self.in_state(&task, verb, if over_a_take { &[TaskState::Open, TaskState::Assigned, TaskState::Taken, TaskState::Blocked] } else { &[TaskState::Open, TaskState::Assigned] })?;
+        let mut batch = Batch::new().put(self.fact(task.id, task.place, Fact::Assigned { to: args.to, by: self.me(), replaces: None, sets_aside: None })?);
+        // Over a take the taker's live try is closed as given back, as a reassign closes it: it must not count
+        // again if the taker is assigned later.
+        if let Some(holder) = task.standing.holder.filter(|holder| holder.by != args.to) {
+            batch = batch.put(self.report(&task, Some(holder.attempt), ReportKind::GivenBack, String::new(), Vec::new())?);
+        }
+        self.moved(task.id, TaskState::Assigned, None, batch)
+    }
+
+    // CHOICE[S3-Q2]: answer A built for the owner: the live try is closed as given back and a new Assigned names the
+    // one it replaces. On a fork it is the owner's word that resolves it.
+    pub fn reassign(&self, verb: &Name, args: AssignArgs) -> Result<Answer, Refusal> {
+        let task = self.load(args.task)?;
+        self.owner_only(&task)?;
+        if task.standing.fork.is_some() {
+            return self.resolve_fork(&task, args.to);
+        }
+        self.in_state(&task, verb, &[TaskState::Assigned, TaskState::Taken, TaskState::Blocked])?;
+        let mut batch = Batch::new().put(self.fact(task.id, task.place, Fact::Assigned { to: args.to, by: self.me(), replaces: task.standing.assignment, sets_aside: None })?);
+        if let Some(holder) = task.standing.holder {
+            batch = batch.put(self.report(&task, Some(holder.attempt), ReportKind::GivenBack, String::new(), Vec::new())?);
+        }
+        self.moved(task.id, TaskState::Assigned, None, batch)
+    }
+
+    /// `tasks.accept` (the assignee) and `tasks.take` (anyone, for a task open to take): the Accepted fact with its
+    /// try, which follows the try before it.
+    pub fn accept(&self, verb: &Name, args: TaskRef, take: bool) -> Result<Answer, Refusal> {
+        let task = self.load(args.task)?;
+        self.not_forked(&task)?;
+        self.no_watcher(&task, verb)?;
+        if let Some(holder) = task.standing.holder {
+            return Err(refuse(words::NOT_HOLDER, format!("the task is held by {}", holder.by.to_hex())));
+        }
+        let mut batch = Batch::new();
+        if take {
+            self.in_state(&task, verb, &[TaskState::Open])?;
+            if !task.meta.open_to_take {
+                return Err(refuse(words::NOT_ASSIGNEE, format!("the task is not open to take: it waits for an assign (the key {} opens new tasks)", keys::OPEN_TO_TAKE)));
+            }
+            // A take names only the taker itself.
+            batch = batch.put(self.fact(task.id, task.place, Fact::Assigned { to: self.me(), by: self.me(), replaces: None, sets_aside: None })?);
+        } else {
+            self.in_state(&task, verb, &[TaskState::Assigned])?;
+            if task.standing.assignee != Some(self.me()) {
+                return Err(refuse(words::NOT_ASSIGNEE, "the task is assigned to someone else"));
+            }
+        }
+        if !self.seen(&task, false, &Default::default()).ready {
+            return Err(refuse(words::NOT_IN_THAT_STATE, "the task is not ready: something it waits on has no result"));
+        }
+        let (after, number) = task.last_try().map_or((None, 1), |(attempt, number)| (Some(attempt), number.saturating_add(1)));
+        let attempt = act_row_id(self.cx.act, b"try");
+        // NEED[machine]: the context names no machine, so the fact names none.
+        let fact = Fact::Accepted { by: self.me(), attempt, number, after, machine: None };
+        // NEED[G4]: a person's hold is not claimed as a try of the core's (a kind of work with no runner); the try
+        // is this fact, keyed as every fact is by what it says (its try is this act's). It is never keyed by its
+        // number: two machines that have not met each make a try of the same number, and both rows must stand for
+        // the fold to tell them apart by the stamp.
+        batch = batch.put(self.fact(task.id, task.place, fact)?);
+        self.moved(task.id, TaskState::Taken, Some(attempt), batch)
+    }
+
+    pub fn decline(&self, verb: &Name, args: NoteArgs) -> Result<Answer, Refusal> {
+        let task = self.load(args.task)?;
+        self.in_state(&task, verb, &[TaskState::Assigned])?;
+        if task.standing.assignee != Some(self.me()) {
+            return Err(refuse(words::NOT_ASSIGNEE, "the task is assigned to someone else"));
+        }
+        let batch = Batch::new().put(self.report(&task, None, ReportKind::Declined, args.text, Vec::new())?);
+        self.moved(task.id, TaskState::Assigned, None, batch)
+    }
+
+    pub fn report_progress(&self, args: ReportArgs) -> Result<Answer, Refusal> {
+        let task = self.load(args.task)?;
+        let holder = self.holder_only(&task)?;
+        self.fits("what it waits on", args.blocked_on.len(), ceilings::WAITS_ON)?;
+        let (kind, state) = if args.blocked_on.is_empty() { (ReportKind::Progress, TaskState::Taken) } else { (ReportKind::Blocked, TaskState::Blocked) };
+        let batch = Batch::new().put(self.report(&task, Some(holder.attempt), kind, args.text, args.blocked_on)?);
+        let moved = self.moved(task.id, state, Some(holder.attempt), batch)?;
+        Ok(if kind == ReportKind::Blocked { moved.ending_in(receipts::BLOCKED) } else { moved })
+    }
+
+    /// `tasks.wait`: the block is recorded. NEED[park]: a run is not parked by this pack; Run's park is the core's.
+    pub fn wait(&self, args: WaitArgs) -> Result<Answer, Refusal> {
+        if args.on.is_empty() {
+            return Err(refuse(words::INPUT_UNREADABLE, "a wait names what it waits on"));
+        }
+        self.report_progress(ReportArgs { task: args.task, text: String::new(), blocked_on: args.on })
+    }
+
+    pub fn give_back(&self, args: NoteArgs) -> Result<Answer, Refusal> {
+        self.not_blank("the reason of a give-back", &args.text)?;
+        let task = self.load(args.task)?;
+        let holder = self.holder_only(&task)?;
+        let batch = Batch::new().put(self.report(&task, Some(holder.attempt), ReportKind::GivenBack, args.text, Vec::new())?);
+        self.moved(task.id, Self::given_back_reads(&task), Some(holder.attempt), batch)
+    }
+
+    /// What a task reads as once its holder gave it back: a TAKE that is given back is spent, so the task is open
+    /// again for another taker; an assignment by the owner stands.
+    fn given_back_reads(task: &Loaded) -> TaskState {
+        if task.standing.by_take && task.standing.owner != task.standing.assignee { TaskState::Open } else { TaskState::Assigned }
+    }
+
+    /// `tasks.refuse`: what the holder's refusal dial allows. Voice records one objection and the task goes on;
+    /// veto or full gives it back.
+    pub fn refuse_task(&self, args: NoteArgs) -> Result<Answer, Refusal> {
+        // A refusal names its reason (the old door took none without one, `task_verb/refusal.rs`).
+        self.not_blank("the reason of a refusal", &args.text)?;
+        let task = self.load(args.task)?;
+        let holder = self.holder_only(&task)?;
+        // Only the AGENT that runs a task refuses it through the dial (the old door: "only an agent's own refusal
+        // reaches the refusal dial"). A person's no is no self-refusal: a person gives the task back or declines it.
+        if self.core.memory().writer().map(|writer| writer.class) != Some(WriterClass::Agent) {
+            return Err(refuse(words::REFUSAL_NOT_ALLOWED, format!("only an agent that runs a task refuses it through its dial: a person gives the task back ({}) or declines it ({})", verbs::GIVE_BACK, verbs::DECLINE)));
+        }
+        // The dial: a level the key holds wins; its default word says "by the kind of vault", which reads as no
+        // level set. NEED[TASK-VAULT-KIND]: the kind of the vault and the domain of a task are no values a body
+        // reads, so the default is taken as a work vault's and a logistics task's: voice.
+        let set = match self.cx.settings.get(&keys::REFUSAL) {
+            Some(Value::Text(word)) => RefusalLevel::from_word(word),
+            _ => None,
+        };
+        let level = refusal::resolve(set, VaultKind::Work, RefusalDomain::Logistics);
+        let objected = task.reports.iter().any(|(seen, _)| seen.attempt == Some(holder.attempt) && seen.kind == ReportKind::Objected);
+        match refusal::judge(level, objected) {
+            RefusalOutcome::NotAllowed => Err(refuse(words::REFUSAL_NOT_ALLOWED, format!("the refusal dial is at {}: the key {} lets the holder object or refuse", level.word(), keys::REFUSAL))),
+            RefusalOutcome::Objected if objected => self.moved(task.id, task.state, Some(holder.attempt), Batch::new()),
+            RefusalOutcome::Objected => Ok(self.moved(task.id, task.state, Some(holder.attempt), Batch::new().put(self.report(&task, Some(holder.attempt), ReportKind::Objected, args.text, Vec::new())?))?.ending_in(receipts::OBJECTED)),
+            RefusalOutcome::GivenBack => Ok(self.moved(task.id, Self::given_back_reads(&task), Some(holder.attempt), Batch::new().put(self.report(&task, Some(holder.attempt), ReportKind::Refused, args.text, Vec::new())?))?.ending_in(receipts::REFUSED)),
+        }
+    }
+
+    /// `tasks.finish`: the result of the caller's open try, expecting no result of that try yet.
+    pub fn finish(&self, args: FinishArgs) -> Result<Answer, Refusal> {
+        let task = self.load(args.task)?;
+        let holder = self.holder_only(&task)?;
+        if args.attempt.is_some_and(|attempt| attempt != holder.attempt) {
+            return Err(refuse(words::CLOSED_TRY, "the try named is not the try that stands"));
+        }
+        // NEED[roster]: "on the roster at the finish" is not looked up: the roster is no value a body can read.
+        let (own, draft) = self.result(task.id, task.place, Some(holder.attempt), Outcome::Done, args.result.clone(), Some(&args))?;
+        let batch = Batch::new().expect(id_key(&kinds::RESULT, task.id, own), Expected::Absent).put(draft);
+        self.moved(task.id, TaskState::Done, Some(holder.attempt), batch)
+    }
+
+    /// `tasks.redo`: the owner sets the result aside and assigns again; the old result stays as a row.
+    pub fn redo(&self, verb: &Name, args: NoteArgs) -> Result<Answer, Refusal> {
+        let task = self.load(args.task)?;
+        self.owner_only(&task)?;
+        self.in_state(&task, verb, &[TaskState::Done])?;
+        let Some((closing, _)) = task.closing() else { return Err(refuse(words::NOT_IN_THAT_STATE, "the task has no result to set aside")) };
+        let to = task.standing.assignee.unwrap_or(closing.by);
+        let mut batch = Batch::new().put(self.fact(task.id, task.place, Fact::Assigned { to, by: self.me(), replaces: task.standing.assignment, sets_aside: Some(closing.id) })?);
+        if !args.text.is_empty() {
+            batch = batch.put(self.report(&task, None, ReportKind::Progress, args.text, Vec::new())?);
+        }
+        self.moved(task.id, TaskState::Assigned, None, batch)
+    }
+
+    /// `tasks.fail`: the owner closes the task as failed. The result names no try.
+    pub fn fail(&self, verb: &Name, args: NoteArgs) -> Result<Answer, Refusal> {
+        self.not_blank("the cause of a failure", &args.text)?;
+        let task = self.load(args.task)?;
+        self.owner_only(&task)?;
+        self.in_state(&task, verb, &[TaskState::Open, TaskState::Assigned, TaskState::Taken, TaskState::Blocked, TaskState::Unconfirmed])?;
+        let (_, draft) = self.result(task.id, task.place, None, Outcome::Failed, args.text, None)?;
+        self.moved(task.id, TaskState::Failed, None, Batch::new().put(draft))
+    }
+
+    /// `tasks.cancel`: the Cancelled fact. A cancel wins over an assign or an accept that did not see it.
+    /// `forced` (`tasks.cancel.force`): the caller need not be the task's owner; the Gate judged that it holds that
+    /// power, which no role preset gives (the vault's Owner holds every power).
+    /// The task's open asks are left as they are, as the old moves left them (`task_verb/query_facade/cancel_effect.rs`
+    /// stops a task's live tries and writes the Cancelled fact, nothing else).
+    pub fn cancel(&self, verb: &Name, args: NoteArgs, forced: bool) -> Result<Answer, Refusal> {
+        let task = self.load(args.task)?;
+        if !forced {
+            self.owner_only(&task)?;
+        }
+        if task.state.is_end() {
+            return Err(refuse(words::NOT_IN_THAT_STATE, format!("the task reads as {}, and {verb} is no move from there", task.state.word())));
+        }
+        let mut batch = Batch::new().put(self.fact(task.id, task.place, Fact::Cancelled { by: self.me() })?);
+        if !args.text.is_empty() {
+            batch = batch.put(self.report(&task, None, ReportKind::Progress, args.text, Vec::new())?);
+        }
+        let answer = self.moved(task.id, if task.meta.role == Role::Ask { TaskState::Withdrawn } else { TaskState::Cancelled }, None, batch)?;
+        Ok(match (task.meta.role, task.meta.watch) {
+            (Role::Ask, _) if task.meta.ask.as_ref().is_some_and(|spec| spec.until.is_some()) => answer.disarming(jobs::ASK_CUTOFF, task_key(task.id)),
+            (_, true) if task.meta.due.is_some() => answer.disarming(jobs::WATCH, task_key(task.id)),
+            _ => answer,
+        })
+    }
+
+    /// `tasks.checkin`: one occurrence of a habit, as a child done at once; the streak is made again from the
+    /// habit's check-in children.
+    pub fn checkin(&self, args: CheckinArgs) -> Result<Answer, Refusal> {
+        self.fits("the note", args.note.len(), ceilings::LINE_BYTES)?;
+        let habit = self.load(args.habit)?;
+        if habit.meta.role != Role::Habit || habit.state.is_end() {
+            return Err(refuse(words::NOT_IN_THAT_STATE, "a check-in hangs under a habit that has not ended"));
+        }
+        if habit.standing.owner != Some(self.me()) && habit.standing.assignee != Some(self.me()) {
+            return Err(refuse(words::NOT_HOLDER, "only the habit's owner or the one it is assigned to checks in"));
+        }
+        let meta = Meta { parent: Some(habit.id), ..Meta::of_role(Role::Checkin) };
+        let line = if args.note.is_empty() { habit.line.clone() } else { args.note };
+        let (checkin, mut batch) = self.put_task(line, &meta, b"checkin", None)?;
+        let (_, result) = self.result(checkin, self.cx.place, None, Outcome::Done, String::new(), None)?;
+        // The check-in is also a fact of the HABIT, so that a habit's check-ins are read by the prefix of its own
+        // key (no walk of every task of the place).
+        batch = batch.put(self.fact(checkin, self.cx.place, Fact::Owner { owner: self.me() })?).put(result).put(self.fact(habit.id, habit.place, Fact::CheckedIn { by: self.me(), checkin })?);
+        // The streak is made again from the habit's check-ins whose child still stands, and this one: from all of
+        // them, or the answer says it is partial and no streak row is written from a part.
+        let (mut days, partial) = checkin_days(&habit.facts, ceilings::CHECKINS_READ, |child| self.view.get(&task_key(child)).is_some_and(|row| row.kind == kinds::TASK));
+        days.push(self.cx.at.0 / DAY_MS);
+        let streak = tree::streak(&days);
+        if !partial {
+            batch = batch.put(self.draft(&kinds::STREAK, streak_key(habit.id), habit.place, &StreakRow { habit: habit.id, streak })?);
+        }
+        done(&CheckedIn { checkin, streak, partial }, batch)
+    }
+
+    /// The job `tasks.watch`, armed for one watcher task at its due time: it writes the watcher's result, once.
+    pub fn watch(&self, input: &[u8]) -> Result<Answer, Refusal> {
+        let task = self.own_job_task(&jobs::WATCH, input)?;
+        let Some(task) = task.filter(|task| task.meta.watch && !task.state.is_end() && task.meta.due.is_some_and(|due| due <= self.cx.at)) else { return done(&false, Batch::new()) };
+        // The watcher's one result is keyed by the TASK, so a second firing (on another machine too) meets the
+        // first one's key and writes no second result.
+        let key = id_key(&kinds::RESULT, task.id, Id::of(purposes::ROW, &[&task.id.to_stored(), b"watch"]));
+        let row = ResultRow { task: task.id, attempt: None, outcome: Outcome::Done, text: String::new(), by: self.me(), behind: None, judged: None };
+        done(&true, Batch::new().expect(key.clone(), Expected::Absent).put(self.draft(&kinds::RESULT, key, task.place, &row)?))
+    }
+
+    /// The task a firing of one of the pack's armed jobs is about. Only the pack's own act is trusted with the key:
+    /// a call by hand of a job's verb is refused. A task that is gone reads as `None`: the firing then does nothing.
+    pub fn own_job_task(&self, job: &Name, input: &[u8]) -> Result<Option<Loaded>, Refusal> {
+        if !self.cx.is_own_act_of(&PACK) {
+            return Err(refuse(words::NO_SUCH_ENTRY, format!("{job} is run by the pack's own armed job alone")));
+        }
+        Ok(task_of_key(&armed_about(input)?).and_then(|task| self.try_load(task)))
+    }
+}
+
+/// The days of a habit's check-ins, from its own facts: each `CheckedIn` fact its writer wrote for itself, whose
+/// child `stands`. At most `most` facts are read; true when more were there (the days are then a part).
+pub fn checkin_days(facts: &[crate::facts::FactSeen], most: usize, stands: impl Fn(Id) -> bool) -> (Vec<u64>, bool) {
+    let mut checkins = facts.iter().filter_map(|seen| match &seen.fact {
+        Fact::CheckedIn { by, checkin } if *by == seen.written_by => Some((seen.at.0 / DAY_MS, *checkin)),
+        _ => None,
+    });
+    let days = checkins.by_ref().take(most).filter(|(_, checkin)| stands(*checkin)).map(|(day, _)| day).collect();
+    (days, checkins.next().is_some())
+}
+
+/// The refusal of a move on a task whose assignment is forked: the task and both people, by id.
+pub fn fork(task: Id, one: Id, other: Id) -> Refusal {
+    refuse(words::ASSIGNMENT_FORK, format!("the task {} is assigned to two different people, {} and {}: nobody is picked", task.to_hex(), one.to_hex(), other.to_hex()))
+}

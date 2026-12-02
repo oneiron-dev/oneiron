@@ -110,11 +110,18 @@ fn a_lapse_of_the_occurrence_in_flight_keeps_the_arming_made_again_under_its_mar
     b.apply(arm_about(&b.view(), &job, &account, m(100), &arming(0)));
     b.apply(start(&b.view(), &key, m(100), &here()));
     b.apply(arm_about(&b.view(), &job, &account, later, &arming(110)));
-    b.apply(fail(&b.view(), &key, m(120)));
-    let late = m(b.row(&key).unwrap().due_at().0 + 51);
+    // The occurrence in flight stops at its budget with a cursor, runs again and is refused: a failure, and a notice.
+    b.apply(stop_at_budget(&b.view(), &key, m(112), b"page 2".to_vec()));
+    b.apply(start(&b.view(), &key, m(112), &here()));
+    b.apply(refuse(&b.view(), &key, m(120)));
+    let before = b.row(&key).unwrap();
+    assert_eq!((before.failures(), before.cursor(), before.refusal_noticed), (1, Some(&b"page 2"[..]), true));
+    let late = m(before.due_at().0 + 51);
     b.apply(lapse(&b.view(), &key, late));
     let row = b.row(&key).expect("the later arming stays");
     assert_eq!((row.started_at(), row.next_due(), row.due_at()), (None, later, later));
+    // The later arming is another occurrence: it carries no failure, cursor or notice of the lapsed one, as after `finish`.
+    assert_eq!((row.failures(), row.cursor(), row.refusal_noticed), (0, None, false));
     assert!(due(&b.view(), m(late.0 + 1), &here()).is_empty(), "nothing fires before the later time");
     b.apply(start(&b.view(), &key, later, &here()));
     b.apply(finish(&b.view(), &key, m(later.0 + 1)));
