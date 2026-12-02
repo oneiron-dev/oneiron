@@ -63,6 +63,9 @@ a deleted mark would come back from another machine. The same rows give the same
 - A cap set back to an earlier number finds that number's marks: nothing is told again in that period.
 - OPEN: the marks of past periods and of earlier caps stay (levels by caps by periods by lines, for the life of the
   line). Removing them needs a delete that travels; until then they go only with an erase.
+- OPEN (BUDGET-N5): a mark is written at the place of the act the hook ran after, and the compare reads the marks its
+  view gives. A line whose work is held from two places needs its marks at the LINE's own place: until the moment is
+  fired there, the second place does not see the first one's mark, gives the words again and cannot write its own.
 - OPEN (sentence 8): that a LINE's erase takes its marks needs the line's row key in `BudgetHit` (BUDGET-N5): the mark's
   key then starts with it and the kind says it goes with the line's kind (`KindDecl::goes_with`), or names the line's
   row as its source. The same for a mark that goes with its payer (the erase half of BUDGET-N1): the payer's id is
