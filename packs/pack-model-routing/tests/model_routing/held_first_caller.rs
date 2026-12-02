@@ -48,3 +48,39 @@ fn a_failover_under_a_caller_held_first_is_asked_once_and_the_second_offer_serve
     let applied = |verb: &Name| receipts.iter().filter(|stored| stored.verb == *verb && stored.end == ReceiptEnd::Applied).count();
     assert_eq!((applied(&verbs::GENERATE), applied(&verbs::ATTEMPT_FREE)), (1, 2), "the call and both attempts went under the one yes");
 }
+
+/// A caller that names the fill turn of a place where NONE STANDS YET (a place inside the catalogue's own, where no
+/// walk ran): the ask holds the row as one not there, and a row not there covers no fill. The Owner's yes carries
+/// the call, the bind and the attempt; the fill, bound to the turn the bind has put, asks a second time, and after
+/// that yes the call is served with one request. The turn stands from then on: the next call there is asked once.
+#[test]
+fn a_caller_held_first_where_no_turn_stands_yet_is_asked_a_second_time_for_the_fill_and_the_next_call_there_is_asked_once() {
+    let mut vault = vault_with(&[offered("filler-a", serves)]);
+    let guest = vault.let_in("guest-a", None);
+    vault.give(Holder::person(guest.person), None, &[verbs::GENERATE, verbs::BIND, verbs::ATTEMPT_FREE], Reach::Vault);
+    // A facet of the world the catalogue stands at: a place inside it, with no catalogue row and no turn of its own.
+    let facet = core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("model-routing.tests"), &[b"a-facet"]);
+    let inside = core_pack_api::rows::scope::Place { facet: core_pack_api::rows::scope::Axis::One(facet), ..home() };
+    let turn = core_pack_api::rows::store::RowKey::new(pack_model_routing::kinds::FILL, postcard::to_allocvec(&inside).expect("plain data"));
+    let frame = |text: &str| {
+        let mut call = chat();
+        call.params.insert("temperature".to_string(), text.to_string());
+        core_pack_api::ActInput { args: postcard::to_allocvec(&call).expect("plain data"), binds: vec![turn.clone()], ..core_pack_api::ActInput::default() }
+    };
+    let answer = vault.call(Some(guest.key), verbs::GENERATE, frame("0"), inside);
+    assert!(matches!(answer, CallAnswer::Held { .. }), "the call waits for its ask: {answer:?}");
+    vault.answer_the_one_open_ask();
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.is_empty(), "nothing refused: {refusals:?}");
+    assert_eq!((vault.open_asks().len(), requests_at(&mut vault, "filler-a")), (1, 0), "the fill asks a second time, and nothing was sent before its yes");
+    vault.answer_the_one_open_ask();
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.is_empty() && vault.open_asks().is_empty(), "served after the second yes: {refusals:?}");
+    assert_eq!(requests_at(&mut vault, "filler-a"), 1, "one request in all");
+    let answer = vault.call(Some(guest.key), verbs::GENERATE, frame("1"), inside);
+    assert!(matches!(answer, CallAnswer::Held { .. }), "the next call waits for its ask: {answer:?}");
+    vault.answer_the_one_open_ask();
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.is_empty() && vault.open_asks().is_empty(), "the turn stands now: one ask, no second: {refusals:?}");
+    assert_eq!(requests_at(&mut vault, "filler-a"), 2, "the second call's one request");
+}
