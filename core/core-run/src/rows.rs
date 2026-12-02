@@ -325,6 +325,10 @@ pub struct TryRow {
     pub(crate) took: Option<Measured>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) waited: Option<Measured>,
+    /// The moment before which no next try is made, as the Gate named it when this try of a pack's work ended
+    /// refused for good: an ask again of the work keeps it ([`enqueue_pack_work`](crate::enqueue_pack_work)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) next_not_before: Option<Moment>,
 }
 
 impl TryRow {

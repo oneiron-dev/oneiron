@@ -1,0 +1,117 @@
+//! The declaration of the ranked search: everything the core carries it by. Data only.
+
+use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort, HALF_LIFE_DAYS_BY_KIND};
+use crate::forms::names as form;
+use crate::reply_presentation::READER_TOKEN_BUDGET;
+use crate::{PACK, keys, verbs, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::{BodyForm, Declaration, FileDecl, PlaceFrom, RolePreset, ShownTo, VerbDecl, Version, Words};
+use std::collections::BTreeMap;
+
+/// The version of this pack's declaration.
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// How many rows a reply serves by default (the design's 3.3; old `memory/recall/mod.rs`, the default limit).
+pub const ROWS_DEFAULT: i64 = 20;
+/// The depth of each list in the merge (the design's 3.3, ARCH-0004 `#merge-rule-ruling`).
+pub const FUSION_LIST_DEPTH: i64 = 80;
+/// The floors of a vector score in hundredths: 0.30 weak, 0.50 strong (old `oneiron-base/src/config.rs` 255 to 297).
+pub const FLOOR_WEAK: i64 = 30;
+pub const FLOOR_STRONG: i64 = 50;
+/// The entry of a map key that holds the value for anything the map does not name.
+pub const DEFAULT_ENTRY: &str = "default";
+/// The value of `recall.reader_budget` that skips ranked search.
+pub const NO_SEARCH: &str = "none";
+
+/// The text for models that says what the pack is for. The core stores and hashes it and does not read it.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// The pack's declaration.
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    d.words = Words {
+        // No purpose: a run's id is answered once run rows exist (RANK-N1).
+        purposes: Vec::new(),
+        receipt_words: words::RECEIPT.to_vec(),
+        error_words: words::ERRORS.to_vec(),
+        role_presets: vec![
+            RolePreset { role: MEMBER, powers: vec![verbs::ASK, verbs::STEP] },
+            RolePreset { role: STEWARD, powers: vec![verbs::ASK, verbs::STEP] },
+        ],
+    };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d
+}
+
+/// Two reads. Each acts at the place its input names and shows to the caller and the audience the frame lists:
+/// the view then narrows to what each of them may read. A repeat ranks again (a read keeps no answer).
+fn declared_verbs() -> Vec<VerbDecl> {
+    let read = |name, input| VerbDecl {
+        place: PlaceFrom::Input,
+        shows_to: ShownTo::Input { people: true, contacts: true },
+        answer_not_kept: true,
+        ..VerbDecl::read(name, input, form::REPLY)
+    };
+    vec![read(verbs::ASK, form::ASK_ARGS), read(verbs::STEP, form::STEP_ARGS)]
+}
+
+/// The keys. Each is NORMAL: a preference that refuses nothing (the brief's ruling (a)). Each is honoured by the
+/// body; a key nothing honours yet is not declared (`NOTES.md`).
+fn declared_keys() -> Vec<KeyDecl> {
+    let people = [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person];
+    let key = |name, value: Value| KeyDecl::new(name, value.clone(), value, CompareRule::NotComparable).at(&people);
+    vec![
+        key(keys::EFFORT_DEFAULT, Value::Name(Name::new(Effort::default().name()))),
+        key(keys::ROWS_DEFAULT, Value::Int(ROWS_DEFAULT)),
+        key(keys::READER_BUDGET, map([(DEFAULT_ENTRY.to_owned(), Value::Int(READER_TOKEN_BUDGET as i64))])),
+        key(keys::FUSION_LIST_DEPTH, Value::Int(FUSION_LIST_DEPTH)),
+        key(keys::FLOOR, map([(DEFAULT_ENTRY.to_owned(), floor_pair(FLOOR_WEAK, FLOOR_STRONG))])),
+        key(keys::DECAY_HALF_LIFE, half_lives_today()),
+        key(keys::BLEND_WEIGHTS, seed_weights()),
+        key(keys::DECAY_ACCESS, access_today()),
+    ]
+}
+
+fn map(entries: impl IntoIterator<Item = (String, Value)>) -> Value {
+    Value::Map(entries.into_iter().collect::<BTreeMap<_, _>>())
+}
+
+/// One pair of floors, in hundredths.
+pub fn floor_pair(weak: i64, strong: i64) -> Value {
+    map([("weak".to_owned(), Value::Int(weak)), ("strong".to_owned(), Value::Int(strong))])
+}
+
+/// The five seed weights of the blend in thousandths (old `oneiron-contracts/src/retrieval_telemetry.rs` 76 to 86).
+fn seed_weights() -> Value {
+    let seed = crate::linear_blend::BlendWeights::seed();
+    let thousandths = |weight: f32| Value::Int((weight * 1000.0).round() as i64);
+    map([
+        ("relevance".to_owned(), thousandths(seed.relevance)),
+        ("recency".to_owned(), thousandths(seed.recency)),
+        ("salience".to_owned(), thousandths(seed.salience)),
+        ("confidence".to_owned(), thousandths(seed.confidence)),
+        ("gravity".to_owned(), thousandths(seed.gravity)),
+    ])
+}
+
+/// Today's read-side decay of a claim (old `oneiron-verb-wire/src/claim/decay.rs` 1 to 17).
+fn access_today() -> Value {
+    use crate::claim_decay::{ACCESS_FACTOR_FLOOR, DURABLE_HALF_LIFE_DAYS, EPHEMERAL_HALF_LIFE_DAYS, STANDARD_HALF_LIFE_DAYS};
+    map([
+        ("durable_days".to_owned(), Value::Int(DURABLE_HALF_LIFE_DAYS as i64)),
+        ("standard_days".to_owned(), Value::Int(STANDARD_HALF_LIFE_DAYS as i64)),
+        ("ephemeral_days".to_owned(), Value::Int(EPHEMERAL_HALF_LIFE_DAYS as i64)),
+        ("floor".to_owned(), Value::Int((ACCESS_FACTOR_FLOOR * 1000.0).round() as i64)),
+    ])
+}
+
+/// Today's half-lives in whole days (old `pipeline/types.rs` 49 to 85); `default` for a kind not listed.
+fn half_lives_today() -> Value {
+    let listed = HALF_LIFE_DAYS_BY_KIND.iter().map(|&(kind, days)| (kind.to_owned(), Value::Int(days as i64)));
+    map(listed.chain([(DEFAULT_ENTRY.to_owned(), Value::Int(DEFAULT_HALF_LIFE_DAYS as i64))]))
+}

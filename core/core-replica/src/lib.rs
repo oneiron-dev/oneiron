@@ -78,6 +78,10 @@ mod receive_refusal_tests;
 #[cfg(test)]
 mod receive_door_tests;
 #[cfg(test)]
+mod receive_beside_tests;
+#[cfg(test)]
+mod receive_redaction_tests;
+#[cfg(test)]
 mod receive_vector_tests;
 #[cfg(test)]
 mod delete_marks_tests;
@@ -261,6 +265,8 @@ pub mod words {
     pub const PURGE_UNDER_HOLD: Name = Name::new("replica.purge_under_hold");
     /// A catalogue row's declaration is not the one its digest pins.
     pub const CATALOGUE_DIGEST: Name = Name::new("replica.catalogue_digest");
+    /// A catalogue unit's key is not in the catalogue's table: a row of another table never lands as one.
+    pub const NOT_IN_THE_CATALOGUE: Name = Name::new("replica.not_in_the_catalogue");
     /// A mark unit whose mark row is not a mark, or does not name the row it marks.
     pub const NOT_A_MARK: Name = Name::new("replica.not_a_mark");
     /// Only the home machine sends a replacement of a part (ARCH-0023b).
@@ -290,6 +296,9 @@ pub mod words {
     /// A batch puts another content over a record that stands, by a plain put or by a delete and a
     /// put: a record's content does not change (a new record, or a plain row for content that changes).
     pub const RECORD_CONTENT_CHANGED: Name = Name::new("replica.record_content_changed");
+    /// A row that rides beside a unit's own row is not that row's lineage at that row's place (nothing
+    /// else lands beside a row), or a lineage came as a unit's own row (it lands only beside its row).
+    pub const NOT_ITS_LINEAGE: Name = Name::new("replica.not_its_lineage");
 }
 
 /// Every word of [`words`] (the whole crate's: [`notion::words`]).
@@ -308,6 +317,7 @@ pub fn words() -> Vec<Name> {
         CUSTODY_NEEDS_ACT,
         PURGE_UNDER_HOLD,
         CATALOGUE_DIGEST,
+        NOT_IN_THE_CATALOGUE,
         NOT_A_MARK,
         NOT_HOME,
         NOT_COMPARED,
@@ -322,6 +332,7 @@ pub fn words() -> Vec<Name> {
         PIECE_REFUSED,
         LARGE_BYTES_OVER_THE_BOUND,
         RECORD_CONTENT_CHANGED,
+        NOT_ITS_LINEAGE,
     ]
 }
 

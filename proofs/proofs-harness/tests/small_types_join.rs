@@ -334,6 +334,9 @@ impl CoreCalls for NothingAsked {
     fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
         Err(Refusal::new(NOT_THERE, "the small body reads no bytes"))
     }
+    fn fill_outcome(&self, _: &core_pack_api::PortCall) -> Option<core_pack_api::PortAnswer> {
+        None
+    }
     fn call_port(&self, _: &core_pack_api::PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> core_pack_api::PortAnswer {
         core_pack_api::PortAnswer::Refused(Refusal::new(NOT_THERE, "the small body calls no port"))
     }

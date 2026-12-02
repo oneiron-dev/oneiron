@@ -65,6 +65,7 @@ impl HandedValues {
             protected: &self.protected,
             removed_through: &self.removed_through,
             pins: &self.pins,
+            catalogue_table: Some(const { &core_pack::TABLE_CATALOGUE }),
             at: self.at,
         }
     }
