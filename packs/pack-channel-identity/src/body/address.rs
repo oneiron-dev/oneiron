@@ -37,8 +37,10 @@ enum Asked<T> {
 impl Run<'_> {
     /// One call of the pack that provides this kind of address.
     fn ask<T: serde::de::DeserializeOwned>(&self, provider: &Name, operation: Name, request: &[u8]) -> Result<Asked<T>, Refusal> {
+        let ends_in_a_reference = operation == port::PROVISION || operation == port::PROVE;
         match self.core.call_port(&PortCall::new(port::PROVIDER, operation).filled_by(provider.clone()), request, None) {
-            PortAnswer::Answered(bytes) => Ok(Asked::Answered(super::read_port_answer(&bytes)?)),
+            PortAnswer::Answered(bytes) if ends_in_a_reference => Ok(Asked::Answered(super::read_answer_with_reference(&bytes)?)),
+            PortAnswer::Answered(bytes) => Ok(Asked::Answered(super::decode(&bytes, "the provider's answer")?)),
             PortAnswer::Held(held) => Ok(Asked::Waits(Answer::waiting_on(held))),
             PortAnswer::DoneNotAtHand(_) => Ok(Asked::NotAtHand),
             other => Err(other.answered().err().unwrap_or_else(|| unreadable("the port's answer"))),

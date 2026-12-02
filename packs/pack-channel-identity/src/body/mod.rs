@@ -69,10 +69,10 @@ fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
     postcard::from_bytes(bytes).map_err(|_| unreadable(what))
 }
 
-/// An answer of the port `identity.provider`. The provider's reference is the LAST field of an answer that carries
+/// An answer of `provision` or of `prove`. The provider's reference is the LAST field of the variants that carry
 /// one, and a filler built before it wrote none: one zero byte more reads such an answer with an empty reference,
-/// and lies past the end of every other answer.
-pub(crate) fn read_port_answer<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
+/// and lies past the end of every other variant. No other answer of the port is read so.
+pub(crate) fn read_answer_with_reference<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
     decode(&[bytes, &[0]].concat(), "the provider's answer")
 }
 

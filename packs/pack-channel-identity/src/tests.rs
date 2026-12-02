@@ -35,21 +35,21 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
 /// the reference's length and bytes; `Proved::Held` is variant 0, then the login (0: none), then the reference.
 #[test]
 fn the_ports_answers_carry_the_providers_reference_last_and_an_answer_written_before_it_reads_with_none() {
-    use crate::body::read_port_answer;
+    use crate::body::read_answer_with_reference;
     use crate::forms::{Proved, Provisioned};
     let reference = b"mail.example.net/a1".to_vec();
     let framed = |variant: &[u8]| [variant, &[19], reference.as_slice()].concat();
     assert_eq!(postcard::to_allocvec(&Provisioned::Unknown { reference: reference.clone() }).unwrap(), framed(&[2]));
     assert_eq!(postcard::to_allocvec(&Provisioned::Held { login: None, reference: reference.clone() }).unwrap(), framed(&[0, 0]));
     assert_eq!(postcard::to_allocvec(&Proved::Held { login: None, reference: reference.clone() }).unwrap(), framed(&[0, 0]));
-    assert_eq!(read_port_answer::<Proved>(&framed(&[0, 0])), Ok(Proved::Held { login: None, reference: reference.clone() }));
+    assert_eq!(read_answer_with_reference::<Proved>(&framed(&[0, 0])), Ok(Proved::Held { login: None, reference: reference.clone() }));
     // An empty reference is one zero byte, always written; an answer of a filler built before the field has none.
     assert_eq!(postcard::to_allocvec(&Provisioned::Unknown { reference: Vec::new() }).unwrap(), [2, 0]);
-    assert_eq!(read_port_answer::<Provisioned>(&[2]), Ok(Provisioned::Unknown { reference: Vec::new() }));
-    assert_eq!(read_port_answer::<Provisioned>(&[0, 0]), Ok(Provisioned::Held { login: None, reference: Vec::new() }));
-    assert_eq!(read_port_answer::<Proved>(&[0, 0]), Ok(Proved::Held { login: None, reference: Vec::new() }));
-    assert_eq!((read_port_answer::<Provisioned>(&[1]), read_port_answer::<Proved>(&[2])), (Ok(Provisioned::Leaving), Ok(Proved::CannotTell)));
-    assert_eq!(read_port_answer::<Provisioned>(&[9]).map_err(|refusal| refusal.word), Err(words::UNREADABLE));
+    assert_eq!(read_answer_with_reference::<Provisioned>(&[2]), Ok(Provisioned::Unknown { reference: Vec::new() }));
+    assert_eq!(read_answer_with_reference::<Provisioned>(&[0, 0]), Ok(Provisioned::Held { login: None, reference: Vec::new() }));
+    assert_eq!(read_answer_with_reference::<Proved>(&[0, 0]), Ok(Proved::Held { login: None, reference: Vec::new() }));
+    assert_eq!((read_answer_with_reference::<Provisioned>(&[1]), read_answer_with_reference::<Proved>(&[2])), (Ok(Provisioned::Leaving), Ok(Proved::CannotTell)));
+    assert_eq!(read_answer_with_reference::<Provisioned>(&[9]).map_err(|refusal| refusal.word), Err(words::UNREADABLE));
 }
 
 /// A provider is asked about a row only when the row holds the address its own key is made from, in any spelling
