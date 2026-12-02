@@ -3256,6 +3256,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-personal-asr"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-model-routing",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-recall-ranking"
 version = "0.0.1"
 dependencies = [
