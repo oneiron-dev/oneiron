@@ -7,7 +7,7 @@ TT-1 | an entity whose document has the form `Tree`, read back by a body for eve
 TT-2 | a way for a body to put one of its declared receipt words on its act's receipt | the brief's receipt words placed, pinned, reshaped, forked need one | none. ANSWERED by the core (`Answer::ending_in`): the four words are declared and said
 
 SETUP-PROJECT | the test set-up starts a project: a helper that makes a project the real way and answers its place | "a project's fork" must be proved at a real project | the fork half of sentence 4
-READ-RUNS | a read verb of `outcome-attribution` for its rows of runs: the type, the axis and the winner of each row a proposal rests on | what a counted row says is the caller's word today | none: the rows are counted, their meaning is not checked
+READ-RUNS | a read verb of `outcome-attribution` for its rows of runs: the type, the axis and the winner of each row a proposal rests on | only that pack can say which row is a run | sentence 8's second half through the host ("with the key at 1 the same proposal lands"), and every split, merge and promotion: until the verb is published a proposal that rests on rows is refused (`tasktype.not_a_run`)
 
 ## Known by id (listed in the brief or named by the lead; not filed again)
 G9 | `checkin.decide`, which puts a pack's typed question to the model that answers typed questions | the placement is a routed typed judgment; today the rule rung reads alone | the half of sentence 2 that needs a real scored judgment, and sentence 7

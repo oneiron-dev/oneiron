@@ -1,34 +1,47 @@
-# pack-task-types: notes (the first build and the mend run after its second reading)
+# pack-task-types: notes (the first build and the two mend runs after its readings)
 
-**The three numbers** (on the builders' machine, shared with other builders): `tools/crate_seconds.sh pack-task-types`, one run of the tool at a load near 28: `cargo check -p pack-task-types` after a one-line edit 0.39 s (the workspace's check after it 0.58 s); its tests 1.50 s (build and run);
-1,571 lines of Rust, tests apart (688 lines of tests), against 3,024 old lines.
+**The three numbers** (on the builders' machine, shared with other builders): `tools/crate_seconds.sh pack-task-types`, one run of the tool at a load near 23: `cargo check -p pack-task-types` after a one-line edit 0.30 s (the workspace's check after it 0.42 s); its tests 2.39 s (build and run);
+1,626 lines of Rust, tests apart (738 lines of tests), against 3,024 old lines.
 
 The pack `tasktype` answers one question once: what kind of task is this? It keeps one tree of types with its
 versions and a project's fork, and places each task and spawn in it. Seven verbs, two tables of its own, three
 Setting keys (today's numbers of the old code), four receipt words, no job, no hook, no port, hears nothing, asks no
 Grant for itself.
 
+A VERSION'S NAME (`forms::Version`): its number together with a mark, the fingerprint of its number, scope and
+types. A version is told apart by what it is, so the same rows give the same names and the same tree in force on
+every machine and at every read; nothing is numbered at a read. Two machines that propose apart can each make a
+version of one number: both stay, each under its own name, and of the two the one whose mark sorts first is in
+force (the newest version is the highest number, then the first mark). A proposal names the version it was read
+from by that name (`ProposeArgs::based_on`), a placement's stamp (`TypeRef::version`), a fork
+(`Scope::Project::forked_from_version`), a restore and the two reads carry it too.
+
 ## The gate (the brief's section 6), sentence by sentence
 
 | # | sentence | state | test (`tests/task_types/gate.rs`) |
 |---|---|---|---|
-| 1 | after the install `tasktype.tree.read` answers version 1 with the seven seeded types | PASSED | `after_the_install_tree_read_answers_version_1_with_the_seven_seeded_types` |
+| 1 | after the install `tasktype.tree.read` answers version 1 with the seven seeded types | PASSED. The answer comes from the seed held as data in the crate, not from a stored row (G14, CHOICE[tree-rows]): what the test proves through the host is that the installed verb answers it | `after_the_install_tree_read_answers_version_1_with_the_seven_seeded_types` |
 | 2 | `tasktype.place` writes one placement that names a type and the tree's version, and `tasktype.of` answers both | PASSED for the rule rung (no model is in hand) | `place_writes_one_placement_that_names_a_type_and_the_trees_version_and_of_answers_both` |
 | 2 | an unsure judgment places at the root | PASSED for the rule rung (`an_unsure_placement_places_at_the_root`); through a real scored judgment NOT PASSED, G9 | |
 | 3 | a pin stands over a judgment; after `tasktype.unpin` the judgment's type is read again | PASSED; the "judgment" is the rule rung's (a scored one: G9) | `a_pin_stands_over_a_judgment_and_after_unpin_the_judgments_type_is_read_again` |
-| 4 | after a new version, old placements name the old version; close, reopen and tick change no row | PASSED | `after_a_new_version_old_placements_name_the_old_version_and_a_close_reopen_and_tick_change_no_row` |
-| 4 | a project's fork names the version it left | NOT PASSED: the test set-up starts no project (a need of the set-up, filed with the lead). The fork is tried at a facet of the world, which is not counted: `a_fork_at_a_narrower_place_names_the_version_it_left_and_a_judgment_made_in_the_fork_stands_before_an_older_one_of_the_vaults_tree` | |
+| 4 | after a new version, old placements name the old version; close, reopen and tick change no row | PASSED (the new version is a person's authored tree) | `after_a_new_version_old_placements_name_the_old_version_and_a_close_reopen_and_tick_change_no_row` |
+| 4 | a project's fork names the version it left | NOT PASSED: SETUP-PROJECT (the test set-up starts no project). A fork is a project's: asked for at any other place it is refused, proved by `a_fork_asked_for_at_a_place_that_is_not_a_project_is_refused_and_writes_nothing`. The rule "a fork names the version it left" is proved on values (`src/tests.rs`, `a_fork_names_the_version_it_left`) | |
 | 5 | a reader with no Grant at the task's place gets no placement of that task from `tasktype.of` | PASSED (the Gate's word `grant.missing_power` asserted; a reader who holds the power in another place gets none) | `a_reader_with_no_grant_at_the_tasks_place_gets_no_placement_of_that_task` |
 | 6 | erasing a task removes its placement | PASSED (the pack switched off by the core's own verb during the erase) | `erasing_a_task_removes_its_placement` |
 | 7 | money leaving: a place on a spent line is refused by the judgment's hold; a replay pays once | NOT PASSED: G83, G9 (no nested judgment exists to hold or pay) | none |
-| 8 | a split with fewer than 3 runs for one winner is refused and names the key; at 1 it lands | PASSED, on stored rows the proposal rests on | `a_proposed_split_with_fewer_than_3_runs_for_one_winner_is_refused_and_names_the_key_and_with_the_key_at_1_the_same_proposal_lands` |
+| 8 | a split with fewer than 3 runs for one winner is refused and names the key | PASSED through the host for a proposal with no run; on the rule with values handed in for 2 runs against 3 (`src/tests.rs`, `a_split_with_fewer_runs_than_the_key_is_refused_and_names_the_key`) | `a_proposed_split_with_fewer_than_3_runs_for_one_winner_is_refused_and_names_the_key_and_rows_that_are_no_runs_outcome_count_for_nothing` |
+| 8 | with the key at 1 the same proposal lands | NOT PASSED through the host: it waits for the read verb of outcome-attribution (READ-RUNS). Proved on the rule with values handed in (the same test of `src/tests.rs`). Until the verb is published a proposal that rests on rows (three notes of the caller's own) is refused with `tasktype.not_a_run`, also with the key at 1: proved by the host test above | |
 
-Also proved through the host: `a_split_is_judged_on_the_rows_it_rests_on_and_never_on_a_number_the_caller_types`,
-`a_proposal_read_from_an_old_version_is_refused_and_restore_proposes_the_version_before`,
-`a_forks_leaf_that_held_up_takes_the_upstream_name_and_one_that_did_not_stays_in_the_fork` (with a fork out of the
-call's reach answered as one that is not there). The receipt words are each asserted on the receipt of a done act:
-`tasktype.placed` (sentence 2's test), `tasktype.pinned` (sentence 3's), `tasktype.reshaped` (sentence 4's),
-`tasktype.forked` (the fork's test).
+Also proved through the host:
+`two_versions_of_one_number_made_on_two_machines_read_in_one_order_on_both_and_a_third_proposal_comes_into_force_on_both`
+(two paired machines; old FIX 5216),
+`a_placement_a_pin_and_an_unpin_made_from_the_vaults_level_sit_at_the_tasks_place_and_a_reader_there_reads_them`
+(a caller at the whole of the world, a task at a narrower place, a member of that place reads all three),
+`a_proposal_read_from_an_old_version_is_refused_and_restore_proposes_the_version_before`. The receipt words asserted
+on the receipt of a done act: `tasktype.placed` (sentence 2's test), `tasktype.pinned` (sentence 3's),
+`tasktype.reshaped` (sentence 4's). `tasktype.forked` is NOT asserted through the host any more: no fork can be made
+there (SETUP-PROJECT). A promotion through the host: NOT PASSED (it needs a fork and runs: SETUP-PROJECT, READ-RUNS);
+its rule is proved on values (`a_promotion_needs_enough_held_out_runs_that_held_up`, FIX 9052's test).
 
 The four every pack owes: installed and used with no step by hand (every test: `installed()` is the core's install and
 one tick); close, reopen and tick change nothing (sentence 4); a second reader (sentence 5: without the power at the
@@ -39,21 +52,26 @@ words with the pack switched off (sentence 6, a scan of every stored row).
 
 | new | lines | old (paths of the old repository) | old lines |
 |---|---|---|---|
-| `src/tree.rs` | 419 | `crates/oneiron/src/task_type/mod.rs`, `split.rs`, `promote.rs`; `agent_dispatch/task_type_tree/validation.rs` (FIX 9566); `team/doors.rs` `check_structure`, `authored_tree` | 885 + 122 + 27 + 99 + about 100 |
+| `src/tree.rs` | 437 | `crates/oneiron/src/task_type/mod.rs`, `split.rs`, `promote.rs`; `agent_dispatch/task_type_tree/validation.rs` (FIX 9566); `team/doors.rs` `check_structure`, `authored_tree` | 885 + 122 + 27 + 99 + about 100 |
 | `src/placement.rs` | 160 | `crates/oneiron/src/task_type/placement.rs` (the rule rung; the ladder is the core's) | 567 |
-| `src/body.rs`, `src/declaration.rs`, `src/lib.rs`, `src/forms.rs` | 504 + 104 + 112 + 272 | REWRITE: `agent_dispatch/task_type_tree.rs` (the tree as rows with versions), `team/doors.rs` (the Owner's doors) | 756 + about 376 |
+| `src/body.rs`, `src/declaration.rs`, `src/lib.rs`, `src/forms.rs` | 523 + 108 + 115 + 283 | REWRITE: `agent_dispatch/task_type_tree.rs` (the tree as rows with versions), `team/doors.rs` (the Owner's doors) | 756 + about 376 |
 | dropped | 0 | `crates/oneiron-server/src/ai_host/coach_host/type_tree_upkeep.rs` (the Coach's recipe calls `tasktype.tree.propose`; a version the rules refuse is never written: every write passes `Tree::check_whole` and the split and promote rules) | 92 |
 
 Every numbered fix of the old files is a case: FIX 2971 (a fresh child for each generation), FIX 9052 (a promoted leaf
 names the upstream twin), FIX 9053 (one id length, winners kept apart), FIX 9566 (a tree is whole on store and on
 read, found with visited sets: `the_whole_check_walks_the_longest_chain_with_visited_sets_and_finds_a_cycle_at_its_end`),
-FIX 5216 (no version number names two structures: of two stored rows with one number that differ, the later key
-moves to the highest number plus one, on every read, the same on every machine:
-`fix_5216_a_clashing_version_moves_to_the_highest_number_plus_one_so_no_number_names_two_structures`, on rows as a
-body's view gives them; not through two paired machines, see below). FIX 4432 (a `u64` version) holds by the form.
+FIX 5216 (no name of a version stands for two structures). The old code stored a clashing tree once more under the
+next number. Here a version's name is its number and its mark, and its row's key is made from that name, so two
+versions of one number are two rows under two names for ever and nothing is moved or numbered at a read:
+`fix_5216_two_versions_of_one_number_are_two_names_that_each_keep_their_structure_whatever_is_written_later` (on rows
+as a body's view gives them, with a row stored under another version's name passed over) and the test on two paired
+machines named above. A stored tree whose mark is not the fingerprint of what it is, or whose key names another
+version, is no version (`Tree::check_whole`, `body::read_version`). FIX 4432 (a `u64` number) holds by the form.
 
 ## The rows, and what stays after an erase
-- `tasktype.placement`: every row is written once (a key that stands refuses the act). A judgment:
+- `tasktype.placement`: every row is written once (a key that stands refuses the act), AT THE PLACED ROW'S OWN
+  PLACE (inside the call's place), so a reader at that row's place reads it wherever the caller stood, and the tree
+  it is judged in is the one in force at that row's place. A judgment:
   `<table>\0<key>/judged/<version><v|p><act>`. A pin: `.../pin/<act>`. The lifting of a pin: `.../unpin/<the act
   that pinned>`. The read orders them: the newest pin no unpin lifted, else the judgment made in the tree the row's
   place belongs to now (a fork's while a fork holds the place, else the vault's), then the highest version, the later
@@ -63,8 +81,13 @@ body's view gives them; not through two paired machines, see below). FIX 4432 (a
   (proved by a scan). The writer is the act's proved writer; a placement the rule made is written as generated (the
   agent's class), never as a person's statement.
 - `tasktype.tree`: one row per version of a tree, beside each other, written once: the vault's at the whole of the
-  world it was proposed in, a project's fork at its place. Only the version chosen is decoded and checked on a read;
-  the numbering reads keys alone. WHAT A NODE'S NAME IS: a seed's word (`generate`, ...); for a split child
+  world it was proposed in, a project's fork at the project's place. Key: `v`, or `p` and the project's place; then
+  the complement of the version's number (8 bytes, so the newest sorts first) and its mark (33 bytes). The tree in
+  force is the first row of that range, asked with a limit of one, and one version is decoded; a version asked by
+  its name is one read by key. The fork a place belongs to is found by the key of the project the place sits in: no
+  scan of every fork. LIMIT: the Gate's narrowed view reads the range it is asked whole before it cuts at the limit,
+  so the rows of one tree are still loaded on a read; only one is decoded. A stored row that is no version of the
+  tree is passed over, at most 64 of them (`body::MAX_PASSED_OVER`). WHAT A NODE'S NAME IS: a seed's word (`generate`, ...); for a split child
   `<parent's node id> where <axis word> is <winner>`, made by the code; for an authored tree the name its proposer
   gave. A winner is the name or id of a pattern, a model or a critic as attribution counts it (the input's
   `Evidence::winner`). Node ids are seed words, `root`, the 66-character hex of a fingerprint, or authored ids, which
@@ -90,10 +113,11 @@ body's view gives them; not through two paired machines, see below). FIX 4432 (a
 - CHOICE[split-evidence]: a proposal names the rows its evidence rests on (one row a run), and the verb counts the
   rows its act's view gives at the call's place, each once in a proposal; the form carries no count. An empty list
   is refused; a bound below 1 reads as 1; a merge needs one decision on which both siblings have the same clear
-  winner. LIMIT: what a row SAYS (that it is a run under that type, won by that winner) is still the caller's word:
-  the rows are another pack's, and a pack reads another pack's rows only through that pack's read verb.
-  `outcome-attribution` publishes none for its runs yet (a line for the lead). The tree keeps no counts, so a merge
-  folds none into the parent.
+  winner. WHAT COUNTS AS A RUN is a row that is a run's outcome, as the read verb of the pack that owns such rows
+  gives it; a pack reads another pack's rows only through that pack's verb. `outcome-attribution` publishes none
+  yet (READ-RUNS), so today NO row counts: a split, a merge or a promotion that rests on rows is refused with
+  `tasktype.not_a_run` (`body::is_a_runs_outcome`, marked `NAMES[outcome-attribution]`: the one place a next run
+  changes). The tree keeps no counts, so a merge folds none into the parent.
 - CHOICE[upkeep]: the rules and thresholds are here; when the tree is reshaped is the Coach's.
 - CUT UNTIL G9: the placement's typed question (`tasktype.question.place`, labels `tasktype.type.<node>`), the law on
   a judgment's answer (a label that names a live, offered type places it; an abstention, an unknown label or a type
@@ -108,18 +132,25 @@ body's view gives them; not through two paired machines, see below). FIX 4432 (a
   place back to the vault's tree (a new version alone is undone by `Change::Restore`).
 - Powers are verbs' names (the design's `tasktype.read` and `tasktype.reshape` are not declared). Role presets: admin
   the reads, place, pin, unpin; member and delegate the reads and place; the Coach's own Grant asks for propose.
-- A change of the vault's tree is written at the vault's place; a fork at the place it was made at. A call made
-  elsewhere is refused by the Gate (`gate.outside_the_place`). A promotion is called at the vault and names a fork
-  inside the call's place; a fork out of reach is answered in the words of one that is not there.
+- A change of the vault's tree is written at the vault's place; a fork at its project's place. A FORK IS A
+  PROJECT'S (the lead's ruling): `Change::Fork` is refused unless the call's place is a project and nothing
+  narrower. A call made elsewhere is refused by the Gate (`gate.outside_the_place`). A promotion is called at the
+  vault and names a place whose project's fork sits inside the call's place; a fork out of reach is answered in the
+  words of one that is not there.
 
 ## NOT done, each with its reason
 - A real scored judgment and sentence 7: G9, G83.
-- "A project's fork" of sentence 4: the test set-up has no helper that starts a project. A need of the set-up.
-- FIX 5216 through two paired machines: proved on rows as a view gives them. In the set-up a row at a world does not
-  reach the second paired machine, and a paired machine's own propose is held for a person. LIMIT of the mend: a
-  placement stamped on the machine whose version moved keeps the number it was stamped with, so it reads against the
-  structure that kept that number (the stamp names no act). An act's id in the stamp would close it; that is a
-  change of a published form, for the lead to rule.
+- "A project's fork" of sentence 4, the receipt word `tasktype.forked` and every path behind a fork (a fork's own
+  versions, a judgment made in a fork standing before an older one of the vault's tree, a promotion) through the
+  host: the test set-up has no helper that starts a project (SETUP-PROJECT). The code is there and is not run by a
+  test through the host.
+- A split, a merge and a promotion that LAND through the host: READ-RUNS. Their rules are proved on values.
+- Of two versions of one number, the one that is not in force stays stored and readable under its name; it comes
+  into force again only by `Change::Restore`. Which of the two stands first is fixed by their marks, not by which
+  was written later (the old code let the later one stand). Open for the lead if the later one should win.
+- `tasktype.unpin` lifts the newest pin the caller is shown, whoever set it (a LOW line of the second reading: the
+  input does not name one pin). Not built.
+- Sentence 5 with a reader who holds the power at the task's place and is not shown the task: not tried.
 - The writer's class is not proved through the host: the set-up has no read of the class a row was written under.
 - The placement as a record of Memory's: see CHOICE[placement-rows].
 - A change that ends a fork (so that a forked place returns to the vault's tree): not built; the verb names no undo.
