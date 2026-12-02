@@ -41,6 +41,11 @@ pub mod kinds {
     pub const DESIGNED_TARGET: Name = Name::new("agentvoice.designed_target");
     /// The two tables of pointers.
     pub const TARGET_TABLES: [Name; 2] = [TARGET, DESIGNED_TARGET];
+    /// A pointer's last drop that sent a delete, under the pointer's key: the end told of the delete.
+    pub const TARGET_DROP: Name = Name::new("agentvoice.target_drop");
+    /// The end a filler told of a make that left after its act's commit, under the make's act id and the teller, until
+    /// the act shown the pointer settles the pointer from it: ids, a state, a moment, the word.
+    pub const TOLD_MAKE: Name = Name::new("agentvoice.told_make");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -58,9 +63,11 @@ pub mod verbs {
     pub const TARGET_DROP: Name = Name::new("agentvoice.target.drop");
     /// Which voice a call to speak gets: the provider's id of the copy, or the clips to send with the call.
     pub const VOICE_FOR: Name = Name::new("agentvoice.voice_for");
+    /// The entry that fills `agentvoice.cloner.told`: only the core calls it, from a filler's own act.
+    pub const TARGET_TOLD: Name = Name::new("agentvoice.target.told");
 }
 
-/// The port this pack offers, its operations and their forms. All three answer inside the vault (`Reach::Inside`).
+/// The port this pack offers, its operations and their forms. All four answer inside the vault (`Reach::Inside`).
 pub mod port {
     use core_pack_api::base::register::Name;
     pub const CLONER: Name = Name::new("agentvoice.cloner");
@@ -72,12 +79,17 @@ pub mod port {
     /// Delete a voice at the provider by its id there: request [`crate::forms::CloneDelete`], answer
     /// [`crate::forms::CloneDeleted`].
     pub const DELETE: Name = Name::new("agentvoice.cloner.delete");
+    /// The end of a make or a delete that left after its act's commit, told by the filler from its own act: request
+    /// [`crate::forms::CloneTold`], no answer bytes. This pack fills it itself.
+    pub const TOLD: Name = Name::new("agentvoice.cloner.told");
     pub const FORM_MAKE_REQUEST: Name = Name::new("agentvoice.form.clone_make");
     pub const FORM_MADE: Name = Name::new("agentvoice.form.clone_made");
     pub const FORM_LOOK_REQUEST: Name = Name::new("agentvoice.form.clone_look");
     pub const FORM_SEEN: Name = Name::new("agentvoice.form.clone_seen");
     pub const FORM_DELETE_REQUEST: Name = Name::new("agentvoice.form.clone_delete");
     pub const FORM_DELETED: Name = Name::new("agentvoice.form.clone_deleted");
+    pub const FORM_TOLD_REQUEST: Name = Name::new("agentvoice.form.clone_told");
+    pub const FORM_NOTHING: Name = Name::new("agentvoice.form.nothing");
 }
 
 /// Its Setting keys.

@@ -210,29 +210,60 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
 fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Refusal> {
     for (key, row) in call.rows::<BoxRow>(&kinds::BOX, &[]) {
         let Some(box_id) = Id::from_stored(&key) else { continue };
-        if matches!(row.state, BoxState::Gone | BoxState::Lost) {
+        // A lost box is looked at once more only when the Owner wrote it off for a word that then came as "sent":
+        // its let-go is owed.
+        if row.state == BoxState::Gone || (row.state == BoxState::Lost && !(row.let_go_owed && row.up_told == Some(true))) {
             continue;
         }
         let row_key = RowKey::by_id(kinds::BOX, box_id);
-        if row.state != BoxState::LettingGo && super::renting::may_be_let_go(call, &row) {
-            let state = match super::renting::taken_down(call, box_id, &row) {
-                Ok(state) => state,
-                Err(core_pack_api::PortAnswer::Held(_)) => BoxState::LettingGo,
-                Err(_) => continue,
-            };
-            *batch = call.put_as_read(std::mem::take(batch), call.draft_beside(&row_key, row_key.clone(), &BoxRow { state, ..row.clone() })?);
+        let owed = row.let_go_owed || (row.state != BoxState::LettingGo && super::renting::may_be_let_go(call, &row));
+        let after = match row.up_told {
+            // The word on the create has not come: no request to take the box down is sent and no look-up is read,
+            // since "gone" or "not there" before the create left is no proof, and the create could leave afterwards.
+            // A let-go that is due is owed on the row. A word that stays out past the offer's stale time is said in
+            // the box's state, and silence settles nothing.
+            // A create told "not confirmed" may have made a box: its provider is asked what it shows under the key,
+            // with the word left out, so that it answers on what it shows and never "gone" by silence. A box it shows
+            // is up and its create was sent: the next pass sends an owed let-go. Any other answer tells nothing, and
+            // the box stays for the Owner's write-off after the wait.
+            None if row.state == BoxState::CreateNotKnown => match call.ask_port::<_, RentState>(ports::RENT, ports::RENT_LOOK_UP, &row.provider, &RentLookUp { key: box_id, account: row.account, up_told: None }) {
+                Ok(RentState::Up { resource, machine, .. }) => BoxRow { state: BoxState::Up, resource: Some(resource), machine, up_told: Some(true), let_go_owed: owed, ..row.clone() },
+                _ => BoxRow { let_go_owed: owed, ..row.clone() },
+            },
+            None => {
+                let silent = row.rented_at.is_some_and(|at| now.0 >= at.0.saturating_add(call.window_ms()));
+                BoxRow { let_go_owed: owed, state: if silent { BoxState::UpNotTold } else { row.state }, ..row.clone() }
+            }
+            // The create was never sent: no box was made, there is nothing to take down, and the box is gone.
+            Some(false) => BoxRow { state: BoxState::Gone, let_go_owed: false, ..row.clone() },
+            Some(true) => {
+                // The word came late: the box is asked for, as it was before the silence was written.
+                let row = BoxRow { state: if matches!(row.state, BoxState::UpNotTold | BoxState::CreateNotKnown) { BoxState::Asked } else { row.state }, ..row.clone() };
+                if owed && row.state != BoxState::LettingGo {
+                    let state = match super::renting::taken_down(call, box_id, &row) {
+                        Ok(state) => state,
+                        Err(core_pack_api::PortAnswer::Held(_)) => BoxState::LettingGo,
+                        Err(_) => continue,
+                    };
+                    BoxRow { state, let_go_owed: false, ..row }
+                } else {
+                    let Ok(told) = call.ask_port::<_, RentState>(ports::RENT, ports::RENT_LOOK_UP, &row.provider, &RentLookUp { key: box_id, account: row.account, up_told: row.up_told }) else { continue };
+                    match told {
+                        RentState::Up { resource, machine, .. } if row.state == BoxState::Asked => BoxRow { state: BoxState::Up, resource: Some(resource), machine, ..row },
+                        RentState::Gone { .. } => BoxRow { state: BoxState::Gone, ..row },
+                        // "Not there" once is no proof for a box whose request's outcome is not known: the request may
+                        // land later and bill to its end. Such a box is asked again until the end it was asked with
+                        // has passed.
+                        RentState::NotThere if row.state == BoxState::Asked && now < row.ends_at => row,
+                        RentState::TakenAway | RentState::NotThere | RentState::Refused { .. } => BoxRow { state: BoxState::Lost, ..row },
+                        _ => row,
+                    }
+                }
+            }
+        };
+        if after == row {
             continue;
         }
-        let Ok(told) = call.ask_port::<_, RentState>(ports::RENT, ports::RENT_LOOK_UP, &row.provider, &RentLookUp { key: box_id, account: row.account }) else { continue };
-        let after = match told {
-            RentState::Up { resource, machine, .. } if row.state == BoxState::Asked => BoxRow { state: BoxState::Up, resource: Some(resource), machine, ..row.clone() },
-            RentState::Gone { .. } => BoxRow { state: BoxState::Gone, ..row.clone() },
-            // "Not there" once is no proof for a box whose request's outcome is not known: the request may land
-            // later and bill to its end. Such a box is asked again until the end it was asked with has passed.
-            RentState::NotThere if row.state == BoxState::Asked && now < row.ends_at => continue,
-            RentState::TakenAway | RentState::NotThere | RentState::Refused { .. } => BoxRow { state: BoxState::Lost, ..row.clone() },
-            _ => continue,
-        };
         *batch = call.put_as_read(std::mem::take(batch), call.draft_beside(&row_key, row_key.clone(), &after)?);
     }
     Ok(())

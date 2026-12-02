@@ -4,6 +4,7 @@
 mod gate;
 mod owed;
 mod stand_in_cloner;
+mod told;
 
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};

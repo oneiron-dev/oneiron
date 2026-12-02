@@ -98,3 +98,41 @@ fn the_terms_of_a_start_and_the_rate_of_a_kept_disk_are_left_out_of_the_bytes_wh
     assert_eq!(bytes(&handed), [up_before.clone(), vec![1], bytes(&kept)].concat());
     assert_eq!((postcard::from_bytes(&up_before), postcard::from_bytes(&bytes(&handed))), (Ok(up), Ok(handed)));
 }
+
+/// The three words on a create each have their own bytes: a doubt writes one byte after the form of before, the two
+/// certain words write that form unchanged, and a byte there that is not "false" reads as a doubt, never as "not
+/// sent". The caller's key of a cancel is left out of the bytes when absent, and the form before it still reads.
+#[test]
+fn a_create_not_confirmed_and_a_cancels_key_stand_at_the_end_of_their_forms_and_are_left_out_of_the_bytes_when_absent() {
+    use crate::forms::{CancelArgs, UpTold};
+    fn bytes<T: serde::Serialize>(value: &T) -> Vec<u8> {
+        postcard::to_allocvec(value).expect("plain data")
+    }
+    let key = core_pack_api::base::fingerprint::Id::of(purposes::BOX, &[b"a box"]);
+    let not_sent = UpTold { key, sent: false, word: "failed".into(), not_confirmed: false };
+    let before = bytes(&(key, false, "failed"));
+    assert_eq!(bytes(&not_sent), before);
+    let doubt = UpTold { not_confirmed: true, ..not_sent.clone() };
+    assert_eq!(bytes(&doubt), [before.clone(), vec![1]].concat());
+    assert_eq!((postcard::from_bytes(&before), postcard::from_bytes(&bytes(&doubt))), (Ok(not_sent), Ok(doubt.clone())));
+    assert_eq!(postcard::from_bytes(&[before, vec![7]].concat()), Ok(doubt), "a byte that does not read is a doubt");
+    let by_id = CancelArgs { order: key, why: words::STOPPED, key: None };
+    let cancel_before = bytes(&(key, words::STOPPED));
+    assert_eq!(bytes(&by_id), cancel_before);
+    let by_key = CancelArgs { key: Some(b"run-0001".to_vec()), ..by_id.clone() };
+    assert_eq!(bytes(&by_key), [cancel_before.clone(), vec![1], bytes(&b"run-0001".to_vec())].concat());
+    assert_eq!((postcard::from_bytes(&cancel_before), postcard::from_bytes(&bytes(&by_key))), (Ok(by_id), Ok(by_key)));
+}
+
+/// The label a provider puts on a box and reports back: the 32 bytes of the key in base32, 52 characters of `a` to
+/// `z` and `2` to `7`, which read back as the key's bytes.
+#[test]
+fn the_label_of_a_key_is_its_32_bytes_in_base32_and_reads_back_as_the_key() {
+    let key = core_pack_api::base::fingerprint::Id::of(purposes::BOX, &[b"a box"]);
+    let label = crate::forms::key_label(key);
+    assert_eq!(label.len(), 52);
+    let index = |letter: u8| b"abcdefghijklmnopqrstuvwxyz234567".iter().position(|own| *own == letter).expect("a letter of the alphabet") as u8;
+    let bits: Vec<u8> = label.bytes().flat_map(|letter| (0..5).rev().map(move |bit| index(letter) >> bit & 1)).collect();
+    let bytes: Vec<u8> = bits.chunks_exact(8).map(|eight| eight.iter().fold(0, |byte, bit| byte << 1 | bit)).collect();
+    assert_eq!(bytes, key.as_bytes().to_vec());
+}

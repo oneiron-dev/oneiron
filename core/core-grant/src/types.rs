@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 // The forms a pack names (who holds a Grant, where it reaches, its kinds, its id) are the seam's: defined once there.
-pub use core_decls::grant::{GrantId, GrantKind, Holder, HolderKind, Reach};
+pub use core_decls::grant::{EndChoice, GrantId, GrantKind, Holder, HolderKind, Reach};
 
 /// The typed id of the person who holds a Grant.
 pub trait HolderPerson {
