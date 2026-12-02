@@ -110,7 +110,8 @@ pub enum FrozenOrigin {
     /// it declares nameable by its callers (`Declaration::named_by_callers`, need MR-11): the act as one of the cases
     /// above keeps it, the called pack, and each such row as the CALLED verb's view gave it at the ask (`None`: that
     /// view gave none, absent from the vault or not given alike), sorted by key.
-    /// The yes runs the act only while each still stands so in that view (an absent one still not given), and an act
+    /// The yes runs the act only while each still stands so in that view (an absent one still not given: one put and
+    /// taken away between the ask and the yes has no version to tell, and passes), and an act
     /// below it bound to one goes under the yes ([`Cover`]). A case of its own, the last, written only when the call
     /// named such a row.
     CalleeRows { act: Box<FrozenOrigin>, pack: Name, rows: Vec<(RowKey, Option<Id>)> },

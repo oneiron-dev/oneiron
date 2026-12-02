@@ -77,7 +77,6 @@ pub(crate) struct PortFacts<'g> {
     pub cover: Option<super::held::Cover>,
 }
 
-/// The Gate's `CoreCalls` for one run of one pack's body.
 /// Whether the sending pack, or the pack that offers the port, lists this operation in `Declaration::never_sent_again`
 /// (need BROWSER-N6), read from the build's declarations: the intent freezes it at the bind.
 pub(super) fn never_sent_again(gate: &Gate, sender: &Name, call: &PortCall) -> bool {
@@ -86,6 +85,7 @@ pub(super) fn never_sent_again(gate: &Gate, sender: &Name, call: &PortCall) -> b
     gate.compiled.iter().filter(|d| d.name == *sender || Some(&d.name) == offerer).any(|d| d.never_sent_again.contains(&marked))
 }
 
+/// The Gate's `CoreCalls` for one run of one pack's body.
 pub(crate) struct GateCalls<'g> {
     gate: RefCell<&'g mut Gate>,
     outer: CallId,
