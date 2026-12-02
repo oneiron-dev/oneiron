@@ -12,8 +12,9 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, Query, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Draft, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, InnerCall};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 /// One mention that names an entity: its text, the kind the label map gives its label, and whose "my" it is.
@@ -35,6 +36,28 @@ pub(super) struct Mint<'a> {
     at: Moment,
 }
 
+/// The entities of a kind by the normal form of their label, read ONCE for an act (when the search for a name of
+/// that kind comes back full) and kept for every later mention of the act, as `made` is kept. At most
+/// `ROWS_CEILING` entities of a kind are read: an entity past that number is not found by its name (NOTES.md, open).
+#[derive(Default)]
+pub(super) struct ByName(RefCell<BTreeMap<String, BTreeMap<String, Vec<EntityId>>>>);
+
+impl ByName {
+    fn named(&self, view: &dyn View, core: &dyn CoreCalls, kind: Name, name: &str) -> Vec<EntityId> {
+        let mut kinds = self.0.borrow_mut();
+        let names = kinds.entry(kind.as_str().to_string()).or_insert_with(|| {
+            let mut names: BTreeMap<String, Vec<EntityId>> = BTreeMap::new();
+            for seen in core.memory().read_rows(view, &TABLE_ENTITY, &Filter { kinds: vec![kind.clone()], ..Filter::default() }, ROWS_CEILING) {
+                if let (Some(body), Some(id)) = (seen.row.read::<EntityBody>(), seen.key.key.get(..33).and_then(Id::from_stored)) {
+                    names.entry(rungs::normal_form(&body.label)).or_default().push(EntityId(id));
+                }
+            }
+            names
+        });
+        names.get(&rungs::normal_form(name)).cloned().unwrap_or_default()
+    }
+}
+
 impl ResolveBody {
     /// The entry that hears: for each observation written or changed, the mentions are linked again. An erase of an
     /// observation takes its links and provisional rows by their lineage; an archive keeps them.
@@ -42,7 +65,7 @@ impl ResolveBody {
         let heard = HeardChanges::read(input)?;
         let mut batch = Batch::new();
         let mut out = HearOutput::default();
-        let (mut made, mut confirmed) = (BTreeMap::new(), None);
+        let (mut made, mut confirmed, by_name) = (BTreeMap::new(), None, ByName::default());
         for change in &heard.changes {
             if !matches!(change.how, HeardHow::Written | HeardHow::Changed) {
                 continue;
@@ -55,7 +78,7 @@ impl ResolveBody {
             // The job acts at the vault's level. A provisional row is its observation's place's own; the key searches
             // every entity this act is shown, and `resolve.read` cuts a link to what its reader reads.
             let mint = Mint { made: &mut made, confirmed: &mut confirmed, observation: &change.key, at: cx.at };
-            let decisions = self.decide_turn(view, core, observed.place, &turn, &observation, &labels, Some(mint));
+            let decisions = self.decide_turn(view, core, observed.place, &turn, &observation, &labels, &by_name, Some(mint));
             for (mention, decision) in mentions_of(&turn, &observation).into_iter().zip(decisions) {
                 let Some((binding, rung, confidence)) = decision else { continue };
                 let stored = link_of(view, &mention).map(|(_, link)| link);
@@ -95,7 +118,7 @@ impl ResolveBody {
     /// nothing names makes its provisional row, which the next mention of that name finds. Without it (a read) the
     /// mention is `Candidates([])` by the rung `Minted`: what a reader is served where nothing matched.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn decide_turn(&self, view: &dyn View, core: &dyn CoreCalls, place: Place, turn: &RowKey, observation: &Observation, labels: &BTreeMap<String, String>, mut mint: Option<Mint<'_>>) -> Vec<Decision> {
+    pub(super) fn decide_turn(&self, view: &dyn View, core: &dyn CoreCalls, place: Place, turn: &RowKey, observation: &Observation, labels: &BTreeMap<String, String>, by_name: &ByName, mut mint: Option<Mint<'_>>) -> Vec<Decision> {
         let texts = message_texts(view, core, &observation.messages);
         let context: Vec<(u32, Option<Binding>)> = observation
             .context_links
@@ -118,12 +141,12 @@ impl ResolveBody {
             .collect();
         let confidences: Vec<f32> = observation.mentions.iter().map(|m| m.confidence).collect();
         let possessor = author_of(view, core, turn);
-        rungs::decide_mentions(&inherit, &names, &confidences, |named| keyed(view, core, turn, named), |named| self.decide_name(view, core, place, turn, named, possessor, mint.as_mut()))
+        rungs::decide_mentions(&inherit, &names, &confidences, |named| keyed(view, core, turn, named, by_name), |named| self.decide_name(view, core, place, turn, named, possessor, by_name, mint.as_mut()))
     }
 
     /// The rungs for one name, in the old order (`rungs::decide`).
     #[allow(clippy::too_many_arguments)]
-    fn decide_name(&self, view: &dyn View, core: &dyn CoreCalls, place: Place, turn: &RowKey, named: Named<'_>, author: Option<EntityId>, mint: Option<&mut Mint<'_>>) -> (Binding, Rung, f32) {
+    fn decide_name(&self, view: &dyn View, core: &dyn CoreCalls, place: Place, turn: &RowKey, named: Named<'_>, author: Option<EntityId>, by_name: &ByName, mint: Option<&mut Mint<'_>>) -> (Binding, Rung, f32) {
         let role_word = self.role_words.role_word(named.name).is_some();
         // FIX LINKER-ROLE-PROVISIONAL-PER-SPEAKER (old `T/provisional.rs` lines 184 to 221): a role phrase's
         // provisional row is its possessor's alone, and any other name's is nobody's. A role phrase whose turn names
@@ -134,7 +157,7 @@ impl ResolveBody {
         let made = mint.as_ref().and_then(|mint| mint.made.get(&id).map(|(_, row)| row.clone()));
         // The index is checked against the row it points at, as the old lookup did (`lookup_where_in_txn`).
         let found = made.or_else(|| provisional_row(view, &id).map(|(_, row)| row)).filter(|row| own && row.kind == named.kind && row.possessor == possessor && same_name(&row.name, named.name));
-        let mut keyed = keyed(view, core, turn, named);
+        let mut keyed = keyed(view, core, turn, named, by_name);
         // The entity a "someone new" answer put for this name is found through its provisional row alone.
         keyed.extend(found.as_ref().and_then(|row| row.someone).filter(|entity| shows(view, core, entity)));
         // An entity the key finds and the row names is one candidate, in the key's order.
@@ -246,21 +269,21 @@ pub(super) fn tag_read(core: &dyn CoreCalls, key: &RowKey, place: Place) -> Resu
 /// person's mention is not known by a place's or a message's label). Need G11: the core's read by a field's exact
 /// value, with archived rows, is not built; the word search stands for the key until it is, and an archived entity
 /// is not found.
-fn keyed(view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, named: Named<'_>) -> Vec<EntityId> {
+fn keyed(view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, named: Named<'_>, by_name: &ByName) -> Vec<EntityId> {
     let query = Query { words: Some(named.name.to_string()), tables: vec![TABLE_ENTITY], limit: SEARCH_CEILING, ..Query::default() };
     let hits = core.memory().plain_search(view, &query);
     // The search takes no kind, so its cut comes BEFORE the filter by kind: a search that came back full may have
-    // lost the name's entity among turns and messages that say the name. Then the entities of the kind are read and
-    // their labels compared (until need G11 gives the read by a field's exact value).
-    let rows: Vec<(RowKey, Row)> = match (hits.len() >= SEARCH_CEILING, Name::parse(named.kind)) {
-        (true, Ok(kind)) => core.memory().read_rows(view, &TABLE_ENTITY, &Filter { kinds: vec![kind], ..Filter::default() }, ROWS_CEILING).into_iter().map(|seen| (seen.key, seen.row)).collect(),
-        _ => hits.into_iter().map(|found| (found.hit.row, found.row)).collect(),
+    // lost the name's entity among turns and messages that say the name. Then the entities of the kind are read,
+    // once for the act, and their labels compared (until need G11 gives the read by a field's exact value).
+    let mut found: Vec<EntityId> = match (hits.len() >= SEARCH_CEILING, Name::parse(named.kind)) {
+        (true, Ok(kind)) => by_name.named(view, core, kind, named.name),
+        _ => hits
+            .into_iter()
+            .filter(|found| found.row.kind.as_str() == named.kind && found.row.read::<EntityBody>().is_some_and(|body| same_name(&body.label, named.name)))
+            .filter_map(|found| Id::from_stored(found.hit.row.key.get(..33)?).map(EntityId))
+            .collect(),
     };
-    let mut found: Vec<EntityId> = rows
-        .into_iter()
-        .filter(|(key, row)| key != turn && row.kind.as_str() == named.kind && row.read::<EntityBody>().is_some_and(|body| same_name(&body.label, named.name)))
-        .filter_map(|(key, _)| Id::from_stored(key.key.get(..33)?).map(EntityId))
-        .collect();
+    found.retain(|entity| super::entity_key(entity) != *turn);
     found.sort();
     found.dedup();
     found

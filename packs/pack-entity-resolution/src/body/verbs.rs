@@ -55,6 +55,7 @@ impl ResolveBody {
     /// `resolve.read`: links decided again for the reader; a read writes nothing.
     pub(super) fn read(&self, cx: &ActContext, view: &dyn View, args: ReadArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let reads = |entity: &EntityId| shows(view, core, entity);
+        let by_name = super::lookup::ByName::default();
         let links = match args {
             ReadArgs::Turns(turns) => {
                 if turns.len() > TURNS_CEILING {
@@ -72,7 +73,7 @@ impl ResolveBody {
                     } else {
                         // A provisional row is its observation's place's own: the turn's place, where the reader is shown it.
                         let place = core.memory().read_row(view, &turn).map_or(cx.place, |row| row.place);
-                        self.decide_turn(view, core, place, &turn, &observation, &labels, None)
+                        self.decide_turn(view, core, place, &turn, &observation, &labels, &by_name, None)
                     };
                     for (index, (mention, stored)) in mentions.into_iter().zip(stored).enumerate() {
                         match stored {
