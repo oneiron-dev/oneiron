@@ -52,9 +52,14 @@ pub mod kinds {
     /// One event that came in: the platform, the platform's own id of it, the identity that received it, its sort
     /// and the turn it became. A record of Memory's.
     pub const EVENT: Name = Name::new("channels.event");
-    /// One outside conversation (a platform and its own id of the conversation) bound to a place. A record of
-    /// Memory's.
+    /// One thread of an exchange with contacts outside, at a place: a record of Memory's that holds its contacts'
+    /// addresses. What it is bound to is its [`BINDING`] row.
     pub const THREAD: Name = Name::new("channels.thread");
+    /// What a thread is bound to: the platform and the platform's own id of the conversation. A row of the pack's
+    /// own table under the thread's stored id (`<id>/binding`): it changes in place and goes with the thread's erase.
+    pub const BINDING: Name = Name::new("channels.binding");
+    /// The table of [`BINDING`].
+    pub const TABLE_BINDING: Name = Name::new("channels.binding");
     /// A mark on a turn, put or taken back: one entry of the chain of a turn, a reactor and a mark.
     pub const REACTION: Name = Name::new("channels.reaction");
     /// One send: its turn, its thread, its identity, its state and the service's id of the message. A row of the
@@ -83,7 +88,7 @@ pub mod verbs {
     /// has no way to tell it on to the pack that offers the port (request CHAN-R7). Until then the delivery learns
     /// its outcome through [`LOOK_UP`].
     pub const SETTLE: Name = Name::new("channels.settle");
-    /// Binds one outside conversation to the place of the call.
+    /// Binds one outside conversation to a new thread at the place of the call; binds a thread again; unbinds it.
     pub const THREAD_BIND: Name = Name::new("channels.thread.bind");
     /// Threads, deliveries, events, the reactions of a turn, and what a platform carries.
     pub const READ: Name = Name::new("channels.read");

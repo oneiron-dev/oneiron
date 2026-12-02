@@ -16,7 +16,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use pack_channels::forms::{BindArgs, Bound, Delivery, SendArgs};
+use pack_channels::forms::{BindArgs, Binding, Bound, Delivery, SendArgs};
 use pack_channels::{kinds, verbs};
 use platform::{Service, platform};
 use proofs_host::{Build, Vault};
@@ -80,7 +80,7 @@ pub fn identity() -> Id {
 
 /// A thread bound by the Owner at `place` to the conversation `outside` of `pack`.
 pub fn a_thread(vault: &mut Vault, pack: &str, outside: &str, place: Place) -> RowKey {
-    let bound: Bound = vault.owner(verbs::THREAD_BIND, &BindArgs { platform: name(pack), outside: outside.to_string(), contacts: vec![CONTACT.to_string()] }, place);
+    let bound: Bound = vault.owner(verbs::THREAD_BIND, &BindArgs { thread: None, to: Some(Binding { platform: name(pack), outside: outside.to_string() }), contacts: vec![CONTACT.to_string()] }, place);
     bound.thread
 }
 

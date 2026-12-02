@@ -298,3 +298,54 @@ fn a_word_about_a_message_names_the_delivery_that_created_it_and_a_bare_or_misfi
     assert_eq!((by_word("react").text_bytes, by_word("react").mark.as_deref(), &by_word("react").about), (0, Some("+1"), &message.service_id), "a reaction is handed no text, its mark and the message");
     assert_eq!(&by_word("edit").about, &message.service_id, "the edit names the message, not the reaction that was delivered after it");
 }
+
+/// A thread's binding is a row under the thread's stored id that changes in place (the lead's ruling on the second
+/// reading's line on `channels.thread.bind`). A thread bound to one platform is BOUND AGAIN to another: the same
+/// thread, the next send goes to the other platform, and the first conversation's id stands in no row. UNBOUND,
+/// the thread stays with its contacts, is listed by no read and takes no send. Bound once more it sends again. An
+/// erase of the thread, with the body switched off, takes the binding: no stored row of the vault holds any of the
+/// conversations' ids or the contact's address. (The far side keeps its own rows: the test platforms' tables.)
+#[test]
+fn a_thread_is_bound_again_to_another_platform_and_unbound_in_place_and_its_erase_takes_the_binding() {
+    use pack_channels::forms::{ReadAnswer, ReadArgs};
+    let mut vault = vault_with(&[("platform-a", Service::Answers), ("platform-b", Service::Answers)]);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "platform-a", "chat-42-of-the-heron", home()));
+    let send = |vault: &mut Vault, call: &str| send_under(vault, call, &send_args("send", &thread, &turn)).state;
+    let bind = |vault: &mut Vault, to: Option<(&str, &str)>| -> Bound {
+        let to = to.map(|(pack, outside)| Binding { platform: name(pack), outside: outside.to_string() });
+        vault.owner(verbs::THREAD_BIND, &BindArgs { thread: Some(thread.clone()), to, contacts: Vec::new() }, home())
+    };
+    let ours = |tables: Vec<String>| tables.into_iter().filter(|table| !table.starts_with("platform-a.") && !table.starts_with("platform-b.")).collect::<Vec<_>>();
+    let binding_row = vec!["channels.binding (channels.binding)".to_string()];
+    assert_eq!(send(&mut vault, "the first send"), DeliveryState::Delivered);
+
+    // Bound again, to another platform: the same thread, its one binding row written again in place.
+    assert_eq!(bind(&mut vault, Some(("platform-b", "room-7-of-the-crane"))).thread, thread);
+    assert_eq!(send(&mut vault, "the second send"), DeliveryState::Delivered);
+    assert_eq!((taken(&mut vault, "platform-a").len(), taken(&mut vault, "platform-b").len()), (1, 1), "the second send went to the platform the thread is bound to now");
+    assert_eq!(ours(vault.tables_holding(b"chat-42-of-the-heron")), Vec::<String>::new(), "the first conversation's id is in no row: the binding was written again in place");
+    assert_eq!(ours(vault.tables_holding(b"room-7-of-the-crane")), binding_row);
+    vault.reopen();
+
+    // Unbound: the thread stays with its contacts, is listed by no read and takes no send.
+    assert_eq!(bind(&mut vault, None).thread, thread);
+    let unbound = vault.host().call_with_this_machines_key(CallId::of(&[b"a send into the unbound thread"]), verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()).encode(), home()).expect("this machine keeps the Owner's key");
+    assert_eq!(refused(unbound).word, words::NOT_BOUND);
+    let listed: ReadAnswer = vault.done_by(None, verbs::READ, &ReadArgs::Threads, home());
+    assert_eq!(listed, ReadAnswer::Threads(Vec::new()));
+    assert_eq!(ours(vault.tables_holding(b"room-7-of-the-crane")), Vec::<String>::new(), "the binding row is deleted");
+    assert!(ours(vault.tables_holding(CONTACT.as_bytes())).iter().any(|table| table.starts_with("memory.record")), "the thread's record stays");
+    assert_eq!((taken(&mut vault, "platform-a").len(), taken(&mut vault, "platform-b").len()), (1, 1), "nothing left while it was unbound");
+    vault.reopen();
+
+    // Bound once more it sends again; then the erase of the thread takes the binding with it.
+    bind(&mut vault, Some(("platform-a", "chat-99-of-the-wren")));
+    assert_eq!(send(&mut vault, "the third send"), DeliveryState::Delivered);
+    assert_eq!(ours(vault.tables_holding(b"chat-99-of-the-wren")), binding_row);
+    vault.reopen();
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_channels::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase(&thread, home());
+    for gone in ["chat-99-of-the-wren", "room-7-of-the-crane", "chat-42-of-the-heron", CONTACT] {
+        assert_eq!(ours(vault.tables_holding(gone.as_bytes())), Vec::<String>::new(), "{gone} after the erase of the thread");
+    }
+}

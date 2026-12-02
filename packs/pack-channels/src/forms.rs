@@ -404,14 +404,28 @@ pub struct Event {
     pub at: Moment,
 }
 
-/// The input of `channels.thread.bind`: the conversation is bound to the place of the call.
+/// What a thread is bound to, and the body of its `channels.binding` row: ids and nothing else. The row sits in the
+/// pack's own table under the thread's stored id (`<id>/binding`): a bind writes it, a bind again writes it again
+/// in place, an unbind deletes it, and the thread's erase takes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BindArgs {
+pub struct Binding {
     /// The platform pack's name.
     pub platform: Name,
-    /// The platform's own id of the conversation.
+    /// The platform's own id of the conversation: the one far-side id the row holds.
     pub outside: String,
-    /// The addresses at the platform of the people in the conversation: who a send into this thread reaches.
+}
+
+/// The input of `channels.thread.bind`. With no `thread`: a new thread is made at the place of the call and bound
+/// to `to`. With a `thread`: that thread is bound again to `to`, or, with no `to`, unbound (it stays, bound to
+/// nothing, and a send into it is refused until it is bound again).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindArgs {
+    /// The thread to bind again or to unbind; `None` makes a new one.
+    pub thread: Option<RowKey>,
+    /// What the thread is bound to; `None` unbinds it.
+    pub to: Option<Binding>,
+    /// For a NEW thread: the addresses at the platform of the people in the conversation, who a send into the
+    /// thread reaches. They are the thread's record's own and do not change with its binding: empty with a `thread`.
     pub contacts: Vec<String>,
 }
 
@@ -432,7 +446,7 @@ pub struct Selected {
     pub address: String,
 }
 
-/// The body of a `channels.thread` record, and the output of `channels.thread.bind` beside its key.
+/// A bound thread as `channels.read` answers it: its binding (the row `<id>/binding`) and its record's contacts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Thread {
     pub platform: Name,

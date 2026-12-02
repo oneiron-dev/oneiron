@@ -49,8 +49,11 @@ pub fn declaration() -> Declaration {
 /// The kinds, each with what it is erased with.
 fn declared_kinds() -> Vec<KindDecl> {
     vec![
-        // A thread is a record of Memory's: the conversation's id and the identity's address go with its erase.
-        KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(kinds::THREAD, TABLE_RECORD, Shape::Record) },
+        // A thread is a record of Memory's: its contacts' addresses go with its erase, and so does its binding row
+        // (the conversation's id), which sits under the thread's stored id.
+        KindDecl { erased_with: vec![kinds::BINDING, KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(kinds::THREAD, TABLE_RECORD, Shape::Record) },
+        // A binding is ids and nothing else; the body gives it only beside its thread's record, which Memory narrows.
+        KindDecl::new(kinds::BINDING, kinds::TABLE_BINDING, Shape::Table),
         // A delivery names its turn as a source: the turn's readers read it, and the turn's erase takes it.
         KindDecl::new(kinds::DELIVERY, kinds::TABLE_DELIVERY, Shape::Table).read_by(ReaderRule::ReadersOfSources),
     ]
@@ -86,8 +89,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // which is not built: request CHAN-R7). It writes what the platform answered; no verb takes that back, and it
     // names no undo so that the pack's own job runs with no ask.
     let look_up = work(verbs::LOOK_UP, form::NOTHING, form::SENT, Undo::Unstated, &[effects::DELIVERY_ROWS]).calling(port::PLATFORM, port::LOOKUP);
-    // A thread's row is a record: it is not bound again in place, and Memory's archive or erase takes it back.
-    let bind = work(verbs::THREAD_BIND, form::BIND_ARGS, form::BOUND, Undo::Unstated, &[effects::THREAD_ROWS]);
+    // A thread's binding is a row that changes in place: a bind is taken back by a bind again, or by a bind to
+    // nothing.
+    let bind = work(verbs::THREAD_BIND, form::BIND_ARGS, form::BOUND, Undo::ByVerb { verb: verbs::THREAD_BIND }, &[effects::THREAD_ROWS]);
     let read = VerbDecl::read(verbs::READ, form::READ_ARGS, form::READ_ANSWER).calling(port::PLATFORM, port::DESCRIBE);
     vec![send, look_up, bind, read]
 }

@@ -61,8 +61,8 @@ fn the_send_is_declared_one_way_and_no_waiting_send_is_declared_and_the_look_up_
 }
 
 mod properties {
-    use crate::body::read::{fields_of, thread_of};
-    use crate::forms::{AfterSend, Described, Repeat, Thread, WordCarried};
+    use crate::body::read::{contacts_of, fields_of};
+    use crate::forms::{AfterSend, Described, Repeat, WordCarried};
     use crate::vocabulary;
     use core_pack_api::base::register::Name;
     use proptest::prelude::*;
@@ -86,17 +86,13 @@ mod properties {
             }
         }
 
-        /// A thread reads back from its record's fields as it was bound, whatever its conversation's id and its
-        /// address hold; a record with a field missing is no thread.
+        /// A thread's contacts read back from its record's field as they were bound, whatever an address holds;
+        /// a record without the field is no thread.
         #[test]
-        fn a_thread_reads_back_from_its_records_fields_as_it_was_bound(outside in "\\PC{1,40}", contacts in proptest::collection::vec("[a-z0-9@.]{1,20}", 0..4), dropped in 0usize..3) {
-            let thread = Thread { platform: Name::new("platform-a"), outside, contacts };
-            let fields = fields_of(&thread);
-            prop_assert_eq!(thread_of(&fields), Some(thread));
-            let mut short = fields.clone();
-            let gone = short.keys().nth(dropped).cloned().expect("three fields");
-            short.remove(&gone);
-            prop_assert_eq!(thread_of(&short), None);
+        fn a_threads_contacts_read_back_from_its_records_field(contacts in proptest::collection::vec("[a-z0-9@.]{1,20}", 0..4)) {
+            let fields = fields_of(&contacts);
+            prop_assert_eq!(contacts_of(&fields), Some(contacts));
+            prop_assert_eq!(contacts_of(&Default::default()), None);
         }
     }
 }
