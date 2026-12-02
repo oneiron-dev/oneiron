@@ -174,7 +174,7 @@ fn a_row_that_only_partly_fits_is_cut_to_the_words_that_remain() {
 
 fn seen(time_kind: TimeKindSaid, attendees: &[&str], status: StatusSaid) -> EventSeen {
     let wall = WallClock { y: 1970, mo: 1, d: 1, h: 0, mi: 0, s: 0 };
-    let attendees = attendees.iter().map(|who| AttendeeSaid { who: who.to_string(), role: "req-participant".into(), partstat: "accepted".into(), claim: None }).collect();
+    let attendees = attendees.iter().map(|who| AttendeeSaid { who: who.to_string(), role: "req-participant".into(), partstat: "accepted".into() }).collect();
     EventSeen {
         event: id(9), version: id(8), uid: "uid".into(), revision: 1, origin: OriginSaid::Native, summary: String::new(), description: String::new(),
         time_kind, free: false, start: wall, end: None, span_utc: Some((100, 200)), zone: None, rrule: None, exception_of: None, attendees,

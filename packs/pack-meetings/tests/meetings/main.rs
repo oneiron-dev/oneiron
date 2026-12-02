@@ -4,8 +4,8 @@
 
 mod calendar_stand_in;
 
-use calendar_stand_in::{EventPut, EventPutOutput};
-use pack_meetings::calendar_forms::{AttendeeSaid, OriginSaid, TimeKindSaid};
+use calendar_stand_in::{AttendeeSaid, EventPut, EventPutOutput};
+use pack_meetings::calendar_forms::{OriginSaid, TimeKindSaid};
 use core_gate::types::{CallAnswer, Receipt, ReceiptEnd};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::grant::HolderKind;
@@ -48,7 +48,7 @@ fn put_event(vault: &mut Vault, uid: &str, in_secs: u64, attendees: &[&str]) -> 
         zone: None,
         rrule: None,
         exception_of: None,
-        attendees: attendees.iter().map(|who| AttendeeSaid { who: who.to_string(), role: "req-participant".into(), partstat: "needs-action".into(), claim: None }).collect(),
+        attendees: attendees.iter().map(|who| AttendeeSaid { who: who.to_string(), role: "req-participant".into(), partstat: "needs-action".into() }).collect(),
         meeting_link: None,
         evidence: Vec::new(),
     };
@@ -597,4 +597,41 @@ fn an_opt_out_right_after_an_opt_in_withdraws_it_and_leaves_no_watch() {
     assert_eq!(believed, vec!["off".to_string()], "the opt-out alone is believed");
     let seen: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event }, home());
     assert!(!seen.meeting && watch_of(&mut vault, event).is_none(), "no meeting, no watch");
+}
+
+/// The first HIGH of the third reading: `calendar.read`'s answer in calendar's published form (three fields an
+/// attendee; the test pack's own copy, as calendar's branch writes it) reads in the pack's form field for field, with
+/// two attendees and the fields after the list. A fourth field of the pack's own would misread every such answer.
+#[test]
+fn calendars_published_answer_with_attendees_reads_field_for_field_in_the_packs_form() {
+    use pack_meetings::calendar_forms::{EventSeen, StatusBasis, StatusSaid};
+    let attendee = |who: &str, partstat: &str| AttendeeSaid { who: who.into(), role: "req-participant".into(), partstat: partstat.into() };
+    let said = calendar_stand_in::EventSeen {
+        event: Id::of(TEST, &[b"event"]),
+        version: Id::of(TEST, &[b"version"]),
+        uid: "uid-published".into(),
+        revision: 3,
+        origin: OriginSaid::Imported,
+        summary: "Quarterly review of the orchard lease".into(),
+        description: String::new(),
+        time_kind: TimeKindSaid::Absolute,
+        free: false,
+        start: calendar_stand_in::wall(1_800_000_000),
+        end: Some(calendar_stand_in::wall(1_800_003_600)),
+        span_utc: Some((1_800_000_000, 1_800_003_599)),
+        zone: None,
+        rrule: None,
+        exception_of: None,
+        attendees: vec![attendee("mailto:ada@example.com", "accepted"), attendee("grace@example.com", "needs-action")],
+        meeting_link: Some("https://meet.example.com/orchard".into()),
+        status: StatusSaid::Cancelled,
+        status_basis: Some(StatusBasis::ImportedCancel),
+        proposed: true,
+        passports: Vec::new(),
+    };
+    let read: EventSeen = postcard::from_bytes(&postcard::to_allocvec(&said).expect("plain data")).expect("calendar's answer reads in the pack's form");
+    let triples: Vec<(String, String, String)> = read.attendees.iter().map(|a| (a.who.clone(), a.role.clone(), a.partstat.clone())).collect();
+    let said_triples: Vec<(String, String, String)> = said.attendees.iter().map(|a| (a.who.clone(), a.role.clone(), a.partstat.clone())).collect();
+    assert_eq!(triples, said_triples, "every attendee, field for field");
+    assert_eq!((read.meeting_link, read.status, read.status_basis, read.proposed), (said.meeting_link, said.status, said.status_basis, said.proposed), "the fields after the list");
 }

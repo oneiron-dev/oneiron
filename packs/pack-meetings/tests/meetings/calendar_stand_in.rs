@@ -5,7 +5,9 @@
 //! forms as published), and the reads `calendar.read` (`EventRef` -> `EventSeen`) and `calendar.occurrences`
 //! (asked only in the zone `UTC` here). `calendar.event.put` and `calendar.event.cancel` take and answer the
 //! published forms (`EventPut`, `EventRef` -> `EventPutOutput`; absolute time alone here); `calendar.example_absent`
-//! is the example's own short way to a status of an absence after an import.
+//! is the example's own short way to a status of an absence after an import. Its `AttendeeSaid` and `EventSeen` are
+//! ITS OWN copies of calendar's published forms (three fields an attendee, as calendar's branch writes them), not the
+//! pack's: the pack's copy is read against them byte for byte.
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -15,7 +17,7 @@ use core_pack_api::rows::scope::{Window, level};
 use core_pack_api::rows::store::{KindDecl, RowKey, Shape, View};
 use core_pack_api::rows::store::DocumentForm;
 use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version, read_input};
-use pack_meetings::calendar_forms::{AttendeeSaid, EventSeen, InstantSeen, OccurrenceSeen, Occurrences, OccurrencesQuery, OriginSaid, StatusSaid, TimeKindSaid, WallClock};
+use pack_meetings::calendar_forms::{ExceptionOf, InstantSeen, OccurrenceSeen, Occurrences, OccurrencesQuery, OriginSaid, PassportSeen, StatusBasis, StatusSaid, TimeKindSaid, WallClock};
 use pack_meetings::forms::EventRef;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -37,7 +39,40 @@ const ORIGIN_REQUIRED: Name = Name::new("calendar.origin_required");
 const ROWS: Name = Name::new("calendar.rows");
 const UID: Purpose = Purpose::new("calendar.uid");
 
-/// The example's own input of a put: one absolute event, its attendees' addresses as said.
+/// One attendee as calendar's names publish it: three fields, the address as said, the role, the answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttendeeSaid {
+    pub who: String,
+    pub role: String,
+    pub partstat: String,
+}
+
+/// `calendar.read`'s output, field for field as calendar's names publish it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventSeen {
+    pub event: Id,
+    pub version: Id,
+    pub uid: String,
+    pub revision: u32,
+    pub origin: OriginSaid,
+    pub summary: String,
+    pub description: String,
+    pub time_kind: TimeKindSaid,
+    pub free: bool,
+    pub start: WallClock,
+    pub end: Option<WallClock>,
+    pub span_utc: Option<(u64, u64)>,
+    pub zone: Option<String>,
+    pub rrule: Option<String>,
+    pub exception_of: Option<ExceptionOf>,
+    pub attendees: Vec<AttendeeSaid>,
+    pub meeting_link: Option<String>,
+    pub status: StatusSaid,
+    pub status_basis: Option<StatusBasis>,
+    pub proposed: bool,
+    pub passports: Vec<PassportSeen>,
+}
+
 /// `calendar.event.put`'s input, field for field as calendar's names publish it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EventPut {
@@ -51,7 +86,7 @@ pub struct EventPut {
     pub end: Option<WallClock>,
     pub zone: Option<String>,
     pub rrule: Option<String>,
-    pub exception_of: Option<pack_meetings::calendar_forms::ExceptionOf>,
+    pub exception_of: Option<ExceptionOf>,
     pub attendees: Vec<AttendeeSaid>,
     pub meeting_link: Option<String>,
     pub evidence: Vec<Id>,
@@ -230,14 +265,15 @@ impl CalendarStandIn {
             .filter(|(_, c)| c.subject == EntityId(event) && c.believed_at(cx.at))
             .collect();
         let cancelled = claims.iter().any(|(_, c)| c.predicate == STATUS && c.value.starts_with("cancelled;"));
-        // NAMES[calendar]: each attendee with the key of its own claim at the form's end (ordered from calendar).
+        // Each attendee as calendar says it: three fields, no key (calendar's branch, `body/event.rs`, from the claims
+        // that stand).
         let attendees = claims
             .iter()
             .filter(|(_, c)| c.predicate == ATTENDEE)
-            .map(|(key, c)| {
+            .map(|(_, c)| {
                 let mut parts = c.value.splitn(3, ';');
                 let (role, partstat, who) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
-                pack_meetings::calendar_forms::AttendeeSaid { who: who.into(), role: role.into(), partstat: partstat.into(), claim: Some(key.clone()) }
+                AttendeeSaid { who: who.into(), role: role.into(), partstat: partstat.into() }
             })
             .collect();
         Ok(EventSeen {

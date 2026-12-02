@@ -137,7 +137,7 @@ impl MeetingsBody {
             Ok(None) => return Ok(nothing),
             Err(NoAnswer) => return Ok(nothing.arming(jobs::BRIEF_DELIVER, key, Moment(cx.at.0.saturating_add(TRY_AGAIN_MS)))),
         };
-        let Some((assembled, cited)) = self.rendered(cx, &seen) else { return Ok(nothing) };
+        let Some((assembled, cited)) = self.rendered(cx, view, core, &seen) else { return Ok(nothing) };
         let written = writer(cx, core)?;
         let new = NewRecord {
             place: row.place,
