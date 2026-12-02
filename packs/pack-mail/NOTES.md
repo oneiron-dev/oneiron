@@ -463,6 +463,11 @@ bytes) and attachments (a file name, a media type, bytes). `calendar`, `booking`
 - **A read of a received message** answers what it answered: a `text/calendar` part with no file name is neither
   its text nor an attachment. The reader gained `MimeMessage::calendar` (the method and the bytes of the first
   calendar part), which the tests of the far side use and a calendar pack can use on an invitation that arrives.
+- **Proved at the door.** Two files of exactly the most one part holds (together the most one draft holds) are
+  drafted, sent and arrive whole through the base host, and one byte more or a third file is refused
+  (`parts::files_at_the_ceilings_are_sent_whole_and_one_byte_more_is_refused_at_the_door`); the other rules in
+  `parts::a_part_past_a_ceiling_or_a_rule_is_refused_by_its_word_before_a_row_is_written`. The bytes of a
+  `mail.draft.put` of before read as before (`parts::the_recorded_bytes_of_a_draft_put_still_read_as_the_same_draft`).
 - **NOT done.** The bound envelope's `attachments` (the evidence of large bytes) stays empty: no large-bytes row is
   used. No key for a ceiling. No HTML alternative on the send path (as before: the renderer takes one, the send
   verb does not hand one in). `mail.draft.put` does not carry parts forward. IMAP and SMTP stay not carried.
