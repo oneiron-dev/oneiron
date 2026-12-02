@@ -1,0 +1,110 @@
+//! The **linkedin** pack: how LinkedIn is spoken to. A member's own LinkedIn account is used for direct messages: an
+//! agent drafts, the member's seat presses, and the conversation is read back. The wire is a signed-in page in a box
+//! (the browser-automation pack's seat), not a set of requests: this pack sends no request outside and holds no
+//! credential; the member types the password and the second factor into the box in a takeover.
+//!
+//! It FILLS the port `channels.platform` of the channels pack: `describe` (the words it carries), `encode` (the
+//! send: it reads the conversation, types the words, presses the seat's send control, and journals what it saw
+//! before), `lookup` (the read-back: the send counts only when a message of this seat with these words, absent
+//! before, is present after), `pull_plan` and `decode` (the inbox and a conversation as events with LinkedIn's own
+//! ids). The send is the channels pack's act, the count of a day is the row this pack brings to `delivery.pace`, and
+//! the press is the box's verb under the Gate's ask.
+//!
+//! Where to look: [`kinds`], [`verbs`], [`keys`], [`words`] are every name the pack declares; `declaration.rs` the
+//! declaration item by item; `forms.rs` every form; `body.rs` the entries; `page_text.rs`, `conversation.rs` and
+//! `proof.rs` the pure rules carried from the old connector.
+
+mod body;
+pub mod conversation;
+mod declaration;
+pub mod forms;
+pub mod page_text;
+pub mod proof;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::LinkedInBody;
+pub use declaration::{VERSION, declaration, pace_rows};
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("linkedin");
+
+/// The compiled body of the pack.
+pub fn body() -> LinkedInBody {
+    LinkedInBody::new()
+}
+
+/// Its kinds of row.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// Which seat of the box a LinkedIn address of the vault speaks through: a row of the pack's own table, keyed
+    /// by the identity's id, at the place of the call that set it. It holds two ids and no word.
+    pub const SEAT: Name = Name::new("linkedin.seat");
+    /// The journal of one send, keyed by the send's key: written before the press leaves, read by the look-up.
+    /// It names the turn as its source: the turn's readers read it, the turn's erase takes it.
+    pub const SEND: Name = Name::new("linkedin.send");
+}
+
+/// Its verbs. Each is also the power a caller's Grant must name.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    /// A member names the seat of the box their LinkedIn address is signed in at.
+    pub const SEAT_SET: Name = Name::new("linkedin.seat.set");
+    /// The entries that fill `channels.platform`, one per operation; only the core calls them.
+    pub const DESCRIBE: Name = Name::new("linkedin.describe");
+    pub const ENCODE: Name = Name::new("linkedin.encode");
+    pub const LOOKUP: Name = Name::new("linkedin.lookup");
+    pub const PULL_PLAN: Name = Name::new("linkedin.pull_plan");
+    pub const DECODE: Name = Name::new("linkedin.decode");
+}
+
+/// The port it fills and its operations (NAMES[channels]).
+pub mod port {
+    use core_pack_api::base::register::Name;
+    pub const PLATFORM: Name = Name::new("channels.platform");
+    pub const DESCRIBE: Name = Name::new("channels.platform.describe");
+    pub const ENCODE: Name = Name::new("channels.platform.encode");
+    pub const DECODE: Name = Name::new("channels.platform.decode");
+    pub const PULL_PLAN: Name = Name::new("channels.platform.pull_plan");
+    pub const LOOKUP: Name = Name::new("channels.platform.lookup");
+}
+
+/// Its Setting keys, both NORMAL (the brief's ruling (a)).
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// Whether one act may send to a list of people. Off: such a send is refused, naming this key.
+    pub const SWEEPS: Name = Name::new("linkedin.sweeps");
+    /// The seconds of the inbox read at the first pull of an identity (7 days).
+    pub const INBOX_FIRST_READ: Name = Name::new("linkedin.inbox.first_read");
+    /// The key of the delivery pack this pack brings rows for (NAMES[delivery-policy]).
+    pub const DELIVERY_PACE: Name = Name::new("delivery.pace");
+}
+
+/// Its words.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    /// The member's LinkedIn session ended: they sign in again in the box.
+    pub const SESSION_ENDED: Name = Name::new("linkedin.session_ended");
+    /// A send to a list of people in one act, while `linkedin.sweeps` is off.
+    pub const NO_SWEEPS: Name = Name::new("linkedin.no_sweeps");
+    /// No seat is set for the identity a send speaks as (`linkedin.seat.set`).
+    pub const NO_SEAT: Name = Name::new("linkedin.no_seat");
+    /// The input does not read as its form, or a seat that the caller is not shown.
+    pub const UNREADABLE: Name = Name::new("linkedin.unreadable");
+    /// A verb's name this body does not run.
+    pub const NO_SUCH_ENTRY: Name = Name::new("linkedin.no_such_entry");
+    pub const ERROR_WORDS: &[Name] = &[SESSION_ENDED, NO_SWEEPS, NO_SEAT, UNREADABLE, NO_SUCH_ENTRY];
+}
+
+/// The purposes of the pack's fingerprints.
+pub mod purposes {
+    use core_pack_api::base::fingerprint::Purpose;
+    /// A message's id made from the page's text when the page shows none (the old fallback id).
+    pub const PAGE_MESSAGE_ID: Purpose = Purpose::new("linkedin.page_message_id");
+    /// The fingerprint of a conversation's id, of a message's id and of the words of a send, in a journal row.
+    pub const JOURNAL: Purpose = Purpose::new("linkedin.journal");
+    pub const ALL: &[Purpose] = &[PAGE_MESSAGE_ID, JOURNAL];
+}

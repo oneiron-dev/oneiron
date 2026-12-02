@@ -1,0 +1,31 @@
+[package]
+name = "pack-linkedin"
+description = "The LinkedIn pack: a member's own LinkedIn account spoken to through a signed-in page in a box. It fills the platform port of the channels pack; a send is pressed by the member's seat and proved by reading the conversation back."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. The channels pack whose port it fills and the
+# browser-automation pack whose verbs it calls are reached only at run time, through the contract: their forms are
+# spelled again in `src/forms.rs`.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+# The pack's tests: the declaration and the pure parts (`src/tests.rs`), and the pack in a real vault through the
+# base host, with the channels pack whose port it fills and a stand-in of the box that answers as the
+# browser-automation pack's published names say (`tests/`).
+[dev-dependencies]
+core-checkin = { workspace = true }
+core-gate = { workspace = true }
+core-pack = { workspace = true }
+pack-delivery-policy = { path = "../pack-delivery-policy" }
+pack-channels = { path = "../pack-channels" }
+pack-notes = { path = "../pack-notes" }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
