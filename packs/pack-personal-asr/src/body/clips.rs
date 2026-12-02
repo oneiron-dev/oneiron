@@ -1,6 +1,6 @@
 //! A person's clips and labels: keep, drop, correct, list; and the vocabulary as it stands.
 
-use super::{AsrBody, answer, draft, hotword_score, hotwords, in_force, adapters_of, person, row_of, rows_of};
+use super::{AsrBody, adapters_of, answer, draft, hotword_score, hotwords, in_force, person, place_of, row_of, rows_of};
 use crate::forms::{ClipCorrectArgs, ClipCorrected, ClipDropped, ClipKeepArgs, ClipKept, ClipRef, ClipSeen, ClipsListed, Hotword, Vocabulary};
 use crate::rows::{self, ClipRow, LabelBy, LabelRow};
 use crate::{keys, kinds, verbs, words};
@@ -47,7 +47,7 @@ impl AsrBody {
         let bytes = args.audio.len() as u64;
         let row = ClipRow { clip, media_type: args.media_type, microphone: args.microphone, length_ms: args.length_ms, split, splits_version: rows::SPLITS_VERSION, audio, bytes, kept_at: cx.at };
         let key = rows::clip_key(person, clip);
-        let batch = Batch::new().put(draft(key.clone(), kinds::CLIP, cx, &row)).use_blob(key, audio);
+        let batch = Batch::new().put(draft(key.clone(), kinds::CLIP, cx.place, &row)).use_blob(key, audio);
         Ok(answer(&ClipKept { clip, split, bytes }, batch))
     }
 
@@ -69,11 +69,14 @@ impl AsrBody {
     pub(super) fn clip_correct(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let ClipCorrectArgs { clip, text } = self.args(&verbs::CLIP_CORRECT, cx, input)?;
         let person = person(cx)?;
-        row_of::<ClipRow>(view, &rows::clip_key(person, clip), cx).ok_or_else(|| Refusal::new(words::NO_SUCH_CLIP, "no clip of that id stands for this person here"))?;
+        let clip_key = rows::clip_key(person, clip);
+        row_of::<ClipRow>(view, &clip_key, cx).ok_or_else(|| Refusal::new(words::NO_SUCH_CLIP, "no clip of that id stands for this person here"))?;
         let key = rows::label_key(person, clip);
+        // The label stands where its clip stands.
+        let at = place_of(view, &clip_key, cx.place);
         let replaced = row_of::<LabelRow>(view, &key, cx).map(|l| l.by);
         let row = LabelRow { clip, text, by: LabelBy::Person, at: cx.at };
-        Ok(answer(&ClipCorrected { clip, replaced }, Batch::new().put(draft(key, kinds::LABEL, cx, &row))))
+        Ok(answer(&ClipCorrected { clip, replaced }, Batch::new().put(draft(key, kinds::LABEL, at, &row))))
     }
 
     pub(super) fn clips_list(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {

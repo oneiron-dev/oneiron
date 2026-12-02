@@ -1,12 +1,13 @@
 //! A person's adapters: the list, the promotion of a candidate that is better, and the way back in one act.
 
-use super::{AsrBody, adapters_of, answer, draft, in_force, person};
+use super::{AsrBody, adapters_of, answer, draft, in_force, person, place_of};
 use crate::forms::{AdapterRef, AdapterSeen, AdaptersListed, InForce};
 use crate::rows::{self, AdapterRow, AdapterState};
 use crate::scoring;
 use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, View};
 use core_pack_api::{ActContext, Answer};
 
@@ -20,14 +21,17 @@ pub(crate) fn compared_with(candidate: &AdapterRow, now: Option<&AdapterRow>) ->
     }
 }
 
-/// The batch that puts `next` in force and retires `now`; `next.before` is set to `now`'s version.
-pub(crate) fn put_in_force(mut batch: Batch, cx: &ActContext, person: Id, next: &AdapterRow, now: Option<&AdapterRow>, before: Option<u32>) -> Batch {
+/// The batch that puts `next` in force and retires `now`; `next.before` is set to `before`. Each row stays where it
+/// stands; a new one (a candidate the settle job promotes as it writes it) is written at `new_at`.
+pub(crate) fn put_in_force(mut batch: Batch, view: &dyn View, new_at: Place, person: Id, next: &AdapterRow, now: Option<&AdapterRow>, before: Option<u32>) -> Batch {
     if let Some(now) = now {
+        let key = rows::adapter_key(person, now.version);
         let retired = AdapterRow { state: AdapterState::Retired, ..now.clone() };
-        batch = batch.put(draft(rows::adapter_key(person, now.version), kinds::ADAPTER, cx, &retired));
+        batch = batch.put(draft(key.clone(), kinds::ADAPTER, place_of(view, &key, new_at), &retired));
     }
+    let key = rows::adapter_key(person, next.version);
     let next = AdapterRow { state: AdapterState::InForce, before, ..next.clone() };
-    batch.put(draft(rows::adapter_key(person, next.version), kinds::ADAPTER, cx, &next))
+    batch.put(draft(key.clone(), kinds::ADAPTER, place_of(view, &key, new_at), &next))
 }
 
 impl AsrBody {
@@ -54,7 +58,7 @@ impl AsrBody {
         let against = compared_with(candidate, now).map_err(not_better)?;
         scoring::verdict(&candidate.numbers, &against).map_err(not_better)?;
         let before = now.map(|a| a.version);
-        Ok(answer(&InForce { version, before }, put_in_force(Batch::new(), cx, person, candidate, now, before)))
+        Ok(answer(&InForce { version, before }, put_in_force(Batch::new(), view, cx.place, person, candidate, now, before)))
     }
 
     pub(super) fn adapter_back(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
@@ -65,7 +69,7 @@ impl AsrBody {
         let now = in_force(&adapters).ok_or_else(no_earlier)?;
         let earlier = now.before.and_then(|v| adapters.iter().find(|a| a.version == v)).ok_or_else(no_earlier)?;
         // The earlier version keeps the version it was put in force after: going back again walks further back.
-        let batch = put_in_force(Batch::new(), cx, person, earlier, Some(now), earlier.before);
+        let batch = put_in_force(Batch::new(), view, cx.place, person, earlier, Some(now), earlier.before);
         Ok(answer(&InForce { version: earlier.version, before: Some(now.version) }, batch))
     }
 }

@@ -3,6 +3,7 @@
 
 use super::slot::Runtime;
 use super::{AsrBody, adapters_of, answer, draft, in_force, person, row_of, rows_of};
+use core_pack_api::rows::scope::Place;
 use crate::body::adapters::{compared_with, put_in_force};
 use crate::forms::{DecodeAsked, Decoded, JobDone, RunRef, RunSeen, TuneAsked};
 use crate::gpu_forms::{self, Limits, OrderClass, OrderOutcome, OrderRef, OrderSeenHead, OrderState, OutputAsk, OutputsSeen, PlaceArgs, Wait, Wishes};
@@ -54,13 +55,14 @@ fn end_of(state: &OrderState) -> RunEnd {
 }
 
 /// The labelled milliseconds of the person's training split.
-fn train_ms(clips: &[(RowKey, ClipRow)], labels: &BTreeSet<Id>) -> u64 {
-    clips.iter().filter(|(_, c)| c.split == Split::Train && labels.contains(&c.clip)).map(|(_, c)| c.length_ms).sum()
+fn train_ms(clips: &[(RowKey, Place, ClipRow)], labels: &BTreeSet<Id>) -> u64 {
+    clips.iter().filter(|(_, _, c)| c.split == Split::Train && labels.contains(&c.clip)).map(|(_, _, c)| c.length_ms).sum()
 }
 
 impl AsrBody {
-    fn clips_and_labels(&self, view: &dyn View, person: Id, cx: &ActContext) -> (Vec<(RowKey, ClipRow)>, BTreeMap<Id, LabelRow>) {
-        let clips = rows_of::<ClipRow>(view, &kinds::CLIP, person, "clip", cx).into_iter().map(|(k, _, c)| (k, c)).collect();
+    /// The person's clips (each with its key and place) and their labels by clip.
+    fn clips_and_labels(&self, view: &dyn View, person: Id, cx: &ActContext) -> (Vec<(RowKey, Place, ClipRow)>, BTreeMap<Id, LabelRow>) {
+        let clips = rows_of::<ClipRow>(view, &kinds::CLIP, person, "clip", cx).into_iter().map(|(k, row, c)| (k, row.place, c)).collect();
         let labels = rows_of::<LabelRow>(view, &kinds::LABEL, person, "label", cx).into_iter().map(|(_, _, l)| (l.clip, l)).collect();
         (clips, labels)
     }
@@ -106,7 +108,7 @@ impl AsrBody {
             Err(held) => return Ok(Answer::waiting_on(held)),
         };
         let asked = TuneAsked { run: run.run, order: run.order, end: run.end.clone() };
-        Ok(answer(&asked, Batch::new().put(draft(rows::run_key(person, run.run), kinds::RUN, cx, &run))))
+        Ok(answer(&asked, Batch::new().put(draft(rows::run_key(person, run.run), kinds::RUN, cx.place, &run))))
     }
 
     pub(super) fn run_read(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
@@ -146,7 +148,9 @@ impl AsrBody {
             let rank = self.person_setting(core, &keys::TUNE_RANK, person).as_int().and_then(|r| u32::try_from(r).ok());
             match self.place_run(cx, core, person, base, workload, have, rank)? {
                 Ok(run) => {
-                    batch = batch.put(draft(rows::run_key(person, run.run), kinds::RUN, cx, &run));
+                    // The run stands where the person's latest clip stands.
+                    let at = clips.iter().max_by_key(|(_, _, c)| c.kept_at).map_or(cx.place, |(_, place, _)| *place);
+                    batch = batch.put(draft(rows::run_key(person, run.run), kinds::RUN, at, &run));
                     done.written += 1;
                 }
                 Err(held) => return Ok(Answer { batch, ..Answer::waiting_on(held) }),
@@ -181,7 +185,7 @@ impl AsrBody {
         let mut done = JobDone::default();
         let mut batch = Batch::new();
         for person in self.people(view, &kinds::RUN, cx) {
-            for (key, _, run) in rows_of::<RunRow>(view, &kinds::RUN, person, "run", cx) {
+            for (key, row, run) in rows_of::<RunRow>(view, &kinds::RUN, person, "run", cx) {
                 if !matches!(run.end, RunEnd::Waits { .. } | RunEnd::Runs) {
                     continue;
                 }
@@ -197,7 +201,7 @@ impl AsrBody {
                     }
                 };
                 let end = if head.state.state == OrderState::Done {
-                    match self.settle_one(cx, view, core, person, &run, &mut batch)? {
+                    match self.settle_one(cx, view, core, person, &run, row.place, &mut batch)? {
                         Runtime::Answered(end) => end,
                         Runtime::Held(held) => return Ok(Answer { batch, ..Answer::waiting_on(held) }),
                         Runtime::Not(word) => {
@@ -212,7 +216,7 @@ impl AsrBody {
                     if let RunEnd::Waits { blocked } = &end {
                         done.waiting.extend(blocked.iter().cloned());
                     }
-                    batch = batch.put(draft(key, kinds::RUN, cx, &RunRow { end, ..run }));
+                    batch = batch.put(draft(key, kinds::RUN, row.place, &RunRow { end, ..run }));
                     done.written += 1;
                 }
             }
@@ -222,7 +226,7 @@ impl AsrBody {
 
     /// The adapter of a run whose order is done: its bytes from the order's output, measured, written as the next
     /// version, a candidate (promoted in the same act under `asr.promote.auto` when it is better).
-    fn settle_one(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, person: Id, run: &RunRow, batch: &mut Batch) -> Result<Runtime<RunEnd>, Refusal> {
+    fn settle_one(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, person: Id, run: &RunRow, at: Place, batch: &mut Batch) -> Result<Runtime<RunEnd>, Refusal> {
         let ask = |name: Option<String>, len: u64| OutputAsk { order: run.order, n: 1, name, from: 0, len };
         let outputs: OutputsSeen = match inner(core, &other::GPU_OUTPUT_READ, args_of(&ask(None, 0))) {
             Inner::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "gpu.output.read answered another form"))?,
@@ -239,7 +243,7 @@ impl AsrBody {
         };
         let blob = core.stage_blob(&bytes)?;
         let (clips, labels) = self.clips_and_labels(view, person, cx);
-        let held_out: Vec<(RowKey, ClipRow, String)> = clips.into_iter().filter(|(_, c)| c.split == Split::HeldOut).filter_map(|(k, c)| labels.get(&c.clip).map(|l| (k, c.clone(), l.text.clone()))).collect();
+        let held_out: Vec<(RowKey, ClipRow, String)> = clips.into_iter().filter(|(_, _, c)| c.split == Split::HeldOut).filter_map(|(k, _, c)| labels.get(&c.clip).map(|l| (k, c.clone(), l.text.clone()))).collect();
         // The vocabulary of the measure is the person's own corrected words: the job's view is the vault's, so no
         // name of a row the person is not shown enters it.
         let vocabulary: Vec<String> = labels.values().filter(|l| l.by == LabelBy::Person).flat_map(|l| l.text.split_whitespace().map(str::to_string).collect::<Vec<_>>()).collect::<BTreeSet<_>>().into_iter().collect();
@@ -260,7 +264,7 @@ impl AsrBody {
         let better = compared_with(&candidate, now).and_then(|n| scoring::verdict(&candidate.numbers, &n)).is_ok();
         let promote = better && self.person_setting(core, &keys::PROMOTE_AUTO, person).as_bool().unwrap_or(false);
         let settled = std::mem::take(batch);
-        let settled = if promote { put_in_force(settled, cx, person, &candidate, now, now.map(|a| a.version)) } else { settled.put(draft(key.clone(), kinds::ADAPTER, cx, &candidate)) };
+        let settled = if promote { put_in_force(settled, view, at, person, &candidate, now, now.map(|a| a.version)) } else { settled.put(draft(key.clone(), kinds::ADAPTER, at, &candidate)) };
         *batch = settled.use_blob(key, blob);
         Ok(Runtime::Answered(RunEnd::Candidate { version }))
     }
@@ -287,7 +291,7 @@ impl AsrBody {
         let mut batch = Batch::new();
         for person in self.people(view, &kinds::CLIP, cx) {
             let (clips, labels) = self.clips_and_labels(view, person, cx);
-            for (key, clip) in clips.into_iter().filter(|(_, c)| !labels.contains_key(&c.clip)) {
+            for (key, at, clip) in clips.into_iter().filter(|(_, _, c)| !labels.contains_key(&c.clip)) {
                 let audio = match core.read_blob(view, &key, &clip.audio, ByteRange { from: 0, len: clip.bytes }) {
                     Ok(bytes) => base64::engine::general_purpose::STANDARD.encode(bytes),
                     Err(_) => continue,
@@ -322,7 +326,7 @@ impl AsrBody {
                     continue;
                 }
                 let text = parts.iter().filter_map(|p| if let Part::Text { text, .. } = p { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join(" ");
-                batch = batch.put(draft(rows::label_key(person, clip.clip), kinds::LABEL, cx, &LabelRow { clip: clip.clip, text, by, at: cx.at }));
+                batch = batch.put(draft(rows::label_key(person, clip.clip), kinds::LABEL, at, &LabelRow { clip: clip.clip, text, by, at: cx.at }));
                 done.written += 1;
             }
         }

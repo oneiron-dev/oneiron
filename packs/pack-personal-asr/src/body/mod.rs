@@ -15,6 +15,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{EntityBody, TABLE_ENTITY};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Draft, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
@@ -83,9 +84,15 @@ fn person(cx: &ActContext) -> Result<Id, Refusal> {
     }
 }
 
-/// A draft of a row of the pack's own, in its stored form by name.
-fn draft<T: Serialize>(key: RowKey, kind: Name, cx: &ActContext, value: &T) -> Draft {
-    Draft::in_form(key, kind, cx.place, value).expect("a row body encodes")
+/// A draft of a row of the pack's own, in its stored form by name, at `place`.
+fn draft<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Draft {
+    Draft::in_form(key, kind, place, value).expect("a row body encodes")
+}
+
+/// The place a row of `key` stands at, or `otherwise` where none stands: a row written again stays where it is, and
+/// a row a job derives from another (a label from a clip, an adapter from a run) is written at its source's place.
+fn place_of(view: &dyn View, key: &RowKey, otherwise: Place) -> Place {
+    view.get(key).map_or(otherwise, |row| row.place)
 }
 
 /// The rows of `person` in `kind`'s table under `part`, inside `place`, each read in its stored form. A row that
