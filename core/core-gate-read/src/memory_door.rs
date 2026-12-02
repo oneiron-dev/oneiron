@@ -69,15 +69,17 @@ impl ActMemory<'_> {
     /// Need CAL-N1 (the Owner's ruling of 2 Dec 2026 on a connected calendar): true when the Owner, in his own act,
     /// set the calling pack's import Setting `<pack>.import.settles` (declared by that pack exactly as
     /// `core_decls::setting::import_settles_key` declares it) to `true` at the row `source`, a row the act's view
-    /// gives, the slot stands settled, and that value is in force there on this machine (a stricter row above wins).
+    /// gives, the slot stands settled, and that value is in force there on this machine.
     /// It can NOT admit by a declared default, by a key declared in any other shape or by another pack, by a value
     /// set under a Grant or by anyone but an Owner, by a pack's own write (a `setting.*` row is the core's alone), by
-    /// a slot that waits or conflicts, or for a row the act is not shown.
+    /// a value written inside an act a body carries (the core's Setting verbs refuse a body's call at such a key, so
+    /// a value there was written by its stamp's actor directly), by a slot that waits or conflicts, or for a row the
+    /// act is not shown.
     fn import_admitted(&self, source: &RowKey) -> bool {
         let (BodyOf::Pack(pack), Some(facts)) = (self.0.body(), &self.1) else { return false };
         let Ok(key) = Name::parse(&format!("{pack}.{}", core_decls::setting::IMPORT_SETTLES)) else { return false };
         let keys = &self.0.tables().keys;
-        let declared_as_admission = keys.owner_of(&key) == Some(pack) && keys.require(&key).is_ok_and(|decl| *decl == core_decls::setting::import_settles_key(key.clone(), &decl.row_kinds));
+        let declared_as_admission = keys.owner_of(&key) == Some(pack) && keys.require(&key).is_ok_and(core_decls::setting::is_import_settles_key);
         let Some(row) = self.0.get(source).filter(|_| declared_as_admission) else { return false };
         let Ok((_, slot)) = core_setting::slot_at_row(keys, &key, &row.kind, source, Some(&row), None, None) else { return false };
         let set_by_an_owner = self.0.whole().get(&core_setting::value_row_key(&key, &slot)).is_some_and(|set| {

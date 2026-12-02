@@ -452,6 +452,12 @@ pub fn import_settles_key(name: Name, account_kinds: &[Name]) -> KeyDecl {
     KeyDecl::new(name, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable).at(&[PlaceKind::Row]).rows_of(account_kinds).sync(Sync::Install).risky()
 }
 
+/// True when `decl` is declared exactly as [`import_settles_key`] declares a key of its name and rows: a key whose
+/// value admits an import. It reads the declaration only; whose key it is, is the register's to say.
+pub fn is_import_settles_key(decl: &KeyDecl) -> bool {
+    *decl == import_settles_key(decl.name.clone(), &decl.row_kinds)
+}
+
 /// What a rule across keys asks of their values in force (card T30). Each key is set, read and folded alone, so two
 /// acts that each were valid can break such a rule together; Setting reads a broken combination as the strictest
 /// (`core-setting`, `values_under_rules`), and the rule's repair stays there.
