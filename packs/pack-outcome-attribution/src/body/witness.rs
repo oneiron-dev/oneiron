@@ -69,3 +69,27 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 fn unreadable_load(why: &str) -> Refusal {
     Refusal::new(words::ROW_UNREADABLE, format!("a load of a skill does not read: {why}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::unhex;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// The field `load` is lower-case hex: any bytes written so read back, and a byte that is no lower-case hex
+        /// digit, or an odd length, reads as nothing.
+        #[test]
+        fn lower_case_hex_reads_back_and_anything_else_reads_as_nothing(bytes in proptest::collection::vec(any::<u8>(), 0..64), cut in 0usize..64) {
+            let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            prop_assert_eq!(unhex(&hex), Some(bytes.clone()));
+            prop_assert_eq!(unhex(&hex.to_uppercase()).is_some(), !hex.chars().any(|c| c.is_ascii_alphabetic()));
+            if !hex.is_empty() {
+                prop_assert_eq!(unhex(&hex[..hex.len() - 1]), None);
+                let at = cut % hex.len();
+                let mut broken = hex.clone().into_bytes();
+                broken[at] = b'g';
+                prop_assert_eq!(unhex(std::str::from_utf8(&broken).unwrap()), None);
+            }
+        }
+    }
+}

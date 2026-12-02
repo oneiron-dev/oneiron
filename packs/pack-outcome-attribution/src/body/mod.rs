@@ -168,3 +168,28 @@ fn per_mille_shares(split: &crate::labels::LabelSplit) -> Vec<(OutcomeLabel, u16
 fn counts(judgment: &JudgmentRow) -> bool {
     judgment.state == OutcomeState::Judged
 }
+
+#[cfg(test)]
+mod tests {
+    use super::per_mille_shares;
+    use crate::labels::{HunkAnswer, JudgedLane, OutcomeLabel};
+    use crate::split::split_from_answers;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// The shares of one outcome sum to one (the brief's section 3, "the six labels"): any split the one split
+        /// path makes, of any number of regions and masses, reads as per-mille shares that sum to exactly 1,000.
+        #[test]
+        fn the_per_mille_shares_of_any_split_sum_to_one_thousand(
+            regions in proptest::collection::vec((0usize..5, 0.0f64..1000.0), 1..12),
+        ) {
+            let labels = [OutcomeLabel::SkillDefect, OutcomeLabel::ExecutionLapse, OutcomeLabel::Discovery, OutcomeLabel::Environment, OutcomeLabel::Unclear];
+            let masses: Vec<f64> = regions.iter().map(|(_, mass)| *mass).collect();
+            // A doubt carries its note (the split path refuses one without: `SplitRefusal::DoubtWithoutNote`).
+            let answers = regions.iter().map(|(label, _)| HunkAnswer::certain(labels[*label]).with_note("why it is held")).collect();
+            let split = split_from_answers(JudgedLane::Attempt, &masses, answers, 0.6).expect("a split of admitted labels");
+            let shares = per_mille_shares(&split);
+            prop_assert_eq!(shares.iter().map(|(_, share)| u32::from(*share)).sum::<u32>(), 1000);
+        }
+    }
+}
