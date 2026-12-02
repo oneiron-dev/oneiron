@@ -1,11 +1,12 @@
 # pack-skills: notes after the first build
 
 Three numbers (`tools/crate_seconds.sh pack-skills`, JOBS=4, three runs, each the median of 3 checks, on the builders'
-machine shared with other builders): check after a one-line edit 0.40 s (0.38 to 0.45); tests, build and run, 2.94 s
-(2.84 to 3.01; the 15 tests through the base host run in 1.1 to 1.9 s); lines of Rust 4,946 (code 3,341, tests 1,605).
-The estimate of the brief was 8,500 lines for the whole pack; what is built stands for about 5,960 old lines (table
-below). 75 tests: 60 in `src/` (37 named cases and properties of the pure rules, 18 of the skill file's reader, the
-declaration, the life, the hook on a bench) and 15 through the Gate in ONE binary (`tests/real_vault/`).
+machine shared with other builders, its load near 25): check after a one-line edit 0.48 s (0.40 to 0.49); tests, build
+and run, 3.33 s (3.24 to 3.75; the 16 tests through the base host run in 1.4 to 1.8 s); lines of Rust 5,090 (code
+3,390, tests 1,700, by `tools/check_budget.py`). The estimate of the brief was 8,500 lines for the whole pack; what is
+built stands for about 5,960 old lines (table below). 77 tests: 61 in `src/` (named cases and properties of the pure
+rules, 18 of the skill file's reader, the declaration, the life, the hook and the settle rule on a bench) and 16
+through the Gate in ONE binary (`tests/real_vault/`).
 
 ## The gate (the brief, section 6)
 | # | sentence | state | test, or the need |
@@ -64,9 +65,9 @@ the version's erase and not with the run's.
 | the pure rules of the first run (`PORTED.md`: answer_check, callable, fit_rule, needs, talk_selection, fork_identity, site_folder, admission_rules) | 1,449 | the line ranges named there, module by module: 621 + 89 + 303 + 28 + 167 + 102 + 390 + 107 = 1,807 |
 | the reader of a skill file (`skill_file.rs`) | 366 | `store/skill_package/folder.rs` lines 11-21, 77-397, 410-436: 359 |
 | the declaration, the names, the forms, the life (`declaration.rs`, `lib.rs`, `forms.rs`, `life.rs`) | 695 | the REWRITE row: `skill/tables.rs` 81, `skill/mod.rs` 99, `skill_convert/tables.rs` 8, `skill_convert/mod.rs` 90, `oneiron-store/src/write_envelope/skill_record/` 1,577, `oneiron-verb-wire/src/skill/` 150, `oneiron-records/src/skill/` 112: 2,117 |
-| save, fork, the state after the fit, the life moves, the load, the hook (`body/mod.rs`, `body/write.rs`) | 640 | `skill/doors.rs` 622, `skill_hub/install_transition.rs` 269, and of the load `skill/loaded_revision.rs` 136 and the exact-load door of `skill/pack_load.rs` (about 150 of 729): about 1,180 |
+| save, fork, the state after the fit, the life moves, the settle of two versions in use, the load, the hook (`body/mod.rs`, `body/write.rs`) | 700 | `skill/doors.rs` 622, `skill_hub/install_transition.rs` 269, and of the load `skill/loaded_revision.rs` 136 and the exact-load door of `skill/pack_load.rs` (about 150 of 729): about 1,180 |
 | get, list, find with the site filter and the port, loads, call (`body/read.rs`) | 191 | the read doors of `skill_hub/site.rs` (about 250 of 385) and of `skill/call.rs` (about 250 of 487, the resolve; the run is the runner's): about 500 |
-| total | 3,341 | about 5,960 |
+| total | 3,401 (the files' lines; the budget tool counts 3,390 as code) | about 5,960 |
 
 ## Rules of the old files, and where they stand
 - `skill/doors.rs`. Kept: a fork is a new version that names its parent, takes a name of its own (refused
