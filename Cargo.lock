@@ -2388,12 +2388,15 @@ dependencies = [
 name = "pack-offer"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "pack-notes",
  "postcard",
  "proofs-host",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
