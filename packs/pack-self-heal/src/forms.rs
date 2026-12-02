@@ -251,6 +251,8 @@ pub struct CaseSeen {
     pub opened_at: Moment,
     /// Who `heal.case.route` named and was woken: the agent's id, or none.
     pub woken: Option<Id>,
+    /// Whose try it was: the task's assignee when the try ended, as `tasks.get` gave it.
+    pub assignee: Option<Id>,
 }
 
 /// What a repair mends.
@@ -432,7 +434,7 @@ pub struct Residue {
     pub items: Vec<ResidueSeen>,
 }
 
-/// `heal.failures.review`: ended failures by class, the caller's own agents' (G15 for the tries and receipts).
+/// `heal.failures.review`: ended failures by class; `agent`: only the cases of tries that agent held.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ReviewArgs {
     pub agent: Option<Id>,
@@ -507,6 +509,7 @@ pub struct CaseRow {
     pub state: CaseState,
     pub opened_at: Moment,
     pub woken: Option<Id>,
+    pub assignee: Option<Id>,
 }
 
 /// The field `issue` of a `heal.issue` entity; its note is the entity's document.

@@ -87,7 +87,7 @@ impl Act<'_> {
             // NOT BUILT: the checkpoint and the count of transient failures are the record of the try (G15); what
             // it blocks is the walk of tasks that wait on it (no read verb of `tasks` gives it); the wake of the one
             // `heal.case.route` names waits for `agent-dispatch` in the build.
-            let stored = CaseRow { task, try_id, result, class: CLASS_TRY_FAILED.into(), evidence: vec![result], blocks: Vec::new(), checkpoint: None, transient_before: 0, diagnosis: None, state: CaseState::Open, opened_at: self.cx.at, woken: None };
+            let stored = CaseRow { task, try_id, result, class: CLASS_TRY_FAILED.into(), evidence: vec![result], blocks: Vec::new(), checkpoint: None, transient_before: 0, diagnosis: None, state: CaseState::Open, opened_at: self.cx.at, woken: None, assignee: seen.assignee };
             let (_, put) = self.write_case(row.place, &stored, vec![RowKey::by_id(TABLE_ENTITY, task)])?;
             batch = batch.and(put);
             out.written += 1;
@@ -99,7 +99,7 @@ impl Act<'_> {
 
     pub fn case_get(&self, args: CaseRef) -> Result<Answer, Refusal> {
         let (_, row) = self.known_case(args.case)?;
-        let seen = CaseSeen { case: args.case, task: row.task, try_id: row.try_id, result: row.result, class: row.class, evidence: row.evidence, blocks: row.blocks, checkpoint: row.checkpoint, transient_before: row.transient_before, diagnosis: row.diagnosis, state: row.state, opened_at: row.opened_at, woken: row.woken };
+        let seen = CaseSeen { case: args.case, task: row.task, try_id: row.try_id, result: row.result, class: row.class, evidence: row.evidence, blocks: row.blocks, checkpoint: row.checkpoint, transient_before: row.transient_before, diagnosis: row.diagnosis, state: row.state, opened_at: row.opened_at, woken: row.woken, assignee: row.assignee };
         done(&seen, Batch::new())
     }
 
@@ -171,11 +171,12 @@ impl Act<'_> {
         self.entities(&kinds::CASE).into_iter().filter_map(|(id, _, body)| Some((id, read_field::<CaseRow>(&body, FIELD)?))).collect()
     }
 
-    /// `heal.failures.review`: ended failures by class, from the committed cases only; no content. The caller's own
-    /// agents' (`agent`) is the try's holder, which waits for the record of the try (G15): today every case at the
-    /// place is grouped, and a named agent narrows nothing (`ReviewArgs::agent` is read when G15 stands).
-    pub fn failures_review(&self, _args: ReviewArgs) -> Result<Answer, Refusal> {
-        let groups = crate::residue::group_failures_by_class(self.cases().into_iter().map(|(id, row)| (row.class, id)));
+    /// `heal.failures.review`: ended failures by class, from the committed cases only; no content. `agent` narrows to
+    /// the cases of tries that agent held (the task's assignee when the try ended). Which agents are the CALLER'S own
+    /// is the agents' definitions' (no read of them here): the view narrows what the caller is shown.
+    pub fn failures_review(&self, args: ReviewArgs) -> Result<Answer, Refusal> {
+        let cases = self.cases().into_iter().filter(|(_, row)| args.agent.is_none_or(|agent| row.assignee == Some(agent)));
+        let groups = crate::residue::group_failures_by_class(cases.map(|(id, row)| (row.class, id)));
         let groups = groups.into_iter().map(|group| FailureGroup { class: group.class, count: group.count as u32, cases: group.members }).collect();
         done(&FailureGroups { groups }, Batch::new())
     }

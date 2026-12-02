@@ -66,7 +66,12 @@ fn a_try_that_ends_failed_opens_after_one_tick_one_case_that_names_the_try_and_t
     assert!(receipts.iter().any(|r| r.verb == pack_self_heal::jobs::CASE_OPEN && r.word == Some(pack_self_heal::receipts::CASE_OPENED)), "the entry that hears opened a case: {receipts:?}");
     let case = case_of_try(attempt);
     let seen: CaseSeen = heal.done(None, verbs::CASE_GET, &CaseRef { case });
-    assert_eq!((seen.case, seen.task, seen.try_id, seen.state), (case, task, attempt, CaseState::Open));
+    assert_eq!((seen.case, seen.task, seen.try_id, seen.state, seen.assignee), (case, task, attempt, CaseState::Open, Some(bea.id)));
+    let review: pack_self_heal::forms::FailureGroups = heal.done(None, verbs::FAILURES_REVIEW, &pack_self_heal::forms::ReviewArgs { agent: Some(bea.id) });
+    assert_eq!(review.groups.iter().map(|group| (group.class.as_str(), group.cases.clone())).collect::<Vec<_>>(), vec![("try_failed", vec![case])], "the review groups the ended failure by class, for whose try it was");
+    let owner: core_pack_api::base::fingerprint::Id = heal.vault.owner_person().into();
+    let none: pack_self_heal::forms::FailureGroups = heal.done(None, verbs::FAILURES_REVIEW, &pack_self_heal::forms::ReviewArgs { agent: Some(owner) });
+    assert!(none.groups.is_empty(), "another's review holds none of it");
     let after: TaskSeen = heal.done(None, pack_tasks::verbs::GET, &TaskRef { task });
     assert_eq!(after, before, "the task and its try are unchanged");
     let cases = heal.stored().into_iter().filter(|(key, row)| key.table == TABLE_ENTITY && row.read::<core_pack_api::rows::memory::EntityBody>().is_some_and(|body| body.kind == kinds::CASE)).count();
