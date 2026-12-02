@@ -1,0 +1,15 @@
+# experiment
+
+The experiment loop is the one improver: it tries a candidate of a target (a skill, a model seat, a claim's value)
+against the measures of a goal and writes a verdict for one candidate hash, one incumbent hash and one revision of
+the goal. It admits nothing: the pack that owns the thing reads the verdict (`experiment.verdict.get`) and admits.
+
+- Open a campaign for a thing with `experiment.open`: it names the pack that makes and runs the candidates (the
+  filler of the port `experiment.target`), the goal's record with its revision and axes, and the incumbent's hash.
+- Make a candidate with `experiment.fork` (one parent) or `experiment.weave` (two). A candidate that lost, was
+  pruned or was invalid is kept and can be a parent.
+- Cut cases with `experiment.cases.author`. Development cases are shown; a sealed cohort's cases are shown to nobody.
+- `experiment.measure` runs a candidate and the incumbent on development cases; `experiment.ready` marks it ready.
+- `experiment.expose` records the serving of a sealed cohort before any case is opened; `experiment.confirm` then
+  scores and writes the verdict: better, not better, trade-off or unknown. A tie on every axis is not better.
+- The writer of a candidate neither exposes nor confirms it.

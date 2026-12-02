@@ -1,5 +1,14 @@
-//! The **experiment** pack (`experiment-loop`): the one improver of the engine. So far, the pure rules ported from
-//! the old code ahead of the pack's first build; `PORTED.md` beside `Cargo.toml` lists them.
+//! The **experiment** pack (`experiment-loop`): the one improver of the engine. It tries a candidate of any target
+//! against the measures of a goal and writes a verdict for one candidate hash, one incumbent hash and one revision
+//! of the goal. It admits nothing: the pack that owns the thing admits it, and a candidate that loses is kept.
+//!
+//! A host adds the pack with [`declaration`] and [`body`]. Every name the pack declares is a constant of this file;
+//! the forms of its verbs and of its two ports are in [`forms`]. The pure rules ported from the old code are the
+//! modules listed in `PORTED.md` beside `Cargo.toml`.
+
+mod body;
+mod declaration;
+pub mod forms;
 
 pub mod blind_pairs;
 pub mod campaign_dominance;
@@ -17,3 +26,195 @@ pub mod speech_scoring;
 pub mod sufficiency_card;
 pub mod tradeoff_steps;
 pub mod writer_brief;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::ExperimentBody;
+pub use declaration::{VERSION, declaration};
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("experiment");
+
+/// Its kinds of row; each sits in a plain table of its own of the same name and holds ids, hashes, counts, states
+/// and moments: no word of a case, of a candidate or of an output.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// One campaign: the target, the goal's pinned revision and axes, the incumbent's hash, its state.
+    pub const CAMPAIGN: Name = Name::new("experiment.campaign");
+    /// One candidate of a campaign: its hash, its one or two parents, what was measured, its state.
+    pub const CANDIDATE: Name = Name::new("experiment.candidate");
+    /// A cohort of cases for one thing, and (keyed under it) one row for each case.
+    pub const CASES: Name = Name::new("experiment.cases");
+    /// One serving of a sealed cohort to a scoring act, written before any case is opened.
+    pub const EXPOSURE: Name = Name::new("experiment.exposure");
+    /// One verdict: a candidate hash against an incumbent hash on one revision of the goal.
+    pub const VERDICT: Name = Name::new("experiment.verdict");
+    /// A pick between two candidates on a trade-off, and who made it.
+    pub const PICK: Name = Name::new("experiment.pick");
+}
+
+/// Its verbs. Each is also the power a caller's Grant must name.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    pub const OPEN: Name = Name::new("experiment.open");
+    pub const CLOSE: Name = Name::new("experiment.close");
+    pub const FORK: Name = Name::new("experiment.fork");
+    pub const WEAVE: Name = Name::new("experiment.weave");
+    pub const MEASURE: Name = Name::new("experiment.measure");
+    pub const READY: Name = Name::new("experiment.ready");
+    pub const PRUNE: Name = Name::new("experiment.prune");
+    pub const MARK_INVALID: Name = Name::new("experiment.mark_invalid");
+    pub const EXPOSE: Name = Name::new("experiment.expose");
+    pub const CONFIRM: Name = Name::new("experiment.confirm");
+    pub const VERDICT_VOID: Name = Name::new("experiment.verdict.void");
+    pub const VERDICT_GET: Name = Name::new("experiment.verdict.get");
+    pub const CASES_AUTHOR: Name = Name::new("experiment.cases.author");
+    pub const CASES_SEAL: Name = Name::new("experiment.cases.seal");
+    pub const CASES_RETIRE: Name = Name::new("experiment.cases.retire");
+    pub const CASES_GET: Name = Name::new("experiment.cases.get");
+    pub const SELECT: Name = Name::new("experiment.select");
+    pub const PICK_RECORD: Name = Name::new("experiment.pick.record");
+    /// The pack's own job, and the verb of the same name a holder may call by hand.
+    pub const ADVANCE: Name = Name::new("experiment.advance");
+}
+
+/// The port a target's pack fills: it makes a candidate, runs one on a case, and gives the bytes of a version.
+pub mod target {
+    use core_pack_api::base::register::Name;
+    pub const PORT: Name = Name::new("experiment.target");
+    /// Request [`crate::forms::MakeRequest`], answer [`crate::forms::Made`].
+    pub const MAKE: Name = Name::new("experiment.target.make");
+    /// Request [`crate::forms::RunRequest`], answer [`crate::forms::Ran`].
+    pub const RUN: Name = Name::new("experiment.target.run");
+    /// Request [`crate::forms::CompareRequest`], answer [`crate::forms::CompareBytes`].
+    pub const COMPARE: Name = Name::new("experiment.target.compare");
+}
+
+/// The port a pack fills that measures an axis of a goal itself (the honesty axis).
+pub mod axis {
+    use core_pack_api::base::register::Name;
+    pub const PORT: Name = Name::new("experiment.axis");
+    /// Request [`crate::forms::AxisRequest`], answer [`crate::forms::AxisValue`].
+    pub const VALUE: Name = Name::new("experiment.axis.value");
+}
+
+/// Its Setting keys. Every one is NORMAL.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// The cadence of the pack's own job (a `Trigger::Every`); one hour.
+    pub const ADVANCE_EVERY: Name = Name::new("experiment.advance.every");
+    /// After how many servings a sealed held-out cohort serves no more; the reference cohort stays.
+    pub const COHORT_RETIRE_AFTER: Name = Name::new("experiment.cohort.retire_after");
+    /// Families of sources below which a verdict is unknown.
+    pub const CONFIRM_MIN_FAMILIES: Name = Name::new("experiment.confirm.min_families");
+    /// The most candidates one firing of the job exposes and confirms; the rest stays owed.
+    pub const PASS_MAX_STEPS: Name = Name::new("experiment.pass.max_steps");
+    /// The most running campaigns one firing of the job walks.
+    pub const PASS_MAX_ROOTS: Name = Name::new("experiment.pass.max_roots");
+    /// The most cases one call of `experiment.cases.author` takes.
+    pub const CASES_AUTHORING_MAX_CANDIDATES: Name = Name::new("experiment.cases.authoring_max_candidates");
+}
+
+/// The effects its writes reach: rows of its own kinds. Unguarded.
+pub mod effects {
+    use core_pack_api::base::register::Name;
+    pub const CAMPAIGN_ROWS: Name = Name::new("experiment.campaign_rows");
+    pub const CASE_ROWS: Name = Name::new("experiment.case_rows");
+    pub const VERDICT_ROWS: Name = Name::new("experiment.verdict_rows");
+}
+
+/// The verbs of other packs and of the core that its body calls, as their owners publish them.
+pub mod others {
+    use core_pack_api::base::register::Name;
+    pub const CHECKIN_DECIDE: Name = Name::new("checkin.decide");
+    pub const TASKS_ASK: Name = Name::new("tasks.ask");
+}
+
+/// The words of its receipts and refusals.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    // Receipt words: the four words of a verdict, and a campaign that waits.
+    pub const BETTER: Name = Name::new("experiment.better");
+    pub const NOT_BETTER: Name = Name::new("experiment.not_better");
+    pub const TRADEOFF: Name = Name::new("experiment.tradeoff");
+    pub const UNKNOWN: Name = Name::new("experiment.unknown");
+    pub const HELD: Name = Name::new("experiment.held");
+    pub const RECEIPTS: &[Name] = &[BETTER, NOT_BETTER, TRADEOFF, UNKNOWN, HELD];
+
+    // Refusals.
+    /// The input's arguments do not decode as the verb's input form.
+    pub const INPUT_UNREADABLE: Name = Name::new("experiment.input_unreadable");
+    /// The body was called with a name that is not one of its verbs.
+    pub const NO_SUCH_ENTRY: Name = Name::new("experiment.no_such_entry");
+    /// No campaign of that id at the call's place.
+    pub const NO_SUCH_CAMPAIGN: Name = Name::new("experiment.no_such_campaign");
+    /// No candidate of that hash in the campaign.
+    pub const NO_SUCH_CANDIDATE: Name = Name::new("experiment.no_such_candidate");
+    /// No cohort of that id at the call's place.
+    pub const NO_SUCH_COHORT: Name = Name::new("experiment.no_such_cohort");
+    /// No verdict of that id in the campaign.
+    pub const NO_SUCH_VERDICT: Name = Name::new("experiment.no_such_verdict");
+    /// The campaign is closed: it takes no new candidate, measure, exposure or verdict.
+    pub const CAMPAIGN_CLOSED: Name = Name::new("experiment.campaign_closed");
+    /// The goal's axes break a rule of the goal vector (a name, a repeat, no primary axis, too many).
+    pub const GOAL_AXES_INVALID: Name = Name::new("experiment.goal_axes_invalid");
+    /// A parent named is no candidate of the campaign and not its incumbent.
+    pub const NO_SUCH_PARENT: Name = Name::new("experiment.no_such_parent");
+    /// The candidate's state does not allow the step (ready before a measure, expose before ready).
+    pub const CANDIDATE_NOT_IN_STATE: Name = Name::new("experiment.candidate_not_in_state");
+    /// The cohort's purpose or state does not allow the step (a measure on held-out cases, an exposure of an
+    /// unsealed or a retired cohort).
+    pub const COHORT_NOT_IN_STATE: Name = Name::new("experiment.cohort_not_in_state");
+    /// The cohort is of another thing than the campaign's target.
+    pub const COHORT_OF_ANOTHER_THING: Name = Name::new("experiment.cohort_of_another_thing");
+    /// A family of sources already has another purpose: a family is development or held-out, never both.
+    pub const FAMILY_HAS_ANOTHER_PURPOSE: Name = Name::new("experiment.family_has_another_purpose");
+    /// More cases than `experiment.cases.authoring_max_candidates` in one call.
+    pub const TOO_MANY_CASES: Name = Name::new("experiment.too_many_cases");
+    /// A confirm with no exposure of that cohort to that candidate.
+    pub const NO_EXPOSURE: Name = Name::new("experiment.no_exposure");
+    /// The caller wrote the candidate: its writer neither exposes nor confirms it.
+    pub const WRITER_MAY_NOT_SCORE: Name = Name::new("experiment.writer_may_not_score");
+    /// The target's filler answered bytes that do not read as the operation's answer form.
+    pub const FILLER_ANSWER_UNREADABLE: Name = Name::new("experiment.filler_answer_unreadable");
+    /// The filler made a candidate whose hash is the incumbent's or one the campaign already holds.
+    pub const CANDIDATE_NOT_NEW: Name = Name::new("experiment.candidate_not_new");
+    /// A walk over a campaign's rows met the ceiling a constant of the code names.
+    pub const CEILING_REACHED: Name = Name::new("experiment.ceiling_reached");
+    /// The verdict is void already.
+    pub const VERDICT_ALREADY_VOID: Name = Name::new("experiment.verdict_already_void");
+    /// A pick names a verdict that is no trade-off, or a choice that is neither of its two hashes.
+    pub const PICK_NOT_OF_A_TRADEOFF: Name = Name::new("experiment.pick_not_of_a_tradeoff");
+
+    pub const ERRORS: &[Name] = &[
+        INPUT_UNREADABLE,
+        NO_SUCH_ENTRY,
+        NO_SUCH_CAMPAIGN,
+        NO_SUCH_CANDIDATE,
+        NO_SUCH_COHORT,
+        NO_SUCH_VERDICT,
+        CAMPAIGN_CLOSED,
+        GOAL_AXES_INVALID,
+        NO_SUCH_PARENT,
+        CANDIDATE_NOT_IN_STATE,
+        COHORT_NOT_IN_STATE,
+        COHORT_OF_ANOTHER_THING,
+        FAMILY_HAS_ANOTHER_PURPOSE,
+        TOO_MANY_CASES,
+        NO_EXPOSURE,
+        WRITER_MAY_NOT_SCORE,
+        FILLER_ANSWER_UNREADABLE,
+        CANDIDATE_NOT_NEW,
+        CEILING_REACHED,
+        VERDICT_ALREADY_VOID,
+        PICK_NOT_OF_A_TRADEOFF,
+    ];
+}
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> ExperimentBody {
+    ExperimentBody::new()
+}

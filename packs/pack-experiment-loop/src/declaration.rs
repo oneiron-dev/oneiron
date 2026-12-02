@@ -1,0 +1,143 @@
+//! The declaration of the experiment loop: everything the core carries it by. Data only.
+
+use crate::forms::names as form;
+use crate::{PACK, axis, effects, keys, kinds, target, verbs, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::grant::{powers, roles};
+use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
+use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version};
+
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The text for models that says what the pack is for.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// One hour in milliseconds: the default cadence of the pack's own job.
+pub const ADVANCE_EVERY_MS: u64 = 3_600_000;
+/// A sealed held-out cohort serves once, then serves no more (design choice 4: a served cohort retires).
+pub const COHORT_RETIRE_AFTER: i64 = 1;
+/// Families of sources below which a verdict is unknown (old `MIN_FAMILIES`, the paired estimate).
+pub const CONFIRM_MIN_FAMILIES: i64 = 10;
+/// One pass does 16 steps over 32 roots and leaves the rest owed (old `research/continuation/pass.rs`).
+pub const PASS_MAX_STEPS: i64 = 16;
+pub const PASS_MAX_ROOTS: i64 = 32;
+/// The count of one authoring pass (old `eval_set/authoring.rs`).
+pub const CASES_AUTHORING_MAX_CANDIDATES: i64 = 256;
+
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    // CHOICE[exp-3]: dominance, the statistics and the exposure rule are fixed code.
+    d.body = BodyForm::Compiled;
+    d.kinds = declared_kinds();
+    d.effects = [effects::CAMPAIGN_ROWS, effects::CASE_ROWS, effects::VERDICT_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
+    let inside = |operation: Name, request: Name, answer: Name| PortOperation::new(operation, Reach::Inside, request, answer);
+    d.ports_offered = vec![
+        PortDecl::new(target::PORT, form::MAKE_REQUEST, form::MADE)
+            .with(inside(target::MAKE, form::MAKE_REQUEST, form::MADE))
+            .with(inside(target::RUN, form::RUN_REQUEST, form::RAN))
+            .with(inside(target::COMPARE, form::COMPARE_REQUEST, form::COMPARE_BYTES)),
+        PortDecl::new(axis::PORT, form::AXIS_REQUEST, form::AXIS_VALUE).with(inside(axis::VALUE, form::AXIS_REQUEST, form::AXIS_VALUE)),
+    ];
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    d.jobs = vec![JobDecl::new(verbs::ADVANCE, When::Setting(keys::ADVANCE_EVERY)).on_the_home_machine().may_be_taken_again()];
+    d.words.receipt_words = words::RECEIPTS.to_vec();
+    d.words.error_words = words::ERRORS.to_vec();
+    d.words.role_presets = role_presets();
+    // The Grant it asks for itself: its job, the two scoring acts the job makes as nested calls (CHOICE[exp-3]: the
+    // scoring on held-out cases is the pack's own act under its own Grant), and the core's read power, under which
+    // a filler's entry reads the case and the version it is handed.
+    d.grant_asked.powers = [verbs::ADVANCE, verbs::EXPOSE, verbs::CONFIRM, powers::READ].into_iter().collect();
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d
+}
+
+fn declared_kinds() -> Vec<KindDecl> {
+    // Every kind is a plain table of the pack's own: ids, hashes, counts, states and moments. A campaign names the
+    // goal and the thing as its sources and a case names its source row, so each is shown only to a reader of those
+    // rows and goes with their erase. What is keyed under a campaign (its candidates, verdicts and picks) and under
+    // a cohort (its cases and exposures) goes with it.
+    let table = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table);
+    let mut campaign = table(kinds::CAMPAIGN).read_by(ReaderRule::ReadersOfSources);
+    campaign.erased_with = vec![kinds::CANDIDATE, kinds::VERDICT, kinds::PICK];
+    let mut cases = table(kinds::CASES).read_by(ReaderRule::ReadersOfSources);
+    cases.erased_with = vec![kinds::EXPOSURE];
+    vec![campaign, table(kinds::CANDIDATE), cases, table(kinds::EXPOSURE), table(kinds::VERDICT), table(kinds::PICK)]
+}
+
+fn declared_verbs() -> Vec<VerbDecl> {
+    let campaign_rows = [effects::CAMPAIGN_ROWS];
+    let case_rows = [effects::CASE_ROWS];
+    let verdict_rows = [effects::VERDICT_ROWS];
+    let by = |verb: Name| Undo::ByVerb { verb };
+    let makes = |verb: VerbDecl| verb.calling(target::PORT, target::MAKE).calling(target::PORT, target::COMPARE);
+    let scores = |verb: VerbDecl| verb.calling(target::PORT, target::RUN).calling(axis::PORT, axis::VALUE);
+    vec![
+        // A close ends a campaign; an open that names the closed one in `replaces` takes it up again.
+        VerbDecl::write(verbs::OPEN, form::OPEN_ARGS, form::CAMPAIGN_STATE, REVERSIBLE_WORK, by(verbs::CLOSE), &campaign_rows),
+        VerbDecl::write(verbs::CLOSE, form::CAMPAIGN_REF, form::CAMPAIGN_STATE, REVERSIBLE_WORK, by(verbs::OPEN), &campaign_rows),
+        makes(VerbDecl::write(verbs::FORK, form::FORK_ARGS, form::CANDIDATE_STATE, REVERSIBLE_WORK, by(verbs::PRUNE), &campaign_rows)),
+        makes(VerbDecl::write(verbs::WEAVE, form::WEAVE_ARGS, form::CANDIDATE_STATE, REVERSIBLE_WORK, by(verbs::PRUNE), &campaign_rows)),
+        // A later measure stands in place of this one.
+        scores(VerbDecl::write(verbs::MEASURE, form::SCORE_ARGS, form::MEASURED, REVERSIBLE_WORK, Undo::Unstated, &campaign_rows)),
+        VerbDecl::write(verbs::READY, form::CANDIDATE_REF, form::CANDIDATE_STATE, REVERSIBLE_WORK, by(verbs::PRUNE), &campaign_rows),
+        VerbDecl::write(verbs::PRUNE, form::CANDIDATE_MARK, form::CANDIDATE_STATE, REVERSIBLE_WORK, by(verbs::READY), &campaign_rows),
+        VerbDecl::write(verbs::MARK_INVALID, form::CANDIDATE_MARK, form::CANDIDATE_STATE, REVERSIBLE_WORK, by(verbs::READY), &campaign_rows),
+        // Cases that were shown stay shown.
+        VerbDecl::write(verbs::EXPOSE, form::SCORE_ARGS, form::EXPOSED, REVERSIBLE_WORK, Undo::OneWay, &case_rows),
+        scores(VerbDecl::write(verbs::CONFIRM, form::SCORE_ARGS, form::CONFIRMED, REVERSIBLE_WORK, by(verbs::VERDICT_VOID), &verdict_rows)),
+        // A later row voids one verdict and the first stays; a confirm on a fresh cohort writes a new one.
+        VerbDecl::write(verbs::VERDICT_VOID, form::VERDICT_REF, form::CONFIRMED, REVERSIBLE_WORK, by(verbs::CONFIRM), &verdict_rows),
+        VerbDecl::read(verbs::VERDICT_GET, form::VERDICT_ASK, form::VERDICTS),
+        // A later cohort replaces one; a seal and a retirement are not taken back.
+        VerbDecl::write(verbs::CASES_AUTHOR, form::AUTHOR_ARGS, form::COHORT_STATE, REVERSIBLE_WORK, Undo::Unstated, &case_rows),
+        VerbDecl::write(verbs::CASES_SEAL, form::COHORT_REF, form::COHORT_STATE, REVERSIBLE_WORK, Undo::OneWay, &case_rows),
+        VerbDecl::write(verbs::CASES_RETIRE, form::COHORT_REF, form::COHORT_STATE, REVERSIBLE_WORK, Undo::OneWay, &case_rows),
+        VerbDecl::read(verbs::CASES_GET, form::COHORT_REF, form::COHORT_SHOWN),
+        VerbDecl::read(verbs::SELECT, form::CAMPAIGN_REF, form::SELECTION),
+        // A later pick stands beside this one.
+        VerbDecl::write(verbs::PICK_RECORD, form::PICK_ARGS, form::PICKED, REVERSIBLE_WORK, Undo::Unstated, &verdict_rows),
+        // The job's act: it exposes and confirms by nested calls of the two verbs above.
+        VerbDecl::write(verbs::ADVANCE, form::ADVANCE_ARGS, form::ADVANCED, REVERSIBLE_WORK, Undo::Unstated, &[effects::CASE_ROWS, effects::VERDICT_ROWS]),
+    ]
+}
+
+fn declared_keys() -> Vec<KeyDecl> {
+    // Every key is read by the job or by a verb the job calls, which run at the vault: each sits at the vault alone.
+    // Every key is NORMAL (the brief's ruling (a)): money is guarded by the line's hold and the route by the model
+    // verb, both of the core.
+    let vault = [PlaceKind::Vault];
+    let int = |name: Name, n: i64, rule: CompareRule| KeyDecl::new(name, Value::Int(n), Value::Int(n), rule).at(&vault);
+    let hourly = Trigger::Every { period_ms: ADVANCE_EVERY_MS, first: None }.to_value();
+    vec![
+        KeyDecl::new(keys::ADVANCE_EVERY, hourly.clone(), hourly, CompareRule::NotComparable)
+            .at(&vault)
+            .on_change(ChangeHook { jobs_armed_again: vec![verbs::ADVANCE], waits_cleared: Vec::new() }),
+        int(keys::COHORT_RETIRE_AFTER, COHORT_RETIRE_AFTER, CompareRule::SmallerIsStricter),
+        int(keys::CONFIRM_MIN_FAMILIES, CONFIRM_MIN_FAMILIES, CompareRule::NotComparable),
+        int(keys::PASS_MAX_STEPS, PASS_MAX_STEPS, CompareRule::NotComparable),
+        int(keys::PASS_MAX_ROOTS, PASS_MAX_ROOTS, CompareRule::NotComparable),
+        int(keys::CASES_AUTHORING_MAX_CANDIDATES, CASES_AUTHORING_MAX_CANDIDATES, CompareRule::NotComparable),
+    ]
+}
+
+/// A steward holds the campaign's work and the cases; an admin also exposes, confirms and voids. Every holder reads.
+fn role_presets() -> Vec<RolePreset> {
+    let reads = [verbs::VERDICT_GET, verbs::CASES_GET, verbs::SELECT];
+    let steward: Vec<Name> = reads
+        .iter()
+        .cloned()
+        .chain([verbs::OPEN, verbs::CLOSE, verbs::FORK, verbs::WEAVE, verbs::MEASURE, verbs::READY, verbs::PRUNE, verbs::MARK_INVALID])
+        .chain([verbs::CASES_AUTHOR, verbs::CASES_SEAL, verbs::CASES_RETIRE, verbs::PICK_RECORD])
+        .collect();
+    let admin: Vec<Name> = steward.iter().cloned().chain([verbs::EXPOSE, verbs::CONFIRM, verbs::VERDICT_VOID, verbs::ADVANCE]).collect();
+    vec![
+        RolePreset { role: roles::MEMBER, powers: reads.to_vec() },
+        RolePreset { role: roles::DELEGATE, powers: reads.to_vec() },
+        RolePreset { role: roles::STEWARD, powers: steward },
+        RolePreset { role: roles::ADMIN, powers: admin },
+    ]
+}
