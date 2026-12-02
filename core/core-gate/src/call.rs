@@ -491,8 +491,8 @@ pub(crate) struct FromOuter {
     pub(crate) random: Option<[u8; 32]>,
     /// The run the act whose body called this one belongs to (need CRIT-RUN-ACTOR; [`Flight::run_of_act`]).
     pub(crate) run: Option<core_pack_api::ActRun>,
-    /// The seed of this act's own random bytes, once its body is run ([`Flight::random_seed`]): a refusal after the
-    /// body keeps it with the call id ([`seed_kept`]).
+    /// The seed of this act's own random bytes, once its body ran and used it ([`Flight::random_seed`]): a refusal
+    /// after the body keeps it with the call id ([`seed_kept`]).
     pub(crate) drawn: std::cell::Cell<Option<[u8; 32]>>,
 }
 
@@ -1493,9 +1493,9 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory_admitting(crate::memory_door::ImportFacts { machine: read.machine, owners: read.folded.owners().iter().map(|owner| owner.0).collect() }), owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()), cover: f.resumed.as_ref().and_then(|(held, _)| held::Cover::of(held, judged, &f.origin)).or_else(|| f.from_outer.cover.clone().filter(|_| f.from_outer.covered.get())) };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
-            f.from_outer.drawn.set(Some(random));
             let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone(), run);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
+            f.from_outer.drawn.set(calls.used_the_seed().then_some(random));
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
             let answer = answer?;
             // The seam's `CHOICE[inner-call]`: nothing of this answer is applied; the act is kept waiting (`waiting::keep`).
@@ -1857,7 +1857,8 @@ fn stale(gate: &mut Gate, f: &Flight, plan: &CommitPlan, refusal: Refusal, times
 
 /// c-gate-16b's MED 13: the row that keeps the seed of an act whose body ran, for a refusal's commit, keyed by the
 /// call: run again under the same call id, the act draws the same bytes, so what its first run made from them (an
-/// inner act that landed, a link's token) is made the same. Nothing when the body did not run. The row is the
+/// inner act that landed, a link's token) is made the same. Nothing when the body did not run or used no random
+/// byte and called nothing. The row is the
 /// Gate's own: no view of a body or a reader gives it.
 fn seed_kept(f: &Flight, place: Place) -> Batch {
     match f.from_outer.drawn.get() {

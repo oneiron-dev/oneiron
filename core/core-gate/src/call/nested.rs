@@ -152,6 +152,12 @@ impl<'g> GateCalls<'g> {
     /// stopped with that word.
     /// The last value: the large bytes the body staged (need G3).
     /// The value after it: true when the body, or an inner act of it, read large bytes.
+    /// True when the body used its act's seed: it drew random bytes, or called a verb or a port, whose acts take
+    /// their seeds from it (c-gate-16b's MED 13: only then does a refusal keep the seed).
+    pub(crate) fn used_the_seed(&self) -> bool {
+        self.random.1.get() > 0 || self.next.get() > 0 || !self.fill_slots.borrow().is_empty()
+    }
+
     pub(crate) fn finish(self) -> Result<(Vec<OutsideRequest>, Batch, Vec<super::InnerRead>, Staged, bool), Refusal> {
         if let Some(refusal) = self.stopped.into_inner() {
             return Err(refusal);
