@@ -135,6 +135,10 @@ fn trust_notify_called_by_a_person_reaches_the_body_and_is_refused_there() {
     assert_eq!(refusal.word.as_str(), "trust.not_own_act");
     let refusal = refused(vault.owner_answer(verbs::SETTLE, &named.relation, home()));
     assert_eq!(refusal.word.as_str(), "trust.not_own_act");
+    // An agent let in at the same place holds no power for it: refused before the body.
+    let agent = vault.let_in_agent("agent-d", Some(home()));
+    let refusal = refused(vault.call_signed(&agent.key, verbs::NOTIFY, &named.relation, home()));
+    assert_eq!(refusal.word.as_str(), "grant.missing_power");
     assert!(vault.stored_rows().iter().all(|(key, _)| key.table != kinds::NOTICE), "no notice was written");
 }
 
@@ -170,6 +174,24 @@ fn an_erase_of_the_person_with_the_body_switched_off_leaves_no_row_of_the_relati
     let answer = vault.call_signed(&person.key, verbs::NAME, &NameArgs { contact, thread: thread("1") }, level);
     let named: RelationAnswer = decode(&done(answer, &verbs::NAME).0);
     erase_of_a_party_leaves_no_row(&mut vault, person.person.0, &named);
+}
+
+/// A person who is not the Owner (a member at the vault's own level, who is shown the contact's row) names, lists
+/// and ends their own relation; the contact, let in elsewhere, is given no relation by the list.
+#[test]
+fn a_person_who_is_not_the_owner_names_lists_and_ends_their_own_relation() {
+    let mut vault = vault();
+    let contact = vault.let_in("contact-b", Some(home()));
+    let level = core_vault::log::log_place();
+    let person = vault.let_in("person-a", Some(level));
+    vault.never_ask_for_reversible_work();
+    let named: RelationAnswer = decode(&done(vault.call_signed(&person.key, verbs::NAME, &NameArgs { contact: contact.person.0, thread: thread("1") }, level), &verbs::NAME).0);
+    let listed: Relations = decode(&done(vault.call_signed(&person.key, verbs::LIST, &(), level), &verbs::LIST).0);
+    assert_eq!(listed.relations.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>(), vec![named.relation.clone()]);
+    let listed: Relations = decode(&done(vault.call_signed(&contact.key, verbs::LIST, &(), home()), &verbs::LIST).0);
+    assert!(listed.relations.is_empty(), "the contact does not reach the person's place: TRUST-N1");
+    let ended: RelationAnswer = decode(&done(vault.call_signed(&person.key, verbs::END, &RelationRef { relation: named.relation }, level), &verbs::END).0);
+    assert_eq!(ended.state, RelationState::Ended);
 }
 
 #[test]

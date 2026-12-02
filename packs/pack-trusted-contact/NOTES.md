@@ -1,8 +1,8 @@
 # pack-trusted-contact (`trust`): notes after the mend run on a second reading
 
 Three numbers, on the builders' machine: 1,052 lines of Rust, tests apart (of them about 130 copy other packs'
-published forms field by field; 655 lines of tests), against 2,258 old lines of the row; `cargo check -p
-pack-trusted-contact` after a one-line edit 0.29 s, 0.31 s, 0.36 s; its tests 1.8 s (25 tests: 16 on the bench, 9
+published forms field by field; 677 lines of tests), against 2,258 old lines of the row; `cargo check -p
+pack-trusted-contact` after a one-line edit 0.29 s, 0.31 s, 0.36 s; its tests 1.8 s (26 tests: 16 on the bench, 10
 through the base host, one binary).
 
 THE PACK IS CLOSED TODAY, AND SAYS SO. Nothing about a person leaves: the entry that hears stages no notice and arms
@@ -17,14 +17,14 @@ on the bench (`src/tests.rs`): a stand-in core and a stand-in Memory; it is neve
 
 | # | result | through the base host | unit only | why not |
 |---|---|---|---|---|
-| 1 | NOT PASSED (G16, TRUST-N5) | `installed_and_used_with_no_step_by_hand`, `a_new_reach_is_the_next_version_and_a_party_ends_the_relation`, `a_contact_who_is_no_row_the_person_is_shown_is_not_named` | `a_new_reach_is_a_new_version_that_voids_the_acceptance`, `only_an_adult_contact_named_by_another_person_accepts`, `an_act_for_a_party_by_another_actor_is_not_that_partys` | the contact's acceptance through a link bound to the row (G16): no caller reaches `trust.accept` as the contact today, and the contact's end is not tried either. A Member names only a contact their view gives (TRUST-N5) |
+| 1 | NOT PASSED (G16, TRUST-N5) | `installed_and_used_with_no_step_by_hand`, `a_new_reach_is_the_next_version_and_a_party_ends_the_relation`, `a_person_who_is_not_the_owner_names_lists_and_ends_their_own_relation`, `a_contact_who_is_no_row_the_person_is_shown_is_not_named` | `a_new_reach_is_a_new_version_that_voids_the_acceptance`, `only_an_adult_contact_named_by_another_person_accepts`, `an_act_for_a_party_by_another_actor_is_not_that_partys` | the contact's acceptance through a link bound to the row (G16): no caller reaches `trust.accept` as the contact today, and the contact's end is not tried either. A Member names only a contact their view gives (TRUST-N5) |
 | 2 | NOT PASSED (C-2, G116, G10) | none | `a_heard_route_to_help_stages_and_arms_nothing_while_the_send_is_closed`, `a_route_to_help_the_view_does_not_give_asks_for_nothing` | `egress.help` is read by the readers of its sources, and such a row is not handed to a hearer (C-2 serves a kind anyone in the place reads); the ask goes to an Owner, not the person (G116), so none is raised |
 | 3 | NOT PASSED (C-2, G146, G29, G10, TRUST-N3, TRUST-N4) | none | `a_firing_for_a_live_relation_sends_nothing_and_ends_closed` | the send is closed: no person's "just tell" (G146), no check that both parties are still admitted (TRUST-N3), no send bound to the relation's row and revision (TRUST-N4). No byte, audience or receipt at a service is proved |
 | 4 | NOT PASSED (C-2) | `close_reopen_and_tick_give_the_same_relation_once` (the relation alone) | `two_routes_to_help_in_one_stretch_or_while_one_is_pending_ask_for_one_notice` | no notice is staged through the core; no firing of `trust.notify` is proved through the base host (nothing arms it) |
 | 5 | NOT PASSED (C-2, G146, TRUST-N2) | none | `an_ended_relation_withdraws_the_staged_notice_and_nothing_leaves`, `a_notice_is_not_settled_by_another_sends_delivery_of_its_turn`, `sent_is_only_a_delivered_outcome` | no notice is staged through the core; the give taken back is G146; the retry after `trust.retry.after` is not reached while the send is closed |
 | 6 | NOT PASSED (TRUST-N1) | `a_member_who_is_neither_party_lists_no_relation_and_ends_none` | `an_act_for_a_party_by_another_actor_is_not_that_partys` | see "Readers"; no notice is written in a real vault to read |
 | 7 | NOT PASSED (C-2; the brief's NEW) | `an_erase_of_the_person_with_the_body_switched_off_leaves_no_row_of_the_relation`, `an_erase_of_the_contact_with_the_body_switched_off_leaves_no_row_of_the_relation` | `the_stored_notice_holds_refs_and_a_state_and_no_word` | the relation's half holds (a scan of every stored row, the body switched off, for each party). The notice's half is not proved: none is staged in a real vault, and Memory takes no row of a plain table as a source (`memory.source_not_memory`), so a notice written from the `egress.help` row and the relation would be refused there |
-| 8 | NOT PASSED (C-2, TRUST-N4) | `trust_notify_called_by_a_person_reaches_the_body_and_is_refused_there`, `trust_propose_takes_a_ref_and_is_closed_with_its_own_word` | `notify_and_settle_are_refused_to_a_person`, `a_route_to_help_with_no_live_relation_stages_nothing`, `trust_propose_takes_a_ref_and_hands_nothing_on` | a person's call is refused by the body; an agent's call, a policy or a score, a channel that charges and the payer's line are not tried. `trust.propose` is closed, so "hands in no verdict" is proved only as "hands in nothing" |
+| 8 | NOT PASSED (C-2, TRUST-N4) | `trust_notify_called_by_a_person_reaches_the_body_and_is_refused_there`, `trust_propose_takes_a_ref_and_is_closed_with_its_own_word` | `notify_and_settle_are_refused_to_a_person`, `a_route_to_help_with_no_live_relation_stages_nothing`, `trust_propose_takes_a_ref_and_hands_nothing_on` | a person's call is refused by the body and an agent's for no power; a policy or a score, a channel that charges and the payer's line are not tried. `trust.propose` is closed, so "hands in no verdict" is proved only as "hands in nothing" |
 
 The four every pack owes: installed and used with no step by hand (`installed_and_used_with_no_step_by_hand`); close,
 reopen and tick with the same result once (`close_reopen_and_tick_give_the_same_relation_once`); a second reader who
@@ -47,6 +47,10 @@ row (C-2) and stages nothing while the send is closed.
   the place (the rule before). It is not "the two parties and nobody else" (TRUST-N1): a third person who reads both
   the place and the contact's row is given the row by the view, and a contact who does not reach the person's place is
   not. Above the view the body gives a relation only to the proved actor who is a party of it, acting for themselves.
+  A CONSEQUENCE: a person who is no longer shown their contact's row is no longer given their own relation, and can
+  neither list nor end it (the Owner can; an erase of the contact takes it; nothing leaves meanwhile). A Member at a
+  place of their own is shown no row of another person of the vault, so today the Owner and a member at the vault's
+  own level name a person, and a Member names a contact their view gives (TRUST-N5).
 - `trust.notice`: `ReadersOfSources`, sources the `egress.help` row and the relation. Not writable in a real vault
   today (see sentence 7).
 
