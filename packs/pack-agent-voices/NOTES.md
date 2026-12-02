@@ -62,7 +62,9 @@ or "not there" when a test sets it so. It does not speak HTTP: the provider's sh
 Rules kept from the old files: one pack per voice and register (`ref_exists`); a pack is not changed once stored
 (AVOICE-I1), and the same pack sent again answers the first counts (old "an immutable retry"); a stored pack that does not
 read is refused `agentvoice.unreadable` ("corrupt voice reference pack"), never skipped; a stored pack is checked for its
-integrity only, never against the intake rows (FIX 10220); a new pack is measured and kept whole past a row (FIX 10177,
+integrity only, never against the intake rows (FIX 10220); the sixth row measures a provider's id where it arrives (the
+make, the look), reports the crossing in the answer and keeps the id whole
+(`owed::the_sixth_intake_row_measures_the_providers_id_and_keeps_it_whole`); a new pack is measured and kept whole past a row (FIX 10177,
 property); a row that is not a number above zero limits nothing (property); a voice held for verification is awaiting, not
 made, and an answer with no id is making (FIX 1567, property and door); a provider value is present with no NUL; clips are
 `audio/*` and not empty; a captured pack names the row of a person of the vault (`people.person`) that the act is shown
@@ -115,8 +117,6 @@ from the erased person's clips: `agentvoice.target.drop` before the erase is the
   in it). The receipt word `agentvoice.made` of the brief is not declared: no code gives a receipt word.
 - The outcome of the filler's send (G7): the row settles at the look, not at the outcome.
 - The subject's own removal (G95); the provider's copy after an erase (AV-2); the record of the confirmation (AV-3).
-- The sixth intake row (the provider's voice id) is not measured: an id past the ceiling in code is refused after the
-  provider made the voice.
 
 ## Names others lean on
 The port `agentvoice.cloner` (operations `make`, `look`, `delete`), the verbs `agentvoice.voice_for` and

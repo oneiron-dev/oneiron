@@ -96,6 +96,20 @@ fn a_lowered_intake_row_reports_a_new_pack_and_leaves_a_stored_pack_whole() {
 }
 
 #[test]
+fn the_sixth_intake_row_measures_the_providers_id_and_keeps_it_whole() {
+    use pack_agent_voices::forms::IntakeRow;
+    let mut vault = vault_with(Answers::AtOnce(TargetState::Verified));
+    let lowered = Value::Map([("max_vendor_voice_id_bytes".to_owned(), Value::Int(4))].into_iter().collect());
+    let set = vault.set(None, keys::REF_INTAKE, lowered);
+    vault.done_or_confirmed(set, &name("setting.set"));
+    let _: RefAdded = vault.owner(verbs::REF_ADD, &designed("narrator", "calm", "designed-long-id"), home());
+    let seen = made(&mut vault, "narrator");
+    assert_eq!((seen.state, seen.crossed), (TargetState::Verified, vec![IntakeRow::ProviderVoiceIdBytes]));
+    let given: VoiceGiven = vault.owner(verbs::VOICE_FOR, &voice_for("narrator", false), home());
+    assert!(matches!(given, VoiceGiven::Target { ref provider_voice_id } if provider_voice_id.len() > 4), "kept whole: {given:?}");
+}
+
+#[test]
 fn s8_data_with_no_copy_ref_remove_of_a_captured_clip_is_held_under_the_mode_that_asks_and_done_under_the_mode_that_allows() {
     let mut vault = vault_with(Answers::AtOnce(TargetState::Verified));
     let subject = vault.let_in("member-1", None);
@@ -170,7 +184,7 @@ fn fix_1567_a_voice_awaiting_the_providers_verification_is_no_voice_until_the_lo
     let none = refused(vault.owner_answer(verbs::VOICE_FOR, &voice_for("narrator", false), home()));
     assert_eq!(none.word, words::NO_VOICE, "an awaiting voice is not handed: {none}");
     let looked: TargetLooked = vault.owner(verbs::TARGET_LOOK, &TargetLook { voice: "narrator".into(), provider: name("example-provider") }, home());
-    assert_eq!(looked, TargetLooked::Stands { state: TargetState::Verified });
+    assert_eq!(looked, TargetLooked::Stands { state: TargetState::Verified, crossed: Vec::new() });
     let given: VoiceGiven = vault.owner(verbs::VOICE_FOR, &voice_for("narrator", false), home());
     assert!(matches!(given, VoiceGiven::Target { .. }), "{given:?}");
 }

@@ -44,8 +44,17 @@ pub fn measure(pack: &RefAdd, rows: &[u64; 6]) -> RefAdded {
         pack.register.len() as u64,
         pack.clips.iter().map(|clip| clip.words.len() as u64).max().unwrap_or(0),
         vendor,
-        0,
+        0, // a pack holds no provider's id: the sixth row is measured where the id arrives (`id_crossed`)
     ];
     let crossed = ROWS.iter().zip(measured).zip(rows).filter(|((_, value), row)| value > row).map(|(((row, _, _), _), _)| *row).collect();
     RefAdded { clips: clips as u32, audio_bytes, crossed }
+}
+
+/// The sixth row, measured where a provider's id for a pointer arrives (old `validation.rs`: a new pointer's id measured
+/// against `max_vendor_voice_id_bytes`): the row it goes past, if any. The id is kept whole all the same.
+pub fn id_crossed(id: Option<&str>, rows: &[u64; 6]) -> Vec<IntakeRow> {
+    match id {
+        Some(id) if id.len() as u64 > rows[5] => vec![IntakeRow::ProviderVoiceIdBytes],
+        _ => Vec::new(),
+    }
 }

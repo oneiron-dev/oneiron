@@ -38,7 +38,7 @@ fn s2_target_make_asks_a_member_as_a_send_holds_the_price_once_on_the_payers_lin
     // The look, a verb that declares no money, settles the pointer; asked again it changes nothing.
     for _ in 0..2 {
         let looked: TargetLooked = vault.owner(verbs::TARGET_LOOK, &look("narrator"), home());
-        assert_eq!(looked, TargetLooked::Stands { state: TargetState::Verified });
+        assert_eq!(looked, TargetLooked::Stands { state: TargetState::Verified, crossed: Vec::new() });
     }
     // A second make on the standing pointer is refused: no second make leaves and no second price is spent.
     let again = refused(vault.owner_frame(verbs::TARGET_MAKE, priced(&make("narrator"), 500), home()));

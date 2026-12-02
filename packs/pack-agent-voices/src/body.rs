@@ -192,6 +192,7 @@ impl AgentVoicesBody {
             PortAnswer::Journalled(_) => return Err(unreadable("the filler's answer")),
         };
         let state = bank::settled(&made)?;
+        let crossed = intake::id_crossed(made.provider_voice_id.as_deref(), &intake::in_force(cx.settings.get(&keys::REF_INTAKE)));
         let target = TargetRow {
             voice: make.voice,
             provider: make.provider,
@@ -205,7 +206,7 @@ impl AgentVoicesBody {
             clips_digest: Some(bank::clips_digest(&packs)),
             include_generated: make.include_generated,
         };
-        answer(&TargetStateSeen { state }, self.put_target(cx, view, core, &target, None)?)
+        answer(&TargetStateSeen { state, crossed }, self.put_target(cx, view, core, &target, None)?)
     }
 
     /// What the provider says became of the make of a pointer, asked by the act that made it.
@@ -222,17 +223,18 @@ impl AgentVoicesBody {
         let (key, row) = target_of(view, cx, &look.voice, &look.provider).ok_or_else(no_such_target)?;
         let target: TargetRow = read_row(&row, "the stored pointer")?;
         if target.state == TargetState::Verified {
-            return answer(&TargetLooked::Stands { state: target.state }, Batch::new());
+            return answer(&TargetLooked::Stands { state: target.state, crossed: Vec::new() }, Batch::new());
         }
         match self.seen_at_provider(core, &target)? {
             CloneSeen::Made { provider_voice_id, state } => {
                 let made = CloneMade { provider_voice_id: Some(provider_voice_id), state };
                 let state = bank::settled(&made)?;
+                let crossed = intake::id_crossed(made.provider_voice_id.as_deref(), &intake::in_force(cx.settings.get(&keys::REF_INTAKE)));
                 let target = TargetRow { provider_voice_id: made.provider_voice_id, state, ..target };
-                answer(&TargetLooked::Stands { state }, self.put_target(cx, view, core, &target, Some(&row))?)
+                answer(&TargetLooked::Stands { state, crossed }, self.put_target(cx, view, core, &target, Some(&row))?)
             }
             CloneSeen::NotThere => answer(&TargetLooked::Failed, Batch::new().delete(key)),
-            CloneSeen::CannotTell => answer(&TargetLooked::Stands { state: target.state }, Batch::new()),
+            CloneSeen::CannotTell => answer(&TargetLooked::Stands { state: target.state, crossed: Vec::new() }, Batch::new()),
         }
     }
 

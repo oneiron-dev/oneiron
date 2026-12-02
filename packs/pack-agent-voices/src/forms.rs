@@ -141,10 +141,11 @@ pub enum TargetState {
     Verified,
 }
 
-/// What `agentvoice.target.make` answers.
+/// What `agentvoice.target.make` answers: the pointer's state, and the intake row its provider's id crossed (kept whole).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TargetStateSeen {
     pub state: TargetState,
+    pub crossed: Vec<IntakeRow>,
 }
 
 /// `agentvoice.target.look`: the pointer whose make is asked about at the provider.
@@ -157,8 +158,8 @@ pub struct TargetLook {
 /// What `agentvoice.target.look` answers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TargetLooked {
-    /// The pointer stands in this state.
-    Stands { state: TargetState },
+    /// The pointer stands in this state; `crossed`: the intake row a provider's id told now crossed (kept whole).
+    Stands { state: TargetState, crossed: Vec<IntakeRow> },
     /// The provider documents it holds no voice made by the pointer's act: the make failed and the pointer is gone.
     Failed,
 }
