@@ -293,9 +293,9 @@ pub fn check_install(tables: &Tables, decl: &Declaration) -> Result<Vec<NameUsed
 /// not run for goes on unguarded. So a pack that declares one on a verb that is not its own asks for that verb's
 /// power (`grant_asked.powers`), or the install, the replace and the upgrade are refused: for a verb its selector
 /// names exactly, the power the verb in force declares, else the verb's own name; for a prefix, the power of
-/// every verb in force under it. It can NOT see a verb that arrives later under a prefix, and it does not give
+/// every verb in force under it. It does not give
 /// the Grant: the Owner still may narrow it, and the hook is then passed over with its note on the act.
-/// A verb named exactly that arrives later is checked when its pack is installed ([`hooks_that_waited_ask_the_power`]).
+/// A verb that arrives later, named exactly or under a prefix, is checked when its pack is installed ([`hooks_that_waited_ask_the_power`]).
 fn blocking_hooks_ask_their_powers(tables: &Tables, decl: &Declaration) -> Result<(), Refusal> {
     let own = |verb: &Name| decl.verbs.iter().any(|v| &v.name == verb);
     for hook in decl.hooks.iter().filter(|hook| crate::hooks::blocks(hook)) {
@@ -336,8 +336,8 @@ pub fn hooks_that_waited_ask_the_power(tables: &Tables, decl: &Declaration, aske
     for hook in tables.hooks.iter().filter(|hook| hook.owner != decl.name && crate::hooks::blocks(&hook.decl)) {
         let (HookAt::Before(on) | HookAt::After(on)) = &hook.decl.at else { continue };
         let brought = decl.verbs.iter().filter(|verb| match tables.verbs.get(&verb.name) {
-            // A verb that arrives: a hook that named it exactly waited for it.
-            None => on.verbs.iter().any(|pattern| matches!(pattern, VerbPattern::Exact(named) if *named == verb.name)),
+            // A verb that arrives: a hook that names it, exactly or by a prefix, waited for it.
+            None => on.verbs.iter().any(|pattern| pattern.matches(&verb.name)),
             // A verb in force that a replace or an upgrade gives another power: every hook that binds to it.
             Some(in_force) => in_force.decl.power != verb.power && on.verbs.iter().any(|pattern| pattern.matches(&verb.name)),
         });
