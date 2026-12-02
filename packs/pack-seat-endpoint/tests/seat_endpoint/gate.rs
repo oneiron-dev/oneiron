@@ -77,25 +77,15 @@ fn after_a_close_a_reopen_and_a_tick_a_try_whose_request_left_is_not_sent_again(
     assert_eq!(requests(&mut vault), 1);
 }
 
-// Sentence 3, its held case, as far as the seat's own entry goes: the entry waits on the held attempt (it neither
-// ends refused nor calls again), and after the Owner's yes the request leaves ONCE, also after a close, a reopen and
-// ticks. The try above the seat is two deep from the held fill and is told the seat's answer is not at hand: page 13,
-// line 8 (no hand-over two deep). That is need H2D in CORE-CHANGE-REQUESTS.md; the sentence is NOT PASSED with it.
+// Sentence 3, its held case: the seat calls the unkept attempt, which serves only an endpoint whose filler reported that
+// the Gate keeps no answer of its entry. An endpoint that asks first keeps its answer, so it is not served: the try
+// ends `model.answer_kept` and nothing is sent or held. (Need H2D, a hand-over two deep, is not reached this way.)
 #[test]
-fn a_held_attempt_is_waited_on_and_its_request_leaves_once_and_the_try_two_deep_is_told_not_at_hand() {
+fn an_endpoint_that_keeps_its_answer_is_refused_answer_kept_and_nothing_is_sent() {
     let mut vault = vault(Setup { asks_first: true, ..setup(answers) });
-    // A member's try: the endpoint's entry is a one-way send, held for the Owner's yes.
-    let member = vault.let_in("member-a", Some(home()));
-    let held = vault.call_as(&member.key, TRY, &the_try(), home());
-    assert!(matches!(held, core_gate::host::CallAnswer::Held { .. }), "the try waits on the endpoint's ask: {held:?}");
-    assert_eq!(requests(&mut vault), 0, "nothing left before the yes");
-    vault.answer_the_one_open_ask();
-    let (_, refused) = vault.ticks_and_refusals(8);
-    let words: Vec<&str> = refused.iter().map(|refusal| refusal.word.as_str()).collect();
-    assert_eq!(words, vec!["pack.port_answered_otherwise"], "the try two deep is told: not at hand (NotKept): {refused:?}");
-    vault.reopen();
-    vault.ticks_and_refusals(8);
-    assert_eq!(requests(&mut vault), 1, "the request left once, also after a close, a reopen and ticks");
+    assert_eq!(try_once(&mut vault).end, SeatEnd::Failed { word: Name::new("model.answer_kept") });
+    assert!(vault.open_asks().is_empty(), "nothing waits for a yes");
+    assert_eq!(requests(&mut vault), 0);
 }
 
 #[test]
@@ -119,18 +109,16 @@ fn a_try_at_an_endpoint_paid_by_use_ends_refused_with_paid_not_carried_and_nothi
 }
 
 
-// Sentence 5, the seat's side: the seat keeps no word of what the endpoint answered in any row of its own and in no
-// kept answer of its entry (`answer_not_kept`). Scanned over EVERY stored row. The words DO stay in one table: the
-// Gate's kept answer of model-routing's `model.attempt.free` (its answer is kept, by its names), which no erase of the
-// agent reaches (the attempt read no row of the agent's). Sentence 5's erase is NOT PASSED with it (LEAD.md, ERASE-1).
+// Sentence 5, the seat's side: after a try the endpoint's words reached the port's caller, and then NO stored row
+// holds them: none of the seat's, none of the Gate's (`gate.*`), none of model-routing's. Scanned over EVERY stored row.
 #[test]
-fn the_seat_keeps_no_word_of_the_answer_and_the_kept_answer_of_model_attempt_free_does() {
+fn after_a_try_no_stored_row_holds_a_word_of_the_endpoints_answer() {
     let mut vault = vault(setup(answers));
-    try_once(&mut vault);
+    let ended = try_once(&mut vault);
+    assert_eq!(answered(&ended).answer, answers(), "the answer reached the port's caller");
     let tables = vault.tables_holding(ANSWER_WORDS.as_bytes());
     vault.reopen();
-    assert!(tables.iter().all(|table| !table.starts_with("seatendpoint.")), "{tables:?}");
-    assert_eq!(tables, vec!["gate.call (gate.call)".to_string()], "where the endpoint's words sit after a try");
+    assert_eq!(tables, Vec::<String>::new(), "no table holds the endpoint's words");
 }
 
 // The second reader (the four every pack owes): the Owner reads the endpoints bound to the role; a member holds no

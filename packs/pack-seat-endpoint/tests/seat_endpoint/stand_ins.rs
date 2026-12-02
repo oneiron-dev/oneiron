@@ -60,7 +60,7 @@ pub fn dispatch() -> Declaration {
     d.words.error_words = vec![Name::new("dispatch.unreadable")];
     d.words.role_presets = vec![core_pack_api::RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![TRY] }];
     // Every holder on the way narrows the onward calls: the try's pack holds the powers its seat's entry calls.
-    d.grant_asked.powers = [outside::AGENTDEF_GET, outside::MODEL_OFFERS, outside::MODEL_ATTEMPT_FREE].into_iter().collect();
+    d.grant_asked.powers = [outside::AGENTDEF_GET, outside::MODEL_OFFERS, outside::MODEL_ATTEMPT_FREE_UNKEPT].into_iter().collect();
     d
 }
 
@@ -170,7 +170,7 @@ impl CompiledBody for Wire {
         let bad = || Refusal::new(Name::new("wire.unreadable"), "the request does not read as the port's form");
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| bad())?.args;
         if name.as_str() == "wire.describe" {
-            let here = SlotDescribed { models: vec![ModelHere { model: "wire-model".to_string(), ready: true, kinds: vec![CallKind::Generate] }], serve_keeps_no_answer: !self.0.verbs[1].answer_not_kept };
+            let here = SlotDescribed { models: vec![ModelHere { model: "wire-model".to_string(), ready: true, kinds: vec![CallKind::Generate] }], serve_keeps_no_answer: self.0.verbs[1].answer_not_kept };
             return Ok(Answer { output: postcard::to_allocvec(&here).expect("plain data"), ..Answer::default() });
         }
         let _: SlotRequest = postcard::from_bytes(&request).map_err(|_| bad())?;
@@ -236,6 +236,8 @@ pub fn vault(setup: Setup) -> Vault {
     put(&mut vault, pack_model_routing::verbs::MODEL_PUT, &model);
     put(&mut vault, pack_model_routing::verbs::OFFER_PUT, &offer);
     put(&mut vault, pack_model_routing::verbs::SEASON_PUT, &season);
+    // The fillers' report here: the endpoint says whether the Gate keeps an answer of its entry.
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::HERE_REPORT, &(), home());
     vault
 }
 

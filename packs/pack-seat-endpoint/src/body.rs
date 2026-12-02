@@ -133,7 +133,7 @@ impl SeatEndpoint {
         }
         let call = CallAsked { bind: Bind::Role(ROLE.to_string()), messages: request(&seen.fields, &run), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
         let asked = AttemptAsked { offer: slug.clone(), kind: CallKind::Generate, call, ends_when_held: false };
-        let bytes = match done_bytes(core.call_verb(&outside::MODEL_ATTEMPT_FREE, &frame(&asked))) {
+        let bytes = match done_bytes(core.call_verb(&outside::MODEL_ATTEMPT_FREE_UNKEPT, &frame(&asked))) {
             Ok(bytes) => bytes,
             Err(NotDone::Waits(answer)) => return Ok(answer),
             Err(NotDone::Ends(word)) => return Ok(failed(word)),

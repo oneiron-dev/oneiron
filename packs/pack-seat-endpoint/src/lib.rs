@@ -46,7 +46,8 @@ pub mod outside {
     pub const AGENTDEF_GET: Name = Name::new("agentdef.get");
     // model-routing (landed)
     pub const MODEL_OFFERS: Name = Name::new("model.offers");
-    pub const MODEL_ATTEMPT_FREE: Name = Name::new("model.attempt.free");
+    /// The attempt whose answer the Gate does not keep: the agent's words leave with the agent (the lead's ERASE-1).
+    pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
 }
 
 /// The words the pack answers with: receipt words, and the words a try ends `Failed` with.
