@@ -1,10 +1,9 @@
 # pack-commitments: notes after the fourth mend run (the run after the landing)
 
-- Lines of Rust: 1,769 of code (tests apart) and 1,574 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
-  dropped).
-- `cargo check -p pack-commitments` after a one-line edit: 0.36 s, 0.38 s and 0.60 s; `cargo test -p pack-commitments`,
-  build and run: 4.6 s and 8.0 s (by hand, 4 jobs, on the builders' machine at a load of 58 with eleven other
-  builders; the budget check reports 0.52 s for the check).
+- Lines of Rust: 1,801 of code (tests apart) and 1,386 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
+  dropped). The example pack `tasks` of the test set-up (273 lines) is deleted: the tests run against the real pack.
+- `cargo check -p pack-commitments` after a one-line edit: 0.33 s, 0.34 s and 0.29 s; the pack's tests through
+  `test_change.py`: build 0.3 s, run 2.7 s (4 jobs, on the builders' machine at a load near 18).
 - One outside crate beyond the workspace's own: `serde_json` (already in the workspace, at its lock's version): the
   promise's form is JSON text in its record, read with a closed schema. No door reads JSON: a verb's input is postcard.
 
@@ -136,11 +135,11 @@ vault holds (the old `UserDone` with a row beside it).
 | Piece | Mark | Old lines | New lines |
 | --- | --- | --- | --- |
 | The promise (`commitment/types.rs`, `codec.rs`, `mod.rs`) | PORT | 774 | `forms.rs` 347 (all forms of the pack) |
-| The writes and the rule of evidence (`commitment/write.rs`, `commitment_lifecycle.rs`, `commitment/instance_state.rs`) | PORT | 1,076 | `body/writes.rs` 372, `body/mod.rs` 262 |
+| The writes and the rule of evidence (`commitment/write.rs`, `commitment_lifecycle.rs`, `commitment/instance_state.rs`) | PORT | 1,076 | `body/writes.rs` 394, `body/mod.rs` 264 |
 | The schedule and its evaluator (`commitment_schedule.rs`, `commitment_schedule/payload.rs`, `projection/occurrences.rs`) | PORT | 1,096 | `schedule.rs` 146 |
 | The ledger (`commitment_ledger.rs`) | PORT | 299 | `body/reads.rs` 71 |
-| The declaration and its keys (`commitment/setting_keys.rs`) | REWRITE | 159 | `declaration.rs` 142, `lib.rs` 148 |
-| Occurrences and phases (`commitment_schedule/projection.rs`, `projection/doors.rs`, `due.rs`, `commitment/lapse_batch.rs`) | REWRITE | 1,422 | `body/jobs.rs` 261 (93 of them the published forms of `tasks.get`) |
+| The declaration and its keys (`commitment/setting_keys.rs`) | REWRITE | 159 | `declaration.rs` 145, `lib.rs` 151 |
+| Occurrences and phases (`commitment_schedule/projection.rs`, `projection/doors.rs`, `due.rs`, `commitment/lapse_batch.rs`) | REWRITE | 1,422 | `body/jobs.rs` 283 (93 of them the published forms of `tasks.get`) |
 | The due index and its sweep (`store/commitment_due.rs`) | DROP | 521 | none: one deadline per promise and per occurrence |
 
 ## The kinds, and what `commitments.state` holds
