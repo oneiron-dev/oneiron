@@ -8,13 +8,13 @@ is proved here is the client's side of each sentence, through the base host and 
 stand-in of the driver's contract.
 
 ## The three numbers (on the builders' machine)
-1. Lines: 3,499 lines of Rust, tests apart (1,781 of them the pure modules of the run before, `PORTED.md`; 1,718
-   added by this run), and 1,359 lines of tests (808 added). The old lines they stand for are in the table below.
-2. Seconds, `tools/crate_seconds.sh` six times on a loaded machine: the check after a one-line edit 0.4 to 1.5 s; the tests
-   13 to 16.5 s for 53 tests (38 unit tests in 0.4 to 0.7 s; 15 tests in a vault in 11 s, two of which wait about
+1. Lines: 3,581 lines of Rust, tests apart (1,781 of them the pure modules of the run before, `PORTED.md`; 1,800
+   added by this run), and 1,389 lines of tests (838 added). The old lines they stand for are in the table below.
+2. Seconds, `tools/crate_seconds.sh` nine times on a loaded machine: the check after a one-line edit 0.4 to 1.5 s; the tests
+   13 to 16.5 s for 54 tests (38 unit tests in 0.4 to 0.7 s; 16 tests in a vault in 11 s, two of which wait about
    5 s each for an answer that is never heard). The first build of the tests with the two neighbour packs: 35 s.
 3. `check_order.py`: 0 faults. `lint_boundaries.py`: no line names a file of this pack. `check_budget.py`: ok
-   (4,858 lines, budget 40,000). Outside crates: `url` and `serde_json`, as the run before brought them. Files
+   (4,970 lines, budget 40,000). Outside crates: `url` and `serde_json`, as the run before brought them. Files
    opened outside the crate's folder: about 75 (the contract and its values 12, the Gate's tables and words 7, the
    guide and four example and landed packs 26, the test set-up 8, the old repository 9, the fan-out's pages 13).
 
@@ -36,6 +36,8 @@ client's side proves today, and what else stops the sentence.
 
 Also proved: `a_listed_site_action_raises_a_controls_class_and_never_lowers_the_class_its_name_gives`;
 `with_the_owners_mask_off_the_client_adds_none_and_with_the_picture_off_a_step_keeps_none`;
+`a_picture_of_the_page_is_read_for_a_named_reason_and_nothing_of_it_is_kept` (the picture half of the look: the old
+rule that a picture needs a named trigger is kept; its mask is the driver's);
 `a_page_rendered_through_this_filler_reaches_the_web_pack_and_no_stored_row_holds_a_word_of_it` (the filler of
 `web.render`, with the pack `web` as a dev-dependency: its own code writes the request and reads the answer).
 The four every pack owes: installed and used with no step by hand (sentence 1's test); close, reopen and tick with
@@ -89,9 +91,9 @@ The stand-in makes no page and runs no browser: it keeps a page as rows and coun
 ## The old lines (old paths in the old repository, `B/` is `crates/oneiron-browser/src/`)
 | New | Lines | Old (the brief's section 3) | Old lines | What of it is carried |
 |---|---|---|---|---|
-| `lib.rs`, `declaration.rs`, `forms.rs`, `press.rs` | 968 | REWRITE: `B/lib.rs`, `B/secret.rs`, `B/site.rs`, `B/session/site.rs`; forms of `B/contract.rs`, `B/verbs.rs`, `B/fact.rs`, `B/engine.rs` | 1,518 + 1,394 | the declaration, the verbs' forms, the site actions as rows, the subset of the driver's forms the client reads |
+| `lib.rs`, `declaration.rs`, `forms.rs`, `press.rs` | 1,020 | REWRITE: `B/lib.rs`, `B/secret.rs`, `B/site.rs`, `B/session/site.rs`; forms of `B/contract.rs`, `B/verbs.rs`, `B/fact.rs`, `B/engine.rs` | 1,518 + 1,394 | the declaration, the verbs' forms, the site actions as rows, the subset of the driver's forms the client reads |
 | `body/seat.rs` | 218 | PORT: `B/session/lifecycle.rs`, `B/session/held.rs`, `B/session/guest.rs`, `B/session/request.rs`, `B/answer.rs`, `B/press_answer.rs`, `crates/oneiron/src/inbox/takeover_ask.rs` | 1,460 | who has the browser (`take_over`, `hand_back`, `agent_has`: every case), the held act as a bound envelope, the ask's reason |
-| `body/page.rs`, `body/mod.rs` | 560 | PORT: the rest of `B/session.rs`, `B/session/press.rs`, `B/programs.rs`; `B/session/trail.rs`, `B/stop.rs`, `B/receipt_evidence.rs` | 1,428 + 703 | a click classed before it leaves; one sequence of steps; the unknown outcome never sent again (FIX 8010, 10426); a typed secret never in the trail; a picture only with its step |
+| `body/page.rs`, `body/mod.rs` | 576 | PORT: the rest of `B/session.rs`, `B/session/press.rs`, `B/programs.rs`; `B/session/trail.rs`, `B/stop.rs`, `B/receipt_evidence.rs` | 1,428 + 703 | a click classed before it leaves; one sequence of steps; the unknown outcome never sent again (FIX 8010, 10426); a typed secret never in the trail; a picture only with its step |
 | the eight pure modules (the run before) | 1,781 | see `PORTED.md` | 1,574 | see `PORTED.md` |
 | not in this crate | 0 | COPY: the page driver, the desktop driver; PORT: the switch of engines | about 14,000 + 1,825 | a leaf crate started by the organ host (G32) |
 
@@ -117,8 +119,8 @@ takeover and the pictures: proved by the scan. What it does not take:
    G173. The reason itself is a record written from the run; an erase of the run takes the record and the item.
 4. No batch of steps, no routine choice (G9: `checkin.decide`), no Fill. So `browser.no_progress.steps` has no
    reader in the client yet, and the ported monitor (`progress`) is called by no body.
-5. Old verbs with no verb here: find, wait_for, expect, a picture on demand (screenshot, view, crop, zoom), a click
-   at a point, keys and windows of a desktop, tabs and their switch, dialogs. `browser.act` has five acts.
+5. Old verbs with no verb here: find, wait_for, expect, the view, crop and zoom of a held picture, a click at a
+   point, keys and windows of a desktop, tabs and their switch, dialogs. `browser.act` has five acts.
 6. The seat as a claim of a run on one machine with its idle end, and the start and stop of the guest
    (`sandbox-runner`, not built; G4's claim): `browser.open` and `browser.close` write the seat's rows only. The four
    keys at the machine (`browser.seat.idle_end_s`, `browser.seat.awaits_person_end_s`, `browser.driver.waits`,
