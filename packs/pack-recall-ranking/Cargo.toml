@@ -17,6 +17,8 @@ postcard = { workspace = true }
 # The reader's budget is counted in o200k_base tokens, as the old code counted it (old
 # `crates/oneiron-base/src/tokenizer.rs`; old `crates/oneiron-base/Cargo.toml` names 0.12.0).
 tiktoken-rs = "=0.12.0"
+# The `json` reply form, as the old serializer wrote it (old `crates/oneiron/src/serialize/json_format.rs`).
+serde_json = { workspace = true }
 
 [dev-dependencies]
 core-gate = { workspace = true }

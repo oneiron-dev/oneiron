@@ -63,7 +63,8 @@ fn a_step_drills_into_the_sources_of_a_served_row() {
 }
 
 /// Each refusal ends in its own word: a handle that does not read, a step that needs one with none, an unknown
-/// effort, an unknown form, a deadline of zero. A form this build does not write is refused and says so. Expand
+/// effort, an unknown form, a deadline of zero. A form this build does not write is refused and says so; `txt` and
+/// `json` are written. Expand
 /// is no read of the core yet: the reply is degraded and names it.
 #[test]
 fn the_refusals_of_ask_and_step_end_in_their_own_words() {
@@ -74,10 +75,13 @@ fn the_refusals_of_ask_and_step_end_in_their_own_words() {
     assert_eq!(refused(ask_answer(&mut vault, None, &AskArgs { effort: Some("hard".into()), ..light("heron") }, home())).word, words::UNKNOWN_EFFORT);
     assert_eq!(refused(ask_answer(&mut vault, None, &AskArgs { form: Some("html".into()), ..light("heron") }, home())).word, words::UNKNOWN_FORM);
     assert_eq!(refused(ask_answer(&mut vault, None, &AskArgs { deadline_ms: Some(0), ..light("heron") }, home())).word, words::INPUT_REFUSED);
-    let not_written = refused(ask_answer(&mut vault, None, &AskArgs { form: Some("json".into()), ..light("heron") }, home()));
+    let not_written = refused(ask_answer(&mut vault, None, &AskArgs { form: Some("yaml".into()), ..light("heron") }, home()));
     assert!(not_written.word == words::INPUT_REFUSED && not_written.why.contains("not written by this build"), "{not_written:?}");
     let as_text = ask(&mut vault, &AskArgs { form: Some("txt".into()), ..light("heron") });
     assert_eq!(as_text.text.as_deref(), Some("1. [memory.record] a heron by the river\n"));
+    let as_json = ask(&mut vault, &AskArgs { form: Some("json".into()), ..light("heron") });
+    let json: serde_json::Value = serde_json::from_str(as_json.text.as_deref().expect("the json form")).expect("json");
+    assert_eq!(json["memory.record"][0]["text"], "a heron by the river", "rows by kind, each with its words: {json}");
     let first = stepped(&mut vault, None, Step::Search(light("heron")));
     let expanded = stepped(&mut vault, first.handle, Step::Expand { reference: "ladder:summary".into() });
     assert_eq!(expanded.why, vec![Why::ReadNotMade { read: Read::Ladder, need: "NEW".into() }]);
