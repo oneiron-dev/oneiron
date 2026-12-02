@@ -162,7 +162,7 @@ impl<'g> GateCalls<'g> {
     /// request, the held or done act its earlier try made (one ask, one send), and another request is a new act.
     fn slot_base(&self, request: &[u8]) -> Vec<u8> {
         match &self.header.act.origin {
-            Origin::Work { work, .. } => [&b"pack work"[..], &work.to_stored()[..], request].concat(),
+            Origin::Work { work, .. } => [crate::tick::pack_work::CALL_PREFIX, &work.to_stored()[..], request].concat(),
             _ => self.outer.0.to_stored().to_vec(),
         }
     }
