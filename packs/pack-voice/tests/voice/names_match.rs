@@ -69,9 +69,18 @@ fn a_call_of_the_hub_is_written_and_its_answer_read_byte_for_byte_as_the_hub_doe
 
     use pack_model_routing::verbs;
     assert_eq!(
-        [mine::names::MODEL_TRANSCRIBE, mine::names::MODEL_SPEAK, mine::names::MODEL_GENERATE_UNKEPT, mine::names::MODEL_BIND, mine::names::MODEL_ATTEMPT_FREE, mine::names::MODEL_ATTEMPT_FREE_UNKEPT],
-        [verbs::TRANSCRIBE, verbs::SPEAK, verbs::GENERATE_UNKEPT, verbs::BIND, verbs::ATTEMPT_FREE, verbs::ATTEMPT_FREE_UNKEPT]
+        [mine::names::MODEL_TRANSCRIBE, mine::names::MODEL_SPEAK, mine::names::MODEL_GENERATE_UNKEPT, mine::names::MODEL_BIND, mine::names::MODEL_ATTEMPT_FREE, mine::names::MODEL_ATTEMPT_FREE_UNKEPT, mine::names::MODEL_OFFERS],
+        [verbs::TRANSCRIBE, verbs::SPEAK, verbs::GENERATE_UNKEPT, verbs::BIND, verbs::ATTEMPT_FREE, verbs::ATTEMPT_FREE_UNKEPT, verbs::OFFERS]
     );
+
+    // The question a bound voice asks before each clause, and its answer (reading line 11): `model.offers`.
+    assert_eq!(bytes(&mine::OffersAsked { bind: mine::Bind::Role("tts_deferred".to_string()), kind: mine::CallKind::Speak }), bytes(&hub::OffersAsked { bind: hub::Bind::Role("tts_deferred".to_string()), kind: hub::CallKind::Speak }));
+    assert_eq!(bytes(&mine::CallKind::Image), bytes(&hub::CallKind::Image), "the kinds of call, to the last, in the hub's order");
+    let able = |paid| hub::OfferAble { offer: "offer-a".to_string(), model: "family/model".to_string(), provider: "provider".to_string(), locality: hub::Locality::OwnServer, paid };
+    let shown = hub::OffersShown { role: "tts_deferred".to_string(), able: vec![able(hub::PaidBy::Use), able(hub::PaidBy::Plan), able(hub::PaidBy::Free)], unable: vec![passed(hub::Unable::KindNotServed)] };
+    let read: mine::OffersShown = postcard::from_bytes(&bytes(&shown)).expect("this crate reads the offers shown");
+    assert_eq!(bytes(&read), bytes(&shown));
+    assert_eq!(read.able[0].provider, "provider");
 }
 
 #[test]

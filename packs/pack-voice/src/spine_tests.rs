@@ -2,7 +2,7 @@
 //! the spine is read from the calls it made and the parts it gave out. The pack through the real Gate is under
 //! `tests/voice/`.
 
-use crate::called::{AskArgs, CallAnswered, CallAsked, Finish, JudgeArgs, Locality, Mark, Part, Reply, Role, ServedBy, TurnEnd, TurnPost, TurnPosted, Verdict, VoiceFor, VoiceGiven, names};
+use crate::called::{AskArgs, Bind, CallAnswered, CallAsked, CallKind, Finish, JudgeArgs, Locality, Mark, OfferAble, OffersAsked, OffersShown, PaidBy, Part, Reply, Role, ServedBy, TurnEnd, TurnPost, TurnPosted, Verdict, VoiceFor, VoiceGiven, names};
 use crate::forms::{CallStart, PartIn, PartOut, Said, SayAsked, SessionPart, SessionParts, VoiceWanted};
 use crate::{body, declaration, keys, receipt_words, verbs, words};
 use base64::Engine;
@@ -36,6 +36,8 @@ enum Made {
     Judge { text: String },
     Turn { text: String, thread: Option<Id>, end: TurnEnd },
     VoiceFor { voice: String },
+    /// The hub was asked which offers would speak.
+    Offers,
     Recall { question: String, rows: Option<u32>, deadline_ms: Option<u64>, effort: Option<String>, heard_by: Vec<Audience>, at_the_calls_place: bool },
 }
 
@@ -57,6 +59,10 @@ struct Script {
     speech_held: bool,
     /// The hub refuses this kind of call (a role with no offer that can serve).
     refuses: Option<Name>,
+    /// The offers that can speak, in the order the hub's walk tries them: (offer, provider).
+    speaks: Vec<(&'static str, &'static str)>,
+    /// The offer that serves a speech call.
+    served: &'static str,
     /// How many hearing calls were answered.
     hears: std::cell::Cell<usize>,
     made: RefCell<Vec<Made>>,
@@ -66,12 +72,16 @@ struct Script {
 
 impl Default for Script {
     fn default() -> Script {
-        Script { heard: vec!["what is the plan"], reply: "The first sentence is here. The second one follows it.", finish: Finish::Stop, talk: true, stops: None, voice: None, recall: None, speech_held: false, refuses: None, hears: std::cell::Cell::new(0), made: RefCell::new(Vec::new()), once: RefCell::new(Vec::new()) }
+        Script { heard: vec!["what is the plan"], reply: "The first sentence is here. The second one follows it.", finish: Finish::Stop, talk: true, stops: None, voice: None, recall: None, speech_held: false, refuses: None, speaks: vec![("offer", "provider")], served: "offer", hears: std::cell::Cell::new(0), made: RefCell::new(Vec::new()), once: RefCell::new(Vec::new()) }
     }
 }
 
 fn answered(parts: Vec<Part>, finish: Finish) -> InnerCall {
-    let served = ServedBy { offer: "offer".into(), model: "family/model".into(), locality: Locality::ThirdParty, passed_over: Vec::new(), cost: None, attempt: id("attempt"), model_answered: None };
+    answered_by("offer", parts, finish)
+}
+
+fn answered_by(offer: &str, parts: Vec<Part>, finish: Finish) -> InnerCall {
+    let served = ServedBy { offer: offer.into(), model: "family/model".into(), locality: Locality::ThirdParty, passed_over: Vec::new(), cost: None, attempt: id("attempt"), model_answered: None };
     done(&CallAnswered { parts, finish, usage: None, served, partial: None })
 }
 
@@ -113,7 +123,13 @@ impl CoreCalls for Script {
             if self.speech_held {
                 return InnerCall::Held(HeldAct(id("held-speech")));
             }
-            answered(vec![Part::Audio { media_type: "audio/wav".into(), data: clip(&text) }], Finish::Stop)
+            answered_by(self.served, vec![Part::Audio { media_type: "audio/wav".into(), data: clip(&text) }], Finish::Stop)
+        } else if verb == &names::MODEL_OFFERS {
+            let asked: OffersAsked = postcard::from_bytes(&args).unwrap();
+            assert_eq!((asked.bind, asked.kind), (Bind::Role("tts_deferred".into()), CallKind::Speak), "the offers of the role speech is bound by");
+            made.push(Made::Offers);
+            let able = self.speaks.iter().map(|(offer, provider)| OfferAble { offer: offer.to_string(), model: "family/model".into(), provider: provider.to_string(), locality: Locality::ThirdParty, paid: PaidBy::Free }).collect();
+            done(&OffersShown { role: "tts_deferred".into(), able, unable: Vec::new() })
         } else if verb == &names::EGRESS_JUDGE {
             let Some(stops) = self.stops else { return absent(verb) };
             let asked: JudgeArgs = postcard::from_bytes(&args).unwrap();
@@ -632,7 +648,7 @@ fn say_speaks_a_long_text_as_several_calls_in_order_in_the_agents_voice_and_refu
     let said: Said = postcard::from_bytes(&say(&call, &format!("{one}{two}"), Some(wanted.clone())).unwrap().output).unwrap();
     assert_eq!(said.parts.iter().map(|p| (p.clause, p.sample_rate, p.pcm.len())).collect::<Vec<_>>(), [(0, RATE, one.len() * 320), (1, RATE, two.len() * 320)]);
     let voice = Some("provider-voice-0001".to_string());
-    assert_eq!(call.made(), [Made::VoiceFor { voice: "narrator".into() }, Made::Speak { text: one.into(), voice: voice.clone() }, Made::Speak { text: two.into(), voice }]);
+    assert_eq!(call.made(), [Made::VoiceFor { voice: "narrator".into() }, Made::Offers, Made::Speak { text: one.into(), voice: voice.clone() }, Made::Offers, Made::Speak { text: two.into(), voice }], "the offer that would speak is asked of the hub before each clause");
     assert_eq!(say(&call, " \n ", None).unwrap_err().word, words::TEXT_EMPTY);
     // With the pack `agent-voices` not installed a text is said in the speech offer's own voice.
     let plain = Call::new(Script::default());
@@ -991,4 +1007,47 @@ fn a_part_refused_after_it_posted_turns_and_sent_again_posts_them_under_the_same
     other.part(1_000, utterance(500));
     other.part(2_000, PartIn::Drained { epoch: 1 });
     assert!(!all.contains(&other.script.once.borrow()[0]));
+}
+
+// Reading line 11: a voice's id is the id of ONE provider, and the hub's walk chooses the offer. The offer that
+// speaks is bound to the voice's provider and checked again before each clause; a sound another provider's offer
+// made is never handed out. The old spine handed the id to whatever offer the walk chose.
+#[test]
+fn a_voice_speaks_only_through_an_offer_of_its_own_provider_checked_before_each_clause_and_no_sound_of_another_offer_is_handed_out() {
+    let wanted = VoiceWanted { label: "narrator".into(), provider: Name::new("provider") };
+    let say = |call: &Call| call.body_call(&verbs::SAY, postcard::to_allocvec(&SayAsked { text: "hello there".into(), voice: Some(wanted.clone()) }).unwrap(), &[]);
+    let voiced = |script: Script| Call::new(Script { voice: Some("provider-voice-0001"), ..script });
+    // The offer the walk would start at is another provider's: nothing is sent to it.
+    let elsewhere = voiced(Script { speaks: vec![("offer-elsewhere", "another-provider"), ("offer", "provider")], ..Script::default() });
+    let refusal = say(&elsewhere).unwrap_err();
+    assert_eq!(refusal.word, words::VOICE_NOT_BOUND);
+    assert!(refusal.why.contains("offer-elsewhere") && refusal.why.contains("another-provider") && refusal.why.contains("in another voice"), "{refusal}");
+    assert_eq!(elsewhere.made(), [Made::VoiceFor { voice: "narrator".into() }, Made::Offers], "no speech call was made");
+    // No offer can speak at all: the same refusal.
+    assert_eq!(say(&voiced(Script { speaks: Vec::new(), ..Script::default() })).unwrap_err().word, words::VOICE_NOT_BOUND);
+    // The walk started at the voice's provider and failed over: another provider's offer served. Its sound is dropped.
+    let failed_over = voiced(Script { speaks: vec![("offer", "provider"), ("offer-elsewhere", "another-provider")], served: "offer-elsewhere", ..Script::default() });
+    let refusal = say(&failed_over).unwrap_err();
+    assert!(refusal.word == words::VOICE_NOT_BOUND && refusal.why.contains("its sound is dropped"), "{refusal}");
+    // A text said with no voice asked for is not bound to a provider: the hub is not asked.
+    let plain = Call::new(Script { speaks: vec![("offer-elsewhere", "another-provider")], served: "offer-elsewhere", ..Script::default() });
+    assert!(plain.body_call(&verbs::SAY, postcard::to_allocvec(&SayAsked { text: "hello there".into(), voice: None }).unwrap(), &[]).is_ok());
+    assert_eq!(plain.made(), [Made::Speak { text: "hello there".into(), voice: None }]);
+    // In a call the binding is checked again before EACH clause: the catalogue changes after the first clause,
+    // and the second is never spoken.
+    let mut call = voiced(Script::default());
+    call.asks_for_more = false;
+    call.settings.insert(keys::CLAUSE_MAX_BYTES, Value::Int(30));
+    call.part(0, PartIn::Start(CallStart { sample_rate: RATE, channels: 1, language: "en".into(), thread: None, voice: Some(wanted.clone()) }));
+    let (parts, _) = call.part(1_000, utterance(500));
+    assert!(matches!(parts.last(), Some(PartOut::Sound { .. })), "{parts:?}");
+    call.script.speaks = vec![("offer-elsewhere", "another-provider"), ("offer", "provider")];
+    call.script.made.borrow_mut().clear();
+    assert_eq!(call.part_heard_by(1_200, PartIn::More { epoch: 1 }, &[]).unwrap_err().word, words::VOICE_NOT_BOUND);
+    assert_eq!(call.made(), [Made::VoiceFor { voice: "narrator".into() }, Made::Offers], "the second clause was not sent");
+    // A reply whose voice cannot be bound at its start is stopped before its model is asked.
+    let mut call = voiced(Script { speaks: vec![("offer-elsewhere", "another-provider")], ..Script::default() });
+    call.part(0, PartIn::Start(CallStart { sample_rate: RATE, channels: 1, language: "en".into(), thread: None, voice: Some(wanted.clone()) }));
+    assert_eq!(call.part_heard_by(1_000, utterance(500), &[]).unwrap_err().word, words::VOICE_NOT_BOUND);
+    assert!(call.made().iter().all(|made| !matches!(made, Made::Reply { .. } | Made::Speak { .. })), "{:?}", call.made());
 }

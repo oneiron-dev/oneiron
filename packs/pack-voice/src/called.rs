@@ -18,6 +18,9 @@ pub mod names {
     /// The reply of a call is asked off the record: the Gate keeps no answer of this verb, so the reply's words
     /// stand in no kept answer. (The hub has no such twin for hearing and for speech yet.)
     pub const MODEL_GENERATE_UNKEPT: Name = Name::new("model.generate.unkept");
+    /// The offers a call bound this way would be tried at, in the walk's order (a read): asked before each
+    /// clause that is to be spoken in a voice of one provider.
+    pub const MODEL_OFFERS: Name = Name::new("model.offers");
     pub const MODEL_BIND: Name = Name::new("model.bind");
     pub const MODEL_ATTEMPT_FREE: Name = Name::new("model.attempt.free");
     pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
@@ -35,7 +38,7 @@ pub mod names {
     pub const TALK_TURN_POST: Name = Name::new("talk.turn.post");
 
     /// Every verb of another pack this body calls: the pack's own Grant names them.
-    pub const ALL_CALLED: &[Name] = &[MODEL_TRANSCRIBE, MODEL_SPEAK, MODEL_GENERATE_UNKEPT, MODEL_BIND, MODEL_ATTEMPT_FREE, MODEL_ATTEMPT_FREE_UNKEPT, VOICE_FOR, EGRESS_JUDGE, RECALL_ASK, TALK_TURN_POST];
+    pub const ALL_CALLED: &[Name] = &[MODEL_TRANSCRIBE, MODEL_SPEAK, MODEL_GENERATE_UNKEPT, MODEL_OFFERS, MODEL_BIND, MODEL_ATTEMPT_FREE, MODEL_ATTEMPT_FREE_UNKEPT, VOICE_FOR, EGRESS_JUDGE, RECALL_ASK, TALK_TURN_POST];
 
     /// The role each kind of call binds by (the hub's part 6: what the old code bound them by).
     pub const ROLE_HEAR: &str = "asr";
@@ -126,6 +129,51 @@ pub struct ToolSpec {
     pub name: String,
     pub description: String,
     pub input_schema: String,
+}
+
+// NAMES[model-routing]: `model.form.offers_asked`, the input of `model.offers`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OffersAsked {
+    pub bind: Bind,
+    pub kind: CallKind,
+}
+
+/// The hub's kinds of call, in its order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallKind {
+    Generate,
+    Embed,
+    Rerank,
+    Tag,
+    Score,
+    Transcribe,
+    Speak,
+    Image,
+}
+
+// NAMES[model-routing]: `model.form.offers_shown`: the offers that can serve, in the order a walk tries them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OffersShown {
+    pub role: String,
+    pub able: Vec<OfferAble>,
+    pub unable: Vec<PassedOver>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfferAble {
+    pub offer: String,
+    pub model: String,
+    /// The provider's name in the hub's catalogue.
+    pub provider: String,
+    pub locality: Locality,
+    pub paid: PaidBy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PaidBy {
+    Use,
+    Plan,
+    Free,
 }
 
 // NAMES[model-routing]: `model.form.call_answered`.

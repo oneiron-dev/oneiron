@@ -515,9 +515,11 @@ impl At<'_> {
         // over (the old record wrote both rows once the answer had stopped): a reply whose model call fails
         // leaves no turn behind, so the same part handed in again writes none twice.
         let persons_turn = self.keeps_turns().then(|| OwedTurn { text: heard.to_string(), complete: true, once: once_key(state.session, epoch, TurnOf::Person) });
-        // The voice is bound before the reply's model is asked: a voice that cannot be bound stops the reply
-        // before any word of it is made.
-        self.voice_of(state.start.voice.as_ref())?;
+        // The voice is bound before the reply's model is asked, to an offer of its own provider: a voice that
+        // cannot be bound stops the reply before any word of it is made. It is bound again for each clause.
+        if let Some(voice) = self.voice_of(state.start.voice.as_ref())? {
+            self.offers_of_the_voices_provider(&voice)?;
+        }
         let found = self.recalled(heard, &state.roster)?;
         // The reply's model is told what the person heard of the reply before, then what recall found, then the
         // transcript (the order of the old reply builder: the turn's context stands before the transcript).
@@ -577,7 +579,7 @@ impl At<'_> {
         let epoch = reply.ledger.epoch();
         if let Some(clause) = reply.pending.front() {
             let voice = self.voice_of(state.start.voice.as_ref())?;
-            let sound = self.speak(clause, voice.as_deref())?;
+            let sound = self.speak(clause, voice.as_ref())?;
             let submission = reply.ledger.clause(clause.clone()).map_err(|why| part_refused(format!("the reply has more clauses than its ledger takes: {why:?}")))?;
             reply.ledger.queued(submission, sound.sample_rate, sound.samples.len() as u64, None);
             reply.pending.pop_front();

@@ -153,13 +153,16 @@ pub mod words {
     /// A nested call waits for a person's yes. No act of this pack waits with it (its sound, its words and its
     /// state would be kept with the wait): the act ends refused, and is sent again once the ask is answered.
     pub const INNER_ACT_HELD: Name = Name::new("voice.inner_act_held");
+    /// The voice asked for cannot speak now: the offer that would speak, or the offer that served, is not of the
+    /// provider the voice belongs to. Nothing is said in another voice.
+    pub const VOICE_NOT_BOUND: Name = Name::new("voice.voice_not_bound");
     /// `voice.transcripts.keep` is off for the call, and nothing of such a call may be kept anywhere; the hub's
     /// hearing and speaking calls keep their answers, so the call does not hear and does not speak.
     pub const KEEPING_OFF_NOT_SERVED: Name = Name::new("voice.keeping_off_not_served");
 
     pub const ALL: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, TEXT_EMPTY, NOT_STARTED, STATE_UNREADABLE, CALL_ENDED, SETTING_REFUSED, SOUND_REFUSED,
-        PART_REFUSED, CALL_REFUSED, ANSWER_NOT_AT_HAND, INNER_ACT_HELD, KEEPING_OFF_NOT_SERVED,
+        PART_REFUSED, CALL_REFUSED, ANSWER_NOT_AT_HAND, INNER_ACT_HELD, KEEPING_OFF_NOT_SERVED, VOICE_NOT_BOUND,
     ];
 }
 
