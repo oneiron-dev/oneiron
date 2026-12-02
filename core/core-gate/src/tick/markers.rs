@@ -59,6 +59,11 @@ pub(crate) const MARKERS: &[MarkerDrain] = &[
         drain: inner_acts_decided,
     },
     MarkerDrain {
+        work: crate::kinds::WORK_REDACTION_SWEEP,
+        what: "Gate: a redaction landed on a row a held, waiting or measured act names; call::drop_acts_of_rows_gone ends those acts, call::drop_kept_of_rows_read takes the kept answers and notes of the acts that read it, the log is compacted, cleared",
+        drain: super::erase::sweep_after_redactions,
+    },
+    MarkerDrain {
         work: core_memory::index::WORK_VECTOR,
         what: "Memory: a vector owed; index::vector_fill through the embedder port",
         drain: vectors,
@@ -298,7 +303,10 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
             pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "a decided inner act's marker names no held act"));
             continue;
         };
-        let firing = crate::call::read_waiting(&gate.store.snapshot(), &inner).and_then(|(row, _)| match row.origin {
+        let waiting = crate::call::read_waiting(&gate.store.snapshot(), &inner).map(|(row, _)| row);
+        // An answer its verb keeps nowhere stood on the row for this one hand-over (`WaitingAct::handed`).
+        let handed_over = waiting.as_ref().is_some_and(|row| row.handed.is_some());
+        let firing = waiting.and_then(|row| match row.origin {
             crate::call::FrozenOrigin::Job { work, .. } => Some((core_run::WorkId(work), crate::judge::held_of(row.call))),
             _ => None,
         });
@@ -326,6 +334,10 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
             continue;
         }
         let (answer, told) = crate::call::run_again(gate, inner, vec![marker.clone()], pass.times);
+        // The row left with the commit that ended the wait: the log's old carrier of the handed answer leaves here.
+        if handed_over && let Err(r) = crate::commit::compact_when_larger(gate, 0) {
+            pass.refuse(r);
+        }
         let how = match answer {
             CallAnswer::Done { receipt, .. } => {
                 pass.receipt(receipt);
@@ -425,10 +437,11 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
         pass.receipt(receipt);
         return Ok(true);
     }
-    // The packs' need CHAN-R5, by the same path: a held fill bound to a row that is gone or changed does not go on,
-    // whatever the ask's answer says. It ends dropped with the word of a changed envelope.
+    // The packs' needs CHAN-R5 and TAG-N8, by the same path: a held act bound to a row that is gone or changed, or
+    // made from a row that was erased or redacted since, does not go on, whatever the ask's answer says. It ends
+    // dropped with the word of a changed envelope.
     let view = gate.store.snapshot();
-    if is_go(&ask) && crate::call::read_held(&view, &held).is_some_and(|(row, _)| !row.origin.bound_row_stands(&view)) {
+    if is_go(&ask) && crate::call::read_held(&view, &held).is_some_and(|(row, _)| !row.origin.rows_stand(&view)) {
         let receipt = crate::call::drop_held_clearing(gate, held, crate::effect::words::ENVELOPE_CHANGED, Vec::new(), pass.times)?;
         pass.receipt(receipt);
         return Ok(true);
@@ -471,10 +484,12 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
                 pass.receipt(receipt);
                 (Ended::InTheActsCommit, Some(core_run::EndHow::Failed { cause: word }))
             }
+            // The act is gone already: the Gate dropped it in the commit that closed its ask (an erase's sweep, the
+            // end of its outer act). Nothing is refused: the marker is cleared alone.
+            Err(refusal) if refusal.word == crate::words::HELD_ACT_GONE => (Ended::Gone, None),
             Err(refusal) => {
-                let end = if refusal.word == crate::words::HELD_ACT_GONE { Ended::Gone } else { Ended::NotYet };
                 pass.refuse(refusal);
-                (end, None)
+                (Ended::NotYet, None)
             }
         }
     };
@@ -647,7 +662,7 @@ fn erase_purges(gate: &mut Gate, pass: &mut Pass<'_>) {
             }
         };
         // Need G2: the told marks of the rows that go, which no stretch will take away, go in this same commit.
-        let marks = crate::call::heard::marks_going_with(&gate.store.snapshot(), &gate.tables, &batch);
+        let marks = crate::call::heard::marks_going_with(&gate.store.snapshot(), &gate.tables, &batch).and(super::hear::untold_marks_of_an_erase(gate, &batch, pass.times));
         let c = CoreCommit::new(gate, marker.work.clone(), &marker.key).batch(batch.and(marks)).clear(marker.clone());
         match land(gate, c, pass.times) {
             Ok(done) => {
