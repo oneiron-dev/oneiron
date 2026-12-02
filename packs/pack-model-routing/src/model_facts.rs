@@ -73,8 +73,8 @@ fn check_endpoint(host: Option<&str>, base_path: &str) -> Result<(), FactFault> 
 fn is_bare_host(host: &str) -> bool {
     let (named, rest) = match host.strip_prefix('[') {
         Some(inner) => match inner.split_once(']') {
-            // The inside of the brackets is an IPv6 address as the standard parser reads one, not any text of its letters.
-            Some((address, rest)) if address.parse::<std::net::Ipv6Addr>().is_ok() => (address, rest),
+            // The inside of the brackets is an IPv6 address by its structure, not any text of an address's letters.
+            Some((address, rest)) if is_ipv6(address) => (address, rest),
             _ => return false,
         },
         None => host.split_at(host.find(':').unwrap_or(host.len())),
@@ -82,6 +82,32 @@ fn is_bare_host(host: &str) -> bool {
     let in_a_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | ':');
     let port = |port: &str| port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok();
     !named.is_empty() && named.chars().all(in_a_name) && (rest.is_empty() || rest.strip_prefix(':').is_some_and(port))
+}
+
+/// An IPv6 address as it is written (RFC 4291, 2.2): eight groups of one to four hex digits; one `::` at most, for a
+/// run of one or more zero groups; the last two groups may be written as an IPv4 address. No zone. Parsed here: a pack
+/// names no type of the network.
+fn is_ipv6(text: &str) -> bool {
+    let group = |part: &str| (1..=4).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let octet = |part: &str| (part.len() == 1 || !part.starts_with('0')) && part.bytes().all(|byte| byte.is_ascii_digit()) && part.parse::<u8>().is_ok();
+    // How many groups one side of the `::` holds; `None` when a part of it is no group. Only the address's end is an IPv4.
+    let groups = |side: &str, ends_the_address: bool| -> Option<usize> {
+        let parts: Vec<&str> = if side.is_empty() { Vec::new() } else { side.split(':').collect() };
+        let ipv4_at = parts.len().checked_sub(1).filter(|last| ends_the_address && parts[*last].contains('.'));
+        let mut count = 0;
+        for (at, part) in parts.iter().enumerate() {
+            count += match ipv4_at == Some(at) {
+                true if part.split('.').count() == 4 && part.split('.').all(octet) => 2,
+                false if group(part) => 1,
+                _ => return None,
+            };
+        }
+        Some(count)
+    };
+    match text.split_once("::") {
+        Some((head, tail)) => !tail.contains("::") && matches!((groups(head, false), groups(tail, true)), (Some(before), Some(after)) if before + after <= 7),
+        None => groups(text, true) == Some(8),
+    }
 }
 
 /// Checks a model row (old `put_model_registry_row`, `CatalogSeed::from_json`).
@@ -288,12 +314,12 @@ mod tests {
     fn a_providers_host_is_a_bare_host_with_an_optional_port_and_its_base_path_holds_no_query_and_no_fragment_and_the_refusal_echoes_nothing() {
         const MARKER: &str = "stand-in-token-0001";
         let with = |host: Option<&str>, base_path: &str| Provider { host: host.map(str::to_string), base_path: base_path.to_string(), ..provider() };
-        for host in ["api.example.com", "api.example.com:8443", "localhost:11434", "127.0.0.1:8080", "[::1]", "[::1]:8080", "[2001:db8::1]:443", "[::ffff:192.0.2.1]", "my_server.example.com"] {
+        for host in ["api.example.com", "api.example.com:8443", "localhost:11434", "127.0.0.1:8080", "[::1]", "[::1]:8080", "[2001:db8::1]:443", "[::ffff:192.0.2.1]", "[::]", "[1:2:3:4:5:6:7:8]", "[1:2:3:4:5:6:192.0.2.1]", "my_server.example.com"] {
             assert_eq!(check_provider(&with(Some(host), "/v1")), Ok(()), "{host}");
         }
-        // Brackets hold an IPv6 address as the standard parser reads one (the old code parsed the URL's host
+        // Brackets hold an IPv6 address by its structure (the old code parsed the URL's host
         // structurally): text of an address's letters that is none is refused, with the same refusal.
-        for host in ["[cafe]", "[1.2.3.4]", "[:::]", "[::1::2]", "[1:2:3:4:5:6:7:8:9]", "[.]", "[::g]", "[]", "[::1", "[::1]x", "[::1]:", "[::1]:99999", "[fe80::1%eth0]"] {
+        for host in ["[cafe]", "[1.2.3.4]", "[:::]", "[::1::2]", "[1:2:3:4:5:6:7:8:9]", "[1:2:3:4::5:6:7:8]", "[1:2:3:4:5:6:7]", "[12345::1]", "[1.2.3.4::1]", "[::1.2.3]", "[::256.1.1.1]", "[.]", "[::g]", "[]", "[::1", "[::1]x", "[::1]:", "[::1]:99999", "[fe80::1%eth0]"] {
             assert!(matches!(check_provider(&with(Some(host), "/v1")), Err(FactFault::Invalid(text)) if text.starts_with("host: a bare host name") && !text.contains(host)), "{host}");
         }
         for base_path in ["", "/", "/v1", "/api/v1beta"] {
