@@ -260,7 +260,7 @@ impl TaskSeen {
     /// Whether the task was done by "the holder whose accept counts": it reads as done, nobody disputes who holds
     /// it, and the result that closed it says done and is its holder's own (of the open try where one still reads
     /// as open, else of the one assigned, where the task names one).
-    fn done_by_its_holder(&self) -> bool {
+    pub(crate) fn done_by_its_holder(&self) -> bool {
         let holder = self.holder.or(self.assignee);
         let by_the_holder = |result: &ResultSeen| result.outcome == Outcome::Done && holder.is_none_or(|holder| holder == result.by);
         self.state == TaskState::Done && self.fork.is_none() && self.result.as_ref().is_some_and(by_the_holder)
