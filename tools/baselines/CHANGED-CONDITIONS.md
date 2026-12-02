@@ -367,3 +367,40 @@ its entry in the vault's activity log.
 - proofs-host `erase_wait::every_erase_class_verb_of_the_register_writes_its_entry_that_the_other_owner_reads`: the
   walk reads the build's register (every compiled declaration) and drives a pack's verb of the class too; the Gate
   joins the entry for the class (MED 28 of the readings of c-gate-12).
+- core-memory `fourth_reading::two_calls_with_two_views_do_not_tell_a_row_that_stands_unseen_from_an_erased_or_a_deleted_one`,
+  `fifth_mend::a_body_that_hands_the_very_row_that_stands_unseen_is_answered_as_for_an_erased_row` and
+  `third_reading::a_door_made_for_one_pack_answers_a_body_one_word_and_no_byte_of_what_it_read_in_the_side_rows`
+  (c-memory-8, the readings of c-memory-7): the erase's word is given only where the reader's judged place holds the
+  place the erase mark keeps (the whole world of the row) and the kept kind is the pack's own. Their reader sees one
+  room, so the erased key answers the one word again, as each name says. The case of the pack's own kind inside the
+  place is proved by `erase_word_by_place::an_erased_key_of_the_packs_own_kind_answers_the_erases_word_only_to_a_reader_whose_place_holds_it`.
+- core-memory `second_reading::a_body_whose_view_hides_a_plain_rows_side_rows_rewrites_it_and_never_makes_a_removed_one_again`
+  and `erase_word_by_place::an_erased_key_of_the_packs_own_kind_answers_the_erases_word_only_to_a_reader_whose_place_holds_it`
+  (c-memory-9, MED 5 of the reading of c-memory-8): the erase mark keeps neither the erased row's written moment nor
+  its band, so the erase's word goes only to a reader one of whose sights holds the place from the start through the
+  ask at the sealed band (`could_see_erased`). Their whole-world reader's floor was RESTRICTED: the first now asserts
+  the one word for it and the erase's word for the Owner's sight; the second's reader is the Owner's sight.
+- core-memory `source_lineage_not_shown::a_plain_source_hands_no_stored_reading_the_act_does_not_show_whatever_the_batch_puts`
+  (c-memory-9, PIECE 3 of c-memory-8's order; needs CRIT-DERIVED-SOURCE, SKILL-N1, BCACHE-N6): a plain source whose
+  own source was written again IN PLACE (a later moment, the same place, a band no higher) is shown as the act's view
+  gives it now, so the row derived from it is made; before, every derived-from-derived row stopped at the first edit
+  of its root. Its last assert now proves that, and that the same row moved to another place still refuses.
+- core-memory `source_lineage_not_shown::a_plain_source_hands_no_stored_reading_the_act_does_not_show_whatever_the_batch_puts`
+  (c-memory-10, MED 15 of the reading of c-memory-9): the stored reading of an OLDER version of a plain source's own
+  source is handed only to a reader judged to see that reading (its place, moment and band): the form that judges no
+  reader (`put_table_row_in_batch`) now refuses it with the one word, and `put_table_row_in_batch_judged` with a
+  reader of every moment and band makes the row. Its assert on the source written again in place now proves both.
+- core-memory `body_moves::a_body_s_move_takes_no_source_no_subject_and_no_entity_its_reader_is_not_shown`
+  (c-memory-11, needs TAKEN-ID-NOT-GIVEN and P2-ENTITY-WITHHELD): an entity put by a body at an id where a row stands
+  that its reader is not shown is refused `memory.id_taken`, the word of every id taken by a row the act is not given
+  (its view does not give it, or gives it and the reader is not shown it), where it was `memory.row_exists`. Its
+  assert holds the new word; the entity is still not rewritten.
+
+## c-gate-14: a held call names the rows its run binds (need BOUND-KEYS, the chief's ruling of 3 Dec 2026 03:10)
+
+- pack-tagging `rules::while_a_firing_waits_for_a_person_tag_turn_by_hand_marks_its_row_and_the_held_reading_ends_at_the_yes_with_no_second_ask`
+  (was `..._and_an_edit_arms_no_second_firing`; not a baseline test): under one yes, a row bound below the held act goes
+  with no second ask only when the held call names it. pack-tagging's `model.tag` call now names the serving pack's
+  fill turn at its place (`ActInput::binds`). The call by hand puts that row between the ask and the yes, so the yes
+  runs nothing: the pin asserted (1 call, 1 open ask: a dead ask whose yes sent nothing) and now asserts (1 call, 0).
+  The six TAG-N10 pins hold unchanged with the named row.

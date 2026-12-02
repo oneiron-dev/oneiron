@@ -71,7 +71,9 @@ pub fn apply_output_cap(body: &mut serde_json::Map<String, Value>, field: &str, 
             asked = Some(asked.map_or(limit, |seen| seen.min(limit)));
         }
     }
-    if let Some(limit) = asked.or(fallback).or(of_provider) {
+    // Old `models/output_cap.rs` `apply`: with no ask the provider's ceiling is sent, and the wire's fallback only
+    // where the provider states none (a row's 64000 is not cut at the Setting's 4096); each held to the ceiling.
+    if let Some(limit) = asked.or(of_provider).or(fallback) {
         body.insert(field.to_owned(), ceiling.map_or(limit, |ceiling| limit.min(ceiling)).into());
     }
 }

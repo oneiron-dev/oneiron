@@ -472,6 +472,17 @@ pub struct BoxRow {
     /// The moment of the rent: the wait for the create's word counts from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rented_at: Option<Moment>,
+    /// How many requests to take the box down went out (`gpu.rent.down`), the loop's and a person's alike. A count,
+    /// never a rule: no number of requests settles a box as gone.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub downs: u32,
+    /// The moment of the last such request: the wait of `gpu.rent.down_again_after_ms` counts from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub down_at: Option<Moment>,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 // ---- Inputs and outputs of the verbs ----

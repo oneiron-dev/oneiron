@@ -199,12 +199,12 @@ fn waiting_for_the_owner(vault: &mut Vault) -> RowKey {
 }
 
 /// Request TAG-N7, first door: while a firing waits for a person, a person's `tag.turn` saves and MARKS the row
-/// the arming is about; an edit then writes the row again as owed and arms no second firing; the firing, after
-/// the yes, runs once for the text as it is now. The Gate refuses its changed request at every try, so it ends
-/// done and leaves its row as refused; the observation made by hand stands, stale; and the next run of
+/// the arming is about; an edit then writes the row again as owed and arms no second firing. The call by hand put
+/// the place's fill turn, which the held reading's call names (need BOUND-KEYS): at the yes the held reading runs
+/// nothing and no second ask is left; the observation made by hand stands, stale; and the next run of
 /// `tag.remark` arms the row again as a new act.
 #[test]
-fn while_a_firing_waits_for_a_person_tag_turn_by_hand_marks_its_row_and_an_edit_arms_no_second_firing() {
+fn while_a_firing_waits_for_a_person_tag_turn_by_hand_marks_its_row_and_the_held_reading_ends_at_the_yes_with_no_second_ask() {
     let mut vault = vault_as_installed();
     let first = waiting_for_the_owner(&mut vault);
     let asks: Vec<_> = vault.open_asks().into_iter().map(|ask| ask.ask).collect();
@@ -218,9 +218,9 @@ fn while_a_firing_waits_for_a_person_tag_turn_by_hand_marks_its_row_and_an_edit_
     vault.answer_the_one_open_ask();
     vault.ticks_and_refusals(8);
     assert_eq!(states(&mut vault, &first), vec![Freshness::Stale], "the observation of the earlier text stands in the reads, stale");
-    // R1, "the same bound row and revision": the call by hand put the place's fill turn, the row the held reading's
-    // fill is bound to, between the ask and the yes; the yes does not carry that fill out, and it asks again.
-    assert_eq!((stored_in(&mut vault, &tagger::CALLS), vault.open_asks().len()), (1, 1), "the one call by hand; the held reading's fill asks again");
+    // Need MQ-N9 (BOUND-KEYS): the held reading's call named the place's fill turn as the row its run binds; the call
+    // by hand put that row between the ask and the yes, so the yes runs nothing and no dead ask is left standing.
+    assert_eq!((stored_in(&mut vault, &tagger::CALLS), vault.open_asks().len()), (1, 0), "the one call by hand; the held reading ends at the yes and asks nothing more");
 }
 
 /// Request TAG-N7, second door, and the old refusal `WorkerOwned` of `tagging/held.rs` as far as the row tells

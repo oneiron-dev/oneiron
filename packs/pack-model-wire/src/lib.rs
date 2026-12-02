@@ -46,6 +46,8 @@ pub mod voxcpm2;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_entries;
 
 pub use body::{WireBody, body, bounded, codecs, kinds as call_kinds};
 pub use declaration::{declaration, declarations};
@@ -165,6 +167,11 @@ impl Wire {
         self.name(last)
     }
 
+    /// The entry only the core calls with the end of the cloner entry `last` (`clone_make`, `clone_delete`).
+    pub fn clone_end_entry(self, last: &str) -> Name {
+        self.name(&format!("{last}_end"))
+    }
+
     /// True for the wire that also fills `agentvoice.cloner`.
     pub fn fills_cloner(self) -> bool {
         self == Wire::SpeechHosted
@@ -185,6 +192,11 @@ pub mod ports {
     pub const CLONE_MAKE: Name = Name::new("agentvoice.cloner.make");
     pub const CLONE_LOOK: Name = Name::new("agentvoice.cloner.look");
     pub const CLONE_DELETE: Name = Name::new("agentvoice.cloner.delete");
+    /// The fourth operation, filled by the offerer itself: this wire calls it from its make's and its delete's
+    /// outcome entries with the end the core told.
+    pub const CLONE_TOLD: Name = Name::new("agentvoice.cloner.told");
+    /// The pack that fills `agentvoice.cloner.told`.
+    pub const CLONE_TOLD_FILLER: Name = Name::new("agentvoice");
 
     /// The last segment of each operation of a wire's own outside port (`<pack>.provider.<last>`).
     pub const OP_READ: &str = "read";
@@ -200,6 +212,11 @@ pub mod kinds {
     pub const TABLE_RESPONSES_CHAIN: Name = Name::new("wire_responses.chain");
     /// The effect of a write of the chain row.
     pub const RESPONSES_CHAIN_ROWS: Name = Name::new("wire_responses.chain_rows");
+    /// The offerer's act id of a cloner's make or delete journalled to leave at the commit, keyed by the request key
+    /// the core tells its end under; the outcome entry reads it, tells the offerer, and deletes it. No content.
+    pub const CLONE_SENT: Name = Name::new("wire_speech_hosted.clone_sent");
+    /// The effect of a write of that table.
+    pub const CLONE_SENT_ROWS: Name = Name::new("wire_speech_hosted.clone_sent_rows");
 }
 
 /// The Setting keys, each with today's value as its default (`declaration.rs`). All NORMAL (ruling (a)).
@@ -212,6 +229,8 @@ pub mod keys {
     pub const SYSTEM_ONE_RESPONSE_MAX_BYTES: Name = Name::new("wire_system_one.response_max_bytes");
     pub const SYSTEM_ONE_IMAGE_EDGE_MAX: Name = Name::new("wire_system_one.image_edge_max");
     pub const RERANK_BATCH_DOCUMENTS: Name = Name::new("wire_rerank.batch_documents");
+    /// The pages of the account's own voices a cloner's look reads before it answers that it cannot tell.
+    pub const CLONE_LOOK_PAGES_MAX: Name = Name::new("wire_speech_hosted.clone_look_pages_max");
     pub const COMFYUI_POLLS_MAX: Name = Name::new("wire_image_comfyui.polls_max");
     pub const COMFYUI_POLL_EVERY_SECS: Name = Name::new("wire_image_comfyui.poll_every_secs");
     pub const COMFYUI_IMAGE_MAX_BYTES: Name = Name::new("wire_image_comfyui.image_max_bytes");
@@ -232,7 +251,13 @@ pub mod words {
     pub const NOT_CARRIED: &str = "not_carried";
     /// The provider's answer to a request that left is not handed back inside the act (need MW-1).
     pub const ANSWER_NOT_AT_HAND: &str = "answer_not_at_hand";
+    /// A cloner's request whose route names no host, a host no row of the wire's table covers, or no login: the
+    /// cloner's forms have no failure to hand on, so the entry refuses and nothing is sent. (Not the failure class
+    /// `route_refused` that `serve` answers and hands on: one name, one concept.)
+    pub const CLONE_ROUTE_REFUSED: &str = "clone_route_refused";
+    /// The provider answered a cloner's make or delete with a status of no success.
+    pub const PROVIDER_REFUSED: &str = "provider_refused";
     /// Every last segment, in the order each wire declares them. A host with no row of the wire's table is no
-    /// refusal: the entry answers the failure `route_refused`, which hands on.
-    pub const ALL: [&str; 3] = [UNREADABLE, NOT_CARRIED, ANSWER_NOT_AT_HAND];
+    /// refusal of `serve`: the entry answers the failure `route_refused`, which hands on.
+    pub const ALL: [&str; 5] = [UNREADABLE, NOT_CARRIED, ANSWER_NOT_AT_HAND, CLONE_ROUTE_REFUSED, PROVIDER_REFUSED];
 }

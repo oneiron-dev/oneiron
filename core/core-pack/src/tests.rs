@@ -639,7 +639,7 @@ fn the_core_reads_place_audience_and_money_from_the_frame_only() {
     let line = Id::of(WORLD, &[b"line"]);
     let alice = Audience::Person(Id::of(WORLD, &[b"alice"]));
     let shop = Audience::Contact(Id::of(WORLD, &[b"shop"]));
-    let frame = ActInput { place: Some(elsewhere), audience: vec![alice, shop], payer: Some(line), amount: None, args: b"opaque".to_vec(), recipients: Vec::new() };
+    let frame = ActInput { place: Some(elsewhere), audience: vec![alice, shop], payer: Some(line), amount: None, args: b"opaque".to_vec(), recipients: Vec::new(), binds: Vec::new() };
     let read = read_input(send, &place(), &frame.encode()).expect("reads");
     assert_eq!(read.place, elsewhere);
     assert_eq!(read.audience, vec![alice, shop]);
@@ -701,6 +701,9 @@ impl CoreCalls for FakeGate {
     }
     fn read_blob(&self, _view: &dyn View, _row: &core_rows::store::RowKey, _hash: &core_rows::store::BlobHash, _range: core_rows::store::ByteRange) -> Result<Vec<u8>, Refusal> {
         Err(Refusal::new(words::NOT_INSTALLED, "nothing reads bytes here"))
+    }
+    fn fill_outcome(&self, _: &core_pack_api::PortCall) -> Option<core_pack_api::PortAnswer> {
+        None
     }
     fn call_port(&self, _call: &core_pack_api::PortCall, request: &[u8], _bound: Option<&core_pack_api::BoundEnvelope>) -> core_pack_api::PortAnswer {
         core_pack_api::PortAnswer::Answered(request.to_vec())
