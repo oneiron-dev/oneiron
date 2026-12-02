@@ -2647,6 +2647,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-lens-adoption"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-line",
+ "core-machine",
+ "core-pack-api",
+ "core-setting",
+ "core-vault",
+ "pack-lens",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-mail"
 version = "0.0.1"
 dependencies = [
