@@ -2331,6 +2331,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-context-board"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-notes",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-correction-record"
 version = "0.0.1"
 dependencies = [
