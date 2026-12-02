@@ -130,6 +130,19 @@ fn a_line_whose_cap_is_zero_rents_nothing_and_after_the_cap_is_raised_the_amount
     assert_eq!(asked(&mut vault).iter().map(|one| one.downs).sum::<u32>(), 0, "the provider was not asked to take the box down");
 }
 
+/// The port's word for terms that changed: a provider that no longer gives the terms a start is handed makes no box
+/// and answers the word; the rent is refused with it, no box stands and the hold is given back.
+#[test]
+fn a_provider_that_no_longer_gives_the_handed_terms_refuses_with_the_ports_word_and_the_hold_is_given_back() {
+    let (mut vault, line, order) = vault_with(true);
+    name_the_account(&mut vault, line);
+    let args = RentArgs { class: rent_filler::REPRICED.into(), ..rent_args(order, 1) };
+    let frame = ActInput { payer: Some(line.0), amount: Some(AMOUNT), args: postcard::to_allocvec(&args).expect("plain data"), ..ActInput::default() };
+    assert_eq!(refused(vault.owner_frame(verbs::BOX_RENT, frame, home())).word, words::RENT_TERMS_CHANGED);
+    assert!(asked(&mut vault).is_empty() && boxes(&mut vault).is_empty(), "the provider made no box and no box stands");
+    assert_eq!(counted(&mut vault, line), (0, 0), "the hold was given back on the refusal");
+}
+
 /// The same vault with a pack that fills the machine's scope too, the box rented for attempt one of an order
 /// that runs, and that attempt's key.
 fn a_box_for_a_running_attempt() -> (Vault, Id, Id) {

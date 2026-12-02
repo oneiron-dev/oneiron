@@ -19,6 +19,8 @@ const ROWS: Name = Name::new("rent-stand-in.rows");
 const UNREADABLE: Name = Name::new("rent-stand-in.unreadable");
 /// The provider's price: per second, in the unit of the payer's line.
 pub const RATE: u64 = 3;
+/// A class whose price the provider changes between its quote and the start: quoted at `RATE`, rented at one more.
+pub const REPRICED: &str = "repriced-class";
 
 /// What the provider keeps of one key: how often a start and an end were asked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -90,6 +92,11 @@ impl CompiledBody for Provider {
         }
         if name == &entry("up") {
             let up: RentUp = read(input)?;
+            // The provider rents by the terms it is handed, and makes no box when its own price no longer gives them.
+            let own_rate = if up.class == REPRICED { RATE + 1 } else { RATE };
+            if up.terms.as_ref().is_some_and(|terms| terms.rate != own_rate) {
+                return Ok(answer(&RentState::Refused { word: pack_gpu_jobs::words::RENT_TERMS_CHANGED }));
+            }
             let key = RowKey::by_id(BOXES, up.key);
             let before = kept(&key).unwrap_or_default();
             let row = Draft::of(key, BOXES, cx.place, &Asked { ups: before.ups + 1, ends_at: up.ends_at.0, class: up.class, terms: up.terms, ..before });
