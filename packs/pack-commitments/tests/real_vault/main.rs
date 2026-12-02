@@ -141,10 +141,10 @@ fn state_of(vault: &mut Vault, id: Id) -> PromiseSeen {
     vault.owner(verbs::GET, &PromiseRef { promise: id }, home())
 }
 
-/// Ticks, allowing the one refusal of the core's hearing after an erase (`store.feed_gap`, need C-3) and no other.
-fn ticks_allowing_the_cores_feed_gap(vault: &mut Vault) {
+/// Ticks, with no refusal: the core tells no feed gap with nothing in it after an erase or quiet weeks (need C-3).
+fn ticks_with_no_refusal(vault: &mut Vault) {
     let (_, refusals) = vault.ticks_and_refusals(8);
-    assert!(refusals.iter().all(|r| r.word.as_str() == "store.feed_gap"), "no other refusal: {refusals:?}");
+    assert!(refusals.is_empty(), "no refusal: {refusals:?}");
 }
 
 /// Sentence 9, asked at the end of every sentence's test: of every stored row whose table is not the pack's, none
@@ -372,13 +372,13 @@ fn erasing_the_turn_a_promise_was_born_from_removes_the_promise_its_occurrences_
     let switch = |vault: &mut Vault, verb: Name| done(vault.owner_answer(verb.clone(), &pack_commitments::PACK, core_vault::log::log_place()), &verb);
     switch(&mut vault, core_pack::verbs::SWITCH_OFF);
     vault.erase_confirmed(&born, home());
-    ticks_allowing_the_cores_feed_gap(&mut vault);
+    ticks_with_no_refusal(&mut vault);
     switch(&mut vault, core_pack::verbs::SWITCH_ON);
     // An erase after a close and an open leaves the core's hearing of a pack that was told nothing one refusal
     // `store.feed_gap` (the core's, filed as C-3); the test allows that word alone, as `proofs-host` ph-3 does.
-    ticks_allowing_the_cores_feed_gap(&mut vault);
+    ticks_with_no_refusal(&mut vault);
     vault.tick_after(10 * DAY);
-    ticks_allowing_the_cores_feed_gap(&mut vault);
+    ticks_with_no_refusal(&mut vault);
     assert!(due_rows(&mut vault).is_empty(), "no deadline of theirs fired afterwards");
     let left: Vec<String> = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("commitments.")).map(|(key, _)| key.table.as_str().to_string()).collect();
     vault.reopen();
@@ -432,7 +432,7 @@ fn after_all_of_the_above_the_vault_holds_no_row_that_leaves_the_store_the_pack_
     vault.ticks(8);
     assert!(!due_rows(&mut vault).is_empty(), "deadlines fired");
     vault.erase_confirmed(&born, home());
-    ticks_allowing_the_cores_feed_gap(&mut vault);
+    ticks_with_no_refusal(&mut vault);
     nothing_left_the_store(&mut vault);
     assert!(vault.open_asks().is_empty(), "nobody is asked anything: the pack woke nobody");
 }
@@ -549,7 +549,7 @@ fn a_count_in_a_week_takes_the_week_of_now_and_back_fills_no_skipped_week() {
     // (Ticks after quiet weeks meet the core's `store.feed_gap` for a pack that hears, need C-3: that word alone
     // is allowed, here and below.)
     vault.machine.later(10 * DAY);
-    ticks_allowing_the_cores_feed_gap(&mut vault);
+    ticks_with_no_refusal(&mut vault);
     let schedule = Schedule::Quota { count: 2, window: QuotaWindow::IsoWeek { tz: "UTC".into() } };
     let made = make(&mut vault, promise(WORDS, someone(), schedule), Vec::new());
     assert_eq!(occurrences(&mut vault, made.promise).len(), 2, "the two of this week");
@@ -558,7 +558,7 @@ fn a_count_in_a_week_takes_the_week_of_now_and_back_fills_no_skipped_week() {
     vault.machine.later(21 * DAY);
     let put: u64 = vault.owner(jobs::PROJECT, &record_key(RecordId(made.promise)), home());
     assert_eq!(put, 2, "the run counts the occurrences it made");
-    ticks_allowing_the_cores_feed_gap(&mut vault);
+    ticks_with_no_refusal(&mut vault);
     let seen = occurrences(&mut vault, made.promise);
     let weeks: BTreeSet<u64> = seen.iter().map(|o| o.from.0).collect();
     assert_eq!((seen.len(), weeks.len()), (4, 2), "the first week and the week of now, none between: {seen:?}");
@@ -676,23 +676,23 @@ fn an_erase_of_the_row_the_evidence_rests_on_leaves_no_kept_occurrence_behind_an
     let _: Settled = vault.owner(verbs::KEEP, &KeepArgs { promise: later.promise, occurrence: later_occurrence, reference: Some(shown_later.clone()) }, home());
     vault.ticks(8);
     vault.erase_confirmed(&shown, home());
-    ticks_allowing_the_cores_feed_gap(&mut vault);
+    ticks_with_no_refusal(&mut vault);
     let evidence_left = vault.stored_rows().into_iter().any(|(key, _)| key == evidence);
     vault.reopen();
     assert!(!evidence_left, "the evidence went with the row it rested on");
     assert_eq!((state_of(&mut vault, made.promise).state, occurrences(&mut vault, made.promise)[0].kept), (Stated::Open, false), "nothing reads as kept with no evidence in the vault");
     // The keep disarmed its deadlines; the act that hears the evidence go arms them again: it comes due and lapses.
     vault.tick_after(3 * DAY);
-    ticks_allowing_the_cores_feed_gap(&mut vault);
+    ticks_with_no_refusal(&mut vault);
     let rows = due_rows(&mut vault);
     assert_eq!(phases_of(&rows, occurrence), vec![Phase::ComingDue, Phase::Due, Phase::Lapsed], "open again, it comes due and lapses");
     assert!(phases_of(&rows, later_occurrence).is_empty(), "the one still kept fired no deadline");
     // The other's evidence goes after its last phase's moment: each phase is committed, once, at the next ticks.
     vault.erase_confirmed(&shown_later, home());
-    ticks_allowing_the_cores_feed_gap(&mut vault);
+    ticks_with_no_refusal(&mut vault);
     assert_eq!(phases_of(&due_rows(&mut vault), later_occurrence), vec![Phase::ComingDue, Phase::Due, Phase::Lapsed], "open again after its due time, it reads as lapsed");
     vault.tick_after(3 * DAY);
-    ticks_allowing_the_cores_feed_gap(&mut vault);
+    ticks_with_no_refusal(&mut vault);
     assert_eq!(due_rows(&mut vault).len(), 6, "and no phase is committed twice");
 }
 
