@@ -13,7 +13,9 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
 use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, ActInput, Answer, Audience, CompiledBody, CoreCalls, HeldAct, InnerCall, SettingsInForce};
+use proptest::prelude::*;
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 
 const RATE: u32 = 16_000;
 /// The script's sound: ten milliseconds for each byte of the text spoken.
@@ -38,7 +40,7 @@ enum Made {
 
 /// What the packs this body calls answer in one test.
 struct Script {
-    /// What each hearing call hears, in order; the last is heard again.
+    /// What each hearing call hears, in order, and round again.
     heard: Vec<&'static str>,
     reply: &'static str,
     finish: Finish,
@@ -89,7 +91,7 @@ impl CoreCalls for Script {
             let Part::Audio { data, .. } = &asked.messages[0].parts[0] else { panic!("a hearing call carries sound") };
             let nth = self.hears.replace(self.hears.get() + 1);
             made.push(Made::Hear { wav_bytes: base64::engine::general_purpose::STANDARD.decode(data).unwrap().len() });
-            answered(vec![Part::Text { text: self.heard[nth.min(self.heard.len() - 1)].to_string(), signature: None }], Finish::Stop)
+            answered(vec![Part::Text { text: self.heard[nth % self.heard.len()].to_string(), signature: None }], Finish::Stop)
         } else if verb == &names::MODEL_GENERATE {
             made.push(Made::Reply { messages: text_of(&postcard::from_bytes(&args).unwrap()) });
             answered(vec![Part::Text { text: self.reply.to_string(), signature: None }], self.finish.clone())
@@ -149,11 +151,13 @@ struct Call {
     script: Script,
     settings: SettingsInForce,
     state: Option<Vec<u8>>,
+    /// Who heard the last part (the property test carries it from part to part).
+    roster: Vec<Audience>,
 }
 
 impl Call {
     fn new(script: Script) -> Call {
-        Call { script, settings: defaults(), state: None }
+        Call { script, settings: defaults(), state: None, roster: Vec::new() }
     }
 
     fn body_call(&self, verb: &Name, args: Vec<u8>, audience: &[Audience]) -> Result<Answer, Refusal> {
@@ -436,4 +440,69 @@ fn say_speaks_a_long_text_as_several_calls_in_order_in_the_agents_voice_and_refu
     let plain = Call::new(Script::default());
     assert!(say(&plain, "hello there", Some(wanted)).is_ok());
     assert_eq!(plain.made(), [Made::Speak { text: "hello there".into(), voice: None }]);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(96))]
+
+    // VOICE-I3 and "one floor" over any order of parts: nothing of a stopped reply is given out after its stop, a
+    // stop names the reply that plays, a new reply starts only when none plays, every part is taken, and the state
+    // a caller carries is the sound not heard yet and a small rest that does not grow with the call.
+    #[test]
+    fn whatever_parts_arrive_a_stopped_reply_gives_no_more_sound_and_one_reply_plays_at_a_time(steps in prop::collection::vec((0_u8..10, 1_u64..700, 0_usize..4), 1..48)) {
+        let heard = vec!["what is the plan", "yeah", "no stop that", "mm-hmm", "and then what"];
+        let mut call = Call::started(Script { heard, ..Script::default() });
+        let guests = [Audience::Contact(id("guest-a")), Audience::Person(id("guest-b"))];
+        let (mut at_ms, mut plays, mut newest, mut stopped, mut unheard) = (0_u64, None::<u64>, 0_u64, BTreeSet::new(), 0_usize);
+        for (kind, later, pick) in steps {
+            at_ms += later;
+            let said = ["", "wait", "mm-hmm", "no stop that"][pick];
+            let mut audience: &[Audience] = &[];
+            let part = match kind {
+                0 | 1 => PartIn::Sound { pcm: vec![0; later as usize * 32], stopped: true },
+                2 => PartIn::Sound { pcm: vec![0; later as usize * 32], stopped: false },
+                3 | 4 => speaking(said),
+                5 => PartIn::Speaking { speaking: false, words: String::new() },
+                6 => PartIn::Played { epoch: newest.saturating_sub(pick as u64 % 2), samples: later * 97 },
+                7 => PartIn::Drained { epoch: newest.saturating_sub(pick as u64 % 2) },
+                8 => {
+                    audience = &guests[..pick.min(2)];
+                    PartIn::Roster
+                }
+                _ => PartIn::OutputFailed { epoch: newest },
+            };
+            let sound = if let PartIn::Sound { pcm, .. } = &part { pcm.len() } else { 0 };
+            let drains = matches!(part, PartIn::Drained { epoch } if Some(epoch) == plays);
+            let ends_an_utterance = matches!(part, PartIn::Sound { stopped: true, .. });
+            let keeps_roster = !matches!(part, PartIn::Roster);
+            // A part that does not change the roster is heard by the roster of the part before it.
+            let audience: Vec<Audience> = if keeps_roster { call.roster.clone() } else { audience.to_vec() };
+            let (parts, _) = call.part_heard_by(at_ms, part, &audience).expect("every part of a live call is taken");
+            call.roster = audience;
+            if drains {
+                plays = None;
+            }
+            for out in parts {
+                match out {
+                    PartOut::StopPlaying { epoch, .. } => {
+                        prop_assert_eq!(Some(epoch), plays, "a stop names the reply that plays");
+                        stopped.insert(epoch);
+                        plays = None;
+                    }
+                    PartOut::Sound { epoch, .. } | PartOut::ReplyRendered { epoch } => {
+                        prop_assert!(!stopped.contains(&epoch), "sound of the stopped reply {epoch}");
+                        prop_assert!(epoch >= newest && (epoch == newest || plays.is_none()), "reply {epoch} starts while reply {plays:?} plays");
+                        (plays, newest) = (Some(epoch), epoch);
+                    }
+                    PartOut::Heard { .. } => {}
+                    PartOut::Ended => prop_assert!(false, "nobody hung up"),
+                }
+            }
+            // The state carries the sound of an utterance that has not ended (the caller chose to hand it in before
+            // its end) and, beside it, a small rest that does not grow with the call.
+            unheard = if ends_an_utterance { 0 } else { unheard + sound };
+            let carried = call.state.as_ref().map_or(0, Vec::len);
+            prop_assert!(carried < unheard + 2_000, "the state is {carried} bytes with {unheard} bytes of sound not heard yet");
+        }
+    }
 }
