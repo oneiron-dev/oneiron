@@ -50,6 +50,8 @@ fn held(green: &StatementList, candidate: &StatementList) -> Vec<String> {
 #[test]
 fn the_declaration_validates_and_its_pin_is_stable() {
     let d = declaration();
+    // The core's own check of a declaration (the install runs it too): the fourth reading's LOW line on this test.
+    core_pack::validate(&d).expect("the core's check of the declaration");
     assert_eq!(d.pin(), declaration().pin());
     assert!(d.kinds.is_empty(), "no kind of its own");
     assert!(d.keys.iter().all(|k| k.set_by != core_pack_api::decls::setting::SetBy::Risky), "every key is NORMAL");
@@ -186,6 +188,10 @@ fn each_weakening_of_the_brief_is_held_and_each_strengthening_is_not() {
     let mut text = base.clone();
     text.entries[0].statement.text_digest = [9; 32];
     assert_eq!(held(&base, &text), vec![tokens::STATEMENT_TEXT_CHANGED.to_owned()]);
+    // A raise to the next rung's tool carries that tool's pin, not a moved one (the fourth reading's MED line on
+    // direction.rs): property (the Rust toolchain's pin) to specification (Kani's) holds nothing; the same pin moved
+    // on one rung is held, as above.
+    assert!(held(&spec(Rung::Property, None, Some(256), &["kani::assume(x < 4)"], "rust"), &base).is_empty(), "a raise from proptest to Kani");
     let prop = |n| spec(Rung::Property, None, Some(n), &[], "p");
     assert_eq!(held(&prop(256), &prop(64)), vec![tokens::SAMPLE_COUNT_LOWERED.to_owned()]);
     assert!(held(&prop(64), &prop(256)).is_empty());
@@ -626,7 +632,7 @@ mod bench {
         assert_eq!(act(&verbs::CAMPAIGN, &CampaignArgs { repository: id(1), statement: raise_args(Rung::Test).statement, budget: "1".into() }, &unread).map_err(|r| r.word).err(), Some(words::NOT_CHECKED_HERE));
         let right = core();
         let faults = FaultArgs { repository: id(1), statement: raise_args(Rung::Test).statement, rung: Rung::Proof, fixing_commits: vec![id(11)] };
-        assert_eq!(act(&verbs::TRY_FAULTS, &faults, &right).expect("started").ends_in, Some(words::FAULTS_TRIED));
+        assert_eq!(act(&verbs::TRY_FAULTS, &faults, &right).expect("started").ends_in, Some(words::FAULT_TRIAL_STARTED));
         assert_eq!(right.args_of(&leaned::QUEUE_STATUS), vec![encode(&id(1))], "the repository the caller named is the one read");
         // Sent with no caller's key, the request ends at `written_from`: the tasks pack reads it as its second form.
         let task: pack_tasks::forms::CreateArgs = postcard::from_bytes::<pack_tasks::forms::CreateArgsSecond>(&right.args_of(&leaned::TASKS_CREATE)[0]).expect("the published form").into();
