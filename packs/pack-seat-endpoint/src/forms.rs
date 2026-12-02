@@ -289,10 +289,6 @@ pub struct AttemptAsked {
     pub kind: CallKind,
     pub call: CallAsked,
     pub ends_when_held: bool,
-    /// The attempt is a rung of a walk (the hub's walk sets it). The seat's own attempt names its offer and leaves it
-    /// unset: it is left out of the bytes, as the hub writes it (the seat writes this form and never reads it).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub rung_of_walk: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -24,23 +24,14 @@ fn same_bytes<A: serde::Serialize, B: serde::Serialize + serde::de::DeserializeO
 
 #[test]
 fn the_attempt_this_seat_asks_is_model_routings_attempt_asked_byte_for_byte() {
-    let mut theirs = mr::AttemptAsked {
+    let theirs = mr::AttemptAsked {
         offer: "offer-a".to_string(),
         kind: mr::CallKind::Generate,
         call: mr::CallAsked { bind: mr::Bind::Role("seat_endpoint".to_string()), messages: vec![mr::Message { role: mr::Role::User, parts: vec![mr::Part::Text { text: "t".to_string(), signature: None }] }], tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: Some(Moment(7)), nobody_waits: false, voice: None },
         ends_when_held: false,
-        rung_of_walk: true,
     };
-    // All five fields, in the hub's order, byte for byte.
-    let mut mine: AttemptAsked = same_bytes(&theirs);
-    assert!(mine.rung_of_walk);
-    // The seat's own attempt (it names its offer: no rung of a walk) leaves the flag out of the bytes, as the hub writes
-    // it; the hub reads those bytes as the form from before the field.
-    theirs.rung_of_walk = false;
-    mine.rung_of_walk = false;
-    let bytes = postcard::to_allocvec(&mine).unwrap();
-    assert_eq!(bytes, postcard::to_allocvec(&theirs).unwrap(), "byte for byte, the flag left out");
-    assert_eq!(postcard::to_allocvec(&AttemptAsked { rung_of_walk: true, ..mine }).unwrap(), [bytes, vec![1]].concat(), "the flag is the last byte");
+    // The hub's four fields, in its order, byte for byte: an attempt of the seat's own, which names its offer.
+    let _: AttemptAsked = same_bytes(&theirs);
 }
 
 #[test]

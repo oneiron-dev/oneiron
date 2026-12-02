@@ -15,7 +15,7 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version};
 use pack_model_routing::forms::names as model_form;
-use pack_model_routing::forms::{CacheWindows, CallKind, FailureClass, Locality, Model, ModelHere, Offer, PaidBy, Part, Prices, Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest};
+use pack_model_routing::forms::{CacheWindows, CallKind, FailureClass, Locality, Model, ModelHere, OfferRow, PaidBy, Part, Prices, Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest};
 use pack_seat_endpoint::forms::names as form;
 use pack_seat_endpoint::forms::{Bound, Definition, DefinitionSeen, GetArgs, SeatEnd, SeatEnded, VersionRef};
 use pack_seat_endpoint::{ROLE, outside};
@@ -217,7 +217,7 @@ pub struct Setup {
     pub asks_first: bool,
     /// The endpoint's entry keeps its answer (model-routing's unkept attempt does not serve it).
     pub keeps_its_answer: bool,
-    /// The Owner marks the endpoint's offer as an outside agent (`Offer.outside_agent`): no walk hands a call to it.
+    /// The Owner marks the endpoint's offer as an outside agent (`OfferRow.outside_agent`): no walk hands a call to it.
     pub marked: bool,
 }
 
@@ -243,8 +243,8 @@ pub fn vault(setup: Setup) -> Vault {
     }
     let provider = provider("endpoint.example.com");
     let model = Model { id: "family/wire".to_string(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 100_000, max_output_tokens: 1_000, prices: Prices::default(), descriptions: ["an endpoint".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
-    let offer = Offer { name: SLUG.to_string(), model: model.id.clone(), provider: WIRE.to_string(), wire_model: "wire-model".to_string(), kinds: vec![CallKind::Generate], paid: setup.paid, outside_agent: setup.marked };
-    let of_another_role = Offer { name: SLUG_OF_ANOTHER_ROLE.to_string(), paid: PaidBy::Free, outside_agent: false, ..offer.clone() };
+    let offer = OfferRow { name: SLUG.to_string(), model: model.id.clone(), provider: WIRE.to_string(), wire_model: "wire-model".to_string(), kinds: vec![CallKind::Generate], paid: setup.paid, outside_agent: setup.marked };
+    let of_another_role = OfferRow { name: SLUG_OF_ANOTHER_ROLE.to_string(), paid: PaidBy::Free, outside_agent: false, ..offer.clone() };
     let roles = BTreeMap::from([(ROLE.to_string(), vec![SLUG.to_string()]), ("chat".to_string(), vec![SLUG_OF_ANOTHER_ROLE.to_string()])]);
     let season = Season { name: "latest".to_string(), roles, replaced: None };
     put(&mut vault, pack_model_routing::verbs::PROVIDER_PUT, &provider);

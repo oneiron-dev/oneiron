@@ -158,12 +158,12 @@ impl SeatEndpoint {
             return Ok(failed(words::AGENT_OFF));
         }
         let Some(slug) = seen.fields.models.first() else { return Ok(failed(words::NO_ENDPOINT_NAMED)) };
-        // The role binds the endpoint; the Owner's mark on its offer (`Offer.outside_agent`) keeps it out of every walk.
+        // The role binds the endpoint; the Owner's mark on its offer (`OfferRow.outside_agent`) keeps it out of every walk.
         if let Err(word) = may_attempt(&offers(core)?, slug) {
             return Ok(failed(word));
         }
         let call = CallAsked { bind: Bind::Role(ROLE.to_string()), messages: request(&seen.fields, &run), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
-        let asked = AttemptAsked { offer: slug.clone(), kind: CallKind::Generate, call, ends_when_held: false, rung_of_walk: false };
+        let asked = AttemptAsked { offer: slug.clone(), kind: CallKind::Generate, call, ends_when_held: false };
         let bytes = match done_bytes(core.call_verb(&outside::MODEL_ATTEMPT_FREE_UNKEPT, &frame(&asked)))? {
             Ok(bytes) => bytes,
             // The hub's word as it is, translated into nothing; the receipt says whether a request may have left.

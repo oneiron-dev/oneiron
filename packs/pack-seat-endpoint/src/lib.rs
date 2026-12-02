@@ -17,7 +17,7 @@ use core_pack_api::base::register::Name;
 pub const PACK: Name = Name::new("seatendpoint");
 
 /// The role of `model-routing` an Owner binds the endpoints of outside agents to (`model.roles` or a season's role).
-/// An Owner marks each endpoint's offer as an outside agent (`Offer.outside_agent`): then no walk of any role hands a
+/// An Owner marks each endpoint's offer as an outside agent (`OfferRow.outside_agent`): then no walk of any role hands a
 /// call to it, and only the seat's attempt, which names the offer, reaches it.
 pub const ROLE: &str = "seat_endpoint";
 
