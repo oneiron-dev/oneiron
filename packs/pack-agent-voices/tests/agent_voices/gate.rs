@@ -30,7 +30,7 @@ fn s1_with_a_designed_voice_and_an_offer_that_takes_a_clip_with_each_call_voice_
 }
 
 #[test]
-fn s2_target_make_asks_a_member_as_a_send_holds_the_price_once_on_the_payers_line_and_the_look_settles_making_to_verified() {
+fn s2_the_owners_make_holds_the_price_once_on_the_payers_line_and_the_look_settles_making_to_verified() {
     let mut vault = vault_with(Answers::NotYet);
     let _: RefAdded = vault.owner(verbs::REF_ADD, &designed("narrator", "calm", "designed-two"), home());
     let first: TargetStateSeen = decode(&done(vault.owner_frame(verbs::TARGET_MAKE, priced(&make("narrator"), 500), home()), &verbs::TARGET_MAKE).0);
@@ -47,7 +47,9 @@ fn s2_target_make_asks_a_member_as_a_send_holds_the_price_once_on_the_payers_lin
     let spent: Vec<_> = line.iter().filter(|hold| hold.stage == HoldStage::Spent).collect();
     assert_eq!(spent.len(), 1, "one hold of the price, settled once, after make, look, look and a refused make: {line:?}");
     assert_eq!((spent[0].amount, spent[0].charged), (500, 500));
-    assert!(line.iter().all(|hold| hold.stage != HoldStage::Held), "no hold is left standing: {line:?}");
+    // The refused make's own hold was taken and given back before anything was sent: two rows, none left Held.
+    let given_back = line.iter().filter(|hold| hold.stage == HoldStage::GivenBack).count();
+    assert_eq!((line.len(), given_back), (2, 1), "the make's hold spent, the refused make's given back: {line:?}");
     vault.reopen();
     assert_eq!(vault.rows_of::<ProviderVoice>(&TABLE_VOICES).len(), 1, "one voice at the provider: no second make was sent");
     vault.reopen();
@@ -97,11 +99,12 @@ fn s8_money_leaving_a_make_whose_hold_the_lines_cap_refuses_sends_nothing_and_wr
     vault.open_line_with_cap(payer, unit, home(), 100);
     let _: RefAdded = vault.owner(verbs::REF_ADD, &designed("narrator", "calm", "designed-eight-cap"), home());
     let refusal = refused(vault.owner_frame(verbs::TARGET_MAKE, priced(&make("narrator"), 500), home()));
-    assert!(!refusal.word.as_str().starts_with("agentvoice."), "the line refuses the hold before the body: {refusal}");
+    assert_eq!(refusal.word, core_line::words::OVER_CAP, "the line's cap refuses the hold before the body: {refusal}");
     assert!(vault.rows_of::<ProviderVoice>(&TABLE_VOICES).is_empty(), "nothing reached the provider");
     vault.reopen();
     assert!(super::rows_in_form::<TargetRow>(&mut vault, &kinds::DESIGNED_TARGET).is_empty(), "no pointer is written");
-    assert!(holds(&mut vault).iter().all(|hold| hold.stage != HoldStage::Spent), "nothing is spent");
+    let line = holds(&mut vault);
+    assert!(line.is_empty(), "the cap refused the hold: no hold row is stored, nothing spent: {line:?}");
 }
 
 #[test]
@@ -149,10 +152,11 @@ fn s6_a_member_who_may_not_read_the_person_a_clip_was_captured_from_gets_neither
     // Nor can member-2 remove it: the row is not shown to them.
     let refusal = refused(vault.call_as(&other.key, verbs::REF_REMOVE, &RefRemove { voice: "guide".into(), register: "calm".into() }, home()));
     assert_eq!(refusal.word, words::NO_SUCH_REF, "{refusal}");
-    // Nor overwrite it: a pack of their own at the same voice and register is refused, and the clip stays.
+    // Nor overwrite it: a pack of their own at the same voice and register is refused, and the clip stays. The check
+    // that refuses is the person check of ref.add: member-2 is not shown member-1's row (`ref_invalid`).
     let overwrite = vault.call_as(&other.key, verbs::REF_ADD, &captured("guide", "calm", subject.person.id(), "captured-six-over"), home());
     let refusal = refused(overwrite);
-    assert!(!refusal.word.as_str().is_empty(), "{refusal}");
+    assert_eq!(refusal.word, words::REF_INVALID, "{refusal}");
     let given: VoiceGiven = vault.owner(verbs::VOICE_FOR, &voice_for("guide", true), home());
     assert!(matches!(given, VoiceGiven::Clips { ref clips, .. } if clips == &vec![super::clip("captured-six")]), "{given:?}");
 }

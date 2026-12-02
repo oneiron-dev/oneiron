@@ -287,20 +287,10 @@ pub struct TargetRow {
     /// The route every later call of the port for this pointer goes over (the make's own).
     #[serde(default, skip_serializing_if = "ProviderRoute::is_empty")]
     pub route: ProviderRoute,
-    /// The packs sent in the make (old `ref_bank.rs`: a pointer keeps its source packs).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub packs: Vec<PackSent>,
     /// The fingerprint of the exact clips sent: a pointer whose clips changed or were removed is stale and not handed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clips_digest: Option<Id>,
     /// Whether the make sent the voice's generated packs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_generated: bool,
-}
-
-/// One pack sent in a make: its table and register.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PackSent {
-    pub table: Name,
-    pub register: String,
 }

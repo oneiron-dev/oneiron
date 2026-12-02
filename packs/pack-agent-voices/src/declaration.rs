@@ -61,7 +61,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     make.losses = vec![Loss::MoneyLeaving];
     make.money = Some(MoneyOut { quote: Quote::Input { unit: UNIT_PRICE }, payer: PayerLine::OfPlace });
     // The look declares no money: it asks the provider what became of a make and writes what it tells of the pointer.
-    let look = VerbDecl::write(verbs::TARGET_LOOK, form::TARGET_LOOK, form::TARGET_LOOKED, classes::REVERSIBLE_WORK, Undo::OneWay, &[effects::TARGET_ROWS]).calling(port::CLONER, port::LOOK);
+    // Its undo is unstated: it changes nothing at the provider, but a pointer it drops on "not there" is not put back
+    // (the class waits for the lead's word, LEAD AV2-4).
+    let look = VerbDecl::write(verbs::TARGET_LOOK, form::TARGET_LOOK, form::TARGET_LOOKED, classes::REVERSIBLE_WORK, Undo::Unstated, &[effects::TARGET_ROWS]).calling(port::CLONER, port::LOOK);
     let mut remove = VerbDecl::write(verbs::REF_REMOVE, form::REF_REMOVE, form::REF_REMOVED, classes::DELETE_ITEMS, Undo::OneWay, &refs);
     remove.losses = vec![Loss::DataWithNoCopy];
     let drop = VerbDecl::write(verbs::TARGET_DROP, form::TARGET_DROP, form::TARGET_DROPPED, classes::DELETE_ITEMS, Undo::OneWay, &at_provider)

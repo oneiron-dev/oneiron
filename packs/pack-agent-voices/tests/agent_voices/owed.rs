@@ -165,6 +165,7 @@ fn a_look_that_the_provider_holds_none_ends_the_failed_make_and_the_pointer_goes
 #[test]
 fn a_make_the_filler_refuses_writes_no_pointer_makes_no_voice_and_gives_the_hold_back() {
     let mut vault = vault_with(Answers::Refuses);
+    let payer = vault.owner_person().id();
     let _: RefAdded = vault.owner(verbs::REF_ADD, &designed("narrator", "calm", "designed-refused"), home());
     let refusal = refused(vault.owner_frame(verbs::TARGET_MAKE, priced(&make("narrator"), 500), home()));
     assert_eq!(refusal.word, words::MAKE_FAILED, "{refusal}");
@@ -172,8 +173,10 @@ fn a_make_the_filler_refuses_writes_no_pointer_makes_no_voice_and_gives_the_hold
     vault.reopen();
     assert_eq!(pointers(&mut vault), 0, "no pointer");
     vault.reopen();
+    // Exactly one hold of the price was taken on the payer's line for the make, and that row is the one given back.
     let line = holds(&mut vault);
-    assert!(line.iter().all(|hold| hold.stage == HoldStage::GivenBack), "the hold is given back, nothing spent or left held: {line:?}");
+    assert_eq!(line.len(), 1, "one hold of the price on the payer's line: {line:?}");
+    assert_eq!((line[0].amount, line[0].payer, line[0].stage, line[0].charged), (500, payer, HoldStage::GivenBack, 0), "{line:?}");
 }
 
 #[test]
@@ -283,4 +286,31 @@ fn a_captured_pack_names_the_row_of_a_person_of_the_vault() {
     let refusal = refused(vault.owner_answer(verbs::REF_ADD, &captured("guide", "calm", nobody, "captured-nobody"), home()));
     assert_eq!(refusal.word, words::REF_INVALID, "{refusal}");
     assert!(vault.tables_holding(b"captured-nobody-audio").is_empty(), "nothing is kept");
+}
+
+#[test]
+fn s8_a_captured_clip_is_removed_only_by_its_subject_or_an_owner_a_member_shown_the_person_is_refused_and_the_clip_stays() {
+    let mut vault = vault_with(Answers::AtOnce(TargetState::Verified));
+    delete_items_mode(&mut vault, false);
+    let subject = vault.let_in("member-1", None);
+    // A member here whom the Owner also makes a member of the whole vault, with the core's own verb: shown the person.
+    let reader = vault.let_in("member-3", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(reader.person), Some(core_pack_api::decls::grant::roles::MEMBER), &[], core_grant::Reach::Vault);
+    let _: RefAdded = vault.owner(verbs::REF_ADD, &captured("guide", "calm", subject.person.id(), "captured-not-theirs"), home());
+    let _: RefAdded = vault.owner(verbs::REF_ADD, &captured("guide", "bright", subject.person.id(), "captured-owners-removal"), home());
+    let marker = b"captured-not-theirs-audio";
+    assert_eq!(vault.tables_holding(marker).len(), 1, "before the call the clip sits in its row");
+    vault.reopen();
+    // The reader is shown the person and the pack: the voice is handed to them, so a refusal below is not the read rule.
+    let given: VoiceGiven = vault.done_by(Some(reader.key), verbs::VOICE_FOR, &voice_for("guide", true), home());
+    assert!(matches!(given, VoiceGiven::Clips { .. }), "{given:?}");
+    let refusal = refused(vault.call_as(&reader.key, verbs::REF_REMOVE, &RefRemove { voice: "guide".into(), register: "calm".into() }, home()));
+    assert_eq!(refusal.word, words::NOT_SUBJECT, "the member preset holds the verb, the body refuses: {refusal}");
+    assert_eq!(vault.tables_holding(marker).len(), 1, "the refused removal removed nothing");
+    vault.reopen();
+    // The Owner's removal goes through. The subject's own removal is pinned by the test of need G95 above: today the
+    // subject is not shown a row whose source is their own, so it ends in `agentvoice.no_such_ref` before this check.
+    let removed: pack_agent_voices::forms::RefRemoved = vault.owner(verbs::REF_REMOVE, &RefRemove { voice: "guide".into(), register: "bright".into() }, home());
+    assert_eq!(removed.clips, 1);
+    assert!(vault.tables_holding(b"captured-owners-removal-audio").is_empty(), "the Owner's removal took the clip");
 }

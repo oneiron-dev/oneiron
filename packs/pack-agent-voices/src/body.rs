@@ -155,7 +155,7 @@ impl AgentVoicesBody {
         answer(&added, batch)
     }
 
-    fn ref_remove(&self, cx: &ActContext, view: &dyn View, args: &[u8]) -> Result<Answer, Refusal> {
+    fn ref_remove(&self, cx: &ActContext, view: &dyn View, args: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let remove: RefRemove = decode(args, "the pack to remove")?;
         let (key, row) = kinds::REF_TABLES
             .iter()
@@ -163,6 +163,13 @@ impl AgentVoicesBody {
             .find_map(|key| shown(view, cx, &key).map(|row| (key, row)))
             .ok_or_else(|| Refusal::new(words::NO_SUCH_REF, "no pack of clips for this voice and register here"))?;
         let pack: RefRow = read_row(&row, "the stored pack")?;
+        // A captured pack exists once: the brief's section 2 gives its removal to its subject or an Owner, not to every
+        // member who is shown the person. The proved actor, never the input, says who calls.
+        if let Origin::Captured { person } = pack.origin {
+            if cx.actor.person_id() != Some(person) && !cx.actor_is_owner(&core.owners()?) {
+                return Err(Refusal::new(words::NOT_SUBJECT, "a captured pack is removed only by the person it was captured from or by an Owner"));
+            }
+        }
         // Every pointer made from this pack is stale in this commit: its fingerprint no longer meets the packs shown.
         answer(&RefRemoved { clips: pack.clips.len() as u32 }, Batch::new().delete(key))
     }
@@ -202,7 +209,6 @@ impl AgentVoicesBody {
             state,
             persons: persons_of(&packs),
             route: make.route,
-            packs: packs.iter().map(|(key, pack)| PackSent { table: key.table.clone(), register: pack.register.clone() }).collect(),
             clips_digest: Some(bank::clips_digest(&packs)),
             include_generated: make.include_generated,
         };
@@ -314,7 +320,7 @@ impl CompiledBody for AgentVoicesBody {
         let args = read_input(verb, &cx.place, input)?.args;
         match name {
             n if n == &verbs::REF_ADD => self.ref_add(cx, view, &args, core),
-            n if n == &verbs::REF_REMOVE => self.ref_remove(cx, view, &args),
+            n if n == &verbs::REF_REMOVE => self.ref_remove(cx, view, &args, core),
             n if n == &verbs::TARGET_MAKE => self.target_make(cx, view, &args, core),
             n if n == &verbs::TARGET_LOOK => self.target_look(cx, view, &args, core),
             n if n == &verbs::TARGET_DROP => self.target_drop(cx, view, &args, core),

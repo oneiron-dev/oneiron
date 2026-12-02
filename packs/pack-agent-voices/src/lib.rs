@@ -124,11 +124,13 @@ pub mod words {
     pub const CANNOT_TELL: Name = Name::new("agentvoice.cannot_tell");
     /// The filler refused, or answered that the make failed.
     pub const MAKE_FAILED: Name = Name::new("agentvoice.make_failed");
+    /// A captured pack is removed only by the person it was captured from or by an Owner (data with no copy).
+    pub const NOT_SUBJECT: Name = Name::new("agentvoice.not_subject");
     /// The body was called with a name that is not one of its verbs.
     pub const NO_SUCH_ENTRY: Name = Name::new("agentvoice.no_such_entry");
 
     pub const ERRORS: &[Name] =
-        &[NO_VOICE, UNREADABLE, REF_EXISTS, REF_INVALID, NO_SUCH_REF, NO_SUCH_TARGET, TARGET_EXISTS, CANNOT_TELL, MAKE_FAILED, NO_SUCH_ENTRY];
+        &[NO_VOICE, UNREADABLE, REF_EXISTS, REF_INVALID, NO_SUCH_REF, NO_SUCH_TARGET, TARGET_EXISTS, CANNOT_TELL, MAKE_FAILED, NOT_SUBJECT, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].
