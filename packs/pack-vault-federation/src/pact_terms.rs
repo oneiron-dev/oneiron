@@ -294,8 +294,8 @@ mod tests {
         assert!(check_offer(&local, &peer, &pact, &terms(&[], &[]), &base, &[]).is_err());
         assert!(check_offer(&local, &peer, &pact, &terms(&[0, 1], &[]), &base, &[]).is_err());
         let live = HeldPact { pact: [8; 32], peer, state: PactState::Active };
-        assert!(check_offer(&local, &peer, &pact, &terms(&[1], &[]), &base, &[live.clone()]).is_err());
-        assert!(check_offer(&local, &peer, &[8; 32], &terms(&[1], &[]), &base, &[live.clone()]).is_ok(), "an exact retry");
+        assert!(check_offer(&local, &peer, &pact, &terms(&[1], &[]), &base, std::slice::from_ref(&live)).is_err());
+        assert!(check_offer(&local, &peer, &[8; 32], &terms(&[1], &[]), &base, std::slice::from_ref(&live)).is_ok(), "an exact retry");
         let ended = HeldPact { state: PactState::Disconnected, ..live };
         assert!(check_offer(&local, &peer, &pact, &terms(&[1], &[]), &base, &[ended]).is_ok());
         assert!(offer_is_for(&local, &peer, &local));

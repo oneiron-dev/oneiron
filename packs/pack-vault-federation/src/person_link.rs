@@ -104,16 +104,24 @@ pub struct LinkClaim<P, C> {
     pub active: bool,
 }
 
-/// What an unlink of `a` and `b` removes: every stored orientation of the link, and every live
-/// state claim and share consent on either orientation, each once. `None` when no orientation is
-/// stored (nothing to unlink); the spine then refuses and writes nothing.
+/// What an unlink removes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnlinkPlan<P, C> {
+    /// Every stored orientation of the link.
+    pub links: Vec<(P, P)>,
+    /// Every live state claim and share consent on either orientation, each once, in id order.
+    pub retract: Vec<C>,
+}
+
+/// What an unlink of `a` and `b` removes. `None` when no orientation is stored (nothing to
+/// unlink); the spine then refuses and writes nothing.
 #[must_use]
 pub fn unlink_plan<P: Clone + PartialEq, C: Ord + Clone>(
     a: &P,
     b: &P,
     stored: impl Fn(&P, &P) -> bool,
     claims: &[LinkClaim<P, C>],
-) -> Option<(Vec<(P, P)>, Vec<C>)> {
+) -> Option<UnlinkPlan<P, C>> {
     let links: Vec<(P, P)> = [(a, b), (b, a)]
         .into_iter()
         .filter(|(source, target)| stored(source, target))
@@ -128,7 +136,7 @@ pub fn unlink_plan<P: Clone + PartialEq, C: Ord + Clone>(
         .filter(|c| [(a, b), (b, a)].into_iter().any(|(s, t)| c.source == *s && c.target == *t))
         .map(|c| c.claim.clone())
         .collect();
-    Some((links, retract.into_iter().collect()))
+    Some(UnlinkPlan { links, retract: retract.into_iter().collect() })
 }
 
 #[cfg(test)]
@@ -186,9 +194,8 @@ mod tests {
             claim(4, 1, 2, LinkClaimKind::ShareConsent, false),
             claim(5, 1, 3, LinkClaimKind::State, true),
         ];
-        let (links, retract) = unlink_plan(&1, &2, |_: &u8, _: &u8| true, &claims).unwrap();
-        assert_eq!(links, vec![(1, 2), (2, 1)]);
-        assert_eq!(retract, vec![1, 2]);
+        let plan = unlink_plan(&1, &2, |_: &u8, _: &u8| true, &claims).unwrap();
+        assert_eq!(plan, UnlinkPlan { links: vec![(1, 2), (2, 1)], retract: vec![1, 2] });
         assert_eq!(unlink_plan(&1, &2, |_: &u8, _: &u8| false, &claims), None);
     }
 }
