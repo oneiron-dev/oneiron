@@ -9,7 +9,8 @@ Many agents change one repository at once. The queue decides what gets in, in wh
   verdict; the others are staged again.
 - A check is named by the repository's Settings `queue.checks.fast` and `queue.checks.slow`. Each item names who
   answers it: the queue's own contract check, a command of the repository, or another pack that fills the port
-  `queue.check`.
+  `queue.check`. In this build the queue's own two (`contract`, `command`) answer "could not run", which lands
+  nothing: name a pack that fills the port.
 - A verdict is bound to one tree and to the digest of its exact inputs. "Could not run" and "no verdict" are not a
   pass. A person's yes does not turn a failed check into a pass.
 - Before you touch symbols, declare a hold with `queue.hold.declare` for the task and the open try you hold, with
