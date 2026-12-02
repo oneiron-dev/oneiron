@@ -30,6 +30,13 @@ Also: `owed::the_moves_of_an_issue_a_diagnostic_and_a_case_keep_their_rules` (a 
 `tasks.ask`), `forms_match` (one request and one answer of `tasks` byte for byte, mistake 15), and three properties in
 `src/tests.rs` (a heard key cut at the id's length; tier 2 or 3; an act and a proposal are two repairs).
 
+Rules the spine keeps, each proved through the host: a model's finding lands as proposed and that model does not
+close it (a person closes a finding of their own); the reporter alone withdraws an issue (`heal.issue.close`) and a
+diagnoser dismisses it as no fault with a power of its own (`heal.issue.dismiss`, steward and up: a guest holds the
+close of their own reports and not this); the proposer of a repair does not settle it; a case moves open, diagnosed,
+handed, closed, and is reopened only from closed; the entry that hears skips a change it cannot read or write, never
+refusing the stretch (the guide's mistake 13).
+
 The test vault carries the Owner's own mode row "never ask for reversible work" (`Vault::never_ask_for_reversible_work`,
 the core's verb): without it a guest's report waits for his yes. Roles (guest, steward, admin, delegate) are given with
 the set-up's own `give`, as `let_in` gives a member's; no power by name.

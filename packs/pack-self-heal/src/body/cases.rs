@@ -88,7 +88,8 @@ impl Act<'_> {
             // it blocks is the walk of tasks that wait on it (no read verb of `tasks` gives it); the wake of the one
             // `heal.case.route` names waits for `agent-dispatch` in the build.
             let stored = CaseRow { task, try_id, result, class: CLASS_TRY_FAILED.into(), evidence: vec![result], blocks: Vec::new(), checkpoint: None, transient_before: 0, diagnosis: None, state: CaseState::Open, opened_at: self.cx.at, woken: None, assignee: seen.assignee };
-            let (_, put) = self.write_case(row.place, &stored, vec![RowKey::by_id(TABLE_ENTITY, task)])?;
+            // A case Memory will not write (its task erased meanwhile) is skipped, never a refusal of the stretch.
+            let Ok((_, put)) = self.write_case(row.place, &stored, vec![RowKey::by_id(TABLE_ENTITY, task)]) else { continue };
             batch = batch.and(put);
             out.written += 1;
             opened = true;
