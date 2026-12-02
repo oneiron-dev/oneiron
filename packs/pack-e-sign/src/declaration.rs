@@ -80,7 +80,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::DRAFT_DISCARD, form::REQUEST_REF, form::REQUEST_STATE, Undo::Unstated),
         // CHOICE[SIGN-3]: a notice goes by the send verb of the pack that owns the address; this pack keeps no outbox.
         VerbDecl::write(verbs::SEND, form::REQUEST_REF, form::REQUEST_STATE, classes::OUTBOUND_SEND, Undo::ByVerb { verb: verbs::VOID }, &[EFFECT_ROWS, EFFECT_SENT_OUTSIDE]).calling(port::SEAL, port::INSPECT),
-        write(verbs::EXTEND, form::EXTEND_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::EXTEND }),
+        // A window moves only later (the old rule): no extend takes an extend back, so no undo is named.
+        write(verbs::EXTEND, form::EXTEND_ARGS, form::REQUEST_STATE, Undo::Unstated),
         write(verbs::VOID, form::VOID_ARGS, form::REQUEST_STATE, Undo::OneWay),
         // CHOICE[SIGN-9]: a reseal needs the Owner's power (no role holds it) and no further ask. It adds a version
         // and takes none away: no verb takes the request for it back.

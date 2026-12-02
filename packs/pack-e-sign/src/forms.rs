@@ -138,6 +138,8 @@ pub enum Step {
     StatedYesRequired,
     /// No review stands over what would be signed: nothing was written.
     ReviewRequired,
+    /// The request ended (completed, rejected, voided, expired): no edit and no sign act; the state says which.
+    Ended,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

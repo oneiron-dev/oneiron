@@ -260,11 +260,13 @@ fn esign_void_before_the_last_signature_ends_the_request_and_no_seal_runs() {
     signs(&mut vault, &mia, request, "mia");
     let voided: RequestState = vault.owner(verbs::VOID, &VoidArgs { request, reason: "the tenant withdrew".to_string() }, home());
     assert_eq!(voided.status, Status::Voided);
-    let late = SignArgs { request, recipient: reference("noa"), action: SignAction::Review };
-    assert_eq!(refused(vault.call_as(&noa.key, verbs::SIGN, &late, home())).word, words::REQUEST_ENDED);
+    // An ended request answers its status: no edit and no sign act lands.
+    let late = step(&mut vault, &noa, request, "noa", SignAction::Review);
+    assert_eq!((late.step, late.state.status), (Step::Ended, Status::Voided));
     vault.ticks(4);
     let after = shown(&mut vault, request);
     assert_eq!(after.state.status, Status::Voided);
+    assert!(!words_of(&after).contains(&"completed") && words_of(&after).iter().filter(|word| **word == "reviewed").count() == 1, "only the review before the void stands: {:?}", words_of(&after));
     assert!(after.sealed.is_empty(), "no seal runs for a voided request");
 }
 

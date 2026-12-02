@@ -271,9 +271,9 @@ impl EsignBody {
     /// A field on a page its item's PDF lacks is refused before anything is written, so that a sent request never
     /// freezes a field no signer can fill (the old fix 9609). The pages are read behind the port: with no sealer
     /// named they are not read at all. `Some`: the filler's act waits, and this act waits on it.
-    fn pages_hold(&self, cx: &ActContext, core: &dyn CoreCalls, document: &EsignDocument, originals: &[Vec<u8>]) -> Result<Option<Answer>, Refusal> {
+    fn pages_hold(&self, cx: &ActContext, core: &dyn CoreCalls, document: &EsignDocument, originals: impl FnOnce() -> Result<Vec<Vec<u8>>, Refusal>) -> Result<Option<Answer>, Refusal> {
         let Some(filler) = self.sealer(cx) else { return Ok(None) };
-        for (item, original) in originals.iter().enumerate() {
+        for (item, original) in originals()?.iter().enumerate() {
             let Some(highest) = document.fields.iter().filter(|field| field.item as usize == item).map(|field| field.geometry.page).max() else { continue };
             let to = PortCall::new(port::SEAL, port::INSPECT).filled_by(filler.clone());
             let pages = match core.call_port(&to, &encode(&InspectRequest { pdf: original.clone() }), None) {
@@ -297,7 +297,7 @@ impl EsignBody {
         }
         let document = self.stamped(cx, &args.document, &self.lifecycle(cx))?;
         let state = EsignState::draft(document.clone(), seconds(cx)).map_err(invalid)?;
-        if let Some(waits) = self.pages_hold(cx, core, &document, &args.originals)? {
+        if let Some(waits) = self.pages_hold(cx, core, &document, || Ok(args.originals.clone()))? {
             return Ok(waits);
         }
         // The id is made from the act: the same call, told again, drafts the same request.
@@ -319,7 +319,7 @@ impl EsignBody {
         let mut request = Loaded::read(cx, view, args.request)?;
         let event = request.state.placed_fields_draft(&args.fields, seconds(cx)).map_err(invalid)?;
         if let EsignEvent::Drafted { document } = &event
-            && let Some(waits) = self.pages_hold(cx, core, document, &self.originals(view, core, &request)?)?
+            && let Some(waits) = self.pages_hold(cx, core, document, || self.originals(view, core, &request))?
         {
             return Ok(waits);
         }
@@ -348,7 +348,7 @@ impl EsignBody {
     fn send(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RequestRef) -> Result<Answer, Refusal> {
         let mut request = Loaded::read(cx, view, args.request)?;
         // The pages are read once more at the send: a sealer named after the draft has not read them yet.
-        if let Some(waits) = self.pages_hold(cx, core, &request.state.document, &self.originals(view, core, &request)?)? {
+        if let Some(waits) = self.pages_hold(cx, core, &request.state.document, || self.originals(view, core, &request))? {
             return Ok(waits);
         }
         let mut frozen = Vec::new();
@@ -430,7 +430,8 @@ impl EsignBody {
             SigningStep::StatedYesRequired => Step::StatedYesRequired,
             SigningStep::ReviewRequired { .. } => Step::ReviewRequired,
             SigningStep::NotYourTurn => return Err(refusal(words::NOT_YOUR_TURN, "an earlier recipient of this ordered request has not answered")),
-            SigningStep::Ended { status } => return Err(refusal(words::REQUEST_ENDED, format!("the request ended ({status:?}): no edit and no sign act"))),
+            // An ended request answers its status; what the step wrote before it met the end ("viewed") is kept.
+            SigningStep::Ended { .. } => Step::Ended,
             // CHOICE[SIGN-6]: an automated sign act with the dial closed goes to a human; nothing is written.
             SigningStep::NeedsAHuman { .. } => return Err(refusal(words::NEEDS_A_HUMAN, format!("an automated sign act: the Setting {} is closed", keys::AGENT_MAY_SIGN))),
         };
@@ -476,8 +477,12 @@ impl EsignBody {
             let after_ms = cx.settings.get(&keys::SEAL_RETRY_MS).and_then(|value| value.as_int()).unwrap_or(SEAL_RETRY_MS).max(1) as u64;
             Ok(Answer::default().then(NextMove::TryAgainAfter { after_ms, left: Vec::new() }))
         };
-        // A request that is gone (erased, discarded) or no longer owes a seal (voided, sealed) ends the work.
-        let Ok(mut request) = Loaded::read(cx, view, id) else { return Ok(Answer::default()) };
+        // A request that is gone (erased, discarded) or no longer owes a seal (voided, sealed) ends the work; a
+        // request that does not read (a chain that no longer checks) refuses the try, and is seen.
+        let mut request = match Loaded::read(cx, view, id) {
+            Err(gone) if gone.word == words::NO_SUCH_REQUEST => return Ok(Answer::default()),
+            read => read?,
+        };
         if !request.state.ready_to_seal() {
             return Ok(Answer::default());
         }
