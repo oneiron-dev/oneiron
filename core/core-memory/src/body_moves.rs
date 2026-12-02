@@ -145,7 +145,8 @@ fn entity_with_claims(view: &dyn View, side: SideRows<'_>, accounts: Option<Side
 }
 
 /// The entity's part of a body's batch, with the batch's upkeep handed in. An erase mark at the key is answered as
-/// [`closed_by_a_mark_for`] answers it to `could_see`; a delete mark, `memory.row_deleted`.
+/// [`closed_by_a_mark_for`] answers it to `could_see`; a delete mark, `memory.row_deleted` where `could_see` holds for
+/// the kind and place the mark keeps, else the one word (a reader who could not see the row learns nothing of it).
 #[allow(clippy::too_many_arguments)]
 fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, kind: &KindDecl, cx: &WriteContext, new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
     sources_shown(&new.written_from, shown)?;
@@ -155,7 +156,7 @@ fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: Is
     let key = entity_key(id);
     match mark_of(side.0, &key).filter(Mark::keeps_out) {
         Some(Mark::Erased { .. }) => return Err(closed_by_a_mark_for(side, &key, could_see).unwrap_or_else(cannot_be_made)),
-        Some(mark) => return Err(crate::moves::gone(&mark)),
+        Some(mark) => return Err(if mark_seen(side, &key, could_see) { crate::moves::gone(&mark) } else { cannot_be_made() }),
         None => {}
     }
     taken_unless_given(view, side, shown, could_see, &key)?;
@@ -183,7 +184,7 @@ fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: Is
 /// reader is shown. A subject or a source that is not shown refuses the move; the claim's own
 /// rules (who states, what waits for approval, an origin outside its content) are `state_claim`'s.
 pub fn state_claim_from_shown(view: &dyn View, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
-    claim_from_shown(view, None, shown, &admits_none, kind, cx, new)
+    claim_from_shown(view, None, shown, &|_, _| true, &admits_none, kind, cx, new)
 }
 
 /// [`state_claim_from_shown`] under the import Setting: an ordinary claim labelled imported that names among its
@@ -193,18 +194,26 @@ pub fn state_claim_from_shown(view: &dyn View, shown: IsShown<'_>, kind: &KindDe
 /// A source may be an account the pack keeps as a row of its own plain table, read in `side` (the Gate's whole
 /// view; `crate::source_in_batch::claim_sources` says which rows it takes).
 pub fn state_claim_from_shown_admitted(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
-    claim_from_shown(view, Some(side), shown, admits, kind, cx, new)
+    claim_from_shown(view, Some(side), shown, &|_, _| true, admits, kind, cx, new)
 }
 
-fn claim_from_shown(view: &dyn View, accounts: Option<SideRows<'_>>, shown: IsShown<'_>, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+/// [`state_claim_from_shown_admitted`] for a door that knows its reader's judged place: at a claim's id where a row
+/// stands that the act is not given, `could_see` decides between `memory.id_taken` and the one word, as it does at
+/// an entity's id ([`taken_unless_given`]), so the two doors give one word for one row. It reaches nothing more than
+/// [`state_claim_from_shown_admitted`] does, and tells a reader who could not see that row nothing of it.
+#[allow(clippy::too_many_arguments)]
+pub fn state_claim_from_shown_for(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+    claim_from_shown(view, Some(side), shown, could_see, admits, kind, cx, new)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn claim_from_shown(view: &dyn View, accounts: Option<SideRows<'_>>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
     sources_shown(&new.written_from, shown)?;
     if !shown(&entity_key(new.subject)) {
         return Err(not_shown());
     }
-    // The subject is one the reader is shown, and an erase at a claim's key is answered unjudged (`gone`): every
-    // reader of a claim the act is not given at the id is answered `memory.id_taken`.
     let key = claim_key(new.subject, claim_id(new.subject, &new.predicate, &new.origin));
-    taken_unless_given(view, accounts.unwrap_or(SideRows(view)), shown, &|_, _| true, &key)?;
+    taken_unless_given(view, accounts.unwrap_or(SideRows(view)), shown, could_see, &key)?;
     let (reading, plain) = claim_sources(view, accounts, &kind.name, &new.written_from)?;
     crate::moves::state_claim_admitted(&reading, kind, cx, new, admits, &plain)
 }
@@ -346,15 +355,21 @@ pub fn closed_by_a_mark(side: SideRows<'_>, key: &RowKey) -> Option<Refusal> {
 /// mark does not keep the room, so such a caller is answered the one word.
 pub fn closed_by_a_mark_for(side: SideRows<'_>, key: &RowKey, could_see: &dyn Fn(Option<&Name>, &Place) -> bool) -> Option<Refusal> {
     let erased = || Refusal::new(words::ROW_ERASED, "the key was closed by an erase: no row is made at it again");
-    let seen = |marked: &RowKey| match (mark_of(side.0, marked), crate::marks::mark_row(side.0, marked)) {
-        (Some(mark @ Mark::Erased { .. }), Some(row)) => could_see(mark.kept_kind(), &row.place),
-        _ => false,
-    };
+    let seen = |marked: &RowKey| matches!(mark_of(side.0, marked), Some(Mark::Erased { .. })) && mark_seen(side, marked, could_see);
     match mark_of(side.0, key) {
         Some(Mark::Erased { .. }) => Some(if seen(key) { erased() } else { cannot_be_made() }),
         Some(mark) if mark.keeps_out() => Some(cannot_be_made()),
         _ if hangs_on_an_erased_row_where(side, key, &|marked| marked.table == key.table && seen(marked)) => Some(erased()),
         _ => hangs_on_an_erased_row(side, key).then(cannot_be_made),
+    }
+}
+
+/// True when the mark at `marked` keeps its row out (a delete or an erase) and `could_see` holds for the kind and the
+/// place the mark keeps: the row's word may then be told; else the one word ([`cannot_be_made`]).
+fn mark_seen(side: SideRows<'_>, marked: &RowKey, could_see: &dyn Fn(Option<&Name>, &Place) -> bool) -> bool {
+    match (mark_of(side.0, marked), crate::marks::mark_row(side.0, marked)) {
+        (Some(mark), Some(row)) if mark.keeps_out() => could_see(mark.kept_kind(), &row.place),
+        _ => false,
     }
 }
 

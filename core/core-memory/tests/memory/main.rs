@@ -19,6 +19,7 @@ mod fourth_reading;
 mod goes_with;
 mod import_admission;
 mod import_source;
+mod judged_words;
 mod lowered_band;
 mod old_fix_properties;
 mod own_kind_delete;
