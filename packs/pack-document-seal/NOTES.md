@@ -1,0 +1,89 @@
+# pack-document-seal (pack name `seal`): notes of the first build
+
+## The three numbers (on the builders' machine, shared)
+- Lines of Rust: 764 of code (`src/` without `src/tests.rs`), 390 of tests (`src/tests.rs`, `tests/document_seal/`).
+  Of the code, 201 lines are the forms of the port `esign.seal`, copied from its offerer's published names.
+- `cargo check -p pack-document-seal` after a one-line edit, and `cargo test -p pack-document-seal`: see the table in
+  the hand-in (measured with `tools/crate_seconds.sh`). The tests run in 2.8 s (17 tests, `tools/test_change.py`).
+- Crate size: 1,154 lines (`tools/check_budget.py`), under the 40,000 budget.
+
+## What this build is
+The declaration, the identity rows, the five entries of the port `esign.seal`, and three pure parts ported with their
+rules: the level a seal is planned at, the listed origins with every hop of a redirect, and the binding's rule over a
+signature place (SEAL-I2). Nothing reads a PDF: the organ that would is a name and no call in the core (G32), a body
+in two parts is not built (G72), Secret does not sign for a purpose (G5), and the organ's library (25,109 lines, brief
+section 3 COPY) is a leaf this builder does not hold (line SEAL-LEAF to the lead). So every member that would read a
+PDF answers `seal.organ_not_here` and no PDF is parsed (the invariant of the dropped `O/pdf_work/native.rs`).
+
+Readings marked in the code: `CHOICE[SEAL-1]` (one port, no registry row), `CHOICE[SEAL-2]` (SEAL-I2 in the compiled
+part), `CHOICE[SEAL-3]` (the key is Secret's; the row holds its handle), `CHOICE[SEAL-4]` (no identity is generated),
+`CHOICE[SEAL-5]` (every time stamp service failed: sealed without trusted time), `CHOICE[SEAL-8]` (the reads take the
+PDF's bytes, not a reference to another pack's artifact), `CHOICE[SEAL-G2]` (the declaration says
+`BodyForm::Compiled`, not `Organ`: no organ program exists to pin; it changes when G72 lands). `SEAL-6` (a report is
+made at each read and not stored) and `SEAL-7` (a new identity is an Owner's act) hold by the declaration: no kind
+holds a report; `seal.identity.set` is in no role preset.
+
+## The gate (brief section 6), sentence by sentence
+| # | state | test, or the need it waits for |
+|---|---|---|
+| 1 | NOT PASSED | G32, G72, SEAL-LEAF: no verifier reads a PDF here |
+| 2 | NOT PASSED | G5, G72, G32, G3, SEAL-LEAF (G1 is built; `esign` has not landed: a stand-in of it calls the port) |
+| 3 | NOT PASSED | G5, G72, G32. The rule itself is built and proved: `tests::binding::*` (a hash only over the place, once per place; another range, operation or place is refused and spends nothing) |
+| 4 | NOT PASSED | G26 (a request with no secret, answered inside the call), G72, G32. Its rules are proved as properties: `tests::pure::*` (time stamp failed: plain, says why; an origin is listed by scheme, host and port only; every hop checked again) |
+| 5 | PART | the identity row after a close, a reopen and a tick: `s5_installed_and_used_with_no_step_by_hand_after_a_close_a_reopen_and_a_tick_the_identity_row_is_there`. A seal stopped in the middle, sealed once after the reopen: NOT PASSED, G5, G72, G32 |
+| 6 | PART | no power, nothing from the three reads (refused by the Gate, before the body); a member elsewhere sees no identity of home; a member may not set one: `s6_a_reader_with_no_power_gets_nothing_from_identity_read_inspect_and_verify`. "A reader who may not read the artifact": by `CHOICE[SEAL-8]` the pack reads no artifact, so the bytes are the reader's own; no door proves more |
+| 7 | PASSED | `s7_with_no_identity_the_port_answers_no_identity_and_none_is_generated_with_no_organ_it_answers_organ_not_here` (through the port, from a stand-in of `esign` calling as its NAMES say) |
+| 8 | PART | a PDF handed to the port's seal and verify and to `seal.verify` stays in no stored row or large bytes (with a positive control on the identity row): `s8_part_a_pdf_handed_to_the_port_or_to_verify_stays_in_no_stored_row`. The erase of the caller's artifact: `esign` has not landed. "No file of the organ's process": NOT PASSED, G32, G72 |
+| 9 | PART | the Grant for itself is the five entry powers and nothing else: `s9_the_pack_asks_no_grant_for_itself_beyond_the_entry_powers_of_the_port_it_fills`; data with no copy: the one write is `seal.identity.set`, no version is written: `the_identity_set_is_the_one_write_and_no_role_preset_gives_it`. A secret leaving (the key never comes to the pack: its row holds a handle), a hostile PDF reaching no file or address, money leaving (a paid service's hold), the owner locked out (a lost key; an old copy still verifies): NOT PASSED, G5, G26, G32, G72 |
+
+The four every pack owes: installed and used with no step by hand, and close, reopen and tick with the same result
+once (`s5_...`); a second reader (`s6_...`); an erase reaches everything with the body switched off: the pack's one row
+is erased with nothing BY DESIGN (below), and no other row of the pack exists; a PDF handed in is kept nowhere (`s8_...`).
+
+## The old lines each piece stands for
+| piece | new lines | old file (lines) | mark |
+|---|---|---|---|
+| declaration, identity row, entries (`declaration.rs`, `body.rs`, `forms.rs`, `lib.rs`) | 375 | `crates/oneiron/src/blob_artifact/esign/sealer.rs` (79) as the list of cases; the brief's section 2 | REWRITE |
+| the level (`level.rs`) | 48 | `crates/oneiron-server/src/api/esign/seal_worker.rs` lines 194 to 260 (67) | PORT |
+| the listed origins (`origins.rs`) | 48 | `crates/oneiron-seal/src/native/fetch.rs` (688) rule 1 and the redirect loop; `crates/oneiron-organ-host/src/seal/fetch.rs` (53). Address classes, pinned names and the cache of 64 answers for 300 s are the broker's and the core's | REWRITE |
+| the binding (`binding.rs`) | 92 | `crates/oneiron-organ-host/src/seal/binding.rs` (544): `hole`, `new`, `sign` without the DER checks | PORT, PART |
+| the port's forms (`seal_port.rs`) | 201 | copied from `esign`'s published names (34b5806e) | COPY of a name |
+
+## What stays after an erase, and why
+- `seal.identity` rows: erased with nothing (brief section 2): an old identity stays so that old seals verify. A row
+  holds the Owner's label, public certificates (which name the sealing entity, as every certificate does) and the
+  handle of the key in Secret; never the key, never a document.
+- Nothing else: no report is stored (`CHOICE[SEAL-6]`), every entry is a read and keeps no answer.
+
+## What is NOT done, and why
+- The organ's library (brief section 3 COPY, 25,109 lines) and the organ's entry (`S/organ.rs` and two files, 1,348
+  lines): a leaf outside this folder; the lead's call (line SEAL-LEAF).
+- The binding's DER checks (`signed_attributes`, `holds_issued`, `carries`, `admit`): they read CMS and certificates
+  with the leaf's crates; next run, with the leaf.
+- The second opinion (`O/verify.rs`, `O/evidence.rs`), inspect and prepare (`O/pdf_work*.rs`, `O/producer.rs`), the
+  organ's verbs and asks (`S/organ*.rs`): G32, G72, G3 and the leaf.
+- Writing the signature place (`crates/oneiron/src/blob_artifact/esign/signature_revision.rs`, 675): it reads the
+  prepared PDF's trailer with a PDF parser, and a PDF is read only in the organ (the brief's DROP of
+  `O/pdf_work/native.rs`): whether the compiled part may read the organ's prepared PDF to append the place is a
+  question for the lead before it is ported.
+- `seal.identity.set` does not refuse a certificate that does not match its key: SEAL-N1 (the public part of a key
+  Secret keeps).
+- The sizing of an organ call (`O/observe.rs`): a measurement for when an organ runs (beacon 4); nothing to measure yet.
+- Receipt words (`sealed`, `sealed_without_time`, `verified`, `input_refused`) and the word `seal.try_again`: declared
+  with the code that ends in them.
+- Questions for a second reader: the undo of `seal.identity.set` is the brief's "set again", which undoes a
+  replacement but not a first set (no verb removes an identity, by design); the entries are declared as reads, which
+  is true while no request leaves and must change when the seal entry sends a time stamp request.
+
+## The names other packs lean on
+`esign`'s Setting `esign.sealer` names this filler with the text `seal`. The entries: `seal.entry.inspect`,
+`seal.entry.clean`, `seal.entry.seal`, `seal.entry.verify`, `seal.entry.renew`, each a read filling the operation of the
+same last name of `esign.seal`, with the forms `esign` published. Today: the seal entry answers
+`SealAnswer::Unable(Unable::Retryable { stage: "seal", code: "seal.no_identity" | "seal.organ_not_here", retry_after_ms:
+None })`; verify and renew answer `Unable::Retryable` with `seal.organ_not_here`; inspect and clean are refused with
+`seal.organ_not_here`. Every name with its form: `NAMES.md` in the job folder of this build.
+
+## The stand-in
+No outside service is reached by this build, so no stand-in of a provider. The tests' stand-in of the offering pack
+`esign` (`tests/document_seal/esign_stand_in.rs`) declares the port as `esign`'s own declaration does and calls the
+entries with the request handed to it, byte for byte; it goes when `esign` lands and becomes a dev-dependency.
