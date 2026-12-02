@@ -344,3 +344,18 @@ fn the_boxes_under_the_vaults_tag_are_listed_and_none_is_deleted() {
     let far = vault.far.lock().unwrap();
     assert_eq!((far.deletes, far.instances.len()), (0, 3), "the listing deletes nothing");
 }
+
+/// The lead's ruling of 3 Dec (line 1, c): a Down or a look-up handed an account that is not the one the box was made
+/// in finds nothing there, and that proves nothing: never Gone, never not there; the box stands.
+#[test]
+fn a_down_handed_another_account_than_the_boxs_is_never_gone() {
+    let mut vault = with_a_box_standing();
+    let other = vault.connect_project("example-project-2").account;
+    let ask = RentDown { key: a_key("attempt 1"), account: other, resource: None, up_told: Some(true) };
+    assert_eq!(vault.owner::<_, RentState>(CALL_DOWN, &ask, home()), RentState::Asked, "nothing found in another project proves nothing");
+    let look = RentLookUp { key: a_key("attempt 1"), account: other, up_told: Some(true) };
+    assert_eq!(vault.owner::<_, RentState>(CALL_LOOK_UP, &look, home()), RentState::CannotTell);
+    vault.ticks(3);
+    let far = vault.far.lock().unwrap();
+    assert_eq!((far.deletes, far.instances.len()), (0, 1), "the box stands in its own project");
+}

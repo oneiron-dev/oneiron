@@ -114,6 +114,21 @@ fn answer_and_list(far: &mut Gce, op: Value) -> Answer {
 }
 
 /// `/compute/v1/projects/{project}/zones/{zone}/instances[/{name}]`: the zone and the name.
+/// `/compute/v1/projects/{project}/...`: the project. The stand-in holds the boxes of one project; another the login
+/// reaches holds none (GCE matches every path's project).
+fn project_of(seen: &Seen) -> String {
+    seen.path.split('?').next().unwrap_or_default().split('/').nth(4).unwrap_or_default().to_string()
+}
+
+/// What GCE answers for a project that holds nothing: an empty listing, else 404.
+fn empty_project(seen: &Seen) -> Answer {
+    let project = project_of(seen);
+    match seen.path.contains("/aggregated/") {
+        true => Answer::new(200, json!({ "items": { format!("zones/{ZONE}"): { "warning": { "code": "NO_RESULTS_ON_PAGE" } } } }).to_string()),
+        false => error(404, "notFound", &format!("The resource 'projects/{project}' holds no such resource")),
+    }
+}
+
 fn parts(seen: &Seen) -> (String, Option<String>) {
     let path = seen.path.split('?').next().unwrap_or_default();
     let segments: Vec<&str> = path.split('/').collect();
@@ -150,6 +165,9 @@ pub fn routes(far: &Arc<Mutex<Gce>>) -> Vec<Route> {
         move |seen: &Seen| {
             if !seen.header("authorization").is_some_and(|value| value.starts_with(&format!("Bearer {SHORT_LIVED}"))) {
                 return error(401, "authError", "Request had invalid authentication credentials.");
+            }
+            if project_of(seen) != PROJECT {
+                return empty_project(seen);
             }
             answer(&mut far.lock().expect("the stand-in"), seen)
         }
@@ -276,14 +294,19 @@ impl Vault {
     /// the Owner keeps too) with the core's own verb, bound to
     /// GCE's compute host for the three entries that use it, and connects the account at the home world.
     pub fn connect(&mut self) -> AccountSeen {
-        let account = Vault::account();
+        self.connect_project(PROJECT)
+    }
+
+    /// The same, for the account of `project`.
+    pub fn connect_project(&mut self, project: &str) -> AccountSeen {
+        let account = account_id(project);
         let bindings = [verbs::UP, verbs::DOWN, verbs::LOOK_UP, verbs::BOX_LIST].map(|purpose| Binding { account, destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
         let issuer = Destination { host: ISSUER.into(), subdomains: false };
         let client: PutDone = self.owner(Name::new("secret.put"), &PutArgs { bindings: Vec::new(), placement: Placement::ClientSecret { issuer: issuer.clone() }, paid: false, value: CLIENT_SECRET.to_vec() }, core_vault::log::log_place());
         let client = RenewalClient::Confidential { id: CLIENT_ID.into(), secret: Handle(client.secret) };
         let placement = Placement::BearerRenewedByClient { issuer, path: "/token".into(), client };
         let kept: PutDone = self.owner(Name::new("secret.put"), &PutArgs { bindings, placement, paid: false, value: REFRESH.to_vec() }, core_vault::log::log_place());
-        self.owner(verbs::ACCOUNT_CONNECT, &ConnectArgs { project: PROJECT.into(), login: kept.secret.0 }, home())
+        self.owner(verbs::ACCOUNT_CONNECT, &ConnectArgs { project: project.into(), login: kept.secret.0 }, home())
     }
 
     /// The Owner offers one class at one region (`ends`: GCE can end its boxes) and sets the boot image.
