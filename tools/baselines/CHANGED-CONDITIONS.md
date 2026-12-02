@@ -283,3 +283,9 @@ the row of the act that waits on it; that act's next run is handed it, and the c
   `body_moves::a_row_of_a_plain_table_names_its_sources_and_is_sealed_and_erased_with_them`: a row that only went
   with an erased source may be made again at its key; the put that names the erased source is still refused, now
   for the source (`memory.source_not_shown`) where it was refused for the key.
+
+## The Gate's door over a key an erase closed (fan-out, need ENTRES-N6, Dec 2026)
+
+The commit check answers the erase's word for a draft at the key of an erased row or under it (`core_memory::closed_by_a_mark`).
+- proofs-host `example_packs::memory_from_a_body::a_bare_draft_at_an_erased_rows_key_and_one_under_it_are_refused`: both
+  drafts are still refused, now with `memory.row_erased` where the test asserted `memory.not_shown`.
