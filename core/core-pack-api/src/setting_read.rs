@@ -18,7 +18,8 @@ pub struct SettingOrigin {
     pub mark: SetBy,
     /// The signed acts that set the value in force: the heads of the row that decided it. One when that row is
     /// settled; several when acts made apart stand side by side; NONE when no signed act decided it (the accepted
-    /// default is in force, the vault has no root, or the value is one machine's own choice).
+    /// default is in force, the vault has no root, or the value is one machine's own choice). An act whose signer the
+    /// vault cannot name as a person is left out.
     pub acts: Vec<SigningAct>,
 }
 
