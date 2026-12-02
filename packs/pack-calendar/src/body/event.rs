@@ -227,7 +227,13 @@ impl Said {
             CalendarTimeKind::Floating | CalendarTimeKind::AllDay => None,
         };
         let span = match anchor {
-            Some(zone) => anchored_span(instant_of(start, zone)?, end.map(|end| instant_of(end, zone)).transpose()?),
+            Some(zone) => {
+                let (first, last) = (instant_of(start, zone)?, end.map(|end| instant_of(end, zone)).transpose()?);
+                if last.is_some_and(|last| last < first) {
+                    return Err(refuse(words::BAD_VALUE, "the calendar time is reversed"));
+                }
+                anchored_span(first, last)
+            }
             None => (0, 0),
         };
         let busy_transparency = if args.free { CalendarBusyTransparency::Free } else { CalendarBusyTransparency::Busy };
@@ -390,6 +396,19 @@ pub(crate) fn put(call: &Call, args: EventPut) -> Result<Answer, Refusal> {
     }
     // A put writes a cancelled event confirmed again: the cancel's claim is closed.
     let existing = load_one(call, event_id(&call.cx.place, &uid).1);
+    // The rules of the old typed creation (old `origin.rs`, `validate`), each by its origin.
+    if args.summary.trim().is_empty() {
+        return Err(refuse(words::BAD_VALUE, "the event's name is empty"));
+    }
+    match origin {
+        CalendarOrigin::Dreamer if args.evidence.is_empty() || args.rrule.is_some() => return Err(refuse(words::BAD_VALUE, "an event found in talk names its evidence and has no recurrence")),
+        CalendarOrigin::Native if !args.evidence.is_empty() => return Err(refuse(words::BAD_VALUE, "an event made by hand names no evidence")),
+        CalendarOrigin::Imported if !args.evidence.is_empty() => return Err(refuse(words::BAD_VALUE, "an imported event names no evidence")),
+        // An imported event has a source and the id its source knows it by: `calendar.import` makes it, with its
+        // passport. A put writes an imported event that stands (the amendment of one imported instance).
+        CalendarOrigin::Imported if existing.is_none() => return Err(refuse(words::BAD_VALUE, "an imported event is made by calendar.import, which names its source")),
+        _ => {}
+    }
     let cancelled: Vec<ClaimId> = existing.as_ref().map_or(Vec::new(), |event| event.claims.iter().filter(|claim| claim.stands() && matches!(claim.fact, Fact::Status(_))).map(|claim| claim.id).collect());
     let evidence = args.evidence.iter().map(|record| record_key(RecordId(*record))).collect();
     let written = write_event(call, existing.as_ref(), &uid, origin, Some(&said), Vec::new(), cancelled, source_of(call), evidence, Land::Now)?;

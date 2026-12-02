@@ -104,3 +104,30 @@ fn an_attached_accounts_configuration_does_not_change_its_system_is_not_taken_tw
     assert_eq!(read(&mut vault, event_of("stays-0001@example.com")).passports.len(), 1, "its events stay, with their passports");
     assert_eq!(refused(vault.owner_answer(verbs::PULL, &AccountRef { account }, home())).word, words::NO_SUCH_ACCOUNT);
 }
+
+/// The rules of the old typed creation of an event, each kept as a refusal that writes nothing: a name that is
+/// empty, an event found in talk with no evidence or with a recurrence, an event made by hand that names
+/// evidence, an imported event made by a put, and a time that ends before it starts.
+#[test]
+fn a_put_keeps_the_rules_of_its_origin_and_refuses_an_empty_name_and_a_reversed_time() {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use pack_calendar::forms::{EventPut, OriginSaid};
+    let mut vault = opened();
+    let some_record = Id::of(Purpose::new("calendar.door_test"), &[b"a record that is not there"]);
+    let lunch = || timed("rules-0001@example.com", "lunch", clock(2026, 3, 9, 12, 0), clock(2026, 3, 9, 13, 0));
+    let refused_puts = [
+        EventPut { summary: "  ".into(), ..lunch() },
+        EventPut { origin: Some(OriginSaid::Dreamer), ..lunch() },
+        EventPut { origin: Some(OriginSaid::Dreamer), evidence: vec![some_record], rrule: Some(WEEKLY_ON_MONDAY.into()), ..lunch() },
+        EventPut { evidence: vec![some_record], ..lunch() },
+        EventPut { origin: Some(OriginSaid::Imported), ..lunch() },
+        EventPut { end: Some(clock(2026, 3, 9, 11, 0)), ..lunch() },
+        EventPut { zone: Some("Europe/Atlantis".into()), ..lunch() },
+        EventPut { zone: None, ..lunch() },
+    ];
+    for event in &refused_puts {
+        assert_eq!(refused(vault.owner_answer(verbs::EVENT_PUT, event, home())).word, words::BAD_VALUE, "{event:?}");
+    }
+    assert_eq!(stored_events(&mut vault), 0, "a refused put makes no event");
+    assert!(put(&mut vault, &lunch()).created);
+}
