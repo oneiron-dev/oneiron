@@ -1,9 +1,10 @@
 //! The forms of `model-routing` this pack calls (`model.score`, `model.generate`, `model.offers`), spelt again as its
-//! published names give them (its names at its commit 4c5f5bd5: `Unable` ends in `PaidNotCarried` and `AnswerKept`,
-//! `CallAnswered` in `partial`, `ServedBy` in `model_answered`): a pack's crate cannot name another pack's crate.
-//! Postcard, fields and variants in the published order. Only the forms the calls need.
-//! `tests::the_forms_of_model_routing_read_byte_for_byte_as_its_own_crate_writes_them` compares one request and one
-//! answer of each verb with that pack's own crate, a dev-dependency.
+//! published names give them (its names at its commit b28203ca: `Unable` holds eleven variants and ends in
+//! `PaidNotCarried`, `AnswerKept`, `OutsideAgent`; `CallAnswered` ends in `partial`, `ServedBy` in `model_answered`):
+//! a pack's crate cannot name another pack's crate. Postcard, fields and variants in the published order. Only the
+//! forms the calls need (`Offer`, a row of the catalogue, is not one: `outside_agent` reaches a caller only as
+//! `Unable::OutsideAgent`). `tests::the_forms_of_model_routing_read_byte_for_byte_as_its_own_crate_writes_them`
+//! compares the requests and answers of each verb with that pack's own crate, a dev-dependency.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
@@ -178,6 +179,8 @@ pub enum Unable {
     PaidNotCarried,
     /// The call is off the record and the offer's filler has not said that it keeps no answer.
     AnswerKept,
+    /// The offer's row is marked `outside_agent`: no walk hands it a call.
+    OutsideAgent,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,4 +252,12 @@ pub struct OffersShown {
     pub role: String,
     pub able: Vec<OfferAble>,
     pub unable: Vec<PassedOver>,
+}
+
+/// The able offers of an answer of `model.offers`, read WITHOUT its list of offers passed over: postcard cannot step
+/// over a value it cannot read, so one passed-over offer with a reason this copy does not know (added after it)
+/// would otherwise make the whole answer unreadable and hide every able offer. `None`: the answer does not read.
+pub fn able_offers(bytes: &[u8]) -> Option<Vec<OfferAble>> {
+    // The fields of `OffersShown` before `unable`, in its order: `role`, `able`.
+    postcard::take_from_bytes::<(String, Vec<OfferAble>)>(bytes).ok().map(|((_, able), _)| able)
 }
