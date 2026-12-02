@@ -17,9 +17,8 @@ use std::collections::BTreeMap;
 /// The field of a workflow's entity that holds what its id was made from.
 const FIELD_ORIGIN: &str = "origin";
 
-/// One workflow as it stands: its name, what its id was made from, and its revisions, the first one first.
+/// One workflow as it stands: what its id was made from, and its revisions, the first one first.
 struct Saved {
-    name: String,
     origin: Vec<u8>,
     revisions: Vec<WorkflowDoc>,
 }
@@ -42,24 +41,47 @@ impl Act<'_> {
         let origin = body.fields.get(FIELD_ORIGIN).and_then(|text| hex::decode_vec(text)).ok_or_else(unreadable)?;
         let text = self.core.memory().read_document(self.view, EntityId(workflow)).ok_or_else(unreadable)?;
         let revisions = text.lines().map(|line| hex::decode_vec(line).and_then(|bytes| postcard::from_bytes(&bytes).ok())).collect::<Option<Vec<WorkflowDoc>>>().ok_or_else(unreadable)?;
-        Ok(Saved { name: body.label, origin, revisions })
+        Ok(Saved { origin, revisions })
     }
 
-    /// `plan.workflow.save`: a new workflow, or the next revision of one that stands at this place.
+    /// `plan.workflow.save`. The old rules of a saved composition are kept: a name and at least one step; an edit
+    /// is of exactly the revision the caller read and gets the next number; fork lineage is set once, at the
+    /// fork, and a fork starts as its source stands.
     pub fn workflow_save(&self, args: WorkflowSaveArgs) -> Result<Answer, Refusal> {
-        if args.name.trim().is_empty() || args.definitions.is_empty() {
-            return Err(refuse(words::INPUT_UNREADABLE, "a workflow has a name and at least one definition"));
-        }
         self.fits("the workflow's name", args.name.len(), &keys::LINE_BYTES_MAX)?;
         self.under("the definitions of one workflow", args.definitions.len(), ceilings::DEFINITIONS)?;
-        let (origin, mut revisions) = match args.workflow {
-            Some(workflow) => {
+        let unreadable = |why: &str| refuse(words::INPUT_UNREADABLE, why);
+        let (origin, mut revisions, next) = match (args.workflow, args.forked_from) {
+            (Some(workflow), None) => {
                 let saved = self.load_workflow(workflow)?;
-                (saved.origin, saved.revisions)
+                let newest = u32::try_from(saved.revisions.len()).unwrap_or(u32::MAX);
+                if args.expected_revision != newest {
+                    return Err(refuse(words::WORKFLOW_REVISION_CHANGED, format!("the workflow stands at revision {newest}, and the edit is of revision {}", args.expected_revision)));
+                }
+                let forked_from = saved.revisions.first().and_then(|first| first.forked_from);
+                (saved.origin, saved.revisions, WorkflowDoc { name: args.name, definitions: args.definitions, forked_from })
             }
-            None => (Id::of(purposes::WORKFLOW, &[&self.me().to_stored(), &self.cx.act.to_stored()]).to_stored().to_vec(), Vec::new()),
+            (Some(_), Some(_)) => return Err(unreadable("a workflow's fork lineage is set at its fork and never changes: an edit names none")),
+            (None, forked_from) => {
+                let next = match forked_from {
+                    Some(source) => {
+                        if !args.definitions.is_empty() {
+                            return Err(unreadable("a fork starts as its source stands: it names no definitions"));
+                        }
+                        let mut source_stands = self.load_workflow(source)?;
+                        let newest = source_stands.revisions.pop().ok_or_else(|| refuse(words::NO_SUCH_WORKFLOW, "the source has no revision"))?;
+                        WorkflowDoc { name: if args.name.trim().is_empty() { newest.name } else { args.name }, definitions: newest.definitions, forked_from }
+                    }
+                    None => WorkflowDoc { name: args.name, definitions: args.definitions, forked_from: None },
+                };
+                (Id::of(purposes::WORKFLOW, &[&self.me().to_stored(), &self.cx.act.to_stored()]).to_stored().to_vec(), Vec::new(), next)
+            }
         };
-        revisions.push(WorkflowDoc { definitions: args.definitions, forked_from: args.forked_from });
+        if next.name.trim().is_empty() || next.definitions.is_empty() {
+            return Err(unreadable("a workflow has a name and at least one definition"));
+        }
+        let name = next.name.clone();
+        revisions.push(next);
         let revision = u32::try_from(revisions.len()).unwrap_or(u32::MAX);
         let writer = self.writer();
         let source = match writer.writer.class {
@@ -67,7 +89,7 @@ impl Act<'_> {
             WriterClass::Agent => Source::Generated,
             _ => Source::ToolOutput,
         };
-        let new = NewEntity { fields: BTreeMap::from([(FIELD_ORIGIN.to_owned(), hex::encode(&origin))]), origin, place: self.cx.place, label: args.name, level: level::PRIVATE, document: Some(document(&revisions)), source, written_from: Vec::new() };
+        let new = NewEntity { fields: BTreeMap::from([(FIELD_ORIGIN.to_owned(), hex::encode(&origin))]), origin, place: self.cx.place, label: name, level: level::PRIVATE, document: Some(document(&revisions)), source, written_from: Vec::new() };
         let (EntityId(workflow), batch) = self.core.memory().put_entity(self.view, self.kind(&kinds::WORKFLOW), &writer, new)?;
         if args.workflow.is_some_and(|asked| asked != workflow) {
             return Err(refuse(words::ROW_UNREADABLE, "the workflow's origin does not name it"));
@@ -89,8 +111,8 @@ impl Act<'_> {
     pub fn workflow_get(&self, args: WorkflowRef) -> Result<Answer, Refusal> {
         let (saved, revision) = self.revision_of(args.workflow, args.revision)?;
         let newest = u32::try_from(saved.revisions.len()).unwrap_or(u32::MAX);
-        let WorkflowDoc { definitions, forked_from } = saved.revisions[revision as usize - 1].clone();
-        done(&WorkflowSeen { workflow: args.workflow, revision, newest, name: saved.name, definitions, forked_from }, Batch::new())
+        let WorkflowDoc { name, definitions, forked_from } = saved.revisions[revision as usize - 1].clone();
+        done(&WorkflowSeen { workflow: args.workflow, revision, newest, name, definitions, forked_from }, Batch::new())
     }
 
     /// `plan.workflow.run`: the list as the shape "in order". Three acts of this pack's own verbs, nested: each
@@ -100,7 +122,7 @@ impl Act<'_> {
             return Err(refuse(words::INPUT_UNREADABLE, "a run of a workflow has the one line of its work"));
         }
         let (saved, revision) = self.revision_of(args.workflow, args.revision)?;
-        let steps = &saved.revisions[revision as usize - 1].definitions;
+        let WorkflowDoc { name, definitions: steps, .. } = &saved.revisions[revision as usize - 1];
         let key = |step: usize| format!("step-{:04}", step + 1);
         let specs = steps
             .iter()
@@ -118,7 +140,7 @@ impl Act<'_> {
                 definition: Some(*definition),
             })
             .collect();
-        let cut = CutArgs { title: format!("{}: {}", saved.name, args.line), goal: None, role: crate::forms::tasks::Role::Task, specs, choices: Choices { shape: "rotation".into(), models: Vec::new(), width: 1 }, budget_ask: None, written_from: vec![workflow_key(args.workflow)] };
+        let cut = CutArgs { title: format!("{name}: {}", args.line), goal: None, role: crate::forms::tasks::Role::Task, specs, choices: Choices { shape: "rotation".into(), models: Vec::new(), width: 1 }, budget_ask: None, written_from: vec![workflow_key(args.workflow)] };
         let binds = vec![workflow_key(args.workflow)];
         let plan = match self.nested::<_, Cut>(&verbs::CUT, &cut, binds.clone())? {
             Nested::Done(cut) => cut.plan,

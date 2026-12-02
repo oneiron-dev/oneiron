@@ -429,14 +429,19 @@ pub struct TeamSeen {
 // The saved workflow: `plan.workflow.*`
 // ---------------------------------------------------------------------------------------------
 
-/// `plan.workflow.save`: a new workflow (`workflow: None`) or a new revision of one.
+/// `plan.workflow.save`: a new workflow (`workflow: None`), a fork of one (`workflow: None` and `forked_from`),
+/// or the next revision of one (`workflow` and the revision the caller read).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowSaveArgs {
     pub workflow: Option<Id>,
+    /// The revision the caller read, for an edit: the edit is of exactly that revision (0 for a new workflow).
+    pub expected_revision: u32,
+    /// Not blank. For a fork a blank name keeps the source's.
     pub name: String,
-    /// The agent definitions, in the order their steps run.
+    /// The agent definitions, in the order their steps run; at least one. A fork names none: it starts as its
+    /// source stands.
     pub definitions: Vec<Id>,
-    /// The workflow this one was forked from.
+    /// The workflow a NEW one is forked from. An edit names none: a workflow's fork lineage never changes.
     pub forked_from: Option<Id>,
 }
 
@@ -544,6 +549,7 @@ pub struct BallotRow {
 /// The document of a `plan.workflow` entity: one revision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowDoc {
+    pub name: String,
     pub definitions: Vec<Id>,
     pub forked_from: Option<Id>,
 }

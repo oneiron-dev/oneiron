@@ -196,6 +196,8 @@ pub mod words {
     pub const ROW_UNREADABLE: Name = Name::new("plan.row_unreadable");
     /// The body was called with a name that is not one of its verbs or jobs.
     pub const NO_SUCH_ENTRY: Name = Name::new("plan.no_such_entry");
+    /// An edit of a workflow names another revision than the newest: someone saved since the caller read.
+    pub const WORKFLOW_REVISION_CHANGED: Name = Name::new("plan.workflow_revision_changed");
     /// The caller did not cut the plan: only the one who cut it applies, launches or withdraws it.
     pub const NOT_THE_PLANNER: Name = Name::new("plan.not_the_planner");
     /// The plan stands at a place inside the call's: apply and launch it at its own place.
@@ -207,7 +209,7 @@ pub mod words {
 
     pub const ALL: &[Name] = &[
         CYCLE, UNKNOWN_KEY, MARKET_SHARE_SPENT, NO_SUCH_PLAN, NO_SUCH_TEAM, NO_SUCH_WORKFLOW, PLAN_WITHDRAWN, PLAN_APPLIED, PLAN_NOT_APPLIED, TEAM_MALFORMED, NOT_OF_THE_TEAM, TEAM_FINISHED,
-        NOTHING_TO_PICK, INPUT_TOO_LARGE, INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_ENTRY, NOT_THE_PLANNER, NOT_AT_THE_PLANS_PLACE, TASK_NOT_AT_HAND, WAITS_FOR,
+        NOTHING_TO_PICK, INPUT_TOO_LARGE, INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_ENTRY, WORKFLOW_REVISION_CHANGED, NOT_THE_PLANNER, NOT_AT_THE_PLANS_PLACE, TASK_NOT_AT_HAND, WAITS_FOR,
     ];
 }
 

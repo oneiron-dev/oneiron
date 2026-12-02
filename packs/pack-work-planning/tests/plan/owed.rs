@@ -100,13 +100,27 @@ fn the_request_and_the_answer_of_tasks_create_are_byte_for_byte_those_of_the_tas
 fn a_saved_workflow_keeps_its_revisions_and_its_run_makes_one_task_for_each_step_each_waiting_on_the_one_before_and_starts_their_children() {
     let mut plans = Plans::open();
     let (draft, review, publish) = (definition("draft"), definition("review"), definition("publish"));
-    let first: WorkflowSaved = plans.done(None, verbs::WORKFLOW_SAVE, &WorkflowSaveArgs { workflow: None, name: "the almanac chain".into(), definitions: vec![draft, publish], forked_from: None });
-    let second: WorkflowSaved = plans.done(None, verbs::WORKFLOW_SAVE, &WorkflowSaveArgs { workflow: Some(first.workflow), name: "the almanac chain".into(), definitions: vec![draft, review, publish], forked_from: None });
+    let save = |workflow: Option<Id>, expected_revision: u32, name: &str, definitions: Vec<Id>, forked_from: Option<Id>| WorkflowSaveArgs { workflow, expected_revision, name: name.into(), definitions, forked_from };
+    let first: WorkflowSaved = plans.done(None, verbs::WORKFLOW_SAVE, &save(None, 0, "the almanac chain", vec![draft, publish], None));
+    // An edit is of exactly the revision its caller read.
+    assert_eq!(plans.refused(None, verbs::WORKFLOW_SAVE, &save(Some(first.workflow), 0, "the almanac chain", vec![draft], None)).word, words::WORKFLOW_REVISION_CHANGED);
+    let second: WorkflowSaved = plans.done(None, verbs::WORKFLOW_SAVE, &save(Some(first.workflow), 1, "the almanac line", vec![draft, review, publish], None));
     assert_eq!((first.revision, second.workflow, second.revision), (1, first.workflow, 2));
+    assert_eq!(plans.refused(None, verbs::WORKFLOW_SAVE, &save(Some(first.workflow), 1, "late", vec![draft], None)).word, words::WORKFLOW_REVISION_CHANGED, "the revision read is no longer the newest");
     let newest: WorkflowSeen = plans.done(None, verbs::WORKFLOW_GET, &WorkflowRef { workflow: first.workflow, revision: 0 });
     let earlier: WorkflowSeen = plans.done(None, verbs::WORKFLOW_GET, &WorkflowRef { workflow: first.workflow, revision: 1 });
-    assert_eq!((newest.revision, newest.newest, newest.definitions.clone(), earlier.definitions, newest.name.as_str()), (2, 2, vec![draft, review, publish], vec![draft, publish], "the almanac chain"));
+    assert_eq!((newest.revision, newest.newest, newest.definitions.clone(), newest.name.as_str()), (2, 2, vec![draft, review, publish], "the almanac line"));
+    assert_eq!((earlier.definitions, earlier.name.as_str()), (vec![draft, publish], "the almanac chain"), "an earlier revision reads as it was saved");
     assert_eq!(plans.refused(None, verbs::WORKFLOW_GET, &WorkflowRef { workflow: first.workflow, revision: 3 }).word, words::NO_SUCH_WORKFLOW);
+    // A fork is a new workflow that starts as its source stands and keeps the source as its lineage for good.
+    let fork: WorkflowSaved = plans.done(None, verbs::WORKFLOW_SAVE, &save(None, 0, "", Vec::new(), Some(first.workflow)));
+    let forked: WorkflowSeen = plans.done(None, verbs::WORKFLOW_GET, &WorkflowRef { workflow: fork.workflow, revision: 0 });
+    assert_ne!(fork.workflow, first.workflow);
+    assert_eq!((forked.revision, forked.name.as_str(), forked.definitions, forked.forked_from), (1, "the almanac line", vec![draft, review, publish], Some(first.workflow)));
+    assert_eq!(plans.refused(None, verbs::WORKFLOW_SAVE, &save(Some(fork.workflow), 1, "moved", vec![draft], Some(fork.workflow))).word, words::INPUT_UNREADABLE, "an edit names no lineage");
+    let edited: WorkflowSaved = plans.done(None, verbs::WORKFLOW_SAVE, &save(Some(fork.workflow), 1, "the pamphlet line", vec![draft], None));
+    let edited_seen: WorkflowSeen = plans.done(None, verbs::WORKFLOW_GET, &WorkflowRef { workflow: fork.workflow, revision: edited.revision });
+    assert_eq!((edited_seen.forked_from, edited_seen.definitions), (Some(first.workflow), vec![draft]), "the lineage stays through an edit");
     let launched: Launched = plans.done(None, verbs::WORKFLOW_RUN, &WorkflowRunArgs { workflow: first.workflow, revision: 0, line: "print the spring issue".into(), need: Name::new("dispatch.need.work") });
     assert_eq!(launched.children.len(), 3, "one child for each step");
     // Steps run in order: each step's task waits on the task of the step before it.

@@ -48,6 +48,9 @@ fn refused(refusal: CutRefusal) -> Refusal {
         CutRefusal::OverCeiling { what, ceiling } => refuse(words::INPUT_TOO_LARGE, format!("{what} are over the ceiling of {ceiling}")),
         CutRefusal::BadKey(place) => refuse(words::INPUT_UNREADABLE, format!("task {place} of the cut has a blank key, or one over {} bytes", ceilings::KEY_BYTES)),
         CutRefusal::KeyTwice(key) => refuse(words::UNKNOWN_KEY, format!("two tasks of the cut have the key {key:?}: a key names one task")),
+        // A task that waits on itself is a ring of one.
+        CutRefusal::WaitsOnItself(key) => refuse(words::CYCLE, format!("the task {key:?} waits on itself")),
+        CutRefusal::KeyRepeated { of, waits_on } => refuse(words::INPUT_UNREADABLE, format!("the task {of:?} names {waits_on:?} twice in what it waits on")),
         CutRefusal::UnknownKey { of, waits_on } => refuse(words::UNKNOWN_KEY, format!("the task {of:?} waits on {waits_on:?}, and no task of the cut has that key")),
         CutRefusal::Ring(key) => refuse(words::CYCLE, format!("the tasks of the cut wait on each other in a ring through {key:?}")),
     }
@@ -191,9 +194,7 @@ impl Act<'_> {
         let mut made = 0u32;
         for place in order(specs)? {
             let spec = &specs[place];
-            let mut waits_on: Vec<Id> = spec.waits_on.iter().filter_map(|key| place_of.get(key.as_str()).and_then(|on| tasks[*on])).collect();
-            waits_on.sort();
-            waits_on.dedup();
+            let waits_on: Vec<Id> = spec.waits_on.iter().filter_map(|key| place_of.get(key.as_str()).and_then(|on| tasks[*on])).collect();
             let create = forms::tasks::CreateArgs {
                 line: spec.line.clone(),
                 role: plan.record.role,
