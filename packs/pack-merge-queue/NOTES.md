@@ -17,7 +17,7 @@
 A second reader read the first build line by line (2 heavy lines, 10 middle, 4 light). This run merged the core's
 newer base, checked each line in the code, mended it with a test and looked for its twins. Numbers at this tip:
 6,089 lines by `tools/check_budget.py` (this run: +380 -159 of code, +318 -42 of tests); the check after a one-line
-edit 0.50 to 0.77 s; 74 tests (45 beside the code, 29 through the base host) in about 6 s under load.
+edit 0.50 to 0.77 s; 75 tests (45 beside the code, 30 through the base host) in about 6 s under load.
 
 What changed in the rules:
 - A BATCH WHOSE BASE MOVED NEEDS A NEW BASE (the old driver's hold of that name). When the head does not name the
@@ -50,6 +50,14 @@ What changed in the rules:
 - A CHECK'S NAMED OUTPUTS ARE KEPT (rows of `queue.contract`, the bytes as large bytes) and read by
   `queue.contract.output`, cut to the caller's view. The queue holds an output only for a tree one of its own
   checks answered for: none for a tree it never checked (a repository's first commit).
+- A CHECK'S LOG IS A RECORD OF MEMORY'S (kind `queue.verdict_log`, in Memory's own record table, not indexed,
+  source "tool output", written from the repository's row); the verdict's row keeps the record's id and the log's
+  length. Only the readers of the repository are given it, read through the core's own `memory.read_row`: the
+  Owner and a member of the project for a repository they may read, nobody but the Owner for a sealed one, nobody
+  in another place. An erase of the repository takes its words with the body switched off: a scan of every stored
+  row finds the log's words in Memory's tables before and nowhere after. A verdict put again gets a record of its
+  own (a record's words are not replaced); a log that is not UTF-8 is kept as text with the unreadable bytes
+  replaced. No verb of the queue answers a log.
 - Done acts end in their receipt words (the base has `Answer::ending_in` now).
 - The step reads the verdicts it owes by their keys, and works out the order of commits over a map.
 
@@ -66,7 +74,8 @@ The gate after this run, where it differs from the table below:
   no row either: `a_member_of_the_project_who_is_not_shown_the_repository_gets_no_row_of_its_queue_from_queue_status`.
 - 7: also proved for the verdicts of the queue's own checks and the rows of `queue.contract`
   (`an_erase_of_the_repository_takes_the_verdicts_of_its_checks_and_their_named_outputs_with_the_body_switched_off`).
-  Still NOT PASSED: MQ-N2, and MQ-N5 (no test can scan stored large bytes: a log and an output are large bytes).
+  The LOGS are proved now: the same test scans every stored row for the log's words, before and after.
+  Still NOT PASSED: MQ-N2, and MQ-N5 for a named output's bytes (no test can scan stored large bytes).
 - 9: NOT PASSED, and less is claimed than before: no reuse happens at all until a try (MQ-N1) and a fence (the
   runner, G23) are proved.
   `a_recorded_check_keeps_names_and_one_digest_is_bound_to_its_caller_and_is_reused_for_no_other_try_while_no_fence_is_proved`.
@@ -74,14 +83,15 @@ The gate after this run, where it differs from the table below:
   `no_batch_is_formed_beside_a_batch_that_waits_and_the_later_change_is_staged_on_the_head_the_first_reached`,
   `a_green_pointer_that_moved_under_a_landed_batch_holds_green_and_the_line_still_lands_the_next_change`,
   `under_review_a_passed_change_lands_only_when_its_verdict_counts_as_many_accepting_critics_as_the_setting_asks`,
-  `a_checks_named_output_is_kept_for_its_tree_and_read_back_only_by_a_caller_who_is_shown_the_repository`.
+  `a_checks_named_output_is_kept_for_its_tree_and_read_back_only_by_a_caller_who_is_shown_the_repository`,
+  `a_checks_log_is_a_record_of_memorys_that_only_the_readers_of_its_repository_are_given`.
 
 NOT done in this run, each with its reason:
-- A VERDICT'S LOG AS A RECORD OF MEMORY'S. The log (and now a named output) is large bytes of a table row that is
-  written from the repository's row: the view gives the row to the repository's readers, and an erase of the
-  repository takes the row with its bytes (the guide, part 3, rows). Moving the log into a Record needs the level
-  the record is read at and the label of its source to be right for a job's act, and no verb reads a log yet, so no
-  test here would have shown a wrong audience. Left for a run that adds the log's read verb with it.
+- A NAMED OUTPUT AS A RECORD OF MEMORY'S. A check's log is a record now (above); a named output is still large
+  bytes of its row of `queue.contract`. That row is written from the repository's row: the view gives it to the
+  repository's readers and an erase of the repository takes it with its bytes (the guide, part 3, rows), but no
+  test can scan stored large bytes (need MQ-N5). An output is bytes with a status, not text: a record would keep
+  it changed. Left for a ruling.
 - BOUNDED READS, the rest: a step and `queue.status` still scan every batch and proposal of the repository (the
   verdicts are read by key now). Leaving ended rows behind a key that a prefix scan skips means moving a row to
   another key, that is a delete, and a deleted row comes back from a second machine today. The other way is one

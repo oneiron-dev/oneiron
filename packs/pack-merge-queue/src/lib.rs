@@ -47,6 +47,8 @@ pub mod kinds {
     pub const BATCH: Name = Name::new("queue.batch");
     /// One check of one tree: the check's name, the digest of its inputs, its outcome, where it ran, its log.
     pub const VERDICT: Name = Name::new("queue.verdict");
+    /// The log of one check: content. A record of Memory's, written from the repository's row.
+    pub const VERDICT_LOG: Name = Name::new("queue.verdict_log");
     /// A repository and the symbols one try will touch.
     pub const HOLD: Name = Name::new("queue.hold");
     /// At one tree: the outputs of the declared commands, as the checks of that tree named them. (The public

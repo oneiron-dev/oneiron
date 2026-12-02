@@ -358,7 +358,7 @@ pub struct ContractOutputArgs {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The stored rows. No word of content: ids, states, moments, counts. A verdict's log is large bytes of its row.
+// The stored rows. No word of content: ids, states, moments, counts. A verdict's log is a record of Memory's.
 
 /// A row of `queue.proposal`, keyed by the proposal's id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -458,8 +458,10 @@ pub struct VerdictRow {
     pub person_sees: Vec<String>,
     pub accepts: u32,
     pub votes: u32,
-    /// The length of the log; its bytes are large bytes of this row.
+    /// The length of the log as the check gave it.
     pub log_bytes: u64,
+    /// The record of `queue.verdict_log` that holds the log's words; `None` for an empty log.
+    pub log_record: Option<Id>,
     /// False once `queue.recheck` asked for the check again: the verdict stays readable and stands for nothing.
     pub stands: bool,
     pub at: Moment,

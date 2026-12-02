@@ -428,6 +428,7 @@ fn check(act: &Act, batch: &BatchRow, owed: &OwedCheck, green: Option<Id>) -> Re
         accepts: answer.accepts,
         votes: answer.votes,
         log_bytes: log.len() as u64,
+        log_record: None,
         stands: true,
         at: act.cx.at,
     };

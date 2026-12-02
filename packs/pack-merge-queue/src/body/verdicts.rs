@@ -1,6 +1,6 @@
 //! A run records a check it ran, takes a peer's pass on identical inputs, or asks for a check again.
 
-use super::rows::{contract_output_key, verdict_key};
+use super::rows::{contract_output_key, repository_row, verdict_key};
 use super::{Act, done, read, step};
 use crate::check_inputs::{self, CheckEnvironment, CheckInputs};
 use crate::declaration::{NETWORK_NONE, PEER_CHECKS_PROJECT};
@@ -9,6 +9,8 @@ use crate::{keys, kinds, purposes, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::{NewRecord, RecordId, Source};
+use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Expected};
 use std::collections::BTreeMap;
 
@@ -51,11 +53,26 @@ pub fn inputs_of(act: &Act, repository: Id, tree: Id, base: Id, baseline: Option
     }
 }
 
-/// The batch that puts a verdict's row and binds its log to it as large bytes.
+/// The batch that puts a verdict's row and its log. The log is content: it is put as a record of Memory's, written
+/// from the repository's row (so only the repository's readers are given it, and an erase of the repository takes
+/// its words), and the verdict's row keeps the record's id and the log's length. A verdict put again (a check that
+/// was asked again) gets a record of its own: a record's words are not replaced. A log that is not UTF-8 is kept
+/// as text with the unreadable bytes replaced.
 pub fn put_with_log(act: &Act, row: &VerdictRow, log: &[u8]) -> Result<Batch, Refusal> {
-    let key = verdict_key(row.repository, row.verdict);
-    let batch = act.put_verdict(row)?;
-    Ok(if log.is_empty() { batch } else { batch.use_blob(key, act.core.stage_blob(log)?) })
+    if log.is_empty() {
+        return act.put_verdict(row);
+    }
+    let new = NewRecord {
+        place: act.cx.place,
+        text: String::from_utf8_lossy(log).into_owned(),
+        fields: BTreeMap::new(),
+        source: Source::ToolOutput,
+        level: level::PRIVATE,
+        written_from: vec![repository_row(row.repository)],
+        origin: [&row.verdict.to_stored()[..], &act.cx.act.to_stored()[..]].concat(),
+    };
+    let (RecordId(log_record), put) = act.core.memory().put_record(act.view, act.kind(&kinds::VERDICT_LOG), &act.writer(), new)?;
+    Ok(put.and(act.put_verdict(&VerdictRow { log_record: Some(log_record), ..row.clone() })?))
 }
 
 /// The batch that keeps the named outputs of one check of one tree: a row of `queue.contract` for each, written
@@ -131,6 +148,7 @@ pub fn record(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
         accepts: 0,
         votes: 0,
         log_bytes: a.log.len() as u64,
+        log_record: None,
         stands: true,
         at: act.cx.at,
     };
@@ -162,7 +180,7 @@ pub fn reuse(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     peers.sort_by_key(|row| (row.at, row.verdict));
     let Some(source) = peers.into_iter().next() else { return Ok(done(&none, Batch::new())) };
     let verdict = verdict_id(a.repository, a.tree, &a.item, a.phase, source.inputs, Some((a.asked_by_try, act.cx.actor.id)));
-    let row = VerdictRow { verdict, ran_by_try: Some(a.asked_by_try), reused_from: Some(source.verdict), reused_from_try: source.ran_by_try, log_bytes: 0, at: act.cx.at, ..source.clone() };
+    let row = VerdictRow { verdict, ran_by_try: Some(a.asked_by_try), reused_from: Some(source.verdict), reused_from_try: source.ran_by_try, log_bytes: 0, log_record: None, at: act.cx.at, ..source.clone() };
     Ok(done(&Reused { verdict: Some(verdict), source: Some(source.verdict), source_try: source.ran_by_try }, act.put_verdict(&row)?).ending_in(words::REUSED))
 }
 

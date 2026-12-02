@@ -553,7 +553,13 @@ fn an_erase_of_the_repository_takes_the_verdicts_of_its_checks_and_their_named_o
     for table in [kinds::PROPOSAL, kinds::BATCH, kinds::VERDICT, kinds::CONTRACT] {
         assert!(before.contains(&table.to_string()), "a row of {table} is stored before the erase: {before:?}");
     }
+    // The log's words are content: before the erase a record of Memory's holds them, and no row of the queue's.
+    let holding_the_log = vault.tables_holding(check_filler::LOG);
+    vault.reopen();
+    assert!(!holding_the_log.is_empty() && holding_the_log.iter().all(|table| table.starts_with("memory.")), "{holding_the_log:?}");
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_merge_queue::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, repository), home());
     assert_eq!(of_the_queue(&mut vault), Vec::<String>::new(), "no row of the queue is left");
+    let still_holding = vault.tables_holding(check_filler::LOG);
+    assert_eq!(still_holding, Vec::<String>::new(), "no stored row holds a word of the log after the erase");
 }

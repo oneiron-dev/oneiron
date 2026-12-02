@@ -6,6 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, WorkDecl};
 
@@ -62,11 +63,16 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The five kinds. Each is a table of the pack's own with a reader rule: its rows are written from the
-/// repository's row, so the view gives them only to the readers of that repository, and an erase of the
-/// repository takes them with their large bytes.
+/// The kinds. Five are tables of the pack's own with a reader rule: ids, states and moments, each row written from
+/// the repository's row, so the view gives it only to the readers of that repository, and an erase of the
+/// repository takes it. A check's LOG is content: it is a record of Memory's, in Memory's own table, written from
+/// the repository's row too, so an erase reaches its words with this pack's body switched off.
 fn declared_kinds() -> Vec<KindDecl> {
-    [kinds::PROPOSAL, kinds::BATCH, kinds::VERDICT, kinds::HOLD, kinds::CONTRACT].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources)).collect()
+    let mut declared: Vec<KindDecl> = [kinds::PROPOSAL, kinds::BATCH, kinds::VERDICT, kinds::HOLD, kinds::CONTRACT].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources)).collect();
+    let mut log = KindDecl::new(kinds::VERDICT_LOG, TABLE_RECORD, Shape::Record);
+    log.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    declared.push(log);
+    declared
 }
 
 /// The verbs. Every one reads its place from the input's frame: it is called AT the repository's project.

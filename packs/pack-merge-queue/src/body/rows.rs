@@ -70,7 +70,12 @@ impl Act<'_> {
         self.rows_of(kinds::HOLD, repository)
     }
 
-    fn writer(&self) -> WriteContext {
+    /// A kind of the pack's own, as its declaration has it.
+    pub fn kind(&self, kind: &Name) -> &core_pack_api::rows::store::KindDecl {
+        self.body.declaration.kinds.iter().find(|decl| &decl.name == kind).expect("a kind of the pack's own")
+    }
+
+    pub fn writer(&self) -> WriteContext {
         // The pack's own act writes ids and states, no content of a person's: the class says who started the act.
         let class = if self.cx.is_own_act_of(&crate::PACK) { WriterClass::Agent } else { WriterClass::Human };
         WriteContext { writer: Writer { id: self.cx.actor.id, class }, at: self.cx.at }

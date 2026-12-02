@@ -150,6 +150,40 @@ fn a_member_of_the_project_who_is_not_shown_the_repository_gets_no_row_of_its_qu
     assert_eq!(shown.proposals.len(), 1, "the reader rule, not the place, is what hid the first");
 }
 
+/// A check's log is content, kept as a record of Memory's that is written from the repository's row. Read through
+/// the core's own door (`memory.read_row`): the Owner and a member of the project are given the log of a repository
+/// they may read; a reader in another place is given none; and the log of a SEALED repository is given to nobody
+/// but the Owner, though the member stands in its project.
+#[test]
+fn a_checks_log_is_a_record_of_memorys_that_only_the_readers_of_its_repository_are_given() {
+    use core_gate::core_body::part_a::memory::{READ_ROW, SeenRow};
+    use core_pack_api::rows::memory::{RecordBody, RecordId, record_key};
+    let mut vault = vault();
+    let open = repository(&mut vault);
+    let sealed: core_pack_api::base::fingerprint::Id = owner(&mut vault, REGISTER, &RegisterArgs { name: "a sealed repository".into() });
+    let log_of = |vault: &mut proofs_host::Vault, repository| {
+        let recorded: Recorded = owner(vault, verbs::CHECK_RECORD, &record_args(repository, "a tree", "a try", true));
+        let row = status(vault, repository).verdicts.into_iter().find(|row| row.verdict == recorded.verdict).expect("the verdict");
+        record_key(RecordId(row.log_record.expect("the verdict names its log's record")))
+    };
+    let (open_log, sealed_log) = (log_of(&mut vault, open), log_of(&mut vault, sealed));
+    let read = |vault: &mut proofs_host::Vault, who: Option<&core_secret::KeyHandle>, key: &RowKey, place| -> Option<String> {
+        let frame = core_pack_api::ActInput { args: postcard::to_allocvec(key).expect("plain data"), ..core_pack_api::ActInput::default() };
+        let answer = match who {
+            Some(key) => vault.call(Some(key.clone()), READ_ROW, frame, place),
+            None => vault.owner_frame(READ_ROW, frame, place),
+        };
+        done_as::<Option<SeenRow>>(answer).and_then(|seen| seen.row.read::<RecordBody>()).map(|body| body.text)
+    };
+    let words = Some("the log of a run's own check".to_owned());
+    assert_eq!((read(&mut vault, None, &open_log, home()), read(&mut vault, None, &sealed_log, home())), (words.clone(), words.clone()), "the Owner reads both");
+    let member = vault.let_in("a member", Some(home()));
+    assert_eq!(read(&mut vault, Some(&member.key), &open_log, home()), words, "a member of the project reads the log of a repository he may read");
+    assert_eq!(read(&mut vault, Some(&member.key), &sealed_log, home()), None, "and not the log of a repository he is not shown");
+    let outsider = vault.let_in("a member of another world", Some(elsewhere()));
+    assert_eq!(read(&mut vault, Some(&outsider.key), &open_log, elsewhere()), None, "a reader in another place is given none");
+}
+
 /// Sentence 7, on the rows this build writes (no contract row yet): with the pack's body switched off, the Owner's
 /// erase of the repository takes its proposals, its batches, its verdicts and its holds. Every stored row is
 /// scanned. A verdict's log is large bytes of its row and goes with it by the core's rule; the scan reads rows.
