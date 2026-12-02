@@ -1,5 +1,6 @@
 //! The events of a request are records of Memory's, and their chain holds on two copies of the vault.
 use super::*;
+use core_pack_api::rows::memory::{RecordBody, WriterClass};
 
 /// The stored records of the pack's events, each read back as the event's own word.
 fn stored_event_words(vault: &mut Vault) -> Vec<String> {
@@ -42,6 +43,44 @@ fn two_machines_that_each_append_at_the_same_place_both_keep_their_event_and_the
     vault.ticks_and_refusals(4);
     assert!(!stored_event_words(&mut vault).contains(&"Sealed".to_string()), "no seal while the fork stands");
     assert_eq!(vault.stored_rows().iter().filter(|(key, _)| key.table == kinds::SEALED).count(), 0, "no sealed copy is written");
+}
+
+/// The stored records of the pack's events in the chain's order: each event's word and the class of the writer
+/// Memory keeps for it.
+fn stored_event_writers(vault: &mut Vault) -> Vec<(&'static str, WriterClass)> {
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let mut events: Vec<(u64, &'static str, WriterClass)> = rows.into_iter().filter(|(key, row)| key.table.as_str() == "memory.record" && row.kind == kinds::EVENT).map(|(_, row)| {
+        let body: RecordBody = row.read().expect("an event's record reads as a record");
+        let event: EsignEventRow = serde_json::from_str(&body.fields[pack_e_sign::EVENT_FIELD]).expect("the record holds the event");
+        (event.sequence, event.event.receipt_word(), body.writer.class)
+    }).collect();
+    events.sort();
+    events.into_iter().map(|(_, word, class)| (word, class)).collect()
+}
+
+#[test]
+fn an_event_another_body_chose_stands_in_memory_as_an_agents_and_a_persons_own_direct_act_as_a_humans() {
+    let mut vault = vault_with_the_nested_caller();
+    let signer = vault.let_in("signer-a", Some(home()));
+    // The Owner drafts by their own call. The send, the extend and the void are then made by the test pack's body
+    // with inputs it was handed: the proved actor of each is the Owner, and the call is another body's.
+    let args = DraftArgs { document: document(&vault, false, &[("signer-a", &signer)], 3_600), originals: vec![Original::Pdf(ORIGINAL.to_vec())] };
+    let drafted: RequestState = vault.owner(verbs::DRAFT, &args, home());
+    let request = drafted.request;
+    let sent = through_the_pack(&mut vault, None, verbs::SEND, &RequestRef { request });
+    assert!(sent.done.is_some(), "the send through the test pack: {sent:?}");
+    // The signer saves a value by their own direct call (through another body it is refused: see the ceremony).
+    let saved = SignAction::SaveField { field: reference("signer-a/place"), value: FieldValue::Text("Orchard Lane".to_string()) };
+    assert_eq!(step(&mut vault, &signer, request, "signer-a", saved).step, Step::Page);
+    let later = vault.now() / 1_000 + 200_000;
+    let extended = through_the_pack(&mut vault, None, verbs::EXTEND, &ExtendArgs { request, expires_at: later });
+    assert!(extended.done.is_some(), "the extend through the test pack: {extended:?}");
+    let voided = through_the_pack(&mut vault, None, verbs::VOID, &VoidArgs { request, reason: "chosen by the pack".to_string() });
+    assert!(voided.done.is_some(), "the void through the test pack: {voided:?}");
+    use WriterClass::{Agent, Human};
+    let expected = [("drafted", Human), ("frozen", Agent), ("viewed", Human), ("field_saved", Human), ("extended", Agent), ("voided", Agent)];
+    assert_eq!(stored_event_writers(&mut vault), expected, "only a person's own direct act is written as a human's");
 }
 
 #[test]

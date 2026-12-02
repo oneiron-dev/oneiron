@@ -115,12 +115,13 @@ fn event_ref_key(request: Id, sequence: u64, hash: &[u8; 32]) -> RowKey {
     under(kinds::EVENT_REF, request, b"/event/", &[sequence.to_be_bytes().as_slice(), hash].concat())
 }
 
-/// Who writes an event's record: the proved class of a person's act; an act of the pack's own, of a machine or of
-/// another pack writes as an agent (the door writes the proved actor's id, and no body can raise a class to a
-/// person's).
+/// Who writes an event's record: the proved class of a person's own direct act. A call another body made while it
+/// ran (its input is that body's choice, whoever the proved actor is), an act with no proved writer, and an act of
+/// the pack's own or of a machine write as an agent (the door writes the proved actor's id, and no body can raise
+/// a class to a person's).
 fn event_writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
     let class = match cx.actor.kind {
-        HolderKind::Person => core.memory().writer().map_or(WriterClass::Human, |proved| proved.class),
+        HolderKind::Person if !core.called_by_a_body() => core.memory().writer().map_or(WriterClass::Agent, |proved| proved.class),
         _ => WriterClass::Agent,
     };
     WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
