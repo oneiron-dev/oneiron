@@ -1,17 +1,18 @@
 # pack-tasks
 
-`cargo check -p pack-tasks` after a one-line edit: 0.61 s. `cargo test -p pack-tasks`: 7.7 s in `tools/test_change.py`
-at a load of about 47 in the fifth run (65 tests: 36 of the declaration and the pure parts, 29 through the base host,
-which run in about 2.3 s). Lines of Rust: 5,614, of which 3,553 are code and 2,061 tests (the fifth run removed the
-board's stand-in: the board pack itself is a dev-dependency). Measured on the builders' machine with `tools/crate_seconds.sh pack-tasks` (once at
-the tip, at a load of about 25; the third run measured 0.39 to 0.57 s and 4.4 to 5.8 s with 61 tests, and at a load
-of about 80 up to 1.18 s and 8.0 s) and `tools/check_budget.py`, at the end of the fourth run.
+`cargo check -p pack-tasks` after a one-line edit: 0.59 s, and its tests 4.48 s, by `tools/crate_seconds.sh` in the
+sixth run; `tools/test_change.py`: build 3.9 s and run 2.3 s at a load of about 30 (68 tests: 36 of the declaration and the pure
+parts, 32 through the base host). Lines of Rust: 5,852, of which 3,648 are code and 2,204 tests (the sixth run added
+95 lines of code and 143 of tests for `AskSpec::about` and `CreateArgs::written_from`). Measured on the builders'
+machine with `tools/crate_seconds.sh pack-tasks` and `tools/check_budget.py` (fifth run: 0.39 to 1.18 s and 4.4 to
+8.0 s by load).
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
 ask), the facts of who owns it, who it is assigned to and who holds it, its results, and its questions to people. A
-task's state is READ from its facts, its results and its reports; it is stored nowhere. Built in five runs: the first build, then three mend runs, each after a second reader read
-it (the readings' lines and what became of each are in those runs' hand-ins), and a fifth that tests the board's
-half of sentence 5 against the landed board pack. Every declared verb runs.
+task's state is READ from its facts, its results and its reports; it is stored nowhere. Built in six runs: the first build, then three mend runs, each after a second reader read
+it (the readings' lines and what became of each are in those runs' hand-ins), a fifth that tests the board's
+half of sentence 5 against the landed board pack, and a sixth that binds an ask to whom it is about and a task to
+the rows it is made from, so that each goes with their erase. Every declared verb runs.
 
 ## Its gate, sentence by sentence
 
@@ -90,8 +91,18 @@ Nothing of a task's own: the Owner's erase of a task takes its entity (the line,
 form), and with it every row of the pack keyed by the task's id (`erased_with`): facts, results, reports, answers,
 the settlement, the streak. The test scans every stored row for the line's, the brief's, a report's and a result's
 words with the body switched off. What does stay:
+- A task BOUND TO A ROW goes with that row's erase (the sixth run): an ask about a person or an agent
+  (`AskSpec::about`) with that one's erase, and a task made from rows of Memory (`CreateArgs::written_from`) with the
+  erase of any of them. The task's entity is written from that row, so the core's erase walks from the row to the
+  entity and from the entity to every row of the pack keyed by it (`erased_with`): its facts, results, reports,
+  answers, settlement and every revision of its brief (a `tasks.revise` names no source; Memory keeps the ones the
+  entity was made from). The tests scan every stored row for its words, as written and as the hex of its fields,
+  with the body switched off (`bound_to_a_row::an_ask_about_a_person_goes_with_that_persons_erase_with_the_body_switched_off_and_an_ask_about_no_one_stands`,
+  `bound_to_a_row::a_task_made_from_a_row_goes_with_that_rows_erase_and_a_source_not_shown_or_over_the_ceiling_is_refused_with_nothing_written`).
+  A delete of the row takes nothing (a delete keeps what was derived).
 - A CHILD of an erased task (an ask asked for it, a habit's check-ins, a milestone's tasks) is a task of its own and
-  stays, with a parent that is gone; a tree shows it at the top. The pick "cascade or promote" is TASK-DEL.
+  stays, with a parent that is gone; a tree shows it at the top. The pick "cascade or promote" is TASK-DEL. So an ask
+  asked FOR a task bound to a row stays after that row's erase, unless it is bound to the row itself.
 - The core's own rows that hold the erased id (receipt lines, marks): ruled as intended, an id is a fingerprint.
 - A write of this pack answers ids, counts and states, never text, so the answer the Gate keeps holds no word.
 
@@ -231,6 +242,15 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   `Asked`), `tasks.ask.withdraw` (`TaskRef` to `Moved`), `tasks.answer` (`AnswerArgs` to `Answered`), `tasks.wait`
   (`WaitArgs` to `Moved`), `tasks.checkin` (`CheckinArgs` to `CheckedIn`), `tasks.get` (`TaskRef` to `TaskSeen`),
   `tasks.list` (`ListArgs` to `TasksSeen`), `tasks.tree` (`TreeArgs` to `TasksSeen`).
+- Two fields added at the END of two forms in the sixth run (a caller's copy from before still calls: the first
+  forms `CreateArgsFirst` and `AskArgsFirst` are read when today's does not read): `CreateArgs::written_from:
+  Vec<RowKey>` (the rows of Memory the task is made from; at most 64; Memory refuses one the caller is not shown)
+  and `AskSpec::about: Option<Id>` (the person or agent the ask is about). A read gives the ask's form as first
+  published (`AskSeen::spec: AskSpecFirst`, the bytes of before), so a reader's copy from before reads every answer;
+  a read does not give `about`. An ask about someone is READ WHERE THAT ONE'S ROW IS READ (the row it is written
+  from sets its reach): ask those who are shown that person, as the Owners are (TASK-ABOUT-READ). `origin` (the
+  thread a task was made from) stays an id that binds nothing: a caller that wants the task to go with its thread
+  names the thread's row in `written_from` too.
 - Kinds others hear: `tasks.task` (an Entity of Memory's; its key is the task's id), `tasks.fact` (`FactRow`) and
   `tasks.result` (`ResultRow`), plain tables keyed by the task's 33 stored bytes, `/`, the row's own 33 bytes, in the
   stored form by name. A hearer takes the task's id from the key and calls `tasks.get`.
@@ -284,3 +304,5 @@ tasks-5 | CONTRACT-GAP | light | A refusal carries a word and one sentence: "the
 tasks-7 | SILENT | medium | A filler's row about a task, keyed by the task's id, cannot be written again once the task is erased (the put is refused): told "gone", a filler deletes that row. The fixture does, and the names say so.
 tasks-8 | CONTRADICTION | light | The key `tasks.tracker.filler` is not in the brief; it is marked risky because the pack it names is handed every changed task with its text.
 tasks-6 | SILENT | light | The first `cargo test` of a fresh worktree took 2 min 47 s on the builders' machine: the warm build folder held no test build of the test set-up.
+tasks-9 | SILENT | medium | An ask about a person is written from that person's row, so it is read where that row is read: a member asked about another member who is not shown that member's row neither sees nor answers the ask. The Owners are shown it (call-volume asks them). An erase-only bind would lift this: TASK-ABOUT-READ.
+tasks-10 | SILENT | light | `tasks.consult` does not share `AskSpec` (its form is `ConsultArgs`), so it has no `about`: unchanged, as the lead's line allows.

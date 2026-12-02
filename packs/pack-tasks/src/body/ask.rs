@@ -14,7 +14,8 @@ use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::store::{Batch, Expected};
+use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::store::{Batch, Expected, RowKey};
 
 impl Act<'_> {
     /// The guard on an ask's text, while the risky key `tasks.ask.secret_label_guard` is on.
@@ -48,8 +49,10 @@ impl Act<'_> {
         }
         let until = spec.until;
         let line = spec.what.clone();
+        // An ask about a person or an agent is written from that one's row: it goes with that one's erase.
+        let about = spec.about.map(|about| RowKey::by_id(TABLE_ENTITY, about)).into_iter().collect();
         let meta = Meta { parent: parent.map(|parent| parent.id), ask: Some(spec), context, ..Meta::of_role(Role::Ask) };
-        let (ask, mut batch) = self.put_task(line, &meta, b"ask", None)?;
+        let (ask, mut batch) = self.put_task(line, &meta, b"ask", None, about)?;
         batch = batch.put(self.fact(ask, self.cx.place, Fact::Owner { owner: self.me() })?);
         if let Some(parties) = parties {
             batch = batch.put(self.fact(ask, self.cx.place, parties)?);
