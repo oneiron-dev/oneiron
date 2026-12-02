@@ -117,7 +117,10 @@ the mends taken out: exactly the six new doors of the first commit failed).
 - THE PLACING LOOP LETS A BOX GO (money: a box nobody lets go costs until someone looks). The loop that looks boxes
   up asks the provider ONCE to take a box down when the one rule of `gpu.box.let_go` allows it: its attempt ended
   and its outputs are home, or the kept time has passed; its attempt never was; the end it was asked with has
-  passed. The request goes through the port, judged where the box's row lies. Door:
+  passed. The request goes through the port, judged where the box's row lies. A let-go whose fill is held for an
+  ask does not stop the pass (it places the orders of the whole vault): the box is written letting go, the held
+  request stands with the act that ends done, and the loop does not ask a second time; no door proves the held
+  case, because the stand-in provider's entry does not ask. Door:
   `money::a_box_past_the_end_it_was_asked_with_is_let_go_by_the_placing_loop_with_one_request_and_a_box_in_use_is_not`.
 - THE FRAME OF A RENT CARRIES THE PROVIDER'S QUOTE, never an order's ceiling. `gpu.box.quote` (a read) answers the
   quote before the frame is made; `gpu.box.rent` refuses a frame that carries more (`gpu.amount_not_the_quote`) or
