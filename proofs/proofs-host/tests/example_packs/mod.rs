@@ -67,6 +67,8 @@ mod held_inner_act_ends_with_its_outer_act;
 mod packs_row_and_the_cores_delete;
 mod sources_door_and_own_sealed_row;
 mod owners_and_the_cores_verbs_from_a_body;
+pub mod shelf_reader;
+mod heard_row_asked_for_at_its_place;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
