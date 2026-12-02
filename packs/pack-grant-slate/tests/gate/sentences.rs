@@ -372,6 +372,40 @@ fn with_the_pack_switched_off_an_erase_of_a_charter_leaves_none_of_its_words() {
     assert!(holding.is_empty(), "rows that still hold the charter's words, in force or staged: {holding:?}");
 }
 
+/// Sentence 7, its second half (SLATE-CR-2): a charter and a slate are rows about an AGENT of the vault. With this
+/// pack's body switched off, the Owner's erase of the agent takes its charter (the entity with its document, the
+/// stamped rows, the staged block) and its accepted slate (the record of its words and the slate's row: the only
+/// source of the Owner's earlier answers about it). A tool server is no person: its slate goes with nothing and
+/// stands. Proved by a scan of every stored row, after asserting where the words sit.
+#[test]
+fn with_the_pack_switched_off_an_erase_of_an_agent_takes_its_charter_and_its_slate_and_a_tool_servers_slate_stands() {
+    let mut vault = with_slate();
+    let agent = Holder::person(vault.let_in_agent("Scout", Some(home())).person).id;
+    let stamped = compile(&mut vault, agent, "never quillagent_send\n");
+    let described = Description { actor: agent, kind: ActorKind::OwnAgent, things: vec![thing("quillagent_tool", false, true)], elicitation: false, powers: Vec::new() };
+    let slate = draft_of(&mut vault, described);
+    owner_write::<_, SlateAnswer>(&mut vault, verbs::ACCEPT, &yes(&slate, reviewed(&stamped)));
+    let staged = compile(&mut vault, agent, "never quillagent_pay\n");
+    assert_eq!(staged.charter, stamped.charter, "one charter for the agent at the place: a stamped block and a staged one");
+    draft_of(&mut vault, server(vec![thing("quillserver_tool", false, false)]));
+    let held = vault.tables_holding(b"quillagent");
+    vault.reopen();
+    for (table, what) in [("slate.charter_rows", "the stamped and the staged block"), ("slate.description", "the record of the slate's words"), ("memory.document", "the charter's document")] {
+        assert!(held.iter().any(|t| t.contains(table)), "{what} holds the agent's words before the erase: {held:?}");
+    }
+    let slates_of = |vault: &mut Vault| vault.stored_rows().into_iter().filter(|(k, _)| k.table == pack_grant_slate::kinds::TABLE_SLATE).count();
+    assert_eq!(slates_of(&mut vault), 2);
+    vault.reopen();
+    switch_off(&mut vault);
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, agent), vault_place());
+    let holding = vault.tables_holding(b"quillagent");
+    assert!(holding.is_empty(), "rows that still hold the erased agent's charter or slate: {holding:?}");
+    vault.reopen();
+    assert!(!vault.tables_holding(b"quillserver").is_empty(), "the tool server's slate, about no person, stands");
+    vault.reopen();
+    assert_eq!(slates_of(&mut vault), 1, "the agent's slate row went with its record; the tool server's stands");
+}
+
 fn switch_off(vault: &mut Vault) {
     let off = core_pack::verbs::SWITCH_OFF;
     done(vault.owner_answer(off.clone(), &pack_grant_slate::PACK, vault_place()), &off);
