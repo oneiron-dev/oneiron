@@ -35,3 +35,20 @@ fn a_pattern_across_a_six_word_cut_or_across_a_comma_is_judged_in_its_whole_sent
         assert_eq!(judged.concat().trim_start(), &reply[..reply.find(sentence).unwrap() + sentence.len()], "every sentence up to it was judged once, whole");
     }
 }
+
+// With keeping off the kept answer of the hub's speech call would hold the clip of a text said aloud, as it would
+// hold a reply's: one rule for both doors, and the same refusal.
+#[test]
+fn with_keeping_off_voice_say_is_refused_with_the_word_and_the_reason_of_a_call_and_makes_no_nested_call() {
+    let mut call = Call::new(Script { voice: Some("provider-voice-0001"), ..Script::default() });
+    call.settings.insert(keys::TRANSCRIPTS_KEEP, Value::Bool(false));
+    let say = |call: &Call| call.body_call(&verbs::SAY, postcard::to_allocvec(&SayAsked { text: "hello there".into(), voice: Some(VoiceWanted { label: "narrator".into(), provider: Name::new("provider") }) }).unwrap(), &[]);
+    let refusal = say(&call).unwrap_err();
+    assert_eq!(refusal.word, words::KEEPING_OFF_NOT_SERVED);
+    assert!(["voice.transcripts.keep", "model.speak.unkept", "on to let it through"].iter().all(|said| refusal.why.contains(said)), "{refusal}");
+    assert_eq!(call.made(), [], "no voice was asked for and no speech call was made");
+    let of_a_call = call.part_heard_by(0, start(), &[]).unwrap_err();
+    assert_eq!((&of_a_call.word, &of_a_call.why), (&refusal.word, &refusal.why), "one rule for both doors");
+    call.settings.insert(keys::TRANSCRIPTS_KEEP, Value::Bool(true));
+    assert!(say(&call).is_ok(), "with keeping on the text is said");
+}

@@ -288,16 +288,10 @@ impl At<'_> {
     /// The part's own work, after who can hear was settled. No part waits on an inner act: one that is held ends
     /// the part refused ([`held`]), and it is sent again.
     fn work(&self, state: &mut CallState, part: PartIn, at_ms: u64, run: &mut Run) -> Result<(), Refusal> {
-        // With keeping off NOTHING of a call may be kept anywhere this pack can reach. The reply is asked off the
-        // record of the hub, but the hub's hearing and speaking calls keep their answers (the words heard, the
-        // clip) until it has twins of them that keep none. Until then a call whose keeping is off does not start,
-        // does not hear and does not speak; the parts that stop and end a call are taken.
-        // NAMES-GAP[model-routing]: `model.transcribe.unkept`, `model.speak.unkept`.
-        if matches!(part, PartIn::Start(_) | PartIn::Sound { .. } | PartIn::More { .. }) && !self.keeps_turns() {
-            return Err(Refusal::new(
-                words::KEEPING_OFF_NOT_SERVED,
-                format!("{key} is off for this call, so nothing of it may be kept; the hub's hearing and speaking calls keep their answers (it has no model.transcribe.unkept and no model.speak.unkept yet), so the call does not hear and does not speak. Set {key} on to let it through", key = keys::TRANSCRIPTS_KEEP),
-            ));
+        // A call whose keeping is off does not start, does not hear and does not speak; the parts that stop and
+        // end a call are taken.
+        if matches!(part, PartIn::Start(_) | PartIn::Sound { .. } | PartIn::More { .. }) {
+            self.served_only_while_kept()?;
         }
         match part {
             PartIn::Start(_) | PartIn::Roster => {}
@@ -689,6 +683,22 @@ impl At<'_> {
             Inner::Refused(refusal) if is_absent(&refusal) => Ok(Judged::NoRuleCanStand),
             Inner::Refused(refusal) => Err(refused(&names::EGRESS_JUDGE, &refusal)),
         }
+    }
+
+    /// ONE RULE FOR BOTH DOORS, a part of a call and `voice.say`. With keeping off NOTHING of what is heard or
+    /// said may be kept anywhere this pack can reach. A reply is asked off the record of the hub, but the hub's
+    /// hearing and speaking calls keep their answers (the words heard, the clip) until it has twins of them that
+    /// keep none. Until then nothing is heard and nothing is spoken with keeping off: the act is refused before
+    /// any nested call of it.
+    // NAMES-GAP[model-routing]: `model.transcribe.unkept`, `model.speak.unkept`.
+    pub(super) fn served_only_while_kept(&self) -> Result<(), Refusal> {
+        if self.keeps_turns() {
+            return Ok(());
+        }
+        Err(Refusal::new(
+            words::KEEPING_OFF_NOT_SERVED,
+            format!("{key} is off, so nothing heard or said may be kept; the hub's hearing and speaking calls keep their answers (it has no model.transcribe.unkept and no model.speak.unkept yet), so nothing is heard and nothing is spoken. Set {key} on to let it through", key = keys::TRANSCRIPTS_KEEP),
+        ))
     }
 
     /// Whether the turns of this part are kept: `voice.transcripts.keep`, read for this act.

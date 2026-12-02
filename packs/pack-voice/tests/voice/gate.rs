@@ -159,7 +159,7 @@ fn one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_t
 // call may be kept, and the hub's hearing and speaking calls keep their answers; so such a call does not start,
 // and a live call whose keeping the Owner switches off hears no more. No request of it reaches a filler.
 #[test]
-fn with_voice_transcripts_keep_off_a_call_does_not_start_or_hear_and_the_refusal_names_the_key_and_no_request_reaches_a_filler() {
+fn with_voice_transcripts_keep_off_a_call_does_not_start_or_hear_and_a_text_is_not_said_and_the_refusal_names_the_key_and_no_request_reaches_a_filler() {
     let mut vault = vault();
     let (live, _) = part(&mut vault, None, 0, PartIn::Start(start()), &[]);
     set(&mut vault, keys::TRANSCRIPTS_KEEP, Value::Bool(false));
@@ -169,7 +169,10 @@ fn with_voice_transcripts_keep_off_a_call_does_not_start_or_hear_and_the_refusal
     assert!(refusal.why.contains("voice.transcripts.keep") && refusal.why.contains("model.transcribe.unkept"), "the refusal names the key that lets the call through, and why: {refusal}");
     let sound = SessionPart { state: Some(live.state.clone()), at_ms: 1_000, part: utterance() };
     assert_eq!(refused(vault.owner_answer(verbs::SESSION, &sound, home())).word, words::KEEPING_OFF_NOT_SERVED);
-    assert_eq!(asked(&mut vault), Vec::new(), "nothing was heard: no request reached a filler");
+    // One rule for both doors: a text is not said aloud either (the kept answer of the speech call would hold it).
+    let said = vault.owner_answer(verbs::SAY, &SayAsked { text: "hello there".to_string(), voice: None }, home());
+    assert_eq!(refused(said).word, words::KEEPING_OFF_NOT_SERVED);
+    assert_eq!(asked(&mut vault), Vec::new(), "nothing was heard and nothing spoken: no request reached a filler");
     assert_eq!(vault.tables_holding(&vec![7_u8; 64]), Vec::<String>::new(), "and the sound handed in is in no stored row");
     vault.reopen();
     // The live call is still ended, and its row goes.

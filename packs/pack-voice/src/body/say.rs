@@ -24,8 +24,11 @@ fn voice_not_bound(why: String) -> Refusal {
 
 impl At<'_> {
     /// A text as sound, in parts: one speech call for each piece of at most `voice.clause.max_bytes`, in order,
-    /// and none is refused for its length. The answer is the sound; nothing is written.
+    /// and none is refused for its length. The answer is the sound; nothing is written. With
+    /// `voice.transcripts.keep` off it is refused, as a part of a call is.
     pub(super) fn say(&self, asked: SayAsked) -> Result<Answer, Refusal> {
+        // The kept answer of the speech call would hold the clip of this text: the rule of a call.
+        self.served_only_while_kept()?;
         let max_bytes = self.settings().clause_max_bytes()?;
         let pieces = pieces(&asked.text, max_bytes);
         if pieces.is_empty() {
