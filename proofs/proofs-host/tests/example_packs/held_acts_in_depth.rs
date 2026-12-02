@@ -208,3 +208,21 @@ fn an_erase_of_a_read_page_ends_every_held_and_waiting_act_three_deep_and_its_wo
 fn a_redaction_of_a_read_page_ends_every_held_and_waiting_act_three_deep_and_its_words_go() {
     erased_or_redacted_at_depth_three(true);
 }
+
+/// The twin of TAG-N10 inside one run (ruling R1, "one ask for one request"): a held verb whose body makes TWO
+/// one-way attempts for two requests. The yes covers the first; the second is another request and asks again, the
+/// verb above waits on it, and after the second yes both are served once and the caller gets both answers.
+#[test]
+fn one_yes_covers_one_attempt_and_a_second_attempt_for_another_request_asks_again() {
+    let (mut vault, bea) = vault(false);
+    let answer = vault.call_as(&bea.key, asker::ASK, &ask(hub::TAG_TWICE, "a stint"), home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "the caller waits: {answer:?}");
+    vault.confirm_the_one_open_ask();
+    assert_eq!(vault.open_asks().len(), 1, "the second attempt asks again");
+    assert_eq!(served(&mut vault), 1, "the first attempt was served under the first yes");
+    vault.confirm_the_one_open_ask();
+    assert!(vault.open_asks().is_empty(), "no third ask");
+    assert_eq!(served(&mut vault), 2, "each request served once");
+    let replies = vault.rows_of::<Reply>(&asker::REPLIES);
+    assert_eq!(replies.iter().map(|r| r.answer.as_str()).collect::<Vec<_>>(), vec!["server served: a stint | server served: a stint again"], "the caller gets both answers");
+}

@@ -111,7 +111,7 @@ pub mod asker {
         ];
         d.work = vec![core_pack_api::WorkDecl::new(DISPATCH).may_be_taken_again(&[Name::new("gate.work_entry_guarded")])];
         // The pack holds the powers of the hub's verbs it calls, beside its caller.
-        d.grant_asked.powers = [ASK, POST, QUOTE, DISPATCH, core_pack_api::decls::grant::powers::WORK, super::hub::TAG, super::hub::TAG_SENDING, super::hub::NOTE, super::hub::ATTEMPT, super::hub::SEND].into_iter().collect();
+        d.grant_asked.powers = [ASK, POST, QUOTE, DISPATCH, core_pack_api::decls::grant::powers::WORK, super::hub::TAG, super::hub::TAG_SENDING, super::hub::TAG_TWICE, super::hub::NOTE, super::hub::ATTEMPT, super::hub::SEND].into_iter().collect();
         d.words.error_words = vec![UNREADABLE];
         d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![ASK, POST, QUOTE] }];
         d
@@ -176,6 +176,8 @@ pub mod hub {
     pub const TAG: Name = Name::new("hub.tag");
     /// The same, through `SEND`: an act of another class below the yes.
     pub const TAG_SENDING: Name = Name::new("hub.tag_sending");
+    /// The same as `TAG`, with TWO attempts for two requests (the text, and the text again): one yes covers one.
+    pub const TAG_TWICE: Name = Name::new("hub.tag_twice");
     /// One-way, and calls nothing: its reply carries what the core says of its caller.
     pub const NOTE: Name = Name::new("hub.note");
     /// The hub's one-way attempt: calls the port, filled by the pack the request names.
@@ -209,6 +211,7 @@ pub mod hub {
             one_way(TAG, classes::OUTBOUND_SEND),
             one_way(TAG_SENDING, classes::OUTBOUND_SEND),
             one_way(NOTE, classes::OUTBOUND_SEND),
+            one_way(TAG_TWICE, classes::OUTBOUND_SEND),
             one_way(ATTEMPT, classes::OUTBOUND_SEND).calling(SLOT, SERVE),
             VerbDecl { answer_not_kept: true, ..one_way(SEND, classes::LEGAL_SEND).calling(SLOT, SERVE) },
             VerbDecl::write(ORDER, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
@@ -216,7 +219,7 @@ pub mod hub {
         ];
         d.grant_asked.powers = [ATTEMPT, SEND, core_pack_api::decls::grant::powers::WORK].into_iter().collect();
         d.words.error_words = vec![UNREADABLE];
-        d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![TAG, TAG_SENDING, NOTE, ATTEMPT, SEND, ORDER] }];
+        d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![TAG, TAG_SENDING, TAG_TWICE, NOTE, ATTEMPT, SEND, ORDER] }];
         d
     }
 
@@ -248,6 +251,17 @@ pub mod hub {
             }
             let inner = if name == &NOTE {
                 Ok(encode(&Reply { answer: ask.text.clone(), by_a_body: Vec::new() }))
+            } else if name == &TAG_TWICE {
+                let again = Ask { text: format!("{} again", ask.text), ..ask.clone() };
+                let first = inner_of(core.call_verb(&ATTEMPT, &framed(&ask)))?;
+                let second = inner_of(core.call_verb(&ATTEMPT, &framed(&again)))?;
+                match (first, second) {
+                    (Ok(a), Ok(b)) => {
+                        let (a, b): (Reply, Reply) = (postcard::from_bytes(&a).map_err(|_| Refusal::new(UNREADABLE, "a reply"))?, postcard::from_bytes(&b).map_err(|_| Refusal::new(UNREADABLE, "a reply"))?);
+                        Ok(encode(&Reply { answer: format!("{} | {}", a.answer, b.answer), by_a_body: a.by_a_body }))
+                    }
+                    (Err(held), _) | (_, Err(held)) => Err(held),
+                }
             } else if name == &TAG || name == &TAG_SENDING {
                 let below = if name == &TAG { ATTEMPT } else { SEND };
                 inner_of(core.call_verb(&below, &framed(&ask)))?
