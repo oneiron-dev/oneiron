@@ -135,6 +135,9 @@ fn an_erase_of_the_claim_takes_its_hints_out_of_the_word_index_in_the_same_commi
     let answer = vault.owner_answer(verbs::HINT_DROP, &second, home());
     vault.done_or_confirmed(answer, &verbs::HINT_DROP);
     assert!(search(&mut vault, "kingfisher").is_empty(), "the dropped hint is out of the search");
+    let claims = memory_verbs::SearchQuery { words: Some("Tuesday".into()), vector: None, tables: vec![core_pack_api::rows::memory::TABLE_CLAIM], limit: 0 };
+    let found: Vec<memory_verbs::SearchHit> = vault.owner(memory_verbs::SEARCH, &claims, home());
+    assert_eq!(found.len(), 1, "data with no copy: the pack deleted the hint row only, the claim stands");
     assert_eq!(search(&mut vault, "quillwort").len(), 1);
     switch_off(&mut vault);
     vault.erase(&claim, home());
