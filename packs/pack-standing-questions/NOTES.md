@@ -1,7 +1,7 @@
 # pack-standing-questions (`standq`): notes of the first build
 
 - `cargo check -p pack-standing-questions` after a one-line edit: 0.34 to 0.38 s; `cargo test -p pack-standing-questions`:
-  1.96 to 2.59 s (55 tests: 47 in `src/`, 8 through the base host in ONE binary `tests/standq/`). Measured with
+  1.96 to 2.59 s (56 tests: 47 in `src/`, 9 through the base host in ONE binary `tests/standq/`). Measured with
   `tools/crate_seconds.sh`, three runs on the builders' machine while other builds ran.
 - Lines of Rust: 3,203 in the crate (`tools/crate_seconds.sh`). Added by this build, tests apart: 1,298 (`forms.rs`
   316, `lib.rs` 167, `declaration.rs` 124, `body/` 691); tests 405 (`src/tests.rs` 199, `tests/standq/` 206). The pure
@@ -119,6 +119,8 @@ place: a one-off question is a question kept `Keeping::Once`.
 ## Names other packs lean on
 `NAMES.md` of the job folder holds them whole. The one read another pack makes: `standq.labels` (input
 `LabelsAsked`, output `LabelsShown`), whose rows are `LabelRow`, byte for byte `LabelledAnswer` of `typed-judgments`
-(proved as a property against that crate: `a_label_row_encodes_as_typed_judgments_labelled_answer`). A label is shown
+(proved as a property against that crate: `a_label_row_encodes_as_typed_judgments_labelled_answer`; and served to a
+nested call from another pack's act, its answer read as that crate's pairs:
+`standq_labels_is_served_to_a_nested_call_and_reads_as_typed_judgments_pairs`). A label is shown
 only to the readers of its answer and its fact (`ReaderRule::ReadersOfSources`). `typed-judgments`' fit job calls it
 nested, so its Grant names the power `standq.labels`. A task's "done means" is `QuestionCriteria`.

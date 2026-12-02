@@ -167,3 +167,22 @@ fn a_question_is_edited_paused_and_asked_by_its_own_asker_alone() {
     let paused: QuestionWritten = done_as(vault.call_as(&member.key, verbs::PAUSE, &QuestionNamed { question: mine.question }, home()));
     assert_eq!(paused.state, QuestionState::Paused, "the member writes on their own question");
 }
+
+/// The read `typed-judgments` fits on, called NESTED from another pack's act (as that pack's fit will call it): it is
+/// served, and its answer reads as `typed-judgments`' own pairs of a place and a labelled answer (its crate's form).
+/// No label exists while no answer can land (G9): the page is empty and ends.
+#[test]
+fn standq_labels_is_served_to_a_nested_call_and_reads_as_typed_judgments_pairs() {
+    use pack_typed_judgments::forms::LabelledAnswer;
+    use proofs_host::calling_pack::{CALL, Called, calling};
+    let (caller, caller_body) = calling(verbs::LABELS);
+    let mut vault = proofs_host::Vault::open(proofs_host::Build::default().with_pack(pack_standing_questions::declaration(), pack_standing_questions::body()).with_pack(caller.clone(), caller_body));
+    vault.install(&pack_standing_questions::declaration());
+    vault.install(&caller);
+    let written = create(&mut vault, &question(WORDS_1, ten_units(), Keeping::Once), home());
+    let asked = LabelsAsked { question: Some(pack_standing_questions::forms::question_name(&written.question)), version: Some(1), after: None };
+    let called: Called = vault.owner(CALL, &asked, home());
+    let output = called.done.unwrap_or_else(|| panic!("the nested read is served: {:?}", called.refused));
+    let (pairs, next): (Vec<(core_pack_api::rows::scope::Place, Option<LabelledAnswer>)>, Option<Vec<u8>>) = proofs_host::decode(&output);
+    assert!(pairs.is_empty() && next.is_none());
+}
