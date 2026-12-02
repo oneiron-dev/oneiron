@@ -177,13 +177,13 @@ fn an_attempt_whose_models_row_lost_an_ability_while_its_fill_was_held_is_handed
     assert_eq!(requests_at(&mut vault, "filler-b"), 1, "ONE request: the one the yes sent");
 }
 
-// TODAY (need MR-9), under the default asking policy, for a member who calls. The same loss of an ability during the
-// hold, at a filler whose entry READ A ROW (it was asked before, so it read its count): the core tells such a fill's
-// kept answer only to `call_port` with the request the fill was started with, and the request is made from the
-// model's row, which changed. The attempt that waited ends `model.not_confirmed` after its request left: nothing is
-// sent again, and no word a walk hands on for is given. MR-9 turns this round: the answer is handed.
+// Need MR-9 (the Gate's run c-gate-16: a kept fill is handed for its own request), under the default asking policy,
+// for a member who calls. The same loss of an ability during the hold, at a filler whose entry READ A ROW (it was
+// asked before, so it read its count): the core judges the fill's kept answer as `call_port` judges a run again, for
+// the request the fill was started with. The attempt that waited is handed the answer of the request the yes sent:
+// no refusal, no second ask, and nothing is sent again.
 #[test]
-fn today_an_attempt_whose_models_row_lost_an_ability_while_its_fill_was_held_at_a_filler_whose_entry_read_a_row_ends_not_confirmed_and_nothing_is_sent_again() {
+fn an_attempt_whose_models_row_lost_an_ability_while_its_fill_was_held_at_a_filler_whose_entry_read_a_row_is_handed_the_answer_the_yes_sent_for() {
     let mut vault = vault_with(&[asks_first("filler-b")]);
     let member = vault.let_in("member-a", Some(home()));
     let model = |abilities: Vec<ModelAbility>| Model { id: "family/filler-b".to_string(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: MODEL_CONTEXT_TOKENS, max_output_tokens: MODEL_MAX_OUTPUT_TOKENS, prices: Prices::default(), descriptions: ["a model".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities };
@@ -193,12 +193,15 @@ fn today_an_attempt_whose_models_row_lost_an_ability_while_its_fill_was_held_at_
     let first: AttemptAnswered = vault.owner(verbs::ATTEMPT_FREE, &asked, home());
     assert!(matches!(first.answer, SlotAnswer::Served { .. }), "the Owner's own attempt is served at once, and the filler's count row stands: {first:?}");
     let held = vault.call_as(&member.key, verbs::ATTEMPT_FREE, &asked, home());
-    assert!(matches!(held, CallAnswer::Held { .. }), "the attempt waits on its filler's held entry: {held:?}");
+    let CallAnswer::Held { receipt: waiting, .. } = held else { panic!("the attempt waits on its filler's held entry: {held:?}") };
     let _: RowsChanged = vault.owner(verbs::MODEL_PUT, &model(Vec::new()), home());
     vault.answer_the_one_open_ask();
-    let (_, refusals) = vault.ticks_and_refusals(8);
-    assert!(!refusals.is_empty() && refusals.iter().all(|refusal| refusal.word == words::NOT_CONFIRMED), "the attempt that waited ends not confirmed: {refusals:?}");
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.is_empty(), "nothing is refused: {refusals:?}");
     assert!(vault.open_asks().is_empty(), "no ask stands");
+    assert_eq!(receipts.iter().filter(|receipt| receipt.call == waiting.call && receipt.end == ReceiptEnd::Applied).count(), 1, "the attempt that waited is done: {receipts:?}");
+    let answer: AttemptAnswered = kept_answer_of(&mut vault, waiting.call).expect("the answer of the attempt that waited");
+    assert!(matches!(&answer.answer, SlotAnswer::Served { parts, .. } if parts == &vec![Part::Text { text: ANSWER_WORDS.to_string(), signature: None }]), "it is handed the answer of the request the yes sent: {answer:?}");
     assert_eq!(requests_at(&mut vault, "filler-b"), 2, "the Owner's request and the one the yes sent: nothing is sent again");
 }
 
