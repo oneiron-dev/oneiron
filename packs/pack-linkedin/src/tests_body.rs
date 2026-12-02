@@ -81,6 +81,8 @@ struct TheBox {
     presses: RefCell<Vec<Id>>,
     /// At each press: did a journal row of the send stand COMMITTED in the store?
     journal_at_press: RefCell<Vec<bool>>,
+    /// The site takes the press and shows nothing of it (a swallowed send).
+    swallows: Cell<bool>,
 }
 
 impl TheBox {
@@ -101,6 +103,7 @@ impl TheBox {
             prepared: RefCell::default(),
             presses: RefCell::default(),
             journal_at_press: RefCell::default(),
+            swallows: Cell::new(false),
         }
     }
 
@@ -259,6 +262,7 @@ impl CoreCalls for TheBox {
         // Send sends what the message box holds; a press of the target's control makes the request pending.
         match self.site.get() {
             Site::ProfileConnectable => self.site.set(Site::ProfilePending),
+            _ if self.swallows.get() => *self.composer.borrow_mut() = None,
             _ => {
                 if let Some(words) = self.composer.borrow_mut().take() {
                     let n = self.messages.borrow().len() + 1;
@@ -427,6 +431,23 @@ fn the_journal_is_committed_before_the_page_is_touched_and_a_send_without_it_pre
     assert_eq!(unknown.journal()[0].state, SendState::Asked);
     unknown.core.refuse_journal_from.set(None);
     assert_eq!((unknown.send("send 1").unwrap(), unknown.pressed()), (Encoded::Unknown, 1), "not confirmed, and never sent again");
+}
+
+/// Sentence 2 on the bench (the reading's MED tests_body.rs:241): a site that takes the press and shows nothing of
+/// it. The journal stands `Pressed`; every look-up says "cannot tell", never "not there"; a repeat of the send under
+/// its key, after the store is read again from the start, presses nothing.
+#[test]
+fn a_swallowed_send_stays_unknown_to_every_look_up_and_a_repeat_presses_nothing() {
+    let mut bench = Bench::new(Site::Shows);
+    bench.core.swallows.set(true);
+    assert_eq!(bench.send("send 1").unwrap(), Encoded::Leaving);
+    assert_eq!(bench.core.messages.borrow().len(), 1, "the site shows nothing of the press");
+    let ask = LookupRequest { identity: id("identity"), key: id("send 1") };
+    for _ in 0..2 {
+        assert_eq!(bench.run::<_, LookedUp>(&verbs::LOOKUP, &ask, Vec::new()).unwrap(), LookedUp::CannotTell);
+    }
+    assert_eq!(bench.journal().iter().map(|row| row.state.clone()).collect::<Vec<_>>(), vec![SendState::Pressed]);
+    assert_eq!((bench.send("send 1").unwrap(), bench.pressed()), (Encoded::Leaving, 1), "one press in all");
 }
 
 /// HIGH body.rs:174 (B2): THE TYPE IS PROVED APPLIED before the press is asked: the step list must show its step

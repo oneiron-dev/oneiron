@@ -42,12 +42,21 @@ pub fn ids_before(messages: &[PageMessage], attributed: &[(PageMessage, String)]
     ids
 }
 
-/// The read-back of a send over a transcript that names each message's sender: `attributed` holds each message
-/// with whether the transcript says this seat sent it; `before` the fingerprints of the ids read before the press
-/// (sorted); `words` the fingerprint of the send's words. Page text names no sender: its caller hands no message,
-/// and text alone proves nothing.
+/// The read-back of a send over a transcript that names each message's sender: `attributed` holds each message, in
+/// page order, with whether the transcript says this seat sent it; `before` the fingerprints of the ids read before
+/// the press (sorted); `words` the fingerprint of the send's words. Page text names no sender: its caller hands no
+/// message, and text alone proves nothing. Only a message AFTER the last one seen before the press counts (an older
+/// message that scrolls into view sits above them), and only one with an id (old `verified_send.rs`, a blank id is
+/// no proof). When the read before showed messages and none of them is on the page now, nothing can be placed: not
+/// seen.
 pub fn judge_send(attributed: &[(PageMessage, bool)], before: &[Id], words: &Id) -> SendSeen {
-    let mut new = attributed.iter().filter(|(message, own)| *own && &fingerprint(&message.text) == words && before.binary_search(&fingerprint(&message.id)).is_err());
+    let seen_before = |message: &PageMessage| before.binary_search(&fingerprint(&message.id)).is_ok();
+    let after = match attributed.iter().rposition(|(message, _)| seen_before(message)) {
+        Some(last) => &attributed[last + 1..],
+        None if before.is_empty() => attributed,
+        None => return SendSeen::NotSeen,
+    };
+    let mut new = after.iter().filter(|(message, own)| *own && !message.id.trim().is_empty() && &fingerprint(&message.text) == words && !seen_before(message));
     match (new.next(), new.next()) {
         (Some((message, _)), None) => SendSeen::Proved { id: message.id.clone() },
         (Some(_), Some(_)) => SendSeen::Ambiguous,

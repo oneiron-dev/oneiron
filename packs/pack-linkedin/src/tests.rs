@@ -204,6 +204,21 @@ proptest! {
         prop_assert_eq!(seen, if other == words { SendSeen::Ambiguous } else { SendSeen::Proved { id: "new-mine".into() } });
     }
 
+    /// The reading's MED proof.rs:49: an own message with the words that was NOT shown before but sits ABOVE the
+    /// last message seen before (an older one scrolled into view) proves nothing; nor does one with a blank id; nor
+    /// anything when none of the messages seen before is on the page now.
+    #[test]
+    fn an_older_message_scrolled_into_view_or_a_blank_id_proves_no_send(words in "[a-z]{1,8}( [a-z]{1,8}){0,3}") {
+        let seen = message("m1", "an earlier turn");
+        let before = proof::ids_before(&[seen.clone()], &[]);
+        let fp = proof::fingerprint(&words);
+        let older = (message("m0", &words), true);
+        prop_assert_eq!(proof::judge_send(&[older.clone(), (seen.clone(), false)], &before, &fp), SendSeen::NotSeen);
+        prop_assert_eq!(proof::judge_send(&[(seen.clone(), false), (message("  ", &words), true)], &before, &fp), SendSeen::NotSeen);
+        prop_assert_eq!(proof::judge_send(&[(message("m2", &words), true)], &before, &fp), SendSeen::NotSeen, "the message seen before is gone: nothing can be placed");
+        prop_assert_eq!(proof::judge_send(&[older, (seen, false), (message("m2", &words), true)], &before, &fp), SendSeen::Proved { id: "m2".into() });
+    }
+
     /// The page-text reader keeps its bounds on any page: every message's id is a fallback id, and the same page
     /// gives the same messages.
     #[test]
