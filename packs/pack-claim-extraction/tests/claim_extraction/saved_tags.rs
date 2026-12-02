@@ -43,13 +43,23 @@ fn vault() -> Vault {
     vault
 }
 
+/// A room inside the home world: a narrower place.
+fn room() -> core_pack_api::rows::scope::Place {
+    use core_pack_api::rows::scope::Axis;
+    core_pack_api::rows::scope::Place { relationship: Axis::One(core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("extract.test"), &[b"room"])), ..home() }
+}
+
 /// A turn with one message on `side`, its tags landed as an import's held tags: the turn's key and version.
 fn tagged_turn(vault: &mut Vault, origin: &str, side: &str, text: &str) -> SourceAt {
-    let turn: RowKey = vault.owner(talk::POST, &talk::Post { origin: origin.into(), side: side.into(), text: text.into() }, home());
+    tagged_turn_at(vault, origin, side, text, home())
+}
+
+fn tagged_turn_at(vault: &mut Vault, origin: &str, side: &str, text: &str, place: core_pack_api::rows::scope::Place) -> SourceAt {
+    let turn: RowKey = vault.owner(talk::POST, &talk::Post { origin: origin.into(), side: side.into(), text: text.into() }, place);
     // Owed and still queued: tagging's entry that hears armed the turn, and no reading has run.
     vault.tick_after(1_000);
     let held = TurnArgs { turn: turn.clone(), held: Some(HeldTags { model: "import-tagger-v0".into(), answer: SPANS.into(), sent: None }) };
-    let landed: TurnOutput = vault.owner(Name::new("tag.turn"), &held, home());
+    let landed: TurnOutput = vault.owner(Name::new("tag.turn"), &held, place);
     assert_eq!(landed.outcome, Outcome::Saved, "the held tags landed");
     let version = vault.stored_rows().into_iter().find(|(key, _)| key == &turn).map(|(_, row)| row.version()).expect("the turn is stored");
     vault.reopen();
@@ -71,7 +81,11 @@ fn extract_candidates_over_a_turn_with_saved_tags_and_no_model_returns_candidate
     assert_eq!(&WORDS[one.quote.start as usize..one.quote.end as usize], "Marguerite met Jonas", "the quote's offsets are bound by code");
     assert_eq!((one.passage.start, one.passage.end), (0, WORDS.len() as u32), "the passage is the message's text");
     assert_eq!((one.source.clone(), one.made_from, one.speaker, one.imported), (turn.clone(), MadeFrom::SavedTags, Speaker::Person, false));
-    assert_eq!(one.place, home(), "the candidate names the turn's own place and no wider one");
+    assert_eq!(one.place, home(), "the candidate names the turn's own place");
+    // A room's talk, read by a call at the whole world: the candidate names the room, no wider place.
+    let in_room = tagged_turn_at(&mut vault, "r1", "A", WORDS, room());
+    let found = candidates(&mut vault, vec![in_room]);
+    assert_eq!(found.candidates.iter().map(|c| c.place).collect::<Vec<_>>(), vec![room()], "{found:?}");
 
     // A quote that occurs twice in its passage is refused.
     let twice = tagged_turn(&mut vault, "t2", "A", TWICE);

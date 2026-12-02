@@ -124,6 +124,16 @@ fn after_a_close_a_reopen_and_a_tick_a_span_scored_twice_has_one_row_and_the_flo
     assert_eq!(reopened.changed, 1);
     assert_eq!(page(&mut vault, home()).spans[0].state, OwedState::Owed);
     assert_eq!(owed_rows(&mut vault), 1, "still one row");
+    // A mark at a version the source no longer has changes nothing.
+    let moved = SpansNamed { spans: vec![SourceAt { key: key.clone(), version: Id::of(Purpose::new("extract.test"), &[b"old"]) }] };
+    assert_eq!(refused(vault.owner_answer(verbs::OWED_DONE, &moved, home())).word, pack_claim_extraction::words::SOURCE_MOVED);
+    // The list in pages, best first: one span a page, the next page after the last key given.
+    note(&mut vault, "A second note, shorter.");
+    vault.ticks(4);
+    let first: OwedPage = vault.owner(verbs::OWED_PAGE, &OwedPageAsked { state: None, after: None, limit: 1 }, home());
+    let second: OwedPage = vault.owner(verbs::OWED_PAGE, &OwedPageAsked { state: None, after: first.next.clone(), limit: 1 }, home());
+    assert_eq!((first.spans.len(), second.spans.len(), second.next.clone()), (1, 1, None));
+    assert!(first.spans[0].score >= second.spans[0].score && first.spans[0].row != second.spans[0].row, "best first, each once");
 }
 
 #[test]
