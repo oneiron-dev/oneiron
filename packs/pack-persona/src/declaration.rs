@@ -6,7 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::powers::READ;
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PlaceFrom, RolePreset, ShownTo, Undo, VerbDecl, Version, Words};
@@ -34,7 +34,8 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     d.ports_filled = vec![board_port::PORT];
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
-    // The filler's entry reads Memory's rows: it names the core's read power beside its own name.
+    // The filler's entry reads the room's expression claims, rows of Memory's, under the pack's own power narrowed
+    // by the caller's audience (the board hands a filler no row): it asks the core's read power beside its entry.
     d.grant_asked = GrantAsked { powers: [verbs::BOARD_SECTION, READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
@@ -54,22 +55,18 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let at_input = |v: VerbDecl| VerbDecl { place: PlaceFrom::Input, ..v };
     let write = |name: Name, input: Name, output: Name, undo: Undo| at_input(VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &fx));
     let read = |name: Name, input: Name, output: Name| at_input(VerbDecl::read(name, input, output));
-    let card_loss = |v: VerbDecl| VerbDecl { losses: vec![Loss::SecretLeaving], ..v };
     vec![
         // Memory's withdraw takes a standing claim back; the contract cannot name a core move as the undo.
         write(verbs::STANDING_PROPOSE, form::STANDING_CLAIM_ARGS, form::STANDING_WRITTEN, Undo::Unstated),
         write(verbs::STANDING_SET, form::STANDING_CLAIM_ARGS, form::STANDING_WRITTEN, Undo::Unstated),
+        write(verbs::STANDING_ACCEPT, form::STANDING_REF, form::STANDING_WRITTEN, Undo::Unstated),
         VerbDecl { shows_to: ShownTo::Input { people: true, contacts: true }, ..read(verbs::STANDING_COMPILE, form::STANDING_COMPILE_ARGS, form::STANDING_BLOCK) },
-        // The brief's undo is `ByVerb(persona.expression.retract)`; the retract cannot be built until a body may withdraw
-        // its own claim (need R1), so no verb undoes a set today and it names none.
-        write(verbs::EXPRESSION_SET, form::EXPRESSION_CHANGE, form::EXPRESSION_WRITTEN, Undo::Unstated),
+        write(verbs::EXPRESSION_SET, form::EXPRESSION_CHANGE, form::EXPRESSION_WRITTEN, Undo::ByVerb { verb: verbs::EXPRESSION_RETRACT }),
         write(verbs::EXPRESSION_PROPOSE, form::EXPRESSION_CHANGE, form::EXPRESSION_WRITTEN, Undo::Unstated),
+        write(verbs::EXPRESSION_ACCEPT, form::EXPRESSION_REF, form::EXPRESSION_WRITTEN, Undo::ByVerb { verb: verbs::EXPRESSION_RETRACT }),
         write(verbs::EXPRESSION_RETRACT, form::EXPRESSION_REF, form::EXPRESSION_RETRACTED, Undo::ByVerb { verb: verbs::EXPRESSION_SET }),
         read(verbs::EXPRESSION_GET, form::EXPRESSION_GET_ARGS, form::EXPRESSION_SET),
-        VerbDecl { shows_to: ShownTo::Input { people: false, contacts: true }, ..read(verbs::SNAPSHOT_PREVIEW, form::CARD_ARGS, form::CARD_PREVIEW) },
-        card_loss(write(verbs::SNAPSHOT_EXPORT, form::CARD_EXPORT_ARGS, form::CARD_WRITTEN, Undo::OneWay)),
-        card_loss(write(verbs::SNAPSHOT_EDIT, form::CARD_EDIT_ARGS, form::CARD_WRITTEN, Undo::OneWay)),
-        read(verbs::SNAPSHOT_GET, form::CARD_GET_ARGS, form::CARD),
+        // The four verbs of a card (`persona.snapshot.*`) are declared when their bodies are built.
         // The board calls the entry at the caller's place: the place is the call's.
         VerbDecl::read(verbs::BOARD_SECTION, board_port::SECTION_REQUEST, board_port::SECTION_ANSWER).filling(board_port::PORT, board_port::FILL),
     ]
@@ -94,15 +91,16 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// Who holds what: an agent (a delegate's Grant) proposes about itself and reads; a member keeps their own
-/// preferences and cards; an admin also sets standing claims. The Owner holds every power by his own proof.
+/// Who holds what: an agent (a delegate's Grant) proposes about itself, observes and reads; a member keeps their own
+/// preferences (states, accepts a proposed one, retracts); an admin also sets and accepts standing claims. The Owner
+/// holds every power by his own proof.
 fn role_presets() -> Vec<RolePreset> {
-    let reads = [verbs::STANDING_COMPILE, verbs::EXPRESSION_GET, verbs::SNAPSHOT_PREVIEW, verbs::SNAPSHOT_GET];
+    let reads = [verbs::STANDING_COMPILE, verbs::EXPRESSION_GET];
     // `expression.propose` is in no preset: the pack that measures corrections calls it under its own Grant.
-    let member = [verbs::EXPRESSION_SET, verbs::EXPRESSION_RETRACT, verbs::SNAPSHOT_EXPORT, verbs::SNAPSHOT_EDIT];
+    let member = [verbs::EXPRESSION_SET, verbs::EXPRESSION_ACCEPT, verbs::EXPRESSION_RETRACT];
     vec![
-        RolePreset { role: DELEGATE, powers: [verbs::STANDING_PROPOSE, verbs::EXPRESSION_SET].into_iter().chain(reads.clone()).collect() },
+        RolePreset { role: DELEGATE, powers: [verbs::STANDING_PROPOSE, verbs::EXPRESSION_SET, verbs::EXPRESSION_RETRACT].into_iter().chain(reads.clone()).collect() },
         RolePreset { role: MEMBER, powers: member.clone().into_iter().chain(reads.clone()).collect() },
-        RolePreset { role: ADMIN, powers: member.into_iter().chain([verbs::STANDING_SET]).chain(reads).collect() },
+        RolePreset { role: ADMIN, powers: member.into_iter().chain([verbs::STANDING_SET, verbs::STANDING_ACCEPT]).chain(reads).collect() },
     ]
 }

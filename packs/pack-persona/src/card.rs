@@ -2,9 +2,10 @@
 //! renderings. Pure: the body hands in the claims its view gave (need C1 for the read).
 //!
 //! PORT of `crates/oneiron/src/persona_snapshot/compile.rs`: the clamp (lines 24 to 34: an unclear band never enters,
-//! the restricted band only for a live Owner with the key on), third-person rows struck by default and put in only by
-//! an explicit un-strike (lines 515 to 540), the caps (12 claims, 4 of one relation), the fingerprint over every row
-//! and its strike (lines 136 to 172), one line per row with no break a reader could split on (lines 255 to 285) and a
+//! the restricted band and every band above it only for a live Owner with the key on), third-person rows struck by
+//! default and put in only by an explicit un-strike (lines 515 to 540), the caps (12 claims, 4 of one relation), the
+//! fingerprint over a schema version, the subject, the identity line, the audience, the stale age and every row with
+//! its strike (lines 136 to 172), one line per row with no break a reader could split on (lines 255 to 285) and a
 //! code span no backtick closes early (lines 287 to 303); `export.rs` and `copy.rs`: the copy with the refs left out
 //! has the same rows and stamp, and a card older than the stale age carries a hint (no expiry).
 
@@ -29,14 +30,16 @@ pub struct Candidate {
     pub predicate: Name,
     pub value: String,
     pub sources: Vec<RowKey>,
-    /// The claim's sensitivity band (`core_pack_api::rows::scope::level`).
-    pub level: u8,
+    /// The claim's sensitivity band (`core_pack_api::rows::scope::level`); `None`: the band is unclear (no band was
+    /// read, or one no table names). An unclear band is not the unstamped one.
+    pub level: Option<u8>,
     /// `None`: a claim about the card's person; `Some(other)`: a private row about a third person, of that relation.
     pub third_person: Option<Id>,
 }
 
-/// What lets a band in: the restricted band for a card of a live Owner with `persona.snapshot.restricted` on; any
-/// band above it, or an unclear one, only with `persona.snapshot.top_band` on.
+/// What lets a band in. The old rule, exactly: a claim of an unclear band never enters; the restricted band and
+/// every band above it enter only a card of a live Owner with `persona.snapshot.restricted` on. The new key
+/// `persona.snapshot.top_band` only narrows: a band ABOVE the restricted one needs it on as well.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Clamp {
     pub of_a_live_owner: bool,
@@ -46,12 +49,12 @@ pub struct Clamp {
 
 impl Clamp {
     /// True when a claim of `band` may enter a card.
-    pub fn admits(&self, band: u8) -> bool {
+    pub fn admits(&self, band: Option<u8>) -> bool {
         match band {
-            b if b <= level::SENSITIVE => true,
-            level::RESTRICTED => (self.of_a_live_owner && self.restricted) || self.top_band,
-            // CHOICE[persona-top-band]: above the restricted band, and a band no table names, enters only with the key.
-            _ => self.top_band,
+            None => false,
+            Some(b) if b < level::RESTRICTED => true,
+            // CHOICE[persona-top-band]: the key admits nothing the old rule did not.
+            Some(b) => self.of_a_live_owner && self.restricted && (b == level::RESTRICTED || self.top_band),
         }
     }
 }
@@ -93,12 +96,33 @@ pub fn rows(ranked: &[Candidate], clamp: Clamp, caps: Caps, add: &[RowKey], stri
     out
 }
 
-/// The stamp: a fingerprint of the person, whom the card is for, and every row with its version and its strike.
-/// A changed source (a new version), another strike or another audience is another stamp.
-pub fn stamp(subject: Id, for_contact: Option<Id>, rows: &[(CardRow, Id)]) -> Id {
-    let mut parts: Vec<Vec<u8>> = vec![subject.to_stored().to_vec(), for_contact.map(|c| c.to_stored().to_vec()).unwrap_or_default()];
+/// The layout of what a stamp binds: a change of the layout is another stamp (old
+/// `PERSONA_SNAPSHOT_COMPILE_STAMP_SCHEMA_VERSION`).
+const STAMP_SCHEMA: &[u8] = b"persona.card.stamp/2";
+
+/// What a yes to a card is bound to, beside its rows: the person, the identity line as rendered, whom the card is
+/// for and the stale age in force.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bound<'a> {
+    pub subject: Id,
+    pub identity: &'a str,
+    pub for_contact: Option<Id>,
+    pub stale_after_secs: i64,
+}
+
+/// The stamp: a fingerprint of everything the yes is bound to and of every row with its version and its strike. A
+/// changed source (a new version), another strike, another audience, another name on the identity line or another
+/// stale age is another stamp.
+pub fn stamp(bound: &Bound, rows: &[(CardRow, Id)]) -> Id {
+    let mut parts: Vec<Vec<u8>> = vec![
+        STAMP_SCHEMA.to_vec(),
+        bound.subject.to_stored().to_vec(),
+        bound.identity.as_bytes().to_vec(),
+        bound.for_contact.map(|c| c.to_stored().to_vec()).unwrap_or_default(),
+        bound.stale_after_secs.to_be_bytes().to_vec(),
+    ];
     for (row, version) in rows {
-        parts.push([row.claim.table.as_str().as_bytes(), &row.claim.key, &version.to_stored(), &[u8::from(row.struck)]].concat());
+        parts.extend([row.claim.table.as_str().as_bytes().to_vec(), row.claim.key.clone(), version.to_stored().to_vec(), vec![u8::from(row.struck)]]);
     }
     let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
     Id::of(STAMP, &refs)
@@ -148,7 +172,7 @@ pub fn render(identity: &str, rows: &[CardRow], with_refs: bool) -> String {
     out
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

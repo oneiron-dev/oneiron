@@ -14,6 +14,7 @@ pub mod names {
     use core_pack_api::base::register::Name;
     pub const STANDING_CLAIM_ARGS: Name = Name::new("persona.form.standing_claim_args");
     pub const STANDING_WRITTEN: Name = Name::new("persona.form.standing_written");
+    pub const STANDING_REF: Name = Name::new("persona.form.standing_ref");
     pub const STANDING_COMPILE_ARGS: Name = Name::new("persona.form.standing_compile_args");
     pub const STANDING_BLOCK: Name = Name::new("persona.form.standing_block");
     pub const EXPRESSION_CHANGE: Name = Name::new("persona.form.expression_change");
@@ -108,7 +109,7 @@ pub struct ExpressionWritten {
     pub state: ClaimState,
 }
 
-/// `persona.expression.retract`: the claim to take back.
+/// `persona.expression.retract` and `persona.expression.accept`: the claim to take back, or the proposed one to accept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExpressionRef {
     pub claim: RowKey,
@@ -156,6 +157,12 @@ pub struct StandingClaimArgs {
 pub struct StandingWritten {
     pub claim: RowKey,
     pub state: ClaimState,
+}
+
+/// `persona.standing.accept`: the standing claim that waits, by the key `propose` answered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandingRef {
+    pub claim: RowKey,
 }
 
 /// `persona.standing.compile` (read by `agent-loop` at the start of a session): the block of `agent` at the world of

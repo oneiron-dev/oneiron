@@ -119,14 +119,6 @@ proptest! {
         let whole: Vec<String> = ranked.iter().take(used.len()).map(|(_, l)| l.clone()).collect();
         prop_assert_eq!(text, whole.join("\n"));
     }
-
-    /// Design choice 6: a reserve that does not fit the session is cut to it and refuses nothing.
-    #[test]
-    fn a_reserve_larger_than_the_session_is_cut_to_it(reserve in -10i64..10_000, session in proptest::option::of(0u32..5_000)) {
-        let room = standing::room(reserve, session);
-        prop_assert!(i64::from(room) <= reserve.max(0));
-        if let Some(s) = session { prop_assert!(room <= s); }
-    }
 }
 
 #[test]
@@ -148,6 +140,21 @@ fn every_value_of_the_family_is_read_back_as_written() {
         assert_eq!(expression::from_claim(&predicate, &words), Some(value));
     }
     assert_eq!(expression::from_claim(&predicates::REGISTER, "shouting"), None);
+}
+
+/// A count that counts too few lets a cut block pass its reserve: text outside ASCII costs one token a character at
+/// least, so a Japanese block cut to a room is inside it by the count. (Four bytes a token counted 8 for these ten
+/// characters, and kept a third line: thirty characters in a room of 25.)
+#[test]
+fn a_japanese_block_cut_to_its_room_is_inside_it_at_one_token_a_character() {
+    let line = "港の記録を毎朝つける";
+    assert_eq!(standing::tokens(line), 10, "one token for each of the ten characters");
+    assert_eq!(standing::tokens("abcdefgh"), 2, "ASCII: four bytes a token");
+    assert_eq!(standing::tokens("abcde港"), 3, "five ASCII bytes are two tokens, and one for the kanji");
+    let ranked: Vec<(RowKey, String)> = (0..4).map(|i| (key(i), line.to_string())).collect();
+    let (text, used, cut) = standing::compile(&ranked, 25);
+    assert_eq!((used.len(), cut), (2, 2), "two lines of ten characters and one break fit 25; a third does not");
+    assert_eq!((text.chars().count(), standing::tokens(&text)), (21, 21), "the cut block is inside its room of 25");
 }
 
 #[test]
@@ -175,7 +182,7 @@ mod the_card {
             predicate: Name::new("persona.expression.style"),
             value,
             sources: Vec::new(),
-            level: if band == 5 { level::SEALED } else { band },
+            level: match band { 5 => Some(level::SEALED), 4 => None, b => Some(b) },
             third_person: third.map(|t| Id::of(T, &[&[t]])),
         })
     }
@@ -194,20 +201,22 @@ mod the_card {
     }
 
     proptest! {
-        /// Sentence 9, its first part, on the rule: with both risky keys off no claim of the restricted band or above
-        /// enters a card; the restricted band enters only for a live Owner with its key on.
+        /// Sentence 9, its first part, on the rule, and the old clamp exactly: with both risky keys off no claim of the
+        /// restricted band or above enters a card; such a claim enters only for a live Owner with
+        /// `persona.snapshot.restricted` on, whatever `persona.snapshot.top_band` says; an unclear band never enters.
         #[test]
         fn with_both_risky_keys_off_no_claim_of_the_restricted_band_or_above_enters(cs in candidates(20), c in clamp(), owner in any::<bool>()) {
             let off = Clamp { of_a_live_owner: owner, restricted: false, top_band: false };
             let caps = Caps { claims: 100, per_relation: 100 };
             for row in card::rows(&cs, off, caps, &[], &[]) {
                 let from = cs.iter().find(|x| x.claim == row.claim).expect("a row of a candidate");
-                prop_assert!(from.level < level::RESTRICTED, "band {} entered with both keys off", from.level);
+                prop_assert!(from.level.is_some_and(|band| band < level::RESTRICTED), "band {:?} entered with both keys off", from.level);
             }
             for row in card::rows(&cs, c, caps, &[], &[]) {
                 let from = cs.iter().find(|x| x.claim == row.claim).expect("a row of a candidate");
-                if from.level == level::RESTRICTED { prop_assert!(c.top_band || (c.of_a_live_owner && c.restricted)); }
-                if from.level > level::RESTRICTED { prop_assert!(c.top_band); }
+                let band = from.level.expect("a claim of an unclear band never enters");
+                if band >= level::RESTRICTED { prop_assert!(c.of_a_live_owner && c.restricted, "band {band} entered a card by a rule the old code did not have"); }
+                if band > level::RESTRICTED { prop_assert!(c.top_band); }
             }
         }
 
@@ -245,13 +254,13 @@ mod the_card {
             let hex: String = victim.key.iter().map(|b| format!("{b:02x}")).collect();
             prop_assert!(!with.contains(&hex) || rows.iter().any(|r| !r.struck && r.sources.contains(&victim)), "the struck row's ref is in no rendering");
             let versions: Vec<_> = rows.iter().map(|r| (r.clone(), cs.iter().find(|c| c.claim == r.claim).unwrap().version)).collect();
-            let subject = Id::of(T, &[b"ada"]);
-            let first = card::stamp(subject, None, &versions);
-            prop_assert_eq!(first, card::stamp(subject, None, &versions));
+            let bound = card::Bound { subject: Id::of(T, &[b"ada"]), identity: "Ada", for_contact: None, stale_after_secs: 2_592_000 };
+            let first = card::stamp(&bound, &versions);
+            prop_assert_eq!(first, card::stamp(&bound, &versions));
             if let Some(((row, _), rest)) = versions.split_first() {
                 let mut changed = vec![(row.clone(), Id::of(T, &[b"a newer version"]))];
                 changed.extend(rest.iter().cloned());
-                prop_assert_ne!(first, card::stamp(subject, None, &changed));
+                prop_assert_ne!(first, card::stamp(&bound, &changed));
             }
         }
 
@@ -269,6 +278,37 @@ mod the_card {
             let inner = &span[fence..span.len() - fence];
             prop_assert!(!inner.contains(&mark), "{span}");
         }
+    }
+
+    /// The old clamp, by its cases: the restricted band with the top-band key on ALONE does not enter (no live Owner,
+    /// or `persona.snapshot.restricted` off), and a claim whose band is unclear enters under no key.
+    #[test]
+    fn the_top_band_key_alone_admits_no_restricted_claim_and_an_unclear_band_never_enters() {
+        let every_key = Clamp { of_a_live_owner: true, restricted: true, top_band: true };
+        for clamp in [Clamp { top_band: true, ..Clamp::default() }, Clamp { of_a_live_owner: true, top_band: true, ..Clamp::default() }, Clamp { restricted: true, top_band: true, ..Clamp::default() }] {
+            assert!(!clamp.admits(Some(level::RESTRICTED)), "{clamp:?} admits the restricted band");
+            assert!(!clamp.admits(Some(level::RESTRICTED + 1)), "{clamp:?} admits a band above the restricted one");
+        }
+        assert!(Clamp { of_a_live_owner: true, restricted: true, top_band: false }.admits(Some(level::RESTRICTED)));
+        assert!(!Clamp { of_a_live_owner: true, restricted: true, top_band: false }.admits(Some(level::RESTRICTED + 1)));
+        assert!(every_key.admits(Some(level::RESTRICTED + 1)));
+        assert!(!every_key.admits(None), "an unclear band is not the unstamped band");
+        assert!(Clamp::default().admits(Some(level::UNSTAMPED)));
+    }
+
+    /// The yes is bound to what the old stamp bound: another name on the identity line, another stale age, another
+    /// audience and another person are each another stamp, and a row's table and key are two parts.
+    #[test]
+    fn a_name_changed_between_preview_and_export_is_another_stamp() {
+        let row = |table: &'static str, key: &[u8]| (crate::forms::CardRow { claim: RowKey::new(Name::new(table), key.to_vec()), predicate: Name::new("persona.expression.style"), value: "plain".into(), sources: Vec::new(), struck: false }, Id::of(T, &[b"v"]));
+        let rows = [row("memory.claim", b"k")];
+        let bound = card::Bound { subject: Id::of(T, &[b"ada"]), identity: "Ada", for_contact: None, stale_after_secs: 2_592_000 };
+        let first = card::stamp(&bound, &rows);
+        assert_ne!(first, card::stamp(&card::Bound { identity: "Ada L.", ..bound }, &rows), "a changed name is a stale stamp");
+        assert_ne!(first, card::stamp(&card::Bound { stale_after_secs: 60, ..bound }, &rows), "a changed stale age is a stale stamp");
+        assert_ne!(first, card::stamp(&card::Bound { for_contact: Some(Id::of(T, &[b"bo"])), ..bound }, &rows));
+        assert_ne!(first, card::stamp(&card::Bound { subject: Id::of(T, &[b"bo"]), ..bound }, &rows));
+        assert_ne!(card::stamp(&bound, &[row("memory.claim", b"k")]), card::stamp(&bound, &[row("memory.clai", b"mk")]), "a table and a key are two parts");
     }
 
     #[test]

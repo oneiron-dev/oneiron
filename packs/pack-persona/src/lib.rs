@@ -41,11 +41,16 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const STANDING_PROPOSE: Name = Name::new("persona.standing.propose");
     pub const STANDING_SET: Name = Name::new("persona.standing.set");
+    /// A person (an Owner, an Admin) accepts a standing claim that waits.
+    pub const STANDING_ACCEPT: Name = Name::new("persona.standing.accept");
     pub const STANDING_COMPILE: Name = Name::new("persona.standing.compile");
     pub const EXPRESSION_SET: Name = Name::new("persona.expression.set");
     pub const EXPRESSION_PROPOSE: Name = Name::new("persona.expression.propose");
+    /// The person a proposed value is about accepts it.
+    pub const EXPRESSION_ACCEPT: Name = Name::new("persona.expression.accept");
     pub const EXPRESSION_RETRACT: Name = Name::new("persona.expression.retract");
     pub const EXPRESSION_GET: Name = Name::new("persona.expression.get");
+    // The four verbs of a card are not declared yet: their bodies are not built (NOTES.md, "What is NOT done").
     pub const SNAPSHOT_PREVIEW: Name = Name::new("persona.snapshot.preview");
     pub const SNAPSHOT_EXPORT: Name = Name::new("persona.snapshot.export");
     pub const SNAPSHOT_EDIT: Name = Name::new("persona.snapshot.edit");
@@ -106,11 +111,13 @@ pub mod words {
     pub const NO_SUCH_ROW: Name = Name::new("persona.no_such_row");
     /// A card is of a person, and the subject named is not one.
     pub const NOT_A_PERSON: Name = Name::new("persona.not_a_person");
-    /// The verb is built only as far as its names: the core lacks what its body needs (see NOTES.md).
-    pub const NOT_BUILT: Name = Name::new("persona.not_built");
+    /// The caller is not the person or agent the row is about, and the act is theirs alone: a standing block is
+    /// compiled for its own agent, a preference is stated and a proposed value accepted by the person it is about.
+    pub const NOT_THE_SUBJECT: Name = Name::new("persona.not_the_subject");
 
-    pub const RECEIPTS: &[Name] = &[PROPOSED, EXPORTED];
-    pub const ERRORS: &[Name] = &[STALE_STAMP, INPUT_UNREADABLE, NO_SUCH_ENTRY, VALUE_REFUSED, FROM_LATER, NO_SUCH_ROW, NOT_A_PERSON, NOT_BUILT];
+    /// The words code says today. `EXPORTED`, `STALE_STAMP` and `NOT_A_PERSON` come with the card's verbs.
+    pub const RECEIPTS: &[Name] = &[PROPOSED];
+    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, VALUE_REFUSED, FROM_LATER, NO_SUCH_ROW, NOT_THE_SUBJECT];
 }
 
 /// The compiled body a host adds beside [`declaration`].

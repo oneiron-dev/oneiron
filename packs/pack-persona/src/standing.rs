@@ -2,9 +2,10 @@
 //!
 //! PORT of `crates/oneiron/src/persona_snapshot/standing.rs`: a name of 1 to 128 bytes that is not blank (lines 90
 //! to 93); a block is the live claims, one line `predicate: words` each, joined by a line break (lines 395 to 420);
-//! whole claims are cut from the end of the ranking until the text fits (lines 412 to 425). Not carried, by design
-//! choice 6 of the pack's brief: the refusal when the reserve does not fit the session (lines 346 to 350); a reserve
-//! that does not fit is cut to what fits and refuses no turn.
+//! whole claims are cut from the end of the ranking until the text fits (lines 412 to 425). Lines 346 to 350 held two
+//! rules: a reader who is not the block's own agent is refused (carried, in the body's compile), and a reserve that
+//! does not fit the session is refused (not carried, by design choice 6 of the pack's brief: it is cut to what fits
+//! and refuses no turn).
 
 use core_pack_api::rows::store::RowKey;
 
@@ -22,11 +23,14 @@ pub fn room(reserve: i64, session: Option<u32>) -> u32 {
     session.map_or(reserve, |s| reserve.min(s))
 }
 
-/// A token count with no tokenizer in a pack: one token for every four bytes, rounded up. It counts no fewer tokens
-/// than a byte-pair tokenizer gives for most text, so a block cut by it fits.
-// CHOICE[persona-token-count]: the old code counted with the engine's tokenizer; a pack names none, so it counts four bytes a token.
+/// A token count with no tokenizer in a pack, made so that it does not count too few: one token for every character
+/// outside ASCII (a kana, a kanji or a hangul syllable is one token or more in a byte-pair tokenizer), and one token
+/// for every four bytes of ASCII, rounded up. A block cut by it is inside its room by this count.
+// CHOICE[persona-token-count]: the old code counted with the engine's tokenizer; a pack names none until the core counts tokens for a pack.
 pub fn tokens(text: &str) -> u32 {
-    u32::try_from(text.len().div_ceil(4)).unwrap_or(u32::MAX)
+    let ascii = text.bytes().filter(u8::is_ascii).count();
+    let outside = text.chars().count() - ascii;
+    u32::try_from(outside + ascii.div_ceil(4)).unwrap_or(u32::MAX)
 }
 
 /// The block compiled from ranked claims (`key`, `predicate: words`): whole claims are cut from the end until the

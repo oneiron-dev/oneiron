@@ -1,16 +1,22 @@
-//! The compiled body: one module per group of verbs.
+//! The compiled body: the reads here, the claims an act is shown in `claims`, the writes in `writes`.
 
+mod claims;
 mod writes;
 
-use crate::forms::board::SectionRequest;
-use crate::forms::{StandingBlock, StandingCompileArgs};
+use crate::expression::{self, Candidate};
+use crate::forms::board::{Cell, CellValue, SectionAnswer, SectionRequest, TypedRow};
+use crate::forms::{ClaimState, ExpressionGetArgs, ExpressionLive, ExpressionRef, ExpressionSet, ExpressionValue, ExpressionWritten, SaidBy, StandingBlock, StandingCompileArgs, StandingRef, StandingWritten};
 use crate::{declaration, keys, kinds, standing, verbs, words};
-use core_pack_api::decls::setting::Value;
+use claims::{Claims, Read};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::{KindDecl, View};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::WriterClass;
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::{KindDecl, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use writes::ClaimWrite;
+use writes::{ClaimWrite, written};
 
 /// The persona pack's body.
 pub struct PersonaBody {
@@ -37,19 +43,90 @@ impl PersonaBody {
     }
 }
 
+/// A read's answer.
+fn read<T: Serialize>(output: &T) -> Result<Answer, Refusal> {
+    Ok(Answer { output: postcard::to_allocvec(output).expect("plain data encodes"), ..Answer::default() })
+}
+
+/// The values that stand among `live` claims of the expression family about ONE subject, in the family's order.
+fn standing_values(live: &[&Read]) -> Vec<ExpressionLive> {
+    let moment = |m: Option<Moment>| m.unwrap_or(Moment(0));
+    let read: Vec<(Candidate, ExpressionValue, SaidBy)> = live
+        .iter()
+        .filter_map(|r| {
+            let value = expression::from_claim(&r.claim.predicate, &r.claim.value)?;
+            let said_by = expression::said_by(r.claim.source)?;
+            // CHOICE[persona-accepted-proposal]: a claim held at birth (a model's inference, a model's value beside
+            // the person's word) is live only by the person's own accept: from that moment it ranks as their word.
+            let accepted = r.claim.writer.class != WriterClass::Human && r.claim.believed.from > r.claim.holds.from;
+            let (rank, from) = if accepted { (SaidBy::Stated, moment(r.claim.believed.from)) } else { (said_by, moment(r.claim.holds.from)) };
+            Some((Candidate { predicate: r.claim.predicate.clone(), said_by: rank, from, learned: moment(r.claim.believed.from), claim: r.key.clone() }, value, said_by))
+        })
+        .collect();
+    let candidates: Vec<Candidate> = read.iter().map(|(c, _, _)| c.clone()).collect();
+    let of = |key: &RowKey| read.iter().find(|(c, _, _)| &c.claim == key);
+    expression::live_values(&candidates).into_iter().filter_map(|w| of(&w.claim).map(|(_, value, said_by)| ExpressionLive { value: value.clone(), said_by: *said_by, claim: w.claim.clone(), since: w.from })).collect()
+}
+
 impl PersonaBody {
-    /// `persona.standing.compile`. A pair with no name set, or no room kept for it, gives no block, and that needs no
-    /// claim read. A block with a name and room is compiled from the live claims of the agent at the world, which a
-    /// body cannot read yet (need C1): it refuses `persona.not_built` and refuses no turn.
-    fn standing_block(&self, cx: &ActContext, args: StandingCompileArgs) -> Result<Answer, Refusal> {
+    /// `persona.standing.compile`: the block of `args.agent` at the place of the call, for that agent alone (old
+    /// `standing.rs` lines 346 to 347). A pair with no name set, or no room kept for it, gives no block. Else the
+    /// live claims the reader is shown, in the order of their keys (the core's claim holds no salience to rank by),
+    /// whole claims cut from the end to the room: the reserve, or the session's room when that is smaller. A reserve
+    /// larger than a session is cut and refuses no turn (design choice 6).
+    fn standing_block(&self, claims: &Claims, args: StandingCompileArgs) -> Result<Answer, Refusal> {
+        let cx = claims.cx;
+        if cx.actor.id != args.agent {
+            return Err(Refusal::new(words::NOT_THE_SUBJECT, "a standing block is compiled for its own agent"));
+        }
         let name = cx.settings.get(&keys::STANDING_NAME).and_then(Value::as_text).unwrap_or_default();
         let reserve = cx.settings.get(&keys::STANDING_RESERVE).and_then(Value::as_int).unwrap_or(0);
         let room = standing::room(reserve, args.room_tokens);
         if !standing::names_a_block(name) || room == 0 {
-            return Ok(Answer { output: postcard::to_allocvec(&StandingBlock::default()).expect("plain data encodes"), ..Answer::default() });
+            return read(&StandingBlock::default());
         }
-        // NEED[C1]: the live claims of `args.agent` at `cx.place`, ranked, then `standing::compile(&ranked, room)`.
-        Err(Refusal::new(words::NOT_BUILT, "the standing block's claims cannot be read by a pack yet (NOTES.md, C1)"))
+        let mut ranked: Vec<(RowKey, String)> = claims.live_about(&kinds::STANDING, &args.agent).into_iter().map(|r| (r.key, format!("{}: {}", r.claim.predicate, r.claim.value))).collect();
+        ranked.sort();
+        let (text, used, cut) = standing::compile(&ranked, room);
+        read(&StandingBlock { name: name.to_string(), text, claims: used, cut, tokens: room })
+    }
+
+    /// `persona.expression.get`: at most one value for each predicate, among the live claims about the subject that
+    /// the reader is shown at the place of the call.
+    fn expression_get(&self, claims: &Claims, args: ExpressionGetArgs) -> Result<Answer, Refusal> {
+        let live = claims.live_about(&kinds::EXPRESSION, &args.subject);
+        read(&ExpressionSet { live: standing_values(&live.iter().collect::<Vec<_>>()) })
+    }
+
+    /// `persona.board_section`, the filler's entry of `board.section`: how each person the reader is shown at the
+    /// place wants to be spoken to, one typed row for each value that stands (the claim's key, whose it is, the
+    /// value, who said it). It reads under the pack's own power narrowed by the caller's audience, so a claim of a
+    /// world the reader may not see is no row and no source. The section rides the state part of a frame.
+    fn board_section(&self, claims: &Claims, request: SectionRequest) -> Result<Answer, Refusal> {
+        if request.part != crate::forms::board::Part::State {
+            return read(&SectionAnswer::default());
+        }
+        let live = claims.live(&kinds::EXPRESSION);
+        let mut people: Vec<_> = live.iter().map(|r| r.subject).collect();
+        people.sort();
+        people.dedup();
+        let mut rows = Vec::new();
+        for person in people {
+            let theirs: Vec<&Read> = live.iter().filter(|r| r.subject == person).collect();
+            for value in standing_values(&theirs) {
+                let (label, words) = expression::to_claim(&value.value)?;
+                let cells = vec![
+                    Cell { label: "person".into(), value: CellValue::Person(person) },
+                    Cell { label: label.as_str().rsplit('.').next().unwrap_or_default().into(), value: CellValue::Text(words) },
+                    Cell { label: "said_by".into(), value: CellValue::Text(format!("{:?}", value.said_by).to_lowercase()) },
+                ];
+                rows.push(TypedRow { key: value.claim, cells, verbs: Vec::new(), pinned: false });
+            }
+        }
+        let total = rows.len() as u64;
+        let after = request.after.and_then(|key| rows.iter().position(|row| row.key == key)).map_or(0, |at| at + 1);
+        let rows = rows.into_iter().skip(after).take(request.rows_max as usize).collect();
+        read(&SectionAnswer { rows, total, counts: Vec::new() })
     }
 }
 
@@ -66,21 +143,27 @@ impl CompiledBody for PersonaBody {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let write = ClaimWrite { cx, view, memory: core.memory(), subject_kind: self.kind(&kinds::SUBJECT) };
+        let claims = Claims { cx, view, memory: core.memory() };
         if name == &verbs::STANDING_PROPOSE || name == &verbs::STANDING_SET {
             write.standing(name, self.kind(&kinds::STANDING), self.args(name, cx, input)?)
         } else if name == &verbs::EXPRESSION_SET || name == &verbs::EXPRESSION_PROPOSE {
             write.expression(name, self.kind(&kinds::EXPRESSION), self.args(name, cx, input)?)
+        } else if name == &verbs::STANDING_ACCEPT {
+            let args: StandingRef = self.args(name, cx, input)?;
+            let (claim, batch) = write.accept(self.kind(&kinds::STANDING), &args.claim, false)?;
+            written(&StandingWritten { claim, state: ClaimState::Live }, ClaimState::Live, batch)
+        } else if name == &verbs::EXPRESSION_ACCEPT {
+            let args: ExpressionRef = self.args(name, cx, input)?;
+            let (claim, batch) = write.accept(self.kind(&kinds::EXPRESSION), &args.claim, true)?;
+            written(&ExpressionWritten { claim, state: ClaimState::Live }, ClaimState::Live, batch)
+        } else if name == &verbs::EXPRESSION_RETRACT {
+            write.retract(self.kind(&kinds::EXPRESSION), self.args(name, cx, input)?)
+        } else if name == &verbs::EXPRESSION_GET {
+            self.expression_get(&claims, self.args(name, cx, input)?)
         } else if name == &verbs::STANDING_COMPILE {
-            self.standing_block(cx, self.args(name, cx, input)?)
+            self.standing_block(&claims, self.args(name, cx, input)?)
         } else if name == &verbs::BOARD_SECTION {
-            // The board's request, read as `context-board` publishes it; the section is how each person in the room
-            // wants to be spoken to, read from their live expression claims (need C1). A refusing filler leaves the
-            // section out and the frame is still built.
-            let _request: SectionRequest = self.args(name, cx, input)?;
-            Err(Refusal::new(words::NOT_BUILT, "the room's expression claims cannot be read by a pack yet (NOTES.md, C1)"))
-        } else if self.declaration.verbs.iter().any(|v| &v.name == name) {
-            // NEED[C1]: every read of this pack decodes a claim, which a body cannot; NEED[R1]: the retract.
-            Err(Refusal::new(words::NOT_BUILT, format!("{name} is declared and its body waits for the core (NOTES.md)")))
+            self.board_section(&claims, self.args(name, cx, input)?)
         } else {
             Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the persona pack has no entry {name}")))
         }
