@@ -33,7 +33,7 @@ holds a report; `seal.identity.set` is in no role preset.
 | 1 | NOT PASSED | G32, G72, SEAL-LEAF: no verifier reads a PDF here |
 | 2 | NOT PASSED | G5, G72, G32, G3, SEAL-LEAF (G1 is built; `esign` has not landed: a stand-in of it calls the port) |
 | 3 | NOT PASSED | G5, G72, G32 (no organ asks, Secret does not sign). The rule itself is built and proved with Secret as a closure: `tests::binding::an_ask_for_another_range_operation_place_or_digest_is_refused_before_secret_is_asked`, `..._the_key_signs_only_the_hash_of_the_attributes_over_the_place_computed_here_once_for_each_place`, `..._a_sealed_output_is_admitted_only_with_the_issued_signature_in_its_hole_and_its_bytes_unchanged_outside` |
-| 4 | NOT PASSED | G26 (a request with no secret, answered inside the call), G72, G32. Its rules are proved as properties: `tests::pure::*` (time stamp failed: plain, says why; an origin is listed by scheme, host and port only; every hop checked again) |
+| 4 | NOT PASSED | G26 (a request with no secret, answered inside the call), G19 (the services' and origins' hosts are known only at run time, from the Settings, so no row of declared requests can name them), G72, G32. Its rules are proved as properties: `tests::pure::*` (time stamp failed: plain, says why; an origin is listed by scheme, host and port only; every hop checked again) |
 | 5 | PART | the identity row after a close, a reopen and a tick: `s5_installed_and_used_with_no_step_by_hand_after_a_close_a_reopen_and_a_tick_the_identity_row_is_there`. A seal stopped in the middle, sealed once after the reopen: NOT PASSED, G5, G72, G32 |
 | 6 | PART | no power, nothing from the three reads (refused by the Gate, before the body); a member elsewhere sees no identity of home; a member may not set one: `s6_a_reader_with_no_power_gets_nothing_from_identity_read_inspect_and_verify`. "A reader who may not read the artifact": by `CHOICE[SEAL-8]` the pack reads no artifact, so the bytes are the reader's own; no door proves more |
 | 7 | PASSED | `s7_with_no_identity_the_port_answers_no_identity_and_none_is_generated_with_no_organ_it_answers_organ_not_here` (through the port, from a stand-in of `esign` calling as its NAMES say) |
@@ -76,6 +76,9 @@ is erased with nothing BY DESIGN (below), and no other row of the pack exists; a
   question for the lead before it is ported.
 - `seal.identity.set` does not refuse a certificate that does not match its key: SEAL-N1 (the public part of a key
   Secret keeps).
+- The second opinion's host-side proof (`crates/oneiron-organ-host/src/seal/evidence.rs`, 1,309 lines): it reads the
+  DSS of the sealed PDF with a PDF parser in the host, and checks time stamps and revocation material with crates the
+  old host pinned (`x509-tsp`, `pkix-chain`); the same question as the signature place, and a run of its own.
 - The sizing of an organ call (`O/observe.rs`): a measurement for when an organ runs (beacon 4); nothing to measure yet.
 - Receipt words (`sealed`, `sealed_without_time`, `verified`, `input_refused`) and the word `seal.try_again`: declared
   with the code that ends in them.
