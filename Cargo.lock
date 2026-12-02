@@ -2753,7 +2753,7 @@ dependencies = [
  "core-grant",
  "core-pack",
  "core-pack-api",
- "core-secret",
+ "pack-tasks",
  "postcard",
  "proofs-host",
  "proptest",

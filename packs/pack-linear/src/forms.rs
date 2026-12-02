@@ -151,6 +151,13 @@ pub struct CursorRow {
     pub cursor: Option<String>,
 }
 
+/// `linear.issue`: the task that links one issue; `None` once that link was unbound (the row stays: a plain delete
+/// of a travelling row comes back from another machine).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueLinkRow {
+    pub task: Option<Id>,
+}
+
 /// `linear.account`: the handle of the kept login (an id), never its value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountRow {

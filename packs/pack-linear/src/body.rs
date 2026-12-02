@@ -50,6 +50,14 @@ pub fn event_key(task: &Id, digest: &Id) -> RowKey {
     RowKey::new(kinds::EVENT, [&task.to_stored()[..], b"/", &digest.to_stored()[..]].concat())
 }
 
+/// The key of an issue's row: the issue id's bytes, at most [`ISSUE_ID_MOST`] of them.
+pub fn issue_key(issue_id: &str) -> RowKey {
+    RowKey::new(kinds::ISSUE, issue_id.as_bytes())
+}
+
+/// A ceiling on an issue id's bytes (Linear's ids are UUIDs, 36 bytes): it keeps a key small, it is no policy.
+pub const ISSUE_ID_MOST: usize = 128;
+
 const CURSOR_KEY: &[u8] = b"pull";
 const ACCOUNT_KEY: &[u8] = b"login";
 
@@ -157,7 +165,7 @@ impl LinearBody {
 
     /// The task must be shown to the caller, inside the call's place.
     fn shown_task(&self, cx: &ActContext, view: &dyn View, task: &Id) -> Result<Row, Refusal> {
-        let row = view.get(&task_key(task)).filter(|row| row.place.is_inside(&cx.place));
+        let row = view.get(&task_key(task)).filter(|row| row.place.is_inside(&cx.place) && row.kind == kinds::TASK);
         row.ok_or_else(|| Refusal::new(words::NO_SUCH_TASK, "no such task at this place"))
     }
 
@@ -168,35 +176,69 @@ impl LinearBody {
             return Err(Refusal::new(words::ALREADY_BOUND, "the task is bound already: unbind it first"));
         }
         if let Some(issue) = &args.issue {
-            self.issue_free(cx, view, issue)?;
+            self.issue_free(cx, issue)?;
         }
         // The link's generation only goes up (an unbind keeps the row): an old expected revision never reads as
         // current again, and a create of this generation is a new operation.
         let generation = before.map_or(1, |link| link.mapping_revision.saturating_add(1));
+        let claim = match &args.issue {
+            Some(issue) => self.claim_issue(cx, view, core, &issue.issue_id, &args.task, task_row.place)?,
+            None => Batch::new(),
+        };
         let link = LinkRow { task: Some(args.task), issue: args.issue, mapping_revision: generation, owed: true, ..LinkRow::default() };
-        let batch = self.put_link(cx, view, core, &args.task, task_row.place, &link)?;
+        let batch = self.put_link(cx, view, core, &args.task, task_row.place, &link)?.and(claim);
         done(&Self::state(args.task, &link), batch)
     }
 
     /// An issue of the team in force that no other task links (old `LinearMappingOp::Link`: "an issue of the
     /// configured tracker team that no other TASK links").
-    fn issue_free(&self, cx: &ActContext, view: &dyn View, issue: &IssueRef) -> Result<(), Refusal> {
-        if issue.team_id != self.mapping(cx)?.team {
+    /// Old `linear_sync/facade.rs` lines 376 to 387: a team is set, the issue is of it, its id and identifier are
+    /// not blank (and the id within its ceiling).
+    fn issue_free(&self, cx: &ActContext, issue: &IssueRef) -> Result<(), Refusal> {
+        let team = self.mapping(cx)?.team;
+        if team.is_empty() || issue.team_id != team {
             return Err(Refusal::new(words::INPUT_UNREADABLE, format!("{} is not an issue of the team that {} names", issue.identifier, keys::TEAM)));
         }
-        if self.task_of_issue(view, &issue.issue_id).is_some() {
-            return Err(Refusal::new(words::ISSUE_TAKEN, format!("another task links {}", issue.identifier)));
+        if issue.issue_id.trim().is_empty() || issue.identifier.trim().is_empty() || issue.issue_id.len() > ISSUE_ID_MOST {
+            return Err(Refusal::new(words::INPUT_UNREADABLE, format!("an issue's id and identifier are not blank, and the id holds at most {ISSUE_ID_MOST} bytes")));
         }
         Ok(())
     }
 
-    /// The task linked to an issue, by a scan of the links this act is shown.
+    /// The issue's row for this task, put naming the task as its source. A row that names another task refuses
+    /// (`linear.issue_taken`); one this act is not shown refuses in Memory (`memory.not_shown`) and tells nothing of
+    /// the task behind it. So two tasks never link one issue, whoever can see whom.
+    fn claim_issue(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, issue_id: &str, task: &Id, place: core_pack_api::rows::scope::Place) -> Result<Batch, Refusal> {
+        let key = issue_key(issue_id);
+        if let Some(row) = view.get(&key) {
+            let held: IssueLinkRow = row.read_in_form().map_err(|_| unreadable_row(&key))?;
+            if held.task.is_some_and(|other| &other != task) {
+                return Err(Refusal::new(words::ISSUE_TAKEN, "another task links this issue"));
+            }
+        }
+        self.put_issue(cx, view, core, issue_id, task, place, Some(*task))
+    }
+
+    fn put_issue(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, issue_id: &str, task: &Id, place: core_pack_api::rows::scope::Place, holder: Option<Id>) -> Result<Batch, Refusal> {
+        let draft = Draft::in_form(issue_key(issue_id), kinds::ISSUE, place, &IssueLinkRow { task: holder }).map_err(|_| unreadable_row(&issue_key(issue_id)))?;
+        core.memory().put_table_row(view, self.kind(&kinds::ISSUE), &Self::writer(cx), draft, &[task_key(task)])
+    }
+
+    /// The link's issue row, released: it stays, holding no task.
+    fn release_issue(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, task: &Id, link: &LinkRow, place: core_pack_api::rows::scope::Place) -> Result<Batch, Refusal> {
+        match &link.issue {
+            Some(issue) if view.get(&issue_key(&issue.issue_id)).is_some() => self.put_issue(cx, view, core, &issue.issue_id, task, place, None),
+            _ => Ok(Batch::new()),
+        }
+    }
+
+    /// The task linked to an issue, by the issue's key (old `task_verb/linear_store.rs` lines 252 to 257).
     fn task_of_issue(&self, view: &dyn View, issue_id: &str) -> Option<(Id, Row, LinkRow)> {
-        view.scan(&kinds::LINK, &[]).into_iter().find_map(|(_, row)| {
-            let link: LinkRow = row.read_in_form().ok()?;
-            let task = link.task?;
-            (!link.opted_out && link.issue.as_ref().is_some_and(|i| i.issue_id == issue_id)).then_some((task, row, link))
-        })
+        let held: IssueLinkRow = view.get(&issue_key(issue_id))?.read_in_form().ok()?;
+        let task = held.task?;
+        let row = view.get(&link_key(&task))?;
+        let link: LinkRow = row.read_in_form().ok()?;
+        (!link.opted_out && link.issue.as_ref().is_some_and(|i| i.issue_id == issue_id)).then_some((task, row, link))
     }
 
     /// An unbind keeps the link's row with a state that says unbound (a plain delete of a row that travels comes
@@ -205,7 +247,8 @@ impl LinearBody {
         let (row, link) = self.link(cx, view, &args.task)?.filter(|(_, link)| !link.opted_out).ok_or_else(|| Refusal::new(words::NOT_BOUND, "the task has no link"))?;
         merge::refuse_while_pending(&link)?;
         let unbound = Self::unbound(args.task, &link);
-        done(&Self::state(args.task, &unbound), self.put_link(cx, view, core, &args.task, row.place, &unbound)?)
+        let released = self.release_issue(cx, view, core, &args.task, &link, row.place)?;
+        done(&Self::state(args.task, &unbound), self.put_link(cx, view, core, &args.task, row.place, &unbound)?.and(released))
     }
 
     fn unbound(task: Id, link: &LinkRow) -> LinkRow {
@@ -240,16 +283,21 @@ impl LinearBody {
             return Err(Refusal::new(words::MAPPING_STALE, format!("the mapping is at revision {}", current.mapping_revision)));
         }
         let revision = current.mapping_revision.saturating_add(1);
+        let mut issue_rows = Batch::new();
         let next = match args.op {
             MappingOp::Link { issue } => {
                 if current.issue.is_some() && !current.opted_out {
                     return Err(Refusal::new(words::ALREADY_BOUND, "the task is linked already: unlink it first"));
                 }
-                self.issue_free(cx, view, &issue)?;
+                self.issue_free(cx, &issue)?;
+                issue_rows = self.claim_issue(cx, view, core, &issue.issue_id, &args.task, task_row.place)?;
                 // A link with no common base: every field that differs at the next change is a clash.
                 LinkRow { task: Some(args.task), issue: Some(issue), mapping_revision: revision, ..LinkRow::default() }
             }
-            MappingOp::Unlink => LinkRow { task: Some(args.task), opted_out: true, mapping_revision: revision, ..LinkRow::default() },
+            MappingOp::Unlink => {
+                issue_rows = self.release_issue(cx, view, core, &args.task, &current, task_row.place)?;
+                LinkRow { task: Some(args.task), opted_out: true, mapping_revision: revision, ..LinkRow::default() }
+            }
             MappingOp::Mirror => {
                 if current.issue.is_some() && !current.opted_out {
                     return Err(Refusal::new(words::ALREADY_BOUND, "the task is linked already"));
@@ -257,7 +305,7 @@ impl LinearBody {
                 LinkRow { task: Some(args.task), mapping_revision: revision, owed: true, ..LinkRow::default() }
             }
         };
-        let mut batch = self.put_link(cx, view, core, &args.task, task_row.place, &next)?;
+        let mut batch = self.put_link(cx, view, core, &args.task, task_row.place, &next)?.and(issue_rows);
         let digest = Id::of(crate::purposes::EVENT, &[b"mapping", &args.task.to_stored(), &revision.to_le_bytes()]);
         let event = EventRow { task: args.task, kind: EventKind::MappingEdit, direction: Direction::TaskToIssue, digest, how: ApplyHow::Applied, at: cx.at, content: None };
         if let Some(more) = self.put_event(cx, view, core, task_row.place, &event)? {
@@ -294,7 +342,8 @@ impl LinearBody {
             // push keeps its link until its outcome settles.
             return match self.link(cx, view, &told.task)? {
                 Some((row, link)) if !link.opted_out && link.pushed_in.is_none() => {
-                    done(&TrackerTold { mirrored: false }, self.put_link(cx, view, core, &told.task, row.place, &Self::unbound(told.task, &link))?)
+                    let released = self.release_issue(cx, view, core, &told.task, &link, row.place)?;
+                    done(&TrackerTold { mirrored: false }, self.put_link(cx, view, core, &told.task, row.place, &Self::unbound(told.task, &link))?.and(released))
                 }
                 _ => done(&TrackerTold { mirrored: false }, Batch::new()),
             };
@@ -499,7 +548,8 @@ impl LinearBody {
             return Err(Refusal::new(words::SENT_NOT_PROVED, "Linear's answer names another issue than the create asked for"));
         }
         let next = merge::settled_push(&link, &issued, operation, link.task_revision);
-        let mut batch = self.put_link(cx, view, core, &task, row.place, &next)?;
+        let claim = self.claim_issue(cx, view, core, &issued.issue.issue_id, &task, row.place)?;
+        let mut batch = self.put_link(cx, view, core, &task, row.place, &next)?.and(claim);
         // Our own write's event: a pull that reads it back finds its digest and does nothing.
         let digest = merge::event_digest(&issued.issue.issue_id, &issued.event_id);
         let event = EventRow { task, kind: EventKind::Push, direction: Direction::TaskToIssue, digest, how: ApplyHow::Applied, at: cx.at, content: Some(merge::content_digest(&issued)) };

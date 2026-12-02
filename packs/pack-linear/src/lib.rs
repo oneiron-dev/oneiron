@@ -44,6 +44,11 @@ pub mod kinds {
     pub const CURSOR: Name = Name::new("linear.cursor");
     /// The handle of the kept login the requests use (never its value). One row, at the vault.
     pub const ACCOUNT: Name = Name::new("linear.account");
+    /// One row per Linear issue id: the task that links it (old `task_verb/linear_store.rs`, the issue-keyed reverse
+    /// entry). The one-issue rule is kept by this key, never by a scan. Travels; goes with the task.
+    pub const ISSUE: Name = Name::new("linear.issue");
+    /// The kind of a task's entity (NAMES[tasks], section 4).
+    pub const TASK: Name = Name::new("tasks.task");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.

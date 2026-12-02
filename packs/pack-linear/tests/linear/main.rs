@@ -1,10 +1,10 @@
 //! The pack's tests through the Gate and the base host, in ONE test binary. `every_pack` holds what every pack owes
 //! (installed with no step by hand; close, reopen and tick; the second reader); `gate` the sentences of the pack's gate
-//! that can pass on the core and the packs on this branch. The sentences that need a task of the `tasks` pack, which
-//! has not landed on this branch, are reported NOT PASSED in the pack's notes and have no test here.
+//! that can pass on the core and the packs on this branch; `with_tasks` the link's rules against the real `tasks`.
 
 mod every_pack;
 mod gate;
+mod with_tasks;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Place;
@@ -21,6 +21,14 @@ pub fn home() -> Place {
 pub fn installed() -> Vault {
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
     vault.install(&declaration());
+    vault
+}
+
+/// A rooted vault with this pack and the real `tasks` installed by the core's verb.
+pub fn installed_with_tasks() -> Vault {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(pack_tasks::declaration(), pack_tasks::body()));
+    vault.install(&declaration());
+    vault.install(&pack_tasks::declaration());
     vault
 }
 

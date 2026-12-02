@@ -22,11 +22,11 @@ serde_json = { workspace = true }
 chrono = { version = "=0.4.45", default-features = false, features = ["alloc"] }
 
 # The pack's tests: the declaration and the pure parts (`src/tests.rs`), and the pack in a real vault through the
-# base host against a Linear-shaped service on this machine's loopback (`tests/`). Only the tests see these crates.
+# base host beside the real pack `tasks` (`tests/`). Only the tests see these crates.
 [dev-dependencies]
 core-gate = { workspace = true }
 core-grant = { workspace = true }
 core-pack = { workspace = true }
-core-secret = { workspace = true }
+pack-tasks = { path = "../pack-tasks" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
