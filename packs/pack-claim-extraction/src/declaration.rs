@@ -65,7 +65,9 @@ fn declared_kinds() -> Vec<KindDecl> {
     let mut hint = KindDecl::new(kinds::HINT, TABLE_RECORD, Shape::Record);
     hint.indexed = Indexed { words: true, vector: false, graph: false };
     hint.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    vec![owed, hint]
+    // Written naming the turn only: it outlives an erase of the message it ties, and goes with the turn's.
+    let turn_of = KindDecl::new(kinds::TURN_OF, kinds::TURN_OF, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    vec![owed, hint, turn_of]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

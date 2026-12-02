@@ -290,6 +290,43 @@ fn an_edit_through_the_cores_edit_document_after_the_mark_makes_the_span_owed_ag
     assert_eq!(refusal.word, words::SOURCE_MOVED, "{refusal:?}");
 }
 
+/// A message erased is told by its key alone. Its turn's owed row went with it (the message was one of its sources);
+/// the pack's own tie row, which names the turn only, finds the turn, and the turn is scored again from the message
+/// left: owed again, and nothing of the erased message is left in the pack's rows.
+#[test]
+fn an_erase_of_one_message_of_a_turn_leaves_its_other_message_owed_and_nothing_of_the_erased_one() {
+    use pack_claim_extraction::forms::{OwedRow, OwedState, TurnOf};
+    use pack_claim_extraction::kinds;
+    let mut vault = vault();
+    let turn: RowKey = vault.owner(talk::POST, &talk::Post { origin: "g1".into(), side: "A".into(), text: WORDS.into(), also: Vec::new() }, home());
+    vault.ticks(2);
+    let erased = message_of(&mut vault, &turn);
+    let also = vec![core_pack_api::base::hex::encode(&erased.key)];
+    let _: RowKey = vault.owner(talk::POST, &talk::Post { origin: "g1".into(), side: "A".into(), text: "Ingrid flew to Oslo on Monday".into(), also }, home());
+    vault.ticks(2);
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let body: core_pack_api::rows::memory::EntityBody = rows.iter().find(|(k, _)| k == &turn).and_then(|(_, row)| row.read()).expect("the turn");
+    let named: Vec<&str> = body.fields["messages"].split(' ').collect();
+    assert_eq!(named.len(), 2, "a turn of two messages");
+    let kept = RowKey::new(core_pack_api::rows::memory::TABLE_ENTITY, core_pack_api::base::hex::decode_vec_any_case(named[0]).expect("hex"));
+    assert_ne!(kept, erased);
+    assert_eq!(rows.iter().filter(|(k, _)| k.table == kinds::TURN_OF).count(), 2, "each message is tied to its turn");
+    vault.erase(&erased, home());
+    vault.ticks(2);
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let owed: Vec<OwedRow> = rows.iter().filter(|(k, _)| k.table == kinds::OWED).filter_map(|(_, row)| row.read_in_form().ok()).collect();
+    let [owed] = owed.as_slice() else { panic!("one owed row, the turn's, scored again: {owed:?}") };
+    assert_eq!(owed.source.key, turn);
+    assert_eq!(owed.scored_from.iter().map(|s| s.key.clone()).collect::<Vec<_>>(), vec![kept.clone()], "scored from the message left alone");
+    let ties: Vec<TurnOf> = rows.iter().filter(|(k, _)| k.table == kinds::TURN_OF).filter_map(|(_, row)| row.read_in_form().ok()).collect();
+    assert_eq!(ties, vec![TurnOf { turn: turn.clone() }], "the erased message's tie went; the kept one's stands");
+    assert!(rows.iter().filter(|(k, _)| k.table == kinds::OWED || k.table == kinds::TURN_OF).all(|(_, row)| !row.body.windows(erased.key.len()).any(|w| w == erased.key.as_slice())), "no row of the pack holds the erased message's key");
+    let listed = owed(&mut vault).spans.into_iter().find(|s| s.source.key == turn).expect("listed");
+    assert_eq!(listed.state, OwedState::Owed);
+}
+
 /// Group A of the second mend (a turn's list is its writer's): a turn at home whose list names a message of a turn
 /// in a room gives nothing, and says so, before any text or tag is read; the sweep lists no span of it.
 #[test]

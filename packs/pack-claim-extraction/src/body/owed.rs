@@ -3,8 +3,8 @@
 //! is not final (CHOICE[EXTR-3]): the state is read against the floor in force, so a lower floor makes a skipped
 //! span owed again at once, and a raised one skips it while it stays listed.
 
-use super::{ExtractBody, done, encode, owed_kind, write_context};
-use crate::forms::{OwedPage, OwedPageAsked, OwedRow, OwedSeen, OwedState, SourceAt, SpansChanged, SpansNamed, Swept, TextRead};
+use super::{ExtractBody, done, encode, owed_kind, turn_of_kind, write_context};
+use crate::forms::{OwedPage, OwedPageAsked, OwedRow, OwedSeen, OwedState, SourceAt, SpansChanged, SpansNamed, Swept, TextRead, TurnOf};
 use crate::talk::{key_of_hex, said_now, said_of, texts_of};
 use crate::sieve_rules::{Carry, Rules, SieveBounds};
 use crate::{keys, kinds, theirs, words};
@@ -22,25 +22,54 @@ pub const OWED_PAGE_AT_MOST: u32 = 1000;
 /// The most spans one call of `extract.owed.done` or `.reopen` names (a ceiling in code: the caller chose the list).
 pub const SPANS_AT_MOST: usize = 4096;
 
-/// The key of a source's owed row: the source's key in its stored form, then `/owed`.
+/// The key of a source's owed row: the source's key in its stored form (prefix-free: a scan by it takes in no other
+/// source's rows), then a fingerprint of the KEYS of the text rows it was scored from, then `/owed`. An erase of one
+/// of those rows closes that key for good (core: an erased key stays shut); the source scored again from the rows
+/// left lands at a new key.
+pub fn owed_key(source: &RowKey, scored_from: &[TextRead]) -> RowKey {
+    let mut key = owed_prefix(source);
+    let keys: Vec<Vec<u8>> = scored_from.iter().map(|t| postcard::to_allocvec(&t.key).expect("a row key encodes")).collect();
+    let parts: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+    key.extend_from_slice(&core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("extract.owed_from"), &parts).to_stored());
+    key.extend_from_slice(b"/owed");
+    RowKey::new(kinds::OWED, key)
+}
+
+pub fn owed_prefix(source: &RowKey) -> Vec<u8> {
+    postcard::to_allocvec(source).expect("a row key encodes")
+}
+
+/// The owed rows of one source the view gives, newest scoring first (one stands but between an erase and a sweep).
+fn owed_of(view: &dyn View, source: &RowKey) -> Vec<(RowKey, Row, OwedRow)> {
+    let mut rows: Vec<(RowKey, Row, OwedRow)> = view
+        .scan(&kinds::OWED, &owed_prefix(source))
+        .into_iter()
+        .filter_map(|(key, row)| Some((RowKey::new(kinds::OWED, key), owed_row(&row).filter(|o| &o.source.key == source)?, row)))
+        .map(|(key, owed, row)| (key, row, owed))
+        .collect();
+    rows.sort_by(|a, b| b.2.scored_at.cmp(&a.2.scored_at));
+    rows
+}
+
 /// The most read rows one stretch of the sweep looks at again (a ceiling in code; the oldest looked at first).
 pub const RECHECK_AT_MOST: usize = 16;
 
 /// The owed row's source still stands at the version scored, and every text row scored still SAYS what was read.
 fn says_as_read(view: &dyn View, memory: &dyn MemoryCalls, owed: &OwedRow) -> bool {
     view.get(&owed.source.key).is_some_and(|r| r.version() == owed.source.version)
-        && owed.scored_from.iter().all(|at| at.said.is_some() && said_now(view, memory, &at.key) == Some((at.version, at.said.expect("checked"))))
+        && owed.scored_from.iter().all(|at| at.said.is_some_and(|said| said_now(view, memory, &at.key) == Some((at.version, said))))
+}
+
+/// The key of the row that ties a message to its turn: a fingerprint of the message's key, so that the row holds no
+/// word of the message and the tie is found from the key an erase is told by.
+pub fn turn_of_key(message: &RowKey) -> RowKey {
+    let at = postcard::to_allocvec(message).expect("a row key encodes");
+    RowKey::by_id(kinds::TURN_OF, core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("extract.turn_of"), &[&at]))
 }
 
 /// A source closed by an erase or not shown to the pack's own Grant: passed over; the stretch goes on.
 fn passed_over(r: &Refusal) -> bool {
     ["memory.not_shown", "memory.row_erased"].contains(&r.word.as_str())
-}
-
-pub fn owed_key(source: &RowKey) -> RowKey {
-    let mut key = postcard::to_allocvec(source).expect("a row key encodes");
-    key.extend_from_slice(b"/owed");
-    RowKey::new(kinds::OWED, key)
 }
 
 fn owed_row(row: &Row) -> Option<OwedRow> {
@@ -111,10 +140,21 @@ impl ExtractBody {
         for change in heard.changes {
             // A message heard: the turn it names is scored again (texts_of checks the turn names it back). Its erase
             // took the turn's owed row with it (the message is one of its sources).
+            // A message erased (or archived) is told by its key alone: its turn is found by the pack's own tie row,
+            // which went nowhere with the message (it names the turn only), and is scored again from the messages
+            // left; the tie goes.
             let source = if change.kind == theirs::TALK_MESSAGE {
                 let named = view.get(&change.key).and_then(|m| m.read::<EntityBody>()).and_then(|b| b.fields.get("turn").and_then(|t| key_of_hex(t)));
+                let tie = turn_of_key(&change.key);
                 match (change.how, named) {
                     (HeardHow::Written | HeardHow::Changed, Some(turn)) => turn,
+                    (HeardHow::Erased | HeardHow::Archived, _) => match view.get(&tie).and_then(|r| r.read_in_form::<TurnOf>().ok()) {
+                        Some(TurnOf { turn }) => {
+                            batch = batch.delete(tie);
+                            turn
+                        }
+                        None => continue,
+                    },
                     _ => continue,
                 }
             } else {
@@ -123,15 +163,14 @@ impl ExtractBody {
             if !scored_now.insert(source.clone()) {
                 continue;
             }
-            let key = owed_key(&source);
-            let standing = view.get(&key);
+            let standing = owed_of(view, &source);
             if change.kind != theirs::TALK_MESSAGE && matches!(change.how, HeardHow::Archived | HeardHow::Erased) {
-                if standing.is_some() {
+                for (key, _, _) in standing {
                     batch = batch.delete(key);
                 }
                 continue;
             }
-            match self.score_one(cx, view, memory, &wcx, &rules, &source, standing.as_ref().and_then(owed_row))? {
+            match self.score_one(cx, view, memory, &wcx, &rules, &source, standing.into_iter().next().map(|(_, _, owed)| owed))? {
                 Some(put) => {
                     batch = batch.and(put);
                     scored += 1;
@@ -185,8 +224,21 @@ impl ExtractBody {
         let best = texts.iter().map(|t| self.score(cx, &t.text, t.speaker, &BTreeSet::new()).1).max_by_key(|s| s.score);
         let (score, mut features) = best.map(|s| (s.score, s.features)).unwrap_or_default();
         features.extend(Self::sieve_flags(rules, &texts));
+        // Each message of a turn is tied to its turn by a row naming the turn only (written once).
+        let ties: Vec<(RowKey, Place)> = texts.iter().filter(|t| row.kind == theirs::TALK_TURN && &t.text_row != source).map(|t| (turn_of_key(&t.text_row), row.place)).collect();
         let new = OwedRow { source: SourceAt { key: source.clone(), version }, score, features, scored_at: cx.at, read: None, scored_from, checked_at: None };
-        match self.put_owed(view, memory, wcx, owed_key(source), row.place, &new) {
+        let tied = TurnOf { turn: source.clone() };
+        let key = owed_key(source, &new.scored_from);
+        // A row of this source at another key (scored from other text rows) goes: one row a source.
+        let others = owed_of(view, source).into_iter().map(|(other, _, _)| other).filter(|other| other != &key);
+        let put = self.put_owed(view, memory, wcx, key.clone(), row.place, &new).map(|put| others.fold(put, |put, other| put.delete(other))).and_then(|mut put| {
+            for (key, place) in ties.into_iter().filter(|(key, _)| view.get(key).and_then(|r| r.read_in_form::<TurnOf>().ok()).as_ref() != Some(&tied)) {
+                let draft = Draft::in_form(key, kinds::TURN_OF, place, &tied).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the tie row encodes"))?;
+                put = put.and(memory.put_table_row(view, turn_of_kind(self), wcx, draft, std::slice::from_ref(source))?);
+            }
+            Ok(put)
+        });
+        match put {
             Ok(put) => Ok(Some(put)),
             Err(r) if passed_over(&r) => Ok(None),
             Err(r) => Err(r),
@@ -244,12 +296,7 @@ impl ExtractBody {
         let (mut changed, mut unchanged, mut moved) = (0u32, 0u32, 0u32);
         let mut batch = core_pack_api::rows::store::Batch::new();
         for span in &asked.spans {
-            let key = owed_key(&span.key);
-            let Some(row) = view.get(&key).filter(|row| row.place.is_inside(&cx.place)) else {
-                unchanged += 1;
-                continue;
-            };
-            let Some(mut owed) = owed_row(&row) else {
+            let Some((key, row, mut owed)) = owed_of(view, &span.key).into_iter().next().filter(|(_, row, _)| row.place.is_inside(&cx.place)) else {
                 unchanged += 1;
                 continue;
             };

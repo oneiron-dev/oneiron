@@ -44,6 +44,10 @@ pub mod kinds {
     /// One question a landed claim would answer: a Record of Memory's, indexed by words, written from the claim
     /// (erased with it). A search aid, never evidence.
     pub const HINT: Name = Name::new("extract.hint");
+    /// What ties a message to its turn: a row of the pack's own table keyed by a fingerprint of the message's key
+    /// (no word of the message), holding the turn's key, written naming the TURN only (read by its readers, erased
+    /// with it). When the message is erased, its turn is scored again from the messages left.
+    pub const TURN_OF: Name = Name::new("extract.turn_of");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.

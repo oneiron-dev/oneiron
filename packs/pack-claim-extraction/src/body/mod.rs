@@ -189,6 +189,10 @@ fn owed_kind(body: &ExtractBody) -> &KindDecl {
     body.kind(&kinds::OWED)
 }
 
+fn turn_of_kind(body: &ExtractBody) -> &KindDecl {
+    body.kind(&kinds::TURN_OF)
+}
+
 fn hint_kind(body: &ExtractBody) -> &KindDecl {
     body.kind(&kinds::HINT)
 }

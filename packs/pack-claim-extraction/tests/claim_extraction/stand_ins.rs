@@ -121,7 +121,7 @@ pub mod talk {
             let (EntityId(turn), batch) = core.memory().put_entity(view, kind(&TURN), &writer, entity(post.origin.clone(), fields, None))?;
             let turn_key = RowKey::by_id(TABLE_ENTITY, turn);
             let message_fields = [("turn".to_string(), hex(&turn_key.key))].into_iter().collect();
-            let (EntityId(message), more) = core.memory().put_entity(view, kind(&MESSAGE), &writer, entity(format!("{}/0", post.origin), message_fields, Some(post.text)))?;
+            let (EntityId(message), more) = core.memory().put_entity(view, kind(&MESSAGE), &writer, entity(format!("{}/{}", post.origin, post.also.len()), message_fields, Some(post.text)))?;
             let message_key = RowKey::by_id(TABLE_ENTITY, message);
             let _ = read_entity;
             let messages = std::iter::once(hex(&message_key.key)).chain(post.also).collect::<Vec<_>>().join(" ");

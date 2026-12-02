@@ -329,6 +329,12 @@ pub struct OwedRow {
     pub checked_at: Option<Moment>,
 }
 
+/// The body of an `extract.turn_of` row: the turn a message (named by the row's key, a fingerprint) belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnOf {
+    pub turn: RowKey,
+}
+
 /// One text row an owed row was scored from: its key, its version, and the fingerprint of its text (a message's
 /// folded document) as read. The fingerprint is in no key; `None` (a row stored before it was kept) never matches.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -75,7 +75,7 @@ proptest! {
     #[test]
     fn two_sources_have_two_owed_keys_and_neither_begins_the_other(a in proptest::collection::vec(any::<u8>(), 0..40), b in proptest::collection::vec(any::<u8>(), 0..40)) {
         prop_assume!(a != b);
-        let (ka, kb) = (owed_key(&RowKey::new(kinds::OWED, a)), owed_key(&RowKey::new(kinds::OWED, b)));
+        let (ka, kb) = (owed_key(&RowKey::new(kinds::OWED, a), &[]), owed_key(&RowKey::new(kinds::OWED, b), &[]));
         prop_assert_ne!(&ka, &kb);
         prop_assert!(!kb.key.starts_with(&ka.key) && !ka.key.starts_with(&kb.key));
     }
