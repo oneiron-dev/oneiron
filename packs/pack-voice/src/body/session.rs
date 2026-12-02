@@ -48,7 +48,8 @@ struct CallState {
     reply: Option<ReplyOut>,
     /// What the person heard of the reply before this one, for the next reply's model (FIX 4899).
     heard_note: Option<String>,
-    /// Turns not written yet: the agent's turn of a reply that was cut is written with the next part that may wait.
+    /// Turns not written yet. Both turns of an exchange are written when its reply is over: at its drain, at its
+    /// cut, or with the next part that settles.
     owed: Vec<OwedTurn>,
 }
 
@@ -66,6 +67,15 @@ struct ReplyOut {
 struct OwedTurn {
     text: String,
     complete: bool,
+}
+
+/// Whether a part exists to settle the turns owed, or only tries them on its way.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Settling {
+    /// The part settles: a first write that is refused refuses the part.
+    Settles,
+    /// The part must not fail or wait for a turn (a cut): a refused write stays owed.
+    Tries,
 }
 
 /// What the pack `egress-policy` said of one clause.
@@ -161,7 +171,10 @@ impl At<'_> {
                 }
                 None
             }
-            PartIn::Drained { epoch } => self.drained(&mut state, epoch)?,
+            PartIn::Drained { epoch } => {
+                self.drained(&mut state, epoch)?;
+                None
+            }
             PartIn::OutputFailed { epoch } => {
                 if let Some(plan) = state.floor.output_failed(epoch) {
                     self.stopped(&mut state, plan, &mut run);
@@ -171,7 +184,8 @@ impl At<'_> {
             PartIn::HangUp => {
                 let plan = state.floor.end();
                 self.stopped(&mut state, plan, &mut run);
-                self.post_owed(&mut state)?
+                self.post_owed(&mut state, Settling::Settles)?;
+                None
             }
         };
         if let Some(held) = waits {
@@ -215,6 +229,8 @@ impl At<'_> {
         if !said.is_empty() && self.keeps_turns(state) {
             state.owed.push(OwedTurn { text: said, complete: false });
         }
+        // The turns owed are tried at once and the stop waits on none of them: one that is refused stays owed.
+        self.post_owed(state, Settling::Tries).ok();
     }
 
     /// Sound the person made. At "I stopped speaking" the utterance is heard by the same part that ends it, and
@@ -297,10 +313,12 @@ impl At<'_> {
             Err(FloorRefusal::ReplyStillLive) => return Ok(None),
             Err(other) => return Err(floor_refused(other)),
         };
-        state.owed.push(OwedTurn { text: heard.to_string(), complete: true });
-        if let Some(held) = self.post_owed(state)? {
-            return Ok(Some(held));
-        }
+        // What an earlier cut left owed is settled before anything of this reply is made.
+        self.post_owed(state, Settling::Settles)?;
+        // The person's turn is owed once the reply is made, and written with the agent's turn when the reply is
+        // over (the old record wrote both rows once the answer had stopped): a reply whose model call fails
+        // leaves no turn behind, so the same part handed in again writes none twice.
+        let persons_turn = self.keeps_turns(state).then(|| OwedTurn { text: heard.to_string(), complete: true });
         let found = match self.recalled(heard, &state.roster)? {
             Step::Went(found) => found,
             Step::Waits(held) => return Ok(Some(held)),
@@ -343,6 +361,7 @@ impl At<'_> {
                     state.floor.reply_text_done(epoch);
                     reply.played = Some(0);
                     state.reply = Some(reply);
+                    state.owed.extend(persons_turn);
                     if let Some(plan) = state.floor.verdict_stops(epoch, true) {
                         self.stopped(state, plan, run);
                     }
@@ -362,23 +381,25 @@ impl At<'_> {
         }
         state.floor.reply_text_done(epoch);
         state.reply = Some(reply);
+        state.owed.extend(persons_turn);
         run.out.push(PartOut::ReplyRendered { epoch });
         Ok(None)
     }
 
     /// Everything handed out of the reply was played: the agent's hold on the floor ends, and its turn is
     /// written whole. A reply whose model call ended without a stop keeps every word, as an incomplete turn.
-    fn drained(&self, state: &mut CallState, epoch: u64) -> Result<Option<HeldAct>, Refusal> {
+    fn drained(&self, state: &mut CallState, epoch: u64) -> Result<(), Refusal> {
         match state.floor.playout_drained(epoch, false) {
             Ok(true) => {}
-            Ok(false) | Err(FloorRefusal::ReplyStillPending) => return Ok(None),
+            Ok(false) | Err(FloorRefusal::ReplyStillPending) => return Ok(()),
             Err(other) => return Err(floor_refused(other)),
         }
-        if let Some(reply) = state.reply.take().filter(|reply| !reply.written.is_empty()) {
+        let keeps = self.keeps_turns(state);
+        if let Some(reply) = state.reply.take().filter(|reply| keeps && !reply.written.is_empty()) {
             state.owed.push(OwedTurn { text: reply.written, complete: reply.stopped_itself });
         }
         state.heard_note = None;
-        self.post_owed(state)
+        self.post_owed(state, Settling::Settles)
     }
 
     /// What recall finds for the words heard, as text for the reply's model; `None` when it found nothing, was
@@ -443,20 +464,30 @@ impl At<'_> {
     /// with other people (someone is in the roster of this part) reads `voice.transcripts.keep` again at each
     /// part, so switching it off during a call stops the keeping from the next turn: off, no turn is written and
     /// what was owed is dropped. (Old `voice_host/record.rs`, `keeps_turns`.)
-    fn post_owed(&self, state: &mut CallState) -> Result<Option<HeldAct>, Refusal> {
+    ///
+    /// Each turn is written once: a turn whose write is done, or held for an ask (a held write stays with this
+    /// act when it ends done, and lands at the yes), leaves the list. A write that is refused keeps its turn
+    /// owed. It refuses the part only where the part settles ([`Settling::Settles`]) and no turn was written by
+    /// this act yet: then nothing was applied, and the same part handed in again writes nothing twice.
+    fn post_owed(&self, state: &mut CallState, settling: Settling) -> Result<(), Refusal> {
         if !self.keeps_turns(state) {
             state.owed.clear();
-            return Ok(None);
+            return Ok(());
         }
+        let mut written = false;
         while let Some(turn) = state.owed.first() {
             // NAMES[talk]: `talk.turn.post`, built against section 2 of its brief; the pack is not built.
             let post = TurnPost { thread: state.start.thread, head_read: None, answers: None, parts: vec![turn.text.clone()], once_for: None, continues: None, regenerates: None, end: if turn.complete { TurnEnd::Complete } else { TurnEnd::Incomplete } };
-            match self.call_or_refuse::<_, TurnPosted>(&names::TALK_TURN_POST, &post)? {
-                Step::Went(_) => drop(state.owed.remove(0)),
-                Step::Waits(held) => return Ok(Some(held)),
+            match self.call::<_, TurnPosted>(&names::TALK_TURN_POST, &post)? {
+                Inner::Done(_) | Inner::Held(_) => {
+                    state.owed.remove(0);
+                    written = true;
+                }
+                Inner::Refused(refusal) if settling == Settling::Settles && !written => return Err(refused(&names::TALK_TURN_POST, &refusal)),
+                Inner::Refused(_) => break,
             }
         }
-        Ok(None)
+        Ok(())
     }
 }
 

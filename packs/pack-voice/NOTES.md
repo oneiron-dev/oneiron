@@ -57,8 +57,15 @@ unguarded effect, no kind, no job, no hook, no port, no request outside the vaul
   of speech whose words so far are only a listener's sound is not counted as speech. The ported floor is unchanged.
 - **A reply a rule stops says nothing.** All the sound of a reply is handed out by one act, so every clause is judged
   before any is spoken; the old stream could have played the clauses before the stopped one. A detection only narrows.
-- **A cut waits on nothing.** The turn of a reply that was cut is carried in the state and written with the next part
-  that may wait (the next utterance, the hang-up), so "stop playing" is never held behind a write.
+- **Both turns of an exchange are written when its reply is over**, as the old record wrote them once the answer had
+  stopped: at the reply's drain, at its cut, or with the next part that settles. The act that MAKES a reply writes no
+  turn, so a reply whose model call fails leaves none behind and the same part handed in again writes none twice.
+  Each turn leaves the owed list when its write is done or held for an ask; a refused write keeps it owed.
+- **A cut waits on nothing and fails for nothing.** It tries the turns owed and goes on whatever they answer. Only a
+  part that settles (the drain, the next utterance, the hang-up) is refused by a write that is refused, and only
+  when that act has written no turn yet.
+- **A reply that ended without a stop is kept as an incomplete turn** (CHOICE[VOICE-2] carried to it; the old record
+  kept nothing of a turn whose answer never stopped).
 - **A key is declared when code reads it.** Not declared in this run, each with the piece that will read it:
   `voice.early_recall.fires` and `voice.early_recall.extract` (recall on unfinished words), `voice.render.check` and
   `voice.render.rerolls` (hearing a rendered clause back), `voice.stream.max_audio_ms` and `voice.playout.queue` (live
@@ -80,7 +87,7 @@ unguarded effect, no kind, no job, no hook, no port, no request outside the vaul
 | # | state | what holds, and the test | what does not, and why |
 |---|---|---|---|
 | 1 | NOT PASSED | Sound in parts, in the text's order; no row of the pack and no kept answer of a `voice.*` verb holds it; one receipt of `model.speak` under the act for each part: `voice_say_with_a_filler_of_the_speech_slot_returns_sound_in_parts_and_no_row_and_no_kept_answer_of_a_voice_verb_holds_sound_and_each_part_is_one_speech_receipt_under_the_act` | "No kept answer of the Store holds sound", for exactly one call: the hub keeps the answers of `model.speak` and of its attempt, and has no twin off the record for speech (NAMES-GAP[model-routing]: `model.speak.unkept`); the test pins today's kept answers as today's. "The receipt counts the parts": a receipt carries one word and no number: VOICE-N1. |
-| 2 | NOT PASSED | On the bench: `an_answered_exchange_is_two_turns_in_the_calls_thread_and_the_agents_turn_is_written_when_its_sound_was_played`, `with_voice_transcripts_keep_off_no_turn_of_a_call_with_other_people_is_written_and_the_callers_own_call_keeps_its_turns`. Through the Gate, a call with a member in its roster and the turns switched off: `one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_with_voice_transcripts_keep_off_no_turn_is_written` | G75 (the call is one act with one receipt); the pack `talk` is not built. |
+| 2 | NOT PASSED | On the bench: `an_answered_exchange_is_two_turns_in_the_calls_thread_and_the_agents_turn_is_written_when_its_sound_was_played`, `with_the_pack_talk_not_installed_the_reply_is_spoken_a_cut_still_stops_the_player_and_the_part_that_settles_the_turns_is_refused_and_names_them`, `with_voice_transcripts_keep_off_no_turn_of_a_call_with_other_people_is_written_and_the_callers_own_call_keeps_its_turns`. Through the Gate, a call with a member in its roster and the turns switched off: `one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_with_voice_transcripts_keep_off_no_turn_is_written` | G75 (the call is one act with one receipt); the pack `talk` is not built. |
 | 3 | NOT PASSED | On the bench: `speech_held_for_the_cut_hold_with_a_word_stops_the_player_and_the_agents_turn_holds_only_what_was_played`, `a_listeners_sound_of_any_length_changes_nothing`, `speech_held_for_the_sustained_hold_takes_the_floor_with_no_clear_word`. Through the Gate: the cut and its receipt word, in the test of the whole path | G75, G42, G25: "nothing of the old reply is played after it" is the caller's player until an act stays open; the pack `talk` is not built. |
 | 4 | NOT PASSED | Through the Gate, with a member who joins in the frame's audience: `someone_who_joins_while_a_reply_plays_stops_it_and_the_receipt_ends_in_voice_cut_roster_changed`. On the bench: `someone_who_enters_during_a_reply_stops_it_and_the_receipt_ends_in_the_roster_word`, `a_reply_is_made_from_what_recall_found_for_the_roster_of_that_moment_and_then_the_transcript` | G119, G75; the pack of recall has not landed, so the guest's row is not proved through the Gate. |
 | 5 | NOT PASSED | `after_a_close_a_reopen_and_a_tick_voice_sessions_lists_no_call_and_nothing_of_the_call_is_left_open` | "The turns written before are whole": the pack `talk` is not built. No hold of money exists to be left open: a paid offer is not served (MW-1). |
@@ -110,7 +117,8 @@ words are in no stored row (proved by a scan in the test of the whole path).
   the answer is not at hand" (the answer is not kept), and the caller has lost that part's state: it starts a new call.
 - **Turns through `talk`**: the form of `talk.turn.post` is spelt from section 2 of that pack's brief and is a guess of
   its fields' order; the call's earlier turns in a reply's request (`reply_marks`) wait for it. With `talk` not
-  installed an utterance whose turns are kept is refused, and the refusal names the turn it could not write.
+  installed a reply is still spoken and a cut still stops the player; the part that settles the turns is refused, and
+  the refusal names the turn it could not write.
 - **The dividers of a call with other people** (old `voice_host/record.rs`, `open` and `close`: a row where the call
   starts and one where it ends with its length, written whatever the keep switch says; none for the caller's own
   call), the line a call opens with and the announcement that a transcript is kept: not built. They are rows of the

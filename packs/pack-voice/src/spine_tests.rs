@@ -249,7 +249,6 @@ fn one_spoken_question_is_heard_once_answered_once_and_spoken_clause_by_clause_i
         call.made(),
         [
             Made::Hear { wav_bytes: 44 + RATE as usize },
-            turn("what is the plan", TurnEnd::Complete),
             Made::Reply { messages: vec![(Role::User, "what is the plan".into())] },
             Made::Speak { text: FIRST.into(), voice: None },
             Made::Speak { text: SECOND.into(), voice: None },
@@ -260,8 +259,12 @@ fn one_spoken_question_is_heard_once_answered_once_and_spoken_clause_by_clause_i
 #[test]
 fn an_answered_exchange_is_two_turns_in_the_calls_thread_and_the_agents_turn_is_written_when_its_sound_was_played() {
     let mut call = Call::answering(Script::default());
+    assert_eq!(call.made(), [], "no turn is written by the act that makes the reply: a reply that fails leaves none behind");
     assert_eq!(call.part(4_000, PartIn::Drained { epoch: 1 }), (Vec::new(), None));
-    assert_eq!(call.made(), [turn("The first sentence is here. The second one follows it.", TurnEnd::Complete)]);
+    assert_eq!(call.made(), [turn("what is the plan", TurnEnd::Complete), turn("The first sentence is here. The second one follows it.", TurnEnd::Complete)], "both turns, in order, once the reply is over");
+    // The same drain again, and a late one, write nothing twice.
+    call.part(4_100, PartIn::Drained { epoch: 1 });
+    assert_eq!(call.made().len(), 2);
 }
 
 #[test]
@@ -269,7 +272,7 @@ fn a_reply_whose_model_call_ended_without_a_stop_keeps_every_word_as_an_incomple
     // FIX 7808 of the old reply builder: only a stop completes an answer.
     let mut call = Call::answering(Script { finish: Finish::Length, ..Script::default() });
     call.part(4_000, PartIn::Drained { epoch: 1 });
-    assert_eq!(call.made(), [turn("The first sentence is here. The second one follows it.", TurnEnd::Incomplete)]);
+    assert_eq!(call.made()[1..], [turn("The first sentence is here. The second one follows it.", TurnEnd::Incomplete)]);
 }
 
 #[test]
@@ -286,7 +289,10 @@ fn with_voice_transcripts_keep_off_no_turn_of_a_call_with_other_people_is_writte
     // Switched on during the call: kept from the next turn; what was owed before is gone.
     call.settings.insert(keys::TRANSCRIPTS_KEEP, Value::Bool(true));
     call.part_heard_by(3_000, utterance(500), &guest).unwrap();
-    assert_eq!(call.made().iter().filter(|made| matches!(made, Made::Turn { .. })).cloned().collect::<Vec<_>>(), [turn("what is the plan", TurnEnd::Complete)]);
+    call.part_heard_by(3_500, PartIn::Drained { epoch: 3 }, &guest).unwrap();
+    let turns: Vec<Made> = call.made().into_iter().filter(|made| matches!(made, Made::Turn { .. })).collect();
+    assert_eq!(turns, [turn("what is the plan", TurnEnd::Complete), turn("The first sentence is here. The second one follows it.", TurnEnd::Complete)]);
+    call.part_heard_by(3_600, utterance(500), &guest).unwrap();
     // A value that does not read keeps none.
     call.script.made.borrow_mut().clear();
     call.settings.insert(keys::TRANSCRIPTS_KEEP, Value::Int(1));
@@ -297,15 +303,27 @@ fn with_voice_transcripts_keep_off_no_turn_of_a_call_with_other_people_is_writte
     own.settings.insert(keys::TRANSCRIPTS_KEEP, Value::Bool(false));
     own.part(0, start());
     own.part(1_000, utterance(500));
+    own.part(2_000, PartIn::Drained { epoch: 1 });
     assert!(own.made().contains(&turn("what is the plan", TurnEnd::Complete)), "{:?}", own.made());
 }
 
 #[test]
-fn with_the_pack_talk_not_installed_and_transcripts_kept_an_utterance_is_refused_and_names_the_turn_it_could_not_write() {
+fn with_the_pack_talk_not_installed_the_reply_is_spoken_a_cut_still_stops_the_player_and_the_part_that_settles_the_turns_is_refused_and_names_them() {
     let mut call = Call::started(Script { talk: false, ..Script::default() });
-    let refusal = call.part_heard_by(1_000, utterance(500), &[]).unwrap_err();
+    let (parts, _) = call.part(1_000, utterance(500));
+    assert!(matches!(parts.last(), Some(PartOut::ReplyRendered { epoch: 1 })));
+    let before = call.state.clone();
+    let refusal = call.part_heard_by(2_000, PartIn::Drained { epoch: 1 }, &[]).unwrap_err();
     assert_eq!(refusal.word, words::CALL_REFUSED);
     assert!(refusal.why.contains("talk.turn.post") && refusal.why.contains("pack.not_installed"), "{refusal}");
+    // The refused part changed nothing the caller holds; a cut is not stopped by a turn that cannot be written.
+    call.state = before;
+    call.part(2_100, speaking(""));
+    assert_eq!(call.part(2_300, speaking("wait stop")).0, [PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_SPEAKER }]);
+    // The turns stay owed: the next utterance, which settles them first, is refused before any reply is made.
+    call.script.made.borrow_mut().clear();
+    assert_eq!(call.part_heard_by(3_000, utterance(500), &[]).unwrap_err().word, words::CALL_REFUSED);
+    assert_eq!(call.made(), [Made::Hear { wav_bytes: 44 + RATE as usize }], "no reply was asked for");
 }
 
 #[test]
@@ -325,13 +343,12 @@ fn speech_held_for_the_cut_hold_with_a_word_stops_the_player_and_the_agents_turn
     assert_eq!(call.part(2_200, PartIn::Played { epoch: 1, samples: 1_000_000 }), (Vec::new(), None));
     assert_eq!(call.part(2_300, PartIn::Drained { epoch: 1 }), (Vec::new(), None));
     assert_eq!(call.part(2_400, PartIn::OutputFailed { epoch: 1 }), (Vec::new(), None));
-    assert_eq!(call.made(), [], "a cut waits on nothing: its turn is written with the next part that may wait");
-    // The next utterance: the interrupted turn first (what was PLAYED, marked incomplete), then the person's turn,
-    // and the reply's model is told what the person heard of the reply before.
+    // The cut wrote both turns of the exchange at once, in order: the person's, then the agent's with what was
+    // PLAYED, marked incomplete. It waited on neither.
+    assert_eq!(call.made(), [turn("what is the plan", TurnEnd::Complete), turn(FIRST.trim(), TurnEnd::Incomplete)]);
+    // The next reply's model is told what the person heard of the reply before.
     call.part(3_000, utterance(500));
     let made = call.made();
-    assert_eq!(made[1], turn(FIRST.trim(), TurnEnd::Incomplete), "{made:?}");
-    assert_eq!(made[2], turn("what is the plan", TurnEnd::Complete));
     let Made::Reply { messages } = &made[3] else { panic!("{made:?}") };
     assert_eq!(messages[0].0, Role::System);
     assert!(messages[0].1.starts_with("What the person heard of the answer above") && messages[0].1.contains("1 of the 2 sentences"), "{}", messages[0].1);
@@ -388,13 +405,12 @@ fn a_verdict_that_does_not_deliver_cuts_the_reply_and_a_stopped_reply_reaches_no
     assert_eq!(parts[1..], [PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_VERDICT }], "no sound of the stopped reply is handed out");
     assert_eq!(word, Some(receipt_words::CUT_BY_VERDICT));
     let made = call.made();
-    assert_eq!(made[3..], [Made::Judge { text: FIRST.into() }, Made::Judge { text: SECOND.into() }], "every clause is judged before any is spoken");
-    // Nothing of it was said: no turn of the agent's is owed, and the next reply's model is told so.
+    assert_eq!(made[2..], [Made::Judge { text: FIRST.into() }, Made::Judge { text: SECOND.into() }, turn("what is the plan", TurnEnd::Complete)], "every clause is judged before any is spoken; the person's turn is kept, the agent said nothing");
+    // The next reply's model is told that nothing of the stopped reply was spoken.
     call.script.made.borrow_mut().clear();
     call.part(2_000, PartIn::Sound { pcm: vec![0; 16_000], stopped: true });
     let made = call.made();
-    assert_eq!(made[1], turn("what is the plan", TurnEnd::Complete), "{made:?}");
-    let Made::Reply { messages } = &made[2] else { panic!("{made:?}") };
+    let Made::Reply { messages } = &made[1] else { panic!("{made:?}") };
     assert_eq!(messages[0], (Role::System, "What the person heard of the answer above: nothing; none of it was spoken.".to_string()));
 }
 
@@ -408,8 +424,8 @@ fn a_reply_is_made_from_what_recall_found_for_the_roster_of_that_moment_and_then
     let made = call.made();
     // Recall is asked at the call's place, with the roster as its audience: its view narrows to what each
     // listener may read. The numbers are the Settings' (`voice.recall.deadline`, `voice.early_recall.rows`).
-    assert_eq!(made[2], Made::Recall { question: "what is the plan".into(), rows: Some(32), deadline_ms: Some(80), effort: Some("call".into()), heard_by: guest.to_vec(), at_the_calls_place: true }, "{made:?}");
-    assert_eq!(made[3], Made::Reply { messages: vec![(Role::User, "- the plan is to leave at nine".into()), (Role::User, "what is the plan".into())] });
+    assert_eq!(made[1], Made::Recall { question: "what is the plan".into(), rows: Some(32), deadline_ms: Some(80), effort: Some("call".into()), heard_by: guest.to_vec(), at_the_calls_place: true }, "{made:?}");
+    assert_eq!(made[2], Made::Reply { messages: vec![(Role::User, "- the plan is to leave at nine".into()), (Role::User, "what is the plan".into())] });
     // A reply that found nothing, or was skipped, adds nothing to the reply's request.
     let mut none = Call::started(Script { recall: Some((Mark::Abstained, "nothing of note")), ..Script::default() });
     none.part(1_000, utterance(500));

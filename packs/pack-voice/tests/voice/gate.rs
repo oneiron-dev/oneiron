@@ -138,10 +138,13 @@ fn one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_w
     let stored = vault.stored_rows();
     assert!(stored.iter().all(|(key, row)| !key.table.as_str().starts_with("voice.") && !key.table.as_str().starts_with("talk.") && !row.kind.as_str().starts_with("voice.")), "no turn and no row of the pack");
     vault.reopen();
-    // The caller's OWN call keeps its turns whatever the switch says, and the pack `talk` is not built: the same
-    // utterance with nobody else in the roster is refused, and the refusal names the turn it could not write.
+    // The caller's OWN call keeps its turns whatever the switch says, and the pack `talk` is not built: with nobody
+    // else in the roster the reply is spoken, and the part that settles the exchange's turns is refused and names
+    // the turn it could not write.
     let (again, _) = part(&mut vault, None, 0, PartIn::Start(start()), &[]);
-    let args = SessionPart { state: Some(again.state), at_ms: 1_000, part: utterance() };
+    let (own, _) = part(&mut vault, Some(again.state), 1_000, utterance(), &[]);
+    assert!(matches!(own.parts.last(), Some(PartOut::ReplyRendered { .. })));
+    let args = SessionPart { state: Some(own.state), at_ms: 2_000, part: PartIn::Drained { epoch: 1 } };
     let refusal = refused(vault.owner_answer(verbs::SESSION, &args, home()));
     assert_eq!(refusal.word, words::CALL_REFUSED);
     assert!(refusal.why.contains("talk.turn.post"), "{refusal}");
