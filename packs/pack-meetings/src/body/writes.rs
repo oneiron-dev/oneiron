@@ -136,8 +136,8 @@ impl MeetingsBody {
         Ok(done(&out, batch).ending_in(word).disarming(jobs::OUTCOME_ASK, key))
     }
 
-    /// The owner wants a brief for the event, or does not: a claim on the event (the newest is in force), and in the
-    /// same commit the watch armed or disarmed as the event now stands.
+    /// The owner wants a brief for the event, or does not: a claim on the event that withdraws his earlier ones, and
+    /// in the same commit the watch armed or disarmed as the event now stands.
     pub(super) fn opt_in(&self, cx: &ActContext, view: &dyn View, args: OptIn, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         owner_in_person(cx, core)?;
         let seen = read_event(core, args.event, None)?;
@@ -154,7 +154,13 @@ impl MeetingsBody {
             written_from: vec![event_key(args.event)],
             origin: cx.act.to_stored().to_vec(),
         };
-        let (ClaimId(claim), batch) = core.memory().state_claim(view, self.kind(&kinds::OPT_IN), &writer(cx, core)?, new)?;
+        let written = writer(cx, core)?;
+        let (ClaimId(claim), mut batch) = core.memory().state_claim(view, self.kind(&kinds::OPT_IN), &written, new)?;
+        // The newest opt-in is the one in force: the earlier ones are withdrawn in the same batch, so two in one
+        // moment never tie and the state written is the state the arming below follows.
+        for earlier in own_claims(cx, view, core, args.event).iter().filter(|b| b.claim.predicate == kinds::OPT_IN) {
+            batch = batch.and(core.memory().withdraw_claim(view, &written, &earlier.key)?);
+        }
         let facts = meeting_test::EventFacts { opted_in: args.wanted, ..facts_of(&seen, &[]) };
         let (_, watch_batch, arms) = self.watch_moves(cx, view, &seen, place, facts)?;
         Ok(Answer { arms, ..done(&OptInStated { event: args.event, claim }, batch.and(watch_batch)) })

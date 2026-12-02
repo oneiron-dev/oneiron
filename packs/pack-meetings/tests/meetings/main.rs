@@ -585,3 +585,17 @@ fn the_erase_of_an_attendee_claim_takes_the_brief_that_copied_its_words() {
     vault.reopen();
     assert!(left.is_empty(), "no row of this pack keeps the copied address: {left:?}");
 }
+
+/// The second reading's MED line on the opt-in: an opt-out right after an opt-in (the same moment of the vault's
+/// clock) leaves one opt-in claim believed, the newest, and the event is no meeting with no watch.
+#[test]
+fn an_opt_out_right_after_an_opt_in_withdraws_it_and_leaves_no_watch() {
+    let mut vault = vault();
+    let event = meeting(&mut vault, "uid-opt-out", 2 * HOUR, &["ada@example.com"]);
+    let _: OptInStated = vault.owner(verbs::OPT_IN_SET, &OptIn { event, wanted: false }, home());
+    let now = core_pack_api::rows::scope::Moment(vault.now());
+    let believed: Vec<String> = rows_of_kind(&mut vault, &kinds::OPT_IN).into_iter().filter_map(|(_, row)| row.read::<ClaimBody>()).filter(|c| c.subject.0 == event && c.believed_at(now)).map(|c| c.value).collect();
+    assert_eq!(believed, vec!["off".to_string()], "the opt-out alone is believed");
+    let seen: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event }, home());
+    assert!(!seen.meeting && watch_of(&mut vault, event).is_none(), "no meeting, no watch");
+}
