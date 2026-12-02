@@ -121,6 +121,8 @@ pub mod verbs {
     /// The archive mark of a topic, deleted BY HAND in the body's batch (no restore move): refused at the commit.
     pub const UNARCHIVE_BY_HAND: Name = Name::new("library.topic.unarchive_by_hand");
     pub const READ_ARCHIVED_TOPIC: Name = Name::new("library.topic.read_archived");
+    /// Archive one fact of the pack's (the input: the topic's id and the fact's id).
+    pub const ARCHIVE_FACT: Name = Name::new("library.fact.archive");
     /// A topic and one fact about it in ONE move (`put_entity_with_claims`), written from a page: [`super::TopicArgs`].
     pub const PUT_TOPIC_WITH_FACT: Name = Name::new("library.topic.put_with_fact");
 }
@@ -215,7 +217,7 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
-    let writes = [verbs::ADD_PAGE, verbs::PUT_AT_ORIGIN, verbs::UNARCHIVE_BY_HAND, verbs::ADD_PAGE_WITH_CARD, verbs::ARCHIVE_TOPIC, verbs::RESTORE_TOPIC, verbs::PUT_TOPIC_WITH_FACT, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT, verbs::SETTLE_FACT_WITH_LINEAGE];
+    let writes = [verbs::ADD_PAGE, verbs::PUT_AT_ORIGIN, verbs::UNARCHIVE_BY_HAND, verbs::ADD_PAGE_WITH_CARD, verbs::ARCHIVE_TOPIC, verbs::RESTORE_TOPIC, verbs::PUT_TOPIC_WITH_FACT, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT, verbs::SETTLE_FACT_WITH_LINEAGE, verbs::ARCHIVE_FACT];
     let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::LOAN_DAYS_BESIDE, verbs::PAGES_AFTER, verbs::READ_ARCHIVED_TOPIC, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES, verbs::CARD_SOURCES_OF, verbs::CARDS_FROM];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
@@ -502,6 +504,9 @@ impl CompiledBody for LibraryBody {
             let key = RowKey::by_id(TABLE_ENTITY, topic);
             let batch = if name == &verbs::ARCHIVE_TOPIC { memory.archive(view, &writer(cx), &key)? } else { memory.restore(view, &writer(cx), &key)? };
             done(&(), batch)
+        } else if name == &verbs::ARCHIVE_FACT {
+            let (topic, fact): (Id, Id) = args(input)?;
+            done(&(), memory.archive(view, &writer(cx), &claim_key(EntityId(topic), ClaimId(fact)))?)
         } else if name == &verbs::UNARCHIVE_BY_HAND {
             let topic: Id = args(input)?;
             let archived = RowKey::new(Name::new("memory.archived"), postcard::to_allocvec(&RowKey::by_id(TABLE_ENTITY, topic)).expect("a row key encodes"));

@@ -390,3 +390,8 @@ its entry in the vault's activity log.
   source is handed only to a reader judged to see that reading (its place, moment and band): the form that judges no
   reader (`put_table_row_in_batch`) now refuses it with the one word, and `put_table_row_in_batch_judged` with a
   reader of every moment and band makes the row. Its assert on the source written again in place now proves both.
+- core-memory `body_moves::a_body_s_move_takes_no_source_no_subject_and_no_entity_its_reader_is_not_shown`
+  (c-memory-11, needs TAKEN-ID-NOT-GIVEN and P2-ENTITY-WITHHELD): an entity put by a body at an id where a row stands
+  that its reader is not shown is refused `memory.id_taken`, the word of every id taken by a row the act is not given
+  (its view does not give it, or gives it and the reader is not shown it), where it was `memory.row_exists`. Its
+  assert holds the new word; the entity is still not rewritten.
