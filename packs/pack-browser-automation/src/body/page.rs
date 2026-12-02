@@ -411,6 +411,10 @@ pub(super) fn press(body: &BrowserBody, verb: &Name, cx: &ActContext, view: &dyn
         Some((key, stored, state))
     });
     let (key, stored, mut state) = prepared.ok_or_else(no_such_step)?;
+    // A step prepared before a person had the guest is no ground for a press after the hand-back.
+    if seat.handed_back_at.is_some_and(|handed_back| state.at <= handed_back) {
+        return Err(Refusal::new(words::PAGE_CHANGED, "a person had the browser since this step was prepared: nothing was pressed; observe and prepare again"));
+    }
     let sequence = key.get(prefix.len()..).and_then(|n| n.try_into().ok()).map(u64::from_be_bytes).ok_or_else(no_such_step)?;
     let record = core.memory().read_row(view, &record_key(RecordId(args.step))).and_then(|row| row.read::<RecordBody>()).ok_or_else(no_such_step)?;
     let field = |name: &str| record.fields.get(name).cloned().unwrap_or_default();

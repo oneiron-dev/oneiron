@@ -162,8 +162,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         press(verbs::PRESS_DESTRUCTIVE, OUTBOUND_SEND, Undo::OneWay, &[Loss::DataWithNoCopy]),
         pay,
         fill,
-        // The takeover: an offer and a take are each undone by a release; a release names no way back.
-        work(verbs::TAKEOVER_OFFER, form::OFFER_ARGS, form::SEAT_SEEN, by(verbs::TAKEOVER_RELEASE), &[effects::SEAT_ROWS, effects::STEP_ROWS]),
+        // The takeover: a take is undone by a release (the guest goes back). An offer states no undo: a release
+        // hands the guest back, but the reason's record stays with the run and an item that was shown stays shown.
+        work(verbs::TAKEOVER_OFFER, form::OFFER_ARGS, form::SEAT_SEEN, Undo::Unstated, &[effects::SEAT_ROWS, effects::STEP_ROWS]),
         work(verbs::TAKEOVER_TAKE, form::SEAT_REF, form::SEAT_SEEN, by(verbs::TAKEOVER_RELEASE), &[effects::SEAT_ROWS]),
         work(verbs::TAKEOVER_RELEASE, form::RELEASE_ARGS, form::SEAT_SEEN, Undo::Unstated, &[effects::SEAT_ROWS]),
         // The newest row for an origin and a control counts. No undo is stated: listing a control again adds a row,

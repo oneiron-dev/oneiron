@@ -60,7 +60,7 @@ pub(super) fn open(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &
     let run = NewRecord { place: cx.place, text: "a browser seat was opened".into(), fields, source: Source::Observed, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
     let (RecordId(seat), batch) = core.memory().put_record(view, body.kind(&kinds::STEP), &write_context(cx, core), run)?;
     let for_whom = (cx.for_whom.id != cx.actor.id).then_some(cx.for_whom.id);
-    let row = SeatRow { engine, holder: SeatHolder::Agent, state: words::OPENED, opener: cx.actor.id, for_whom, opened_at: cx.at, asked_at: None, taken_at: None, signed_in: Vec::new() };
+    let row = SeatRow { engine, holder: SeatHolder::Agent, state: words::OPENED, opener: cx.actor.id, for_whom, opened_at: cx.at, asked_at: None, taken_at: None, signed_in: Vec::new(), handed_back_at: None };
     let seat_put = put_seat(body, cx, view, core, seat, cx.place, Expected::Absent, &row, &batch)?;
     Ok(done(&seen(view, seat, &row), batch.and(seat_put))?.ending_in(words::OPENED))
 }
@@ -179,6 +179,11 @@ pub(super) fn release(body: &BrowserBody, cx: &ActContext, view: &dyn View, core
         if !row.signed_in.contains(&mark) {
             row.signed_in.push(mark);
         }
+    }
+    // What was prepared before a person had the guest is not pressed afterwards (the old reset of observations on
+    // the hand-back, FIX 7409): the moment is kept for a press to compare with.
+    if matches!(row.holder, SeatHolder::Person(_)) {
+        row.handed_back_at = Some(cx.at);
     }
     (row.state, row.holder, row.asked_at, row.taken_at) = (words::OPENED, SeatHolder::Agent, None, None);
     settled(body, cx, view, core, args.seat, &stored, &row, words::RELEASED)

@@ -350,6 +350,10 @@ pub struct SeatRow {
     /// The origins a person said they signed in to, each as a fingerprint (`purposes::ORIGIN`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signed_in: Vec<Id>,
+    /// When a person last handed the guest back. A step prepared at or before that moment is not pressed: what was
+    /// seen before a person had the guest is no ground for an act after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_back_at: Option<Moment>,
 }
 
 /// The state of one step, in the stored form by name. No word of a page.

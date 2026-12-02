@@ -434,6 +434,52 @@ fn an_ask_of_a_takeover_that_no_longer_stands_is_shown_to_nobody() {
     assert!(holding.iter().all(|table| !table.starts_with("views.")), "no item of the activity shows it: {holding:?}");
 }
 
+/// The first reading's line on sentence 5: the machine stops while the step is STILL unknown. The press left once
+/// and its answer was never heard; the one look-up, which names the act of the press, could not tell; the vault is
+/// closed and opened again. After the reopen nothing is sent again and the step stays unknown. TODAY the Gate
+/// does not look the press up a second time once the driver's history reads again: its offer of a second send
+/// stays open instead (the pack's need BROWSER-N6).
+#[test]
+fn the_vault_is_closed_while_a_press_is_still_unknown_and_after_the_reopen_nothing_is_sent_again_and_the_step_stays_unknown() {
+    let mut vault = Vault::installed();
+    let seat = vault.open_seat(None).seat;
+    let posts = |vault: &Vault| vault.service.seen().iter().filter(|seen| seen.method == "POST").count();
+    let look_ups = |vault: &Vault| vault.service.seen().into_iter().filter(|seen| seen.path.starts_with("/receipt?")).map(|seen| seen.path).collect::<Vec<_>>();
+    started(vault.press(None, verbs::PRESS_SEND, seat, "e5"), &verbs::PRESS_SEND);
+    // Its history cannot be read for now: the look-up that follows the lost answer cannot tell.
+    vault.guest.lock().expect("the guest").receipts_unavailable = true;
+    vault.service.set_for_next(proofs_host::Mode::AnswerTooLate);
+    vault.ticks_and_refusals(2);
+    assert_eq!((vault.presses_seen(), posts(&vault), vault.steps(None, seat)[0].state.clone()), (1, 1, words::UNKNOWN), "pressed once at the far side, unknown in the vault");
+    let act = vault.guest.lock().expect("the guest").presses[0]["act"].as_str().expect("the press names its act").to_string();
+    let before = look_ups(&vault);
+    assert!(before.len() == 1 && before[0].contains(&format!("act={act}")), "the one look-up names the act of the press: {before:?}");
+    vault.reopen();
+    assert_eq!(vault.steps(None, seat)[0].state, words::UNKNOWN, "still unknown after the reopen");
+    vault.guest.lock().expect("the guest").receipts_unavailable = false;
+    vault.ticks_and_refusals(4);
+    assert_eq!((vault.presses_seen(), posts(&vault), vault.steps(None, seat)[0].state.clone()), (1, 1, words::UNKNOWN), "one press and one request, before and after the reopen; the step is still unknown");
+    assert_eq!((look_ups(&vault).len(), vault.open_asks().len()), (1, 1), "today: no second look-up, and the Gate's offer of a second send stays open");
+}
+
+/// The first reading's line on the takeover (the old FIX 7409: what was observed before a person had the guest
+/// is no ground for an act after it). A step prepared before a takeover is not pressed after the hand-back, though
+/// the page reads the same: it is prepared again.
+#[test]
+fn a_step_prepared_before_a_person_had_the_guest_is_not_pressed_after_the_hand_back() {
+    let mut vault = Vault::installed();
+    let member = vault.let_in("member-a", Some(home())).key;
+    let seat = vault.open_seat(Some(member)).seat;
+    let before = started(vault.prepare(None, seat, "e5"), &verbs::PRESS_PREPARE).step;
+    seat_seen(vault.call_with(Some(member), verbs::TAKEOVER_TAKE, &SeatRef { seat }, home()), &verbs::TAKEOVER_TAKE);
+    seat_seen(vault.call_with(Some(member), verbs::TAKEOVER_RELEASE, &ReleaseArgs { seat, signed_in: None }, home()), &verbs::TAKEOVER_RELEASE);
+    assert_eq!(refused(vault.press_step(None, verbs::PRESS_SEND, seat, before)).word, words::PAGE_CHANGED);
+    let after = started(vault.prepare(None, seat, "e5"), &verbs::PRESS_PREPARE).step;
+    started(vault.press_step(None, verbs::PRESS_SEND, seat, after), &verbs::PRESS_SEND);
+    vault.ticks(6);
+    assert_eq!(vault.presses_seen(), 1, "the step prepared after the hand-back is pressed");
+}
+
 /// The first reading's HIGH lines on the seat's guard. A SEAT IS ITS RUN'S: a member at the same place with every
 /// power of the seat who is not of the run is answered, by every verb, exactly as for a seat that is not there, and
 /// changes nothing. While a person holds the guest, every other caller of the run is refused by every verb, the
@@ -599,6 +645,15 @@ fn an_erase_of_the_run_removes_its_seat_its_steps_and_their_pictures() {
         n
     };
     assert_eq!(of_the_pack(&mut vault), 2);
+    // The run's opening record and the step's record, each by its own key.
+    let step = vault.all_steps(None, seat)[0].step;
+    let records = |vault: &mut Vault| {
+        let keys = [record_key(RecordId(seat)), record_key(RecordId(step))];
+        let n = vault.stored_rows().iter().filter(|(key, _)| keys.contains(key)).count();
+        vault.reopen();
+        n
+    };
+    assert_eq!(records(&mut vault), 2, "the run's record and the step's record are stored");
     assert!(!vault.tables_holding(b"Send message").is_empty());
     vault.reopen();
     assert!(!vault.large_bytes_holding(PICTURE).is_empty());
@@ -607,6 +662,7 @@ fn an_erase_of_the_run_removes_its_seat_its_steps_and_their_pictures() {
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_browser_automation::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&record_key(RecordId(seat)), home());
     assert_eq!(of_the_pack(&mut vault), 0, "the seat's row and the step's state went with the run");
+    assert_eq!(records(&mut vault), 0, "the run's record and the step's record are gone, by their keys");
     assert!(vault.tables_holding(b"Send message").is_empty(), "no stored row holds the control's name");
     vault.reopen();
     assert!(vault.large_bytes_holding(PICTURE).is_empty(), "the picture went with its step");

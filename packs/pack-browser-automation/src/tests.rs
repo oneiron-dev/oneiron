@@ -106,4 +106,8 @@ fn a_press_that_sends_or_publishes_is_declared_one_way_and_a_site_action_states_
         assert_eq!(undo(&verb), core_pack_api::Undo::OneWay, "{verb}");
     }
     assert_eq!(undo(&verbs::SITE_ACTION_PUT), core_pack_api::Undo::Unstated);
+    // An offer of a takeover leaves its reason and a shown item behind: it names no undo. A take is undone by the
+    // release that hands the guest back.
+    assert_eq!(undo(&verbs::TAKEOVER_OFFER), core_pack_api::Undo::Unstated);
+    assert_eq!(undo(&verbs::TAKEOVER_TAKE), core_pack_api::Undo::ByVerb { verb: verbs::TAKEOVER_RELEASE });
 }
