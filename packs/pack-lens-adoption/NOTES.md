@@ -1,7 +1,7 @@
 # pack-lens-adoption: notes after the mend run
 
-- Lines of Rust: 966 of code (`src/`, tests apart), 99 of unit tests, 888 of gate tests (with the test pack in the
-  place of `lens`, 281, and the test generator, 95). The old code it stands for: 1,238 lines (table below).
+- Lines of Rust: 969 of code (`src/`, tests apart), 99 of unit tests, 885 of gate tests (with the test pack in the
+  place of `lens`, 281, and the test generator, 96). The old code it stands for: 1,238 lines (table below).
 - Seconds on the builders' machine (shared, 4 jobs): the check after a one-line edit 0.47 s; `tools/test_change.py`:
   build 2.4 s, run 4.6 s, 21 tests.
 - Files of the core opened: none changed; one crate named, `core-pack-api`.
@@ -36,7 +36,10 @@ called (none is installed in the tests' vault).
 The four every pack owes: installed and used with no step by hand (every gate test); close, reopen and tick with the
 same result (sentence 1's test); a reader who must not see does not see (sentence 5's test); an erase reaches
 everything: `an_erase_of_an_intent_after_a_regeneration_leaves_no_word_of_it_in_any_stored_row_with_the_pack_switched_off`
-(it regenerates twice first, switches the pack off with the core's verb, erases, then scans every stored row).
+(it regenerates first, from the words it then erases, so a kept version stands; it switches the pack off with the
+core's verb, erases, then scans every stored row). Four mends were taken out and put back, and each turned its test
+red: the origin without the place, the prompt copied into the file, the guard without the unknown proposer,
+"unchanged" by the fingerprints alone.
 
 ## The rules a second reading asked for (`tests/gate/rules.rs`, `src/tests.rs`)
 - Who proposed a version lasts: one row of `lensadopt.proposer` for each version and proposer (the proposer's id and
@@ -103,7 +106,7 @@ without copying a type of the core (LADOPT-N3). A caller-chosen view token is he
 
 ## What stays after an erase
 The intent's words are the document of a Memory entity (`lensadopt.intent`) and stand nowhere else: an erase takes
-them (proved after two regenerations, with the pack switched off). What stays: the slot's row that named the entity
+them (proved after a regeneration from those words, with the pack switched off). What stays: the slot's row that named the entity
 (its id and the generator's pack name, no word). It cannot be written from the entity in the act that makes the
 entity (`memory.source_not_shown`), so the erase does not take it (LADOPT-N4). The other rows hold ids, names, counts
 and one flag. A write answers ids, counts and states.
