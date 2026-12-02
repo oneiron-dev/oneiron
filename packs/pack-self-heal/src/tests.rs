@@ -23,6 +23,15 @@ fn a_finding_lands_as_proposed_for_an_agent_and_as_open_for_every_other_writer()
     assert_eq!(crate::body::finding_state(WriterClass::Human), DiagnosticState::Open);
 }
 
+/// A declared undo is one the act's own author can run: who proposed a repair never settles it, so the link names
+/// no undo (the first build named `heal.repair.settle`).
+#[test]
+fn the_link_of_a_repair_names_no_undo_its_proposer_cannot_run() {
+    let decl = declaration();
+    let link = decl.verbs.iter().find(|verb| verb.name == crate::verbs::REPAIR_LINK).expect("declared");
+    assert!(matches!(&link.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::Unstated, .. }), "{:?}", link.access);
+}
+
 /// Ruling (a): `heal.auto` is the one risky key.
 #[test]
 fn heal_auto_is_the_one_risky_key() {

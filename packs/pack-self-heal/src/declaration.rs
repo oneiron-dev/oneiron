@@ -119,7 +119,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::CASE_HAND, form::CASE_HAND_ARGS, form::CASE_MOVED, Undo::Unstated),
         write(verbs::CASE_CLOSE, form::CASE_REF, form::CASE_MOVED, by(verbs::CASE_REOPEN)),
         write(verbs::CASE_REOPEN, form::CASE_REF, form::CASE_MOVED, by(verbs::CASE_CLOSE)),
-        write(verbs::REPAIR_LINK, form::REPAIR_LINK_ARGS, form::REPAIR_MOVED, by(verbs::REPAIR_SETTLE)),
+        // The settle that declines a repair is not its proposer's: the author of a link cannot run it, so the link
+        // names no undo of its own.
+        write(verbs::REPAIR_LINK, form::REPAIR_LINK_ARGS, form::REPAIR_MOVED, Undo::Unstated),
         // A later settle sets an applied repair aside (declined, reverted); a declined one stays declined: no verb
         // undoes every settle, so it names none.
         write(verbs::REPAIR_SETTLE, form::REPAIR_SETTLE_ARGS, form::REPAIR_MOVED, Undo::Unstated),

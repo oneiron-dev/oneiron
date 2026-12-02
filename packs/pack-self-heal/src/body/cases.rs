@@ -62,8 +62,8 @@ impl Act<'_> {
 
     /// The entry that hears `tasks.result`: a try that ended failed opens ONE case, made from the task's entity (so
     /// it goes with the task's erase). The task is read through `tasks.get` at the result's place (JUDGE-N1, C-9).
-    /// A change that does not read, or a task the pack's Grant does not show, is acknowledged and skipped: one
-    /// refusal would stop the whole stretch.
+    /// A change that does not read, or a task the pack's Grant does not show (`tasks.get` refused), is acknowledged
+    /// and skipped; a `tasks.get` held or not at hand refuses the stretch, so it is handed again.
     pub fn open_cases(&self, input: &[u8]) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
         let (mut batch, mut out, mut opened) = (Batch::new(), JobDone::default(), false);
@@ -73,7 +73,13 @@ impl Act<'_> {
             }
             let Some(row) = self.view.get(&change.key) else { continue };
             let Some((task, result)) = task_and_result_of(&change.key.key) else { continue };
-            let InnerCall::Done(output) = self.call_at(&calls::TASKS_GET, row.place, &TaskRef { task }) else { continue };
+            // Skipped ONLY when refused (a task the pack's Grant does not show stays unshown). Held, or an answer not
+            // at hand, refuses the stretch, so the change is handed again after the back-off and the case is owed.
+            let output = match self.call_at(&calls::TASKS_GET, row.place, &TaskRef { task }) {
+                InnerCall::Done(output) => output,
+                InnerCall::Refused(_) => continue,
+                InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => return Err(refuse(words::INNER_REFUSED, "tasks.get did not answer at hand: the stretch is handed again")),
+            };
             let Ok(seen) = postcard::from_bytes::<TaskSeenHead>(&output) else { continue };
             let Some(ended) = seen.result.filter(|result| result.outcome == Outcome::Failed) else { continue };
             // `tasks.fail` (the owner's) writes its failed result with no try named: the result that ended the try
