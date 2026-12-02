@@ -1,6 +1,6 @@
 //! A person's adapters: the list, the promotion of a candidate that is better, and the way back in one act.
 
-use super::{AsrBody, adapters_of, answer, draft, in_force, person, place_of};
+use super::{AsrBody, adapters_of, answer, draft, in_force, person, place_of, rows_anywhere};
 use crate::forms::{AdapterRef, AdapterSeen, AdaptersListed, InForce};
 use crate::rows::{self, AdapterRow, AdapterState};
 use crate::scoring;
@@ -57,7 +57,10 @@ impl AsrBody {
         if candidate.state != AdapterState::Candidate {
             return Err(Refusal::new(words::NOT_A_CANDIDATE, "that version is not a candidate"));
         }
-        let now = in_force(&adapters);
+        // The version in force is the person's at ANY place: promoted from a facet where it does not stand, the
+        // retire of it is outside the act's place and the Gate refuses the whole act; never two in force.
+        let everywhere: Vec<AdapterRow> = rows_anywhere(view, &kinds::ADAPTER, person, "adapter");
+        let now = in_force(&everywhere);
         let not_better = |nb: scoring::NotBetter| Refusal::new(words::NOT_BETTER, format!("not promoted: {}", nb.says()));
         let against = compared_with(candidate, now).map_err(not_better)?;
         scoring::verdict(&candidate.numbers, &against).map_err(not_better)?;

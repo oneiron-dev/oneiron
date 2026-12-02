@@ -2,7 +2,7 @@
 //! teacher's labels of new clips.
 
 use super::slot::Runtime;
-use super::{AsrBody, adapters_of, answer, draft, in_force, person, row_of, rows_of};
+use super::{AsrBody, adapters_of, answer, draft, in_force, person, row_of, rows_anywhere, rows_of};
 use core_pack_api::rows::scope::Place;
 use crate::body::adapters::{compared_with, put_in_force};
 use crate::forms::{DecodeAsked, Decoded, JobDone, RunRef, RunSeen, TuneAsked};
@@ -58,13 +58,6 @@ fn end_of(state: &OrderState) -> RunEnd {
 fn train_ms(clips: &[(RowKey, Place, ClipRow)], labels: &BTreeMap<Id, LabelRow>) -> u64 {
     let by_person = |clip: &Id| labels.get(clip).is_some_and(|l| l.by == LabelBy::Person);
     clips.iter().filter(|(_, _, c)| c.split == Split::Train && by_person(&c.clip)).map(|(_, _, c)| c.length_ms).sum()
-}
-
-/// Every run of `person` the act's view holds, AT ANY PLACE: one person holds one run open from whatever place they
-/// ask. The guard reads them only to answer its refusal word; nothing of a row outside the act's place is written
-/// or answered.
-fn runs_anywhere(view: &dyn View, person: Id) -> Vec<RunRow> {
-    view.scan(&kinds::RUN, &rows::prefix(person, "run")).into_iter().filter_map(|(_, row)| row.read_in_form::<RunRow>().ok()).collect()
 }
 
 /// The guard of a run, the verb's and the due job's alike: no run of the person open, and their training clips
@@ -130,7 +123,7 @@ impl AsrBody {
         let workload = workload_of(&self.text(cx, &keys::TUNE_WORKLOAD)).ok_or_else(|| Refusal::new(words::NO_WORKLOAD, "asr.tune.workload names no pinned trainer workload"))?;
         let (clips, labels) = self.clips_and_labels(view, person, cx);
         let have = train_ms(&clips, &labels);
-        run_guard(&runs_anywhere(view, person), have, self.setting(cx, &keys::TUNE_MIN_MINUTES).as_int().unwrap_or(0).max(0) as u64)?;
+        run_guard(&rows_anywhere(view, &kinds::RUN, person, "run"), have, self.setting(cx, &keys::TUNE_MIN_MINUTES).as_int().unwrap_or(0).max(0) as u64)?;
         let rank = self.setting(cx, &keys::TUNE_RANK).as_int().and_then(|r| u32::try_from(r).ok());
         let run = match self.place_run(cx, core, person, base, workload, have, rank)? {
             Ok(run) => run,
@@ -163,7 +156,7 @@ impl AsrBody {
             let (clips, labels) = self.clips_and_labels(view, person, cx);
             let have = train_ms(&clips, &labels);
             let min_minutes = self.person_setting(core, &keys::TUNE_MIN_MINUTES, person).as_int().unwrap_or(0).max(0) as u64;
-            let runs = runs_anywhere(view, person);
+            let runs: Vec<RunRow> = rows_anywhere(view, &kinds::RUN, person, "run");
             let last = runs.iter().map(|r| r.train_ms).max().unwrap_or(0);
             if run_guard(&runs, have, min_minutes).is_err() || have <= last {
                 continue;

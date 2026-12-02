@@ -108,6 +108,13 @@ fn rows_of<T: Serialize + DeserializeOwned>(view: &dyn View, kind: &Name, person
         .collect()
 }
 
+/// The rows of `person` in `kind`'s table under `part` that the view holds AT ANY PLACE, each in its stored form. Read
+/// only for a rule of the person's that holds at every place they act from (one run open, one version in force):
+/// nothing of them is answered, and a write to one outside the act's place is the Gate's to refuse.
+fn rows_anywhere<T: Serialize + DeserializeOwned>(view: &dyn View, kind: &Name, person: Id, part: &str) -> Vec<T> {
+    view.scan(kind, &rows::prefix(person, part)).into_iter().filter_map(|(_, row)| row.read_in_form::<T>().ok()).collect()
+}
+
 /// One row of `person` by its key, inside the act's place; out of reach reads as not there.
 fn row_of<T: Serialize + DeserializeOwned>(view: &dyn View, key: &RowKey, cx: &ActContext) -> Option<T> {
     view.get(key).filter(|row| row.place.is_inside(&cx.place)).and_then(|row| row.read_in_form::<T>().ok())

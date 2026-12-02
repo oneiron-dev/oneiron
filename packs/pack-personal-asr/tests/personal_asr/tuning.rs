@@ -521,6 +521,36 @@ fn asr_retain_audio_and_asr_promote_auto_stand_at_a_person_alone_the_owners_on_k
 }
 
 #[test]
+fn a_promotion_asked_at_a_facet_never_leaves_two_versions_of_one_person_in_force() {
+    use core_pack_api::base::fingerprint::Purpose;
+    use core_pack_api::rows::scope::Axis;
+    let mut vault = serving();
+    let _ = a_held_out_clip(&mut vault);
+    let one = a_run_that_returns(&mut vault, runtime::ADAPTER_ONE);
+    let _: InForce = vault.owner(verbs::ADAPTER_PROMOTE, &AdapterRef { version: one }, place());
+    // A run asked at a facet inside the vault's place comes home there, a candidate better than the one in force.
+    let facet = Place { facet: Axis::One(Id::of(Purpose::new("asr.test_facet"), &[b"facet-a"])), ..place() };
+    let pin = WorkloadPin { spec: b"a stand-in trainer at a facet".to_vec(), scope_form: scope::SCOPE_FORM, ..trainer() };
+    let WorkloadRef { workload } = vault.owner(Name::new("gpu.workload.pin"), &pin, facet);
+    let hex: String = workload.to_stored().iter().map(|b| format!("{b:02x}")).collect();
+    done(vault.set(None, keys::TUNE_WORKLOAD, Value::Text(hex)), &super::SET);
+    let _ = a_corrected_clip(&mut vault, facet, Split::Train, "facet");
+    let asked: TuneAsked = vault.owner(verbs::TUNE, &(), facet);
+    finish(&mut vault, asked.order, runtime::ADAPTER_TWO);
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    vault.tick_after(3_600_000);
+    vault.ticks(4);
+    let seen: RunSeen = vault.owner(verbs::RUN_READ, &RunRef { run: asked.run }, facet);
+    let RunEnd::Candidate { version: two } = seen.end else { panic!("the run came home as a candidate: {:?}", seen.end) };
+    // Promoted at the facet, where the version in force does not stand: refused, and one version stays in force.
+    let _ = refused(vault.owner_answer(verbs::ADAPTER_PROMOTE, &AdapterRef { version: two }, facet));
+    let states: Vec<_> = adapters(&mut vault).iter().map(|a| (a.version, a.state)).collect();
+    assert_eq!(states, vec![(one, AdapterState::InForce), (two, AdapterState::Candidate)]);
+}
+
+#[test]
 fn a_teachers_labels_make_no_run_due_and_judge_no_adapter_one_measured_on_none_of_the_persons_labels_has_no_numbers_and_is_never_promoted() {
     let mut vault = serving();
     super::set_own(&mut vault, None, keys::TUNE_MIN_MINUTES, Value::Int(0));
