@@ -102,3 +102,26 @@ fn the_end_a_give_leaves_to_the_vault_is_the_setting_in_force_at_the_give() {
     vault.tick_after(60 * DAY_MS);
     assert!(!reads(&mut vault, &dana), "the Delegate's ends at the default 90 days");
 }
+
+/// MED 9 of the second reading of c-grant-2, through the door: a widening keeps the end of the Grant it widens. Ben's
+/// read was given before `grant.person_access_ends_after_ms` was set, with no end; once the key says 30 days, the
+/// Owner widens it with `memory.write`, and on day 31 Ben still reads under it.
+#[test]
+fn a_widening_keeps_the_end_of_the_grant_it_widens() {
+    use core_pack_api::decls::setting::Value;
+    let mut vault = Vault::open(Build::default());
+    let ben = vault.let_in("Ben", None);
+    let read = Give::new(Holder::person(ben.person), None, BTreeSet::from([powers::READ]), Reach::Vault, GrantKind::Ordinary);
+    let answer = vault.owner_answer(GIVE, &read, vault_place());
+    vault.done_or_confirmed(answer, &GIVE);
+    let set = vault.set(None, core_pack_api::decls::grant::keys::PERSON_ACCESS_ENDS_AFTER_MS, Value::Int((30 * DAY_MS) as i64));
+    vault.done_or_confirmed(set, &Name::new("setting.set"));
+    let shown: core_gate::core_body::part_b::grant::Shown = vault.owner(SHOW, &(), vault_place());
+    let old = shown.grants.iter().find(|(g, _)| g.holder == Holder::person(ben.person)).map(|(g, _)| g.id).expect("Ben's read");
+    let wider = Give { widens: Some(old), ..Give::new(Holder::person(ben.person), None, BTreeSet::from([powers::READ, powers::WORK]), Reach::Vault, GrantKind::Ordinary) };
+    let answer = vault.owner_answer(GIVE, &wider, vault_place());
+    vault.done_or_confirmed(answer, &GIVE);
+    vault.tick_after(31 * DAY_MS);
+    let after = vault.call_as(&ben.key, SHOW, &(), vault_place());
+    assert!(matches!(after, CallAnswer::Done { .. }), "the widened Grant keeps no end: {after:?}");
+}
