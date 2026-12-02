@@ -480,6 +480,48 @@ fn a_step_prepared_before_a_person_had_the_guest_is_not_pressed_after_the_hand_b
     assert_eq!(vault.presses_seen(), 1, "the step prepared after the hand-back is pressed");
 }
 
+/// A press that DID leave and whose outcome is told while a person holds the guest. The press is made at the far
+/// side and its answer is never heard; its receipt is found by the look-up; before the outcome is told a person
+/// takes the guest. The step is then settled as pressed. `keeps_screen`: the Owner's own value of the risky key.
+fn a_press_in_flight_settled_while_a_person_holds_the_guest(keeps_screen: bool) -> (Vault, pack_browser_automation::forms::StepSeen) {
+    let mut vault = Vault::installed();
+    if keeps_screen {
+        let set = vault.set(None, keys::PERSON_HOLDS_KEEPS_SCREEN, Value::Bool(true));
+        vault.done_or_confirmed(set, &Name::new("setting.set"));
+    }
+    let member = vault.let_in("member-a", Some(home())).key;
+    let seat = vault.open_seat(Some(member)).seat;
+    started(vault.press(None, verbs::PRESS_SEND, seat, "e5"), &verbs::PRESS_SEND);
+    vault.service.set_for_next(proofs_host::Mode::AnswerTooLate);
+    vault.ticks_and_refusals(1);
+    let looked_up = |vault: &Vault| vault.service.seen().iter().filter(|seen| seen.path.starts_with("/receipt?")).count();
+    assert_eq!((vault.presses_seen(), looked_up(&vault), vault.steps(None, seat)[0].state.clone()), (1, 1, words::UNKNOWN), "the press was made, its answer was not heard, its receipt was found, and its outcome is not told yet");
+    seat_seen(vault.call_with(Some(member), verbs::TAKEOVER_TAKE, &SeatRef { seat }, home()), &verbs::TAKEOVER_TAKE);
+    vault.ticks_and_refusals(6);
+    let step = vault.all_steps(Some(member), seat).remove(0);
+    assert_eq!((step.state.clone(), vault.presses_seen(), looked_up(&vault)), (words::PRESSED, 1, 1), "settled by its receipt while a person holds the guest: {step:?}");
+    vault.reopen();
+    (vault, step)
+}
+
+/// The first reading's line on sentence 4: "nothing of the screen is kept while a person holds the guest" is proved
+/// with a press that DID leave, not inferred from one that never did.
+#[test]
+fn a_press_in_flight_when_a_person_takes_the_guest_is_settled_and_nothing_of_the_screen_is_kept() {
+    let (mut vault, step) = a_press_in_flight_settled_while_a_person_holds_the_guest(false);
+    assert_eq!((step.picture, step.picture_not_kept.clone()), (None, Some(words::HELD_BY_PERSON)), "no picture is kept, and the step says why: {step:?}");
+    assert!(vault.large_bytes_holding(PICTURE).is_empty(), "nothing of the screen is in the large bytes");
+}
+
+/// The other value of the risky key `browser.person_holds.keeps_screen`: with the Owner's own `true` the picture
+/// of a step that is settled while a person holds the guest is kept.
+#[test]
+fn with_the_owners_value_the_picture_of_a_step_settled_while_a_person_holds_the_guest_is_kept() {
+    let (mut vault, step) = a_press_in_flight_settled_while_a_person_holds_the_guest(true);
+    assert!(step.picture.is_some() && step.picture_not_kept.is_none(), "{step:?}");
+    assert!(!vault.large_bytes_holding(PICTURE).is_empty(), "the picture's bytes are kept as large bytes");
+}
+
 /// The first reading's HIGH lines on the seat's guard. A SEAT IS ITS RUN'S: a member at the same place with every
 /// power of the seat who is not of the run is answered, by every verb, exactly as for a seat that is not there, and
 /// changes nothing. While a person holds the guest, every other caller of the run is refused by every verb, the
