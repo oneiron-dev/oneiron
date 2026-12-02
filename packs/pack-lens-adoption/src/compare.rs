@@ -9,14 +9,12 @@ use std::collections::BTreeSet;
 /// A version as it is compared: its actions (from its file) and what `lens.check` answers of it.
 pub type Version<'a> = (&'a [ActionDecl], &'a Checked);
 
-/// How `to` differs from `from` in what it reads and does. Two versions of another kit or contract could not be
-/// compared (the old `LensBehaviorDiff::between` refused them): `Err(BehaviorDiff)`. lens' fingerprint is over the
-/// reads, the handles pointed at AND the actions, so it must be one exactly when all three are the same: one
-/// fingerprint over two other sets, or two over the same, is no comparison either.
+/// How `to` differs from `from` in what it reads and does, whatever kit or apps contract each was made for: two
+/// versions of two pairs are compared by their reads and their actions (the old `LensBehaviorDiff::between` refused
+/// two different FIXTURE SETS, not two pairs). lens' fingerprint is over the reads, the handles pointed at AND the
+/// actions, so it must be one exactly when all three are the same: one fingerprint over two other sets, or two over
+/// the same, is no comparison: `Err(BehaviorDiff)`.
 pub fn compare((from_actions, from): Version, (to_actions, to): Version) -> Result<Comparison, RegenPhase> {
-    if from.kit_version != to.kit_version || from.apps_contract_version != to.apps_contract_version {
-        return Err(RegenPhase::BehaviorDiff);
-    }
     let (old, new): (BTreeSet<&ReadDecl>, BTreeSet<&ReadDecl>) = (from.reads.iter().collect(), to.reads.iter().collect());
     let (old_actions, new_actions): (BTreeSet<&ActionDecl>, BTreeSet<&ActionDecl>) = (from_actions.iter().collect(), to_actions.iter().collect());
     let (same_reads, same_actions) = (old == new && from.referenced == to.referenced, old_actions == new_actions);
@@ -38,10 +36,13 @@ pub fn compare((from_actions, from): Version, (to_actions, to): Version) -> Resu
 }
 
 /// The decision of a regeneration against the last good version (`None`: the slot has none, so every read is new).
-/// The candidate must be of the kit AND the apps contract the request targeted (the old "regenerated lens version
-/// does not match requested target": a roll back at `Validate`, before any comparison).
-pub fn decide(last_good: Option<Version>, candidate: Version, target: Option<(u16, u16)>) -> Result<Comparison, RegenPhase> {
-    if target.is_some_and(|pair| pair != (candidate.1.kit_version, candidate.1.apps_contract_version)) {
+/// The candidate must be of the kit AND the apps contract of the INSTALLED lens, as `lens.check` answers them for
+/// it (the old `regenerate_lens` targets `LensVersionStamp::current()`, and "regenerated lens version does not match
+/// requested target" is a roll back at `Validate`, before any comparison). A last good version of an older pair is
+/// no reason to roll back: after an upgrade a regeneration moves the slot to the new pair.
+pub fn decide(last_good: Option<Version>, candidate: Version) -> Result<Comparison, RegenPhase> {
+    let checked = candidate.1;
+    if (checked.kit_version, checked.apps_contract_version) != (checked.current_kit_version, checked.current_apps_contract_version) {
         return Err(RegenPhase::Validate);
     }
     match last_good {

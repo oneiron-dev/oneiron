@@ -2,7 +2,7 @@
 //! the apps contract targeted, the read verbs it may name), and counts each call in a row of its own (so a test
 //! sees whether it was called, and which filler). The intents name the cases of the gate's sentence 2.
 
-use super::lens_stand_in::{APPS_CONTRACT_VERSION, KIT_VERSION, tree_of};
+use super::lens_files::{current, of_pair, tree, with_an_unknown_atom};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
@@ -41,22 +41,25 @@ pub fn archive() -> ActionDecl {
 }
 
 /// The tree and the reads for a request: the cases of the gate's sentence 2. The filler writes for the kit and the
-/// contract it is handed (a first version: lens' own pair) and names only the read verbs it may name; the two cases
-/// that break a rule say so.
+/// contract it is handed ((0, 0), "not known yet": the installed lens's pair, as lens' wire states it) and names only
+/// the read verbs it may name; the cases that break a rule say so.
 pub fn generated_for(request: &GenerateRequest) -> Generated {
-    let (kit, apps) = if request.kit_version == 0 { (KIT_VERSION, APPS_CONTRACT_VERSION) } else { (request.kit_version, request.apps_contract_version) };
+    let pair = if request.kit_version == 0 { current() } else { (request.kit_version, request.apps_contract_version) };
+    let at = |leaf: &str, another_layout: bool| of_pair(&tree(leaf, another_layout), pair);
     let allowed = |reads: Vec<ReadDecl>| reads.into_iter().filter(|read| request.read_verbs.contains(&read.verb)).collect::<Vec<_>>();
     let (tree, reads) = match request.intent.as_str() {
         // An intent of a person's own words (the erase test's) gets the base view too.
-        text if text == "the base view" || text.contains("lantern") => (tree_of(kit, apps, &["ledger_row"], "notes", "a"), allowed(vec![notes("a")])),
-        "another action" => (tree_of(kit, apps, &["ledger_row"], "notes", "a"), allowed(vec![notes("a")])),
-        "another layout" => (tree_of(kit, apps, &["slip", "ledger_row"], "notes", "a"), allowed(vec![notes("a")])),
-        "a copy edit" => (tree_of(kit, apps, &["ledger_row"], "notes", "other words"), allowed(vec![notes("a")])),
-        "one more read" => (tree_of(kit, apps, &["ledger_row"], "notes", "a"), allowed(vec![notes("a"), tasks()])),
-        "another filter" => (tree_of(kit, apps, &["ledger_row"], "notes", "a"), allowed(vec![notes("b")])),
-        "an unknown atom" => (tree_of(kit, apps, &["blink"], "notes", "a"), allowed(vec![notes("a")])),
-        "a verb it may not name" => (tree_of(kit, apps, &["ledger_row"], "notes", "a"), vec![notes("a"), ReadDecl { verb: Name::new("mail.message.find"), ..tasks() }]),
-        "another apps contract" => (tree_of(kit, apps + 1, &["ledger_row"], "notes", "a"), allowed(vec![notes("a")])),
+        text if text == "the base view" || text.contains("lantern") => (at("a", false), allowed(vec![notes("a")])),
+        "another action" => (at("a", false), allowed(vec![notes("a")])),
+        "another layout" => (at("a", true), allowed(vec![notes("a")])),
+        "a copy edit" => (at("other words", false), allowed(vec![notes("a")])),
+        "one more read" => (at("a", false), allowed(vec![notes("a"), tasks()])),
+        "another filter" => (at("a", false), allowed(vec![notes("b")])),
+        "an unknown atom" => (with_an_unknown_atom(&at("a", false)), allowed(vec![notes("a")])),
+        "a verb it may not name" => (at("a", false), vec![notes("a"), ReadDecl { verb: Name::new("mail.message.find"), ..tasks() }]),
+        // A filler that writes for another pair than the one it was handed: not the installed lens's.
+        "another apps contract" => (of_pair(&tree("a", false), (pair.0, pair.1 + 1)), allowed(vec![notes("a")])),
+        "an older kit" => (of_pair(&tree("a", false), (pair.0 - 1, pair.1)), allowed(vec![notes("a")])),
         _ => (String::new(), Vec::new()),
     };
     let actions = if request.intent == "another action" { vec![archive()] } else { Vec::new() };

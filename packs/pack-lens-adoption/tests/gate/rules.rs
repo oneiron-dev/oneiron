@@ -112,21 +112,18 @@ fn an_intent_that_is_empty_or_whitespace_or_over_the_bound_is_refused() {
 }
 
 #[test]
-fn a_version_proposed_directly_is_refused_only_for_its_proposer_one_with_no_proposer_for_everyone_and_one_selected_before_is_still_its_proposers() {
+fn a_version_proposed_directly_is_refused_only_for_its_proposer_and_one_selected_before_is_still_its_proposers() {
     let mut vault = vault();
     let line = line(&mut vault);
     let other = selector(&mut vault);
-    // Directly through `lens.propose`: lens names its proposer, and with the defaults only they are refused.
-    let direct = proposed(&mut vault, &["slip"]);
+    // Directly through the real `lens.propose`: `Exported.proposer` names the Owner, no row of this pack does, and
+    // with the default keys only the proposer is refused. (A version lens names no proposer of is refused for
+    // everyone in src; the real lens always names one, so no vault reaches that case.)
+    let direct = proposed(&mut vault, "slip");
+    assert_eq!(stored(&mut vault, &kinds::PROPOSER), 0, "no row of this pack names the direct version's proposer");
     let refusal = refused(vault.owner_frame(verbs::SELECT, at(&select_args(&direct, None)), home()));
     assert_eq!(refusal.word, words::OWN_PROPOSAL, "{refusal}");
     selected_by(&mut vault, &other, &direct, None);
-    // A version lens names no proposer of: refused for everyone (fail closed).
-    let unknown: Proposed = owner_at(&mut vault, lens_stand_in::PROPOSE, &file(lens_stand_in::tree(&["slip"], lens_stand_in::NO_PROPOSER)));
-    for who in [None, Some(other.key)] {
-        let refusal = refused(vault.call(who, verbs::SELECT, at(&select_args(&unknown, Some(direct.version))), home()));
-        assert_eq!(refusal.word, words::OWN_PROPOSAL, "{refusal}");
-    }
     // Regenerated, selected by someone else and cleared by THEM: its proposer still may not select it.
     let Regenerated::Offered { version, .. } = regen(&mut vault, line, "the base view") else { panic!("offered") };
     let version = offered(&mut vault, version);
@@ -174,17 +171,32 @@ fn a_generated_file_with_the_same_reads_and_layout_and_other_words_is_offered_an
     assert_ne!(edit, base.version);
 }
 
-/// With no live version the pair (kit and apps contract) of the slot's offered version is the target: a candidate
-/// of another apps contract is rolled back, as it is against a live version.
+/// TURNED ROUND in the third mend run (it held a regeneration to the pair the offered version was made for): a
+/// regeneration targets the pair of the INSTALLED lens, which `lens.check` answers in the two last fields of
+/// `Checked`. With a live version or with only an offer, a candidate of the installed pair is offered; one of an older
+/// kit or of another apps contract is rolled back and nothing is kept. (A live version of an OLDER pair cannot be
+/// made through the real lens, which proposes at its own pair only: the unit test
+/// `a_last_good_version_of_an_older_pair_is_compared_by_its_reads_and_actions` proves that case.)
 #[test]
-fn with_no_live_version_a_regeneration_is_held_to_the_pair_the_offered_version_was_generated_for() {
+fn a_regeneration_holds_its_candidate_to_the_installed_lens_pair_and_rolls_back_any_other_with_nothing_kept() {
     let mut vault = vault();
     let line = line(&mut vault);
-    let Regenerated::Offered { .. } = regen(&mut vault, line, "the base view") else { panic!("a first version is offered") };
-    let before = versions_in_lens(&mut vault);
+    let other = selector(&mut vault);
+    let Regenerated::Offered { version: first, .. } = regen(&mut vault, line, "the base view") else { panic!("a first version is offered") };
     let rolled_back = Regenerated::RolledBack { phase: pack_lens_adoption::forms::RegenPhase::Validate, generator: generator::PACK };
-    assert_eq!(regen(&mut vault, line, "another apps contract"), rolled_back, "held to the offered version's pair");
-    assert_eq!((versions_in_lens(&mut vault), offers(&mut vault).offers.len(), live(&mut vault).version), (before, 1, None), "nothing kept, nothing live");
+    for intent in ["an older kit", "another apps contract"] {
+        let before = (versions_in_lens(&mut vault), stored(&mut vault, &kinds::PROPOSER));
+        assert_eq!(regen(&mut vault, line, intent), rolled_back, "{intent}: only an offer, held to the installed pair");
+        assert_eq!((versions_in_lens(&mut vault), stored(&mut vault, &kinds::PROPOSER), offers(&mut vault).offers.len(), live(&mut vault).version), (before.0, before.1, 1, None), "{intent}: nothing kept, nothing live");
+    }
+    let first = offered(&mut vault, first);
+    selected_by(&mut vault, &other, &first, None);
+    for intent in ["an older kit", "another apps contract"] {
+        assert_eq!(regen(&mut vault, line, intent), rolled_back, "{intent}: against a live version too");
+    }
+    let Regenerated::Offered { layout_only: true, .. } = regen(&mut vault, line, "another layout") else { panic!("the installed pair, the same reads: layout only") };
+    let Regenerated::Offered { layout_only: false, added: 1, removed: 1, .. } = regen(&mut vault, line, "another filter") else { panic!("the installed pair, other reads: a changed read") };
+    assert_eq!(live(&mut vault).version, Some(first.version), "the live version stays");
 }
 
 /// lens' fingerprint holds the actions: the same reads behind another action is an outcome of its own. It is not

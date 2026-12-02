@@ -1,10 +1,10 @@
 //! The pack in a real, rooted vault through the base host and the Gate (the set-up of `proofs-host`): one test per
-//! sentence of its gate, named as the sentence, and one per rule a second reading asked for. `lens` has not landed:
-//! a test pack in its place (`lens_stand_in.rs`) answers in lens' published forms; the generator is a test filler,
-//! installed twice under two names.
+//! sentence of its gate, named as the sentence, and one per rule a second reading asked for. The REAL pack `lens`
+//! is installed beside it (`lens_files.rs` writes its trees); the generator is a test filler, installed under three
+//! names.
 
 mod generator;
-mod lens_stand_in;
+mod lens_files;
 mod rules;
 mod sentences;
 
@@ -14,7 +14,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
-use lens_stand_in::{RenderArgs, RenderWhat, Rendered};
+use pack_lens::forms::{RenderArgs, RenderWhat, Rendered};
 use pack_lens_adoption::forms::{GeneratorArgs, IntentArgs, IntentSaved, LensFile, Live, Offers, Proposed, RegenArgs, Regenerated, SelectArgs, Slot, SlotArgs, SlotWritten};
 use pack_lens_adoption::{keys, verbs};
 use proofs_host::{Build, LetIn, Vault, decode, done};
@@ -36,11 +36,11 @@ pub fn slot() -> Slot {
 const GENERATORS: [Name; 3] = [generator::PACK, generator::OTHER_PACK, generator::SENDING_PACK];
 
 fn packs() -> Vec<core_pack_api::Declaration> {
-    [lens_stand_in::declaration(), pack_lens_adoption::declaration()].into_iter().chain(GENERATORS.map(generator::declaration)).collect()
+    [pack_lens::declaration(), pack_lens_adoption::declaration()].into_iter().chain(GENERATORS.map(generator::declaration)).collect()
 }
 
 pub fn build() -> Build {
-    let build = Build::default().with_pack(lens_stand_in::declaration(), lens_stand_in::body()).with_pack(pack_lens_adoption::declaration(), pack_lens_adoption::body());
+    let build = Build::default().with_pack(pack_lens::declaration(), pack_lens::body()).with_pack(pack_lens_adoption::declaration(), pack_lens_adoption::body());
     GENERATORS.into_iter().fold(build, |build, pack| build.with_pack(generator::declaration(pack.clone()), generator::body(pack)))
 }
 
@@ -72,7 +72,12 @@ pub fn owner_at<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, verb: Name
 }
 
 pub fn render(vault: &mut Vault) -> Rendered {
-    vault.owner(lens_stand_in::RENDER, &RenderArgs { what: RenderWhat::Slot(slot()), surface: String::new() }, home())
+    let Slot { pack, view } = slot();
+    render_of(vault, RenderWhat::Slot(pack_lens::forms::Slot { pack, view }))
+}
+
+pub fn render_of(vault: &mut Vault, what: RenderWhat) -> Rendered {
+    vault.owner(pack_lens::verbs::RENDER, &RenderArgs { what, surface: String::new() }, home())
 }
 
 pub fn live(vault: &mut Vault) -> Live {
@@ -88,9 +93,10 @@ pub fn file(tree: String) -> LensFile {
     LensFile { slot: slot(), tree, reads: vec![generator::notes("a")], actions: Vec::new(), intent: String::new() }
 }
 
-/// A version proposed to `lens` by the Owner directly (no regeneration: lens names the Owner as its proposer).
-pub fn proposed(vault: &mut Vault, atoms: &[&str]) -> Proposed {
-    owner_at(vault, lens_stand_in::PROPOSE, &file(lens_stand_in::tree(atoms, "direct")))
+/// A version of `leaf` words proposed to `lens` by the Owner directly (no regeneration: lens names the Owner as its
+/// proposer, in `Exported.proposer`).
+pub fn proposed(vault: &mut Vault, leaf: &str) -> Proposed {
+    owner_at(vault, pack_lens::verbs::PROPOSE, &file(lens_files::tree(leaf, false)))
 }
 
 pub fn select_args(version: &Proposed, replaces: Option<Id>) -> SelectArgs {
@@ -176,7 +182,7 @@ pub fn rows<T: DeserializeOwned>(vault: &mut Vault, table: &Name) -> Vec<T> {
 
 /// How many versions `lens` keeps (entities of its kind), counted in the stored rows.
 pub fn versions_in_lens(vault: &mut Vault) -> usize {
-    let count = vault.stored_rows().iter().filter(|(_, row)| row.kind == lens_stand_in::KIND_LENS).count();
+    let count = vault.stored_rows().iter().filter(|(_, row)| row.kind == pack_lens::kinds::LENS).count();
     vault.reopen();
     count
 }

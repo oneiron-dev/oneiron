@@ -2573,6 +2573,7 @@ dependencies = [
  "core-pack-api",
  "core-setting",
  "core-vault",
+ "pack-lens",
  "postcard",
  "proofs-host",
  "proptest",

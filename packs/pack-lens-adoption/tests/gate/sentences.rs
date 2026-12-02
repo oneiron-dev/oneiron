@@ -1,6 +1,6 @@
 //! The sentences of the gate (the brief's section 6), one test each, named as the sentence.
 
-use super::lens_stand_in::RenderSource;
+use pack_lens::forms::{RenderSource, RenderWhat};
 use super::*;
 use pack_lens_adoption::forms::{ClearArgs, Comparison, RegenPhase, SlotWritten};
 use pack_lens_adoption::{kinds, words};
@@ -13,18 +13,24 @@ fn drawn(vault: &mut Vault) -> (RenderSource, Option<Id>, String) {
 }
 
 #[test]
-fn after_select_render_draws_the_selected_version_after_clear_the_shipped_file_and_a_member_without_select_is_refused() {
+fn after_select_render_draws_the_selected_version_after_clear_the_default_view_and_a_member_without_select_is_refused() {
     let mut vault = vault();
     let line = line(&mut vault);
     let other = selector(&mut vault);
-    let shipped = (RenderSource::Shipped, None, lens_stand_in::shipped(&slot()).expect("a shipped file").tree);
+    // The slot's pack ships no file: with no selection the real lens draws its default view.
+    // (The default view lists what the vault holds, so its drawing changes as rows are written: its source is compared.)
+    // The Owner names this pack as the filler of lens' port `lens.live` (lens' own Setting; empty: no filler).
+    set(&mut vault, pack_lens::keys::LIVE_FILLER, Value::Text(pack_lens_adoption::PACK.as_str().into()));
+    let shipped = drawn(&mut vault);
+    assert_eq!((shipped.0, shipped.1), (RenderSource::Default, None), "no selection: lens' default view");
     // With the defaults: the Owner regenerates a version, and another person who holds the select selects it.
     let Regenerated::Offered { version: first, .. } = regen(&mut vault, line, "the base view") else { panic!("a first version is offered") };
     let first = offered(&mut vault, first);
-    assert_eq!(drawn(&mut vault), shipped, "no selection: lens draws the file the slot's pack shipped");
+    assert_eq!(drawn(&mut vault).0, RenderSource::Default, "an offer is not a selection: lens still draws its default view");
     selected_by(&mut vault, &other, &first, None);
-    let selected = (RenderSource::Live, Some(first.version), lens_stand_in::tree(&["ledger_row"], "a"));
-    assert_eq!(drawn(&mut vault), selected, "lens draws the selected version's own tree");
+    let selected = (RenderSource::Live, Some(first.version), render_of(&mut vault, RenderWhat::Version(first.version)).render);
+    assert_ne!(selected.2, shipped.2, "the version's drawing is not the default view");
+    assert_eq!(drawn(&mut vault), selected, "lens draws the selected version, through the port `lens.live` this pack fills");
     // Close, reopen and tick: the same source, version and tree.
     vault.close();
     vault.reopen();
@@ -32,15 +38,15 @@ fn after_select_render_draws_the_selected_version_after_clear_the_shipped_file_a
     assert_eq!(drawn(&mut vault), selected, "after a reopen and a tick the selection stands");
     // A member holds no `lensadopt.select` (the member's preset): the Gate refuses for the missing power.
     let member = vault.let_in("member", Some(home()));
-    let second = proposed(&mut vault, &["slip"]);
+    let second = proposed(&mut vault, "slip");
     let refusal = refused(vault.call(Some(member.key), verbs::SELECT, at(&select_args(&second, Some(first.version))), home()));
     assert_eq!(refusal.word.as_str(), "grant.missing_power", "the Gate refused for the power: {refusal}");
     assert_eq!(drawn(&mut vault), selected, "the member's refused select changed nothing");
     let _: SlotWritten = owner_at(&mut vault, verbs::CLEAR, &ClearArgs { slot: slot(), replaces: Some(first.version) });
-    assert_eq!(drawn(&mut vault), shipped, "after a clear lens draws the shipped file");
+    assert_eq!(drawn(&mut vault).0, RenderSource::Default, "after a clear lens draws its default view again");
     vault.close();
     vault.reopen();
-    assert_eq!(drawn(&mut vault), shipped, "and after a reopen too");
+    assert_eq!(drawn(&mut vault).0, RenderSource::Default, "and after a reopen too");
     let again = refused(vault.owner_frame(verbs::CLEAR, at(&ClearArgs { slot: slot(), replaces: None }), home()));
     assert_eq!(again.word, words::NOT_EXPECTED, "a slot with no live version is not cleared: {again}");
     assert_eq!(versions_in_lens(&mut vault), 2, "clearing leaves the versions in lens");
@@ -71,7 +77,9 @@ fn a_regeneration_offers_layout_only_and_reads_changed_with_the_difference_and_a
     let before = (versions_in_lens(&mut vault), stored(&mut vault, &kinds::SLOT), stored(&mut vault, &kinds::PROPOSER), ids(&mut vault));
     assert_eq!((before.0, before.2, before.3.len()), (4, 4, 3), "four versions kept, each with its proposer; three still open");
     let mut tries = 0;
-    for (intent, phase) in [("an unknown atom", RegenPhase::Validate), ("a verb it may not name", RegenPhase::Validate), ("another apps contract", RegenPhase::Validate), ("no tree", RegenPhase::Compile)] {
+    // A candidate of another pair than the INSTALLED lens's (a newer apps contract, an older kit) is rolled back
+    // (turned round in the third mend run: the case held a candidate to the live version's pair).
+    for (intent, phase) in [("an unknown atom", RegenPhase::Validate), ("a verb it may not name", RegenPhase::Validate), ("another apps contract", RegenPhase::Validate), ("an older kit", RegenPhase::Validate), ("no tree", RegenPhase::Compile)] {
         assert_eq!(regen(&mut vault, line, intent), Regenerated::RolledBack { phase, generator: generator::PACK }, "{intent}");
         assert_eq!((versions_in_lens(&mut vault), stored(&mut vault, &kinds::PROPOSER), ids(&mut vault)), (before.0, before.2, before.3.clone()), "{intent}: no version, no proposer, no offer");
         // The generator named and the intent saved for this try are the two new rows of the slot's table.
@@ -97,7 +105,7 @@ fn a_reader_with_no_grant_at_the_slots_place_gets_no_selection_and_no_offer() {
     let line = line(&mut vault);
     let other = selector(&mut vault);
     regen(&mut vault, line, "the base view");
-    let first = proposed(&mut vault, &["ledger_row"]);
+    let first = proposed(&mut vault, "ledger_row");
     selected_by(&mut vault, &other, &first, None);
     assert_eq!(live(&mut vault).version, Some(first.version), "the Owner sees the selection");
     assert_eq!(offers(&mut vault).offers.len(), 1, "the Owner sees the offer");
@@ -231,12 +239,12 @@ fn two_selections_written_apart_on_two_machines_both_stand_on_both_and_the_newes
     let mut vault = vault();
     let person = selector(&mut vault);
     // Two versions the Owner proposed: with the defaults another actor selects each (a person here, the machine there).
-    let (first, second) = (proposed(&mut vault, &["ledger_row"]), proposed(&mut vault, &["slip"]));
+    let (first, second) = (proposed(&mut vault, "ledger_row"), proposed(&mut vault, "slip"));
     // A second machine paired the real way; the Owner gives it the power to select with the core's verb, the row
     // that reversible work is not asked about (a machine with no role starts at "always ask"), and a full copy.
     let mut other = vault.pair_a_second_machine();
     let machine = other.this_machine();
-    vault.give(machine, None, &[verbs::SELECT, verbs::LIVE, lens_stand_in::EXPORT, lens_stand_in::CHECK, core_pack_api::decls::grant::powers::READ], core_grant::Reach::Vault);
+    vault.give(machine, None, &[verbs::SELECT, verbs::LIVE, pack_lens::verbs::EXPORT, pack_lens::verbs::CHECK, core_pack_api::decls::grant::powers::READ], core_grant::Reach::Vault);
     vault.never_ask_for_reversible_work();
     vault.give_a_full_copy(&mut other);
     // Apart: each machine selects over the empty slot it sees.

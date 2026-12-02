@@ -37,8 +37,12 @@ fn acting(layout: u8, reads: &[ReadDecl], actions: &[ActionDecl], kit: u16) -> C
     let fingerprint = Id::of(Purpose::new("lensadopt.test"), &[&bytes, &postcard::to_allocvec(&actions).expect("plain data")]);
     let structure = Id::of(Purpose::new("lensadopt.test"), &[&[layout], &bytes]);
     let referenced = reads.iter().map(|r| r.handle.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-    Checked { fingerprint, structure, reads, referenced, atoms: vec![AtomCount { primitive: "list".into(), count: 1 }], kit_version: kit, apps_contract_version: 1 }
+    let atoms = vec![AtomCount { primitive: "list".into(), count: 1 }];
+    Checked { fingerprint, structure, reads, referenced, atoms, kit_version: kit, apps_contract_version: 1, current_kit_version: CURRENT.0, current_apps_contract_version: CURRENT.1 }
 }
+
+/// The pair of the installed lens in these tests: `lens.check` answers it beside each file's own pair.
+const CURRENT: (u16, u16) = (3, 1);
 
 fn reads() -> impl Strategy<Value = Vec<ReadDecl>> {
     prop::collection::vec((0u8..4, 0u8..3).prop_map(|(h, f)| read(h, f)), 0..5)
@@ -78,19 +82,29 @@ proptest! {
         }
     }
 
-    /// Two versions of another kit cannot be compared (the old `LensBehaviorDiff::between`): a roll back.
+    /// TURNED ROUND in the third mend run (it asserted that two pairs are never compared): a last good version of an
+    /// OLDER kit or apps contract is compared with a candidate of the installed pair by its reads and its actions.
+    /// The same reads and actions are layout only (or the same), other reads a changed read: the pair alone is no
+    /// roll back, so after an upgrade a regeneration moves the slot to the new pair.
     #[test]
-    fn another_kit_is_not_compared(r in reads(), kit in 0u16..3) {
-        prop_assert_eq!(compare((&[], &checked(0, &r, 3)), (&[], &checked(0, &r, 4 + kit))), Err(RegenPhase::BehaviorDiff));
+    fn a_last_good_version_of_an_older_pair_is_compared_by_its_reads_and_actions(r1 in reads(), r2 in reads(), a in 0u8..3, b in 0u8..3, older in 0u16..3, contract in 0u16..2) {
+        let last_good = Checked { apps_contract_version: contract, ..checked(a, &r1, older) };
+        let same = decide(Some((&[], &last_good)), (&[], &checked(b, &r1, CURRENT.0)));
+        prop_assert_eq!(same, Ok(if a == b { Comparison::Same } else { Comparison::LayoutOnly }));
+        let other = decide(Some((&[], &last_good)), (&[], &checked(b, &r2, CURRENT.0)));
+        prop_assert!(matches!(other, Ok(Comparison::ReadsChanged { .. })) == (last_good.reads != checked(b, &r2, CURRENT.0).reads), "{:?}", other);
     }
 
-    /// A candidate of another kit OR another apps contract than the request targeted is rolled back at `Validate`,
-    /// before any comparison (the old "regenerated lens version does not match requested target").
+    /// A candidate of another kit OR another apps contract than the INSTALLED lens's is rolled back at `Validate`,
+    /// before any comparison, whatever the last good version's pair (the old "regenerated lens version does not
+    /// match requested target"; the old target is `LensVersionStamp::current()`). TURNED ROUND: it held the
+    /// candidate to the last good version's pair.
     #[test]
-    fn a_candidate_of_another_kit_or_contract_than_targeted_rolls_back_at_validate(r in reads(), kit in 4u16..9, contract in 2u16..9) {
-        prop_assert_eq!(decide(Some((&[], &checked(0, &r, 3))), (&[], &checked(1, &r, kit)), Some((3, 1))), Err(RegenPhase::Validate));
-        let other_contract = Checked { apps_contract_version: contract, ..checked(1, &r, 3) };
-        prop_assert_eq!(decide(Some((&[], &checked(0, &r, 3))), (&[], &other_contract), Some((3, 1))), Err(RegenPhase::Validate));
+    fn a_candidate_of_another_kit_or_contract_than_the_installed_lens_rolls_back_at_validate(r in reads(), kit in 4u16..9, contract in 2u16..9, older in 0u16..4) {
+        prop_assert_eq!(decide(Some((&[], &checked(0, &r, older))), (&[], &checked(1, &r, kit))), Err(RegenPhase::Validate));
+        let other_contract = Checked { apps_contract_version: contract, ..checked(1, &r, CURRENT.0) };
+        prop_assert_eq!(decide(Some((&[], &checked(0, &r, older))), (&[], &other_contract)), Err(RegenPhase::Validate));
+        prop_assert_eq!(decide(None, (&[], &other_contract)), Err(RegenPhase::Validate));
     }
 }
 
@@ -112,5 +126,5 @@ fn one_fingerprint_over_two_sets_of_actions_is_no_comparison() {
 #[test]
 fn a_first_version_reads_all_it_reads_as_added() {
     let to = checked(0, &[read(1, 1), read(2, 2)], 3);
-    assert_eq!(decide(None, (&[], &to), None), Ok(Comparison::ReadsChanged { added: to.reads.clone(), removed: Vec::new() }));
+    assert_eq!(decide(None, (&[], &to)), Ok(Comparison::ReadsChanged { added: to.reads.clone(), removed: Vec::new() }));
 }

@@ -91,8 +91,12 @@ pub struct Checked {
     pub reads: Vec<ReadDecl>,
     pub referenced: Vec<String>,
     pub atoms: Vec<AtomCount>,
+    /// The pair the checked file's own tree states.
     pub kit_version: u16,
     pub apps_contract_version: u16,
+    /// The pair of the INSTALLED pack `lens`: what a regeneration targets and holds its candidate to.
+    pub current_kit_version: u16,
+    pub current_apps_contract_version: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

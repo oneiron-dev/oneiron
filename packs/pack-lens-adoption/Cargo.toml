@@ -23,7 +23,8 @@ core-gate = { workspace = true }
 core-grant = { workspace = true }
 core-setting = { workspace = true }
 proofs-host = { workspace = true }
-# The stand-in of `lens` writes a version as lens' names say: the JSON text of a lens file.
+# The real `lens` (landed) in every test vault, and the JSON of its trees.
+pack-lens = { path = "../pack-lens" }
 serde_json = { workspace = true }
 proptest = { workspace = true }
 

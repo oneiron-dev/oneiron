@@ -318,21 +318,20 @@ impl LensAdoptionBody {
             Ok(found) => found,
             Err(end) => return settle(end),
         };
-        // The old `regenerate_lens` targets the kit AND the apps contract before the generator runs. NAMES[lens]:
-        // lens publishes its pair only in what `lens.check` answers of a file, so the target is the last good
-        // version's pair as lens checks it now; with no live version, the pair the slot's newest offered version
-        // was generated for; a slot with no version at all has none to be held to.
-        let pair = |checked: &Checked| (checked.kit_version, checked.apps_contract_version);
-        let target = match (&last_good, state.offers.last()) {
-            (Some((_, _, checked)), _) => Some(pair(checked)),
+        // The old `regenerate_lens` targets the engine's CURRENT kit AND apps contract before the generator runs:
+        // the pair of the installed lens, which `lens.check` answers beside every file's own pair. It is read from the
+        // check of the live version, else of the slot's newest open offer. A slot with neither names (0, 0), "not
+        // known yet": the candidate is held to the installed pair all the same, by its own check (`decide`).
+        let current = |checked: &Checked| (checked.current_kit_version, checked.current_apps_contract_version);
+        let (kit_version, apps_contract_version) = match (&last_good, state.offers.last()) {
+            (Some((_, _, checked)), _) => current(checked),
             (None, Some((offered, ..))) => match checked_version(core, *offered) {
-                Ok((_, checked, _)) => Some(pair(&checked)),
+                Ok((_, checked, _)) => current(&checked),
                 Err(Inner::Held(held)) => return Ok(Answer::waiting_on(held)),
-                Err(Inner::Refused(_)) => None,
+                Err(Inner::Refused(_)) => (0, 0),
             },
-            (None, None) => None,
+            (None, None) => (0, 0),
         };
-        let (kit_version, apps_contract_version) = target.unwrap_or_default();
         let request = GenerateRequest { slot: a.slot.clone(), intent, kit_version, apps_contract_version, read_verbs: a.read_verbs.clone() };
         // The request holds the intent's words: it is BOUND to the intent's row at the revision read here, so an
         // erase or a change of the intent while the filler's entry is held ends the fill and takes the words.
@@ -356,7 +355,7 @@ impl LensAdoptionBody {
             Err(Inner::Held(held)) => return Ok(Answer::waiting_on(held)),
             Err(Inner::Refused(_)) => return rolled_back(RegenPhase::Validate),
         };
-        let comparison = match decide(last_good.as_ref().map(|(_, last, checked)| (last.actions.as_slice(), checked)), (&file.actions, &checked), target) {
+        let comparison = match decide(last_good.as_ref().map(|(_, last, checked)| (last.actions.as_slice(), checked)), (&file.actions, &checked)) {
             Ok(comparison) => comparison,
             Err(phase) => return rolled_back(phase),
         };
