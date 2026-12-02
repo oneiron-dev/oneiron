@@ -52,3 +52,40 @@ fn with_keeping_off_voice_say_is_refused_with_the_word_and_the_reason_of_a_call_
     call.settings.insert(keys::TRANSCRIPTS_KEEP, Value::Bool(true));
     assert!(say(&call).is_ok(), "with keeping on the text is said");
 }
+
+// A caller that crashes or never hangs up leaves its call's row. The row is live for a ceiling of the code after
+// its last part; `voice.sessions` lists the calls whose row is live, and a start of that person deletes the rest.
+#[test]
+fn voice_sessions_lists_the_calls_whose_row_is_live_and_a_row_older_than_the_ceiling_is_not_listed_and_is_deleted_at_the_next_start_of_that_person() {
+    use crate::forms::{CALL_ROW_LIVE_MS, CallLive, SessionsLive};
+    let live = |call: &Call| postcard::from_bytes::<SessionsLive>(&call.body_call(&verbs::SESSIONS, Vec::new(), &[]).unwrap().output).unwrap().calls;
+    let mut call = Call::new(Script::default());
+    assert_eq!(live(&call), [], "no call was started");
+    call.part(0, start());
+    assert_eq!(live(&call), [CallLive { place: call.place, started: Moment(1_000) }], "a started call is listed, with its place and its start");
+    // A part keeps it live; then its caller is gone, with no end.
+    call.now += CALL_ROW_LIVE_MS;
+    call.part(10, PartIn::Roster);
+    call.now += CALL_ROW_LIVE_MS;
+    assert_eq!(live(&call).len(), 1, "live to the ceiling after its last part");
+    call.now += 1;
+    assert_eq!(live(&call), [], "past the ceiling the call is not listed");
+    assert_eq!(call.rows.borrow().0.len(), 1, "its row still stands");
+    // Another person's start leaves it; the next start of that person deletes it, and a state of it finds no call.
+    let (gone, owner) = (call.state.take(), call.actor);
+    call.actor = Holder::person(id("someone else"));
+    call.part(0, start());
+    assert_eq!(call.rows.borrow().0.len(), 2);
+    (call.actor, call.state) = (owner, None);
+    call.part(0, start());
+    let rows = call.rows.borrow().0.len();
+    assert_eq!(rows, 2, "the stale row went with the start, and the new call has its own");
+    assert_eq!(live(&call).len(), 2, "both live calls are listed");
+    call.state = gone;
+    assert_eq!(call.part_heard_by(20, PartIn::Roster, &[]).unwrap_err().word, words::CALL_ENDED);
+    // An ended call is not listed.
+    call.state = None;
+    let mut ended = Call::started(Script::default());
+    ended.part(10, PartIn::HangUp);
+    assert_eq!(live(&ended), []);
+}

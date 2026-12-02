@@ -159,12 +159,34 @@ pub struct CallRow {
     pub sequence: u64,
     /// The digest of that state's bytes.
     pub digest: Id,
+    /// The moment the call started, for `voice.sessions`. A row put before the form had it reads the zero moment.
+    #[serde(default, skip_serializing_if = "is_unset")]
+    pub started: Moment,
+}
+
+fn is_unset(moment: &Moment) -> bool {
+    *moment == Moment::default()
+}
+
+/// A call is LIVE while a part of it was done within this long (its row is put again by every part): a ceiling in
+/// code, set high, a day. A row older than it is of a call whose caller is gone without an end (it crashed, or
+/// never hung up): `voice.sessions` does not list it, and the next start of that person at that place deletes it.
+pub const CALL_ROW_LIVE_MS: u64 = 24 * 60 * 60 * 1_000;
+
+/// Whether a call's row last put at `put` is of a live call at `now`.
+pub fn call_is_live(put: Moment, now: Moment) -> bool {
+    now.0.saturating_sub(put.0) <= CALL_ROW_LIVE_MS
+}
+
+/// The start of the keys of one person's calls.
+pub fn calls_of(person: Id) -> Vec<u8> {
+    [person.to_stored().as_slice(), b"/call/"].concat()
 }
 
 /// The key of a call's row: the stored id of the person whose call it is, then `/call/` and the call's id, so the
 /// row goes with that person.
 pub fn call_key(person: Id, session: Id) -> RowKey {
-    RowKey::new(crate::kinds::CALL, [person.to_stored().as_slice(), b"/call/", session.to_stored().as_slice()].concat())
+    RowKey::new(crate::kinds::CALL, [calls_of(person).as_slice(), session.to_stored().as_slice()].concat())
 }
 
 /// Reads `bytes` as exactly one `T`: bytes after the form are refused, as bytes that do not decode are.

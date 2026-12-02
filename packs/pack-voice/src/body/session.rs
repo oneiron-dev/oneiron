@@ -13,14 +13,16 @@
 //! call's id, the last sequence and a digest of the last state; no word, no sound). A state is taken only when it
 //! is the one the row names, handed back by that actor at that place: an older state, a changed one, another
 //! caller's or another place's is refused before any field of it is used. The row is put with every part that is
-//! done and deleted by the part that ends the call.
+//! done and deleted by the part that ends the call. A caller that goes without an end leaves its row: it is live
+//! for a ceiling of the code after its last part (`CALL_ROW_LIVE_MS`), and the next start of that person at that
+//! place deletes it.
 
 use super::say::{is_absent, sound_part};
 use super::{At, Inner, done, held, refused};
 use crate::clauses::{ClauseCutter, first_sentence};
 use crate::called::{AskArgs, Bind, CallAnswered, CallAsked, Finish, JudgeArgs, Mark, Message, Part, Reply, Role, TurnEnd, TurnPost, TurnPosted, Verdict, WAV, names};
 use crate::floor::{AudienceRead, Floor, FloorRefusal, FloorWords, WordsKind};
-use crate::forms::{CallRow, CallStart, PartIn, PartOut, SessionPart, SessionParts, call_key, read_exactly, roster_of};
+use crate::forms::{CallRow, CallStart, PartIn, PartOut, SessionPart, SessionParts, call_is_live, call_key, calls_of, read_exactly, roster_of};
 use crate::heard::{HeardBasis, HeardCoverage, HeardLedger, HeardPlayback, heard_note};
 use crate::pcm::{CutUtterance, PcmFormat, UtteranceBuffer};
 use crate::speakable::pieces;
@@ -31,7 +33,7 @@ use base64::Engine;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Draft, Expected};
+use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey};
 use core_pack_api::{ActInput, Answer, Audience};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -230,6 +232,15 @@ impl At<'_> {
             (Some(_), PartIn::Start(_)) => return Err(Refusal::new(words::NOT_STARTED, "a start carries no state: a call starts once")),
             (Some(bytes), _) => self.state_handed_back(bytes)?,
         };
+        // A start clears what this person's earlier calls left at this place: the row of a call whose caller went
+        // without an end (it crashed, or never hung up) and that no part has touched for the ceiling. Each is
+        // deleted only as this act read it: a part that came back to it in the meantime wins.
+        let stale: Vec<(RowKey, Expected)> = if matches!(asked.part, PartIn::Start(_)) {
+            let rows = self.view.scan(&kinds::CALL, &calls_of(self.cx.actor.id)).into_iter();
+            rows.filter(|(_, row)| row.kind == kinds::CALL && !call_is_live(row.stamp.when, self.cx.at)).map(|(key, row)| (RowKey::new(kinds::CALL, key), Expected::Version(row.version()))).collect()
+        } else {
+            Vec::new()
+        };
         // An ended call takes one part more: a `HangUp` again, which writes the turns its end could not.
         let ended = state.floor.is_ended();
         if ended && asked.part != PartIn::HangUp {
@@ -271,11 +282,11 @@ impl At<'_> {
         // left turns owed keeps it until a `HangUp` again has written them). The row as this
         // act read it is expected still to stand: of two parts that hand in the same state, one is refused.
         let key = call_key(state.actor, state.session);
-        let batch = Batch::new().expect(key.clone(), row_before);
+        let batch = stale.into_iter().fold(Batch::new().expect(key.clone(), row_before), |batch, (key, as_read)| batch.expect(key.clone(), as_read).delete(key));
         let batch = if state.floor.is_ended() && state.owed.is_empty() {
             batch.delete(key)
         } else {
-            let row = CallRow { session: state.session, sequence: state.sequence, digest: digest_of(&bytes) };
+            let row = CallRow { session: state.session, sequence: state.sequence, digest: digest_of(&bytes), started: state.started };
             batch.put(Draft::in_form(key, kinds::CALL, self.cx.place, &row).map_err(|_| part_refused("the call's row does not encode"))?)
         };
         let answer = Answer { batch, ..done(&SessionParts { state: bytes, parts: run.out }) };

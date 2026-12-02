@@ -204,7 +204,7 @@ impl View for Rows {
 }
 
 impl Rows {
-    fn apply(&mut self, batch: Batch, who: Id) {
+    fn apply(&mut self, batch: Batch, who: Id, when: Moment) {
         for expected in &batch.expects {
             let stands = self.0.get(&expected.key).map(Row::version);
             match expected.is {
@@ -213,7 +213,7 @@ impl Rows {
                 Expected::Version(version) => assert_eq!(stands, Some(version), "the batch expects the row as the act read it"),
             }
         }
-        let stamp = Stamp { who, when: Moment(1_000), basis: id("act"), machine: id("machine") };
+        let stamp = Stamp { who, when, basis: id("act"), machine: id("machine") };
         for want in batch.wants {
             match want {
                 Want::Put(draft) => {
@@ -244,22 +244,24 @@ struct Call {
     actor: Holder,
     place: Place,
     acts: Cell<u64>,
+    /// The clock of the acts, in milliseconds: 1,000 unless a test moves it.
+    now: u64,
 }
 
 impl Call {
     fn new(script: Script) -> Call {
-        Call { script, settings: defaults(), state: None, roster: Vec::new(), rows: RefCell::default(), asks_for_more: true, actor: Holder::person(id("owner")), place: Place::whole_world(id("home")), acts: Cell::new(0) }
+        Call { script, settings: defaults(), state: None, roster: Vec::new(), rows: RefCell::default(), asks_for_more: true, actor: Holder::person(id("owner")), place: Place::whole_world(id("home")), acts: Cell::new(0), now: 1_000 }
     }
 
     fn body_call(&self, verb: &Name, args: Vec<u8>, audience: &[Audience]) -> Result<Answer, Refusal> {
         let (actor, place) = (self.actor, self.place);
         let act = id(&format!("act {}", self.acts.replace(self.acts.get() + 1)));
-        let cx = ActContext { actor, for_whom: actor, place, settings: self.settings.clone(), at: Moment(1_000), act, scope: ScopeValue::nothing(actor.id, Moment(1_000)) };
+        let cx = ActContext { actor, for_whom: actor, place, settings: self.settings.clone(), at: Moment(self.now), act, scope: ScopeValue::nothing(actor.id, Moment(self.now)) };
         let input = ActInput { args, audience: audience.to_vec(), ..ActInput::default() }.encode();
         let mut answer = body().call(verb, &cx, &*self.rows.borrow(), &input, &self.script)?;
         assert_eq!(answer.waits_on, None, "no act of this body waits on an inner act");
         assert!(verb == &verbs::SESSION || answer.batch.is_empty(), "only a part of a call puts a row");
-        self.rows.borrow_mut().apply(std::mem::take(&mut answer.batch), actor.id);
+        self.rows.borrow_mut().apply(std::mem::take(&mut answer.batch), actor.id, Moment(self.now));
         Ok(answer)
     }
 

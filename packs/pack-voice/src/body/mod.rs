@@ -1,14 +1,14 @@
-//! The compiled body: three verbs. Between two acts it keeps one small row for each live call (ids, a number and a
-//! digest: no word, no sound); everything it starts is a nested call of another pack's verb, judged by the Gate as
+//! The compiled body: three verbs. Between two acts it keeps one small row for each live call (ids, a number, a
+//! digest and the moment it started: no word, no sound); everything it starts is a nested call of another pack's verb, judged by the Gate as
 //! an act of its own.
 
 mod say;
 mod session;
 
 use crate::called::names;
-use crate::forms::{SessionsLive, read_exactly};
+use crate::forms::{CallLive, CallRow, SessionsLive, call_is_live, read_exactly};
 use crate::settings::InForce;
-use crate::{PACK, declaration, verbs, words};
+use crate::{PACK, declaration, kinds, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, InnerCall, Pin};
@@ -49,14 +49,20 @@ impl CompiledBody for VoiceBody {
         } else if name == &verbs::SESSION {
             at.session(args(name, &frame.args)?, &frame.audience)
         } else {
-            // `voice.sessions`. A part of a call lives for the length of one act (`// CHOICE[VOICE-G1]`), and a read
-            // runs in an act of its own: no call is live beside it. A call's row says that a call was started
-            // and not ended, not that it is live now (a caller who never hangs up leaves it), so it is not listed
-            // as live. The list fills when an act can stay open for the length of a call (the core's G75).
+            // `voice.sessions`: the calls whose row is live, as the view shows them to the caller at this place. A
+            // call's row is put again by every part and deleted by the part that ends the call; one that no part
+            // has touched for the ceiling is of a caller that is gone, and is not listed ([`call_is_live`]). An
+            // act that stays open for the length of a call, which ends with its process, is the core's G75.
             if !frame.args.is_empty() {
                 return Err(unreadable(name));
             }
-            Ok(done(&SessionsLive::default()))
+            let calls = view
+                .scan(&kinds::CALL, &[])
+                .into_iter()
+                .filter(|(_, row)| row.kind == kinds::CALL && call_is_live(row.stamp.when, cx.at))
+                .filter_map(|(_, row)| row.read_in_form::<CallRow>().ok().map(|call| CallLive { place: row.place, started: call.started }))
+                .collect();
+            Ok(done(&SessionsLive { calls }))
         }
     }
 
