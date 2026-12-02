@@ -1,0 +1,15 @@
+[package]
+name = "pack-owner-ops"
+description = "Words and skills that help an owner decide delegation, authority, guard rails, cash runway and hiring."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack of words and skills with no body: a declaration, `PACK.md` and five skill files. It names
+# `core-pack-api` and nothing else of the core.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }

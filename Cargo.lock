@@ -2385,6 +2385,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-owner-ops"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+]
+
+[[package]]
 name = "pack-saved-query"
 version = "0.0.1"
 dependencies = [
