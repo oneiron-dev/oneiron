@@ -4,6 +4,7 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::rows::store::BlobHash;
 use serde::{Deserialize, Serialize};
 
 pub use crate::ref_policy::{HubKind, HubPin, HubSyncPolicy};
@@ -19,8 +20,8 @@ pub mod names {
     pub const REF_ARGS: Name = Name::new("hubs.form.ref_args");
     pub const PACKAGE_ARGS: Name = Name::new("hubs.form.package_args");
     pub const PACKAGE_DONE: Name = Name::new("hubs.form.package_done");
-    pub const TAKE: Name = Name::new("hubs.form.take");
     pub const SCANNED: Name = Name::new("hubs.form.scanned");
+    pub const TAKE_DONE: Name = Name::new("hubs.form.take_done");
     pub const NOTHING: Name = Name::new("hubs.form.nothing");
     pub const HUBS: Name = Name::new("hubs.form.hubs");
     pub const ORIGINS: Name = Name::new("hubs.form.origins");
@@ -199,6 +200,8 @@ pub struct RefSet {
     /// Whether an update that needs nothing more is taken without a person.
     pub take_updates: bool,
     pub kind: Name,
+    /// The pack that fills `hubs.taker` for this ref's packages.
+    pub taker: Name,
 }
 
 /// The input of `hubs.fetch`: one followed ref.
@@ -208,7 +211,7 @@ pub struct RefArgs {
     pub ref_string: String,
 }
 
-/// The input of `hubs.drop`, `hubs.scan`, `hubs.origin` and `hubs.signals`: a package by its hash, lowercase hex.
+/// The input of `hubs.drop`, `hubs.scan`, `hubs.take`, `hubs.origin` and `hubs.signals`: a package by its hash, lowercase hex.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageArgs {
     pub content_hash: String,
@@ -224,11 +227,22 @@ pub struct PackageDone {
     pub origin_written: bool,
 }
 
-/// The input of `hubs.take`: a fetched package and the pack that takes it.
+/// The stored form of a `hubs.signal` row: the signal, and what the old receipt kept beside it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Take {
+pub struct SignalRow {
+    pub signal: Signal,
+    /// What the scanner declared when the clamp of a stamp from the future changed it.
+    pub scanned_at_declared: Option<u64>,
+    /// The static pass's input digest: the pass is current while the bytes it read are these.
+    pub static_input_digest: Option<String>,
+}
+
+/// The output of `hubs.take`: the hash taken and the taker's answer; `taken` is none when the taker's act is done
+/// and its answer is not at hand (the take ran again after a hold).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakeDone {
     pub content_hash: String,
-    pub taker: Name,
+    pub taken: Option<Taken>,
 }
 
 /// The output of `hubs.scan`: how many signals stand for the hash after the act.
@@ -256,7 +270,8 @@ pub struct RefRow {
     pub policy: HubSyncPolicy,
     pub take_updates: bool,
     pub kind: Name,
-    /// The latest revision a fetch saw, and the latest one taken: kept apart.
+    pub taker: Name,
+    /// The latest content hash a fetch saw, and the latest one taken: kept apart.
     pub latest_seen: Option<String>,
     pub latest_taken: Option<String>,
 }
@@ -276,9 +291,34 @@ pub struct OriginRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageRow {
     pub kind: Name,
+    /// The pack that fills `hubs.taker` for it, from the followed ref's row.
+    pub taker: Name,
+    /// The hash of the large bytes the row uses, and their length.
+    pub blob: BlobHash,
     pub bytes_len: u64,
     pub files: u32,
     /// The hub and ref of the fetch that wrote the row: what a take names as the origin.
     pub hub: Id,
     pub ref_string: String,
+}
+
+impl RefRow {
+    /// The row as the ported rules of a followed ref read it.
+    pub fn followed(&self) -> crate::ref_policy::FollowedRef {
+        crate::ref_policy::FollowedRef { ref_string: self.ref_string.clone(), pin: self.pin.clone(), policy: self.policy, latest_seen: self.latest_seen.clone(), latest_taken: self.latest_taken.clone() }
+    }
+}
+
+impl SignalRow {
+    /// The stored row of a receipt, with the advisories it found.
+    pub fn of(receipt: crate::signal::SignalReceipt, advisory_ids: Vec<String>) -> SignalRow {
+        let signal = Signal { provider: receipt.provider, scanned_at: receipt.scanned_at, verdict: receipt.verdict, risk: receipt.risk, completeness: receipt.completeness, governance: receipt.governance, advisory_ids };
+        SignalRow { signal, scanned_at_declared: receipt.scanned_at_declared, static_input_digest: receipt.static_input_digest }
+    }
+
+    /// The receipt the ported rules read.
+    pub fn receipt(&self) -> crate::signal::SignalReceipt {
+        let s = &self.signal;
+        crate::signal::SignalReceipt { provider: s.provider.clone(), scanned_at: s.scanned_at, verdict: s.verdict, risk: s.risk, completeness: s.completeness, governance: s.governance, scanned_at_declared: self.scanned_at_declared, static_input_digest: self.static_input_digest.clone() }
+    }
 }

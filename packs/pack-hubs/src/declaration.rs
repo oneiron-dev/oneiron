@@ -87,7 +87,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let rows = [effects::ROWS];
     let write = |name, input, output, undo, fx: &[_]| VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, undo, fx);
     // A take writes where its caller says: the taker's rows land at the place of the call (a project, a person).
-    let mut take = write(verbs::TAKE, form::TAKE, form::TAKEN, Undo::Unstated, &rows).calling(ports::TAKER, ports::TAKER_TAKE).calling(ports::SCANNER, ports::SCANNER_SCAN);
+    // Its undo is the taker's own verb, which this pack cannot name: not stated.
+    let mut take = write(verbs::TAKE, form::PACKAGE_ARGS, form::TAKE_DONE, Undo::Unstated, &rows).calling(ports::TAKER, ports::TAKER_TAKE);
     take.place = PlaceFrom::Input;
     // The first filler of `hubs.scanner`: the static pass. A read: it keeps nothing and may run twice.
     let mut static_scan = VerbDecl::read(verbs::STATIC_SCAN, form::SCAN_REQUEST, form::SIGNAL).filling(ports::SCANNER, ports::SCANNER_SCAN);
@@ -104,7 +105,6 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::DROP, form::PACKAGE_ARGS, form::PACKAGE_DONE, Undo::ByVerb { verb: verbs::FETCH }, &rows),
         // A signal is a record of what a scanner said: no verb takes it back.
         write(verbs::SCAN, form::PACKAGE_ARGS, form::SCANNED, Undo::Unstated, &[effects::ROWS, effects::ADVISORY_REQUEST])
-            .calling(ports::SCANNER, ports::SCANNER_SCAN)
             .calling(ports::SCANNER, ports::SCANNER_ADVISORY),
         take,
         VerbDecl::read(verbs::LIST, form::NOTHING, form::HUBS),

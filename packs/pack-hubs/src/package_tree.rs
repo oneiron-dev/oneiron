@@ -49,6 +49,32 @@ pub fn check_tree_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Result<
     Ok(())
 }
 
+/// The domain tag of a package's content hash, as the old tree hash wrote it first.
+const TREE_HASH_DOMAIN: &[u8] = b"oneiron.skill.tree.v1\0";
+
+/// The content hash of a package, as the old tree hash made it (`canonical_skill_tree_hash`): SHA-256 over the
+/// domain tag, the count of files, then each path and content behind its length (eight bytes, big end first), in
+/// the order of the paths' bytes. The order the files arrive in never matters. Lowercase hex.
+///
+/// # Errors
+/// The tree breaks a rule of [`check_tree_paths`].
+pub fn tree_hash<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Result<String, &'static str> {
+    use sha2::{Digest, Sha256};
+    let mut entries: Vec<(&str, &[u8])> = files.into_iter().collect();
+    check_tree_paths(entries.iter().map(|(path, _)| *path))?;
+    entries.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    let mut digest = Sha256::new();
+    digest.update(TREE_HASH_DOMAIN);
+    digest.update((entries.len() as u64).to_be_bytes());
+    for (path, content) in entries {
+        digest.update((path.len() as u64).to_be_bytes());
+        digest.update(path.as_bytes());
+        digest.update((content.len() as u64).to_be_bytes());
+        digest.update(content);
+    }
+    Ok(digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,5 +94,18 @@ mod tests {
         assert_eq!(check_tree_paths(["a", "A/b"]), Err("skill tree path is both a file and a directory"));
         assert_eq!(check_tree_paths([]), Err("skill tree must contain at least one file"));
         assert!(check_tree_paths(["SKILL.md", "ref/a.md", "ref/b.md"]).is_ok());
+    }
+
+    /// The old repository's kept vectors (`fingerprint_keep_skill_tree.rs`): a hash pinned before the move is the
+    /// hash after it, whatever order the files arrive in.
+    #[test]
+    fn the_tree_hash_keeps_the_old_vectors_in_any_order() {
+        let skill: (&str, &[u8]) = ("SKILL.md", b"# demo skill\n");
+        let script: (&str, &[u8]) = ("scripts/run.sh", b"echo hi\n");
+        assert_eq!(tree_hash([skill]).unwrap(), "7e070ad60eac3f513daa2777987ec08ddcc2c8a9eaf3e42e204729c787a9cfb3");
+        assert_eq!(tree_hash([skill, script]).unwrap(), "c4f2fad6eeab4789a4560a3ee555ad9be4384b57c55f3a72b9244351a7508460");
+        assert_eq!(tree_hash([script, skill]).unwrap(), tree_hash([skill, script]).unwrap());
+        assert!(tree_hash([skill, ("skill.md", b"x".as_slice())]).is_err());
+        assert!(tree_hash(std::iter::empty()).is_err());
     }
 }

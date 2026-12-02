@@ -1,0 +1,135 @@
+//! Signals by hash: `hubs.scan`, `hubs.signals`, and the entry that fills `hubs.scanner` with the static pass.
+//! Old rules: a scanner's word is a signal and holds no take; of two words of one scanner the newer scan stands; a
+//! stamp from the future is clamped (`signal`); the advisory service is asked by dependency name and version
+//! only, and a lookup that failed keeps an unknown, partial signal, never a clean one (`advisory`).
+
+use super::package::{bounds, checked_package, files_of, package_shown, signal_row_key};
+use super::{HubsBody, bound, done, draft, encode, invalid, own_row, own_rows, stored, under_hash};
+use crate::advisory::{ADVISORY_PROVIDER, DependencyCoordinate, advisory_outcome, advisory_request_bodies, dependency_inventory, read_advisory_answer};
+use crate::declaration::defaults;
+use crate::forms::{PackageArgs, PackageFile, ScanRequest, Scanned, Signal, SignalRow};
+use crate::ref_policy::check_content_hash_hex;
+use crate::signal::{ScanCompleteness, SignalReceipt, SignalStanding, check_provider, receipt_for_keeping, standing_after, static_input_digest};
+use crate::skill_archive::PackageBounds;
+use crate::static_scan::{DeclaredSurface, ScanBudget, static_pack_scan, static_skill_scan};
+use crate::{ADVISORY_HOST, ADVISORY_PATH, keys, kinds, ports, words};
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::store::{Batch, View};
+use core_pack_api::{ActContext, Answer, CoreCalls, FarAnswer, PortCall, RequestFrame};
+
+/// The record of a skill package: the file the static pass reads as the skill's own text.
+pub(super) const SKILL_RECORD: &str = "SKILL.md";
+
+/// The act's moment in seconds since 1 January 1970: the unit of a signal's scan time.
+pub(super) fn seconds(cx: &ActContext) -> u64 {
+    cx.at.0 / 1000
+}
+
+/// The digest of what the static pass read: every path and every content, each a part of its own.
+pub(super) fn input_digest(files: &[PackageFile]) -> String {
+    let parts: Vec<&[u8]> = files.iter().flat_map(|file| [file.path.as_bytes(), file.content.as_slice()]).collect();
+    static_input_digest(&parts)
+}
+
+/// The static pass over a package's files. A package with `SKILL.md` at its root is read as a skill, any other
+/// as a pack tree. The credential detector the old pass leaned on is the core's write-time scan, and no call of
+/// the contract hands it to a body yet (need HUB-N1): until it does the pass checks no credential, and says so
+/// in the signal itself: its scan is partial, never complete.
+pub(super) fn static_receipt(files: &[PackageFile], bounds: &PackageBounds, scanned_at: u64) -> SignalReceipt {
+    let contents: Vec<&[u8]> = files.iter().map(|file| file.content.as_slice()).collect();
+    let no_detector = |_: &[u8]| false;
+    let budget = ScanBudget { file_max_bytes: bounds.file_max_bytes, package_max_bytes: bounds.max_bytes };
+    let mut receipt = match files.iter().find(|file| file.path == SKILL_RECORD) {
+        Some(record) => static_skill_scan(&contents, &record.content, DeclaredSurface::default(), budget, scanned_at, no_detector),
+        None => static_pack_scan(&contents, scanned_at, no_detector),
+    };
+    receipt.completeness = ScanCompleteness::Partial;
+    receipt.static_input_digest = Some(input_digest(files));
+    receipt
+}
+
+/// The signals that stand for a hash, as the call may see them: one row per scanner.
+pub(super) fn standing(view: &dyn View, cx: &ActContext, content_hash: &str) -> Vec<SignalRow> {
+    own_rows(view, &cx.place, &kinds::SIGNAL, &under_hash(content_hash)).iter().filter_map(|(_, row)| stored(row).ok()).collect()
+}
+
+/// Keeps a scanner's receipt for a hash by the old rules: a stamp further in the future than
+/// `hubs.signal.future_skew_seconds` is clamped to the act's moment and the declared stamp kept beside it; the
+/// newer scan of the same scanner stands, and a tie goes to the later call. Answers whether the new one stands.
+pub(super) fn keep(view: &dyn View, cx: &ActContext, content_hash: &str, receipt: SignalReceipt, advisory_ids: Vec<String>, batch: Batch) -> Result<(Batch, Option<SignalRow>), Refusal> {
+    check_provider(&receipt.provider).map_err(invalid)?;
+    let skew = bound(cx, &keys::SIGNAL_FUTURE_SKEW_SECONDS, defaults::SIGNAL_FUTURE_SKEW_SECONDS) as u64;
+    let receipt = receipt_for_keeping(receipt, seconds(cx), skew);
+    let key = signal_row_key(content_hash, &receipt.provider);
+    let earlier: Vec<u64> = own_row(view, &cx.place, &key).and_then(|row| stored::<SignalRow>(&row).ok()).iter().map(|row| row.signal.scanned_at).collect();
+    match standing_after(&earlier, receipt.scanned_at) {
+        SignalStanding::EarlierStands { .. } => Ok((batch, None)),
+        SignalStanding::NewStands { .. } => {
+            let row = SignalRow::of(receipt, advisory_ids);
+            Ok((batch.put(draft(key, kinds::SIGNAL, cx.place, &row)?), Some(row)))
+        }
+    }
+}
+
+impl HubsBody {
+    /// `hubs.scan`: the static pass over the package's bytes, and the advisory lookup for the dependencies its
+    /// lock files name. The request holds names and versions of dependencies and nothing else of the vault.
+    pub(super) fn scan(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PackageArgs) -> Result<Answer, Refusal> {
+        let (key, _, package) = package_shown(view, cx, &args.content_hash)?;
+        let files = files_of(view, core, &key, &package)?;
+        let mut providers: std::collections::BTreeSet<String> = standing(view, cx, &args.content_hash).into_iter().map(|row| row.signal.provider).collect();
+        let (mut batch, kept) = keep(view, cx, &args.content_hash, static_receipt(&files, &bounds(cx), seconds(cx)), Vec::new(), Batch::new())?;
+        providers.extend(kept.map(|row| row.signal.provider));
+
+        let listed: Vec<(&str, &[u8])> = files.iter().map(|file| (file.path.as_str(), file.content.as_slice())).collect();
+        let coordinates = dependency_inventory(&listed).map_err(|why| Refusal::new(words::PACKAGE_INVALID, why))?;
+        let answers = if coordinates.is_empty() { None } else { Some(self.advisories(cx, core, &coordinates)?) };
+        let kept_before = providers.contains(ADVISORY_PROVIDER);
+        let (_, ids, receipt) = advisory_outcome(coordinates.len(), answers, kept_before, seconds(cx));
+        if let Some(receipt) = receipt {
+            let (with_advisory, kept) = keep(view, cx, &args.content_hash, receipt, ids, batch)?;
+            batch = with_advisory;
+            providers.extend(kept.map(|row| row.signal.provider));
+        }
+        done(&Scanned { signals: u32::try_from(providers.len()).unwrap_or(u32::MAX) }, batch)
+    }
+
+    /// The advisory lookup, one request per batch of coordinates. A refusal of the Gate (the route is closed, the
+    /// request is not declared) refuses the act: nothing has left. An answer the service gave that does not
+    /// read is the lookup's failure, which the outcome keeps as an unknown, partial signal.
+    fn advisories(&self, cx: &ActContext, core: &dyn CoreCalls, coordinates: &[DependencyCoordinate]) -> Result<Result<Vec<Vec<String>>, &'static str>, Refusal> {
+        let batch = bound(cx, &keys::SCAN_ADVISORY_BATCH, defaults::SCAN_ADVISORY_BATCH);
+        let max_bytes = bound(cx, &keys::SCAN_ADVISORY_ANSWER_MAX_BYTES, defaults::SCAN_ADVISORY_ANSWER_MAX_BYTES);
+        let bodies = match advisory_request_bodies(coordinates, batch) {
+            Ok(bodies) => bodies,
+            Err(why) => return Ok(Err(why)),
+        };
+        let mut lists = Vec::new();
+        for (body, asked) in bodies.into_iter().zip(coordinates.chunks(batch.max(1))) {
+            let frame = RequestFrame { host: ADVISORY_HOST.into(), method: "POST".into(), path: ADVISORY_PATH.into(), headers: vec![("content-type".into(), "application/json".into())], body, ..RequestFrame::default() };
+            let answer = core.call_port(&PortCall::new(ports::SCANNER, ports::SCANNER_ADVISORY), &frame.encode(), None).answered()?;
+            let far = FarAnswer::read(&answer).ok_or_else(|| Refusal::new(words::ADVISORY_UNREADABLE, "the advisory lookup's answer does not read as a far answer"))?;
+            match read_advisory_answer(far.status, &far.body, asked.len(), max_bytes) {
+                Ok(mut found) => lists.append(&mut found),
+                Err(why) => return Ok(Err(why)),
+            }
+        }
+        Ok(Ok(lists))
+    }
+
+    /// `hubs.signals`: what scanners said of a hash.
+    pub(super) fn signals(&self, cx: &ActContext, view: &dyn View, args: PackageArgs) -> Result<Answer, Refusal> {
+        check_content_hash_hex(&args.content_hash).map_err(invalid)?;
+        let signals: Vec<Signal> = standing(view, cx, &args.content_hash).into_iter().map(|row| row.signal).collect();
+        Ok(Answer { output: encode(&signals), ..Answer::default() })
+    }
+
+    /// The entry that fills `hubs.scanner` / `hubs.scanner.scan`: the static pass over the files it is handed,
+    /// under the bounds of a package. It names no hub and no hash, keeps nothing and may run twice.
+    pub(super) fn static_scan_entry(&self, cx: &ActContext, request: ScanRequest) -> Result<Answer, Refusal> {
+        let bounds = bounds(cx);
+        let (files, _) = checked_package(request.files, &bounds)?;
+        let signal = SignalRow::of(static_receipt(&files, &bounds, seconds(cx)), Vec::new()).signal;
+        Ok(Answer { output: encode(&signal), ..Answer::default() })
+    }
+}
