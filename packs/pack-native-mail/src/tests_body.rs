@@ -330,9 +330,10 @@ fn release_sends_nothing_and_answers_not_offered() {
 }
 
 /// MED 7 of the third reading: the far side's answer to the make is read at the outcome entry, never taken by its
-/// status: an HTTP 200 whose `notCreated` holds the creation (the name and domain taken) made nothing; `created` with
-/// an id made the account; a set error, a status that is no success, or an answer not read made nothing. The entry
-/// keeps no row and calls nothing.
+/// status: `created` with an id made the account; an HTTP 200 whose `notCreated` holds the creation, and a call the
+/// server refused as a whole, are read with the server's word; a creation of another wire, a partial failure, a
+/// status that is no success or an answer not read are read with the fault's word. With no row of the make the
+/// entry changes no row and calls nothing.
 #[test]
 fn the_makes_answer_is_read_and_a_200_with_not_created_made_nothing() {
     let creation = crate::wire::creation_id(id("request-1"));

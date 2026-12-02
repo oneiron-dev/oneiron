@@ -112,11 +112,12 @@ fn the_gate_refuses_the_first_read_to_the_host_a_setting_names_and_nothing_leave
     assert!(accounts.lock().unwrap().0.is_empty());
 }
 
-/// The pack declares one kind, the row per make key (no address, no name), and no stored row is of a table of its own
-/// after a provision that reached no make and a describe. No mailbox is reached (G19): the erase of sentence 6 is NOT
-/// PASSED.
+/// The pack declares one kind, the row per make key (no account, no address, no name), and no stored row is of a
+/// table of its own after a provision that G19 stops before any make, and a describe. It reaches no make, so it says
+/// nothing of the make's row (whose life is proved at the body: `tests_body.rs`). No mailbox is reached (G19): the
+/// erase of sentence 6 is NOT PASSED.
 #[test]
-fn the_pack_keeps_a_row_only_for_a_make_it_journalled() {
+fn the_pack_declares_one_kind_and_keeps_no_row_while_g19_stops_the_make() {
     assert!(pack_native_mail::declaration().kinds.iter().map(|k| k.name.clone()).eq([pack_native_mail::kinds::MAKE]));
     let mut vault = vault_reaching(None);
     done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
