@@ -54,7 +54,7 @@ fn receipt_of(state: CallState) -> Name {
 }
 
 /// The step a report makes on the row kept under its key (`kept`: none, or the row this reader is shown).
-pub fn on_report(kept: Option<&CallRow>, report: &Report, agent: Id, line_on: bool, at: Moment) -> Result<Step, Refusal> {
+pub fn on_report(kept: Option<&CallRow>, report: &Report, agent: Id, bridge: Name, line_on: bool, at: Moment) -> Result<Step, Refusal> {
     let offered = digest(report);
     let same = |row: &CallRow| -> Result<(), Refusal> {
         if row.rang_digest == offered { Ok(()) } else { Err(Refusal::new(words::ARRIVAL_DIFFERS, "a call under this id was reported with other content")) }
@@ -62,7 +62,7 @@ pub fn on_report(kept: Option<&CallRow>, report: &Report, agent: Id, line_on: bo
     match (kept, report.what) {
         (None, Reported::Rang) => {
             let (state, why) = if line_on { (CallState::Rang, None) } else { (CallState::Missed, Some(words::LINE_OFF)) };
-            let row = CallRow { line: report.line, agent, rang_digest: offered, caller: report.caller.clone(), state, why, reviewed: false, rang_at: at, changed_at: at, reach_at_answer: None };
+            let row = CallRow { line: report.line, agent, bridge: Some(bridge), rang_digest: offered, caller: report.caller.clone(), state, why, reviewed: false, rang_at: at, changed_at: at, reach_at_answer: None };
             Ok(Step { receipt: receipt_of(state), row, write: true })
         }
         (None, Reported::Ended) => Err(Refusal::new(words::NO_SUCH_CALL, "an end was reported of a call that never rang here")),

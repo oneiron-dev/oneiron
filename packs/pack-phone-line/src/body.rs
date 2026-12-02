@@ -85,14 +85,20 @@ fn line_of(core: &dyn CoreCalls, line: Id) -> Result<AddressSeen, Refusal> {
     Ok(address)
 }
 
-/// `phone.arrive`: one row per call of a line (the rules: `crate::call`).
+/// `phone.arrive`: one row per call of a line (the rules: `crate::call`). FAIL CLOSED (old `admitted_line_in_txn`):
+/// a report is taken only from the line's OWN bridge, the provider that holds the line's number, acting as itself (its
+/// own act: the Gate proved the actor); a holder of the verb, the Owner included, is no bridge. Every other report is
+/// refused with one word and one text, the same as for a number that is no line: the refusal tells nothing of the
+/// line. The door in for a bridge outside the vault is G24.
 fn arrive(declared: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
     let report: Report = args_of(declared, &verbs::ARRIVE, cx, input, words::UNREADABLE)?;
     call::check(&report)?;
-    let line = line_of(core, report.line)?;
+    let not_taken = || refuse(words::NO_SUCH_LINE, "no line of this pack's takes this report from this reporter");
+    let line = line_of(core, report.line).map_err(|_| not_taken())?;
+    let bridge = line.provider.clone().filter(|bridge| cx.is_own_act_of(bridge)).ok_or_else(not_taken)?;
     let key = call_key(line.speaks_for, call_id(report.line, &report.call));
     let kept = call_row(view, cx, &key)?;
-    let step = call::on_report(kept.as_ref(), &report, line.speaks_for, setting_is_on(cx, &keys::LINE_ON), cx.at)?;
+    let step = call::on_report(kept.as_ref(), &report, line.speaks_for, bridge, setting_is_on(cx, &keys::LINE_ON), cx.at)?;
     let mut out = answer(&CallChanged { call: key.clone(), state: step.row.state });
     if step.write {
         let draft = Draft::in_form(key.clone(), kinds::CALL, cx.place.clone(), &step.row).map_err(|_| refuse(words::UNREADABLE, "the call's row does not encode"))?;

@@ -114,6 +114,10 @@ pub struct CallRow {
     pub line: Id,
     /// The line's agent: the person the row is keyed by and goes with.
     pub agent: Id,
+    /// The line's bridge when the call rang: the provider of the line's number, whose own act reported it. An answer
+    /// is given only while the line still has this bridge (old `answer_line_in_txn`: `bridge_actor`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge: Option<Name>,
     /// The digest of the report that rang (old `input_digest`): a replay with other content is refused.
     pub rang_digest: Id,
     pub caller: Option<String>,

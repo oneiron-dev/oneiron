@@ -1,6 +1,6 @@
 //! The pack in a real, rooted vault through the base host and the Gate: one binary. The real `identity` holds the
-//! line (a number given by the test provider `numbers`); the Owner reports a call in the bridge's place until the
-//! core has a door in for the bridge (G24).
+//! line (a number given by the test provider `numbers`, which is also the line's bridge: its own job reports each
+//! call; the door in from the network is G24).
 
 mod number_provider;
 mod voice_stand_in;
@@ -67,12 +67,35 @@ fn report(line: Id, call: &str, caller: Option<&str>, what: Reported) -> Report 
     Report { line, call: call.into(), caller: caller.map(str::to_owned), what }
 }
 
-fn arrive(vault: &mut Vault, report: &Report) -> CallAnswer {
-    vault.owner_answer(verbs::ARRIVE, report, home())
+/// The line's own bridge (the provider of its number) reports a call: the Owner hands it the report as the network
+/// gave it, and the bridge's own job reports it with `phone.arrive` at the next tick. The answer, or the word of the
+/// refusal (of the arrival, or of the firing's write).
+fn arrive(vault: &mut Vault, report: &Report) -> Result<CallChanged, String> {
+    let outcomes = |vault: &mut Vault| {
+        let rows = vault.rows_of::<number_provider::Outcome>(&number_provider::OUTCOME);
+        vault.reopen();
+        rows
+    };
+    let before = outcomes(vault).len();
+    let _: () = vault.owner(number_provider::HOLD, report, home());
+    let (_, mut refusals) = vault.ticks_and_refusals(1);
+    // TODAY: `phone.arrive` is one-way, so the bridge's report asks the Owner, who says yes (PHONE-N6).
+    if refusals.is_empty() && outcomes(vault).len() == before && !vault.open_asks().is_empty() {
+        refusals.extend(vault.confirm_every_open_ask().1);
+        if outcomes(vault).len() == before {
+            refusals.extend(vault.ticks_and_refusals(1).1);
+        }
+    }
+    if let Some(refusal) = refusals.first() {
+        return Err(refusal.word.as_str().to_owned());
+    }
+    let after = outcomes(vault);
+    assert_eq!(after.len(), before + 1, "the bridge's job fired once");
+    after[before].clone().map(|bytes| postcard::from_bytes(&bytes).expect("the answer's form"))
 }
 
 fn arrived(vault: &mut Vault, report: &Report) -> CallChanged {
-    postcard::from_bytes(&done(arrive(vault, report), &verbs::ARRIVE).0).expect("the answer's form")
+    arrive(vault, report).expect("the line's own bridge reports the call")
 }
 
 fn calls(vault: &mut Vault, not_reviewed_only: bool) -> Calls {
@@ -90,9 +113,10 @@ fn call_rows(vault: &mut Vault) -> Vec<(RowKey, CallRow)> {
     rows
 }
 
-/// The tables of every stored row that holds `bytes`; the vault is opened again after the scan.
+/// The tables of every stored row that holds `bytes`, but the stand-in bridge's own (the far side's store: it keeps
+/// the report the network gave it); the vault is opened again after the scan.
 fn tables_holding(vault: &mut Vault, bytes: &[u8]) -> Vec<String> {
-    let tables = vault.tables_holding(bytes);
+    let tables: Vec<String> = vault.tables_holding(bytes).into_iter().filter(|table| !table.starts_with("numbers.")).collect();
     vault.reopen();
     tables
 }
@@ -121,13 +145,29 @@ fn sentence_1_part_a_call_while_the_line_is_off_is_missed_with_line_off_listed_a
     assert_eq!(rows.len(), 1, "one call for two reports");
     assert_eq!((rows[0].1.state, rows[0].1.why.clone(), rows[0].1.reviewed), (CallState::Missed, Some(words::LINE_OFF), false));
     // The same id with another caller is refused, and writes nothing.
-    let other = refused(arrive(&mut vault, &report(line, "call-1", Some("+15550198"), Reported::Rang)));
-    assert_eq!(other.word, words::ARRIVAL_DIFFERS);
+    let other = arrive(&mut vault, &report(line, "call-1", Some("+15550198"), Reported::Rang)).expect_err("other content");
+    assert_eq!(other, words::ARRIVAL_DIFFERS.as_str());
     assert_eq!(call_rows(&mut vault).len(), 1);
     // A number that is no line of the vault's: refused, no row.
-    let stranger = refused(arrive(&mut vault, &report(Id::of(Purpose::new("phone.test"), &[b"no line"]), "call-2", None, Reported::Rang)));
-    assert_eq!(stranger.word, words::NO_SUCH_LINE);
+    let stranger = arrive(&mut vault, &report(Id::of(Purpose::new("phone.test"), &[b"no line"]), "call-2", None, Reported::Rang)).expect_err("no line");
+    assert_eq!(stranger, words::NO_SUCH_LINE.as_str());
     assert_eq!(calls(&mut vault, false).calls.len(), 1, "still listed while the line is off, and only it");
+}
+
+/// The arrival FAILS CLOSED (old `admitted_line_in_txn`): a report is taken only from the line's own bridge, the
+/// provider of its number, acting as itself. The Owner, who holds every power, is no bridge: refused with the word
+/// and the text of a number that is no line, so nothing of the line is told, and no row is written.
+#[test]
+fn a_report_from_anyone_but_the_lines_own_bridge_is_refused_and_tells_nothing_of_the_line() {
+    let (mut vault, _agent, line) = open();
+    let rang = report(line, "call-1", Some(CALLER), Reported::Rang);
+    let by_owner = refused(vault.owner_answer(verbs::ARRIVE, &rang, home()));
+    let no_line = report(Id::of(Purpose::new("phone.test"), &[b"no line"]), "call-1", Some(CALLER), Reported::Rang);
+    let of_no_line = refused(vault.owner_answer(verbs::ARRIVE, &no_line, home()));
+    assert_eq!((by_owner.word.clone(), by_owner.why), (of_no_line.word, of_no_line.why), "the refusal tells nothing of the line");
+    assert_eq!(by_owner.word, words::NO_SUCH_LINE);
+    assert!(call_rows(&mut vault).is_empty(), "a holder's report wrote nothing");
+    assert_eq!(arrived(&mut vault, &rang).state, CallState::Missed, "the line's own bridge is taken");
 }
 
 /// Sentence 2, the part the core can carry today: with the line on the call rings and only the line's agent answers
@@ -342,8 +382,9 @@ fn an_erased_call_stays_erased_on_a_replay() {
     let first = arrived(&mut vault, &rang);
     vault.erase(&first.call, home());
     assert!(call_rows(&mut vault).is_empty(), "the Owner's erase took the call");
-    let replay = refused(arrive(&mut vault, &rang));
-    assert_eq!(replay.word, Name::new("memory.row_erased"), "the erased key stays shut");
+    let replay = arrive(&mut vault, &rang).expect_err("an erased call");
+    // The bridge is not shown the erased key, and its put there is refused: the key stays shut.
+    assert!(["memory.row_erased", "memory.not_shown"].contains(&replay.as_str()), "the erased key stays shut: {replay}");
     assert!(call_rows(&mut vault).is_empty(), "the replay wrote nothing");
     assert!(tables_holding(&mut vault, CALLER.as_bytes()).is_empty(), "no stored row holds the caller's number");
 }

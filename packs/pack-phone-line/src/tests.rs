@@ -15,6 +15,9 @@ fn id(text: &str) -> Id {
     Id::of(Purpose::new("phone.test"), &[text.as_bytes()])
 }
 
+/// The line's bridge: the provider of its number.
+const BRIDGE: Name = Name::new("numbers");
+
 fn enc<T: serde::Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
 }
@@ -61,7 +64,7 @@ fn report(caller: Option<&str>, what: Reported) -> Report {
 
 fn row(state: CallState) -> CallRow {
     let rang = report(Some("+15550199"), Reported::Rang);
-    CallRow { line: rang.line, agent: id("agent"), rang_digest: call::digest(&rang), caller: rang.caller, state, why: None, reviewed: false, rang_at: Moment(1), changed_at: Moment(1), reach_at_answer: None }
+    CallRow { line: rang.line, agent: id("agent"), bridge: Some(BRIDGE), rang_digest: call::digest(&rang), caller: rang.caller, state, why: None, reviewed: false, rang_at: Moment(1), changed_at: Moment(1), reach_at_answer: None }
 }
 
 fn any_state() -> impl Strategy<Value = CallState> {
@@ -74,20 +77,20 @@ proptest! {
     #[test]
     fn a_replay_answers_the_first_result_and_other_content_is_refused(state in any_state(), other in "[0-9+]{1,16}", line_on: bool) {
         let kept = row(state);
-        let same = call::on_report(Some(&kept), &report(Some("+15550199"), Reported::Rang), id("agent"), line_on, Moment(9)).expect("a replay");
+        let same = call::on_report(Some(&kept), &report(Some("+15550199"), Reported::Rang), id("agent"), BRIDGE, line_on, Moment(9)).expect("a replay");
         prop_assert!(!same.write);
         prop_assert_eq!(same.row, kept.clone());
         prop_assume!(other != "+15550199");
-        let refused = call::on_report(Some(&kept), &report(Some(&other), Reported::Rang), id("agent"), line_on, Moment(9)).expect_err("other content");
+        let refused = call::on_report(Some(&kept), &report(Some(&other), Reported::Rang), id("agent"), BRIDGE, line_on, Moment(9)).expect_err("other content");
         prop_assert_eq!(refused.word, words::ARRIVAL_DIFFERS);
-        let withheld = call::on_report(Some(&kept), &report(None, Reported::Ended), id("agent"), line_on, Moment(9)).expect_err("a withheld caller is other content");
+        let withheld = call::on_report(Some(&kept), &report(None, Reported::Ended), id("agent"), BRIDGE, line_on, Moment(9)).expect_err("a withheld caller is other content");
         prop_assert_eq!(withheld.word, words::ARRIVAL_DIFFERS);
     }
 
     /// PHONE-I1, PHONE-I3: a new call rings with the line on; with it off it is missed with `phone.line_off`.
     #[test]
     fn a_new_call_rings_with_the_line_on_and_is_missed_with_line_off_with_it_off(line_on: bool, at in 0u64..1_000_000) {
-        let step = call::on_report(None, &report(Some("+15550199"), Reported::Rang), id("agent"), line_on, Moment(at)).expect("a new call");
+        let step = call::on_report(None, &report(Some("+15550199"), Reported::Rang), id("agent"), BRIDGE, line_on, Moment(at)).expect("a new call");
         prop_assert!(step.write);
         let expected = if line_on { (CallState::Rang, None, words::RANG) } else { (CallState::Missed, Some(words::LINE_OFF), words::MISSED) };
         prop_assert_eq!((step.row.state, step.row.why, step.receipt), expected);
@@ -98,10 +101,10 @@ proptest! {
     /// twice is one end); the line's switch plays no part (a call goes on to its end when the line is switched off).
     #[test]
     fn an_end_moves_a_call_once_whatever_the_switch(state in any_state(), line_on: bool) {
-        let step = call::on_report(Some(&row(state)), &report(Some("+15550199"), Reported::Ended), id("agent"), line_on, Moment(9)).expect("an end of a kept call");
+        let step = call::on_report(Some(&row(state)), &report(Some("+15550199"), Reported::Ended), id("agent"), BRIDGE, line_on, Moment(9)).expect("an end of a kept call");
         let to = match state { CallState::Rang => CallState::Missed, CallState::Answered => CallState::Ended, kept => kept };
         prop_assert_eq!((step.row.state, step.write), (to, to != state));
-        let again = call::on_report(Some(&step.row), &report(Some("+15550199"), Reported::Ended), id("agent"), line_on, Moment(10)).expect("the same end");
+        let again = call::on_report(Some(&step.row), &report(Some("+15550199"), Reported::Ended), id("agent"), BRIDGE, line_on, Moment(10)).expect("the same end");
         prop_assert!(!again.write);
     }
 
@@ -137,7 +140,7 @@ fn the_report_is_read_before_anything_else_blank_and_over_the_ceiling_are_refuse
     let caller = report(Some(&"9".repeat(TEXT_AT_MOST + 1)), Reported::Rang);
     assert_eq!(call::check(&caller).expect_err("over the ceiling").word, words::UNREADABLE);
     assert!(call::check(&report(None, Reported::Rang)).is_ok());
-    let end = call::on_report(None, &report(None, Reported::Ended), id("agent"), true, Moment(1)).expect_err("an end of no call");
+    let end = call::on_report(None, &report(None, Reported::Ended), id("agent"), BRIDGE, true, Moment(1)).expect_err("an end of no call");
     assert_eq!(end.word, words::NO_SUCH_CALL);
 }
 
