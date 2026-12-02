@@ -1346,7 +1346,7 @@ fn fold_scope(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Opti
         f.setting.read(&slot, &cx.tables.keys, &core_setting::SlotRead::Unreadable),
         Some((core_setting::SlotRead::Value(core_decls::setting::Value::Bool(true)), _))
     );
-    let mover = Mover { before: &before, who: person.0, kind, standing, agent_joins_by_itself, erased: None };
+    let mover = Mover { before: &before, who: person.0, kind, standing, agent_joins_by_itself, erased: None, let_back_in: None };
     SCOPE_RULE.fold_act(&mut f.scope, &parts, &mover)
 }
 

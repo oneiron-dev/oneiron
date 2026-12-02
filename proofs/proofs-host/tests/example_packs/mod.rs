@@ -44,6 +44,7 @@ pub mod shelf_watch;
 pub mod usher;
 
 mod held_firing_and_refused_work;
+mod job_armed_again_by_its_own_firing;
 mod both_together;
 mod heard_change;
 mod heard_plain_table;
