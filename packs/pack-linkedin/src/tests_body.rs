@@ -94,6 +94,9 @@ struct TheBox {
     in_inner: Cell<bool>,
     /// The box attributes the seat's own messages by the display name, not the profile address.
     own_by_name: Cell<bool>,
+    /// From this look on (1: the first), a profile that showed its control to connect shows it pending.
+    pending_from_look: Cell<Option<u32>>,
+    looks: Cell<u32>,
 }
 
 impl TheBox {
@@ -121,6 +124,8 @@ impl TheBox {
             kept: RefCell::default(),
             in_inner: Cell::new(false),
             own_by_name: Cell::new(false),
+            pending_from_look: Cell::new(None),
+            looks: Cell::new(0),
         }
     }
 
@@ -245,6 +250,10 @@ impl CoreCalls for TheBox {
             }
             if self.site.get() == Site::SeatEnded {
                 return InnerCall::Refused(Refusal::new(Name::new(browser::SEAT_ENDED), "the seat ended"));
+            }
+            self.looks.set(self.looks.get() + 1);
+            if self.site.get() == Site::ProfileConnectable && self.pending_from_look.get().is_some_and(|from| self.looks.get() >= from) {
+                self.site.set(Site::ProfilePending);
             }
             let ObserveArgs { cursor, .. } = postcard::from_bytes(&frame.args).unwrap();
             let mut whole = self.observed();
@@ -776,6 +785,17 @@ fn words_with_whitespace_at_their_ends_are_trimmed_typed_and_read_back_and_the_s
     let encoded: Encoded = bench.run(&verbs::ENCODE, &bench.request("send", "send 1", THREAD, &format!("  {WORDS}\n")), one(ADA.1)).unwrap();
     assert_eq!((encoded, bench.pressed()), (Encoded::Leaving, 1));
     assert_eq!(bench.core.messages.borrow().last().map(|m| m.2.clone()), Some(WORDS.to_string()));
+}
+
+/// LOW body.rs:353 (the second mend's reading): a request to connect reads the target's own control again just
+/// before the prepare, as a message reads its box; a control that turned pending since the first look is not pressed.
+#[test]
+fn a_connect_reads_the_targets_control_again_before_the_press_and_a_changed_one_is_not_pressed() {
+    let mut bench = Bench::new(Site::ProfileConnectable);
+    bench.core.pending_from_look.set(Some(2));
+    let encoded: Encoded = bench.run(&verbs::ENCODE, &bench.request("connect", "connect 1", ADA.1, ""), one(ADA.1)).unwrap();
+    assert_eq!((encoded, bench.pressed(), bench.core.prepared.borrow().len()), (Encoded::Failed { reason: "control_differs".into() }, 0, 0));
+    assert_eq!(bench.journal()[0].state, SendState::NotPressed { reason: "control_differs".into() });
 }
 
 /// Sentence 7, the second loss: with `linkedin.sweeps` off, a send that names a list of people in one act is

@@ -371,7 +371,18 @@ fn encode(cx: &ActContext, view: &dyn View, request: EncodeRequest, recipients: 
                 }
             }
         }
-        Destination::Connect { control } => (control, None),
+        Destination::Connect { control } => {
+            // A FRESH LOOK, as for a message: the target's own profile, signed in as the member, and its own control
+            // still the one to press (another hand may have pressed it since the first look).
+            let fresh = look(core, seat)?;
+            let same = signed_in_as(&fresh, &member).is_ok()
+                && conversation::profile_member(&fresh.address).is_some_and(|shown| shown.eq_ignore_ascii_case(&request.thread))
+                && matches!(proof::connect_before(conversation::connection(&fresh)), ConnectBefore::Press(again) if again == control);
+            if !same {
+                return not_pressed(core, &request, row, &binds, seat, None, "control_differs");
+            }
+            (control, None)
+        }
     };
     // A PRESS IS TWO CALLS: the step is prepared (frozen), then that step is pressed, named in the frame.
     let prepared = match step(core, &browser::PRESS_PREPARE, &PressArgs { seat, target }, &binds)? {
