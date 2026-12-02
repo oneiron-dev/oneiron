@@ -70,17 +70,22 @@ impl MemoryCalls for BenchMemory {
 /// body that reaches for another pack's verb is a body that would let something leave).
 struct StandIn {
     calls: Cell<u32>,
+    /// What `channels.read` answers, in its published form, where a test gives it one.
+    deliveries: Option<ChannelsReadAnswer>,
 }
 
 impl StandIn {
     fn new() -> StandIn {
-        StandIn { calls: Cell::new(0) }
+        StandIn { calls: Cell::new(0), deliveries: None }
     }
 }
 
 impl CoreCalls for StandIn {
     fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
         self.calls.set(self.calls.get() + 1);
+        if let (true, Some(answer)) = (*verb == others::CHANNELS_READ, &self.deliveries) {
+            return InnerCall::Done(bytes(answer));
+        }
         InnerCall::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("the bench does not answer {verb}")))
     }
     fn stage_blob(&self, _: &[u8]) -> Result<core_pack_api::rows::store::BlobHash, Refusal> {
@@ -347,6 +352,25 @@ fn a_route_to_help_with_no_live_relation_stages_nothing() {
     let heard = bench.hear(&core, &told);
     assert_eq!(heard.ends_in, Some(receipts::NO_LIVE_RELATION));
     assert!(bench.rows::<Notice>(&kinds::NOTICE).is_empty());
+}
+
+/// A notice whose send was made in an earlier run of the act (no delivery answered) is settled by no OTHER
+/// delivery of its turn: a delivered send of someone else's does not make it "sent", and it is not sent again.
+#[test]
+fn a_notice_is_not_settled_by_another_sends_delivery_of_its_turn() {
+    let (mut bench, mut core) = (Bench::new(), StandIn::new());
+    let relation = bench.live_relation(&core);
+    let key = bench.stage(&relation, "help-1");
+    let turn = RowKey::new(Name::new("talk.turn"), b"turn-1".to_vec());
+    let going = Notice { state: NoticeState::Going, turn: Some(turn.clone()), ..bench.rows::<Notice>(&kinds::NOTICE)[0].1.clone() };
+    let stamp = Stamp { who: id("trust"), when: Moment(25), basis: id("an earlier run"), machine: id("machine") };
+    let draft = Draft::in_form(key.clone(), kinds::NOTICE, home("person-a"), &going).expect("a notice");
+    bench.write.apply(Change::from_batch(Batch::new().put(draft), &stamp)).expect("the notice lands");
+    let other = Delivery { turn, thread: thread("1"), identity: id("identity"), platform: Name::new("stand_in_platform"), word: "message".into(), state: DeliveryState::Delivered, service_id: Some("stand-in-service-0001".into()), reason: None, sender: id("nonparty-c"), made_at: Moment(0), changed_at: Moment(0), about: None };
+    core.deliveries = Some(ChannelsReadAnswer::Deliveries(vec![(RowKey::new(Name::new("channels.delivery"), b"another-send".to_vec()), other)]));
+    let settled = bench.fire(&core, &verbs::SETTLE, &key).unwrap();
+    assert_eq!(read::<NoticeAnswer>(&settled.output).state, NoticeState::Uncertain);
+    assert!(settled.arms.is_empty() && settled.ends_in.is_none(), "neither sent nor tried again");
 }
 
 #[test]

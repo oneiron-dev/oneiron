@@ -176,10 +176,11 @@ pub fn settle(d: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8], c
     let (Some(turn), NoticeState::Going) = (notice.turn.clone(), notice.state) else {
         return Ok(done(&NoticeAnswer { notice: key, state: notice.state }, Batch::new()));
     };
-    // The turn was posted for this notice alone: its delivery is the one `channels.send` answered, or, when that
-    // answer was not at hand (the send was made in an earlier run of the act), the one delivery of the turn.
+    // Only the delivery of ITS OWN send settles a notice: the one `channels.send` answered. Where that answer was
+    // not at hand (the send was made in an earlier run of the act) no delivery is known to be this notice's, and
+    // another delivery of the turn proves neither outcome: the notice rests uncertain and is not sent again.
     let found = match nested::<_, ChannelsReadAnswer>(core, &others::CHANNELS_READ, None, &ChannelsRead::Deliveries { turn })? {
-        Nested::Done(ChannelsReadAnswer::Deliveries(rows)) => rows.into_iter().find(|(k, _)| notice.delivery.as_ref().is_none_or(|known| known == k)),
+        Nested::Done(ChannelsReadAnswer::Deliveries(rows)) => rows.into_iter().find(|(k, _)| notice.delivery.as_ref() == Some(k)),
         _ => None,
     };
     let mut notice = notice;
