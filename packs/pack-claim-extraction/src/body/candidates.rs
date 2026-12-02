@@ -112,6 +112,10 @@ fn map_tags(source: &SourceAt, place: Place, texts: &[TextSeen], tags: &ReadOutp
                 found.left_out.push(left(LeftOutWhy::Unmapped));
                 continue;
             };
+            if predicate.trim().is_empty() {
+                found.left_out.push(left(LeftOutWhy::Unstated));
+                continue;
+            }
             let mention = |i: u32| observation.mentions.get(i as usize);
             let (Some(head), Some(tail)) = (mention(relation.head), mention(relation.tail)) else {
                 found.left_out.push(left(LeftOutWhy::Unplaced));

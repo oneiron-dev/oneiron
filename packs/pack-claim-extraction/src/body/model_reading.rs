@@ -105,11 +105,20 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, source: &SourceAt, place: Plac
             left.push(leave(LeftOutWhy::QuoteNotFound));
             continue;
         };
-        let Some(piece) = texts.iter().find(|t| t.text_row == text_row) else { continue };
+        let Some(piece) = texts.iter().find(|t| t.text_row == text_row) else {
+            left.push(leave(LeftOutWhy::Unplaced));
+            continue;
+        };
+        // A predicate is a string that is not empty, and a value is there: else the candidate is left out, said.
+        let predicate = item.get("predicate").and_then(|p| p.as_str()).filter(|p| !p.trim().is_empty());
         let value = match item.get("value") {
-            Some(serde_json::Value::String(s)) => s.clone(),
-            Some(other) => other.to_string(),
-            None => continue,
+            Some(serde_json::Value::String(s)) => Some(s.clone()),
+            Some(serde_json::Value::Null) | None => None,
+            Some(other) => Some(other.to_string()),
+        };
+        let (Some(predicate), Some(value)) = (predicate, value) else {
+            left.push(leave(LeftOutWhy::Unstated));
+            continue;
         };
         candidates.push(Candidate {
             source: source.clone(),
@@ -119,7 +128,7 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, source: &SourceAt, place: Plac
             quote: ByteSpan { start: start as u32, end: end as u32 },
             whitespace_folded: folded,
             subject: Subject::Named { kind: "person".into(), name },
-            predicate: item.get("predicate").and_then(|p| p.as_str()).unwrap_or_default().to_string(),
+            predicate: predicate.to_string(),
             value,
             confidence: per_mille(item.get("confidence").and_then(|c| c.as_f64()).unwrap_or(0.0) as f32),
             speaker: piece.speaker,

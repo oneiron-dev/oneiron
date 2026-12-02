@@ -138,6 +138,9 @@ pub enum LeftOutWhy {
     NoSubject,
     /// The head and the tail sit in two messages, or a span is not on the message's text.
     Unplaced,
+    /// The candidate names no predicate (or an empty one) or no value: a model's reply, or a relation map that maps
+    /// a label to an empty predicate.
+    Unstated,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
