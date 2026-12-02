@@ -1,14 +1,20 @@
-//! `extract.candidates`: candidates from rows of source content. Built in this run: rows the caller may read are
-//! read through the view, checked against the version named, and the speaker is admitted by `extract.speakers`.
-//! The mapping from saved tags waits in a later run (NOTES.md); no model is called.
+//! `extract.candidates`: candidates from rows of source content, read through the caller's view (PORT of the old
+//! `relation_extraction.rs`: saved relation tags map to candidates by a plain table; with no model nothing is made
+//! up). A row is read only when it is shown at the call's place and at the version named; the speaker must be
+//! admitted by `extract.speakers`; the quote is found exactly once in its passage (CHOICE[EXTR-8]). No model is
+//! called in this build: a row with no saved tags is answered `NoTags` (NOTES.md, sentence 8).
 
 use super::{ExtractBody, done};
-use crate::forms::{CandidatesAsked, CandidatesFound, Unread, UnreadWhy};
-use crate::talk::texts_of;
-use crate::words;
+use crate::forms::{ByteSpan, Candidate, CandidatesAsked, CandidatesFound, LeftOut, LeftOutWhy, MadeFrom, SourceAt, Speaker, Subject, Unread, UnreadWhy};
+use crate::quote_binding::{QuoteBinding, bind_quote};
+use super::reads::per_mille;
+use crate::tag_forms::{Mention, ReadArgs, ReadOutput};
+use crate::talk::{TextSeen, texts_of};
+use crate::{theirs, words};
 use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CoreCalls};
+use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 
 /// The most rows one call names (a ceiling in code: the caller chose the list).
 pub const SOURCES_AT_MOST: usize = 4096;
@@ -18,18 +24,110 @@ impl ExtractBody {
         if asked.sources.len() > SOURCES_AT_MOST {
             return Err(Refusal::new(words::OVER_CEILING, format!("at most {SOURCES_AT_MOST} rows in one call")));
         }
-        let mut found = CandidatesFound { candidates: Vec::new(), unread: Vec::new() };
+        let admitted = self.admitted(cx);
+        let mut found = CandidatesFound { candidates: Vec::new(), unread: Vec::new(), left_out: Vec::new() };
         for source in asked.sources {
-            let why = match view.get(&source.key).filter(|row| row.place.is_inside(&cx.place)) {
-                None => UnreadWhy::NotShown,
-                Some(row) if row.version() != source.version => UnreadWhy::SourceMoved,
-                Some(row) => match texts_of(view, core.memory(), &source.key, &row) {
-                    None => UnreadWhy::NotEligible,
-                    Some(_) => UnreadWhy::NoTags,
-                },
+            let Some(row) = view.get(&source.key).filter(|row| row.place.is_inside(&cx.place)) else {
+                found.unread.push(Unread { source, why: UnreadWhy::NotShown });
+                continue;
             };
-            found.unread.push(Unread { source, why });
+            if row.version() != source.version {
+                found.unread.push(Unread { source, why: UnreadWhy::SourceMoved });
+                continue;
+            }
+            let Some(texts) = texts_of(view, core.memory(), &source.key, &row) else {
+                found.unread.push(Unread { source, why: UnreadWhy::NotEligible });
+                continue;
+            };
+            let texts: Vec<TextSeen> = texts.into_iter().filter(|t| admitted.contains(&t.speaker)).collect();
+            if texts.is_empty() {
+                found.unread.push(Unread { source, why: UnreadWhy::SpeakerNotAdmitted });
+                continue;
+            }
+            let tags = (row.kind == theirs::TALK_TURN).then(|| saved_tags(core, &source, row.place)).flatten();
+            let Some(tags) = tags else {
+                found.unread.push(Unread { source, why: UnreadWhy::NoTags });
+                continue;
+            };
+            map_tags(&source, row.place, &texts, &tags, &mut found);
         }
-        Ok(done(&found))
+        let answer = done(&found);
+        Ok(if found.candidates.is_empty() { answer } else { answer.ending_in(words::READ) })
+    }
+}
+
+/// The turn's current saved observation, through `tag.read` at the turn's own place; `None` when it has none the
+/// caller is shown (a refusal of the read is read as none: it holds nothing of the turn's for this caller).
+fn saved_tags(core: &dyn CoreCalls, source: &SourceAt, place: Place) -> Option<ReadOutput> {
+    let args = postcard::to_allocvec(&ReadArgs { turns: vec![source.key.clone()] }).ok()?;
+    let input = ActInput { place: Some(place), args, ..ActInput::default() }.encode();
+    match core.call_verb(&theirs::TAG_READ, &input) {
+        InnerCall::Done(bytes) => postcard::from_bytes::<ReadOutput>(&bytes).ok().filter(|out| out.turns.iter().any(|t| t.turn == source.key)),
+        _ => None,
+    }
+}
+
+/// One candidate for each saved relation that maps: its predicate from the relation map in force, its subject the
+/// head mention's words of the kind the label map gives (a label the map does not hold names nothing: no guess
+/// from its spelling), its value the tail's words. The passage is the message's text; the quote runs from the
+/// first mention's start to the last one's end, and must be found exactly once in the passage.
+fn map_tags(source: &SourceAt, place: Place, texts: &[TextSeen], tags: &ReadOutput, found: &mut CandidatesFound) {
+    let left = |why| LeftOut { source: source.clone(), why };
+    for turn in tags.turns.iter().filter(|t| t.turn == source.key) {
+        let observation = &turn.observation;
+        for relation in observation.relations.iter().flatten() {
+            let Some(predicate) = tags.relations.get(&relation.label) else {
+                found.left_out.push(left(LeftOutWhy::Unmapped));
+                continue;
+            };
+            let mention = |i: u32| observation.mentions.get(i as usize);
+            let (Some(head), Some(tail)) = (mention(relation.head), mention(relation.tail)) else {
+                found.left_out.push(left(LeftOutWhy::Unplaced));
+                continue;
+            };
+            let Some(kind) = tags.labels.get(&head.label) else {
+                found.left_out.push(left(LeftOutWhy::NoSubject));
+                continue;
+            };
+            let message = |m: &Mention| observation.messages.get(m.message as usize);
+            let shown = message(head).filter(|key| Some(*key) == message(tail)).and_then(|key| texts.iter().find(|t| &t.text_row == key));
+            let Some(text) = shown else {
+                found.left_out.push(left(LeftOutWhy::Unplaced));
+                continue;
+            };
+            let words = |m: &Mention| text.text.get(m.start as usize..m.end as usize);
+            let (from, to) = (head.start.min(tail.start) as usize, head.end.max(tail.end) as usize);
+            let (Some(name), Some(value), Some(quote)) = (words(head), words(tail), text.text.get(from..to)) else {
+                found.left_out.push(left(LeftOutWhy::Unplaced));
+                continue;
+            };
+            let (span, folded) = match bind_quote(Some(&text.text), quote) {
+                QuoteBinding::Bound { start, end, whitespace_folded } => (ByteSpan { start: start as u32, end: end as u32 }, whitespace_folded),
+                QuoteBinding::QuoteAmbiguous => {
+                    found.left_out.push(left(LeftOutWhy::QuoteTwice));
+                    continue;
+                }
+                _ => {
+                    found.left_out.push(left(LeftOutWhy::QuoteNotFound));
+                    continue;
+                }
+            };
+            found.candidates.push(Candidate {
+                source: source.clone(),
+                place,
+                text_row: text.text_row.clone(),
+                passage: ByteSpan { start: 0, end: text.text.len() as u32 },
+                quote: span,
+                whitespace_folded: folded,
+                subject: Subject::Named { kind: kind.clone(), name: name.to_string() },
+                predicate: predicate.clone(),
+                value: value.to_string(),
+                confidence: per_mille(relation.confidence),
+                speaker: text.speaker,
+                imported: text.speaker == Speaker::Counterparty,
+                made_from: MadeFrom::SavedTags,
+                hints: Vec::new(),
+            });
+        }
     }
 }

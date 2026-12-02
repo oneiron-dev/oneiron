@@ -3,7 +3,7 @@
 //! declaration are [`names`]. `Id` is the core's fingerprint; a row's version is the `Id` of its stored bytes.
 
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
@@ -70,13 +70,14 @@ pub struct ByteSpan {
     pub end: u32,
 }
 
-/// The subject of a candidate: an entity the passage's tags link, or a person the reading names (Memory mints).
+/// The subject of a candidate: an entity of the vault, or a thing the passage names by its words, of the kind the
+/// tag label map gives (`person`, `place`, ...): Memory mints it or entity resolution finds it.
 // NAMES[memory-consolidation]: the candidate form is that pack's (brief, section 8); it has no names yet, so this
 // is the form the brief's section 1 gives.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Subject {
     Entity { entity: RowKey },
-    NewPerson { name: String },
+    Named { kind: String, name: String },
 }
 
 /// One candidate: subject, predicate, value, confidence, the passage, and its exact quote. Never stored.
@@ -84,6 +85,8 @@ pub enum Subject {
 pub struct Candidate {
     /// The row the words were read from, at the version read: the source a claim of it must name.
     pub source: SourceAt,
+    /// The source row's own place: a candidate never names a wider one.
+    pub place: Place,
     /// The message (for a turn) or the entity (for a document) whose text the passage and quote index.
     pub text_row: RowKey,
     pub passage: ByteSpan,
@@ -115,6 +118,29 @@ pub enum UnreadWhy {
     NoTags,
     /// The row is of a kind the pack does not read.
     NotEligible,
+    /// Every piece of its text is of a speaker `extract.speakers` does not admit.
+    SpeakerNotAdmitted,
+}
+
+/// Why one relation of a source's saved tags gave no candidate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LeftOutWhy {
+    /// The quote is not in its passage (`extract.quote_not_found`).
+    QuoteNotFound,
+    /// The quote is in its passage more than once (`extract.quote_twice`).
+    QuoteTwice,
+    /// The relation's label maps to no predicate in the relation map in force.
+    Unmapped,
+    /// The head mention's label names no kind of thing in the label map in force.
+    NoSubject,
+    /// The head and the tail sit in two messages, or a span is not on the message's text.
+    Unplaced,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    pub source: SourceAt,
+    pub why: LeftOutWhy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +154,7 @@ pub struct Unread {
 pub struct CandidatesFound {
     pub candidates: Vec<Candidate>,
     pub unread: Vec<Unread>,
+    pub left_out: Vec<LeftOut>,
 }
 
 /// `extract.screen`: the cheap score of one text alone. `known` are names already known at the place.

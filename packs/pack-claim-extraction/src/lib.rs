@@ -18,6 +18,7 @@ pub mod relation_candidates;
 pub mod reply_wire;
 pub mod screen_score;
 pub mod sieve_rules;
+pub mod tag_forms;
 mod sieve_words;
 mod talk;
 pub mod temporal;

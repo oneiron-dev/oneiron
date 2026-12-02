@@ -32,6 +32,8 @@ proofs-host = { workspace = true }
 proptest = { workspace = true }
 # Landed packs whose kinds this pack hears or whose verb it calls: compared byte for byte in the tests.
 pack-notes = { path = "../pack-notes" }
+pack-tagging = { path = "../pack-tagging" }
+pack-model-routing = { path = "../pack-model-routing" }
 
 [[test]]
 name = "claim_extraction"
