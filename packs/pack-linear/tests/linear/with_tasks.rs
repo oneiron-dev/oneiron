@@ -5,7 +5,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
-use pack_linear::forms::{BindArgs, IssueRef, LinkState, MappingSeen, TaskRef};
+use pack_linear::forms::{BindArgs, EventKind, IssueRef, LinkState, MappingEdit, MappingOp, MappingSeen, ProvenanceArgs, ProvenancePage, TaskRef};
 use pack_linear::{keys, verbs, words};
 use pack_tasks::forms::{CreateArgs, Created};
 use proofs_host::{Vault, refused};
@@ -82,30 +82,42 @@ fn the_team_is_set(vault: &mut Vault) {
     proofs_host::done(vault.set(None, keys::TEAM, Value::Text("team-1".into())), &core_pack_api::base::register::Name::new("setting.set"));
 }
 
-/// Sentence 5: a Member who cannot read the task reads neither its link nor its provenance; the same Member reads
-/// the link of a task he is shown.
+/// One real event of the task: the Owner, the task's owner, unlinks it (a mapping edit). Its provenance holds it.
+fn an_event(vault: &mut Vault, task: Id, place: Place) -> ProvenancePage {
+    let edit = MappingEdit { task, expected_mapping_revision: 1, op: MappingOp::Unlink };
+    let _: LinkState = vault.owner(verbs::MAPPING_EDIT, &edit, place);
+    let page: ProvenancePage = vault.owner(verbs::PROVENANCE, &ProvenanceArgs { task, before: None, count: None }, place);
+    assert_eq!(page.events.iter().map(|e| e.kind).collect::<Vec<_>>(), vec![EventKind::MappingEdit], "the Owner reads the task's event");
+    page
+}
+
+/// Sentence 5: a Member who cannot read the task reads neither its link nor its provenance, though both stand (the
+/// Owner reads an event of it); the same Member reads the link and the events of a task he is shown. Out of his
+/// place he holds no power: the core's refusal, for each verb with its own form.
 #[test]
 fn a_member_who_cannot_read_the_task_reads_neither_its_link_nor_its_provenance() {
     let mut vault = installed_with_tasks();
     the_team_is_set(&mut vault);
     let elsewhere = Place::whole_world(Id::of(TEST, &[b"another world"]));
     let hidden = a_bound_task(&mut vault, "not his", "issue-hidden", elsewhere);
+    an_event(&mut vault, hidden, elsewhere);
     let shown = a_bound_task(&mut vault, "his", "issue-shown", home());
     let member = vault.let_in("member", Some(home()));
     let seen: MappingSeen = proofs_host::decode(&proofs_host::done(vault.call_as(&member.key, verbs::MAPPING, &TaskRef { task: shown }, home()), &verbs::MAPPING).0);
     assert_eq!(seen.link.and_then(|l| l.issue).map(|i| i.issue_id), Some("issue-shown".to_owned()), "the control: his task's link is read");
-    for verb in [verbs::MAPPING, verbs::PROVENANCE] {
-        let args = pack_linear::forms::ProvenanceArgs { task: hidden, before: None, count: None };
-        let answer = if verb == verbs::MAPPING { vault.call_as(&member.key, verb.clone(), &TaskRef { task: hidden }, home()) } else { vault.call_as(&member.key, verb.clone(), &args, home()) };
-        assert_eq!(refused(answer).word, words::NO_SUCH_TASK, "{verb}");
-        let elsewhere_answer = vault.call_as(&member.key, verb.clone(), &TaskRef { task: hidden }, elsewhere);
-        assert_ne!(refused(elsewhere_answer).word, words::NO_SUCH_TASK, "{verb}: no power where he is not a member");
-    }
+    an_event(&mut vault, shown, home());
+    let his = ProvenanceArgs { task: shown, before: None, count: None };
+    let page: ProvenancePage = proofs_host::decode(&proofs_host::done(vault.call_as(&member.key, verbs::PROVENANCE, &his, home()), &verbs::PROVENANCE).0);
+    assert_eq!(page.events.len(), 1, "the control: his task's event is read");
+    let hidden_args = ProvenanceArgs { task: hidden, before: None, count: None };
+    assert_eq!(refused(vault.call_as(&member.key, verbs::MAPPING, &TaskRef { task: hidden }, home())).word, words::NO_SUCH_TASK);
+    assert_eq!(refused(vault.call_as(&member.key, verbs::PROVENANCE, &hidden_args, home())).word, words::NO_SUCH_TASK);
+    assert_eq!(refused(vault.call_as(&member.key, verbs::MAPPING, &TaskRef { task: hidden }, elsewhere)).word, core_grant::words::MISSING_POWER);
+    assert_eq!(refused(vault.call_as(&member.key, verbs::PROVENANCE, &hidden_args, elsewhere)).word, core_grant::words::MISSING_POWER);
 }
 
-/// Sentence 6: erasing the task removes its link and its issue row: before the erase both stand, after it no row
-/// of this pack stands. (Its events: a mapping edit of a person's act is refused by the inner `tasks.get` today, see
-/// the lead's line EDIT-TASKS-GET; the event rows are written from the task's row like the link.)
+/// Sentence 6: erasing the task removes its link, its issue row and its event: before the erase all stand, after it
+/// no row of this pack stands (the scan of every stored row).
 #[test]
 fn erasing_the_task_removes_its_link_and_its_issue_row() {
     let mut vault = installed_with_tasks();
@@ -113,6 +125,7 @@ fn erasing_the_task_removes_its_link_and_its_issue_row() {
     let task = a_bound_task(&mut vault, "erase me", "issue-erased", home());
     let seen: MappingSeen = vault.owner(verbs::MAPPING, &TaskRef { task }, home());
     assert_eq!(seen.link.and_then(|l| l.issue).map(|i| i.issue_id), Some("issue-erased".to_owned()), "before: the link stands");
+    an_event(&mut vault, task, home());
     vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, task), home());
     assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "no link and no issue row stays");
 }
@@ -122,10 +135,11 @@ fn erasing_the_task_removes_its_link_and_its_issue_row() {
 fn before_the_erase_the_link_and_its_issue_row_are_stored() {
     let mut vault = installed_with_tasks();
     the_team_is_set(&mut vault);
-    let _ = a_bound_task(&mut vault, "erase me", "issue-erased", home());
+    let task = a_bound_task(&mut vault, "erase me", "issue-erased", home());
+    an_event(&mut vault, task, home());
     let mut stored = rows_of_the_pack(&mut vault);
     stored.sort();
-    assert_eq!(stored, vec!["linear.issue", "linear.link"]);
+    assert_eq!(stored, vec!["linear.event", "linear.issue", "linear.link"]);
 }
 
 /// The reading's HIGH 10: an issue released by one task and bound to ANOTHER would join the first task's lineage

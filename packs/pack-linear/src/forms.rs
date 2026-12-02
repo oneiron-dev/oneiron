@@ -154,12 +154,13 @@ pub struct EventRow {
     pub how: ApplyHow,
     pub at: Moment,
     /// For an inbound change, the digest of what it said (`merge::content_digest`): the same delivery id with other
-    /// content is refused (old OF-427 C4).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// content is refused (old OF-427 C4). Always written: the row travels inside a positional page
+    /// (`ProvenancePage`), where a field left out would take the next one's bytes.
+    #[serde(default)]
     pub content: Option<Id>,
 }
 
-/// `linear.cursor`: where the pull stands. Cleared when `linear.team` changes.
+/// `linear.cursor`: where the pull stands, for one team: a pull under another team starts again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CursorRow {
     pub team: String,
