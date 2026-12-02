@@ -168,7 +168,7 @@ impl GeneratedUiPrimitive {
     }
 }
 
-/// A surface's capability profile (ARCH-0048 G3): the catalog it draws and
+/// A surface's capability profile: the catalog it draws and
 /// that catalog's semver, the built-in primitives it draws up to a kit
 /// stamp, the app components it declares, the expression tier it resolves in
 /// their props, and its stream profile. The engine lowers each card to it in
@@ -196,7 +196,7 @@ pub struct GeneratedUiSurfaceCapabilities {
     #[serde(default)]
     pub components: Vec<GeneratedUiComponentSchema>,
     /// The expression tier this surface resolves in app-component props
-    /// (ARCH-0048 G5 #2): `$state` reads, `$cond`, `$template`, and the
+    /// (the second tier of props): `$state` reads, `$cond`, `$template`, and the
     /// `$computed` functions it registered. Without it, a component whose props
     /// hold an expression lowers to text.
     #[serde(default, skip_serializing_if = "Option::is_none")]

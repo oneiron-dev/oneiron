@@ -1,4 +1,4 @@
-//! Healing a generated-UI segment cut mid-stream (FIX 7970; ARCH-0048 G4
+//! Healing a generated-UI segment cut mid-stream (FIX 7970; the
 //! healing-tolerant parse): a cut string the atom kit's own schema types as
 //! display text is closed where it was cut, and every other cut construct (an
 //! id, a ref, a pointer path, a key, a number, a literal, or anything in an

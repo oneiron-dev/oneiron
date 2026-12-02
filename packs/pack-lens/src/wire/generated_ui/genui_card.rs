@@ -1267,7 +1267,7 @@ mod tests {
         }
 
         fn assembles(props: Value) -> bool {
-            badge_card(props, badge_state("owen", true)).is_some()
+            badge_card(props, badge_state("reader", true)).is_some()
         }
 
         fn surface(schema: Value, expressions: Option<Value>) -> GeneratedUiSurfaceCapabilities {
@@ -1315,7 +1315,7 @@ mod tests {
         fn holds(predicate: Value) -> bool {
             let atom = badge_wire(&render(
                 yes_or_no(predicate),
-                badge_state("owen", true),
+                badge_state("reader", true),
                 label_schema("yes"),
             ));
             atom["kind"] == "component"
@@ -1332,7 +1332,7 @@ mod tests {
             });
             let picked = render(
                 props.clone(),
-                badge_state("owen", true),
+                badge_state("reader", true),
                 label_schema("Submit"),
             );
             let atom = badge_wire(&picked);
@@ -1341,7 +1341,7 @@ mod tests {
                 atom["props"]["props"], props,
                 "the render carries the $cond: the client resolves it against $state"
             );
-            let unpicked = render(props, badge_state("owen", false), label_schema("Submit"));
+            let unpicked = render(props, badge_state("reader", false), label_schema("Submit"));
             assert_eq!(
                 badge_wire(&unpicked)["kind"],
                 "text_block",
@@ -1365,7 +1365,7 @@ mod tests {
                 (count("lte", 2.0), true),
                 (reading("eq", "units"), true),
                 (reading("neq", "units"), false),
-                (json!({ "$state": "/name", "eq": "owen" }), true),
+                (json!({ "$state": "/name", "eq": "reader" }), true),
                 (json!({ "$state": "/picked", "eq": true }), true),
                 (json!({ "$state": "/picked", "neq": true }), false),
                 (json!([count("gt", 1.0), reading("eq", "units")]), true),
@@ -1436,20 +1436,20 @@ mod tests {
         #[test]
         fn template_reads_one_declared_key() {
             let greeting = json!({ "label": { "$template": "Hello, ${/name}!" } });
-            let owen = render(
+            let reader = render(
                 greeting.clone(),
-                badge_state("owen", true),
-                label_schema("Hello, owen!"),
+                badge_state("reader", true),
+                label_schema("Hello, reader!"),
             );
-            assert_eq!(badge_wire(&owen)["kind"], "component");
+            assert_eq!(badge_wire(&reader)["kind"], "component");
             assert_eq!(
-                badge_wire(&owen)["props"]["props"]["label"],
+                badge_wire(&reader)["props"]["props"]["label"],
                 json!({ "$template": "Hello, ${/name}!" })
             );
             let yuki = render(
                 greeting,
                 badge_state("yuki", true),
-                label_schema("Hello, owen!"),
+                label_schema("Hello, reader!"),
             );
             assert_eq!(
                 badge_wire(&yuki)["kind"],
@@ -1463,7 +1463,7 @@ mod tests {
             ] {
                 let rendered = render(
                     json!({ "label": { "$template": template } }),
-                    badge_state("owen", true),
+                    badge_state("reader", true),
                     label_schema(label),
                 );
                 assert_eq!(badge_wire(&rendered)["kind"], "component", "{template}");
@@ -1524,7 +1524,7 @@ mod tests {
             });
             let drawn = render(
                 props,
-                badge_state("owen", true),
+                badge_state("reader", true),
                 json!({ "type": "object" }),
             );
             let elements = LensElementRef::collect_flat(&drawn.nodes);
@@ -1562,7 +1562,7 @@ mod tests {
                     "label": { "$cond": true, "$then": "yes", "$else": "no" },
                     "title": { "$template": "Hello, ${/name}!" },
                 }),
-                badge_state("owen", true),
+                badge_state("reader", true),
             )
             .expect("the badge card assembles");
             let lowered = card

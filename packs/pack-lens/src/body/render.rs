@@ -185,22 +185,20 @@ impl LensBody {
         }
         // Every read the file names is called as the viewer. A read the viewer is refused gives no rows, and is counted.
         let mut withheld = 0;
-        let reads = loaded
-            .file
-            .reads
-            .iter()
-            .map(|read| {
-                // The place of a read is the place of the drawing: named in the frame only for a verb that reads it there.
-                let frame = ActInput { place: read.place_in_frame.then_some(cx.place), args: read.args.clone(), ..ActInput::default() };
-                let (output, refused) = match core.call_verb(&read.verb, &frame.encode()) {
-                    InnerCall::Done(output) => (Some(output), None),
-                    InnerCall::Refused(refusal) => (None, Some(refusal.word)),
-                    InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => (None, None),
-                };
-                withheld += u32::from(output.is_none());
-                ReadAnswer { handle: read.handle.clone(), verb: read.verb.clone(), output, refused }
-            })
-            .collect();
+        let mut reads = Vec::with_capacity(loaded.file.reads.len());
+        for read in &loaded.file.reads {
+            // The place of a read is the place of the drawing: named in the frame only for a verb that reads it there.
+            let frame = ActInput { place: read.place_in_frame.then_some(cx.place), args: read.args.clone(), ..ActInput::default() };
+            let (output, refused) = match core.call_verb(&read.verb, &frame.encode()) {
+                InnerCall::Done(output) => (Some(output), None),
+                InnerCall::Refused(refusal) => (None, Some(refusal.word)),
+                // A read that waits is no refusal and no empty answer: the drawing waits on it, as the contract says.
+                InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+                InnerCall::DoneNotAtHand(_) => (None, None),
+            };
+            withheld += u32::from(output.is_none());
+            reads.push(ReadAnswer { handle: read.handle.clone(), verb: read.verb.clone(), output, refused });
+        }
         let render = serde_json::to_string(&render).map_err(tree_refused)?;
         done(&Rendered { source: loaded.source, version: loaded.version, fingerprint, render, reads, withheld, refs: loaded.refs, lowered }, Batch::new()).map(|answer| ending_lowered(answer, lowered))
     }

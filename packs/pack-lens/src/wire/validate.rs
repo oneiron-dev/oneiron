@@ -127,7 +127,7 @@ pub(super) fn fallback_lens_text(kind: &'static str, value: String) -> LensText 
 }
 
 /// The text block an atom lowers to on a surface that does not draw it: its
-/// node's `fallbackText` (ARCH-0048 G3 compile-to-lowest). A result set
+/// node's `fallbackText` (a tree compiles to the lowest surface). A result set
 /// lowers like any other atom (FIX 9892).
 pub(super) fn fallback_text_atom(fallback_text: &LensText) -> LensAtom {
     LensAtom::TextBlock(TextBlockAtom {

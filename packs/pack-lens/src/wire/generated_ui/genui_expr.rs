@@ -1,5 +1,5 @@
 // PORTED FROM crates/oneiron-lens-wire/src/lens/generated_ui/genui_expr.rs @ fc850abbb26
-//! The expression tier of an app component's props (ARCH-0048 G5 #2; a host
+//! The expression tier of an app component's props (the second tier of props; a host
 //! app's own rule for expressions in props): a prop is a literal or an expression
 //! object, the `$` prefix marks the expression, and a component never sees one.
 //! A surface that declares the tier ([`GeneratedUiExpressionProfile`]) resolves
@@ -13,7 +13,7 @@
 //!   of the engine's fixed set ([`GeneratedUiComputedFunction`]), which the
 //!   client registers; each value of `of` is a prop value in turn;
 //! - `{"$cond": <predicate>, "$then": <value>, "$else": <value>}` draws one of
-//!   two prop values. The predicate is the closed algebra (ARCH-0048 G5 #2):
+//!   two prop values. The predicate is the closed algebra:
 //!   `true` or `false`; `{"$state": "/<key>", "<op>": <literal>}`
 //!   with exactly one of `eq`, `neq`, `gt`, `gte`, `lt`, `lte`; a list, which
 //!   holds when all of its predicates do; `{"$and": [...]}`; `{"$or": [...]}`;
@@ -59,7 +59,7 @@ const TEMPLATE_READ_OPEN: &str = "${";
 const PREDICATE_ALL: &str = "$and";
 const PREDICATE_ANY: &str = "$or";
 
-/// The fixed set of pure functions a `$computed` may call (ARCH-0048 G5 #2: "a
+/// The fixed set of pure functions a `$computed` may call (the design's words: "a
 /// client-registered pure function (fixed set), never agent code"). The engine
 /// names the set, so it can prove each call's arguments and the props a call
 /// yields; a client registers an implementation of each function it draws and

@@ -26,7 +26,7 @@ const GENERATED_UI_STATE_POINTER_PREFIX: &str = "/$state/";
 const MAX_STATE_PATCH_PATH_BYTES: usize =
     GENERATED_UI_STATE_POINTER_PREFIX.len() + MAX_LENS_TOKEN_BYTES;
 
-/// Ruled interaction tiers (ONEIRON-ARCH-0048 G2). Deterministic and model tiers
+/// Ruled interaction tiers. Deterministic and model tiers
 /// yield triggers only; execution stays behind the host-stamped write chokepoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -49,7 +49,8 @@ pub(in crate::wire) const MAX_LENS_TEXT_BYTES: usize = crate::wire::bounds::Wire
 pub struct LensText(String);
 
 impl LensText {
-    /// The most bytes one lens text holds.
+    /// The CEILING in code of one lens text. The bound in force is the Setting `lens.text_max` (16 KiB today):
+    /// a pack that cuts a text cuts to that, not to this.
     pub const MAX_BYTES: usize = MAX_LENS_TEXT_BYTES;
 
     pub fn new(value: impl Into<String>) -> Result<Self> {

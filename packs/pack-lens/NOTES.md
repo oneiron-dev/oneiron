@@ -206,8 +206,10 @@ Mended, each with its test:
 Lines of the second reading that are NOT mended, for a next run, in order:
 - `lens.list` reads every version at the place for each page; "indexed by slot" is not declared
   (`src/body/versions.rs`, `list`).
-- A HELD inner read and `DoneNotAtHand` are both answered as no rows and counted in `withheld`
-  (`src/body/render.rs`, the reads of `render`): a held read should make the drawing wait.
+- An inner read that is done with its answer not at hand (`DoneNotAtHand`) is answered as no rows and counted in
+  `withheld`, with no word of its own (`src/body/render.rs`, the reads of `render`). A HELD inner read now makes
+  the drawing wait (`Answer::waiting_on`, as the contract says); it has no test of its own: under the pack's own
+  Grant (Memory's read) no inner read of a test vault is held.
 - Any verb a proposed file names is called at each drawing; that it is a read is checked nowhere in the pack
   (LENS-N1).
 - "No row id comes from the tree" is asserted on the JSON text; a FILE may carry a row's id in an action's input
