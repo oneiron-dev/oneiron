@@ -403,3 +403,18 @@ fn a_label_the_job_makes_stands_where_its_clip_stands_and_its_person_reads_it_th
     assert_eq!(listed.clips.len(), 1);
     assert_eq!(listed.clips[0].label.as_ref().map(|(by, _)| *by), Some(pack_personal_asr::rows::LabelBy::TeacherOnDevice), "the member reads the label at the clip's place");
 }
+
+#[test]
+fn s4_a_tuning_run_asked_twice_under_one_act_id_is_one_order() {
+    let mut vault = serving();
+    // The same call (one call id, so one act) asked twice: one order, and the same answer.
+    let first: TuneAsked = proofs_host::decode(&done(proofs_host::owner_answer_on_host(vault.host(), "tune-once", "asr.tune", &()), &verbs::TUNE).0);
+    let again: TuneAsked = proofs_host::decode(&done(proofs_host::owner_answer_on_host(vault.host(), "tune-once", "asr.tune", &()), &verbs::TUNE).0);
+    assert_eq!(again, first);
+    assert_eq!(rows_in(&mut vault, &Name::new("gpu.order")).len(), 1, "one order");
+    assert_eq!(rows_in(&mut vault, &pack_personal_asr::kinds::RUN).len(), 1, "one run");
+    // A fresh act is a second run and a second order.
+    let other: TuneAsked = proofs_host::decode(&done(proofs_host::owner_answer_on_host(vault.host(), "tune-twice", "asr.tune", &()), &verbs::TUNE).0);
+    assert_ne!(other.order, first.order);
+    assert_eq!(rows_in(&mut vault, &Name::new("gpu.order")).len(), 2);
+}
