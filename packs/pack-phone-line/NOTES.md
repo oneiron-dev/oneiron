@@ -86,6 +86,9 @@ A CHANGED RULE: the key of a call starts with the line's agent (it goes with tha
 lands as a second row, and its end is refused `phone.no_such_call` for the first: the first row stays as it was (rang
 or answered; the answer of it is refused, as the line is read again). The mend needs a row that goes with its agent
 without the agent in its key: a need of the core, not filed in this run.
+PHONE-KEY-REBIND: when c-memory-13 lands (a parent's delete or erase takes CASCADE or PROMOTE for the children of a kind
+that declares its parent field), `phone.call` can declare its agent as its parent field and the call's key can drop
+the agent; nothing is built for it before then.
 
 ## What stays after an erase
 Nothing of the pack's, with one exception: the erase of the LINE's address alone leaves its calls until the next
@@ -119,8 +122,14 @@ travels in the frame of the session's call, as Memory's own contact id is made f
   names its line; a call whose line no longer stands is not listed by `phone.read`, and the next `phone.review` that
   meets it deletes it (`phone.dropped`). Until then the caller's number stays in the row (and a plain delete does not
   travel to a second machine).
+- PHONE-READ-NEEDS-IDENTITY: `phone.read` lists a call only when `identity` answers that its line stands; when
+  `identity` gives this reader no answer (not installed, or the read refused), no call is listed: it fails closed, as
+  built.
 - The reach applied to the run's reads (G31); a circle of trust in its place (the brief's added section): later, in
   `src/reach.rs` alone.
 
 ## The names others lean on
-None: no pack leans on this one. Its forms are in the job folder's `NAMES.md`.
+A line's bridge (the provider pack that holds its number) reports a call through this pack's own port `phone.bridge`,
+operation `phone.bridge.arrived`, filled by `phone` (`PortCall::new(BRIDGE, ARRIVED).filled_by(phone)`): request
+`phone.form.report` (`Report { line, call, caller, what }`), answer `phone.form.call_changed`. Its other forms are in
+the job folder's `NAMES.md`.
