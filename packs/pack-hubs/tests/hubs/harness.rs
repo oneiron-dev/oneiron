@@ -186,6 +186,10 @@ impl Vault {
         tables
     }
 
+    pub fn switch_the_pack_on(&mut self) {
+        done(self.owner_answer(core_pack::verbs::SWITCH_ON, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_ON);
+    }
+
     pub fn switch_the_pack_off(&mut self) {
         done(self.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     }

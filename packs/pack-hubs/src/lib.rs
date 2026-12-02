@@ -112,18 +112,17 @@ pub mod effects {
     pub const ADVISORY_REQUEST: Name = Name::new("hubs.advisory_request");
 }
 
-/// The purposes of its fingerprints, and the same words as the names the declaration lists.
+/// The purposes of its fingerprints, and the same words as the names the declaration lists. (A hub's own id is
+/// Memory's: an Entity's, made from the act that put it.)
 pub mod purposes {
     use super::{Name, Purpose};
-    /// A hub's id, from the act that first put it.
-    pub const HUB: Purpose = Purpose::new("hubs.hub");
     /// The key part of a ref under its hub.
     pub const REF: Purpose = Purpose::new("hubs.ref");
     /// The key part of an origin under its hash: the hub and the ref.
     pub const ORIGIN: Purpose = Purpose::new("hubs.origin");
     /// The key part of a signal under its hash: the scanner.
     pub const SIGNAL: Purpose = Purpose::new("hubs.signal");
-    pub const ALL: &[Name] = &[Name::new("hubs.hub"), Name::new("hubs.ref"), Name::new("hubs.origin"), Name::new("hubs.signal")];
+    pub const ALL: &[Name] = &[Name::new("hubs.ref"), Name::new("hubs.origin"), Name::new("hubs.signal")];
 }
 
 /// The words a receipt of this pack can end in.

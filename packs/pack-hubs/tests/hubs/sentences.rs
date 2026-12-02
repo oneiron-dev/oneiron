@@ -96,6 +96,26 @@ fn a_take_hands_the_package_to_the_filler_of_the_taker_and_its_origin_names_hub_
     let refs = vault.list().remove(0).refs;
     assert_eq!((refs[0].latest_seen.as_deref(), refs[0].latest_taken.as_deref()), (Some(hash.as_str()), Some(hash.as_str())));
     assert_eq!(vault.stored_in(&kinds::PACKAGE), 0, "a taken package is no longer kept as fetched bytes");
+    // The scan before a take (`hubs.scan.on_take`, on): the static pass's signal stands for the hash, and held nothing.
+    let signals: Vec<Signal> = vault.owner(verbs::SIGNALS, &PackageArgs { content_hash: hash }, home());
+    assert_eq!(signals.iter().map(|signal| signal.provider.as_str()).collect::<Vec<_>>(), vec!["oneiron.static.pack.v1"]);
+}
+
+/// `hubs.scan.on_take` off: a take scans nothing and writes no signal.
+#[test]
+fn with_the_scan_before_a_take_switched_off_a_take_writes_no_signal() {
+    let mut vault = Vault::installed();
+    let off = vault.set(None, keys::SCAN_ON_TAKE, core_pack_api::decls::setting::Value::Bool(false));
+    vault.done_or_confirmed(off, &Name::new("setting.set"));
+    let files = definition_files("Count the otters at dusk and say how many.");
+    let (ref_string, hash) = ("agents/otter-watcher", hash_of(&files));
+    vault.shelve(ref_string, "rev-7", files);
+    let hub = vault.put_hub(HUB_NAME, market::HOST_A, HubTrust::Community);
+    vault.follow(hub, ref_string, &hash, Name::new("agentdef.definition"), pack_agent_definitions::PACK);
+    vault.fetch(hub, ref_string);
+    done(vault.take_at(&hash, home()), &verbs::TAKE);
+    assert_eq!(vault.definitions().len(), 1);
+    assert_eq!(vault.stored_in(&kinds::SIGNAL), 0);
 }
 
 /// Sentence 4: the same bytes fetched through a second hub make no second package and one more origin row.
@@ -206,22 +226,24 @@ fn a_person_with_no_grant_reads_no_hub_origin_or_signal_and_a_member_reads_them_
     assert!(matches!(vault.call_as(&neighbour.key, verbs::LIST, &Nothing {}, home()), CallAnswer::Refused { .. }), "and the neighbour does not read here");
 }
 
-/// Sentence 7, as far as this build's rows go: `hubs.remove` and then an erase of the hub's row reach its refs;
-/// an erase alone reaches the refs of a hub that was never removed; what was fetched keeps its origin row. (The
-/// update rows wait for `hubs.update.check`, which is not built yet.)
+/// Sentence 7: `hubs.remove` and then an erase of the hub's row reach its refs and their update rows; what was
+/// taken stays in use with its origin row. (An erase alone, with the body switched off, is the owed test.)
 #[test]
-fn a_remove_and_then_an_erase_of_the_hubs_row_reach_its_refs_and_the_origin_row_stays() {
+fn a_remove_and_then_an_erase_of_the_hubs_row_reach_its_refs_and_their_update_rows_and_what_was_taken_stays() {
     let mut vault = Vault::installed();
-    let (hub, hash) = vault.hub_following_the_skill();
-    vault.fetch(hub, REF);
+    let ref_string = "agents/otter-watcher";
+    let (hub, hash) = vault.definition_in_use(ref_string);
+    vault.shelve(ref_string, "rev-8", definition_files("Count the otters at dawn and at dusk and say how many."));
+    let looked: UpdatesChecked = vault.owner(verbs::UPDATE_CHECK, &RefArgs { hub, ref_string: ref_string.into() }, home());
+    assert_eq!(looked.proposed, 1);
     let other = vault.put_hub("Marshlight shelf", market::HOST_B, HubTrust::Untrusted);
     vault.follow(other, "skills/reed-warbler", &hash, Name::new("skills.skill"), Name::new("skills"));
-    assert_eq!(vault.stored_in(&kinds::REF), 2);
+    assert_eq!((vault.stored_in(&kinds::REF), vault.stored_in(&kinds::UPDATE)), (2, 1));
 
     let removed: HubDone = vault.owner(verbs::REMOVE, &HubArgs { hub }, home());
     assert_eq!(removed, HubDone { hub, refs: 0 });
     assert_eq!(vault.list().iter().map(|listed| listed.hub.hub).collect::<Vec<_>>(), vec![other], "a removed hub is closed");
-    assert_eq!(vault.stored_in(&kinds::REF), 1, "the removed hub's ref is gone");
+    assert_eq!((vault.stored_in(&kinds::REF), vault.stored_in(&kinds::UPDATE)), (1, 0), "the removed hub's ref and its update row are gone");
     assert!(!vault.holding(HUB_NAME).is_empty(), "the removed hub's row still stands, archived");
 
     vault.erase(&hub_key(&hub), home());
@@ -230,7 +252,8 @@ fn a_remove_and_then_an_erase_of_the_hubs_row_reach_its_refs_and_the_origin_row_
     assert!(vault.holding("Marshlight shelf").is_empty());
     assert!(vault.holding("reed-warbler").is_empty(), "the erase of a hub takes the ref that was never removed");
     assert_eq!(vault.stored_in(&kinds::REF), 0);
-    assert_eq!(vault.origins(&hash).len(), 1, "what was fetched keeps its origin row");
+    assert_eq!(vault.origins(&hash).len(), 1, "what was taken keeps its origin row");
+    assert_eq!(vault.definitions().len(), 1, "and stays in the taker's rows");
 }
 
 /// Sentence 9, its first half: the request `hubs.scan` makes, as recorded at the controlled advisory service,

@@ -29,7 +29,7 @@ fn the_forms_of_the_ports_keep_their_bytes() {
         let bytes = postcard::to_allocvec(&value).expect("encodes");
         assert_eq!(postcard::from_bytes::<T>(&bytes).expect("decodes"), value);
     }
-    let hub = HubSeen { hub: Id::of(crate::purposes::HUB, &[b"a"]), name: "first".into(), kind: HubKind::HttpIndex, endpoint: "https://hub.example/".into(), trust: HubTrust::Community, filler: Some(Name::new("market")) };
+    let hub = HubSeen { hub: Id::of(crate::purposes::REF, &[b"a"]), name: "first".into(), kind: HubKind::HttpIndex, endpoint: "https://hub.example/".into(), trust: HubTrust::Community, filler: Some(Name::new("market")) };
     for pin in [HubPin::Semver("1.2.3".into()), HubPin::Tag("v1".into()), HubPin::Commit("c".repeat(40)), HubPin::ContentHash("a".repeat(64)), HubPin::None] {
         back(FetchRequest { hub: hub.clone(), ref_string: "skills/a".into(), pin });
     }
@@ -41,7 +41,7 @@ fn the_forms_of_the_ports_keep_their_bytes() {
     back(Signal { provider: "p".into(), scanned_at: 7, verdict: ScanVerdict::Clean, risk: ScanRisk::None, completeness: ScanCompleteness::Complete, governance: ScanGovernance::Recommended, advisory_ids: vec![] });
     let scan = StaticScan { verdict: ScanVerdict::Suspicious, risk: ScanRisk::High, governance: ScanGovernance::Discouraged };
     back(Fetched { kind: Name::new("skills.skill"), bytes: b"text".to_vec(), files: vec![file], content_hash: "a".repeat(64), hub_ref: "first:skills/a".into(), trust: HubTrust::Verified, scan: Some(scan), advisory_ids: vec!["GHSA-x".into()] });
-    back(Taken { version: Id::of(crate::purposes::HUB, &[b"v"]), state: Name::new("skills.candidate") });
+    back(Taken { version: Id::of(crate::purposes::REF, &[b"v"]), state: Name::new("skills.candidate") });
 }
 
 mod properties {
