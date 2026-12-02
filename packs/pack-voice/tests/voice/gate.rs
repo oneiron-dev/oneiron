@@ -112,21 +112,19 @@ fn a_member_with_no_grant_that_names_voice_session_is_refused_by_the_gate_and_th
     assert!(started.parts.is_empty() && !started.state.is_empty() && receipt.verb == verbs::SESSION, "the Owner's call starts");
 }
 
-// The whole path in one vault, with `voice.transcripts.keep` off (the turns are the pack `talk`'s, which is not
-// built): one spoken question is heard, answered and spoken; the person cuts in; the call ends.
+// The whole path in one vault, the turns written through the STAND-IN for the pack `talk` (`NAMES-GAP[talk]`): one
+// spoken question is heard, answered and spoken clause by clause; the person cuts in; the call ends.
 #[test]
-fn one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_with_voice_transcripts_keep_off_no_turn_is_written() {
+fn one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_the_end_of_the_call_leaves_no_row_of_the_pack() {
     let mut vault = vault();
-    set(&mut vault, keys::TRANSCRIPTS_KEEP, Value::Bool(false));
     set(&mut vault, keys::CLAUSE_MAX_BYTES, Value::Int(45));
-    // A call with another person: the switch is read for such a call (the caller's own call keeps its turns).
     let with = [Audience::Person(vault.let_in("guest-a", Some(home())).person.into())];
     let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &with);
     let (answered, receipt) = part(&mut vault, Some(started.state), 1_000, utterance(), &with);
     let (first, second) = REPLY_WORDS.split_at(REPLY_WORDS.find(" The second").expect("two sentences"));
     let sounds: Vec<_> = answered.parts.iter().filter_map(|out| if let PartOut::Sound { epoch: 1, sound } = out { Some((sound.clause, sound.pcm.clone())) } else { None }).collect();
     assert_eq!(answered.parts.first(), Some(&PartOut::Heard { text: HEARD_WORDS.to_string() }));
-    assert_eq!(sounds, [(0, handed_out(first)), (1, handed_out(second))], "the reply's clauses as sound, in order");
+    assert_eq!(sounds, [(0, handed_out(first)), (1, handed_out(second))], "the reply's clauses as sound, in order, one a part");
     assert_eq!(answered.parts.last(), Some(&PartOut::ReplyRendered { epoch: 1 }));
     assert_eq!(receipt.word, None);
     assert_eq!(asked(&mut vault).iter().map(|asked| asked.kind).collect::<Vec<_>>(), [CallKind::Transcribe, CallKind::Generate, CallKind::Speak, CallKind::Speak], "one hearing call, one reply, one speech call a clause");
@@ -138,35 +136,51 @@ fn one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_w
     assert_eq!(receipt.word, Some(receipt_words::CUT_BY_SPEAKER), "the receipt ends in the cut's word");
     let (ended, receipt) = part(&mut vault, Some(cut.state.clone()), 3_000, PartIn::HangUp, &with);
     assert_eq!((ended.parts, receipt.word), (vec![PartOut::Ended], Some(receipt_words::ENDED)));
-    // No turn was written and nothing of the call is in a row of this pack or in a kept answer of its verbs: the
-    // sound as this pack hands it out is in no stored row.
     assert_eq!(asked(&mut vault).len(), 4, "the cut and the end reached no filler");
+    // The person's turn is written once, whole. The sound as this pack hands it out is in no stored row, and no
+    // row of the pack is left: the call's row went with its end.
+    let kept = turns(&mut vault);
+    assert_eq!(kept.first().map(|turn| (turn.text.as_str(), turn.complete)), Some((HEARD_WORDS, true)), "{kept:?}");
     assert_eq!(vault.tables_holding(&handed_out(first)), Vec::<String>::new());
-    // The reply was asked off the record (`model.generate.unkept`): its words stand in no stored row at all.
-    assert_eq!(vault.tables_holding(b"answer-4c1d"), Vec::<String>::new());
-    // TODAY: the words heard stand in the Gate's kept answers of `model.transcribe` and its attempt, and nowhere
-    // else: the hub has no twin off the record for hearing. This turns round when it has one.
-    let kept = vault.tables_holding(b"what-was-heard-3b7e");
-    assert!(!kept.is_empty() && kept.iter().all(|table| table.starts_with("gate.call")), "{kept:?}");
+    // TODAY: beside the turn, the words heard stand in the Gate's kept answers of `model.transcribe` and its
+    // attempt: the hub has no twin off the record for hearing (`NAMES-GAP[model-routing]`). This turns round when
+    // it has one.
+    let holding = vault.tables_holding(b"what-was-heard-3b7e");
+    assert!(holding.iter().any(|table| table.starts_with("gate.call")) && holding.iter().all(|table| table.starts_with("gate.call") || table.starts_with("talk.turn")), "{holding:?}");
     let stored = vault.stored_rows();
-    assert!(stored.iter().all(|(key, row)| !key.table.as_str().starts_with("voice.") && !key.table.as_str().starts_with("talk.") && !row.kind.as_str().starts_with("voice.")), "no turn and no row of the pack");
+    assert!(stored.iter().all(|(key, row)| !key.table.as_str().starts_with("voice.") && !row.kind.as_str().starts_with("voice.")), "no row of the pack");
     vault.reopen();
-    // A call in whose frames nobody is named is NOT taken for the caller's own (reading lines 3 and 8: nothing
-    // proves it private): the switch is read for it too, and the part that settles the exchange writes no turn
-    // and calls no verb of the pack `talk`, which is not installed here.
-    let (again, _) = part(&mut vault, None, 0, PartIn::Start(start()), &[]);
-    let (unproved, _) = part(&mut vault, Some(again.state), 1_000, utterance(), &[]);
-    assert!(matches!(unproved.parts.last(), Some(PartOut::ReplyRendered { .. })));
-    let (drained, receipt) = part(&mut vault, Some(unproved.state), 2_000, PartIn::Drained { epoch: 1 }, &[]);
-    assert_eq!((drained.parts, receipt.word), (Vec::new(), None));
 }
 
-// Sentence 5, as far as it holds without the pack `talk`: after a close, a reopen and a tick `voice.sessions`
+// Reading lines 6 and 7, through the real Gate and the real Setting: with `voice.transcripts.keep` off nothing of a
+// call may be kept, and the hub's hearing and speaking calls keep their answers; so such a call does not start,
+// and a live call whose keeping the Owner switches off hears no more. No request of it reaches a filler.
+#[test]
+fn with_voice_transcripts_keep_off_a_call_does_not_start_or_hear_and_the_refusal_names_the_key_and_no_request_reaches_a_filler() {
+    let mut vault = vault();
+    let (live, _) = part(&mut vault, None, 0, PartIn::Start(start()), &[]);
+    set(&mut vault, keys::TRANSCRIPTS_KEEP, Value::Bool(false));
+    let first = SessionPart { state: None, at_ms: 0, part: PartIn::Start(start()) };
+    let refusal = refused(vault.owner_answer(verbs::SESSION, &first, home()));
+    assert_eq!(refusal.word, words::KEEPING_OFF_NOT_SERVED);
+    assert!(refusal.why.contains("voice.transcripts.keep") && refusal.why.contains("model.transcribe.unkept"), "the refusal names the key that lets the call through, and why: {refusal}");
+    let sound = SessionPart { state: Some(live.state.clone()), at_ms: 1_000, part: utterance() };
+    assert_eq!(refused(vault.owner_answer(verbs::SESSION, &sound, home())).word, words::KEEPING_OFF_NOT_SERVED);
+    assert_eq!(asked(&mut vault), Vec::new(), "nothing was heard: no request reached a filler");
+    assert_eq!(vault.tables_holding(&vec![7_u8; 64]), Vec::<String>::new(), "and the sound handed in is in no stored row");
+    vault.reopen();
+    // The live call is still ended, and its row goes.
+    let (ended, _) = part(&mut vault, Some(live.state), 2_000, PartIn::HangUp, &[]);
+    assert_eq!(ended.parts, [PartOut::Ended]);
+    assert!(vault.stored_rows().iter().all(|(key, _)| key.table != kinds::CALL));
+    vault.reopen();
+}
+
+// Sentence 5, as far as it holds against the stand-in for the pack `talk`: after a close, a reopen and a tick `voice.sessions`
 // lists no call, no ask and no row of the call is left, and the caller's state goes on where it was.
 #[test]
 fn after_a_close_a_reopen_and_a_tick_voice_sessions_lists_no_call_and_nothing_of_the_call_is_left_open() {
     let mut vault = vault();
-    set(&mut vault, keys::TRANSCRIPTS_KEEP, Value::Bool(false));
     let with = [Audience::Person(vault.let_in("guest-a", Some(home())).person.into())];
     let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &with);
     let (answered, _) = part(&mut vault, Some(started.state), 1_000, utterance(), &with);
@@ -185,7 +199,6 @@ fn after_a_close_a_reopen_and_a_tick_voice_sessions_lists_no_call_and_nothing_of
 #[test]
 fn with_a_rule_of_egress_policy_in_force_a_verdict_stop_cuts_the_reply_with_voice_cut_by_verdict() {
     let mut vault = vault_with(true);
-    set(&mut vault, keys::TRANSCRIPTS_KEEP, Value::Bool(false));
     set(&mut vault, keys::CLAUSE_MAX_BYTES, Value::Int(45));
     let pattern: BTreeMap<String, Value> = [("name", "no-second-answer"), ("expression", "answer-9a2f"), ("action", "stop"), ("role", "decide")].into_iter().map(|(field, value)| (field.to_string(), Value::Text(value.to_string()))).collect();
     set(&mut vault, Name::new("egress.patterns"), Value::List(vec![Value::Map(pattern)]));
@@ -208,7 +221,6 @@ fn with_a_rule_of_egress_policy_in_force_a_verdict_stop_cuts_the_reply_with_voic
 #[test]
 fn someone_who_joins_while_a_reply_plays_stops_it_and_the_receipt_ends_in_voice_cut_roster_changed() {
     let mut vault = vault();
-    set(&mut vault, keys::TRANSCRIPTS_KEEP, Value::Bool(false));
     let first = [Audience::Person(vault.let_in("guest-a", Some(home())).person.into())];
     let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &first);
     let (answered, _) = part(&mut vault, Some(started.state), 1_000, utterance(), &first);

@@ -95,7 +95,9 @@ pub mod keys {
     /// How many rows recall is asked for: `final` at the end of the speech (`early`, for a try on unfinished words,
     /// is read when recall on unfinished speech is built).
     pub const EARLY_RECALL_ROWS: Name = Name::new("voice.early_recall.rows");
-    /// For a call with other people: off, no turn of the call is written. The caller's own call keeps its turns.
+    /// On (the default): the turns of a call are written. Off: nothing of a call may be kept, and until the hub
+    /// can hear and speak without keeping an answer such a call is refused. Off is the stricter value: it is what
+    /// the body is handed where the Setting cannot be read.
     pub const TRANSCRIPTS_KEEP: Name = Name::new("voice.transcripts.keep");
     /// The marks that end a clause of a reply on its way to speech.
     pub const CLAUSE_PUNCTUATION: Name = Name::new("voice.clause.punctuation");
@@ -149,10 +151,13 @@ pub mod words {
     /// A nested call waits for a person's yes. No act of this pack waits with it (its sound, its words and its
     /// state would be kept with the wait): the act ends refused, and is sent again once the ask is answered.
     pub const INNER_ACT_HELD: Name = Name::new("voice.inner_act_held");
+    /// `voice.transcripts.keep` is off for the call, and nothing of such a call may be kept anywhere; the hub's
+    /// hearing and speaking calls keep their answers, so the call does not hear and does not speak.
+    pub const KEEPING_OFF_NOT_SERVED: Name = Name::new("voice.keeping_off_not_served");
 
     pub const ALL: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, TEXT_EMPTY, NOT_STARTED, STATE_UNREADABLE, CALL_ENDED, SETTING_REFUSED, SOUND_REFUSED,
-        PART_REFUSED, CALL_REFUSED, ANSWER_NOT_AT_HAND, INNER_ACT_HELD,
+        PART_REFUSED, CALL_REFUSED, ANSWER_NOT_AT_HAND, INNER_ACT_HELD, KEEPING_OFF_NOT_SERVED,
     ];
 }
 

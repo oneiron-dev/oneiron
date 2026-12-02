@@ -3694,6 +3694,7 @@ dependencies = [
  "core-memory",
  "core-pack",
  "core-pack-api",
+ "core-setting",
  "core-store",
  "pack-agent-voices",
  "pack-egress-policy",

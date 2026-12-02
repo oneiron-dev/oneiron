@@ -98,9 +98,10 @@ fn declared_keys() -> Vec<KeyDecl> {
         number(keys::UTTERANCE_MAX_SECONDS, UTTERANCE_MAX_SECONDS),
         number(keys::RECALL_DEADLINE, RECALL_DEADLINE_MS),
         KeyDecl::new(keys::EARLY_RECALL_ROWS, Value::Map(rows.clone()), Value::Map(rows), CompareRule::NotComparable),
-        // The turns of a call with other people are written by default; off, none of them is. One switch, and no
-        // value of it is stricter than the other. The caller's own call keeps its turns whatever it says.
-        KeyDecl::new(keys::TRANSCRIPTS_KEEP, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable).at(&vault_and_project),
+        // The turns of a call are written by default. OFF is the stricter value: nothing of the call is kept. It
+        // is what the body is handed where the Setting cannot be read (a lost default, a row that does not read),
+        // and where the vault and a project differ, off holds (the old record: "the choice did not read" kept none).
+        KeyDecl::new(keys::TRANSCRIPTS_KEEP, Value::Bool(true), Value::Bool(false), CompareRule::FalseIsStricter).at(&vault_and_project),
         // The cadence of the old voice chunker: a clause of a reply ends at one of these marks, or at white space
         // once it holds this many words.
         KeyDecl::new(keys::CLAUSE_PUNCTUATION, Value::Text(DEFAULT_PUNCTUATION.to_string()), Value::Text(DEFAULT_PUNCTUATION.to_string()), CompareRule::NotComparable),

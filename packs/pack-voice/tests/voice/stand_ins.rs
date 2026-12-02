@@ -1,6 +1,7 @@
 //! The set-up of the door tests: a small pack that fills the hub's port `model.slot` for speaking, hearing and
-//! answering with an offer that is not paid, and a rooted vault with the hub, that filler and this pack, each
-//! installed with the core's verb and one tick, and a catalogue put by the Owner through the hub's own verbs.
+//! answering with an offer that is not paid, a stand-in for the pack `talk` (named as one), and a rooted vault
+//! with the hub, that filler, the stand-in and this pack, each installed with the core's verb and one tick, and a
+//! catalogue put by the Owner through the hub's own verbs.
 //!
 //! The filler answers as a speech provider's wire does in the hub's forms: a speech call with ONE audio part, a
 //! RIFF/WAVE clip (mono, 16 bits a sample) in standard base64; a hearing call with one text part; a reply with
@@ -17,6 +18,7 @@ use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCa
 use pack_model_routing::forms::names as form;
 use pack_model_routing::forms::{CacheWindows, CallKind, Finish, Locality, Model, ModelHere, Offer, PaidBy, Part, Prices, Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest, Terminal};
 use pack_model_routing::{port, verbs as hub};
+use pack_voice::called::{TurnEnd, TurnPost, TurnPosted};
 use proofs_host::{Build, Vault};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -59,6 +61,72 @@ pub fn sound_of(text: &str) -> Vec<u8> {
 pub fn clip_of(text: &str) -> String {
     let wav = pack_voice::pcm::pcm16_wav(SAMPLE_RATE, 1, &sound_of(text)).expect("a short clip");
     base64::engine::general_purpose::STANDARD.encode(wav)
+}
+
+/// A STAND-IN FOR THE PACK `talk`, named as one. `talk` has published no names (`NAMES-GAP[talk]`): the form of
+/// `talk.turn.post` is this pack's reading of section 2 of its brief (`pack_voice::called::TurnPost`). The stand-in
+/// keeps one row a turn, keyed by the turn's `once_for` (a turn posted twice under one key is one row), and
+/// answers the turn's id. A door that runs against it proves what this pack sends, not what `talk` does with it.
+pub const TALK_STAND_IN: &str = "talk";
+
+pub fn table_turn() -> Name {
+    Name::new("talk.turn")
+}
+
+/// One turn the stand-in keeps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnKept {
+    pub thread: Option<Id>,
+    pub text: String,
+    pub complete: bool,
+    pub once_for: Option<Id>,
+}
+
+pub struct TalkStandIn {
+    declaration: Declaration,
+}
+
+pub fn talk_stand_in() -> (Declaration, TalkStandIn) {
+    let (post, effect) = (Name::new("talk.turn.post"), Name::new("talk.rows"));
+    let mut d = Declaration::new(Name::new(TALK_STAND_IN), Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(table_turn(), table_turn(), Shape::Table)];
+    d.effects = vec![EffectDecl { name: effect.clone(), guarded: false }];
+    d.verbs = vec![VerbDecl::write(post, Name::new("talk.form.turn_post"), Name::new("talk.form.turn_posted"), REVERSIBLE_WORK, Undo::Unstated, &[effect])];
+    d.words.error_words = vec![Name::new("talk.unreadable")];
+    (d.clone(), TalkStandIn { declaration: d })
+}
+
+impl CompiledBody for TalkStandIn {
+    fn pin(&self) -> Pin {
+        self.declaration.pin()
+    }
+
+    fn call(&self, called: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let unreadable = || Refusal::new(Name::new("talk.unreadable"), format!("the input of {called} does not read as the stand-in's form"));
+        let args = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
+        let post: TurnPost = postcard::from_bytes(&args).map_err(|_| unreadable())?;
+        let turn = post.once_for.unwrap_or_else(|| Id::of(Purpose::new("talk.stand_in.turn"), &[cx.act.to_stored().as_slice()]));
+        let key = RowKey::new(table_turn(), turn.to_stored().to_vec());
+        let output = postcard::to_allocvec(&TurnPosted { turn }).expect("plain data");
+        if view.get(&key).is_some() {
+            return Ok(Answer { output, ..Answer::default() });
+        }
+        let kept = TurnKept { thread: post.thread, text: post.parts.concat(), complete: post.end == TurnEnd::Complete, once_for: post.once_for };
+        let batch = Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, table_turn(), cx.place, &kept));
+        Ok(Answer { output, batch, ..Answer::default() })
+    }
+
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+/// The turns the stand-in for `talk` keeps, read from its stored rows after a close; the vault is opened again.
+pub fn turns(vault: &mut Vault) -> Vec<TurnKept> {
+    let turns = vault.rows_of::<TurnKept>(&table_turn());
+    vault.reopen();
+    turns
 }
 
 pub struct Filler {
@@ -129,14 +197,17 @@ pub fn vault() -> Vault {
     vault_with(false)
 }
 
-/// The same vault; with `egress`, the pack `egress-policy` is installed beside them.
+/// The same vault; with `egress`, the pack `egress-policy` is installed beside them. The stand-in for `talk` is
+/// in every vault: a call keeps its turns by default, and with keeping off it does not hear at all.
 pub fn vault_with(egress: bool) -> Vault {
     let (filler_declaration, filler_body) = filler();
+    let (talk_declaration, talk_body) = talk_stand_in();
     let mut build = Build::default()
         .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
         .with_pack(filler_declaration.clone(), filler_body)
+        .with_pack(talk_declaration.clone(), talk_body)
         .with_pack(pack_voice::declaration(), pack_voice::body());
-    let mut declarations = vec![pack_model_routing::declaration(), filler_declaration, pack_voice::declaration()];
+    let mut declarations = vec![pack_model_routing::declaration(), filler_declaration, talk_declaration, pack_voice::declaration()];
     if egress {
         build = build.with_pack(pack_egress_policy::declaration(), pack_egress_policy::body());
         declarations.push(pack_egress_policy::declaration());
