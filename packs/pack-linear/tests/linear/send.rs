@@ -134,9 +134,12 @@ fn an_approved_push_leaves_once_with_the_kept_login_and_settles_the_link_with_it
     assert_eq!(created.lock().expect("list").len(), 1, "nothing left again, before the close or after the reopen");
     // The task's erase takes every row of this pack about it, the push's own row with the link: the login's handle
     // stays (it names no task).
+    assert!(!vault.tables_holding(b"mirror me").is_empty(), "before the erase the task's words are stored");
+    vault.reopen();
     vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, task), home());
     let left: Vec<String> = crate::rows_of_the_pack(&mut vault).into_iter().filter(|table| table != "linear.account").collect();
     assert_eq!(left, Vec::<String>::new(), "no link, issue, event or push row stays");
+    assert_eq!(vault.tables_holding(b"mirror me"), Vec::<String>::new(), "and no stored row holds the task's words, though they were sent");
 }
 
 /// The reading's HIGH 2: what was approved is what is sent. The push's input names the task's version, the link's
