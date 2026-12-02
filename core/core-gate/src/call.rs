@@ -50,6 +50,8 @@ mod work;
 #[cfg(test)]
 mod bound_fill_tests;
 #[cfg(test)]
+mod secret_scan_tests;
+#[cfg(test)]
 mod read_rows_tests;
 #[cfg(test)]
 pub(crate) mod bytes_tests;
@@ -1569,6 +1571,24 @@ fn receipt_word(gate: &Gate, judged: &Judged, ends_in: Option<Name>) -> Result<O
     Err(Refusal::new(crate::words::RECEIPT_WORD_NOT_DECLARED, format!("{} answered that its receipt ends in {word}, which the pack {} does not declare among its words.receipt_words", judged.verb.name, judged.owner)))
 }
 
+/// Need SKILL-N4: the first pattern of Secret's scan in what a pack's act puts: each row's key and body, the staged
+/// bytes a row of the batch uses, and the key and bytes of each piece of work it enqueues (Run keeps them in a row).
+/// The one pattern the risky Setting `secret.scan_allows_pattern` names, in force at the vault, passes. It answers a
+/// pattern's name and which put held it (a row's table and place in the batch, a blob's hash), never a byte of it.
+fn first_secret_pattern_of_put(read: &ReadState, batch: &Batch, used: &[(core_rows::store::BlobHash, Vec<u8>)], work: &[core_pack_api::EnqueueWork]) -> Option<(Name, String)> {
+    use core_secret::scan::{KEY_SCAN_ALLOWS_PATTERN, allowed_pattern_in_force, first_pattern_in};
+    let value = core_setting::value_in_force(&read.snapshot, &read.tables.keys, &KEY_SCAN_ALLOWS_PATTERN, &core_setting::ReadAt::vault()).ok().map(|in_force| in_force.value);
+    let allowed = allowed_pattern_in_force(value.as_ref());
+    let first = |content: &[u8], put: &dyn Fn() -> String| first_pattern_in(content, allowed.as_ref()).map(|pattern| (pattern, put()));
+    let rows = batch.wants.iter().enumerate().filter_map(|(n, want)| match want {
+        core_rows::store::Want::Put(d) => first(&d.key.key, &|| format!("the key of row {n} of the batch, in {}", d.key.table)).or_else(|| first(&d.body, &|| format!("the body of row {n} of the batch, in {}", d.key.table))),
+        _ => None,
+    });
+    let blobs = used.iter().filter_map(|(hash, bytes)| first(bytes, &|| format!("the staged bytes {}", hash.to_hex())));
+    let work = work.iter().enumerate().filter_map(|(n, w)| first(&w.key, &|| format!("the key of work {n}, of {}", w.kind)).or_else(|| first(&w.bytes, &|| format!("the bytes of work {n}, of {}", w.kind))));
+    rows.chain(blobs).chain(work).next()
+}
+
 /// After the body: the checks, the judgement again on the newest state, the plan, one commit.
 fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut notes: Vec<HookNote>, times: Times) -> CallAnswer {
     let place = judged.input.place;
@@ -1620,6 +1640,13 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         Ok(a) => a,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
     };
+    // Need SKILL-N4: a put a pack's act causes whose content holds a value of a pattern of Secret's scan is refused,
+    // naming the pattern and the put, before any byte reaches the Store: nothing of it is stored. Judged by who caused
+    // it: the act's pack, or the pack whose body called this core verb; only the core's own acts are not scanned.
+    let by_pack = judged.owner != core_pack::CORE || f.from_outer.by_pack.as_ref().is_some_and(|p| *p != core_pack::CORE);
+    if by_pack && let Some((pattern, put)) = first_secret_pattern_of_put(&read, &out.batch, &used, &out.work) {
+        return refuse(gate, f, Some(judged), core_secret::scan::refused_for_pattern(&pattern, &put), Stage::Body, times);
+    }
     let under: Vec<Id> = allowed.under.iter().filter_map(|u| u.basis.grant()).map(|g| g.0).collect();
     let grants_used = last_uses(&read, &under, times);
     // Need G81: the due rows the body arms and disarms, judged on this same state and written with its batch.
