@@ -48,7 +48,7 @@ pub fn declaration() -> Declaration {
     d.hooks = declared_hooks();
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
     d.grant_asked = GrantAsked {
-        powers: [verbs::SWEEP, verbs::OWED_DONE, verbs::HINT_PUT, theirs::MEMORY_READ, theirs::TAG_READ].into_iter().collect(),
+        powers: [verbs::SWEEP, verbs::OWED_DONE, verbs::HINT_PUT, theirs::MEMORY_READ, theirs::MEMORY_DELETE, theirs::TAG_READ].into_iter().collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d

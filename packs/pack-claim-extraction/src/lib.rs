@@ -113,6 +113,8 @@ pub mod theirs {
     pub const CONSOLIDATE_SETTLE: Name = Name::new("consolidate.settle");
     /// The core's read of Memory.
     pub const MEMORY_READ: Name = Name::new("memory.read");
+    /// The core's delete of a row of Memory's: how `extract.hint.drop` takes a hint record away.
+    pub const MEMORY_DELETE: Name = Name::new("memory.delete");
 }
 
 /// The words its receipts and refusals end in.

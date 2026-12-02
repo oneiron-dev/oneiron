@@ -129,6 +129,13 @@ fn an_erase_of_the_claim_takes_its_hints_out_of_the_word_index_in_the_same_commi
     let again: HintsChanged = vault.owner(verbs::HINT_PUT, &asked, home());
     assert_eq!((again.changed, again.unchanged), (0, 1), "a hint put twice is one row");
     assert_eq!(search(&mut vault, "quillwort").len(), 1, "the core's search finds the hint by its words first");
+    let second = HintsAsked { claim: claim.clone(), hints: vec!["who moved the kingfisher count".into()] };
+    let _: HintsChanged = vault.owner(verbs::HINT_PUT, &second, home());
+    // The core's delete under it is held for the Owner's own confirm, as every delete of content is.
+    let answer = vault.owner_answer(verbs::HINT_DROP, &second, home());
+    vault.done_or_confirmed(answer, &verbs::HINT_DROP);
+    assert!(search(&mut vault, "kingfisher").is_empty(), "the dropped hint is out of the search");
+    assert_eq!(search(&mut vault, "quillwort").len(), 1);
     switch_off(&mut vault);
     vault.erase(&claim, home());
     assert!(search(&mut vault, "quillwort").is_empty(), "the search finds nothing after the claim's erase");
