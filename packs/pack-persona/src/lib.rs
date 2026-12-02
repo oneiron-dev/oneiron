@@ -114,9 +114,12 @@ pub mod words {
     /// The caller is not the person or agent the row is about, and the act is theirs alone: a standing block is
     /// compiled for its own agent, a preference is stated and a proposed value accepted by the person it is about.
     pub const NOT_THE_SUBJECT: Name = Name::new("persona.not_the_subject");
+    /// A card for a contact is not built: no declared read answers that contact's Scope, and a card that says it is
+    /// for a contact must be narrowed by it (need CONTACT-SCOPE). Not a bad value: the same card for nobody is built.
+    pub const CONTACT_CARD_NOT_BUILT: Name = Name::new("persona.contact_card_not_built");
 
     pub const RECEIPTS: &[Name] = &[PROPOSED, EXPORTED];
-    pub const ERRORS: &[Name] = &[STALE_STAMP, INPUT_UNREADABLE, NO_SUCH_ENTRY, VALUE_REFUSED, FROM_LATER, NO_SUCH_ROW, NOT_A_PERSON, NOT_THE_SUBJECT];
+    pub const ERRORS: &[Name] = &[STALE_STAMP, INPUT_UNREADABLE, NO_SUCH_ENTRY, VALUE_REFUSED, FROM_LATER, NO_SUCH_ROW, NOT_A_PERSON, NOT_THE_SUBJECT, CONTACT_CARD_NOT_BUILT];
 }
 
 /// The compiled body a host adds beside [`declaration`].

@@ -549,6 +549,22 @@ fn a_struck_row_and_a_struck_identity_line_leave_no_word_in_the_kept_record_or_i
     }
 }
 
+/// A card for a contact is refused with its own word, preview and export alike, and none is kept: no declared read
+/// answers the contact's Scope, and a card that says it is for a contact must be narrowed by it (old `compile.rs`).
+#[test]
+fn a_card_for_a_contact_is_refused_as_not_built_and_none_is_kept() {
+    let mut vault = installed();
+    let me: Id = vault.owner_person().into();
+    let _: ExpressionWritten = did(&mut vault, None, verbs::EXPRESSION_SET, &style_of(me, STYLE));
+    let mine = CardArgs { subject: me, for_contact: None, add: Vec::new(), strike: Vec::new() };
+    let preview: CardPreview = did(&mut vault, None, verbs::SNAPSHOT_PREVIEW, &mine);
+    let for_contact = CardArgs { for_contact: Some(Id::of(TEST, &[b"a contact"])), ..mine };
+    let previewed = refused(vault.call(None, verbs::SNAPSHOT_PREVIEW, framed(&for_contact, home()), home()));
+    let exported = refused(vault.call(None, verbs::SNAPSHOT_EXPORT, framed(&CardExportArgs { card: for_contact, stamp: preview.stamp }, home()), home()));
+    assert_eq!((previewed.word, exported.word), (words::CONTACT_CARD_NOT_BUILT, words::CONTACT_CARD_NOT_BUILT));
+    assert!(kept_cards(&mut vault).is_empty(), "no card for a contact is kept");
+}
+
 /// Sentence 8, its first part: an erase of a source seals the kept card. A member of the place reads the kept card;
 /// after the Owner's erase of the claim it was compiled from, the same member is shown no card.
 #[test]

@@ -68,6 +68,12 @@ impl Claims<'_> {
         if self.cx.actor.id != args.subject {
             return Err(Refusal::new(words::NOT_THE_SUBJECT, "a card is previewed and exported by the person it is of"));
         }
+        // NEED[CONTACT-SCOPE]: old `compile.rs` holds a card for a contact to what that contact's Scope admits; no
+        // declared read answers a contact's Scope (not Memory's, not `trusted-contact`'s `trust.list`), so a card for
+        // a contact is refused, preview and export alike, rather than kept un-narrowed.
+        if args.for_contact.is_some() {
+            return Err(Refusal::new(words::CONTACT_CARD_NOT_BUILT, "a card for a contact is not built: no declared read answers that contact's Scope"));
+        }
         // Old `compile.rs` lines 327 to 329: a card is of a person.
         if self.memory.writer().map(|w| w.class) != Some(WriterClass::Human) {
             return Err(Refusal::new(words::NOT_A_PERSON, "a card is of a person"));
