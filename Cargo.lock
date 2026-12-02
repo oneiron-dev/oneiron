@@ -2784,6 +2784,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-channel-identity"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-setting",
+ "core-vault",
+ "pack-native-mail",
+ "pack-notes",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-channels"
+version = "0.0.1"
+dependencies = [
+ "core-checkin",
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-notes",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "pack-clipboard"
 version = "0.0.1"
 dependencies = [

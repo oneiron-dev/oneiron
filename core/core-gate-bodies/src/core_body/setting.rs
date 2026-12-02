@@ -353,6 +353,11 @@ fn item_exists(view: &dyn View, key: &Name, place: &SettingPlace) -> Result<(), 
 fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, place: SettingPlace, value: Option<Value>, row: Option<&core_setting::RowPlace>) -> Result<CoreAnswer, Refusal> {
     slot_fits(cx, facts, &place, row)?;
     let keys = &facts.tables.keys;
+    // An import admission counts only as its setter's own act (need CAL-N1): the row's stamp names the FIRST caller of
+    // a body's call, so a body's call is refused here and every value at such a key was written by its stamp's actor.
+    if let (Some(pack), true) = (facts.called_by, keys.require(&key).is_ok_and(core_decls::setting::is_import_settles_key)) {
+        return Err(Refusal::new(super::words::ADMISSION_NOT_OWN_ACT, format!("the key {key} admits an import and is set only in an act of the caller's own, not by the body of {pack}")));
+    }
     // TRIAL[verbs-a-17]: the actor's children (the people it is the verified grantor of) are not handed to a body, so no row is ever the actor's child's here.
     let class = core_setting::classify_change(view, keys, &setting_actor(cx)?, &Kin::default(), &key, place, value.as_ref())?;
     // A machine's level has Machine's guard on every path (RP-8): the picked home keeps everything, so a generic set

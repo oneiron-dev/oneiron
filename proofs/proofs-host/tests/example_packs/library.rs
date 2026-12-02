@@ -26,6 +26,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub const PACK: Name = Name::new("library");
+/// The library's import Setting (need CAL-N1): set `true` by the Owner at a page, the facts imported from that page
+/// land settled.
+pub const KEY_IMPORT_SETTLES: Name = Name::new("library.import.settles");
 
 pub mod kinds {
     use core_pack_api::base::register::Name;
@@ -217,7 +220,7 @@ pub fn declaration() -> Declaration {
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
     // value at a pack's row is kept on the machine it was set on (so is this key's value at the vault).
-    d.keys = vec![KeyDecl::new(KEY_LOAN_DAYS, Value::Int(LOAN_DAYS_DEFAULT), Value::Int(0), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Row, PlaceKind::PersonAtRow]).rows_of(&[kinds::SHELF]).sync(Sync::Install)];
+    d.keys = vec![KeyDecl::new(KEY_LOAN_DAYS, Value::Int(LOAN_DAYS_DEFAULT), Value::Int(0), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Row, PlaceKind::PersonAtRow]).rows_of(&[kinds::SHELF]).sync(Sync::Install), core_pack_api::decls::setting::import_settles_key(KEY_IMPORT_SETTLES, &[kinds::PAGE])];
     d.words.error_words = vec![UNREADABLE];
     d.words.receipt_words = vec![SHELVED];
     d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: writes.into_iter().chain(reads).collect() }];

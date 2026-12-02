@@ -447,12 +447,10 @@ fn a_held_accept_that_ends_done_keeps_no_held_row_past_its_end() {
     assert_eq!(held_rows(&mut vault), 0, "a held write that ended done keeps no held row");
 }
 
-/// The owner's ruling of landing 53 (`people.let_back_in`): the contact accepted (Live); the Owner puts the contact
-/// out of the vault, then lets them back in as a Member. The relation's row stood through both exactly as it was
-/// (Live at version 1, the same `changed_at`): the pack hears neither, and nothing ends it. Back in, the contact
-/// ends it by their own call.
-#[test]
-fn a_contact_put_out_and_let_back_in_finds_the_relation_live_as_it_stood_and_ends_it() {
+/// The chief's ruling of 3 Dec 2026 (no relation stands live through a put-out): `who` of a Live relation is put out
+/// of the vault; the entry that hears ends it (`ended_by: PutOut`, version 1). Let back in as a Member, it is still
+/// ended and the contact's accept of the old version is refused; a NEW naming and a NEW acceptance make it live.
+fn put_out_and_let_back_in_ends_the_relation_until_named_and_accepted_again(out_is_the_contact: bool) {
     use core_gate::core_body::part_b::people as people_verbs;
     let mut vault = vault();
     let level = core_vault::log::log_place();
@@ -463,17 +461,37 @@ fn a_contact_put_out_and_let_back_in_finds_the_relation_live_as_it_stood_and_end
     let ids = RelationRef { person: person.person.0, contact: contact.person.0 };
     done_by(&mut vault, &person, verbs::NAME, &NameArgs { contact: contact.person.0, reach: None }, level);
     assert_eq!(done_by(&mut vault, &contact, verbs::ACCEPT, &AcceptArgs { relation: ids, version: 1, adult: true }, level).state, RelationState::Live);
-    let before = relations_stored(&mut vault);
     vault.reopen();
-    let put_out = vault.owner_answer(people_verbs::PUT_OUT, &people_verbs::PutOutArgs { person: contact.person, how: core_people::acts::PutOutHow::Remove }, level);
+    let out = if out_is_the_contact { contact.person } else { person.person };
+    let put_out = vault.owner_answer(people_verbs::PUT_OUT, &people_verbs::PutOutArgs { person: out, how: core_people::acts::PutOutHow::Remove }, level);
     vault.done_or_confirmed(put_out, &people_verbs::PUT_OUT);
-    assert_eq!(relations_stored(&mut vault), before, "while the contact is out the relation stands Live as it was");
+    assert_eq!(vault.ticks_and_refusals(8).1.len(), 0, "the entry that hears is told and refuses nothing");
+    let ended = relations_stored(&mut vault);
+    assert_eq!((ended[0].1.version, ended[0].1.state, ended[0].1.ended_by), (1, RelationState::Ended, Some(Party::PutOut)), "the put-out ends the relation");
     vault.reopen();
-    let back = people_verbs::LetBackInArgs { person: contact.person, role: core_pack_api::decls::grant::roles::MEMBER };
+    let back = people_verbs::LetBackInArgs { person: out, role: core_pack_api::decls::grant::roles::MEMBER };
     let answer = vault.owner_answer(people_verbs::LET_BACK_IN, &back, level);
     vault.done_or_confirmed(answer, &people_verbs::LET_BACK_IN);
-    assert_eq!(relations_stored(&mut vault), before, "let back in, the contact finds the relation Live as it stood");
+    assert_eq!(vault.ticks_and_refusals(8).1.len(), 0);
+    assert_eq!(relations_stored(&mut vault), ended, "let back in, nothing comes back by itself");
     vault.reopen();
-    let ended = done_by(&mut vault, &contact, verbs::END, &ids, level);
-    assert_eq!((ended.version, ended.state), (1, RelationState::Ended));
+    if out_is_the_contact {
+        // No Grant comes back with a let-back-in (landing 53): the contact is given the accept again, as at first.
+        vault.give(Holder::person(contact.person), None, &[verbs::ACCEPT], Reach::At(level));
+    }
+    let again = vault.call_signed(&contact.key, verbs::ACCEPT, &AcceptArgs { relation: ids, version: 1, adult: true }, level);
+    assert_eq!(refused(again).word, pack_trusted_contact::words::NOT_THE_NAMING_SHOWN, "the old acceptance is not revived");
+    assert_eq!(done_by(&mut vault, &person, verbs::NAME, &NameArgs { contact: contact.person.0, reach: None }, level).state, RelationState::Named);
+    let live = done_by(&mut vault, &contact, verbs::ACCEPT, &AcceptArgs { relation: ids, version: 2, adult: true }, level);
+    assert_eq!((live.version, live.state), (2, RelationState::Live), "a new naming and a new acceptance make it live");
+}
+
+#[test]
+fn a_contact_put_out_ends_the_relation_and_let_back_in_it_is_live_only_after_a_new_naming_and_acceptance() {
+    put_out_and_let_back_in_ends_the_relation_until_named_and_accepted_again(true);
+}
+
+#[test]
+fn a_person_put_out_ends_the_relation_and_let_back_in_it_is_live_only_after_a_new_naming_and_acceptance() {
+    put_out_and_let_back_in_ends_the_relation_until_named_and_accepted_again(false);
 }

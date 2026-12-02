@@ -702,6 +702,9 @@ impl CoreCalls for FakeGate {
     fn read_blob(&self, _view: &dyn View, _row: &core_rows::store::RowKey, _hash: &core_rows::store::BlobHash, _range: core_rows::store::ByteRange) -> Result<Vec<u8>, Refusal> {
         Err(Refusal::new(words::NOT_INSTALLED, "nothing reads bytes here"))
     }
+    fn fill_outcome(&self, _: &core_pack_api::PortCall) -> Option<core_pack_api::PortAnswer> {
+        None
+    }
     fn call_port(&self, _call: &core_pack_api::PortCall, request: &[u8], _bound: Option<&core_pack_api::BoundEnvelope>) -> core_pack_api::PortAnswer {
         core_pack_api::PortAnswer::Answered(request.to_vec())
     }

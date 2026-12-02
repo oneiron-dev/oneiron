@@ -3,7 +3,7 @@
 use crate::forms::names as form;
 use crate::{EFFECT_ROWS, PACK, kinds, others, receipts, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::powers::READ;
 use core_pack_api::decls::grant::roles::{DELEGATE, GUEST, MEMBER};
 use core_pack_api::decls::schedule::JobDecl;
@@ -28,7 +28,8 @@ pub fn declaration() -> Declaration {
     d.kinds = vec![KindDecl::new(kinds::RELATION, kinds::RELATION, Shape::Table).read_by(ReaderRule::ReadersOfSources).goes_with(&[others::PERSON, others::CONTACT])];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
-    d.hears = vec![others::EGRESS_HELP];
+    // The ONE job that hears: a route to help, and a person's standing (a put-out ends their relations).
+    d.hears = vec![others::EGRESS_HELP, others::PERSON];
     d.jobs = vec![JobDecl::hearing(verbs::HEARD).under_power(verbs::HEARD)];
     d.words = Words {
         purposes: Vec::new(),
@@ -54,8 +55,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let write = |name: Name, input: Name| VerbDecl::write(name, input, form::RELATION_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
     // `trust.propose` is a READ that refuses (TRUST-N4): a read is never held, so no hold keeps its frame.
     let propose = VerbDecl::read(verbs::PROPOSE, form::PROPOSE_BY_ID, form::NOTHING);
-    // The entry that hears is the core's alone and never held; it writes nothing while the send is closed.
-    let heard = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::read(verbs::HEARD, form::NOTHING, form::NOTHING) };
+    // The entry that hears is the core's alone and never held; it writes only the end of a relation whose party was
+    // put out (the guide, part 3: a write of the standing Grant's work, its undo unstated).
+    let heard = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::HEARD, form::NOTHING, form::NOTHING, STANDING_GRANT_WORK, Undo::Unstated, &[EFFECT_ROWS]) };
     vec![write(verbs::NAME, form::NAME_BY_IDS), write(verbs::ACCEPT, form::ACCEPT_BY_IDS), write(verbs::END, form::RELATION_BY_IDS), VerbDecl::read(verbs::LIST, form::NOTHING, form::RELATIONS), propose, heard]
 }
 

@@ -147,7 +147,11 @@ fn a_body_whose_view_hides_a_plain_rows_side_rows_rewrites_it_and_never_makes_a_
     assert_eq!(word(through(&ScopedMemory::for_reader(reader.clone()), &cards[0])), w::SIDE_ROWS_NOT_HANDED);
     assert_eq!(word(through(&NarrowedMemory, &cards[0])), w::SIDE_ROWS_NOT_HANDED);
     let door = ScopedMemory::for_reader_with_side_rows(reader, SideRows(&vault), Name::new("test"));
-    assert_eq!(word(through(&door, &cards[2])), w::ROW_ERASED);
+    assert_eq!(word(through(&door, &cards[2])), w::NOT_SHOWN, "a reader whose floor is below the sealed band is not told of the erase");
+    let mut owner = everyone();
+    owner.sights[0].floor = core_rows::scope::level::SEALED;
+    let owners = ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(owner), SideRows(&vault), Name::new("test"));
+    assert_eq!(word(through(&owners, &cards[2])), w::ROW_ERASED, "the Owner's sight is");
     assert_eq!(word(through(&door, &cards[1])), w::NOT_SHOWN);
     assert!(through(&door, &cards[0]).is_ok(), "a row that stands is rewritten");
 }

@@ -1,4 +1,4 @@
-# pack-trusted-contact (`trust`): notes after the mend run of landing 53
+# pack-trusted-contact (`trust`): notes after the mend run of the put-out ruling (landing 56)
 
 Three numbers, on the builders' machine: 678 lines of Rust, tests apart (659 before this run: the body's
 `reads_input` and its one decoder; about 40 copy other packs' published forms field by field; 562 lines of tests,
@@ -23,7 +23,7 @@ No sentence is PASSED whole today.
 
 | # | result | what the named tests witness | what they do NOT witness |
 |---|---|---|---|
-| 1 | PART; NOT PASSED with G16 and the missing read of `channels` (below) | `installed_beside_egress_policy_a_naming_is_listed_named_at_version_one` and `a_person_who_is_not_the_owner_names_lists_and_ends_their_own_relation`: the caller's answers on the shipped defaults; `the_contact_accepts_the_shown_version_a_new_naming_voids_it_and_the_contact_ends_it`: the caller's answers Live then Named at version 2, the stale and the not-adult acceptance refused, then the stored row Ended by the contact; `a_reach_is_refused_unchecked_and_no_stored_row_holds_a_text_handed_in_as_one`, `a_contact_not_shown_and_an_agent_as_contact_are_refused_with_one_word`, `a_person_put_out_of_the_vault_is_refused_as_a_contact_with_the_same_word`, `today_a_contact_who_is_not_shown_their_own_row_is_not_given_the_relation_and_cannot_accept_it`; the same accept test then has the person end it again: the same answer, the stored row unchanged; `a_contact_put_out_and_let_back_in_finds_the_relation_live_as_it_stood_and_ends_it` (below, "A person put out and let back in") | the contact accepts under a Grant given by `grant.give` and the Owner's "reversible work never asks", not through a link bound to the one row (G16: the core admits link proof only for People's invite); no reach can be named (no read binds a thread to a contact), so neither a stale acceptance after a change of reach nor "with a reach" is tested |
+| 1 | PART; NOT PASSED with G16 and the missing read of `channels` (below) | `installed_beside_egress_policy_a_naming_is_listed_named_at_version_one` and `a_person_who_is_not_the_owner_names_lists_and_ends_their_own_relation`: the caller's answers on the shipped defaults; `the_contact_accepts_the_shown_version_a_new_naming_voids_it_and_the_contact_ends_it`: the caller's answers Live then Named at version 2, the stale and the not-adult acceptance refused, then the stored row Ended by the contact; `a_reach_is_refused_unchecked_and_no_stored_row_holds_a_text_handed_in_as_one`, `a_contact_not_shown_and_an_agent_as_contact_are_refused_with_one_word`, `a_person_put_out_of_the_vault_is_refused_as_a_contact_with_the_same_word`, `today_a_contact_who_is_not_shown_their_own_row_is_not_given_the_relation_and_cannot_accept_it`; the same accept test then has the person end it again: the same answer, the stored row unchanged; `a_contact_put_out_ends_the_relation_and_let_back_in_it_is_live_only_after_a_new_naming_and_acceptance` and `a_person_put_out_ends_the_relation_and_let_back_in_it_is_live_only_after_a_new_naming_and_acceptance` (below, "A party put out, and let back in") | the contact accepts under a Grant given by `grant.give` and the Owner's "reversible work never asks", not through a link bound to the one row (G16: the core admits link proof only for People's invite); no reach can be named (no read binds a thread to a contact), so neither a stale acceptance after a change of reach nor "with a reach" is tested |
 | 2 | NOT PASSED (C-2, G116, G10, TRUST-N2, EGRESS-CR-4) | none | no ask to the person, no refusal of an Owner's answer, no `talk.post`, no open ask with no send: the send is not in the tree; the hearing gives another pack's rows only of a kind read by anyone in the place, and `egress.help` is read by the readers of its sources |
 | 3 | NOT PASSED (C-2, G146, G10, G29, TRUST-N3, TRUST-N4, EGRESS-CR-4) | `the_fixed_words_are_picked_by_the_primary_subtag` (unit): the bytes picked, alone | no service count, no bytes at a service, no audience receipt, no message to the person; the subject's standing yes and the derived-fact release are not in the Gate |
 | 4 | NOT PASSED (C-2) for the notice | `close_reopen_and_tick_list_the_same_relation_once_at_its_version`: one relation listed after two ticks; `the_heard_kind_is_egress_policys_and_its_stored_form_reads_byte_for_byte`: the kind is declared and its form reads both ways | no help row committed, nothing staged, no send replayed or counted |
@@ -39,6 +39,8 @@ denied (TRUST-N1); an erase reaches the relation with the body switched off (sen
 ## What the open send must do
 The send is not in this crate. A run that opens it writes it under the guide's part on a send to people, with tests
 through the base host, and only when each line below can be met:
+0. No notice for a relation that ended by a put-out, nor after a let-back-in until a NEW naming and a NEW acceptance
+   stand (the chief's ruling of 3 Dec 2026); at the release, both parties' standing is read again.
 1. The final check at the release (old `trusted_contact_notice.rs` 282 to 324, 398 to 426, 482 to 500): at the
    moment the send is released, read the relation again (same version, Live, not ended), recheck both parties are in
    the vault (TRUST-N3), bind the send to the relation's row and revision (TRUST-N4), its audience to the admitted
@@ -120,17 +122,18 @@ address byte cap is not carried: the reach is an id.
 - `people.invitation` keeps the label the Owner wrote when he invited a party after the erase of the party's
   Memory row: People's row, not the pack's, taken by People's own erase of a person, not by this one.
 
-## A person put out and let back in (the owner's ruling of landing 53, `people.let_back_in`)
-The pack hears neither a put-out nor a return, and nothing ends a relation but a party's own `trust.end`. A relation
-of a person put out stands as it was while they are out (a Live one stays Live; no one can name them anew:
-`trust.no_such_contact`), and after the Owner lets them back in it is Live again at the same version, with the same
-`changed_at`, and they end it by their own call
-(`a_contact_put_out_and_let_back_in_finds_the_relation_live_as_it_stood_and_ends_it`). That follows the ruling's
-"what they wrote stayed theirs": the acceptance was the contact's own act. It differs from a Grant, which does not
-come back; whether an acceptance given before a put-out should need a new one after the return is asked of the
-lead (`RULING ASKED` in the job's LEAD.md); no behaviour changed. The send to come checks both parties are in at
-its release ("What the open send must do", 1), so no notice reaches a person while they are out. No test pins "a
-put-out is final".
+## A party put out, and let back in (the owner's rulings)
+- The chief's ruling of 3 Dec 2026 (by landing 53's rule, no standing permission comes back by itself after a
+  put-out): a relation does NOT stand live through a put-out. The pack ENDS it (its states say Ended truly; it has no
+  held state): the one job that hears lists `people.person` beside `egress.help`, and a person's row written or
+  changed that shows them out of the vault ends every relation they are the person or the contact of, `ended_by:
+  PutOut` (a word, no content), at the place it stood. After `people.let_back_in` nothing comes back: the old
+  acceptance is refused `trust.not_the_naming_shown`; a NEW naming (version 2) and a NEW acceptance make it live
+  (`a_contact_put_out_ends_the_relation_and_let_back_in_it_is_live_only_after_a_new_naming_and_acceptance`,
+  `a_person_put_out_ends_the_relation_and_let_back_in_it_is_live_only_after_a_new_naming_and_acceptance`).
+- Where the pack is not told (a row its job is not shown): `accept`, `list` and the read of a route to help check
+  both parties' shown `people.person` rows and treat a relation with a party not standing in as not live (`list`
+  gives it as Named); a party whose row is not shown is taken as it stands: NOT PASSED with TRUST-N3.
 
 ## What is NOT done, each with its reason
 - Every sentence that needs the send (2, 3, 4, 5 and the send of 8): the send is not in the tree ("What the open

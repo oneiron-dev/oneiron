@@ -112,6 +112,12 @@ impl Reader {
 
 /// The view a body reads through. It records every row it gives out; interior mutability, since
 /// `View` reads through `&self`. It is made for one body run and dropped after it.
+/// [`NarrowedView::erase_word_seen`] for the readers an act was judged with: the commit check asks it too.
+pub fn erase_word_seen(readers: &[Reader], pack: &Name, kind: Option<&Name>, place: &Place) -> bool {
+    let worlds = [place.world].into_iter().collect();
+    !readers.is_empty() && readers.iter().all(|reader| core_memory::could_see_erased(&reader.value_over(&worlds), pack, kind, place))
+}
+
 pub struct NarrowedView {
     base: Snapshot,
     tables: Arc<Tables>,
@@ -355,6 +361,20 @@ impl NarrowedView {
     /// called with each reader's own value, never one met into one.
     fn plain_row_admits(&self, kind: &core_rows::store::KindDecl, key: &RowKey, row: &Row) -> bool {
         core_memory::plain_row_shown_to(&self.base, kind, key, row, &self.values_for_row(key, row))
+    }
+
+    /// The erase's word at a key an erase closed, for a row of `pack`'s: told only where EVERY reader of the act could
+    /// have been shown the erased row (`core_memory::could_see_erased`, at every moment and band its mark does not
+    /// rule out, each reader valued over the world of the place the mark keeps). No reader: the one word.
+    pub(crate) fn erase_word_seen(&self, pack: &Name, kind: Option<&Name>, place: &Place) -> bool {
+        erase_word_seen(&self.readers, pack, kind, place)
+    }
+
+    /// True when EVERY reader of the act is shown a reading written at `place`, at `at`, in the band `band`: what
+    /// `core_memory::put_table_row_in_batch_judged` asks before it hands an older reading of a rewritten source.
+    pub(crate) fn sees_reading(&self, place: &Place, at: Moment, band: u8) -> bool {
+        let worlds = [place.world].into_iter().collect();
+        !self.readers.is_empty() && self.readers.iter().all(|reader| core_scope::ScopeValueRules::admits(&reader.value_over(&worlds), place, at, band))
     }
 
     /// Each reader's own scope value for the row at `key`, the caller first: what Memory's rules for one row take.

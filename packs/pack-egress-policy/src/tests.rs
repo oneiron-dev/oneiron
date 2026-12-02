@@ -357,6 +357,9 @@ impl core_pack_api::CoreCalls for NoCore {
     fn read_blob(&self, _: &dyn core_pack_api::rows::store::View, _: &core_pack_api::rows::store::RowKey, _: &core_pack_api::rows::store::BlobHash, _: core_pack_api::rows::store::ByteRange) -> Result<Vec<u8>, core_pack_api::base::register::Refusal> {
         panic!("no core in this test reads bytes")
     }
+    fn fill_outcome(&self, _: &core_pack_api::PortCall) -> Option<core_pack_api::PortAnswer> {
+        None
+    }
     fn call_port(&self, call: &core_pack_api::PortCall, _: &[u8], _: Option<&core_pack_api::BoundEnvelope>) -> core_pack_api::PortAnswer {
         panic!("no core in this test answers {}", call.port)
     }
