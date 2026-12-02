@@ -7,6 +7,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use pack_work_planning::forms::{self, LaunchArgs, Launched, PlanState, ShapeArgs, Shapes, WorkflowRef, WorkflowRunArgs, WorkflowSaveArgs, WorkflowSaved, WorkflowSeen};
 use pack_work_planning::{PACK, keys, verbs, words};
+use core_gate::types::CallAnswer;
 use proofs_host::done;
 
 #[test]
@@ -127,4 +128,82 @@ fn plan_shape_answers_the_solo_seats_first_with_the_rung_that_would_answer_and_r
     let too_many = plans.refused(None, verbs::SHAPE, &ask((0..33).map(|n| format!("stand-in-model-{n}")).collect()));
     assert_eq!(too_many.word, words::INPUT_TOO_LARGE);
     assert!(too_many.why.contains(keys::SHAPE_MODELS_MAX.as_str()), "the refusal names the key: {}", too_many.why);
+}
+
+/// Plan mode: an agent's plan is answered before anything of it stands. The cut is held for the Owner and stored
+/// only after his yes, as the agent's; its apply is held too and makes each task once. Every ask that a nested
+/// `tasks.create` opens names the plan's row, so a yes is a yes to that plan as it stood. HOW MANY asks the apply
+/// opens is not pinned here: today one for the apply and one more for each task (the notes name the need).
+#[test]
+fn an_agents_plan_is_stored_only_after_the_owners_yes_and_its_apply_makes_each_task_once_and_every_ask_below_it_names_the_plans_row() {
+    let mut plans = Plans::open();
+    let agent = plans.vault.let_in_agent("Planner", Some(project()));
+    let cut = cut_of("orchard relocation", None, vec![spec("build", "dig the trenches", &[]), spec("test", "test the soil", &["build"]), spec("ship", "plant the saplings", &["test"])]);
+    let held = plans.vault.call_as(&agent.key, verbs::CUT, &cut, project());
+    assert!(matches!(held, CallAnswer::Held { .. }), "an agent's cut waits for the Owner: {held:?}");
+    assert_eq!(plans.rows_of("plan.plan"), 0, "nothing of the plan is stored before his yes");
+    plans.vault.confirm_the_one_open_ask();
+    let stored = plans.stored();
+    let plans_stored: Vec<Id> = stored.iter().filter(|(_, row)| row.kind.as_str() == "plan.plan").filter_map(|(key, _)| Id::from_stored(&key.key)).collect();
+    let [plan] = plans_stored.as_slice() else { panic!("one plan stands after the yes: {plans_stored:?}") };
+    let seen = plans.plan(None, *plan);
+    assert_eq!((seen.by, seen.state, seen.specs.len()), (agent.person.into(), PlanState::Cut, 3), "the plan is the agent's, as it was cut");
+    // The Owner himself does not apply the agent's plan: its tasks are made by the one who cut it.
+    assert_eq!(plans.refused(None, verbs::APPLY, &forms::PlanRef { plan: *plan }).word, words::NOT_THE_PLANNER);
+    let held = plans.vault.call_as(&agent.key, verbs::APPLY, &forms::PlanRef { plan: *plan }, project());
+    assert!(matches!(held, CallAnswer::Held { .. }), "an agent's apply waits for the Owner: {held:?}");
+    assert_eq!(plans.rows_of("tasks.task"), 0, "no task before his yes");
+    let plan_row = record_key(RecordId(*plan));
+    let mut asked = 0;
+    loop {
+        let asks = plans.vault.open_asks();
+        if asks.is_empty() {
+            break;
+        }
+        asked += asks.len();
+        assert!(asked <= 8, "the asks end");
+        // Below the apply's own ask, each ask is a nested create's: it names the plan's row and nothing else.
+        for ask in asks.iter().filter(|_| asked > 1) {
+            assert_eq!(ask.named.iter().map(|named| named.key.clone()).collect::<Vec<_>>(), [plan_row.clone()], "a held create names the row its request is made from");
+        }
+        plans.vault.confirm_every_open_ask();
+    }
+    let applied = plans.plan(None, *plan);
+    assert_eq!((applied.state, applied.tasks.len(), plans.rows_of("tasks.task")), (PlanState::Applied, 3, 3), "each task exists once after {asked} ask(s)");
+    assert_eq!(plans.task_seen(applied.tasks[1]).waits_on, [applied.tasks[0]]);
+}
+
+#[test]
+fn a_withdrawn_plan_is_not_applied_an_applied_plan_is_not_withdrawn_and_a_cut_over_a_keys_bound_is_refused_and_names_the_key() {
+    let mut plans = Plans::open();
+    let bea = plans.member("Bea", Some(project()));
+    let cut = |title: &str| cut_of(title, None, vec![spec("build", "dig the trenches", &[])]);
+    let withdrawn = plans.cut(Some(&bea), &cut("the first try"));
+    // Only the one who cut a plan withdraws or applies it.
+    assert_eq!(plans.refused(None, verbs::WITHDRAW, &forms::PlanRef { plan: withdrawn }).word, words::NOT_THE_PLANNER);
+    let _: forms::Withdrawn = plans.done(Some(&bea), verbs::WITHDRAW, &forms::PlanRef { plan: withdrawn });
+    let _: forms::Withdrawn = plans.done(Some(&bea), verbs::WITHDRAW, &forms::PlanRef { plan: withdrawn });
+    assert_eq!((plans.plan(None, withdrawn).state, plans.rows_of("plan.mark")), (PlanState::Withdrawn, 1), "a second withdraw writes nothing");
+    assert_eq!(plans.refused(Some(&bea), verbs::APPLY, &forms::PlanRef { plan: withdrawn }).word, words::PLAN_WITHDRAWN);
+    assert_eq!(plans.rows_of("tasks.task"), 0);
+    let applied = plans.cut(Some(&bea), &cut("the second try"));
+    plans.apply(Some(&bea), applied);
+    assert_eq!(plans.refused(Some(&bea), verbs::WITHDRAW, &forms::PlanRef { plan: applied }).word, words::PLAN_APPLIED);
+    // A launch needs the apply first.
+    let not_applied = plans.cut(Some(&bea), &cut("the third try"));
+    assert_eq!(plans.refused(Some(&bea), verbs::LAUNCH, &LaunchArgs { plan: not_applied, need: Name::new("dispatch.need.work") }).word, words::PLAN_NOT_APPLIED);
+    // The old composer's bounds are keys: a line over the key's value is refused, and the refusal names the key.
+    let mut long = cut("a long line");
+    long.specs[0].line = "x".repeat(2_001);
+    let refusal = plans.refused(Some(&bea), verbs::CUT, &long);
+    assert_eq!(refusal.word, words::INPUT_TOO_LARGE);
+    assert!(refusal.why.contains(keys::LINE_BYTES_MAX.as_str()), "{}", refusal.why);
+    let mut many = cut("many handles");
+    many.specs[0].read_first = (0..17).map(|n| format!("handle-{n}")).collect();
+    assert!(plans.refused(Some(&bea), verbs::CUT, &many).why.contains(keys::READ_FIRST_MAX.as_str()));
+    // A goal that is no task at this place is refused in the tasks pack's own word, and nothing is stored.
+    let before = plans.rows_of("plan.plan");
+    let stranger = cut_of("a plan of nothing", Some(Id::of(core_pack_api::base::fingerprint::Purpose::new("plan.tests"), &[b"no task"])), vec![spec("build", "dig the trenches", &[])]);
+    assert_eq!(plans.refused(Some(&bea), verbs::CUT, &stranger).word.as_str(), "tasks.no_such_task");
+    assert_eq!(plans.rows_of("plan.plan"), before);
 }
