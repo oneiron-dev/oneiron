@@ -2431,6 +2431,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-agent-definitions"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-budget-presets"
 version = "0.0.1"
 dependencies = [
@@ -2541,6 +2556,25 @@ dependencies = [
  "proofs-host",
  "proptest",
  "serde",
+]
+
+[[package]]
+name = "pack-delivery-policy"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-setting",
+ "core-vault",
+ "pack-mail",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2771,6 +2805,19 @@ dependencies = [
  "core-schedule",
  "core-vault",
  "proofs-host",
+]
+
+[[package]]
+name = "pack-seat-endpoint"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack-api",
+ "pack-model-routing",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "serde",
 ]
 
 [[package]]
