@@ -100,8 +100,6 @@ pub mod verbs {
     pub const COOLDOWN_CLEAR: Name = Name::new("model.cooldown.clear");
     /// The job that asks each filler what it serves on this machine; also a verb.
     pub const HERE_REPORT: Name = Name::new("model.here.report");
-    /// The job that tells owners at the notice days that a model retires; also a verb.
-    pub const RETIRE_NOTIFY: Name = Name::new("model.retire.notify");
 
     /// The eight kinds of call and the unkept twin, each with the kind it asks a filler for.
     pub const CALLS: [(Name, crate::forms::CallKind); 9] = {
@@ -133,9 +131,6 @@ pub mod keys {
     pub const SEASON: Name = Name::new("model.season");
     /// Moves local offers to the front and hides none.
     pub const PREFER_LOCAL: Name = Name::new("model.prefer_local");
-    /// `hold` (the call ends `model.unpaid`, as the old walk ended on a denied budget) or `free_offers` (the walk
-    /// goes on among the offers that are free or paid by a plan), when the payer's line does not hold the quote.
-    pub const WHEN_UNPAID: Name = Name::new("model.when_unpaid");
     pub const COOLDOWN_FIRST_SECS: Name = Name::new("model.cooldown.first_secs");
     pub const COOLDOWN_GROWTH: Name = Name::new("model.cooldown.growth");
     pub const COOLDOWN_LONGEST_SECS: Name = Name::new("model.cooldown.longest_secs");
@@ -146,8 +141,6 @@ pub mod keys {
     pub const HEALTH_PROBE_HOLD_LONGEST_SECS: Name = Name::new("model.health.probe_hold_longest_secs");
     pub const UNAVAILABLE_RETRY_AFTER_SECS: Name = Name::new("model.unavailable.retry_after_secs");
     pub const SCHEMA_ATTEMPTS: Name = Name::new("model.schema.attempts");
-    pub const RETIRE_NOTICE_DAYS: Name = Name::new("model.retire.notice_days");
-    pub const RETIRE_EVERY: Name = Name::new("model.retire.every");
     pub const HERE_EVERY: Name = Name::new("model.here.every");
 }
 

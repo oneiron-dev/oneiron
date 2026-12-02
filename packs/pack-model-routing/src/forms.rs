@@ -557,8 +557,8 @@ pub struct CallAsked {
     pub schema: Option<String>,
     /// The caller's one deadline for the call.
     pub deadline: Option<Moment>,
-    /// Nobody waits on this work. When the payer's line does not hold the quote, `model.when_unpaid` says what
-    /// happens, for this work as for work somebody waits on; the refusal says which it was.
+    /// Nobody waits on this work. No rule reads it while the paid path is closed: what happens when the payer's line
+    /// does not hold the quote is a key's to say, and that key returns with the paid path.
     pub nobody_waits: bool,
     /// As [`SlotRequest::voice`].
     pub voice: Option<String>,

@@ -133,7 +133,6 @@ impl CompiledBody for ModelBody {
             n if n == &verbs::CHOOSE => walk::choose(&act),
             n if n == &verbs::COOLDOWN_CLEAR => catalogue::cooldown_clear(&act),
             n if n == &verbs::HERE_REPORT => catalogue::here_report(&act),
-            n if n == &verbs::RETIRE_NOTIFY => catalogue::retire_notify(&act),
             _ => catalogue::put_or_remove(&act),
         }
     }

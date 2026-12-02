@@ -380,9 +380,3 @@ pub(super) fn here_report(act: &Act<'_>) -> Result<Answer, Refusal> {
     }
     Ok(Answer { output: encode(&changed), batch, ..Answer::default() })
 }
-
-/// `model.retire.notify`: tells nobody and writes no row yet, and answers so. A pack has no way to leave a notice
-/// for a person (request MR-2); the rule of which notices are due is `model_facts::notices_due`, kept for that day.
-pub(super) fn retire_notify(_act: &Act<'_>) -> Result<Answer, Refusal> {
-    Ok(Answer { output: encode(&RowsChanged::default()), ..Answer::default() })
-}
