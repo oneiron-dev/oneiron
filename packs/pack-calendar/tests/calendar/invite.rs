@@ -139,6 +139,56 @@ fn an_invitation_is_a_draft_of_mails_with_its_part_written_from_the_event_mails_
     }
 }
 
+/// Sentence 6, "under one UID, and a later change raises the revision": the same invitation asked again moves
+/// nothing (a replay: the same outgoing message, no second draft); after a change of the event the next invitation
+/// is a NEW draft under the same UID at the next SEQUENCE, and the pack's row names the new version of the event;
+/// the draft approved before is not changed. A cancel is the same UID one SEQUENCE higher again.
+#[test]
+fn the_same_invitation_again_moves_nothing_and_after_a_change_of_the_event_the_next_is_a_new_draft_under_the_same_uid_at_the_next_sequence() {
+    let mut invited = opened_with_mail();
+    let off = invited.vault.set(None, keys::INVITE_REQUIRES_AGREEMENT, core_pack_api::decls::setting::Value::Bool(false));
+    invited.vault.done_or_confirmed(off, &core_pack_api::base::register::Name::new("setting.set"));
+    invited.vault.never_ask_for_reversible_work();
+    let ask = |invited: &mut Invited, cancel: bool| {
+        let asked = frame(invited, cancel);
+        let answer = invited.vault.call(Some(invited.member.key.clone()), verbs::INVITE_SEND, asked, home());
+        let CallAnswer::Held { held, .. } = answer else { panic!("a member's invitation is a send and asks: {answer:?}") };
+        invited.vault.answer_the_ask_of(held);
+        invited.vault.ticks(8);
+    };
+    let part_of = |vault: &mut Vault, outgoing: Id| -> String {
+        let parts: pack_mail::forms::DraftParts = owner(vault, pack_mail::verbs::DRAFT_READ_PARTS, &pack_mail::forms::OutgoingRef { outgoing });
+        String::from_utf8(parts.calendar.expect("a calendar part").text).expect("a calendar text")
+    };
+    ask(&mut invited, false);
+    let first = invite_rows(&mut invited.vault);
+    assert!(first.len() == 1 && first[0].sequence == 0, "{first:?}");
+    // The same invitation again: a replay.
+    ask(&mut invited, false);
+    assert_eq!(invite_rows(&mut invited.vault), first, "a replay moves nothing");
+    assert_eq!(outgoing_rows(&mut invited.vault), 1, "and writes no second draft");
+    // The event changes; the next invitation names its new version.
+    let changed = put(&mut invited.vault, &timed(PLANNED_UID, "planning of the quarter, in the large room", clock(2026, 3, 5, 14, 0), clock(2026, 3, 5, 15, 0)));
+    assert_eq!(changed.event, invited.event);
+    let stale = frame(&invited, false);
+    let refused_stale = invited.vault.owner_frame(verbs::INVITE_SEND, stale, home());
+    assert_eq!(refused(refused_stale).word, words::EVENT_CHANGED, "an invitation names the version of the event that was read");
+    invited.version = read(&mut invited.vault, invited.event).version;
+    ask(&mut invited, false);
+    let second = invite_rows(&mut invited.vault);
+    assert!(second.len() == 1 && second[0].sequence == 1 && second[0].outgoing != first[0].outgoing && second[0].event_version == invited.version, "{second:?}");
+    assert_eq!(outgoing_rows(&mut invited.vault), 2, "the next invitation is a new draft");
+    let (before, after) = (part_of(&mut invited.vault, first[0].outgoing), part_of(&mut invited.vault, second[0].outgoing));
+    assert!(before.contains("SEQUENCE:0\r\n") && before.contains("SUMMARY:planning of the quarter\r\n"), "the draft written before is as it was: {before}");
+    assert!(after.contains("SEQUENCE:1\r\n") && after.contains("UID:planning-0002@example.com\r\n") && after.contains("SUMMARY:planning of the quarter\\, in the large room\r\n"), "{after}");
+    // A cancel: the same UID, one SEQUENCE higher, as a CANCEL.
+    ask(&mut invited, true);
+    let third = invite_rows(&mut invited.vault);
+    assert!(third.len() == 1 && third[0].sequence == 2 && third[0].cancel, "{third:?}");
+    let cancel = part_of(&mut invited.vault, third[0].outgoing);
+    assert!(cancel.contains("METHOD:CANCEL\r\n") && cancel.contains("SEQUENCE:2\r\n") && cancel.contains("STATUS:CANCELLED\r\n"), "{cancel}");
+}
+
 /// The bytes a form writes, for the comparisons of this crate's copies of mail's forms with mail's own.
 mod erased {
     pub trait Bytes {
