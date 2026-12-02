@@ -7,7 +7,7 @@
 //! What this can NOT reach: no keystore, no row, no custody; it reads the bytes it is handed and answers a name of
 //! [`PATTERNS`], never a byte of the content.
 
-use super::{PATTERNS, find};
+use super::{PATTERNS, spans};
 use crate::settings::refused_by_setting;
 use crate::words::CONTENT_HOLDS_A_SECRET;
 use core_base::register::{Name, Refusal};
@@ -43,15 +43,16 @@ pub fn allowed_pattern_in_force(value: Option<&Value>) -> Option<Name> {
 }
 
 /// The first pattern of [`PATTERNS`] found in `content`, by where its value starts, other than `allowed`: its name
-/// only, never the bytes it matched. Pure. One read holds at most [`SCAN_WINDOW_BYTES`]; longer content is read
-/// whole, window after window, each sharing [`SCAN_WINDOW_OVERLAP_BYTES`] with the one before. Bytes that are not
+/// only, never the bytes it matched. A value of `allowed` hides no value of another pattern inside or across it. Pure. One read holds at most [`SCAN_WINDOW_BYTES`]; longer content is read
+/// whole, window after window, each sharing [`SCAN_WINDOW_OVERLAP_BYTES`] with the one before; a private key block
+/// whose END line lies past a window's end is named in that window. Bytes that are not
 /// UTF-8 end a token as a space does, so a blob of any kind is read.
 pub fn first_pattern_in(content: &[u8], allowed: Option<&Name>) -> Option<Name> {
     let mut start = 0;
     loop {
         let end = content.len().min(start + SCAN_WINDOW_BYTES);
         let text = String::from_utf8_lossy(&content[start..end]);
-        if let Some(pattern) = find(&text).into_iter().map(|f| f.pattern).find(|p| Some(p) != allowed) {
+        if let Some(pattern) = spans(&text, end < content.len()).into_iter().map(|f| f.pattern).find(|p| Some(p) != allowed) {
             return Some(pattern);
         }
         if end == content.len() {
@@ -61,17 +62,18 @@ pub fn first_pattern_in(content: &[u8], allowed: Option<&Name>) -> Option<Name> 
     }
 }
 
-/// The refusal of a put whose content holds a value of `pattern`: Secret's word, the pattern's name and the Setting
-/// that would let that one pattern through. It names no byte of the content.
-pub fn refused_for_pattern(pattern: &Name) -> Refusal {
-    let why = format!("the content holds a value of the pattern {pattern}, so nothing of the put is stored");
+/// The refusal of a put whose content holds a value of `pattern`: Secret's word, the pattern's name, `put` (which
+/// put held it: the caller names a row by its table and its place in the batch, a blob by its hash, never a byte of
+/// the content) and the Setting that would let that one pattern through. It names no byte of the content.
+pub fn refused_for_pattern(pattern: &Name, put: &str) -> Refusal {
+    let why = format!("{put} holds a value of the pattern {pattern}, so nothing of the act's put is stored");
     refused_by_setting(CONTENT_HOLDS_A_SECRET, KEY_SCAN_ALLOWS_PATTERN, &why)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::{AWS_ACCESS_KEY_ID, GITHUB_TOKEN, PRIVATE_KEY_BLOCK};
+    use crate::scan::{AWS_ACCESS_KEY_ID, GITHUB_TOKEN, PRIVATE_KEY_BLOCK, SENSITIVE_ASSIGNMENT};
 
     /// Strings that only have a pattern's shape: a run of one letter after the prefix.
     fn aws_shaped() -> String {
@@ -79,6 +81,12 @@ mod tests {
     }
     fn github_shaped() -> String {
         format!("ghp_{}", "Q".repeat(36))
+    }
+    /// A private key block's frame around `body`, its label `<kind> PRIVATE KEY`, with its END line or open.
+    fn framed(kind: &str, body: &str, end: bool) -> String {
+        let label = format!("{kind}{}", " PRIVATE KEY");
+        let close = if end { format!("-----END {label}-----\n") } else { String::new() };
+        format!("-----{} {label}-----\n{body}{close}", "BEGIN")
     }
 
     /// The door of need SKILL-N4: content shaped like a key, as a row's text and as a blob that is not UTF-8,
@@ -93,10 +101,10 @@ mod tests {
         assert_eq!(first_pattern_in(&blob, None), Some(GITHUB_TOKEN));
         assert_eq!(first_pattern_in(b"a plain note about ask-me-anything and task-proj-alpha", None), None);
         assert_eq!(first_pattern_in(b"", None), None);
-        let refusal = refused_for_pattern(&AWS_ACCESS_KEY_ID);
+        let refusal = refused_for_pattern(&AWS_ACCESS_KEY_ID, "the body of the batch's row 0 in the table notes.note");
         assert_eq!(refusal.word, CONTENT_HOLDS_A_SECRET);
         let said = format!("{refusal:?}");
-        assert!(said.contains(AWS_ACCESS_KEY_ID.as_str()) && said.contains(KEY_SCAN_ALLOWS_PATTERN.as_str()));
+        assert!(said.contains(AWS_ACCESS_KEY_ID.as_str()) && said.contains(KEY_SCAN_ALLOWS_PATTERN.as_str()) && said.contains("row 0 in the table notes.note"));
         assert!(!said.contains(&aws_shaped()), "the refusal names no byte of the content");
     }
 
@@ -110,6 +118,36 @@ mod tests {
             blob.extend_from_slice(&vec![b' '; SCAN_WINDOW_BYTES]);
             assert_eq!(first_pattern_in(&blob, None), Some(AWS_ACCESS_KEY_ID), "a value at byte {at}");
         }
+    }
+
+    /// MED 4 of the second reading: the Owner's one allowed pattern admits values of THAT pattern only; a value of
+    /// another pattern inside or overlapping one of it is still named (a key framed as a private key block, a key
+    /// further in the word a credential's name is assigned, a key inside a `github_pat_` token's run).
+    #[test]
+    fn the_owners_one_allowed_pattern_does_not_cover_a_value_of_another_inside_it() {
+        let framed = framed("EC", &format!("{}\n", aws_shaped()), true);
+        assert_eq!(first_pattern_in(framed.as_bytes(), None), Some(PRIVATE_KEY_BLOCK));
+        assert_eq!(first_pattern_in(framed.as_bytes(), Some(&PRIVATE_KEY_BLOCK)), Some(AWS_ACCESS_KEY_ID));
+        let assigned = format!("password = \"x7{}\"", aws_shaped());
+        assert_eq!(first_pattern_in(assigned.as_bytes(), Some(&SENSITIVE_ASSIGNMENT)), Some(AWS_ACCESS_KEY_ID));
+        let run = format!("github_pat_{}{}", "Q".repeat(70), aws_shaped());
+        assert_eq!(first_pattern_in(run.as_bytes(), None), Some(GITHUB_TOKEN));
+        assert_eq!(first_pattern_in(run.as_bytes(), Some(&GITHUB_TOKEN)), Some(AWS_ACCESS_KEY_ID));
+    }
+
+    /// MED 6 of the second reading: a private key block longer than a window's overlap whose BEGIN line stands in
+    /// one window and its END line in a later one is still named; an open BEGIN at the content's end is not a block.
+    #[test]
+    fn a_private_key_block_longer_than_the_overlap_across_a_windows_edge_is_found() {
+        let line = format!("{}\n", "Q".repeat(63));
+        let body = line.repeat(20 * 1024 / line.len());
+        let block = framed("RSA", &body, true);
+        let mut blob = vec![b' '; 46 * 1024];
+        blob.extend_from_slice(block.as_bytes());
+        blob.resize(200 * 1024, b' ');
+        assert_eq!(first_pattern_in(&blob, None), Some(PRIVATE_KEY_BLOCK));
+        let open = format!("a page\n{}", framed("RSA", &body, false));
+        assert_eq!(first_pattern_in(open.as_bytes(), None), None);
     }
 
     /// The Owner's one allowed pattern passes and every other is still named; the Setting is risky and allows none

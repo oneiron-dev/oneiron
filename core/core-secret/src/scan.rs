@@ -138,7 +138,9 @@ fn armored_body(body: &str) -> bool {
     any
 }
 
-fn private_key_blocks(text: &str) -> Vec<Found> {
+/// `cut`: the text is a window the content goes on past, so a block whose END line is not in it yet and whose
+/// rest is armored runs to the window's end (MED 6 of need SKILL-N4's second reading).
+fn private_key_blocks(text: &str, cut: bool) -> Vec<Found> {
     const BEGIN: &str = "-----BEGIN ";
     const DASHES: &str = "-----";
     let mut out = Vec::new();
@@ -154,11 +156,16 @@ fn private_key_blocks(text: &str) -> Vec<Found> {
         }
         let body_at = label_at + label_len + DASHES.len();
         let end_line = format!("-----END {label}-----");
-        if let Some(body_len) = text[body_at..].find(&end_line)
-            && armored_body(&text[body_at..body_at + body_len])
-        {
-            from = body_at + body_len + end_line.len();
-            out.push(Found { start, end: from, pattern: PRIVATE_KEY_BLOCK });
+        match text[body_at..].find(&end_line) {
+            Some(body_len) if armored_body(&text[body_at..body_at + body_len]) => {
+                from = body_at + body_len + end_line.len();
+                out.push(Found { start, end: from, pattern: PRIVATE_KEY_BLOCK });
+            }
+            None if cut && armored_body(&text[body_at..]) => {
+                out.push(Found { start, end: text.len(), pattern: PRIVATE_KEY_BLOCK });
+                break;
+            }
+            _ => {}
         }
     }
     out
@@ -166,7 +173,21 @@ fn private_key_blocks(text: &str) -> Vec<Found> {
 
 /// Every span of `text` that holds a secret by [`PATTERNS`], in order, none overlapping.
 pub fn find(text: &str) -> Vec<Found> {
-    let mut found = private_key_blocks(text);
+    // A provider key inside a private key block is part of the block.
+    let mut out: Vec<Found> = Vec::new();
+    for f in spans(text, false) {
+        if out.last().is_some_and(|last| f.start < last.end) {
+            continue;
+        }
+        out.push(f);
+    }
+    out
+}
+
+/// Every span of `text` that matches a pattern, sorted by start, a span inside or across another kept (the scan of
+/// a put lets one pattern through and must still see another inside it). `cut`: see [`private_key_blocks`].
+fn spans(text: &str, cut: bool) -> Vec<Found> {
+    let mut found = private_key_blocks(text, cut);
     found.extend(recovery_phrase::recovery_phrases(text).into_iter().map(|(start, end)| Found { start, end, pattern: RECOVERY_PHRASE }));
     let bytes = text.as_bytes();
     let mut i = 0;
@@ -185,27 +206,18 @@ pub fn find(text: &str) -> Vec<Found> {
             let rest = &bytes[at..token_end];
             let hit = RULES.iter().find_map(|r| key_len(r, rest, at == token_start).map(|len| (r.pattern.clone(), len)));
             match hit {
-                Some((pattern, len)) => {
-                    found.push(Found { start: at, end: at + len, pattern });
-                    at += len;
-                }
-                None => at += 1,
+                // A key inside a key's run is read too (a `github_pat_` token runs to its token's end).
+                Some((pattern, len)) => found.push(Found { start: at, end: at + len, pattern }),
+                None => {}
             }
+            at += 1;
         }
         i = token_end;
     }
     // After the providers: at one start the provider's precise name wins (the sort is stable).
     found.extend(assignment::assignment_spans(text).into_iter().map(|(start, end)| Found { start, end, pattern: SENSITIVE_ASSIGNMENT }));
     found.sort_by_key(|f| f.start);
-    // A provider key inside a private key block is part of the block.
-    let mut out: Vec<Found> = Vec::with_capacity(found.len());
-    for f in found {
-        if out.last().is_some_and(|last| f.start < last.end) {
-            continue;
-        }
-        out.push(f);
-    }
-    out
+    found
 }
 
 /// What a lift asks: where the write sits, and when.
