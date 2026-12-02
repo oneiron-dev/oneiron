@@ -11,7 +11,7 @@
 
 use super::{Act, bounded_name, encode, read};
 use crate::call_deadline::{CallDeadline, Wait};
-use super::catalogue::ATTESTED_ROUTE;
+use super::catalogue::{ATTESTED_ROUTE, fill_turn_key};
 use crate::forms::{AfterFailure, AttemptAnswered, Bind, Bound, CallAnswered, CallAsked, CallKind, ChooseAsked, CooldownWhy, FailureClass, Locality, OffersAsked, PassedOver, RungAsked, ServedBy, SlotAnswer, Unable, bounds};
 use crate::{cooldown, keys, model_facts, schema_fit, verbs, words};
 use core_pack_api::base::register::Refusal;
@@ -78,7 +78,9 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
         let pass = |passed: &mut Vec<PassedOver>, why: Unable| passed.push(PassedOver { offer: name.clone(), why });
         // An attempt whose filler asks a person first WAITS on that fill, and the walk waits on the attempt: the
         // yes has an act to hand the answer to, and the no ends the call refused with nothing sent.
-        let input = ActInput { args: encode(&RungAsked { offer: name.clone(), kind, call: asked.clone(), ends_when_held: false, rung_of_walk: true }), ..ActInput::default() }.encode();
+        // The rung's call names the place's fill turn where this walk's own call named it, and nowhere else.
+        let binds = act.names_turn.then(|| fill_turn_key(&act.cx.place)).into_iter().collect();
+        let input = ActInput { args: encode(&RungAsked { offer: name.clone(), kind, call: asked.clone(), ends_when_held: false, rung_of_walk: true }), binds, ..ActInput::default() }.encode();
         // One offer is asked again only for a reply that does not fit its schema, at most `model.schema.attempts`
         // times in all, and only over a route the Gate attests is no third party's: none is today (need G35).
         for asking in 1..=schema_attempts {

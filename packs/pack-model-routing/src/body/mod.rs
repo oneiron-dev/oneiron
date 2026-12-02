@@ -13,7 +13,7 @@ use crate::{verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead, Pin, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
@@ -110,6 +110,9 @@ struct Act<'a> {
     cx: &'a ActContext,
     view: &'a dyn View,
     input: InputRead,
+    /// Whether the call of this verb NAMED the fill turn of its place (`ActInput::binds`): a caller that is held
+    /// first does, so that the one yes carries the fills below it. Only then is a fill bound to the turn.
+    names_turn: bool,
     core: &'a dyn CoreCalls,
 }
 
@@ -121,7 +124,8 @@ impl CompiledBody for ModelBody {
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let no_such_verb = || Refusal::new(words::NO_SUCH_VERB, format!("the model pack has no verb {name}"));
         let verb = self.declaration.verbs.iter().find(|verb| &verb.name == name).ok_or_else(no_such_verb)?;
-        let act = Act { body: self, name, cx, view, input: read_input(verb, &cx.place, input)?, core };
+        let names_turn = postcard::from_bytes::<ActInput>(input).is_ok_and(|frame| frame.binds.contains(&catalogue::fill_turn_key(&cx.place)));
+        let act = Act { body: self, name, cx, view, input: read_input(verb, &cx.place, input)?, names_turn, core };
         if let Some((_, kind)) = verbs::CALLS.iter().find(|(call, _)| call == name) {
             return walk::call(&act, *kind);
         }

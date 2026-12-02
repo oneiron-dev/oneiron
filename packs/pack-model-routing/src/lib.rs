@@ -57,8 +57,9 @@ pub mod kinds {
     /// An offer resting on one machine: until when, why, how many strikes.
     pub const COOLDOWN: Name = Name::new("model.cooldown");
     /// The turn of the fills at one place: one row a place, keyed by the place's encoding, which holds the act that
-    /// last put it. The fill of a walk's attempt is bound to it, so a caller that is held first names it
-    /// (`ActInput::binds`); every verb that changes a row a request is made from puts it again.
+    /// last put it. A fill is bound to it ONLY where the call named it (`ActInput::binds`: a caller that is held
+    /// first); every verb that changes a row a request is made from puts it again. Every other fill is bound to
+    /// its offer's row.
     pub const FILL: Name = Name::new("model.fill");
 }
 

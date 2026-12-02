@@ -116,6 +116,10 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         // The mark came while this rung waited: a walk takes no answer of an offer that is marked now, and its
         // request may have left, so no other offer is tried either.
         if marked_rung {
+            // A fill the Gate dropped (the mark changed the row it was bound to) left nothing: read by its word.
+            if let Some((_, PortAnswer::Refused(refusal))) = &standing {
+                return Err(of_refused_standing(refusal.clone()));
+            }
             return Err(not_confirmed("this offer is marked as an outside agent since this rung waited, and a walk takes no answer of it"));
         }
     } else {
@@ -158,13 +162,15 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     if !ran_before && unkept && !catalogue.here.get(&provider.filler).is_some_and(|here| here.serve_keeps_no_answer) {
         return Err(Refusal::new(words::ANSWER_KEPT, format!("the filler of this offer has not said that its entry keeps no answer ({} asks it): a call off the record is not handed to it", verbs::HERE_REPORT)));
     }
-    // EVERY fill is bound to a row of this pack, at the version this act read. A RUNG OF A WALK is bound to the
-    // place's fill turn, the one row a caller that is held first can name (`ActInput::binds`), so that a person's one
-    // yes carries the walk's fills: every verb that changes or removes a row a request is made from puts the turn
-    // again, and a held fill then ends refused with nothing sent. Any other attempt, and a rung at a place where no
-    // bind put a turn, is bound to the offer's own row: a change, a remove or an erase of the offer ends it refused.
+    // EVERY fill is bound to a row of this pack, at the version this act read. It is bound to the OFFER's own row,
+    // which travels: a change, a remove, a mark or an erase of the offer, on this machine or arriving from another,
+    // ends a held fill refused with nothing sent. ONLY where this attempt's call NAMED the place's fill turn
+    // (`ActInput::binds`: a caller that is held first names it, and a walk hands the name on to its rungs) is the
+    // fill bound to that turn, the one row such a caller can name, so that a person's one yes carries the fills:
+    // every verb of this machine that changes or removes a row a request is made from puts the turn again. The turn
+    // is one machine's: a change from another machine does not end a fill bound to it (the need MR-10).
     let turn = fill_turn_key(&act.cx.place);
-    let on_the_turn = act.view.get(&turn).filter(|_| asked.rung_of_walk).map(|row| (turn, row.version()));
+    let on_the_turn = act.view.get(&turn).filter(|_| act.names_turn).map(|row| (turn, row.version()));
     let (bound_row, revision) = on_the_turn.or_else(|| act.offer_row(&asked.offer)).ok_or_else(|| gone("the offer's row does not stand here"))?;
     let envelope = BoundEnvelope::of_row(bound_row, revision, act.cx.actor.id);
     // The offer's rest as this act counts it, whatever place's row carries it: a rest written above this place

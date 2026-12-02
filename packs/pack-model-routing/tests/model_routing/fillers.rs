@@ -270,6 +270,12 @@ pub fn chat() -> CallAsked {
     }
 }
 
+/// The frame of a call that names the fill turn of the place it is made at (`ActInput::binds`), as a caller that is
+/// held first writes it.
+pub fn naming_the_turn<T: Serialize>(args: &T, place: Place) -> ActInput {
+    ActInput { args: postcard::to_allocvec(args).expect("plain data"), binds: vec![RowKey::new(pack_model_routing::kinds::FILL, postcard::to_allocvec(&place).expect("plain data"))], ..ActInput::default() }
+}
+
 /// How many requests the filler `pack` was handed at every place, read from its stored rows after a close; the vault is opened again.
 pub fn requests_at(vault: &mut Vault, pack: &str) -> u64 {
     let count = vault.rows_of::<u64>(&table_requests(pack)).into_iter().sum();

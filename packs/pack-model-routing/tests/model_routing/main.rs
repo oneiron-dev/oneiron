@@ -2,6 +2,7 @@
 //! the port `model.slot` (as `model-wire` and `local-inference` will) and the vault they share; `gate` holds one
 //! test per sentence of the pack's gate that the core can carry; `owed` what every pack owes; `held_fill` a filler that asks a person first; `outside_agent` an offer no walk hands a call to; `provider_host` the doors of where a provider is reached.
 
+mod bound_row;
 mod fillers;
 mod gate;
 mod held_fill;
