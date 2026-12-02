@@ -221,8 +221,9 @@ fn an_ask_made_while_a_fold_is_in_flight_is_folded_next_with_its_own_note() {
 /// The chief's rule of 03:45 (`ActInput::binds`): the writer's call may be held, and it names every turn its request
 /// is made from. Through the base host: the call that names them is asked, not refused (`gate.named_row_not_seen`
 /// would be the word of a named row the work's view does not give), and with a turn of the span erased before the
-/// Owner's yes no request leaves. That the one yes serves the request is NOT PASSED (NOTES.md, FOLD-HUB-BOUND-ROW):
-/// the hub's waiting attempt binds its fill to a row of its own this pack cannot name, and a second ask opens.
+/// Owner's yes no request leaves. That the one yes serves the request is OWED to the run after the hub's run
+/// model-routing-12 (NOTES.md, FOLD-HUB-BOUND-ROW): until it binds a waiting attempt to the fill turn this call
+/// names, a second ask opens.
 #[test]
 fn a_held_writers_call_naming_its_turns_is_asked_and_after_an_erase_before_the_yes_sends_no_request() {
     let (mut vault, heard) = vault_with_a_writer_that_asks(Replies::Summary);

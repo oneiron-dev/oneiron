@@ -204,11 +204,13 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
         voice: None,
     };
     // The chief's rule of 03:45: this call may be held, and its request is made from the span's turns, read in this
-    // try, so it names every one of them (`ActInput::binds`; one yes covers only them). The note is the order's own
-    // bytes, copied from the ask's row when the work was enqueued. NEED[FOLD-BINDS-ASK]: naming that row too is
-    // refused `gate.named_row_not_seen` though this body's view gives it (a row of `fold.pending`, read by the
-    // readers of its sources).
-    let binds = span.to_vec();
+    // try, so it names every one of them (`ActInput::binds`; one yes covers only them), and the hub's fill turn at
+    // this place, the row its walk's attempt binds its fill to. The note is the order's own bytes, copied from the
+    // ask's row when the work was enqueued. NEED[FOLD-BINDS-ASK]: naming that row too is refused
+    // `gate.named_row_not_seen` though this body's view gives it (a row of `fold.pending`, read by the readers of
+    // its sources). NEED[FOLD-HUB-BOUND-ROW]: one yes covers the call once the hub's run model-routing-12 binds
+    // every attempt under a walk to the fill turn; until then a second ask opens.
+    let binds = span.iter().cloned().chain([crate::hub::fill_turn(&call.cx.place)]).collect();
     let answered = match call.core.call_verb(&crate::hub::GENERATE_UNKEPT, &ActInput { args: output(&asked), binds, ..ActInput::default() }.encode()) {
         InnerCall::Done(bytes) => postcard::from_bytes::<CallAnsweredHead>(&bytes).map_err(|_| unreadable("the writer's answer"))?,
         InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),

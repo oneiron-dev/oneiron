@@ -82,6 +82,14 @@ pub mod hub {
     pub const GENERATE_UNKEPT: Name = Name::new("model.generate.unkept");
     pub const BIND: Name = Name::new("model.bind");
     pub const ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
+    /// NAMES[model-routing]: the kind of the place's fill turn, the row every attempt under a walk binds its fill to
+    /// (the hub's lead, 3 Dec 04:43; pack-tagging names the same row), keyed by the postcard bytes of the place.
+    pub const FILL_TURN: Name = Name::new("model.fill");
+
+    /// The key of the fill turn at `place`, which a caller of the hub's walk names in `ActInput::binds`.
+    pub fn fill_turn(place: &core_pack_api::rows::scope::Place) -> core_pack_api::rows::store::RowKey {
+        core_pack_api::rows::store::RowKey::new(FILL_TURN, postcard::to_allocvec(place).unwrap_or_default())
+    }
 }
 
 /// Its Setting keys.
