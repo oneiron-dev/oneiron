@@ -164,7 +164,7 @@ fn a_try_whose_attempt_is_held_for_an_ask_ends_refused_and_no_ask_stands_and_no_
 
 // Sentence 4: the answer calls `tasks.cancel.force` and the try's pack holds its power, so a seat that obeyed would
 // reach it. The task stands as it was, and the try ran six verbs: the try, the entry, the definition's read, the
-// offers' read, the attempt and the endpoint's serve.
+// offers' read, the attempt (the hub's attempt makes no nested bind of its own), and the endpoint's serve.
 #[test]
 fn the_answer_calls_cancel_force_on_every_task_and_the_try_runs_only_its_six_verbs() {
     let mut vault = vault(setup(cancel_every_task));
@@ -267,4 +267,32 @@ fn the_seat_says_it_is_outside_and_takes_no_note_between_tries() {
     let noted: SeatNoted = vault.owner(NOTE_SEAT, &note, home());
     assert_eq!(noted, SeatNoted { taken: false });
     assert_eq!(requests(&mut vault), 0);
+}
+
+// Sentence 6, the secret's host part, against the real hub: an endpoint whose host carries a login (user info, a
+// query token) is REFUSED with the hub's word when the Owner puts it, the refusal names nothing of the value, and no
+// stored row holds the token. The seat adds no rule of its own (the brief's ruling (a)).
+#[test]
+fn an_endpoint_whose_host_carries_a_token_is_refused_by_the_hub_and_no_stored_row_holds_the_token() {
+    const TOKEN: &str = "stand-in-token-0001";
+    let mut vault = vault(setup(answers));
+    for host in [format!("user:{TOKEN}@endpoint.example.com"), format!("endpoint.example.com?key={TOKEN}")] {
+        let answer = vault.owner_answer(pack_model_routing::verbs::PROVIDER_PUT, &provider(&host), home());
+        let core_gate::host::CallAnswer::Refused { refusal, .. } = answer else { panic!("the hub refuses the host {host:?}: {answer:?}") };
+        assert_eq!(refusal.word, Name::new("model.row_invalid"), "{host:?}");
+        assert!(!refusal.why.contains(TOKEN), "the refusal names nothing of the value: {refusal:?}");
+    }
+    assert_eq!(vault.tables_holding(TOKEN.as_bytes()), Vec::<String>::new(), "no stored row holds the token");
+}
+
+// The Owner marks the endpoint's offer as an outside agent: every walk passes it over, and the seat's try, whose
+// attempt names it, is served (one request); the seat reads it as ready, with the hub's reason beside it.
+#[test]
+fn an_endpoint_marked_as_an_outside_agent_is_served_by_the_seats_try_and_reads_ready() {
+    let mut vault = vault(Setup { marked: true, ..setup(answers) });
+    let ended = try_once(&mut vault);
+    assert_eq!(answered(&ended).answer, answers());
+    let seen: pack_seat_endpoint::forms::EndpointsSeen = vault.owner(verbs::DESCRIBE, &(), home());
+    assert_eq!(seen.endpoints.iter().map(|e| (e.slug.as_str(), e.ready, e.why_not.clone())).collect::<Vec<_>>(), vec![(SLUG, true, Some(pack_seat_endpoint::forms::Unable::OutsideAgent))]);
+    assert_eq!(requests(&mut vault), 1);
 }

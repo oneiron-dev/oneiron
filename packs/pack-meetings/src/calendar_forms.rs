@@ -1,5 +1,5 @@
 //! The forms of `calendar`'s two reads this pack calls, as its published names give them (field order matters:
-//! postcard). `calendar` has not landed: a test pack in its place answers these forms.
+//! postcard). The tests compare each with the real pack `calendar`'s own, byte for byte (`tests/meetings/real_calendar.rs`).
 
 use core_pack_api::base::fingerprint::Id;
 use serde::{Deserialize, Serialize};

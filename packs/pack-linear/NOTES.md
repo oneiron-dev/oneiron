@@ -1,4 +1,4 @@
-# pack-linear: notes of the first build and of its three mend runs
+# pack-linear: notes of the first build and of its four mend runs
 
 - Lines of Rust (tests apart): 2,443 (`src/` without `tests.rs`), of which 279 are the forms of `tasks` spelled again
   (`tasks_forms.rs`). Tests: 1,063 lines (`src/tests.rs`, `tests/linear/`). The old code it stands for: 6,803 lines
@@ -111,7 +111,15 @@ documentation as the builder knows it (not read from a page in this build: a sec
   that is not owed yet as the filler's entry marks it; a change it cannot read, or that names no link, is
   acknowledged with nothing done
   (`send::a_change_whose_fill_was_missed_is_marked_owed_by_the_hearing_of_the_task_kinds`: no filler named, a
-  revise and an assign, a fact row only, each mark the push owed; nothing leaves, no ask).
+  revise and an assign, a fact row only, each mark the push owed; nothing leaves, no ask). A bound link with NO
+  issue yet is not marked by the hearing: a work the hearing enqueued would run at the hearing act's place, where
+  the task's `tasks.get` and its `linear.push` are outside the place (need HEAR-WORK-AT-ROW-PLACE). Measured in the
+  fourth mend run: with the hearing marking such a link and enqueuing its create's work, the work's `tasks.get` at
+  the task's world answered `gate.outside_the_place`; the red test is kept by the lead for the run after the need.
+- THE OWED PUSH NAMES ITS ROWS (landing 61): the work's `linear.push` call names the task's row and the link's in
+  `ActInput::binds`, the two rows its request is made from; the Gate refused neither (`gate.named_row_not_seen` did
+  not come). A task revised between the ask and the yes sends nothing under that yes, and the revise's own work asks
+  again (`send::a_task_revised_between_the_ask_and_the_yes_ends_the_held_push_and_asks_again`).
 - OWED WITHOUT AN ASK: while the pack sends only a create, a change of a task whose link holds its issue is marked
   owed in the link's row and enqueues no work; a work enqueued before the create ends when it finds the issue made.
   No ask of the Owner for an update that could never leave (`linear.no_atomic_compare`).
@@ -151,6 +159,11 @@ issue's key then stays shut: the issue cannot be linked again, ISSUE-KEY-RELEASE
 Linear's page cursor) and `linear.account` (a login handle) hold no content of people and stay.
 
 ## NOT DONE
+- THE MISSED FILL OF A TASK NEVER PUSHED (the last reading's MED, READY line 8): a bound task with no issue whose fill
+  was missed does not leave by the hearing (need HEAR-WORK-AT-ROW-PLACE). Its mend, once the need lands: the
+  hearing marks a bound link with no issue too, and the create's work takes ONE key whoever enqueues it (the link's
+  create operation, the hashes of the fields as `tasks` gives them, the link's count of journalled pushes), so a
+  change told and heard asks once.
 - TWO COPIES OF THE VAULT (HOME-MACHINE-CLAIM): a bind, a release and a person's push are decided on the machine they
   are called on; two joined copies can bind two tasks to one issue before they exchange, or journal two pushes of one
   link. The owed push runs as work, which the core runs on one machine. No test pairs a second machine yet.

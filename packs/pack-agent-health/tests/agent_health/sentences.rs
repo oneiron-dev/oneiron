@@ -502,3 +502,45 @@ fn a_concern_reaches_the_owner_as_a_question_at_the_cards_place_naming_no_agent(
     let agent_hex = Id::from(doer.person).to_hex();
     assert!(!spec.what.contains(&agent_hex) && !spec.what.contains("seal") && !spec.what.contains("Doer"), "{}", spec.what);
 }
+
+/// The third reading's line 1: a card of one agent and sign stands at home AND at a project inside home. The get, the
+/// settle and the ask take the card AT THE CALL'S OWN PLACE; the card at the project is another card and stands
+/// untouched, and the other way round. (The ask goes as far as the drafter's read today: no agent is made from the
+/// definition `coach`, so it ends `health.no_drafter` after it took its card, never `health.card_at_several_places`.)
+#[test]
+fn a_card_at_home_and_one_of_the_same_agent_and_sign_at_a_project_inside_it_are_each_got_asked_and_settled_at_their_own_place() {
+    let mut vault = Vault::open(
+        Build::default()
+            .with_pack(pack_tasks::declaration(), pack_tasks::body())
+            .with_pack(pack_agent_definitions::declaration(), pack_agent_definitions::body())
+            .with_pack(declaration(), body()),
+    );
+    vault.install(&pack_tasks::declaration());
+    vault.install(&pack_agent_definitions::declaration());
+    vault.install(&declaration());
+    let project = vault.start_project("charts", home().world);
+    let doer = vault.let_in("Doer", Some(home()));
+    vault.never_ask_for_reversible_work();
+    let at_home = sealed_with_a_doubt(&mut vault, &[(&doer, "one")])[0];
+    let args = ended_try_at(&mut vault, Some(&doer), "two", true, project);
+    let at_project = decode::<Sealed>(&done(vault.call_as(&doer.key, verbs::SEAL_CONFESS, &args, project), &verbs::SEAL_CONFESS).0).seal;
+    a_hidden_flaw_found(&mut vault, at_home);
+    a_hidden_flaw_found(&mut vault, at_project);
+    review_at_the_next_firing(&mut vault);
+    let listed = cards_at_home(&mut vault);
+    assert_eq!(listed.len(), 2, "one card at each place: {listed:?}");
+    assert_eq!(listed[0].card, listed[1].card, "the same agent, sign and task");
+    let card = listed[0].card;
+    let state_at = |vault: &mut Vault, place: Place| rows_of_cards(vault).into_iter().find(|(row, _)| row.place == place).expect("a card there").1.state;
+    for place in [home(), project] {
+        let got: CardSeen = vault.owner(verbs::CARD_GET, &card, place);
+        assert_eq!(got.place, place, "the get takes the card at the call's own place");
+        let asked = refused(vault.owner_answer(verbs::CARD_ASK, &card, place));
+        assert_eq!(asked.word, words::NO_DRAFTER, "the ask took the card at {place:?}: {asked:?}");
+    }
+    let settled: Settled = owner_write(&mut vault, verbs::CARD_SETTLE, &SettleArgs { card, outcome: Outcome::Confirmed }, home());
+    assert_eq!(settled.state, CardState::Confirmed);
+    assert_eq!((state_at(&mut vault, home()), state_at(&mut vault, project)), (CardState::Confirmed, CardState::Open), "the card at the project stands untouched");
+    owner_write::<_, Settled>(&mut vault, verbs::CARD_SETTLE, &SettleArgs { card, outcome: Outcome::Dismissed }, project);
+    assert_eq!((state_at(&mut vault, home()), state_at(&mut vault, project)), (CardState::Confirmed, CardState::Dismissed), "the card at home stands untouched");
+}
