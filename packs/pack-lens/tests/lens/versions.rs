@@ -182,3 +182,16 @@ fn the_versions_of_a_slot_are_listed_newest_first_in_pages_that_follow_one_anoth
     let capped = page(&mut vault, None, Some(50));
     assert_eq!((capped.versions.iter().map(|v| v.version).collect::<Vec<_>>(), capped.more), (vec![made[2]], true));
 }
+
+#[test]
+fn a_version_proposed_by_a_member_is_exported_with_that_members_id_as_its_proposer() {
+    let mut vault = vault();
+    let ben = vault.let_in("Ben", Some(home()));
+    let by = |view: &str| file(view, tree(section("root", "Notes", vec![words("lead", "plain words")])), Vec::new(), Vec::new());
+    let his: pack_lens::forms::Proposed = proofs_host::decode(&done(propose_answer(&mut vault, Some(ben.key.clone()), home(), &by("by-a-member")), &verbs::PROPOSE).0);
+    let own = propose(&mut vault, home(), &by("by-the-owner"));
+    let proposer = |vault: &mut proofs_host::Vault, version| -> Option<core_pack_api::base::fingerprint::Id> { vault.owner::<_, Exported>(verbs::EXPORT, &ExportArgs { version, with_intent: false }, home()).proposer };
+    let (member, owner) = (proposer(&mut vault, his.version), proposer(&mut vault, own.version));
+    assert_eq!(member, Some(ben.person.0), "the proposer is the writer the Gate proved for the act that proposed");
+    assert!(owner.is_some() && owner != member, "the Owner's own version names the Owner");
+}

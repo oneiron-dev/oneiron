@@ -161,6 +161,9 @@ pub struct Exported {
     pub file: Option<LensFile>,
     /// The fingerprint of `file`'s postcard bytes, purpose `lens.fingerprint`; none when the file is withheld.
     pub file_hash: Option<Id>,
+    /// Who proposed the version: the writer the Gate proved for the act that froze it (the stamp of the version's
+    /// row). None only where the row does not say.
+    pub proposer: Option<Id>,
 }
 
 /// `lens.list`: the versions of a slot that stand at the call's place (a withdrawn one is archived and not listed),

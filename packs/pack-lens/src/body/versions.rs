@@ -26,12 +26,9 @@ fn of_slot(entity: &EntityBody, slot: &Slot) -> bool {
     entity.fields.get(FIELD_PACK).map(String::as_str) == Some(slot.pack.as_str()) && entity.fields.get(FIELD_VIEW) == Some(&slot.view)
 }
 
-/// The fingerprint a version's entity names, read back from the core's own hex text of an id (`Id::to_hex`; the
-/// contract has no parser of it yet).
+/// The fingerprint a version's entity names, read back from the core's own hex text of an id (`Id::to_hex`).
 fn fingerprint_of(entity: &EntityBody) -> Option<Id> {
-    let hex = entity.fields.get(FIELD_FINGERPRINT)?;
-    let bytes: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()).collect::<Option<_>>()?;
-    Id::from_stored(&bytes)
+    Id::from_stored(&core_pack_api::base::hex::decode_vec(entity.fields.get(FIELD_FINGERPRINT)?)?)
 }
 
 impl LensBody {
@@ -128,6 +125,6 @@ impl LensBody {
         // The prompt travels only when the caller says so; the hash is of the file as it leaves.
         let file = self.file_of(cx, view, core, args.version).map(|file| if args.with_intent { file } else { LensFile { intent: String::new(), ..file } });
         let file_hash = file.as_ref().map(|file| Id::of(PURPOSE_FINGERPRINT, &[b"file", &postcard::to_allocvec(file).expect("a lens file is plain data")]));
-        done(&Exported { version: args.version, fingerprint, file, file_hash }, Batch::new())
+        done(&Exported { version: args.version, fingerprint, file, file_hash, proposer: Some(row.stamp.who) }, Batch::new())
     }
 }
