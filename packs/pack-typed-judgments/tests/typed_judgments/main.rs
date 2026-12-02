@@ -5,3 +5,4 @@
 //! publishes the read verb for its labels. The fit on rows that exist is proved as values in `src/tests.rs`.
 
 mod installed;
+mod real_hub;
