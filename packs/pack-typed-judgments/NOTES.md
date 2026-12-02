@@ -267,4 +267,11 @@ carries the single-seat path's rule is a line for the lead.
   never a decision and never an abstention; a held call is waited on (`rung_read::read_call`, for the entry; no entry
   calls it yet). `a_refused_model_call_fails_the_rung_never_decides`.
 - THE FIT DELETES ONLY ON A SERVED READ (above). `a_read_of_the_labels_that_was_not_served_deletes_no_fit_and_says_so`.
+  Through the host, the job's first firing ends its receipt in `judge.labels_not_served`
+  (`installed_and_used_with_no_step_by_hand`).
+- TWIN looked for, NOT mended: an answer of `model.score` or `model.generate` carries `served.passed_over`, a list of
+  `PassedOver` in the MIDDLE of `CallAnswered` (before `cost`, `attempt`, `model_answered` and `partial`), so a reason
+  added after this copy makes the whole answer unreadable, and `read_call` fails the rung. That fails closed (no
+  decision, the walk ends refused), and the copy reads every reason published today; the fields after it cannot be
+  read without it. Each new reason of `Unable` must reach this copy before model-routing gives it.
 
