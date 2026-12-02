@@ -192,7 +192,7 @@ impl<'g> GateCalls<'g> {
 
     /// Need MR-8 of the fan-out ([`CoreCalls::fill_outcome`]): what stands at the slot the NEXT call of the operation
     /// takes, read as [`Self::inner_act`] answers a fill that ran before; nothing is run, numbered, bound or asked.
-    // CHOICE[MR-8-withheld]: a kept answer made from a row of Memory's is told as withheld here, where `call_port` judges the filler's view again: the fill's view is not made without its request, so this read fails closed.
+    // CHOICE[MR-8-withheld]: a kept answer made from any served row is told as withheld here, where `call_port` judges the caller and the filler's view again: the fill's view is not made without its request, so this read fails closed.
     fn fill_outcome_read(&self, call: &PortCall) -> Result<Option<PortAnswer>, Refusal> {
         if let Some(refusal) = self.stopped.borrow().clone() {
             return Err(refusal);
@@ -227,13 +227,11 @@ impl<'g> GateCalls<'g> {
         let (answer, read) = match (&self.handed, kept.answer) {
             (Some((handed_held, handed)), None) if *handed_held == held => (handed.answer.clone(), handed.inner_read()),
             (_, None) => return Ok(Some(PortAnswer::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept))),
-            (_, Some(answer)) => {
-                let served = super::read_measurement(&now, &slot).map(|m| m.served).unwrap_or_default();
-                if served.iter().any(|key| key.table.is_under(&crate::view::MEMORY) || now.get(key).is_none()) {
-                    return Ok(Some(PortAnswer::DoneNotAtHand(core_pack_api::AnswerNotAtHand::Withheld)));
-                }
-                (answer, super::InnerRead { served, sources: core_scope::reader::Sources::Proved(Vec::new()), read_bytes: false })
-            }
+            // `call_port` hands a kept answer made from served rows only after judging the caller again and proving every
+            // row through the fill's view (`kept_answer_now`); that view is not made without the request, so such an
+            // answer is withheld here. A fill that was served no row is answered as `call_port` answers it.
+            (_, Some(answer)) if super::read_measurement(&now, &slot).is_none_or(|m| m.served.is_empty()) => (answer, super::InnerRead { served: Vec::new(), sources: core_scope::reader::Sources::Proved(Vec::new()), read_bytes: false }),
+            (_, Some(_)) => return Ok(Some(PortAnswer::DoneNotAtHand(core_pack_api::AnswerNotAtHand::Withheld))),
         };
         // What the answer was made from goes to this act's bind and kept answer, as for a fill run in this run.
         self.read_bytes.set(self.read_bytes.get() || read.read_bytes);
