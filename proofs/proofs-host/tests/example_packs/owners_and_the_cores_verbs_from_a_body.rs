@@ -2,7 +2,7 @@
 //! (the packs' needs CRIT-OWNER, HEALTH-OWNER-ID, ADEF-NEW-2, TRAIN-N1), from a pack's seat: the example pack `usher`.
 
 use super::library::{self, KEY_LOAN_DAYS, LOAN_DAYS_DEFAULT};
-use super::usher::{self, ADMIT_AGENT, BIND, OWNERS, OwnersSeen};
+use super::usher::{self, ADMIT_AGENT, BIND, OWNERS, OWNERS_THROUGH, OwnersSeen};
 use super::{home, vault_place};
 use core_gate::core_body::part_b::people::WhoIsIn;
 use core_gate::types::CallAnswer;
@@ -10,7 +10,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, Reach};
 use core_pack_api::decls::people::{PersonId, PersonKind};
 use core_pack_api::decls::setting::{SettingPlace, Source, Value, ValueInForce};
-use proofs_host::{Build, Vault, decode, done};
+use proofs_host::{Build, Vault, decode, done, refused};
 
 fn vault() -> Vault {
     let mut vault = Vault::open(Build::default().with_pack(library::declaration(), library::body()).with_pack(usher::declaration(), usher::body()));
@@ -46,14 +46,18 @@ fn a_body_is_told_who_the_owners_are_and_whether_its_proved_actor_is_one() {
     let mut vault = vault();
     let owner = vault.owner_person();
     let seen: OwnersSeen = vault.owner(OWNERS, &(), home());
-    assert_eq!(seen, OwnersSeen { actor_is_owner: true, owners: vec![owner.0] }, "the Owner's own act");
+    assert_eq!(seen, OwnersSeen { actor_is_owner: true, owners: vec![owner.0], called_by_a_body: false }, "the Owner's own act");
+    // The same verb called by a BODY inside the Owner's act: the proved actor is still the Owner (the chain's first
+    // holder), and the core says that a body made the call. "Owner only" asks both.
+    let through: OwnersSeen = vault.owner(OWNERS_THROUGH, &(), home());
+    assert_eq!(through, OwnersSeen { actor_is_owner: true, owners: vec![owner.0], called_by_a_body: true }, "a body's call inside the Owner's act");
 
     let bob = vault.let_in("Bob", Some(home()));
     let scout = vault.let_in_agent("Scout", Some(home()));
     for (who, what) in [(&bob, "a member's act"), (&scout, "an agent's act")] {
         vault.give(Holder::person(who.person), None, &[OWNERS], Reach::At(home()));
         let seen: OwnersSeen = vault.done_by(Some(who.key), OWNERS, &(), home());
-        assert_eq!(seen, OwnersSeen { actor_is_owner: false, owners: vec![owner.0] }, "{what}");
+        assert_eq!(seen, OwnersSeen { actor_is_owner: false, owners: vec![owner.0], called_by_a_body: false }, "{what}");
     }
 }
 
@@ -69,10 +73,9 @@ fn a_body_sets_and_reads_another_packs_setting_by_the_forms_the_contract_names()
     let set = Value::Int(LOAN_DAYS_DEFAULT + 7);
     let answer = vault.owner_answer(BIND, &(KEY_LOAN_DAYS, set.clone()), vault_place());
     let wanted = (KEY_LOAN_DAYS, set, Source::Row(SettingPlace::Vault));
-    if let Some(output) = done_or_confirmed(&mut vault, answer, &BIND) {
-        let read_by_the_body: ValueInForce = decode(&output);
-        assert_eq!((read_by_the_body.key, read_by_the_body.value, read_by_the_body.source), wanted, "the body read back what it set");
-    }
+    let output = done_or_confirmed(&mut vault, answer, &BIND).expect("the body's act is done at once: the Owner's row lets reversible work go");
+    let read_by_the_body: ValueInForce = decode(&output);
+    assert_eq!((read_by_the_body.key, read_by_the_body.value, read_by_the_body.source), wanted, "the body read back what it set");
     let in_force: ValueInForce = vault.owner(Name::new("setting.read"), &KEY_LOAN_DAYS, vault_place());
     assert_eq!((in_force.key, in_force.value, in_force.source), wanted);
 }
@@ -94,5 +97,27 @@ fn a_body_admits_an_agent_by_the_cores_own_verbs_with_the_forms_the_contract_nam
     let answered = done_or_confirmed(&mut vault, answer, &ADMIT_AGENT).map(|output| decode::<PersonId>(&output));
     let let_in: Vec<(PersonId, PersonKind)> = roster(&mut vault).people.into_iter().filter(|person| !before.contains(person)).collect();
     assert!(matches!(let_in.as_slice(), [(_, PersonKind::Agent)]), "the roster holds one more person, an agent: {let_in:?}");
-    assert!(answered.is_none_or(|agent| agent == let_in[0].0), "the body was answered the id of the agent it admitted");
+    assert_eq!(answered, Some(let_in[0].0), "the body was answered the id of the agent it admitted");
+}
+
+/// Why the test above cannot run to its end, proved by a run: in a rooted vault the body's nested `people.invite`
+/// is read by the form the contract names and ends in `gate.no_key_here`, because the invite ends in a signed act
+/// and a nested call's act is given no acting key (`TRIAL[gate-g6-15]`). Nobody is let in.
+#[test]
+fn a_bodys_nested_invite_in_a_rooted_vault_ends_today_in_no_key_here_and_lets_nobody_in() {
+    let mut vault = vault();
+    let roster = |vault: &mut Vault| -> WhoIsIn { vault.owner(Name::new("people.read"), &(), vault_place()) };
+    let before = roster(&mut vault).people;
+    let refusal = refused(vault.owner_answer(ADMIT_AGENT, &("scout".to_string(), home()), vault_place()));
+    assert_eq!(refusal.word, Name::new("gate.no_key_here"), "{refusal:?}");
+    assert_eq!(roster(&mut vault).people, before);
+}
+
+/// The door of `by_link` for a body: an invitation by a link hands the link's secret beside the answer, to the
+/// inviter alone. A body's nested call of it is refused before a secret is drawn: no body is handed one.
+#[test]
+fn a_bodys_nested_invite_by_a_link_is_refused_and_no_body_is_handed_the_links_secret() {
+    let mut vault = vault();
+    let refusal = refused(vault.owner_answer(ADMIT_AGENT, &("link: scout".to_string(), home()), vault_place()));
+    assert_eq!(refusal.word, Name::new("gate.not_available_here"), "{refusal:?}");
 }

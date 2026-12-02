@@ -25,6 +25,8 @@ pub const OWNERS: Name = Name::new("usher.owners");
 /// A write: invites an agent, accepts the invitation and gives the agent the power to read at a place. Input:
 /// the agent's label and that place. Output: the agent's id.
 pub const ADMIT_AGENT: Name = Name::new("usher.admit_agent");
+/// A read: what [`OWNERS`] answers when this pack's body calls it inside the caller's act.
+pub const OWNERS_THROUGH: Name = Name::new("usher.owners_through");
 /// A write: sets a Setting at the vault and reads it back. Input: the key and the value. Output: [`ValueInForce`].
 pub const BIND: Name = Name::new("usher.bind");
 const EFFECT_ADMISSIONS: Name = Name::new("usher.admissions");
@@ -42,6 +44,8 @@ const UNREADABLE: Name = Name::new("usher.unreadable");
 pub struct OwnersSeen {
     pub actor_is_owner: bool,
     pub owners: Vec<Id>,
+    /// What the core says of how the call came (`CoreCalls::called_by_a_body`).
+    pub called_by_a_body: bool,
 }
 
 pub fn declaration() -> Declaration {
@@ -51,6 +55,7 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: EFFECT_ADMISSIONS, guarded: false }];
     d.verbs = vec![
         VerbDecl::read(OWNERS, Name::new("usher.nothing"), Name::new("usher.owners_seen")),
+        VerbDecl::read(OWNERS_THROUGH, Name::new("usher.nothing"), Name::new("usher.owners_seen")),
         VerbDecl::write(ADMIT_AGENT, Name::new("usher.agent"), Name::new("usher.person"), class.clone(), Undo::Unstated, &[EFFECT_ADMISSIONS]),
         VerbDecl::write(BIND, Name::new("usher.key_value"), Name::new("usher.in_force"), class, Undo::Unstated, &[EFFECT_ADMISSIONS]),
     ];
@@ -97,7 +102,13 @@ impl CompiledBody for Usher {
 
     fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         if name == &OWNERS {
-            return done(&OwnersSeen { actor_is_owner: cx.actor_is_owner(&core.owners()?), owners: core.owners()? });
+            return done(&OwnersSeen { actor_is_owner: cx.actor_is_owner(&core.owners()?), owners: core.owners()?, called_by_a_body: core.called_by_a_body() });
+        }
+        if name == &OWNERS_THROUGH {
+            return match nested(core, &OWNERS, &())? {
+                Ok(output) => Ok(Answer { output, ..Answer::default() }),
+                Err(held) => Ok(Answer::waiting_on(held)),
+            };
         }
         if name == &BIND {
             let (key, value): (Name, Value) = args(input)?;
@@ -110,7 +121,7 @@ impl CompiledBody for Usher {
             };
         }
         let (label, reads_at): (String, Place) = args(input)?;
-        let invited: Invited = match nested(core, &PEOPLE_INVITE, &InviteArgs { kind: PersonKind::Agent, label, lasts: 86_400_000, by_link: false, asks_account: false })? {
+        let invited: Invited = match nested(core, &PEOPLE_INVITE, &InviteArgs { kind: PersonKind::Agent, by_link: label.starts_with("link:"), label, lasts: 86_400_000, asks_account: false })? {
             Ok(output) => postcard::from_bytes(&output).map_err(unreadable)?,
             Err(held) => return Ok(Answer::waiting_on(held)),
         };
