@@ -17,3 +17,13 @@ serde = { workspace = true }
 postcard = { workspace = true }
 # The checks read the writer's reply and write its request as JSON, as the old code did (serde_json).
 serde_json = { workspace = true }
+
+[dev-dependencies]
+core-gate = { workspace = true }
+pack-context-board = { path = "../pack-context-board" }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
+
+[[test]]
+name = "fold"
+path = "tests/fold/main.rs"

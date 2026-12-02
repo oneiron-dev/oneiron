@@ -2806,8 +2806,12 @@ dependencies = [
 name = "pack-context-folding"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
  "core-pack-api",
+ "pack-context-board",
  "postcard",
+ "proofs-host",
+ "proptest",
  "serde",
  "serde_json",
 ]
