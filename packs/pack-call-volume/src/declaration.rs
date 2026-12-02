@@ -29,7 +29,11 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(kinds::QUESTION, kinds::TABLE_QUESTION, Shape::Table)];
+    d.kinds = vec![
+        // A caller's question is keyed by the caller's id: it goes with the erase of that person or agent.
+        KindDecl::new(kinds::QUESTION, kinds::TABLE_QUESTION, Shape::Table).goes_with(&[kinds::PERSON]),
+        KindDecl::new(kinds::SWEEP_PLACE, kinds::TABLE_SWEEP_PLACE, Shape::Table),
+    ];
     d.effects = vec![EffectDecl { name: EFFECT_QUESTION_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
@@ -37,31 +41,29 @@ pub fn declaration() -> Declaration {
     d.jobs = vec![JobDecl::new(verbs::SWEEP, When::Setting(keys::SWEEP_EVERY)).lapse_after(LapseAfter::Fixed { ms: SWEEP_EVERY_MS })];
     d.words = Words {
         purposes: vec![Name::new("volume.verb_subject")],
-        receipt_words: words::RECEIPTS.to_vec(),
+        receipt_words: Vec::new(),
         error_words: words::ERRORS.to_vec(),
         role_presets: role_presets(),
     };
-    // The Grant it asks for itself: its own job's acts, and the nested calls of that job.
-    // NAMES[tasks]: `tasks.ask` and `tasks.get` by the published names. `checkin.decide` is need G9, not built: not named.
-    d.grant_asked = GrantAsked {
-        powers: [verbs::REPORT, verbs::SWEEP, verbs::ANSWER, outside::TASKS_ASK, outside::TASKS_GET, core_pack_api::decls::grant::powers::READ]
-            .into_iter()
-            .collect(),
-    };
+    // The Grant it asks for itself, only what its code uses: its job's act, that act's one nested call, and the
+    // read of the settlement row of `tasks` the sweep looks at. NAMES[tasks]: `tasks.ask`.
+    // CHOICE[vol-2]: the count is the core's (two tallies, need G189) and is never kept by this pack; until G189 a
+    // host reports, so the pack asks no power to report for itself.
+    d.grant_asked = GrantAsked { powers: [verbs::SWEEP, outside::TASKS_ASK, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [EFFECT_QUESTION_ROWS];
-        vec![
+    vec![
         // A report opens or counts into a question; a label records a later word and takes no row back, so the
         // undo is not stated (the brief named `volume.label`; a label undoes nothing of a report).
         VerbDecl::write(verbs::REPORT, form::REPORT_ARGS, form::REPORTED, classes::REVERSIBLE_WORK, Undo::Unstated, &fx),
         VerbDecl::write(verbs::SWEEP, form::SWEEP_ARGS, form::SWEPT, classes::REVERSIBLE_WORK, Undo::Unstated, &fx),
         VerbDecl::write(verbs::ANSWER, form::ANSWER_ARGS, form::MOVED, classes::REVERSIBLE_WORK, Undo::Unstated, &fx),
-        // A label replaces a label.
-        VerbDecl::write(verbs::LABEL, form::LABEL_ARGS, form::MOVED, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::LABEL }, &fx),
+        // A label replaces a label and cannot be taken back to none: no undo is stated.
+        VerbDecl::write(verbs::LABEL, form::LABEL_ARGS, form::MOVED, classes::REVERSIBLE_WORK, Undo::Unstated, &fx),
         VerbDecl::read(verbs::QUESTIONS, form::QUESTIONS_ARGS, form::QUESTIONS_SEEN),
         VerbDecl::read(verbs::GET, form::QUESTION_REF, form::QUESTION_SEEN),
     ]
@@ -77,7 +79,7 @@ fn declared_keys() -> Vec<KeyDecl> {
     vec![
         KeyDecl::new(keys::ON, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable),
         int(keys::WINDOW, WINDOW_SECONDS),
-        // G207: a key with a range is not built; a threshold of 0 or below reads as "every report crosses".
+        // G207: a key with a range is not built; the body reads a threshold of 0 or below as the default.
         int(keys::PER_VERB, PER_VERB),
         int(keys::PER_CALLER, PER_CALLER),
         KeyDecl::new(keys::SWEEP_EVERY, every.clone(), every, CompareRule::NotComparable),

@@ -1,9 +1,9 @@
 //! The **call-volume** pack (name `volume`): the question on an unusual volume of calls.
 //!
 //! A crossing (one caller's tally, or one verb's, past its threshold in a window) opens ONE question for its
-//! subject; a new crossing of that subject folds into it as a count. The pack's job answers each open question in
+//! subject and kind; a new crossing of that subject and kind folds into it as a count. The pack's job answers each open question in
 //! order: a rule (a known caller under a Grant that covers the verb: a valid burst), then the typed path (need G9,
-//! not built: skipped), then a question of the pack `tasks` to the role that may answer. A threshold is a point at
+//! not built: no rung here), then a question of the pack `tasks` to the role that may answer. A threshold is a point at
 //! which to ask and never a limit: no verb here slows, holds or refuses a call.
 //!
 //! Every name the pack declares is a constant here.
@@ -16,7 +16,7 @@ pub mod ladder;
 #[cfg(test)]
 mod tests;
 
-pub use body::VolumeBody;
+pub use body::{VolumeBody, question_key};
 pub use declaration::{VERSION, declaration};
 
 use core_pack_api::base::register::Name;
@@ -24,12 +24,25 @@ use core_pack_api::base::register::Name;
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = Name::new("volume");
 
-/// Its one kind and its table.
+/// Its kinds and their tables.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// One question about one subject (a caller or a verb): counts, names and states, no content of a call.
+    /// One question about one subject (a caller or a verb) and one kind of crossing: counts, names and states, no
+    /// content of a call. A caller's question is kept under the caller's id and goes with the erase of the caller.
     pub const QUESTION: Name = Name::new("volume.question");
     pub const TABLE_QUESTION: Name = Name::new("volume.question");
+    /// Where the sweep at one place stopped: the key of the last question it took.
+    pub const SWEEP_PLACE: Name = Name::new("volume.sweep_place");
+    pub const TABLE_SWEEP_PLACE: Name = Name::new("volume.sweep_place");
+    /// The core's kind of a person or an agent: a caller's question goes with its erase.
+    pub const PERSON: Name = Name::new("people.person");
+}
+
+/// The kinds of crossing. One question per subject and kind; another pack that reports names its own kind.
+pub mod crossing {
+    use core_pack_api::base::register::Name;
+    /// A tally of calls past `volume.per_caller` or `volume.per_verb`: the one kind the Grant rule may answer.
+    pub const CALLS: Name = Name::new("volume.calls");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -69,18 +82,13 @@ pub mod outside {
     use core_pack_api::base::register::Name;
     // NAMES[tasks]
     pub const TASKS_ASK: Name = Name::new("tasks.ask");
-    // NAMES[tasks]
-    pub const TASKS_GET: Name = Name::new("tasks.get");
+    /// The table of `tasks` the sweep reads an ask's settlement from (key `<ask>/settlement`). NAMES[tasks], section 4.
+    pub const TASKS_SETTLEMENT: Name = Name::new("tasks.settlement");
 }
 
-/// Receipt words and refusal words.
+/// Refusal words. The pack declares no receipt word: no act of its ends in one.
 pub mod words {
     use core_pack_api::base::register::Name;
-    pub const ASKED: Name = Name::new("volume.asked");
-    pub const PASSED_BY_RULE: Name = Name::new("volume.passed_by_rule");
-    pub const ANSWERED: Name = Name::new("volume.answered");
-    pub const LABELLED: Name = Name::new("volume.labelled");
-    pub const RECEIPTS: &[Name] = &[ASKED, PASSED_BY_RULE, ANSWERED, LABELLED];
 
     /// The input's arguments do not decode as the verb's input form.
     pub const INPUT_UNREADABLE: Name = Name::new("volume.input_unreadable");
@@ -92,13 +100,13 @@ pub mod words {
     pub const NOT_OWN_ACT: Name = Name::new("volume.not_own_act");
     /// The asked question is not settled yet, or settled with no answer of the two.
     pub const NOT_SETTLED: Name = Name::new("volume.not_settled");
-    /// A report names more names than the ceiling in code.
-    pub const INPUT_TOO_LARGE: Name = Name::new("volume.input_too_large");
+    /// A report at a place the standing question of its subject and kind is not inside.
+    pub const QUESTION_STANDS_ELSEWHERE: Name = Name::new("volume.question_stands_elsewhere");
     /// A label past the key `volume.outcome.horizon_seconds`.
     pub const PAST_HORIZON: Name = Name::new("volume.past_horizon");
     /// The body was called with a name that is not one of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("volume.no_such_entry");
-    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_QUESTION, NOT_OWN_ACT, NOT_SETTLED, INPUT_TOO_LARGE, PAST_HORIZON, NO_SUCH_ENTRY];
+    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_QUESTION, NOT_OWN_ACT, NOT_SETTLED, QUESTION_STANDS_ELSEWHERE, PAST_HORIZON, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].

@@ -34,7 +34,8 @@ pub enum Subject {
 }
 
 impl Subject {
-    /// The question's id: the caller's own id, or a fingerprint of the verb's name. One question per subject.
+    /// The subject's id: the caller's own id (a question about a caller is kept under it and goes with the erase
+    /// of that caller), or a fingerprint of the verb's name.
     pub fn id(&self) -> Id {
         match self {
             Subject::Caller(id) => *id,
@@ -72,8 +73,6 @@ impl Verdict {
 pub enum AnsweredBy {
     /// The rule: a known caller under a Grant that covers the verb.
     Rule,
-    /// The typed path (`checkin.decide`, need G9: not built, never written today).
-    Typed,
     /// The person who answered the question of `tasks`.
     Person(Id),
 }
@@ -83,8 +82,9 @@ pub enum AnsweredBy {
 pub enum QuestionState {
     /// Kept and not asked yet: the next sweep takes it.
     Open,
-    /// Asked of a person: the ask of `tasks` it waits on.
-    Asked { ask: Id },
+    /// Asked of a person: the ask of `tasks` it waits on. `None`: the ask was made and its id was not read back;
+    /// the sweep does not ask again, and a person's label is the question's later word.
+    Asked { ask: Option<Id> },
     /// Answered; the answer covers a later crossing of its subject for `volume.answer.covers_seconds`.
     Answered { verdict: Verdict, by: AnsweredBy, at: Moment },
 }
@@ -104,10 +104,24 @@ pub struct Named {
     pub count: u64,
 }
 
-/// A row of `volume.question` (stored by name). Key: the subject's id (33 stored bytes), then `/question`.
+/// The answer and the label of the question that stood before this one for the same subject and kind: a new
+/// crossing after the answer's cover opens a new question and the earlier decision is kept on it (the old
+/// decision "outlives the check").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Earlier {
+    pub verdict: Verdict,
+    pub by: AnsweredBy,
+    pub at: Moment,
+    pub label: Option<Label>,
+}
+
+/// A row of `volume.question` (stored by name). Key: the subject's id (33 stored bytes), then `/question/`, then
+/// the kind's name: one question per subject and kind.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestionRow {
     pub subject: Subject,
+    /// The kind of crossing (`crossing::CALLS` for the core's tally; every other owner reports its own kind).
+    pub kind: Name,
     /// The tally of the first crossing, and the window it was counted in.
     pub tally: u64,
     pub window_seconds: u64,
@@ -122,6 +136,15 @@ pub struct QuestionRow {
     pub state: QuestionState,
     /// In the first form (no skip: the row also travels positionally inside `QuestionSeen`).
     pub label: Option<Label>,
+    /// The answer and label of the question before this one, when there was one.
+    pub earlier: Option<Earlier>,
+}
+
+/// The pack's one row of `volume.sweep_place` for each place a sweep ran at: the key of the last question swept,
+/// so that the next sweep starts after it and no open question waits behind a full page.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SweepPlace {
+    pub last: Vec<u8>,
 }
 
 /// `volume.report`: one crossing. The pack's job reports from the core's tally (G189, not built); until then a host
@@ -129,6 +152,8 @@ pub struct QuestionRow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportArgs {
     pub subject: Subject,
+    /// The kind of crossing: one question per subject and kind, and an answer covers its own kind alone.
+    pub kind: Name,
     pub tally: u64,
     pub machine: Option<Id>,
     pub names: Vec<Named>,
@@ -137,7 +162,8 @@ pub struct ReportArgs {
 /// What `volume.report` answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reported {
-    /// The question's id; `None` when nothing was opened (below the threshold, or `volume.on` is off).
+    /// The question (its subject's id; with the report's kind it is a `QuestionRef`); `None` when nothing was
+    /// opened (below the threshold, or `volume.on` is off).
     pub question: Option<Id>,
     /// True when this report opened a new question; false when it counted into one (or opened none).
     pub opened: bool,
@@ -159,30 +185,31 @@ pub struct Swept {
 }
 
 /// `volume.answer`: the question, whose ask the pack reads from `tasks` itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnswerArgs {
-    pub question: Id,
+    pub question: QuestionRef,
 }
 
 /// `volume.label`: an Owner's or an Admin's later word.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LabelArgs {
-    pub question: Id,
+    pub question: QuestionRef,
     pub verdict: Verdict,
 }
 
 /// What `volume.answer` and `volume.label` answer: the question and its state, never content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Moved {
-    pub question: Id,
+    pub question: QuestionRef,
     pub state: QuestionState,
     pub label: Option<Label>,
 }
 
-/// `volume.get`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One question: its subject's id and its kind. The input of `volume.get`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestionRef {
-    pub question: Id,
+    pub subject: Id,
+    pub kind: Name,
 }
 
 /// `volume.questions`: the questions at the call's place.
@@ -190,14 +217,14 @@ pub struct QuestionRef {
 pub struct QuestionsArgs {
     /// Only the questions not answered yet.
     pub open_only: bool,
-    /// How many at most; 0 reads the key `volume.sweep.page`.
+    /// How many at most; 0 reads the key `volume.sweep.page`. Never more than `ladder::QUESTIONS_AT_MOST`.
     pub count: u32,
 }
 
 /// One question as a read gives it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestionSeen {
-    pub question: Id,
+    pub question: QuestionRef,
     pub row: QuestionRow,
 }
 
@@ -208,8 +235,9 @@ pub struct QuestionsSeen {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The forms of `tasks` this pack sends and reads, spelt again (its crate is not named).
-// NAMES[tasks]: copied from the published names file, section 3; compared byte for byte when `tasks` lands.
+// The forms of `tasks` this pack sends and reads, spelt again (its crate is not named): the one place for them.
+// NAMES[tasks]: pasted from the published names, section 3; the tests compare a request, an answer and a stored
+// settlement with `pack_tasks::forms` byte for byte.
 // ---------------------------------------------------------------------------------------------
 
 pub mod tasks {
@@ -264,9 +292,20 @@ pub mod tasks {
         /// `TaskState`, by its number; this pack does not read it.
         pub state: u32,
     }
-    /// `tasks.form.task_ref`.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct TaskRef {
-        pub task: Id,
+    /// How an ask settled (the row `tasks.settlement`, stored by name).
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Settled {
+        Decided { option: String },
+        Collected { words: Vec<(Id, String)> },
+        ByDefault { branch: DefaultBranch },
+        NoAnswer,
+        No,
+        Conflict,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct SettlementRow {
+        pub ask: Id,
+        pub how: Settled,
+        pub answers: Vec<Id>,
     }
 }

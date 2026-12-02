@@ -18,4 +18,5 @@ core-gate = { workspace = true }
 core-grant = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
+pack-tasks = { path = "../pack-tasks" }
 proptest = { workspace = true }

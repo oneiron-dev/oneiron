@@ -2,37 +2,36 @@
 //! refuses no call for its volume: a report below the threshold, or with `volume.on` off, opens nothing and
 //! answers at once.
 
-use crate::declaration::declaration;
-use crate::forms::tasks::{AskArgs, AskOption, AskSpec, Asked, DefaultBranch, Rec};
+use crate::declaration::{PER_CALLER, PER_VERB, SWEEP_PAGE, declaration};
+use crate::forms::tasks::{AskArgs, Settled, SettlementRow};
 use crate::forms::{
-    AnswerArgs, AnsweredBy, Label, LabelArgs, Moved, QuestionRef, QuestionRow, QuestionSeen, QuestionState, QuestionsArgs,
-    QuestionsSeen, ReportArgs, Reported, Swept, Verdict,
+    AnswerArgs, AnsweredBy, Label, LabelArgs, Moved, QuestionRef, QuestionRow, QuestionSeen, QuestionState, QuestionsArgs, QuestionsSeen,
+    ReportArgs, Reported, SweepPlace, Swept, Verdict,
 };
-use crate::ladder::{self, MAX_NAMES_TAKEN_IN, Rung, Thresholds};
+use crate::ladder::{self, Rung, Thresholds};
 use crate::{PACK, keys, kinds, outside, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// The typed question's text, as the old worker worded it (`wire_health.rs` `WORDING`).
-pub const WORDING: &str = "Is everything okay past this threshold: a bot, or a valid burst?";
-
-/// The key of a subject's question: its id's 33 stored bytes, then `/question`.
-pub fn question_key(question: &Id) -> RowKey {
-    let mut key = question.to_stored().to_vec();
-    key.extend_from_slice(b"/question");
-    RowKey::new(kinds::TABLE_QUESTION, key)
+/// The key of the question of one subject and kind: the subject's id (33 stored bytes), `/question/`, the kind's
+/// name. A caller's question so stands under the caller's id and goes with the erase of that caller.
+pub fn question_key(subject: &Id, kind: &Name) -> RowKey {
+    RowKey::new(kinds::TABLE_QUESTION, [subject.to_stored().as_slice(), b"/question/", kind.as_str().as_bytes()].concat())
 }
 
 /// The key of the settlement row of an ask of `tasks` (`<ask>/settlement`). NAMES[tasks], section 4.
 fn settlement_key(ask: &Id) -> RowKey {
-    let mut key = ask.to_stored().to_vec();
-    key.extend_from_slice(b"/settlement");
-    RowKey::new(Name::new("tasks.settlement"), key)
+    RowKey::new(outside::TASKS_SETTLEMENT, [ask.to_stored().as_slice(), b"/settlement"].concat())
+}
+
+/// The key of the row that keeps where the sweep at `place` stopped: one row for each place swept.
+pub fn sweep_place_key(place: &Place) -> RowKey {
+    RowKey::new(kinds::TABLE_SWEEP_PLACE, encode(place))
 }
 
 #[derive(Clone, Debug)]
@@ -60,14 +59,22 @@ fn unreadable(e: impl std::fmt::Display) -> Refusal {
 }
 
 /// A question row read by its key, cut to `place`: a row out of reach reads as no row.
-fn question_at(view: &dyn View, place: &Place, question: &Id) -> Result<Option<(Row, QuestionRow)>, Refusal> {
-    match view.get(&question_key(question)) {
+fn question_at(view: &dyn View, place: &Place, question: &QuestionRef) -> Result<Option<(Row, QuestionRow)>, Refusal> {
+    match view.get(&question_key(&question.subject, &question.kind)) {
         Some(row) if row.place.is_inside(place) => {
             let q = row.read_in_form::<QuestionRow>().map_err(unreadable)?;
             Ok(Some((row, q)))
         }
         _ => Ok(None),
     }
+}
+
+/// A put of one of the pack's rows that expects the row as it was read (absent when none was): a row gone or
+/// changed since it was read is not written over (old `put_check`).
+fn put<T: Serialize>(key: RowKey, kind: Name, place: Place, read: Option<&Row>, row: &T) -> Result<Batch, Refusal> {
+    let draft = Draft::in_form(key.clone(), kind, place, row).map_err(unreadable)?;
+    let expected = read.map_or(Expected::Absent, |r| Expected::Version(r.version()));
+    Ok(Batch::new().expect(key, expected).put(draft))
 }
 
 impl VolumeBody {
@@ -91,82 +98,67 @@ impl VolumeBody {
         cx.settings.get(&keys::ON).and_then(|v| v.as_bool()).unwrap_or(true)
     }
 
+    /// The sweep's page; like a threshold, 0 or below reads as the default (a page of 0 would sweep nothing).
+    fn page(&self, cx: &ActContext) -> usize {
+        usize::try_from(ladder::threshold_or_default(self.int(cx, &keys::SWEEP_PAGE), SWEEP_PAGE)).unwrap_or(usize::MAX)
+    }
+
     fn thresholds(&self, cx: &ActContext) -> Thresholds {
         let u = |key: &Name| u64::try_from(self.int(cx, key)).unwrap_or(0);
         Thresholds {
             window_seconds: u(&keys::WINDOW),
-            per_verb: u(&keys::PER_VERB),
-            per_caller: u(&keys::PER_CALLER),
+            per_verb: ladder::threshold_or_default(self.int(cx, &keys::PER_VERB), PER_VERB),
+            per_caller: ladder::threshold_or_default(self.int(cx, &keys::PER_CALLER), PER_CALLER),
             covers_seconds: u(&keys::ANSWER_COVERS_SECONDS),
             max_names: usize::try_from(self.int(cx, &keys::QUESTION_MAX_NAMES)).unwrap_or(0),
         }
     }
 
-    fn put(&self, cx: &ActContext, key: RowKey, read: Option<&Row>, row: &QuestionRow) -> Result<Batch, Refusal> {
-        let place = read.map_or(cx.place, |r| r.place);
-        let draft = Draft::in_form(key.clone(), kinds::QUESTION, place, row).map_err(unreadable)?;
-        // A row gone since it was read stays gone (old `put_check`): the batch expects the row as read.
-        let expected = read.map_or(Expected::Absent, |r| Expected::Version(r.version()));
-        Ok(Batch::new().expect(key, expected).put(draft))
-    }
-
-    /// `volume.report`: fold one crossing into its subject's question. The call that crossed is not touched.
+    /// `volume.report`: fold one crossing into the question of its subject and kind. The call that crossed is not
+    /// touched. The names are cut to the kept number, never refused.
     fn report(&self, cx: &ActContext, view: &dyn View, args: ReportArgs) -> Result<Answer, Refusal> {
-        if args.names.len() > MAX_NAMES_TAKEN_IN {
-            return Err(Refusal::new(words::INPUT_TOO_LARGE, format!("a report names at most {MAX_NAMES_TAKEN_IN} names (a ceiling in code)")));
-        }
         let t = self.thresholds(cx);
-        if !self.on(cx) || !ladder::crosses(&args.subject, args.tally, &t) {
+        if !self.on(cx) || !ladder::crosses(&args.subject, &args.kind, args.tally, &t) {
             return Ok(Answer { output: encode(&Reported { question: None, opened: false, crossings: 0 }), ..Answer::default() });
         }
         let id = args.subject.id();
-        let existing = question_at(view, &cx.place, &id)?;
-        let (read, old) = existing.map_or((None, None), |(r, q)| (Some(r), Some(q)));
+        let key = question_key(&id, &args.kind);
+        let read = view.get(&key);
+        if let Some(standing) = read.as_ref().filter(|row| !row.place.is_inside(&cx.place)) {
+            return Err(Refusal::new(
+                words::QUESTION_STANDS_ELSEWHERE,
+                format!("the question of this subject and kind stands at {:?}: report there, or at a place it is inside", standing.place),
+            ));
+        }
+        let old = read.as_ref().map(|row| row.read_in_form::<QuestionRow>().map_err(unreadable)).transpose()?;
         let (row, opened) = ladder::fold(old, &args, cx.at, &t);
-        let batch = self.put(cx, question_key(&id), read.as_ref(), &row)?;
+        let place = read.as_ref().map_or(cx.place, |r| r.place);
+        let batch = put(key, kinds::QUESTION, place, read.as_ref(), &row)?;
         Ok(Answer { output: encode(&Reported { question: Some(id), opened, crossings: row.crossings }), batch, ..Answer::default() })
     }
 
-    /// The settled answer of the ask of `tasks` a question waits on: the option and the person who gave it.
-    /// NAMES[tasks]: the row `tasks.settlement` (`SettlementRow { ask, how: Settled, answers }`), stored by name.
-    fn settled(&self, view: &dyn View, ask: &Id) -> Option<(Verdict, Id)> {
+    /// The settlement of the ask of `tasks` a question waits on, and its moment (the Gate's stamp on that row).
+    /// NAMES[tasks]: the row `tasks.settlement`, stored by name.
+    fn settled(&self, view: &dyn View, ask: &Id) -> Option<(Settled, Moment)> {
         let row = view.get(&settlement_key(ask))?;
-        let s: tasks_rows::SettlementRow = row.read_in_form().ok()?;
-        match s.how {
-            tasks_rows::Settled::Collected { words } => {
-                let (by, option) = words.into_iter().next()?;
-                Some((Verdict::from_option(&option)?, by))
-            }
-            _ => None,
-        }
+        let s: SettlementRow = row.read_in_form().ok()?;
+        Some((s.how, row.stamp.when))
     }
 
-    /// The ask of the last rung: one question of `tasks` to the people that may answer. Answers the ask's id, or
-    /// `None` when it was not made (held, refused, nobody to name): the question stays open for the next sweep.
-    fn ask_person(&self, core: &dyn CoreCalls, who: Vec<Id>) -> Result<Option<Id>, HeldAct> {
+    /// The ask of the last rung: one question of `tasks`, at the question's place, to the people that may answer.
+    /// `None`: no ask was made (refused, or nobody to name) and the question stays open for the next sweep. Once
+    /// the ask is MADE the question is written as asked in this same act, whether or not the ask's id reads back
+    /// (`ask: None`): no later sweep asks a second time. A held ask is waited on (the sweep's act runs again
+    /// when it is decided and gets the same inner act).
+    fn ask_person(&self, core: &dyn CoreCalls, place: Place, q: &QuestionRow, who: Vec<Id>) -> Result<Option<QuestionState>, HeldAct> {
         if who.is_empty() {
             return Ok(None);
         }
-        let option = |v: Verdict| AskOption { id: v.option().to_string(), then: String::from("the question is answered; nothing else changes") };
-        let spec = AskSpec {
-            what: WORDING.to_string(),
-            options: vec![option(Verdict::ValidBurst), option(Verdict::ABot)],
-            rec: None::<Rec>,
-            who,
-            need: 1,
-            decide: None,
-            until: None,
-            default: DefaultBranch::AskMe,
-            consult: false,
-        };
-        // A held ask is waited on (the sweep's act runs again when it is decided and gets the same inner act):
-        // left open, it would be asked a second time by the next sweep.
-        // OPEN[vol-not-at-hand]: `DoneNotAtHand` (the ask was applied, its id is not at hand) leaves the question
-        // open; reachable only once VOL-ROLE-HOLDERS names whom to ask.
-        match core.call_verb(&outside::TASKS_ASK, &encode(&AskArgs { task: None, spec })) {
-            InnerCall::Done(bytes) => Ok(postcard::from_bytes::<Asked>(&bytes).ok().map(|a| a.ask)),
+        let args = encode(&AskArgs { task: None, spec: ladder::ask_spec(q, who) });
+        match core.call_verb(&outside::TASKS_ASK, &ActInput { place: Some(place), args, ..ActInput::default() }.encode()) {
             InnerCall::Held(held) => Err(held),
-            _ => Ok(None),
+            InnerCall::Refused(_) => Ok(None),
+            made => Ok(Some(ladder::asked(&made))),
         }
     }
 
@@ -182,53 +174,56 @@ impl VolumeBody {
         false
     }
 
-    /// `volume.sweep`, the job: each open question, in key order, at most `volume.sweep.page`.
+    /// `volume.sweep`, the job: the open questions in key order, at most `volume.sweep.page`, from after the last
+    /// one the sweep before took at this place (kept in the row `volume.sweep_place`) and round to the first.
     fn sweep(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let mut swept = Swept::default();
         let mut batch = Batch::new();
         if !self.on(cx) {
             return Ok(Answer { output: encode(&swept), ..Answer::default() });
         }
-        let page = usize::try_from(self.int(cx, &keys::SWEEP_PAGE)).unwrap_or(0);
-        let open = view
+        let page = self.page(cx);
+        let mut open: Vec<(Vec<u8>, Row, QuestionRow)> = view
             .scan(&kinds::TABLE_QUESTION, &[])
             .into_iter()
             .filter(|(_, row)| row.place.is_inside(&cx.place))
             .filter_map(|(key, row)| row.read_in_form::<QuestionRow>().ok().map(|q| (key, row, q)))
             .filter(|(_, _, q)| ladder::is_open(&q.state))
-            .take(page);
-        for (key, read, mut q) in open {
+            .collect();
+        open.sort_by(|a, b| a.0.cmp(&b.0));
+        let place_key = sweep_place_key(&cx.place);
+        let place_row = view.get(&place_key);
+        let last = place_row.as_ref().and_then(|row| row.read_in_form::<SweepPlace>().ok()).unwrap_or_default().last;
+        let keys: Vec<&[u8]> = open.iter().map(|(key, _, _)| key.as_slice()).collect();
+        let taken = ladder::page_after(&keys, &last, page);
+        for i in &taken {
+            let (key, read, q) = &open[*i];
             let next = match &q.state {
-                QuestionState::Open => match ladder::rung(self.known_under_grant(&q), false) {
-                    Rung::Rule => {
-                        swept.passed_by_rule += 1;
-                        Some(ladder::answered(Verdict::ValidBurst, AnsweredBy::Rule, cx.at))
-                    }
-                    // G9: the typed path is not built; `rung` never answers it while `typed_path` is false.
-                    Rung::Typed => None,
-                    Rung::Person => match self.ask_person(core, self.answerers()) {
-                        Ok(asked) => asked.map(|ask| {
-                            swept.asked += 1;
-                            QuestionState::Asked { ask }
-                        }),
+                QuestionState::Open => match ladder::rung(&q.kind, self.known_under_grant(q)) {
+                    Rung::Rule => Some(QuestionState::Answered { verdict: Verdict::ValidBurst, by: AnsweredBy::Rule, at: cx.at }),
+                    Rung::Person => match self.ask_person(core, read.place, q, self.answerers()) {
+                        Ok(asked) => asked,
                         Err(held) => return Ok(Answer::waiting_on(held)),
                     },
                 },
-                QuestionState::Asked { ask } => self.settled(view, ask).map(|(verdict, by)| {
-                    swept.answered += 1;
-                    ladder::answered(verdict, AnsweredBy::Person(by), cx.at)
-                }),
-                QuestionState::Answered { .. } => None,
+                QuestionState::Asked { ask: Some(ask) } => self.settled(view, ask).map(|(how, at)| ladder::after_settlement(&how, at)),
+                QuestionState::Asked { ask: None } | QuestionState::Answered { .. } => None,
             };
-            match next {
-                Some(state) => {
-                    q.state = state;
-                    let rk = RowKey::new(kinds::TABLE_QUESTION, key);
-                    let b = self.put(cx, rk, Some(&read), &q)?;
-                    batch = batch.and(b);
-                }
-                None => swept.left_open += 1,
+            match &next {
+                Some(QuestionState::Answered { by: AnsweredBy::Rule, .. }) => swept.passed_by_rule += 1,
+                Some(QuestionState::Answered { .. }) => swept.answered += 1,
+                Some(QuestionState::Asked { .. }) => swept.asked += 1,
+                // Not asked, not settled yet, or settled with no answer of the two: the next sweep takes it again.
+                Some(QuestionState::Open) | None => swept.left_open += 1,
             }
+            if let Some(state) = next {
+                let row = QuestionRow { state, ..q.clone() };
+                batch = batch.and(put(RowKey::new(kinds::TABLE_QUESTION, key.clone()), kinds::QUESTION, read.place, Some(read), &row)?);
+            }
+        }
+        // The sweep's place moves in the same act as what the sweep did.
+        if let Some(new_last) = taken.last().map(|i| open[*i].0.clone()).filter(|new_last| new_last != &last) {
+            batch = batch.and(put(place_key, kinds::SWEEP_PLACE, cx.place, place_row.as_ref(), &SweepPlace { last: new_last })?);
         }
         Ok(Answer { output: encode(&swept), batch, ..Answer::default() })
     }
@@ -241,14 +236,14 @@ impl VolumeBody {
         let Some((read, mut q)) = question_at(view, &cx.place, &args.question)? else {
             return Err(Refusal::new(words::NO_SUCH_QUESTION, "no such question here"));
         };
-        let QuestionState::Asked { ask } = q.state else {
-            return Err(Refusal::new(words::NOT_SETTLED, "the question waits on no ask"));
+        let Some((how, at)) = (match q.state {
+            QuestionState::Asked { ask: Some(ask) } => self.settled(view, &ask),
+            _ => None,
+        }) else {
+            return Err(Refusal::new(words::NOT_SETTLED, "the question waits on no settled ask"));
         };
-        let Some((verdict, by)) = self.settled(view, &ask) else {
-            return Err(Refusal::new(words::NOT_SETTLED, "the ask is not settled with one of the two answers"));
-        };
-        q.state = ladder::answered(verdict, AnsweredBy::Person(by), cx.at);
-        let batch = self.put(cx, question_key(&args.question), Some(&read), &q)?;
+        q.state = ladder::after_settlement(&how, at);
+        let batch = put(question_key(&args.question.subject, &args.question.kind), kinds::QUESTION, read.place, Some(&read), &q)?;
         Ok(Answer { output: encode(&Moved { question: args.question, state: q.state, label: q.label }), batch, ..Answer::default() })
     }
 
@@ -266,29 +261,30 @@ impl VolumeBody {
             ));
         }
         q.label = Some(Label { verdict: args.verdict, by: cx.actor.id, at: cx.at });
-        let batch = self.put(cx, question_key(&args.question), Some(&read), &q)?;
+        let batch = put(question_key(&args.question.subject, &args.question.kind), kinds::QUESTION, read.place, Some(&read), &q)?;
         Ok(Answer { output: encode(&Moved { question: args.question, state: q.state, label: q.label }), batch, ..Answer::default() })
     }
 
     fn get(&self, cx: &ActContext, view: &dyn View, args: QuestionRef) -> Result<Answer, Refusal> {
-        let Some((_, row)) = question_at(view, &cx.place, &args.question)? else {
+        let Some((_, row)) = question_at(view, &cx.place, &args)? else {
             return Err(Refusal::new(words::NO_SUCH_QUESTION, "no such question here"));
         };
-        Ok(Answer { output: encode(&QuestionSeen { question: args.question, row }), ..Answer::default() })
+        Ok(Answer { output: encode(&QuestionSeen { question: args, row }), ..Answer::default() })
     }
 
     fn questions(&self, cx: &ActContext, view: &dyn View, args: QuestionsArgs) -> Result<Answer, Refusal> {
         let count = match args.count {
-            0 => usize::try_from(self.int(cx, &keys::SWEEP_PAGE)).unwrap_or(0),
+            0 => self.page(cx),
             n => n as usize,
-        };
+        }
+        .min(ladder::QUESTIONS_AT_MOST);
         let mut seen: Vec<QuestionSeen> = view
             .scan(&kinds::TABLE_QUESTION, &[])
             .into_iter()
             .filter(|(_, row)| row.place.is_inside(&cx.place))
             .filter_map(|(_, row)| {
                 let q = row.read_in_form::<QuestionRow>().ok()?;
-                (!args.open_only || ladder::is_open(&q.state)).then(|| QuestionSeen { question: q.subject.id(), row: q })
+                (!args.open_only || ladder::is_open(&q.state)).then(|| QuestionSeen { question: QuestionRef { subject: q.subject.id(), kind: q.kind.clone() }, row: q })
             })
             .take(count.saturating_add(1))
             .collect();
@@ -322,33 +318,5 @@ impl CompiledBody for VolumeBody {
 
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{hook}: the pack declares no hook")))
-    }
-}
-
-/// The rows of `tasks` this pack reads, spelt again by name (NAMES[tasks], section 3: `SettlementRow`, `Settled`).
-mod tasks_rows {
-    use super::Id;
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum DefaultBranch {
-        Proceed,
-        Hold,
-        AskMe,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Settled {
-        Decided { option: String },
-        Collected { words: Vec<(Id, String)> },
-        ByDefault { branch: DefaultBranch },
-        NoAnswer,
-        No,
-        Conflict,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct SettlementRow {
-        pub ask: Id,
-        pub how: Settled,
-        pub answers: Vec<Id>,
     }
 }
