@@ -82,15 +82,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     vec![
         run,
         VerbDecl::write(verbs::FINDING_ADD, form::FINDING_ARGS, form::FINDING_ADDED, REVERSIBLE_WORK, Undo::Unstated, &fx),
-        // A new triage stands beside the old one: making it again is its own way back.
-        VerbDecl::write(
-            verbs::TRIAGE_MAKE,
-            form::TRIAGE_ARGS,
-            form::TRIAGED,
-            REVERSIBLE_WORK,
-            Undo::ByVerb { verb: verbs::TRIAGE_MAKE },
-            &fx,
-        ),
+        // A new triage stands beside the old one and removes nothing: no verb undoes it, and none names itself.
+        VerbDecl::write(verbs::TRIAGE_MAKE, form::TRIAGE_ARGS, form::TRIAGED, REVERSIBLE_WORK, Undo::Unstated, &fx),
         VerbDecl::write(verbs::OUTCOME_RECORD, form::OUTCOME_ARGS, form::OUTCOME_RECORDED, REVERSIBLE_WORK, Undo::Unstated, &fx),
         // The Owner's verdict is the act of this verb: the Gate judges its power, and no role preset gives it.
         VerbDecl::write(verbs::OUTCOME_OWNER_VERDICT, form::OWNER_VERDICT_ARGS, form::OUTCOME_RECORDED, REVERSIBLE_WORK, Undo::Unstated, &fx),

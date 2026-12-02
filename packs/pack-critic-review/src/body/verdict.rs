@@ -3,20 +3,20 @@
 //! their persistence: each is a row written once beside the earlier ones, with its sources).
 
 use super::{
-    CriticBody, OUTCOME_PURPOSE, TRIAGE_PURPOSE, bounds, draft, made_by_act, needs_anchor, output, part_key, parts_of, review_at,
-    reviews_of, setting_int, writer,
+    CriticBody, OUTCOME_PURPOSE, TRIAGE_PURPOSE, bounds, draft, made_by_act, memory_row_at_hand, needs_anchor, output, own_id, part_key, parts_of,
+    review_at, reviews_of, setting_int, writer,
 };
 use crate::declaration::EXPLORE_PER_MILLE;
 use crate::forms::{
     Anchor, FindingBody, Heard, OutcomeArgs, OutcomeBody, OutcomeRecorded, OwnerVerdictArgs, PlacedRef, ReliabilityAnswer, ReliabilityAsked,
     TaskOutcome, TaskResultRow, TriageArgs, TriageBody, Triaged, TypeOf,
 };
-use crate::rules::{Read, Reliability, check_anchor, triage, weights};
+use crate::rules::{Read, Reliability, check_anchor, check_whole, scoring_of, triage, weights};
 use crate::{keys, kinds, others, receipts, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
-use core_pack_api::rows::memory::{TABLE_ENTITY, TABLE_RECORD, WriterClass};
+use core_pack_api::rows::memory::{TABLE_ENTITY, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, InnerCall};
@@ -27,10 +27,13 @@ impl CriticBody {
         let (_, args): (_, TriageArgs) = self.input(&verbs::TRIAGE_MAKE, cx, input)?;
         let (review_row, review) = review_at(view, cx, &args.review)?;
         let findings: Vec<(Id, FindingBody)> = parts_of(view, &kinds::FINDING, &args.review)?;
+        // A finding the caller may not read (one of its served rows is out of the caller's reach) is not left out
+        // in silence: a triage of part of the findings is refused.
+        check_whole(findings.len(), review.findings)?;
         let reads = findings
             .iter()
             .map(|(id, body)| {
-                let at = review.runs.iter().position(|run| run == &body.run).ok_or_else(|| Refusal::new(words::ROW_UNREADABLE, "a finding names no run of its review"))?;
+                let at = review.runs.iter().position(|run| run == &Some(body.run)).ok_or_else(|| Refusal::new(words::ROW_UNREADABLE, "a finding names no run of its review"))?;
                 Ok(Read { id: *id, definition: review.critics[at].definition, hard_check: review.critics[at].hard_check, body })
             })
             .collect::<Result<Vec<_>, Refusal>>()?;
@@ -82,10 +85,10 @@ impl CriticBody {
             Some(Anchor::OwnerVerdict { .. }) => return Err(Refusal::new(words::INPUT_UNREADABLE, format!("the Owner's verdict is recorded with {}", verbs::OUTCOME_OWNER_VERDICT))),
             Some(Anchor::TaskResult { .. }) => return Err(Refusal::new(words::INPUT_UNREADABLE, "a task's result anchors an outcome only through the feed of tasks.result")),
             // What arrives is data: a held-out run or an audit anchors only as a row of Memory's that this act is
-            // shown at its place; an id that names no such row anchors nothing.
+            // shown at its place; an id that names no such row anchors nothing. One that does is stated by the
+            // caller and scores none: the row proves nothing of its kind.
             Some(Anchor::HeldOutRun { run: row } | Anchor::Audit { audit: row }) => {
-                let at_hand = [TABLE_RECORD, TABLE_ENTITY].contains(&row.table) && view.get(row).is_some_and(|found| found.place.is_inside(&cx.place));
-                if !at_hand {
+                if !memory_row_at_hand(view, cx, row) {
                     return Err(Refusal::new(words::NO_SUCH_ANCHOR, "the row named as the anchor is no row of Memory's at hand at this place"));
                 }
             }
@@ -107,6 +110,12 @@ impl CriticBody {
         if !human {
             return Err(Refusal::new(words::NOT_A_PERSON, format!("{} is a person's own act: an agent, a pack or a machine gives no verdict of the Owner's", verbs::OUTCOME_OWNER_VERDICT)));
         }
+        // The Owner himself decided this call (CRIT-OWNER, landed): an Owner started it, and no other pack's body
+        // called this verb inside his act. A person who holds the power by a Grant is no Owner.
+        let by_the_owner = cx.actor_is_owner(&core.owners()?) && !core.called_by_a_body();
+        if !by_the_owner {
+            return Err(Refusal::new(words::NOT_THE_OWNER, format!("{} is the Owner's own act: a person under a Grant, or another pack's act, gives no verdict of the Owner's", verbs::OUTCOME_OWNER_VERDICT)));
+        }
         let (_, review) = review_at(view, cx, &args.review)?;
         let place = triage_place(view, cx, &args.review, &args.triage)?;
         let (outcome, batch) = self.outcome(cx, view, core, (place, &review.subject), &args.review, &args.triage, args.held, Some(Anchor::OwnerVerdict { by: cx.actor.id }))?;
@@ -123,16 +132,19 @@ impl CriticBody {
         if view.get(&key).is_some() {
             return Ok((outcome, Batch::new()));
         }
-        let body = OutcomeBody { review: *review, triage: *triage, held, anchor, by: cx.actor.id };
+        let scoring = scoring_of(anchor.as_ref());
+        let body = OutcomeBody { review: *review, triage: *triage, held, anchor, by: cx.actor.id, scoring };
         let row = draft(key, kinds::OUTCOME, place, &body)?;
         let batch = core.memory().put_table_row(view, self.kind(&kinds::OUTCOME), &writer(cx, core), row, &[subject.clone()])?;
         Ok((outcome, batch))
     }
 
-    /// The entry that hears `tasks.result` (old `team_outcome.rs`): a task that reads as done (or failed) is an
-    /// anchored outcome of every triage of every review of that task. The reviews come from this pack's rows,
-    /// never from the settler; a row that does not read or an outcome that is refused is passed by and counted,
-    /// and the settlement never fails on it.
+    /// The entry that hears `tasks.result` (old `team_outcome.rs`): a task's result, Done or Failed (the old
+    /// `TeamOutcome` carries `success` either way), is an outcome of every triage of every review of that task,
+    /// with what the result says, and it SCORES NONE: only an Owner's verdict or a held-out run scores (old
+    /// `team_outcome.rs` lines 122 to 126). The reviews come from this pack's rows, never from the settler; a
+    /// change that does not read and an outcome that is refused are passed by and counted in `skipped`, and the
+    /// settlement never fails on them.
     pub(super) fn outcome_heard(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
         let mut batch = Batch::new();
@@ -141,15 +153,28 @@ impl CriticBody {
         // The same settlement heard twice in one stretch (written, then changed) is written once.
         let mut written = std::collections::BTreeSet::new();
         for change in heard.changes.iter().filter(|change| change.kind == others::TASKS_RESULT && matches!(change.how, HeardHow::Written | HeardHow::Changed)) {
-            let Some(result) = view.get(&change.key).and_then(|row| row.read_in_form::<TaskResultRow>().ok()) else { continue };
-            let Some(result_id) = change.key.key.get(34..).and_then(Id::from_stored) else { continue };
+            let Some(result) = view.get(&change.key).and_then(|row| row.read_in_form::<TaskResultRow>().ok()) else {
+                skipped += 1;
+                continue;
+            };
+            // The key of `tasks.result` as its names page publishes it: the task's 33 bytes, `/`, the result's own.
+            let Some(result_id) = own_id(&change.key.key) else {
+                skipped += 1;
+                continue;
+            };
             let subject = RowKey::by_id(TABLE_ENTITY, result.task);
-            let anchor = Anchor::TaskResult { task: result.task, result: result_id };
+            let anchor = Anchor::TaskResult { task: result.task, result: result_id, outcome: result.outcome, by: result.by, judged: result.judged };
             // Only the reviews of the task that settled are read (old `team_outcome.rs`), by that task's prefix.
             for review in &reviews_of(view, &subject) {
-                let Ok(triages) = parts_of::<TriageBody>(view, &kinds::TRIAGE, review) else { continue };
+                let Ok(triages) = parts_of::<TriageBody>(view, &kinds::TRIAGE, review) else {
+                    skipped += 1;
+                    continue;
+                };
                 for (triage, _) in triages {
-                    let Some(place) = view.get(&part_key(kinds::TRIAGE, review, &triage)).map(|row| row.place) else { continue };
+                    let Some(place) = view.get(&part_key(kinds::TRIAGE, review, &triage)).map(|row| row.place) else {
+                        skipped += 1;
+                        continue;
+                    };
                     // Each outcome lands or fails by itself (old `team_outcome.rs`): a refused one is passed by and
                     // counted, and the stretch is acknowledged, so it is not told again at every tick.
                     let Ok((outcome, more)) = self.outcome(cx, view, core, (place, &subject), review, &triage, result.outcome == TaskOutcome::Done, Some(anchor.clone())) else {
@@ -179,13 +204,16 @@ fn triage_place(view: &dyn View, cx: &ActContext, review: &Id, triage: &Id) -> R
 /// The Gate's word for a verb that no installed pack declares: the one refusal that reads as "not installed".
 const NO_SUCH_VERB: Name = Name::new("gate.no_such_verb");
 
-/// The answer of a read of another pack that may not be installed: its bytes; `None` when the Gate knows no such
-/// verb (or the read is not at hand); any other refusal as it is.
+/// The answer of a read of another pack that may not be installed: its bytes; `None` only when the Gate knows no
+/// such verb; any other refusal as it is; a read held for a person or done with no answer at hand refuses with
+/// `critic.read_not_at_hand` (it is not read as "not installed").
 fn read_if_installed(core: &dyn CoreCalls, verb: &Name, frame: ActInput) -> Result<Option<Vec<u8>>, Refusal> {
     match core.call_verb(verb, &frame.encode()) {
         InnerCall::Done(bytes) => Ok(Some(bytes)),
-        InnerCall::Refused(refusal) if refusal.word != NO_SUCH_VERB => Err(refusal),
-        _ => Ok(None),
+        InnerCall::Refused(refusal) if refusal.word == NO_SUCH_VERB => Ok(None),
+        InnerCall::Refused(refusal) => Err(refusal),
+        InnerCall::Held(_) => Err(Refusal::new(words::READ_NOT_AT_HAND, format!("{verb} is held for a person's answer"))),
+        InnerCall::DoneNotAtHand(_) => Err(Refusal::new(words::READ_NOT_AT_HAND, format!("{verb} is done and its answer is not at hand"))),
     }
 }
 

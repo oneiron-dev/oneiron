@@ -5,7 +5,7 @@
 //! `critic/review/outcomes.rs` with `critic/reliability.rs` (agreement among critics is no anchor).
 
 use crate::forms::{
-    Anchor, CriticAsked, FindingArgs, FindingBody, Flaw, FlawPlace, JoinedFinding, ReviewArgs, Scores, Severity, Verdict, WeightSource,
+    Anchor, CriticAsked, FindingArgs, FindingBody, Flaw, FlawPlace, JoinedFinding, ReviewArgs, Scores, Scoring, Severity, Verdict, WeightSource,
     WeightUsed,
 };
 use crate::{keys, words};
@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The purpose a flaw's identity is made for (one place instead of many: a1).
 pub const FLAW_PURPOSE: Purpose = Purpose::new("critic.flaw.id");
-/// The purpose of a critic's child run id, from the review and the critic (CRIT-I5).
+/// The purpose of a critic's spawn key, from the review and the critic (CRIT-I5).
 pub const RUN_PURPOSE: Purpose = Purpose::new("critic.run.id");
 
 /// The confidence at or above which a joined finding (and a triage) resolves with no person: the old
@@ -134,9 +134,10 @@ pub fn flaw_id(subject: &RowKey, flaw: &Flaw) -> Id {
     Id::of(FLAW_PURPOSE, &[subject.table.as_str().as_bytes(), &subject.key, flaw.kind.as_bytes(), &place])
 }
 
-/// A critic's child run id: from the review and the critic's place in it (CRIT-I5), so the same
-/// review asked again names the same child and `dispatch.spawn` answers the child that exists.
-pub fn run_id(review: &Id, critic: &CriticAsked) -> Id {
+/// A critic's spawn key (`SpawnArgs::id`): from the review and the critic (CRIT-I5), so the same review asked
+/// again sends the same key and `dispatch.spawn` answers the child that exists. It is not the child's id: the
+/// review keeps the child the spawn answered.
+pub fn spawn_key(review: &Id, critic: &CriticAsked) -> Id {
     Id::of(RUN_PURPOSE, &[&review.to_stored(), &critic.definition.to_stored(), critic.lens.as_bytes()])
 }
 
@@ -361,6 +362,26 @@ fn verdict_confidence(findings: &[Read<'_>], rows: &BTreeMap<Id, Reliability>, v
 /// The anchor rule (CRIT-I2, old `ReliabilityOutcomeSource::anchor`): an outcome stands on an Owner's
 /// verdict, a held-out run, an audit, an outcome in the world or a task's result; agreement among
 /// critics is none, and it has no variant. With no anchor the outcome is refused while the key is on.
+/// What an outcome with this anchor weighs (old `critic/review/team_outcome.rs` lines 122 to 126: only an Owner's
+/// verdict or a held-out run scores). A held-out run or an audit named by a caller is a row whose kind no pack
+/// publishes yet: stated, it scores none.
+pub fn scoring_of(anchor: Option<&Anchor>) -> Scoring {
+    match anchor {
+        Some(Anchor::OwnerVerdict { .. }) => Scoring::Scores,
+        Some(Anchor::HeldOutRun { .. } | Anchor::Audit { .. }) => Scoring::StatedScoresNone,
+        _ => Scoring::ScoresNone,
+    }
+}
+
+/// A triage is made of every finding written for its review: a caller shown fewer than the review's count is
+/// refused, with the two numbers and no word of a finding.
+pub fn check_whole(shown: usize, written: u32) -> Result<(), Refusal> {
+    if (shown as u64) < u64::from(written) {
+        return Err(Refusal::new(words::TRIAGE_NOT_WHOLE, format!("the caller is shown {shown} of the {written} findings written for this review")));
+    }
+    Ok(())
+}
+
 pub fn check_anchor(anchor: Option<&Anchor>, needs_anchor: bool, bounds: &Bounds) -> Result<(), Refusal> {
     match anchor {
         // CHOICE[CRIT-anchor]: the design's "refuses without an anchor" is the default of `critic.outcome.needs_anchor`.

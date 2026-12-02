@@ -82,7 +82,7 @@ pub const EFFECT_ROWS: Name = Name::new("critic.rows");
 /// The verbs and kinds of other packs it leans on, spelt as their names pages give them.
 pub mod others {
     use core_pack_api::base::register::Name;
-    // NAMES[agent-dispatch]: no names page yet; built against briefs/agent-dispatch.md section 2.
+    // NAMES[agent-dispatch]: published (shared names page of agent-dispatch); the pack has not landed.
     pub const DISPATCH_SPAWN: Name = Name::new("dispatch.spawn");
     /// Published by `tasks` (shared/names/tasks.md, section 4): the plain table this pack hears.
     pub const TASKS_RESULT: Name = Name::new("tasks.result");
@@ -122,10 +122,20 @@ pub mod words {
     pub const NO_SUCH_REVIEW: Name = Name::new("critic.no_such_review");
     /// The reviewed row is not at hand at the call's place.
     pub const NO_SUCH_SUBJECT: Name = Name::new("critic.no_such_subject");
-    /// The caller of `critic.finding.add` is not a critic's run of that review.
+    /// The caller of `critic.finding.add` is not proved to be a critic's run of that review: every caller today, as
+    /// the core hands a body no run of its act (G76, G31).
     pub const NOT_A_CRITIC_HERE: Name = Name::new("critic.not_a_critic_here");
     /// `critic.outcome.owner_verdict` from an actor that is no human person.
     pub const NOT_A_PERSON: Name = Name::new("critic.not_a_person");
+    /// `critic.outcome.owner_verdict` from a person who is not an Owner, or inside another pack's act.
+    pub const NOT_THE_OWNER: Name = Name::new("critic.not_the_owner");
+    /// A served row a finding names is no record or entity of Memory's at hand at the call's place.
+    pub const NO_SUCH_SERVED_ROW: Name = Name::new("critic.no_such_served_row");
+    /// The caller of `critic.triage.make` is shown fewer findings than the review's count of findings written.
+    pub const TRIAGE_NOT_WHOLE: Name = Name::new("critic.triage.not_whole");
+    /// A read of another pack (`attribution.reliability`, `tasktype.of`) was held for a person, or done with no
+    /// answer at hand: the triage is not made on a weight or a type it could not read.
+    pub const READ_NOT_AT_HAND: Name = Name::new("critic.read_not_at_hand");
     /// A held-out run or an audit named as an anchor is no row of Memory's at hand at the call's place.
     pub const NO_SUCH_ANCHOR: Name = Name::new("critic.no_such_anchor");
     /// A stored row of this pack does not read in its form.
@@ -134,13 +144,29 @@ pub mod words {
     pub const NO_SUCH_ENTRY: Name = Name::new("critic.no_such_entry");
 
     pub const ERRORS: &[Name] =
-        &[NO_ANCHOR, INPUT_UNREADABLE, INPUT_TOO_LARGE, NO_SUCH_REVIEW, NO_SUCH_SUBJECT, NOT_A_CRITIC_HERE, NOT_A_PERSON, NO_SUCH_ANCHOR, ROW_UNREADABLE, NO_SUCH_ENTRY];
+        &[
+            NO_ANCHOR,
+            INPUT_UNREADABLE,
+            INPUT_TOO_LARGE,
+            NO_SUCH_REVIEW,
+            NO_SUCH_SUBJECT,
+            NOT_A_CRITIC_HERE,
+            NOT_A_PERSON,
+            NOT_THE_OWNER,
+            NO_SUCH_ANCHOR,
+            NO_SUCH_SERVED_ROW,
+            TRIAGE_NOT_WHOLE,
+            READ_NOT_AT_HAND,
+            ROW_UNREADABLE,
+            NO_SUCH_ENTRY,
+        ];
 }
 
 /// The purposes its fingerprints are made for (an id is made from who named the thing and by what).
 pub mod purposes {
     use core_pack_api::base::register::Name;
-    /// A child run's id: from the review and the critic's place in it (CRIT-I5).
+    /// The repeat key of a critic's spawn: from the review and the critic (CRIT-I5). Not the child's id: the review
+    /// keeps the child `dispatch.spawn` answered.
     pub const CRITIC_RUN: Name = Name::new("critic.run.id");
     /// A flaw's identity: the reviewed row, the flaw's kind and its place in the work.
     pub const FLAW: Name = Name::new("critic.flaw.id");

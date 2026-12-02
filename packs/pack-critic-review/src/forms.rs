@@ -3,6 +3,8 @@
 //! variants are numbered from 0 in the order written. The core never reads them.
 
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
@@ -88,7 +90,7 @@ pub struct ReviewArgs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewStarted {
     pub review: Id,
-    /// The child runs started (or found started by an earlier try of this act), in the order asked.
+    /// The child each spawn answered (`Spawned::child`), in the order asked; a critic held or refused has none here.
     pub runs: Vec<Id>,
     /// How many of them `dispatch.spawn` held for a person.
     pub waiting: u32,
@@ -113,7 +115,8 @@ pub struct FindingArgs {
     /// The edit the critic proposes, 1 to `critic.edit_bytes_max` bytes.
     pub suggested_edit: Option<String>,
     /// The rows of Memory's the critic's run was served and drew on: each is a further source of the finding, so
-    /// the erase of any of them takes the finding. A row not at hand refuses the finding.
+    /// the erase of any of them takes the finding. A key that is no record or entity of Memory's at hand in the
+    /// caller's view at the call's place refuses the finding, `critic.no_such_served_row`.
     pub served: Vec<RowKey>,
 }
 
@@ -142,15 +145,32 @@ pub enum Anchor {
     /// A person's own verdict under the power `critic.outcome.owner_verdict`, which no role preset gives: written
     /// only by that verb, for a human's own act, and it names the person who gave it.
     OwnerVerdict { by: Id },
-    /// A held-out run judged the work: the row of Memory's that holds what it found, read at the call's place.
+    /// A held-out run judged the work: a row of Memory's at hand at the call's place. The row proves nothing of its
+    /// kind (no pack publishes the kind of a held-out run yet): stored as stated by the caller, it scores none.
     HeldOutRun { run: RowKey },
-    /// An audit judged the work: the row of Memory's that holds it, read at the call's place.
+    /// An audit judged the work: as a held-out run, stated by the caller, and it scores none.
     Audit { audit: RowKey },
     /// An outcome in the world, by reference.
     World { reference: String },
-    /// A task that read as done or failed (`tasks.result`): written by the hearing entry.
-    TaskResult { task: Id, result: Id },
+    /// A task's result (`tasks.result`), written by the hearing entry only, with what the result says: its state,
+    /// who wrote it and against what it was judged. It scores none (old `critic/review/team_outcome.rs`).
+    TaskResult { task: Id, result: Id, outcome: TaskOutcome, by: Id, judged: Option<TaskJudged> },
 }
+
+/// What an outcome weighs (old `critic/review/team_outcome.rs`: "an owner verdict scores as one, a held-out outcome
+/// as a held-out eval; any other anchor names its critics and scores none").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Scoring {
+    /// Recorded and weighs nothing: a task's result, an outcome in the world, no anchor.
+    #[default]
+    ScoresNone,
+    /// A held-out run or an audit, stated by the outcome's writer (`OutcomeBody::by`): it weighs nothing until a
+    /// pack publishes the kind of a held-out run or of an audit.
+    StatedScoresNone,
+    /// The Owner's verdict, by the verb `critic.outcome.owner_verdict`.
+    Scores,
+}
+
 
 /// `critic.outcome.record`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,7 +207,7 @@ pub struct GetArgs {
 pub struct ListArgs {
     /// Only the reviews of this row.
     pub subject: Option<RowKey>,
-    /// How many at most; 0 gives every review at the place.
+    /// How many at most, up to `critic.list`'s ceiling in code (1,000); 0 gives that many.
     pub count: u32,
 }
 
@@ -246,11 +266,17 @@ pub struct ReviewBody {
     pub subject: RowKey,
     pub critics: Vec<CriticAsked>,
     pub prompt: String,
-    /// The child run of each critic, in the order asked (an id made from the review and the critic).
-    pub runs: Vec<Id>,
+    /// The child of each critic as `dispatch.spawn` answered it (`Spawned::child`), in the order asked; `None` for a
+    /// critic whose spawn was held for a person, refused, or answered with no bytes at hand.
+    pub runs: Vec<Option<Id>>,
     /// The critics, by their place in `critics`, whose child run `dispatch.spawn` refused: they do not run and
     /// add no finding. (A field of the first build: no stored row of an earlier form exists.)
     pub not_started: Vec<u32>,
+    /// How many findings were written for this review (a count, no content): `critic.finding.add` raises it, and a
+    /// triage whose caller is shown fewer is refused, `critic.triage.not_whole`.
+    // `default` alone: this body also travels in `critic.get`'s postcard answer, where a skipped field breaks the read.
+    #[serde(default)]
+    pub findings: u32,
 }
 
 /// The record of a finding (kind `critic.finding`).
@@ -311,6 +337,10 @@ pub struct OutcomeBody {
     pub anchor: Option<Anchor>,
     /// The proved actor of the act that wrote it (the Gate's, never the input's).
     pub by: Id,
+    /// What it weighs: only the Owner's verdict scores (old `critic/review/team_outcome.rs`).
+    // `default` alone: this body also travels in `critic.get`'s postcard answer, where a skipped field breaks the read.
+    #[serde(default)]
+    pub scoring: Scoring,
 }
 
 /// What `critic.get` answers.
@@ -349,23 +379,25 @@ pub struct Heard {
     pub skipped: u32,
 }
 
-// NAMES[agent-dispatch]: the form of `dispatch.spawn` built against briefs/agent-dispatch.md section 2
-// ("a definition, the need, the prompt as a reference, a narrowing, an optional id; a repeat returns
-// the child that exists"). Replace with the published form when its names page is out.
+// NAMES[agent-dispatch]: the forms of `dispatch.spawn` as its published names page gives them, field for field.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpawnArgs {
     pub definition: Id,
-    pub need: String,
-    pub prompt: String,
-    pub narrowing: Narrowing,
+    pub version: Option<u32>,
+    pub need: Name,
+    /// The row the child is told to read: here the review's own row (the reviewed row, the critics, the prompt).
+    pub prompt: RowKey,
+    pub narrowing: Option<Narrowing>,
+    /// The spawn's repeat key: the same id answers the child that exists.
     pub id: Option<Id>,
 }
 
-// NAMES[agent-dispatch]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Narrowing {
-    /// The child reads and proposes; it writes nothing but the powers left in (here `critic.finding.add`).
-    ProposeOnly,
+// NAMES[agent-dispatch]: "propose only" is the one verb left in, `critic.finding.add`, at the spawn's place
+// (empty `places`). The names page says the narrowing binds nothing yet (need G31).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Narrowing {
+    pub verbs: Vec<Name>,
+    pub places: Vec<Place>,
 }
 
 // NAMES[agent-dispatch]

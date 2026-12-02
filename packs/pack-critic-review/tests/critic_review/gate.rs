@@ -6,7 +6,8 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
 use pack_critic_review::forms::{
-    Anchor, FindingArgs, GetArgs, ListArgs, OutcomeArgs, OutcomeRecorded, OwnerVerdictArgs, ReviewSeen, ReviewStarted, ReviewsSeen, Severity, TriageArgs, Triaged, Verdict, WeightSource,
+    Anchor, FindingArgs, GetArgs, ListArgs, OutcomeArgs, OutcomeRecorded, OwnerVerdictArgs, ReviewSeen, ReviewStarted, ReviewsSeen, Scoring, Severity, TaskOutcome, TriageArgs, Triaged,
+    Verdict, WeightSource,
 };
 use pack_critic_review::{PACK, kinds, receipts, verbs, words};
 use proofs_host::{decode, done, refused};
@@ -19,6 +20,13 @@ fn get(vault: &mut proofs_host::Vault, review: Id) -> ReviewSeen {
     vault.owner(verbs::GET, &GetArgs { review }, home())
 }
 
+/// The children the dispatch stand-in keeps, by the id each spawn answered; the vault is opened again.
+fn children(vault: &mut proofs_host::Vault) -> std::collections::BTreeSet<Id> {
+    let keys = vault.stored_rows().into_iter().filter(|(key, _)| key.table == fixtures::CHILD).filter_map(|(key, _)| Id::from_stored(&key.key)).collect();
+    vault.reopen();
+    keys
+}
+
 #[test]
 fn installed_and_used_with_no_step_by_hand_a_review_starts_one_child_for_each_critic_and_a_triage_names_equal_weights() {
     let mut vault = open();
@@ -26,6 +34,9 @@ fn installed_and_used_with_no_step_by_hand_a_review_starts_one_child_for_each_cr
     let started = review(&mut vault, &work);
     assert_eq!(started.runs.len(), 3);
     assert_eq!(rows_in(&mut vault, &fixtures::CHILD), 3, "dispatch was asked once for each critic");
+    // The review keeps the child each spawn answered, and no id of its own making.
+    assert_eq!(children(&mut vault), started.runs.iter().copied().collect(), "the runs are the children dispatch answered");
+    assert_eq!(get(&mut vault, started.review).body.runs, started.runs.iter().copied().map(Some).collect::<Vec<_>>());
     let triaged = triage(&mut vault, started.review);
     assert_eq!(triaged.verdict, Verdict::Accept, "no finding yet: nothing to revise or discard");
     let seen = get(&mut vault, started.review);
@@ -69,6 +80,15 @@ fn outcome_record_with_no_anchor_is_refused_with_critic_no_anchor_and_with_an_ow
     let refusal = refused(vault.call_as(&member.key, verbs::OUTCOME_OWNER_VERDICT, &verdict, home()));
     assert_eq!(refusal.word, core_pack_api::base::register::Name::new("grant.missing_power"), "{}", refusal.why);
     assert_eq!(rows_in(&mut vault, &kinds::OUTCOME), 0);
+    // A person who holds the power by a Grant of the Owner's is no Owner: the old rule's "an active human owner".
+    vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[verbs::OUTCOME_OWNER_VERDICT], core_grant::Reach::At(home()));
+    let answer = vault.call_as(&member.key, verbs::OUTCOME_OWNER_VERDICT, &verdict, home());
+    let refusals = match answer {
+        core_gate::CallAnswer::Refused { .. } => vec![refused(answer)],
+        _ => vault.confirm_every_open_ask().1,
+    };
+    assert!(refusals.iter().any(|refusal| refusal.word == words::NOT_THE_OWNER), "{refusals:?}");
+    assert_eq!(rows_in(&mut vault, &kinds::OUTCOME), 0);
     // Naming the Owner's verdict in a field of `critic.outcome.record` proves nothing.
     let owner = vault.owner_person().0;
     assert_eq!(refused(vault.owner_answer(verbs::OUTCOME_RECORD, &ask(Some(Anchor::OwnerVerdict { by: owner })), home())).word, words::INPUT_UNREADABLE);
@@ -99,12 +119,16 @@ fn outcome_record_with_no_anchor_is_refused_with_critic_no_anchor_and_with_an_ow
     assert_eq!(rows_in(&mut vault, &kinds::OUTCOME), 1);
     let seen = get(&mut vault, started.review);
     assert_eq!(seen.outcomes[0].1.anchor, Some(Anchor::OwnerVerdict { by: owner }), "the anchor names the person who gave it");
-    // A row of Memory's at hand anchors an audit.
+    assert_eq!(seen.outcomes[0].1.scoring, Scoring::Scores, "the Owner's verdict scores");
+    // A row of Memory's at hand anchors an audit only as the caller's statement: it proves nothing of its kind and
+    // scores none.
     let audit = put_work(&mut vault, "the audit of the summary");
     let audited: OutcomeRecorded = vault.owner(verbs::OUTCOME_RECORD, &ask(Some(Anchor::Audit { audit })), home());
     assert!(audited.anchored);
+    let stated = get(&mut vault, started.review).outcomes.into_iter().find(|(id, _)| id == &audited.outcome).expect("the audit's outcome is stored").1;
+    assert_eq!((stated.scoring, stated.by), (Scoring::StatedScoresNone, owner), "stated by the caller, scoring none");
     // A caller's naming of a task's result proves nothing: only the feed writes that anchor.
-    let named = ask(Some(Anchor::TaskResult { task, result: task }));
+    let named = ask(Some(Anchor::TaskResult { task, result: task, outcome: TaskOutcome::Done, by: owner, judged: None }));
     assert_eq!(refused(vault.owner_answer(verbs::OUTCOME_RECORD, &named, home())).word, words::INPUT_UNREADABLE);
 }
 
@@ -124,7 +148,15 @@ fn a_reviewed_task_that_reads_as_done_gives_one_outcome_row_through_the_feed_onc
     let seen = get(&mut vault, started.review);
     let outcome = &seen.outcomes[0].1;
     assert_eq!((outcome.triage, outcome.held), (triaged.triage, true));
-    assert!(matches!(outcome.anchor, Some(Anchor::TaskResult { task: named, .. }) if named == task), "{:?}", outcome.anchor);
+    // The anchor carries what the result says (its state, who wrote it, against what it was judged), and the
+    // holder's own finish scores none (old `critic/review/team_outcome.rs`).
+    let finisher = vault.owner_person().0;
+    assert!(
+        matches!(outcome.anchor, Some(Anchor::TaskResult { task: named, outcome: TaskOutcome::Done, by, judged: None, .. }) if named == task && by == finisher),
+        "{:?}",
+        outcome.anchor
+    );
+    assert_eq!(outcome.scoring, Scoring::ScoresNone);
     vault.close();
     vault.reopen();
     vault.ticks(3);
@@ -159,7 +191,7 @@ fn a_second_reader_with_no_grant_at_the_place_of_the_reviewed_row_gets_no_findin
     let outsider = vault.let_in("outsider", Some(elsewhere));
     // In the reviewed row's place, with no Grant there.
     let answer = vault.call_as(&outsider.key, verbs::GET, &GetArgs { review: started.review }, home());
-    assert!(matches!(answer, core_gate::CallAnswer::Refused { .. }), "no Grant at that place: {answer:?}");
+    assert_eq!(refused(answer).word, core_pack_api::base::register::Name::new("grant.missing_power"), "no Grant at that place");
     // In his own place, with the power: nothing of the review.
     let answer = vault.call_as(&outsider.key, verbs::GET, &GetArgs { review: started.review }, elsewhere);
     assert_eq!(refused(answer).word, words::NO_SUCH_REVIEW);
@@ -174,6 +206,10 @@ fn a_second_reader_with_no_grant_at_the_place_of_the_reviewed_row_gets_no_findin
     let other = put_work(&mut vault, "work nobody reviewed");
     let listed: ReviewsSeen = vault.owner(verbs::LIST, &ListArgs { subject: Some(other), count: 0 }, home());
     assert!(listed.reviews.is_empty());
+    // One page has a ceiling in code, and its refusal names it.
+    let refusal = refused(vault.owner_answer(verbs::LIST, &ListArgs { subject: None, count: 1_001 }, home()));
+    assert_eq!(refusal.word, words::INPUT_TOO_LARGE);
+    assert!(refusal.why.contains("1000"), "the refusal names the ceiling: {}", refusal.why);
 }
 
 #[test]
@@ -219,7 +255,7 @@ fn money_leaving_a_review_on_a_line_that_cannot_hold_the_quoted_maximum_is_refus
     assert_eq!(holds_on(&mut vault, narrow.0), Vec::<u64>::new(), "nothing is held on the line that refused");
     // A payer that names no line is refused as well.
     let no_line = Id::of(Purpose::new("critic.tests"), &[b"a line that is not there"]);
-    assert!(matches!(run_review(&mut vault, &work, no_line, 1_000), core_gate::CallAnswer::Refused { .. }));
+    assert_eq!(refused(run_review(&mut vault, &work, no_line, 1_000)).word, core_pack_api::base::register::Name::new("gate.line_unknown"));
     // With room for it, the hold for the quoted maximum stands on the payer's line, one hold for the whole review.
     let wide = vault.open_line_with_cap(owner, unit(), home(), 1_000);
     let (_, receipt) = done(run_review(&mut vault, &work, wide.0, 1_000), &verbs::REVIEW_RUN);
@@ -248,18 +284,17 @@ fn a_spawn_refused_for_the_second_critic_ends_in_a_review_that_names_the_critics
     assert_eq!(rows_in(&mut vault, &kinds::REVIEW), 1, "the runs that started have their review");
     let seen = get(&mut vault, started.review);
     assert_eq!(seen.body.not_started, vec![1], "the review names the critic that does not run");
-    assert_eq!(seen.body.runs.len(), 3);
-    assert_eq!([seen.body.runs[0], seen.body.runs[2]], [started.runs[0], started.runs[1]]);
+    assert_eq!(seen.body.runs, vec![Some(started.runs[0]), None, Some(started.runs[1])], "the children dispatch answered, none for the refused one");
     // A refusal before any critic started refuses the act whole: nothing was paid, and nothing is written.
     critics.swap(0, 1);
     let refusal = refused(run_review_of(&mut vault, &work, critics, line, 1_000));
-    assert_eq!(refusal.word, fixtures::NO_SUCH_DEFINITION);
+    assert_eq!(refusal.word, fixtures::AGENT_OFF);
     assert_eq!(rows_in(&mut vault, &fixtures::CHILD), 2);
     assert_eq!(rows_in(&mut vault, &kinds::REVIEW), 1);
 }
 
 #[test]
-fn a_finding_from_anyone_but_a_critics_run_of_the_review_is_refused() {
+fn a_finding_from_a_caller_not_proved_to_be_a_critics_run_of_the_review_is_refused() {
     let mut vault = open();
     let work = put_work(&mut vault, "work no person may add findings to");
     let started = review(&mut vault, &work);

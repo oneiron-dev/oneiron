@@ -1,9 +1,9 @@
 //! The declaration and the pure rules on a bench: every ported rule is a case a property produces.
 
-use crate::forms::{Anchor, CriticAsked, FindingArgs, FindingBody, Flaw, FlawPlace, ReviewArgs, Scores, Severity, Verdict, WeightSource};
+use crate::forms::{Anchor, CriticAsked, FindingArgs, FindingBody, Flaw, FlawPlace, ReviewArgs, Scores, Scoring, Severity, TaskOutcome, Verdict, WeightSource};
 use crate::rules::{
-    AUTO_RESOLVE_PER_MILLE, Bounds, Read, check_anchor, check_finding, check_flaw, check_review, check_token, flaw_fits, flaw_id, join, run_id,
-    soft_verdict, triage, weights,
+    AUTO_RESOLVE_PER_MILLE, Bounds, Read, check_anchor, check_finding, check_flaw, check_review, check_token, check_whole, flaw_fits, flaw_id, join,
+    scoring_of, soft_verdict, spawn_key, triage, weights,
 };
 use crate::{body, declaration, keys, words};
 use core_pack_api::CompiledBody;
@@ -208,10 +208,30 @@ fn a_review_asks_each_lens_once() {
 }
 
 #[test]
-fn a_child_run_id_is_made_from_the_review_and_the_critic() {
+fn a_spawn_key_is_made_from_the_review_and_the_critic() {
     let critic = CriticAsked { definition: id(1), lens: "a".into(), hard_check: false };
-    assert_eq!(run_id(&id(9), &critic), run_id(&id(9), &critic), "the same review names the same child");
-    assert_ne!(run_id(&id(9), &critic), run_id(&id(8), &critic));
+    assert_eq!(spawn_key(&id(9), &critic), spawn_key(&id(9), &critic), "the same review sends the same key");
+    assert_ne!(spawn_key(&id(9), &critic), spawn_key(&id(8), &critic));
+}
+
+#[test]
+fn a_triage_shown_fewer_findings_than_were_written_is_refused_critic_triage_not_whole_with_the_two_numbers() {
+    let refusal = check_whole(2, 3).unwrap_err();
+    assert_eq!(refusal.word, words::TRIAGE_NOT_WHOLE);
+    assert!(refusal.why.contains('2') && refusal.why.contains('3'), "the refusal says both numbers: {}", refusal.why);
+    assert!(check_whole(3, 3).is_ok() && check_whole(0, 0).is_ok());
+}
+
+#[test]
+fn only_the_owners_verdict_scores_a_held_out_run_or_an_audit_is_stated_and_a_tasks_result_scores_none() {
+    let row = RowKey::by_id(core_pack_api::rows::memory::TABLE_RECORD, id(3));
+    assert_eq!(scoring_of(Some(&Anchor::OwnerVerdict { by: id(1) })), Scoring::Scores);
+    assert_eq!(scoring_of(Some(&Anchor::HeldOutRun { run: row.clone() })), Scoring::StatedScoresNone);
+    assert_eq!(scoring_of(Some(&Anchor::Audit { audit: row })), Scoring::StatedScoresNone);
+    let result = Anchor::TaskResult { task: id(4), result: id(5), outcome: TaskOutcome::Done, by: id(6), judged: None };
+    assert_eq!(scoring_of(Some(&result)), Scoring::ScoresNone);
+    assert_eq!(scoring_of(Some(&Anchor::World { reference: "world-reference-0002".into() })), Scoring::ScoresNone);
+    assert_eq!(scoring_of(None), Scoring::ScoresNone);
 }
 
 #[test]

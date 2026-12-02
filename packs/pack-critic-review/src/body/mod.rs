@@ -1,7 +1,8 @@
 //! The compiled body of the critic pack. A body does not write: it answers a batch the Gate applies
 //! whole. Every row it writes is a row of one of its five tables with a reader rule, written with
 //! the rows it was made from (`put_table_row`), so the readers of the reviewed row read it and an
-//! erase of the reviewed row reaches it.
+//! erase of the reviewed row reaches it. (The kinds are tables until CRIT-DERIVED-SOURCE is open
+//! through the Gate: NOTES.md says which rows will be put with `put_table_row_in_batch`.)
 
 mod read;
 mod review;
@@ -14,7 +15,7 @@ use crate::{keys, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
+use core_pack_api::rows::memory::{TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Draft, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead, Pin, read_input};
@@ -173,6 +174,12 @@ fn row_in_form<T: Serialize + DeserializeOwned>(row: &Row) -> Result<T, Refusal>
 
 fn draft<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Result<Draft, Refusal> {
     Draft::in_form(key, kind, place, value).map_err(|_| Refusal::new(words::ROW_UNREADABLE, "a row of the pack does not encode"))
+}
+
+/// A record or an entity of Memory's that this act's view gives at its place: a key a caller names (an anchor, a
+/// served row) is taken only so; a key of any other table, or out of reach, is none.
+fn memory_row_at_hand(view: &dyn View, cx: &ActContext, key: &RowKey) -> bool {
+    [TABLE_RECORD, TABLE_ENTITY].contains(&key.table) && view.get(key).is_some_and(|row| row.place.is_inside(&cx.place))
 }
 
 /// A review at the act's place: a review out of reach answers as one that is not there.
