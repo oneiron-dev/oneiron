@@ -58,7 +58,7 @@ fn classes_value(class: &str, region: &str, rate: i64, reason: &str, zone: &str)
 }
 
 fn far(status: u16, body: &str) -> FarAnswer {
-    FarAnswer { status, body: body.as_bytes().to_vec() }
+    FarAnswer { status, body: body.as_bytes().to_vec(), ..Default::default() }
 }
 
 proptest! {
