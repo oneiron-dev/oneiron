@@ -48,7 +48,10 @@ fn installed() -> Vault {
 
 /// The pack with the landed `tasks` pack and the queue's two read verbs: installed by the core's verb, one tick each.
 fn installed_with_tasks_and_the_queues_reads() -> Vault {
-    let reads = queue_reads::body(green(), encode(&green_list()));
+    installed_with_reads(queue_reads::body(repository(), repository_project(), green(), encode(&green_list())))
+}
+
+fn installed_with_reads(reads: queue_reads::QueueReads) -> Vault {
     let build = Build::default().with_pack(pack_tasks::declaration(), pack_tasks::body()).with_pack(queue_reads::declaration(), reads).with_pack(declaration(), body());
     let mut vault = Vault::open(build);
     vault.install(&pack_tasks::declaration());
@@ -203,4 +206,32 @@ fn an_erase_reaches_everything_with_the_body_switched_off() {
         assert!(left.is_empty(), "rows that still hold the erased task's words: {left:?}");
     }
     assert!(rows_of_the_pack(&mut vault).is_empty());
+}
+
+/// What a caller hands is data, not proof. A member who holds `verification.list` at one project and names a
+/// repository of another project is refused: the nested read is judged at the act's place (the Gate refuses
+/// `queue.contract.output` there, and the queue's read refuses the repository in `queue.status`). Even the Owner, who holds every power at that place, is refused by the queue's
+/// read itself (the act's place is not the repository's). No row of the queue is read in either case; the Owner at
+/// the repository's project reads it.
+#[test]
+fn a_repository_of_another_project_is_refused_with_no_row_read() {
+    let reads = queue_reads::body(repository(), repository_project(), green(), encode(&green_list()));
+    let rows_read = std::sync::Arc::clone(&reads.rows_read);
+    let mut vault = installed_with_reads(reads);
+    let mia = vault.let_in("Mia", Some(elsewhere())).key;
+    for args in [list_args(), ListArgs { tree: None, ..list_args() }] {
+        let member = refused(vault.call(Some(mia), verbs::LIST, at(&args, elsewhere()), elsewhere()));
+        assert_eq!(member.word, words::NOT_CHECKED_HERE, "{member:?}");
+        // `queue.contract.output` (in no preset) is refused by the Gate at her place; `queue.status` (in the member's
+        // preset) reaches the queue's read, which refuses the repository.
+        let expected = if args.tree.is_some() { core_grant::words::MISSING_POWER } else { queue_reads::REPOSITORY_NOT_HERE };
+        assert!(member.why.contains(expected.as_str()), "the nested read is judged at her place: {member:?}");
+        let owner = refused(vault.owner_frame(verbs::LIST, at(&args, elsewhere()), elsewhere()));
+        assert_eq!(owner.word, words::NOT_CHECKED_HERE, "{owner:?}");
+        assert!(owner.why.contains(queue_reads::REPOSITORY_NOT_HERE.as_str()), "refused by the queue's read: {owner:?}");
+    }
+    assert_eq!(rows_read.load(std::sync::atomic::Ordering::SeqCst), 0, "no row of the queue was read");
+    let place = repository_project();
+    done(vault.owner_frame(verbs::LIST, at(&list_args(), place), place), &verbs::LIST);
+    assert_eq!(rows_read.load(std::sync::atomic::Ordering::SeqCst), 1, "the repository's own project reads it");
 }
