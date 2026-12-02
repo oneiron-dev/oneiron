@@ -302,7 +302,7 @@ fn an_erase_of_one_message_of_a_turn_leaves_its_other_message_owed_and_nothing_o
     vault.ticks(2);
     let erased = message_of(&mut vault, &turn);
     let also = vec![core_pack_api::base::hex::encode(&erased.key)];
-    let _: RowKey = vault.owner(talk::POST, &talk::Post { origin: "g1".into(), side: "A".into(), text: "Ingrid flew to Oslo on Monday".into(), also }, home());
+    let _: RowKey = vault.owner(talk::POST, &talk::Post { origin: "g1".into(), side: "A".into(), text: "The courier flew to Oslo on Monday".into(), also }, home());
     vault.ticks(2);
     let rows = vault.stored_rows();
     vault.reopen();
