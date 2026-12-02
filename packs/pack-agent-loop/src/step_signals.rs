@@ -17,9 +17,9 @@ pub const INTERRUPT_CLASS: &str = "interrupt";
 pub const DIGEST_CLASS: &str = "digest";
 /// The text that stands for signals whose copy the reader may not see.
 pub const WITHHELD: &str = "[preview withheld]";
-/// The most signals one take keeps. Those past it stay pending, unacknowledged, for the next boundary: a sender
-/// cannot make one step's text unbounded.
-pub const SIGNALS_TAKEN_MAX: usize = 256;
+/// The most signals one take keeps, set high: it keeps one step's text bounded, it is no policy. Those past it stay
+/// pending, unacknowledged, for the next boundary.
+pub const SIGNALS_TAKEN_MAX: usize = 4096;
 
 /// One signal pending on a run's branch, as the spine read it (only signals still pending).
 #[derive(Debug, Clone, PartialEq, Eq)]

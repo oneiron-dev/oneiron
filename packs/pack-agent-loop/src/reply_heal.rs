@@ -87,7 +87,7 @@ impl HealRefusal {
             Self::WirePackagingKept => "executor LLM response kept wire packaging after healing",
             Self::SecondProgramTrailed => "executor LLM response trailed a second program instead of prose",
             Self::DiscardCountOverflow => "executor discarded console blocks",
-            Self::ReplyTooLarge => "executor LLM response is larger than the heal reads",
+            Self::ReplyTooLarge => "executor LLM response is past the heal's ceiling REPLY_BYTES_MAX (4 MiB)",
         }
     }
 }
