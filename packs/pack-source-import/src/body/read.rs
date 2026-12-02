@@ -1,0 +1,77 @@
+//! The reads: sources, batches, items, a document with the stable ids of its segments, the turns of a history, and
+//! the check of an archive. Every read is cut to the call's place; the view decides what the reader is given.
+
+use super::run::{FIELD_FORM, FIELD_ORIGINAL, FIELD_ORIGINAL_LEN, FORM_TURNS};
+use super::{Act, BatchRow, SourceRow, adapters, document_key, done, hex, refuse};
+use crate::forms::{ArchiveChecked, BatchSeen, DocumentSeen, ItemSeen, Read, ReadAnswer, SegmentSeen, SourceSeen, Turn, TurnsSeen, UploadNamed};
+use crate::normalized::{docs_extraction_id, docs_semantic_segments};
+use crate::{kinds, words};
+use core_pack_api::Answer;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::{EntityBody, EntityId};
+use core_pack_api::rows::store::{BlobHash, ByteRange, Batch, Row, RowKey};
+
+/// A document's Entity as this act's view gives it, inside the call's place; one out of reach is not there.
+fn document(act: &Act, id: Id) -> Result<(Row, EntityBody), Refusal> {
+    let found = act.view.get(&document_key(id)).filter(|row| row.kind == kinds::DOCUMENT && row.place.is_inside(&act.cx.place));
+    match found.and_then(|row| Some((row.read::<EntityBody>()?, row))) {
+        Some((body, row)) => Ok((row, body)),
+        None => refuse(words::NO_SUCH_DOCUMENT, "no document with that id at this place"),
+    }
+}
+
+fn unhex32(text: &str) -> Option<[u8; 32]> {
+    let bytes: Vec<u8> = (0..text.len() / 2).filter_map(|at| u8::from_str_radix(text.get(at * 2..at * 2 + 2)?, 16).ok()).collect();
+    bytes.try_into().ok()
+}
+
+/// `import.read`.
+pub(crate) fn read(act: &Act, args: Read) -> Result<Answer, Refusal> {
+    let by_id = |rest: &[u8]| Id::from_stored(rest);
+    let answer = match args {
+        Read::Sources => ReadAnswer::Sources(
+            act.own_under::<SourceRow>(&kinds::SOURCE, &[])
+                .into_iter()
+                .filter_map(|(key, row)| Some(SourceSeen { source: by_id(&key)?, adapter: row.adapter, standing: row.standing, state: row.state }))
+                .collect(),
+        ),
+        Read::Batches { source } => ReadAnswer::Batches(
+            act.own_under::<BatchRow>(&kinds::BATCH, &[])
+                .into_iter()
+                .filter(|(_, row)| source.is_none_or(|source| row.source == source))
+                .filter_map(|(key, row)| Some(BatchSeen { batch: by_id(&key)?, source: row.source, by: row.by, at: row.at, counts: row.counts, complete: row.complete, state: row.state }))
+                .collect(),
+        ),
+        Read::Items { batch } => {
+            let Some(stated) = act.own::<BatchRow>(&RowKey::by_id(kinds::BATCH, batch)) else { return refuse(words::NO_SUCH_BATCH, "no batch with that id at this place") };
+            let items = act.ledger(stated.source).into_iter().filter(|(_, row)| row.batch == batch);
+            // The row an item became is named only while this reader's view gives it.
+            ReadAnswer::Items(items.map(|(item, row)| ItemSeen { item, document: row.document.filter(|id| act.view.get(&document_key(*id)).is_some()), state: row.state }).collect())
+        }
+        Read::Document { document: id } => {
+            let (row, body) = document(act, id)?;
+            let text = act.memory().read_document(act.view, EntityId(id)).unwrap_or_default();
+            let page = hex(&id.to_stored());
+            let segments = docs_semantic_segments(&text).into_iter().map(|segment| SegmentSeen { id: docs_extraction_id("import", &page, &format!("{}/{}", segment.section, segment.block)), heading: segment.section, text: segment.text }).collect();
+            ReadAnswer::Document(DocumentSeen { document: id, title: body.label, text, segments, of_turns: body.fields.get(FIELD_FORM).is_some_and(|form| form == FORM_TURNS), imported_by: row.stamp.who, imported_at: row.stamp.when })
+        }
+        Read::Turns { document: id } => {
+            let (row, body) = document(act, id)?;
+            let original = (body.fields.get(FIELD_FORM).is_some_and(|form| form == FORM_TURNS)).then(|| Some((unhex32(body.fields.get(FIELD_ORIGINAL)?)?, body.fields.get(FIELD_ORIGINAL_LEN)?.parse::<u64>().ok()?))).flatten();
+            let Some((hash, len)) = original else { return refuse(words::NO_SUCH_DOCUMENT, "that document was not landed from turns") };
+            let bytes = act.core.read_blob(act.view, &document_key(id), &BlobHash(hash), ByteRange { from: 0, len })?;
+            let turns: Vec<Turn> = postcard::from_bytes(&bytes).or_else(|_| refuse(words::NO_SUCH_DOCUMENT, "the document's turns do not read"))?;
+            ReadAnswer::Turns(TurnsSeen { document: id, turns, imported_by: row.stamp.who, imported_at: row.stamp.when })
+        }
+    };
+    done(&answer, Batch::new())
+}
+
+/// `import.archive.check`: the check of an uploaded archive before a byte of it is inflated.
+pub(crate) fn archive_check(act: &Act, args: UploadNamed) -> Result<Answer, Refusal> {
+    let (_, bytes) = act.upload_bytes(args.upload)?;
+    let checked = adapters::checked(&bytes, act.archive_entries())?;
+    let entries = checked.entries().iter().filter(|entry| !entry.directory).count() as u32;
+    done(&ArchiveChecked { entries, skipped: checked.skipped().len() as u32 }, Batch::new())
+}

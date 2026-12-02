@@ -132,6 +132,8 @@ pub enum EntryReader {
     Json,
     /// An mbox: empty, or a `From ` separator first.
     Mbox,
+    /// Plain text (a note, a document): no first bytes to check; the read is bounded all the same.
+    Text,
 }
 
 impl EntryReader {
@@ -139,6 +141,7 @@ impl EntryReader {
         match self {
             Self::Json => "JSON",
             Self::Mbox => "mbox",
+            Self::Text => "text",
         }
     }
 
@@ -153,6 +156,7 @@ impl EntryReader {
                     .is_some_and(|first| matches!(first, b'{' | b'['))
             }
             Self::Mbox => (whole && prefix.is_empty()) || prefix.starts_with(b"From "),
+            Self::Text => true,
         }
     }
 }

@@ -1,10 +1,213 @@
 //! The compiled body of the import pack. A body does not write: it answers output bytes and a batch.
+//!
+//! Every row of the pack's own tables holds ids, hashes, counts, states and moments, never a word of the material:
+//! the words are in the document (an Entity of Memory's, which an erase reaches) and in its large bytes.
+
+mod adapters;
+mod read;
+mod run;
 
 use crate::declaration::declaration;
-use crate::words;
+use crate::forms::{Adapter, Attach, BatchState, Counts, Format, ItemState, SourceNamed, SourceState, SourceStated, UploadNamed, UploadPut, Uploaded};
+use crate::{keys, kinds, purposes, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin};
+use core_pack_api::rows::memory::{MemoryCalls, TABLE_ENTITY, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::{Batch, BlobHash, Draft, KindDecl, RowKey, View};
+use core_pack_api::{ActContext, Answer, CompiledBody, ContentHash, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// A ceiling in code on one file handed in: it keeps the process alive and is no policy.
+pub const UPLOAD_BYTES_CEILING: usize = 1 << 30;
+
+/// A file handed in: the large bytes it uses, their length, who handed it in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct UploadRow {
+    pub len: u64,
+    pub hash: BlobHash,
+    pub by: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SourceRow {
+    pub adapter: Adapter,
+    pub standing: bool,
+    pub state: SourceState,
+    pub by: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BatchRow {
+    pub source: Id,
+    pub by: Id,
+    pub at: Moment,
+    pub counts: Counts,
+    pub complete: bool,
+    pub state: BatchState,
+}
+
+/// The version an item had before the batch that wrote its row last: what that batch's undo brings back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Earlier {
+    pub document: Id,
+    pub hash: ContentHash,
+    pub batch: Id,
+}
+
+/// One item of a source, keyed by the source and the source's own id of it (as a fingerprint: the id itself, a
+/// path or a title, is content and is not kept here). The row stays after an erase of the document, with the hash
+/// of the text that was landed, so that an erased item does not land again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ItemRow {
+    /// The hash of the document's text as it was landed.
+    pub hash: ContentHash,
+    /// The hash a filler listed for it, by which a later list knows it without a read.
+    pub listed: Option<ContentHash>,
+    pub document: Option<Id>,
+    pub state: ItemState,
+    /// The batch that wrote this row last.
+    pub batch: Id,
+    pub before: Option<Earlier>,
+}
+
+pub(crate) fn document_key(id: Id) -> RowKey {
+    RowKey::by_id(TABLE_ENTITY, id)
+}
+
+/// The key of an item: its source first, so that one source's items are one prefix.
+pub(crate) fn item_key(source: Id, item: Id) -> RowKey {
+    RowKey::new(kinds::ITEM, [source.to_stored(), item.to_stored()].concat())
+}
+
+/// The id of an item: the source and the source's own id of it.
+pub(crate) fn item_id(source: Id, own_id: &str) -> Id {
+    Id::of(purposes::ITEM_KEY, &[&source.to_stored(), own_id.as_bytes()])
+}
+
+pub(crate) fn refuse<T>(word: Name, why: impl Into<String>) -> Result<T, Refusal> {
+    Err(Refusal::new(word, why.into()))
+}
+
+pub(crate) fn encode<T: Serialize>(output: &T) -> Vec<u8> {
+    postcard::to_allocvec(output).expect("an output form encodes: every field is plain data")
+}
+
+pub(crate) fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
+    Ok(Answer { output: encode(output), batch, ..Answer::default() })
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What the body reads through: the act's context, its narrowed view and the core's calls.
+pub(crate) struct Act<'a> {
+    pub decl: &'a Declaration,
+    pub cx: &'a ActContext,
+    pub view: &'a dyn View,
+    pub core: &'a dyn CoreCalls,
+}
+
+impl Act<'_> {
+    pub fn memory(&self) -> &dyn MemoryCalls {
+        self.core.memory()
+    }
+
+    pub fn kind(&self, name: &Name) -> &KindDecl {
+        self.decl.kinds.iter().find(|kind| &kind.name == name).expect("a kind this pack declares")
+    }
+
+    /// The proved writer of this act and its moment, for every row the act writes.
+    pub fn writer(&self) -> WriteContext {
+        WriteContext { writer: self.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Outside }), at: self.cx.at }
+    }
+
+    /// A row of one of the pack's own tables, in its stored form by name, at the act's place.
+    pub fn row<T: Serialize>(&self, key: RowKey, kind: Name, value: &T) -> Result<Draft, Refusal> {
+        Draft::in_form(key, kind.clone(), self.cx.place, value).or_else(|_| refuse(words::INPUT_UNREADABLE, format!("a row of {kind} does not encode")))
+    }
+
+    /// A row of the pack's own by its key, as this act's view gives it and inside the call's place: a row out of
+    /// reach is one that is not there.
+    pub fn own<T: Serialize + DeserializeOwned>(&self, key: &RowKey) -> Option<T> {
+        let row = self.view.get(key)?;
+        if !row.place.is_inside(&self.cx.place) {
+            return None;
+        }
+        row.read_in_form().ok()
+    }
+
+    /// Every row of one of the pack's own tables under a prefix, inside the call's place, with the rest of its key.
+    pub fn own_under<T: Serialize + DeserializeOwned>(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, T)> {
+        let rows = self.view.scan(table, prefix).into_iter();
+        rows.filter(|(_, row)| row.place.is_inside(&self.cx.place)).filter_map(|(key, row)| Some((key[prefix.len()..].to_vec(), row.read_in_form().ok()?))).collect()
+    }
+
+    /// The items of one source, by their id.
+    pub fn ledger(&self, source: Id) -> BTreeMap<Id, ItemRow> {
+        self.own_under(&kinds::ITEM, &source.to_stored()).into_iter().filter_map(|(rest, row)| Some((Id::from_stored(&rest)?, row))).collect()
+    }
+
+    /// One bound of `import.parse.bounds`: the value in force, else the key's default; never below zero.
+    pub fn bound(&self, name: &str) -> usize {
+        let default = || self.decl.keys.iter().find(|key| key.name == keys::PARSE_BOUNDS).and_then(|key| key.default.as_map()?.get(name)?.as_int());
+        let set = self.cx.settings.get(&keys::PARSE_BOUNDS).and_then(|value| value.as_map()?.get(name)?.as_int());
+        usize::try_from(set.or_else(default).unwrap_or(0).max(0)).unwrap_or(usize::MAX)
+    }
+
+    /// `import.archive.entries_ask`: the most entries an archive may declare.
+    pub fn archive_entries(&self) -> u64 {
+        let default = || self.decl.keys.iter().find(|key| key.name == keys::ARCHIVE_ENTRIES_ASK).and_then(|key| key.default.as_int());
+        let set = self.cx.settings.get(&keys::ARCHIVE_ENTRIES_ASK).and_then(|value| value.as_int());
+        u64::try_from(set.or_else(default).unwrap_or(0).max(0)).unwrap_or(0)
+    }
+
+    /// The bytes of an upload this act's view gives, at the call's place.
+    pub fn upload_bytes(&self, upload: Id) -> Result<(RowKey, Vec<u8>), Refusal> {
+        let key = RowKey::by_id(kinds::UPLOAD, upload);
+        let Some(row) = self.own::<UploadRow>(&key) else { return refuse(words::NO_SUCH_UPLOAD, "no upload with that id at this place") };
+        let bytes = self.core.read_blob(self.view, &key, &row.hash, core_pack_api::rows::store::ByteRange { from: 0, len: row.len })?;
+        Ok((key, bytes))
+    }
+
+    fn upload_put(&self, args: UploadPut) -> Result<Answer, Refusal> {
+        if args.bytes.is_empty() || args.bytes.len() > UPLOAD_BYTES_CEILING {
+            return refuse(words::OVER_CEILING, format!("a file handed in has at least one byte and at most {UPLOAD_BYTES_CEILING} (the ceiling of one upload)"));
+        }
+        let upload = Id::of(purposes::UPLOAD, &[&self.cx.act.to_stored()]);
+        let key = RowKey::by_id(kinds::UPLOAD, upload);
+        let len = args.bytes.len() as u64;
+        let hash = self.core.stage_blob(&args.bytes)?;
+        let row = self.row(key.clone(), kinds::UPLOAD, &UploadRow { len, hash, by: self.cx.actor.id })?;
+        done(&Uploaded { upload, len }, Batch::new().put(row).use_blob(key, hash))
+    }
+
+    fn upload_discard(&self, args: UploadNamed) -> Result<Answer, Refusal> {
+        let key = RowKey::by_id(kinds::UPLOAD, args.upload);
+        let Some(row) = self.own::<UploadRow>(&key) else { return refuse(words::NO_SUCH_UPLOAD, "no upload with that id at this place") };
+        done(&Uploaded { upload: args.upload, len: row.len }, Batch::new().delete(key))
+    }
+
+    fn source_attach(&self, args: Attach) -> Result<Answer, Refusal> {
+        if args.adapter == Adapter::Shipped(Format::Pdf) {
+            return refuse(words::PDF_NOT_CARRIED, "this build carries no reader of a PDF (it waits for a PDF leaf with a bound on each decoded stream)");
+        }
+        let source = Id::of(purposes::SOURCE, &[&self.cx.act.to_stored()]);
+        let row = SourceRow { adapter: args.adapter, standing: args.standing, state: SourceState::Attached, by: self.cx.actor.id };
+        done(&SourceStated { source, state: row.state }, Batch::new().put(self.row(RowKey::by_id(kinds::SOURCE, source), kinds::SOURCE, &row)?))
+    }
+
+    /// A detach keeps every row the source brought; a run of a detached source is refused.
+    fn source_detach(&self, args: SourceNamed) -> Result<Answer, Refusal> {
+        let key = RowKey::by_id(kinds::SOURCE, args.source);
+        let Some(mut row) = self.own::<SourceRow>(&key) else { return refuse(words::NO_SUCH_SOURCE, "no source with that id at this place") };
+        row.state = SourceState::Detached;
+        done(&SourceStated { source: args.source, state: row.state }, Batch::new().put(self.row(key, kinds::SOURCE, &row)?))
+    }
+}
 
 /// The compiled body. It holds its own declaration: its kinds and the defaults of its keys are read from there.
 #[derive(Clone, Debug)]
@@ -23,6 +226,13 @@ impl ImportBody {
     pub fn declaration(&self) -> &Declaration {
         &self.declaration
     }
+
+    /// The verb's own form: the frame read as the verb's declaration says, then its `args` as the form.
+    fn args_of<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+        let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
+        let frame = read_input(decl, &cx.place, input)?;
+        postcard::from_bytes(&frame.args).or_else(|_| refuse(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its input form")))
+    }
 }
 
 impl Default for ImportBody {
@@ -36,8 +246,27 @@ impl CompiledBody for ImportBody {
         self.pin.clone()
     }
 
-    fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        Err(no_such_entry(name))
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let act = Act { decl: &self.declaration, cx, view, core };
+        if name == &verbs::UPLOAD_PUT {
+            act.upload_put(self.args_of(name, cx, input)?)
+        } else if name == &verbs::UPLOAD_DISCARD {
+            act.upload_discard(self.args_of(name, cx, input)?)
+        } else if name == &verbs::SOURCE_ATTACH {
+            act.source_attach(self.args_of(name, cx, input)?)
+        } else if name == &verbs::SOURCE_DETACH {
+            act.source_detach(self.args_of(name, cx, input)?)
+        } else if name == &verbs::RUN {
+            run::run(&act, self.args_of(name, cx, input)?)
+        } else if name == &verbs::BATCH_UNDO {
+            run::undo(&act, self.args_of(name, cx, input)?)
+        } else if name == &verbs::READ {
+            read::read(&act, self.args_of(name, cx, input)?)
+        } else if name == &verbs::ARCHIVE_CHECK {
+            read::archive_check(&act, self.args_of(name, cx, input)?)
+        } else {
+            Err(no_such_entry(name))
+        }
     }
 
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {

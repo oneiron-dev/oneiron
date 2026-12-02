@@ -126,8 +126,6 @@ pub mod words {
     pub const NOT_AN_ARCHIVE: Name = Name::new("import.not_an_archive");
     /// An archive declares more entries than `import.archive.entries_ask`.
     pub const ARCHIVE_ENTRIES_OVER: Name = Name::new("import.archive_entries_over");
-    /// The source could not be read to its end: nothing is retracted on such a read.
-    pub const READ_INCOMPLETE: Name = Name::new("import.read_incomplete");
     /// The export does not read as its format.
     pub const EXPORT_UNREADABLE: Name = Name::new("import.export_unreadable");
     /// A ceiling in code on the bytes, the entries or the decoded size handed in.
@@ -149,7 +147,6 @@ pub mod words {
         UNSAFE_ARCHIVE,
         NOT_AN_ARCHIVE,
         ARCHIVE_ENTRIES_OVER,
-        READ_INCOMPLETE,
         EXPORT_UNREADABLE,
         OVER_CEILING,
         PDF_NOT_CARRIED,

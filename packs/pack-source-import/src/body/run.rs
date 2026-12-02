@@ -1,0 +1,277 @@
+//! One run of one source, and its undo. Landing once for each id of the source: the key of an item is the source
+//! and the source's own id of it, and the hash of what was landed decides between known, changed and new.
+//!
+//! The whole run is ONE batch: a failure writes nothing, so nothing landed before is touched by it.
+
+use super::adapters::{self, Bounds, Gathered, Given};
+use super::{Act, BatchRow, Earlier, ItemRow, SourceRow, document_key, encode, hex, item_id, item_key, refuse};
+use crate::forms::{Adapter, BatchNamed, BatchState, Counts, ItemContent, ItemRead, ItemState, LeftOut, LeftOutWhy, ListAsked, Listed, ReadAsked, Ran, Run, SourceState, Undone};
+use crate::{kinds, port, purposes, receipts, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::{EntityId, NewEntity, Source};
+use core_pack_api::rows::scope::level;
+use core_pack_api::rows::store::{Batch, RowKey};
+use core_pack_api::{Answer, ContentHash, HeldAct, PortAnswer, PortCall};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The fields of a document's Entity: what it was landed from, and its original's large bytes.
+pub(crate) const FIELD_FORM: &str = "import.form";
+pub(crate) const FORM_TURNS: &str = "turns";
+pub(crate) const FORM_DOCUMENT: &str = "document";
+pub(crate) const FIELD_ORIGINAL: &str = "import.original";
+pub(crate) const FIELD_ORIGINAL_LEN: &str = "import.original_len";
+
+/// A ceiling in code on the pages of one filler's list (it keeps a run from never ending on a cursor that loops).
+pub const LIST_PAGES_CEILING: usize = 4096;
+
+/// Memory's words for a key an erase closed or a row the act is not shown: the item is passed over.
+const PASSED_OVER: [&str; 2] = ["memory.row_erased", "memory.not_shown"];
+
+fn bounds(act: &Act) -> Bounds {
+    Bounds { note_bytes: act.bound("note_bytes"), record_bytes: act.bound("record_bytes"), hook_log_bytes: act.bound("hook_log_bytes"), title_bytes: act.bound("title_bytes"), archive_entries: act.archive_entries() }
+}
+
+/// What a filler gave: the items to land, and the items its list named whose hash the ledger knows already.
+enum FromFiller {
+    Gathered(Gathered, Vec<Id>),
+    Held(HeldAct),
+}
+
+/// One call of the filler's entry. A filler that is not installed, is switched off or does not fill the port is
+/// `import.no_adapter`; its own refusal stands as it is.
+fn ask<T: serde::de::DeserializeOwned>(act: &Act, pack: &core_pack_api::base::register::Name, operation: core_pack_api::base::register::Name, request: Vec<u8>) -> Result<Result<T, HeldAct>, Refusal> {
+    match act.core.call_port(&PortCall::new(port::SOURCE, operation).filled_by(pack.clone()), &request, None) {
+        PortAnswer::Held(held) => Ok(Err(held)),
+        PortAnswer::Refused(refusal) if ["gate.not_a_filler", "pack.route_halted"].contains(&refusal.word.as_str()) => refuse(words::NO_ADAPTER, format!("the pack {pack} does not fill the port {} here", port::SOURCE)),
+        other => {
+            let bytes = other.answered()?;
+            postcard::from_bytes(&bytes).map(Ok).or_else(|_| refuse(words::EXPORT_UNREADABLE, format!("an answer of the pack {pack} does not read as the port's form")))
+        }
+    }
+}
+
+/// A filler's source: its list, page by page, then a read of each item whose listed hash the ledger does not hold.
+fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id, ledger: &BTreeMap<Id, ItemRow>, title_bytes: usize) -> Result<FromFiller, Refusal> {
+    let mut gathered = Gathered { complete: true, ..Gathered::default() };
+    let mut unchanged = Vec::new();
+    let mut cursor = None;
+    let mut ordinal = 0u32;
+    for page in 0.. {
+        if page == LIST_PAGES_CEILING {
+            return refuse(words::OVER_CEILING, format!("a source's list has at most {LIST_PAGES_CEILING} pages in one run"));
+        }
+        let listed: Listed = match ask(act, pack, port::LIST, encode(&ListAsked { cursor }))? {
+            Ok(listed) => listed,
+            Err(held) => return Ok(FromFiller::Held(held)),
+        };
+        gathered.complete &= listed.complete;
+        for item in listed.items {
+            let this = ordinal;
+            ordinal += 1;
+            let hash = ContentHash(item.hash);
+            let id = item_id(source, &item.id);
+            if ledger.get(&id).is_some_and(|row| row.state == ItemState::Landed && row.listed == Some(hash)) {
+                unchanged.push(id);
+                continue;
+            }
+            let read: ItemRead = match ask(act, pack, port::READ, encode(&ReadAsked { id: item.id.clone() }))? {
+                Ok(read) => read,
+                Err(held) => return Ok(FromFiller::Held(held)),
+            };
+            let title = adapters::cut(&read.title, title_bytes);
+            let mut given = match read.content {
+                ItemContent::Turns(turns) => adapters::given_turns(item.id, this, title, &turns),
+                ItemContent::Document { text, original } => Given { own_id: item.id, ordinal: this, title, text, original, of_turns: false, listed: None },
+            };
+            given.listed = Some(hash);
+            if given.text.trim().is_empty() || given.original.is_empty() {
+                gathered.left_out.push((given.own_id, this, LeftOutWhy::Empty));
+            } else {
+                gathered.items.push(given);
+            }
+        }
+        cursor = listed.next;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(FromFiller::Gathered(gathered, unchanged))
+}
+
+/// The document an item becomes: an Entity with its text, its original as the row's large bytes. Its id is made
+/// from the item's key and the batch that lands it, never from its text.
+fn put_document(act: &Act, item: Id, batch: Id, given: &Given) -> Result<(Id, Batch), Refusal> {
+    let original = act.core.stage_blob(&given.original)?;
+    let form = if given.of_turns { FORM_TURNS } else { FORM_DOCUMENT };
+    let new = NewEntity {
+        origin: [b"import/".as_slice(), &item.to_stored(), &batch.to_stored()].concat(),
+        place: act.cx.place,
+        label: given.title.clone(),
+        fields: [(FIELD_FORM.to_owned(), form.to_owned()), (FIELD_ORIGINAL.to_owned(), hex(&original.0)), (FIELD_ORIGINAL_LEN.to_owned(), given.original.len().to_string())].into(),
+        level: level::PRIVATE,
+        document: Some(given.text.clone()),
+        source: Source::Imported,
+        written_from: Vec::new(),
+    };
+    let (EntityId(id), put) = act.memory().put_entity(act.view, act.kind(&kinds::DOCUMENT), &act.writer(), new)?;
+    Ok((id, put.use_blob(document_key(id), original)))
+}
+
+/// `import.run`.
+pub(crate) fn run(act: &Act, args: Run) -> Result<Answer, Refusal> {
+    let cx = act.cx;
+    let Some(source) = act.own::<SourceRow>(&RowKey::by_id(kinds::SOURCE, args.source)) else { return refuse(words::NO_SUCH_SOURCE, "no source with that id at this place") };
+    if source.state == SourceState::Detached {
+        return refuse(words::SOURCE_DETACHED, "the source is detached: attach a source before a run");
+    }
+    let batch_id = Id::of(purposes::BATCH, &[&cx.act.to_stored()]);
+    let ledger = act.ledger(args.source);
+    let bounds = bounds(act);
+    let mut batch = Batch::new();
+    let (gathered, unchanged) = match &source.adapter {
+        Adapter::Shipped(format) => {
+            let Some(upload) = args.upload else { return refuse(words::NO_ADAPTER, "a shipped adapter reads an upload: name one") };
+            let (key, bytes) = act.upload_bytes(upload)?;
+            // The run takes the upload: its bytes stay only as the originals of the documents.
+            batch = batch.delete(key);
+            (adapters::gather(*format, &bytes, args.file_stem.as_deref(), &bounds)?, Vec::new())
+        }
+        Adapter::Filler(pack) => match from_filler(act, pack, args.source, &ledger, bounds.title_bytes)? {
+            FromFiller::Gathered(gathered, unchanged) => (gathered, unchanged),
+            FromFiller::Held(held) => return Ok(Answer::waiting_on(held)),
+        },
+    };
+
+    let writer = act.writer();
+    let mut counts = Counts { known: unchanged.len() as u32, ..Counts::default() };
+    let mut seen: BTreeSet<Id> = unchanged.into_iter().collect();
+    let mut left_out: Vec<LeftOut> = Vec::new();
+    // An item left out was still given by the source: it is seen, so a rescan leaves what it became alone.
+    for (own_id, ordinal, why) in &gathered.left_out {
+        let item = item_id(args.source, own_id);
+        seen.insert(item);
+        left_out.push(LeftOut { item, ordinal: *ordinal, why: *why });
+    }
+    for given in &gathered.items {
+        let item = item_id(args.source, &given.own_id);
+        if !seen.insert(item) {
+            left_out.push(LeftOut { item, ordinal: given.ordinal, why: LeftOutWhy::Twice });
+            continue;
+        }
+        let hash = ContentHash::of(given.text.as_bytes());
+        let earlier = ledger.get(&item);
+        let mut row = match earlier {
+            // Known: the same words were landed before. An erased document stays erased: its row stands with the hash.
+            Some(row) if row.hash == hash && row.state == ItemState::Landed => {
+                counts.known += 1;
+                continue;
+            }
+            // The same words, archived by a retraction or an undo: back from the archive, never a second row.
+            Some(row) if row.hash == hash => match row.document.map(|document| act.memory().restore(act.view, &writer, &document_key(document))) {
+                Some(Ok(restored)) => {
+                    batch = batch.and(restored);
+                    counts.landed += 1;
+                    ItemRow { state: ItemState::Landed, batch: batch_id, before: None, ..row.clone() }
+                }
+                _ => {
+                    counts.known += 1;
+                    continue;
+                }
+            },
+            // New, or changed: a new document. A key an erase closed is passed over.
+            _ => {
+                let (document, put) = match put_document(act, item, batch_id, given) {
+                    Ok(put) => put,
+                    Err(refusal) if PASSED_OVER.contains(&refusal.word.as_str()) => {
+                        counts.known += 1;
+                        continue;
+                    }
+                    Err(refusal) => return Err(refusal),
+                };
+                batch = batch.and(put);
+                let mut before = None;
+                match earlier {
+                    None => counts.landed += 1,
+                    Some(row) => {
+                        counts.superseded += 1;
+                        // Changed content supersedes: the old version is archived, unless a person edited it since it
+                        // landed (its words are no longer the words landed): then the edit stands and the source's
+                        // change is a version beside it.
+                        if let (ItemState::Landed, Some(old)) = (row.state, row.document) {
+                            let edited = act.memory().read_document(act.view, EntityId(old)).is_some_and(|text| ContentHash::of(text.as_bytes()) != row.hash);
+                            if !edited && let Ok(archived) = act.memory().archive(act.view, &writer, &document_key(old)) {
+                                batch = batch.and(archived);
+                                before = Some(Earlier { document: old, hash: row.hash, batch: row.batch });
+                            }
+                        }
+                    }
+                }
+                ItemRow { hash, listed: given.listed, document: Some(document), state: ItemState::Landed, batch: batch_id, before }
+            }
+        };
+        row.listed = given.listed.or(row.listed);
+        batch = batch.put(act.row(item_key(args.source, item), kinds::ITEM, &row)?);
+    }
+    // Missing retracts, and only after a complete read of a source that stays attached: archived, never erased.
+    if gathered.complete && source.standing {
+        for (item, row) in ledger.iter().filter(|(item, row)| row.state == ItemState::Landed && !seen.contains(item)) {
+            if let Some(Ok(archived)) = row.document.map(|document| act.memory().archive(act.view, &writer, &document_key(document))) {
+                batch = batch.and(archived);
+            }
+            counts.retracted += 1;
+            let retracted = ItemRow { state: ItemState::Retracted, batch: batch_id, before: None, ..row.clone() };
+            batch = batch.put(act.row(item_key(args.source, *item), kinds::ITEM, &retracted)?);
+        }
+    }
+    counts.left_out = left_out.len() as u32;
+    counts.seen = seen.len() as u32;
+    let stated = BatchRow { source: args.source, by: cx.actor.id, at: cx.at, counts, complete: gathered.complete, state: BatchState::Landed };
+    batch = batch.put(act.row(RowKey::by_id(kinds::BATCH, batch_id), kinds::BATCH, &stated)?);
+    let word = if counts.landed + counts.superseded + counts.retracted > 0 { receipts::LANDED } else { receipts::KNOWN };
+    let ran = Ran { batch: batch_id, source: args.source, counts, left_out, complete: gathered.complete };
+    Ok(Answer { output: encode(&ran), batch, ..Answer::default() }.ending_in(word))
+}
+
+/// `import.batch.undo`: what the batch landed is archived, what it superseded or retracted comes back from the
+/// archive. Nothing is erased. Only rows the batch wrote last are touched: a later batch's work stands.
+pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
+    let key = RowKey::by_id(kinds::BATCH, args.batch);
+    let Some(mut stated) = act.own::<BatchRow>(&key) else { return refuse(words::NO_SUCH_BATCH, "no batch with that id at this place") };
+    if stated.state == BatchState::Undone {
+        return refuse(words::BATCH_UNDONE_BEFORE, "the batch was undone before");
+    }
+    let writer = act.writer();
+    let mut batch = Batch::new();
+    let mut archived = 0u32;
+    for (item, row) in act.ledger(stated.source).into_iter().filter(|(_, row)| row.batch == args.batch) {
+        let document = row.document.map(document_key);
+        let next = match row.state {
+            ItemState::Landed => {
+                if let Some(Ok(moved)) = document.map(|key| act.memory().archive(act.view, &writer, &key)) {
+                    batch = batch.and(moved);
+                    archived += 1;
+                }
+                match row.before.as_ref().map(|before| (before, act.memory().restore(act.view, &writer, &document_key(before.document)))) {
+                    Some((before, Ok(restored))) => {
+                        batch = batch.and(restored);
+                        ItemRow { hash: before.hash, listed: None, document: Some(before.document), state: ItemState::Landed, batch: before.batch, before: None }
+                    }
+                    _ => ItemRow { state: ItemState::Retracted, before: None, ..row },
+                }
+            }
+            // The batch retracted it: it comes back.
+            ItemState::Retracted => match document.map(|key| act.memory().restore(act.view, &writer, &key)) {
+                Some(Ok(restored)) => {
+                    batch = batch.and(restored);
+                    ItemRow { state: ItemState::Landed, ..row }
+                }
+                _ => continue,
+            },
+        };
+        batch = batch.put(act.row(item_key(stated.source, item), kinds::ITEM, &next)?);
+    }
+    stated.state = BatchState::Undone;
+    batch = batch.put(act.row(key, kinds::BATCH, &stated)?);
+    Ok(Answer { output: encode(&Undone { batch: args.batch, archived }), batch, ..Answer::default() }.ending_in(receipts::UNDONE))
+}

@@ -110,6 +110,9 @@ pub struct SourceStated {
 pub struct Run {
     pub source: Id,
     pub upload: Option<Id>,
+    /// The file's name without its extension, for a format whose ids are told apart by it (a session log, a rollout,
+    /// a hook transcript, a dropped transcript): the same file handed in again names the same stem.
+    pub file_stem: Option<String>,
 }
 
 /// The counts of a run.
@@ -142,6 +145,8 @@ pub enum LeftOutWhy {
     NotRead,
     /// It has no words.
     Empty,
+    /// The source gave its id twice in one run: the first stands.
+    Twice,
 }
 
 /// One item left out: its key (never its name or a word of it) and its place in the source's order.
@@ -217,8 +222,9 @@ pub struct BatchSeen {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ItemState {
+    /// Its newest version stands (an earlier version it superseded is archived).
     Landed,
-    Superseded,
+    /// Archived: a complete read of its standing source no longer gave it, or its batch was undone.
     Retracted,
 }
 
@@ -227,7 +233,6 @@ pub struct ItemSeen {
     pub item: Id,
     /// The row it became; `None` once that row is not given to the reader (erased, or out of reach).
     pub document: Option<Id>,
-    pub version: u32,
     pub state: ItemState,
 }
 
