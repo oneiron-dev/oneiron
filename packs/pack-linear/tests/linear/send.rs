@@ -1,0 +1,156 @@
+//! PUSH-PROOF: a send that really leaves. Linear's `POST /graphql` stands on this machine's loopback under Linear's
+//! own host (`Build::reaching`), the Owner keeps a made-up login with the core's verb bound to the pack's one account
+//! id, and every request is counted at the stand-in, before a close and after the reopen.
+
+use crate::home;
+use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
+use core_gate::types::CallAnswer;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::setting::Value as SettingValue;
+use core_secret::broker::{Binding, Destination, Placement};
+use pack_linear::forms::{BindArgs, ConnectArgs, Connected, LinkState, MappingSeen, PushArgs, TaskRef};
+use pack_linear::wire::HOST;
+use pack_linear::{JOB_PULL, account_id, body, declaration, keys, verbs, words};
+use pack_tasks::forms::{CreateArgs, Created, ReviseArgs};
+use proofs_host::{Answer, Build, Route, Seen, Service, Vault};
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+
+/// A made-up login: never a real key.
+const KEPT: &str = "stand-in-token-0001";
+const TEAM: &str = "team-1";
+/// The team's default state, which no entry of `linear.status_map` names.
+const DEFAULT_STATE: &str = "state-backlog";
+
+/// Linear's GraphQL endpoint as the provider answers an `issueCreate` (the SDK schema's `IssueCreateInput.id` and
+/// `teamId`, `IssuePayload.success` and `issue`): the issue under the id asked, in the team asked, in the team's
+/// default state, with no assignee and priority 0. A personal API key is sent bare in `Authorization`; any other
+/// value is answered 401 as Linear answers it. Every create it took is kept, in order.
+fn linear(created: Arc<Mutex<Vec<Value>>>) -> Service {
+    Service::start(vec![Route::new("POST", "/graphql", move |seen: &Seen| {
+        if seen.header("authorization") != Some(KEPT) {
+            return Answer::new(401, json!({ "errors": [{ "message": "Authentication required, not authenticated", "extensions": { "code": "AUTHENTICATION_ERROR" } }] }).to_string());
+        }
+        let asked: Value = serde_json::from_slice(&seen.body).unwrap_or_default();
+        if !asked["query"].as_str().unwrap_or_default().contains("issueCreate") {
+            return Answer::new(200, json!({ "data": { "issues": { "nodes": [], "pageInfo": { "hasPreviousPage": false, "startCursor": null } } } }).to_string());
+        }
+        let input = asked["variables"]["input"].clone();
+        let mut made = created.lock().expect("the stand-in's list");
+        made.push(input.clone());
+        let issue = json!({ "id": input["id"], "identifier": format!("ENG-{}", made.len()), "updatedAt": "2026-12-03T00:00:00.000Z", "title": input["title"], "description": input["description"], "priority": 0, "team": { "id": input["teamId"] }, "state": { "id": DEFAULT_STATE }, "assignee": null });
+        Answer::new(200, json!({ "data": { "issueCreate": { "success": true, "issue": issue } } }).to_string())
+    })])
+}
+
+/// A rooted vault with this pack and the real `tasks`, whose network leads Linear's host to the stand-in; the team
+/// set, a login kept by the Owner for the pack's one account (bound for `linear.push` and `linear.pull`, placed as
+/// Linear reads a personal key) and connected. Nothing by hand: no Grant given, no hold lifted.
+fn connected(service: &Service) -> Vault {
+    let build = Build::default().with_pack(declaration(), body()).with_pack(pack_tasks::declaration(), pack_tasks::body()).reaching(HOST, service);
+    let mut vault = Vault::open(build);
+    vault.install(&declaration());
+    vault.install(&pack_tasks::declaration());
+    proofs_host::done(vault.set(None, keys::TEAM, SettingValue::Text(TEAM.into())), &Name::new("setting.set"));
+    let bindings = [verbs::PUSH, JOB_PULL].map(|purpose| Binding { account: account_id(), destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
+    let kept: PutDone = vault.owner(Name::new("secret.put"), &PutArgs { bindings, placement: Placement::Header("authorization".into()), paid: false, value: KEPT.as_bytes().to_vec() }, core_vault::log::log_place());
+    let _: Connected = vault.owner(verbs::CONNECT, &ConnectArgs { login: kept.secret.0 }, home());
+    vault
+}
+
+/// A task of the Owner's, bound with no issue: its next push creates one.
+fn a_bound_task(vault: &mut Vault, line: &str) -> Id {
+    let created: Created = vault.owner(pack_tasks::verbs::CREATE, &CreateArgs::line(line), home());
+    let _: LinkState = vault.owner(verbs::BIND, &BindArgs { task: created.task, issue: None }, home());
+    created.task
+}
+
+fn push_args(vault: &mut Vault, task: Id) -> PushArgs {
+    let seen: MappingSeen = vault.owner(verbs::MAPPING, &TaskRef { task }, home());
+    seen.push.expect("a push can be asked: a team, a login and a bound link")
+}
+
+fn mapping(vault: &mut Vault, task: Id) -> MappingSeen {
+    vault.owner(verbs::MAPPING, &TaskRef { task }, home())
+}
+
+/// Sentence 1 and the reading's HIGH 1, 4 and 12: the Owner's push leaves ONCE, with the kept login placed by the
+/// broker under the account id the login is bound to, asking for the issue id of the link's create; the outcome
+/// settles the link from what the answer proves, the team's default state (which the mapping does not name) kept
+/// apart as unmapped; nothing leaves again at later ticks, nor after a close and a reopen.
+#[test]
+fn an_approved_push_leaves_once_with_the_kept_login_and_settles_the_link_with_its_default_state_unmapped() {
+    let created = Arc::new(Mutex::new(Vec::new()));
+    let service = linear(created.clone());
+    let mut vault = connected(&service);
+    let task = a_bound_task(&mut vault, "mirror me");
+    let args = push_args(&mut vault, task);
+    let answer = vault.owner_answer(verbs::PUSH, &args, home());
+    vault.done_or_confirmed(answer, &verbs::PUSH);
+    vault.ticks(4);
+    let made = created.lock().expect("list").clone();
+    assert_eq!(made.len(), 1, "one create left: {made:?}");
+    assert_eq!((made[0]["teamId"].as_str(), made[0]["title"].as_str()), (Some(TEAM), Some("mirror me")));
+    let creates: Vec<Seen> = service.seen().into_iter().filter(|seen| String::from_utf8_lossy(&seen.body).contains("issueCreate")).collect();
+    assert_eq!(creates.len(), 1);
+    assert_eq!(creates[0].header("authorization"), Some(KEPT), "the broker placed the kept login, bare, as Linear reads a personal key");
+    let seen = mapping(&mut vault, task);
+    let issue = seen.link.as_ref().and_then(|link| link.issue.clone()).expect("the outcome settled the link: not left pending");
+    assert_eq!((Some(issue.issue_id.as_str()), issue.team_id.as_str(), issue.identifier.as_str()), (made[0]["id"].as_str(), TEAM, "ENG-1"), "settled on the issue the create asked for");
+    vault.ticks(4);
+    vault.reopen();
+    vault.ticks(4);
+    assert_eq!(created.lock().expect("list").len(), 1, "nothing left again, before the close or after the reopen");
+}
+
+/// The reading's HIGH 2: what was approved is what is sent. The push's input names the task's version, the link's
+/// generation, the mapping and the login the asker saw; the body compares each with the live value when it runs (at
+/// once for the Owner's own call, after the yes for a held one) and refuses a difference with the pack's own word.
+/// Here the task is edited after the values were read: nothing leaves, and the link is not left pending.
+#[test]
+fn a_push_of_a_task_edited_since_its_values_were_read_is_refused_and_nothing_leaves() {
+    let created = Arc::new(Mutex::new(Vec::new()));
+    let service = linear(created.clone());
+    let mut vault = connected(&service);
+    let task = a_bound_task(&mut vault, "the approved words");
+    let args = push_args(&mut vault, task);
+    let revise = ReviseArgs { line: Some("words written after the ask".into()), ..ReviseArgs::of(task) };
+    proofs_host::done(vault.owner_answer(pack_tasks::verbs::REVISE, &revise, home()), &pack_tasks::verbs::REVISE);
+    assert_eq!(proofs_host::refused(vault.owner_answer(verbs::PUSH, &args, home())).word, words::TASK_EDITED);
+    vault.ticks(4);
+    assert_eq!(created.lock().expect("list").len(), 0, "nothing left");
+    assert!(mapping(&mut vault, task).link.and_then(|link| link.issue).is_none(), "the link holds no issue");
+    let fresh = push_args(&mut vault, task);
+    let answer = vault_push(&mut vault, &fresh);
+    vault.done_or_confirmed(answer, &verbs::PUSH);
+    vault.ticks(4);
+    let made = created.lock().expect("list").clone();
+    assert_eq!((made.len(), made[0]["title"].as_str()), (1, Some("words written after the ask")), "asked again, the new words leave once");
+}
+
+fn vault_push(vault: &mut Vault, args: &PushArgs) -> CallAnswer {
+    vault.owner_answer(verbs::PUSH, args, home())
+}
+
+/// The reading's HIGH 2: another login connected, another team, or a rebound link since the values were read is
+/// another request: each is refused with the pack's own word and nothing leaves.
+#[test]
+fn a_push_under_another_login_team_or_link_generation_is_refused_and_nothing_leaves() {
+    let created = Arc::new(Mutex::new(Vec::new()));
+    let service = linear(created.clone());
+    let mut vault = connected(&service);
+    let task = a_bound_task(&mut vault, "mirror me");
+    let args = push_args(&mut vault, task);
+    let _: LinkState = vault.owner(verbs::UNBIND, &TaskRef { task }, home());
+    let _: LinkState = vault.owner(verbs::BIND, &BindArgs { task, issue: None }, home());
+    assert_eq!(proofs_host::refused(vault_push(&mut vault, &args)).word, words::LINK_REBOUND);
+    let args = push_args(&mut vault, task);
+    proofs_host::done(vault.set(None, keys::TEAM, SettingValue::Text("team-2".into())), &Name::new("setting.set"));
+    assert_eq!(proofs_host::refused(vault_push(&mut vault, &args)).word, words::ACCOUNT_CHANGED, "another team");
+    proofs_host::done(vault.set(None, keys::TEAM, SettingValue::Text(TEAM.into())), &Name::new("setting.set"));
+    let _: Connected = vault.owner(verbs::CONNECT, &ConnectArgs { login: Id::of(crate::TEST, &[b"another login"]) }, home());
+    assert_eq!(proofs_host::refused(vault_push(&mut vault, &args)).word, words::ACCOUNT_CHANGED, "another login");
+    vault.ticks(4);
+    assert_eq!(created.lock().expect("list").len(), 0, "nothing left");
+}

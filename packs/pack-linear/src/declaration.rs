@@ -48,7 +48,10 @@ pub fn declaration() -> Declaration {
     // NAMES[tasks]: the verbs of `tasks` that an inbound change calls (its names, section 2: "a change from
     // outside is a call of these verbs ... under the caller's own Grant").
     let tasks = ["tasks.get", "tasks.assign", "tasks.reassign", "tasks.finish", "tasks.cancel", "tasks.revise"].map(Name::new);
-    d.grant_asked = GrantAsked { powers: [JOB_PULL, verbs::APPLY, verbs::PUSH, verbs::PUSH_OUTCOME, verbs::TASK_CHANGED].into_iter().chain(tasks).collect() };
+    // The core's read power: a nested `tasks.get` has this pack in its chain of readers, so the pack reads the task
+    // itself (core-gate's call, the readers of a nested act; the guide's mistake 11: the job's power is not narrowed).
+    let read = core_pack_api::decls::grant::powers::READ;
+    d.grant_asked = GrantAsked { powers: [JOB_PULL, verbs::APPLY, verbs::PUSH, verbs::PUSH_OUTCOME, verbs::TASK_CHANGED, read].into_iter().chain(tasks).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d.requests = crate::wire::requests();
     d
@@ -79,7 +82,7 @@ fn api_port() -> PortDecl {
 /// The verbs. Every one acts at the call's place.
 fn declared_verbs() -> Vec<VerbDecl> {
     let write = |name: Name, input: Name, output: Name, undo: Undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &[effects::LINK_ROWS]);
-    let mut push = VerbDecl::write(verbs::PUSH, form::TASK_REF, form::PUSHED, OUTBOUND_SEND, Undo::OneWay, &[effects::SEND, effects::LINK_ROWS]).calling(ports::API, ports::MUTATE);
+    let mut push = VerbDecl::write(verbs::PUSH, form::PUSH_ARGS, form::PUSHED, OUTBOUND_SEND, Undo::OneWay, &[effects::SEND, effects::LINK_ROWS]).calling(ports::API, ports::MUTATE);
     push.on_outcome = Some(verbs::PUSH_OUTCOME);
     // The entry that hears the push's outcome: only the core calls it. It settles the link once, on the issue's id
     // in Linear's answer; no verb takes a settlement back.

@@ -4,7 +4,7 @@
 //! wire's (old `crates/oneiron-linear/src/source.rs`, `egress.rs`, `webhook.rs`, `lib.rs`); the base host sends
 //! every frame through the broker, which places the login.
 
-use crate::forms::{Fields, IssueChange, IssueRef};
+use crate::forms::{Field, Fields, IssueChange, IssueRef};
 use crate::{keys, purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -87,6 +87,12 @@ impl Mapping {
         post(CREATE, json!({ "input": input }))
     }
 
+    /// The digest of the team and the two maps: what a push is asked under (`PushArgs::mapping`).
+    pub fn digest(&self) -> Id {
+        let encoded = postcard::to_allocvec(&(&self.team, &self.status_ids, &self.assignee_ids)).expect("plain data encodes");
+        Id::of(purposes::MAPPING, &[&encoded])
+    }
+
     fn reverse(map: &BTreeMap<String, String>, id: &str, key: core_pack_api::base::register::Name) -> Result<String, Refusal> {
         map.iter().find(|(_, v)| v.as_str() == id).map(|(k, _)| k.clone()).ok_or_else(|| Refusal::new(words::ANSWER_UNREADABLE, format!("Linear answered an id that {key} does not map")))
     }
@@ -94,6 +100,26 @@ impl Mapping {
     /// One issue node, read fail-closed (old `LinearTrackerConfig::issue`). The event id is the fingerprint of the
     /// issue, its `updatedAt` and its fields, as the old code made it.
     pub fn read_issue(&self, node: &Value) -> Result<IssueChange, Refusal> {
+        self.read_node(node, false).map(|(change, _)| change)
+    }
+
+    /// The issue a create made, read from what the answer proves: its raw id, its team (the mapping's, which is
+    /// the one the push was sent under), its `updatedAt`, its text fields. A state or an assignee the mapping does
+    /// not name (the provider's default) is not a refusal here: it is listed apart as unmapped and holds no value.
+    pub fn read_created(&self, node: &Value) -> Result<(IssueChange, Vec<Field>), Refusal> {
+        self.read_node(node, true)
+    }
+
+    fn read_node(&self, node: &Value, unmapped_apart: bool) -> Result<(IssueChange, Vec<Field>), Refusal> {
+        let mut unmapped = Vec::new();
+        let mut mapped = |field: Field, read: Result<String, Refusal>| match read {
+            Ok(value) => Ok(Some(value)),
+            Err(_) if unmapped_apart => {
+                unmapped.push(field);
+                Ok(None)
+            }
+            Err(refusal) => Err(refusal),
+        };
         if string(node.get("team").ok_or_else(|| unreadable("an issue has no team"))?, "id")? != self.team {
             return Err(unreadable("an issue belongs to another team"));
         }
@@ -122,12 +148,15 @@ impl Mapping {
             title: string(node, "title")?.to_owned(),
             description,
             priority,
-            assignee_ref: assignee_id.map(|id| Self::reverse(&self.assignee_ids, id, keys::ASSIGNEE_MAP)).transpose()?,
-            status: Self::reverse(&self.status_ids, state_id, keys::STATUS_MAP)?,
+            assignee_ref: match assignee_id {
+                None => None,
+                Some(id) => mapped(Field::AssigneeRef, Self::reverse(&self.assignee_ids, id, keys::ASSIGNEE_MAP))?,
+            },
+            status: mapped(Field::Status, Self::reverse(&self.status_ids, state_id, keys::STATUS_MAP))?.unwrap_or_default(),
         };
         let encoded = postcard::to_allocvec(&fields).expect("fields encode");
         let event_id = Id::of(purposes::EVENT, &[issue_id.as_bytes(), updated.as_bytes(), &encoded]).to_hex();
-        Ok(IssueChange { event_id, issue: IssueRef { issue_id, team_id: self.team.clone(), identifier: string(node, "identifier")?.to_owned() }, updated_at_ms, fields })
+        Ok((IssueChange { event_id, issue: IssueRef { issue_id, team_id: self.team.clone(), identifier: string(node, "identifier")?.to_owned() }, updated_at_ms, fields }, unmapped))
     }
 
     /// One page of changes, oldest first, and the cursor of the next page (old `changes_since`): a page larger
@@ -157,12 +186,13 @@ impl Mapping {
     }
 
     /// The issue a create or an update answered (old `LinearHostEgress::write`): `success` must be true.
-    pub fn read_mutation(&self, body: &Value, field: &str) -> Result<IssueChange, Refusal> {
+    /// The fields the mapping does not name are listed apart (`read_created`).
+    pub fn read_mutation(&self, body: &Value, field: &str) -> Result<(IssueChange, Vec<Field>), Refusal> {
         let result = data(body, field)?;
         if result.get("success").and_then(Value::as_bool) != Some(true) {
             return Err(unreadable("the mutation was not successful"));
         }
-        self.read_issue(result.get("issue").ok_or_else(|| unreadable("the mutation has no issue"))?)
+        self.read_created(result.get("issue").ok_or_else(|| unreadable("the mutation has no issue"))?)
     }
 
     /// A webhook delivery, normalised to the change a pull would read (old `normalize_issue_webhook`). Only an

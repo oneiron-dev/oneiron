@@ -256,17 +256,24 @@ impl LinearBody {
     }
 
     fn read_mapping(&self, cx: &ActContext, view: &dyn View, args: TaskRef) -> Result<Answer, Refusal> {
-        self.shown_task(cx, view, &args.task)?;
+        let task_row = self.shown_task(cx, view, &args.task)?;
         let seen = match self.link(cx, view, &args.task)? {
-            None => MappingSeen { task: args.task, link: None, opted_out: false, mapping_revision: 0 },
+            None => MappingSeen { task: args.task, link: None, opted_out: false, mapping_revision: 0, push: None },
             Some((_, link)) => MappingSeen {
                 task: args.task,
                 opted_out: link.opted_out,
                 mapping_revision: link.mapping_revision,
                 link: Some(LinkSeen { issue: link.issue.clone(), task_revision: link.task_revision, issue_updated_at_ms: link.issue_updated_at_ms, clashes: link.clashes.clone(), link_revision: link.link_revision }),
+                push: self.push_args(cx, view, &args.task, &task_row, &link),
             },
         };
         done(&seen, Batch::new())
+    }
+
+    /// What a push of the task would be asked under now: `None` with no team, no login or an unbound link.
+    fn push_args(&self, cx: &ActContext, view: &dyn View, task: &Id, task_row: &Row, link: &LinkRow) -> Option<PushArgs> {
+        let mapping = self.mapping(cx).ok().filter(|m| !m.team.is_empty() && !link.opted_out)?;
+        Some(PushArgs { task: *task, task_version: task_row.version(), link_generation: link.mapping_revision, mapping: mapping.digest(), login: self.login(view).ok()? })
     }
 
     /// A mapping edit (old `mirror_edit.rs` and the facade's mapping door): only the Owner of the task (need G82:
@@ -501,17 +508,23 @@ impl LinearBody {
 
     fn with_login(&self, view: &dyn View, mut frame: core_pack_api::RequestFrame) -> Result<core_pack_api::RequestFrame, Refusal> {
         let login = self.login(view)?;
-        frame.login = Some(core_pack_api::LoginUse { login, account: login, destination: core_pack_api::decls::secret::Destination { host: wire::HOST.into(), subdomains: false } });
+        frame.login = Some(core_pack_api::LoginUse { login, account: crate::account_id(), destination: core_pack_api::decls::secret::Destination { host: wire::HOST.into(), subdomains: false } });
         Ok(frame)
     }
 
-    fn push(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: TaskRef) -> Result<Answer, Refusal> {
+    /// A push runs after the Owner's yes: what was approved is what is sent. Every value the input names is
+    /// compared with the live one and a difference refuses with a word of its own; the fill is bound to the task's
+    /// row at the approved version and to the one account.
+    fn push(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PushArgs) -> Result<Answer, Refusal> {
         let not_mirrored = || done(&Pushed { task: args.task, how: PushHow::NotMirrored }, Batch::new());
         let mapping = self.mapping(cx)?;
         if mapping.team.is_empty() {
             return not_mirrored();
         }
         let Some((row, link)) = self.link(cx, view, &args.task)? else { return not_mirrored() };
+        if link.mapping_revision != args.link_generation {
+            return Err(Refusal::new(words::LINK_REBOUND, "the link was bound, unbound or rebound since the push was asked"));
+        }
         if link.opted_out {
             return not_mirrored();
         }
@@ -521,6 +534,15 @@ impl LinearBody {
             return done(&Pushed { task: args.task, how: PushHow::Unchanged }, Batch::new());
         }
         let task_row = self.shown_task(cx, view, &args.task)?;
+        if task_row.version() != args.task_version {
+            return Err(Refusal::new(words::TASK_EDITED, "the task was edited since the push was asked: ask again"));
+        }
+        if mapping.digest() != args.mapping {
+            return Err(Refusal::new(words::ACCOUNT_CHANGED, format!("{} or a map changed since the push was asked", keys::TEAM)));
+        }
+        if self.login(view)? != args.login {
+            return Err(Refusal::new(words::ACCOUNT_CHANGED, "another login was connected since the push was asked"));
+        }
         let seen = self.task_seen(cx, core, &args.task)?;
         let fields = Self::task_fields(&seen);
         let revision = link.task_revision.saturating_add(u64::from(link.owed));
@@ -532,10 +554,11 @@ impl LinearBody {
         let frame = self.with_login(view, mapping.create(&fields, &wire::issue_id_of(&operation)))?;
         // The fill is bound to the task's row as this act read it: an erase or an edit of the task between the ask
         // and the send stops it (a second ask), so the request never leaves with words changed since the ask.
-        let bound = core_pack_api::BoundEnvelope::of_row(task_key(&args.task), task_row.version(), cx.actor.id);
+        let bound = core_pack_api::BoundEnvelope::of_row(task_key(&args.task), args.task_version, crate::account_id());
         core.call_port(&PortCall::new(ports::API, ports::MUTATE), &frame.encode(), Some(&bound)).journalled()?;
         // The link records the operation now and is settled by the outcome on Linear's answer only.
-        let pending = LinkRow { last_operation: Some(operation), last_direction: Some(Direction::TaskToIssue), task_revision: revision, owed: false, pushed_in: Some(cx.act), ..link };
+        let pushed_under = Some(PushedUnder { team: mapping.team.clone(), mapping: args.mapping });
+        let pending = LinkRow { last_operation: Some(operation), last_direction: Some(Direction::TaskToIssue), task_revision: revision, owed: false, pushed_in: Some(cx.act), pushed_under, ..link };
         let batch = self.put_link(cx, view, core, &args.task, row.place, &pending)?;
         done(&Pushed { task: args.task, how: PushHow::Journalled }, batch)
     }
@@ -560,14 +583,28 @@ impl LinearBody {
             OutsideOutcome::NotConfirmed => return done(&(), Batch::new()),
         };
         let body = wire::read_answer(&wire::far_answer(&answer)?)?;
-        let mapping = self.mapping(cx)?;
-        let issued = mapping.read_mutation(&body, "issueCreate").map_err(|_| Refusal::new(words::SENT_NOT_PROVED, "Linear's answer names no issue"))?;
+        // The answer is read with the mapping the push was sent under: the live one when it is still that one; a
+        // mapping edited meanwhile reads the team sent and names no state or assignee (they stay unmapped).
+        let live = self.mapping(cx).ok();
+        let mapping = match (&link.pushed_under, live) {
+            (Some(under), Some(live)) if live.digest() == under.mapping => live,
+            (Some(under), _) => Mapping { team: under.team.clone(), ..Mapping::default() },
+            (None, live) => live.ok_or_else(|| Refusal::new(words::INPUT_UNREADABLE, "the mapping in force does not read"))?,
+        };
+        let (issued, unmapped) = mapping.read_mutation(&body, "issueCreate").map_err(|_| Refusal::new(words::SENT_NOT_PROVED, "Linear's answer names no issue"))?;
         // The push sent a create of this link's operation: the answer must name the issue id it asked for.
         let operation = link.last_operation.unwrap_or_else(|| merge::create_operation(&task, &link));
         if link.issue.is_some() || issued.issue.issue_id != wire::issue_id_of(&operation) {
             return Err(Refusal::new(words::SENT_NOT_PROVED, "Linear's answer names another issue than the create asked for"));
         }
-        let next = merge::settled_push(&link, &issued, operation, link.task_revision);
+        let mut next = merge::settled_push(&link, &issued, operation, link.task_revision);
+        // A field Linear holds that the mapping does not name is no vault value: no hash of it, kept apart.
+        for field in &unmapped {
+            next.base.remove(field);
+            next.remote.remove(field);
+        }
+        next.unmapped = unmapped;
+        next.pushed_under = None;
         let claim = self.claim_issue(cx, view, core, &issued.issue.issue_id, &task, row.place)?;
         let mut batch = self.put_link(cx, view, core, &task, row.place, &next)?.and(claim);
         // Our own write's event: a pull that reads it back finds its digest and does nothing.

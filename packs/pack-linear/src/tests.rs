@@ -15,7 +15,8 @@ impl NameTables for TheCoreAndTasks {
     fn holds(&self, table: NameTable, name: &Name) -> bool {
         match table {
             NameTable::CheckinClass => classes::ALL.contains(name),
-            NameTable::Power => name.as_str().starts_with("tasks."),
+            // The core's read power, and a verb the real `tasks` declares, by its exact name (no prefix).
+            NameTable::Power => name == &core_pack_api::decls::grant::powers::READ || pack_tasks::declaration().verbs.iter().any(|v| &v.name == name),
             NameTable::Port => name == &ports::TASKS_TRACKER,
             _ => false,
         }
@@ -45,7 +46,8 @@ fn no_verb_spends_deletes_a_task_or_touches_a_grant() {
     let decl = declaration();
     assert!(decl.effects.iter().all(|e| !e.guarded), "no guarded effect");
     let tasks = ["tasks.get", "tasks.assign", "tasks.reassign", "tasks.finish", "tasks.cancel", "tasks.revise"];
-    assert!(decl.grant_asked.powers.iter().all(|p| p.is_under(&PACK) || tasks.contains(&p.as_str())), "{:?}", decl.grant_asked.powers);
+    let read = core_pack_api::decls::grant::powers::READ;
+    assert!(decl.grant_asked.powers.iter().all(|p| p.is_under(&PACK) || tasks.contains(&p.as_str()) || p == &read), "{:?}", decl.grant_asked.powers);
     let sends: Vec<_> = decl.verbs.iter().filter_map(|v| match &v.access {
         core_pack_api::Access::Write { class, undo } if class == &classes::OUTBOUND_SEND => Some((v.name.clone(), undo.clone())),
         _ => None,

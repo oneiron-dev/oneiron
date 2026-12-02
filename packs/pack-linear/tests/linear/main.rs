@@ -4,6 +4,7 @@
 
 mod every_pack;
 mod gate;
+mod send;
 mod with_tasks;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};

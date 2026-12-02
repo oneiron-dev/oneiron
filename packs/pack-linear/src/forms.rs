@@ -17,6 +17,7 @@ pub mod names {
     pub const BIND_ARGS: Name = Name::new("linear.form.bind_args");
     pub const LINK_STATE: Name = Name::new("linear.form.link_state");
     pub const PUSHED: Name = Name::new("linear.form.pushed");
+    pub const PUSH_ARGS: Name = Name::new("linear.form.push_args");
     /// The contract's own form: `core_pack_api::OutcomeTold`.
     pub const OUTCOME_TOLD: Name = Name::new("linear.form.outcome_told");
     pub const ISSUE_CHANGE: Name = Name::new("linear.form.issue_change");
@@ -118,6 +119,20 @@ pub struct LinkRow {
     pub owed: bool,
     /// The act of the push whose outcome has not come yet: the outcome settles this link and no other.
     pub pushed_in: Option<Id>,
+    /// The team and the mapping's digest the pending push was sent under: its answer is read with that mapping.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushed_under: Option<PushedUnder>,
+    /// The fields Linear holds a value of that the mapping in force when it was read does not name (a provider's
+    /// default state or assignee): kept apart, never hashed as a vault value, never a reason to stay pending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmapped: Vec<Field>,
+}
+
+/// What a pending push was sent under: the team and the digest of the mapping in force (`Mapping::digest`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushedUnder {
+    pub team: String,
+    pub mapping: Id,
 }
 
 /// What made one event row.
@@ -179,7 +194,24 @@ pub struct Connected {
     pub login: Id,
 }
 
-/// `linear.unbind`, `linear.push`, `linear.mapping`.
+/// `linear.push`: the task and everything the push is asked under, as `linear.mapping` answered them. What was
+/// approved is what is sent: the body compares each with the live value after the yes and refuses a difference with
+/// a word of its own (`linear.task_edited`, `linear.link_rebound`, `linear.account_changed`); the fill is bound to
+/// the task's row at `task_version` and to the account [`crate::account_id`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushArgs {
+    pub task: Id,
+    /// The version of the task's row (`Row::version`) the asker saw.
+    pub task_version: Id,
+    /// The link's generation (`mapping_revision`).
+    pub link_generation: u64,
+    /// The digest of the team and the two maps in force (`Mapping::digest`).
+    pub mapping: Id,
+    /// The handle of the kept login connected (`linear.connect`).
+    pub login: Id,
+}
+
+/// `linear.unbind`, `linear.mapping`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskRef {
     pub task: Id,
@@ -258,6 +290,8 @@ pub struct MappingSeen {
     pub link: Option<LinkSeen>,
     pub opted_out: bool,
     pub mapping_revision: u64,
+    /// The input of a push of this task as it stands now: `None` with no team, no login or no bound link.
+    pub push: Option<PushArgs>,
 }
 
 /// One mapping edit. Old `LinearMappingOp`.

@@ -114,7 +114,11 @@ pub mod purposes {
     /// The id of one operation: direction, task, revision, issue, `updatedAt`, event (old
     /// `LINEAR_SYNC_OPERATION_DOMAIN`).
     pub const OPERATION: Purpose = Purpose::new("linear.operation");
-    pub const ALL: &[Purpose] = &[FIELD, EVENT, OPERATION];
+    /// The vault's one Linear account ([`crate::account_id`]): the id its kept login is bound to.
+    pub const ACCOUNT: Purpose = Purpose::new("linear.account");
+    /// The digest of the mapping in force (the team and the two maps) that a push was asked under.
+    pub const MAPPING: Purpose = Purpose::new("linear.mapping");
+    pub const ALL: &[Purpose] = &[FIELD, EVENT, OPERATION, ACCOUNT, MAPPING];
 }
 
 /// The words a receipt or a refusal of this pack can end in.
@@ -152,11 +156,28 @@ pub mod words {
     pub const CLASH_OPEN: Name = Name::new("linear.clash_open");
     /// `linear.apply` is the entry of the pack's own pull: no other act reaches it.
     pub const NOT_OWN_PULL: Name = Name::new("linear.not_own_pull");
+    /// The task was edited between the ask of a push and its yes: what was approved is not what would leave.
+    pub const TASK_EDITED: Name = Name::new("linear.task_edited");
+    /// The link was bound, unbound or rebound between the ask of a push and its yes.
+    pub const LINK_REBOUND: Name = Name::new("linear.link_rebound");
+    /// The team, a map or the kept login changed between the ask of a push and its yes: another destination or account.
+    pub const ACCOUNT_CHANGED: Name = Name::new("linear.account_changed");
+    /// The issue was released by another task: binding it again waits for the core's key release (ISSUE-KEY-RELEASE).
+    pub const ISSUE_RELEASED: Name = Name::new("linear.issue_released");
     pub const ERROR_WORDS: &[Name] = &[
         NOT_BOUND, MAPPING_STALE, INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_TASK, NOT_OWNER, ISSUE_TAKEN, ALREADY_BOUND,
         NOT_CONNECTED, ANSWER_UNREADABLE, SERVICE_ERROR, RATE_LIMITED, LOGIN_REFUSED, SENT_NOT_PROVED, ROW_UNREADABLE,
-        DELIVERY_REUSED, PUSH_PENDING, NO_ATOMIC_COMPARE, CLASH_OPEN, NOT_OWN_PULL,
+        DELIVERY_REUSED, PUSH_PENDING, NO_ATOMIC_COMPARE, CLASH_OPEN, NOT_OWN_PULL, TASK_EDITED, LINK_REBOUND,
+        ACCOUNT_CHANGED, ISSUE_RELEASED,
     ];
+}
+
+/// The id of the vault's one Linear account: the fingerprint of Linear's API host under the purpose
+/// `linear.account`. It does not depend on the kept login's handle: the Owner binds a login to it once for each
+/// verb that uses it (`linear.push`, `linear.pull`), the request's frame names it (`LoginUse.account`) and so does
+/// the envelope of a push. A new login under `linear.connect` keeps the same account.
+pub fn account_id() -> core_pack_api::base::fingerprint::Id {
+    core_pack_api::base::fingerprint::Id::of(purposes::ACCOUNT, &[wire::HOST.as_bytes()])
 }
 
 /// The compiled body a host adds beside [`declaration`].
