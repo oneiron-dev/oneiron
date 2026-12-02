@@ -8,8 +8,10 @@ one fixed line in the contact's language, no transcript, no quote, no topic.
 - `trust.accept`: the contact accepts that exact version and says they are an adult.
 - `trust.end`: either party ends the relation; a staged notice is then withdrawn and nothing leaves.
 - `trust.list`: your own relations.
-- `trust.propose`: an agent with the person asks the policy (`egress.judge`) to judge one message. It hands in no
-  verdict: a notice rests only on a route to help that the policy committed (`egress.help`).
-- A notice is the pack's own act on a heard `egress.help` row. The Gate asks the person first, unless the person gave
-  this pack the Grant "just tell" and the tier is imminent. Exactly one send goes through `channels.send` for each
-  notice; an outcome that is not proved is looked up, never sent again blindly.
+- `trust.propose`: an agent with the person hands in the ref of one message for the policy to judge, never its
+  words and never a verdict. CLOSED TODAY: it refuses with `trust.propose_closed`, because the policy's verb takes
+  the text whole and a held act would keep it.
+- A notice is the pack's own act on a heard `egress.help` row: the person is asked first, unless the person gave this
+  pack the Grant "just tell" and the tier is imminent. THE SEND IS CLOSED TODAY: nothing is staged and nothing leaves
+  (`trust.send_closed`) until the core can ask the person themselves, prove both parties are still admitted and
+  bind the send to the relation's row. No Owner is asked in the person's place.
