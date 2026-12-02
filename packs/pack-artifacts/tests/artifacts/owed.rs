@@ -52,6 +52,8 @@ fn an_erase_of_the_artifact_takes_its_versions_threads_comments_and_pointers_and
     let detached: ThreadCarried = vault.owner(verbs::THREAD_CARRY, &CarryThread { artifact: file.clone(), thread: commented.thread, to: 2, pick: None }, home());
     assert_eq!(detached.anchor, Anchor::Detached);
     publish(&mut vault, &file, vec![version_key(first.file, 1)]);
+    // The comment is removed: its row stays, under a removed mark, and the erase takes it like any other.
+    let _: Commented = vault.owner(verbs::COMMENT_REMOVE, &commented, home());
 
     // Where the words sit before the erase: the comment's row, the thread's row, and the large bytes two rows use.
     let (of_comment, of_file) = (vault.tables_holding(COMMENT_WORDS.as_bytes()), vault.tables_holding(FILE_WORDS.as_bytes()));
