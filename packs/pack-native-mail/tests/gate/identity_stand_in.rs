@@ -1,0 +1,59 @@
+//! A pack of the test named `identity` that OFFERS `identity.provider` with exactly the forms of the names of the
+//! pack `identity` (not landed on `rebuild`), and one verb that calls the filler `nativemail` through the real Gate.
+// NAMES[channel-identity]
+
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::rows::store::View;
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version};
+use pack_native_mail::forms::port;
+
+pub const ASK: Name = Name::new("identity.ask");
+const ASKED: Name = Name::new("identity.asked");
+const ASK_FORM: Name = Name::new("identity.form.ask");
+const ASK_OUT: Name = Name::new("identity.form.asked");
+
+/// The operation and its request, as the verb `identity.ask` takes them.
+pub type Ask = (Name, Vec<u8>);
+
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(Name::new("identity"), Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    let op = |name: Name, request: Name, answer: Name| PortOperation::new(name, Reach::Inside, request, answer);
+    d.ports_offered = vec![
+        PortDecl::new(port::PROVIDER, port::PROVISION_REQUEST, port::PROVISIONED)
+            .with(op(port::DESCRIBE, port::NOTHING, port::DESCRIBED))
+            .with(op(port::PROVISION, port::PROVISION_REQUEST, port::PROVISIONED))
+            .with(op(port::PROVE, port::PROVE_REQUEST, port::PROVED))
+            .with(op(port::RELEASE, port::RELEASE_REQUEST, port::RELEASED))
+            .with(op(port::SIGNALS, port::SIGNALS_REQUEST, port::SIGNALS_SEEN)),
+    ];
+    d.effects = vec![EffectDecl { name: ASKED, guarded: false }];
+    let ask = VerbDecl::write(ASK, ASK_FORM, ASK_OUT, REVERSIBLE_WORK, Undo::Unstated, &[ASKED]);
+    d.verbs = vec![[port::DESCRIBE, port::PROVISION, port::PROVE, port::RELEASE, port::SIGNALS].into_iter().fold(ask, |verb, operation| verb.calling(port::PROVIDER, operation))];
+    d
+}
+
+pub struct IdentityStandIn(Declaration);
+
+pub fn body() -> IdentityStandIn {
+    IdentityStandIn(declaration())
+}
+
+impl CompiledBody for IdentityStandIn {
+    fn pin(&self) -> Pin {
+        self.0.pin()
+    }
+    fn call(&self, _name: &Name, _cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let unreadable = || Refusal::new(Name::new("identity.unreadable"), "not an ask");
+        let (operation, request): Ask = postcard::from_bytes(&postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args).map_err(|_| unreadable())?;
+        match core.call_port(&PortCall::new(port::PROVIDER, operation).filled_by(pack_native_mail::PACK), &request, None) {
+            PortAnswer::Answered(output) => Ok(Answer { output: postcard::to_allocvec(&output).expect("bytes"), ..Answer::default() }),
+            PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
+            other => Err(other.answered().err().unwrap_or_else(unreadable)),
+        }
+    }
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}

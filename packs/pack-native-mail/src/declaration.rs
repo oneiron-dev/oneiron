@@ -64,3 +64,21 @@ fn server_api() -> PortDecl {
         .with(make)
         .with(PortOperation::new(server_port::CLOSE, Reach::EffectOutside, frame, answer))
 }
+
+// CHOICE[nmail-2]: the four daily caps of the old engine (crates/oneiron-store/src/write_envelope/identity_reputation.rs, lines 36 to 55) are kept as one table and NOT brought as values: `values` names no place, so a row brought for `delivery.pace` would pace every mail address of the vault (the brief's NEW need, NEED-NOW in LEAD.md). Ruling (b): defaults with their reason; this pack refuses nothing for them.
+// NAMES[delivery-policy]: the row form of `delivery.pace`.
+/// The sends a day of an address of this provider by its standing: a new address, one that warms, one constrained,
+/// one degraded.
+pub const PACE_BY_STANDING: [(&str, i64); 4] = [("new", 25), ("warming", 100), ("constrained", 50), ("degraded", 10)];
+
+/// The rows of `delivery.pace` this pack would bring, one per standing, in the row form of `delivery-policy`.
+pub fn pace_rows() -> Vec<Value> {
+    let reason = "other mail services block a new sending address that sends at volume; the owner may edit this row";
+    PACE_BY_STANDING
+        .iter()
+        .map(|(standing, sends)| {
+            let text = |t: &str| Value::Text(t.to_string());
+            Value::Map([("platform", text("mail")), ("standing", text(standing)), ("sends", Value::Int(*sends)), ("period", Value::Int(86_400)), ("gap", Value::Int(0)), ("reason", text(reason))].into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+        })
+        .collect()
+}
