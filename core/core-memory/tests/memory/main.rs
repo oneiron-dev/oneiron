@@ -25,6 +25,7 @@ mod own_kind_delete;
 mod own_sealed_row;
 mod pages_after_a_key;
 mod paging;
+mod record_in_batch;
 mod restore_sealed;
 mod root_edited;
 mod rows;
