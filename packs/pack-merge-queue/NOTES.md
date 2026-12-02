@@ -1,4 +1,4 @@
-# The merge queue (`pack-merge-queue`, pack name `queue`): notes of its first build
+# The merge queue (`pack-merge-queue`, pack name `queue`): notes of its first build and of the mend run after it
 
 - Lines of Rust: about 3,440 code and about 2,140 tests (1,110 beside the code, 1,030 through the base host); 5,554
   in all by `tools/check_budget.py`. The old code it stands for: 12,565 lines of the brief's row, and about 2,700 more that the brief
@@ -11,6 +11,87 @@
   published names files, the core's news pages, two landed packs and the example packs, the files of
   `core-pack-api`, `core-rows`, `core-decls` and `proofs-host` whose signatures the code calls, and about 25 old
   files of the table below), about 30 of them only through a search.
+
+## The second run: mends after a second reading (this section is newer than the rest; where they differ, it holds)
+
+A second reader read the first build line by line (2 heavy lines, 10 middle, 4 light). This run merged the core's
+newer base, checked each line in the code, mended it with a test and looked for its twins. Numbers at this tip:
+6,089 lines by `tools/check_budget.py` (this run: +380 -159 of code, +318 -42 of tests); the check after a one-line
+edit 0.50 to 0.77 s; 73 tests (45 beside the code, 28 through the base host) in 6.5 s under load.
+
+What changed in the rules:
+- A BATCH WHOSE BASE MOVED NEEDS A NEW BASE (the old driver's hold of that name). When the head does not name the
+  commit a landing expects, the batch ENDS and its changes wait for a person with the reason `needs_new_base`;
+  nothing is rebased, and the next step goes on with the line. Before, the batch stayed staged, was picked again at
+  every step and stopped the repository's queue for good. A person's landing of an unchecked change that no row
+  holds yet keeps the older answer (the change waits and says `base_moved`).
+- NOTHING IS FORMED BESIDE A BATCH THAT WAITS. A new batch takes its base from the head the line reached, so no
+  batch is formed while one is queued, staged, ready, or quarantined with its survivors undecided. A change that
+  enters meanwhile stays queued; if green moved past the commit it was made on, it waits with `base_moved`, and its
+  writer withdraws it and enters it again on the new commit (the entry takes the new arguments now).
+- A ROLL-BACK ENDS THE BATCHES THAT WAIT IN LINE, in its own commit, and queues their changes again: they were
+  formed on a head that is no longer the head.
+- A LANDING SAYS HOW FAR THE HEAD GOT. The head moves through one prefix at a time, each by a nested act that is
+  applied apart. `BatchRow::landed_through` counts the changes the head carries. A move that is held or refused at
+  prefix k writes that the head stands at k-1 (`landed`, `landed_through`, the carried changes as landed) and why
+  the rest wait (`landing_held`, `landing_refused`); the next step starts at prefix k. A pointer that moved after a
+  prefix landed ends the batch as landed with what the head carries; the rest need a new base.
+- GREEN'S POINTER THAT MOVED HOLDS GREEN, NOT THE STEP (a twin of the first line, found here): the refusal of the
+  green advance, or of the roll-back after a failed slow check, ended every later step of the repository.
+- THE MEMBER'S PRESET is the entry and the read. Every other verb is the Owner's or a Grant's.
+- `queue.hold.clear` releases a hold whoever declared it (in no preset). `queue.hold.release` stays the declarer's
+  alone. A hold of a try whose change a batch already took keeps nobody waiting. The old lease's clock (a hold that
+  expires) is NOT carried: the design gives the hold no clock and ends it with its try (need G89).
+- `queue.review` = `review` needs the critics' verdict before a landing: a standing verdict on the batch's full
+  path whose accepting votes reach `queue.review.critics`; else the change waits with `review_held`.
+- A RECORDED CHECK IS DATA: the row says "fence not proved" whatever the caller says, so `queue.check.reuse`
+  answers "none" until a fence is proved by the runner's own answer; a verdict's id holds its caller, so nobody
+  writes over a peer's row by naming the peer's try.
+- A CHECK'S NAMED OUTPUTS ARE KEPT (rows of `queue.contract`, the bytes as large bytes) and read by
+  `queue.contract.output`, cut to the caller's view. The queue holds an output only for a tree one of its own
+  checks answered for: none for a tree it never checked (a repository's first commit).
+- Done acts end in their receipt words (the base has `Answer::ending_in` now).
+- The step reads the verdicts it owes by their keys, and works out the order of commits over a map.
+
+The gate after this run, where it differs from the table below:
+- 1: the receipts' half is PASSED on the queue's side (`queue.staged`, `queue.landed`, `queue.green`, in order, in
+  the first sentence's test). Still NOT PASSED as a whole: waits for the pack of commits and trees; G10.
+- 4, second clause: PASSED more strongly: the member holds the landing and the commit's power; the commit is
+  recorded and the refusal names `code.pointer.advance`.
+- 5: the held half is still NOT PASSED (MQ-N4): a held move that a person approves later moves the head without
+  the queue; the rows are true up to the held move.
+  `a_landing_refused_at_the_second_prefix_says_how_far_the_head_got_and_the_next_step_lands_the_rest_once`.
+- 6: PASSED with a batch stored and a head named when the outsider reads; the outsider holds the power in another
+  place. A reader INSIDE the project who is not shown the repository's row is tried by no test (the stand-in puts
+  the repository where every member of the project reads it).
+- 7: also proved for the verdicts of the queue's own checks and the rows of `queue.contract`
+  (`an_erase_of_the_repository_takes_the_verdicts_of_its_checks_and_their_named_outputs_with_the_body_switched_off`).
+  Still NOT PASSED: MQ-N2, and MQ-N5 (no test can scan stored large bytes: a log and an output are large bytes).
+- 9: NOT PASSED, and less is claimed than before: no reuse happens at all until a try (MQ-N1) and a fence (the
+  runner, G23) are proved.
+  `a_recorded_check_keeps_names_and_one_digest_is_bound_to_its_caller_and_is_reused_for_no_other_try_while_no_fence_is_proved`.
+- New doors: `a_head_that_moved_under_a_staged_batch_ends_the_batch_its_change_says_it_needs_a_new_base_and_the_line_moves_on`,
+  `no_batch_is_formed_beside_a_batch_that_waits_and_the_later_change_is_staged_on_the_head_the_first_reached`,
+  `a_green_pointer_that_moved_under_a_landed_batch_holds_green_and_the_line_still_lands_the_next_change`,
+  `under_review_a_passed_change_lands_only_when_its_verdict_counts_as_many_accepting_critics_as_the_setting_asks`,
+  `a_checks_named_output_is_kept_for_its_tree_and_read_back_only_by_a_caller_who_is_shown_the_repository`.
+
+NOT done in this run, each with its reason:
+- A VERDICT'S LOG AS A RECORD OF MEMORY'S. The log (and now a named output) is large bytes of a table row that is
+  written from the repository's row: the view gives the row to the repository's readers, and an erase of the
+  repository takes the row with its bytes (the guide, part 3, rows). Moving the log into a Record needs the level
+  the record is read at and the label of its source to be right for a job's act, and no verb reads a log yet, so no
+  test here would have shown a wrong audience. Left for a run that adds the log's read verb with it.
+- BOUNDED READS, the rest: a step and `queue.status` still scan every batch and proposal of the repository (the
+  verdicts are read by key now). Leaving ended rows behind a key that a prefix scan skips means moving a row to
+  another key, that is a delete, and a deleted row comes back from a second machine today. The other way is one
+  row for the line (the ids of the batches that wait and of those landed and not green): a list kept by the body.
+- A queue that cannot read a pointer cannot tell "another holder moved it" from "my own held move was approved
+  later": it ends the batch (head) or holds green. It needs the commit pack's read of a pointer.
+- Receipt words `queue.held` and `queue.no_check` end the step that holds a change or finds no check named;
+  `queue.reused` ends a reuse, which cannot happen today. The keys `queue.blame.after` and
+  `queue.contract.fails_on` are declared and read by no code yet (the blame count and the contract comparison wait
+  for the commit pack).
 
 ## What the pack is, as built
 
