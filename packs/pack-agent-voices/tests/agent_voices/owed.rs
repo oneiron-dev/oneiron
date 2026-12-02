@@ -138,18 +138,28 @@ fn a_pointer_still_making_is_looked_up_by_its_act_before_the_drop_and_the_provid
     assert_eq!(vault.rows_of::<ProviderVoice>(&TABLE_VOICES).len(), 1, "the provider holds the voice");
     vault.reopen();
     let dropped: TargetDropped = vault.owner(verbs::TARGET_DROP, &drop_of("narrator"), home());
-    assert_eq!(dropped, TargetDropped { asked_provider: true, deleted: Some(true) }, "the id was found by the make's act and the copy asked to go");
+    assert_eq!(dropped, TargetDropped { asked_provider: true, deleted: Some(true), word: String::new() }, "the id was found by the make's act and the copy asked to go");
     assert!(vault.rows_of::<ProviderVoice>(&TABLE_VOICES).is_empty());
 }
 
 #[test]
-fn a_drop_whose_look_cannot_tell_is_refused_and_the_pointer_stays() {
+fn a_stewards_drop_whose_look_cannot_tell_is_refused_and_the_owners_own_drop_clears_it_with_nothing_sent() {
+    use core_grant::{Holder, Reach};
     let mut vault = vault_with(Answers::NotYetThenCannotTell);
     let _: RefAdded = vault.owner(verbs::REF_ADD, &designed("narrator", "calm", "designed-cannot-tell"), home());
     assert_eq!(made(&mut vault, "narrator").state, TargetState::Making);
-    let refusal = refused(vault.owner_answer(verbs::TARGET_DROP, &drop_of("narrator"), home()));
+    delete_items_mode(&mut vault, false);
+    let steward = vault.let_in("member-1", None);
+    vault.give(Holder::person(steward.person.id()), Some(core_pack_api::decls::grant::roles::STEWARD), &[], Reach::At(home()));
+    vault.ticks(2);
+    let frame = core_pack_api::ActInput { args: postcard::to_allocvec(&drop_of("narrator")).expect("plain data"), ..core_pack_api::ActInput::default() };
+    let refusal = refused(vault.call(Some(steward.key.clone()), verbs::TARGET_DROP, frame, home()));
     assert_eq!(refusal.word, words::CANNOT_TELL, "{refusal}");
     assert_eq!(pointers(&mut vault), 1, "the pointer, the one handle to a copy the provider may hold, stays");
+    vault.reopen();
+    let dropped: TargetDropped = vault.owner(verbs::TARGET_DROP, &drop_of("narrator"), home());
+    assert_eq!(dropped, TargetDropped { asked_provider: false, deleted: None, word: String::new() }, "cleared on the Owner's word, nothing sent");
+    assert_eq!(pointers(&mut vault), 0);
 }
 
 #[test]
@@ -209,7 +219,7 @@ fn a_pointer_whose_clips_were_removed_or_changed_is_evicted_or_stale_and_not_han
     assert!(changed.word == words::NO_VOICE && changed.why.contains("stale"), "{changed}");
     // The stale pointer still names the provider's copy, so the drop deletes it.
     let dropped: TargetDropped = vault.owner(verbs::TARGET_DROP, &drop_of("narrator"), home());
-    assert_eq!(dropped, TargetDropped { asked_provider: true, deleted: Some(true) });
+    assert_eq!(dropped, TargetDropped { asked_provider: true, deleted: Some(true), word: String::new() });
 }
 
 #[test]

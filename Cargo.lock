@@ -2580,6 +2580,7 @@ dependencies = [
  "core-pack-api",
  "core-vault",
  "pack-notes",
+ "pack-skills",
  "proofs-host",
  "serde_json",
 ]
@@ -2704,6 +2705,7 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "pack-merge-queue",
  "pack-tasks",
  "postcard",
  "proofs-host",
@@ -2918,6 +2920,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-linear"
+version = "0.0.1"
+dependencies = [
+ "chrono",
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-mail"
 version = "0.0.1"
 dependencies = [
@@ -2939,6 +2960,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-merge-queue"
+version = "0.0.1"
+dependencies = [
+ "core-checkin",
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+ "similar",
+]
+
+[[package]]
 name = "pack-model-routing"
 version = "0.0.1"
 dependencies = [
@@ -2955,6 +2996,25 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "pack-model-training"
+version = "0.0.1"
+dependencies = [
+ "core-checkin",
+ "core-gate",
+ "core-grant",
+ "core-pack-api",
+ "core-secret",
+ "core-setting",
+ "core-vault",
+ "pack-gpu-jobs",
+ "pack-notes",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
 ]
 
 [[package]]
@@ -4247,6 +4307,12 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
+name = "similar"
+version = "2.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
 
 [[package]]
 name = "siphasher"

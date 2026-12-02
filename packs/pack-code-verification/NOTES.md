@@ -1,9 +1,10 @@
-# pack-code-verification: notes (first build, three mend runs after three second readings, a fourth after an outside reading)
+# pack-code-verification: notes (first build, three mend runs after three second readings, a fourth after an outside reading, a fifth against the landed queue)
 
-**Three numbers** (on the builders' machine, shared; after the fourth mend run): 2,718 lines of Rust in `src/` apart
-from the tests (1,726 lines of tests); the fourth mend run added 142 lines of code and took 34 away (net 108), and 100
-of tests (8 away); `cargo check -p pack-code-verification` after a one-line edit 0.4 s; `cargo test -p
-pack-code-verification` 2.4 s for 65 tests (55 in the crate, 10 through the base host) once built.
+**Three numbers** (on the builders' machine, shared; after the fifth mend run): 2,789 lines of Rust in `src/` apart
+from the tests (1,989 lines of tests); the fifth mend run added 107 lines of code and took 48 away, and 520 of tests
+(267 away); `cargo check -p pack-code-verification` after a one-line edit: see the hand-in; `cargo test -p
+pack-code-verification` about 3 s for 74 tests (58 in the crate, 16 through the base host, the real queue among them)
+once built.
 
 The pack has no old code (0 old lines: proposed by a design, no row of the old map). Every rule here is one its
 brief or its design states. The design was written by one session and has not been read by a second reader.
@@ -73,30 +74,26 @@ brief or its design states. The design was written by one session and has not be
 ## The gate (the brief's section 6), sentence by sentence
 | # | state | need | what is proved, and where |
 |---|---|---|---|
-| 1 | NOT PASSED | waits for the pack `merge-queue` to land (its two read verbs are a fixture's in the tests); G23 (the adapter's `list` runs in a checker's image, and the queue runs no command of a plan yet, so no tree gets a list by itself) | through the Gate, against the published forms: `installed_and_used_with_no_step_by_hand` lists green's test at rung 1, "not checked on this tree"; the reader of Rust (second mend run): `src/tests/scanner.rs` (a header above a `proptest!` block or a `mod name;` line, braces in literals and comments, a function on one line, a file that cannot be read is held); the list's rule: `the_list_finds_tests_at_rung_one_then_a_property_a_fuzz_target_and_a_harness_at_rungs_two_two_and_three` (pure); THROUGH THE GATE (third mend run): `the_list_shows_rungs_one_two_two_three_and_the_next_step_through_the_gate` (rungs 1, 2, 2, 3, each "not checked on this tree", next: run the check); a member at the repository's project lists: `a_member_at_the_repositorys_own_project_lists` |
+| 1 | NOT PASSED | G23 (the adapter's `list` runs in a checker's image, and the queue runs no command of a plan yet, so no tree gets a list by itself: a test pack stands in the producer's place); `code-history` ("no file is added" needs a real repository). The `merge-queue` half is met (fifth mend run) | THROUGH THE REAL QUEUE (fifth mend run): green's tree is the real pointer and its list the one the queue kept: `installed_and_used_with_no_step_by_hand`, `the_list_shows_rungs_one_two_two_three_and_the_next_step_through_the_gate`. Before, against the published forms: `installed_and_used_with_no_step_by_hand` lists green's test at rung 1, "not checked on this tree"; the reader of Rust (second mend run): `src/tests/scanner.rs` (a header above a `proptest!` block or a `mod name;` line, braces in literals and comments, a function on one line, a file that cannot be read is held); the list's rule: `the_list_finds_tests_at_rung_one_then_a_property_a_fuzz_target_and_a_harness_at_rungs_two_two_and_three` (pure); THROUGH THE GATE (third mend run): `the_list_shows_rungs_one_two_two_three_and_the_next_step_through_the_gate` (rungs 1, 2, 2, 3, each "not checked on this tree", next: run the check); a member at the repository's project lists: `a_member_at_the_repositorys_own_project_lists` |
 | 2 | NOT PASSED | waits for the pack `sandbox-runner`; G23, G3 | the rows of a run: `a_runs_readings_and_the_list_make_the_rows_of_the_verdict_file`, `a_reading_is_joined_to_its_statement_by_the_whole_printed_path`, `a_reading_that_matches_no_statement_or_two_is_no_verdict_never_a_pass`; the sentence: `a_holds_prints_one_sentence_with_six_lines_and_never_the_forbidden_words`; the join writes no `promise`, `entry_points` or `bites` (they come from the tool's audit and the fault trial) |
-| 3 | NOT PASSED | waits for the packs `sandbox-runner`, `code-history`, `merge-queue`; G23, G4 | `a_failure_is_a_failure_whether_or_not_its_input_was_kept`; `a_kept_counterexample_hands_on_the_tree_and_the_digest_of_its_input` (on a bench: `found_on` and the digest are FIELDS of the change, `ChangeOpenArgs::counterexample`); `a_test_path_that_names_no_file_is_refused_before_anything_starts`. OWED: that the path names a file of the tree `found_on` (code-history's read of a tree) and that the test fails there (the queue's check under sandbox-runner) |
-| 4 | NOT PASSED | waits for `merge-queue` to land (the port and the read verb); G23 (a candidate's tree has a list only when a plan's command left one) | the judge: `each_weakening_of_the_brief_is_held_and_each_strengthening_is_not`, the eight properties, `an_attribute_added_above_a_statement_changes_its_text_and_is_held`, `a_candidate_that_moves_a_checkers_pin_is_held`, `the_entry_holds_a_weakened_list_for_a_person_and_passes_an_added_statement`, `only_a_first_list_is_adopted_with_nothing_held_and_a_green_with_no_list_is_held`, `a_person_sees_value_that_does_not_read_is_all_seven`, `a_proof_with_any_gap_is_no_holds_at_rung_four`. THROUGH THE BASE HOST (second mend run): `the_fillers_entry_judges_through_the_port`: the fixture of the queue calls `queue.check.run` filled by this pack; a removed statement is held, an added one is not, the Setting is read, a request that does not read is refused. The reader's holes closed in the third mend run (pure): a `mod name;` line deleted, with or without a header, at any level of the chain (`deleting_a_mod_line_without_a_header_is_held_and_moving_it_is_not`, `a_path_mod_line_deleted_and_a_block_swapped_for_a_line_are_held`); a Cargo file that differs from green's (`a_cargo_file_that_differs_from_greens_is_held_whatever_the_setting`); a brace inside a multi-line signature (`a_brace_inside_a_multi_line_signature_and_a_c_raw_string_do_not_end_a_statement`). FOURTH MEND RUN (pure): a `#[path]` with dot steps or under `cfg_attr`, deleted, is held, and one the reader does not resolve leaves the file not read (`a_path_with_dot_steps_or_under_cfg_attr_is_followed_and_one_unresolved_is_not_read`); a literal `include!` deleted is held, one that is no plain literal is not read (`an_include_line_deleted_is_held_and_one_unresolved_is_not_read`); a list output whose command failed, or of another name, could not run (`a_failed_or_misnamed_list_output_could_not_run`); a FIRST check with no list kept is `CouldNotRun`, never an adoption: the producer of a first list is the queue's, G23. The real queue (its Setting naming the filler, its check's run) is waited for |
+| 3 | NOT PASSED | waits for the packs `sandbox-runner` and `code-history`; G23, G4. The queue's half is met: `a_kept_counterexample_is_entered_as_a_proposal_of_the_real_queue` (fifth mend run) | `a_failure_is_a_failure_whether_or_not_its_input_was_kept`; `a_kept_counterexample_hands_on_the_tree_and_the_digest_of_its_input` (on a bench: `found_on` and the digest are FIELDS of the change, `ChangeOpenArgs::counterexample`); `a_test_path_that_names_no_file_is_refused_before_anything_starts`. OWED: that the path names a file of the tree `found_on` (code-history's read of a tree) and that the test fails there (the queue's check under sandbox-runner) |
+| 4 | NOT PASSED | G23 (a candidate's tree has a list only when a plan's command left one: a test pack stands in the producer's place); a raise's real source edit changes the statement's text digest and is held `statement_text_changed` (a digest of the promise apart from the tool's wrapper is not built). The `merge-queue` half is met: THROUGH THE REAL QUEUE (fifth mend run), the pack installed as a filler and named in the fast list, the queue's own step asking it: `the_real_queue_asks_the_filler_named_in_its_fast_list_and_a_change_that_adds_a_statement_lands`, `a_weakening_is_held_for_a_person_by_the_real_queue_and_the_setting_narrows_what_is_held`; a raise to the next rung's tool is not a moved pin (`each_weakening_of_the_brief_is_held_and_each_strengthening_is_not`) | the judge: `each_weakening_of_the_brief_is_held_and_each_strengthening_is_not`, the eight properties, `an_attribute_added_above_a_statement_changes_its_text_and_is_held`, `a_candidate_that_moves_a_checkers_pin_is_held`, `the_entry_holds_a_weakened_list_for_a_person_and_passes_an_added_statement`, `only_a_first_list_is_adopted_with_nothing_held_and_a_green_with_no_list_is_held`, `a_person_sees_value_that_does_not_read_is_all_seven`, `a_proof_with_any_gap_is_no_holds_at_rung_four`. THROUGH THE BASE HOST (second mend run): `the_fillers_entry_judges_through_the_port` (gone in the fifth: the real queue asks the entry now). The reader's holes closed in the third mend run (pure): a `mod name;` line deleted, with or without a header, at any level of the chain (`deleting_a_mod_line_without_a_header_is_held_and_moving_it_is_not`, `a_path_mod_line_deleted_and_a_block_swapped_for_a_line_are_held`); a Cargo file that differs from green's (`a_cargo_file_that_differs_from_greens_is_held_whatever_the_setting`); a brace inside a multi-line signature (`a_brace_inside_a_multi_line_signature_and_a_c_raw_string_do_not_end_a_statement`). FOURTH MEND RUN (pure): a `#[path]` with dot steps or under `cfg_attr`, deleted, is held, and one the reader does not resolve leaves the file not read (`a_path_with_dot_steps_or_under_cfg_attr_is_followed_and_one_unresolved_is_not_read`); a literal `include!` deleted is held, one that is no plain literal is not read (`an_include_line_deleted_is_held_and_one_unresolved_is_not_read`); a list output whose command failed, or of another name, could not run (`a_failed_or_misnamed_list_output_could_not_run`); a FIRST check with no list kept is `CouldNotRun`, never an adoption: the producer of a first list is the queue's, G23. |
 | 5 | NOT PASSED | waits for the pack `sandbox-runner`; NEW (a reserved exit status says "no verdict"), G23 | `next_follows_the_ladder`; a bound too small is no verdict, a real failed check beside it is a counterexample: `kanis_output_gives_a_bound_too_small_as_no_verdict_never_a_counterexample`; `a_statement_with_no_run_reads_not_checked_on_this_tree`; a verdict row joins only on the same file, symbol, text digest and rung, one row only: `a_stale_or_doubled_verdict_row_reads_not_checked` |
-| 6 | NOT PASSED | G4 (an agent's runner takes the task; "taken again once" and "its result says what blocked it" need it); waits for `merge-queue` (the reads) and `code-workspace` (the last clause) | the raise writes ONE task through the real `tasks.create`, and it is one task after a close, a reopen and three ticks: `installed_and_used_with_no_step_by_hand`, `close_reopen_and_tick_give_the_same_answers_once`; the forms: `the_forms_of_tasks_create_are_the_landed_packs_byte_for_byte` |
-| 7 | NOT PASSED | waits for `merge-queue` to land (the repository's check records and verdict files are its rows; the reader who may read is shown a list through the fixture only) | `a_second_reader_who_must_not_see_does_not_see`; `a_repository_of_another_project_is_refused_with_no_row_read` (a member with `verification.list` at one project names another project's repository: refused `queue.no_such_row`, read as "not this place's repository", no row read); `a_member_at_the_repositorys_own_project_lists` (the reader who may read: a member at the repository's own project, through the fixture's member preset, which the real queue's next run matches); `an_erase_reaches_everything_with_the_body_switched_off` (the task a raise wrote, erased by the Owner with this pack's body off, every stored row scanned); a task holds no word of the repository: `a_task_holds_no_statement_name_and_no_path_of_the_repository` |
+| 6 | NOT PASSED | an agent's runner that takes the task ("taken again once", "its result says what blocked it"); `code-workspace` (the last clause). The `merge-queue` half is met (the reads are the real queue's) | the raise writes ONE task through the real `tasks.create`, and it is one task after a close, a reopen and three ticks: `installed_and_used_with_no_step_by_hand`, `close_reopen_and_tick_give_the_same_answers_once`; the forms: `the_forms_of_tasks_create_are_the_landed_packs_byte_for_byte` |
+| 7 | NOT PASSED | G23 (verdict files and corpora have no producer: a run's file and a campaign's corpus are made under `sandbox-runner`). The `merge-queue` half is met (fifth mend run, through the real queue): the erase of the repository takes the queue's verdict of this pack's item and the list kept as its output, `an_erase_of_the_repository_takes_the_verdicts_and_the_lists_of_its_checks`; and the tasks, which are written from the repository's row: `an_erase_reaches_everything_with_the_body_switched_off`, `a_task_holds_no_statement_name_and_no_path_of_the_repository` | `a_second_reader_who_must_not_see_does_not_see`; `a_repository_of_another_project_is_refused_with_no_row_read` (a member with `verification.list` at one project names another project's repository: refused `queue.no_such_row` by the real queue, read as "not this place's repository"); `a_member_at_the_repositorys_own_project_lists` (the reader who may read: a member at the repository's own project, through the real queue's member preset; green itself is not shown to that member, whose sight of the pointer is `code-history`'s preset, none in the stand-in); `an_erase_reaches_everything_with_the_body_switched_off` (the task a raise wrote, erased by the Owner with this pack's body off, every stored row scanned); a task holds no word of the repository: `a_task_holds_no_statement_name_and_no_path_of_the_repository` |
 | 8 | NOT PASSED | waits for a model's verb (money) and `sandbox-runner` (network `none`) | no verb of the pack deletes and none writes a row of its own (the owed tests find none); a removed statement is held (pure); no RISKY key |
 
 The four every pack owes, in `tests/code_verification/owed.rs`, against the landed `tasks` pack:
 `installed_and_used_with_no_step_by_hand`, `close_reopen_and_tick_give_the_same_answers_once`,
 `a_second_reader_who_must_not_see_does_not_see`, `an_erase_reaches_everything_with_the_body_switched_off`.
-`tests/code_verification/queue_reads.rs` is a FIXTURE of the tests: it declares `queue.status`,
-`queue.contract.output`, `queue.enter` (refused) and the port `queue.check` under `merge-queue`'s published names and
-answers the two reads from what the test hands it; a read whose `repository` is not the act's place's is refused
-`queue.no_such_row` before any row is read, as the real queue does since its names at 2429186e. Its own step
-`queue.fixture_check` calls the port `queue.check.run` filled by this pack. Its Grant asks `queue.contract.output`:
-the filler's nested read inside a fill is judged under the CALLING pack's Grant (found through the base host).
-ITS MEMBER PRESET holds `queue.status` and `queue.contract.output`: a nested read is judged under the caller's
-audience, so a member who holds `verification.list` lists only when the queue's member preset holds the read. The
-real queue puts it there in its next run (the lead's ruling, mend run 4): `a_member_at_the_repositorys_own_project_lists`
-HOLDS AGAINST THE REAL PACK ONCE THAT RUN HAS LANDED. It goes when `merge-queue` lands. THE RUN THAT SWAPS IT for the
-real `pack-merge-queue`: the real queue's Grant asks `tasks.create`, so every build and test vault that holds it holds
-`pack-tasks` too (`installed_with_reads` installs it today; `installed()` holds no queue).
+`tests/code_verification/queue_reads.rs` holds the REAL queue (`pack-merge-queue`, a dev-dependency since the fifth
+mend run): every pack installed by the core's verb, no Grant and no hold given by hand (the Owner's row "reversible
+work never asks" is written with the core's verb, as the queue's own tests do). Two test packs stand where packs
+that are not built would stand: `code`, the queue's own stand-in of `code-history` (its file
+`packs/pack-merge-queue/tests/queue/code_stand_in.rs`, read in place by `#[path]`, plus one verb, `code.change.open`,
+this pack's reading of the brief's line), and `lister`, IN THE PLACE OF the producer of a tree's list (G23): it fills
+`queue.check` and answers `Pass` with the list a test handed it, as the output `statements`. Green's list is the one
+the queue kept for the tree green names.
 
 ## Old lines
 | piece | old lines it stands for |
@@ -109,7 +106,10 @@ Nothing of this pack's: it declares no kind and writes no row. Its writes leave 
 no statement's name. It names the list's row by its key (the repository, the tree, the list `statements`) and the
 entry by its place and text digest, and says in one fixed sentence (`body::READ_THE_STATEMENT`) that the statement is
 read through `verification.list` under the taker's own sight. The caller's own words (a cap, a budget) sit in the
-brief: the Owner's erase of the task removes them (the fourth owed test). `keep_counterexample` opens a change of
+brief. Every task is WRITTEN FROM the repository's row (`tasks.create`, `written_from`): the Owner's erase of the
+repository takes it (the fourth owed test erases the repository). The queue's verdicts of this pack's item and the
+lists kept as their outputs are the queue's rows, written from the same row, and go with it too
+(`an_erase_of_the_repository_takes_the_verdicts_and_the_lists_of_its_checks`). `keep_counterexample` opens a change of
 `code-history` whose intent names the test path: that is the repository's own row, and goes with it.
 
 ## Readings and choices (marked in the code)
@@ -217,8 +217,32 @@ brief: the Owner's erase of the task removes them (the fourth owed test). `keep_
 - WAITING FOR THE QUEUE'S NEXT RUN: under the queue's own scheduled check, the filler's nested read
   `queue.contract.output` is judged under the queue's Grant (the core keeps the calling pack's Grant on onward
   calls). The queue's next run names the read in its Grant; nothing changes here for it. Until then the fixture's
-  Grant asks it (`tests/code_verification/queue_reads.rs`).
-- The outside reading's MED and LOW lines were not taken up in this run (the lead's order): they stand for a next run.
+  Grant asks it (`tests/code_verification/queue_reads.rs`). MET IN THE FIFTH MEND RUN: the real queue's Grant names
+  it, and this pack's own Grant names the read and the core's read power (see below).
+- The outside reading's MED and LOW lines were not taken up in this run (the lead's order): the fifth took them up.
+
+## The fifth mend run (merge-queue landed; the 18 MED lines of the outside reading)
+- AGAINST THE REAL QUEUE: the fixture of the queue's reads is gone; the pack is a filler of the landed queue's port,
+  named in its fast list, asked by its own step. One request and one answer of the port, `ContractOutputArgs`, its
+  answer, `EnterArgs` and `Moved` are compared byte for byte with the queue's crate
+  (`the_ports_request_and_answer_and_the_queues_verbs_forms_are_the_queues_byte_for_byte`): `QueueEnterArgs` lacked
+  `made_by_task` at its end (the queue's section 0, point 2), so every `queue.enter` of `keep_counterexample` would not
+  have read; mended. The filler binds its answer to the request's `inputs` (which name the request's batch since the
+  queue's fourth run); its fence is never proved (`Fence::default()`); "no list yet" is the DONE answer `None`, "not
+  this place's repository" the refusal `queue.no_such_row`, told apart in `read_list_or_wait`. A check this entry
+  answers "no verdict" (a held read) starts nothing, so being asked again at the queue's pace starts nothing twice.
+- THE GRANT: names the core's read power and `code.pointer.read` beside `queue.contract.output`: without the read power
+  every nested read of the real queue was refused `queue.no_such_row` (inside the queue's own check and inside the
+  Owner's own `verification.list`); without `code.pointer.read`, `queue.status` read green as `None` (it reads the
+  pointer under every holder on the way).
+- THE TASKS: `written_from` = the repository's row; `caller_key` = one digest of the task's fixed line, the repository,
+  the statement's file, symbol and text digest, and the rung worked at. A second raise of one statement makes no
+  second task (`a_second_run_of_the_same_raise_makes_no_second_task`).
+- The reading's MED lines mended: Cargo.lock and rust-toolchain files are build inputs; files over a ceiling are named
+  not read; a file is handed one digest of its naming lines, not its ancestors' texts (doubling at each level
+  before); a raise's new pin is not a moved pin; a failed property claims the inputs it ran; the receipt of a fault
+  trial says it started (`verification.fault_trial_started`). LOW: four keys at a project only; role names in tests;
+  what the ban on two words covers.
 
 ## What is NOT done
 - The adapter program `oneiron-verify-adapter` (`list`, `run`, `replay` inside a checker's image): it runs only under
@@ -234,9 +258,19 @@ brief: the Owner's erase of the task removes them (the fourth owed test). `keep_
 - The verdict file of the last run is not read by `verification.list` (no check leaves it as a contract output yet):
   every statement reads "not checked on this tree" and `next` is `RunTheCheck` for each; `next` per rung is proved on
   the pure listing only (`next_follows_the_ladder`).
-- The byte-for-byte comparison of one request and one answer with `merge-queue`'s own crate: it has not landed; the
-  field order is checked against the published names (`the_port_forms_encode_in_the_published_field_order`), and the
-  read verb's forms through the Gate against a fixture spelled from the published names.
+- The listing reads the list kept under `statements` only: an item `verification:<name>` keeps its list under
+  `<name>`, which `verification.list` and the three task verbs do not find. Naming the check in `ListArgs` changes a
+  published form; asked of the lead (LEAD.md).
+- `keep_counterexample` enters its change with no `files` and no `symbols` (the queue orders holds by symbols): they
+  are `code-history`'s ids of the change's files and names, read when that pack is built.
+- A counterexample's `input_digest` is the digest of the input as the tool PRINTED it (or its artifact's path): the
+  bytes that `replay` needs are read in the checker's image (G23). A plain test that fails is its own counterexample:
+  its digest is its text's (`adapters/rows.rs`, the plain test's row).
+- A raise across tools is held `statement_text_changed` when its source edit changes the statement's text: a digest
+  of the promise apart from the tool's wrapper (what makes a property and a Kani harness the same statement) is not
+  designed. The pin half is mended (a raise's new pin is not a moved pin).
+- `try_faults` names the fixing commits the caller hands; resolving them from the repository's history waits for
+  `code-history`.
 - Lean, Verus, fast-check, Hypothesis, Bend: one module each later (the brief's section 7).
 - The lens file of the statement list (read by `lens`): not written; waits for that pack's landing and G14.
 - An attribute whose path only ends in `test` or `test_case` is read as a rung 1 test (`#[proptest]` of another

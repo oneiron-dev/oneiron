@@ -529,6 +529,17 @@ pub trait CompiledBody {
         let _ = (operation, answer);
         crate::LookUpVerdict::CannotTell
     }
+
+    /// TRUST-N7: whether `input`, the bytes [`CompiledBody::call`] is handed for its verb `verb` (the frame with
+    /// its arguments), reads as the input form this pack declares for that verb. The Gate asks it before an act is
+    /// held, so a frame its own pack cannot read is refused (`gate.input_unreadable`) and never held. A PURE entry:
+    /// it is handed nothing of the vault and no caller, so it can NOT see who calls, read a row or change anything,
+    /// and a yes lets nothing through that the judgement refuses. The default says yes, as before it existed; a
+    /// pack names its own forms by overriding it.
+    fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
+        let _ = (verb, input);
+        true
+    }
 }
 
 /// How one request of an act that left the Store ended, as the core tells the pack that sent it (card T12): the

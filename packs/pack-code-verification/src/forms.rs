@@ -4,6 +4,7 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms.
@@ -426,6 +427,12 @@ pub struct TaskCreateArgs {
     pub open_to_take: Option<bool>,
     pub watch: bool,
     pub origin: Option<Id>,
+    /// Always written, so that the field after it reads in its own place.
+    #[serde(default)]
+    pub written_from: Vec<RowKey>,
+    /// Left out when none: this pack sends none yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_key: Option<Vec<u8>>,
 }
 
 /// `tasks`' `TaskState`, every variant, so that `Created` decodes whatever state it names.
@@ -450,9 +457,12 @@ pub enum TaskState {
 pub struct TaskCreated {
     pub task: Id,
     pub state: TaskState,
+    /// True when a caller's key named a task that stood; read with a default, so an answer without it reads.
+    #[serde(default)]
+    pub already_stood: bool,
 }
 
-/// `merge-queue`'s `EnterArgs` (section 2).
+/// `merge-queue`'s `EnterArgs` (section 2; `made_by_task` at its end since its section 0, point 2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueEnterArgs {
     pub repository: Id,
@@ -461,6 +471,8 @@ pub struct QueueEnterArgs {
     pub files: Vec<Id>,
     pub symbols: Vec<Id>,
     pub made_by_try: Option<Id>,
+    /// The task whose open try made the change; `None`: the proposal names no try.
+    pub made_by_task: Option<Id>,
 }
 
 /// `merge-queue`'s `ProposalState` and `Moved`.
