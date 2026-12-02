@@ -5,7 +5,7 @@
 //! A label row and a window row are written with their sources named (the answer's claim, and the fact where there
 //! is one), so the view shows them only to the readers of those sources and an erase of either takes them.
 
-use super::{StandqBody, encode, in_form, reached, version_of, writer};
+use super::{StandqBody, encode, in_form, reached, runs_for, version_of, writer};
 use crate::forms::{LabelRow, LabelsAsked, LabelsShown, PlacedLabel, WindowClosed, WindowRow, question_name};
 use crate::outcome_label::{FactSeen, FactSubject, FactValue, WindowOutcome, label_for_fact, window_due, window_outcome};
 use crate::{kinds, words};
@@ -122,9 +122,11 @@ pub(super) fn close(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &
 /// The refresh's sweep over every open window the act reaches (the old arrival's match and `close_due_outcome_windows`,
 /// while no entry hears the kinds a binding names, need G112): a fact about the answered unit that falls inside the
 /// window writes one label and closes the window, whichever was written first (STANDQ-I3); else a window past its end
-/// closes, with a label by silence when the binding says what silence means (STANDQ-I4). Answers the labels written
+/// closes, with a label by silence when the binding says what silence means (STANDQ-I4). A window of a question the
+/// act does not run for (`runs_for`: the job, an Owner's question alone while G12 is open) is left as it is: the
+/// job reads under the pack's own Grant, and the asker may not read the facts it sees. Answers the labels written
 /// and the windows closed.
-pub(super) fn sweep(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<(u32, u32, Batch), Refusal> {
+pub(super) fn sweep(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, owners: &[Id]) -> Result<(u32, u32, Batch), Refusal> {
     let mut batch = Batch::new();
     let (mut labelled, mut closed) = (0u32, 0u32);
     for (_, row) in view.scan(&kinds::TABLE_WINDOW, b"") {
@@ -132,7 +134,7 @@ pub(super) fn sweep(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &
             break;
         }
         let Some(window) = reached(cx, &row).then(|| row.read_in_form::<WindowRow>().ok()).flatten() else { continue };
-        if window.closed_at.is_some() {
+        if window.closed_at.is_some() || !version_of(cx, view, &window.question, window.version).is_ok_and(|q| runs_for(cx, owners, q.asker)) {
             continue;
         }
         let (written, more) = label_by_facts(body, cx, view, core, row.place, &window)?;
@@ -179,6 +181,7 @@ fn label_by_facts(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dy
     let writer = writer(cx, core);
     let mut batch = Batch::new();
     let mut written = 0u32;
+    let mut sources = vec![answer_key.clone()];
     for seen in facts {
         let (Some(claim), Some((subject, fact))) = (seen.row.read::<ClaimBody>(), claim_of_key(&seen.key)) else { continue };
         if subject != window.unit || fact.0 == window.answer || claim.belief != BeliefState::Believed {
@@ -191,12 +194,14 @@ fn label_by_facts(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dy
         }
         let row = label_of(window, fact.0, label, binding.weight_permille);
         batch = batch.and(core.memory().put_table_row(view, body.kind(&kinds::LABEL), &writer, in_form(key, kinds::LABEL, place, &row)?, &[answer_key.clone(), seen.key.clone()])?);
+        sources.push(seen.key);
         written += 1;
     }
     if written > 0 {
+        // A window that says a fact came names that fact among its sources: it is shown only to a reader of the fact.
         let closed = WindowRow { closed_at: Some(cx.at), fact_came: true, ..*window };
         let key = window_key(&window.question, window.version, &window.answer);
-        batch = batch.and(core.memory().put_table_row(view, body.kind(&kinds::WINDOW), &writer, in_form(key, kinds::WINDOW, place, &closed)?, std::slice::from_ref(&answer_key))?);
+        batch = batch.and(core.memory().put_table_row(view, body.kind(&kinds::WINDOW), &writer, in_form(key, kinds::WINDOW, place, &closed)?, &sources)?);
     }
     Ok((written, batch))
 }

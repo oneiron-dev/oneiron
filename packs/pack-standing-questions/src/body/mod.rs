@@ -156,6 +156,14 @@ fn reached(cx: &ActContext, row: &Row) -> bool {
     cx.is_own_act_of(&crate::PACK) || row.place.is_inside(&cx.place)
 }
 
+/// Whether an act runs for the questions of `asker`: the pack's own job for an Owner's question alone while a job's
+/// act does not run with the view of the person who armed it (need G12, CHOICE[STANDQ-G3]: the old arrival judged
+/// the principal's read first, FIX 7461); a call by hand for its caller's own questions (the old refresh ran for one
+/// principal). The job's ask, its label sweep and its armed close ask this one rule.
+fn runs_for(cx: &ActContext, owners: &[core_pack_api::base::fingerprint::Id], asker: core_pack_api::base::fingerprint::Id) -> bool {
+    if cx.is_own_act_of(&crate::PACK) { owners.contains(&asker) } else { asker == cx.for_whom.id }
+}
+
 /// A question's head and the row it sits in, when the act reaches it.
 fn head_of(cx: &ActContext, view: &dyn View, question: &EntityId) -> Result<(Row, HeadRow), Refusal> {
     let row = view.get(&head_key(question)).filter(|row| reached(cx, row)).ok_or_else(|| no_such_question(question))?;

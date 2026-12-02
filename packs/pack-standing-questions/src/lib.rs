@@ -28,6 +28,8 @@ pub mod unit_context;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_sweep;
 
 pub use body::StandqBody;
 pub use declaration::declaration;

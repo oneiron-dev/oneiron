@@ -7,7 +7,7 @@
 //! `standq.decision_not_served`; a refresh that asked a unit holds its question for `standq.refresh.retry` seconds
 //! (the old `FAILED_REFRESH_HOLD_SECS`).
 
-use super::{StandqBody, encode, head_key, in_form, owned, reached, schedule_head, version_of, writer};
+use super::{StandqBody, encode, head_key, in_form, owned, reached, runs_for, schedule_head, version_of, writer};
 use crate::forms::{AnswerShown, AnswerType, AnswerValue, AskAsked, AskDone, HeadRow, QuestionRow, QuestionState, RefreshDone, WithdrawAsked, Withdrawn, question_name};
 use crate::refresh_plan::{RefreshInputs, RefreshTrigger, held_at, retry_at_after_failure, units_to_ask};
 use crate::{keys, kinds, words};
@@ -138,9 +138,7 @@ pub(super) fn refresh(body: &StandqBody, cx: &ActContext, view: &dyn View, core:
             continue;
         }
         let Ok(question) = version_of(cx, view, &head.question, head.version) else { continue };
-        // The job asks an Owner's questions only (CHOICE[STANDQ-G3]); a refresh by hand, its caller's own (the old
-        // refresh ran for one principal's questions).
-        if (own_job && !owners.contains(&question.asker)) || (!own_job && question.asker != cx.for_whom.id) {
+        if !runs_for(cx, &owners, question.asker) {
             continue;
         }
         let inputs = RefreshInputs {
@@ -163,7 +161,7 @@ pub(super) fn refresh(body: &StandqBody, cx: &ActContext, view: &dyn View, core:
         let next = if asked.landed == 0 { HeadRow { retry_at: Some(retry_at_after_failure(cx.at, retry_seconds)), ..head } } else { HeadRow { last_refresh: Some(cx.at), retry_at: None, ..head } };
         batch = batch.put(in_form(head_key(&head.question), kinds::HEAD, row.place, &next)?);
     }
-    let (_labelled, closed, close_batch) = super::labels::sweep(body, cx, view, core)?;
+    let (_labelled, closed, close_batch) = super::labels::sweep(body, cx, view, core, &owners)?;
     done.windows_closed = closed;
     let ends_in = ended_in(&done.units);
     Ok(Answer { output: encode(&done), batch: batch.and(close_batch), ends_in, ..Answer::default() })
