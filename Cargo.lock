@@ -3945,6 +3945,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-voice"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "core-gate",
+ "core-grant",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-setting",
+ "core-store",
+ "core-vault",
+ "pack-agent-voices",
+ "pack-egress-policy",
+ "pack-model-routing",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-web-access"
 version = "0.0.1"
 dependencies = [
