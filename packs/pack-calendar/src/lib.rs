@@ -73,6 +73,10 @@ pub mod kinds {
     /// One push of one event to one account's calendar: ids, a state and moments, no word of the event. Keyed by
     /// the event's stored id, then the account's; written from the event, so it goes with the event's erase.
     pub const PUSH_STATE: Name = Name::new("calendar.push_state");
+    /// One invitation of one event through one mail account: mail's outgoing message, the SEQUENCE and the content
+    /// hash of the text, the version of the event it was written from, a moment. No word of the event. Keyed by
+    /// the event's stored id, then the mail account's; written from the event, so it goes with the event's erase.
+    pub const INVITE_STATE: Name = Name::new("calendar.invite_state");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -101,9 +105,8 @@ pub mod verbs {
     pub const PUSH: Name = Name::new("calendar.push");
     /// The look-up that settles a push whose outcome is not known. Also the job armed for each push.
     pub const PUSH_SETTLE: Name = Name::new("calendar.push.settle");
-    /// The send verb of an invitation: one revision of one event to the recipients its frame names. NAMED for the
-    /// packs that will call it, with its forms (`forms::InviteArgs`, `InviteOutput`); NOT DECLARED in this build:
-    /// the invitation is not built yet (the pack's notes say what it waits for).
+    /// The send verb of an invitation: one revision of one event to the recipients its frame names. It writes a
+    /// draft of mail's with the calendar text as its part, written from the event, and calls mail's own send.
     pub const INVITE_SEND: Name = Name::new("calendar.invite.send");
 }
 
@@ -131,11 +134,15 @@ pub mod ports {
     pub const LOOK_UP: Name = Name::new("calendar.wire.look_up");
 }
 
-/// Its Setting keys: the least and the most seconds between two pulls of one account.
+/// Its Setting keys: the least and the most seconds between two pulls of one account, and whether an invitation
+/// asks for an agreement.
 pub mod keys {
     use core_pack_api::base::register::Name;
     pub const PULL_EVERY_SECS_MIN: Name = Name::new("calendar.pull.every_secs_min");
     pub const PULL_EVERY_SECS_MAX: Name = Name::new("calendar.pull.every_secs_max");
+    /// On (the default): an invitation goes only to a contact the pack can show an agreement of. Off: to whoever
+    /// the caller names.
+    pub const INVITE_REQUIRES_AGREEMENT: Name = Name::new("calendar.invite.requires_agreement");
 }
 
 /// The purposes of the ids the pack makes.
@@ -207,6 +214,13 @@ pub mod words {
     /// the push would write over it. Pull first.
     pub const REVISION_BEHIND: Name = Name::new("calendar.revision_behind");
     pub const NO_SUCH_PUSH: Name = Name::new("calendar.no_such_push");
+    /// The event's row has another version than the one the caller read and named: read it again.
+    pub const EVENT_CHANGED: Name = Name::new("calendar.event_changed");
+    /// A recipient of an invitation has no agreement the pack can show, and the Setting
+    /// `calendar.invite.requires_agreement` is on: turn it off for this vault to invite whoever is named.
+    pub const NO_AGREEMENT: Name = Name::new("calendar.no_agreement");
+    /// Mail refused the draft or the send of an invitation, or its answer does not read: the why names mail's word.
+    pub const MAIL_REFUSED: Name = Name::new("calendar.mail_refused");
     /// The word a pull's receipt ends in when the connector refused the kept login and the account is paused.
     pub const PAUSED_LOGIN_REFUSED: Name = Name::new("calendar.paused_login_refused");
     /// The word a settle's receipt ends in when the service holds the text that was pushed.
@@ -214,7 +228,7 @@ pub mod words {
     /// The word a settle's receipt ends in when the service holds another text of the event, or none.
     pub const CONFLICT: Name = Name::new("calendar.conflict");
     pub const RECEIPT_WORDS: &[Name] = &[PAUSED_LOGIN_REFUSED, PUSHED, CONFLICT];
-    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, SYSTEM_TAKEN_WIDER, SYSTEM_TAKEN_NARROWER, ACCOUNT_EXISTS, WIRE_LATER, SERIES_TOO_DENSE, PERSONS_WORD, ACCOUNT_ELSEWHERE, REVIEW_CHANGED, ACCOUNT_READ_ONLY, ACCOUNT_PAUSED, PUSH_PENDING, REVISION_BEHIND, NO_SUCH_PUSH];
+    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, SYSTEM_TAKEN_WIDER, SYSTEM_TAKEN_NARROWER, ACCOUNT_EXISTS, WIRE_LATER, SERIES_TOO_DENSE, PERSONS_WORD, ACCOUNT_ELSEWHERE, REVIEW_CHANGED, ACCOUNT_READ_ONLY, ACCOUNT_PAUSED, PUSH_PENDING, REVISION_BEHIND, NO_SUCH_PUSH, EVENT_CHANGED, NO_AGREEMENT, MAIL_REFUSED];
 }
 
 /// The compiled body a host adds beside [`declaration`].

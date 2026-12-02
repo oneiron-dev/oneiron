@@ -43,7 +43,11 @@ pub fn declaration() -> Declaration {
         role_presets: role_presets(),
     };
     // The work no person starts: the pull of an attached account, the look-up of a push. Nothing that sends.
-    d.grant_asked = GrantAsked { powers: [verbs::PULL, verbs::PUSH_SETTLE, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    // And mail's verbs that an invitation calls from inside its own act: the Gate asks every holder on the way of
+    // a nested call for the verb's power, the pack among them. They give the pack's own jobs nothing: none calls them.
+    use crate::forms::mail;
+    let of_mail = [mail::ACCOUNT_LIST, mail::DRAFT_PUT, mail::DRAFT_PUT_PARTS, mail::DRAFT_READ, mail::MESSAGE_SEND];
+    d.grant_asked = GrantAsked { powers: [verbs::PULL, verbs::PUSH_SETTLE, core_pack_api::decls::grant::powers::READ].into_iter().chain(of_mail).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -56,11 +60,11 @@ pub fn declaration() -> Declaration {
 fn declared_kinds() -> Vec<KindDecl> {
     let mut event = KindDecl::new(kinds::EVENT, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     event.indexed.words = true;
-    event.erased_with = kinds::CLAIMS.iter().cloned().chain([kinds::SOURCE_TEXT, kinds::PUSH_STATE, KIND_LINEAGE, KIND_ARCHIVE_MARK]).collect();
+    event.erased_with = kinds::CLAIMS.iter().cloned().chain([kinds::SOURCE_TEXT, kinds::PUSH_STATE, kinds::INVITE_STATE, KIND_LINEAGE, KIND_ARCHIVE_MARK]).collect();
     let claim = |name: &Name| KindDecl::new(name.clone(), TABLE_CLAIM, Shape::Claim);
     let table = |name: Name| KindDecl::new(name.clone(), name, Shape::Table);
     let from_its_event = |name: Name| table(name).read_by(ReaderRule::ReadersOfSources);
-    std::iter::once(event).chain(kinds::CLAIMS.iter().map(claim)).chain([from_its_event(kinds::SOURCE_TEXT), from_its_event(kinds::PUSH_STATE), table(kinds::ACCOUNT)]).collect()
+    std::iter::once(event).chain(kinds::CLAIMS.iter().map(claim)).chain([from_its_event(kinds::SOURCE_TEXT), from_its_event(kinds::PUSH_STATE), from_its_event(kinds::INVITE_STATE), table(kinds::ACCOUNT)]).collect()
 }
 
 /// The port a connector pack fills. Every member answers inside the vault, while the caller's body runs; the
@@ -105,6 +109,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // what the service holds, then hands the text over with the condition "unchanged since it was read". A
         // push of the revision before writes the event back.
         VerbDecl::write(verbs::PUSH, form::PUSH_ARGS, form::PUSH_OUTPUT, OUTBOUND_SEND, Undo::ByVerb { verb: verbs::PUSH }, &[effects::ROWS, effects::SENT_OUTSIDE]).calling(ports::WIRE, ports::LOOK_UP).calling(ports::WIRE, ports::PUT),
+        // An invitation is a send to people outside, and it is not taken back (a later cancel is a new send). The
+        // verb writes a draft of mail's and a row of its own; what leaves, leaves by mail's own send, a nested
+        // call that mail asks its person about. The recipients are in the frame.
+        VerbDecl { reads_recipients: true, ..VerbDecl::write(verbs::INVITE_SEND, form::INVITE_ARGS, form::INVITE_OUTPUT, OUTBOUND_SEND, Undo::OneWay, &[effects::ROWS, effects::SENT_OUTSIDE]) },
         // The look-up of a push: it reads the far calendar and writes rows. Nothing leaves with it.
         VerbDecl::write(verbs::PUSH_SETTLE, form::PUSH_ARGS, form::PUSH_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::ROWS, effects::WIRE_READ]).calling(ports::WIRE, ports::LOOK_UP),
     ]
@@ -116,9 +124,11 @@ fn declared_keys() -> Vec<KeyDecl> {
     // One value for the vault and one for each account, at the account's own row: such a value is kept on the
     // machine it was set on, which is the machine that pulls the account.
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Row]).rows_of(&[kinds::ACCOUNT]).sync(Sync::Install);
-    // The two keys the pull reads. The keys of what is not built yet (the review's switch, the screen, the
-    // search's page, the invitation's agreement) are not declared: no code reads them.
-    vec![int(keys::PULL_EVERY_SECS_MIN, PULL_EVERY_SECS_MIN), int(keys::PULL_EVERY_SECS_MAX, PULL_EVERY_SECS_MAX)]
+    // The two keys the pull reads and the one the invitation reads. The keys of what is not built yet (the
+    // review's switch, the screen, the search's page) are not declared: no code reads them.
+    // The owner's rule for invitations, a default with its key and no fixed refusal: NORMAL. On is the stricter.
+    let agreement = KeyDecl::new(keys::INVITE_REQUIRES_AGREEMENT, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).sync(Sync::Install);
+    vec![int(keys::PULL_EVERY_SECS_MIN, PULL_EVERY_SECS_MIN), int(keys::PULL_EVERY_SECS_MAX, PULL_EVERY_SECS_MAX), agreement]
 }
 
 /// Who may do what by default: a member reads, puts, cancels and imports; an admin also holds the accounts, the
@@ -127,7 +137,7 @@ fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
     use verbs::*;
     let member = vec![READ, PASSPORT_READ, OCCURRENCES, BUSY, TITLES, EVENT_PUT, EVENT_CANCEL, IMPORT];
-    // `calendar.push` is in no preset: a send is held by a Grant that names it.
+    // `calendar.push` and `calendar.invite.send` are in no preset: a send is held by a Grant that names it.
     let admin: Vec<Name> = member.iter().cloned().chain([REVIEW_LIST, REVIEW_SETTLE, ACCOUNT_ATTACH, ACCOUNT_DETACH, ACCOUNT_PAUSE, PULL, PUSH_SETTLE]).collect();
     vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }]
 }

@@ -478,7 +478,6 @@ pub struct PushOutput {
 }
 
 /// `calendar.invite.send`: one revision of one event to the recipients the frame names (`ActInput::recipients`).
-/// The form is named for the packs that will call the verb; the verb is not declared in this build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InviteArgs {
     pub event: Id,
@@ -675,6 +674,132 @@ pub struct PushRow {
     /// The moment of the act that asked the connector, and of the look-up that settled it (milliseconds).
     pub asked_at: u64,
     pub settled_at: Option<u64>,
+}
+
+/// `calendar.invite_state`: keyed by the event's stored id, then the mail account's. Written from the event. It
+/// says what was last handed to mail for this event through this account; the event's row with another version
+/// than `event_version` has changed since, and the invitation is out of date against it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteRow {
+    pub event: Id,
+    pub mail_account: Id,
+    /// Mail's outgoing message that carries the invitation.
+    pub outgoing: Id,
+    pub sequence: u32,
+    pub content_hash: [u8; 32],
+    pub cancel: bool,
+    /// The version of the event's row the text was written from.
+    pub event_version: Id,
+    /// The moment mail was asked to send (milliseconds).
+    pub asked_at: u64,
+}
+
+/// Mail's verbs and forms that an invitation uses, as the pack `mail` publishes them (`// NAMES[mail]`): this
+/// crate cannot name mail's. Each form here is compared byte for byte with mail's own in the pack's tests.
+pub mod mail {
+    use core_pack_api::Recipient;
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::store::RowKey;
+    use serde::{Deserialize, Serialize};
+
+    pub const ACCOUNT_LIST: Name = Name::new("mail.account.list");
+    pub const DRAFT_PUT: Name = Name::new("mail.draft.put");
+    pub const DRAFT_PUT_PARTS: Name = Name::new("mail.draft.put_parts");
+    pub const DRAFT_READ: Name = Name::new("mail.draft.read");
+    pub const MESSAGE_SEND: Name = Name::new("mail.message.send");
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AccountSeen {
+        pub account: Id,
+        pub address: String,
+        pub service: Name,
+        pub connected: bool,
+        pub refused_with: Option<Name>,
+        pub landed: u64,
+        pub copy_minutes_left: Option<u64>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct DraftArgs {
+        pub outgoing: Option<Id>,
+        pub account: Id,
+        pub recipients: Vec<Recipient>,
+        pub subject: String,
+        pub text: String,
+        pub answers: Option<Id>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct DraftOutput {
+        pub outgoing: Id,
+        pub revision: u32,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum CalendarMethod {
+        Request,
+        Cancel,
+        Reply,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CalendarPart {
+        pub method: CalendarMethod,
+        pub text: Vec<u8>,
+        /// The rows the text was made from: the erase of one takes the part, and a send approved with it does not leave.
+        pub written_from: Vec<RowKey>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AttachedFile {
+        pub name: String,
+        pub media_type: String,
+        pub bytes: Vec<u8>,
+        pub written_from: Vec<RowKey>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct DraftParts {
+        pub outgoing: Id,
+        pub revision: u32,
+        pub calendar: Option<CalendarPart>,
+        pub attachments: Vec<AttachedFile>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct OutgoingRef {
+        pub outgoing: Id,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum OutgoingState {
+        Drafted,
+        Sending,
+        Sent,
+        Failed,
+        NotConfirmed,
+        Discarded,
+    }
+
+    /// The first fields of mail's `DraftView`, in its order: what a send names. The view's later fields (the
+    /// recipients, the words) are not read here.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct DraftViewHead {
+        pub outgoing: Id,
+        pub version: Id,
+        pub revision: u32,
+        pub draft: Id,
+        pub draft_version: Id,
+        pub state: OutgoingState,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct SendArgs {
+        pub outgoing: Id,
+        pub version: Id,
+        pub draft_version: Id,
+    }
 }
 
 /// `calendar.source_text`: keyed by the event's stored id, then `/text/`, then a fingerprint of the system: the calendar

@@ -30,6 +30,8 @@ core-memory = { workspace = true }
 core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
+# Mail, for the tests of the invitation alone: its forms are compared byte for byte with this crate's copies of them.
+pack-mail = { path = "../pack-mail" }
 proptest = { workspace = true }
 
 [[test]]

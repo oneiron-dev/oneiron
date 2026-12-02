@@ -1,0 +1,153 @@
+//! Sentence 6 of the gate, as far as it is reached with no mail service: the invitation is a draft of mail's
+//! with the calendar text as its part, written from the event, and mail's own send, asked and held. "It leaves
+//! once, counted at the service" needs mail's stand-in service, which this pack's tests cannot open: NOT PASSED.
+
+use crate::set_up::*;
+use core_gate::CallAnswer;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::decls::grant::{Holder, Reach};
+use core_pack_api::{ActInput, Recipient, RecipientRole};
+use pack_calendar::forms::{InviteArgs, InviteRow, mail as copied};
+use pack_calendar::{body, declaration, keys, kinds, verbs, words};
+use proofs_host::{Build, LetIn, Vault, refused};
+
+const PLANNED_UID: &str = "planning-0002@example.com";
+const ORGANISER: &str = "organiser@example.com";
+const GUEST: &str = "guest@example.org";
+
+struct Invited {
+    vault: Vault,
+    mail_account: Id,
+    member: LetIn,
+    event: Id,
+    version: Id,
+}
+
+/// A vault with the pack and mail installed, one mail account connected (its login is a handle: no service is
+/// reached here), one event made by hand, and a member who holds `calendar.invite.send` by a Grant that names it.
+fn opened_with_mail() -> Invited {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(pack_mail::declaration(), pack_mail::body()));
+    vault.install(&declaration());
+    vault.install(&pack_mail::declaration());
+    let login = Id::of(Purpose::new("calendar.door_test"), &[b"stand-in-login-handle-0001"]);
+    let connected: pack_mail::forms::AccountSeen = owner(&mut vault, pack_mail::verbs::ACCOUNT_CONNECT, &pack_mail::forms::ConnectArgs { address: ORGANISER.to_owned(), service: pack_mail::SERVICE_GMAIL, login });
+    let made = put(&mut vault, &timed(PLANNED_UID, "planning of the quarter", clock(2026, 3, 5, 14, 0), clock(2026, 3, 5, 15, 0)));
+    let version = read(&mut vault, made.event).version;
+    let member = vault.let_in("a member who invites", Some(home()));
+    vault.give(Holder::person(member.person), None, &[verbs::INVITE_SEND], Reach::At(home()));
+    Invited { vault, mail_account: connected.account, member, event: made.event, version }
+}
+
+fn frame(invited: &Invited, cancel: bool) -> ActInput {
+    let args = InviteArgs { event: invited.event, version: invited.version, mail_account: invited.mail_account, cancel };
+    ActInput { args: postcard::to_allocvec(&args).expect("plain data"), recipients: vec![Recipient { role: RecipientRole::To, address: GUEST.to_owned() }], ..ActInput::default() }
+}
+
+fn invite_rows(vault: &mut Vault) -> Vec<InviteRow> {
+    stored(vault).into_iter().filter(|(key, _)| key.table == kinds::INVITE_STATE).filter_map(|(_, row)| row.read_in_form().ok()).collect()
+}
+
+fn outgoing_rows(vault: &mut Vault) -> usize {
+    stored(vault).into_iter().filter(|(key, _)| key.table.as_str().starts_with("mail.outgoing")).count()
+}
+
+/// Sentence 6, its first clause: with the Setting at its default an invitation to a contact with no agreement ends
+/// in `calendar.no_agreement`, and no draft is written.
+#[test]
+fn calendar_invite_send_to_a_contact_with_no_agreement_ends_in_calendar_no_agreement_and_writes_no_draft() {
+    let mut invited = opened_with_mail();
+    let asked = frame(&invited, false);
+    let answer = invited.vault.owner_frame(verbs::INVITE_SEND, asked, home());
+    assert_eq!(refused(answer).word, words::NO_AGREEMENT);
+    assert_eq!((outgoing_rows(&mut invited.vault), invite_rows(&mut invited.vault).len()), (0, 0), "no draft of mail's and no row of the invitation");
+}
+
+/// Sentence 6, what stands with no mail service. With the agreement's Setting turned off by the Owner, a member's
+/// invitation is a draft of mail's whose calendar part is written from the event, under the event's UID at
+/// SEQUENCE 0, and mail's own send of that revision is ASKED and held; the pack's row names the version of the
+/// event it was written from. The Owner erases the event before the yes: the part is gone with it, the send does
+/// not leave under a later yes, and no row keeps a word of the event.
+#[test]
+fn an_invitation_is_a_draft_of_mails_with_its_part_written_from_the_event_mails_send_is_asked_and_held_and_the_erase_of_the_event_before_the_yes_lets_nothing_leave() {
+    let mut invited = opened_with_mail();
+    let off = invited.vault.set(None, keys::INVITE_REQUIRES_AGREEMENT, core_pack_api::decls::setting::Value::Bool(false));
+    invited.vault.done_or_confirmed(off, &core_pack_api::base::register::Name::new("setting.set"));
+    invited.vault.never_ask_for_reversible_work();
+    let asked = frame(&invited, false);
+    let answer = invited.vault.call(Some(invited.member.key.clone()), verbs::INVITE_SEND, asked, home());
+    let CallAnswer::Held { held, .. } = answer else { panic!("a member's invitation is a send and asks: {answer:?}") };
+    invited.vault.answer_the_ask_of(held);
+    let receipts = invited.vault.ticks(8);
+    let applied: Vec<_> = receipts.iter().filter(|receipt| receipt.verb == verbs::INVITE_SEND && receipt.end == core_gate::types::ReceiptEnd::Applied).collect();
+    assert_eq!(applied.len(), 1, "the invitation's own act is applied once: {receipts:?}");
+    assert!(!receipts.iter().any(|receipt| receipt.verb == pack_mail::verbs::MESSAGE_SEND && receipt.end == core_gate::types::ReceiptEnd::Applied), "mail's send has not gone");
+
+    // The pack's row of the invitation, and mail's draft with its part.
+    let rows = invite_rows(&mut invited.vault);
+    assert!(rows.len() == 1 && rows[0].sequence == 0 && !rows[0].cancel && rows[0].event_version == invited.version && rows[0].event == invited.event, "{rows:?}");
+    let parts: pack_mail::forms::DraftParts = owner(&mut invited.vault, pack_mail::verbs::DRAFT_READ_PARTS, &pack_mail::forms::OutgoingRef { outgoing: rows[0].outgoing });
+    let part = parts.calendar.clone().expect("the draft carries a calendar part");
+    assert_eq!((part.method, part.written_from.clone()), (pack_mail::forms::CalendarMethod::Request, vec![entity_key(invited.event)]), "the part is a REQUEST written from the event's row");
+    let text = String::from_utf8(part.text.clone()).expect("a calendar text");
+    for line in ["METHOD:REQUEST\r\n", "UID:planning-0002@example.com\r\n", "SEQUENCE:0\r\n", "SUMMARY:planning of the quarter\r\n", "ORGANIZER:mailto:organiser@example.com\r\n", "mailto:guest@example.org\r\n", "DTSTART:20260305T130000Z\r\n"] {
+        assert!(text.contains(line), "the text holds {line:?}: {text}");
+    }
+    // This crate's copies of mail's forms write the bytes mail's own forms write.
+    let bytes = |value: &dyn erased::Bytes| value.bytes();
+    let copy = copied::DraftParts { outgoing: parts.outgoing, revision: parts.revision, calendar: Some(copied::CalendarPart { method: copied::CalendarMethod::Request, text: part.text.clone(), written_from: part.written_from.clone() }), attachments: Vec::new() };
+    assert_eq!(bytes(&copy), bytes(&parts), "DraftParts");
+    let view: pack_mail::forms::DraftView = owner(&mut invited.vault, pack_mail::verbs::DRAFT_READ, &pack_mail::forms::OutgoingRef { outgoing: rows[0].outgoing });
+    let head: copied::DraftViewHead = postcard::from_bytes(&bytes(&view)).expect("the head of mail's view reads");
+    assert_eq!((head.outgoing, head.version, head.revision, head.draft, head.draft_version, head.state), (view.outgoing, view.version, view.revision, view.draft, view.draft_version, copied::OutgoingState::Drafted));
+    assert_eq!(view.state, pack_mail::forms::OutgoingState::Drafted, "the draft waits for its send");
+    // The draft's own words hold no word of the event (mail's draft takes no source for them): the event is named
+    // in the part alone.
+    assert_eq!((view.subject.as_str(), view.recipients.len(), view.calendar_method), ("Invitation", 1, Some(pack_mail::forms::CalendarMethod::Request)));
+    assert!(!view.text.contains("planning"), "{view:?}");
+    assert_eq!(bytes(&copied::SendArgs { outgoing: view.outgoing, version: view.version, draft_version: view.draft_version }), bytes(&pack_mail::forms::SendArgs { outgoing: view.outgoing, version: view.version, draft_version: view.draft_version }), "SendArgs");
+    let draft = |outgoing| (copied::DraftArgs { outgoing, account: invited.mail_account, recipients: view.recipients.clone(), subject: view.subject.clone(), text: view.text.clone(), answers: None }, pack_mail::forms::DraftArgs { outgoing, account: invited.mail_account, recipients: view.recipients.clone(), subject: view.subject.clone(), text: view.text.clone(), answers: None });
+    let (ours, mails) = draft(None);
+    assert_eq!(bytes(&ours), bytes(&mails), "DraftArgs");
+    let accounts: Vec<pack_mail::forms::AccountSeen> = owner(&mut invited.vault, pack_mail::verbs::ACCOUNT_LIST, &());
+    let read_as_ours: Vec<copied::AccountSeen> = postcard::from_bytes(&bytes(&accounts)).expect("mail's list of accounts reads as the copy");
+    assert_eq!((read_as_ours.len(), read_as_ours[0].account, read_as_ours[0].address.as_str()), (1, invited.mail_account, ORGANISER));
+
+    // Mail's send is asked of a person and held: one open ask, mail's.
+    let asks = invited.vault.open_asks();
+    assert_eq!(asks.len(), 1, "one ask is open, mail's send of the draft: {asks:?}");
+
+    // The Owner erases the event before the yes.
+    invited.vault.erase_confirmed(&entity_key(invited.event), home());
+    invited.vault.ticks(8);
+    // The erase took the part the held send was bound to, and with it the ask: no yes is left to give. (With no
+    // mail service here a send could not be counted at one: what is proved is that nothing is left to approve.)
+    let left = invited.vault.open_asks();
+    assert!(left.is_empty(), "the ask of mail's send went with the event's erase: {left:?}");
+    let (after, _refused) = invited.vault.confirm_every_open_ask();
+    assert!(!after.iter().any(|receipt| receipt.verb == pack_mail::verbs::MESSAGE_SEND), "no send runs after the erase: {after:?}");
+    assert!(invite_rows(&mut invited.vault).is_empty(), "the pack's row of the invitation went with the event");
+    let gone = invited.vault.owner_answer(pack_mail::verbs::DRAFT_READ_PARTS, &pack_mail::forms::OutgoingRef { outgoing: rows[0].outgoing }, home());
+    assert!(matches!(gone, CallAnswer::Refused { .. }), "the draft's part went with the event: {gone:?}");
+    // The recipient's address is the caller's own word in mail's draft, not the event's: it is not looked for.
+    for words in [&b"planning of the quarter"[..], PLANNED_UID.as_bytes()] {
+        let left = invited.vault.tables_holding(words);
+        invited.vault.reopen();
+        assert!(left.is_empty(), "{:?} is still in {left:?}", String::from_utf8_lossy(words));
+        let left = invited.vault.large_bytes_holding(words);
+        invited.vault.reopen();
+        assert!(left.is_empty(), "{:?} is still in the large bytes of {left:?}", String::from_utf8_lossy(words));
+    }
+}
+
+/// The bytes a form writes, for the comparisons of this crate's copies of mail's forms with mail's own.
+mod erased {
+    pub trait Bytes {
+        fn bytes(&self) -> Vec<u8>;
+    }
+    impl<T: serde::Serialize> Bytes for T {
+        fn bytes(&self) -> Vec<u8> {
+            postcard::to_allocvec(self).expect("plain data")
+        }
+    }
+}
+

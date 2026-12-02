@@ -28,7 +28,11 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
     validate(&decl).expect("the calendar pack's declaration validates");
     assert_eq!((declaration().pin(), body().pin()), (decl.pin(), decl.pin()), "one pin, made twice and held by the body");
     assert_eq!(Declaration::decode(&decl.encode()), Ok(decl.canonical()));
-    assert_eq!(decl.unresolved(&TheCore), Vec::new(), "every class, effect, power and port it names is declared");
+    // Every class, effect, power and port it names is its own or the core's, but the five verbs of mail's that an
+    // invitation calls from inside its act: the pack's own Grant asks for them, and they are mail's to declare.
+    let of_mail = { use forms::mail::*; [ACCOUNT_LIST, DRAFT_PUT, DRAFT_PUT_PARTS, DRAFT_READ, MESSAGE_SEND] };
+    let unresolved: Vec<Name> = decl.unresolved(&TheCore).into_iter().map(|used| used.name).collect();
+    assert_eq!(unresolved, of_mail.to_vec(), "the only names of another pack are mail's five verbs");
     for word in words::ERROR_WORDS {
         assert!(word.is_under(&PACK), "{word} sits under the pack's name");
     }
@@ -36,11 +40,11 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
 
 /// What the declaration promises of the pack's doors: the pull and the look-up of a push are the two jobs, each
 /// armed for a row, reversible work that is not one-way and reaches no guarded effect (so it fires with no ask),
-/// and each calls only members the port offers; every member of the port answers inside the vault; the push is
-/// the one send, with the guarded effect, and the pack asks for no power that sends; no key is declared that no
-/// code reads.
+/// and each calls only members the port offers; every member of the port answers inside the vault; the push and
+/// the invitation are the two sends, each with the guarded effect and in no role preset, and the pack asks for
+/// neither power for itself; no key is declared that no code reads.
 #[test]
-fn the_port_its_six_members_and_the_two_jobs_are_declared_as_the_gate_reads_them_and_the_push_is_the_one_send() {
+fn the_port_its_six_members_and_the_two_jobs_are_declared_as_the_gate_reads_them_and_the_two_sends_are_held_by_grant() {
     use core_pack_api::{Access, Reach, Undo};
     let decl = declaration();
     let port = &decl.ports_offered[0];
@@ -61,11 +65,13 @@ fn the_port_its_six_members_and_the_two_jobs_are_declared_as_the_gate_reads_them
         assert!(verb.ports.iter().all(|call| call.port == ports::WIRE && port.operation(&call.operation).is_some()));
     }
     let sends: Vec<_> = decl.verbs.iter().filter(|verb| matches!(&verb.access, Access::Write { class, .. } if class == &classes::OUTBOUND_SEND)).map(|verb| verb.name.clone()).collect();
-    assert_eq!(sends, vec![verbs::PUSH], "the push is the one send of this build");
+    assert_eq!(sends, vec![verbs::PUSH, verbs::INVITE_SEND], "the push and the invitation are the sends of this build");
+    let invite = decl.verbs.iter().find(|verb| verb.name == verbs::INVITE_SEND).expect("declared");
+    assert!(guarded(invite) && invite.reads_recipients && matches!(&invite.access, Access::Write { undo, .. } if *undo == Undo::OneWay) && decl.words.role_presets.iter().all(|preset| !preset.powers.contains(&verbs::INVITE_SEND)));
     let push = decl.verbs.iter().find(|verb| verb.name == verbs::PUSH).expect("declared");
     assert!(guarded(push) && !decl.grant_asked.powers.contains(&verbs::PUSH) && decl.words.role_presets.iter().all(|preset| !preset.powers.contains(&verbs::PUSH)), "a push is held by a Grant that names it");
     let keys: Vec<_> = decl.keys.iter().map(|key| key.name.clone()).collect();
-    assert_eq!(keys, vec![keys::PULL_EVERY_SECS_MIN, keys::PULL_EVERY_SECS_MAX]);
+    assert_eq!(keys, vec![keys::PULL_EVERY_SECS_MIN, keys::PULL_EVERY_SECS_MAX, keys::INVITE_REQUIRES_AGREEMENT]);
 }
 
 mod properties {
