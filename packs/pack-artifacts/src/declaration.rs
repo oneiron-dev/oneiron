@@ -118,10 +118,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
 
 fn declared_keys() -> Vec<KeyDecl> {
     let int = |name, value: usize| KeyDecl::new(name, Value::Int(value as i64), Value::Int(value as i64), CompareRule::NotComparable);
-    // Which pack fills the port for a kind of row. A plain file is this pack's own.
+    // Which pack fills the port for a kind of row. A plain file is this pack's own. The filler answers `pin` and
+    // `file`, so the key decides which bytes a publish sends out: it is risky (the Owner's, or a Grant of his).
     let fillers = Value::Map(BTreeMap::from([(kinds::FILE.as_str().to_owned(), Value::Name(PACK))]));
     vec![
-        KeyDecl::new(keys::KIND_FILLERS, fillers.clone(), fillers, CompareRule::NotComparable),
+        KeyDecl::new(keys::KIND_FILLERS, fillers.clone(), fillers, CompareRule::NotComparable).risky(),
         // Where a new pointer starts; a wider start still meets the send's ask.
         KeyDecl::new(keys::PUBLISH_TIER, Value::Text(TIER_PRIVATE.into()), Value::Text(TIER_PRIVATE.into()), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]),
         // A person's own: how many places a detached comment is offered.

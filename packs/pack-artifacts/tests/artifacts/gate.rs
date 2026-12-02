@@ -326,6 +326,18 @@ fn an_upload_made_from_an_artifact_its_writer_may_not_read_or_from_a_version_tha
     assert_eq!(versions[0].made_from, Some(VersionAsked { artifact: file, version: 1 }), "a copy of a version its writer reads says so");
 }
 
+/// The Setting that names the filler of a kind decides which pack answers `pin` and `file`, so which bytes a publish
+/// sends out: it is a risky key. The Owner changes it (sentence 2's test); a member of the place does not.
+#[test]
+fn the_setting_that_names_a_kinds_filler_is_risky_and_a_member_does_not_change_it() {
+    let mut vault = vault();
+    let ned = vault.let_in("Ned", Some(home()));
+    // Ned holds the core's power to set a Setting, by a Grant that names no key.
+    vault.give(Holder::person(ned.person), None, &[Name::new("setting.set")], Reach::At(core_vault::log::log_place()));
+    let another = Value::Map(BTreeMap::from([(kinds::FILE.as_str().to_owned(), Value::Name(sketches::PACK))]));
+    assert_eq!(word(vault.set(Some(ned.key), keys::KIND_FILLERS, another)), Name::new("setting.risky_needs_owner"));
+}
+
 /// A restore carries a thread back by its exact stored address, never by a diff: the span shrank at version 2, and
 /// at version 3, which holds version 1's bytes again, the thread stands on the whole line as it did at version 1.
 #[test]
