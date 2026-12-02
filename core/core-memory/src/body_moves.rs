@@ -382,6 +382,26 @@ pub fn delete_of_table_row(side: SideRows<'_>, given: IsShown<'_>, kinds: &Regis
     if unseen { Err(cannot_be_made()) } else { Ok(()) }
 }
 
+/// Deletes the row at `key` of the calling pack's OWN kind (`own_kind` takes its kind's name) for an act of that
+/// pack, WHATEVER wrote it (the pack's job or a person's earlier act): Memory's delete with what the kinds in force
+/// declare as going with it (`crate::delete_with`), as ONE batch the body joins to its own, so the delete lands in
+/// the act's own commit (needs SHARE-PIECE-PURGE, CAL-N3, CE1-N2). `side` is the Gate's whole view, which the
+/// delete is made over. The row must stand and be one the act's reader is shown; every row the delete takes beside
+/// it (Memory's side rows apart) must be of the pack's own kinds and shown too. Else ONE word, `memory.not_shown`,
+/// for a row that is not there, not shown, or of a kind that is not the pack's. It can NOT reach: a row of another
+/// pack's kind or of the core's, a row its reader is not shown, or one an erase or a delete already took.
+pub fn delete_of_own_kind(side: SideRows<'_>, shown: IsShown<'_>, own_kind: &dyn Fn(&Name) -> bool, kinds: &Register<KindDecl>, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
+    let not_given = || Refusal::new(words::NOT_SHOWN, "no row of this pack's kinds that this reader is shown stands at this key");
+    let given = |key: &RowKey| shown(key) && side.0.get(key).is_some_and(|row| own_kind(&row.kind) || key.table == TABLE_DOCUMENT);
+    let standing = crate::presence(side.0, key).is_some_and(|state| state != PresenceState::Deleted && !state.is_erase());
+    if !standing || key.table == TABLE_DOCUMENT || !given(key) {
+        return Err(not_given());
+    }
+    let (statement, batch) = crate::moves::delete_with(side.0, kinds, cx, key, crate::moves::DeleteCause::Asked)?;
+    let a_statement = |key: &RowKey| crate::keys::row_of_side_key(key).is_none() && !key.table.is_under(&crate::index::INDEX_PREFIX);
+    if statement.reach.iter().all(|reached| !a_statement(&reached.key) || given(&reached.key)) { Ok(batch) } else { Err(not_given()) }
+}
+
 /// Puts one row of a pack's plain table that names its sources, or rewrites it in place: the row
 /// as the body drafted it and its lineage (which only grows), so that the reader rule of its kind
 /// and an erase, a redaction or a retention drop of a source reach it. The row's own mark and lineage

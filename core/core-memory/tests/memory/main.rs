@@ -21,6 +21,7 @@ mod import_admission;
 mod import_source;
 mod lowered_band;
 mod old_fix_properties;
+mod own_kind_delete;
 mod own_sealed_row;
 mod pages_after_a_key;
 mod paging;
