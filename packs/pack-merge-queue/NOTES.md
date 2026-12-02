@@ -23,7 +23,7 @@ Numbers at this tip: this run +376 -73 lines of code and +422 -13 of tests; `bod
 and `tests/queue/step.rs` at 1,136 (over the guide's 800: not cut, no restructuring was ordered); 102 tests (47
 beside the code, 55 through the base host), run in 33 s by `tools/test_change.py` on the builders' machine under
 load (7 s when it is quiet; ten of those seconds, under load, are the one door that enters 64 changes). Files
-opened outside the crate in this run: about 20 (the rules and the core's news pages, the names page of `tasks`,
+opened outside the crate in this run: about 27 (the rules and the core's news pages, the names page of `tasks`,
 two files of `pack-tasks`, one test of another pack for the form of a refused ask, the test set-up's `vault.rs`,
 five files of the core for the tick's order and the naming of a try's inner calls, three old files).
 
@@ -96,7 +96,8 @@ THE GATE AS IT STANDS AFTER THIS RUN (the table further down is older; these lin
    and the two older tests of the sentence.
 7. As before: NOT PASSED with MQ-N2 and MQ-N7 for "in the erase's own commit"; the rows and bytes are gone one
    tick after the erase with the body switched off. The new kind `queue.pace` is written from the repository's
-   row and goes with it.
+   row and goes with it (the erase test scans its table too). MQ-N2 now also names the bytes of the work kind
+   `queue.move`: ids of the repository, the batch and two commits, no content.
 8. NOT PASSED: G23 (the runner). 9. NOT PASSED: MQ-N1.
 
 NOT DONE IN THIS RUN, of the reading's heavy lines: review votes counted only from the review filler a

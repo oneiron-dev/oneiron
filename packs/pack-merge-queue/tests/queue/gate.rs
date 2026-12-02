@@ -13,7 +13,7 @@ use pack_merge_queue::forms::{BatchState, CheckOutcome, CheckPhase, DriveArgs, D
 use pack_merge_queue::{PACK, kinds, verbs};
 use proofs_host::{done, refused};
 
-const QUEUE_TABLES: [core_pack_api::base::register::Name; 5] = [kinds::PROPOSAL, kinds::BATCH, kinds::VERDICT, kinds::HOLD, kinds::CONTRACT];
+const QUEUE_TABLES: [core_pack_api::base::register::Name; 6] = [kinds::PROPOSAL, kinds::BATCH, kinds::VERDICT, kinds::HOLD, kinds::CONTRACT, kinds::PACE];
 
 /// Installed and used with no step by hand, and sentence 1 for one change with no check named (CHOICE[MQ-5]): the
 /// change waits for a person; the Owner lands it; the head advances once, expecting the base; green follows at the
@@ -213,7 +213,7 @@ fn an_erase_of_the_repository_takes_its_proposals_batches_verdicts_and_holds_wit
         rows
     };
     let before = of_the_queue(&mut vault);
-    for table in [kinds::PROPOSAL, kinds::BATCH, kinds::HOLD, kinds::VERDICT] {
+    for table in [kinds::PROPOSAL, kinds::BATCH, kinds::HOLD, kinds::VERDICT, kinds::PACE] {
         assert!(before.contains(&table.to_string()), "a row of {table} is stored before the erase: {before:?}");
     }
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
