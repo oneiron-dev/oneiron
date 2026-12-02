@@ -151,7 +151,7 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     }
     let request = SlotRequest { kind, model: offer.wire_model.clone(), route, messages: call.messages, tools: call.tools, params, provider_options: BTreeMap::new(), schema: call.schema, deadline: call.deadline, limits, voice: call.voice, raw_controls: raw_controls_admitted(&limits) };
     let answer = match act.core.call_port(&PortCall::new(port::SLOT, port::SERVE).filled_by(provider.filler.clone()), &encode(&request), Some(&envelope)) {
-        PortAnswer::Answered(bytes) => match postcard::from_bytes::<SlotAnswer>(&bytes) {
+        PortAnswer::Answered(bytes) => match super::exactly::<SlotAnswer>(&bytes) {
             // The filler's entry is done, so its request left: an answer this pack cannot take is an end that
             // is not known. Nothing is sent to a next offer.
             Ok(SlotAnswer::Served { parts, .. }) if parts.len() > bounds::PARTS => failed(FailureClass::CutAfterSend, "the answer has more parts than the bound"),

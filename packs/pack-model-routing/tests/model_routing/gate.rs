@@ -566,6 +566,36 @@ fn the_here_report_withdraws_the_row_of_a_filler_that_no_providers_row_names_any
     assert_eq!(reported(&mut vault), vec!["filler-a"], "the report of the filler no provider names is gone");
 }
 
+// The bound of a report is on its ASKS alone: a filler that a provider's row still names, past the first names the
+// report asks, is not asked at this report, and its earlier row is NOT withdrawn as a filler nobody names.
+#[test]
+fn the_here_report_keeps_the_row_of_a_filler_a_providers_row_still_names_past_the_bound_on_its_asks() {
+    use pack_model_routing::forms::{CacheWindows, Provider, RowsChanged, bounds};
+    let mut vault = vault_with(&[offered("filler-z", serves)]);
+    assert!(vault.tick_after(24 * HOUR_MS).refused.is_empty());
+    let reported = |vault: &mut Vault| rows_in_form::<Here>(vault, &kinds::HERE).into_iter().map(|row| row.filler.as_str().to_string()).collect::<Vec<_>>();
+    assert_eq!(reported(&mut vault), vec!["filler-z"]);
+    // As many fillers as the bound, each named by a provider's row and sorted before `filler-z`; none is installed.
+    for n in 0..bounds::LIST_ENTRIES {
+        let name = format!("early-{n:02}");
+        let provider = Provider { name: name.clone(), filler: Name::parse(&name).expect("a name"), locality: Locality::ThirdParty, host: Some("early.example.com".to_string()), base_path: "/v1".to_string(), login: None, codecs: std::collections::BTreeMap::from([(CallKind::Generate, "openai.chat".to_string())]), requests_a_minute: 0, cache: CacheWindows::default(), prepaid: false, sends_output_cap: false, max_output_tokens: 0 };
+        let put: RowsChanged = vault.owner(verbs::PROVIDER_PUT, &provider, home());
+        assert_eq!(put.put, 1);
+    }
+    assert!(vault.tick_after(24 * HOUR_MS).refused.is_empty());
+    assert_eq!(reported(&mut vault), vec!["filler-z"], "a filler past the bound on the asks is still named: its report stands");
+}
+
+// The filler's answer is read in exactly its bytes, as every form of the pack is: an answer with a byte after it is
+// no answer of the port's form. Its request left, so the end is not known and nothing goes to the next offer.
+#[test]
+fn a_fillers_answer_with_a_byte_after_its_form_ends_the_call_as_not_confirmed_and_nothing_goes_to_the_next_offer() {
+    let mut vault = vault_with(&[Offered { byte_after_answer: true, ..offered("filler-a", serves) }, offered("filler-b", serves)]);
+    let refusal = refused(vault.owner_answer(verbs::GENERATE, &chat(), home()));
+    assert_eq!(refusal.word, words::NOT_CONFIRMED, "{refusal}");
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 0));
+}
+
 fn incomplete(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {
     let SlotAnswer::Served { parts, mut terminal } = served_text(ANSWER_WORDS) else { unreachable!() };
     terminal.finish = pack_model_routing::forms::Finish::Incomplete;

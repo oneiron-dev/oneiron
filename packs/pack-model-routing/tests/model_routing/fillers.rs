@@ -54,6 +54,8 @@ pub struct Filler {
     keeps_no_answer: bool,
     /// The entry for `serve` refuses every request with this word, from its own body.
     refuses_with: Option<&'static str>,
+    /// The entry for `serve` writes one byte after its answer's form.
+    byte_after_answer: bool,
 }
 
 fn name_under(pack: &str, last: &str) -> Name {
@@ -96,7 +98,7 @@ pub fn filler_of(offer: &Offered) -> (Declaration, Filler) {
     d.ports_filled = vec![port::SLOT];
     d.grant_asked.powers = [describe.clone(), serve].into_iter().collect();
     d.words.error_words = vec![name_under(pack, "unreadable")];
-    (d.clone(), Filler { declaration: d, describe, script, keeps_no_answer, refuses_with: offer.refuses_with })
+    (d.clone(), Filler { declaration: d, describe, script, keeps_no_answer, refuses_with: offer.refuses_with, byte_after_answer: offer.byte_after_answer })
 }
 
 impl CompiledBody for Filler {
@@ -131,7 +133,9 @@ impl CompiledBody for Filler {
         asked_key.extend(count.to_be_bytes());
         let asked = (request.schema.is_some(), request.params.keys().cloned().collect::<Vec<String>>());
         let batch = Batch::new().expect(key.clone(), expected).put(Draft::of(key, table, cx.place, &(count + 1))).put(Draft::of(RowKey::new(table_asked(pack.as_str()), asked_key), table_asked(pack.as_str()), cx.place, &asked));
-        Ok(Answer { output: postcard::to_allocvec(&(self.script)(count, cx.at)).expect("plain data"), batch, ..Answer::default() })
+        let mut output = postcard::to_allocvec(&(self.script)(count, cx.at)).expect("plain data");
+        output.extend(self.byte_after_answer.then_some(0));
+        Ok(Answer { output, batch, ..Answer::default() })
     }
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
@@ -171,10 +175,12 @@ pub struct Offered {
     pub asks_and_keeps_no_answer: bool,
     /// The filler's BODY refuses every request with this word.
     pub refuses_with: Option<&'static str>,
+    /// The filler writes one byte after its answer's form.
+    pub byte_after_answer: bool,
 }
 
 pub fn offered(pack: &'static str, script: Script) -> Offered {
-    Offered { pack, script, paid: PaidBy::Free, locality: Locality::ThirdParty, on_this_machine: false, prepaid: false, asks_first: false, keeps_answer: false, asks_and_keeps_no_answer: false, refuses_with: None }
+    Offered { pack, script, paid: PaidBy::Free, locality: Locality::ThirdParty, on_this_machine: false, prepaid: false, asks_first: false, keeps_answer: false, asks_and_keeps_no_answer: false, refuses_with: None, byte_after_answer: false }
 }
 
 pub fn offer_of(pack: &str) -> String {

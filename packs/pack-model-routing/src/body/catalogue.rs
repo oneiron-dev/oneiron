@@ -355,17 +355,17 @@ pub(super) fn cooldown_clear(act: &Act<'_>) -> Result<Answer, Refusal> {
 pub(super) fn here_report(act: &Act<'_>) -> Result<Answer, Refusal> {
     // The fillers are told apart BEFORE the bound: many providers' rows of one filler take no other filler's place.
     let named: BTreeSet<Name> = act.rows::<Provider>(&kinds::PROVIDER, |row| act.in_force(row)).into_iter().map(|provider| provider.filler).collect();
-    let fillers: BTreeSet<Name> = named.into_iter().take(bounds::LIST_ENTRIES).collect();
     let (mut batch, mut changed) = (Batch::new(), RowsChanged::default());
     // A filler no provider's row names any more serves nothing here: its report of this place is withdrawn (old
-    // `models/discovered.rs`: a stale discovery is withdrawn).
+    // `models/discovered.rs`: a stale discovery is withdrawn). EVERY named filler counts, asked at this report or not.
     for (key, row) in act.view.scan(&kinds::HERE, &[]) {
-        if row.place == act.cx.place && row.read_in_form::<Here>().is_ok_and(|here| !fillers.contains(&here.filler)) {
+        if row.place == act.cx.place && row.read_in_form::<Here>().is_ok_and(|here| !named.contains(&here.filler)) {
             batch = batch.delete(RowKey::new(kinds::HERE, key));
             changed.removed += 1;
         }
     }
-    for filler in fillers {
+    // The bound is on the ASKS alone: a named filler past it is not asked at this report and keeps its earlier row.
+    for filler in named.into_iter().take(bounds::LIST_ENTRIES) {
         let row_key = key_at(&kinds::HERE, filler.as_str(), &act.cx.place);
         match act.core.call_port(&PortCall::new(port::SLOT, port::DESCRIBE).filled_by(filler.clone()), &[], None) {
             PortAnswer::Answered(bytes) => {

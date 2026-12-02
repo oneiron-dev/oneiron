@@ -8,10 +8,8 @@
 //! `model.provider`.
 
 use crate::forms::{CallKind, Chosen, Locality, Message, Model, ModelDescribed, Offer, Part, Provider, Role, Season, bounds};
-use core_pack_api::rows::scope::Moment;
 use std::collections::BTreeSet;
 
-use core_pack_api::decls::schedule::DAY_MS;
 
 /// Why a catalogue row is refused; the text names the field.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -272,27 +270,6 @@ pub fn read_choice(reply: &str, models: &[ModelDescribed]) -> Option<Chosen> {
     Some(Chosen { model, effort })
 }
 
-/// The models whose retirement is told at `now`: for each the model's id and the notice day (of `notice_days`, days
-/// before it retires) that was reached and is the smallest reached. `told` holds the pairs already told.
-pub fn notices_due(models: &[Model], notice_days: &[u64], now: Moment, told: &[(String, u64)]) -> Vec<(String, u64)> {
-    let mut days = notice_days.to_vec();
-    days.sort_unstable();
-    days.dedup();
-    let told: BTreeSet<(&str, u64)> = told.iter().map(|(model, day)| (model.as_str(), *day)).collect();
-    let mut due = Vec::new();
-    for model in models {
-        let Some(retires) = model.retires_at else { continue };
-        let left_ms = retires.0.saturating_sub(now.0);
-        // The smallest notice day reached: the first, in rising order, whose span covers what is left.
-        let reached = days.partition_point(|day| day.saturating_mul(DAY_MS) < left_ms);
-        let Some(day) = days.get(reached) else { continue };
-        if !told.contains(&(model.id.as_str(), *day)) {
-            due.push((model.id.clone(), *day));
-        }
-    }
-    due
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,18 +401,5 @@ mod tests {
         assert_eq!(read_choice("fam/a", &models), None);
         assert_eq!(read_choice("{\"model\": \"fam/a\", \"effort\": \"extreme\"}", &models), None, "an effort the question does not name");
         assert_eq!(read_choice("{\"model\": \"fam/a\", \"effort\": 3}", &models), None, "an effort that is no text");
-    }
-
-    #[test]
-    fn a_retirement_is_told_at_the_smallest_notice_day_reached_once_each() {
-        let mut retiring = model("fam/m");
-        retiring.retires_at = Some(Moment(100 * DAY_MS));
-        let models = [retiring, model("fam/never")];
-        let days = [60, 7, 30];
-        assert_eq!(notices_due(&models, &days, Moment(10 * DAY_MS), &[]), [], "90 days left: no notice day reached");
-        assert_eq!(notices_due(&models, &days, Moment(40 * DAY_MS), &[]), [("fam/m".to_string(), 60)]);
-        assert_eq!(notices_due(&models, &days, Moment(75 * DAY_MS), &[]), [("fam/m".to_string(), 30)], "the smallest reached");
-        assert_eq!(notices_due(&models, &days, Moment(75 * DAY_MS), &[("fam/m".to_string(), 30)]), [], "told once");
-        assert_eq!(notices_due(&models, &days, Moment(200 * DAY_MS), &[]), [("fam/m".to_string(), 7)], "retired: the last notice");
     }
 }
