@@ -135,7 +135,10 @@ takeover and the pictures: proved by the scan. What it does not take:
     rule (the old recorder kept a secret by its handle), not proved here.
 11. By the vault's start an agent's own write is asked about before it runs; the gate's tests make the offer of a
     takeover as a member, and an agent's own calls are proved for reads and for the pay press only.
-12. The values of `browser.driver.waits` are the brief's (its section 2), not read again from the old drivers; the
+12. A listed site action is read at the call's place and inside it (the cut of the call's place): a call at a
+    narrower place does not see a listing made at the whole world. A listing only raises a class or classes a
+    control whose name gives none, so a listing that is not seen leaves the class the name gives.
+13. The values of `browser.driver.waits` are the brief's (its section 2), not read again from the old drivers; the
     guest's sizes were read from the old configuration file.
 
 ## The names other packs lean on
