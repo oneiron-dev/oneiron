@@ -22,12 +22,8 @@ pub mod text;
 
 /// The most units (lines, characters, words or letters) the diffs of one carry compare between the two texts'
 /// common head and tail. A diff costs at most the square of what it compares, so a carry costs at most the square
-/// of this ceiling.
+/// of this ceiling: about half a second on the builders' machine, for two texts whose every line differs.
 pub const DIFF_UNITS_CEILING: usize = 16_384;
-
-/// The longest word whose letters are compared with its replacement for a typo fix; a longer word replaced is
-/// replaced.
-pub const WORD_LETTERS_COMPARED_CEILING: usize = 1_024;
 
 /// A span of characters `start..end` of a decoded text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,9 +153,6 @@ fn words_survive(
 
 /// Whether `new` keeps more than half of `old`'s letters, counted against the longer of the two words.
 fn keeps_most_letters(old: &[char], new: &[char], budget: &mut usize) -> Result<bool, CarryRefused> {
-    if old.len().max(new.len()) > WORD_LETTERS_COMPARED_CEILING {
-        return Ok(false);
-    }
     let shared: usize = bounded_diff(old, new, budget)?
         .iter()
         .filter(|(tag, ..)| *tag == DiffTag::Equal)
@@ -347,13 +340,13 @@ mod tests {
     }
 
     #[test]
-    fn a_word_over_the_compared_letters_ceiling_replaced_is_replaced() {
-        let long = "x".repeat(WORD_LETTERS_COMPARED_CEILING + 1);
-        let typo = format!("{}y", &long[1..]);
+    fn a_typo_fix_keeps_a_word_and_a_long_word_counts_its_letters_too() {
         let mut budget = DIFF_UNITS_CEILING;
-        let (old, new): (Vec<char>, Vec<char>) = (long.chars().collect(), typo.chars().collect());
-        assert_eq!(keeps_most_letters(&old, &new, &mut budget), Ok(false));
         assert_eq!(keeps_most_letters(&['c', 'a', 't'], &['c', 'a', 'r', 't'], &mut budget), Ok(true));
+        assert_eq!(keeps_most_letters(&['c', 'a', 't'], &['d', 'o', 'g'], &mut budget), Ok(false));
+        let long: Vec<char> = "x".repeat(2_000).chars().collect();
+        let typo: Vec<char> = "x".repeat(1_999).chars().chain(['y']).collect();
+        assert_eq!(keeps_most_letters(&long, &typo, &mut budget), Ok(true));
     }
 
     #[test]

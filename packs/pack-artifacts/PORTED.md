@@ -74,8 +74,8 @@ calls these functions.
   In `anchor_text`: `pub fn char_span_byte_range(text: &str, start: u64, end: u64) -> Option<Range<usize>>`;
   `pub fn char_slice(text: &str, start: u64, end: u64) -> Option<String>`;
   `pub fn char_occurrences(haystack: &str, needle: &str, max: usize) -> Vec<CharSpan>`;
-  `CharSpan { start: u64, end: u64 }`, `CarryRefused::OverDiffUnitsCeiling { ceiling }`, `DIFF_UNITS_CEILING` (16,384),
-  `WORD_LETTERS_COMPARED_CEILING` (1,024); the carry's rule (`span_after_edits`, `words_survive`,
+  `CharSpan { start: u64, end: u64 }`, `CarryRefused::OverDiffUnitsCeiling { ceiling }`, `DIFF_UNITS_CEILING` (16,384);
+  the carry's rule (`span_after_edits`, `words_survive`,
   `keeps_most_letters`, `words`, `word_extent`, `inside_word`, `joins_word`) is private to the module.
   In `anchor_text::text`: `pub fn is_text_media_type(media_type: &str) -> bool`; `pub fn decoded(bytes: &[u8]) -> Option<&str>`;
   `pub fn text_span(bytes: &[u8], span: CharSpan) -> Option<String>` (the old `anchor_text` for a text locator);
@@ -89,19 +89,19 @@ calls these functions.
   Not kept: (1) the old diffs had no ceiling (a Myers diff of lines, then of the characters of each changed run the
   span meets, then of words and of letters: quadratic on a full rewrite). One carry now compares at most 16,384 units
   between the common head and tail of its diffs and refuses past that by `OverDiffUnitsCeiling`; so two edits far
-  apart in a file of more than about 8,000 lines refuse where the old code carried. (2) A replaced word over 1,024
-  letters counts as replaced; the old code compared its letters. (3) `char_occurrences` counts characters in one pass
+  apart in a file of more than about 8,000 lines refuse where the old code carried; the worst carry the ceiling admits
+  took about half a second on the builders' machine (65,536 took 7.7 s). (2) `char_occurrences` counts characters in one pass
   (the old counted from the text's start at each match), finds nothing for an empty needle (the old stepped byte by
   byte and could cut a character; its callers refused blank words first) and nothing for `max` 0 (the old returned one
-  and its caller cut the list). (4) A place is a `CharSpan`, not the old `Locator::Text` (the locator form is the
-  spine's; the old constructor refused only an inverted span, which no function here makes). (5) The old bound
+  and its caller cut the list). (3) A place is a `CharSpan`, not the old `Locator::Text` (the locator form is the
+  spine's; the old constructor refused only an inverted span, which no function here makes). (4) The old bound
   `ANNOTATION_LOCATOR_TEXT_MAX_BYTES` (1,024) bounds a part id, a sheet name, a paragraph path or a code path: no
   plain-text rule uses it, so nothing takes it as a value. Lines and words are compared as numbers (same diff).
   The diff is the crate `similar` 2.7.0 (the old manifest's `2.7`), without default features; the workspace held no diff.
 
 Ceilings added in code (each keeps the process alive and refuses naming itself; none is a policy): `BLOCKS_CEILING`
 (1,048,576 blocks), `PRIOR_STEPS_CEILING` (1,048,576 steps), `TRANSCRIPT_BYTES_CEILING` (256 MiB), `PATH_BYTES_CEILING`
-(65,536 bytes), `DIFF_UNITS_CEILING` (16,384 units compared per carry), `WORD_LETTERS_COMPARED_CEILING` (1,024 letters). Kept old bounds the spine must place (a Setting with today's number, or a code ceiling): the briefing's
+(65,536 bytes), `DIFF_UNITS_CEILING` (16,384 units compared per carry). Kept old bounds the spine must place (a Setting with today's number, or a code ceiling): the briefing's
 8,192 bytes, an export's name 512 bytes and media type 256 bytes.
 
 ## Left for the spine (every PORT row's part not taken here, with the reason)
