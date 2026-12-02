@@ -67,7 +67,7 @@ impl CompiledBody for CallingBody {
         let verb = self.0.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| Refusal::new(WORD, "no such verb"))?;
         let args = read_input(verb, &cx.place, input)?.args;
         if name == &UP_TOLD_ENTRY {
-            let told: UpTold = postcard::from_bytes(&args).map_err(|_| Refusal::new(WORD, "the word does not read"))?;
+            let told = UpTold::read(&args).ok_or_else(|| Refusal::new(WORD, "the word does not read"))?;
             HEARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(told);
             return Ok(Answer::default());
         }

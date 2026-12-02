@@ -341,6 +341,13 @@ pub fn read_operation(operation: &Value) -> Operation {
     }
 }
 
+/// The 2xx answer to [`insert`]: the Operation GCE accepted (`compute#operation`), read as one; `None` when it is not
+/// one.
+pub fn read_insert(answer: &FarAnswer) -> Option<Operation> {
+    let operation = json_of(answer).filter(|op| op.get("kind").and_then(Value::as_str) == Some("compute#operation"))?;
+    Some(read_operation(&operation))
+}
+
 /// The answer to [`operations`]: only a whole listing proves there is none.
 pub fn read_operations(answer: &FarAnswer, request_id: &str) -> Operation {
     let Some(list) = json_of(answer).filter(|_| answer.status == 200) else { return Operation::CannotTell };

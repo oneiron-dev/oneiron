@@ -25,13 +25,36 @@ pub const OFFERER: Name = Name::new("gpu");
 pub const UP_TOLD: Name = Name::new("gpu.rent.up_told");
 pub const FORM_UP_TOLD: Name = Name::new("gpu.form.up_told");
 
-/// `gpu.rent.up_told`'s request: what the core told of the create of the box of `key`. `sent`: the create may have
-/// made the box (a delete is owed); `word`: why it did not, or why nobody can say.
+/// `gpu.rent.up_told`'s request: what the core told of the create of the box of `key`. `sent`: GCE took the create
+/// (an operation it accepted); `sent: false` alone: proof that no box was or will be made; `not_confirmed`: nobody
+/// can say (a delete may be owed); `word`: why.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpTold {
     pub key: Id,
     pub sent: bool,
     pub word: String,
+    /// NAMES[gpu-jobs] (the lead's ruling of 3 Dec 00:56, at the END, left out of the bytes when false).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_confirmed: bool,
+}
+
+impl UpTold {
+    /// The bytes of the form, with or without `not_confirmed`.
+    pub fn read(bytes: &[u8]) -> Option<UpTold> {
+        let ((key, sent, word), not_confirmed) = with_tail::<(Id, bool, String), bool>(&with_some(bytes)?)?;
+        Some(UpTold { key, sent, word, not_confirmed: not_confirmed.unwrap_or(false) })
+    }
+}
+
+/// A last field written as a bare value (not as an `Option`) is read by [`with_tail`] as `Some` of it.
+fn with_some(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (_, rest) = postcard::take_from_bytes::<(Id, bool, String)>(bytes).ok()?;
+    let head = &bytes[..bytes.len() - rest.len()];
+    Some(match rest {
+        [] => head.to_vec(),
+        [value] => [head, &[1, *value]].concat(),
+        _ => return None,
+    })
 }
 
 /// The word a provider answers with when it cannot end a box by itself at `ends_at`: gpu-jobs' word.

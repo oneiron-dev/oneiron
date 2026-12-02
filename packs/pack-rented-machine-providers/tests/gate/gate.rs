@@ -98,7 +98,7 @@ fn the_outcome_of_a_create_is_told_to_the_offerer_and_only_then_is_absence_proof
     assert!(vault.far.lock().unwrap().inserts.is_empty(), "no create left: the core holds a paid request without a hold");
     let heard = crate::calling_pack::heard(&a_key("attempt 3"));
     assert_eq!(heard.len(), 1, "told once: {heard:?}");
-    assert!(!heard[0].sent && !heard[0].word.is_empty(), "told not sent, with the core's word: {heard:?}");
+    assert!(!heard[0].sent && !heard[0].not_confirmed && !heard[0].word.is_empty(), "told not sent, with the core's word: {heard:?}");
     assert_eq!(rows_of_a_box(&mut vault), 0, "no row of this pack remains once told");
     let down_told = RentDown { key: a_key("attempt 3"), account: Vault::account(), resource: None, up_told: Some(false) };
     assert_eq!(vault.owner::<_, RentState>(CALL_DOWN, &down_told, home()), RentState::Gone { billed_ms: Some(0) }, "nothing was made: nothing billed");

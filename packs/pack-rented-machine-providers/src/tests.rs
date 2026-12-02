@@ -226,21 +226,38 @@ fn the_offerers_word_on_the_create_is_left_out_of_the_bytes_when_absent() {
     }
 }
 
-/// The lead's ruling of 3 Dec (line 1, a): the create's outcome is told to gpu-jobs as NOT sent only on proof (the
-/// core's failure, or GCE's 4xx refusal other than 409, by its word); a box that may stand is told as sent.
+/// The lead's ruling of 3 Dec 00:56: the create's outcome is told in three ways. SENT only for an operation GCE
+/// accepted; NOT SENT alone only on proof (the core's failure; GCE's 4xx refusal other than 409, by its word; an
+/// operation answered DONE with an error); NOT CONFIRMED for the core's doubt and every answer that is neither.
 #[test]
-fn a_create_is_told_not_sent_only_on_proof() {
-    use crate::gce::body::told_create;
+fn a_create_is_told_sent_not_sent_or_not_confirmed() {
+    use crate::gce::body::{UpToldWord, told_create};
+    use crate::rent_port::UpTold;
     use core_pack_api::OutsideOutcome;
-    let sent = |status: u16, body: &str| told_create(&OutsideOutcome::Sent { answer: far(status, body).encode() });
-    assert_eq!(sent(200, r#"{"kind":"compute#operation"}"#), (true, String::new()));
-    assert_eq!(sent(409, r#"{"error":{"errors":[{"reason":"alreadyExists"}]}}"#), (true, String::new()), "a box of the name stands");
-    assert_eq!(sent(403, r#"{"error":{"code":403,"errors":[{"reason":"quotaExceeded"}]}}"#), (false, words::QUOTA.to_string()));
-    assert_eq!(sent(400, r#"{"error":{"errors":[{"reason":"invalid"}]}}"#), (false, words::PROVIDER_REFUSED.to_string()));
-    assert_eq!(sent(401, ""), (false, words::LOGIN_REFUSED.to_string()));
-    assert_eq!(sent(503, ""), (true, words::CREATE_NOT_CONFIRMED.to_string()), "a 5xx may have made the box");
-    assert_eq!(told_create(&OutsideOutcome::NotConfirmed), (true, words::CREATE_NOT_CONFIRMED.to_string()));
-    assert_eq!(told_create(&OutsideOutcome::Failed { word: Name::new("core.send_failed") }), (false, "core.send_failed".to_string()));
+    let told = |status: u16, body: &str| told_create(&OutsideOutcome::Sent { answer: far(status, body).encode() });
+    let sent = UpToldWord { sent: true, not_confirmed: false, word: String::new() };
+    let refused = |word: Name| UpToldWord { sent: false, not_confirmed: false, word: word.to_string() };
+    let doubt = UpToldWord { sent: false, not_confirmed: true, word: words::CREATE_NOT_CONFIRMED.to_string() };
+    // (1) sent
+    assert_eq!(told(200, r#"{"kind":"compute#operation","status":"RUNNING"}"#), sent);
+    // (2) not sent, on proof
+    assert_eq!(told(200, r#"{"kind":"compute#operation","status":"DONE","error":{"errors":[{"code":"QUOTA_EXCEEDED"}]}}"#), refused(words::QUOTA));
+    assert_eq!(told(403, r#"{"error":{"code":403,"errors":[{"reason":"quotaExceeded"}]}}"#), refused(words::QUOTA));
+    assert_eq!(told(400, r#"{"error":{"errors":[{"reason":"invalid"}]}}"#), refused(words::PROVIDER_REFUSED));
+    assert_eq!(told(401, ""), refused(words::LOGIN_REFUSED));
+    assert_eq!(told_create(&OutsideOutcome::Failed { word: Name::new("core.send_failed") }), refused(Name::new("core.send_failed")));
+    // (3) not confirmed: never "not sent" for a doubt
+    assert_eq!(told(409, r#"{"error":{"errors":[{"reason":"alreadyExists"}]}}"#), doubt, "a box of the name stands: not an accepted create");
+    assert_eq!(told(503, ""), doubt);
+    assert_eq!(told(200, "{}"), doubt, "a 2xx that is no operation");
+    assert_eq!(told_create(&OutsideOutcome::NotConfirmed), doubt);
+    // The form: `not_confirmed` is left out of the bytes when false.
+    let key = Id::of(Purpose::new("rented.gce.test"), &[b"k"]);
+    let plain = UpTold { key, sent: true, word: String::new(), not_confirmed: false };
+    assert_eq!(postcard::to_allocvec(&plain).expect("bytes"), postcard::to_allocvec(&(key, true, "")).expect("bytes"));
+    let unsure = UpTold { key, sent: false, word: "w".into(), not_confirmed: true };
+    assert_eq!(UpTold::read(&postcard::to_allocvec(&unsure).expect("bytes")), Some(unsure));
+    assert_eq!(UpTold::read(&postcard::to_allocvec(&plain).expect("bytes")), Some(plain));
 }
 
 /// The look-up of an unknown create or delete: a create is taken when the box stands, a delete when it does not.

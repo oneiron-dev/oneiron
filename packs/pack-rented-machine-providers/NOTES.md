@@ -8,12 +8,16 @@ The three numbers, on the builders' machine, after the second mend run: lines of
 - GONE AND NOT THERE ONLY ON PROOF. A create is journalled with a row of the new kind `rented.gce.create` that keeps
   the box's key under the create's request (its act and number); the outcome entry `rented.gce.box.outcome` (only
   the core calls it; reversible work; no guarded effect; never held) reads what the core told and calls
-  `gpu.rent.up_told` (gpu-jobs' eleventh issue; filled by `gpu` itself) with `UpTold { key, sent, word }`, then
-  deletes the row. NOT SENT ONLY ON PROOF: the core's `Failed { word }`, or GCE's 4xx answer to the insert other
-  than 409 (its word: `rented.gce.quota` for 403 `quotaExceeded`, `rented.gce.login_refused` for 401,
-  `rented.gce.provider_refused` else). `NotConfirmed`, a 5xx or an answer that does not read is told SENT with the
-  word `rented.gce.create_not_confirmed`: a box that may stand keeps a delete owed (see LEAD.md F1 on gpu-jobs'
-  page). `RentDown` and `RentLookUp` end with `up_told: Option<bool>` (left out of the bytes when absent). With no
+  `gpu.rent.up_told` (gpu-jobs' eleventh issue; filled by `gpu` itself) with `UpTold { key, sent, word,
+  not_confirmed }` (`not_confirmed` last, left out of the bytes when false: the lead's ruling of 3 Dec 00:56,
+  NAMES[gpu-jobs]), then deletes the row. Three ways, each from GCE's public reference (`instances.insert` answers
+  an Operation; its errors are 4xx with `error.errors[].reason`; an Operation's `status` and `error`): SENT only when
+  GCE's 2xx answer is a `compute#operation` it accepted (PENDING, RUNNING or DONE without an error); NOT SENT alone
+  only on proof that no box was or will be made: the core's `Failed { word }`, a 4xx other than 409 (its word:
+  `rented.gce.quota` for 403 `quotaExceeded`, `rented.gce.login_refused` for 401, `rented.gce.provider_refused`
+  else), or an Operation answered DONE with an error; NOT CONFIRMED (`sent: false, not_confirmed: true`, word
+  `rented.gce.create_not_confirmed`) for the core's `NotConfirmed`, a 409 (a box of the name stands: not a create GCE
+  accepted), a 5xx, and any answer that reads as neither. `RentDown` and `RentLookUp` end with `up_told: Option<bool>` (left out of the bytes when absent). With no
   box of the key and no operation of its create or delete in the account handed: LookUp answers `CannotTell` and
   Down `Asked`, UNLESS `up_told` is `Some(false)`: then `NotThere` and `Gone { billed_ms: Some(0) }`. The same holds
   for an account the box was not made in (it finds nothing there). Our delete DONE with no box is read first:

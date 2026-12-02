@@ -321,19 +321,34 @@ fn down(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentDown) -
     answer(&state, batch)
 }
 
-/// What the core told of a create, as `gpu.rent.up_told` carries it: not sent only on proof (the core's failure,
-/// or GCE's refusal of the insert by a 4xx other than 409); a box that may stand is told as sent.
-pub fn told_create(outcome: &OutsideOutcome) -> (bool, String) {
-    let not_confirmed = (true, words::CREATE_NOT_CONFIRMED.to_string());
+/// What the core told of a create, as `gpu.rent.up_told` carries it (the lead's ruling of 3 Dec 00:56): SENT only
+/// when GCE's answer is an operation it accepted; NOT SENT alone only on proof that no box was or will be made (the
+/// core's failure before it left, or GCE's own refusal: a 4xx other than 409, or an operation answered DONE with an
+/// error); every other answer, and the core's "not confirmed", is NOT CONFIRMED, with the word.
+pub fn told_create(outcome: &OutsideOutcome) -> UpToldWord {
+    let not_confirmed = UpToldWord { sent: false, not_confirmed: true, word: words::CREATE_NOT_CONFIRMED.to_string() };
+    let refused = |word: Name| UpToldWord { sent: false, not_confirmed: false, word: word.to_string() };
     match outcome {
-        OutsideOutcome::Failed { word } => (false, word.to_string()),
+        OutsideOutcome::Failed { word } => refused(word.clone()),
         OutsideOutcome::NotConfirmed => not_confirmed,
         OutsideOutcome::Sent { answer } => match FarAnswer::read(answer) {
-            Some(far) if (200..300).contains(&far.status) || far.status == 409 => (true, String::new()),
-            Some(far) if (400..500).contains(&far.status) => (false, wire::refusal_word(&far).to_string()),
+            Some(far) if (200..300).contains(&far.status) => match wire::read_insert(&far) {
+                Some(Operation::NotDone | Operation::Done { .. }) => UpToldWord { sent: true, not_confirmed: false, word: String::new() },
+                Some(Operation::Failed(word)) => refused(word),
+                _ => not_confirmed,
+            },
+            Some(far) if (400..500).contains(&far.status) && far.status != 409 => refused(wire::refusal_word(&far)),
             _ => not_confirmed,
         },
     }
+}
+
+/// The three fields of `UpTold` that say what became of a create.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpToldWord {
+    pub sent: bool,
+    pub not_confirmed: bool,
+    pub word: String,
 }
 
 /// The outcome of a create or a delete, told once. A create's is told to gpu-jobs by the key its row keeps, and the
@@ -341,10 +356,10 @@ pub fn told_create(outcome: &OutsideOutcome) -> (bool, String) {
 fn outcome(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, told: OutcomeTold) -> Result<Answer, Refusal> {
     let key = RowKey::by_id(kinds::CREATE, create_id(&told.act, told.request));
     let Some((row, create)) = own_row::<CreateRow>(cx, view, &key) else { return answer(&(), Batch::new()) };
-    let (sent, word) = told_create(&told.outcome);
-    // NAMES[gpu-jobs] (eleventh issue): the offerer fills `gpu.rent.up_told` itself.
+    let UpToldWord { sent, not_confirmed, word } = told_create(&told.outcome);
+    // NAMES[gpu-jobs] (eleventh issue, and `not_confirmed` by the lead's ruling): the offerer fills it itself.
     let call = PortCall::new(rent::PORT, rent::UP_TOLD).filled_by(rent::OFFERER);
-    core.call_port(&call, &encode(&UpTold { key: create.key, sent, word }), None).answered()?;
+    core.call_port(&call, &encode(&UpTold { key: create.key, sent, word, not_confirmed }), None).answered()?;
     answer(&(), Batch::new().expect(key.clone(), Expected::Version(row.version())).delete(key))
 }
 
