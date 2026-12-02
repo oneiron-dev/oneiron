@@ -56,6 +56,10 @@ pub struct PackWorkRow {
     /// The proved actor of the act that enqueued the work (need CRIT-RUN-ACTOR): the run's tries tell their bodies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<core_decls::grant::Holder>,
+    /// The rows the work is about, as the enqueue named them (need MQ-N2): once the work has ended, the erase of
+    /// any of them takes its key, bytes and left-over ([`pack_work_erased`]). Empty: about no row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    about: Vec<RowKey>,
 }
 
 impl PackWorkRow {
@@ -111,10 +115,17 @@ pub struct NewPackWork<'a> {
 /// the ask for the work's next try ([`asked_again`]), handed the bytes of this enqueue; where that work is not
 /// asked again here ([`pack_work_not_asked_again`]) the batch is empty too, and the act that enqueues goes on.
 pub fn enqueue_pack_work(view: &dyn View, here: &Here, new: NewPackWork<'_>, lease_ms: u64) -> Result<Batch, Refusal> {
+    enqueue_pack_work_about(view, here, new, &[], lease_ms)
+}
+
+/// [`enqueue_pack_work`] of work about the rows `about` (need MQ-N2): the queued row keeps their keys, and once the
+/// work has ended the erase of any of them takes the work's input ([`pack_work_erased`]). It can NOT make the work
+/// read those rows, nor narrow or widen who may enqueue it.
+pub fn enqueue_pack_work_about(view: &dyn View, here: &Here, new: NewPackWork<'_>, about: &[RowKey], lease_ms: u64) -> Result<Batch, Refusal> {
     let work = pack_work_id(new.pack, new.kind, new.key);
     let key = queued_key(work);
     let queued = |batch: Batch, expected: Expected, not_before: Option<Moment>, asked_for_try: Option<u32>| {
-        let row = PackWorkRow { pack: new.pack.clone(), kind: new.kind.clone(), key: Bytes(new.key.to_vec()), bytes: Bytes(new.bytes.to_vec()), left: None, not_before, asked_for_try, started_by: new.started_by };
+        let row = PackWorkRow { pack: new.pack.clone(), kind: new.kind.clone(), key: Bytes(new.key.to_vec()), bytes: Bytes(new.bytes.to_vec()), left: None, not_before, asked_for_try, started_by: new.started_by, about: about.to_vec() };
         Ok(batch.expect(key.clone(), expected).put(in_form(key.clone(), KIND_PACK_WORK, new.place, &row)?))
     };
     if let Some((again, not_before, number)) = asked_again(view, here, work, &new, lease_ms)? {
@@ -186,6 +197,26 @@ pub fn pack_work_not_asked_again(view: &dyn View, here: &Here, work: WorkId) -> 
 pub fn pack_work_queued(view: &dyn View) -> Vec<(WorkId, Place, PackWorkRow)> {
     let read = |(key, row): (Vec<u8>, core_rows::store::Row)| Some((WorkId(Id::from_stored(&key)?), row.place, row.read_in_form().ok()?));
     view.scan(&TABLE_PACK_WORK, &[]).into_iter().filter_map(read).collect()
+}
+
+/// Need MQ-N2, an erase leaves nothing of the row: the queued rows of ENDED work (an outcome: no try of the core's
+/// follows) about any row in `reached` (the keys the erase's statement reaches), written again as a bare fact that
+/// the work ran: no key, no bytes, nothing a try left, no row named. Work that has not ended keeps its row: its
+/// next try is handed its bytes. One scan of the index; for the commit of the erase. It can NOT reach a row of any
+/// other table, nor work about a row the erase did not reach.
+pub fn pack_work_erased(view: &dyn View, reached: &[RowKey]) -> Result<Batch, Refusal> {
+    let mut batch = Batch::new();
+    for (work, place, mut row) in pack_work_queued(view) {
+        let ended = read_work(view, work).is_some_and(|w| w.outcome().is_some());
+        if !ended || !row.about.iter().any(|about| reached.contains(about)) {
+            continue;
+        }
+        (row.key, row.bytes, row.left, row.about) = (Bytes(Vec::new()), Bytes(Vec::new()), None, Vec::new());
+        let key = queued_key(work);
+        let version = view.get(&key).map_or(Expected::Absent, |old| Expected::Version(old.version()));
+        batch = batch.expect(key.clone(), version).put(in_form(key, KIND_PACK_WORK, place, &row)?);
+    }
+    Ok(batch)
 }
 
 /// How a try of a pack's work ended, as the Gate hands it in.

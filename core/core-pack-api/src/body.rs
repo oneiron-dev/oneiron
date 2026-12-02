@@ -113,6 +113,19 @@ pub struct Answer {
     /// NOT name a word of another pack or of the core, change how the act ended, or reach the receipt of an act
     /// that waits or is refused (a refusal's word is the refusal's own).
     pub ends_in: Option<Name>,
+    /// The rows pieces of work of [`Answer::work`] are about (need MQ-N2), one entry per piece and row; empty (the
+    /// default): about no row. Once such work has ended, the erase of a named row takes the work's key, bytes and
+    /// left-over from Run's index, and the work stays a bare fact that it ran. It can NOT make the work's entry read
+    /// the row, nor name a piece this answer does not enqueue (such an entry is ignored).
+    pub work_about: Vec<WorkAbout>,
+}
+
+/// A row one piece of enqueued work is about ([`Answer::work_about`]): the piece by its kind and key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkAbout {
+    pub kind: Name,
+    pub key: Vec<u8>,
+    pub about: RowKey,
 }
 
 /// One piece of work a body enqueues with its answer (need G4): a declared kind of its own pack
@@ -258,6 +271,11 @@ impl Answer {
     pub fn enqueuing(mut self, kind: Name, key: &[u8], bytes: Vec<u8>) -> Answer {
         self.work.push(EnqueueWork { kind, key: key.to_vec(), bytes });
         self
+    }
+    /// [`Answer::enqueuing`] of work about the row `about` ([`Answer::work_about`], need MQ-N2).
+    pub fn enqueuing_about(mut self, kind: Name, key: &[u8], bytes: Vec<u8>, about: RowKey) -> Answer {
+        self.work_about.push(WorkAbout { kind: kind.clone(), key: key.to_vec(), about });
+        self.enqueuing(kind, key, bytes)
     }
     /// The same answer, as the entry of a kind of work gives it: with the next move ([`NextMove`]).
     pub fn then(mut self, next: NextMove) -> Answer {
