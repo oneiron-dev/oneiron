@@ -152,12 +152,19 @@ The fit and its place:
   `forms::LabelledAnswer` cost no fit and are said in the answer.
 - A fit no longer fitted is deleted at every place the run reaches whenever the read of the labels ANSWERED, also when
   it answered no label (an erase of every label takes every fit; a run at a place whose labels are all gone takes that
-  place's fit, whatever stands at another place). A read that did not answer (`fit_from` handed `None`; today every
-  run, as no read verb exists) deletes nothing.
+  place's fit, whatever stands at another place). A read NOT SERVED (`LabelsRead::NotServed`: today every run, as no
+  read verb exists; a read refused, held, done with its answer not at hand or whose answer does not decode) fits and
+  deletes nothing, and the run's receipt ends in `judge.labels_not_served` (mend run 4).
 - `judge.fit.run` stays `Undo::Unstated` against the brief's line (OneWay): it is the true word. No verb undoes it and
   the next run makes the fit again from its rows; one-way would ask a person at every firing. The lead ruled it.
 - The Grant asks `judge.fit.run` alone: the core's read power is out (second reading; the body reads no row of
-  another pack). The power of the read verb of `standing-questions` is asked when that verb is published.
+  another pack). The power of the read verb of `standing-questions` is asked when that verb is published, AND the
+  core's read power with it (third reading): a Grant without it gives the job's scope no sight (the core makes a
+  sight only from a Grant that gives the read power; a pack is in no room and no project), and a nested read under
+  that scope is SERVED an empty answer, which deletes every fit of the vault at each firing and writes none. This
+  pack cannot tell that empty answer from a served one today: the run that wires the verb asks the read power, makes
+  `fit_run` hand `LabelsRead::of(call, decode)`, and its first test through the host asserts a fit WRITTEN by the
+  job before any test of a delete.
 
 What the fit needs from the read verb of `standing-questions` (the chief ruled on 2 Dec 2026: a pack reads another
 pack's rows only through a read verb that pack declares, or a port; the view is the wall between packs). The body
@@ -239,3 +246,32 @@ an unfinished second measurement never stood for a one-way act. The old ladder h
 asked the seat once), so the walk is true to the ladder; `ReasoningCause::SecondMeasurement` stands in the copied
 values and no code makes it. Only the head's reading carries the accept-type rule (it abstains). Whether the entry
 carries the single-seat path's rule is a line for the lead.
+
+## Mend run 4 (the third reading's three MED lines; model-routing's published forms at its commit b28203ca)
+
+- THE COPY OF model-routing's FORMS (`src/model_forms.rs`) follows its published names at b28203ca: `Unable` holds
+  ELEVEN variants and ends in `OutsideAgent` (index 10). `Offer` is a catalogue row and not copied: its
+  `outside_agent` reaches a caller only as that reason. `judge.rungs` read the WHOLE answer of `model.offers` and
+  called the rung unseated when it did not decode, so one passed-over offer with a reason the copy could not read hid
+  an able offer; it now reads `role` and `able` only (`model_forms::able_offers`, the fields before `unable`), so a
+  reason added after the copy hides nothing. Left: an ABLE offer whose `Locality` or `PaidBy` gains a variant still
+  makes the able list unreadable (postcard cannot step over a value it cannot read).
+  `an_offer_passed_over_for_a_reason_this_copy_cannot_read_hides_no_able_offer`; the forms test now compares an able
+  offer, a `Usage`, `Finish::Length`, `Locality::ThirdParty` and `OwnServer` and `Bind::Purpose` byte for byte with
+  the landed crate (whose forms are those from before the eleventh variant).
+- A CALL ANSWERED IN PART is a failed rung at every rung (`Read::Errored`, which ends the walk with work time left and
+  is the cut after it, as every rung's error): old `read.rs` failed a readout that was not of its width ("malformed
+  decision read"); for the other rungs, where the old files were not found to say, the lead's ruling.
+  `a_call_answered_in_part_fails_the_rung_never_answers_from_the_scores_given`.
+- A REFUSED MODEL CALL (or one done with its answer not at hand, or whose answer does not decode) is a failed rung,
+  never a decision and never an abstention; a held call is waited on (`rung_read::read_call`, for the entry; no entry
+  calls it yet). `a_refused_model_call_fails_the_rung_never_decides`.
+- THE FIT DELETES ONLY ON A SERVED READ (above). `a_read_of_the_labels_that_was_not_served_deletes_no_fit_and_says_so`.
+  Through the host, the job's first firing ends its receipt in `judge.labels_not_served`
+  (`installed_and_used_with_no_step_by_hand`).
+- TWIN looked for, NOT mended: an answer of `model.score` or `model.generate` carries `served.passed_over`, a list of
+  `PassedOver` in the MIDDLE of `CallAnswered` (before `cost`, `attempt`, `model_answered` and `partial`), so a reason
+  added after this copy makes the whole answer unreadable, and `read_call` fails the rung. That fails closed (no
+  decision, the walk ends refused), and the copy reads every reason published today; the fields after it cannot be
+  read without it. Each new reason of `Unable` must reach this copy before model-routing gives it.
+
