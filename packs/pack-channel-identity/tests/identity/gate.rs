@@ -414,3 +414,21 @@ fn a_make_the_provider_tells_was_made_is_looked_up_through_prove_at_once_and_onl
     assert!(matches!(rows.as_slice(), [row] if row.login == Some(login_handle("scout@example.net")) && row.asked_under.is_none()), "the row is settled from the answer of `prove`: {rows:?}");
     assert_eq!(provider_count(&mut vault, "provisions"), 1);
 }
+
+/// The telling of a make is heard only from the pack that provides the address: another pack's own act that tells
+/// "nothing was made" under the right key is refused, the requested address stands, and the look-up settles it.
+#[test]
+fn a_make_told_by_a_pack_that_does_not_provide_the_address_is_refused_and_the_requested_address_stands() {
+    let mut vault = open_beside_a_meddler(Provides::WithNoAnswer);
+    let scout = id_of(&vault.let_in_agent("Scout", Some(home())));
+    let asked: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
+    let rows: Vec<AddressRow> = stored(&mut vault, &kinds::ADDRESS);
+    let key = rows.first().and_then(|row| row.asked_under).expect("the row says under which key the make was journalled");
+    // The Owner hands the other pack the key; its own job then tells, as a provider's would.
+    done(vault.owner_answer(MEDDLER_NOTE, &AddressRef { identity: key }, home()), &MEDDLER_NOTE);
+    let (_, refused) = vault.ticks_and_refusals(3);
+    assert!(refused.iter().any(|refusal| refusal.word == words::NO_SUCH_ADDRESS), "the other pack's telling is refused: {refused:?}");
+    assert_eq!(address(&mut vault, None, asked.identity).map(|seen| seen.state), Some(StateSeen::Requested), "the requested address stands");
+    vault.tick_after(60_000);
+    assert_eq!(address(&mut vault, None, asked.identity).map(|seen| seen.state), Some(StateSeen::Provisioned), "and the provider's `prove` settles it");
+}

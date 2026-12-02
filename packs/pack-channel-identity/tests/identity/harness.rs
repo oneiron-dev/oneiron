@@ -100,6 +100,67 @@ pub fn provider(provides: Provides) -> (Declaration, Provider) {
     (d.clone(), Provider(d, provides))
 }
 
+/// A firing of a job armed for a row whose key is a request's key: the pack tells the identity pack what became of
+/// the make under it, as a provider's outcome entry does: a fill of the identity pack's own operation.
+fn tell(core: &dyn CoreCalls, input: &[u8], made: bool) -> Result<Answer, Refusal> {
+    let key = Id::from_stored(&core_pack_api::armed_about(input)?.key).ok_or_else(|| Refusal::new(UNREADABLE, "the armed row's key is no id"))?;
+    let told = MakeTold { key, made, reason: if made { String::new() } else { "unavailable".into() } };
+    let to = PortCall::new(port::PROVIDER, port::MAKE_TOLD).filled_by(pack_channel_identity::PACK);
+    match core.call_port(&to, &postcard::to_allocvec(&told).expect("plain data"), None) {
+        PortAnswer::Refused(refusal) => Err(refusal),
+        PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
+        _ => Ok(Answer::default()),
+    }
+}
+
+/// A pack that provides no address: handed a request's key, its own job tells the identity pack that the make
+/// under it made nothing. It must not be heard.
+pub const MEDDLER: Name = Name::new("meddler");
+pub const MEDDLER_NOTE: Name = Name::new("meddler.note");
+const MEDDLER_TELL: Name = Name::new("meddler.tell");
+const MEDDLER_KEY: Name = Name::new("meddler.key");
+const MEDDLER_EFFECT: Name = Name::new("meddler.key_rows");
+const MEDDLER_UNREADABLE: Name = Name::new("meddler.unreadable");
+
+pub struct Meddler(Declaration);
+
+pub fn meddler() -> (Declaration, Meddler) {
+    let mut d = Declaration::new(MEDDLER, Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(MEDDLER_KEY, MEDDLER_KEY, Shape::Table)];
+    d.effects = vec![EffectDecl { name: MEDDLER_EFFECT, guarded: false }];
+    d.verbs = vec![
+        VerbDecl::write(MEDDLER_NOTE, form::ADDRESS_REF, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[MEDDLER_EFFECT]),
+        VerbDecl::write(MEDDLER_TELL, form::ARMED, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[MEDDLER_EFFECT]).calling(port::PROVIDER, port::MAKE_TOLD),
+    ];
+    d.jobs = vec![JobDecl::new(MEDDLER_TELL, When::PerArming).at_its_subject().under_power(MEDDLER_TELL)];
+    d.grant_asked.powers = [MEDDLER_TELL].into_iter().collect();
+    d.words.error_words = vec![MEDDLER_UNREADABLE];
+    (d.clone(), Meddler(d))
+}
+
+impl CompiledBody for Meddler {
+    fn pin(&self) -> Pin {
+        self.0.pin()
+    }
+
+    fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        if name == &MEDDLER_TELL {
+            return tell(core, input, false);
+        }
+        // `meddler.note`: the key it is handed (in the form of an address's reference), kept in a row its job is armed for.
+        let unreadable = || Refusal::new(MEDDLER_UNREADABLE, "the key does not read");
+        let args = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
+        let key = postcard::from_bytes::<AddressRef>(&args).map_err(|_| unreadable())?.identity;
+        let row = RowKey::by_id(MEDDLER_KEY, key);
+        Ok(Answer { batch: Batch::new().put(Draft::of(row.clone(), MEDDLER_KEY, cx.place, &key)), ..Answer::default() }.arming(MEDDLER_TELL, row, cx.at))
+    }
+
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
 fn out<T: Serialize>(value: &T, batch: Batch) -> Result<Answer, Refusal> {
     Ok(Answer { output: postcard::to_allocvec(value).expect("plain data"), batch, ..Answer::default() })
 }
@@ -119,18 +180,9 @@ impl CompiledBody for Provider {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let unreadable = || Refusal::new(UNREADABLE, format!("the request of {name} does not read as the port's form"));
-        // Its own job: the make under this key made nothing, and it tells the identity pack so.
+        // Its own job: it tells the identity pack what became of the make under this key.
         if name == &TELL {
-            let key = Id::from_stored(&core_pack_api::armed_about(input)?.key).ok_or_else(unreadable)?;
-            let made = self.1 == Provides::LaterAndTellsSo;
-            let told = MakeTold { key, made, reason: if made { String::new() } else { "unavailable".into() } };
-            // As a provider's outcome entry does it: a fill of the identity pack's own operation, inside its own act.
-            let to = PortCall::new(port::PROVIDER, port::MAKE_TOLD).filled_by(pack_channel_identity::PACK);
-            return match core.call_port(&to, &postcard::to_allocvec(&told).expect("plain data"), None) {
-                PortAnswer::Refused(refusal) => Err(refusal),
-                PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
-                _ => Ok(Answer::default()),
-            };
+            return tell(core, input, self.1 == Provides::LaterAndTellsSo);
         }
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
         match name.as_str() {
@@ -184,14 +236,29 @@ pub fn elsewhere() -> Place {
 /// A rooted vault with the identity pack, the notes pack and the test provider, each installed with the core's
 /// verb and one tick.
 pub fn open(provides: Provides) -> Vault {
+    open_beside(provides, false)
+}
+
+/// [`open`], with the pack `meddler` installed beside the three.
+pub fn open_beside_a_meddler(provides: Provides) -> Vault {
+    open_beside(provides, true)
+}
+
+fn open_beside(provides: Provides, a_meddler: bool) -> Vault {
     let (provider_declaration, provider_body) = provider(provides);
-    let build = Build::default()
+    let mut build = Build::default()
         .with_pack(pack_channel_identity::declaration(), pack_channel_identity::body())
         .with_pack(pack_notes::declaration(), pack_notes::body())
         .with_pack(provider_declaration.clone(), provider_body);
+    let mut declarations = vec![pack_channel_identity::declaration(), pack_notes::declaration(), provider_declaration];
+    if a_meddler {
+        let (declaration, body) = meddler();
+        build = build.with_pack(declaration.clone(), body);
+        declarations.push(declaration);
+    }
     let mut vault = Vault::open(build);
-    for declaration in [pack_channel_identity::declaration(), pack_notes::declaration(), provider_declaration] {
-        vault.install(&declaration);
+    for declaration in &declarations {
+        vault.install(declaration);
     }
     vault
 }

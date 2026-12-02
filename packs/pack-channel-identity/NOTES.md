@@ -7,10 +7,10 @@ offerer's checks, the notes).
 
 ## The three numbers (on the builders' machine, load about 20 on 30 threads)
 
-- Lines of Rust: 2,888 code (with doc comments) in 14 files, 1,355 tests (454 beside the ported modules, 901 in
+- Lines of Rust: 2,891 code (with doc comments) in 14 files, 1,463 tests (454 beside the ported modules, 1,009 in
   `src/tests.rs` and `tests/identity/`). The old code it stands for: 11,020 lines, tests apart (table below).
 - `cargo check -p pack-channel-identity` after a one-line edit: 0.37 s, 0.42 s, 0.53 s. Its tests after a one-line
-  edit, built and run: 2.9 s and 3.0 s (55 tests: 38 pure, 17 through the base host).
+  edit, built and run: 2.9 s and 3.0 s (56 tests: 38 pure, 18 through the base host).
 - No outside crate.
 
 ## The gate, sentence by sentence
@@ -48,6 +48,10 @@ elsewhere); an erase with the body switched off (sentence 8, by a scan of every 
   refused by the Gate (`gate.no_such_verb`: an entry only the core calls).
 - `a_make_the_provider_tells_was_made_is_looked_up_through_prove_at_once_and_only_its_answer_settles_the_row`: "made"
   is a word; the provider's `prove` is asked at once and its answer settles the row.
+- `a_make_told_by_a_pack_that_does_not_provide_the_address_is_refused_and_the_requested_address_stands`: a second
+  test pack (`meddler`) is handed the right key and tells from its own job; the body hears only the own act of the
+  pack that provides the address (`cx.is_own_act_of(provider)`). Tried once with that check taken out: the test
+  fails, so it proves the check.
 - `a_rotate_the_provider_does_not_offer_is_refused_before_any_request_leaves_and_one_it_offers_makes_one_request`: the
   invariant of the dropped table of what each provider can do.
 
@@ -82,6 +86,9 @@ binding is an agent's, as far as a body can prove it: CHID-N1).
 - A write of this pack answers ids and states: no kept answer holds an address. `identity.select` and
   `identity.read` are reads; their answers are not kept.
 - The provider's reference sits on the address's row and goes with it. It holds no secret (the port's rule).
+- An address whose person or agent is erased STAYS: its row names that person by id and holds no word of them, and
+  nothing here hears the erase of a person. The address then speaks for nobody: `identity.select` gives it to no
+  caller. Releasing it at its provider on that erase is not built.
 
 ## What is NOT done, each with its reason
 
@@ -101,12 +108,12 @@ binding is an agent's, as far as a body can prove it: CHID-N1).
 - The scopes of a rule row (relationship, brief, space, world): `identity.select` hands the rules no scope; the
   nearest PLACE's value of `identity.select.rules` wins by Setting's own rule.
 - The home address inside the vault (the old `own_app` handle, born live): not built.
-- `identity.provider.make_told` told by ANOTHER pack's own act (refused in the body by
-  `cx.is_own_act_of(provider)`): no door proves it; the provider's own telling (made, and not made) and the Owner's
-  refused call are proved.
 - Two requests for one free address in one moment: each calls `provision` under its own key before either row is
   written; the second act's batch is then refused by the Store (one row per address). Whether the filler's inner
   act of a refused outer act is taken back is the core's; no test here tries it.
+- Two machines: a requested address whose make made nothing is DELETED (its life has no step from requested to
+  ended); on a vault with two machines a deleted row comes back from the other machine at the next exchange (the
+  core's limit, said in the fan-out's rules). It comes back as requested, and the look-up asks `prove` again.
 - A doubt: `identity.pin` names `identity.repin` as its undo (the brief's "the owner's change"). A repin replaces a
   passport; it cannot take one away.
 - `check_free` reads an address's row whatever its place (one holder in the vault): a caller who asks for an
