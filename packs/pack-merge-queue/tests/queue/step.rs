@@ -257,7 +257,7 @@ fn two_tries_hold_symbols_that_overlap_the_second_proposal_is_staged_behind_the_
 /// Sentence 3, its second half: a try that ended holds nothing. A real try holds a symbol for an hour; a change
 /// of nobody's try that names the symbol waits behind the hold. The holder finishes the task at the pack `tasks`;
 /// the queue hears the result, reads the task at the heard row's place, and the hold of the try that is no longer
-/// open ends: its row keeps the symbols and holds no longer, and the change behind it is staged and lands.
+/// open ends: its row is gone, and the change behind it is staged and lands.
 #[test]
 fn the_hold_of_a_try_that_ended_at_the_pack_tasks_ends_when_the_queue_hears_the_result_and_the_change_behind_it_lands() {
     use pack_tasks::forms as tasks;
@@ -274,8 +274,35 @@ fn the_hold_of_a_try_that_ended_at_the_pack_tasks_ends_when_the_queue_hears_the_
     let _: tasks::Moved = crate::done_as(vault.owner_frame(pack_tasks::verbs::FINISH, frame, home()));
     run(&mut vault, 12);
     let after = status(&mut vault, repository);
-    assert_eq!((after.holds[0].held, after.holds[0].symbols.clone()), (false, vec![symbol]), "the try ended: the hold ended long before the hour, its symbols kept");
+    assert!(after.holds.is_empty(), "the try ended: its hold is GONE with its row, long before the moment its declarer named: {:?}", after.holds);
     assert_eq!(after.proposals[0].state, ProposalState::Green, "the order was worked out again and the change landed");
+}
+
+/// Sentence 3, a try GIVEN BACK: the holder gives the task back at the real pack `tasks`, which writes a report
+/// and no result. The queue hears the report, reads the live try from `tasks.get` (none is open any more), and the
+/// hold ends at the give-back, not at the far moment its declarer named: its row is gone and the change behind it
+/// lands. A report of progress before it, after which the try is still open, ends nothing.
+#[test]
+fn the_hold_of_a_try_given_back_at_the_pack_tasks_ends_at_the_give_back_not_at_its_clock_and_the_change_behind_it_lands() {
+    use pack_tasks::forms as tasks;
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let symbol = id("a held symbol");
+    let holding = a_try(&mut vault, None, "the holding task");
+    let _: pack_merge_queue::forms::HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &hold_of(repository, holding, &[symbol]));
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "a change behind the hold", &[symbol], None));
+    let at_tasks = |vault: &mut Vault, verb, args: Vec<u8>| -> tasks::Moved { crate::done_as(vault.owner_frame(verb, core_pack_api::ActInput { args, ..core_pack_api::ActInput::default() }, home())) };
+    let progress = tasks::ReportArgs { task: holding.0, text: "half of it is written".into(), blocked_on: Vec::new() };
+    at_tasks(&mut vault, pack_tasks::verbs::REPORT, postcard::to_allocvec(&progress).expect("plain data"));
+    run(&mut vault, 6);
+    let waiting = status(&mut vault, repository);
+    assert_eq!((waiting.proposals[0].state, waiting.holds.iter().map(|hold| hold.held).collect::<Vec<_>>()), (ProposalState::Queued, vec![true]), "a report of progress ends no hold: the try is still open");
+
+    let given_back = tasks::NoteArgs { task: holding.0, text: "another one will take it".into() };
+    at_tasks(&mut vault, pack_tasks::verbs::GIVE_BACK, postcard::to_allocvec(&given_back).expect("plain data"));
+    run(&mut vault, 12);
+    let after = status(&mut vault, repository);
+    assert!(after.holds.is_empty(), "the try was given back: its hold is gone at the give-back: {:?}", after.holds);
+    assert_eq!(after.proposals[0].state, ProposalState::Green, "and the change behind it landed");
 }
 
 /// Sentence 8, the queue's side of "nothing lands as a pass": a check whose filler is not there could not run. The

@@ -355,7 +355,7 @@ fn the_declaration_has_one_risky_key_calls_every_verb_at_the_input_place_and_kee
     }
     assert_eq!(undo_of(&verbs::STATUS), None, "the status is a read");
     assert_eq!(d.ports_offered.iter().map(|port| (port.name.clone(), port.operations.len())).collect::<Vec<_>>(), vec![(port::CHECK, 1)]);
-    assert!(d.hears == vec![crate::leaned::TASKS_RESULT] && d.hooks.is_empty() && d.requests.shapes.is_empty(), "it hears the results of the pack tasks; no hook, no outside request");
+    assert!(d.hears == vec![crate::leaned::TASKS_RESULT, crate::leaned::TASKS_REPORT] && d.hooks.is_empty() && d.requests.shapes.is_empty(), "it hears the results and the reports of the pack tasks (a give-back is a report); no hook, no outside request");
     assert!(d.words.error_words.contains(&words::RED) && d.words.error_words.contains(&words::WIDTH_OVER_CEILING));
     // The Member's preset is the design's: a member enters a change and reads the queue, and nothing else.
     let presets: Vec<_> = d.words.role_presets.iter().map(|preset| (preset.role.clone(), preset.powers.clone())).collect();

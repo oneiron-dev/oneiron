@@ -153,6 +153,8 @@ pub mod leaned {
     /// The read by which a hold's try is proved, and the kind whose rows say that a try ended.
     pub const TASKS_GET: Name = Name::new("tasks.get");
     pub const TASKS_RESULT: Name = Name::new("tasks.result");
+    /// The table kind of the reports of the pack `tasks`: a give-back of a try is one (its published names).
+    pub const TASKS_REPORT: Name = Name::new("tasks.report");
 }
 
 /// The purposes of the ids the pack makes.

@@ -66,8 +66,9 @@ pub fn declaration() -> Declaration {
     // own scheduled check, and that call is judged under every holder on the way, the queue's Grant too.
     d.grant_asked.powers = [verbs::STEP, verbs::MOVE, powers::READ, leaned::CODE_COMMIT_RECORD, leaned::CODE_POINTER_ADVANCE, leaned::CODE_POINTER_READ, leaned::TASKS_CREATE, leaned::TASKS_GET, verbs::CONTRACT_OUTPUT, jobs::HOLD_ENDS, jobs::TRY_ENDS, jobs::STEP_DUE].into_iter().collect();
     // A hold ends by the guide's job armed for one row and time: the hold's own row, at the moment it names. The
-    // one job that hears is told of the results of the pack `tasks`: a try that ended holds nothing.
-    d.hears = vec![leaned::TASKS_RESULT];
+    // one job that hears is told of the results AND the reports of the pack `tasks`: a try that ended holds
+    // nothing, and a try that was given back ended with a report, not with a result.
+    d.hears = vec![leaned::TASKS_RESULT, leaned::TASKS_REPORT];
     d.jobs = vec![JobDecl::new(jobs::HOLD_ENDS, When::PerArming).at_its_subject().under_power(jobs::HOLD_ENDS), JobDecl::hearing(jobs::TRY_ENDS).under_power(jobs::TRY_ENDS), JobDecl::new(jobs::STEP_DUE, When::PerArming).at_its_subject().under_power(jobs::STEP_DUE)];
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d

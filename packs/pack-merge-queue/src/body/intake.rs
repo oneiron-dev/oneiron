@@ -145,7 +145,11 @@ pub fn hold_ends(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
     let Some(row) = act.row::<HoldRow>(&key).filter(|row| row.held && row.ends_at <= act.cx.at) else { return Ok(done(&HoldMoved { symbols: 0 }, Batch::new())) };
     let expected = act.view.get(&key).map_or(Expected::Absent, |stored| Expected::Version(stored.version()));
     let ended = HoldRow { held: false, ..row };
-    let batch = act.put(kinds::HOLD, ended.repository, key.clone(), &ended)?.expect(key, expected);
+    // A hold whose TRY ENDED (it finished, failed or was given back: the task's open try, read from `tasks.get`
+    // in this act, is another one or none) is GONE with its row. A hold that ended by its own clock while its try
+    // is still open keeps its declared symbols and holds no longer, as the old expiry left it.
+    let try_ended = ended.task.is_some_and(|task| leaned::open_try(act.core, task, None).is_some_and(|open| open.map(|(_, attempt)| attempt) != Some(ended.held_by_try)));
+    let batch = if try_ended { Batch::new().delete(key.clone()).expect(key, expected) } else { act.put(kinds::HOLD, ended.repository, key.clone(), &ended)?.expect(key, expected) };
     step::owing_a_step(act, ended.repository, done(&HoldMoved { symbols: ended.symbols.len() as u32 }, batch))
 }
 
@@ -162,8 +166,10 @@ pub fn try_ends(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
     let heard = HeardChanges::read(input)?;
     let holds = act.view.scan(&kinds::HOLD, &[]);
     let (mut rows, mut ended) = (Batch::new(), Vec::<RowKey>::new());
-    for change in heard.changes.iter().filter(|change| change.kind == crate::leaned::TASKS_RESULT && matches!(change.how, HeardHow::Written | HeardHow::Changed)) {
-        // The key of a result: the task's 33 stored bytes, then `/` and the result's own part.
+    for change in heard.changes.iter().filter(|change| (change.kind == crate::leaned::TASKS_RESULT || change.kind == crate::leaned::TASKS_REPORT) && matches!(change.how, HeardHow::Written | HeardHow::Changed)) {
+        // The key of a result and of a report: the task's 33 stored bytes, then `/` and the row's own part. Nothing
+        // of the heard row is believed: the live try is read from `tasks.get`, so a report of progress, after which
+        // the try is still open, ends no hold, and a give-back, after which it is not, ends it at once.
         let (Some(result), Some(task)) = (act.view.get(&change.key), change.key.key.get(..33).and_then(Id::from_stored)) else { continue };
         let Some(open) = leaned::open_try(act.core, task, Some(result.place)) else { continue };
         for (key, stored) in &holds {
