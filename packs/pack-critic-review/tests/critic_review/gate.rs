@@ -1,7 +1,7 @@
 //! The sentences of the gate (the brief's section 6) and the four doors every pack owes, each as a
 //! door through the base host, named as the sentence it proves.
 
-use super::{fixtures, home, open, open_line, put_work, review, rows_in, run_review, run_review_of, tables_holding, three_critics, vault_place};
+use super::{create_task, fixtures, home, open, open_line, put_work, review, rows_in, run_review, run_review_of, tables_holding, three_critics, vault_place};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
@@ -52,7 +52,7 @@ fn close_reopen_and_tick_give_the_same_review_once_and_no_child_starts_again() {
 #[test]
 fn outcome_record_with_no_anchor_is_refused_with_critic_no_anchor_and_with_an_owners_verdict_writes_one_outcome_row_a_member_being_refused_by_the_gate() {
     let mut vault = open();
-    let task: Id = vault.owner(fixtures::CREATE, &"write the summary".to_string(), home());
+    let task = create_task(&mut vault, "write the summary");
     let subject = RowKey::by_id(TABLE_ENTITY, task);
     let started = review(&mut vault, &subject);
     let triaged = triage(&mut vault, started.review);
@@ -103,8 +103,46 @@ fn outcome_record_with_no_anchor_is_refused_with_critic_no_anchor_and_with_an_ow
     // A caller's naming of a task's result proves nothing: only the feed writes that anchor.
     let named = ask(Some(Anchor::TaskResult { task, result: task }));
     assert_eq!(refused(vault.owner_answer(verbs::OUTCOME_RECORD, &named, home())).word, words::INPUT_UNREADABLE);
-    // The third part of the sentence (a task that reads as done gives one outcome row through the feed, once) is
-    // NOT PASSED: see NOTES.md, need G2 (the entry that hears is not told of the fixture's `tasks.result` row).
+}
+
+#[test]
+fn a_reviewed_task_that_reads_as_done_gives_one_outcome_row_through_the_feed_once() {
+    use pack_tasks::forms::{FinishArgs, Moved, TaskRef};
+    let mut vault = open();
+    let task = create_task(&mut vault, "write the summary");
+    let started = review(&mut vault, &RowKey::by_id(TABLE_ENTITY, task));
+    let triaged = triage(&mut vault, started.review);
+    // The real pack's own verbs settle the task: the Owner takes it and finishes it.
+    let _: Moved = vault.owner(pack_tasks::verbs::TAKE, &TaskRef { task }, home());
+    let _: Moved = vault.owner(pack_tasks::verbs::FINISH, &FinishArgs { task, attempt: None, result: "the summary is written".into(), behind: None, judged: None }, home());
+    assert_eq!(rows_in(&mut vault, &kinds::OUTCOME), 0, "nothing before the feed is heard");
+    vault.ticks(3);
+    assert_eq!(rows_in(&mut vault, &kinds::OUTCOME), 1, "the heard result is one outcome");
+    let seen = get(&mut vault, started.review);
+    let outcome = &seen.outcomes[0].1;
+    assert_eq!((outcome.triage, outcome.held), (triaged.triage, true));
+    assert!(matches!(outcome.anchor, Some(Anchor::TaskResult { task: named, .. }) if named == task), "{:?}", outcome.anchor);
+    vault.close();
+    vault.reopen();
+    vault.ticks(3);
+    assert_eq!(rows_in(&mut vault, &kinds::OUTCOME), 1, "heard again, it is the row that stands");
+}
+
+/// The form this pack reads a row of `tasks.result` in is the real pack's stored form, byte for byte.
+#[test]
+fn the_form_a_heard_result_is_read_in_is_the_tasks_packs_own_stored_form() {
+    use core_pack_api::rows::store::Draft;
+    use pack_critic_review::forms::{TaskJudged, TaskOutcome, TaskResultRow};
+    use pack_tasks::forms::{Judged, Outcome, ResultRow};
+    let id = |n: u8| Id::of(Purpose::new("critic.tests"), &[&[n]]);
+    for (judged, behind) in [(false, None), (true, Some(id(4)))] {
+        let theirs = ResultRow { task: id(1), attempt: Some(id(2)), outcome: Outcome::Failed, text: "words".into(), by: id(3), behind, judged: judged.then(|| Judged { brief_revision: 7, by: id(5) }) };
+        let ours = TaskResultRow { task: id(1), attempt: Some(id(2)), outcome: TaskOutcome::Failed, text: "words".into(), by: id(3), behind, judged: judged.then(|| TaskJudged { brief_revision: 7, by: id(5) }) };
+        let key = RowKey::by_id(pack_tasks::kinds::RESULT, id(6));
+        let theirs = Draft::in_form(key.clone(), pack_tasks::kinds::RESULT, home(), &theirs).expect("it encodes").body;
+        let ours = Draft::in_form(key, pack_tasks::kinds::RESULT, home(), &ours).expect("it encodes").body;
+        assert_eq!(theirs, ours);
+    }
 }
 
 #[test]

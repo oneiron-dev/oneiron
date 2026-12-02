@@ -1,20 +1,16 @@
-//! Two fixture packs of the test set-up's kind, each declaring the form another pack publishes, since
-//! neither pack has landed: `dispatch` (its brief, section 2: `dispatch.spawn`, a repeat answers the
-//! child that exists) and `tasks` (shared/names/tasks.md: the entity `tasks.task` and the table
-//! `tasks.result`). OWED after their landing: the same tests with the real packs as dev-dependencies.
+//! One fixture pack of the test set-up's kind for a pack that has not landed: `dispatch` (its brief, section 2:
+//! `dispatch.spawn`, a repeat answers the child that exists). OWED after its landing: the same tests with the real
+//! pack as a dev-dependency. The pack `tasks` has landed: the tests install the real one.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
-use core_pack_api::rows::memory::{EntityId, NewEntity, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
-use core_pack_api::rows::scope::level;
-use core_pack_api::rows::store::{Batch, Draft, KindDecl, ReaderRule, RowKey, Shape, View};
+use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, RolePreset, Undo, VerbDecl,
     Version, Words,
 };
 use core_pack_api::base::fingerprint::Purpose;
-use pack_critic_review::forms::{TaskOutcome, TaskResultRow};
 use serde::{Deserialize, Serialize};
 
 fn args<T: for<'a> Deserialize<'a>>(word: Name, input: &[u8]) -> Result<T, Refusal> {
@@ -103,68 +99,6 @@ impl CompiledBody for DispatchBody {
             return answer(&Spawned { child }, Batch::new());
         }
         answer(&Spawned { child }, Batch::new().put(Draft::of(key, CHILD, cx.place, &spawn.definition)))
-    }
-    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(vec![])
-    }
-}
-
-// ---- tasks ----------------------------------------------------------------------------------------
-
-pub const TASK: Name = Name::new("tasks.task");
-pub const RESULT: Name = Name::new("tasks.result");
-pub const CREATE: Name = Name::new("tasks.create");
-pub const FINISH: Name = Name::new("tasks.finish");
-const TASK_ROWS: Name = Name::new("tasks.rows");
-const TASKS_UNREADABLE: Name = Name::new("tasks.unreadable");
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct FinishArgs {
-    pub task: Id,
-    pub done: bool,
-}
-
-pub fn tasks() -> Declaration {
-    let task = KindDecl::new(TASK, TABLE_ENTITY, Shape::Entity { document: None });
-    let result = KindDecl::new(RESULT, RESULT, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
-    let write = |name| VerbDecl::write(name, Name::new("tasks.form.any"), Name::new("tasks.form.any"), classes::REVERSIBLE_WORK, Undo::Unstated, &[TASK_ROWS]);
-    pack(Name::new("tasks"), TASKS_UNREADABLE, vec![task, result], vec![write(CREATE), write(FINISH)], TASK_ROWS)
-}
-
-pub struct TasksBody(Declaration);
-
-impl TasksBody {
-    pub fn new() -> TasksBody {
-        TasksBody(tasks())
-    }
-}
-
-impl CompiledBody for TasksBody {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        if name == &CREATE {
-            let line: String = args(TASKS_UNREADABLE, input)?;
-            let new = NewEntity { origin: cx.act.to_stored().to_vec(), place: cx.place, label: line, fields: Default::default(), level: level::PRIVATE, document: None, source: Source::UserStated, written_from: vec![] };
-            let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at };
-            let (EntityId(task), batch) = core.memory().put_entity(view, &self.0.kinds[0], &writer, new)?;
-            return answer(&task, batch);
-        }
-        let finish: FinishArgs = args(TASKS_UNREADABLE, input)?;
-        let result = cx.act;
-        let row = TaskResultRow {
-            task: finish.task,
-            attempt: None,
-            outcome: if finish.done { TaskOutcome::Done } else { TaskOutcome::Failed },
-            text: "the work is finished".into(),
-            by: cx.actor.id,
-            behind: None,
-            judged: None,
-        };
-        let key = RowKey::new(RESULT, [finish.task.to_stored().as_slice(), b"/", result.to_stored().as_slice()].concat());
-        let draft = Draft::in_form(key, RESULT, cx.place, &row).map_err(|_| Refusal::new(TASKS_UNREADABLE, "row"))?;
-        answer(&result, Batch::new().put(draft))
     }
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(vec![])

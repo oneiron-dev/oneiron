@@ -28,16 +28,17 @@ pub fn vault_place() -> Place {
     core_vault::log::log_place()
 }
 
-/// A vault with the two fixture packs and this one, each installed with the core's verb and a tick.
+/// A vault with the fixture pack for `dispatch`, the landed pack `tasks` and this one, each installed with the
+/// core's verb and a tick.
 pub fn open() -> Vault {
     let mut vault = Vault::open(
         Build::default()
             .with_pack(fixtures::dispatch(), fixtures::DispatchBody::new())
-            .with_pack(fixtures::tasks(), fixtures::TasksBody::new())
+            .with_pack(pack_tasks::declaration(), pack_tasks::body())
             .with_pack(declaration(), body()),
     );
     vault.install(&fixtures::dispatch());
-    vault.install(&fixtures::tasks());
+    vault.install(&pack_tasks::declaration());
     vault.install(&declaration());
     vault
 }
@@ -55,6 +56,12 @@ pub fn open_line(vault: &mut Vault) -> Id {
     let spec = LineSpec { payer: payer.0, unit: Unit::new(UnitClass::Credit, others::UNIT_MICRO_USD), place: home(), issuer: None };
     let line: LineId = vault.owner(line_verbs::OPEN, &spec, vault_place());
     line.0
+}
+
+/// A task of one line, made by the Owner at home through the real pack's `tasks.create`.
+pub fn create_task(vault: &mut Vault, line: &str) -> Id {
+    let created: pack_tasks::forms::Created = vault.owner(pack_tasks::verbs::CREATE, &pack_tasks::forms::CreateArgs { open_to_take: Some(true), ..pack_tasks::forms::CreateArgs::line(line) }, home());
+    created.task
 }
 
 pub fn three_critics() -> Vec<CriticAsked> {

@@ -22,6 +22,8 @@ core-line = { workspace = true }
 core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
+# The landed pack whose task this one reviews and whose `tasks.result` it hears: a dependency of the tests only.
+pack-tasks = { path = "../pack-tasks" }
 proptest = { workspace = true }
 
 [[test]]
