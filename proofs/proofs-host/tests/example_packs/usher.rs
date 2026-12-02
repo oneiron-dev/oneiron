@@ -46,6 +46,8 @@ pub const BIND_DRAWN: Name = Name::new("usher.bind_drawn");
 /// A ONE-WAY write of the class of an outbound send, so it asks: answers the number it is handed, writes nothing.
 pub const KEEP_NUMBER: Name = Name::new("usher.keep_number");
 pub const DRAWN_CHANGED: Name = Name::new("usher.drawn_changed");
+/// [`BIND_DRAWN`] is refused with it when `called_by_a_body` and `calling_pack` disagree.
+pub const CALLER_UNSAID: Name = Name::new("usher.caller_unsaid");
 /// A write: enqueues one piece of the work [`RUN`] under the key it is handed.
 pub const START_RUN: Name = Name::new("usher.start_run");
 /// The kind of work [`START_RUN`] enqueues, and its entry: it keeps, in one row of [`RUN_SEEN`] under the work's key,
@@ -186,6 +188,9 @@ impl CompiledBody for Usher {
             };
         }
         if name == &BIND_DRAWN {
+            if core.called_by_a_body() != core.calling_pack().is_some() {
+                return Err(Refusal::new(CALLER_UNSAID, "the act is told a body called it and no pack whose body did"));
+            }
             let number = drawn_number(&core.act_random()?);
             return match nested(core, &KEEP_NUMBER, &number)? {
                 Ok(output) if postcard::from_bytes::<i64>(&output).map_err(unreadable)? == number => done(&number),

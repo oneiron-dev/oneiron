@@ -2069,7 +2069,7 @@ pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, time
         clear,
         waited: Some(waiting::Waited { key: waiting_key(&inner), version, inner, inner_dropped: row.inner_dropped, handed: row.handed, random: row.random }),
         notes: Vec::new(),
-        from_outer: FromOuter::default(),
+        from_outer: FromOuter { by_pack: row.origin.called_by(), ..FromOuter::default() },
         heard: None,
     };
     let answer = go_on(gate, flight, times, &mut asked);

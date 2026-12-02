@@ -109,6 +109,34 @@ fn a_run_started_by_an_act_knows_the_acts_actor() {
     assert_eq!(seen, vec![(Some(run.clone()), Some(run))], "the try and the act its body called are told the run and who started it");
 }
 
+/// MED 11 of the reading of c-gate-16: `CoreCalls::calling_pack` stays the same when an act a body called waited on
+/// a held inner act and runs again. A member calls `caller.call`, whose body calls `usher.bind_drawn`, whose one-way
+/// inner act asks the Owner: run again after the yes, `bind_drawn` is still told that `caller`'s body called it
+/// (it refuses `usher.caller_unsaid` when told a body called it and no pack).
+#[test]
+fn a_called_act_run_again_after_a_wait_is_told_the_same_calling_pack() {
+    let (caller, caller_body) = proofs_host::calling_pack::calling(BIND_DRAWN);
+    let mut vault = Vault::open(Build::default().with_pack(usher::declaration(), usher::body()).with_pack(caller.clone(), caller_body));
+    vault.install(&usher::declaration());
+    vault.install(&caller);
+    vault.never_ask_for_reversible_work();
+    let bea = vault.let_in("Bea", Some(home()));
+    vault.give(Holder::person(bea.person), None, &[proofs_host::calling_pack::CALL, BIND_DRAWN, KEEP_NUMBER], Reach::At(home()));
+    vault.give(core_pack_api::decls::grant::pack_holder(&proofs_host::calling_pack::PACK), None, &[KEEP_NUMBER], Reach::Vault);
+    let answer = vault.call_as(&bea.key, proofs_host::calling_pack::CALL, &(), home());
+    let CallAnswer::Held { .. } = answer else { panic!("the member's act waits two deep on the one-way inner act: {answer:?}") };
+    for _ in 0..6 {
+        let (_, refusals) = vault.confirm_every_open_ask();
+        assert!(refusals.is_empty(), "nothing the Owner confirmed is refused: {refusals:?}");
+        if vault.open_asks().is_empty() {
+            break;
+        }
+    }
+    let called = vault.rows_of::<proofs_host::calling_pack::Called>(&proofs_host::calling_pack::TABLE_CALLED);
+    // `caller.call` is also the pack's job: a tick may fire it once more, as the pack, and it asks nobody.
+    assert!(!called.is_empty() && called.iter().all(|c| c.refused.is_none() && c.done.is_some()), "the called act ran again told the same calling pack: {called:?}");
+}
+
 /// MED 10 of the reading of c-gate-16: `CoreCalls::run_of_act` is told only to acts of the run's OWN pack. A try of
 /// `usher`'s run calls `caller.call` of the pack `caller`, whose body calls `usher.act_facts`: neither the act of
 /// the other pack's verb nor the acts inside it learn the run's key or who started it.

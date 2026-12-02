@@ -178,7 +178,9 @@ pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, 
         at: judged.input.place,
         actor: FrozenActor::freeze(&f.actor),
         for_whom: f.for_whom,
-        origin: FrozenOrigin::freeze(&f.origin),
+        // MED 11 of the reading of c-gate-16: with the pack whose body called this act, as a held act keeps it, so
+        // its run again is told the same calling pack (`run_again`).
+        origin: FrozenOrigin::freeze(&f.origin).calling(f.from_outer.by_pack.as_ref()),
         request: f.request,
         inner,
         inner_dropped: None,
