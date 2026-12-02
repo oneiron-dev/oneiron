@@ -14,7 +14,7 @@ use crate::rows::{draft, read_body};
 use crate::types::{Grant, GrantId, Holder, HolderKind};
 use crate::words;
 use core_base::register::{Name, Refusal};
-use core_decls::grant::{AGENT_ACCESS_PAUSES_AFTER_UNUSED_DEFAULT_MS, SHARE_LINK_LASTS_DEFAULT_MS, keys};
+use core_decls::grant::{AGENT_ACCESS_PAUSES_AFTER_UNUSED_DEFAULT_MS, DELEGATE_ENDS_AFTER_DEFAULT_MS, EndChoice, GrantKind, SHARE_LINK_LASTS_DEFAULT_MS, keys};
 use core_decls::setting::{AbsentEnd, CompareRule, KeyDecl, Value, ValueType};
 use core_people::{PeoplePart, PersonId, PersonKind};
 use core_rows::scope::{Moment, Place};
@@ -60,7 +60,7 @@ pub fn paused(grant: &Grant, last_use: Option<Moment>, pause_after: &Value, peop
     Err(Refusal::new(
         words::PAUSED,
         format!(
-            "this Grant of an app or agent is paused: it went unused longer than {} allows; it is not ended, and the Owner resumes it with one act (grant.resume)",
+            "this Grant of an app or agent is paused: it went unused longer than {} allows; it is not ended, and the Owner resumes it",
             keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS
         ),
     ))
@@ -74,5 +74,28 @@ pub fn setting_keys() -> Vec<KeyDecl> {
         int(keys::PERSON_ACCESS_ENDS_AFTER_MS, Value::Absent).absent(AbsentEnd::Loosest, ValueType::Int),
         int(keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS, Value::Int(AGENT_ACCESS_PAUSES_AFTER_UNUSED_DEFAULT_MS)).absent(AbsentEnd::Loosest, ValueType::Int),
         int(keys::SHARE_LINK_LASTS_MS, Value::Int(SHARE_LINK_LASTS_DEFAULT_MS)),
+        int(keys::DELEGATE_ENDS_AFTER_MS, Value::Int(DELEGATE_ENDS_AFTER_DEFAULT_MS)).absent(AbsentEnd::Loosest, ValueType::Int),
     ]
+}
+
+/// The kind a give is written with (S19): the end the giver left to the vault's default is resolved here, at the
+/// give, from the values in force of `grant.person_access_ends_after_ms` (for an ordinary Grant to a person) and
+/// `grant.delegate_ends_after_ms` (for a Delegate's); absent gives no end. An end the giver wrote, or `Never`, stays.
+/// It can NOT change a Grant already given: the Gate's body of `grant.give` calls it on the give it drafts.
+pub fn end_at_give(kind: GrantKind, holder: &Holder, person_ends_after: &Value, delegate_ends_after: &Value, now: Moment) -> GrantKind {
+    let after = |value: &Value| match value.as_int().and_then(|ms| u64::try_from(ms).ok()) {
+        Some(ms) => EndChoice::At(Moment(now.0.saturating_add(ms))),
+        None => EndChoice::Never,
+    };
+    match kind {
+        GrantKind::Ordinary | GrantKind::OrdinaryEnding { end: EndChoice::Default } if holder.kind == HolderKind::Person => {
+            match after(person_ends_after) {
+                EndChoice::Never if kind == GrantKind::Ordinary => kind,
+                end => GrantKind::OrdinaryEnding { end },
+            }
+        }
+        GrantKind::OrdinaryEnding { end: EndChoice::Default } => GrantKind::OrdinaryEnding { end: EndChoice::Never },
+        GrantKind::DelegateEnding { end: EndChoice::Default } => GrantKind::DelegateEnding { end: after(delegate_ends_after) },
+        other => other,
+    }
 }
