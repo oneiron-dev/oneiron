@@ -1,13 +1,13 @@
 # pack-e-sign: notes of the first build
 
 `cargo check -p pack-e-sign` after a one-line edit: 0.50 to 0.60 s. `cargo test -p pack-e-sign`: 2.3 to 3.2 s
-(59 tests: 40 in the library, 19 through the base host). Lines of Rust: 6,433, of which 4,353 are code and 2,080
+(60 tests: 40 in the library, 20 through the base host). Lines of Rust: 6,516, of which 4,393 are code and 2,123
 tests. Measured with `tools/crate_seconds.sh pack-e-sign`, three times, on the builders' machine while other builds
 ran (load 9 to 15).
 
 The pure parts were ported before this build (`PORTED.md` lists each module and the old lines it stands for). This
-build added the declaration, the forms, the body and the tests through the base host: 1,373 lines of code
-(`lib.rs`, `declaration.rs`, `forms.rs`, `seal_port.rs`, `body.rs`) and 873 lines of tests.
+build added the declaration, the forms, the body and the tests through the base host: 1,413 lines of code
+(`lib.rs`, `declaration.rs`, `forms.rs`, `seal_port.rs`, `body.rs`) and 916 lines of tests.
 
 ## What is built
 
@@ -56,7 +56,8 @@ Other doors proved: `a_signature_image_is_decoded_written_again_and_bound_to_its
 `a_field_on_a_page_its_item_lacks_is_refused_before_anything_is_written` (the old fix 9609),
 `a_request_with_only_copies_is_sealed_after_the_send_and_no_signer_is_invented` (the old fix 9607),
 `at_the_end_of_its_window_a_request_nobody_signed_is_expired_once_with_no_seal`,
-`a_draft_takes_the_vaults_window_and_its_recipients_and_fields_change_until_it_is_sent`.
+`a_draft_takes_the_vaults_window_and_its_recipients_and_fields_change_until_it_is_sent`,
+`a_template_and_its_values_become_the_same_pdf_bytes_every_time_and_unsafe_content_is_refused`.
 
 ## Old lines (old paths are in the old repository; `E/` is `crates/oneiron/src/blob_artifact/esign/`)
 
@@ -68,7 +69,8 @@ Other doors proved: `a_signature_image_is_decoded_written_again_and_bound_to_its
 | `body.rs`: the seal work, the reseal; `seal_port.rs` | about 150 and 182 | `E/seal.rs`, `E/seal_run.rs`, `E/seal/auto_commit.rs`, `E/reseal.rs`, `E/sealer.rs`, the old store's `sealer.rs`; `E/input_producer.rs` and `E/producer_input.rs` are the organ's now | 479, 119, 305, 96, 79, 170; 104, 324 |
 | `body.rs`: the signature image's binding | about 40 | `E/signature_image.rs` (the upload and the binding; its reads by a link are not built) | about 230 of 677 |
 | `body.rs`: the expiry, the stamped rules | about 60 | `E/lifecycle.rs` (the expiry sweep, `with_lifecycle`'s caller; not the reminders, not `notify`) | about 150 of 387 |
-| `declaration.rs`, `forms.rs`, `lib.rs`, the dispatch | 523 and about 40 | `E/door.rs`, `E/door/`, `E/mod.rs`, `E/document_view.rs` (eleven of the doors) | 627, 898, 134, 80 |
+| `body.rs`: the template behind the draft | about 10 | `E/template.rs` (`render_content`'s caller; not `prepare_content_within`) | about 60 of 125 |
+| `declaration.rs`, `forms.rs`, `lib.rs`, the dispatch | 552 and about 40 | `E/door.rs`, `E/door/`, `E/mod.rs`, `E/document_view.rs` (twelve of the doors) | 627, 898, 134, 80 |
 
 Old rules kept and where: the turn, the link, "viewed", an ended request, then the act (the ported plan); the seal
 is owed, never written inline; "completed" and "rejected" only with a sealed copy that verified, whose independent
@@ -87,11 +89,10 @@ with a left-out field).
 ## Outside crates
 
 `image` 0.25 (PNG and JPEG only): the signature image's decoder and PNG writer, called by `esign.signature.put`.
-`dom_query` =0.28.0, `lopdf` =0.44.0 (no default features, writing only) and `encoding_rs` 0.8: the ported HTML
-template, which writes the pack's own PDF. NO VERB CALLS THE TEMPLATE YET: these three are carried by the ported
-module and its tests alone, and a next build either calls the template from a verb or takes them out. The pack
-decodes no PDF: the pages of an item are read behind the port (`esign.seal.inspect`), and with no sealer named
-they are not read at all.
+`dom_query` =0.28.0 (the template's HTML tree), `lopdf` =0.44.0 (no default features; it WRITES the template's
+PDF) and `encoding_rs` 0.8 (the standard fonts' text encoding): the ported HTML template, called by `esign.draft`
+for an item that is a template with its values. The pack decodes no PDF, its own included: the pages of an item
+are read behind the port (`esign.seal.inspect`), and with no sealer named they are not read at all.
 
 ## What stays after an erase
 
@@ -121,8 +122,9 @@ core's own rows keep the request's id. A row that `esign.draft.discard` deleted 
   cannot be in the seal's own commit (the known limit LADOPT-N5).
 - `artifacts`: no names are published. The frozen bytes of each item come in the input of `esign.draft` and a
   sealed copy is kept on the pack's own row; every such place is marked `// NAMES[artifacts]`.
-- A PDF that comes from outside is not decoded by this pack, under any verb. The template's
-  `prepare_content_within` waits for a PDF leaf with a bound on each decoded stream.
+- A PDF that comes from outside is not decoded by this pack, under any verb: it is kept and handed on as bytes.
+  The old template's `prepare_content_within` (it laid the fields out on the pages) waits for a PDF leaf with a
+  bound on each decoded stream and for the drawing leaf; the page check behind the port stands in its place.
 - The job `esign.remind`, `esign.notices`, the code printed on a sealed copy, `esign.renew`.
 - Two machines: not proved. Two machines that append to one request apart write the same sequence twice, and the
   chain then no longer checks.
