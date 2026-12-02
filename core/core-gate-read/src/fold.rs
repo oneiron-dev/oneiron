@@ -1304,7 +1304,7 @@ fn fold_secret(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
 /// line of its audience. People, Grant and Setting sit above Scope, so the Gate hands what it
 /// proved of the mover at this act as values: whom the signer proves (People's one answer), their
 /// standing in the vault (Grant's), and the counted acts of Scope the act was written after.
-// TRIAL[join-scope-fold]: two values are not yet as the act knew them: `agent_joins_by_itself` is the value set at the vault in Setting's part as folded so far (no default row, not the room's own place, which Scope now names: `Rosters::room_place_of`); `erased` is never handed (`core_scope::acts::erasure_in` names the person; People's part does not say which act erased a person).
+// TRIAL[join-scope-fold]: two values are not yet as the act knew them: `agent_joins_by_itself` is the value set at the vault in Setting's part as folded so far (no default row, not the room's own place, which Scope now names: `Rosters::room_place_of`); `erased` is never handed (`core_scope::acts::erasure_in` names the person; People's part does not say which act erased a person); `let_back_in` is People's put-out and let-back-in as the act knew them (`erased_before`), not which roster erasure came last.
 fn fold_scope(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
     use core_scope::acts::Mover;
     use core_scope::{ActorKind, VaultStanding};
@@ -1346,7 +1346,12 @@ fn fold_scope(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Opti
         f.setting.read(&slot, &cx.tables.keys, &core_setting::SlotRead::Unreadable),
         Some((core_setting::SlotRead::Value(core_decls::setting::Value::Bool(true)), _))
     );
-    let mover = Mover { before: &before, who: person.0, kind, standing, agent_joins_by_itself, erased: None, let_back_in: None };
+    // A person People put out and let back in, as this act knew it: an add of them that knew their erasure is taken.
+    let let_back_in = core_scope::roster_rows::addition_in(&parts).filter(|who| {
+        let p = core_people::PersonId(*who);
+        !f.people.erased_by(&p).is_empty() && !f.people.erased_before(&p, &act.body.parents, &f.values.ancestry)
+    });
+    let mover = Mover { before: &before, who: person.0, kind, standing, agent_joins_by_itself, erased: None, let_back_in };
     SCOPE_RULE.fold_act(&mut f.scope, &parts, &mover)
 }
 

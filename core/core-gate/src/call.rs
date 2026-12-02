@@ -1553,7 +1553,13 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     let grants_used = last_uses(&read, &under, times);
     // Need G81: the due rows the body arms and disarms, judged on this same state and written with its batch.
     // What is armed about a row this commit takes away is disarmed by the commit door (`arming::disarmed_with`).
-    let armed = match arming::batch_of(gate, &judged.view(&read), &judged.input.place, &judged.owner, &judged.verb, &out.batch, &out.arms, times.recording) {
+    // Need CHID-N3: the job and row whose firing in flight this act is, so that its own arming of its moment fires once more.
+    let firing = match &f.origin {
+        Origin::Job { job, .. } => core_pack_api::armed_about(&f.input).ok().map(|about| (job, about)),
+        _ => None,
+    };
+    let firing = firing.as_ref().map(|(job, about)| (*job, about));
+    let armed = match arming::batch_of(gate, &judged.view(&read), &judged.input.place, &judged.owner, &judged.verb, &out.batch, &out.arms, firing, times.recording) {
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };
