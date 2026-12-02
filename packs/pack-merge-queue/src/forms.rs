@@ -32,6 +32,9 @@ pub mod names {
     pub const CONTRACT_OUTPUT: Name = Name::new("queue.form.contract_output");
     /// The entry of the pack's own work is handed the core's frame of the try and answers [`super::Driven`].
     pub const WORK_TRY: Name = Name::new("queue.form.work_try");
+    /// The firing of the armed job `queue.hold.ends` is handed the core's frame of the hold's key and answers
+    /// [`super::HoldMoved`].
+    pub const ARMED: Name = Name::new("queue.form.armed");
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -207,6 +210,9 @@ pub struct HoldArgs {
     /// The try that holds them. One hold for each try and repository: declared again, it replaces the symbols.
     pub held_by_try: Id,
     pub symbols: Vec<Id>,
+    /// The moment the hold ends. `None` reads the key `queue.hold.lasts` from the moment of this act. A moment
+    /// that has passed is refused.
+    pub until: Option<Moment>,
 }
 
 /// `queue.hold.release`: the hold of one try.
@@ -475,6 +481,10 @@ pub struct HoldRow {
     pub symbols: Vec<Id>,
     /// When it was declared: an earlier hold orders a later proposal behind its try's own.
     pub declared_at: Moment,
+    /// The moment it ends: the one its declarer named, else the declaration's moment and `queue.hold.lasts`.
+    pub ends_at: Moment,
+    /// False once it ended: the row keeps the declared symbols and orders nobody. Declared again, it holds again.
+    pub held: bool,
 }
 
 /// A row of `queue.contract`: one named output of a check of one tree, keyed by the repository, then the tree and

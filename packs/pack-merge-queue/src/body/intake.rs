@@ -3,7 +3,9 @@
 use super::rows::{hold_key, proposal_key};
 use super::{Act, done, read, step};
 use crate::forms::{BatchState, EnterArgs, HoldArgs, HoldMoved, HoldRef, HoldRow, Moved, ProposalRef, ProposalRow, ProposalState, Status, StatusArgs};
-use crate::{kinds, purposes, words};
+use crate::declaration::HOLD_LASTS_MS;
+use crate::{jobs, keys, kinds, purposes, words};
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -102,10 +104,33 @@ pub fn hold_declare(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     let key = hold_key(a.repository, a.held_by_try);
     let stands = act.row::<HoldRow>(&key);
     declared_by_the_caller(act, &key)?;
-    let row = HoldRow { repository: a.repository, held_by_try: a.held_by_try, symbols: sorted(a.symbols), declared_at: stands.as_ref().map_or(act.cx.at, |row| row.declared_at) };
-    let answer = done(&HoldMoved { symbols: row.symbols.len() as u32 }, act.put(kinds::HOLD, a.repository, key, &row)?);
-    // A declaration that replaces one changes who waits behind whom: the order is worked out again.
-    Ok(if stands.is_some_and(|before| before.symbols != row.symbols) { step::owing_a_step(act, a.repository, answer) } else { answer })
+    // The hold ends at the moment its declarer names, else `queue.hold.lasts` after this act: the old lease
+    // expired by its own clock. The job armed for this row and that moment ends it.
+    let ends_at = a.until.unwrap_or(Moment(act.cx.at.0.saturating_add(act.int(&keys::HOLD_LASTS, HOLD_LASTS_MS).max(1) as u64)));
+    if ends_at <= act.cx.at {
+        return Err(Refusal::new(words::INPUT_UNREADABLE, "the moment the hold ends has passed"));
+    }
+    let row = HoldRow { repository: a.repository, held_by_try: a.held_by_try, symbols: sorted(a.symbols), declared_at: stands.as_ref().map_or(act.cx.at, |row| row.declared_at), ends_at, held: true };
+    let answer = done(&HoldMoved { symbols: row.symbols.len() as u32 }, act.put(kinds::HOLD, a.repository, key.clone(), &row)?).arming(jobs::HOLD_ENDS, key, ends_at);
+    // A declaration that replaces one, or that holds again after its end, changes who waits behind whom: the
+    // order is worked out again.
+    Ok(if stands.is_some_and(|before| before.symbols != row.symbols || !before.held) { step::owing_a_step(act, a.repository, answer) } else { answer })
+}
+
+/// The firing of the armed job `queue.hold.ends`, about one hold's row: a hold whose moment has come holds no
+/// longer and keeps its declared symbols (the old `expire_symbol_leases`), and the order is worked out again. A
+/// hold that is gone, that ended before, or that was declared again to end later is left as it stands. Only the
+/// pack's own act is trusted with the key: a call by hand is refused.
+pub fn hold_ends(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
+    if !act.cx.is_own_act_of(&crate::PACK) {
+        return Err(Refusal::new(words::NO_SUCH_ENTRY, "queue.hold.ends is run by the pack's own armed job alone"));
+    }
+    let key = core_pack_api::armed_about(input)?;
+    let Some(row) = act.row::<HoldRow>(&key).filter(|row| row.held && row.ends_at <= act.cx.at) else { return Ok(done(&HoldMoved { symbols: 0 }, Batch::new())) };
+    let expected = act.view.get(&key).map_or(Expected::Absent, |stored| Expected::Version(stored.version()));
+    let ended = HoldRow { held: false, ..row };
+    let batch = act.put(kinds::HOLD, ended.repository, key.clone(), &ended)?.expect(key, expected);
+    Ok(step::owing_a_step(act, ended.repository, done(&HoldMoved { symbols: ended.symbols.len() as u32 }, batch)))
 }
 
 /// `queue.hold.release`: the hold is gone, and the order of the queued proposals is worked out again. Only its

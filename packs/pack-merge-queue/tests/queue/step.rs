@@ -224,7 +224,7 @@ fn two_tries_hold_symbols_that_overlap_the_second_proposal_is_staged_behind_the_
     let (mut vault, repository) = checked_vault(&["checker"], &[]);
     let (first_try, second_try, shared, other) = (id("the first try"), id("the second try"), id("a shared symbol"), id("another symbol"));
     for (held_by_try, symbols) in [(first_try, vec![shared]), (second_try, vec![other])] {
-        let _: pack_merge_queue::forms::HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &pack_merge_queue::forms::HoldArgs { repository, held_by_try, symbols });
+        let _: pack_merge_queue::forms::HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &pack_merge_queue::forms::HoldArgs { repository, held_by_try, symbols, until: None });
     }
     let second: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "the second try's change", &[shared, other], Some(second_try)));
     let first: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "the first try's change", &[shared], Some(first_try)));
@@ -651,4 +651,28 @@ fn a_real_overlap_is_handed_off_once_as_one_task_of_the_pack_tasks_and_the_chang
     let later = status(&mut vault, repository);
     assert_eq!(entities(&mut vault), before + 1);
     assert_eq!(later.proposals.iter().find(|proposal| proposal.change == one).map(|proposal| proposal.held_for.clone()), Some(held_one.held_for));
+}
+
+/// The lead's ruling on a hold's end (the old lease expired by its own clock): a hold ends at the moment its
+/// declarer names, by the job armed for its row. Until then a change of another try that names a held symbol
+/// waits behind it; from then on the hold orders nobody, the change is staged and lands, and the hold's row keeps
+/// the declared symbols and says that it holds no longer. A moment that has passed is refused.
+#[test]
+fn a_hold_ends_at_the_moment_its_declarer_names_keeps_its_symbols_and_the_change_behind_it_lands() {
+    use core_pack_api::rows::scope::Moment;
+    use pack_merge_queue::forms::{HoldArgs, HoldMoved};
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let symbol = id("a held symbol");
+    let hold = |until: u64| HoldArgs { repository, held_by_try: id("the holding try"), symbols: vec![symbol], until: Some(Moment(until)) };
+    assert_eq!(refused(owner_answer(&mut vault, verbs::HOLD_DECLARE, &hold(1))).word.as_str(), "queue.input_unreadable", "an end that has passed");
+    let ends = vault.now() + 6_000;
+    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &hold(ends));
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "a change of another try", &[symbol], Some(id("another try"))));
+    run(&mut vault, 2);
+    let waiting = status(&mut vault, repository);
+    assert_eq!((waiting.proposals[0].state, waiting.batches.len(), waiting.holds[0].held), (ProposalState::Queued, 0, true), "behind the hold, and not refused");
+    run(&mut vault, 10);
+    let after = status(&mut vault, repository);
+    assert_eq!((after.holds[0].held, after.holds[0].symbols.clone(), after.holds[0].ends_at), (false, vec![symbol], Moment(ends)), "ended, the declared symbols kept");
+    assert_eq!(after.proposals[0].state, ProposalState::Green, "the order was worked out again and the change landed");
 }

@@ -1,10 +1,11 @@
 //! The declaration of the merge queue: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{EFFECT_ROWS, PACK, WORK_STEP, keys, kinds, leaned, port, purposes, verbs, words};
+use crate::{EFFECT_ROWS, PACK, WORK_STEP, jobs, keys, kinds, leaned, port, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::{powers, roles};
+use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
@@ -23,6 +24,9 @@ pub const REVIEW_CRITICS: i64 = 2;
 pub const REVIEW_VOTES: i64 = 64;
 pub const BLAME_AFTER: i64 = 3;
 pub const DRIVE_EVERY_MS: i64 = 1000;
+/// A hold whose declarer names no end lasts an hour. The old lease was handed its time by its caller; the
+/// default is this build's own number and a Setting.
+pub const HOLD_LASTS_MS: i64 = 3_600_000;
 
 /// The values of `queue.review`, the strictest last.
 pub const REVIEW_LAND_ON_GREEN: &str = "land_on_green";
@@ -59,7 +63,9 @@ pub fn declaration() -> Declaration {
     // that names a power nobody in it declares, so a verb is asked for here only when this body calls it.
     // CHOICE[MQ-4]: "the head is the queue's" is a Grant: the pack holds the power of `code.pointer.advance` and
     // writes no pointer row.
-    d.grant_asked.powers = [verbs::STEP, powers::READ, leaned::CODE_COMMIT_RECORD, leaned::CODE_POINTER_ADVANCE, leaned::TASKS_CREATE].into_iter().collect();
+    d.grant_asked.powers = [verbs::STEP, powers::READ, leaned::CODE_COMMIT_RECORD, leaned::CODE_POINTER_ADVANCE, leaned::TASKS_CREATE, jobs::HOLD_ENDS].into_iter().collect();
+    // A hold ends by the guide's job armed for one row and time: the hold's own row, at the moment it names.
+    d.jobs = vec![JobDecl::new(jobs::HOLD_ENDS, When::PerArming).at_its_subject().under_power(jobs::HOLD_ENDS)];
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -87,8 +93,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::WITHDRAW, form::PROPOSAL_REF, form::MOVED, by(verbs::ENTER)),
         write(verbs::HOLD_DECLARE, form::HOLD_ARGS, form::HOLD_MOVED, by(verbs::HOLD_RELEASE)),
         write(verbs::HOLD_RELEASE, form::HOLD_REF, form::HOLD_MOVED, by(verbs::HOLD_DECLARE)),
-        // A hold has no clock here and ends with its try (need G89). Until it does, this verb is the way out of a
-        // hold whose declarer is gone: it releases a hold whoever declared it, and its power is in no preset.
+        // The Owner's way out of a hold whose declarer is gone, before the hold's own end: it releases a hold
+        // whoever declared it, and its power is in no preset.
         write(verbs::HOLD_CLEAR, form::HOLD_REF, form::HOLD_MOVED, by(verbs::HOLD_DECLARE)),
         VerbDecl::read(verbs::STATUS, form::STATUS_ARGS, form::STATUS),
         // What a filler of the port reads of another tree's check: one named output, cut to the caller's view.
@@ -110,10 +116,13 @@ fn declared_verbs() -> Vec<VerbDecl> {
     for verb in &mut declared {
         verb.place = PlaceFrom::Input;
     }
+    // A job is also a verb of its name: the core fires it at the hold's own place, and the body refuses a call
+    // of it by hand. What it writes is set aside by declaring the hold again.
+    declared.push(write(jobs::HOLD_ENDS, form::ARMED, form::HOLD_MOVED, by(verbs::HOLD_DECLARE)));
     declared
 }
 
-/// The fourteen keys. One is risky: the network of a repository's own command.
+/// The fifteen keys. One is risky: the network of a repository's own command.
 fn declared_keys() -> Vec<KeyDecl> {
     let project = [PlaceKind::Vault, PlaceKind::Project];
     let text = |value: &str| Value::Text(value.to_owned());
@@ -145,6 +154,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::BLAME_AFTER, Value::Int(BLAME_AFTER), Value::Int(BLAME_AFTER), CompareRule::NotComparable).at(&project),
         // The wait between two steps of one repository's work while a declared `hears` wakes nothing.
         KeyDecl::new(keys::DRIVE_EVERY, Value::Int(DRIVE_EVERY_MS), Value::Int(DRIVE_EVERY_MS), CompareRule::NotComparable).at(&project),
+        // How long a hold lasts when its declarer names no end. A hold is work a Grant already covers: no ask.
+        KeyDecl::new(keys::HOLD_LASTS, Value::Int(HOLD_LASTS_MS), Value::Int(HOLD_LASTS_MS), CompareRule::NotComparable).at(&project),
     ]
 }
 

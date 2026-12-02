@@ -13,11 +13,12 @@ pub struct Ordered {
     pub waiting: Vec<Id>,
 }
 
-/// True when `hold` orders `proposal` behind its try's own changes: it is another try's, it was declared before
-/// the proposal entered, and they name one symbol at least.
-// CHOICE[MQ-1]: a hold has no clock of its own and ends with its try.
+/// True when `hold` orders `proposal` behind its try's own changes: it still holds, it is another try's, it was
+/// declared before the proposal entered, and they name one symbol at least.
+// CHOICE[MQ-1], as the lead ruled it: a hold ends with its try (its declarer releases it) or at the moment its row
+// names (`queue.hold.ends`); an ended hold keeps its symbols and orders nobody.
 pub fn is_behind(proposal: &ProposalRow, hold: &HoldRow) -> bool {
-    proposal.made_by_try != Some(hold.held_by_try) && hold.declared_at <= proposal.entered_at && share_one(&proposal.symbols, &hold.symbols)
+    hold.held && proposal.made_by_try != Some(hold.held_by_try) && hold.declared_at <= proposal.entered_at && share_one(&proposal.symbols, &hold.symbols)
 }
 
 /// True when two lists name one item at least. Both are sorted and hold no item twice, as `queue.enter` and

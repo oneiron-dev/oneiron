@@ -82,6 +82,13 @@ pub mod verbs {
 /// The work of the pack's own: one piece for each proposal that entered; each try is one step of its repository.
 pub const WORK_STEP: Name = verbs::STEP;
 
+/// The pack's one job. It is also a verb of its name, run by the core alone.
+pub mod jobs {
+    use core_pack_api::base::register::Name;
+    /// Armed for one hold at the moment it ends: the hold orders nobody from then on and keeps its symbols.
+    pub const HOLD_ENDS: Name = Name::new("queue.hold.ends");
+}
+
 /// The port other packs fill, its one operation and its two forms.
 pub mod port {
     use core_pack_api::base::register::Name;
@@ -112,6 +119,8 @@ pub mod keys {
     pub const REUSE_PEER_CHECKS: Name = Name::new("queue.reuse.peer_checks");
     pub const BLAME_AFTER: Name = Name::new("queue.blame.after");
     pub const DRIVE_EVERY: Name = Name::new("queue.drive.every");
+    /// How long a hold lasts when its declarer names no end, in milliseconds.
+    pub const HOLD_LASTS: Name = Name::new("queue.hold.lasts");
 }
 
 /// The one effect its writes reach: the queue's rows change. Unguarded.

@@ -112,7 +112,7 @@ fn a_reader_who_may_not_read_the_repositorys_project_gets_no_proposal_no_verdict
     // A batch exists when the outsider reads: the change waited, and the Owner landed it.
     run(&mut vault, 3);
     let _: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &ProposalRef { repository, proposal: entered.proposal });
-    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: id("a try"), symbols: vec![id("a symbol")] });
+    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: id("a try"), symbols: vec![id("a symbol")], until: None });
     let _: Recorded = owner(&mut vault, verbs::CHECK_RECORD, &record_args(repository, "a tree", "a try", true));
     let seen = status(&mut vault, repository);
     assert_eq!((seen.proposals.len(), seen.batches.len(), seen.holds.len(), seen.verdicts.len(), seen.head.is_some()), (1, 1, 1, 1, true), "the Owner is shown what the others must not see");
@@ -136,7 +136,7 @@ fn a_member_of_the_project_who_is_not_shown_the_repository_gets_no_row_of_its_qu
     let mut vault = vault();
     let repository: core_pack_api::base::fingerprint::Id = owner(&mut vault, REGISTER, &RegisterArgs { name: "a sealed repository".into() });
     let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[id("a symbol")], None));
-    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: id("a try"), symbols: vec![id("a symbol")] });
+    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: id("a try"), symbols: vec![id("a symbol")], until: None });
     let _: Recorded = owner(&mut vault, verbs::CHECK_RECORD, &record_args(repository, "a tree", "a try", true));
     let seen = status(&mut vault, repository);
     assert_eq!((seen.proposals.len(), seen.holds.len(), seen.verdicts.len()), (1, 1, 1), "the Owner is shown the rows");
@@ -192,9 +192,9 @@ fn an_erase_of_the_repository_takes_its_proposals_batches_verdicts_and_holds_wit
     let mut vault = vault();
     let repository = repository(&mut vault);
     let entered: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[id("a symbol")], None));
-    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: id("a try"), symbols: vec![id("a symbol")] });
+    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: id("a try"), symbols: vec![id("a symbol")], until: None });
     // A hold that was released before the erase: its row is gone, and what Memory kept of it goes with the erase.
-    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: id("a released try"), symbols: vec![id("a symbol")] });
+    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: id("a released try"), symbols: vec![id("a symbol")], until: None });
     let _: HoldMoved = owner(&mut vault, verbs::HOLD_RELEASE, &HoldRef { repository, held_by_try: id("a released try") });
     let _: Recorded = owner(&mut vault, verbs::CHECK_RECORD, &record_args(repository, "a tree", "a try", true));
     run(&mut vault, 3);
@@ -227,21 +227,21 @@ fn a_hold_on_symbols_is_declared_replaced_and_released_and_a_change_that_names_a
     let mut vault = vault();
     let repository = repository(&mut vault);
     let (first_try, second_try, symbol) = (id("the first try"), id("the second try"), id("a symbol"));
-    let held: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: first_try, symbols: vec![symbol, id("another symbol")] });
+    let held: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: first_try, symbols: vec![symbol, id("another symbol")], until: None });
     assert_eq!(held.symbols, 2);
-    let again: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: first_try, symbols: vec![symbol] });
+    let again: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: first_try, symbols: vec![symbol], until: None });
     assert_eq!((again.symbols, status(&mut vault, repository).holds.len()), (1, 1), "declared again, the hold is replaced");
     let second: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "the second try's change", &[symbol], Some(second_try)));
     assert_eq!(second.state, ProposalState::Queued, "a hold refuses nobody");
     // The Member's preset gives the entry and the read: a hold is declared or released under a Grant that names it.
     vault.never_ask_for_reversible_work();
     let member = vault.let_in("a member", Some(home()));
-    let members_hold = HoldArgs { repository, held_by_try: id("a member's try"), symbols: vec![symbol] };
+    let members_hold = HoldArgs { repository, held_by_try: id("a member's try"), symbols: vec![symbol], until: None };
     refused(call_as(&mut vault, &member.key, verbs::HOLD_DECLARE, &members_hold, home()));
     vault.give(Holder::person(member.person), None, &[verbs::HOLD_DECLARE, verbs::HOLD_RELEASE], Reach::At(home()));
     // A hold is bound to the one who declared it: a member of the same project neither replaces nor releases it.
     assert_eq!(refused(call_as(&mut vault, &member.key, verbs::HOLD_RELEASE, &HoldRef { repository, held_by_try: first_try }, home())).word.as_str(), "queue.not_ready");
-    assert_eq!(refused(call_as(&mut vault, &member.key, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: first_try, symbols: vec![] }, home())).word.as_str(), "queue.not_ready");
+    assert_eq!(refused(call_as(&mut vault, &member.key, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: first_try, symbols: vec![], until: None }, home())).word.as_str(), "queue.not_ready");
     assert_eq!(status(&mut vault, repository).holds[0].symbols, vec![symbol], "the hold stands as its declarer left it");
     let released: HoldMoved = owner(&mut vault, verbs::HOLD_RELEASE, &HoldRef { repository, held_by_try: first_try });
     assert_eq!((released.symbols, status(&mut vault, repository).holds.len()), (0, 0));

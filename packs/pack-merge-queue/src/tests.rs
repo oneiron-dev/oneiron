@@ -53,7 +53,7 @@ mod order {
     }
 
     fn hold(by_try: u8, declared_at: u64, symbols: &[u8]) -> HoldRow {
-        HoldRow { repository: id("repository", 0), held_by_try: id("try", by_try), symbols: stored(symbols), declared_at: Moment(declared_at) }
+        HoldRow { repository: id("repository", 0), held_by_try: id("try", by_try), symbols: stored(symbols), declared_at: Moment(declared_at), ends_at: Moment(u64::MAX), held: true }
     }
 
     #[test]
@@ -324,8 +324,9 @@ fn the_declaration_has_one_risky_key_calls_every_verb_at_the_input_place_and_kee
     let d = declaration();
     let risky: Vec<_> = d.keys.iter().filter(|key| !key.set_by.is_normal()).map(|key| key.name.clone()).collect();
     assert_eq!(risky, vec![keys::CHECK_NETWORK], "the network of a repository's own command is the one risky key");
-    assert_eq!(d.keys.len(), 14);
-    assert!(d.verbs.iter().all(|verb| verb.place == PlaceFrom::Input), "every verb is called at the repository's project");
+    assert_eq!(d.keys.len(), 15);
+    assert!(d.verbs.iter().filter(|verb| verb.name != crate::jobs::HOLD_ENDS).all(|verb| verb.place == PlaceFrom::Input), "every verb a caller calls is called at the repository's project");
+    assert!(d.jobs.iter().map(|job| &job.name).eq([&crate::jobs::HOLD_ENDS]) && d.grant_asked.powers.contains(&crate::jobs::HOLD_ENDS), "the one job, a hold's end, fired by the core at the hold's own place under the pack's Grant");
     let undo_of = |name: &core_pack_api::base::register::Name| match &d.verbs.iter().find(|verb| &verb.name == name).expect("declared").access {
         Access::Write { undo, .. } => Some(undo.clone()),
         Access::Read => None,
@@ -340,7 +341,7 @@ fn the_declaration_has_one_risky_key_calls_every_verb_at_the_input_place_and_kee
     }
     assert_eq!(undo_of(&verbs::STATUS), None, "the status is a read");
     assert_eq!(d.ports_offered.iter().map(|port| (port.name.clone(), port.operations.len())).collect::<Vec<_>>(), vec![(port::CHECK, 1)]);
-    assert!(d.hears.is_empty() && d.jobs.is_empty() && d.hooks.is_empty() && d.requests.shapes.is_empty(), "no hearing, no job, no hook, no outside request");
+    assert!(d.hears.is_empty() && d.jobs.len() == 1 && d.hooks.is_empty() && d.requests.shapes.is_empty(), "no hearing, the one job, no hook, no outside request");
     assert!(d.words.error_words.contains(&words::RED) && d.words.error_words.contains(&words::WIDTH_OVER_CEILING));
     // The Member's preset is the design's: a member enters a change and reads the queue, and nothing else.
     let presets: Vec<_> = d.words.role_presets.iter().map(|preset| (preset.role.clone(), preset.powers.clone())).collect();
