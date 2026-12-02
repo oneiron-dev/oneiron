@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f31c0620cabc3155bbfa5cbdf29b11c4dc79ef03de0f1895f211e6647b96fcfa # shrinks to i = 12, place = "JP", r = ReceiverFacts { places: [], legal_form: Some("company"), list_source: None, publication: None, basis: BasisFacts { recorded: true, explicit_opt_in: false, obtained_in_sale: false, obtained_in_sale_negotiation: false, similar_offering: false, no_objection: false, optout_offered_at_collection: false, charitable_purpose: false, expressed_support: false } }

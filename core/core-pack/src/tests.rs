@@ -353,10 +353,30 @@ fn a_reference_nobody_declares_is_refused() {
     let mut d = mail(Version::new(1, 0, 0));
     d.jobs = vec![JobDecl::new(n("mail.sweep"), When::Setting(n("setting.missing")))];
     refused_with(put_together(&core(), &[d]), words::UNKNOWN_REFERENCE);
+    // A heard kind (the packs' need TRAIN-N2): under a pack that is NOT in the build it waits for that pack, and the
+    // build is not refused; a kind nobody declares under a pack that IS here, under the pack's own name or under
+    // a notion of the core is still a reference nobody declares.
     let mut d = mail(Version::new(1, 0, 0));
     d.hears.push(n("notes.note"));
-    refused_with(put_together(&core(), &[d.clone()]), words::UNKNOWN_REFERENCE);
+    put_together(&core(), &[d.clone()]).expect("a heard kind of a pack that is not in the build waits for it");
     put_together(&core(), &[d, notes()]).expect("it hears a kind another pack of the build declares");
+    for nobody in ["notes.nothing", "mail.nothing", "memory.nothing"] {
+        let mut d = mail(Version::new(1, 0, 0));
+        d.hears.push(n(nobody));
+        refused_with(put_together(&core(), &[d, notes()]), words::UNKNOWN_REFERENCE);
+    }
+}
+
+/// A kind that says its rows go with the rows of another kind names a kind of the build, as `erased_with` does: a
+/// name nobody declares is refused at the build, and is not taken as a line that takes nothing with it.
+#[test]
+fn a_kind_that_goes_with_a_kind_nobody_declares_is_refused() {
+    let mut d = mail(Version::new(1, 0, 0));
+    d.kinds[0].goes_with = vec![n("notes.nobody")];
+    refused_with(put_together(&core(), &[d.clone()]), words::UNKNOWN_REFERENCE);
+    d.kinds[0].goes_with = vec![n("notes.note")];
+    refused_with(put_together(&core(), &[d.clone()]), words::UNKNOWN_REFERENCE);
+    put_together(&core(), &[d, notes()]).expect("it goes with a kind another pack of the build declares");
 }
 
 #[test]
@@ -619,7 +639,7 @@ fn the_core_reads_place_audience_and_money_from_the_frame_only() {
     let line = Id::of(WORLD, &[b"line"]);
     let alice = Audience::Person(Id::of(WORLD, &[b"alice"]));
     let shop = Audience::Contact(Id::of(WORLD, &[b"shop"]));
-    let frame = ActInput { place: Some(elsewhere), audience: vec![alice, shop], payer: Some(line), amount: None, args: b"opaque".to_vec(), recipients: Vec::new() };
+    let frame = ActInput { place: Some(elsewhere), audience: vec![alice, shop], payer: Some(line), amount: None, args: b"opaque".to_vec(), recipients: Vec::new(), binds: Vec::new() };
     let read = read_input(send, &place(), &frame.encode()).expect("reads");
     assert_eq!(read.place, elsewhere);
     assert_eq!(read.audience, vec![alice, shop]);
@@ -681,6 +701,9 @@ impl CoreCalls for FakeGate {
     }
     fn read_blob(&self, _view: &dyn View, _row: &core_rows::store::RowKey, _hash: &core_rows::store::BlobHash, _range: core_rows::store::ByteRange) -> Result<Vec<u8>, Refusal> {
         Err(Refusal::new(words::NOT_INSTALLED, "nothing reads bytes here"))
+    }
+    fn fill_outcome(&self, _: &core_pack_api::PortCall) -> Option<core_pack_api::PortAnswer> {
+        None
     }
     fn call_port(&self, _call: &core_pack_api::PortCall, request: &[u8], _bound: Option<&core_pack_api::BoundEnvelope>) -> core_pack_api::PortAnswer {
         core_pack_api::PortAnswer::Answered(request.to_vec())

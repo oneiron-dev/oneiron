@@ -41,6 +41,7 @@
 //! commit of the change, and Setting calls nothing for it (SG-4). A change reaches a pack as an
 //! entry of the feed for the row's key ([`slot_of_row_key`]); nothing more is built for it.
 
+mod body_read;
 mod change;
 mod compare;
 mod fit;
@@ -52,6 +53,7 @@ mod row;
 mod rules;
 mod slot;
 
+pub use body_read::{Origin, PersonReader, value_at_place, value_of_person, value_with_origin};
 pub use change::{
     Actor, ChangeOf, ChangeRow, Kin, MoveClass, RowRelation, SlotRef, check_change, classify_change, classify_default,
     classify_default_change, classify_move, record_change, relation, value_change,
@@ -213,6 +215,10 @@ pub mod words {
     pub const PROPOSAL_MOVED: Name = Name::new("setting.proposal_moved");
     /// No row of the kind named stands at the key named within the caller's reach.
     pub const NO_ROW_THERE: Name = Name::new("setting.no_row_there");
+    /// A body asked for a value at a place that is not inside the place its act was judged at.
+    pub const OUTSIDE_THE_JUDGED_PLACE: Name = Name::new("setting.outside_the_judged_place");
+    /// An act by hand asked for the value of a person who is neither its actor nor the one it is made for.
+    pub const ANOTHER_PERSONS_VALUE: Name = Name::new("setting.another_persons_value");
 }
 
 /// Every word a refusal of Setting can end in.
@@ -237,6 +243,8 @@ pub fn words() -> Vec<Name> {
         NO_PROPOSAL,
         PROPOSAL_MOVED,
         NO_ROW_THERE,
+        OUTSIDE_THE_JUDGED_PLACE,
+        ANOTHER_PERSONS_VALUE,
     ]
 }
 

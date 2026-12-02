@@ -1,11 +1,15 @@
-//! Grant's declared forms: who holds a Grant, and the names of the core's roles and powers.
+//! Grant's declared forms: who holds a Grant, where a Grant reaches, its kinds, the input form of `grant.give`
+//! (the packs' need ADEF-NEW-2), and the names of the core's roles and powers.
 //!
 //! Owner: Grant (`core-grant`). Data only: a holder is a plain id with its kind. Giving, narrowing, passing on and
-//! judging a Grant stay in `core-grant`; the typed id of a person stays in `core-people`.
+//! judging a Grant (also whether a reach reaches a place: `core_grant::ReachRule`) stay in `core-grant`; the typed
+//! id of a person is People's form (`crate::people::PersonId`).
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
+use core_rows::scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What sort of thing holds a Grant (DESIGN.md 3.6: "a person or a machine or an installed pack").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -49,6 +53,130 @@ pub const PURPOSE_PACK_HOLDER: Purpose = Purpose::new("gate.pack_holder");
 // TRIAL[gate-g3-5]: no notion says how a pack's name becomes the id of a Grant's holder (grant-1 gives a plain Id); built as an id of the name under the purpose `gate.pack_holder`.
 pub fn pack_holder(pack: &Name) -> Holder {
     Holder::pack(Id::of(PURPOSE_PACK_HOLDER, &[pack.as_str().as_bytes()]))
+}
+
+core_base::typed_id!(
+    /// The id of a Grant: the fingerprint of the act that gave it. A widening keeps the id
+    /// (step 3, 1.8: "the wider Grant replaces the earlier row").
+    pub GrantId, "grant.grant"
+);
+
+/// Where a Grant reaches: the whole vault, or one place and what lies under it.
+// OPEN[C-07]: world against vault is his; a `Place` names exactly one world, so "the whole vault" is a reach of its own here.
+// TRIAL[grant-2]: `core_rows::scope::Place` cannot name the whole vault, which an Owner's and an Admin's Grant need; built `Reach::Vault` beside `Reach::At(Place)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Reach {
+    Vault,
+    At(Place),
+}
+
+impl From<Place> for Reach {
+    fn from(place: Place) -> Reach {
+        Reach::At(place)
+    }
+}
+
+/// The closed list of kinds of Grant. A pack may ship presets for its own verbs; it may not ship a
+/// kind of Grant (DESIGN.md 3.6 "Roles").
+///
+/// GR-7: an ordinary Grant has no end date unless the Owner sets `keys::PERSON_ACCESS_ENDS_AFTER_MS` or its
+/// giver writes one (`OrdinaryEnding`, S19-PERSON, the owner's ruling of 2 Dec 2026 on how long access lasts).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GrantKind {
+    /// Stands until it is taken back.
+    Ordinary,
+    /// A Delegate's Grant: one hop, never passed on, ending at the end its giver writes, and met
+    /// with its parent Grant at each use (ARCH-0093 1.2).
+    Delegate { ends: Moment },
+    /// A support Grant: given by an Owner only; ends at a real-time deadline, read on the recording
+    /// clock (GR-9; DEC-0006 `#delegation-clock-support`).
+    Support { ends: Moment },
+    /// A free-form compute permit (DESIGN.md 3.6).
+    // TRIAL[grant-6]: choice C65 keeps this permit's end in the compute pack, but a pack may not ship a kind of Grant; built here as the third kind step 1 3.6 names.
+    ComputePermit { ends: Moment },
+    /// An ordinary Grant whose end is chosen at its give (S19-PERSON): the vault's default for a person
+    /// (`keys::PERSON_ACCESS_ENDS_AFTER_MS`), an end of the giver's, or none. Added last, so the bytes of
+    /// every older kind read as before. It can NOT end a Grant given before it: a give carries its own end.
+    OrdinaryEnding { end: EndChoice },
+    /// A Delegate's Grant whose end is chosen at its give (S19-DELEGATE): the vault's default
+    /// (`keys::DELEGATE_ENDS_AFTER_MS`), an end of the giver's, or none. One hop and met with its parent, as
+    /// `Delegate`. Added last.
+    DelegateEnding { end: EndChoice },
+}
+
+/// The end a giver writes on a give (S19). `Default` is resolved at the give into `At` or `Never` from the
+/// vault's Setting for that kind of holder; a Grant that still says `Default` after its give has no end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EndChoice {
+    Default,
+    At(Moment),
+    Never,
+}
+
+impl GrantKind {
+    /// The end this kind carries, if it is one of the three that may.
+    pub fn ends(&self) -> Option<Moment> {
+        match self {
+            GrantKind::Ordinary => None,
+            GrantKind::Delegate { ends } | GrantKind::Support { ends } | GrantKind::ComputePermit { ends } => {
+                Some(*ends)
+            }
+            GrantKind::OrdinaryEnding { end } | GrantKind::DelegateEnding { end } => match end {
+                EndChoice::At(ends) => Some(*ends),
+                EndChoice::Default | EndChoice::Never => None,
+            },
+        }
+    }
+    /// Whether this is a Delegate's Grant: one hop, met with its parent Grant at each use.
+    pub fn is_delegate(&self) -> bool {
+        matches!(self, GrantKind::Delegate { .. } | GrantKind::DelegateEnding { .. })
+    }
+    /// Whether this is an ordinary Grant, with or without an end.
+    pub fn is_ordinary(&self) -> bool {
+        matches!(self, GrantKind::Ordinary | GrantKind::OrdinaryEnding { .. })
+    }
+    /// Whether the holder may pass on what this Grant gives (step 3, 1.8 row "give": "a Delegate
+    /// cannot"). Only an ordinary Grant lets its holder give.
+    pub fn may_pass_on(&self) -> bool {
+        self.is_ordinary()
+    }
+}
+
+/// The input of `grant.give`: a Grant written by hand, of named powers (or a role) to a holder at a reach. A body
+/// sends it as the arguments of an input frame (`core_pack_api::ActInput::args`, encoded with `postcard`); the verb
+/// answers nothing.
+/// It can NOT give what the giver does not hold: the Gate asks the power `grant.give` of everyone the call
+/// travels under, and Grant's own rule judges each power, the reach and the kind. It can NOT give the Owner role
+/// (`grant.make_owner` is a verb of its own), narrow or take back a Grant, or go with no ask where a give by hand
+/// would wait for one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Give {
+    pub holder: Holder,
+    pub role: Option<Name>,
+    pub powers: BTreeSet<Name>,
+    pub reach: Reach,
+    pub kind: GrantKind,
+    pub line_maxima: BTreeMap<Id, u64>,
+    /// Set when this give widens a standing Grant: the wider Grant replaces the earlier row and
+    /// keeps its id.
+    pub widens: Option<GrantId>,
+}
+
+impl Give {
+    /// A give of a role or powers to a holder at a reach: no maximum on a line, widening nothing.
+    /// Every caller outside Grant makes a give here, so a field added later (a Grant's band)
+    /// is one line.
+    pub fn new(holder: Holder, role: Option<Name>, powers: BTreeSet<Name>, reach: Reach, kind: GrantKind) -> Give {
+        Give { holder, role, powers, reach, kind, line_maxima: BTreeMap::new(), widens: None }
+    }
+    /// The same give with these maxima on lines.
+    pub fn with_line_maxima(self, line_maxima: BTreeMap<Id, u64>) -> Give {
+        Give { line_maxima, ..self }
+    }
+    /// The same give as the widening of a standing Grant of the same holder.
+    pub fn widening(self, grant: GrantId) -> Give {
+        Give { widens: Some(grant), ..self }
+    }
 }
 
 /// The names of the seven presets (ARCH-0043 `#seven-presets`; ROLES-CHECKIN = A, 10 Nov 2026).
@@ -157,3 +285,31 @@ pub mod powers {
         WRITE_MODE_ROW, VAULT_ERASE, SECRET_ERASE, WRITE_OFF, MOVE_ISSUER,
     ];
 }
+
+/// Grant's Setting keys: how long access lasts when nobody writes an end (the owner's ruling on handing someone
+/// access, the re-check's row S19). Each is risky, so the Owner changes it. `core_grant::setting_keys` declares them.
+/// None of them can lengthen an end a giver writes into a Grant, and none can end a Grant: a pause is lifted by the
+/// Owner, an end is a take-back or the end written.
+pub mod keys {
+    use core_base::register::Name;
+    /// The end a give to a PERSON gets when its giver writes none, in ms after the give. Absent (the default): none,
+    /// a person keeps what they are given until it is taken back (GR-7). Set: written into the Grant at the give
+    /// as `GrantKind::OrdinaryEnding`; a Grant given before it was set keeps no end.
+    pub const PERSON_ACCESS_ENDS_AFTER_MS: Name = Name::new("grant.person_access_ends_after_ms");
+    /// The end a Delegate's Grant gets when its giver writes none, in ms after the give. Default 90 days; absent:
+    /// no default end. The giver may write any end, or none (S19-DELEGATE).
+    pub const DELEGATE_ENDS_AFTER_MS: Name = Name::new("grant.delegate_ends_after_ms");
+    /// How long a Grant of an APP OR AGENT (a machine, a pack, a person of the agent kind) may go unused before it
+    /// pauses, in ms. Absent: no pause. Paused is not ended: the Owner resumes it with one act.
+    pub const AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS: Name = Name::new("grant.agent_access_pauses_after_unused_ms");
+    /// How long a ONE-OFF SHARE LINK lasts after it is made, in ms.
+    pub const SHARE_LINK_LASTS_MS: Name = Name::new("grant.share_link_lasts_ms");
+}
+
+const DAY_MS: i64 = crate::schedule::DAY_MS as i64;
+/// The default of [`keys::DELEGATE_ENDS_AFTER_MS`]: 90 days.
+pub const DELEGATE_ENDS_AFTER_DEFAULT_MS: i64 = 90 * DAY_MS;
+/// The default of [`keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS`]: six months, as 183 days.
+pub const AGENT_ACCESS_PAUSES_AFTER_UNUSED_DEFAULT_MS: i64 = 183 * DAY_MS;
+/// The default of [`keys::SHARE_LINK_LASTS_MS`]: seven days.
+pub const SHARE_LINK_LASTS_DEFAULT_MS: i64 = 7 * DAY_MS;
