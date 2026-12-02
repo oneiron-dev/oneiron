@@ -1,14 +1,31 @@
-# pack-tagging: notes (a first build, then three mend runs after second readings)
+# pack-tagging: notes (a first build, then four mend runs after second readings)
 
-Three numbers, on the builders' machine, after the third mend run (one run each, with other builders at work):
-`cargo check -p pack-tagging` after a one-line edit 0.83 s (earlier runs measured 0.36 to 0.87 s);
-`cargo test -p pack-tagging` 9.1 s, build and run together (42 tests; the run alone 3.6 s); 3,593 lines of Rust,
-1,944 of code and 1,649 of tests (the third mend run added 57 and 208).
+Three numbers, on the builders' machine, after the fourth mend run (one run each, with other builders at work):
+`cargo check -p pack-tagging` after a one-line edit 1.1 s (earlier runs measured 0.36 to 0.87 s);
+the pack's tests 8.1 s, build 1.3 s and run 6.8 s (45 tests: 10 in the crate, 35 through the base host, which now
+installs the real serving pack and its catalogue in every vault); 3,727 lines of Rust, 1,955 of code and
+1,772 of tests (the fourth mend run added 22 of code and took 12 away; in the tests 318 and 195).
 
 The pack `tag` keeps what a tagger model observed in a turn of talk as the ONE current observation of that turn,
 with the identity of what made it. Design: the pack design "Pack tagging", chapters 1 to 3; brief: `tagging`.
 
-## The gate, sentence by sentence (tests in `tests/tagging/gate.rs`, each named as its sentence)
+## The gate as of the fourth mend run: every line against the REAL pack `model-routing`
+
+The tests' vault holds the real serving pack with its catalogue put through its own verbs; only the OUTSIDE
+tagger is a stand-in, a filler of that pack's port `model.slot` (`tests/tagging/standins.rs`, module `tagger`).
+
+| # | result | what is proved, and what is not |
+|---|---|---|
+| 1 | PASSED | one observation by `tag.turn`, its envelope, `tag.read`, a second `tag.turn` leaves one row; the envelope's model is the catalogue's model id as the serving pack answers it |
+| 2 | NOT PASSED: G10, TAG-N10 | proved under the Owner's row "reversible work never asks": armed by the commit of the entry that hears, observed after a tick with no ask, off arms nothing, on arms through `tag.remark`. Under the default asking policy the firing waits for the Owner at `model.tag` (G10) and, after his yes, `model.tag` ends `gate.nested_act_held` and nothing is saved (TAG-N10; pinned by `with_no_row_of_the_owners_...`) |
+| 3 | PASSED | close, reopen, tick: paid once, counted at the outside tagger; paid twice, one row |
+| 4 | PASSED | stale after an edit until the next pay; a second reading after `tag.again_after` later turns; and, new, an edit or a second reading met while `tag.on` was off is read after it is on again |
+| 5 | PASSED | a reader who may not read the turn or the talk the tagger was shown gets nothing |
+| 6 | PASSED, under both policies | no reading waits: the observation goes in the erase's own commit. A reading waits for the Owner (default policy): after the erase of the turn and its message NO stored row holds the words (the Gate's row of the held call went too), the ask is withdrawn, the firing ends done with no row, the tagger is never called |
+| 7 | PASSED | no tagger: `tag.no_tagger_here`, the turn stays armed and is tried later; a span outside the text or a label over the bound: `tag.output_refused` by hand, `tag.reading_refused` for the job (TAG-N9). NOT in the sentence and open: once a tagger serves, the SAME act's next try is still answered `model.no_offer` (TAG-N2, pinned in the test) |
+| 8 | NOT PASSED: MW-1 | the data half PASSED (a batch that names a claim, an entity or an edge is refused; the erase half is sentence 6). The money half: no paid offer was put in the catalogue in this run; read in the serving pack, not tried: an offer paid by use is passed over with `model.paid_not_carried` until a paid request can be answered inside its act. What was tried instead: a tagger that answers a rate limit ends the firing `tag.tagger_refused` (`model.all_cooling`), one request, no observation, the turn stays armed |
+
+## The gate, sentence by sentence, as the third mend run wrote it (against a stand-in of the serving pack; kept for its detail, the table above holds)
 
 | # | Sentence (short) | Result | Test |
 | --- | --- | --- | --- |
@@ -315,3 +332,37 @@ Open:
   talk in its window stays stale until the turn, the label map or the tagger changes.
 - An edit of a turn whose reading was refused is read at the next sweep, not at once: nothing but `tag.remark`
   arms a refused row.
+
+## The fourth mend run of 2 Dec: what changed, and what is open
+
+Changed:
+- The pack's Grant asks `model.bind`, `model.attempt.free` and `model.attempt.paid` beside `model.tag`: the serving
+  pack calls them inside `model.tag`, and a nested verb needs the first caller's power too. Against the real pack
+  every reading ended `grant.missing_power` without them.
+- A firing that runs while `tag.on` is off leaves its row to the sweep (the state `ReadingRefused`, which now
+  means "the firing ended with no reading": refused for good, or the key was off) instead of deleting it; and
+  the sweep counts an observation as current only when it is of the text the turn reads as now. So an edited turn
+  and a second reading met while the key was off are read after it is on again. `tag.status` lists such a turn.
+- Sentence 6 passes under the default asking policy: the core ends a held call when a row its request was read
+  from is erased, and takes the request it kept (TAG-N8, closed for the erase).
+
+Open:
+- TAG-N10 (new): under the default asking policy, after the Owner's yes `model.tag` ends `gate.nested_act_held`,
+  because the attempt its body makes is held for an ask of its own and the Gate keeps no wait two deep. No
+  reading can be paid after a yes. Seven tests that paid after a yes against the stand-in are turned to this
+  and marked; what they proved beyond it has NO proof now: that a turn edited while its reading waits is observed
+  by the sweep's new act from the text as it is; that after `tag.turn` by hand and an edit the new text is
+  observed once; that `tag.remark` leaves a waiting turn to be paid once.
+- The four doors of TAG-N7 (a person's `tag.turn`, held tags, `tag.forget`, a turn found with no text, while a
+  firing waits): the Owner's yes pays for nothing there today, but for the reason above. Whether the Gate would
+  run the held call of a reading that a verb of this pack ended cannot be seen until TAG-N10 is mended. A firing
+  that waits is run again only when its held call ends, so it cannot end refused before the yes; what would end
+  the held call is a call of a verb bound to the row `tag.armed`, as a port's fill can be bound to a row.
+- TAG-N2, now with the real pack: after `model.no_offer` the same act's later tries are handed the binding the
+  serving pack kept for the act. A turn that met no tagger is read by a new act only (a person's `tag.turn`, the
+  turn written again); `tag.remark` counts it as waiting. Not mended in this run.
+- `model.not_confirmed`: no second request leaves (the serving pack answers the same act's later tries with the
+  same word and sends nothing; `tag.remark` arms no new act; `tag.status` lists the turn; one test). NOT DONE: the
+  firing does not END with a state of its own for it; it is tried again by the back-off, 300 s apart at most,
+  and refused each time. `model.answer_kept` was not met: the pack makes no call off the record.
+- As before: the walk after an erase, the cursor of `tag.remark`, the LOW lines of the fourth reading.
