@@ -1,10 +1,11 @@
 # pack-meetings: notes of the build (the first mend run after the second reading)
 
-- Lines of Rust: 1,724 of code (tests apart), 855 of tests (pure, and through the base host with a test pack
-  in the place of `calendar`). The mend run added 66 lines of code and 181 of tests. The built pieces stand for 3,406
+- Lines of Rust: 1,706 of code (tests apart), 910 of tests (pure, and through the base host with a test pack
+  in the place of `calendar`). The mend run added 48 lines of code and 236 of tests. The built pieces stand for 3,406
   old lines (table below); the follow-up's 1,113 are not built.
-- Seconds on the builders' machine: see the builder's hand-in (`cargo check -p pack-meetings` after a one-line edit,
-  `cargo test -p pack-meetings`); the 26 tests themselves run in about 1 s.
+- Seconds on the builders' machine (`tools/crate_seconds.sh pack-meetings`, the median of three, with other builders on
+  the machine): `cargo check -p pack-meetings` after a one-line edit 0.31 s (0.43 s for the workspace's check); its
+  tests with their build 2.0 s; the 26 tests run in about 1.5 s.
 - Files opened outside the crate: counted in the builder's hand-in.
 
 `calendar` has not landed. EVERY test through the base host runs against `tests/meetings/calendar_stand_in.rs`, a test
