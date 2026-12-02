@@ -2,10 +2,12 @@
 //! port `calendar.wire`, its pending state, the look-up that settles it and the echo that writes nothing.
 
 use crate::set_up::*;
-use crate::wire_filler::{FILLER, PUTS};
+use crate::wire_filler::{FILLER, GARBLED, PUTS, PUTS_SENT};
 use core_gate::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
-use pack_calendar::forms::{AccountArgs, AccountSeen, EventPutOutput, PushArgs, PushOutput, PushRow, PushState, ReviewList, ReviewRef};
+use core_pack_api::decls::grant::{Holder, Reach};
+use core_gate::{Receipt, ReceiptEnd};
+use pack_calendar::forms::{AccountArgs, AccountSeen, EventPut, EventPutOutput, PushArgs, PushOutput, PushRef, PushRow, PushState, ReviewList, ReviewRef};
 use pack_calendar::{declaration, body, kinds, verbs, words};
 use proofs_host::{Build, Vault, refused};
 
@@ -13,13 +15,64 @@ const PLANNED_UID: &str = "planning-0001@example.com";
 
 /// A vault with the pack and the tests' filler, one account attached BOTH WAYS, and one event made by hand.
 fn opened_with_an_account_both_ways_and_an_event() -> (Vault, Id, Id) {
+    opened_with_an_account_both_ways_at("/calendars/team-0001/")
+}
+
+fn planned() -> EventPut {
+    timed(PLANNED_UID, "planning of the quarter", clock(2026, 3, 5, 14, 0), clock(2026, 3, 5, 15, 0))
+}
+
+fn opened_with_an_account_both_ways_at(calendar: &str) -> (Vault, Id, Id) {
     let (filler_declaration, filler) = crate::wire_filler::filler();
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(filler_declaration.clone(), filler));
     vault.install(&declaration());
     vault.install(&filler_declaration);
-    let attached: AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &AccountArgs { connector: FILLER, system: TEAM.to_owned(), calendar: "/calendars/team-0001/".to_owned(), read_only: false, own_address: None });
-    let made: EventPutOutput = put(&mut vault, &timed(PLANNED_UID, "planning of the quarter", clock(2026, 3, 5, 14, 0), clock(2026, 3, 5, 15, 0)));
+    let attached: AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &AccountArgs { connector: FILLER, system: TEAM.to_owned(), calendar: calendar.to_owned(), read_only: false, own_address: None });
+    let made: EventPutOutput = put(&mut vault, &planned());
     (vault, attached.account, made.event)
+}
+
+/// Every request to put the far calendar was SENT, the refused ones too: no row while it was sent none.
+fn puts_sent(vault: &mut Vault) -> Vec<u32> {
+    stored(vault).into_iter().filter(|(key, _)| key.table == PUTS_SENT).filter_map(|(_, row)| row.read::<u32>()).collect()
+}
+
+/// What a caller names when it asks for a push: the event's version as it reads it now, and the revision the
+/// destination holds as the event's passports of the account's system say it (none: nothing is there).
+fn approval(vault: &mut Vault, event: Id, account: Id) -> PushArgs {
+    let seen = read(vault, event);
+    PushArgs { event, account, version: seen.version, destination_revision: seen.passports.iter().filter(|passport| passport.present).map(|passport| passport.revision).max() }
+}
+
+/// The Owner's push up to the commit of its own act and NO further: done at once, or held for his confirm and
+/// then resumed by single ticks until the push's own receipt. The receipts of those ticks, in their order.
+fn committed(vault: &mut Vault, named: &PushArgs) -> Vec<Receipt> {
+    match vault.owner_answer(verbs::PUSH, named, home()) {
+        CallAnswer::Done { receipt, .. } => vec![receipt],
+        CallAnswer::Held { held, receipt } => {
+            vault.answer_the_ask_of(held);
+            let mut all = Vec::new();
+            for _ in 0..8 {
+                let report = vault.tick_reports(1).remove(0);
+                assert!(report.refused.is_empty(), "{:?}", report.refused);
+                let applied = report.receipts.iter().any(|told| told.call == receipt.call && told.end == ReceiptEnd::Applied);
+                all.extend(report.receipts);
+                if applied {
+                    return all;
+                }
+            }
+            panic!("the held push is applied within eight ticks of the Owner's confirm: {all:?}")
+        }
+        other => panic!("the Owner's push is done or held for his confirm: {other:?}"),
+    }
+}
+
+/// The word an Owner's push ends in when it is refused, at once or after his confirm.
+fn refused_push(vault: &mut Vault, named: &PushArgs) -> Vec<core_pack_api::base::register::Name> {
+    match vault.owner_answer(verbs::PUSH, named, home()) {
+        CallAnswer::Held { .. } => vault.confirm_every_open_ask().1.into_iter().map(|refusal| refusal.word).collect(),
+        other => vec![refused(other).word],
+    }
 }
 
 /// The count the far calendar keeps of the puts it took: no row while it took none.
@@ -33,8 +86,11 @@ fn push_rows(vault: &mut Vault) -> Vec<PushRow> {
 
 /// The Owner's push: his own act, done at once or after his own confirm, applied once.
 fn pushed(vault: &mut Vault, event: Id, account: Id) {
-    let answer = vault.owner_answer(verbs::PUSH, &PushArgs { event, account }, home());
+    let named = approval(vault, event, account);
+    let answer = vault.owner_answer(verbs::PUSH, &named, home());
     vault.done_or_confirmed(answer, &verbs::PUSH);
+    // The ticks that run the try of the pack's own work: the text is handed to the connector.
+    vault.ticks(8);
 }
 
 /// Sentence 5. `calendar.push`, then a close before the outcome, a reopen and a tick: the push is pending and no
@@ -45,28 +101,40 @@ fn pushed(vault: &mut Vault, event: Id, account: Id) {
 #[test]
 fn calendar_push_then_a_close_before_the_outcome_a_reopen_and_a_tick_the_push_is_pending_the_look_up_settles_it_the_filler_saw_exactly_one_put_and_the_late_echo_of_our_own_text_writes_nothing() {
     let (mut vault, account, event) = opened_with_an_account_both_ways_and_an_event();
-    pushed(&mut vault, event, account);
-    assert_eq!(puts_seen(&mut vault), vec![1], "the connector was asked to put once");
+    // THE INTENT STANDS BEFORE THE WRITE: the push's own act commits its row, pending, and the service was sent
+    // no request to put. In the receipts the push comes before the try of the work, and the try before the put.
+    let named = approval(&mut vault, event, account);
+    let receipts = committed(&mut vault, &named);
+    let place_of = |verb: &core_pack_api::base::register::Name| receipts.iter().position(|receipt| &receipt.verb == verb && receipt.end == ReceiptEnd::Applied);
+    let push_at = place_of(&verbs::PUSH).expect("the push is applied");
+    assert!(place_of(&verbs::PUSH_WRITE).is_none_or(|write_at| write_at > push_at), "the intent is committed before the try that writes: {receipts:?}");
     let pending = push_rows(&mut vault);
-    assert!(pending.len() == 1 && pending[0].state == PushState::Asked && pending[0].settled_at.is_none(), "the push is pending: {pending:?}");
+    assert!(pending.len() == 1 && pending[0].state == PushState::Asked && pending[0].settled_at.is_none() && pending[0].work.is_some() && pending[0].event_version == Some(named.version), "the push is pending, bound to the approved version: {pending:?}");
+    if place_of(&verbs::PUSH_WRITE).is_none() {
+        assert!(puts_sent(&mut vault).is_empty() && pending[0].handed_at.is_none(), "with the intent committed and no try run yet, the service was sent no put");
+    }
+    // The ticks that run the try: the service is sent ONE request to put and takes it.
+    vault.ticks(8);
+    assert_eq!((puts_sent(&mut vault), puts_seen(&mut vault)), (vec![1], vec![1]), "the connector was asked to put once");
+    let pending = push_rows(&mut vault);
+    assert!(pending.len() == 1 && pending[0].state == PushState::Asked && pending[0].handed_at.is_some() && pending[0].settled_at.is_none(), "the service took the put and its outcome is not known: the push is pending: {pending:?}");
     assert!(read(&mut vault, event).passports.is_empty(), "no passport is stated before the outcome is known");
     // A second push while the outcome is not known sends nothing.
-    let again = vault.owner_answer(verbs::PUSH, &PushArgs { event, account }, home());
-    let again = match again {
-        CallAnswer::Held { .. } => vault.confirm_every_open_ask().1.into_iter().map(|refusal| refusal.word).collect::<Vec<_>>(),
-        other => vec![refused(other).word],
-    };
-    assert_eq!(again, vec![words::PUSH_PENDING], "a push whose outcome is not known is not sent again");
-    assert_eq!(puts_seen(&mut vault), vec![1]);
+    let again = approval(&mut vault, event, account);
+    assert_eq!(refused_push(&mut vault, &again), vec![words::PUSH_PENDING], "a push whose outcome is not known is not sent again");
+    assert_eq!(puts_sent(&mut vault), vec![1], "counted at the service: every request it was sent, the refused ones too");
 
-    // The close before the outcome, the reopen, and the tick that fires the look-up.
+    // The close AFTER the service took the put and BEFORE its outcome is read, the reopen, ticks that give the
+    // work every chance of another try, and the tick that fires the look-up.
     vault.reopen();
+    vault.ticks(8);
+    assert_eq!(puts_sent(&mut vault), vec![1], "after the reopen no second request to put was sent");
     let fired = vault.tick_after(901_000);
     let settled: Vec<_> = fired.receipts.iter().filter(|receipt| receipt.verb == verbs::PUSH_SETTLE && receipt.actor.kind == core_pack_api::decls::grant::HolderKind::Pack).map(|receipt| receipt.word.clone()).collect();
     assert_eq!(settled, vec![Some(words::PUSHED)], "the look-up ran once, as the pack's own act: {fired:?}");
     let rows = push_rows(&mut vault);
     assert!(rows.len() == 1 && rows[0].state == PushState::Settled && rows[0].settled_at.is_some(), "the look-up settled the push: {rows:?}");
-    assert_eq!(puts_seen(&mut vault), vec![1], "the filler saw exactly one put");
+    assert_eq!((puts_sent(&mut vault), puts_seen(&mut vault)), (vec![1], vec![1]), "the filler saw exactly one put, counting every request it was sent");
     let seen = read(&mut vault, event);
     let passport = &seen.passports[0];
     assert!(seen.passports.len() == 1 && passport.system == TEAM && passport.uid == PLANNED_UID && passport.outbound && passport.present && passport.revision == rows[0].sequence && passport.content_hash == rows[0].content_hash, "the passport is stated when the push is settled: {seen:?}");
@@ -108,13 +176,10 @@ fn a_pull_between_a_push_and_its_look_up_reads_the_packs_own_text_and_writes_not
 fn a_push_over_a_text_the_vault_has_not_read_is_refused_and_the_connector_is_asked_for_no_put() {
     let (mut vault, account, event) = opened_with_an_account_both_ways_and_an_event();
     far_holds(&mut vault, false, &[PLANNED_UID]);
-    let answer = vault.owner_answer(verbs::PUSH, &PushArgs { event, account }, home());
-    let ended = match answer {
-        CallAnswer::Held { .. } => vault.confirm_every_open_ask().1.into_iter().map(|refusal| refusal.word).collect::<Vec<_>>(),
-        other => vec![refused(other).word],
-    };
-    assert_eq!(ended, vec![words::REVISION_BEHIND]);
-    assert!(puts_seen(&mut vault).is_empty() && push_rows(&mut vault).is_empty(), "no put, nothing pending");
+    let named = approval(&mut vault, event, account);
+    assert_eq!(refused_push(&mut vault, &named), vec![words::REVISION_BEHIND]);
+    vault.ticks(8);
+    assert!(puts_sent(&mut vault).is_empty() && push_rows(&mut vault).is_empty(), "no put, nothing pending");
 }
 
 /// An account that is attached read only takes no push; and a look-up that finds another text under the UID ends
@@ -122,22 +187,19 @@ fn a_push_over_a_text_the_vault_has_not_read_is_refused_and_the_connector_is_ask
 #[test]
 fn a_read_only_account_takes_no_push_and_a_look_up_that_finds_another_text_ends_the_push_as_a_conflict() {
     let (mut vault, read_only) = opened_with_an_account();
-    let made: EventPutOutput = put(&mut vault, &timed(PLANNED_UID, "planning of the quarter", clock(2026, 3, 5, 14, 0), clock(2026, 3, 5, 15, 0)));
-    let answer = vault.owner_answer(verbs::PUSH, &PushArgs { event: made.event, account: read_only }, home());
-    let ended = match answer {
-        CallAnswer::Held { .. } => vault.confirm_every_open_ask().1.into_iter().map(|refusal| refusal.word).collect::<Vec<_>>(),
-        other => vec![refused(other).word],
-    };
-    assert_eq!(ended, vec![words::ACCOUNT_READ_ONLY]);
+    let made: EventPutOutput = put(&mut vault, &planned());
+    let named = approval(&mut vault, made.event, read_only);
+    assert_eq!(refused_push(&mut vault, &named), vec![words::ACCOUNT_READ_ONLY]);
 
     let (mut vault, account, event) = opened_with_an_account_both_ways_and_an_event();
     pushed(&mut vault, event, account);
     // Another writer's text takes the place of ours at the service before the look-up.
     far_holds(&mut vault, false, &[PLANNED_UID]);
-    let looked: PushOutput = owner(&mut vault, verbs::PUSH_SETTLE, &PushArgs { event, account });
+    let looked: PushOutput = owner(&mut vault, verbs::PUSH_SETTLE, &PushRef { event, account });
     assert_eq!(looked.state, PushState::Differs);
     assert!(read(&mut vault, event).passports.is_empty(), "no passport is stated for a text the service does not hold");
-    assert_eq!(puts_seen(&mut vault), vec![1], "nothing is sent again");
+    vault.ticks(8);
+    assert_eq!(puts_sent(&mut vault), vec![1], "nothing is sent again");
 }
 
 /// The erase of an event that was pushed: the push's row, the passport the look-up stated and the kept text of
@@ -191,4 +253,88 @@ fn with_the_owners_admission_of_the_account_the_passport_the_look_up_states_is_s
     assert_eq!(puts_seen(&mut vault), vec![1], "the filler saw exactly one put");
     let echo = pull(&mut vault, account);
     assert_eq!((echo.listed, echo.import.unchanged, echo.import.proposed, echo.import.updated), (1, 1, 0, 0), "{echo:?}");
+}
+
+/// A reply that cannot be read: the service took the put and its answer does not read as the port's form. The
+/// intent stands, pending; no second request to put is sent, before the close or after the reopen; the look-up
+/// settles the push by what the service holds.
+#[test]
+fn a_put_whose_answer_cannot_be_read_leaves_the_push_pending_no_second_put_is_sent_and_the_look_up_settles_it() {
+    let (mut vault, account, event) = opened_with_an_account_both_ways_at(&format!("{GARBLED}team-0001/"));
+    pushed(&mut vault, event, account);
+    assert_eq!((puts_sent(&mut vault), puts_seen(&mut vault)), (vec![1], vec![1]), "the service took the one put");
+    let pending = push_rows(&mut vault);
+    assert!(pending.len() == 1 && pending[0].state == PushState::Asked && pending[0].handed_at.is_some(), "the answer did not read: the intent stands: {pending:?}");
+    vault.reopen();
+    vault.ticks(8);
+    vault.tick_after(901_000);
+    let rows = push_rows(&mut vault);
+    assert!(rows.len() == 1 && rows[0].state == PushState::Settled, "the look-up settled the push by its intent: {rows:?}");
+    assert_eq!(puts_sent(&mut vault), vec![1], "no second write started");
+}
+
+/// The approval names what it approves. A push held for the Owner's yes and approved AFTER the event changed
+/// sends nothing and ends in the pack's word; so does a push that names an older version, and one that names
+/// another revision at the destination than the one that stands there.
+#[test]
+fn a_push_approved_after_the_event_changed_sends_nothing_and_ends_in_calendar_event_changed_and_one_over_another_destination_revision_ends_in_calendar_destination_changed() {
+    let (mut vault, account, event) = opened_with_an_account_both_ways_and_an_event();
+    let named = approval(&mut vault, event, account);
+    // The event changes between the request and the approval (a held push), or before the request (a stale one).
+    let ended = match vault.owner_answer(verbs::PUSH, &named, home()) {
+        CallAnswer::Held { held, .. } => {
+            let _: EventPutOutput = put(&mut vault, &EventPut { summary: "planning of the quarter, moved to the large room".to_owned(), ..planned() });
+            vault.answer_the_ask_of(held);
+            vault.ticks_and_refusals(8).1.into_iter().map(|refusal| refusal.word).collect::<Vec<_>>()
+        }
+        CallAnswer::Done { .. } => {
+            // The Owner's own push went with no ask: the event changes before the try, and the try hands nothing over.
+            let _: EventPutOutput = put(&mut vault, &EventPut { summary: "planning of the quarter, moved to the large room".to_owned(), ..planned() });
+            let withdrawn: Vec<_> = vault.ticks(8).into_iter().filter(|receipt| receipt.verb == verbs::PUSH_WRITE).map(|receipt| receipt.word).collect();
+            assert_eq!(withdrawn, vec![Some(words::PUSH_WITHDRAWN)], "the try of a push whose event changed hands nothing over");
+            assert_eq!(push_rows(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![PushState::Withdrawn]);
+            refused_push(&mut vault, &named)
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(ended, vec![words::EVENT_CHANGED], "the push of a version that is no longer the event's sends nothing");
+    vault.ticks(8);
+    assert!(puts_sent(&mut vault).is_empty(), "the service was sent no request to put");
+    assert!(!vault.tables_holding(b"moved to the large room").iter().any(|table| table.starts_with("caldavstandin.")), "the newer text did not leave");
+    vault.reopen();
+
+    // The destination: the caller names a revision there that the vault does not hold.
+    let other = PushArgs { destination_revision: Some(7), ..approval(&mut vault, event, account) };
+    assert_eq!(refused_push(&mut vault, &other), vec![words::DESTINATION_CHANGED]);
+    vault.ticks(8);
+    assert!(puts_sent(&mut vault).is_empty(), "the service was sent no request to put");
+}
+
+/// The same for a push that is HELD: a member holds `calendar.push` by a Grant that names it, her push is a send
+/// and waits for the Owner's yes. The event changes while it waits; the yes then sends nothing, and the act ends in
+/// `calendar.event_changed`. With the event as she read it, her approved push is handed over once.
+#[test]
+fn a_members_push_held_for_the_owners_yes_and_approved_after_the_event_changed_sends_nothing_and_ends_in_calendar_event_changed() {
+    let (mut vault, account, event) = opened_with_an_account_both_ways_and_an_event();
+    let member = vault.let_in("a member who pushes", Some(home()));
+    vault.give(Holder::person(member.person), None, &[verbs::PUSH], Reach::At(home()));
+    let named = approval(&mut vault, event, account);
+    let answer = vault.call_as(&member.key, verbs::PUSH, &named, home());
+    let CallAnswer::Held { held, .. } = answer else { panic!("a member's push is a send and asks: {answer:?}") };
+    let _: EventPutOutput = put(&mut vault, &EventPut { summary: "planning of the quarter, moved to the large room".to_owned(), ..planned() });
+    vault.answer_the_ask_of(held);
+    let ended: Vec<_> = vault.ticks_and_refusals(8).1.into_iter().map(|refusal| refusal.word).collect();
+    assert_eq!(ended, vec![words::EVENT_CHANGED], "the yes to a push of an event that changed since sends nothing");
+    assert!(puts_sent(&mut vault).is_empty() && push_rows(&mut vault).is_empty(), "no request to put, no intent");
+
+    // She reads the event again and asks again: the Owner's yes to THAT version hands its text over, once.
+    let named = approval(&mut vault, event, account);
+    let answer = vault.call_as(&member.key, verbs::PUSH, &named, home());
+    let CallAnswer::Held { held, .. } = answer else { panic!("a member's push is a send and asks: {answer:?}") };
+    vault.answer_the_ask_of(held);
+    vault.ticks(8);
+    assert_eq!(puts_sent(&mut vault), vec![1], "one yes, one request to put");
+    let far = vault.tables_holding(b"moved to the large room");
+    vault.reopen();
+    assert!(far.iter().any(|table| table.starts_with("caldavstandin.")), "the approved version is what the service holds: {far:?}");
 }

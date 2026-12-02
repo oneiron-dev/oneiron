@@ -3,12 +3,12 @@
 use crate::forms::names as form;
 use crate::{PACK, effects, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Sync, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, WorkDecl, Words};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
 
@@ -29,12 +29,17 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     // The rows of the pack, and the read of a far calendar through the port (the pull's): neither is guarded.
     // A text handed to a connector to write at the service is a send: guarded.
-    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::WIRE_READ, guarded: false }, EffectDecl { name: effects::SENT_OUTSIDE, guarded: true }];
+    // The hand-over of an approved push by a try of the pack's work is not guarded a second time: the send was
+    // judged at `calendar.push`, and the connector's own entry is judged by itself when the try calls it.
+    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::WIRE_READ, guarded: false }, EffectDecl { name: effects::SENT_OUTSIDE, guarded: true }, EffectDecl { name: effects::WIRE_HANDED, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     // One pull for each attached account, armed by the attach and armed again by each pull (need G81).
     // One look-up for each push whose outcome is not known, armed by the push for its own row.
     d.jobs = vec![JobDecl::new(verbs::PULL, When::PerArming).at_its_subject().under_power(verbs::PULL), JobDecl::new(verbs::PUSH_SETTLE, When::PerArming).at_its_subject().under_power(verbs::PUSH_SETTLE)];
+    // The write of one committed push: one piece of work for each approved push. A try that finds the connector's
+    // entry held for an ask cannot wait; it ends in the Gate's word and the next try finds that same held entry.
+    d.work = vec![WorkDecl::new(verbs::PUSH_WRITE).may_be_taken_again(&[Name::new("gate.work_entry_guarded")])];
     d.ports_offered = vec![wire_port()];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
@@ -47,7 +52,7 @@ pub fn declaration() -> Declaration {
     // a nested call for the verb's power, the pack among them. They give the pack's own jobs nothing: none calls them.
     use crate::forms::mail;
     let of_mail = [mail::ACCOUNT_LIST, mail::DRAFT_PUT, mail::DRAFT_PUT_PARTS, mail::DRAFT_READ, mail::MESSAGE_SEND];
-    d.grant_asked = GrantAsked { powers: [verbs::PULL, verbs::PUSH_SETTLE, core_pack_api::decls::grant::powers::READ].into_iter().chain(of_mail).collect() };
+    d.grant_asked = GrantAsked { powers: [verbs::PULL, verbs::PUSH_SETTLE, verbs::PUSH_WRITE, core_pack_api::decls::grant::powers::READ].into_iter().chain(of_mail).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -106,15 +111,18 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // The pull writes rows and reads the far calendar through the port's `list` and `fetch`.
         VerbDecl::write(verbs::PULL, form::ACCOUNT_REF, form::PULL_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::ROWS, effects::WIRE_READ]).calling(ports::WIRE, ports::LIST).calling(ports::WIRE, ports::FETCH),
         // A push is a send: the event's text is written to a calendar that people outside read. It asks the wire
-        // what the service holds, then hands the text over with the condition "unchanged since it was read". A
-        // push of the revision before writes the event back.
-        VerbDecl::write(verbs::PUSH, form::PUSH_ARGS, form::PUSH_OUTPUT, OUTBOUND_SEND, Undo::ByVerb { verb: verbs::PUSH }, &[effects::ROWS, effects::SENT_OUTSIDE]).calling(ports::WIRE, ports::LOOK_UP).calling(ports::WIRE, ports::PUT),
+        // what the service holds and commits the push with the condition "unchanged since it was read"; the text
+        // is handed over by the pack's work. ONE-WAY: what was sent is not taken back; a correcting push is a
+        // fresh act with its own approval.
+        VerbDecl::write(verbs::PUSH, form::PUSH_ARGS, form::PUSH_OUTPUT, OUTBOUND_SEND, Undo::OneWay, &[effects::ROWS, effects::SENT_OUTSIDE]).calling(ports::WIRE, ports::LOOK_UP),
+        // The entry of the pack's work that hands one committed push to the connector: only the core calls it.
+        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::PUSH_WRITE, form::WORK_TRY, form::NOTHING, STANDING_GRANT_WORK, Undo::Unstated, &[effects::ROWS, effects::WIRE_HANDED]).calling(ports::WIRE, ports::PUT) },
         // An invitation is a send to people outside, and it is not taken back (a later cancel is a new send). The
         // verb writes a draft of mail's and a row of its own; what leaves, leaves by mail's own send, a nested
         // call that mail asks its person about. The recipients are in the frame.
         VerbDecl { reads_recipients: true, ..VerbDecl::write(verbs::INVITE_SEND, form::INVITE_ARGS, form::INVITE_OUTPUT, OUTBOUND_SEND, Undo::OneWay, &[effects::ROWS, effects::SENT_OUTSIDE]) },
         // The look-up of a push: it reads the far calendar and writes rows. Nothing leaves with it.
-        VerbDecl::write(verbs::PUSH_SETTLE, form::PUSH_ARGS, form::PUSH_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::ROWS, effects::WIRE_READ]).calling(ports::WIRE, ports::LOOK_UP),
+        VerbDecl::write(verbs::PUSH_SETTLE, form::PUSH_REF, form::PUSH_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::ROWS, effects::WIRE_READ]).calling(ports::WIRE, ports::LOOK_UP),
     ]
 }
 

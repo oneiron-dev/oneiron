@@ -31,6 +31,9 @@ pub mod names {
     pub const PULL_OUTPUT: Name = Name::new("calendar.form.pull_output");
     pub const PUSH_ARGS: Name = Name::new("calendar.form.push_args");
     pub const PUSH_OUTPUT: Name = Name::new("calendar.form.push_output");
+    pub const PUSH_REF: Name = Name::new("calendar.form.push_ref");
+    /// The core's frame of one try of the pack's work (`core_pack_api::WorkTry`).
+    pub const WORK_TRY: Name = Name::new("calendar.form.work_try");
     pub const INVITE_ARGS: Name = Name::new("calendar.form.invite_args");
     pub const INVITE_OUTPUT: Name = Name::new("calendar.form.invite_output");
     pub const WIRE_DISCOVER: Name = Name::new("calendar.form.wire_discover");
@@ -453,6 +456,20 @@ pub struct PullOutput {
 pub struct PushArgs {
     pub event: Id,
     pub account: Id,
+    /// The version of the event's row that is approved (`EventSeen::version`): a push of an event that changed
+    /// since sends nothing.
+    pub version: Id,
+    /// The SEQUENCE of the text the caller saw at the destination (the revision of the passport of the account's
+    /// system, `calendar.passport.read`, or of the push before): `None` when the caller saw none there. A push
+    /// over another revision sends nothing.
+    pub destination_revision: Option<u32>,
+}
+
+/// `calendar.push.settle` by hand: the push of one event to one account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushRef {
+    pub event: Id,
+    pub account: Id,
 }
 
 /// Where one push stands.
@@ -466,6 +483,9 @@ pub enum PushState {
     NotThere,
     /// A look-up found another text under the UID: the write did not land, or it was written over since.
     Differs,
+    /// The event or the account changed after the push was approved and before its text was handed to the
+    /// connector: nothing was handed over.
+    Withdrawn,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -671,9 +691,29 @@ pub struct PushRow {
     pub sequence: u32,
     pub content_hash: [u8; 32],
     pub state: PushState,
-    /// The moment of the act that asked the connector, and of the look-up that settled it (milliseconds).
+    /// The moment of the act that committed the push, and of the look-up that settled it (milliseconds).
     pub asked_at: u64,
     pub settled_at: Option<u64>,
+    /// The version of the event's row the push was approved for: the text is handed over only while the row
+    /// stands at it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_version: Option<Id>,
+    /// The condition of the write, as the push's own look-up found it: the resource that holds the UID at the
+    /// service and the revision it was read at. None: the service held none, and the write says "only if none".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over: Option<(String, String)>,
+    /// The one piece of work that hands this push's text to the connector: made from the push's key and the act
+    /// that committed it, so one approved act is one write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<Id>,
+    /// The moment a try of that work asked the connector (milliseconds). None: nothing was handed over yet, and
+    /// the look-up waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_at: Option<u64>,
+    /// The SEQUENCE and the content hash of each earlier write of this push's row that was handed over and did
+    /// not settle: evidence that a late copy of one of them is the pack's own text (the old pull request 10364).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<(u32, [u8; 32])>,
 }
 
 /// `calendar.invite_state`: keyed by the event's stored id, then the mail account's. Written from the event. It

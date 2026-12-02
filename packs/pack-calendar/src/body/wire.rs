@@ -57,6 +57,12 @@ pub(super) fn next_pull_secs(call: &Call, account: Id) -> u64 {
     min + spread % (max - min + 1)
 }
 
+/// The moment `secs` after the act's own, by checked arithmetic: a cadence so large that the moment cannot be
+/// written is refused and names its keys, never wrapped to an earlier time.
+pub(super) fn after_secs(call: &Call, secs: u64) -> Result<core_pack_api::rows::scope::Moment, Refusal> {
+    secs.checked_mul(1000).and_then(|ms| call.cx.at.0.checked_add(ms)).map(core_pack_api::rows::scope::Moment).ok_or_else(|| refuse(words::BAD_VALUE, "the seconds between two pulls are too many to name a moment: set calendar.pull.every_secs_min and calendar.pull.every_secs_max lower"))
+}
+
 /// A system and a calendar are named by the connector's opaque id. Refused: a link (a feed's link is a login,
 /// and the row would keep it), a name with a login in it, a name spelled as a handle of custody (old
 /// `passport/masked_key.rs`: a masked name is read as the name of another source, so one calendar's pull would

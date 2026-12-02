@@ -35,6 +35,11 @@ const PUT: Name = Name::new("caldavstandin.put");
 const LOOK_UP: Name = Name::new("caldavstandin.look_up");
 /// How many puts the far calendar took: one row, a count.
 pub const PUTS: Name = Name::new("caldavstandin.puts");
+/// How many requests to put the far calendar was SENT, the ones it refused too: one row, a count.
+pub const PUTS_SENT: Name = Name::new("caldavstandin.puts_sent");
+/// A collection under this path takes a put and answers bytes that do not read as the port's form (a reply cut
+/// short on its way back).
+pub const GARBLED: &str = "/garbled/";
 /// What the far calendar held after each set: the state a sync token names.
 const HISTORY: Name = Name::new("caldavstandin.history");
 /// Collections under this path keep sync tokens.
@@ -57,14 +62,14 @@ pub struct Far {
 
 impl Far {
     fn holds(&self, calendar: &str) -> bool {
-        calendar == CALENDAR || calendar.starts_with(SYNC) || self.resources.iter().any(|(href, _, _)| href.starts_with(calendar))
+        calendar == CALENDAR || calendar.starts_with(SYNC) || calendar.starts_with(GARBLED) || self.resources.iter().any(|(href, _, _)| href.starts_with(calendar))
     }
 }
 
 pub fn filler() -> (Declaration, Filler) {
     let mut d = Declaration::new(FILLER, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(FAR, FAR, Shape::Table), KindDecl::new(PUTS, PUTS, Shape::Table), KindDecl::new(HISTORY, HISTORY, Shape::Table)];
+    d.kinds = vec![KindDecl::new(FAR, FAR, Shape::Table), KindDecl::new(PUTS, PUTS, Shape::Table), KindDecl::new(PUTS_SENT, PUTS_SENT, Shape::Table), KindDecl::new(HISTORY, HISTORY, Shape::Table)];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     d.verbs = vec![
         VerbDecl::write(SET, FORM_FAR, FORM_FAR, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
@@ -88,6 +93,10 @@ fn far_key() -> RowKey {
 
 fn history_key() -> RowKey {
     RowKey::new(HISTORY, b"history".to_vec())
+}
+
+fn puts_sent_key() -> RowKey {
+    RowKey::new(PUTS_SENT, b"puts sent".to_vec())
 }
 
 fn puts_key() -> RowKey {
@@ -160,7 +169,10 @@ impl CompiledBody for Filler {
         }
         if name == &PUT {
             let asked: WirePut = postcard::from_bytes(&request).map_err(|_| unreadable())?;
-            let ended = |end: WireEnd| answer(postcard::to_allocvec(&WirePutAnswer { end, resource: None, revision: None }).expect("plain data"));
+            // Every request to put is counted, before any condition is read: the refused ones too.
+            let sent = view.get(&puts_sent_key()).and_then(|row| row.read::<u32>()).unwrap_or(0) + 1;
+            let counted = || Batch::new().put(Draft::of(puts_sent_key(), PUTS_SENT, cx.place, &sent));
+            let ended = |end: WireEnd| Ok(Answer { output: postcard::to_allocvec(&WirePutAnswer { end, resource: None, revision: None }).expect("plain data"), batch: counted(), ..Answer::default() });
             if !far.holds(&asked.calendar) {
                 return ended(WireEnd::NotThere);
             }
@@ -179,8 +191,10 @@ impl CompiledBody for Filler {
             };
             far.resources.retain(|(held, _, _)| held != &href);
             far.resources.push((href.clone(), format!("\"etag-after-put-{puts}\""), asked.text));
-            let batch = Batch::new().put(Draft::of(far_key(), FAR, cx.place, &far)).put(Draft::of(puts_key(), PUTS, cx.place, &puts));
-            return Ok(Answer { output: postcard::to_allocvec(&WirePutAnswer { end: WireEnd::Done, resource: Some(href), revision: None }).expect("plain data"), batch, ..Answer::default() });
+            let batch = counted().put(Draft::of(far_key(), FAR, cx.place, &far)).put(Draft::of(puts_key(), PUTS, cx.place, &puts));
+            // The service took the text; under `GARBLED` its reply does not read.
+            let output = if asked.calendar.starts_with(GARBLED) { vec![0xff; 3] } else { postcard::to_allocvec(&WirePutAnswer { end: WireEnd::Done, resource: Some(href), revision: None }).expect("plain data") };
+            return Ok(Answer { output, batch, ..Answer::default() });
         }
         let asked: WireFetch = postcard::from_bytes(&request).map_err(|_| unreadable())?;
         let fetched = if !far.holds(&asked.calendar) {

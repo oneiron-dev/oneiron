@@ -105,6 +105,9 @@ pub mod verbs {
     pub const PUSH: Name = Name::new("calendar.push");
     /// The look-up that settles a push whose outcome is not known. Also the job armed for each push.
     pub const PUSH_SETTLE: Name = Name::new("calendar.push.settle");
+    /// The pack's own work that hands the text of one committed push to the connector: one piece for each
+    /// approved push, tried by the core. Only the core calls it.
+    pub const PUSH_WRITE: Name = Name::new("calendar.push.write");
     /// The send verb of an invitation: one revision of one event to the recipients its frame names. It writes a
     /// draft of mail's with the calendar text as its part, written from the event, and calls mail's own send.
     pub const INVITE_SEND: Name = Name::new("calendar.invite.send");
@@ -120,6 +123,10 @@ pub mod effects {
     /// What a push hands to the connector to write at the service: the text of an event, shown to whoever reads
     /// that calendar there. Guarded: a push is a send.
     pub const SENT_OUTSIDE: Name = Name::new("calendar.sent_outside");
+    /// The text of a push that was approved and committed, handed to the connector's own entry by a try of the
+    /// pack's work. The send was judged at `calendar.push`, where the guarded effect is named; what leaves the
+    /// vault leaves by the connector's entry, which the Gate judges by itself.
+    pub const WIRE_HANDED: Name = Name::new("calendar.wire_handed");
 }
 
 /// The port a connector pack fills, one pack for each account (the account's row names it), and its six members.
@@ -166,7 +173,9 @@ pub mod purposes {
     pub const EVIDENCE: Purpose = Purpose::new("calendar.evidence");
     /// The mark an account's row keeps of the address its person is invited by.
     pub const OWN_ADDRESS: Purpose = Purpose::new("calendar.own_address");
-    pub const ALL: &[Purpose] = &[UID, ACCOUNT, TEXT, REVIEW, CURSOR, EVIDENCE, OWN_ADDRESS];
+    /// The one piece of work of one approved push: the push's key and the act that committed it.
+    pub const PUSH_WORK: Purpose = Purpose::new("calendar.push_work");
+    pub const ALL: &[Purpose] = &[UID, ACCOUNT, TEXT, REVIEW, CURSOR, EVIDENCE, OWN_ADDRESS, PUSH_WORK];
 }
 
 /// The words a refusal of this pack can end in, and the words of its receipts.
@@ -231,8 +240,14 @@ pub mod words {
     pub const PUSHED: Name = Name::new("calendar.pushed");
     /// The word a settle's receipt ends in when the service holds another text of the event, or none.
     pub const CONFLICT: Name = Name::new("calendar.conflict");
-    pub const RECEIPT_WORDS: &[Name] = &[PAUSED_LOGIN_REFUSED, PUSHED, CONFLICT];
-    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, SYSTEM_TAKEN_WIDER, SYSTEM_TAKEN_NARROWER, ACCOUNT_EXISTS, WIRE_LATER, SERIES_TOO_DENSE, PERSONS_WORD, ACCOUNT_ELSEWHERE, REVIEW_CHANGED, ACCOUNT_READ_ONLY, ACCOUNT_PAUSED, PUSH_PENDING, REVISION_BEHIND, NO_SUCH_PUSH, EVENT_CHANGED, NO_AGREEMENT, MAIL_REFUSED];
+    /// The word a try's receipt ends in when the event or the account changed after the push was approved:
+    /// nothing was handed to the connector.
+    pub const PUSH_WITHDRAWN: Name = Name::new("calendar.push_withdrawn");
+    /// The destination holds another revision of the event than the one the push names: read the event's
+    /// passports again and name what stands there.
+    pub const DESTINATION_CHANGED: Name = Name::new("calendar.destination_changed");
+    pub const RECEIPT_WORDS: &[Name] = &[PAUSED_LOGIN_REFUSED, PUSHED, CONFLICT, PUSH_WITHDRAWN];
+    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, SYSTEM_TAKEN_WIDER, SYSTEM_TAKEN_NARROWER, ACCOUNT_EXISTS, WIRE_LATER, SERIES_TOO_DENSE, PERSONS_WORD, ACCOUNT_ELSEWHERE, REVIEW_CHANGED, ACCOUNT_READ_ONLY, ACCOUNT_PAUSED, PUSH_PENDING, REVISION_BEHIND, NO_SUCH_PUSH, EVENT_CHANGED, NO_AGREEMENT, MAIL_REFUSED, DESTINATION_CHANGED];
 }
 
 /// The compiled body a host adds beside [`declaration`].

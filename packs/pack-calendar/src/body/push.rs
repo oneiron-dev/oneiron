@@ -2,8 +2,13 @@
 //!
 //! Old code: `crates/oneiron/src/calendar/connectors/outbound.rs` (REWRITE: the old code is the list of cases) and
 //! `connectors/remote.rs`, `render_component` (what an owner's event renders as). The cases kept:
-//! - the pending state is written BEFORE anything is known of the outcome, and a push whose outcome is not known is
-//!   never sent again on a guess: a look-up of what the service holds settles it;
+//! - THE INTENT STANDS BEFORE THE WRITE (old `outbound.rs`, the outbox staged first): `calendar.push` commits the
+//!   push's row, pending and bound to the event's approved version, and enqueues ONE piece of the pack's own work;
+//!   a try of that work hands the text to the connector. Whatever the try hears (an answer, one that does not
+//!   read, none at hand, a refusal), the intent stands and no second write starts: a push whose outcome is not
+//!   known is never sent again on a guess, and a look-up of what the service holds settles it;
+//! - the approval names what it approves: the event's version and the revision the destination holds. A push
+//!   approved after either changed hands nothing over;
 //! - the write carries the condition "unchanged since it was read": the vault must have read the text the service
 //!   holds (its admitted passport of this system, or its own settled push); a text it has not read is never
 //!   written over (the old `EtagMismatch`, "it never overwrites blind");
@@ -22,15 +27,15 @@ use super::wire::{account, account_key, asked, next_pull_secs};
 use super::{Call, args, done, refuse};
 use crate::claim_text::{Fact, PassportValue};
 use crate::claim_values::{CalendarBusyTransparency, CalendarStatus, CalendarTimeKind, CalendarWallTimeValue};
-use crate::forms::{AccountRow, PushArgs, PushOutput, PushRow, PushState, SourceTextRow, WireEnd, WireLookUp, WireLookedUp, WirePut, WirePutAnswer};
+use crate::forms::{AccountRow, PushArgs, PushOutput, PushRef, PushRow, PushState, SourceTextRow, WireEnd, WireLookUp, WireLookedUp, WirePut};
 use crate::ics::{escape_ics_text, ics_utc_timestamp};
-use crate::{PACK, keys, kinds, ports, verbs, words};
+use crate::{PACK, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{EntityId, NewClaim, Source, Stake, claim_key};
-use core_pack_api::rows::scope::{Moment, Window, level};
+use core_pack_api::rows::scope::{Window, level};
 use core_pack_api::rows::store::{Batch, RowKey};
-use core_pack_api::{Answer, armed_about};
+use core_pack_api::{Answer, BoundEnvelope, PortAnswer, PortCall, WorkTry, armed_about};
 
 /// The product id of a text the pack renders for a calendar.
 const PRODUCT_ID: &str = "-//oneiron//calendar//EN";
@@ -120,13 +125,19 @@ fn seen(row: &PushRow) -> PushOutput {
     PushOutput { event: row.event, account: row.account, sequence: row.sequence, state: row.state }
 }
 
-/// `calendar.push`: asks the wire what the service holds under the event's UID, and when the vault has read that
-/// (or the service holds nothing and the vault knows of nothing there) hands the event's text to the connector
-/// with that condition. It writes the push's row as asked and arms the look-up that settles it; it states no
-/// passport: only the look-up knows what the service holds.
+/// `calendar.push`: checks that the event and the destination stand as the approval names them, asks the wire what
+/// the service holds under the event's UID (a read), and when the vault has read that (or the service holds nothing
+/// and the vault knows of nothing there) COMMITS THE INTENT: the push's row, pending, with the SEQUENCE and the
+/// content hash of the text, the event's approved version and the condition of the write. It hands nothing to the
+/// connector itself: it enqueues the one piece of work that does ([`write`]) and arms the look-up that settles it.
+/// It states no passport: only the look-up knows what the service holds.
 pub(crate) fn push(call: &Call, named: PushArgs) -> Result<Answer, Refusal> {
     let to = pushed_to(call, named.account)?;
     let event = load_one(call, EntityId(named.event)).filter(|event| event.place == call.cx.place).ok_or_else(no_such_event)?;
+    // The approval names the version it approves: an event that changed since is not the one that was approved.
+    if event.version != named.version {
+        return Err(refuse(words::EVENT_CHANGED, "the event changed since it was read: read it again and name that version"));
+    }
     // NOT DONE: a series goes to a service as ONE text with its exceptions; this build writes single events.
     if event.has_series() || event.believed().any(|fact| matches!(fact, Fact::SeriesException(_))) {
         return Err(refuse(words::BAD_VALUE, "a series and a detached occurrence are not pushed by this build"));
@@ -153,39 +164,81 @@ pub(crate) fn push(call: &Call, named: PushArgs) -> Result<Answer, Refusal> {
     let settled = before.as_ref().filter(|row| row.state == PushState::Settled);
     let there = held.found.as_ref().map(|found| (found, event_in(&found.text, &uid)));
     let behind = || refuse(words::REVISION_BEHIND, "the service holds a text of this event that the vault has not read, or holds none where the vault read one: pull the account, then push");
-    let (resource, unchanged_since, floor) = match &there {
-        None if own.is_none() && settled.is_none() => (None, None, None),
+    let (over, floor) = match &there {
+        None if own.is_none() && settled.is_none() => (None, None),
         None => return Err(behind()),
         Some((found, Some(came))) => {
             let read = |sequence: u32, hash: [u8; 32]| came.event.sequence == sequence && came.event.content_hash == hash;
             if !(own.is_some_and(|value| read(value.revision, value.content_hash)) || settled.is_some_and(|row| read(row.sequence, row.content_hash))) {
                 return Err(behind());
             }
-            (Some(found.resource.clone()), Some(found.revision.clone()), Some(came.event.sequence))
+            (Some((found.resource.clone(), found.revision.clone())), Some(came.event.sequence))
         }
         Some((_, None)) => return Err(behind()),
     };
+    // The destination's revision as the approval names it: what stands there is what the caller saw there.
+    if floor != named.destination_revision {
+        return Err(refuse(words::DESTINATION_CHANGED, "the destination holds another revision of the event than the push names: read the event's passports again"));
+    }
     // The SEQUENCE is raised only when the service already holds the UID.
     let highest = admitted.iter().filter(|value| value.uid == uid).map(|value| value.revision).chain(floor).max().unwrap_or(0);
     let sequence = if floor.is_some() { highest.checked_add(1).ok_or_else(|| refuse(words::BAD_VALUE, "the event's SEQUENCE cannot be raised"))? } else { highest };
-    let written_at = call.core.memory().read_row(call.view, &event_key(event.id)).map_or(0, |row| row.stamp.when.0 / 1000);
-    let text = rendered(&event, sequence, &call.core.memory().read_document(call.view, event.id).unwrap_or_default(), written_at)?;
-    let content_hash = event_in(&text, &uid).ok_or_else(|| refuse(words::TEXT_UNREADABLE, "the text rendered for the event does not read back as one event"))?.event.content_hash;
-    let put = WirePut { account: named.account, calendar: to.calendar.clone(), uid, resource, unchanged_since, text };
-    let answer: WirePutAnswer = match asked(call, &to.connector, ports::PUT, &put)? {
-        Ok(answer) => answer,
-        Err(waits) => return Ok(waits),
-    };
-    match answer.end {
-        // Whatever the answer names, what the service holds now is looked up: an answer is no proof of it.
-        WireEnd::Done | WireEnd::Later => {}
-        WireEnd::LoginRefused => return Err(refuse(words::LOGIN_REFUSED, "the connector's login was refused: nothing was pushed")),
-        WireEnd::Changed | WireEnd::NotThere => return Err(behind()),
-    }
-    let row = PushRow { event: event.id.0, account: named.account, sequence, content_hash, state: PushState::Asked, asked_at: call.cx.at.0, settled_at: None };
+    let content_hash = text_of(call, &event, sequence)?.1;
+    // One approved act is one write: the work is named by the push's key and by this act, so the act run again
+    // enqueues the same piece, and a later push of the same event is another.
+    let work = Id::of(purposes::PUSH_WORK, &[&key.key, &call.cx.act.to_stored()]);
+    // The evidence of the writes before this one that were handed over and did not settle: a late copy of one of
+    // them is still the pack's own text (the old pull request 10364).
+    let mut earlier = before.as_ref().map_or(Vec::new(), |row| row.earlier.clone());
+    earlier.extend(before.as_ref().filter(|row| row.state != PushState::Settled && row.handed_at.is_some()).map(|row| (row.sequence, row.content_hash)));
+    let row = PushRow { event: event.id.0, account: named.account, sequence, content_hash, state: PushState::Asked, asked_at: call.cx.at.0, settled_at: None, event_version: Some(event.version), over, work: Some(work), handed_at: None, earlier };
     let batch = put_from_event(call, &kinds::PUSH_STATE, key.clone(), event.id, event.place, &row, Batch::new())?;
-    let due = Moment(call.cx.at.0 + next_pull_secs(call, named.account) * 1000);
-    done(&seen(&row), batch).map(|answer| answer.arming(verbs::PUSH_SETTLE, key, due))
+    let due = super::wire::after_secs(call, next_pull_secs(call, named.account))?;
+    let about = postcard::to_allocvec(&PushRef { event: event.id.0, account: named.account }).expect("plain data");
+    done(&seen(&row), batch).map(|answer| answer.enqueuing(verbs::PUSH_WRITE, &work.to_stored(), about).arming(verbs::PUSH_SETTLE, key, due))
+}
+
+/// The text of the event as it stands, at `sequence`, and its content hash as the pack's own parser reads it.
+fn text_of(call: &Call, event: &EventState, sequence: u32) -> Result<(Vec<u8>, [u8; 32]), Refusal> {
+    let written_at = call.core.memory().read_row(call.view, &event_key(event.id)).map_or(0, |row| row.stamp.when.0 / 1000);
+    let text = rendered(event, sequence, &call.core.memory().read_document(call.view, event.id).unwrap_or_default(), written_at)?;
+    let content_hash = event_in(&text, event.uid()).ok_or_else(|| refuse(words::TEXT_UNREADABLE, "the text rendered for the event does not read back as one event"))?.event.content_hash;
+    Ok((text, content_hash))
+}
+
+/// `calendar.push.write`: one try of the work of one committed push, the pack's own act. It finds the intent its
+/// work was enqueued for and hands the event's text to the connector, bound to the event's row at the approved
+/// version, with the condition the push's look-up found. It hands nothing over when the intent is no longer
+/// pending, and it WITHDRAWS the intent when the event or the account no longer stand as they were approved.
+/// Whatever the connector answers, this try is the work's last: the intent stands and the look-up settles it. A
+/// connector's entry that is held for an ask fails the try (`gate.work_entry_guarded`); the next try makes the
+/// same request and finds that same held entry, and its answer after the yes: no second request is made.
+pub(crate) fn write(call: &Call, input: &[u8]) -> Result<Answer, Refusal> {
+    let work = WorkTry::read(input)?;
+    let about: PushRef = args(&work.bytes)?;
+    let key = push_key(EntityId(about.event), about.account);
+    let nothing = || done(&(), Batch::new());
+    let Some(mut row) = push_row(call, &key).filter(|row| row.state == PushState::Asked && row.work.is_some_and(|id| id.to_stored().as_slice() == work.key.as_slice())) else { return nothing() };
+    // An event that is gone took its push's row with it; one out of this act's reach is left as it stands.
+    let Some(event) = load_one(call, EntityId(row.event)).filter(|event| event.place == call.cx.place) else { return nothing() };
+    let stands = pushed_to(call, row.account).ok().filter(|_| row.event_version == Some(event.version));
+    let text = stands.as_ref().and_then(|_| text_of(call, &event, row.sequence).ok()).filter(|(_, hash)| *hash == row.content_hash);
+    let (Some(to), Some((text, _))) = (stands, text) else {
+        // Not what was approved any more: nothing is handed over, and the look-up has nothing to look up.
+        (row.state, row.settled_at) = (PushState::Withdrawn, Some(call.cx.at.0));
+        let batch = put_from_event(call, &kinds::PUSH_STATE, key.clone(), event.id, event.place, &row, Batch::new())?;
+        return done(&(), batch).map(|answer| answer.ending_in(words::PUSH_WITHDRAWN).disarming(verbs::PUSH_SETTLE, key));
+    };
+    let (resource, unchanged_since) = row.over.clone().unzip();
+    let put = WirePut { account: row.account, calendar: to.calendar.clone(), uid: event.uid().to_owned(), resource, unchanged_since, text };
+    let bound = BoundEnvelope::of_row(event_key(event.id), event.version, call.cx.actor.id);
+    let to_put = PortCall::new(ports::WIRE, ports::PUT).filled_by(to.connector.clone());
+    if let PortAnswer::Held(held) = call.core.call_port(&to_put, &postcard::to_allocvec(&put).expect("plain data"), Some(&bound)) {
+        return Ok(Answer::waiting_on(held));
+    }
+    // Asked. An answer is no proof of what the service holds, and no answer is no proof that it holds nothing.
+    row.handed_at = Some(call.cx.at.0);
+    done(&(), put_from_event(call, &kinds::PUSH_STATE, key, event.id, event.place, &row, Batch::new())?)
 }
 
 /// `calendar.push.settle`: the look-up of one push whose outcome is not known. The job's firing names the push by
@@ -196,7 +249,7 @@ pub(crate) fn settle(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Ans
     let key = if call.cx.is_own_act_of(&PACK) {
         armed_about(input).ok().filter(|about| about.table == kinds::PUSH_STATE).ok_or_else(|| refuse(words::NO_SUCH_PUSH, "the firing is about no push"))?
     } else {
-        let named = args::<PushArgs>(frame_args)?;
+        let named = args::<PushRef>(frame_args)?;
         push_key(EntityId(named.event), named.account)
     };
     // A push that is settled, or whose event or account is gone or detached, is looked up no more.
@@ -206,6 +259,11 @@ pub(crate) fn settle(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Ans
     if row.state != PushState::Asked || !to.attached {
         return nothing_to_do(&row);
     }
+    let again = super::wire::after_secs(call, next_pull_secs(call, row.account))?;
+    // Nothing was handed to the connector yet (the work's try has not run): there is no outcome to look up.
+    if row.handed_at.is_none() && row.work.is_some() {
+        return done(&seen(&row), Batch::new()).map(|answer| answer.arming(verbs::PUSH_SETTLE, key, again));
+    }
     let look_up = WireLookUp { account: row.account, calendar: to.calendar.clone(), uid: event.uid().to_owned() };
     let held: WireLookedUp = match asked(call, &to.connector, ports::LOOK_UP, &look_up)? {
         Ok(held) => held,
@@ -213,7 +271,6 @@ pub(crate) fn settle(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Ans
     };
     if held.end != WireEnd::Done {
         // The service could not tell: nothing is known, nothing is written, and the look-up is asked again.
-        let again = Moment(call.cx.at.0 + next_pull_secs(call, row.account) * 1000);
         return done(&seen(&row), Batch::new()).map(|answer| answer.arming(verbs::PUSH_SETTLE, key, again));
     }
     let there = held.found.as_ref().map(|found| event_in(&found.text, event.uid()));

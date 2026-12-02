@@ -110,6 +110,8 @@ impl CompiledBody for CalendarBody {
             invite::send(&call, args(&frame.args)?, &frame.recipients)
         } else if name == &verbs::PUSH {
             push::push(&call, args(&frame.args)?)
+        } else if name == &verbs::PUSH_WRITE {
+            push::write(&call, input)
         } else if name == &verbs::PUSH_SETTLE {
             push::settle(&call, input, &frame.args)
         } else if name == &verbs::OCCURRENCES {
