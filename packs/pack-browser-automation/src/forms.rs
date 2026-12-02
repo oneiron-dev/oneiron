@@ -392,6 +392,11 @@ pub struct StepStateRow {
     /// unknown and keeps `sent_under`, so that an answer for its own act can still settle it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flagged: Option<Name>,
+    /// The act the step left under, kept for good (`sent_under` goes once the outcome is told): the id the driver
+    /// writes on the step's receipt. The recorded trail hands on a typed text and a chosen option only for a step
+    /// whose receipt names one of these. None for a press that is prepared and has not left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_under: Option<Id>,
 }
 
 // NAMES[web-access]: the forms of `web.render.render`, spelt again from that pack's names page.
@@ -607,6 +612,11 @@ pub mod driver {
 
     /// One step of the recorder's trail: the receipt of the effect and, beside its fields, the act's OPERANDS, from
     /// which a replay is drafted. Only the recorder's trail carries operands; the receipt of an act does not.
+    /// A PERSON'S INPUT IS NEVER IN THE TRAIL (old `session/demonstration.rs`): THE RECORDER KEEPS THE CLIENT'S ACTS
+    /// AND NOTHING A PERSON TYPES, CHOOSES OR CLICKS. A RECORDING ENDS AT A HAND-OVER TO A PERSON AND STARTS AGAIN
+    /// ONLY AFTER THE RELEASE. The client does not lean on it: it hands on a typed text and a chosen option only
+    /// for a step whose receipt names (`act`) one of the seat's own journalled acts, which it checked against the
+    /// live row when it made them; for every other step it withholds both and says so (`withheld`).
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub struct RecordedStep {
         #[serde(flatten)]
@@ -617,21 +627,31 @@ pub mod driver {
         /// The control's semantic locator (`Row::locator`): what a replay stores and resolves on the page then.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub target_locator: Option<String>,
-        /// The option a select chose.
+        /// The option a select chose, of one of the seat's own acts only.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub option: Option<String>,
-        /// The text a type typed, ONLY where the field was neither masked nor a secret: the driver's recorder
-        /// leaves it out of such a field, and the client leaves it out again wherever `secret_typed` is set or
-        /// the one classifier reads the text as a secret under the control's role and name.
+        /// The text a type typed, of one of the seat's own acts only, and ONLY where the field was neither masked
+        /// nor a secret: the driver's recorder leaves it out of such a field, and the client leaves it out again
+        /// wherever `target_secret` or `secret_typed` is set or the one classifier reads the text as a secret
+        /// under the control's role and name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub text: Option<String>,
+        /// THE FIELD'S OWN SECRET MARK, as the recorder read the field before the act (`Row::secret` is some, or
+        /// the field is protected): it is taken FIRST, before any label and whatever the text reads as (old
+        /// `session/trail.rs`, `typed_secret_kind`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub target_secret: bool,
         /// A secret was typed: its text is never in the trail.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pub secret_typed: bool,
+        /// The step's receipt names none of the seat's own acts, and a text or an option the recorder kept for it
+        /// was withheld. The driver never sets it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub withheld: bool,
     }
 
-    /// What the driver's recorder kept of a seat: its effects, oldest first. The client reads the recorder's
-    /// answer as this form and hands on these fields and no other.
+    /// What the driver's recorder kept of a seat: the client's effects, oldest first, and never a person's input.
+    /// The client reads the recorder's answer as this form and hands on these fields and no other.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
     pub struct RecordedTrail {
         #[serde(default)]

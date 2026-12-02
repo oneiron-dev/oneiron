@@ -4,3 +4,4 @@
 
 mod gate;
 mod harness;
+mod recorded_trail;

@@ -27,7 +27,7 @@ use core_pack_api::rows::store::{Batch, Draft, Expected, View};
 use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, FarAnswer, LookUpFrame, OutcomeTold, OutsideOutcome, PortCall, RequestFrame};
 use serde::de::DeserializeOwned;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The most pages of rows one read of a target follows.
 pub const PAGES_AT_MOST: usize = 64;
@@ -280,7 +280,7 @@ fn start_step(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn C
     fields.extend(step.origin.map(|origin| ("origin".to_string(), origin)));
     fields.extend(step.seen.map(|seen| ("control".to_string(), seen.name)));
     fields.extend(step.class.map(|class| ("class".to_string(), class.to_string())));
-    let state = |step| StepStateRow { step, press: false, state: words::UNKNOWN, sent_under: Some((journalled.act, journalled.number)), picture: None, picture_not_kept: None, at: cx.at, settled_at: None, flagged: None };
+    let state = |step| StepStateRow { step, press: false, state: words::UNKNOWN, sent_under: Some((journalled.act, journalled.number)), picture: None, picture_not_kept: None, at: cx.at, settled_at: None, flagged: None, left_under: Some(cx.act) };
     let (id, sequence, batch) = step_rows(body, cx, view, core, seat, stored.place, step.driver_verb, fields, state)?;
     done(&StepStarted { step: id, seat, sequence, state: words::UNKNOWN }, batch)
 }
@@ -416,7 +416,7 @@ pub(super) fn prepare(body: &BrowserBody, cx: &ActContext, view: &dyn View, core
     fields.extend(quote.into_iter().flat_map(|quote| [("quote_amount".to_string(), quote.amount.to_string()), ("quote_currency".to_string(), quote.currency)]));
     fields.extend(page.origin.clone().map(|origin| ("origin".to_string(), origin)));
     fields.extend(FROZEN_FIELDS.into_iter().zip([frozen.target, frozen.locator, frozen.role, frozen.url, frozen.scope, frozen.generation.to_string(), frozen.counterparty]).map(|(name, value)| (name.to_string(), value)));
-    let state = |step| StepStateRow { step, press: true, state: words::PREPARED, sent_under: None, picture: None, picture_not_kept: None, at: cx.at, settled_at: None, flagged: None };
+    let state = |step| StepStateRow { step, press: true, state: words::PREPARED, sent_under: None, picture: None, picture_not_kept: None, at: cx.at, settled_at: None, flagged: None, left_under: None };
     let (id, sequence, batch) = step_rows(body, cx, view, core, args.seat, stored.place, "click", fields, state)?;
     Ok(done(&StepStarted { step: id, seat: args.seat, sequence, state: words::PREPARED }, batch)?.ending_in(words::PREPARED))
 }
@@ -471,7 +471,7 @@ pub(super) fn press(body: &BrowserBody, verb: &Name, cx: &ActContext, view: &dyn
     let input = json!({ "ref": frozen.target });
     let asked = DriverAct { seat: args.seat.to_hex(), act: cx.act.to_hex(), verb: "click".into(), input, effect_class: Some(class), screenshot: body.switch(cx, &keys::STEP_PICTURE), frozen: Some(frozen), held };
     let (_, journalled) = journal(cx, view, core, args.seat, ports::DRIVER_PRESS, PATH_PRESS, &asked)?;
-    (state.state, state.sent_under, state.at) = (words::UNKNOWN, Some((journalled.act, journalled.number)), cx.at);
+    (state.state, state.sent_under, state.at, state.left_under) = (words::UNKNOWN, Some((journalled.act, journalled.number)), cx.at, Some(cx.act));
     let key = core_pack_api::rows::store::RowKey::new(kinds::TABLE_STEP_STATE, key);
     let draft = Draft::in_form(key.clone(), kinds::STEP_STATE, stored.place, &state).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the step's state does not encode"))?;
     let state_put = core.memory().put_table_row(view, body.kind(&kinds::STEP_STATE), &write_context(cx, core), draft, &[record_key(RecordId(args.step))])?;
@@ -604,9 +604,12 @@ fn rendered_of(page: RenderedPage) -> Rendered {
 }
 
 /// `browser.recorded.read`: the recorder's trail, read as the contract's form and written again (nothing the
-/// contract does not name is handed on), for the pack `workflow-replay`. Each step carries its act's operands,
-/// bounded. A typed text is handed on only where the recorder marks no secret AND the one classifier reads none in
-/// it under the control's role and name; else the step says that a secret was typed, and never its text.
+/// contract does not name is handed on), for the pack `workflow-replay`. A PERSON'S INPUT IS NEVER IN THE TRAIL
+/// (the old `session/demonstration.rs`): a typed text and a chosen option are handed on only for a step whose
+/// receipt names one of this seat's own journalled acts (each was checked against the live row when it was made);
+/// for every other step both are withheld and the step says so. Of an own act: the field's own secret mark is
+/// taken FIRST, then the recorder's mark, then the one classifier under the control's role and name (the old
+/// `session/trail.rs`); a secret leaves the mark that one was typed, and never its text.
 pub(super) fn recorded(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SeatRef) -> Result<Answer, Refusal> {
     let (_, seat) = seat_row(cx, view, core, args.seat)?;
     agent_has(cx, &seat)?;
@@ -614,16 +617,26 @@ pub(super) fn recorded(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, a
     if trail.steps.len() > RECORDED_STEPS_AT_MOST {
         return Err(too_large("the recorder's trail (its steps)"));
     }
+    let states = view.scan(&kinds::TABLE_STEP_STATE, &step_state_prefix(args.seat));
+    let own_acts: BTreeSet<String> = states.iter().filter_map(|(_, stored)| stored.read_in_form::<StepStateRow>().ok()?.left_under).map(|act| act.to_hex()).collect();
     for step in &mut trail.steps {
         if [&step.target_role, &step.target_locator, &step.option, &step.text].into_iter().flatten().any(|operand| operand.len() > OPERAND_BYTES_CEILING) {
             return Err(too_large("an operand of a recorded step"));
         }
-        let Some(text) = step.text.take() else { continue };
-        let field = Row { target: String::new(), locator: step.target_locator.clone().unwrap_or_default(), role: step.target_role.clone().unwrap_or_default(), name: step.receipt.target_name.clone().unwrap_or_default(), value: None, states: Vec::new(), depth: 0, href: None, level: None, datetimes: Vec::new(), unavailable: Vec::new(), secret: None, quote: None, item_id: None, item_from: None };
-        if step.secret_typed || masked(&text) || typed_secret_kind(&field, &text).map_err(|_| too_large("a typed text of a recorded step"))?.is_some() {
-            step.secret_typed = true;
-        } else {
-            step.text = Some(text);
+        let (text, own) = (step.text.take(), step.receipt.act.as_ref().is_some_and(|act| own_acts.contains(act)));
+        let reads_as_secret = match &text {
+            Some(_) if step.target_secret || step.secret_typed => true,
+            Some(text) => {
+                let field = Row { target: String::new(), locator: step.target_locator.clone().unwrap_or_default(), role: step.target_role.clone().unwrap_or_default(), name: step.receipt.target_name.clone().unwrap_or_default(), value: None, states: Vec::new(), depth: 0, href: None, level: None, datetimes: Vec::new(), unavailable: Vec::new(), secret: None, quote: None, item_id: None, item_from: None };
+                masked(text) || typed_secret_kind(&field, text).map_err(|_| too_large("a typed text of a recorded step"))?.is_some()
+            }
+            None => false,
+        };
+        step.secret_typed = step.secret_typed || step.target_secret || reads_as_secret;
+        if !own {
+            step.withheld = text.is_some() | step.option.take().is_some();
+        } else if !step.secret_typed {
+            step.text = text;
         }
     }
     done(&Recorded { trail: serde_json::to_vec(&trail).expect("plain data") }, Batch::new())
