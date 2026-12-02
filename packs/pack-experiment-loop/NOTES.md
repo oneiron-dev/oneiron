@@ -1,10 +1,10 @@
 # pack-experiment-loop: notes of the first build
 
-**The three numbers** (on the builders' machine, one run of `tools/crate_seconds.sh pack-experiment-loop` while other
-builds ran): `cargo check -p pack-experiment-loop` after a one-line edit 0.51 s (budget 10 s); its tests 2.70 s
-(70 unit tests, 17 doors through the base host in ONE binary); 8,416 lines of Rust in the crate (budget 40,000), of
-which this build added 1,985 lines of code and 996 of tests; the pure modules ported before it are the rest
-(`PORTED.md`).
+**The three numbers** (on the builders' machine, three runs of `tools/crate_seconds.sh pack-experiment-loop` while
+other builds ran): `cargo check -p pack-experiment-loop` after a one-line edit 0.60 to 0.61 s (budget 10 s); its
+tests 3.35 to 4.33 s (70 unit tests, 20 doors through the base host in ONE binary); 8,882 lines of Rust in the crate
+(budget 40,000), of which this build added 2319 lines of code and 1128 of tests; the pure modules ported before it are
+the rest (`PORTED.md`).
 
 The pack is the engine's one improver: a campaign tries a candidate of any target against the axes of a goal and
 writes a verdict for one candidate hash, one incumbent hash and one revision of the goal. It admits nothing.
