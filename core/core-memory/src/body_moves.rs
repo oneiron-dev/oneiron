@@ -13,7 +13,8 @@ use crate::belief::{source_fits_writer, writes_content};
 use crate::index::Upkeep;
 use crate::lineage::{Held, Lineage, hangs_on, lineage_draft, lineage_for, lineage_held, lineage_key};
 use crate::marks::{Mark, erase_marks_all_by_key, erase_marks_at, mark_of};
-use crate::moves::{claim_batch_for_new_subject, document_edits, document_text, put_entity_in};
+use crate::moves::{AdmitsImport, admits_none, claim_batch_for_new_subject, document_edits, document_text, put_entity_in};
+use crate::source_in_batch::claim_sources;
 use crate::life::PresenceState;
 use crate::shapes::{ClaimId, DocumentEdit, MEMORY, TABLE_DOCUMENT, TABLE_MARK, WriteContext, WriterClass, check_origin, claim_key, entity_id, entity_key, key_from_bytes};
 use crate::stored::Body;
@@ -21,7 +22,7 @@ use crate::words;
 use crate::{EntityBody, EntityId};
 use core_base::register::{Name, Refusal, Register};
 use core_rows::memory::{NewClaim, NewEntity, SourcesOf, SourcesSeen, claim_of_key};
-use core_rows::scope::level;
+use core_rows::scope::{Place, level};
 use core_scope::{ScopeValue, ScopeValueRules};
 use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, ReaderRule, Row, RowKey, Shape, View, key_in_parts, subject_of_key};
 
@@ -88,13 +89,33 @@ pub fn put_entity_with_claims(
 /// `memory.row_deleted`. It reads nothing else through `side` and answers nothing of the mark but its word.
 #[allow(clippy::too_many_arguments)]
 pub fn put_entity_with_claims_over(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
+    entity_with_claims(view, side, None, shown, &admits_none, kind, cx, new, claims)
+}
+
+/// [`put_entity_with_claims_over`] under the import Setting (`core_decls::setting::import_settles_key`): each claim
+/// labelled imported that names among its sources a row `admits` holds (a connected account whose Owner gave the
+/// standing admission), and on which nothing critical hangs, is approved at birth. It can NOT settle a claim whose
+/// admitted source the reader is not shown (the move refuses it), a critical claim, or a claim of another label.
+#[allow(clippy::too_many_arguments)]
+///
+/// A claim may name as its source an account the pack keeps as a row of its own plain table, read in `side`
+/// (`crate::source_in_batch::claim_sources` says which rows it takes).
+pub fn put_entity_with_claims_admitted(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
+    entity_with_claims(view, side, Some(side), shown, admits, kind, cx, new, claims)
+}
+
+/// The two entity doors above; `accounts` holds the side rows an account row of the pack is read in (`None` for
+/// the door without the import Setting, which takes no source outside Memory's tables, as before).
+#[allow(clippy::too_many_arguments)]
+fn entity_with_claims(view: &dyn View, side: SideRows<'_>, accounts: Option<SideRows<'_>>, shown: IsShown<'_>, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
     let mut ix = Upkeep::new(view);
     let (id, mut batch) = entity_in(view, side, &mut ix, shown, kind, cx, new)?;
     let mut stated = Vec::new();
     for (claim_kind, mut claim) in claims {
         sources_shown(&claim.written_from, shown)?;
         claim.subject = id;
-        let (claim_id, _, claim_batch) = claim_batch_for_new_subject(view, &mut ix, claim_kind, cx, claim)?;
+        let (reading, plain) = claim_sources(view, accounts, &claim_kind.name, &claim.written_from)?;
+        let (claim_id, _, claim_batch) = claim_batch_for_new_subject(&reading, &mut ix, claim_kind, cx, claim, admits, &plain)?;
         if stated.contains(&claim_id) {
             return Err(Refusal::new(words::ROW_EXISTS, "two claims of one batch have one id: give each its own origin"));
         }
@@ -141,11 +162,26 @@ fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: Is
 /// reader is shown. A subject or a source that is not shown refuses the move; the claim's own
 /// rules (who states, what waits for approval, an origin outside its content) are `state_claim`'s.
 pub fn state_claim_from_shown(view: &dyn View, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+    claim_from_shown(view, None, shown, &admits_none, kind, cx, new)
+}
+
+/// [`state_claim_from_shown`] under the import Setting: an ordinary claim labelled imported that names among its
+/// (shown) sources a row `admits` holds is approved at birth (`crate::approval_at_birth_admitted`). It can NOT settle
+/// a critical claim, a claim of another label, or one that disagrees with a person's word.
+///
+/// A source may be an account the pack keeps as a row of its own plain table, read in `side` (the Gate's whole
+/// view; `crate::source_in_batch::claim_sources` says which rows it takes).
+pub fn state_claim_from_shown_admitted(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+    claim_from_shown(view, Some(side), shown, admits, kind, cx, new)
+}
+
+fn claim_from_shown(view: &dyn View, accounts: Option<SideRows<'_>>, shown: IsShown<'_>, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
     sources_shown(&new.written_from, shown)?;
     if !shown(&entity_key(new.subject)) {
         return Err(not_shown());
     }
-    crate::moves::state_claim(view, kind, cx, new)
+    let (reading, plain) = claim_sources(view, accounts, &kind.name, &new.written_from)?;
+    crate::moves::state_claim_admitted(&reading, kind, cx, new, admits, &plain)
 }
 
 /// The ONE answer for a claim a body's move may not change: none stands at the key, the key is no claim's, or the
@@ -264,21 +300,49 @@ pub fn kept_out_by_a_mark(side: SideRows<'_>, key: &RowKey) -> bool {
     mark_of(side.0, key).is_some_and(|mark| mark.keeps_out()) || hangs_on_an_erased_row(side, key)
 }
 
-/// Why Memory's marks keep a plain row put now out at `key`, if they do ([`kept_out_by_a_mark`]), as one word. `key`
-/// is a key of the calling pack's own table. The row there was erased, itself or with a row it went with, or the key
-/// hangs on an erased row of that same table: the key is closed for good, and the answer is `memory.row_erased`,
-/// which a body can tell from every other refusal and pass over. Its row was deleted, or the key hangs only on an
-/// erased row of another table (a person under whose id it is kept, whom the reader may never have been shown): the
-/// one word of a row that cannot be made ([`cannot_be_made`]), as for a row that stands unseen. Neither answer names
-/// the erased row or the erase's moment.
+/// Why Memory's marks keep a plain row put now out at `key`, if they do ([`kept_out_by_a_mark`]), as one word, for
+/// a caller that holds the table and whose judged place is the whole world of every erased row: the answer of
+/// [`closed_by_a_mark_for`] where every erased row counts as one its caller could see. A door that knows its
+/// reader's judged place asks [`closed_by_a_mark_for`].
 pub fn closed_by_a_mark(side: SideRows<'_>, key: &RowKey) -> Option<Refusal> {
+    closed_by_a_mark_for(side, key, &|_, _| true)
+}
+
+/// Why Memory's marks keep a row put now out at `key`, if they do, as one word. The row there was erased, itself
+/// or with a row it went with, or the key hangs on an erased row of that same table: the key is closed for good.
+/// The answer is `memory.row_erased` (a body can tell it from every other refusal and pass over it) ONLY where
+/// `could_see` holds for the erased row: it is handed the kind the erase mark keeps (`None` where the mark keeps
+/// none) and the place the mark keeps, the WHOLE world of the erased row (a mark names no facet, relationship or
+/// project: `crate::marks::mark_draft`), and says whether that kind is the caller's own and that place lies inside
+/// its judged place. Anywhere else, and for a deleted row or a key that hangs only on an erased row of another
+/// table (a person under whose id it is kept): the one word of a row that cannot be made ([`cannot_be_made`]),
+/// as for a row that stands unseen. Neither answer names the erased row or the erase's moment.
+/// It can NOT tell a caller whose judged place is one room of a world that a row of that room was erased: the
+/// mark does not keep the room, so such a caller is answered the one word.
+pub fn closed_by_a_mark_for(side: SideRows<'_>, key: &RowKey, could_see: &dyn Fn(Option<&Name>, &Place) -> bool) -> Option<Refusal> {
     let erased = || Refusal::new(words::ROW_ERASED, "the key was closed by an erase: no row is made at it again");
+    let seen = |marked: &RowKey| match (mark_of(side.0, marked), crate::marks::mark_row(side.0, marked)) {
+        (Some(mark @ Mark::Erased { .. }), Some(row)) => could_see(mark.kept_kind(), &row.place),
+        _ => false,
+    };
     match mark_of(side.0, key) {
-        Some(Mark::Erased { .. }) => Some(erased()),
+        Some(Mark::Erased { .. }) => Some(if seen(key) { erased() } else { cannot_be_made() }),
         Some(mark) if mark.keeps_out() => Some(cannot_be_made()),
-        _ if hangs_on_an_erased_row_where(side, key, &|marked| marked.table == key.table) => Some(erased()),
+        _ if hangs_on_an_erased_row_where(side, key, &|marked| marked.table == key.table && seen(marked)) => Some(erased()),
         _ => hangs_on_an_erased_row(side, key).then(cannot_be_made),
     }
+}
+
+/// True when a reader of `scope`, for the pack `pack`, could have been shown an erased row whose mark keeps `kind`
+/// and `place` (the arguments of [`closed_by_a_mark_for`]'s `could_see`), WHATEVER moment the row was written and
+/// whatever band it was stamped: the mark keeps neither, so the reader is judged at the strictest of both. One of
+/// its sights must hold the place over every moment from the start through the ask (`scope.at`; a row is erased
+/// only after it was written) at the sealed band, which only the Owner's scope reaches. Any other reader, and a
+/// kind that is not the pack's own, is answered the one word. It can NOT tell anyone that a row of a room it joined
+/// later, or of a band above its floor, was erased.
+pub fn could_see_erased(scope: &ScopeValue, pack: &Name, kind: Option<&Name>, place: &Place) -> bool {
+    kind.is_some_and(|kind| kind.is_under(pack))
+        && scope.sights.iter().any(|s| place.is_inside(&s.place) && s.window.contains(core_rows::scope::Moment(0)) && s.window.contains(scope.at) && s.floor >= level::SEALED)
 }
 
 /// Judges a BARE delete of a row of a plain table in a body's batch (it passes no move of Memory's), beside the
@@ -309,7 +373,15 @@ pub fn delete_of_table_row(side: SideRows<'_>, given: IsShown<'_>, kinds: &Regis
 /// that is not in parts (`core_rows::store::key_in_parts`), so that what hangs on a row by its key is
 /// exact. Whether the kind is the calling pack's own is the door's to refuse (`ScopedMemory`).
 pub fn put_table_row(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
-    put_table_row_over(view, side, shown, &|_| true, kind, cx, row, written_from)
+    put_table_row_over(view, side, shown, &|_| true, &|_, _| true, kind, cx, row, written_from)
+}
+
+/// [`put_table_row`] for a door that knows its reader's judged place: at a key an erase closed, `could_see` decides
+/// between the erase's word and the one word, as [`closed_by_a_mark_for`] says. It reaches nothing more than
+/// [`put_table_row`] does.
+#[allow(clippy::too_many_arguments)]
+pub fn put_table_row_for(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
+    put_table_row_over(view, side, shown, &|_| true, could_see, kind, cx, row, written_from)
 }
 
 /// [`put_table_row`] for a door with ONE reader: `stands_shown` says whether that reader is shown the row that
@@ -317,15 +389,15 @@ pub fn put_table_row(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, ki
 /// word, whatever the body's view gives: a body that hands the very bytes of a row its reader is no longer shown
 /// (kept from an earlier act) cannot tell that row from an erased or a deleted one.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn put_table_row_over(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, stands_shown: &dyn Fn(&Row) -> bool, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
-    put_table_row_read(view, side, shown, stands_shown, kind, cx, row, written_from, &|| lineage_for(view, written_from))
+pub(crate) fn put_table_row_over(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, stands_shown: &dyn Fn(&Row) -> bool, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
+    put_table_row_read(view, side, shown, stands_shown, could_see, kind, cx, row, written_from, &|| lineage_for(view, written_from))
 }
 
 /// [`put_table_row_over`] with the reading of the sources handed in (`read`): the vault's as `view` gives it, or
 /// the reading of `crate::source_in_batch`, which takes a source the same batch puts. `shown` answers for every
-/// source named, whoever reads it.
+/// source named, whoever reads it; `could_see` judges an erased row at the key ([`closed_by_a_mark_for`]).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn put_table_row_read(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, stands_shown: &dyn Fn(&Row) -> bool, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey], read: &dyn Fn() -> Result<Lineage, Refusal>) -> Result<Batch, Refusal> {
+pub(crate) fn put_table_row_read(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, stands_shown: &dyn Fn(&Row) -> bool, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey], read: &dyn Fn() -> Result<Lineage, Refusal>) -> Result<Batch, Refusal> {
     let fits = kind.shape == Shape::Table && row.kind == kind.name && row.key.table == kind.table && !kind.table.is_under(&MEMORY);
     if !fits {
         return Err(Refusal::new(words::WRONG_SHAPE, format!("the kind {} is not a plain table's, or the row is not of it", kind.name)));
@@ -339,7 +411,7 @@ pub(crate) fn put_table_row_read(view: &dyn View, side: SideRows<'_>, shown: IsS
         return Err(Refusal::new(words::NO_SOURCE_NAMED, format!("a row of {} is read by the readers of its sources and names none", kind.name)));
     }
     let key = row.key.clone();
-    if let Some(closed) = closed_by_a_mark(side, &key) {
+    if let Some(closed) = closed_by_a_mark_for(side, &key, could_see) {
         return Err(closed);
     }
     // Whether a row stands is the side rows' to say; the body's view counts only where it gives that very row.
