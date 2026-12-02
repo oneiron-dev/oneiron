@@ -501,13 +501,13 @@ impl At<'_> {
         let mut cutter = ClauseCutter::new(self.settings().cadence()?);
         let mut clauses = cutter.text(&written);
         clauses.extend(cutter.done());
-        let said: Vec<&str> = clauses.iter().flat_map(|clause| pieces(clause, max_bytes)).collect();
         // CHOICE[VOICE-3]: the stop on a verdict is a call beside the render, not a hook. Every clause is judged
-        // before any is spoken: all the sound of a reply is handed out by this one act, so a reply a rule stops
-        // says nothing and reaches no speech call (the old stream could have played the clauses before the
-        // stopped one; a detection only narrows).
-        for piece in &said {
-            match self.may_be_said(piece)? {
+        // before any is spoken, so a reply a rule stops says nothing and reaches no speech call (the old stream
+        // could have played the clauses before the stopped one; a detection only narrows). Each clause is judged
+        // WHOLE, as the reply's text gave it, and only then cut into the pieces speech takes: a pattern that
+        // lies across such a cut is seen (old `voice_cascade/session.rs`: the sentence was judged, then split).
+        for clause in &clauses {
+            match self.may_be_said(clause)? {
                 Judged::Deliver => {}
                 Judged::NoRuleCanStand => break,
                 Judged::Stop => {
@@ -523,7 +523,7 @@ impl At<'_> {
                 }
             }
         }
-        reply.pending = said.into_iter().map(str::to_string).collect();
+        reply.pending = clauses.iter().flat_map(|clause| pieces(clause, max_bytes)).map(str::to_string).collect();
         state.reply = Some(reply);
         state.heard.clear();
         state.owed.extend(persons_turn);

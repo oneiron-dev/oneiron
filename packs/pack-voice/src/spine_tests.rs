@@ -867,3 +867,19 @@ fn the_end_of_a_call_is_told_when_its_turns_cannot_be_written_and_a_hang_up_agai
     assert!(call.rows.borrow().0.is_empty());
     assert_eq!(call.part_heard_by(2_300, PartIn::HangUp, &[]).unwrap_err().word, words::CALL_ENDED, "and the call is over for good");
 }
+
+// Reading line 5: the egress check judges each ORIGINAL clause whole, before it is cut into the pieces speech
+// takes. The old spine judged the pieces, and a pattern that lay across a cut was never seen.
+#[test]
+fn a_pattern_that_lies_across_the_cut_of_a_long_clause_stops_the_reply_and_no_piece_of_it_is_spoken() {
+    let mut call = Call::started(Script { stops: Some("first sentence"), ..Script::default() });
+    // Ten bytes a piece: the first clause is cut inside the pattern ("The first " and "sentence ").
+    call.settings.insert(keys::CLAUSE_MAX_BYTES, Value::Int(10));
+    assert!(crate::speakable::pieces(FIRST, 10).iter().all(|piece| !piece.contains("first sentence")), "no piece holds the pattern");
+    let (parts, word) = call.part(1_000, utterance(500));
+    assert_eq!(parts, [PartOut::Heard { text: "what is the plan".into() }, PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_VERDICT }]);
+    assert_eq!(word, Some(receipt_words::CUT_BY_VERDICT));
+    let made = call.made();
+    assert!(made.contains(&Made::Judge { text: FIRST.into() }), "the clause was judged whole: {made:?}");
+    assert!(made.iter().all(|made| !matches!(made, Made::Speak { .. })), "nothing of the stopped reply was spoken: {made:?}");
+}
