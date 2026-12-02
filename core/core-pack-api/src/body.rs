@@ -491,6 +491,16 @@ pub trait CoreCalls {
     fn setting_origin(&self, _key: &Name) -> Result<crate::SettingOrigin, Refusal> {
         Err(Refusal::new(words::NO_SETTING_AT_ROW, "this core reads no origin of a Setting"))
     }
+    /// Need MR-8 of the fan-out: the outcome of the fill THIS act already started for the operation and the filler
+    /// `call` names, as [`CoreCalls::call_port`] answers it when the act runs again: answered, held, done with its
+    /// answer not at hand, or refused (`gate.fill_changed` when that fill was bound to another filler). The fill
+    /// asked for is the one the NEXT `call_port` of that operation in this run would find (before any call of it:
+    /// the first). `None`: this act started none that stands; a refused fill, and a fill whose entry only reads,
+    /// leave none. It STARTS NOTHING and takes no number: the next `call_port` finds the same fill.
+    /// It can NOT tell of a fill another act started, the request a fill was started with, or the answer of a fill
+    /// the act's own rules would withhold from `call_port`; it runs no entry and opens no ask. No default body: a
+    /// core that answered `None` without looking would hand a pack a fill it may start a second time.
+    fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer>;
 }
 
 /// The trait a COMPILED body implements (DESIGN.md 4.6, the fourth form).

@@ -40,7 +40,8 @@ pub mod verbs {
     pub const LIST: Name = Name::new("trust.list");
     /// A READ that refuses: closed until a message can be judged by its ref alone (TRUST-N4).
     pub const PROPOSE: Name = Name::new("trust.propose");
-    /// The entry that hears `egress.help`; only the core calls it. While the send is closed it stages nothing.
+    /// The entry that hears `egress.help` and `people.person`; only the core calls it. It ends the relations of a
+    /// party put out of the vault; while the send is closed it stages nothing.
     pub const HEARD: Name = Name::new("trust.heard");
 }
 

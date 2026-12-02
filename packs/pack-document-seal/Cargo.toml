@@ -1,0 +1,34 @@
+[package]
+name = "pack-document-seal"
+description = "Document seal: the sealed copy of a frozen PDF and the report on any sealed PDF; the filler of the port esign.seal."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# The URL reader the old seal fetcher used (`crates/oneiron-seal/Cargo.toml`: url 2), for the listed origins.
+url = "2"
+# The hash the old binding computed over a signature place (`crates/oneiron-organ-host`: sha2 =0.10.9): PAdES names
+# SHA-256, which is not the core's own hash.
+sha2 = "=0.10.9"
+# The DER readers the old binding checked the organ's CMS and the identity's certificate with
+# (`crates/oneiron-organ-host/Cargo.toml`, the same pinned versions).
+cms = { version = "=0.2.3", default-features = false, features = ["std"] }
+const-oid = "=0.9.6"
+der = { version = "=0.7.10", features = ["alloc", "oid", "std"] }
+x509-cert = { version = "=0.2.5", default-features = false, features = ["std"] }
+
+# Only the tests see these: the pack in a real vault through the Gate, on the set-up of `proofs-host`.
+[dev-dependencies]
+proofs-host = { workspace = true }
+proptest = { workspace = true }
+core-pack = { workspace = true }
+core-grant = { workspace = true }

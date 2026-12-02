@@ -180,8 +180,8 @@ fn give_role(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
 /// here from the values in force of `grant.person_access_ends_after_ms` and `grant.delegate_ends_after_ms`, into the
 /// act's payload, so every machine folds the same end. A WIDENING keeps the end of the Grant it widens unless its giver
 /// wrote one: a Grant given before the key was set keeps no end. A giver who is no Owner gives no end left to the
-/// vault later than the earliest end of the Grants they stand under: it is capped there, as Grant's fold bounds a
-/// give, and never refused for it. Not for `grant.make_owner`: an Owner holds the vault with no end.
+/// vault later than the earliest end of the Grants they stand under, nor one with no end where the vault sets none: it
+/// is capped there, as Grant's fold bounds a give, and never refused for it (`grant.give` and `grant.give_role`). Not for `grant.make_owner`: an Owner holds the vault with no end.
 pub(super) fn kind_at_give(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, g: &Give) -> Result<GrantKind, Refusal> {
     let left_to_the_vault = matches!(g.kind, GrantKind::Ordinary | GrantKind::OrdinaryEnding { end: EndChoice::Default } | GrantKind::DelegateEnding { end: EndChoice::Default });
     if let Some(old) = g.widens {
@@ -197,6 +197,9 @@ pub(super) fn kind_at_give(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'
     Ok(match (kind, cap) {
         (GrantKind::OrdinaryEnding { end: EndChoice::At(end) }, Some(cap)) if left_to_the_vault && end > cap => GrantKind::OrdinaryEnding { end: EndChoice::At(cap) },
         (GrantKind::DelegateEnding { end: EndChoice::At(end) }, Some(cap)) if left_to_the_vault && end > cap => GrantKind::DelegateEnding { end: EndChoice::At(cap) },
+        // The vault sets no end (its key unset, or cleared after the giver's own Grant was given): the giver's end.
+        (GrantKind::Ordinary | GrantKind::OrdinaryEnding { end: EndChoice::Default }, Some(cap)) if left_to_the_vault => GrantKind::OrdinaryEnding { end: EndChoice::At(cap) },
+        (GrantKind::DelegateEnding { end: EndChoice::Default }, Some(cap)) if left_to_the_vault => GrantKind::DelegateEnding { end: EndChoice::At(cap) },
         (kind, _) => kind,
     })
 }
