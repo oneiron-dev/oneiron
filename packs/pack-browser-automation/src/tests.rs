@@ -111,3 +111,21 @@ fn a_press_that_sends_or_publishes_is_declared_one_way_and_a_site_action_states_
     assert_eq!(undo(&verbs::TAKEOVER_OFFER), core_pack_api::Undo::Unstated);
     assert_eq!(undo(&verbs::TAKEOVER_TAKE), core_pack_api::Undo::ByVerb { verb: verbs::TAKEOVER_RELEASE });
 }
+
+/// Every word a body refuses with is declared. The words are read from the bodies' own text (each
+/// `Refusal::new(words::..)`), not from the list they are checked against, so a refusal with a word that was not
+/// added to the list fails here.
+#[test]
+fn every_word_a_refusal_in_the_bodies_names_is_among_the_declared_error_words() {
+    let word_of = |text: &str| text.chars().take_while(|c| c.is_ascii_uppercase() || *c == '_').collect::<String>();
+    let list = include_str!("lib.rs").split("pub const ERROR_WORDS: &[Name] = &[").nth(1).and_then(|rest| rest.split("];").next()).expect("the list of error words");
+    let declared: Vec<&str> = list.split(|c: char| !(c.is_ascii_uppercase() || c == '_')).filter(|word| !word.is_empty()).collect();
+    let mut refused_with = std::collections::BTreeSet::new();
+    for body in [include_str!("body/mod.rs"), include_str!("body/page.rs"), include_str!("body/seat.rs")] {
+        refused_with.extend(body.split("Refusal::new(words::").skip(1).map(word_of));
+    }
+    assert!(refused_with.len() >= 20, "the bodies' refusals were found: {refused_with:?}");
+    for word in &refused_with {
+        assert!(declared.contains(&word.as_str()), "a body refuses with {word}, which the list of error words does not hold");
+    }
+}
