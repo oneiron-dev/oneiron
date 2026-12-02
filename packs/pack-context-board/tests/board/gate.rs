@@ -222,14 +222,22 @@ fn a_fold_called_by_a_pack_from_its_own_job_is_held_for_the_owner_and_the_frame_
 #[test]
 fn after_a_fold_the_frame_row_holds_no_served_word_and_the_read_and_a_repeat_of_the_build_refuse_board_beyond_fold_and_write_nothing() {
     let mut vault = vault(&[(SHELF, Fills::Notes)]);
+    let seeds = note(&mut vault, "buy seeds for the tomatoes", home());
     let turn = note(&mut vault, "water the beds", home());
     let mut of_turn = step("one", Part::State, Some(SHELF));
     of_turn.turn = Some(turn.clone());
     let kept: Frame = vault.owner(verbs::FRAME_BUILD, &of_turn, home());
+    let mut of_another_run = of_turn.clone();
+    of_another_run.run = of_turn.step;
+    let in_another_run: Frame = vault.owner(verbs::FRAME_BUILD, &of_another_run, home());
     let in_the_frame_row = |vault: &mut proofs_host::Vault, words: &[u8]| holding(vault, words).contains(&"board.frame (board.frame)".to_string());
     assert!(in_the_frame_row(&mut vault, b"water the beds"), "before the fold the frame row holds the served line: a check that can see");
     // The Owner's own call of a one-way verb waits for his own yes; what the fold did is read from the stored rows.
-    let _: Option<Folded> = owner_confirming(&mut vault, verbs::FRAME_FOLD, &FoldArgs { turns: vec![turn] }, home());
+    let _: Option<Folded> = owner_confirming(&mut vault, verbs::FRAME_FOLD, &FoldArgs { reader: None, run: run(), turns: vec![turn] }, home());
+    // The fold names one reader's run: the frame of the same turn in another run is not read and not folded.
+    let whole: Frame = vault.owner(verbs::FRAME_READ, &FrameRef { run: of_another_run.run, frame: in_another_run.frame.expect("kept") }, home());
+    assert_eq!(whole, in_another_run, "a frame of the same turn in a run the fold did not name reads back whole");
+    let _: Option<Dropped> = owner_confirming(&mut vault, verbs::FRAME_DROP, &FrameRef { run: of_another_run.run, frame: in_another_run.frame.expect("kept") }, home());
     assert!(!in_the_frame_row(&mut vault, b"water the beds"), "after the fold the frame row holds no served word");
     assert_eq!(rows_in(&mut vault, &kinds::FRAME), 1, "the folded row stands: its hash is the step's record");
     let beyond = refused(vault.owner_answer(verbs::FRAME_READ, &FrameRef { run: run(), frame: kept.frame.expect("kept") }, home()));
@@ -238,6 +246,9 @@ fn after_a_fold_the_frame_row_holds_no_served_word_and_the_read_and_a_repeat_of_
     let again = refused(vault.owner_answer(verbs::FRAME_BUILD, &of_turn, home()));
     assert_eq!(again.word.as_str(), "board.beyond_fold", "a repeat of the build for a folded step builds nothing: {again}");
     assert!(!in_the_frame_row(&mut vault, b"water the beds") && !in_the_frame_row(&mut vault, b"a later note"), "and the folded row was not written again");
+    // Memory's lineage of a row only grows: the folded row still goes with every row its build was served.
+    vault.erase(&seeds, home());
+    assert_eq!(rows_in(&mut vault, &kinds::FRAME), 0, "a folded frame is taken by the erase of a row it once served");
 }
 
 /// One long cell of outside text does not hide its section (the old frame's preview of a long label, and its
@@ -421,16 +432,20 @@ fn a_build_that_names_an_earlier_frame_answers_only_the_changed_lines_an_unknown
     assert_eq!(stale.word.as_str(), "board.stale_frame", "{stale}");
 }
 
-/// Sentence 9, its second half.
+/// Sentence 9, its second half, on the Owner's own confirmed call, where the fold RUNS: its effect is read from
+/// the stored row. (On the path of its real caller, a pack's own job, the fold is held: need G10, the test of
+/// sentence 6 states the hold.)
 #[test]
 fn a_drop_a_fold_and_a_pin_dropped_change_rows_of_the_packs_three_kinds_only() {
     use std::collections::BTreeSet;
     let mut vault = vault(&[(SHELF, Fills::Notes)]);
     let seeds = note(&mut vault, "buy seeds for the tomatoes", home());
+    let turn = note(&mut vault, "the turn of the east", crate::set_up::elsewhere());
     let _: Pinned = vault.owner(verbs::PIN_PUT, &PinArgs { row: seeds.clone(), reason: "keep".into() }, home());
     let mut args = step("one", Part::State, Some(SHELF));
-    args.turn = Some(seeds.clone());
-    let frame: Frame = vault.owner(verbs::FRAME_BUILD, &args, home());
+    args.turn = Some(turn.clone());
+    let of_turn: Frame = vault.owner(verbs::FRAME_BUILD, &args, home());
+    let other: Frame = vault.owner(verbs::FRAME_BUILD, &step("two", Part::State, Some(SHELF)), home());
     // Every stored row outside the pack's three tables, by table: the tables in which a row was put, changed or
     // taken between two scans.
     let others = |vault: &mut proofs_host::Vault| -> Vec<_> {
@@ -438,11 +453,22 @@ fn a_drop_a_fold_and_a_pin_dropped_change_rows_of_the_packs_three_kinds_only() {
         vault.reopen();
         rows
     };
+    let holds = |bytes: &[u8], value: &[u8]| bytes.windows(value.len()).any(|window| window == value);
+    // The stored frame row of the turn: the one whose body holds the turn's key.
+    let row_of_the_turn = |vault: &mut proofs_host::Vault| -> Vec<u8> {
+        let body = vault.stored_rows().into_iter().find(|(key, row)| key.table == kinds::FRAME && holds(&row.body, &turn.key)).expect("the turn's frame row stands, and names its turn").1.body.to_vec();
+        vault.reopen();
+        body
+    };
+    let hash = postcard::to_allocvec(&of_turn.text_hash).expect("plain data");
+    let served = |body: &[u8]| (holds(body, b"buy seeds for the tomatoes"), holds(body, &seeds.key), holds(body, &hash));
+    assert_eq!(served(&row_of_the_turn(&mut vault)), (true, true, true), "before the fold the row holds the served text, the served row's key and the hash: a check that can see");
     let before = others(&mut vault);
-    let _: Option<Folded> = owner_confirming(&mut vault, verbs::FRAME_FOLD, &FoldArgs { turns: vec![seeds.clone()] }, home());
-    assert_eq!(rows_in(&mut vault, &kinds::FRAME), 1, "the fold keeps the frame's row");
-    let _: Option<Dropped> = owner_confirming(&mut vault, verbs::FRAME_DROP, &FrameRef { run: run(), frame: frame.frame.expect("kept") }, home());
-    let _: Pinned = vault.owner(verbs::PIN_DROP, &PinRef { row: seeds }, home());
+    let _: Option<Folded> = owner_confirming(&mut vault, verbs::FRAME_FOLD, &FoldArgs { reader: None, run: run(), turns: vec![turn.clone()] }, home());
+    assert_eq!(served(&row_of_the_turn(&mut vault)), (false, false, true), "the fold ran: the row's served text and keys are gone; its turn and its hash are kept");
+    assert_eq!(rows_in(&mut vault, &kinds::FRAME), 2, "the fold keeps the frame's row");
+    let _: Option<Dropped> = owner_confirming(&mut vault, verbs::FRAME_DROP, &FrameRef { run: run(), frame: other.frame.expect("kept") }, home());
+    let _: Pinned = vault.owner(verbs::PIN_DROP, &PinRef { row: seeds.clone() }, home());
     let after = others(&mut vault);
     // A lineage row of Memory's that names one of the pack's own rows is that row's side row, written and taken by
     // Memory's move with it.
@@ -451,7 +477,11 @@ fn a_drop_a_fold_and_a_pin_dropped_change_rows_of_the_packs_three_kinds_only() {
     // What the Gate and Memory keep of every act, whatever the act is: no row of another pack, no content.
     let record_of_acts: BTreeSet<String> = RECORD_OF_ACTS.iter().map(|table| table.to_string()).collect();
     assert_eq!(changed.difference(&record_of_acts).collect::<Vec<_>>(), Vec::<&String>::new(), "no row of another pack, of Memory's content, of Setting or of Grant changed");
-    assert_eq!((rows_in(&mut vault, &kinds::FRAME), rows_in(&mut vault, &kinds::PIN)), (0, 0));
+    assert_eq!((rows_in(&mut vault, &kinds::FRAME), rows_in(&mut vault, &kinds::PIN)), (1, 0), "the dropped frame and the pin are gone; the folded row stands");
+    // A folded frame is the step's record: a drop of it is refused and takes nothing.
+    let beyond = refused(vault.owner_answer(verbs::FRAME_DROP, &FrameRef { run: run(), frame: of_turn.frame.expect("kept") }, home()));
+    assert_eq!(beyond.word.as_str(), "board.beyond_fold", "{beyond}");
+    assert_eq!(served(&row_of_the_turn(&mut vault)), (false, false, true), "the folded row stands after a drop of it");
 }
 
 /// The tables in which the core records an act of any verb (its receipt, its ask, the log).

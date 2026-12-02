@@ -1,6 +1,6 @@
 //! What every pack owes, proved on the board's rows that need no render: pins and the layout's row.
 
-use crate::set_up::{Fills, SHELF, elsewhere, holding, home, note, rows_in, step, switch_the_board_off, vault};
+use crate::set_up::{Fills, SHELF, elsewhere, holding, home, note, rows_in, run, step, switch_the_board_off, vault};
 use core_pack_api::base::register::Name;
 use pack_context_board::forms::{Frame, LayoutEdit, LayoutEdits, PinArgs, PinRef, Part, Pinned};
 use pack_context_board::{kinds, verbs};
@@ -138,7 +138,7 @@ fn a_message_a_reason_a_batch_of_edits_and_a_fold_over_their_ceilings_are_refuse
     let mut long_message = step("long", Part::Query, None);
     long_message.message = Some("m".repeat(64 * 1024 + 1));
     let too_many_edits = LayoutEdits { edits: (0..65).map(|_| LayoutEdit::Unfold { section: "worlds".into() }).collect() };
-    let too_many_turns = FoldArgs { turns: (0..257).map(|_| seeds.clone()).collect() };
+    let too_many_turns = FoldArgs { reader: None, run: run(), turns: (0..257).map(|_| seeds.clone()).collect() };
     let words: Vec<String> = [
         refused(vault.owner_answer(verbs::FRAME_BUILD, &long_message, home())),
         refused(vault.owner_answer(verbs::PIN_PUT, &PinArgs { row: seeds.clone(), reason: "r".repeat(513) }, home())),

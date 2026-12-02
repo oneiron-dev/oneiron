@@ -283,9 +283,12 @@ pub struct FrameRef {
     pub frame: Id,
 }
 
-/// The arguments of `board.frame.fold`: the turns an epoch folded, by the keys of their rows.
+/// The arguments of `board.frame.fold`: the turns an epoch folded, by the keys of their rows, in one reader's run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FoldArgs {
+    /// The reader whose kept frames are folded; `None`: the reader the call is for.
+    pub reader: Option<Id>,
+    pub run: Id,
     pub turns: Vec<RowKey>,
 }
 

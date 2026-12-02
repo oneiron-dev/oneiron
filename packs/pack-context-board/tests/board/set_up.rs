@@ -147,7 +147,7 @@ impl CompiledBody for Folder {
     fn call(&self, _name: &Name, cx: &ActContext, view: &dyn View, _input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let filter = Filter { kinds: vec![pack_notes::kinds::NOTE], inside: None, written: Window::ALWAYS };
         let turns: Vec<RowKey> = core.memory().read_rows(view, &TABLE_RECORD, &filter, 0).into_iter().map(|seen| seen.key).collect();
-        let args = postcard::to_allocvec(&FoldArgs { turns }).expect("plain data");
+        let args = postcard::to_allocvec(&FoldArgs { reader: None, run: run(), turns }).expect("plain data");
         let answer = match core.call_verb(&pack_context_board::verbs::FRAME_FOLD, &ActInput { args, ..ActInput::default() }.encode()) {
             InnerCall::Done(output) => FoldAnswer::Done(postcard::from_bytes(&output).expect("the fold's output")),
             InnerCall::Refused(refusal) => FoldAnswer::Refused(refusal.word.as_str().to_string()),
