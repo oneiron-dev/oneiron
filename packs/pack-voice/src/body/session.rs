@@ -34,6 +34,7 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected};
 use core_pack_api::{ActInput, Answer, Audience};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 
 /// The form of the state, as its first byte says it: a state of another form is not read.
 const STATE_FORM: u8 = 2;
@@ -82,6 +83,9 @@ struct CallState {
 #[derive(Serialize, Deserialize)]
 struct ReplyOut {
     ledger: HeardLedger,
+    /// The clauses judged and not handed out yet, in order: one is spoken and handed out a part, and only while
+    /// the roster of that part is the roster the reply was made for.
+    pending: VecDeque<String>,
     written: String,
     /// How the reply's model call ended: only a stop completes an answer (FIX 7808).
     stopped_itself: bool,
@@ -222,6 +226,13 @@ impl At<'_> {
                 self.stopped(&mut state, plan, &mut run);
                 self.post_owed(&mut state, Settling::Settles)?;
             }
+            // The next clause of the live reply. A roster that changed since the part before has cut the reply
+            // above, before this: then nothing of it is live and no sound is handed out.
+            PartIn::More { epoch } => {
+                if state.reply.as_ref().is_some_and(|reply| reply.ledger.epoch() == epoch) {
+                    self.release(&mut state, &mut run)?;
+                }
+            }
         }
         state.last_at_ms = asked.at_ms;
         state.sequence = state.sequence.checked_add(1).ok_or_else(|| part_refused("the call has had more parts than its sequence counts; start a new call"))?;
@@ -287,7 +298,7 @@ impl At<'_> {
             // What the person heard of the stopped reply waits for the player's acknowledgement of the stop. A
             // reply a verdict stopped handed out nothing, and no acknowledgement follows the end of the call:
             // both settle here.
-            let turn_kept = self.keeps_turns(state);
+            let turn_kept = self.keeps_turns();
             state.stopped = Some(ReplyOut { turn_kept, ..reply });
             if matches!(plan.reason(), StopReason::Verdict | StopReason::Ended) {
                 self.settle_stopped(state);
@@ -308,7 +319,7 @@ impl At<'_> {
         // CHOICE[VOICE-2]: a reply that was cut is saved as an interrupted turn holding what was played. It is owed
         // only when turns were kept at the moment of the stop and still are.
         let said = playback.heard_text();
-        if !said.is_empty() && reply.turn_kept && self.keeps_turns(state) {
+        if !said.is_empty() && reply.turn_kept && self.keeps_turns() {
             state.owed.push(OwedTurn { text: said, complete: false });
         }
     }
@@ -399,10 +410,10 @@ impl At<'_> {
         // The person's turn is owed once the reply is made, and written with the agent's turn when the reply is
         // over (the old record wrote both rows once the answer had stopped): a reply whose model call fails
         // leaves no turn behind, so the same part handed in again writes none twice.
-        let persons_turn = self.keeps_turns(state).then(|| OwedTurn { text: heard.to_string(), complete: true });
+        let persons_turn = self.keeps_turns().then(|| OwedTurn { text: heard.to_string(), complete: true });
         // The voice is bound before the reply's model is asked: a voice that cannot be bound stops the reply
         // before any word of it is made.
-        let voice = self.voice_of(state.start.voice.as_ref())?;
+        self.voice_of(state.start.voice.as_ref())?;
         let found = self.recalled(heard, &state.roster)?;
         // The reply's model is told what the person heard of the reply before, then what recall found, then the
         // transcript (the order of the old reply builder: the turn's context stands before the transcript).
@@ -416,7 +427,7 @@ impl At<'_> {
         let answered: CallAnswered = self.call_or_refuse(&names::MODEL_GENERATE_UNKEPT, &CallAsked::of(Bind::Purpose(names::PURPOSE_REPLY.to_string()), messages))?;
         let written: String = answered.texts().collect();
         let max_bytes = self.settings().clause_max_bytes()?;
-        let mut reply = ReplyOut { ledger: HeardLedger::new(epoch), written: written.clone(), stopped_itself: answered.finish == Finish::Stop, played: None, audience_moved: false, turn_kept: false };
+        let mut reply = ReplyOut { ledger: HeardLedger::new(epoch), pending: VecDeque::new(), written: written.clone(), stopped_itself: answered.finish == Finish::Stop, played: None, audience_moved: false, turn_kept: false };
         // The text is sent on as clauses, in the cadence of the Settings. A long clause is split at the send into
         // pieces of at most `voice.clause.max_bytes`, in order, and none is refused.
         let mut cutter = ClauseCutter::new(self.settings().cadence()?);
@@ -443,16 +454,32 @@ impl At<'_> {
                 }
             }
         }
-        for piece in said {
-            let sound = self.speak(piece, voice.as_deref())?;
-            let submission = reply.ledger.clause(piece.to_string()).map_err(|why| part_refused(format!("the reply has more clauses than its ledger takes: {why:?}")))?;
-            reply.ledger.queued(submission, sound.sample_rate, sound.samples.len() as u64, None);
-            run.out.push(PartOut::Sound { epoch, sound: sound_part(submission, &sound) });
-        }
-        state.floor.reply_text_done(epoch);
+        reply.pending = said.into_iter().map(str::to_string).collect();
         state.reply = Some(reply);
         state.owed.extend(persons_turn);
-        run.out.push(PartOut::ReplyRendered { epoch });
+        self.release(state, run)
+    }
+
+    /// Hands out the next clause of the live reply as sound: ONE clause a part. Who can hear is known for the
+    /// moment of a part only (its frame names the roster, and a roster that changed has cut the reply before this
+    /// runs), so a clause is spoken and handed out only under the roster the reply was made for, and someone who
+    /// joins hears at most the clause that was already with the player (old `voice_host/playout_queue.rs`: every
+    /// chunk was checked again right before it was played). A roster the host proves at the moment of playing
+    /// is the core's need G119.
+    fn release(&self, state: &mut CallState, run: &mut Run) -> Result<(), Refusal> {
+        let Some(reply) = state.reply.as_mut() else { return Ok(()) };
+        let epoch = reply.ledger.epoch();
+        if let Some(clause) = reply.pending.front() {
+            let voice = self.voice_of(state.start.voice.as_ref())?;
+            let sound = self.speak(clause, voice.as_deref())?;
+            let submission = reply.ledger.clause(clause.clone()).map_err(|why| part_refused(format!("the reply has more clauses than its ledger takes: {why:?}")))?;
+            reply.ledger.queued(submission, sound.sample_rate, sound.samples.len() as u64, None);
+            reply.pending.pop_front();
+            run.out.push(PartOut::Sound { epoch, sound: sound_part(submission, &sound) });
+        }
+        if reply.pending.is_empty() && state.floor.reply_text_done(epoch) {
+            run.out.push(PartOut::ReplyRendered { epoch });
+        }
         Ok(())
     }
 
@@ -464,7 +491,7 @@ impl At<'_> {
             Ok(false) | Err(FloorRefusal::ReplyStillPending) => return Ok(()),
             Err(other) => return Err(floor_refused(other)),
         }
-        let keeps = self.keeps_turns(state);
+        let keeps = self.keeps_turns();
         if let Some(reply) = state.reply.take().filter(|reply| keeps && !reply.written.is_empty()) {
             state.owed.push(OwedTurn { text: reply.written, complete: reply.stopped_itself });
         }
@@ -521,14 +548,19 @@ impl At<'_> {
         }
     }
 
-    /// Whether the turns of this part are kept: always for the caller's own call; for a call with other people by
-    /// `voice.transcripts.keep`, read for this act.
-    fn keeps_turns(&self, state: &CallState) -> bool {
-        state.roster.is_empty() || self.settings().transcripts_keep()
+    /// Whether the turns of this part are kept: `voice.transcripts.keep`, read for this act.
+    ///
+    /// The old record kept the turns of the Owner's OWN call whatever the switch said, and read the switch for a
+    /// room and for a phone call; which of the three a call was, was fixed at its start by the host, for the
+    /// call's life (old `voice_host/record.rs`, `keeps_turns`). Nothing proves a call private here: the audience
+    /// of a frame is what its caller names, and an empty one proves nobody absent. So no call is taken for the
+    /// caller's own: unknown is not private, and a call does not become private when the last guest leaves. The
+    /// switch is read for every call, until a host proves who is present (the core's need G119).
+    fn keeps_turns(&self) -> bool {
+        self.settings().transcripts_keep()
     }
 
-    /// Writes the turns owed through the pack `talk`, oldest first. The caller's own call keeps its turns. A call
-    /// with other people (someone is in the roster of this part) reads `voice.transcripts.keep` again at each
+    /// Writes the turns owed through the pack `talk`, oldest first. `voice.transcripts.keep` is read again at each
     /// part, so switching it off during a call stops the keeping from the next turn: off, no turn is written and
     /// what was owed is dropped. (Old `voice_host/record.rs`, `keeps_turns`.)
     ///
@@ -537,7 +569,7 @@ impl At<'_> {
     /// owed. It refuses the part only where the part settles ([`Settling::Settles`]) and no turn was written by
     /// this act yet: then nothing was applied, and the same part handed in again writes nothing twice.
     fn post_owed(&self, state: &mut CallState, settling: Settling) -> Result<(), Refusal> {
-        if !self.keeps_turns(state) {
+        if !self.keeps_turns() {
             state.owed.clear();
             return Ok(());
         }

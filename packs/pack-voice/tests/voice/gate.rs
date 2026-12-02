@@ -25,11 +25,24 @@ fn start() -> CallStart {
 }
 
 /// One part of a call by the Owner, heard by `audience`: the parts out, the state, and the receipt.
-fn part(vault: &mut Vault, state: Option<Vec<u8>>, at_ms: u64, part: PartIn, audience: &[Audience]) -> (SessionParts, Receipt) {
+fn one_part(vault: &mut Vault, state: Option<Vec<u8>>, at_ms: u64, part: PartIn, audience: &[Audience]) -> (SessionParts, Receipt) {
     let args = postcard::to_allocvec(&SessionPart { state, at_ms, part }).expect("plain data");
     let answer = vault.owner_frame(verbs::SESSION, ActInput { args, audience: audience.to_vec(), ..ActInput::default() }, home());
     let CallAnswer::Done { output, receipt } = answer else { panic!("the Owner's part is done: {answer:?}") };
     (proofs_host::decode(&output), receipt)
+}
+
+/// The same, as the caller's player goes on: after a part that ends in a clause of sound it asks for the next
+/// clause (`More`, heard by the same people) until the reply is rendered or stopped. The parts out are all of
+/// them in order; the state and the receipt are the last part's.
+fn part(vault: &mut Vault, state: Option<Vec<u8>>, at_ms: u64, part: PartIn, audience: &[Audience]) -> (SessionParts, Receipt) {
+    let (mut all, mut receipt) = one_part(vault, state, at_ms, part, audience);
+    while let Some(PartOut::Sound { epoch, .. }) = all.parts.last() {
+        let (more, next) = one_part(vault, Some(all.state), at_ms, PartIn::More { epoch: *epoch }, audience);
+        all = SessionParts { state: more.state, parts: all.parts.into_iter().chain(more.parts).collect() };
+        receipt = next;
+    }
+    (all, receipt)
 }
 
 /// Half a second of sound the person made, ended.
@@ -138,16 +151,14 @@ fn one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_w
     let stored = vault.stored_rows();
     assert!(stored.iter().all(|(key, row)| !key.table.as_str().starts_with("voice.") && !key.table.as_str().starts_with("talk.") && !row.kind.as_str().starts_with("voice.")), "no turn and no row of the pack");
     vault.reopen();
-    // The caller's OWN call keeps its turns whatever the switch says, and the pack `talk` is not built: with nobody
-    // else in the roster the reply is spoken, and the part that settles the exchange's turns is refused and names
-    // the turn it could not write.
+    // A call in whose frames nobody is named is NOT taken for the caller's own (reading lines 3 and 8: nothing
+    // proves it private): the switch is read for it too, and the part that settles the exchange writes no turn
+    // and calls no verb of the pack `talk`, which is not installed here.
     let (again, _) = part(&mut vault, None, 0, PartIn::Start(start()), &[]);
-    let (own, _) = part(&mut vault, Some(again.state), 1_000, utterance(), &[]);
-    assert!(matches!(own.parts.last(), Some(PartOut::ReplyRendered { .. })));
-    let args = SessionPart { state: Some(own.state), at_ms: 2_000, part: PartIn::Drained { epoch: 1 } };
-    let refusal = refused(vault.owner_answer(verbs::SESSION, &args, home()));
-    assert_eq!(refusal.word, words::CALL_REFUSED);
-    assert!(refusal.why.contains("talk.turn.post"), "{refusal}");
+    let (unproved, _) = part(&mut vault, Some(again.state), 1_000, utterance(), &[]);
+    assert!(matches!(unproved.parts.last(), Some(PartOut::ReplyRendered { .. })));
+    let (drained, receipt) = part(&mut vault, Some(unproved.state), 2_000, PartIn::Drained { epoch: 1 }, &[]);
+    assert_eq!((drained.parts, receipt.word), (Vec::new(), None));
 }
 
 // Sentence 5, as far as it holds without the pack `talk`: after a close, a reopen and a tick `voice.sessions`

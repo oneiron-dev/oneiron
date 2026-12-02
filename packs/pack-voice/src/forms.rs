@@ -5,7 +5,8 @@
 //!
 //! WHO CAN HEAR is not a field of these forms: it is the audience of the frame (`ActInput::audience`), which the
 //! Gate judges and narrows the act's view by. A part whose frame names another audience than the part before it
-//! is a changed roster.
+//! is a changed roster. What a frame names is what its caller says: it narrows, and it proves nobody absent, so
+//! no call is taken for the caller's own on an empty audience.
 
 use core_pack_api::Audience;
 use core_pack_api::base::fingerprint::Id;
@@ -100,6 +101,10 @@ pub enum PartIn {
     OutputFailed { epoch: u64 },
     /// "I hang up."
     HangUp,
+    /// The player can take the next clause of the reply `epoch`. A reply's sound is handed out ONE clause a part:
+    /// the first with the part that made the reply, each next one with a `More`, whose frame names who can hear
+    /// NOW. A `More` whose roster differs from the roster before it cuts the reply and hands out no sound.
+    More { epoch: u64 },
 }
 
 /// One part of a call, to the caller.
@@ -107,7 +112,8 @@ pub enum PartIn {
 pub enum PartOut {
     /// The words of the utterance, as heard.
     Heard { text: String },
-    /// Sound of the reply `epoch`. Play it only while no [`PartOut::StopPlaying`] of that reply has arrived.
+    /// One clause of the reply `epoch` as sound. Play it only while no [`PartOut::StopPlaying`] of that reply has
+    /// arrived; ask for the next clause with [`PartIn::More`] until [`PartOut::ReplyRendered`].
     Sound { epoch: u64, sound: SoundPart },
     /// No more sound of the reply `epoch` follows.
     ReplyRendered { epoch: u64 },

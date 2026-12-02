@@ -210,6 +210,9 @@ struct Call {
     /// Who heard the last part (the property test carries it from part to part).
     roster: Vec<Audience>,
     rows: RefCell<Rows>,
+    /// The bench plays the caller's player: after a part that ends in a clause of sound it asks for the next
+    /// clause (`More`, heard by the same people) until the reply is rendered or stopped. Off: one part at a time.
+    asks_for_more: bool,
     /// Who calls, and where: the Owner at home unless a test says otherwise.
     actor: Holder,
     place: Place,
@@ -218,7 +221,7 @@ struct Call {
 
 impl Call {
     fn new(script: Script) -> Call {
-        Call { script, settings: defaults(), state: None, roster: Vec::new(), rows: RefCell::default(), actor: Holder::person(id("owner")), place: Place::whole_world(id("home")), acts: Cell::new(0) }
+        Call { script, settings: defaults(), state: None, roster: Vec::new(), rows: RefCell::default(), asks_for_more: true, actor: Holder::person(id("owner")), place: Place::whole_world(id("home")), acts: Cell::new(0) }
     }
 
     fn body_call(&self, verb: &Name, args: Vec<u8>, audience: &[Audience]) -> Result<Answer, Refusal> {
@@ -235,6 +238,16 @@ impl Call {
 
     /// One part of the call, heard by `audience`; the state goes on with a part that is done.
     fn part_heard_by(&mut self, at_ms: u64, part: PartIn, audience: &[Audience]) -> Result<(Vec<PartOut>, Option<Name>), Refusal> {
+        let (mut out, mut word) = self.one_part(at_ms, part, audience)?;
+        while let (true, Some(PartOut::Sound { epoch, .. })) = (self.asks_for_more, out.last()) {
+            let (more, ends_in) = self.one_part(at_ms, PartIn::More { epoch: *epoch }, audience)?;
+            out.extend(more);
+            word = ends_in.or(word);
+        }
+        Ok((out, word))
+    }
+
+    fn one_part(&mut self, at_ms: u64, part: PartIn, audience: &[Audience]) -> Result<(Vec<PartOut>, Option<Name>), Refusal> {
         let asked = SessionPart { state: self.state.clone(), at_ms, part };
         let answer = self.body_call(&verbs::SESSION, postcard::to_allocvec(&asked).unwrap(), audience)?;
         let parts: SessionParts = postcard::from_bytes(&answer.output).unwrap();
@@ -328,7 +341,7 @@ fn a_reply_whose_model_call_ended_without_a_stop_keeps_every_word_as_an_incomple
 }
 
 #[test]
-fn with_voice_transcripts_keep_off_no_turn_of_a_call_with_other_people_is_written_and_the_callers_own_call_keeps_its_turns() {
+fn with_voice_transcripts_keep_off_no_turn_of_a_call_is_written_and_it_is_read_again_at_each_part() {
     // Old `voice_host/record.rs`, `keeps_turns`: the switch is read for a call with other people, at each turn.
     let guest = [Audience::Contact(id("guest"))];
     let mut call = Call::new(Script::default());
@@ -350,13 +363,6 @@ fn with_voice_transcripts_keep_off_no_turn_of_a_call_with_other_people_is_writte
     call.settings.insert(keys::TRANSCRIPTS_KEEP, Value::Int(1));
     call.part_heard_by(4_000, PartIn::HangUp, &guest).unwrap();
     assert!(call.made().is_empty(), "{:?}", call.made());
-    // The caller's own call (nobody else can hear) keeps its turns whatever the switch says.
-    let mut own = Call::new(Script::default());
-    own.settings.insert(keys::TRANSCRIPTS_KEEP, Value::Bool(false));
-    own.part(0, start());
-    own.part(1_000, utterance(500));
-    own.part(2_000, PartIn::Drained { epoch: 1 });
-    assert!(own.made().contains(&turn("what is the plan", TurnEnd::Complete)), "{:?}", own.made());
 }
 
 #[test]
@@ -740,5 +746,63 @@ proptest! {
             call.state = Some(state);
             prop_assert!(call.part_heard_by(2_000, PartIn::Roster, &[]).is_err());
         }
+    }
+}
+
+// Reading lines 3 and 8 (the audience a caller submits is not proof; an empty roster is not the Owner's private
+// call). Until a host proves who is present (the core's need G119) no call is taken for the caller's own.
+#[test]
+fn no_call_is_private_without_proof_an_empty_roster_keeps_no_turn_with_keeping_off_and_a_call_does_not_become_private_when_its_guest_leaves() {
+    let turns = |call: &Call| call.made().into_iter().filter(|made| matches!(made, Made::Turn { .. })).count();
+    // Nobody is named in any frame, and keeping is off: the old spine took this for the caller's own call and
+    // kept its turns whatever the switch said.
+    let mut unproved = Call::new(Script::default());
+    unproved.settings.insert(keys::TRANSCRIPTS_KEEP, Value::Bool(false));
+    unproved.part(0, start());
+    unproved.part(1_000, utterance(500));
+    unproved.part(2_000, PartIn::Drained { epoch: 1 });
+    assert_eq!(turns(&unproved), 0, "{:?}", unproved.made());
+    // A call with a guest, who leaves: the roster is empty from then on, and the call is no more private for it.
+    let guest = [Audience::Contact(id("guest"))];
+    let mut left = Call::new(Script::default());
+    left.settings.insert(keys::TRANSCRIPTS_KEEP, Value::Bool(false));
+    left.part_heard_by(0, start(), &guest).unwrap();
+    left.part(500, PartIn::Roster);
+    left.part(1_000, utterance(500));
+    left.part(2_000, PartIn::Drained { epoch: 1 });
+    left.part(3_000, PartIn::HangUp);
+    assert_eq!(turns(&left), 0, "{:?}", left.made());
+}
+
+// Reading line 3: the sound of a reply is released clause by clause, and only while the roster is the one the
+// reply was made for. A join or a leave cuts the queue FIRST: the clause that would have followed is never spoken.
+#[test]
+fn a_replys_sound_is_handed_out_one_clause_a_part_and_a_join_or_a_leave_before_the_next_clause_cuts_the_reply_first_and_speaks_no_more_of_it() {
+    let (guest, joined) = ([Audience::Contact(id("guest"))], [Audience::Contact(id("guest")), Audience::Contact(id("newcomer"))]);
+    let sounds = |parts: &[PartOut]| parts.iter().filter_map(|out| if let PartOut::Sound { sound, .. } = out { Some(sound.clause) } else { None }).collect::<Vec<_>>();
+    let speaks = |call: &Call| call.made().into_iter().filter_map(|made| if let Made::Speak { text, .. } = made { Some(text) } else { None }).collect::<Vec<_>>();
+    let one_clause_out = || {
+        let mut call = Call::new(Script::default());
+        call.asks_for_more = false;
+        call.settings.insert(keys::CLAUSE_MAX_BYTES, Value::Int(30));
+        call.part_heard_by(0, start(), &guest).unwrap();
+        let (parts, _) = call.part_heard_by(1_000, utterance(500), &guest).unwrap();
+        assert_eq!((sounds(&parts), parts.last().is_some_and(|out| matches!(out, PartOut::Sound { .. }))), (vec![0], true), "the part that makes the reply hands out its first clause and no more: {parts:?}");
+        assert_eq!(speaks(&call), [FIRST], "and only that clause was spoken");
+        call
+    };
+    // The same people still hear: the next clause, then the end of the reply.
+    let mut call = one_clause_out();
+    let (parts, _) = call.part_heard_by(1_200, PartIn::More { epoch: 1 }, &guest).unwrap();
+    assert_eq!((sounds(&parts), parts.last()), (vec![1], Some(&PartOut::ReplyRendered { epoch: 1 })));
+    assert_eq!(call.part_heard_by(1_300, PartIn::More { epoch: 1 }, &guest).unwrap(), (Vec::new(), None), "nothing is left to hand out");
+    // Someone joined before the next clause, and in another call the guest left: the reply is cut first, and
+    // the second clause is never spoken.
+    for now in [&joined[..], &[][..]] {
+        let mut call = one_clause_out();
+        let (parts, word) = call.part_heard_by(1_200, PartIn::More { epoch: 1 }, now).unwrap();
+        assert_eq!((parts, word), (vec![PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_ROSTER_CHANGED }], Some(receipt_words::CUT_ROSTER_CHANGED)));
+        assert_eq!(speaks(&call), [FIRST], "no clause was spoken for the changed roster");
+        assert_eq!(call.part_heard_by(1_300, PartIn::More { epoch: 1 }, now).unwrap(), (Vec::new(), None), "and none follows");
     }
 }
