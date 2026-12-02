@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/voice_call/reach.rs and crates/oneiron/src/phone_line/answer.rs @ fc850abbb26
 //! What a caller may be told: the reach of a call, read in ONE place so a circle of trust can take its place later
 //! (the brief's added section). PORT of old `voice_call/reach.rs` and `phone_line/answer.rs` (`CallReach`): the three
 //! reaches; the reach in force is the meet of the reach at the answer and the reach of now, so a narrowing during a

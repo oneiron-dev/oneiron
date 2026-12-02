@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/phone_line/mod.rs and crates/oneiron/src/surface_event/handoff/phone_line.rs @ fc850abbb26
 //! The rules of one call, pure: values in, values out. PORT of old `phone_line/mod.rs` (`arrival_key`,
 //! `input_digest`, `replay_in_txn`, `keep_arrival_in_txn`) and `surface_event/handoff/phone_line.rs`: a call is kept
 //! once by the line and the bridge's id; the same report again answers the first result; the same call with other
