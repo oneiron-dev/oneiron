@@ -13,6 +13,7 @@ use crate::{declaration, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, Answer};
 use std::collections::{BTreeMap, BTreeSet};
@@ -126,6 +127,8 @@ pub(super) fn judgments(view: &dyn View, cx: &ActContext) -> Vec<Seen> {
         .filter(|(_, row)| row.place.is_inside(&cx.place))
         .filter_map(|(key, row)| {
             let judgment = row.read_in_form::<JudgmentRow>().ok()?;
+            // An archived task (the judgment's source) is passed over, not erased: its judgment stands for a restore.
+            view.get(&RowKey::by_id(TABLE_ENTITY, judgment.task))?;
             let skills = skills_of(&uses, &judgment);
             Some(Seen { key: RowKey::new(kinds::JUDGMENT, key), judgment, skills })
         })

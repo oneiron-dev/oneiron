@@ -112,13 +112,12 @@ fn judgment_key(outcome: &RowKey) -> RowKey {
     RowKey::by_id(crate::kinds::JUDGMENT, id)
 }
 
-/// A judgment the act's view gives inside the call's place; out of reach reads as not there.
+/// A judgment the act's view gives inside the call's place; out of reach, or of an archived task, reads as not there.
 fn judgment_at(view: &dyn View, cx: &ActContext, key: &RowKey) -> Result<(Row, JudgmentRow), Refusal> {
-    let row = view
-        .get(key)
-        .filter(|row| key.table == crate::kinds::JUDGMENT && row.place.is_inside(&cx.place))
-        .ok_or_else(|| Refusal::new(words::NO_SUCH_ROW, "no judgment with that key at this place"))?;
-    let body = row_in_form(&row)?;
+    let none = || Refusal::new(words::NO_SUCH_ROW, "no judgment with that key at this place");
+    let row = view.get(key).filter(|row| key.table == crate::kinds::JUDGMENT && row.place.is_inside(&cx.place)).ok_or_else(none)?;
+    let body: JudgmentRow = row_in_form(&row)?;
+    view.get(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, body.task)).ok_or_else(none)?;
     Ok((row, body))
 }
 

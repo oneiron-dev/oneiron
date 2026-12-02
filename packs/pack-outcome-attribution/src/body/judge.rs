@@ -44,9 +44,12 @@ impl AttributionBody {
                         None => told.skipped += 1,
                     }
                 }
-                // Memory takes a judgment with its outcome's erase; a delete or an archive of the outcome is told
-                // here and the judgment goes with it, so no estimate counts an outcome that is not there.
-                HeardHow::Erased | HeardHow::Archived => {
+                // An archive is no erase: the row stands and can be restored, so its judgment (and a person's label
+                // on it) stands too; the reads pass over what the view does not give.
+                HeardHow::Archived => {}
+                // Memory takes a judgment with its outcome's erase; a delete of the outcome is told here and the
+                // judgment goes with it, so no estimate counts an outcome that is not there.
+                HeardHow::Erased => {
                     if view.get(&judgment).is_some() && seen.insert(change.key.clone()) {
                         batch = batch.delete(judgment);
                     }

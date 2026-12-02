@@ -100,6 +100,32 @@ fn after_a_close_and_a_reopen_a_tick_judges_no_outcome_twice_and_a_persons_label
     assert_eq!(refusal.word, words::LABEL_OUTSIDE_LANE, "{}", refusal.why);
 }
 
+/// An archive is not an erase: the Owner's archive of a judged try's task (the judgment's source; a `tasks.result`
+/// row is archived only by its own pack's verbs, `gate.row_of_a_packs_kind`, and `tasks` has none) leaves the
+/// judgment standing and the reads pass it over; after the restore a person's label on it is read as it was.
+#[test]
+fn an_archive_of_a_judged_try_keeps_its_judgment_and_a_persons_label_outlives_the_restore() {
+    let mut vault = open();
+    let doer = vault.let_in("Doer", Some(home()));
+    let task = a_try(&mut vault, Some(doer.key), "a try that fails", true);
+    vault.ticks(2);
+    let judgment = outcomes(&mut vault).remove(0).row;
+    let labelled: Judged = vault.owner(verbs::LABEL, &LabelArgs { judgment: judgment.clone(), label: OutcomeLabel::ExecutionLapse }, home());
+    assert_eq!(labelled.state, OutcomeState::Judged);
+    let archived = vault.call(None, Name::new("memory.archive"), placed_frame(&key_of_task(task)), home());
+    vault.done_or_confirmed(archived, &Name::new("memory.archive"));
+    vault.ticks(2);
+    assert!(outcomes(&mut vault).is_empty(), "the reads pass over the judgment of an archived try");
+    assert_eq!(reliability(&mut vault, doer.person.into()).runs, 0, "an archived try counts in no estimate");
+    assert_eq!(rows_in(&mut vault, &kinds::JUDGMENT), 1, "the judgment stands through the archive");
+    let restored = vault.call(None, Name::new("memory.restore"), placed_frame(&key_of_task(task)), home());
+    vault.done_or_confirmed(restored, &Name::new("memory.restore"));
+    vault.ticks(2);
+    let after = outcomes(&mut vault);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].shares, vec![(OutcomeLabel::ExecutionLapse, 1000)], "the person's label outlives the archive");
+}
+
 /// Sentence 5 (first half) and the third of the four: a reader who may not read an outcome reads no judgment of it.
 /// In the same place without the power he is refused; in another place with the power he is shown nothing.
 #[test]
@@ -168,6 +194,11 @@ fn an_erase_of_the_judged_outcome_takes_its_judgment_with_the_body_switched_off_
     done(vault.owner_answer(core_pack::verbs::SWITCH_ON, &PACK, vault_place()), &core_pack::verbs::SWITCH_ON);
     vault.ticks(2);
     assert_eq!(reliability(&mut vault, doer.person.into()).runs, 0, "the estimate is read again without it");
+}
+
+/// The frame of a core verb that reads its place from its input: at home.
+fn placed_frame<T: serde::Serialize>(args: &T) -> core_pack_api::ActInput {
+    core_pack_api::ActInput { place: Some(home()), ..frame(args) }
 }
 
 /// The key of the outcome row a judgment was written from, read from the store.
