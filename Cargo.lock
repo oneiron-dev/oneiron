@@ -2690,6 +2690,7 @@ dependencies = [
  "core-vault",
  "icu_casemap",
  "icu_normalizer",
+ "pack-entity-resolution",
  "pack-model-routing",
  "pack-notes",
  "pack-tagging",

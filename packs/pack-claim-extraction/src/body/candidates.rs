@@ -9,7 +9,10 @@ use super::{ExtractBody, done};
 use crate::forms::{ByteSpan, Candidate, CandidatesAsked, CandidatesFound, LeftOut, LeftOutWhy, MadeFrom, SourceAt, Speaker, Subject, Unread, UnreadWhy};
 use crate::quote_binding::{QuoteBinding, bind_quote};
 use super::reads::per_mille;
+use crate::resolve_forms::{Binding, Link, LinkState, ReadArgs as ResolveArgs, ReadOutput as ResolveOutput};
 use crate::tag_forms::{Mention, ReadArgs, ReadOutput};
+use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY};
+use core_pack_api::rows::store::RowKey;
 use crate::talk::{TextSeen, texts_of};
 use crate::{theirs, words};
 use core_pack_api::base::register::Refusal;
@@ -47,7 +50,7 @@ impl ExtractBody {
             }
             let tags = (row.kind == theirs::TALK_TURN).then(|| saved_tags(core, &source, row.place)).flatten();
             if let Some(tags) = tags {
-                map_tags(&source, row.place, &texts, &tags, &mut found);
+                map_tags(&source, row.place, &texts, &tags, &links_of(core, &source), &mut found);
                 continue;
             }
             let hints = self.setting_int(cx, &crate::keys::HINTS_ASK);
@@ -76,11 +79,21 @@ fn saved_tags(core: &dyn CoreCalls, source: &SourceAt, place: Place) -> Option<R
     }
 }
 
+/// The turn's links, mention to entity, through `entity-resolution`'s `resolve.read`; none when that pack is not
+/// installed or the read is refused (the subject is then named by its words).
+fn links_of(core: &dyn CoreCalls, source: &SourceAt) -> Vec<Link> {
+    let Ok(args) = postcard::to_allocvec(&ResolveArgs::Turns(vec![source.key.clone()])) else { return Vec::new() };
+    match core.call_verb(&theirs::RESOLVE_READ, &ActInput { args, ..ActInput::default() }.encode()) {
+        InnerCall::Done(bytes) => postcard::from_bytes::<ResolveOutput>(&bytes).map(|out| out.links).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
 /// One candidate for each saved relation that maps: its predicate from the relation map in force, its subject the
 /// head mention's words of the kind the label map gives (a label the map does not hold names nothing: no guess
 /// from its spelling), its value the tail's words. The passage is the message's text; the quote runs from the
 /// first mention's start to the last one's end, and must be found exactly once in the passage.
-fn map_tags(source: &SourceAt, place: Place, texts: &[TextSeen], tags: &ReadOutput, found: &mut CandidatesFound) {
+fn map_tags(source: &SourceAt, place: Place, texts: &[TextSeen], tags: &ReadOutput, links: &[Link], found: &mut CandidatesFound) {
     let left = |why| LeftOut { source: source.clone(), why };
     for turn in tags.turns.iter().filter(|t| t.turn == source.key) {
         let observation = &turn.observation;
@@ -94,6 +107,10 @@ fn map_tags(source: &SourceAt, place: Place, texts: &[TextSeen], tags: &ReadOutp
                 found.left_out.push(left(LeftOutWhy::Unplaced));
                 continue;
             };
+            // The head's subject: the entity its link knows (old `relation_extraction.rs`: a listed entity), else the
+            // head's words of the kind the label map gives; a label the map does not hold names nothing.
+            let known = links.iter().find(|l| (l.mention.message, l.mention.start, l.mention.end) == (head.message, head.start, head.end) && l.state != LinkState::Unsure);
+            let known = known.and_then(|l| if let Binding::Known(EntityId(e)) = l.binding { Some(RowKey::by_id(TABLE_ENTITY, e)) } else { None });
             let Some(kind) = tags.labels.get(&head.label) else {
                 found.left_out.push(left(LeftOutWhy::NoSubject));
                 continue;
@@ -128,7 +145,7 @@ fn map_tags(source: &SourceAt, place: Place, texts: &[TextSeen], tags: &ReadOutp
                 passage: ByteSpan { start: 0, end: text.text.len() as u32 },
                 quote: span,
                 whitespace_folded: folded,
-                subject: Subject::Named { kind: kind.clone(), name: name.to_string() },
+                subject: known.map_or_else(|| Subject::Named { kind: kind.clone(), name: name.to_string() }, |entity| Subject::Entity { entity }),
                 predicate: predicate.clone(),
                 value: value.to_string(),
                 confidence: per_mille(relation.confidence),

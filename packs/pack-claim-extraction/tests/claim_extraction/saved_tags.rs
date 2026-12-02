@@ -28,14 +28,23 @@ fn map(pairs: &[(&str, &str)]) -> Value {
 /// A vault with talk, the serving pack, tagging and this pack; tagging's label and relation maps name `person`
 /// and `met`.
 fn vault() -> Vault {
+    vault_of(false)
+}
+
+fn vault_of(with_resolution: bool) -> Vault {
     let (talk, talk_body) = talk::talk();
     let build = Build::default()
         .with_pack(talk.clone(), talk_body)
         .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
         .with_pack(pack_tagging::declaration(), pack_tagging::body())
+        .with_pack(pack_entity_resolution::declaration(), pack_entity_resolution::body())
         .with_pack(declaration(), pack_claim_extraction::body());
     let mut vault = Vault::open(build);
-    for d in [talk, pack_model_routing::declaration(), pack_tagging::declaration(), declaration()] {
+    let mut packs = vec![talk, pack_model_routing::declaration(), pack_tagging::declaration(), declaration()];
+    if with_resolution {
+        packs.insert(3, pack_entity_resolution::declaration());
+    }
+    for d in packs {
         vault.install(&d);
     }
     set(&mut vault, Name::new("tag.labels"), map(&[("person", "person")]));
@@ -177,4 +186,49 @@ fn the_forms_of_tag_read_are_byte_for_byte_the_landed_tagging_packs() {
     let bytes = postcard::to_allocvec(&answer).unwrap();
     let read: mine::ReadOutput = postcard::from_bytes(&bytes).expect("their answer reads as this pack's form");
     assert_eq!(postcard::to_allocvec(&read).unwrap(), bytes, "and writes the same bytes again");
+}
+
+/// Old `relation_extraction.rs`: a relation's head names a listed entity. Here the head's link in the landed
+/// `entity-resolution` (`resolve.read`): once the Owner settles the mention as someone new, the candidate's subject
+/// is that entity, not the head's words.
+#[test]
+fn a_head_whose_link_knows_an_entity_names_that_entity_as_the_candidates_subject() {
+    use pack_entity_resolution::forms::{Binding, Choice, MentionAt, SettleArgs, SettleOutput};
+    let mut vault = vault_of(true);
+    let turn = tagged_turn(&mut vault, "t1", "A", WORDS);
+    vault.ticks(4);
+    let settled: SettleOutput = vault.owner(Name::new("resolve.settle"), &SettleArgs { mention: MentionAt { turn: turn.key.clone(), message: 0, start: 0, end: 10 }, choice: Choice::SomeoneNew }, home());
+    let Binding::Known(entity) = settled.binding else { panic!("the mention is known: {settled:?}") };
+    let found = candidates(&mut vault, vec![turn]);
+    let [one] = found.candidates.as_slice() else { panic!("one candidate: {found:?}") };
+    assert_eq!(one.subject, Subject::Entity { entity: RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, entity.0) });
+    assert_eq!((one.predicate.as_str(), one.value.as_str()), ("met", "Jonas"));
+}
+
+/// The guide's mistake 15 for `resolve.read`: a request one way and an answer with every field filled the other way.
+#[test]
+fn the_forms_of_resolve_read_are_byte_for_byte_the_landed_entity_resolution_packs() {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::rows::memory::EntityId;
+    use core_pack_api::rows::scope::Moment;
+    use pack_claim_extraction::resolve_forms as mine;
+    use pack_entity_resolution::forms as theirs;
+    let id = |s: &str| Id::of(Purpose::new("extract.test"), &[s.as_bytes()]);
+    let key = |s: &str| RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, id(s));
+    assert_eq!(postcard::to_allocvec(&mine::ReadArgs::Turns(vec![key("t")])).unwrap(), postcard::to_allocvec(&theirs::ReadArgs::Turns(vec![key("t")])).unwrap());
+    let answer = theirs::ReadOutput {
+        links: vec![theirs::Link {
+            mention: theirs::MentionAt { turn: key("t"), message: 1, start: 2, end: 3 },
+            observation: key("o"),
+            binding: theirs::Binding::Candidates(vec![EntityId(id("e"))]),
+            rung: theirs::Rung::Speaker,
+            confidence: 0.5,
+            state: theirs::LinkState::Unsure,
+            before: Some(theirs::Earlier { binding: theirs::Binding::Provisional(id("p")), rung: theirs::Rung::Minted, confidence: 0.25, state: theirs::LinkState::Settled }),
+            at: Moment(5),
+        }],
+    };
+    let bytes = postcard::to_allocvec(&answer).unwrap();
+    let read: mine::ReadOutput = postcard::from_bytes(&bytes).expect("their answer reads as this pack's form");
+    assert_eq!(postcard::to_allocvec(&read).unwrap(), bytes);
 }

@@ -36,6 +36,7 @@ proptest = { workspace = true }
 pack-notes = { path = "../pack-notes" }
 pack-tagging = { path = "../pack-tagging" }
 pack-model-routing = { path = "../pack-model-routing" }
+pack-entity-resolution = { path = "../pack-entity-resolution" }
 
 [[test]]
 name = "claim_extraction"

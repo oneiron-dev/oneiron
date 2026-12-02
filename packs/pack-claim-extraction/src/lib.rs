@@ -17,6 +17,7 @@ pub mod quote_binding;
 pub mod relation_candidates;
 pub mod model_forms;
 pub mod reply_wire;
+pub mod resolve_forms;
 pub mod screen_score;
 pub mod sieve_rules;
 pub mod tag_forms;
@@ -117,6 +118,8 @@ pub mod theirs {
     use core_pack_api::base::register::Name;
     /// `tagging`'s read of a turn's saved observation (its names page; landed).
     pub const TAG_READ: Name = Name::new("tag.read");
+    /// `entity-resolution`'s read of a turn's links, mention to entity (its names page; landed).
+    pub const RESOLVE_READ: Name = Name::new("resolve.read");
     // NAMES[talk]: `talk` has no names file; the kinds are the ones `tagging`'s names page reads.
     pub const TALK_TURN: Name = Name::new("talk.turn");
     pub const TALK_MESSAGE: Name = Name::new("talk.message");

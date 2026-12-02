@@ -47,7 +47,7 @@ pub fn declaration() -> Declaration {
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
     d.grant_asked = GrantAsked {
         // The entry that hears; the verbs its body calls nested (every holder on the way of a nested call holds them).
-        powers: [verbs::SWEEP, theirs::MEMORY_READ, theirs::MEMORY_DELETE, theirs::TAG_READ, theirs::MODEL_GENERATE].into_iter().chain(theirs::MODEL_INSIDE_GENERATE).collect(),
+        powers: [verbs::SWEEP, theirs::MEMORY_READ, theirs::MEMORY_DELETE, theirs::TAG_READ, theirs::RESOLVE_READ, theirs::MODEL_GENERATE].into_iter().chain(theirs::MODEL_INSIDE_GENERATE).collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("EXTRACTOR.md", crate::body::EXTRACTOR_TEXT.as_bytes())];
     d
