@@ -27,7 +27,7 @@ pub struct PointerRow {
     pub name: String,
     pub media_type: String,
     pub tier: Tier,
-    /// Who the publish was for: the one reader of the private tier.
+    /// The proved actor of the publish: the one reader of the private tier.
     pub publisher: Id,
     /// The people of the tier `Named`.
     pub named: Vec<Id>,
@@ -117,7 +117,7 @@ impl Act<'_> {
         let stands = self.pointer(&asked.artifact, asked.pointer);
         let key = pointer_key(&asked.artifact, asked.pointer);
         let expected = stands.as_ref().map_or(Expected::Absent, |(_, row)| Expected::Version(row.version()));
-        let batch = self.pin(&asked.artifact, &artifact, asked.version, asked.pointer, tier, self.cx.for_whom.id, named)?.expect(key, expected);
+        let batch = self.pin(&asked.artifact, &artifact, asked.version, asked.pointer, tier, self.cx.actor.id, named)?.expect(key, expected);
         let pointed = Pointed { artifact: asked.artifact, pointer: asked.pointer, version: Some(asked.version), before: stands.map(|(pointer, _)| pointer.version) };
         Ok(done(&pointed, batch).ending_in(receipts::PUBLISHED))
     }
@@ -161,9 +161,10 @@ impl Act<'_> {
             return Err(refuse(words::TIER_NOT_BUILT, "a link's holder is an audience the core does not give yet"));
         }
         let (pointer, _) = self.pointer(&asked.artifact, asked.pointer).ok_or_else(not_published)?;
-        // What the Gate proved of this reader, read against the pointer: the one the publish was for, a person the
+        // What the Gate proved of this reader, read against the pointer: the one who published, a person the
         // publish named, or (the pointer being inside the act's place) someone who acts where the pointer stands.
-        let reader = self.cx.for_whom.id;
+        // The reader is the proved actor. Who the call says it is for is the caller's word: it proves no owner.
+        let reader = self.cx.actor.id;
         let proof = ReaderProof { owner_proved: reader == pointer.publisher || (pointer.tier == Tier::Named && pointer.named.contains(&reader)), place_member: true, link_token: None };
         let tier = if pointer.tier == Tier::PlaceMembers { ServeTier::PlaceMembers } else { ServeTier::Private };
         if !tier_admits(&tier, &proof) {

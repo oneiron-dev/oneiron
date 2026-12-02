@@ -2,7 +2,7 @@
 
 use super::sketches;
 use super::*;
-use core_gate::types::{CallAnswer, ReceiptEnd};
+use core_gate::types::{CallAnswer, CallId, CallReq, ReceiptEnd};
 use core_grant::Reach;
 use core_pack_api::Audience;
 use core_pack_api::decls::grant::Holder;
@@ -255,6 +255,30 @@ fn a_reader_who_may_not_read_the_artifacts_place_gets_nothing_from_the_list_the_
     // The private pointer: its owner is served; a reader of the place who is not its owner is not.
     assert_eq!(vault.owner::<_, BytesRead>(verbs::SERVE, &serve_of(&file), home()).bytes, format!("{HERON}\n").into_bytes());
     assert_eq!(word(vault.call_as(&ned.key, verbs::SERVE, &serve_of(&file), home())), words::NOT_PUBLISHED, "a private pointer is served to its owner alone");
+}
+
+/// Sentence 7, the owner-alone half against a name the caller hands in: who a call says it is for is the caller's
+/// word. The Gate asks that holder's power too and proves nothing more of it, so the serve reads the proved actor.
+#[test]
+fn a_member_who_names_the_publisher_as_the_one_the_act_is_for_is_not_served_the_private_pointer() {
+    let mut vault = Vault::open_hosted(Build::default().with_pack(declaration(), body()));
+    vault.install(&declaration());
+    let (file, up) = uploaded(&mut vault, None, "for the publisher alone");
+    let private = Publish { artifact: file.clone(), version: 1, pointer: Pointer::Published, tier: Some(Tier::Private) };
+    let published = vault.owner_frame(verbs::PUBLISH, ActInput { binds: vec![version_key(up.file, 1)], ..frame_of(&private) }, home());
+    vault.done_or_confirmed(published, &verbs::PUBLISH);
+    let owner = vault.host().gate().first_person().expect("a hosted vault has its first person");
+    let ned = vault.let_in_by_account("Ned", Some(home()));
+    let account = proofs_host::host_account("Ned");
+    assert_eq!(word(vault.signed_in_to(account, ned, verbs::SERVE, &serve_of(&file), home())), words::NOT_PUBLISHED, "a member of the place is not the pointer's owner");
+
+    // The same member, proved as himself, says the act is for the publisher.
+    let call = CallId::of(&[b"artifacts gate tests: a serve said to be for the publisher"]);
+    let challenge = vault.host().challenge(call);
+    let presented = vault.host().gate().vouch_for_sign_in(&challenge, ned, account).expect("the hosted machine keeps its host's key");
+    let for_another = CallReq { call, verb: verbs::SERVE, input: frame_of(&serve_of(&file)).encode(), presented, for_whom: Some(Holder::person(owner)), place: home() };
+    assert_eq!(word(vault.host().call(for_another)), words::NOT_PUBLISHED, "a name the caller hands in proves no owner");
+    assert_eq!(vault.owner::<_, BytesRead>(verbs::SERVE, &serve_of(&file), home()).bytes, b"for the publisher alone", "the proved owner is served");
 }
 
 /// A restore carries a thread back by its exact stored address, never by a diff: the span shrank at version 2, and
