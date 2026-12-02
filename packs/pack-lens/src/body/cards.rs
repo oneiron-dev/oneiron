@@ -124,7 +124,7 @@ impl LensBody {
         // The row is one of its own by the act that wrote it: a repeat of the call writes the same row.
         let key = RowKey::new(kinds::TABLE_CARD, [card_prefix(turn, card), cx.act.to_stored().to_vec()].concat());
         let draft = Draft::in_form(key, kinds::CARD, cx.place, &CardRow { change: change.clone() }).map_err(|_| tree_refused("the card's row does not encode"))?;
-        let batch = core.memory().put_table_row(view, self.kind(&kinds::CARD), &writer(cx), draft, std::slice::from_ref(turn))?;
+        let batch = core.memory().put_table_row(view, self.kind(&kinds::CARD), &writer(cx, core), draft, std::slice::from_ref(turn))?;
         changes.push(change);
         done(&CardState { phase: phase_of(&changes, whole), rows: changes.len() as u32 }, batch)
     }

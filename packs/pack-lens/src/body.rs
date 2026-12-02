@@ -77,22 +77,25 @@ fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("an output form encodes: every field is plain data")
 }
 
-/// Who writes a row, as Memory's content trust reads it. The context does not say whether a proved person is a
-/// human or an agent (request LENS-N6), so a person's row is written as an agent's, the lower trust; a machine and
-/// a pack under its own Grant write as a writer outside the vault's people.
-fn writer(cx: &ActContext) -> WriteContext {
-    let class = match cx.actor.kind {
+/// Who writes a row, as Memory's content trust reads it: the act's PROVED writer, as the core gives it (a human, an
+/// agent, or outside). Where the core gives none, a person's row is written as an agent's, the lower trust, and a
+/// machine's or a pack's as a writer outside the vault's people: never a human's on this body's own word.
+fn writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
+    let unproved = || match cx.actor.kind {
         HolderKind::Person => WriterClass::Agent,
         HolderKind::Machine | HolderKind::Pack => WriterClass::Outside,
     };
-    WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
+    WriteContext { writer: core.memory().writer().unwrap_or_else(|| Writer { id: cx.actor.id, class: unproved() }), at: cx.at }
 }
 
-/// Where the words of a version come from, as fits its writer: a tree is made, not stated.
-fn source(cx: &ActContext) -> Source {
-    match cx.actor.kind {
-        HolderKind::Person => Source::Generated,
-        HolderKind::Machine | HolderKind::Pack => Source::Imported,
+/// Where the words of a version come from, by the class of its proved writer (Memory refuses a label that is not
+/// the writer's: `memory.source_not_the_writers`): a human states a tree, an agent generates one, and what a
+/// machine or a pack writes is brought in.
+fn source(writer: &Writer) -> Source {
+    match writer.class {
+        WriterClass::Human => Source::UserStated,
+        WriterClass::Agent => Source::Generated,
+        _ => Source::Imported,
     }
 }
 

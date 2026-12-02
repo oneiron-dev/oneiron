@@ -75,10 +75,10 @@ impl LensBody {
             fields: fields.into_iter().map(|(name, value)| (name.to_string(), value)).collect(),
             level: level::PRIVATE,
             document: Some(text),
-            source: source(cx),
+            source: source(&writer(cx, core).writer),
             written_from: Vec::new(),
         };
-        let (EntityId(version), batch) = core.memory().put_entity(view, self.kind(&kinds::LENS), &writer(cx), new)?;
+        let (EntityId(version), batch) = core.memory().put_entity(view, self.kind(&kinds::LENS), &writer(cx, core), new)?;
         done(&Proposed { version, fingerprint }, batch).map(|answer| answer.ending_in(words::PROPOSED))
     }
 
@@ -96,7 +96,7 @@ impl LensBody {
                 _ => {}
             }
         }
-        done(&Withdrawn { version: args.version }, core.memory().archive(view, &writer(cx), &key)?).map(|answer| answer.ending_in(words::WITHDRAWN))
+        done(&Withdrawn { version: args.version }, core.memory().archive(view, &writer(cx, core), &key)?).map(|answer| answer.ending_in(words::WITHDRAWN))
     }
 
     pub(super) fn list(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ListArgs) -> Result<Answer, Refusal> {
