@@ -183,7 +183,10 @@ pub mod keys {
     /// The wait of a person rung, in milliseconds (ARCH-0082 R2: "the wait per person rung is 24 hours, and
     /// the Owner can change it").
     pub const RUNG_WAIT_MS: Name = Name::new("checkin.rung_wait_ms");
-    /// The veto window with two or more Owners ("7 days with two or more Owners").
+    /// The wait before an erase or a vault's delete in a vault with two or more Owners, in milliseconds. 0, the
+    /// default, is no wait: the act goes on its ordinary confirm and its receipt is the entry the other Owners
+    /// read (the owner's ruling ERASE-WAIT, 2 Dec 2026). A vault turns the wait on by giving it a length (the
+    /// accepted page's "7 days with two or more Owners" is 7 days).
     pub const VETO_WINDOW_MS: Name = Name::new("checkin.veto_window_ms");
     /// The threshold of the model's calibrated chance of "go", in thousandths.
     pub const SURE_AT_PERMILLE: Name = Name::new("checkin.sure_at_permille");
@@ -227,8 +230,9 @@ pub fn setting_keys() -> Vec<KeyDecl> {
     let at = [PlaceKind::Vault, PlaceKind::Project];
     let mut keys = vec![
         KeyDecl::new(keys::RUNG_WAIT_MS, Value::Int(DAY_MS), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at),
-        // A guard before a loss that cannot be undone (a vault deleted, a person erased): risky (card T10).
-        KeyDecl::new(keys::VETO_WINDOW_MS, Value::Int(7 * DAY_MS), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at).risky(),
+        // A guard before a loss that cannot be undone (a vault deleted, a person erased): risky (card T10); off by
+        // default (the owner's ruling ERASE-WAIT, 2 Dec 2026).
+        KeyDecl::new(keys::VETO_WINDOW_MS, Value::Int(0), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at).risky(),
         // TRIAL[checkin-10]: the page gives every class a threshold "stricter for one-way acts" and no number; built as one key, default 950.
         KeyDecl::new(keys::SURE_AT_PERMILLE, Value::Int(950), Value::Int(1001), CompareRule::LargerIsStricter).at(&at),
         KeyDecl::new(keys::AGENT_RUNG_WAIT_MS, Value::Int(DAY_MS), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at),
