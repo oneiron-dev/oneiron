@@ -146,7 +146,9 @@ fn a_send_in_a_thread_whose_platform_is_not_installed_is_refused_with_no_platfor
 /// A member's send asks every time. She holds what the install gave her role and nothing given by hand; her send
 /// is held for the Owner, nothing reaches the platform before his yes, and after it the send leaves once. The
 /// Owner is asked EXACTLY ONCE for one send: his yes to `channels.send` covers the platform pack's own send entry
-/// below it. (Turned round: until the core's held acts in depth this test pinned two asks, request CHAN-R1.)
+/// below it. (Turned round: until the core's held acts in depth this test pinned two asks, request CHAN-R1.) The
+/// call names the thread's binding row as the row its run binds (`ActInput::binds`, need BOUND-KEYS): a row bound
+/// that the ask did not carry asks again.
 #[test]
 fn a_members_send_is_held_for_the_owner_and_leaves_once_after_his_one_yes_with_no_power_given_by_hand() {
     let mut vault = vault_with(&[("test-platform", Service::Answers)]);
@@ -154,7 +156,9 @@ fn a_members_send_is_held_for_the_owner_and_leaves_once_after_his_one_yes_with_n
     let thread = a_thread(&mut vault, "test-platform", "chat-42", home());
     let put: pack_notes::forms::PutOutput = vault.done_by(Some(member.key), pack_notes::verbs::PUT, &pack_notes::forms::PutArgs { text: WORDS.to_string() }, home());
     let turn = record_key(RecordId(put.note));
-    let held = vault.call(Some(member.key), verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home());
+    let binding = RowKey::new(pack_channels::kinds::TABLE_BINDING, [thread.key.as_slice(), b"/binding"].concat());
+    let frame = ActInput { binds: vec![binding], ..frame_at(&send_args("send", &thread, &turn), home()) };
+    let held = vault.call(Some(member.key), verbs::SEND, frame, home());
     assert!(matches!(held, CallAnswer::Held { .. }), "a member's send is held: {held:?}");
     let mut asks = 0;
     while vault.open_asks().len() == 1 && asks < 8 {

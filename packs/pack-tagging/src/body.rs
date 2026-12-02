@@ -338,7 +338,10 @@ impl Act<'_> {
         };
         let for_good = |word: Name, why: String| Unsaved { refusal: Refusal::new(word, why), ends: Ends::ForGood };
         let unread = || for_good(words::OUTPUT_REFUSED, "the answer of model.tag does not read as the tag slot's answer; nothing was saved".into());
-        match self.core.call_verb(&theirs::MODEL_TAG, &ActInput { args: postcard::to_allocvec(&asked).expect("plain data"), ..ActInput::default() }.encode()) {
+        // TRIAL[fo-c-gate-14]: need BOUND-KEYS: the call names the row its run binds, the serving pack's fill turn at
+        // this place (`model.fill`, the place's encoding), so that the attempt's fill goes under the Owner's one yes.
+        let fill_turn = RowKey::new(Name::new("model.fill"), postcard::to_allocvec(&self.cx.place).expect("plain data"));
+        match self.core.call_verb(&theirs::MODEL_TAG, &ActInput { args: postcard::to_allocvec(&asked).expect("plain data"), binds: vec![fill_turn], ..ActInput::default() }.encode()) {
             InnerCall::Done(bytes) => {
                 let (head, _) = postcard::take_from_bytes::<CallAnsweredHead>(&bytes).map_err(|_| unread())?;
                 let Some(Part::Text { text, .. }) = head.parts.first() else { return Err(unread()) };

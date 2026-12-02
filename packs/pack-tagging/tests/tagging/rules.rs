@@ -218,9 +218,9 @@ fn while_a_firing_waits_for_a_person_tag_turn_by_hand_marks_its_row_and_an_edit_
     vault.answer_the_one_open_ask();
     vault.ticks_and_refusals(8);
     assert_eq!(states(&mut vault, &first), vec![Freshness::Stale], "the observation of the earlier text stands in the reads, stale");
-    // R1, "the same bound row and revision": the call by hand put the place's fill turn, the row the held reading's
-    // fill is bound to, between the ask and the yes; the yes does not carry that fill out, and it asks again.
-    assert_eq!((stored_in(&mut vault, &tagger::CALLS), vault.open_asks().len()), (1, 1), "the one call by hand; the held reading's fill asks again");
+    // Need MQ-N9 (BOUND-KEYS): the held reading's call named the place's fill turn as the row its run binds; the call
+    // by hand put that row between the ask and the yes, so the yes runs nothing and no dead ask is left standing.
+    assert_eq!((stored_in(&mut vault, &tagger::CALLS), vault.open_asks().len()), (1, 0), "the one call by hand; the held reading ends at the yes and asks nothing more");
 }
 
 /// Request TAG-N7, second door, and the old refusal `WorkerOwned` of `tagging/held.rs` as far as the row tells
