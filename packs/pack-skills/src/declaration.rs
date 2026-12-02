@@ -8,7 +8,7 @@ use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
-use core_pack_api::{ActorClass, BodyForm, Declaration, EffectDecl, FileDecl, HookAt, HookDecl, OutcomeKind, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words};
+use core_pack_api::{ActorClass, BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -36,6 +36,10 @@ pub fn declaration() -> Declaration {
         error_words: words::ALL.to_vec(),
         role_presets: role_presets(),
     };
+    // The board's port, filled by one entry. The entry runs under the pack's own Grant: its own power, and the
+    // core's read power, which the board's rules for a filler ask the filler to hold itself.
+    d.ports_filled = vec![crate::board_section::PORT];
+    d.grant_asked = GrantAsked { powers: [verbs::BOARD_SECTION, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -65,6 +69,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::FIND, form::FIND_ARGS, form::FOUND_LIST).calling(port::RANK, port::SCORE),
         VerbDecl::read(verbs::LOADS, form::LOADS_ARGS, form::LOAD_LIST),
         VerbDecl::read(verbs::CALL, form::CALL_ARGS, form::RESOLVED),
+        // The entry that fills the board's section of found skills: a read, reached through the port alone.
+        VerbDecl::read(verbs::BOARD_SECTION, form::SECTION_REQUEST, form::SECTION_ANSWER).filling(crate::board_section::PORT, crate::board_section::FILL),
         // A load records what a run was shown: no verb takes that back. The three answers name the content hash, a
         // fingerprint of the text: they are not kept for a repeat of the call, so an erase leaves none behind.
         VerbDecl { answer_not_kept: true, ..write(verbs::LOAD, form::LOAD_ARGS, form::LOADED, Undo::OneWay) },

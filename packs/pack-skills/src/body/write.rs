@@ -205,7 +205,7 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
         origin: [b"skill/".as_slice(), &cx.act.to_stored()].concat(),
         place: cx.place,
         label: file.name,
-        fields: [(super::FIELD.to_owned(), serde_json::to_string(&meta).expect("plain data"))].into(),
+        fields: [(super::FIELD.to_owned(), super::field_of(&meta))].into(),
         level: level::PRIVATE,
         document: Some(born.text),
         source,

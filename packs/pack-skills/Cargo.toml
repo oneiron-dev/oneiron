@@ -30,5 +30,7 @@ core-pack = { workspace = true }
 core-people = { workspace = true }
 core-setting = { workspace = true }
 core-vault = { workspace = true }
+# The real context board: the entry that fills its port `board.section` is proved against it.
+pack-context-board = { path = "../pack-context-board" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

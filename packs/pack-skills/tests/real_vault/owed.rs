@@ -18,6 +18,10 @@ fn a_second_reader_with_no_grant_at_the_skills_place_gets_nothing_from_list_find
     let saved: Saved = vault.owner(verbs::SAVE, &save_args(skill_file("triage-inbox", "Sort the heron mail first.")), home());
     let found: Vec<SkillFound> = vault.owner(verbs::FIND, &find("heron"), home());
     assert_eq!(found.iter().map(|found| (found.seen.skill, found.line.as_str())).collect::<Vec<_>>(), [(saved.skill, "triage-inbox: Sorts new mail into three piles.")], "the Owner finds it by its words");
+    // A skill is found by its name and its text, never by a word of the pack's own bookkeeping of it (its role,
+    // its origin, the fit's analysis).
+    let by_bookkeeping: Vec<SkillFound> = vault.owner(verbs::FIND, &find("knowledge written permission caller hold code-free"), home());
+    assert!(by_bookkeeping.is_empty(), "found by the pack's own bookkeeping: {by_bookkeeping:?}");
     let all = ListArgs::default();
     let load = LoadArgs { run: run("monday"), skill: saved.skill, hash: saved.hash.clone(), whole: true };
 

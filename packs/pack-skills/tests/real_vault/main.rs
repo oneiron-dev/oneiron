@@ -2,6 +2,7 @@
 //! gate that the core as it stands can carry, each one test named as the sentence, and the tests every pack owes.
 //! ONE test binary.
 
+mod board;
 mod gate;
 mod other_packs;
 mod owed;

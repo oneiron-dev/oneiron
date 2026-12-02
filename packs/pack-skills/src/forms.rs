@@ -26,6 +26,8 @@ pub mod names {
     pub const SAVED: Name = Name::new("skills.form.saved");
     pub const VERSION_ARGS: Name = Name::new("skills.form.version_args");
     pub const MOVED: Name = Name::new("skills.form.moved");
+    pub const SECTION_REQUEST: Name = Name::new("skills.form.section_request");
+    pub const SECTION_ANSWER: Name = Name::new("skills.form.section_answer");
     pub const RANK_REQUEST: Name = Name::new("skills.form.rank_request");
     pub const RANK_ANSWER: Name = Name::new("skills.form.rank_answer");
 }

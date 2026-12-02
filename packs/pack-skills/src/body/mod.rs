@@ -37,6 +37,17 @@ impl Default for SkillsBody {
 /// The field of a version's Entity that holds what the pack knows of it beside its name and its text.
 pub(crate) const FIELD: &str = "skill";
 
+/// The field's value: the JSON of [`Meta`] in hex. The core's search indexes an Entity's fields by their words;
+/// in hex the pack's own bookkeeping (a state's name, the fit's analysis) is one token no task's words meet, so a
+/// skill is found by its name and its text alone.
+pub(crate) fn field_of(meta: &Meta) -> String {
+    hex(&serde_json::to_vec(meta).expect("plain data"))
+}
+
+fn meta_of(field: &str) -> Option<Meta> {
+    serde_json::from_slice(&unhex(field)?).ok()
+}
+
 /// What a version's Entity keeps in its one field, as JSON: read by name, so a later field takes a default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Meta {
@@ -223,7 +234,7 @@ pub(crate) fn version_at(view: &dyn View, place: &Place, id: Id) -> Option<Versi
 fn stored_version_at(view: &dyn View, place: &Place, id: Id) -> Option<Version> {
     let row = view.get(&skill_key(id)).filter(|row| row.kind == kinds::SKILL && row.place.is_inside(place))?;
     let body = row.read::<EntityBody>()?;
-    let meta: Meta = serde_json::from_str(body.fields.get(FIELD)?).ok()?;
+    let meta = meta_of(body.fields.get(FIELD)?)?;
     let state_row = view.get(&state_key(id)).filter(|state| state.place.is_inside(place))?;
     let state = state_row.read_in_form::<StateRow>().ok()?;
     Some(Version { id, row, name: body.label, meta, state_row, stored: state.state, state })
@@ -295,6 +306,8 @@ impl CompiledBody for SkillsBody {
             read::find(&act, decode(&args, "the arguments of skills.find")?)
         } else if name == &verbs::LOADS {
             read::loads(&act, decode(&args, "the arguments of skills.loads")?)
+        } else if name == &verbs::BOARD_SECTION {
+            read::board_section(&act, decode(&args, "the request of board.section.fill")?)
         } else if name == &verbs::CALL {
             read::call(&act, decode(&args, "the arguments of skills.call")?)
         } else if name == &verbs::LOAD {

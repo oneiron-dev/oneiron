@@ -199,7 +199,7 @@ mod hook_bench {
         let stamp = Stamp { who: id, when: Moment(1), basis: id, machine: id };
         let needs = Needs { allowed_tools: tools.iter().map(|tool| (*tool).to_owned()).collect(), ..Needs::default() };
         let meta = Meta { version: number.to_string(), description: "one line".into(), hash: "0".repeat(64), parent: None, role: Role::Knowledge, needs, origin: Origin::Written, protected: None, call: None, fit: String::new() };
-        let entity = EntityBody::new(kinds::SKILL, name).with(FIELD, serde_json::to_string(&meta).expect("plain data"));
+        let entity = EntityBody::new(kinds::SKILL, name).with(FIELD, crate::body::field_of(&meta));
         rows.0.insert(skill_key(id), Row::new(kinds::SKILL, place(), stamp, postcard::to_allocvec(&entity).expect("plain data")));
         let standing = StateRow { state, since: Moment(1), by: id, earlier, before: None, hits: 0 };
         let (key, row) = Draft::in_form(state_key(id), kinds::STATE, place(), &standing).expect("the stored form").stamped(&stamp);

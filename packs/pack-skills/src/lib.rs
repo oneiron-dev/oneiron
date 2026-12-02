@@ -11,6 +11,7 @@
 
 pub mod admission_rules;
 pub mod answer_check;
+pub mod board_section;
 pub mod callable;
 pub mod fit_rule;
 pub mod fork_identity;
@@ -66,6 +67,9 @@ pub mod verbs {
     pub const ARCHIVE: Name = Name::new("skills.archive");
     pub const RESTORE: Name = Name::new("skills.restore");
     pub const MARK_STALE: Name = Name::new("skills.mark_stale");
+    /// The entry that fills the context board's port `board.section`: the skills a turn's message finds. Only the
+    /// core calls it.
+    pub const BOARD_SECTION: Name = Name::new("skills.board_section");
 }
 
 /// The port this pack offers: a filler scores the skills `skills.find` found.
