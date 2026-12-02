@@ -1,5 +1,5 @@
 //! The declaration and the pure parts, run alone (`cargo test -p pack-egress-policy --lib`): the verdict's rules as
-//! properties (strictest stands, first written of equals, FIX 10033 none loosens, not judged is never passed, FIX 8774
+//! properties (strictest stands, first written of equals, none loosens as FIX 10033's kin, not judged is never passed, FIX 8774
 //! every entry is read), the reader's refusals (old `compile_pattern_rules`), and what the hook answers.
 
 use crate::body::{in_force, outcome_of};
@@ -161,8 +161,9 @@ proptest! {
         prop_assert_eq!(j.word, action(actions[first]).word());
     }
 
-    /// FIX 10033: an ordinary hold or stop is never turned into a delivery. No entry added to the rules in force makes
-    /// the verdict less strict, or makes a verdict that did not deliver deliver.
+    /// FIX 10033's kin (the old fix: an ordinary hold or block is never turned into an allow while the policy moves):
+    /// no entry added to the rules in force makes the verdict less strict, or makes a verdict that did not deliver
+    /// deliver.
     #[test]
     fn no_entry_added_beside_the_others_loosens_the_verdict(
         base in proptest::collection::vec((0u8..5, 0u8..3, any::<bool>()), 0..6),
@@ -283,4 +284,38 @@ fn the_hook_handed_no_key_of_its_own_says_not_judged_and_the_send_goes_on() {
     settings.insert(keys::REACH, Value::List(Vec::new()));
     assert_eq!(body().hook(&hooks::BEFORE_SEND, &cx(settings), &view, &point).unwrap(), vec![HookOutcome::Continue]);
     assert!(in_force(&SettingsInForce::new()).unwrap().is_none());
+}
+
+/// A stand-in of the core that answers no call: a refusal that comes before any call of the core needs no other.
+struct NoCore;
+
+impl core_pack_api::CoreCalls for NoCore {
+    fn call_verb(&self, verb: &Name, _: &[u8]) -> core_pack_api::InnerCall {
+        panic!("no core in this test answers {verb}")
+    }
+    fn stage_blob(&self, _: &[u8]) -> Result<core_pack_api::rows::store::BlobHash, core_pack_api::base::register::Refusal> {
+        panic!("no core in this test stages bytes")
+    }
+    fn read_blob(&self, _: &dyn core_pack_api::rows::store::View, _: &core_pack_api::rows::store::RowKey, _: &core_pack_api::rows::store::BlobHash, _: core_pack_api::rows::store::ByteRange) -> Result<Vec<u8>, core_pack_api::base::register::Refusal> {
+        panic!("no core in this test reads bytes")
+    }
+    fn call_port(&self, call: &core_pack_api::PortCall, _: &[u8], _: Option<&core_pack_api::BoundEnvelope>) -> core_pack_api::PortAnswer {
+        panic!("no core in this test answers {}", call.port)
+    }
+    fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
+        panic!("no core in this test holds Memory")
+    }
+}
+
+#[test]
+fn the_verb_handed_no_key_of_its_own_is_refused_and_never_reads_as_no_rule() {
+    let args = postcard::to_allocvec(&crate::forms::JudgeArgs { text: "until Sunday at the weir".into(), about: None }).expect("the arguments encode");
+    let input = postcard::to_allocvec(&core_pack_api::ActInput { args, ..Default::default() }).expect("the frame encodes");
+    let refusal = body().call(&verbs::JUDGE, &cx(SettingsInForce::new()), &NoRows, &input, &NoCore).expect_err("an act handed no key is refused");
+    assert_eq!(refusal.word, words::RULES_NOT_HANDED);
+    assert!(refusal.why.contains(keys::RULES.as_str()) && refusal.why.contains(keys::PATTERNS.as_str()), "the refusal names the keys: {refusal:?}");
+    // The same act handed the pack's keys with no rule in them is judged, and passes.
+    let answer = body().call(&verbs::JUDGE, &cx(defaults()), &NoRows, &input, &NoCore).expect("the act is judged");
+    let verdict: crate::forms::Verdict = postcard::from_bytes(&answer.output).expect("the verdict reads");
+    assert_eq!(verdict.word, words::PASSED);
 }

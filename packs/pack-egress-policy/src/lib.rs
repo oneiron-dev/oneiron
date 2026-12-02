@@ -32,9 +32,8 @@ pub const PACK: Name = Name::new("egress");
 pub mod kinds {
     use core_pack_api::base::register::Name;
     /// One row per verdict that routes to help: the judged act's id, the rule's name, the tier, the person concerned.
-    /// No text. Heard by `trusted-contact` and `companion-care`.
+    /// No text. Heard by `trusted-contact` and `companion-care`. The kind's name is also its table's name.
     pub const HELP: Name = Name::new("egress.help");
-    pub const TABLE_HELP: Name = Name::new("egress.help");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -94,10 +93,12 @@ pub mod words {
     pub const TEXT_TOO_LONG: Name = Name::new("egress.text_too_long");
     /// Refusal: the body has no verb or hook of that name, or a hook was handed a point it does not stand at.
     pub const NO_SUCH_ENTRY: Name = Name::new("egress.no_such_entry");
+    /// Refusal: the act of the pack's own verb was handed no key of the pack, so no rule was read; never "no rule".
+    pub const RULES_NOT_HANDED: Name = Name::new("egress.rules_not_handed");
     /// The words a verdict ends in.
     pub const OUTCOMES: &[Name] = &[PASSED, WARNED, WRITE_AGAIN, ROUTE_TO_HELP, STOPPED, HELD, NOT_JUDGED];
     /// The words a refusal of this pack ends in.
-    pub const REFUSALS: &[Name] = &[RULE_UNREADABLE, TEXT_TOO_LONG, NO_SUCH_ENTRY];
+    pub const REFUSALS: &[Name] = &[RULE_UNREADABLE, TEXT_TOO_LONG, NO_SUCH_ENTRY, RULES_NOT_HANDED];
 }
 
 /// The sending verbs the hook stands before, each with the class its own pack declares for it.

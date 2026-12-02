@@ -86,14 +86,17 @@ impl EgressBody {
         if args.text.len() > TEXT_CEILING_BYTES {
             return Err(Refusal::new(words::TEXT_TOO_LONG, format!("the text has {} bytes; the pack reads at most {TEXT_CEILING_BYTES}", args.text.len())));
         }
-        // The keys of the pack's own verb are always in its act's Settings; an empty set reads as the defaults.
-        let (on, rules, patterns) = in_force(&cx.settings)?.unwrap_or((true, Vec::new(), Vec::new()));
+        // The Gate hands the act of the pack's own verb the pack's keys. An act handed none read no rule: it is refused,
+        // and never judged as if no rule were in force.
+        let (on, rules, patterns) = in_force(&cx.settings)?.ok_or_else(|| {
+            Refusal::new(words::RULES_NOT_HANDED, format!("the act of {} was handed no key of {PACK}: no rule was read; the keys are {} and {}", verbs::JUDGE, keys::RULES, keys::PATTERNS))
+        })?;
         let j = verdict::judge(on, &rules, &patterns, Some(&args.text));
         let mut batch = Batch::new();
         let mut help = None;
         if let (Some((Action::RouteToHelp(tier), rule)), Some(source)) = (&j.standing, &args.about) {
             let row = HelpRow { act: cx.act, rule: rule.clone(), tier: *tier, person: cx.for_whom.id };
-            let key = RowKey::by_id(kinds::TABLE_HELP, cx.act);
+            let key = RowKey::by_id(kinds::HELP, cx.act);
             let kind = self.declaration.kinds.iter().find(|k| k.name == kinds::HELP).ok_or_else(|| no_such_entry(kinds::HELP))?;
             let draft = Draft::in_form(key.clone(), kinds::HELP, cx.place, &row)
                 .map_err(|_| Refusal::new(words::NO_SUCH_ENTRY, "the help row does not write in its stored form"))?;

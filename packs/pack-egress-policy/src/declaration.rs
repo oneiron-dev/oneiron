@@ -30,7 +30,7 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     // Read by the Owner and whoever may read the row the judged text came from (its source), and taken by that
     // row's erase. "An Owner and the person concerned" is need G95.
-    d.kinds = vec![KindDecl::new(kinds::HELP, kinds::TABLE_HELP, Shape::Table).read_by(ReaderRule::ReadersOfSources)];
+    d.kinds = vec![KindDecl::new(kinds::HELP, kinds::HELP, Shape::Table).read_by(ReaderRule::ReadersOfSources)];
     let mut judge = VerbDecl::write(verbs::JUDGE, form::JUDGE_ARGS, form::VERDICT, classes::REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_HELP_ROWS]);
     // It answers the verdict for a text, not ids alone: the answer is not kept for a repeat of the call.
     judge.answer_not_kept = true;

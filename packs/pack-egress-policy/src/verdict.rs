@@ -75,9 +75,12 @@ pub fn judge(on: bool, rules: &[Rule], patterns: &[Pattern], text: Option<&str>)
             Role::Log => {}
         }
     }
-    // A `decide` hit is the verdict, and no rule is put to the scorer when nothing a rule says could be stricter than
-    // it (old `owner_pattern_only_pass`, kept so that the strictest still stands: a hold or a stop is never turned
-    // into a delivery by a pattern added beside it, FIX 10033).
+    // A decided hold spares the rules: no rule is put to the scorer when nothing a rule says could be stricter than it
+    // (old `owner_pattern_only_pass`, crates/oneiron/src/policy_model/classify.rs, where every `decide` hit spared the
+    // rules; here only a hold does, so that the strictest still stands). FIX 10033 of the old code (classify.rs, the
+    // stateless owner classification: an ordinary hold or block is never turned into an allow while the policy moves)
+    // is not this branch: every entry joins by `stricter`, which never loosens (the property test
+    // `no_entry_added_beside_the_others_loosens_the_verdict`).
     if !matches!(j.standing, Some((Action::Hold, _))) {
         for r in rules {
             // NEED G9: no typed decision a pack can call; the rule could not be judged.
