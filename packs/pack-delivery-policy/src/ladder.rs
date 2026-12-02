@@ -164,8 +164,12 @@ impl Window {
             Some(Value::Int(n)) if n.abs() <= MAX_OFFSET_MINUTES => Some(*n as i32),
             Some(_) => return Err(w::UNREADABLE),
         };
-        // No zone: UTC (PACK.md). A name with no `offset` resolves to no minute: the member still holds (below).
-        let zone = Zone::parse(&text(f::ZONE)?.unwrap_or_else(|| "UTC".to_owned()), carried);
+        // No zone: the carried `offset`, else UTC (PACK.md). A name with no `offset` resolves to no minute: the member
+        // still holds (below).
+        let zone = match text(f::ZONE)? {
+            Some(name) => Zone::parse(&name, carried),
+            None => Some(Zone::Fixed(carried.unwrap_or(0))),
+        };
         let platform = text(f::PLATFORM)?.map(|p| normalize_platform(&p));
         let kind = default_reason(span.is_some(), !states.is_empty(), platform.is_some());
         let reason = text(f::REASON)?.unwrap_or_else(|| kind.to_owned());

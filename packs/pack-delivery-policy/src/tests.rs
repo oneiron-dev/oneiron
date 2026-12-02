@@ -174,6 +174,16 @@ fn a_named_zone_is_read_at_its_carried_offset_with_the_nominal_end() {
     assert_eq!(resolve(&interrupt_at(at_minute(3 * 60)), &windows).effective, Decision::Now, "12:00 there");
 }
 
+/// A member that carries an `offset` and no `zone` is read at that offset, never as UTC. 22:00 to 06:00 at +09:00.
+#[test]
+fn a_member_with_an_offset_and_no_zone_is_read_at_that_offset() {
+    let w = map_of(&[(wf::FROM, int(22 * 60)), (wf::TO, int(6 * 60)), (wf::OFFSET, int(540))]);
+    let (windows, unread) = members_of(Some(&Value::List(vec![w])));
+    assert!(unread.is_empty());
+    assert!(matches!(resolve(&interrupt_at(at_minute(13 * 60 + 30)), &windows).effective, Decision::Held { until_s: Some(_), .. }), "22:30 there");
+    assert_eq!(resolve(&interrupt_at(at_minute(23 * 60)), &windows).effective, Decision::Now, "08:00 there");
+}
+
 /// Old `outbound/window_door.rs`: with no usable local minute an interrupt is held, fail closed. A span whose zone
 /// is a name with no `offset` holds with no known end, and the answer still names the member.
 #[test]
