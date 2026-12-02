@@ -254,3 +254,24 @@ fn a_member_of_one_room_reads_no_thread_and_no_delivery_of_the_thread_in_the_sib
         assert_eq!(seen.iter().map(|(key, _)| key).collect::<Vec<_>>(), vec![thread], "one thread in each room");
     }
 }
+
+/// TODAY, on two machines (the second reading's line on the unbind). An unbind is a plain delete of the binding
+/// row, and a body's plain delete does not travel between machines yet: the second machine's copy of the binding
+/// row comes back to the first with the next exchange, the thread reads as bound again and a send into it leaves.
+/// THIS IS NOT THE PROMISE. When the core's delete travels this test is turned round: after the exchange the send
+/// is refused with `channels.not_bound` on both machines and nothing reaches the platform.
+#[test]
+fn today_on_two_machines_an_unbound_threads_binding_comes_back_from_the_other_machine_and_a_send_leaves() {
+    use core_gate::types::CallId;
+    let mut first = vault_with(&[("platform-a", Service::Answers), ("platform-b", Service::Answers)]);
+    let (turn, thread) = (a_turn(&mut first, home()), a_thread(&mut first, "platform-a", "chat-42", home()));
+    let mut second = first.pair_a_second_machine();
+    first.give_a_full_copy(&mut second);
+    first.exchange_with(&mut second);
+    bind_again(&mut first, &thread, None);
+    let send = |vault: &mut Vault, call: &[u8]| vault.host().call_with_this_machines_key(CallId::of(&[call]), verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()).encode(), home()).expect("this machine keeps the Owner's key");
+    assert_eq!(refused(send(&mut first, b"while it is unbound")).word, pack_channels::words::NOT_BOUND, "unbound on the machine that unbound it");
+    first.exchange_with(&mut second);
+    done(send(&mut first, b"after the exchange"), &verbs::SEND);
+    assert_eq!(reached(&mut first), (1, 0), "today: the binding came back from the other machine and the send left");
+}
