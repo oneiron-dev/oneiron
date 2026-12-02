@@ -118,6 +118,26 @@ fn the_next_try_of_a_packs_work_finds_the_held_fill_of_its_earlier_try_and_one_y
     assert_eq!(replies.iter().map(|r| r.answer.as_str()).collect::<Vec<_>>(), vec!["server served: a plover"], "the next try lands with the answer");
 }
 
+/// Ruling R3's other side (the second reading's LOW on `slot_base`: a later piece of work under the same key with
+/// the same request bytes would find the earlier work's done fill and send nothing). Run makes no later piece: the
+/// same key posted again after its work landed is the SAME work (`core_run::enqueue_pack_work`), so no try runs,
+/// nothing is asked and nothing more is served; the one request was served once, after its one yes.
+#[test]
+fn the_same_key_posted_again_with_the_same_request_after_its_work_landed_is_the_same_work_and_nothing_more_is_served() {
+    let (mut vault, bea) = vault(false);
+    let _: Reply = vault.done_by(Some(bea.key), asker::POST, &ask(hub::SERVE, "a tern"), home());
+    tries(&mut vault);
+    vault.confirm_the_one_open_ask();
+    tries(&mut vault);
+    assert_eq!(served(&mut vault), 1, "the first post: one request served after its yes");
+    let _: Reply = vault.done_by(Some(bea.key), asker::POST, &ask(hub::SERVE, "a tern"), home());
+    let (receipts, refusals) = vault.ticks_and_refusals(4);
+    tries(&mut vault);
+    assert!(receipts.iter().all(|r| r.verb != Name::new("gate.pack_work")) && refusals.is_empty(), "no try of a second piece of work: {receipts:?} {refusals:?}");
+    assert!(vault.open_asks().is_empty(), "nothing is asked");
+    assert_eq!(served(&mut vault), 1, "nothing more is served");
+}
+
 /// H2D and MR-5 (ruling R2): THREE levels below a try of a pack's work. The try calls the hub's held verb, whose body
 /// calls the hub's send (another class, its answer NOT kept), whose fill is held in turn. Each level waits on the one
 /// below; every try meets the same held chain and fails; after each yes the levels run again once, innermost first,
