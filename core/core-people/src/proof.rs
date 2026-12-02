@@ -26,6 +26,39 @@ pub const PURPOSE_SIGN_IN_VOUCH: Purpose = Purpose::new("people.sign_in_vouch");
 /// The purpose under which the kit's second key signs a challenge beside the authority key.
 pub const PURPOSE_KIT_CALLER: Purpose = Purpose::new("people.kit_caller_proof");
 
+/// The purpose under which our host signs that a person logged in AGAIN ([`FreshLogin`]).
+pub const PURPOSE_FRESH_LOGIN: Purpose = Purpose::new("people.fresh_login");
+
+/// Our host's word that `person` logged in AGAIN at `at` (the password typed again, or the outside provider's login
+/// done again): card T23-FIRST-KEY's fresh login, signed by the key that roots a hosted vault at that moment, for
+/// one vault. It proves a login moment and nothing more: no power, no owning, no session. Check-in's sudo mode takes
+/// it once, within a short window after `at`; a session's ordinary sign-in ([`Presented::SignIn`],
+/// [`Presented::Account`]) is no fresh login.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FreshLogin {
+    pub person: PersonId,
+    pub at: Moment,
+    pub signature: Signature,
+}
+
+impl FreshLogin {
+    /// The bytes our host signs under [`PURPOSE_FRESH_LOGIN`].
+    pub fn message(vault: Option<VaultId>, person: PersonId, at: Moment) -> Vec<u8> {
+        postcard::to_allocvec(&(vault, person, at)).expect("a fresh login encodes")
+    }
+}
+
+/// The moment of `login` when our host's key signed it for `person` in `vault`; refused with [`words::BAD_PROOF`]
+/// otherwise, and with [`words::NOT_HOSTED`] where no host roots the vault. How recent it is, and whether it was
+/// used, is Check-in's judgement.
+pub fn prove_fresh_login(rooting: &Rooting, vault: Option<VaultId>, person: PersonId, login: &FreshLogin) -> Result<Moment, Refusal> {
+    let host = rooting.host()?;
+    if login.person != person || !core_secret::verify(host, PURPOSE_FRESH_LOGIN, &FreshLogin::message(vault, person, login.at), &login.signature) {
+        return Err(Refusal::new(words::BAD_PROOF, "our host's word on a fresh login of this person does not verify"));
+    }
+    Ok(login.at)
+}
+
 /// A challenge the Gate hands out once.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Challenge {

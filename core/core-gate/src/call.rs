@@ -302,6 +302,16 @@ impl Gate {
         Some(core_people::Presented::SignIn { person, vouch })
     }
 
+    /// Our host's attestation that `person` logged in AGAIN at `at` (card T23-FIRST-KEY's fresh login: the password
+    /// typed again, or the outside provider's login done again), for this vault. The host calls it only right after
+    /// ITS OWN fresh login of that person, with that moment: whoever holds this door holds our host's word. It opens a
+    /// sudo mode once, within Check-in's window after `at`; it proves nothing else. `None` as [`Gate::vouch_for_sign_in`].
+    pub fn attest_fresh_login(&self, person: core_people::PersonId, at: core_rows::scope::Moment) -> Option<core_people::proof::FreshLogin> {
+        let message = core_people::proof::FreshLogin::message(self.folded.vault.vault(), person, at);
+        let signature = self.host_signs(core_people::proof::PURPOSE_FRESH_LOGIN, &message)?;
+        Some(core_people::proof::FreshLogin { person, at, signature })
+    }
+
     /// The signature of the key that roots a hosted vault; `None` elsewhere.
     fn host_signs(&self, purpose: core_base::fingerprint::Purpose, message: &[u8]) -> Option<core_secret::Signature> {
         let core_people::Rooting::Hosted { host } = self.folded.rooting() else { return None };

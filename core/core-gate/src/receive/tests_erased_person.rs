@@ -20,7 +20,7 @@ fn an_erased_persons_sudo_row_on_another_machine_goes_when_the_erase_arrives() {
     super::tests::sync(&mut f.a, &mut f.b, 40);
     assert!(raw(&f.b, &person_key(person)).is_some(), "B holds the person's row");
     // B judged a fresh login of the person: the sudo row stays on B alone.
-    let opened = core_checkin::open_sudo(&f.b.store.snapshot(), person, core_checkin::ProofKind::FreshLogin, core_people::proof::Strength::HostWord, Moment(41), log::log_place())
+    let opened = core_checkin::open_sudo(&f.b.store.snapshot(), person, core_checkin::ProofKind::FreshLogin, core_people::proof::Strength::HostWord, Some(Moment(41)), Moment(41), log::log_place())
         .expect("a fresh login opens the mode");
     write(&mut f.b, &f.o, "sudo", opened, 41);
     assert!(core_checkin::read_sudo(&f.b.store.snapshot(), person).is_some());

@@ -59,7 +59,7 @@ pub use ladder::{
 pub use room_add::{RoomAdd, closed_room_ask, room_add_reaches};
 pub use silence::{AskKind, AtTop, End, SilenceEnd, WhyNoEnd, end_of_silence, kind_of};
 pub use activity::{EraseEntry, Erased, KIND_ERASE_ENTRY, TABLE_ACTIVITY, erase_entry_key, read_erase_entries, record_erase};
-pub use sudo::{KIND_SUDO, SudoRow, TABLE_SUDO, open_sudo, read_sudo, sudo_in_force, sudo_key, use_sudo};
+pub use sudo::{FRESH_LOGIN_WINDOW_MS, KIND_SUDO, SudoRow, TABLE_SUDO, open_sudo, read_sudo, sudo_in_force, sudo_key, use_sudo};
 pub use mode::{
     Author, ChangeVerdict, Changer, KIND_MODE_ROW, Mode, ModeInForce, ModeRow, ModeRowId, ModeRows, RoleDefaults,
     RowChange, Start, Subject, TABLE_MODE_ROW, Whom, judge_row_change, mode_in_force, mode_in_force_under_standing_grant, mode_row_id, mode_row_key,

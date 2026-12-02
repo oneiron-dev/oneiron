@@ -27,17 +27,19 @@ pub const LET_GO: Name = Name::new("checkin.let_go");
 pub const WITHDRAW: Name = Name::new("checkin.withdraw");
 pub const OPEN_ASKS: Name = Name::new("checkin.open_asks");
 pub const WRITE_MODE_ROW: Name = Name::new("checkin.write_mode_row");
-/// Card T23-FIRST-KEY: the caller opens their own sudo mode, by a fresh login their host judged (the proof is that
-/// host's word) or by a key of their own (a passkey is one).
+/// Card T23-FIRST-KEY: the caller opens their own sudo mode, by a fresh login our host attests (a signed moment, never
+/// the caller's word) or by a key of their own (a passkey is one).
 pub const OPEN_SUDO: Name = Name::new("checkin.open_sudo");
 /// The ruling ERASE-WAIT: the erase entries of the vault's activity, oldest first; an Owner of the vault reads them.
 pub const ERASE_ENTRIES: Name = Name::new("checkin.erase_entries");
 
 /// `checkin.open_sudo`: what opened the mode, a fresh login (`ProofKind::FreshLogin`) or a key of the caller's own
-/// (`ProofKind::HolderKey`).
+/// (`ProofKind::HolderKey`). A fresh login carries `login`, our host's attestation of it (`Gate::attest_fresh_login`);
+/// with none it opens nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenSudoArgs {
     pub by: core_checkin::ProofKind,
+    pub login: Option<core_people::proof::FreshLogin>,
 }
 
 /// `checkin.answer`: the reply, the proof it carries, and the exact effect it is for (CK-4).
@@ -178,11 +180,17 @@ fn open_asks(cx: &ActContext, view: &dyn View, _input: &[u8], _facts: &CoreFacts
 
 /// `checkin.open_sudo` with the strength of the proof the Gate took from the caller (People's `Proved::strength`): the
 /// caller's own mode, on this machine alone (Check-in's `open_sudo` judges the proof kind against the strength: a
-/// holder's key proved only by a host's word opens nothing). It reaches no guarded effect and changes no power; it
-/// can NOT open another person's mode.
-pub fn open_sudo_proved(strength: Strength, cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+/// holder's key proved only by a host's word opens nothing). A fresh login counts only as our host's signed
+/// attestation for the caller in this vault (People's `prove_fresh_login`); Check-in judges its moment. It reaches no
+/// guarded effect and changes no power; it can NOT open another person's mode.
+pub fn open_sudo_proved(strength: Strength, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: OpenSudoArgs = args(&OPEN_SUDO, input)?;
-    let batch = core_checkin::open_sudo(view, person_of(cx)?, a.by, strength, cx.at, core_vault::log::log_place())?;
+    let person = person_of(cx)?;
+    let login_at = match &a.login {
+        Some(login) => Some(core_people::proof::prove_fresh_login(&facts.folded.rooting(), facts.folded.vault.vault(), person, login)?),
+        None => None,
+    };
+    let batch = core_checkin::open_sudo(view, person, a.by, strength, login_at, cx.at, core_vault::log::log_place())?;
     Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
 }
 

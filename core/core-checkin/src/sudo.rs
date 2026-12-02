@@ -52,16 +52,36 @@ pub fn sudo_in_force(row: Option<SudoRow>, now: Moment, idle_ms: u64) -> Option<
     row.filter(|row| row.last_use <= now && now.0 - row.last_use.0 < idle_ms)
 }
 
+/// How long after the moment our host attests a fresh login ([`core_people::proof::FreshLogin`]) it still opens a sudo
+/// mode: five minutes.
+pub const FRESH_LOGIN_WINDOW_MS: u64 = 5 * 60_000;
+
 /// Opens the person's sudo mode, or opens it again, on a proof that opens one: a fresh login or a key of their
 /// own. Any other proof is refused with [`words::NOT_A_SUDO_PROOF`], and so is a holder key proved only by a host's
 /// word ([`Strength::HostWord`]): it is no key of the person's. A passkey ([`Strength::LimitedKey`]) opens the mode, as
 /// the owner's ruling T23-FIRST-KEY says. The caller (the Gate) has judged the proof and hands in its strength.
-pub fn open_sudo(view: &dyn View, person: PersonId, by: ProofKind, strength: Strength, at: Moment, place: Place) -> Result<Batch, Refusal> {
+///
+/// A fresh login is a PROOF, never the caller's word: `login_at` is the moment of the fresh login our host attested,
+/// its signature already checked (`core_people::proof::prove_fresh_login`). It opens the mode only within
+/// [`FRESH_LOGIN_WINDOW_MS`] after that moment, and only once: a login no later than the mode's last opening opens
+/// nothing. With no attestation (`None`: a session's ordinary sign-in) the mode stays shut.
+pub fn open_sudo(view: &dyn View, person: PersonId, by: ProofKind, strength: Strength, login_at: Option<Moment>, at: Moment, place: Place) -> Result<Batch, Refusal> {
     if !matches!(by, ProofKind::FreshLogin | ProofKind::HolderKey) {
         return Err(Refusal::new(words::NOT_A_SUDO_PROOF, "a sudo mode is opened by a fresh login or by a key of the person's own (a passkey is one)"));
     }
     if by == ProofKind::HolderKey && strength == Strength::HostWord {
         return Err(Refusal::new(words::NOT_A_SUDO_PROOF, "a holder's key proved only by a host's word is no key of the person's"));
+    }
+    if by == ProofKind::FreshLogin {
+        let Some(login) = login_at else {
+            return Err(Refusal::new(words::NOT_A_SUDO_PROOF, "a session's sign-in is no fresh login: the machine that signs people in attests one when the person logs in again"));
+        };
+        if login > at || at.0 - login.0 > FRESH_LOGIN_WINDOW_MS {
+            return Err(Refusal::new(words::NOT_A_SUDO_PROOF, "the fresh login is older than five minutes, or later than now: log in again"));
+        }
+        if read_sudo(view, person).is_some_and(|row| login <= row.opened_at) {
+            return Err(Refusal::new(words::NOT_A_SUDO_PROOF, "this fresh login already opened the mode, or came before its last opening: log in again"));
+        }
     }
     Ok(write(view, &SudoRow { person, opened_by: by, opened_at: at, last_use: at }, place))
 }

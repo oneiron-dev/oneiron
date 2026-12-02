@@ -8,6 +8,7 @@ use core_gate::core_body::part_a::setting as setting_verbs;
 use core_gate::core_body::part_b::checkin::{OPEN_SUDO, OpenSudoArgs};
 use core_gate::tables::keys::RECOVERY_WAIT_MS;
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::scope::Moment;
 use proofs_host::{Build, Vault, done, refused};
 
 fn recovery_wait(vault: &mut Vault) -> Value {
@@ -15,10 +16,21 @@ fn recovery_wait(vault: &mut Vault) -> Value {
     read.value
 }
 
-/// The fresh login, as the host's sign-in code hands it on after it judged the password (or the outside provider's
-/// login) again: the Owner's own call, proved by the host's word.
+/// Our host's attestation of a fresh login of the Owner now, as its sign-in code makes it right after it judged the
+/// password (or the outside provider's login) again.
+fn attested_login(vault: &mut Vault) -> core_people::proof::FreshLogin {
+    let (owner, at) = (vault.owner_person(), Moment(vault.now()));
+    vault.host().gate().attest_fresh_login(owner, at).expect("our host's key is kept on the hosted machine")
+}
+
+fn open_with(vault: &mut Vault, login: Option<core_people::proof::FreshLogin>) -> core_gate::types::CallAnswer {
+    vault.owner_answer(OPEN_SUDO, &OpenSudoArgs { by: core_checkin::ProofKind::FreshLogin, login }, vault_place())
+}
+
+/// The fresh login: the host's attestation, handed in by the Owner's own call.
 fn fresh_login(vault: &mut Vault) {
-    let opened = vault.owner_answer(OPEN_SUDO, &OpenSudoArgs { by: core_checkin::ProofKind::FreshLogin }, vault_place());
+    let login = attested_login(vault);
+    let opened = open_with(vault, Some(login));
     vault.done_or_confirmed(opened, &OPEN_SUDO);
 }
 
@@ -46,9 +58,40 @@ fn an_owner_with_no_key_makes_risky_changes_in_a_sudo_mode_a_fresh_login_opened_
 #[test]
 fn a_sudo_mode_is_not_opened_by_a_key_the_caller_did_not_present() {
     let mut vault = Vault::open_hosted(Build::default());
-    let by_key = refused(vault.owner_answer(OPEN_SUDO, &OpenSudoArgs { by: core_checkin::ProofKind::HolderKey }, vault_place()));
+    let by_key = refused(vault.owner_answer(OPEN_SUDO, &OpenSudoArgs { by: core_checkin::ProofKind::HolderKey, login: None }, vault_place()));
     assert_eq!(by_key.word, core_checkin::words::NOT_A_SUDO_PROOF, "{}", by_key.why);
-    let by_hand = refused(vault.owner_answer(OPEN_SUDO, &OpenSudoArgs { by: core_checkin::ProofKind::ConfirmByHand }, vault_place()));
+    let by_hand = refused(vault.owner_answer(OPEN_SUDO, &OpenSudoArgs { by: core_checkin::ProofKind::ConfirmByHand, login: None }, vault_place()));
     assert_eq!(by_hand.word, core_checkin::words::NOT_A_SUDO_PROOF, "{}", by_hand.why);
     assert_eq!(refused(vault.set(None, RECOVERY_WAIT_MS, Value::Int(0))).word, core_checkin::words::SUDO_LAPSED);
+}
+
+/// The ruling on the sudo mode's HIGH line: a session's ordinary sign-in is no fresh login. An Owner's call proved by
+/// the host's word for the session, naming a fresh login with no attestation of one, opens nothing, and the next
+/// risky change still asks for a fresh login.
+#[test]
+fn an_ordinary_sign_in_does_not_open_a_sudo_mode() {
+    let mut vault = Vault::open_hosted(Build::default());
+    let claimed = refused(open_with(&mut vault, None));
+    assert_eq!(claimed.word, core_checkin::words::NOT_A_SUDO_PROOF, "{}", claimed.why);
+    assert_eq!(refused(vault.set(None, RECOVERY_WAIT_MS, Value::Int(0))).word, core_checkin::words::SUDO_LAPSED);
+}
+
+/// The door of the HIGH line's ruling: the host's attestation of a fresh login opens the mode once and only within
+/// five minutes of the login's moment; the same attestation again, a stale one, or another person's opens nothing.
+#[test]
+fn a_fresh_login_the_host_attests_opens_the_sudo_mode_once_and_only_while_it_is_new() {
+    let mut vault = Vault::open_hosted(Build::default());
+    let stale = attested_login(&mut vault);
+    vault.tick_after(core_checkin::FRESH_LOGIN_WINDOW_MS + 1);
+    assert_eq!(refused(open_with(&mut vault, Some(stale))).word, core_checkin::words::NOT_A_SUDO_PROOF, "an attestation older than five minutes");
+    let mut forged = attested_login(&mut vault);
+    forged.at = Moment(forged.at.0 + 1);
+    assert_eq!(refused(open_with(&mut vault, Some(forged))).word, core_people::words::BAD_PROOF, "a moment the host did not sign");
+    let login = attested_login(&mut vault);
+    let opened = open_with(&mut vault, Some(login.clone()));
+    vault.done_or_confirmed(opened, &OPEN_SUDO);
+    done(vault.set(None, RECOVERY_WAIT_MS, Value::Int(0)), &setting_verbs::SET);
+    vault.tick_after(2 * 3_600_000);
+    assert_eq!(refused(open_with(&mut vault, Some(login))).word, core_checkin::words::NOT_A_SUDO_PROOF, "a used attestation opens nothing again");
+    assert_eq!(refused(vault.set(None, RECOVERY_WAIT_MS, Value::Int(3_600_000))).word, core_checkin::words::SUDO_LAPSED);
 }
