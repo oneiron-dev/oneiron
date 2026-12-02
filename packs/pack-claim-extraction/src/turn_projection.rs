@@ -65,11 +65,7 @@ impl<Id: Ord + Clone> TurnText<Id> {
     /// A turn that carries its own text, read exactly as stored.
     #[must_use]
     pub fn inline(text: String) -> Self {
-        Self {
-            text: Some(text),
-            messages: None,
-            layout: Vec::new(),
-        }
+        Self { text: Some(text), messages: None, layout: Vec::new() }
     }
 
     /// A witnessed turn's text projected from its children's words under the turn's own author `bucket`, with
@@ -96,11 +92,7 @@ impl<Id: Ord + Clone> TurnText<Id> {
             }
         }
         if visible.is_empty() {
-            return Ok(Self {
-                text: None,
-                messages: Some(pins),
-                layout: Vec::new(),
-            });
+            return Ok(Self { text: None, messages: Some(pins), layout: Vec::new() });
         }
         visible.sort_unstable_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
         let mut text = String::new();
@@ -112,11 +104,7 @@ impl<Id: Ord + Clone> TurnText<Id> {
             layout.push((id, text.len(), content.len()));
             text.push_str(&content);
         }
-        Ok(Self {
-            text: Some(text),
-            messages: Some(pins),
-            layout,
-        })
+        Ok(Self { text: Some(text), messages: Some(pins), layout })
     }
 
     /// The words, when the turn has any.
@@ -147,9 +135,7 @@ impl<Id: Ord + Clone> TurnText<Id> {
         self.layout
             .iter()
             .map(|(message, offset, len)| {
-                text.get(*offset..offset + len)
-                    .map(|words| (Some(message), words))
-                    .ok_or(LAYOUT_OUT_OF_ORDER)
+                text.get(*offset..offset + len).map(|words| (Some(message), words)).ok_or(LAYOUT_OUT_OF_ORDER)
             })
             .collect()
     }
@@ -159,14 +145,9 @@ impl<Id: Ord + Clone> TurnText<Id> {
     #[must_use]
     pub fn source_speaker(&self) -> Option<&Id> {
         let pins = self.messages.as_ref()?;
-        let mut speakers = self
-            .layout
-            .iter()
-            .map(|(id, _, _)| pins.get(id).and_then(|pin| pin.speaker.as_ref()));
+        let mut speakers = self.layout.iter().map(|(id, _, _)| pins.get(id).and_then(|pin| pin.speaker.as_ref()));
         let first = speakers.next()??;
-        speakers
-            .all(|speaker| speaker == Some(first))
-            .then_some(first)
+        speakers.all(|speaker| speaker == Some(first)).then_some(first)
     }
 
     /// The message-local slices a byte range of the text covers (the whole text when `range` is `None`), each at
@@ -175,10 +156,7 @@ impl<Id: Ord + Clone> TurnText<Id> {
     /// # Errors
     ///
     /// [`RANGE_NAMES_NO_WORDS`] for a range covering no message byte (only the joins); [`NOT_PINNED`].
-    pub fn spans(
-        &self,
-        range: Option<(usize, usize)>,
-    ) -> Result<Vec<MessageSpan<Id>>, &'static str> {
+    pub fn spans(&self, range: Option<(usize, usize)>) -> Result<Vec<MessageSpan<Id>>, &'static str> {
         let Some(pins) = &self.messages else {
             return Ok(Vec::new());
         };
@@ -212,10 +190,7 @@ impl<Id: Ord + Clone> TurnText<Id> {
     /// # Errors
     ///
     /// [`LAYOUT_OUT_OF_ORDER`] for a layout that does not cut the text in order.
-    pub fn masked_by(
-        &self,
-        mask: impl Fn(&str) -> Option<String>,
-    ) -> Result<Option<Self>, &'static str> {
+    pub fn masked_by(&self, mask: impl Fn(&str) -> Option<String>) -> Result<Option<Self>, &'static str> {
         let Some(text) = self.text.as_deref() else {
             return Ok(None);
         };
@@ -241,11 +216,7 @@ impl<Id: Ord + Clone> TurnText<Id> {
             at = offset + len;
         }
         shown.push_str(cut(at..text.len())?);
-        Ok(changed.then(|| Self {
-            text: Some(shown),
-            messages: self.messages.clone(),
-            layout,
-        }))
+        Ok(changed.then(|| Self { text: Some(shown), messages: self.messages.clone(), layout }))
     }
 }
 
@@ -253,35 +224,15 @@ impl<Id: Ord + Clone> TurnText<Id> {
 mod tests {
     use super::*;
 
-    fn words(
-        id: &'static str,
-        author: &str,
-        content: &str,
-        order: u64,
-    ) -> MessageWords<&'static str> {
-        MessageWords {
-            id,
-            author: author.to_owned(),
-            content: content.to_owned(),
-            visible: true,
-            final_words: true,
-            order,
-        }
+    fn words(id: &'static str, author: &str, content: &str, order: u64) -> MessageWords<&'static str> {
+        MessageWords { id, author: author.to_owned(), content: content.to_owned(), visible: true, final_words: true, order }
     }
 
     fn pin(speaker: Option<&'static str>) -> MessagePin<&'static str> {
-        MessagePin {
-            revision: [7; 32],
-            frontier: None,
-            attribution: None,
-            speaker,
-        }
+        MessagePin { revision: [7; 32], frontier: None, attribution: None, speaker }
     }
 
-    fn pins(
-        ids: &[&'static str],
-        speaker: Option<&'static str>,
-    ) -> BTreeMap<&'static str, MessagePin<&'static str>> {
+    fn pins(ids: &[&'static str], speaker: Option<&'static str>) -> BTreeMap<&'static str, MessagePin<&'static str>> {
         ids.iter().map(|id| (*id, pin(speaker))).collect()
     }
 
@@ -302,129 +253,49 @@ mod tests {
         let turn = TurnText::witnessed("user", children, pins(&["m-a", "m-b"], None)).unwrap();
         assert_eq!(turn.text(), Some("first\n second "));
         assert_eq!(turn.message_places(), &[("m-a", 0, 5), ("m-b", 6, 8)]);
-        assert_eq!(
-            turn.pieces().unwrap(),
-            vec![(Some(&"m-a"), "first"), (Some(&"m-b"), " second ")]
-        );
-        assert_eq!(
-            TurnText::witnessed(
-                "user",
-                vec![words("m-c", "companion", "x", 0)],
-                BTreeMap::new()
-            ),
-            Err(MIXED_BUCKETS)
-        );
-        assert_eq!(
-            TurnText::<&str>::witnessed("user", vec![], BTreeMap::new())
-                .unwrap()
-                .text(),
-            None
-        );
-        assert_eq!(
-            TurnText::<&str>::inline(String::new()).pieces().unwrap(),
-            vec![(None, "")]
-        );
+        assert_eq!(turn.pieces().unwrap(), vec![(Some(&"m-a"), "first"), (Some(&"m-b"), " second ")]);
+        assert_eq!(TurnText::witnessed("user", vec![words("m-c", "companion", "x", 0)], BTreeMap::new()), Err(MIXED_BUCKETS));
+        assert_eq!(TurnText::<&str>::witnessed("user", vec![], BTreeMap::new()).unwrap().text(), None);
+        assert_eq!(TurnText::<&str>::inline(String::new()).pieces().unwrap(), vec![(None, "")]);
     }
 
     /// A citation is kept as message-local slices; a range over the joins alone names no words.
     #[test]
     fn a_cited_range_becomes_message_local_slices_and_the_join_alone_names_nothing() {
-        let turn = TurnText::witnessed(
-            "user",
-            vec![
-                words("m-a", "user", "first", 0),
-                words("m-b", "user", "second", 1),
-            ],
-            pins(&["m-a", "m-b"], None),
-        )
-        .unwrap();
+        let turn = TurnText::witnessed("user", vec![words("m-a", "user", "first", 0), words("m-b", "user", "second", 1)], pins(&["m-a", "m-b"], None)).unwrap();
         let spans = turn.spans(Some((3, 9))).unwrap();
-        assert_eq!(
-            spans
-                .iter()
-                .map(|s| (s.message, s.start, s.end))
-                .collect::<Vec<_>>(),
-            vec![("m-a", 3, 5), ("m-b", 0, 3)]
-        );
+        assert_eq!(spans.iter().map(|s| (s.message, s.start, s.end)).collect::<Vec<_>>(), vec![("m-a", 3, 5), ("m-b", 0, 3)]);
         assert_eq!(turn.spans(Some((5, 6))), Err(RANGE_NAMES_NO_WORDS));
         assert_eq!(turn.spans(None).unwrap().len(), 2);
-        let unpinned = TurnText::witnessed(
-            "user",
-            vec![words("m-a", "user", "first", 0)],
-            BTreeMap::new(),
-        )
-        .unwrap();
+        let unpinned = TurnText::witnessed("user", vec![words("m-a", "user", "first", 0)], BTreeMap::new()).unwrap();
         assert_eq!(unpinned.spans(None), Err(NOT_PINNED));
-        assert_eq!(
-            TurnText::<&str>::inline("own".into())
-                .spans(Some((0, 3)))
-                .unwrap(),
-            vec![]
-        );
+        assert_eq!(TurnText::<&str>::inline("own".into()).spans(Some((0, 3))).unwrap(), vec![]);
     }
 
     /// FIX 15412: one source speaker only when every projected message names the same person.
     #[test]
     fn the_source_speaker_is_one_person_named_by_every_projected_message() {
-        let children = || {
-            vec![
-                words("m-a", "counterparty", "hi", 0),
-                words("m-b", "counterparty", "there", 1),
-            ]
-        };
-        let same = TurnText::witnessed(
-            "counterparty",
-            children(),
-            pins(&["m-a", "m-b"], Some("person-1")),
-        )
-        .unwrap();
+        let children = || vec![words("m-a", "counterparty", "hi", 0), words("m-b", "counterparty", "there", 1)];
+        let same = TurnText::witnessed("counterparty", children(), pins(&["m-a", "m-b"], Some("person-1"))).unwrap();
         assert_eq!(same.source_speaker(), Some(&"person-1"));
         let mut mixed = pins(&["m-a", "m-b"], Some("person-1"));
         mixed.insert("m-b", pin(Some("person-2")));
-        assert_eq!(
-            TurnText::witnessed("counterparty", children(), mixed)
-                .unwrap()
-                .source_speaker(),
-            None
-        );
+        assert_eq!(TurnText::witnessed("counterparty", children(), mixed).unwrap().source_speaker(), None);
         let mut one_unnamed = pins(&["m-a", "m-b"], Some("person-1"));
         one_unnamed.insert("m-b", pin(None));
-        assert_eq!(
-            TurnText::witnessed("counterparty", children(), one_unnamed)
-                .unwrap()
-                .source_speaker(),
-            None
-        );
+        assert_eq!(TurnText::witnessed("counterparty", children(), one_unnamed).unwrap().source_speaker(), None);
         assert_eq!(TurnText::<&str>::inline("x".into()).source_speaker(), None);
     }
 
     /// A reader's mask moves the layout with the pieces, keeps the joins and the pins; no change is `None`.
     #[test]
     fn a_masked_copy_moves_its_layout_with_the_pieces_and_keeps_the_joins() {
-        let turn = TurnText::witnessed(
-            "user",
-            vec![
-                words("m-a", "user", "call Kai", 0),
-                words("m-b", "user", "ok", 1),
-            ],
-            pins(&["m-a", "m-b"], None),
-        )
-        .unwrap();
-        let masked = turn
-            .masked_by(|w| w.contains("Kai").then(|| w.replace("Kai", "[a person]")))
-            .unwrap()
-            .unwrap();
+        let turn = TurnText::witnessed("user", vec![words("m-a", "user", "call Kai", 0), words("m-b", "user", "ok", 1)], pins(&["m-a", "m-b"], None)).unwrap();
+        let masked = turn.masked_by(|w| w.contains("Kai").then(|| w.replace("Kai", "[a person]"))).unwrap().unwrap();
         assert_eq!(masked.text(), Some("call [a person]\nok"));
         assert_eq!(masked.message_places(), &[("m-a", 0, 15), ("m-b", 16, 2)]);
         assert_eq!(masked.spans(Some((16, 18))).unwrap()[0].message, "m-b");
         assert_eq!(turn.masked_by(|_| None).unwrap(), None);
-        assert_eq!(
-            TurnText::<&str>::inline("Kai".into())
-                .masked_by(|_| Some("x".into()))
-                .unwrap()
-                .unwrap()
-                .text(),
-            Some("x")
-        );
+        assert_eq!(TurnText::<&str>::inline("Kai".into()).masked_by(|_| Some("x".into())).unwrap().unwrap().text(), Some("x"));
     }
 }

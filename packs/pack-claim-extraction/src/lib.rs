@@ -18,8 +18,8 @@ pub mod relation_candidates;
 pub mod reply_wire;
 pub mod screen_score;
 pub mod sieve_rules;
-mod sieve_words;
 pub mod tag_forms;
+mod sieve_words;
 mod talk;
 pub mod temporal;
 pub mod turn_projection;
@@ -140,16 +140,8 @@ pub mod words {
     pub const NO_SUCH_ENTRY: Name = Name::new("extract.no_such_entry");
 
     pub const RECEIPTS: &[Name] = &[READ, SCORED];
-    pub const ERRORS: &[Name] = &[
-        QUOTE_NOT_FOUND,
-        QUOTE_TWICE,
-        SOURCE_MOVED,
-        NOT_ELIGIBLE,
-        INPUT_UNREADABLE,
-        OVER_CEILING,
-        REFERENCE_OUT_OF_RANGE,
-        NO_SUCH_ENTRY,
-    ];
+    pub const ERRORS: &[Name] =
+        &[QUOTE_NOT_FOUND, QUOTE_TWICE, SOURCE_MOVED, NOT_ELIGIBLE, INPUT_UNREADABLE, OVER_CEILING, REFERENCE_OUT_OF_RANGE, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].

@@ -13,10 +13,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{KindDecl, View};
-use core_pack_api::{
-    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
-    read_input,
-};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -35,34 +32,15 @@ impl ExtractBody {
     }
 
     fn kind(&self, name: &Name) -> &KindDecl {
-        self.declaration
-            .kinds
-            .iter()
-            .find(|k| &k.name == name)
-            .expect("the declaration this body is made from holds its kinds")
+        self.declaration.kinds.iter().find(|k| &k.name == name).expect("the declaration this body is made from holds its kinds")
     }
 
     /// The verb's own form: the frame read as the verb's declaration says, then its `args`, read exactly (bytes
     /// after the form are refused: no text or value of the caller's own rides along).
-    fn args_of<T: DeserializeOwned>(
-        &self,
-        verb: &Name,
-        cx: &ActContext,
-        input: &[u8],
-    ) -> Result<T, Refusal> {
-        let decl = self
-            .declaration
-            .verbs
-            .iter()
-            .find(|v| &v.name == verb)
-            .ok_or_else(|| no_such_entry(verb))?;
+    fn args_of<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+        let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
         let frame = read_input(decl, &cx.place, input)?;
-        let unreadable = || {
-            Refusal::new(
-                words::INPUT_UNREADABLE,
-                format!("the arguments of {verb} do not read as its input form"),
-            )
-        };
+        let unreadable = || Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its input form"));
         match postcard::take_from_bytes::<T>(&frame.args) {
             Ok((value, [])) => Ok(value),
             _ => Err(unreadable()),
@@ -72,16 +50,9 @@ impl ExtractBody {
     /// A Setting in force, as the Gate handed it; a key not handed reads as its default, a value of another type as
     /// its strictest.
     fn setting(&self, cx: &ActContext, key: &Name) -> Value {
-        let decl = self
-            .declaration
-            .keys
-            .iter()
-            .find(|k| &k.name == key)
-            .expect("a key the body reads is declared");
+        let decl = self.declaration.keys.iter().find(|k| &k.name == key).expect("a key the body reads is declared");
         match cx.settings.get(key) {
-            Some(v) if std::mem::discriminant(v) == std::mem::discriminant(&decl.default) => {
-                v.clone()
-            }
+            Some(v) if std::mem::discriminant(v) == std::mem::discriminant(&decl.default) => v.clone(),
             Some(_) => decl.strictest.clone(),
             None => decl.default.clone(),
         }
@@ -94,16 +65,7 @@ impl ExtractBody {
     /// The speakers `extract.speakers` admits.
     fn admitted(&self, cx: &ActContext) -> Vec<Speaker> {
         match self.setting(cx, &crate::keys::SPEAKERS) {
-            Value::List(items) => items
-                .iter()
-                .filter_map(|v| {
-                    if let Value::Text(t) = v {
-                        Speaker::from_word(t)
-                    } else {
-                        None
-                    }
-                })
-                .collect(),
+            Value::List(items) => items.iter().filter_map(|v| if let Value::Text(t) = v { Speaker::from_word(t) } else { None }).collect(),
             _ => Vec::new(),
         }
     }
@@ -120,14 +82,7 @@ impl CompiledBody for ExtractBody {
         self.pin.clone()
     }
 
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         if name == &verbs::SCREEN {
             self.screen(cx, self.args_of(name, cx, input)?)
         } else if name == &verbs::PHRASE_READ {
@@ -153,13 +108,7 @@ impl CompiledBody for ExtractBody {
 
     /// The two hooks after `consolidate.settle` enqueue nothing yet: that pack has published no answer form to read
     /// the landed claims and held candidates from (NAMES[memory-consolidation]); see NOTES.md, sentence 5.
-    fn hook(
-        &self,
-        hook: &Name,
-        _cx: &ActContext,
-        _view: &dyn View,
-        _point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
+    fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         if hook == &hooks::HINTS_AFTER_SETTLE || hook == &hooks::READ_AFTER_SETTLE {
             Ok(Vec::new())
         } else {
@@ -183,30 +132,16 @@ impl Speaker {
     }
 
     pub fn from_word(word: &str) -> Option<Speaker> {
-        [
-            Speaker::Person,
-            Speaker::Agent,
-            Speaker::Counterparty,
-            Speaker::System,
-            Speaker::Tool,
-            Speaker::Injected,
-            Speaker::Unknown,
-        ]
-        .into_iter()
-        .find(|s| s.word() == word)
+        [Speaker::Person, Speaker::Agent, Speaker::Counterparty, Speaker::System, Speaker::Tool, Speaker::Injected, Speaker::Unknown]
+            .into_iter()
+            .find(|s| s.word() == word)
     }
 }
 
 /// What Memory's moves are told of the writer: the proved writer when the Gate names it, else the actor as outside
 /// (no person is claimed).
 fn write_context(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
-    WriteContext {
-        writer: core.memory().writer().unwrap_or(Writer {
-            id: cx.actor.id,
-            class: WriterClass::Outside,
-        }),
-        at: cx.at,
-    }
+    WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Outside }), at: cx.at }
 }
 
 fn encode<T: Serialize>(output: &T) -> Vec<u8> {
@@ -214,17 +149,11 @@ fn encode<T: Serialize>(output: &T) -> Vec<u8> {
 }
 
 fn done<T: Serialize>(output: &T) -> Answer {
-    Answer {
-        output: encode(output),
-        ..Answer::default()
-    }
+    Answer { output: encode(output), ..Answer::default() }
 }
 
 fn no_such_entry(name: &Name) -> Refusal {
-    Refusal::new(
-        words::NO_SUCH_ENTRY,
-        format!("the extract pack has no verb, job or hook {name}"),
-    )
+    Refusal::new(words::NO_SUCH_ENTRY, format!("the extract pack has no verb, job or hook {name}"))
 }
 
 fn not_eligible(what: impl std::fmt::Display) -> Refusal {

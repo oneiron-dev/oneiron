@@ -12,9 +12,7 @@ use std::ops::Range;
 /// The text whose hash names a document's revision: one leading byte-order mark dropped, each `\r\n` as `\n`.
 #[must_use]
 pub fn transport_normalized_text(text: &str) -> String {
-    text.strip_prefix('\u{feff}')
-        .unwrap_or(text)
-        .replace("\r\n", "\n")
+    text.strip_prefix('\u{feff}').unwrap_or(text).replace("\r\n", "\n")
 }
 
 /// One reading of a document: the segments it takes, and where the next reading resumes (`None`: all read).
@@ -30,20 +28,12 @@ pub struct SegmentRead {
 pub fn segments_to_read(total: usize, from: usize, segments_per_read: usize) -> SegmentRead {
     let start = from.min(total);
     let end = start.saturating_add(segments_per_read.max(1)).min(total);
-    SegmentRead {
-        segments: start..end,
-        resume: (end < total).then_some(end),
-    }
+    SegmentRead { segments: start..end, resume: (end < total).then_some(end) }
 }
 
 /// Why a document's claim is refused, in the old order; `None` when it may go on to its binding.
 #[must_use]
-pub fn segment_claim_refusal(
-    quote: &str,
-    segment_text: &str,
-    predicate: &str,
-    keyed_predicate: &str,
-) -> Option<&'static str> {
+pub fn segment_claim_refusal(quote: &str, segment_text: &str, predicate: &str, keyed_predicate: &str) -> Option<&'static str> {
     if quote.trim().is_empty() || !segment_text.contains(quote) {
         return Some("docs deep claim lacks a source quote");
     }
@@ -59,54 +49,13 @@ mod tests {
 
     #[test]
     fn a_document_is_read_a_bounded_number_of_segments_at_a_time_and_resumes_where_it_stopped() {
-        assert_eq!(
-            segments_to_read(70, 0, 32),
-            SegmentRead {
-                segments: 0..32,
-                resume: Some(32)
-            }
-        );
-        assert_eq!(
-            segments_to_read(70, 32, 32),
-            SegmentRead {
-                segments: 32..64,
-                resume: Some(64)
-            }
-        );
-        assert_eq!(
-            segments_to_read(70, 64, 32),
-            SegmentRead {
-                segments: 64..70,
-                resume: None
-            }
-        );
-        assert_eq!(
-            segments_to_read(70, 99, 32),
-            SegmentRead {
-                segments: 70..70,
-                resume: None
-            }
-        );
-        assert_eq!(
-            segments_to_read(3, 0, 0),
-            SegmentRead {
-                segments: 0..1,
-                resume: Some(1)
-            }
-        );
-        assert_eq!(
-            segments_to_read(0, 0, 32),
-            SegmentRead {
-                segments: 0..0,
-                resume: None
-            }
-        );
-        assert_eq!(
-            segments_to_read(usize::MAX, usize::MAX - 1, usize::MAX)
-                .segments
-                .end,
-            usize::MAX
-        );
+        assert_eq!(segments_to_read(70, 0, 32), SegmentRead { segments: 0..32, resume: Some(32) });
+        assert_eq!(segments_to_read(70, 32, 32), SegmentRead { segments: 32..64, resume: Some(64) });
+        assert_eq!(segments_to_read(70, 64, 32), SegmentRead { segments: 64..70, resume: None });
+        assert_eq!(segments_to_read(70, 99, 32), SegmentRead { segments: 70..70, resume: None });
+        assert_eq!(segments_to_read(3, 0, 0), SegmentRead { segments: 0..1, resume: Some(1) });
+        assert_eq!(segments_to_read(0, 0, 32), SegmentRead { segments: 0..0, resume: None });
+        assert_eq!(segments_to_read(usize::MAX, usize::MAX - 1, usize::MAX).segments.end, usize::MAX);
     }
 
     #[test]
@@ -118,21 +67,9 @@ mod tests {
     #[test]
     fn a_claim_without_its_quote_in_the_segment_or_on_the_keyed_predicate_is_refused_in_order() {
         let text = "The lease starts in May.";
-        assert_eq!(
-            segment_claim_refusal("starts in May", text, "lease.start", "kv"),
-            None
-        );
-        assert_eq!(
-            segment_claim_refusal("  ", text, "kv", "kv"),
-            Some("docs deep claim lacks a source quote")
-        );
-        assert_eq!(
-            segment_claim_refusal("June", text, "lease.start", "kv"),
-            Some("docs deep claim lacks a source quote")
-        );
-        assert_eq!(
-            segment_claim_refusal("May", text, "kv", "kv"),
-            Some("keyed claim requires its owned write door")
-        );
+        assert_eq!(segment_claim_refusal("starts in May", text, "lease.start", "kv"), None);
+        assert_eq!(segment_claim_refusal("  ", text, "kv", "kv"), Some("docs deep claim lacks a source quote"));
+        assert_eq!(segment_claim_refusal("June", text, "lease.start", "kv"), Some("docs deep claim lacks a source quote"));
+        assert_eq!(segment_claim_refusal("May", text, "kv", "kv"), Some("keyed claim requires its owned write door"));
     }
 }

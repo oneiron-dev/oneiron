@@ -98,15 +98,11 @@ impl RelationReply {
                 self.counts.unmapped += 1;
                 continue;
             };
-            let (Some(head), Some(tail)) = (
-                turn.mentions.get(relation.head),
-                turn.mentions.get(relation.tail),
-            ) else {
+            let (Some(head), Some(tail)) = (turn.mentions.get(relation.head), turn.mentions.get(relation.tail)) else {
                 self.counts.unplaced += 1;
                 continue;
             };
-            let (Some(head_place), Some(tail_place)) = (place(turn, head), place(turn, tail))
-            else {
+            let (Some(head_place), Some(tail_place)) = (place(turn, head), place(turn, tail)) else {
                 self.counts.unplaced += 1;
                 continue;
             };
@@ -115,15 +111,9 @@ impl RelationReply {
                 continue;
             };
             let evidence = if head.message == tail.message {
-                vec![(
-                    head_place.start.min(tail_place.start),
-                    head_place.end.max(tail_place.end),
-                )]
+                vec![(head_place.start.min(tail_place.start), head_place.end.max(tail_place.end))]
             } else {
-                vec![
-                    (head_place.start, head_place.end),
-                    (tail_place.start, tail_place.end),
-                ]
+                vec![(head_place.start, head_place.end), (tail_place.start, tail_place.end)]
             };
             self.candidates.push(RelationCandidate {
                 subject,
@@ -156,14 +146,11 @@ impl RelationReply {
             return None;
         }
         let number = self.persons.len() + 1;
-        let declared = self
-            .persons
-            .entry(words.to_owned())
-            .or_insert_with(|| DeclaredPerson {
-                id: format!("new:P{number}"),
-                name: words.to_owned(),
-                evidence_labels: vec![label.to_string()],
-            });
+        let declared = self.persons.entry(words.to_owned()).or_insert_with(|| DeclaredPerson {
+            id: format!("new:P{number}"),
+            name: words.to_owned(),
+            evidence_labels: vec![label.to_string()],
+        });
         Some(declared.id.clone())
     }
 }
@@ -172,52 +159,25 @@ impl RelationReply {
 /// the bytes the tagger read at those offsets. `None` when the cited text does not project the message, or holds
 /// other bytes there, or the span is empty.
 fn place<Id: Ord>(turn: &CitedTurnTags<'_, Id>, mention: &SavedMention<Id>) -> Option<Place> {
-    let words = turn
-        .message_texts
-        .get(&mention.message)?
-        .get(mention.start..mention.end)?;
+    let words = turn.message_texts.get(&mention.message)?.get(mention.start..mention.end)?;
     let offset = turn.message_offsets.get(&mention.message)?;
-    let (start, end) = (
-        offset.checked_add(mention.start)?,
-        offset.checked_add(mention.end)?,
-    );
+    let (start, end) = (offset.checked_add(mention.start)?, offset.checked_add(mention.end)?);
     if words.is_empty() || turn.cited_text.get(start..end) != Some(words) {
         return None;
     }
-    Some(Place {
-        start,
-        end,
-        words: words.to_owned(),
-    })
+    Some(Place { start, end, words: words.to_owned() })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn mention(
-        message: &'static str,
-        start: usize,
-        end: usize,
-        linked: &[&'static str],
-        minted: bool,
-    ) -> SavedMention<&'static str> {
-        SavedMention {
-            message,
-            start,
-            end,
-            linked: linked.to_vec(),
-            minted_person_by_own_words: minted,
-        }
+    fn mention(message: &'static str, start: usize, end: usize, linked: &[&'static str], minted: bool) -> SavedMention<&'static str> {
+        SavedMention { message, start, end, linked: linked.to_vec(), minted_person_by_own_words: minted }
     }
 
     fn relation(label: &str, head: usize, tail: usize) -> SavedRelation {
-        SavedRelation {
-            label: label.to_owned(),
-            head,
-            tail,
-            confidence: 0.8,
-        }
+        SavedRelation { label: label.to_owned(), head, tail, confidence: 0.8 }
     }
 
     /// The table maps, the listed entity is the subject, the tail's words the value, the range bound by offsets.
@@ -256,31 +216,13 @@ mod tests {
         };
         let mut reply = RelationReply::default();
         reply.add_turn(&labels, &table, &turn);
-        assert_eq!(
-            reply.counts,
-            RelationCounts {
-                filed: 3,
-                unmapped: 1,
-                no_subject: 2,
-                unplaced: 1
-            }
-        );
+        assert_eq!(reply.counts, RelationCounts { filed: 3, unmapped: 1, no_subject: 2, unplaced: 1 });
         let first = &reply.candidates[0];
-        assert_eq!(
-            (
-                first.subject.as_str(),
-                first.predicate.as_str(),
-                first.value.as_str()
-            ),
-            ("P1", "person.works_at", "Examplesoft")
-        );
+        assert_eq!((first.subject.as_str(), first.predicate.as_str(), first.value.as_str()), ("P1", "person.works_at", "Examplesoft"));
         assert_eq!(first.evidence, vec![(7, 31)]);
         assert_eq!(&cited[7..31], "Kai works at Examplesoft");
         assert_eq!(reply.candidates[1].subject, "new:P1");
-        assert_eq!(
-            reply.candidates[2].subject, "new:P1",
-            "one name declares one person"
-        );
+        assert_eq!(reply.candidates[2].subject, "new:P1", "one name declares one person");
         assert_eq!(reply.persons["Kai"].evidence_labels, vec!["T1".to_owned()]);
     }
 
@@ -290,16 +232,9 @@ mod tests {
         let mut labels = CallLabelMap::default();
         let turn_label = labels.assign(LabelKind::Turn, "turn-1");
         labels.assign(LabelKind::Entity, "entity-kai");
-        let message_texts = BTreeMap::from([
-            ("message-1", "Kai works at Examplesoft.".to_owned()),
-            ("message-2", "Kai".to_owned()),
-        ]);
+        let message_texts = BTreeMap::from([("message-1", "Kai works at Examplesoft.".to_owned()), ("message-2", "Kai".to_owned())]);
         let offsets = BTreeMap::from([("message-1", 8)]);
-        let mentions = [
-            mention("message-1", 0, 3, &["entity-kai"], false),
-            mention("message-1", 13, 24, &[], false),
-            mention("message-2", 0, 3, &[], false),
-        ];
+        let mentions = [mention("message-1", 0, 3, &["entity-kai"], false), mention("message-1", 13, 24, &[], false), mention("message-2", 0, 3, &[], false)];
         let relations = [relation("works_at", 0, 1), relation("works_at", 0, 2)];
         let table = BTreeMap::from([("works_at".to_owned(), "person.works_at".to_owned())]);
         let turn = CitedTurnTags {
@@ -312,15 +247,7 @@ mod tests {
         };
         let mut reply = RelationReply::default();
         reply.add_turn(&labels, &table, &turn);
-        assert_eq!(
-            reply.counts,
-            RelationCounts {
-                filed: 0,
-                unmapped: 0,
-                no_subject: 0,
-                unplaced: 2
-            }
-        );
+        assert_eq!(reply.counts, RelationCounts { filed: 0, unmapped: 0, no_subject: 0, unplaced: 2 });
         assert!(reply.candidates.is_empty());
     }
 }

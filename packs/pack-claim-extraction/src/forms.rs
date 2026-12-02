@@ -189,14 +189,9 @@ pub struct PhraseAsked {
 /// The phrase's inclusive range in Unix seconds, or why it reads as none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PhraseRead {
-    Range {
-        start: u64,
-        end: u64,
-    },
+    Range { start: u64, end: u64 },
     /// Not exactly one phrase the reader resolves (its words, lowercased).
-    Unsupported {
-        expression: String,
-    },
+    Unsupported { expression: String },
     Empty,
 }
 

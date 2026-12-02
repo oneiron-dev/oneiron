@@ -21,36 +21,21 @@ fn hex(bytes: &[u8]) -> String {
 
 impl ExtractBody {
     /// The claim a hint call names, as the caller's view shows it; anything else is not eligible.
-    fn claim_shown(
-        &self,
-        view: &dyn View,
-        core: &dyn CoreCalls,
-        claim: &RowKey,
-    ) -> Result<ClaimBody, Refusal> {
+    fn claim_shown(&self, view: &dyn View, core: &dyn CoreCalls, claim: &RowKey) -> Result<ClaimBody, Refusal> {
         if claim.table != TABLE_CLAIM {
             return Err(not_eligible("a hint names a claim of Memory's"));
         }
-        core.memory()
-            .read_row(view, claim)
-            .and_then(|row| row.read::<ClaimBody>())
-            .ok_or_else(|| not_eligible("no claim at that key is shown to the caller"))
+        core.memory().read_row(view, claim).and_then(|row| row.read::<ClaimBody>()).ok_or_else(|| not_eligible("no claim at that key is shown to the caller"))
     }
 
     /// The hint records written from the claim, with their texts, as the view gives them.
-    fn hints_of(
-        &self,
-        view: &dyn View,
-        core: &dyn CoreCalls,
-        claim: &RowKey,
-    ) -> Vec<(RowKey, String)> {
+    fn hints_of(&self, view: &dyn View, core: &dyn CoreCalls, claim: &RowKey) -> Vec<(RowKey, String)> {
         let memory = core.memory();
         memory
             .rows_written_from(view, claim)
             .into_iter()
             .filter_map(|key| {
-                let row = memory
-                    .read_row(view, &key)
-                    .filter(|row| row.kind == crate::kinds::HINT)?;
+                let row = memory.read_row(view, &key).filter(|row| row.kind == crate::kinds::HINT)?;
                 Some((key, row.read::<RecordBody>()?.text))
             })
             .collect()
@@ -58,26 +43,13 @@ impl ExtractBody {
 
     /// `extract.hint.put`: every hint asked that the claim does not hold yet becomes one record (a hint put twice is
     /// one row). Its origin is the claim and this act, never the hint's words (Memory refuses an id made from content).
-    pub(super) fn hint_put(
-        &self,
-        cx: &ActContext,
-        view: &dyn View,
-        core: &dyn CoreCalls,
-        asked: HintsAsked,
-    ) -> Result<Answer, Refusal> {
+    pub(super) fn hint_put(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: HintsAsked) -> Result<Answer, Refusal> {
         let claim = self.claim_shown(view, core, &asked.claim)?;
-        let hints = normalize_hints(&asked.hints.iter().map(String::as_str).collect::<Vec<_>>())
-            .map_err(|r| match r {
-                HintRefusal::HintTooLong => Refusal::new(words::OVER_CEILING, "a hint is too long"),
-                HintRefusal::TooManyHints => {
-                    Refusal::new(words::OVER_CEILING, "too many hints for one claim")
-                }
-            })?;
-        let held: Vec<String> = self
-            .hints_of(view, core, &asked.claim)
-            .into_iter()
-            .map(|(_, text)| text)
-            .collect();
+        let hints = normalize_hints(&asked.hints.iter().map(String::as_str).collect::<Vec<_>>()).map_err(|r| match r {
+            HintRefusal::HintTooLong => Refusal::new(words::OVER_CEILING, "a hint is too long"),
+            HintRefusal::TooManyHints => Refusal::new(words::OVER_CEILING, "too many hints for one claim"),
+        })?;
+        let held: Vec<String> = self.hints_of(view, core, &asked.claim).into_iter().map(|(_, text)| text).collect();
         let wcx = write_context(cx, core);
         let mut batch = Batch::new();
         let (mut changed, mut unchanged) = (0u32, 0u32);
@@ -86,13 +58,7 @@ impl ExtractBody {
                 unchanged += 1;
                 continue;
             }
-            let origin = [
-                asked.claim.key.as_slice(),
-                b"/hint/",
-                &cx.act.to_stored(),
-                &(n as u32).to_be_bytes(),
-            ]
-            .concat();
+            let origin = [asked.claim.key.as_slice(), b"/hint/", &cx.act.to_stored(), &(n as u32).to_be_bytes()].concat();
             let new = NewRecord {
                 place: claim_place(view, &asked.claim).unwrap_or(cx.place),
                 text: hint,
@@ -107,22 +73,12 @@ impl ExtractBody {
             batch = batch.and(put);
             changed += 1;
         }
-        Ok(Answer {
-            output: encode(&HintsChanged { changed, unchanged }),
-            batch,
-            ..Answer::default()
-        })
+        Ok(Answer { output: encode(&HintsChanged { changed, unchanged }), batch, ..Answer::default() })
     }
 
     /// `extract.hint.drop`: the claim's hint records whose text is asked (empty: every one) are deleted. The pack
     /// deletes hint rows only (brief, sentence 9).
-    pub(super) fn hint_drop(
-        &self,
-        _cx: &ActContext,
-        view: &dyn View,
-        core: &dyn CoreCalls,
-        asked: HintsAsked,
-    ) -> Result<Answer, Refusal> {
+    pub(super) fn hint_drop(&self, _cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: HintsAsked) -> Result<Answer, Refusal> {
         self.claim_shown(view, core, &asked.claim)?;
         let mut batch = Batch::new();
         let (mut changed, mut unchanged) = (0u32, 0u32);
@@ -134,11 +90,7 @@ impl ExtractBody {
                 unchanged += 1;
             }
         }
-        Ok(Answer {
-            output: encode(&HintsChanged { changed, unchanged }),
-            batch,
-            ..Answer::default()
-        })
+        Ok(Answer { output: encode(&HintsChanged { changed, unchanged }), batch, ..Answer::default() })
     }
 }
 

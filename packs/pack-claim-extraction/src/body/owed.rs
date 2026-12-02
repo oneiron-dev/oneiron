@@ -4,10 +4,7 @@
 //! span owed again at once, and a raised one skips it while it stays listed.
 
 use super::{ExtractBody, done, encode, owed_kind, write_context};
-use crate::forms::{
-    OwedPage, OwedPageAsked, OwedRow, OwedSeen, OwedState, SourceAt, SpansChanged, SpansNamed,
-    Swept,
-};
+use crate::forms::{OwedPage, OwedPageAsked, OwedRow, OwedSeen, OwedState, SourceAt, SpansChanged, SpansNamed, Swept};
 use crate::talk::texts_of;
 use crate::{kinds, words};
 use core_pack_api::base::register::Refusal;
@@ -47,13 +44,7 @@ impl ExtractBody {
     /// The entry that hears source content: each written or changed row is scored and its owed row written (one
     /// row per source; a version read before is owed again). An archived source's row is deleted; an erased
     /// source's row went with the erase (it names the source). No model, no text kept.
-    pub(super) fn sweep(
-        &self,
-        cx: &ActContext,
-        view: &dyn View,
-        core: &dyn CoreCalls,
-        input: &[u8],
-    ) -> Result<Answer, Refusal> {
+    pub(super) fn sweep(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
         let memory = core.memory();
         let wcx = write_context(cx, core);
@@ -72,70 +63,34 @@ impl ExtractBody {
                 }
                 HeardHow::Written | HeardHow::Changed => {}
             }
-            let Some(row) = view.get(&change.key) else {
-                continue;
-            };
-            let Some(texts) = texts_of(view, memory, &change.key, &row) else {
-                continue;
-            };
+            let Some(row) = view.get(&change.key) else { continue };
+            let Some(texts) = texts_of(view, memory, &change.key, &row) else { continue };
             let version = row.version();
-            if standing
-                .as_ref()
-                .and_then(owed_row)
-                .is_some_and(|o| o.source.version == version)
-            {
+            if standing.as_ref().and_then(owed_row).is_some_and(|o| o.source.version == version) {
                 unchanged += 1;
                 continue;
             }
             // A turn's score is its best piece's: one message worth reading makes the turn worth reading.
-            let score = texts
-                .iter()
-                .map(|t| self.score(cx, &t.text, t.speaker, &known).0)
-                .max()
-                .unwrap_or(0);
-            let new = OwedRow {
-                source: SourceAt {
-                    key: change.key.clone(),
-                    version,
-                },
-                score,
-                scored_at: cx.at,
-                read: None,
-            };
-            let draft = Draft::in_form(key, kinds::OWED, row.place, &new)
-                .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the owed row encodes"))?;
+            let score = texts.iter().map(|t| self.score(cx, &t.text, t.speaker, &known).0).max().unwrap_or(0);
+            let new = OwedRow { source: SourceAt { key: change.key.clone(), version }, score, scored_at: cx.at, read: None };
+            let draft = Draft::in_form(key, kinds::OWED, row.place, &new).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the owed row encodes"))?;
             match memory.put_table_row(view, owed_kind(self), &wcx, draft, &[change.key.clone()]) {
                 Ok(put) => {
                     batch = batch.and(put);
                     scored += 1;
                 }
                 // A source closed by an erase or not shown to the pack's own Grant: passed over; the stretch goes on.
-                Err(r) if ["memory.not_shown", "memory.row_erased"].contains(&r.word.as_str()) => {
-                    unchanged += 1
-                }
+                Err(r) if ["memory.not_shown", "memory.row_erased"].contains(&r.word.as_str()) => unchanged += 1,
                 Err(r) => return Err(r),
             }
         }
-        let answer = Answer {
-            output: encode(&Swept { scored, unchanged }),
-            batch,
-            ..Answer::default()
-        };
-        Ok(if scored > 0 {
-            answer.ending_in(words::SCORED)
-        } else {
-            answer
-        })
+        let answer = Answer { output: encode(&Swept { scored, unchanged }), batch, ..Answer::default() };
+        Ok(if scored > 0 { answer.ending_in(words::SCORED) } else { answer })
     }
 
     /// The work list, best first (score high to low, then key), as the caller's view gives it: a row is read by the
     /// readers of its source, so a reader sees only spans of content they may read.
-    pub(super) fn owed_page(
-        &self,
-        cx: &ActContext,
-        view: &dyn View,
-        asked: OwedPageAsked,
-    ) -> Result<Answer, Refusal> {
+    pub(super) fn owed_page(&self, cx: &ActContext, view: &dyn View, asked: OwedPageAsked) -> Result<Answer, Refusal> {
         let floor = self.floor(cx);
         let mut spans: Vec<OwedSeen> = view
             .scan(&kinds::OWED, b"")
@@ -144,22 +99,11 @@ impl ExtractBody {
             .filter_map(|(key, row)| {
                 let owed = owed_row(&row)?;
                 let state = state_of(&owed, floor);
-                Some(OwedSeen {
-                    row: RowKey::new(kinds::OWED, key),
-                    source: owed.source,
-                    state,
-                    score: owed.score,
-                    floor,
-                    scored_at: owed.scored_at,
-                })
+                Some(OwedSeen { row: RowKey::new(kinds::OWED, key), source: owed.source, state, score: owed.score, floor, scored_at: owed.scored_at })
             })
             .filter(|seen| asked.state.is_none_or(|s| s == seen.state))
             .collect();
-        spans.sort_by(|a, b| {
-            b.score
-                .cmp(&a.score)
-                .then_with(|| a.row.key.cmp(&b.row.key))
-        });
+        spans.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.row.key.cmp(&b.row.key)));
         if let Some(after) = &asked.after {
             match spans.iter().position(|s| &s.row == after) {
                 Some(at) => {
@@ -168,11 +112,7 @@ impl ExtractBody {
                 None => spans.clear(),
             }
         }
-        let limit = if asked.limit == 0 {
-            OWED_PAGE_AT_MOST
-        } else {
-            asked.limit.min(OWED_PAGE_AT_MOST)
-        } as usize;
+        let limit = if asked.limit == 0 { OWED_PAGE_AT_MOST } else { asked.limit.min(OWED_PAGE_AT_MOST) } as usize;
         let next = (spans.len() > limit).then(|| spans[limit - 1].row.clone());
         spans.truncate(limit);
         Ok(done(&OwedPage { spans, next }))
@@ -181,19 +121,9 @@ impl ExtractBody {
     /// `extract.owed.done` (`read`) and `extract.owed.reopen`: the read mark of each span the caller may read, at
     /// the version named. A span whose source moved since is left as it is (`extract.source_moved` when every span
     /// named moved).
-    pub(super) fn owed_mark(
-        &self,
-        cx: &ActContext,
-        view: &dyn View,
-        core: &dyn CoreCalls,
-        asked: SpansNamed,
-        read: bool,
-    ) -> Result<Answer, Refusal> {
+    pub(super) fn owed_mark(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: SpansNamed, read: bool) -> Result<Answer, Refusal> {
         if asked.spans.len() > SPANS_AT_MOST {
-            return Err(Refusal::new(
-                words::OVER_CEILING,
-                format!("at most {SPANS_AT_MOST} spans in one call"),
-            ));
+            return Err(Refusal::new(words::OVER_CEILING, format!("at most {SPANS_AT_MOST} spans in one call")));
         }
         let memory = core.memory();
         let wcx = write_context(cx, core);
@@ -220,27 +150,13 @@ impl ExtractBody {
                 continue;
             }
             owed.read = mark;
-            let draft = Draft::in_form(key, kinds::OWED, row.place, &owed)
-                .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the owed row encodes"))?;
-            batch = batch.and(memory.put_table_row(
-                view,
-                owed_kind(self),
-                &wcx,
-                draft,
-                &[span.key.clone()],
-            )?);
+            let draft = Draft::in_form(key, kinds::OWED, row.place, &owed).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the owed row encodes"))?;
+            batch = batch.and(memory.put_table_row(view, owed_kind(self), &wcx, draft, &[span.key.clone()])?);
             changed += 1;
         }
         if changed == 0 && moved > 0 && moved as usize == asked.spans.len() {
-            return Err(Refusal::new(
-                words::SOURCE_MOVED,
-                "every span named moved since the version named",
-            ));
+            return Err(Refusal::new(words::SOURCE_MOVED, "every span named moved since the version named"));
         }
-        Ok(Answer {
-            output: encode(&SpansChanged { changed, unchanged }),
-            batch,
-            ..Answer::default()
-        })
+        Ok(Answer { output: encode(&SpansChanged { changed, unchanged }), batch, ..Answer::default() })
     }
 }

@@ -20,11 +20,7 @@ pub const QUOTE_SEARCH_MAX_BYTES: usize = 1 << 24;
 pub enum QuoteBinding {
     /// The one place in the source's shown text the quote names, as UTF-8 byte offsets on character boundaries.
     /// `whitespace_folded` is true when it was found only after folding whitespace: the weaker path.
-    Bound {
-        start: usize,
-        end: usize,
-        whitespace_folded: bool,
-    },
+    Bound { start: usize, end: usize, whitespace_folded: bool },
     /// The quote is empty.
     EmptyQuote,
     /// The label names no source its call showed.
@@ -44,13 +40,9 @@ impl QuoteBinding {
         match self {
             Self::Bound { .. } => "evidence quote bound (Bound)",
             Self::EmptyQuote => "evidence quote is empty (EmptyQuote)",
-            Self::UnknownSourceLabel => {
-                "evidence names a label its call did not show (UnknownSourceLabel)"
-            }
+            Self::UnknownSourceLabel => "evidence names a label its call did not show (UnknownSourceLabel)",
             Self::QuoteNotFound => "evidence quote is not in its source (QuoteNotFound)",
-            Self::QuoteAmbiguous => {
-                "evidence quote occurs more than once in its source (QuoteAmbiguous)"
-            }
+            Self::QuoteAmbiguous => "evidence quote occurs more than once in its source (QuoteAmbiguous)",
             Self::TooLarge => "evidence quote or its source is past the search ceiling (TooLarge)",
         }
     }
@@ -74,11 +66,7 @@ pub fn bind_quote(shown_text: Option<&str>, quote: &str) -> QuoteBinding {
         found => (found, false),
     };
     match found {
-        Found::One(start, end) => QuoteBinding::Bound {
-            start,
-            end,
-            whitespace_folded,
-        },
+        Found::One(start, end) => QuoteBinding::Bound { start, end, whitespace_folded },
         Found::Many => QuoteBinding::QuoteAmbiguous,
         Found::Absent => QuoteBinding::QuoteNotFound,
     }
@@ -116,10 +104,7 @@ fn folded(text: &str, quote: &str) -> Found {
     match exact(&folded_text, &folded_quote) {
         Found::One(start, end) => {
             let first = spans.get(spans.partition_point(|span| span.0 < start));
-            let last = spans
-                .partition_point(|span| span.0 < end)
-                .checked_sub(1)
-                .and_then(|at| spans.get(at));
+            let last = spans.partition_point(|span| span.0 < end).checked_sub(1).and_then(|at| spans.get(at));
             match (first, last) {
                 (Some(first), Some(last)) => Found::One(first.1, last.2),
                 _ => Found::Absent,
@@ -165,11 +150,7 @@ mod tests {
 
     #[test]
     fn a_quote_found_once_binds_its_bytes_by_the_exact_path() {
-        let QuoteBinding::Bound {
-            start,
-            end,
-            whitespace_folded,
-        } = bind_quote(Some(SHOWN), "lease starts in May")
+        let QuoteBinding::Bound { start, end, whitespace_folded } = bind_quote(Some(SHOWN), "lease starts in May")
         else {
             panic!("not bound");
         };
@@ -180,22 +161,12 @@ mod tests {
     /// FIX 7506: never matched at its first occurrence; two occurrences, overlapping ones too, are ambiguous.
     #[test]
     fn a_quote_found_twice_or_overlapping_is_ambiguous_never_its_first() {
-        assert_eq!(
-            bind_quote(Some("May and May"), "May"),
-            QuoteBinding::QuoteAmbiguous
-        );
+        assert_eq!(bind_quote(Some("May and May"), "May"), QuoteBinding::QuoteAmbiguous);
         assert_eq!(bind_quote(Some("aaa"), "aa"), QuoteBinding::QuoteAmbiguous);
-        assert_eq!(
-            bind_quote(Some("a  b and a  b"), "a b"),
-            QuoteBinding::QuoteAmbiguous
-        );
+        assert_eq!(bind_quote(Some("a  b and a  b"), "a b"), QuoteBinding::QuoteAmbiguous);
         assert_eq!(
             bind_quote(Some("a  b and a b"), "a b"),
-            QuoteBinding::Bound {
-                start: 9,
-                end: 12,
-                whitespace_folded: false
-            },
+            QuoteBinding::Bound { start: 9, end: 12, whitespace_folded: false },
             "the exact path is tried first and the fold only when it finds nothing"
         );
     }
@@ -203,11 +174,7 @@ mod tests {
     /// FIX 7506: the fold is the weaker path, marked, mapped back to the source's own bytes, whole runs included.
     #[test]
     fn a_quote_found_only_after_folding_whitespace_binds_the_source_bytes_and_is_marked() {
-        let QuoteBinding::Bound {
-            start,
-            end,
-            whitespace_folded,
-        } = bind_quote(Some(SHOWN), "The rent is due")
+        let QuoteBinding::Bound { start, end, whitespace_folded } = bind_quote(Some(SHOWN), "The rent is due")
         else {
             panic!("not bound");
         };
@@ -218,25 +185,12 @@ mod tests {
     /// FIX 7506: never repaired: no case, punctuation or Unicode normalization; a quote over two sources is neither's.
     #[test]
     fn a_quote_is_never_repaired_and_a_missing_label_or_empty_quote_is_refused() {
-        assert_eq!(
-            bind_quote(Some(SHOWN), "the Lease"),
-            QuoteBinding::QuoteNotFound
-        );
-        assert_eq!(
-            bind_quote(Some(SHOWN), "May The"),
-            QuoteBinding::QuoteNotFound
-        );
-        assert_eq!(
-            bind_quote(Some("caf\u{e9}"), "cafe\u{301}"),
-            QuoteBinding::QuoteNotFound
-        );
+        assert_eq!(bind_quote(Some(SHOWN), "the Lease"), QuoteBinding::QuoteNotFound);
+        assert_eq!(bind_quote(Some(SHOWN), "May The"), QuoteBinding::QuoteNotFound);
+        assert_eq!(bind_quote(Some("caf\u{e9}"), "cafe\u{301}"), QuoteBinding::QuoteNotFound);
         assert_eq!(bind_quote(None, "lease"), QuoteBinding::UnknownSourceLabel);
         assert_eq!(bind_quote(Some(SHOWN), ""), QuoteBinding::EmptyQuote);
-        assert_eq!(
-            bind_quote(None, ""),
-            QuoteBinding::EmptyQuote,
-            "the empty quote is named before the label"
-        );
+        assert_eq!(bind_quote(None, ""), QuoteBinding::EmptyQuote, "the empty quote is named before the label");
         assert_eq!(bind_quote(Some(""), "x"), QuoteBinding::QuoteNotFound);
     }
 

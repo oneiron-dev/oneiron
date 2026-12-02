@@ -5,6 +5,7 @@ use crate::body::reads::per_mille;
 use crate::forms::{OwedRow, OwedState, SourceAt, Speaker};
 use crate::{body, declaration, keys, kinds, verbs};
 use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::decls::setting::SetBy;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use proptest::prelude::*;
@@ -14,37 +15,12 @@ fn the_declaration_holds_every_verb_its_body_ends_in_and_one_risky_key() {
     let d = declaration();
     assert_eq!(d.pin(), declaration().pin(), "its pin is stable");
     let names: Vec<_> = d.verbs.iter().map(|v| v.name.clone()).collect();
-    for verb in [
-        verbs::CANDIDATES,
-        verbs::SCREEN,
-        verbs::PHRASE_READ,
-        verbs::OWED_PAGE,
-        verbs::OWED_DONE,
-        verbs::OWED_REOPEN,
-        verbs::HINT_PUT,
-        verbs::HINT_DROP,
-        verbs::SWEEP,
-    ] {
+    for verb in [verbs::CANDIDATES, verbs::SCREEN, verbs::PHRASE_READ, verbs::OWED_PAGE, verbs::OWED_DONE, verbs::OWED_REOPEN, verbs::HINT_PUT, verbs::HINT_DROP, verbs::SWEEP] {
         assert!(names.contains(&verb), "{verb} is declared");
     }
-    let risky: Vec<_> = d
-        .keys
-        .iter()
-        .filter(|k| k.set_by == core_pack_api::decls::setting::SetBy::Risky)
-        .map(|k| k.name.clone())
-        .collect();
-    assert_eq!(
-        risky,
-        vec![keys::SPEAKERS],
-        "extract.speakers alone is risky (ruling (a))"
-    );
-    assert!(
-        d.verbs
-            .iter()
-            .find(|v| v.name == verbs::CANDIDATES)
-            .is_some_and(|v| v.answer_not_kept),
-        "the candidates' words are kept nowhere"
-    );
+    let risky: Vec<_> = d.keys.iter().filter(|k| k.set_by == SetBy::Risky).map(|k| k.name.clone()).collect();
+    assert_eq!(risky, vec![keys::SPEAKERS], "extract.speakers alone is risky (ruling (a))");
+    assert!(d.verbs.iter().find(|v| v.name == verbs::CANDIDATES).is_some_and(|v| v.answer_not_kept), "the candidates' words are kept nowhere");
     let _ = body();
 }
 
@@ -54,22 +30,10 @@ fn id(n: u64) -> Id {
 
 #[test]
 fn every_speakers_word_reads_back_as_that_speaker() {
-    for s in [
-        Speaker::Person,
-        Speaker::Agent,
-        Speaker::Counterparty,
-        Speaker::System,
-        Speaker::Tool,
-        Speaker::Injected,
-        Speaker::Unknown,
-    ] {
+    for s in [Speaker::Person, Speaker::Agent, Speaker::Counterparty, Speaker::System, Speaker::Tool, Speaker::Injected, Speaker::Unknown] {
         assert_eq!(Speaker::from_word(s.word()), Some(s));
     }
-    assert_eq!(
-        Speaker::from_word("Person"),
-        None,
-        "a word is read as written"
-    );
+    assert_eq!(Speaker::from_word("Person"), None, "a word is read as written");
 }
 
 proptest! {
