@@ -192,9 +192,13 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
         nobody_waits: true,
         voice: None,
     };
-    // NEED[c-gate-14 binds]: this call may be held and its request carries the span's turns' texts and the asks'
-    // note: when `ActInput::binds` lands, it names every turn of the span and every ask row read (not in this tree).
-    let answered = match call.core.call_verb(&crate::hub::GENERATE_UNKEPT, &ActInput { args: output(&asked), ..ActInput::default() }.encode()) {
+    // The chief's rule of 03:45: this call may be held, and its request is made from the span's turns, read in this
+    // try, so it names every one of them (`ActInput::binds`; one yes covers only them). The note is the order's own
+    // bytes, copied from the ask's row when the work was enqueued. NEED[FOLD-BINDS-ASK]: naming that row too is
+    // refused `gate.named_row_not_seen` though this body's view gives it (a row of `fold.pending`, read by the
+    // readers of its sources).
+    let binds = span.to_vec();
+    let answered = match call.core.call_verb(&crate::hub::GENERATE_UNKEPT, &ActInput { args: output(&asked), binds, ..ActInput::default() }.encode()) {
         InnerCall::Done(bytes) => postcard::from_bytes::<CallAnsweredHead>(&bytes).map_err(|_| unreadable("the writer's answer"))?,
         InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
         InnerCall::DoneNotAtHand(_) | InnerCall::Refused(_) => return give_up(words::WRITER_UNREACHABLE),

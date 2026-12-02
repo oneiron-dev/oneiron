@@ -101,6 +101,13 @@ fn vault_with_a_writer(replies: Replies) -> Vault {
 
 /// The same vault, with the notes the writer hears.
 fn vault_with_a_writer_heard(replies: Replies) -> (Vault, Heard) {
+    let (mut vault, heard) = vault_with_a_writer_that_asks(replies);
+    vault.never_ask_for_reversible_work();
+    (vault, heard)
+}
+
+/// The same vault under the default policy: the writer's call is held for the Owner's word.
+fn vault_with_a_writer_that_asks(replies: Replies) -> (Vault, Heard) {
     let heard = Heard::default();
     let (declaration, body) = writer(replies, heard.clone());
     let first = [pack_model_routing::declaration(), declaration.clone()];
@@ -116,7 +123,6 @@ fn vault_with_a_writer_heard(replies: Replies) -> (Vault, Heard) {
     let _: RowsChanged = vault.owner(pack_model_routing::verbs::SEASON_PUT, &season, place);
     // The hub learns from the filler's own `describe` that its entry keeps no answer (its job, run here by hand).
     let _: RowsChanged = vault.owner(pack_model_routing::verbs::HERE_REPORT, &(), place);
-    vault.never_ask_for_reversible_work();
     (vault, heard)
 }
 
@@ -210,6 +216,26 @@ fn an_ask_made_while_a_fold_is_in_flight_is_folded_next_with_its_own_note() {
     assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2), (2, 3, 7)], "the first span, then the longer one");
     assert_eq!(*heard.lock().unwrap(), vec![NOTE.to_string(), OTHER.to_string()], "one writer's call each, each with its own ask's note");
     assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "both asks were answered");
+}
+
+/// The chief's rule of 03:45 (`ActInput::binds`): the writer's call may be held, and it names every turn its request
+/// is made from. Through the base host: the call that names them is asked, not refused (`gate.named_row_not_seen`
+/// would be the word of a named row the work's view does not give), and with a turn of the span erased before the
+/// Owner's yes no request leaves. That the one yes serves the request is NOT PASSED (NOTES.md, FOLD-HUB-BOUND-ROW):
+/// the hub's waiting attempt binds its fill to a row of its own this pack cannot name, and a second ask opens.
+#[test]
+fn a_held_writers_call_naming_its_turns_is_asked_and_after_an_erase_before_the_yes_sends_no_request() {
+    let (mut vault, heard) = vault_with_a_writer_that_asks(Replies::Summary);
+    let turns = log(&mut vault, &TEXTS, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    let (_, refusals) = vault.ticks_and_refusals(4);
+    assert!(refusals.iter().all(|refusal| refusal.word.as_str() == "gate.work_entry_guarded"), "the call naming its turns is asked, not refused: {refusals:?}");
+    assert_eq!(vault.open_asks().len(), 1, "the writer's call waits for the Owner's word");
+    vault.erase_confirmed(&turns[1], home());
+    vault.answer_the_one_open_ask();
+    let _ = vault.ticks_and_refusals(8);
+    assert!(heard.lock().unwrap().is_empty(), "no request left with a turn erased since the ask: {:?}", heard.lock().unwrap());
+    assert_eq!(epochs(&mut vault), 0, "no epoch");
 }
 
 /// Sentence 4.
