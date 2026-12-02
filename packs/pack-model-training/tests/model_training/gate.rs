@@ -48,20 +48,35 @@ fn a_set_cut_from_twenty_rows_names_twenty_sources_its_parts_share_no_item_and_n
     assert!(vault.large_bytes_holding(b"another source of the same kind").is_empty(), "one allowed kind allows no other source");
 }
 
+/// The stored entries of the list of changes for `train.sources.others`: (who, the change, the Grant it was under).
+fn changes_of_sources_others(vault: &mut proofs_host::Vault) -> Vec<(core_pack_api::base::fingerprint::Id, core_setting::ChangeRow)> {
+    let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table == core_setting::TABLE_CHANGE);
+    let decoded: Vec<_> = rows.map(|(_, row)| (row.stamp.who, row.read_in_form::<core_setting::ChangeRow>().expect("a change row reads"))).collect();
+    decoded.into_iter().filter(|(_, change)| change.key == keys::SOURCES_OTHERS).collect()
+}
+
 /// Sentence 9.
 #[test]
 fn a_members_change_of_train_sources_others_is_refused_and_an_owners_is_taken_and_leaves_its_row_in_the_list_of_changes() {
     let mut vault = open();
     let member = vault.let_in("a member", Some(home()));
-    // The member holds the ordinary power to set a Setting: only the key's mark stands in the way.
+    // The member holds the ordinary power to set a Setting by the Owner's Grant through the core's verb: only the
+    // key's RISKY mark stands in the way.
     vault.give(Holder::person(member.person.0), None, &[SET], core_grant::Reach::Vault);
-    let before = vault.tables_holding(b"train.sources.others").into_iter().filter(|t| t.starts_with("setting.") && !t.contains("decl")).count();
+    assert!(changes_of_sources_others(&mut vault).is_empty(), "no change before");
     vault.reopen();
-    assert_eq!(refused(vault.set(Some(member.key), keys::SOURCES_OTHERS, others_on(&home_key()))).word, core_setting::words::RISKY_NEEDS_OWNER);
+    let refusal = refused(vault.set(Some(member.key), keys::SOURCES_OTHERS, others_on(&home_key())));
+    assert_eq!(refusal.word, core_setting::words::RISKY_NEEDS_OWNER, "refused for the RISKY mark by its word");
+    assert!(changes_of_sources_others(&mut vault).is_empty(), "the refused call left no entry");
+    vault.reopen();
     let set = vault.set(None, keys::SOURCES_OTHERS, others_on(&home_key()));
     vault.done_or_confirmed(set, &SET);
-    let after = vault.tables_holding(b"train.sources.others").into_iter().filter(|t| t.starts_with("setting.") && !t.contains("decl")).count();
-    assert!(after > before, "the Owner's change left its row ({before} before, {after} after)");
+    let owner = vault.owner_person().0;
+    let changes = changes_of_sources_others(&mut vault);
+    let [(who, change)] = changes.as_slice() else { panic!("one entry for the Owner's change: {changes:?}") };
+    assert_eq!((*who, change.under), (owner, None), "the Owner's own change, under no Grant");
+    let core_setting::ChangeOf::Value { from, to, .. } = &change.of else { panic!("a change of the value: {change:?}") };
+    assert_eq!((from.clone(), to.clone()), (None, Some(others_on(&home_key()))), "from nothing to the Owner's list");
     let _ = done;
 }
 

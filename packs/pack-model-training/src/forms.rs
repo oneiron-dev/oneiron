@@ -94,6 +94,9 @@ pub enum RunState {
     /// run (it could not tell, or its answer was not at hand). The binding is pinned: `train.take` looks the run up
     /// by its key; no start sends it again.
     SentUnconfirmed { key: Id },
+    /// The compute ended the run without a result (the service's word, or the order given up): written from that
+    /// answer, never taken again.
+    GivenUp { why: Name },
 }
 
 /// `train.read`, `train.take`, `train.test`, `train.unbind`, `train.cancel`, `train.discard`: one run by its id.
@@ -384,5 +387,51 @@ pub mod gpu {
         pub hash: BlobHash,
         pub bytes: u64,
         pub declared: bool,
+        pub refused: Option<Name>,
+    }
+    /// `gpu.order`'s row as `gpu.order.read` answers it: the fields of `PlaceArgs` with `request` not optional.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct OrderRow {
+        pub workload: Id,
+        pub request: Request,
+        pub cutoff_ms: Option<u64>,
+        pub limits: Limits,
+        pub wishes: Wishes,
+        pub class: OrderClass,
+        pub wait: Wait,
+        pub retry_on: Vec<Name>,
+        pub rent_from: Option<Id>,
+        pub after: Option<Id>,
+        pub output_to: Option<Id>,
+        pub network: Name,
+        pub placed_at: Moment,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct OrderStateRow {
+        pub state: OrderState,
+        pub tries_by_cause: std::collections::BTreeMap<String, u32>,
+        pub retry_not_before: Option<Moment>,
+    }
+    /// The first three fields of `gpu.order.read`'s `OrderSeen`, read with `postcard::take_from_bytes`: the take
+    /// reads the order's state, and its outputs through `gpu.output.read`.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct OrderSeenHead {
+        pub order: Id,
+        pub row: OrderRow,
+        pub state: OrderStateRow,
+    }
+    /// `gpu.output.read`'s input: with `name: None`, the order's outputs; with a name, a stretch of its bytes.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct OutputAsk {
+        pub order: Id,
+        pub n: u16,
+        pub name: Option<String>,
+        pub from: u64,
+        pub len: u64,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct OutputsSeen {
+        pub outputs: Vec<(u16, String, OutputRow)>,
+        pub bytes: Vec<u8>,
     }
 }

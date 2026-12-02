@@ -369,13 +369,19 @@ impl TrainBody {
             }
             RunState::Ordered { order } => {
                 let args = gpu::CancelArgs { order, why: Name::new("train.cancelled") };
-                match nested(core, &gpu_names::ORDER_CANCEL, &args) {
-                    InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => {}
+                // `gpu-jobs` may only record a stop and answer the order still open: the run stays ordered until
+                // its answer (or a later take's read of the order) says it is cancelled.
+                let state = match nested(core, &gpu_names::ORDER_CANCEL, &args) {
+                    InnerCall::Done(bytes) => postcard::from_bytes::<gpu::OrderOutcome>(&bytes).ok().map(|o| o.state),
+                    InnerCall::DoneNotAtHand(_) => None,
                     InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
                     other => return refuse(words::ORDER_REFUSED, format!("gpu.order.cancel: {other:?}")),
+                };
+                if state != Some(gpu::OrderState::Cancelled) {
+                    return done(&RunOutcome { run, state: body.state }, Batch::new());
                 }
             }
-            _ => return refuse(words::WRONG_STATE, "only a run not yet returned is cancelled"),
+            _ => return refuse(words::WRONG_STATE, "only a prepared or ordered run is cancelled"),
         }
         body.state = RunState::Cancelled;
         self.outcome(run, &row, body)

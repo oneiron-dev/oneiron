@@ -2,14 +2,13 @@
 //! is kept (ported from old `crates/oneiron/src/training_pack/custody.rs` and `custody/stream.rs`). "Returned" is
 //! written only after every file matched; one mismatch is `train.custody_failed`.
 
-use super::{TrainBody, beside_run, decode, refuse};
+use super::{TrainBody, beside_run, decode, nested, refuse};
 use crate::forms::{gpu, CheckpointPin, ComputeFetch, ComputeKey, ComputeState, FilePin, RunRow, RunState, RunsOn};
 use crate::{gpu as gpu_names, kinds, ports, pure, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Draft, Row, RowKey, View};
-use core_pack_api::{ActContext, Answer, CoreCalls, PortAnswer, PortCall};
-use std::collections::BTreeMap;
+use core_pack_api::rows::store::{Batch, BlobHash, Draft, Row, View};
+use core_pack_api::{ActContext, Answer, CoreCalls, InnerCall, PortAnswer, PortCall};
 
 /// The most bytes one fetch asks a service for: a stretch, so one answer stays bounded.
 pub const FETCH_STRETCH: u64 = 8 << 20;
@@ -17,14 +16,6 @@ pub const FETCH_STRETCH: u64 = 8 << 20;
 /// The most bytes one returned file holds (rule 5: a ceiling, not a policy): the core stages large bytes whole, so a
 /// file is held in memory once while it is checked and staged (need GPU-N2 for larger ones).
 pub const FILE_BYTES_MAX: u64 = 256 << 20;
-
-/// `gpu.order_state`'s stored body, spelt from `gpu-jobs`' published names.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct OrderStateRow {
-    state: gpu::OrderState,
-    tries_by_cause: BTreeMap<String, u32>,
-    retry_not_before: Option<core_pack_api::rows::scope::Moment>,
-}
 
 /// What came back, file by file, before it is kept: each file's pin and, when its bytes matched the pin, the hash
 /// they were staged under (the bytes themselves are dropped file by file).
@@ -41,6 +32,10 @@ enum Polled {
     /// The service cannot tell, or does not know the run: nothing changes, and nothing is sent again.
     Unknown,
     Ended(Returned),
+    /// The compute ended the run without a result: its word.
+    GaveUp(Name),
+    /// The order was cancelled at `gpu-jobs`.
+    Cancelled,
 }
 
 /// Checks one file's bytes against its pin and stages them when they match; the bytes are dropped either way.
@@ -53,16 +48,16 @@ impl TrainBody {
     /// `train.take`: by hand, or from the entry that hears.
     pub(super) fn take(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) -> Result<Answer, Refusal> {
         let (row, body) = self.run_row(cx, view, core, run)?;
-        let (batch, state) = self.take_run(view, core, run, &row, body)?;
+        let (batch, state) = self.take_run(core, run, &row, body)?;
         Ok(Answer { output: postcard::to_allocvec(&crate::forms::RunOutcome { run, state }).expect("encodes"), batch, ..Answer::default() })
     }
 
     /// The take of one run: its batch and the state it ends in. A run still running answers its state unchanged.
-    fn take_run(&self, view: &dyn View, core: &dyn CoreCalls, run: Id, row: &Row, mut body: RunRow) -> Result<(Batch, RunState), Refusal> {
+    fn take_run(&self, core: &dyn CoreCalls, run: Id, row: &Row, mut body: RunRow) -> Result<(Batch, RunState), Refusal> {
         let polled = match (&body.state, &body.runs_on) {
             (RunState::SentOut { key } | RunState::SentUnconfirmed { key }, RunsOn::Outside { filler }) => self.poll_outside(core, *key, body.spec.unwrap_or(*key), filler)?,
-            (RunState::Ordered { order }, RunsOn::Here) => self.outputs_here(view, core, *order)?,
-            (RunState::Returned | RunState::Taken | RunState::CustodyFailed { .. }, _) => return Ok((Batch::new(), body.state)),
+            (RunState::Ordered { order }, RunsOn::Here) => self.outputs_here(core, *order)?,
+            (RunState::Returned | RunState::Taken | RunState::CustodyFailed { .. } | RunState::GivenUp { .. } | RunState::Cancelled, _) => return Ok((Batch::new(), body.state)),
             _ => return refuse(words::WRONG_STATE, "only a started run is taken"),
         };
         let returned = match polled {
@@ -76,6 +71,14 @@ impl TrainBody {
                 return Ok((Batch::new(), body.state));
             }
             Polled::Unknown => return Ok((Batch::new(), body.state)),
+            Polled::GaveUp(why) => {
+                body.state = RunState::GivenUp { why };
+                return Ok((self.put_run(row, run, &body), body.state));
+            }
+            Polled::Cancelled => {
+                body.state = RunState::Cancelled;
+                return Ok((self.put_run(row, run, &body), body.state));
+            }
         };
         let model = body.base.as_ref().map(|b| b.model.clone()).unwrap_or_default();
         let pin = CheckpointPin { model, files: returned.files.iter().map(|(p, _)| p.clone()).collect() };
@@ -113,7 +116,7 @@ impl TrainBody {
                 }
                 (files, timeline.as_ref().is_none_or(|t| t.validate().is_ok()))
             }
-            ComputeState::Failed { word } => return refuse(words::ORDER_REFUSED, format!("the service ended the run: {word}")),
+            ComputeState::Failed { word } => return Ok(Polled::GaveUp(word)),
             ComputeState::Running => return Ok(Polled::Running),
             ComputeState::NotKnown | ComputeState::CannotTell => return Ok(Polled::Unknown),
         };
@@ -145,28 +148,59 @@ impl TrainBody {
         Ok(Polled::Ended(Returned { files: out, timeline_holds }))
     }
 
-    /// The outputs of a done order of `gpu-jobs`, each read from its large bytes and pinned by the hash its row
-    /// names. An order not done yet answers nothing; one given up or cancelled ends the take refused.
-    fn outputs_here(&self, view: &dyn View, core: &dyn CoreCalls, order: Id) -> Result<Polled, Refusal> {
-        let mut prefix = order.to_stored().to_vec();
-        prefix.push(b'/');
-        let state = view.get(&RowKey::new(gpu_names::ORDER_STATE, prefix.clone())).and_then(|row| row.read_in_form::<OrderStateRow>().ok());
-        match state.map(|s| s.state) {
-            Some(gpu::OrderState::Done) => {}
-            Some(gpu::OrderState::GivenUp { why }) => return refuse(words::ORDER_REFUSED, format!("the order was given up: {why}")),
-            Some(gpu::OrderState::Cancelled) => return refuse(words::ORDER_REFUSED, "the order was cancelled"),
+    /// The outputs of a done order of `gpu-jobs`, read through its published read verbs (a pack reads another
+    /// pack's rows only so): the order's state by `gpu.order.read`, the outputs of its last attempt by
+    /// `gpu.output.read`, each fetched in stretches and checked against the hash its row names. A refused output
+    /// row fails the custody.
+    fn outputs_here(&self, core: &dyn CoreCalls, order: Id) -> Result<Polled, Refusal> {
+        let read = |verb: &Name, call: InnerCall| -> Result<Vec<u8>, Refusal> {
+            match call {
+                InnerCall::Done(bytes) => Ok(bytes),
+                InnerCall::Refused(refusal) => Err(refusal),
+                other => refuse(words::ORDER_REFUSED, format!("{verb}: {other:?}")),
+            }
+        };
+        let outputs_of = |ask: &gpu::OutputAsk| -> Result<gpu::OutputsSeen, Refusal> {
+            decode(&read(&gpu_names::OUTPUT_READ, nested(core, &gpu_names::OUTPUT_READ, ask))?, "gpu.output.read's answer")
+        };
+        let seen = read(&gpu_names::ORDER_READ, nested(core, &gpu_names::ORDER_READ, &gpu::OrderRef { order }))?;
+        let (head, _) = postcard::take_from_bytes::<gpu::OrderSeenHead>(&seen).or_else(|_| refuse(words::INPUT_UNREADABLE, "gpu.order.read's answer does not decode"))?;
+        match head.state.state {
+            gpu::OrderState::Done => {}
+            gpu::OrderState::GivenUp { why } => return Ok(Polled::GaveUp(why)),
+            gpu::OrderState::Cancelled => return Ok(Polled::Cancelled),
             _ => return Ok(Polled::Unknown),
         }
+        let list = outputs_of(&gpu::OutputAsk { order, n: 0, name: None, from: 0, len: 0 })?;
+        let last = list.outputs.iter().map(|(n, _, _)| *n).max().unwrap_or_default();
+        let outputs: Vec<_> = list.outputs.into_iter().filter(|(n, _, _)| *n == last).collect();
+        if outputs.len() > pure::CHECKPOINT_FILES_MAX {
+            return refuse(words::TOO_LARGE, format!("a checkpoint pins at most {} files", pure::CHECKPOINT_FILES_MAX));
+        }
+        if let Some((_, name, output)) = outputs.iter().find(|(_, _, o)| o.bytes > FILE_BYTES_MAX) {
+            return refuse(words::TOO_LARGE, format!("{name} holds {} bytes: a returned file holds at most FILE_BYTES_MAX = {FILE_BYTES_MAX}", output.bytes));
+        }
         let mut files = Vec::new();
-        for (key, row) in view.scan(&Name::new("gpu.output"), &prefix) {
-            let Ok(output) = row.read_in_form::<gpu::OutputRow>() else { continue };
-            let name = String::from_utf8_lossy(key.rsplit(|b| *b == b'/').next().unwrap_or_default()).into_owned();
-            let at = RowKey::new(Name::new("gpu.output"), key);
-            if output.bytes > FILE_BYTES_MAX {
-                return refuse(words::TOO_LARGE, format!("{name} holds {} bytes: a returned file holds at most FILE_BYTES_MAX = {FILE_BYTES_MAX}", output.bytes));
+        for (n, name, output) in outputs {
+            let pin = FilePin { name: name.clone(), bytes: output.bytes, hash: output.hash };
+            if output.refused.is_some() {
+                files.push((pin, None));
+                continue;
             }
-            let bytes = core.read_blob(view, &at, &output.hash, ByteRange { from: 0, len: output.bytes })?;
-            files.push(checked(core, FilePin { name, bytes: output.bytes, hash: output.hash }, bytes)?);
+            let mut bytes = Vec::new();
+            while (bytes.len() as u64) < output.bytes {
+                let len = FETCH_STRETCH.min(output.bytes - bytes.len() as u64);
+                let ask = gpu::OutputAsk { order, n, name: Some(name.clone()), from: bytes.len() as u64, len };
+                let got = outputs_of(&ask)?;
+                if got.bytes.len() as u64 > len {
+                    return refuse(words::TOO_LARGE, format!("a read of {name} answered {} bytes for a stretch of {len} (FETCH_STRETCH = {FETCH_STRETCH})", got.bytes.len()));
+                }
+                if got.bytes.is_empty() {
+                    break;
+                }
+                bytes.extend_from_slice(&got.bytes);
+            }
+            files.push(checked(core, pin, bytes)?);
         }
         Ok(Polled::Ended(Returned { files, timeline_holds: true }))
     }
