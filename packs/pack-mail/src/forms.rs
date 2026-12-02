@@ -366,8 +366,10 @@ pub struct AttachedFile {
     pub written_from: Vec<RowKey>,
 }
 
-/// The parts of one draft as they are stored: ONE row for the draft, whatever the count of its revisions, at the
-/// outgoing message's id in the table `mail.draft_parts`. A revision's record names it by [`PartsRow::hash`].
+/// The parts of one revision of a draft as they are stored in the table `mail.draft_parts`: at the key of the
+/// outgoing message's id followed by the revision record's id, written from that record and from the parts'
+/// `written_from`. Only the current revision's row stands (a new revision deletes the earlier one in its batch);
+/// the revision's record names it by [`PartsRow::hash`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PartsRow {
     pub calendar: Option<CalendarPart>,
