@@ -102,7 +102,7 @@ impl ExtractBody {
                 HeardHow::Written | HeardHow::Changed => {}
             }
             let Some(row) = view.get(&change.key) else { continue };
-            let Some(texts) = texts_of(view, memory, &change.key, &row) else { continue };
+            let Some(texts) = texts_of(view, memory, &change.key, &row, memory.writer()) else { continue };
             let version = row.version();
             if standing.as_ref().and_then(owed_row).is_some_and(|o| o.source.version == version) {
                 unchanged += 1;

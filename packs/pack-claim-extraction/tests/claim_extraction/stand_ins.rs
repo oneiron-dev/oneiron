@@ -111,8 +111,10 @@ pub mod talk {
             let frame = read_input(&self.d.verbs[0], &cx.place, input)?;
             let post: Post = postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(Name::new("talk.unreadable"), "args"))?;
             let kind = |n: &Name| self.d.kinds.iter().find(|k| &k.name == n).expect("declared");
-            let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at };
-            let entity = |origin: String, fields, document| NewEntity { origin: origin.into_bytes(), place: cx.place, label: "talk".into(), fields, level: level::PRIVATE, document, source: Source::UserStated, written_from: Vec::new() };
+            // The source by the proved writer's class (a connector's words are an import), as a real `talk` would.
+            let writer = WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Human }), at: cx.at };
+            let source = if writer.writer.class == WriterClass::Human { Source::UserStated } else { Source::Imported };
+            let entity = |origin: String, fields, document| NewEntity { origin: origin.into_bytes(), place: cx.place, label: "talk".into(), fields, level: level::PRIVATE, document, source, written_from: Vec::new() };
             let fields = [("side".to_string(), post.side.clone())].into_iter().collect();
             let (EntityId(turn), batch) = core.memory().put_entity(view, kind(&TURN), &writer, entity(post.origin.clone(), fields, None))?;
             let turn_key = RowKey::by_id(TABLE_ENTITY, turn);

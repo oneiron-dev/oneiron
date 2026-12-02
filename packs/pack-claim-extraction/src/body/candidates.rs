@@ -39,7 +39,7 @@ impl ExtractBody {
                 found.unread.push(Unread { source, why: UnreadWhy::SourceMoved });
                 continue;
             }
-            let Some(texts) = texts_of(view, core.memory(), &source.key, &row) else {
+            let Some(texts) = texts_of(view, core.memory(), &source.key, &row, core.memory().writer()) else {
                 found.unread.push(Unread { source, why: UnreadWhy::NotEligible });
                 continue;
             };

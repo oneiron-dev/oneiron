@@ -124,7 +124,7 @@ fn extract_candidates_over_a_turn_with_saved_tags_and_no_model_returns_candidate
 }
 
 #[test]
-fn words_of_the_system_a_tool_or_injected_text_give_no_candidate_a_counterpartys_words_give_one_marked_imported_and_extract_speakers_is_changed_by_the_owner_only() {
+fn words_of_the_system_a_tool_or_injected_text_give_no_candidate_a_counterpartys_words_are_not_admitted_and_extract_speakers_is_changed_by_the_owner_only() {
     let mut vault = vault();
     let system = tagged_turn(&mut vault, "s1", "system", WORDS);
     let tool = tagged_turn(&mut vault, "s2", "tool", WORDS);
@@ -133,23 +133,45 @@ fn words_of_the_system_a_tool_or_injected_text_give_no_candidate_a_counterpartys
     assert!(found.candidates.is_empty(), "{found:?}");
     assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![UnreadWhy::SpeakerNotAdmitted; 3]);
 
+    // A counterparty's words carry no proof of their writer's class in the form `talk` gives (NAMES-GAP[talk]):
+    // not admitted, even with `side` saying so.
     let theirs = tagged_turn(&mut vault, "c1", "counterparty", WORDS);
-    let found = candidates(&mut vault, vec![theirs.clone()]);
-    let [one] = found.candidates.as_slice() else { panic!("one candidate: {found:?}") };
-    assert_eq!((one.speaker, one.imported), (Speaker::Counterparty, true), "a counterparty's words are imported");
+    assert_eq!(candidates(&mut vault, vec![theirs]).unread[0].why, UnreadWhy::SpeakerNotAdmitted);
 
     // A member who is no Owner does not change the risky key; the Owner does, and his change is in force.
+    let own = tagged_turn(&mut vault, "p1", "A", WORDS);
     let bea = vault.let_in("Bea", Some(home()));
-    let only_people = Value::List(vec![Value::Text("person".into())]);
-    let answer = vault.set_signed(Some(bea.key.clone()), keys::SPEAKERS, only_people.clone());
+    let only_agents = Value::List(vec![Value::Text("agent".into())]);
+    let answer = vault.set_signed(Some(bea.key.clone()), keys::SPEAKERS, only_agents.clone());
     let refusal = refused(answer);
     assert!(refusal.word.as_str().starts_with("setting.") || refusal.word.as_str().starts_with("grant."), "{refusal:?}");
-    assert_eq!(candidates(&mut vault, vec![theirs.clone()]).candidates.len(), 1, "unchanged by her");
+    assert_eq!(candidates(&mut vault, vec![own.clone()]).candidates.len(), 1, "unchanged by her");
     assert_eq!(changes_of_speakers(&mut vault), 0, "her refused change is not in the list of changes");
-    let answer = vault.set_signed(None, keys::SPEAKERS, only_people);
+    let answer = vault.set_signed(None, keys::SPEAKERS, only_agents);
     vault.done_or_confirmed(answer, &Name::new("setting.set"));
     assert_eq!(changes_of_speakers(&mut vault), 1, "the Owner's change stands in the list of changes");
-    assert_eq!(candidates(&mut vault, vec![theirs]).unread[0].why, UnreadWhy::SpeakerNotAdmitted, "the Owner's change is in force");
+    assert_eq!(candidates(&mut vault, vec![own]).unread[0].why, UnreadWhy::SpeakerNotAdmitted, "the Owner's change is in force");
+}
+
+/// Who spoke is read from proof, never from `side`: a turn a connector writes (a machine acting as itself) under
+/// the person's side gives no candidate as the person's own words.
+#[test]
+fn a_turn_a_connector_writes_under_the_persons_side_gives_no_candidate_as_the_persons_own_words() {
+    let mut vault = vault();
+    vault.never_ask_for_reversible_work();
+    let mut second = vault.pair_a_second_machine();
+    let machine = second.this_machine();
+    vault.give(machine, None, &[talk::POST], core_grant::Reach::At(home()));
+    vault.exchange_with(&mut second);
+    let answer = second.as_this_machine(talk::POST, &talk::Post { origin: "m1".into(), side: "A".into(), text: WORDS.into() }, home());
+    let (output, _) = proofs_host::done(answer, &talk::POST);
+    let turn: RowKey = postcard::from_bytes(&output).expect("the turn's key");
+    vault.exchange_with(&mut second);
+    let version = vault.stored_rows().into_iter().find(|(key, _)| key == &turn).map(|(_, row)| row.version()).expect("the turn arrived");
+    vault.reopen();
+    let found = candidates(&mut vault, vec![SourceAt { key: turn, version }]);
+    assert!(found.candidates.is_empty(), "{found:?}");
+    assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![UnreadWhy::SpeakerNotAdmitted]);
 }
 
 /// The guide's mistake 15: the forms of `tag.read` as this pack spells them are byte for byte the landed pack's,
