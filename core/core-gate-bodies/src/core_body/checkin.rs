@@ -193,12 +193,14 @@ fn open_sudo(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
 }
 
 /// The erase entries (the ruling ERASE-WAIT: "written to the vault's activity log, where any owner sees it"): any
-/// Owner of the vault reads every entry; anyone else is refused. It reads Check-in's table of entries and nothing else.
+/// Owner of the vault reads every entry; anyone else reads none, as a read answers a row its reader may not see (the
+/// Gate's read rule: the same bytes whatever the reader cannot see). It reads Check-in's table of entries alone.
 fn erase_entries(cx: &ActContext, view: &dyn View, _input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    if !actor(person_of(cx)?, facts).is_owner {
-        return Err(Refusal::new(core_checkin::words::OWNER_ONLY, "the vault's erase entries are read by its Owners"));
-    }
-    Ok(CoreAnswer { output: output(&core_checkin::read_erase_entries(view)), batch: Batch::new(), acts: Vec::new() })
+    let seen = match cx.actor.person_id().is_some_and(|p| actor(PersonId(p), facts).is_owner) {
+        true => core_checkin::read_erase_entries(view),
+        false => Vec::new(),
+    };
+    Ok(CoreAnswer { output: output(&seen), batch: Batch::new(), acts: Vec::new() })
 }
 
 /// A mode row, judged by Check-in's rule (ARCH-0082 `#changing-title`): an Owner's explicit row

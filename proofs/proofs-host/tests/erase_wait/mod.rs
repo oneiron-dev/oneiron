@@ -95,9 +95,10 @@ fn with_two_owners_and_the_wait_switched_on_an_erase_waits_out_the_window_after_
 
 /// The door of the ruling's "where any owner sees it": after the first Owner's erase, the OTHER Owner reads its
 /// entry through the Gate's read, and the stored entry (not the tick's report) names who, the verb, when and the
-/// erased row's key; a member of the whole vault who is no Owner is refused by the read itself.
+/// erased row's key; a member of the whole vault who is no Owner reads none, as a read answers a row its reader may
+/// not see.
 #[test]
-fn the_other_owner_reads_the_erases_entry_through_the_door_and_a_member_is_refused() {
+fn the_other_owner_reads_the_erases_entry_through_the_door_and_a_member_reads_none() {
     let (mut vault, note, second) = two_owners_and_a_note();
     let owner = vault.owner_person();
     let member = vault.let_in("Cai", Some(vault_place()));
@@ -106,7 +107,7 @@ fn the_other_owner_reads_the_erases_entry_through_the_door_and_a_member_is_refus
     let entries = erase_entries_as(&mut vault, &second).expect("an Owner reads the entries");
     let seen: Vec<_> = entries.iter().map(|e| (e.by.person_id(), e.verb.clone(), e.at, e.what.clone())).collect();
     assert_eq!(seen, vec![(Some(owner.0), memory_verbs::ERASE, at, core_checkin::Erased::Row(note.clone()))], "who, verb, when, what");
-    assert_eq!(erase_entries_as(&mut vault, &member), Err(core_checkin::words::OWNER_ONLY), "a member is no Owner");
+    assert_eq!(erase_entries_as(&mut vault, &member), Ok(Vec::new()), "a member is no Owner: no entry is shown");
     let stored = vault.stored_rows().into_iter().filter(|(key, _)| key.table == core_checkin::TABLE_ACTIVITY).filter_map(|(_, row)| row.read::<core_checkin::EraseEntry>()).collect::<Vec<_>>();
     assert_eq!(stored, entries, "the stored entry is what the Owner reads, after the erased row is gone");
 }
