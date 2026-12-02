@@ -10,7 +10,8 @@ use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
 use core_base::fingerprint::Id;
 use core_grant::fold::{Give, OwnDataGive, PassMake, TakeBack};
-use core_decls::grant::Holder;
+use core_decls::grant::{EndChoice, Holder};
+use core_people::PersonId;
 use core_decls::grant::powers;
 use core_grant::{GrantKind, GrantState, PassId, Reach, act_kinds};
 use core_pack_api::{ActContext, Undo};
@@ -28,6 +29,8 @@ pub const TAKE_BACK: Name = Name::new("grant.take_back");
 pub const SHOW: Name = Name::new("grant.show");
 pub const MAKE_PASS: Name = Name::new("grant.make_pass");
 pub const GIVE_OWN_DATA: Name = Name::new("grant.give_own_data");
+/// The Owner resumes a paused Grant of an app or agent (S19): its last use moves to now.
+pub const RESUME: Name = Name::new("grant.resume");
 
 /// `grant.give_role`: a role of the role table, at a reach.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +93,8 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
             run: take_back,
         },
         CoreVerb { decl: read(SHOW, "grant.nothing", "grant.shown", powers::READ), run: show },
+        // A power in no role's row: the Owner alone holds it. The next use of the Grant moves the row again.
+        CoreVerb { decl: write(RESUME, "grant.grant_id", "grant.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &[effects::GRANTS], &[], RESUME), run: resume },
         CoreVerb {
             decl: write(MAKE_PASS, "grant.pass_args", "grant.pass", classes::WIDEN_OTHERS_GRANT, Undo::ByVerb { verb: TAKE_BACK }, &[effects::GRANTS], &[], powers::GIVE),
             run: make_pass,
@@ -115,7 +120,7 @@ pub(crate) fn grant_act(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>,
     if f.rooted {
         return Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![crate::types::ActDraft { kind, payload }] });
     }
-    let (_, batch) = core_grant::rows::apply_on_one_machine(
+    let (next, batch) = core_grant::rows::apply_on_one_machine(
         view,
         &f.grant,
         Some(person_of(cx)?),
@@ -128,11 +133,19 @@ pub(crate) fn grant_act(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>,
         &super::chain_of(reach),
         &super::vault_place(),
     )?;
+    // S19: the give is the first use of the Grant of an app or agent it makes, as the Gate writes it at a signed give.
+    let id = core_grant::GrantId::of(&[&super::act_id(cx).to_stored()]);
+    let batch = match next.grant(&id) {
+        Some((g, _)) if kind == act_kinds::GIVE && core_grant::access::is_app_or_agent(&g.holder, &f.people) => {
+            batch.put(core_grant::access::last_use_row(id, cx.at, &super::vault_place()))
+        }
+        _ => batch,
+    };
     Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
 }
 
 /// The Owner role is given only by `grant.make_owner`, the verb that declares the guarded effect.
-fn not_the_owner_role(role: &Option<Name>) -> Result<(), Refusal> {
+pub(super) fn not_the_owner_role(role: &Option<Name>) -> Result<(), Refusal> {
     if role.as_ref() == Some(&core_decls::grant::roles::OWNER) {
         return Err(Refusal::new(super::words::OWNER_ROLE_OWN_VERB, "the Owner role is given by grant.make_owner, which asks as a hand-over of ownership"));
     }
@@ -142,6 +155,7 @@ fn not_the_owner_role(role: &Option<Name>) -> Result<(), Refusal> {
 fn give(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let g: Give = args(&GIVE, input)?;
     not_the_owner_role(&g.role)?;
+    let g = Give { kind: kind_at_give(cx, view, facts, &g)?, ..g };
     let reach = g.reach;
     grant_act(cx, view, facts, act_kinds::GIVE, core_grant::fold::payload(&g), &reach)
 }
@@ -158,7 +172,33 @@ fn give_role(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
         line_maxima: BTreeMap::new(),
         widens: None,
     };
+    let g = Give { kind: kind_at_give(cx, view, facts, &g)?, ..g };
     grant_act(cx, view, facts, act_kinds::GIVE, core_grant::fold::payload(&g), &a.reach)
+}
+
+/// S19, the end chosen at the give (Grant's `access::end_at_give`): a NEW Grant's end left to the vault is written
+/// here from the values in force of `grant.person_access_ends_after_ms` and `grant.delegate_ends_after_ms`, into the
+/// act's payload, so every machine folds the same end. A WIDENING keeps the end of the Grant it widens unless its giver
+/// wrote one: a Grant given before the key was set keeps no end. A giver who is no Owner gives no end left to the
+/// vault later than the earliest end of the Grants they stand under: it is capped there, as Grant's fold bounds a
+/// give, and never refused for it. Not for `grant.make_owner`: an Owner holds the vault with no end.
+pub(super) fn kind_at_give(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, g: &Give) -> Result<GrantKind, Refusal> {
+    let left_to_the_vault = matches!(g.kind, GrantKind::Ordinary | GrantKind::OrdinaryEnding { end: EndChoice::Default } | GrantKind::DelegateEnding { end: EndChoice::Default });
+    if let Some(old) = g.widens {
+        let kept = facts.folded.grant.grant(&old).map(|(grant, _)| grant.kind).filter(|_| left_to_the_vault);
+        return Ok(kept.unwrap_or(g.kind));
+    }
+    let at = crate::core_body::part_a::setting::read_at(view, cx, facts)?;
+    let in_force = |key| core_setting::value_in_force(view, &facts.tables.keys, key, &at).map(|v| v.value).unwrap_or(Value::Absent);
+    let (person, delegate) = (in_force(&core_decls::grant::keys::PERSON_ACCESS_ENDS_AFTER_MS), in_force(&core_decls::grant::keys::DELEGATE_ENDS_AFTER_MS));
+    let kind = core_grant::access::end_at_give(g.kind, &g.holder, &person, &delegate, cx.at);
+    let giver = cx.actor.person_id().map(PersonId).filter(|p| !core_grant::is_owner(*p, &facts.folded.grant, &facts.folded.people));
+    let cap = giver.and_then(|p| facts.folded.grant.standing_of(&Holder::person(p)).iter().filter_map(|g| g.kind.ends()).filter(|end| *end > cx.at).min());
+    Ok(match (kind, cap) {
+        (GrantKind::OrdinaryEnding { end: EndChoice::At(end) }, Some(cap)) if left_to_the_vault && end > cap => GrantKind::OrdinaryEnding { end: EndChoice::At(cap) },
+        (GrantKind::DelegateEnding { end: EndChoice::At(end) }, Some(cap)) if left_to_the_vault && end > cap => GrantKind::DelegateEnding { end: EndChoice::At(cap) },
+        (kind, _) => kind,
+    })
 }
 
 /// An Owner of the vault: the Owner role at the whole vault. Only an Owner makes an Owner (Grant's
@@ -189,6 +229,18 @@ fn show(cx: &ActContext, view: &dyn View, _input: &[u8], facts: &CoreFacts<'_>) 
     let reach = crate::core_body::within_reach(cx, view, facts, powers::READ);
     let grants = facts.folded.grant.all().filter(|(g, _)| reach.covers_reach(&g.reach)).map(|(g, s)| (g.clone(), s)).collect();
     Ok(CoreAnswer { output: output(&Shown { grants }), batch: Batch::new(), acts: Vec::new() })
+}
+
+/// `grant.resume`: the Owner's one act that resumes a paused Grant of an app or agent (S19): the Grant's last use is
+/// now, so it is counted unused from here. It ends, widens and gives nothing; anyone but an Owner is refused.
+fn resume(cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let grant: core_grant::GrantId = args(&RESUME, input)?;
+    if !core_grant::is_owner(person_of(cx)?, &facts.folded.grant, &facts.folded.people) {
+        return Err(Refusal::new(core_people::words::NOT_AN_OWNER_KEY, "a paused Grant is resumed by an Owner"));
+    }
+    facts.folded.grant.grant(&grant).ok_or_else(|| Refusal::new(core_grant::words::UNKNOWN_GRANT, "no such Grant in this vault"))?;
+    let batch = Batch::new().put(core_grant::access::last_use_row(grant, cx.at, &super::vault_place()));
+    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
 }
 
 fn make_pass(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -223,6 +275,19 @@ mod tests {
 
     fn member_give(holder: Holder) -> RoleArgs {
         RoleArgs { holder, role: core_decls::grant::roles::MEMBER, reach: Reach::Vault }
+    }
+
+    /// On one machine with no root the give of an agent's Grant writes its last
+    /// use at the give, so an agent's Grant never used is paused counted from its give, as with a root.
+    #[test]
+    fn with_no_root_the_give_of_an_agents_grant_writes_its_last_use() {
+        let mut bed = Bed::with_owner("ann");
+        bed.folded.people.admit(person("ava"), core_people::PersonKind::Agent);
+        let given_at = bed.cx(person("ann"), "give").at;
+        let a = bed.run(&verb("grant.give_role"), person("ann"), "give", &member_give(Holder::person(person("ava")))).expect("the give");
+        bed.apply(a.batch);
+        let id = core_grant::GrantId::of(&[&super::super::act_id(&bed.cx(person("ann"), "give")).to_stored()]);
+        assert_eq!(core_grant::access::last_use_of(&bed.store.snapshot(), &id), Some(given_at));
     }
 
     #[test]

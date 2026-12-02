@@ -103,17 +103,18 @@ fn an_owner_signed_in_with_no_key_changes_a_normal_setting() {
 #[test]
 fn the_same_owners_change_of_a_risky_setting_is_refused_with_the_word_that_asks_for_the_key() {
     let mut vault = Vault::open_hosted(Build::default());
+    // Card T23-FIRST-KEY: this Owner holds no key, so the word asks for a fresh login (the sudo mode) or a passkey.
     let (refusal, receipt) = refused_with_receipt(vault.set(None, RECOVERY_WAIT_MS, Value::Int(0)));
-    assert_eq!(refusal.word, core_people::words::OWNER_KEY_ASKED, "{}", refusal.why);
+    assert_eq!(refusal.word, core_checkin::words::SUDO_LAPSED, "{}", refusal.why);
     assert!(refusal.why.contains("people.sign_in_changes_risky_settings"), "the refusal names the Setting that lets it through: {}", refusal.why);
     let receipt = receipt.expect("a refusal after the proof leaves its receipt");
     assert_eq!((receipt.end, receipt.proved.as_deref()), (ReceiptEnd::Refused, Some(HowProved::MachineWord.says())), "the refusal's receipt says he was proved by a sign-in");
     // A mark is the Owner's to move, and on a hosted vault it asks for the key as a risky value does.
     let moved = refused(vault.owner_answer(setting_verbs::MOVE_MARK, &MarkMove { key: KEEP_WHAT_WAS_SENT, to: SetBy::Risky }, vault_place()));
-    assert_eq!(moved.word, core_people::words::OWNER_KEY_ASKED, "{}", moved.why);
+    assert_eq!(moved.word, core_checkin::words::SUDO_LAPSED, "{}", moved.why);
     // The Setting that would let the sign-in through is risky itself: it takes the key once.
     let switch = refused(vault.set(None, Name::new("people.sign_in_changes_risky_settings"), Value::Bool(true)));
-    assert_eq!(switch.word, core_people::words::OWNER_KEY_ASKED, "{}", switch.why);
+    assert_eq!(switch.word, core_checkin::words::SUDO_LAPSED, "{}", switch.why);
     let read: setting_verbs::ValueInForce = vault.owner(setting_verbs::READ, &RECOVERY_WAIT_MS, vault_place());
     assert_eq!(read.value, Value::Int(core_gate::tables::RECOVERY_WAIT_DEFAULT_MS), "nothing changed");
 }
@@ -142,7 +143,7 @@ fn a_packs_change_of_a_risky_setting_at_a_row_inside_the_call_of_an_owner_who_on
     let five_days = RowSlotValue { at: RowSlot { key: KEY_LOAN_DAYS, kind: kinds::SHELF, row: RowKey::new(kinds::SHELF, b"north".to_vec()), person: None }, value: Value::Int(5) };
 
     let own = refused(vault.owner_answer(SET_AT_ROW, &five_days, home()));
-    assert_eq!(own.word, core_people::words::OWNER_KEY_ASKED, "the Owner's own call: {}", own.why);
+    assert_eq!(own.word, core_checkin::words::SUDO_LAPSED, "the Owner's own call (card T23-FIRST-KEY: no key, so a fresh login): {}", own.why);
     let called: Called = vault.owner(calling_pack::CALL, &five_days, home());
     assert_eq!(called.refused.as_deref(), Some(core_people::words::OWNER_KEY_ASKED.as_str()), "the pack's call inside the Owner's: {called:?}");
     let days: i64 = vault.owner(verbs::LOAN_DAYS, &b"north".to_vec(), home());
