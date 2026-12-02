@@ -162,6 +162,8 @@ pub mod keys {
     pub const WORKLOAD_OUTPUTS_MAX: Name = Name::new("gpu.workload.outputs_max");
     pub const REQUEST_DEVICE_CLAIMS_MAX: Name = Name::new("gpu.request.device_claims_max");
     pub const QUOTE_VALID_MS: Name = Name::new("gpu.quote.valid_ms");
+    /// How long after a request to take a box down the placing loop asks again, when the provider still shows the box.
+    pub const RENT_DOWN_AGAIN_AFTER_MS: Name = Name::new("gpu.rent.down_again_after_ms");
     /// RISKY. An offer older than this is the offer of a machine that went away: it is not ready, nothing is placed
     /// on it, and its open attempts are written unconfirmed. A placement no machine took for this long is written
     /// unconfirmed, and its machine starts it no more. A value under two cadences of the serving loop is read as two
@@ -308,6 +310,8 @@ pub mod words {
     /// A word of the port `gpu.rent`: a report holds a label that has not the form of a key's label. Nothing of
     /// such a report is recorded.
     pub const RENT_LABEL_MALFORMED: Name = Name::new("gpu.rent_label_malformed");
+    /// The port's word in a look-up's `Refused`: the provider's last delete of the box failed. It is asked again at once.
+    pub const RENT_DELETE_FAILED: Name = Name::new("gpu.rent_delete_failed");
     /// A box is not let go before its outputs are held elsewhere or `gpu.rent.keep_output_ms` has passed.
     pub const OUTPUTS_NOT_HELD: Name = Name::new("gpu.outputs_not_held");
     pub const WRITE_OFF_TOO_EARLY: Name = Name::new("gpu.write_off_too_early");
@@ -338,7 +342,7 @@ pub mod words {
         NO_MACHINE, NOT_THIS_MACHINE, MACHINE_NOT_READY, MACHINE_DRAINING, EXECUTION_OFF, NETWORK_CLOSED, NO_SCOPE, BOUND_MISSING,
         NO_TOOL, NO_DEVICE, ABOVE_CEILING, DEVICE_BUSY, MEMORY_BUSY, THREADS_BUSY, DISK_SHORT, KEEP_FREE,
         RESUMABLE_ONLY, WARM_INPUT_ABSENT, AFTER_ORDER, CAP_FULL, RETRY_NOT_BEFORE, ATTEMPT_OPEN, ATTEMPT_UNCONFIRMED, WAIT_OVER,
-        NO_ACCOUNT, BOX_HAS_NO_END, NOT_THE_ORDERS_LINE, BOX_STANDS, QUOTE_SHORT, AMOUNT_NOT_THE_QUOTE, QUOTE_STALE, RENT_TERMS_CHANGED, RENT_LABEL_MALFORMED, KEY_OF_ANOTHER_ORDER, NO_ORDER_UNDER_KEY, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
+        NO_ACCOUNT, BOX_HAS_NO_END, NOT_THE_ORDERS_LINE, BOX_STANDS, QUOTE_SHORT, AMOUNT_NOT_THE_QUOTE, QUOTE_STALE, RENT_TERMS_CHANGED, RENT_LABEL_MALFORMED, RENT_DELETE_FAILED, KEY_OF_ANOTHER_ORDER, NO_ORDER_UNDER_KEY, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
         START_WINDOW_PASSED, LOST, EXITED, MEMORY_LIMIT, DISK_LIMIT, TIME_LIMIT, STOPPED, REVOKED, OUTPUT_MISMATCH, OUTPUT_GONE, WRITTEN_OFF,
         DRAIN_NOT_CLEARABLE, PORT_ANSWER_UNREADABLE,
     ];
