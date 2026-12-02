@@ -115,6 +115,8 @@ pub mod verbs {
     pub const ARCHIVE_TOPIC: Name = Name::new("library.topic.archive");
     pub const RESTORE_TOPIC: Name = Name::new("library.topic.restore");
     pub const READ_ARCHIVED_TOPIC: Name = Name::new("library.topic.read_archived");
+    /// A topic and one fact about it in ONE move (`put_entity_with_claims`), written from a page: [`super::TopicArgs`].
+    pub const PUT_TOPIC_WITH_FACT: Name = Name::new("library.topic.put_with_fact");
 }
 
 /// How many days a book of one shelf is lent for: a value at the vault, and one at each shelf.
@@ -207,7 +209,7 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
-    let writes = [verbs::ADD_PAGE, verbs::ADD_PAGE_WITH_CARD, verbs::ARCHIVE_TOPIC, verbs::RESTORE_TOPIC, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT, verbs::SETTLE_FACT_WITH_LINEAGE];
+    let writes = [verbs::ADD_PAGE, verbs::ADD_PAGE_WITH_CARD, verbs::ARCHIVE_TOPIC, verbs::RESTORE_TOPIC, verbs::PUT_TOPIC_WITH_FACT, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT, verbs::SETTLE_FACT_WITH_LINEAGE];
     let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::LOAN_DAYS_BESIDE, verbs::MARKS_GIVEN, verbs::PAGES_AFTER, verbs::READ_ARCHIVED_TOPIC, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES, verbs::CARD_SOURCES_OF, verbs::CARDS_FROM];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
@@ -472,6 +474,13 @@ impl CompiledBody for LibraryBody {
             let (shelf, person): (Vec<u8>, core_pack_api::base::fingerprint::Id) = args(input)?;
             let days = core.setting_at_row(&KEY_LOAN_DAYS, &kinds::SHELF, &RowKey::new(kinds::SHELF, shelf), Some(person))?;
             done(&days.as_int().unwrap_or(LOAN_DAYS_DEFAULT), Batch::new())
+        } else if name == &verbs::PUT_TOPIC_WITH_FACT {
+            let topic: TopicArgs = args(input)?;
+            let from = vec![record_key(RecordId(topic.page))];
+            let new = NewEntity { origin: format!("topic/{}", topic.name).into_bytes(), place: cx.place, label: topic.name, fields: Default::default(), level: level::PRIVATE, document: Some(topic.text.clone()), source: Source::UserStated, written_from: from.clone() };
+            let fact = NewClaim { subject: EntityId(Id::of(core_pack_api::base::fingerprint::Purpose::new("library.unset"), &[])), predicate: Name::new("library.says"), value: topic.text, holds: Window::ALWAYS, place: cx.place, source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE, written_from: from, origin: cx.act.to_stored().to_vec() };
+            let (EntityId(id), _, batch) = memory.put_entity_with_claims(view, self.kind(&kinds::TOPIC), &writer(cx), new, vec![(self.kind(&kinds::FACT), fact)])?;
+            done(&id, batch)
         } else if name == &verbs::ARCHIVE_TOPIC || name == &verbs::RESTORE_TOPIC {
             let topic: Id = args(input)?;
             let key = RowKey::by_id(TABLE_ENTITY, topic);

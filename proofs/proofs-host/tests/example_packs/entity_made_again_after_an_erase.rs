@@ -56,3 +56,18 @@ fn a_pack_reads_an_archived_topic_of_its_own_kind_and_restores_it() {
     assert_eq!(shown.as_deref(), Some("the text kept while archived"), "shown again after the restore");
     assert_eq!(archived(&mut vault), (false, None), "and no longer archived");
 }
+
+/// The door: `put_entity_with_claims` over an entity that stands, with its words indexed (need CAL-N2). The promise:
+/// the move's whole batch is taken at the commit, also where the move itself writes two steps at one key (the old
+/// index entry taken out and the new one put): a step is refused beside a move only where that move did not make it.
+#[test]
+fn a_topic_and_its_fact_put_again_over_a_standing_indexed_topic_land_as_the_move_made_them() {
+    let mut vault = vault();
+    let page = page(&mut vault, "the page of a topic with a fact");
+    let first: Id = vault.owner(verbs::PUT_TOPIC_WITH_FACT, &topic(page, "gardens grow in spring"), home());
+    vault.ticks(4);
+    let again: Id = vault.owner(verbs::PUT_TOPIC_WITH_FACT, &topic(page, "orchards ripen in autumn"), home());
+    assert_eq!(again, first, "the same origin is the same entity");
+    let read: Option<String> = vault.owner(verbs::READ_TOPIC, &again, home());
+    assert_eq!(read.as_deref(), Some("orchards ripen in autumn"));
+}
