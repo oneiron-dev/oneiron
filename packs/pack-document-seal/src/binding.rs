@@ -100,6 +100,8 @@ pub struct Binding<'a> {
     frozen: &'a [u8],
     revisions: &'a [Revision],
     signer: Signer,
+    /// The places the key was asked for, marked before it runs: a key may sign and still fail.
+    asked: Vec<usize>,
     issued: Vec<Issued>,
 }
 
@@ -249,7 +251,7 @@ impl<'a> Binding<'a> {
         if revisions.is_empty() || revisions.iter().any(|revision| hole(frozen.len(), revision).is_none()) {
             return Err(refused("a signature place is not a hole of zeros after the frozen bytes"));
         }
-        Ok(Binding { operation, frozen, revisions, signer, issued: Vec::new() })
+        Ok(Binding { operation, frozen, revisions, signer, asked: Vec::new(), issued: Vec::new() })
     }
 
     /// One signature over the signed attributes of one place, once each. The hash of the place is computed here;
@@ -268,13 +270,16 @@ impl<'a> Binding<'a> {
         if ask.byte_range != revision.byte_range {
             return Err(refused("not the place's ByteRange"));
         }
-        if self.issued.iter().any(|issued| issued.revision == index) {
-            return Err(refused("the place is signed already"));
+        if self.asked.contains(&index) {
+            return Err(refused("the key was asked for this place already"));
         }
         let base = self.frozen.len();
         let content: [u8; 32] = Sha256::new().chain_update(self.frozen).chain_update(&revision.suffix[..open - base]).chain_update(&revision.suffix[close - base..]).finalize().into();
         let attributes = signed_attributes(&ask.signed_attributes_der, &content, &self.signer)?;
         let prehash: [u8; 32] = Sha256::digest(&attributes).into();
+        // On record before the key runs (old binding.rs): a key may sign and still fail, and the place is not
+        // signed a second time.
+        self.asked.push(index);
         let signature = sign(&prehash)?;
         self.issued.push(Issued { revision: index, attributes, signature: signature.clone() });
         Ok(signature)

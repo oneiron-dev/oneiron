@@ -274,6 +274,26 @@ mod binding {
         }
 
         #[test]
+        fn a_key_that_signs_and_still_fails_spends_its_place_and_is_not_used_again_for_it(before in proptest::collection::vec(any::<u8>(), 0..16), half in 1usize..32, after in proptest::collection::vec(any::<u8>(), 0..16)) {
+            // Old binding.rs: "On record before the key runs: a key may sign and still fail."
+            let revisions = vec![place(FROZEN, &before, half * 2, &after)];
+            let mut binding = Binding::new(operation(), FROZEN, &revisions, signer()).unwrap();
+            let set = expected_attributes(&content_of(FROZEN, &before, &after), &signer());
+            let used = std::cell::Cell::new(0);
+            let failed = binding.sign_ask(&ask(&revisions[0], 0, implicit(&set)), |_| {
+                used.set(used.get() + 1);
+                Err(Refusal::new(crate::words::INPUT_REFUSED, "stand-in: the key ran, then its answer was lost".to_string()))
+            });
+            prop_assert!(failed.is_err());
+            let again = binding.sign_ask(&ask(&revisions[0], 0, implicit(&set)), |_| {
+                used.set(used.get() + 1);
+                Ok(b"stand-in signature".to_vec())
+            });
+            prop_assert!(again.is_err(), "one use of the key for each signature place");
+            prop_assert_eq!(used.get(), 1);
+        }
+
+        #[test]
         fn an_ask_for_another_range_operation_place_or_digest_is_refused_before_secret_is_asked(shift in 1u64..8, which in 0usize..5) {
             let revisions = vec![place(FROZEN, b"\n1 0 obj /Contents ", 8, b" endobj")];
             let mut binding = Binding::new(operation(), FROZEN, &revisions, signer()).unwrap();
