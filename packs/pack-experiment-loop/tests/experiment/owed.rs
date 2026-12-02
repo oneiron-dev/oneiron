@@ -298,3 +298,30 @@ fn the_copy_of_the_ask_forms_has_the_bytes_of_the_real_tasks_pack() {
     assert_eq!((read.ask, read.state), (who, mine::TaskState::Asked));
     assert_eq!(mine::ASK, pack_tasks::verbs::ASK);
 }
+
+/// The trade-off is the pack's own act: the job's firing after a verdict "trade-off" asks the Owners, once.
+#[test]
+fn the_job_takes_a_verdict_tradeoff_with_no_pick_to_the_ladder_and_the_owners_are_asked_once() {
+    let mut bed = bed();
+    few_families_suffice(&mut bed, 2);
+    let axes = vec![GoalAxis { name: QUALITY.into(), kind: AxisKind::Primary, from: AxisFrom::Cases }, GoalAxis { name: SPEED.into(), kind: AxisKind::Cost, from: AxisFrom::Run }];
+    let opened: CampaignState = bed.vault.owner(verbs::OPEN, &bed.open_args(axes, None), home());
+    let candidate = bed.fork(opened.campaign, INCUMBENT, "slower and better");
+    let (development, shown_cases) = bed.cohort(CasePurpose::Development, "dev", 2);
+    let (held_out, sealed_cases) = bed.cohort(CasePurpose::HeldOut, "held", 2);
+    let every_case = [shown_cases, sealed_cases].concat();
+    bed.teaches(INCUMBENT, &every_case, false, 800_000);
+    bed.teaches(candidate.hash, &every_case, true, 600_000);
+    bed.measured_and_ready(candidate, development);
+    // The job exposes, confirms (a trade-off) and takes it to the ladder: the verdict names the ask it made. A
+    // later firing makes no second ask, and the Owner's own call of the trade-off answers the same one.
+    bed.vault.tick_after(HOUR_MS);
+    bed.vault.tick_after(HOUR_MS);
+    let [verdict] = bed.verdicts(candidate).try_into().expect("one verdict");
+    assert_eq!((verdict.word, verdict.cohort), (VerdictWord::Tradeoff, held_out));
+    let ask = verdict.asked.expect("the job asked the Owners");
+    bed.vault.tick_after(HOUR_MS);
+    assert_eq!(bed.verdicts(candidate)[0].asked, Some(ask), "a later firing asks nothing more");
+    let settled: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &VerdictRef { campaign: opened.campaign, verdict: verdict.verdict }, home());
+    assert_eq!(settled, TradeoffSettled::Asked { ask }, "the ask the job made stands");
+}

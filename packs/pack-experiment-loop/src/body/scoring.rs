@@ -275,7 +275,7 @@ pub(crate) fn void(call: &Call, of: VerdictRef) -> Result<Answer, Refusal> {
 fn shown(call: &Call, id: Id, campaign: &CampaignRow, verdict: VerdictRow) -> Result<VerdictShown, Refusal> {
     // The cases the verdict names are those still there: a case whose source was erased is one fewer.
     let cases = cases::cases_of(call, verdict.cohort)?.len() as u32;
-    Ok(VerdictShown { verdict: verdict.verdict, campaign: id, target: campaign.target.clone(), candidate: verdict.candidate, incumbent: verdict.incumbent, goal: campaign.goal.clone(), goal_revision: verdict.goal_revision, word: verdict.word, axes: verdict.axes, cases, families: verdict.families, cohort: verdict.cohort, exposure: verdict.exposure, scorer: verdict.scorer, at: verdict.at, voided: verdict.voided, scored: verdict.scored })
+    Ok(VerdictShown { verdict: verdict.verdict, campaign: id, target: campaign.target.clone(), candidate: verdict.candidate, incumbent: verdict.incumbent, goal: campaign.goal.clone(), goal_revision: verdict.goal_revision, word: verdict.word, axes: verdict.axes, cases, families: verdict.families, cohort: verdict.cohort, exposure: verdict.exposure, scorer: verdict.scorer, at: verdict.at, voided: verdict.voided, scored: verdict.scored, asked: verdict.asked })
 }
 
 /// What a target's admit reads: the verdicts of one candidate hash, or the one at a key a hearer was told. Only a
@@ -328,6 +328,18 @@ fn picks_of(call: &Call, campaign: &CampaignRow, verdict: Option<Id>) -> Result<
     let mut picks = found.iter().map(|(_, row)| stored(row, "a pick's row")).collect::<Result<Vec<PickRow>, _>>()?;
     picks.sort_by_key(|pick| (pick.at, pick.pick));
     Ok(picks)
+}
+
+/// The standing verdicts "trade-off" of a campaign that have no pick and no open ask, each with its row's key.
+pub(crate) fn unsettled_tradeoffs(call: &Call, id: Id, campaign: &CampaignRow) -> Result<Vec<(VerdictRef, core_pack_api::rows::store::RowKey)>, Refusal> {
+    let mut unsettled = Vec::new();
+    for (key, row) in verdict_rows(call, id, &[])? {
+        let verdict: VerdictRow = stored(&row, "the verdict's row")?;
+        if verdict.word == VerdictWord::Tradeoff && !verdict.voided && verdict.asked.is_none() && picks_of(call, campaign, Some(verdict.verdict))?.is_empty() {
+            unsettled.push((VerdictRef { campaign: id, verdict: verdict.verdict }, core_pack_api::rows::store::RowKey::new(kinds::VERDICT, key)));
+        }
+    }
+    Ok(unsettled)
 }
 
 /// The pick's row, written from the goal: read by the goal's readers, gone with the goal.

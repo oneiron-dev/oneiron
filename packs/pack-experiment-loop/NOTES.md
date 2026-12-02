@@ -44,6 +44,10 @@ a held call names its rows
 (`owed::a_candidate_that_changed_between_the_jobs_ask_and_the_owners_yes_is_not_exposed_under_that_yes_and_the_next_firing_asks_again`);
 the blind side of a cohort
 (`owed::a_cohort_cut_by_a_candidates_writer_never_serves_that_candidate_and_the_job_serves_it_on_another`); the
+trade-off as the pack's own act
+(`owed::the_job_takes_a_verdict_tradeoff_with_no_pick_to_the_ladder_and_the_owners_are_asked_once`); the copy of
+another pack's forms (`owed::the_copy_of_the_ask_forms_has_the_bytes_of_the_real_tasks_pack`); the rules of a weave
+and of a cut (two tests in `owed`); the
 proposed test of the brief's added designs, where the mechanism exists
 (`owed::a_case_is_never_scored_for_a_verdict_on_the_cohort_that_selected_its_candidate_and_a_measure_never_runs_on_sealed_cases`).
 
@@ -82,9 +86,10 @@ proposed test of the brief's added designs, where the mechanism exists
   `experiment.held`: named in the brief, not declared, because no body is written; the ported `output_archive`
   stands ready.
 - The trade-off's middle step (a typed judgment) waits for the core (G9). Its ask goes to the vault's Owners, not
-  to "the responsible role" of the goal's project (the role chain is not read), and the job does not start it: a
-  holder calls `experiment.tradeoff`. The answer of the ask records no pick by itself: the one who answers calls
-  `experiment.pick.record` (the pack does not hear the ask's settlement).
+  to "the responsible role" of the goal's project (the role chain is not read). The answer of the ask records no
+  pick by itself: the one who answers calls `experiment.pick.record` (the pack does not hear the ask's
+  settlement). Where nobody can be asked (the candidate's writer is the only Owner) the job comes back to the
+  verdict at every firing and finds a pick is still needed.
 - A model that scores (sentences 6 and 7) and money on `measure` and `confirm`: the one scorer is `Scorer::Digest`
   (fixed code: an output passes when its digest equals the case's label). A second variant is added at the end of
   the enum with its build. So this build calls no model and no `checkin.decide`. It calls ONE verb of another

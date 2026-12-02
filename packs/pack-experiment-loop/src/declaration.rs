@@ -47,11 +47,11 @@ pub fn declaration() -> Declaration {
     d.words.receipt_words = words::RECEIPTS.to_vec();
     d.words.error_words = words::ERRORS.to_vec();
     d.words.role_presets = role_presets();
-    // The Grant it asks for itself: its job, the two scoring acts the job makes as nested calls (CHOICE[exp-3]: the
-    // scoring on held-out cases is the pack's own act under its own Grant), and the core's read power, under which
+    // The Grant it asks for itself: its job, the two scoring acts and the trade-off the job makes as nested calls
+    // (CHOICE[exp-3]: the scoring on held-out cases is the pack's own act under its own Grant), and the core's read power, under which
     // a filler's entry reads the case and the version it is handed. And `tasks.ask`, the one verb of another pack
     // its body calls (the ask of a trade-off): every holder on the way of a nested call holds the verb's power.
-    d.grant_asked.powers = [verbs::ADVANCE, verbs::EXPOSE, verbs::CONFIRM, powers::READ, crate::tasks_forms::ASK].into_iter().collect();
+    d.grant_asked.powers = [verbs::ADVANCE, verbs::EXPOSE, verbs::CONFIRM, verbs::TRADEOFF, powers::READ, crate::tasks_forms::ASK].into_iter().collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -107,7 +107,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::PICK_RECORD, form::PICK_ARGS, form::PICKED, REVERSIBLE_WORK, Undo::Unstated, &verdict_rows),
         // A pick is kept.
         VerbDecl::write(verbs::TRADEOFF, form::VERDICT_REF, form::TRADEOFF_SETTLED, REVERSIBLE_WORK, Undo::OneWay, &verdict_rows),
-        // The job's act: it exposes and confirms by nested calls of the two verbs above.
+        // The job's act: it exposes, confirms and starts a trade-off by nested calls of the verbs above.
         VerbDecl::write(verbs::ADVANCE, form::ADVANCE_ARGS, form::ADVANCED, REVERSIBLE_WORK, Undo::Unstated, &[effects::CASE_ROWS, effects::VERDICT_ROWS]),
     ]
 }

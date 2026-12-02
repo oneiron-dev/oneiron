@@ -1,7 +1,8 @@
 //! The pack's own job: for each running campaign it confirms what was exposed and has no verdict yet, and serves a
 //! ready candidate that has no standing verdict (or an unknown one) on the newest sealed held-out cohort that has
 //! not retired. It does both by nested calls of `experiment.expose` and `experiment.confirm`, so the exposure is a
-//! commit of its own before any case is read.
+//! commit of its own before any case is read. A verdict "trade-off" with no pick and no ask goes to
+//! `experiment.tradeoff`.
 //!
 //! REWRITE of one attempt end to end (old `skill_optimize/job.rs`) and PORT of the size of one pass (old
 //! `autoreason_campaign/research/continuation/pass.rs`): 16 steps over 32 roots, the rest stays owed.
@@ -26,15 +27,20 @@ enum Nested {
     Owed,
 }
 
-/// One nested call of a scoring verb. It names every row its request is made from, so one yes covers those rows
-/// and no other. The pack's own act names the campaign's place; a person's call by hand stays at the call's place.
-fn nested(call: &Call, verb: &Name, place: Place, args: &ScoreArgs) -> Nested {
-    let binds = vec![rows::campaign_key(args.candidate.campaign), rows::candidate_key(args.candidate.campaign, &args.candidate.hash), rows::cohort_key(args.cohort)];
+/// One nested call of a verb of the pack's own. It names every row its request is made from, so one yes covers
+/// those rows and no other. The pack's own act names the campaign's place; a person's call by hand stays at the
+/// call's place.
+fn nested<A: serde::Serialize>(call: &Call, verb: &Name, place: Place, args: &A, binds: Vec<RowKey>) -> Nested {
     let input = ActInput { place: call.is_own().then_some(place), args: encode(args), binds, ..ActInput::default() }.encode();
     match call.core.call_verb(verb, &input) {
         InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Nested::Done,
         InnerCall::Held(_) | InnerCall::Refused(_) => Nested::Owed,
     }
+}
+
+/// The rows a scoring call's request is made from: the campaign, the candidate, the cohort.
+fn rows_of(args: &ScoreArgs) -> Vec<RowKey> {
+    vec![rows::campaign_key(args.candidate.campaign), rows::candidate_key(args.candidate.campaign, &args.candidate.hash), rows::cohort_key(args.cohort)]
 }
 
 fn walked<T>(found: Vec<T>, what: &str) -> Result<Vec<T>, Refusal> {
@@ -74,14 +80,22 @@ pub(crate) fn advance(call: &Call) -> Result<Answer, Refusal> {
             }
             steps += 1;
             let args = ScoreArgs { candidate: of, cohort };
-            if !exposed && matches!(nested(call, &verbs::EXPOSE, row.place, &args), Nested::Owed) {
+            if !exposed && matches!(nested(call, &verbs::EXPOSE, row.place, &args, rows_of(&args)), Nested::Owed) {
                 advanced.owed += 1;
                 continue;
             }
-            match nested(call, &verbs::CONFIRM, row.place, &args) {
+            match nested(call, &verbs::CONFIRM, row.place, &args, rows_of(&args)) {
                 Nested::Done => advanced.confirmed += 1,
                 Nested::Owed => advanced.owed += 1,
             }
+        }
+        // A standing verdict "trade-off" that has no pick and no ask yet goes to the ladder: the pack's own act.
+        for (of, verdict_key) in super::scoring::unsettled_tradeoffs(call, id, &stored_campaign)? {
+            if steps >= max_steps {
+                break;
+            }
+            steps += 1;
+            nested(call, &verbs::TRADEOFF, row.place, &of, vec![rows::campaign_key(id), verdict_key]);
         }
     }
     done(&advanced, Batch::new())
