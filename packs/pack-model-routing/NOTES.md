@@ -313,8 +313,9 @@ not there for the caller covers no fill: the fill asks again. (The core's code a
 a row the caller cannot read is held as one not there, at the ask and at the yes.)
 
 - MENDED: `Act::with_turns_put_again` puts the fill turn of the act's own place where none stands, beside the
-  standing turns it puts again. Every verb that changes the catalogue calls it, so a place whose catalogue a person
-  keeps has its turn before any call there, and a PERSON held first there names a row that stands: one ask. The
+  standing turns it puts again. The puts and removes of providers, models and offers call it, and a report that
+  says something else (not the season's two verbs), so a place whose catalogue a person keeps has its turn before
+  any call there, and a PERSON held first there names a row that stands: one ask. The
   pack's own job puts no first turn (it runs at the vault's level, where no person calls). Doors: the two of
   `held_first_caller` that were red after the merge pass with their bytes unchanged.
 - PROVED, the other case: at a place where no turn stands yet (a place inside the catalogue's own, before any walk
