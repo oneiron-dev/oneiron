@@ -148,3 +148,52 @@ fn a_definition_is_refused_for_empty_words_a_zero_cadence_a_bad_criterion_or_a_j
     // Fix 9915: the count of units is no refusal.
     assert_eq!(word(authored((0..20_000).map(unit).collect())), Ok(()));
 }
+
+fn claim(predicate: &str, value: &str, from: u64) -> core_pack_api::rows::memory::ClaimBody {
+    use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, Source, Writer, WriterClass};
+    use core_pack_api::rows::scope::{Moment, Window};
+    ClaimBody {
+        subject: unit(1),
+        predicate: core_pack_api::base::register::Name::parse(predicate).unwrap(),
+        value: value.into(),
+        holds: Window { from: Some(Moment(from)), until: None },
+        believed: Window { from: Some(Moment(from)), until: None },
+        writer: Writer { id: id(8), class: WriterClass::Human },
+        source: Source::UserStated,
+        level: 0,
+        belief: BeliefState::Believed,
+        approval: ApprovalState::Approved,
+        supersedes: None,
+        replaced_by: None,
+    }
+}
+
+/// A fact about the unit labels its answer by the binding's mapping, inside the window and whichever was written
+/// first; an answer of the same question never labels it (the old arrival's rule), one of another question may.
+#[test]
+fn a_claim_inside_the_window_labels_the_answer_and_an_answer_of_the_same_question_never_does() {
+    use crate::body::labels::fact_of_claim;
+    use crate::outcome_binding::{OutcomeBinding, OutcomeSource};
+    use crate::outcome_label::label_for_fact;
+    use core_pack_api::rows::scope::Moment;
+    let question = question_id(&id(1));
+    let binding = OutcomeBinding {
+        source: OutcomeSource::Claim { predicate: "deal.result".into() },
+        horizon: 60,
+        mapping: [("won".to_string(), true), ("lost".to_string(), false)].into_iter().collect(),
+        weight_permille: 800,
+        linked_by: None,
+    };
+    let label = |c: &core_pack_api::rows::memory::ClaimBody, kind| label_for_fact(question, &binding, Moment(1_000), &fact_of_claim(c, &kind, Moment(0), &question));
+    assert_eq!(label(&claim("deal.result", "won", 30_000), core_pack_api::base::register::Name::new("crm.fact")), Some(true));
+    assert_eq!(label(&claim("deal.result", "lost", 61_000), core_pack_api::base::register::Name::new("crm.fact")), Some(false));
+    assert_eq!(label(&claim("deal.result", "won", 62_000), core_pack_api::base::register::Name::new("crm.fact")), None, "past the horizon");
+    assert_eq!(label(&claim("deal.result", "won", 999), core_pack_api::base::register::Name::new("crm.fact")), None, "before the answer");
+    let own = format!("{}.v1", crate::forms::question_name(&question));
+    let mut same = claim("deal.result", "won", 30_000);
+    same.predicate = core_pack_api::base::register::Name::parse(&own).unwrap();
+    let as_answer = fact_of_claim(&same, &kinds::ANSWER, Moment(0), &question);
+    assert_eq!(as_answer.answer_of_question, Some(question), "an answer of the same question is told as one");
+    let other = fact_of_claim(&same, &kinds::ANSWER, Moment(0), &question_id(&id(2)));
+    assert_eq!(other.answer_of_question, None);
+}

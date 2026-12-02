@@ -7,11 +7,11 @@
 
 use super::{StandqBody, encode, in_form, reached, version_of, writer};
 use crate::forms::{LabelRow, LabelsAsked, LabelsShown, PlacedLabel, WindowClosed, WindowRow, question_name};
-use crate::outcome_label::{WindowOutcome, window_due, window_outcome};
+use crate::outcome_label::{FactSeen, FactSubject, FactValue, WindowOutcome, label_for_fact, window_due, window_outcome};
 use crate::{kinds, words};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EntityId, claim_key};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EntityId, Filter, TABLE_CLAIM, claim_key, claim_of_key};
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 
@@ -104,6 +104,11 @@ pub(super) fn close(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &
         return Ok(Answer { output: encode(&WindowClosed::default()), ..Answer::default() });
     };
     let window = row.read_in_form::<WindowRow>().map_err(|_| super::unreadable("a window"))?;
+    // A fact that came before the close labels the answer and closes the window: it outranks silence.
+    let (written, by_facts) = if window.closed_at.is_none() { label_by_facts(body, cx, view, core, row.place, &window)? } else { (0, Batch::new()) };
+    if written > 0 {
+        return Ok(Answer { output: encode(&WindowClosed { closed: true, labelled_by_silence: false }), batch: by_facts, ends_in: Some(words::LABELLED), ..Answer::default() });
+    }
     let (closed, batch) = close_one(body, cx, view, core, row.place, &window)?;
     let ends_in = match closed {
         Some(WindowOutcome::Silence(_)) => Some(words::LABELLED),
@@ -114,24 +119,86 @@ pub(super) fn close(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &
     Ok(Answer { output: encode(&output), batch, ends_in, ..Answer::default() })
 }
 
-/// Every open window past its end that the act reaches, closed (the refresh's sweep).
-pub(super) fn close_due(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<(u32, Batch), Refusal> {
+/// The refresh's sweep over every open window the act reaches (the old arrival's match and `close_due_outcome_windows`,
+/// while no entry hears the kinds a binding names, need G112): a fact about the answered unit that falls inside the
+/// window writes one label and closes the window, whichever was written first (STANDQ-I3); else a window past its end
+/// closes, with a label by silence when the binding says what silence means (STANDQ-I4). Answers the labels written
+/// and the windows closed.
+pub(super) fn sweep(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<(u32, u32, Batch), Refusal> {
     let mut batch = Batch::new();
-    let mut closed = 0u32;
+    let (mut labelled, mut closed) = (0u32, 0u32);
     for (_, row) in view.scan(&kinds::TABLE_WINDOW, b"") {
         if closed as usize >= WINDOWS_CLOSED_AT_MOST {
             break;
         }
         let Some(window) = reached(cx, &row).then(|| row.read_in_form::<WindowRow>().ok()).flatten() else { continue };
-        if window.closed_at.is_some() || !window_due(window.ends_at, cx.at) {
+        if window.closed_at.is_some() {
             continue;
         }
-        if let (Some(_), more) = close_one(body, cx, view, core, row.place, &window)? {
+        let (written, more) = label_by_facts(body, cx, view, core, row.place, &window)?;
+        if written > 0 {
             batch = batch.and(more);
+            labelled += written;
+            closed += 1;
+        } else if window_due(window.ends_at, cx.at)
+            && let (Some(outcome), more) = close_one(body, cx, view, core, row.place, &window)?
+        {
+            batch = batch.and(more);
+            labelled += u32::from(matches!(outcome, WindowOutcome::Silence(_)));
             closed += 1;
         }
     }
-    Ok((closed, batch))
+    Ok((labelled, closed, batch))
+}
+
+/// The most claims about one unit the sweep reads for one window. A ceiling that keeps one act bounded, set high.
+pub const FACTS_READ_AT_MOST: usize = 65_536;
+
+/// A claim as the label rule reads it: a fact about a row, its value as its text, when it holds (else when it was
+/// written), and `question` when it is an answer of that question (an answer never labels its own question).
+pub fn fact_of_claim<'a>(claim: &'a ClaimBody, kind: &Name, written_at: core_pack_api::rows::scope::Moment, question: &EntityId) -> FactSeen<'a> {
+    let own = kind == &kinds::ANSWER && claim.predicate.as_str().strip_prefix(question_name(question).as_str()).is_some_and(|rest| rest.starts_with(".v"));
+    FactSeen {
+        predicate: claim.predicate.as_str(),
+        subject: FactSubject::Row,
+        value: FactValue::Text(&claim.value),
+        occurred_at: claim.holds.from.unwrap_or(written_at),
+        answer_of_question: own.then_some(*question),
+    }
+}
+
+/// The labels the facts about the window's unit give its answer, and the window closed when one did. A label that
+/// stands for that fact already is not written again.
+fn label_by_facts(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, place: core_pack_api::rows::scope::Place, window: &WindowRow) -> Result<(u32, Batch), Refusal> {
+    let question = version_of(cx, view, &window.question, window.version)?;
+    let Some(binding) = question.authored.binding.as_ref() else { return Ok((0, Batch::new())) };
+    let answered_at = core_pack_api::rows::scope::Moment(window.ends_at.0.saturating_sub(binding.horizon.saturating_mul(1_000)));
+    let answer_key = claim_key(window.unit, ClaimId(window.answer));
+    let filter = Filter { kinds: Vec::new(), inside: Some(cx.place), ..Filter::default() };
+    let facts = core.memory().read_rows_after(view, &TABLE_CLAIM, &filter, &window.unit.id().to_stored(), None, FACTS_READ_AT_MOST);
+    let writer = writer(cx, core);
+    let mut batch = Batch::new();
+    let mut written = 0u32;
+    for seen in facts {
+        let (Some(claim), Some((subject, fact))) = (seen.row.read::<ClaimBody>(), claim_of_key(&seen.key)) else { continue };
+        if subject != window.unit || fact.0 == window.answer || claim.belief != BeliefState::Believed {
+            continue;
+        }
+        let Some(label) = label_for_fact(window.question, binding, answered_at, &fact_of_claim(&claim, &seen.row.kind, seen.row.stamp.when, &window.question)) else { continue };
+        let key = label_key(&window.question, window.version, &window.answer, &fact.0);
+        if view.get(&key).is_some() {
+            continue;
+        }
+        let row = label_of(window, fact.0, label, binding.weight_permille);
+        batch = batch.and(core.memory().put_table_row(view, body.kind(&kinds::LABEL), &writer, in_form(key, kinds::LABEL, place, &row)?, &[answer_key.clone(), seen.key.clone()])?);
+        written += 1;
+    }
+    if written > 0 {
+        let closed = WindowRow { closed_at: Some(cx.at), fact_came: true, ..*window };
+        let key = window_key(&window.question, window.version, &window.answer);
+        batch = batch.and(core.memory().put_table_row(view, body.kind(&kinds::WINDOW), &writer, in_form(key, kinds::WINDOW, place, &closed)?, std::slice::from_ref(&answer_key))?);
+    }
+    Ok((written, batch))
 }
 
 /// Closes one open window: writes it closed, and a label by silence when the binding maps silence and the answer

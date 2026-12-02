@@ -121,7 +121,7 @@ pub(super) fn withdraw(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, a
 /// The job (and a call by hand at a place): each question that is due is asked again, unit by unit; a paused or ended
 /// question, or one held by a failed refresh, is not. While a job's act does not run with the view of the person who
 /// armed it (need G12), the job asks only the questions whose asker is an Owner and leaves the others due
-/// (CHOICE[STANDQ-G3]). Windows past their end are closed by the same run (need G81 aside).
+/// (CHOICE[STANDQ-G3]). The same run labels open windows by the facts that came and closes those past their end (needs G112 and G81).
 pub(super) fn refresh(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
     let own_job = cx.is_own_act_of(&crate::PACK);
     let owners = if own_job { core.owners()? } else { Vec::new() };
@@ -162,7 +162,7 @@ pub(super) fn refresh(body: &StandqBody, cx: &ActContext, view: &dyn View, core:
         let next = if asked.landed == 0 { HeadRow { retry_at: Some(retry_at_after_failure(cx.at, retry_seconds)), ..head } } else { HeadRow { last_refresh: Some(cx.at), retry_at: None, ..head } };
         batch = batch.put(in_form(head_key(&head.question), kinds::HEAD, row.place, &next)?);
     }
-    let (closed, close_batch) = super::labels::close_due(body, cx, view, core)?;
+    let (_labelled, closed, close_batch) = super::labels::sweep(body, cx, view, core)?;
     done.windows_closed = closed;
     let ends_in = ended_in(&done.units);
     Ok(Answer { output: encode(&done), batch: batch.and(close_batch), ends_in, ..Answer::default() })
