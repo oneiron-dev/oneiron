@@ -94,6 +94,10 @@ pub static PACK_LIFE: Life<PackState, PackMove> = Life {
         LifeRow { from: S::Removed, by: M::Install, to: S::Active, keeps: &["PK-1", "PK-3", "PK-7"] },
         LifeRow { from: S::Removed, by: M::Install, to: S::Candidate, keeps: &["PK-1", "PK-2", "PK-3", "PK-7"] },
         LifeRow { from: S::Removed, by: M::Forget, to: S::Absent, keeps: &["PK-1"] },
+        // Code in force with the hold off (Pack's Setting `pack.hold_code_until_its_tests_pass`): its test run's verdict
+        // is recorded on the active row, and a failed one switches nothing off.
+        LifeRow { from: S::Active, by: M::TestPasses, to: S::Active, keeps: &["PK-2"] },
+        LifeRow { from: S::Active, by: M::TestFails, to: S::Active, keeps: &["PK-2"] },
         // A candidate whose row holds the bytes rows still in the vault are read by (a reinstall carries them, a replace
         // keeps them) is removed into "removed", not out of the catalogue (PK-1).
         LifeRow { from: S::Candidate, by: M::Remove, to: S::Removed, keeps: &["PK-1"] },
@@ -618,17 +622,33 @@ pub fn first_commit(core: &Declaration, place: Place) -> Result<Batch, Refusal> 
     Ok(write(None, &mut row, place, true))
 }
 
-/// Install (step 3, 1.16, the first row). Installing asks nothing (PK-3): the Gate judges only
-/// the install power; the Grant the pack asks for goes through the Check-in. A pack that carries
-/// code lands as a candidate. A replay of an install with the same hash is the same row and writes
-/// nothing (PK-2). The Gate joins the pack's own Grant and the first due rows of its jobs.
+/// Install (step 3, 1.16, the first row) with the hold of code ON: a pack that carries code lands as a candidate.
+/// [`install_given`] is the install with the Owner's Setting handed in.
 pub fn install(view: &dyn View, decl: &Declaration, place: Place) -> Result<(CatalogueRow, Batch), Refusal> {
+    install_given(view, decl, true, place)
+}
+
+/// Install (step 3, 1.16, the first row). Installing asks nothing (PK-3): the Gate judges only the install power; the
+/// Grant the pack asks for goes through the Check-in. `hold_code` is the value in force of Pack's Setting
+/// `pack.hold_code_until_its_tests_pass`, read by the Gate: on, a pack that carries code lands as a candidate; off, it
+/// lands active at once. Either way its test run is owed and its verdict recorded (PK-2); a pack with no code never
+/// waits for one. A replay of an install with the same hash is the same row and writes nothing (PK-2). One name and
+/// version stand for one hash (CF-13): another hash under them is refused, and another version goes by `pack.upgrade`.
+/// The Gate joins the pack's own Grant and the first due rows of its jobs.
+pub fn install_given(view: &dyn View, decl: &Declaration, hold_code: bool, place: Place) -> Result<(CatalogueRow, Batch), Refusal> {
     if is_reserved(&decl.name) {
         return Err(Refusal::new(words::RESERVED_NAME, format!("{} is the core's own name or a notion's; no pack may take it", decl.name)));
     }
     validate(decl)?;
-    let to = if decl.body.carries_code() { S::Candidate } else { S::Active };
-    match read_row(view, &decl.name)? {
+    let to = if decl.body.carries_code() && hold_code { S::Candidate } else { S::Active };
+    let found = read_row(view, &decl.name)?;
+    if let Some((_, row)) = found.as_ref().filter(|(_, row)| row.choice.pin.version == decl.version && row.choice.pin.hash != decl.content_hash()) {
+        return Err(Refusal::new(
+            words::ALREADY_INSTALLED,
+            format!("{} {} stands for another hash in this vault ({:?}); a changed pack installs under a new version", decl.name, decl.version, row.state),
+        ));
+    }
+    match found {
         None => {
             let to = PACK_LIFE.go(S::Absent, M::Install, to)?;
             let mut row = new_row(decl, PinChoice::first(decl.pin()), BTreeMap::new(), to);
@@ -648,13 +668,14 @@ pub fn install(view: &dyn View, decl: &Declaration, place: Place) -> Result<(Cat
         }
         Some(_) => Err(Refusal::new(
             words::ALREADY_INSTALLED,
-            format!("the pack {} is installed already; a newer version is an upgrade", decl.name),
+            format!("the pack {} is installed already; another version of it goes by pack.upgrade", decl.name),
         )),
     }
 }
 
-/// The core's test run gives its verdict on a candidate, or on the candidate beside the active pin.
-/// The verdict belongs to the one hash it judged (PK-2).
+/// The core's test run gives its verdict on a candidate, on the candidate beside the active pin, or on code that came
+/// into force with the hold off: there it is recorded and switches nothing off. The verdict belongs to the one hash it
+/// judged (PK-2).
 pub fn record_verdict(view: &dyn View, pack: &Name, verdict: Verdict, place: Place) -> Result<Batch, Refusal> {
     let (found, mut row) = need_row(view, pack)?;
     let other_hash = || Refusal::new(words::VERDICT_FOR_OTHER_HASH, format!("the verdict judged another hash than the candidate of {pack}"));
@@ -668,24 +689,34 @@ pub fn record_verdict(view: &dyn View, pack: &Name, verdict: Verdict, place: Pla
             Ok(write(Some(&found), &mut row, place, false))
         }
         (state, _) => {
-            if state == S::Candidate && verdict.hash != row.choice.pin.hash {
+            if matches!(state, S::Candidate | S::Active) && verdict.hash != row.choice.pin.hash {
                 return Err(other_hash());
             }
-            let (by, to) = if verdict.passed { (M::TestPasses, S::Active) } else { (M::TestFails, S::RefusedCandidate) };
+            let in_force = state == S::Active;
+            let (by, to) = match (verdict.passed, in_force) {
+                (true, _) => (M::TestPasses, S::Active),
+                (false, true) => (M::TestFails, S::Active),
+                (false, false) => (M::TestFails, S::RefusedCandidate),
+            };
             row.state = PACK_LIFE.go(state, by, to)?;
             row.verdict = Some(verdict);
-            if !verdict.passed {
+            if row.state == S::RefusedCandidate {
                 // A refused candidate keeps nothing: the give its install carried goes with the refusal.
                 row.gives.clear();
             }
-            Ok(write(Some(&found), &mut row, place, verdict.passed))
+            Ok(write(Some(&found), &mut row, place, verdict.passed && !in_force))
         }
     }
 }
 
-/// A holder lifts the hold on a candidate (an Owner where a hold needs one; the Gate judges who).
+/// A holder lifts the hold on a candidate (an Owner where a hold needs one; the Gate judges who). A pack nothing holds
+/// (in force, off or removed) gives an empty batch: nothing was held, and nothing is written. A refused candidate is
+/// refused by the table, as a pack not installed is.
 pub fn lift_hold(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
     let (found, mut row) = need_row(view, pack)?;
+    if matches!(row.state, S::Active | S::Off | S::Removed) {
+        return Ok(Batch::new());
+    }
     row.state = PACK_LIFE.go(row.state, M::LiftHold, S::Active)?;
     Ok(write(Some(&found), &mut row, place, true))
 }
@@ -756,10 +787,16 @@ fn upgrade_judged(view: &dyn View, new: &Declaration, live: impl FnOnce(&Catalog
     Ok((wider, owing_test_run(write(Some(&found), &mut row, place, false), new)))
 }
 
-/// The pin moves to the upgrade candidate: only when its test passed (if it carries code) and,
-/// when it wants more than before, the ask was answered yes (`ask_settled`, handed in by the Gate
-/// from the Check-in's settlement) (PK-2, PK-6).
+/// The pin moves to the upgrade candidate, with the hold of code ON: [`accept_upgrade_given`].
 pub fn accept_upgrade(view: &dyn View, pack: &Name, ask_settled: bool, place: Place) -> Result<Batch, Refusal> {
+    accept_upgrade_given(view, pack, ask_settled, true, place)
+}
+
+/// The pin moves to the upgrade candidate: only when, if it carries code and `hold_code` (Pack's Setting, read by the
+/// Gate) is on, its test passed, and, when it wants more than before, the ask was answered yes (`ask_settled`, handed
+/// in by the Gate from the Check-in's settlement) (PK-2, PK-6). With the hold off a verdict already recorded travels
+/// with the new pin, and the test run owed since the upgrade records one on the active row.
+pub fn accept_upgrade_given(view: &dyn View, pack: &Name, ask_settled: bool, hold_code: bool, place: Place) -> Result<Batch, Refusal> {
     let (found, mut row) = need_row(view, pack)?;
     let up = row.upgrade.clone().ok_or_else(|| Refusal::new(words::UPGRADE_WAITS, format!("the pack {pack} has no upgrade beside its pin")))?;
     PACK_LIFE.go(row.state, M::AcceptUpgrade, S::Active)?;
@@ -767,7 +804,7 @@ pub fn accept_upgrade(view: &dyn View, pack: &Name, ask_settled: bool, place: Pl
         return Err(Refusal::new(words::UPGRADE_WAITS, format!("the upgrade of {pack} asks for more powers, and the ask is not answered")));
     }
     let carries_code = row.declaration(&up.pin.hash)?.body.carries_code();
-    if carries_code && !up.verdict.is_some_and(|v| v.passed && v.hash == up.pin.hash) {
+    if carries_code && hold_code && !up.verdict.is_some_and(|v| v.passed && v.hash == up.pin.hash) {
         return Err(Refusal::new(words::UPGRADE_WAITS, format!("the upgrade of {pack} carries code and its test has not passed")));
     }
     row.gives.remove(&row.choice.pin.hash);
@@ -939,6 +976,8 @@ pub fn check_proof(row: &CatalogueRow, act: &InstallAct) -> Result<(), Refusal> 
 
 #[cfg(test)]
 mod given_tests;
+#[cfg(test)]
+mod hold_tests;
 #[cfg(test)]
 mod kept_kinds_tests;
 #[cfg(test)]

@@ -64,8 +64,8 @@ pub use body::{
 pub use build::{HookEntry, RoleCheck, SuppliedRules, Tables, VerbEntry, check_install, hooks_that_waited_ask_the_power, check_operation, check_role_rows, open_tables, open_tables_with, put_together, put_together_with};
 pub use catalogue::{
     ACT_INSTALL, BodyHere, CarriedGive, CatalogueRow, Here, InstallAct, KIND_CATALOGUE, PACK_LIFE, PackMove, PackState, PinChoice, PinsMeet,
-    TABLE_CATALOGUE, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, WORK_TEST_RUN, Widening, accept_upgrade, agent_tapped_in, carry_give, check_proof, drop_upgrade,
-    drop_upgrade_given, first_commit, forget, grant_came_with, grant_counts, here, install, kept_kinds, lift_hold, live_held, live_held_for, meet, pick, read_body,
+    TABLE_CATALOGUE, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, WORK_TEST_RUN, Widening, accept_upgrade, accept_upgrade_given, agent_tapped_in, carry_give, check_proof, drop_upgrade,
+    drop_upgrade_given, first_commit, forget, grant_came_with, grant_counts, here, install, install_given, kept_kinds, lift_hold, live_held, live_held_for, meet, pick, read_body,
     read_catalogue, read_row, record_verdict, remove, remove_given, replace, replace_given, row_key, row_written, rows_remain, signed_give_came_with, switch_off,
     switch_on, upgrade, upgrade_given, widening,
 };
@@ -230,7 +230,16 @@ pub mod verbs {
     pub const REMOVE: Name = Name::new("pack.remove");
 }
 
-/// Pack's part of the core's own declaration: its kinds, its effect, its verbs, its words. The
+/// Pack's Setting: whether code an install or an upgrade brings waits as a candidate until its own tests pass. A
+/// boolean, the Owner's (risky), off by default: off, code comes into force at once and the install answers with a
+/// plain warning; an unreadable value reads on. The Gate reads it at the vault and hands it to [`install_given`] and
+/// [`accept_upgrade_given`].
+pub fn setting_keys() -> Vec<core_decls::setting::KeyDecl> {
+    use core_decls::setting::{CompareRule, KeyDecl, Value};
+    vec![KeyDecl::new(core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter).risky()]
+}
+
+/// Pack's part of the core's own declaration: its kinds, its effect, its verbs, its words, its Setting. The
 /// Gate puts the core's declaration together from every notion's part.
 pub fn declaration_part() -> Declaration {
     use verbs::*;
@@ -255,5 +264,6 @@ pub fn declaration_part() -> Declaration {
         w(REMOVE, &form_name, Undo::ByVerb { verb: INSTALL }),
     ];
     d.words.error_words = words();
+    d.keys = setting_keys();
     d
 }

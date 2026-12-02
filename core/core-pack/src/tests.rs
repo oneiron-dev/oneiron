@@ -1018,9 +1018,12 @@ fn pk2_pk9_a_reinstall_honours_a_passed_verdict_only_for_the_hash_it_judged() {
     let (row, batch) = install(&store.snapshot(), &m1, place()).unwrap();
     assert_eq!(row.state, PackState::Active);
     assert!(!batch.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_TEST_RUN)));
-    // Other bytes under the same name: a candidate, tested again.
+    // Other bytes under the same name and version: refused, one name and version stand for one hash (CF-13).
     let mut m1b = m1.clone();
     m1b.words.error_words.push(n("mail.refused"));
+    refused_with(install(&store.snapshot(), &m1b, place()), words::ALREADY_INSTALLED);
+    // Other bytes under a new version: a candidate, tested again.
+    m1b.version = Version::new(1, 0, 1);
     let (row, batch) = install(&store.snapshot(), &m1b, place()).unwrap();
     assert_eq!(row.state, PackState::Candidate);
     assert!(batch.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_TEST_RUN)));
