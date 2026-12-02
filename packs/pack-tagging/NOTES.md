@@ -2,8 +2,8 @@
 
 Three numbers, on the builders' machine, after the third mend run (one run each, with other builders at work):
 `cargo check -p pack-tagging` after a one-line edit 0.83 s (earlier runs measured 0.36 to 0.87 s);
-`cargo test -p pack-tagging` 9.1 s, build and run together (42 tests; the run alone 3.6 s); 3,592 lines of Rust,
-1,944 of code and 1,648 of tests (the third mend run added 57 and 207).
+`cargo test -p pack-tagging` 9.1 s, build and run together (42 tests; the run alone 3.6 s); 3,593 lines of Rust,
+1,944 of code and 1,649 of tests (the third mend run added 57 and 208).
 
 The pack `tag` keeps what a tagger model observed in a turn of talk as the ONE current observation of that turn,
 with the identity of what made it. Design: the pack design "Pack tagging", chapters 1 to 3; brief: `tagging`.
