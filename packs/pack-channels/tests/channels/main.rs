@@ -4,6 +4,7 @@
 //! table of sends is the far side, where "one send" is counted. A turn is a note of the notes pack: a record of
 //! Memory's with words, written through that pack's own verb (the pack that owns turns of talk is not built).
 
+mod audience;
 mod gate;
 mod identity;
 mod owed;

@@ -14,8 +14,8 @@ use crate::{keys, kinds, port, verbs, vocabulary, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{RecordBody, TABLE_RECORD};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
+use core_pack_api::rows::scope::{Moment, Place, level};
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, PortAnswer, Recipient, RecipientRole, armed_about};
 use std::collections::BTreeSet;
 
@@ -59,20 +59,33 @@ fn reason_of(reason: String) -> String {
 /// there.
 ///
 /// FAILS CLOSED UNTIL THE GATE JUDGES A SEND'S AUDIENCE (request CHAN-R4). The Gate judges this act's reads for
-/// its caller, not for the thread's contacts, who are whom the words reach. A turn kept at a NARROWER place
-/// inside the thread's own has fewer readers than the thread's place: the caller may read it, and nothing here
-/// proves the contacts may. Such a turn is refused with `channels.narrower_turn` before anything is asked of the
-/// platform; a turn at the thread's own place is sent. (The place is compared, nothing else: whether each contact
-/// may read a turn at the thread's place is the same request.)
+/// its caller, not for the thread's contacts, who are whom the words reach. Memory gives a row to fewer readers
+/// than the thread's place has in three ways, and the caller may read such a turn while nothing here proves the
+/// contacts may. Each is refused with `channels.narrower_turn` before anything is asked of the platform:
+/// - a turn kept at a NARROWER PLACE inside the thread's own;
+/// - a turn at a HIGHER LEVEL than a row with no stamp has (`level::UNSTAMPED`): a restricted row is given to
+///   fewer than the place, a sealed one to its writer and the Owner alone;
+/// - a turn WRITTEN FROM A SOURCE that is not itself a record at the thread's own place at such a level (words
+///   made from a person's own note are read by that note's readers), or from one this act is not shown.
+/// A turn at the thread's own place, at a plain level, from no source but such records, is sent. (Only the direct
+/// sources are read; whether each contact may read such a turn is the same request.)
 // NAMES[talk]: any record of Memory's is taken as a turn until the pack `talk` publishes its turn's kind; then the
 // row's kind is checked against it.
-fn turn_at(place: &Place, view: &dyn View, key: &RowKey) -> Result<(String, Id), Refusal> {
+fn turn_at(place: &Place, view: &dyn View, core: &dyn CoreCalls, key: &RowKey) -> Result<(String, Id), Refusal> {
     let none = || Refusal::new(words::NO_SUCH_TURN, "no turn stands in the thread's place under that key for this reader");
+    let narrower = |how: &str| Refusal::new(words::NARROWER_TURN, format!("the turn {how}, so it may have fewer readers than the thread has contacts; a send is judged for its caller until the Gate judges the audience a send reaches (request CHAN-R4), and until then only a turn kept at the thread's own place, at no higher level than a row with no stamp has, and written from no row but such records is sent: nothing was sent"));
+    let plain_here = |row: &Row| (&row.place == place).then(|| row.read::<RecordBody>()).flatten().filter(|record| record.level <= level::UNSTAMPED);
     let row = view.get(key).filter(|row| key.table == TABLE_RECORD && row.place.is_inside(place)).ok_or_else(none)?;
     if &row.place != place {
-        return Err(Refusal::new(words::NARROWER_TURN, "the turn is kept at a narrower place than the thread's own, so it may have fewer readers than the thread has contacts; a send is judged for its caller until the Gate judges the audience a send reaches (request CHAN-R4), and until then only a turn kept at the thread's own place is sent: nothing was sent"));
+        return Err(narrower("is kept at a narrower place than the thread's own"));
     }
-    Ok((row.read::<RecordBody>().ok_or_else(none)?.text, row.version()))
+    row.read::<RecordBody>().ok_or_else(none)?;
+    let turn = plain_here(&row).ok_or_else(|| narrower("is kept at a higher level than a row with no stamp has"))?;
+    let from_plain = |source: &RowKey| source.table == TABLE_RECORD && view.get(source).is_some_and(|row| plain_here(&row).is_some());
+    if core.memory().sources_of(view, key).is_some_and(|sources| sources.not_shown > 0 || !sources.shown.iter().all(from_plain)) {
+        return Err(narrower("was written from a row that is not a record at the thread's own place at a plain level"));
+    }
+    Ok((turn.text, row.version()))
 }
 
 /// The Gate judged this act for the recipients its frame names. A send into a thread reaches the thread's contacts
@@ -197,8 +210,8 @@ fn carried(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn Cor
 
 /// The request of the word for the platform, from the delivery and what this act's view gives inside `place`,
 /// the thread's own. It names the turn's row and the version read here: what the word was made from.
-fn request_of(place: &Place, view: &dyn View, key: &RowKey, speaks: Selected, carries_text: bool, delivery: &Delivery, mark: Option<String>, take_back: bool) -> Result<EncodeRequest, Refusal> {
-    let (words, source_revision) = turn_at(place, view, &delivery.turn)?;
+fn request_of(place: &Place, view: &dyn View, core: &dyn CoreCalls, key: &RowKey, speaks: Selected, carries_text: bool, delivery: &Delivery, mark: Option<String>, take_back: bool) -> Result<EncodeRequest, Refusal> {
+    let (words, source_revision) = turn_at(place, view, core, &delivery.turn)?;
     // A word that carries no text is handed none: the platform's own entry for the word says which.
     let text = if carries_text { words } else { String::new() };
     // A word about a message names the service's id of that message in this thread, under the route in force. A
@@ -232,7 +245,7 @@ pub(super) fn send(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: 
     // the message a word is about) is cut to it.
     let (thread, place, binding) = thread_at(cx, view, &args.thread)?;
     audience_is_the_threads(&thread, recipients)?;
-    turn_at(&place, view, &args.turn)?;
+    turn_at(&place, view, core, &args.turn)?;
     // A word the platform does not carry is refused with the words it offers, before anything is written.
     let described = describe(core, &thread.platform)?;
     let entry = match vocabulary::carried(&described, &args.word) {
@@ -258,7 +271,7 @@ pub(super) fn send(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: 
     let route = Route { binding, outside: thread.outside.clone(), from: speaks.address.clone() };
     let bound = BoundEnvelope::of_row(super::read::binding_key(&args.thread), binding, cx.actor.id);
     let delivery = Delivery { turn: args.turn, thread: args.thread, identity: speaks.identity, platform: thread.platform.clone(), word: args.word, state: DeliveryState::Sending, service_id: None, reason: None, route, made_at: cx.at, changed_at: cx.at, about, created_a_message };
-    let request = request_of(&place, view, &key, speaks, carries_text, &delivery, args.mark, args.take_back)?;
+    let request = request_of(&place, view, core, &key, speaks, carries_text, &delivery, args.mark, args.take_back)?;
     let outcome = carry(core, &thread, &request, &bound)?;
     carried(body, cx, view, core, place, key, delivery, Expected::Absent, outcome)
 }

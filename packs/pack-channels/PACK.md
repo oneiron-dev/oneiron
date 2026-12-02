@@ -33,10 +33,12 @@ Each platform is a pack of its own that fills this pack's port; this pack holds 
   when a turn was edited after they were asked.
 - An unbound thread stays unbound on every machine of the vault: the unbind is kept as a state of the thread
   (unbound, and when), and a send into it is refused (`channels.not_bound`) until it is bound again.
-- A turn is sent only when it is kept at the thread's own place. A turn kept at a narrower place inside it (a
-  person's own, a room's) may have fewer readers than the thread has contacts, and is refused
-  (`channels.narrower_turn`): keep the words at the thread's place to send them. This stands until the vault
-  itself judges what each contact of a thread may be shown.
+- A turn is sent only when everyone at the thread's place may read it. A turn kept at a narrower place inside
+  it (a person's own, a room's), a turn at a higher level than a row with no stamp has (restricted, sealed), and
+  a turn written from a row that is not itself a record at the thread's place at such a level (words made from a
+  person's own note) may have fewer readers than the thread has contacts, and is refused
+  (`channels.narrower_turn`): keep the words at the thread's place, at a plain level, to send them. This stands
+  until the vault itself judges what each contact of a thread may be shown.
 - A word a platform says costs money for each send is refused for now (`channels.metered_word`): nothing here
   holds money for a send yet.
 - A send that left cannot be taken back here: there is no cancel and no undo window in this pack.

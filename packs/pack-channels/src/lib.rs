@@ -177,9 +177,10 @@ pub mod words {
     pub const NOT_BOUND: Name = Name::new("channels.not_bound");
     /// The turn named is not there, or the caller is not shown it.
     pub const NO_SUCH_TURN: Name = Name::new("channels.no_such_turn");
-    /// The turn named is kept at a narrower place than its thread's own: it may have fewer readers than the thread
-    /// has contacts, and a send is judged for its caller until the Gate judges the audience a send reaches
-    /// (request CHAN-R4). Only a turn at the thread's own place is sent.
+    /// The turn named has, by Memory's rules, fewer readers than its thread's place: it is kept at a narrower place
+    /// than the thread's own, or at a higher level than a row with no stamp has (restricted, sealed), or it was
+    /// written from a row that is not a record at the thread's own place at such a level. A send is judged for its
+    /// caller until the Gate judges the audience a send reaches (request CHAN-R4); until then such a turn is not sent.
     pub const NARROWER_TURN: Name = Name::new("channels.narrower_turn");
     /// The delivery named is not there, or the caller is not shown it.
     pub const NO_SUCH_DELIVERY: Name = Name::new("channels.no_such_delivery");
