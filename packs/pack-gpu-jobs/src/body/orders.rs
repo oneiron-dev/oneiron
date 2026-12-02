@@ -1,7 +1,7 @@
 //! The verbs a person or another pack calls: pin and withdraw a workload, place and cancel an order, and the reads.
 
 use super::{Call, answer, encode, numbered, part, parted, refuse};
-use crate::forms::{CancelArgs, CancelRow, DrainClearRow, MachineRef, MachineSeen, NETWORK_NONE, OfferRow, OpenRow, OrderListed, OrderOutcome, OrderRef, OrderRow, OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputsSeen, PlaceArgs, Wait, WorkloadPin, WorkloadRef, WorkloadRow, WorkloadSeen};
+use crate::forms::{CallerKey, CancelArgs, CancelRow, DrainClearRow, MachineRef, MachineSeen, NETWORK_NONE, OfferRow, OpenRow, OrderFound, OrderListed, OrderOutcome, OrderRef, OrderRow, OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputsSeen, PlaceArgs, Wait, WorkloadPin, WorkloadRef, WorkloadRow, WorkloadSeen};
 use crate::pin::{PinBounds, check_pin_shape, check_request_shape, digest, request_within};
 use crate::{kinds, purposes, verbs, words};
 use core_pack_api::Answer;
@@ -28,10 +28,17 @@ fn place_args(call: &Call) -> Result<(PlaceArgs, Option<Vec<u8>>), Refusal> {
         return Ok((args, None));
     }
     let key: Vec<u8> = postcard::from_bytes(rest).map_err(|_| refuse(words::INPUT_UNREADABLE, "what follows the arguments does not read as a caller's key"))?;
+    Ok((args, Some(key)))
+}
+
+/// The id of the order a caller's key names: a fingerprint of the place of the call, of the one the act is for, and
+/// of the key; never of the key alone, so no caller meets another's order by a key. The key itself is stored
+/// nowhere, and the pack keeps no row of a key with no order.
+fn order_id_by_key(call: &Call, key: &[u8]) -> Result<Id, Refusal> {
     if key.is_empty() || key.len() > CALLER_KEY_BYTES_CEILING {
         return Err(refuse(words::INPUT_UNREADABLE, format!("a caller's key holds 1 to {CALLER_KEY_BYTES_CEILING} bytes")));
     }
-    Ok((args, Some(key)))
+    Ok(Id::of(purposes::ORDER_BY_KEY, &[&encode(&call.cx.place), call.cx.for_whom.id.as_bytes(), key]))
 }
 
 fn workload(call: &Call, id: Id) -> Result<WorkloadRow, Refusal> {
@@ -76,10 +83,8 @@ pub(super) fn place(call: &Call, open_network: bool) -> Result<Answer, Refusal> 
     let (args, caller_key) = place_args(call)?;
     let id = match &caller_key {
         // A caller that tries again under a fresh act (after an interruption, or an answer that was not at hand)
-        // names the same key, and meets its own order: the id is a fingerprint of the place, of the one the act is
-        // for, and of the key; never of the key alone, so no caller meets another's order by a key. The key itself
-        // is stored nowhere.
-        Some(key) => Id::of(purposes::ORDER_BY_KEY, &[&encode(&call.cx.place), call.cx.for_whom.id.as_bytes(), key]),
+        // names the same key, and meets its own order.
+        Some(key) => order_id_by_key(call, key)?,
         None => Id::of(purposes::ORDER, &[call.cx.act.as_bytes()]),
     };
     // The same act again, or the same caller's key again, answers the order that stands, as it is now, whatever
@@ -145,7 +150,13 @@ pub(super) fn place(call: &Call, open_network: bool) -> Result<Answer, Refusal> 
 /// machine that serves the attempt stops it at its next pass, and the placing loop closes the order as cancelled
 /// once the end is in. It is never placed again.
 pub(super) fn cancel(call: &Call) -> Result<Answer, Refusal> {
-    let CancelArgs { order: id, why } = call.args()?;
+    let CancelArgs { order: id, why, key } = call.args()?;
+    // By the caller's key the order is the one that stands under it. When none stands nothing is placed and nothing
+    // is written: a later place under the same key is a new order.
+    let id = match &key {
+        Some(key) => Some(order_id_by_key(call, key)?).filter(|id| call.row::<OrderRow>(&RowKey::by_id(kinds::ORDER, *id)).is_some()).ok_or_else(|| refuse(words::NO_ORDER_UNDER_KEY, "no order stands under this caller's key here: nothing was cancelled and nothing was placed"))?,
+        None => id,
+    };
     order(call, id)?;
     let state = call.state(id).ok_or_else(|| refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"))?;
     if matches!(state.state, OrderState::Done | OrderState::GivenUp { .. } | OrderState::Cancelled) {
@@ -168,9 +179,21 @@ pub(super) fn cancel(call: &Call) -> Result<Answer, Refusal> {
 
 pub(super) fn order_read(call: &Call) -> Result<Answer, Refusal> {
     let OrderRef { order: id } = call.args()?;
+    Ok(answer(&order_seen(call, id)?))
+}
+
+fn order_seen(call: &Call, id: Id) -> Result<OrderSeen, Refusal> {
     let row = order(call, id)?;
     let state = call.state(id).ok_or_else(|| refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"))?;
-    Ok(answer(&OrderSeen { order: id, row, state, cancelled: call.row(&part(kinds::CANCEL, id, &[])), placements: call.placements(id), attempts: call.attempts(id), outputs: outputs_of(call, id) }))
+    Ok(OrderSeen { order: id, row, state, cancelled: call.row(&part(kinds::CANCEL, id, &[])), placements: call.placements(id), attempts: call.attempts(id), outputs: outputs_of(call, id) })
+}
+
+/// `gpu.order.by_key`: the order that stands under a caller's key, as `gpu.order.read` answers it, or nothing. It
+/// places nothing. An order the call is not shown (another place, another caller's key) reads as nothing.
+pub(super) fn order_by_key(call: &Call) -> Result<Answer, Refusal> {
+    let key: CallerKey = call.args()?;
+    let found: OrderFound = order_seen(call, order_id_by_key(call, &key)?).ok();
+    Ok(answer(&found))
 }
 
 pub(super) fn order_list(call: &Call) -> Result<Answer, Refusal> {
@@ -196,20 +219,20 @@ fn outputs_of(call: &Call, order: Id) -> Vec<(u16, String, OutputRow)> {
     }).collect()
 }
 
-/// `gpu.output.read`: the outputs of an order that came home; with a name, a stretch of that output's bytes.
+/// `gpu.output.read`: with a name, a stretch of that one output's bytes and its row, read by its key: no other row
+/// of the order is scanned or answered, at any stretch. With no name, the outputs of the order that came home.
 pub(super) fn output_read(call: &Call) -> Result<Answer, Refusal> {
     let ask: OutputAsk = call.args()?;
     order(call, ask.order)?;
-    let outputs = outputs_of(call, ask.order);
-    let mut bytes = Vec::new();
-    if let Some(name) = &ask.name {
-        let (_, _, row) = outputs.iter().find(|(n, held, _)| *n == ask.n && held == name).ok_or_else(|| refuse(words::NO_SUCH_ATTEMPT, "the attempt returned no output of this name"))?;
-        if let Some(word) = &row.refused {
-            return Err(refuse(word.clone(), "this output did not come home: its bytes did not match what the machine stated"));
-        }
-        bytes = call.core.read_blob(call.view, &output_key(ask.order, ask.n, name), &row.hash, ByteRange { from: ask.from, len: ask.len })?;
+    let Some(name) = ask.name else { return Ok(answer(&OutputsSeen { outputs: outputs_of(call, ask.order), bytes: Vec::new() })) };
+    let key = output_key(ask.order, ask.n, &name);
+    let row: OutputRow = call.row(&key).ok_or_else(|| refuse(words::NO_SUCH_ATTEMPT, "the attempt returned no output of this name"))?;
+    if let Some(word) = &row.refused {
+        return Err(refuse(word.clone(), "this output did not come home: its payload is gone from the machine, or its bytes did not match what the machine stated"));
     }
-    Ok(answer(&OutputsSeen { outputs, bytes }))
+    // A stretch that ends past the output's end is refused by the core; the row answered beside the bytes holds the length.
+    let bytes = call.core.read_blob(call.view, &key, &row.hash, ByteRange { from: ask.from, len: ask.len })?;
+    Ok(answer(&OutputsSeen { outputs: vec![(ask.n, name, row)], bytes }))
 }
 
 /// The key of an output: the order, the attempt's number, `/`, the output's name.

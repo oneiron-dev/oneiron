@@ -79,7 +79,7 @@ impl CriticBody {
 
     pub(super) fn finding_add(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let (_, args): (_, FindingArgs) = self.input(&verbs::FINDING_ADD, cx, input)?;
-        let (review_row, mut review) = review_at(view, cx, &args.review)?;
+        let (review_row, review) = review_at(view, cx, &args.review)?;
         let at = proved_critic(&review, cx)?;
         let critic = review.critics[at].clone();
         let bounds = bounds(cx);
@@ -113,10 +113,10 @@ impl CriticBody {
         };
         let row = draft(part_key(kinds::FINDING, &args.review, &finding), kinds::FINDING, review_row.place, &body)?;
         let batch = core.memory().put_table_row(view, self.kind(&kinds::FINDING), &writer(cx, core), row, &sources)?;
-        // The review counts the findings written for it (a count, no content): a triage shown fewer is not whole.
-        review.findings = review.findings.saturating_add(1);
-        let counted = draft(review_key(&args.review), kinds::REVIEW, review_row.place, &review)?;
-        let batch = batch.and(core.memory().put_table_row(view, self.kind(&kinds::REVIEW), &writer(cx, core), counted, std::slice::from_ref(&review.subject))?);
+        // One ids-only row for this finding, written once (no field of the review's row is raised): the count of these
+        // rows is the count of the review's findings, and a triage whose caller is shown fewer is not whole.
+        let counted = draft(part_key(kinds::FINDING_ID, &args.review, &finding), kinds::FINDING_ID, review_row.place, &finding)?;
+        let batch = batch.and(core.memory().put_table_row(view, self.kind(&kinds::FINDING_ID), &writer(cx, core), counted, std::slice::from_ref(&review.subject))?);
         Ok(Answer { output: output(&FindingAdded { finding }), batch, ..Answer::default() }.ending_in(receipts::FOUND))
     }
 }
