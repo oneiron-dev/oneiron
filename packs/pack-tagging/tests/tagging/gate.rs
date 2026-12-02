@@ -618,9 +618,10 @@ fn an_observation_is_not_answered_once_a_message_it_was_read_from_is_deleted() {
 }
 
 /// Need G10, as the core stands: with no row of the Owner's about asking, a firing of `tag.pay` waits at its call
-/// of `model.tag` for the Owner's yes. Nothing is lost by the wait: after the yes the turn is observed, once.
+/// of `model.tag` for the Owner's yes. Nothing is lost by the wait: after the yes the turn is observed, once, by
+/// one call (TAG-N10: the serving pack's own attempt goes under the same yes).
 #[test]
-fn with_no_row_of_the_owners_a_reading_waits_for_his_yes_at_model_tag_and_after_it_the_serving_packs_own_attempt_is_held_and_nothing_is_saved() {
+fn with_no_row_of_the_owners_a_reading_waits_for_his_yes_at_model_tag_and_after_it_the_turn_is_observed_once_by_one_call() {
     let mut vault = vault_as_installed();
     turn(&mut vault, "t1", None, WORDS);
     vault.ticks_and_refusals(4);
@@ -653,8 +654,8 @@ fn a_turn_edited_while_its_reading_waits_gets_no_observation_of_its_earlier_text
     vault.ticks_and_refusals(8);
     assert!(read(&mut vault, &first).turns.is_empty(), "nothing is saved of an answer made for the earlier text");
     // TAG-N10, mended in the core: the yes pays the one request the Owner was shown (the earlier text), once;
-    // nothing of its answer is saved (above).
-    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1, "TAG-N10: the one request the yes covered reached the tagger once");
+    // nothing of its answer is saved (above). OPEN, noted for the contract: a pack has no way to end its own held act.
+    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1, "open: after an edit the earlier text is sent and its answer dropped");
 }
 
 /// Sentence 4 for a turn that still WAITS for its first reading when it is edited: the entry that hears writes

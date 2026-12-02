@@ -33,9 +33,12 @@ fn remark(vault: &mut Vault) -> Marked {
 
 /// Under the default asking policy against the real serving pack (requests G10 and TAG-N10, mended in the core):
 /// the Owner's yes runs the held `model.tag`, and the one-way attempt its body makes goes under the same yes, so
-/// the ONE request he was shown reaches the tagger once, also when a verb of this pack ended the reading or an edit
-/// changed the turn meanwhile: what is saved of it is what each door says.
+/// the ONE request he was shown reaches the tagger once. OPEN (noted for the contract: a way for a pack to end its
+/// own held act): it is paid once also when a verb of this pack ended the reading, or an edit or a lost text
+/// changed the turn meanwhile; what is saved of it is what each door says.
 const PAID_ONCE_AFTER_THE_YES: &str = "TAG-N10: after the Owner's yes model.tag runs and its attempt goes under the same yes: one request reaches the tagger";
+/// The same pin where a verb of this pack ended the reading before the yes.
+const OPEN_PAID_AFTER_FORGET: &str = "open: after tag.forget the held reading is still paid once (no way for a pack to end its own held act)";
 
 /// Request TAG-N7, as the core stands: a row armed again while its firing waits for a person never fires again.
 /// So `tag.remark` arms only a turn that has no row; a turn that waits is left as it is and counted.
@@ -215,7 +218,9 @@ fn while_a_firing_waits_for_a_person_tag_turn_by_hand_marks_its_row_and_an_edit_
     vault.answer_the_one_open_ask();
     vault.ticks_and_refusals(8);
     assert_eq!(states(&mut vault, &first), vec![Freshness::Stale], "the observation of the earlier text stands in the reads, stale");
-    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 2, "the one call by hand, and the one request the yes paid. {PAID_ONCE_AFTER_THE_YES}");
+    // R1, "the same bound row and revision": the call by hand put the place's fill turn, the row the held reading's
+    // fill is bound to, between the ask and the yes; the yes does not carry that fill out, and it asks again.
+    assert_eq!((stored_in(&mut vault, &tagger::CALLS), vault.open_asks().len()), (1, 1), "the one call by hand; the held reading's fill asks again");
 }
 
 /// Request TAG-N7, second door, and the old refusal `WorkerOwned` of `tagging/held.rs` as far as the row tells
@@ -256,7 +261,7 @@ fn tag_forget_while_a_firing_waits_marks_its_row_and_tag_remark_never_arms_the_f
     let (receipts, _) = vault.ticks_and_refusals(8);
     assert!(receipts.iter().any(|receipt| receipt.verb == verbs::PAY) && pay_words(&receipts).is_empty(), "the firing ran and ended with no word: {receipts:?}");
     assert_eq!(stored_in(&mut vault, &kinds::ARMED), 0, "the firing took its row");
-    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1, "{PAID_ONCE_AFTER_THE_YES}");
+    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1, "{OPEN_PAID_AFTER_FORGET}");
     vault.machine.later(86_400_000);
     vault.ticks_and_refusals(4);
     assert!(observations(&mut vault).is_empty() && armed(&mut vault).armed.is_empty() && vault.open_asks().is_empty(), "a day later tag.remark has not undone tag.forget");
