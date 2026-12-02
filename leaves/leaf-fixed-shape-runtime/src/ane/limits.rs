@@ -12,7 +12,7 @@ use crate::error::{Error, ErrorCode};
 pub const DEFAULT_MAX_COMPILES_PER_PROCESS: usize = 100;
 
 /// Default QoS value passed to `compileWithQoS:`, `loadWithQoS:`, `evaluateWithQoS:`, and
-/// `unloadWithQoS:` (matching the M4 harness measurements).
+/// `unloadWithQoS:` (as measured on an M4).
 pub const DEFAULT_ANE_QOS: u32 = 21;
 
 /// Configuration for the direct ANE backend.

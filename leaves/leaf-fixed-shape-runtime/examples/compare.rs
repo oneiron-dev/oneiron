@@ -4,7 +4,7 @@
 //!     cargo run --release --features ane-direct --example compare -- <mlmodelc> [--iters N] [--warm N] [--qos N] [--thread-qos 0x21]
 //!
 //! Prints one JSON object per function to stdout so outputs and timings can be diffed
-//! against `inputs/step1/ner_compare.json`.
+//! against a reference file of the same cases.
 
 #[cfg(all(feature = "ane-direct", target_os = "macos", target_arch = "aarch64"))]
 fn main() {
@@ -48,7 +48,7 @@ mod macos {
         let mut iters: usize = 300;
         let mut warm: usize = 30;
         let mut qos: u32 = DEFAULT_ANE_QOS;
-        // 0x21 = QOS_CLASS_USER_INTERACTIVE, what the step-1 harness set; 0 leaves the thread as it is.
+        // 0x21 = QOS_CLASS_USER_INTERACTIVE, what the first measurements set; 0 leaves the thread as it is.
         let mut thread_qos: u32 = 0x21;
 
         while let Some(arg) = raw.next() {
