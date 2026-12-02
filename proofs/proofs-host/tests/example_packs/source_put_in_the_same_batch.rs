@@ -42,3 +42,21 @@ fn a_card_whose_page_is_not_answered_as_the_move_read_it_does_not_land() {
         assert!(!stored(&mut vault, &card), "{answer:?}: no card landed");
     }
 }
+
+/// The door: `read_rows_after`, rows read in pages (the Gate's door reads Memory's table by range). The promise:
+/// pages handed on by the last key given cover every page of the pack's once, in key order, and end empty.
+#[test]
+fn a_body_reads_its_pages_in_pages_of_two_each_once_in_key_order() {
+    let mut vault = vault();
+    let mut written: Vec<Vec<u8>> = ["one", "two", "three"].iter().map(|text| record_key(RecordId(super::memory_from_a_body::page(&mut vault, text))).key).collect();
+    written.sort();
+    let (mut read, mut after) = (Vec::new(), None::<Vec<u8>>);
+    loop {
+        let page: Vec<Vec<u8>> = vault.owner(verbs::PAGES_AFTER, &(after.clone(), 2u64), home());
+        assert!(page.len() <= 2, "a page is cut at its count");
+        let Some(last) = page.last().cloned() else { break };
+        read.extend(page);
+        after = Some(last);
+    }
+    assert_eq!(read, written, "every page once, in key order");
+}
