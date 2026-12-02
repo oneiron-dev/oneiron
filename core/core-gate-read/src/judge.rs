@@ -1516,8 +1516,8 @@ impl Judged {
     }
 
     /// The view of the act's CALLER over `read`: the view the body of `by_pack`, the pack whose body made the call,
-    /// read in its own act: narrowed to every holder on the way and to the outer acts' audiences (`readers`), not to
-    /// this verb's own audience. With no such pack, the act's own view. It can NOT give a row the calling pack's body
+    /// read in its own act: narrowed to every holder on the way (`readers`), with no audience: neither this verb's own
+    /// nor an outer act's. With no such pack, the act's own view. It can NOT give a row the calling pack's body
     /// is not given, whatever the called verb's own body may read.
     pub fn callers_view(&self, read: &ReadState, by_pack: Option<&Name>) -> NarrowedView {
         match by_pack {
