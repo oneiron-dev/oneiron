@@ -20,8 +20,8 @@ use std::collections::BTreeSet;
 const RATE: u32 = 16_000;
 /// The script's sound: ten milliseconds for each byte of the text spoken.
 const SAMPLES_A_BYTE: usize = 160;
-const FIRST: &str = "The first sentence is here. ";
-const SECOND: &str = "The second one follows it.";
+const FIRST: &str = "The first sentence is here.";
+const SECOND: &str = " The second one follows it.";
 
 fn id(text: &str) -> Id {
     Id::of(Purpose::new("voice.bench"), &[text.as_bytes()])
@@ -459,10 +459,12 @@ fn say_speaks_a_long_text_as_several_calls_in_order_in_the_agents_voice_and_refu
     call.settings.insert(keys::CLAUSE_MAX_BYTES, Value::Int(30));
     let wanted = VoiceWanted { label: "narrator".into(), provider: Name::new("provider") };
     let say = |call: &Call, text: &str, voice: Option<VoiceWanted>| call.body_call(&verbs::SAY, postcard::to_allocvec(&SayAsked { text: text.into(), voice }).unwrap(), &[]);
-    let said: Said = postcard::from_bytes(&say(&call, &format!("{FIRST}{SECOND}"), Some(wanted.clone())).unwrap().output).unwrap();
-    assert_eq!(said.parts.iter().map(|p| (p.clause, p.sample_rate, p.pcm.len())).collect::<Vec<_>>(), [(0, RATE, FIRST.len() * 320), (1, RATE, SECOND.len() * 320)]);
+    // A text is cut after a sentence where one falls inside the bound (the copied `speakable`), not by the cadence.
+    let (one, two) = ("The first sentence is here. ", "The second one follows it.");
+    let said: Said = postcard::from_bytes(&say(&call, &format!("{one}{two}"), Some(wanted.clone())).unwrap().output).unwrap();
+    assert_eq!(said.parts.iter().map(|p| (p.clause, p.sample_rate, p.pcm.len())).collect::<Vec<_>>(), [(0, RATE, one.len() * 320), (1, RATE, two.len() * 320)]);
     let voice = Some("provider-voice-0001".to_string());
-    assert_eq!(call.made(), [Made::VoiceFor { voice: "narrator".into() }, Made::Speak { text: FIRST.into(), voice: voice.clone() }, Made::Speak { text: SECOND.into(), voice }]);
+    assert_eq!(call.made(), [Made::VoiceFor { voice: "narrator".into() }, Made::Speak { text: one.into(), voice: voice.clone() }, Made::Speak { text: two.into(), voice }]);
     assert_eq!(say(&call, " \n ", None).unwrap_err().word, words::TEXT_EMPTY);
     // With the pack `agent-voices` not installed a text is said in the speech offer's own voice.
     let plain = Call::new(Script::default());

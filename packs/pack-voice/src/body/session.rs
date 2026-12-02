@@ -10,6 +10,7 @@
 
 use super::say::{is_absent, sound_part};
 use super::{At, Inner, Step, done, refused};
+use crate::clauses::ClauseCutter;
 use crate::called::{AskArgs, Bind, CallAnswered, CallAsked, Finish, JudgeArgs, Mark, Message, Part, Reply, Role, TurnEnd, TurnPost, TurnPosted, Verdict, WAV, names};
 use crate::floor::{AudienceRead, Floor, FloorRefusal, FloorWords, WordsKind};
 use crate::forms::{CallStart, PartIn, PartOut, SessionPart, SessionParts, read_exactly, roster_of};
@@ -304,13 +305,16 @@ impl At<'_> {
         let render_refused = |why| part_refused(format!("the render refused the reply's text: {why:?}"));
         let mut render = RenderBuffer::default();
         render.start(epoch).map_err(render_refused)?;
-        if !written.is_empty() {
-            render.text(epoch, &written).map_err(render_refused)?;
-        }
+        // The text is sent on as clauses, in the cadence of the Settings; a clause leaves the render's buffer
+        // when it was sent. A long clause is split at the send into pieces of at most `voice.clause.max_bytes`,
+        // in order, and none is refused.
+        let mut cutter = ClauseCutter::new(self.settings().cadence()?);
+        let mut clauses = cutter.text(&written);
+        clauses.extend(cutter.done());
         let mut verdict_stopped = false;
-        // The text is done: each clause that waits is sent, then the buffer ends. A long clause is split at the
-        // send into pieces of at most `voice.clause.max_bytes`, in order, and none is refused.
-        'clauses: while let Some(clause) = render.end(epoch).map_err(render_refused)? {
+        'clauses: for text in clauses {
+            render.text(epoch, &text).map_err(render_refused)?;
+            let Some(clause) = render.flush(epoch).map_err(render_refused)? else { continue };
             for piece in pieces(&clause.text, max_bytes) {
                 // CHOICE[VOICE-3]: the stop on a verdict is a call beside the render, not a hook.
                 match self.may_be_said(piece)? {
@@ -330,6 +334,9 @@ impl At<'_> {
                 run.out.push(PartOut::Sound { epoch, sound: sound_part(submission, &sound) });
             }
             render.clause_sent(clause.submission);
+        }
+        if !verdict_stopped {
+            render.end(epoch).map_err(render_refused)?;
         }
         state.floor.reply_text_done(epoch);
         state.reply = Some(reply);

@@ -3,6 +3,7 @@
 //! and a call's state lives for the length of an act.
 
 use crate::forms::names as form;
+use crate::clauses::{DEFAULT_MIN_WORDS, DEFAULT_PUNCTUATION};
 use crate::listen_words::SHIPPED_LISTEN_WORDS;
 use crate::{EFFECT_SOUND_HANDED_OUT, PACK, called, keys, receipt_words, verbs, words};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
@@ -95,7 +96,9 @@ fn declared_keys() -> Vec<KeyDecl> {
         // The turns of a call are written by default; off, no turn of the call is written. One switch, and no
         // value of it is stricter than the other.
         KeyDecl::new(keys::TRANSCRIPTS_KEEP, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable).at(&vault_and_project),
-        // The owner's ruling of 1 Dec 2026: a voice that does not match gets less, by default, and he can change it.
-        KeyDecl::new(keys::MISMATCH_NARROWS, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).at(&vault_and_project),
+        // The cadence of the old voice chunker: a clause of a reply ends at one of these marks, or at white space
+        // once it holds this many words.
+        KeyDecl::new(keys::CLAUSE_PUNCTUATION, Value::Text(DEFAULT_PUNCTUATION.to_string()), Value::Text(DEFAULT_PUNCTUATION.to_string()), CompareRule::NotComparable),
+        number(keys::CLAUSE_MIN_WORDS, DEFAULT_MIN_WORDS as i64),
     ]
 }

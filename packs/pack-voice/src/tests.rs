@@ -35,7 +35,7 @@ fn the_answers_of_say_and_of_a_part_of_a_call_are_not_kept_and_every_key_is_norm
         assert!(decl.answer_not_kept && decl.is_write(), "{verb}: sound and words are in no kept answer");
     }
     assert!(d.keys.iter().all(|k| k.set_by == SetBy::Normal), "the brief's ruling (a): no key stands before a loss");
-    assert!(d.keys.iter().any(|k| k.name == keys::MISMATCH_NARROWS));
+    assert!(d.keys.iter().any(|k| k.name == keys::CLAUSE_MAX_BYTES));
 }
 
 #[test]

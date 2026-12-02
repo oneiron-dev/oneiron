@@ -2,6 +2,7 @@
 //! reader cannot take is refused with [`crate::words::SETTING_REFUSED`], and the text names the key that would let
 //! the act through.
 
+use crate::clauses::{Cadence, DEFAULT_MIN_WORDS, DEFAULT_PUNCTUATION};
 use crate::declaration::defaults;
 use crate::floor::{CUT_HOLD_MAX_MS, CUT_HOLD_MIN_MS, FloorHolds};
 use crate::listen_words::ListenWords;
@@ -25,6 +26,13 @@ impl InForce<'_> {
     /// `voice.clause.max_bytes`: at least one byte, so a text is always cut into pieces that say something.
     pub fn clause_max_bytes(&self) -> Result<usize, Refusal> {
         Ok(usize::try_from(self.number(&keys::CLAUSE_MAX_BYTES, defaults::CLAUSE_MAX_BYTES, 1)?).unwrap_or(usize::MAX))
+    }
+
+    /// `voice.clause.punctuation` and `voice.clause.min_words`: at least one word, so no character goes alone.
+    pub fn cadence(&self) -> Result<Cadence, Refusal> {
+        let punctuation = self.0.get(&keys::CLAUSE_PUNCTUATION).and_then(|v| v.as_text()).unwrap_or(DEFAULT_PUNCTUATION);
+        let min_words = usize::try_from(self.number(&keys::CLAUSE_MIN_WORDS, DEFAULT_MIN_WORDS as i64, 1)?).unwrap_or(usize::MAX);
+        Ok(Cadence::new(punctuation, min_words).expect("at least one word"))
     }
 
     /// `voice.utterance.max_seconds`: at least one second.

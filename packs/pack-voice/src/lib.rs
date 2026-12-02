@@ -13,6 +13,7 @@
 mod body;
 pub mod call_wording;
 pub mod called;
+pub mod clauses;
 mod declaration;
 pub mod early_recall;
 pub mod extraction_answer;
@@ -75,9 +76,13 @@ pub mod keys {
     pub const EARLY_RECALL_ROWS: Name = Name::new("voice.early_recall.rows");
     /// For calls with other people: off, no turn of the call is written.
     pub const TRANSCRIPTS_KEEP: Name = Name::new("voice.transcripts.keep");
-    /// On: a speaker whose voice matches nobody, or not the person the call is for, gets the smallest reach.
-    // CHOICE[VOICE-mismatch]: one Bool at the vault and a project, on by default; what a person may hear stays the Grant's.
-    pub const MISMATCH_NARROWS: Name = Name::new("voice.mismatch.narrows");
+    /// The marks that end a clause of a reply on its way to speech.
+    pub const CLAUSE_PUNCTUATION: Name = Name::new("voice.clause.punctuation");
+    /// How many words end a clause at white space.
+    pub const CLAUSE_MIN_WORDS: Name = Name::new("voice.clause.min_words");
+    // CHOICE[VOICE-mismatch]: the narrowing on a voice that matches nobody is one Bool, `voice.mismatch.narrows`,
+    // on by default, NORMAL, at the vault and a project. It is declared with the code that settles a speaker:
+    // a switch that changes nothing would be untrue (`NOTES.md`).
 }
 
 /// The one effect its writes reach: sound and heard words are handed to the caller. Unguarded; it changes no row.

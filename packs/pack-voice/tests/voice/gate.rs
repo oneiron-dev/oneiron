@@ -108,7 +108,7 @@ fn one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_w
     set(&mut vault, keys::CLAUSE_MAX_BYTES, Value::Int(45));
     let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &[]);
     let (answered, receipt) = part(&mut vault, Some(started.state), 1_000, utterance(), &[]);
-    let (first, second) = REPLY_WORDS.split_at(REPLY_WORDS.find("The second").expect("two sentences"));
+    let (first, second) = REPLY_WORDS.split_at(REPLY_WORDS.find(" The second").expect("two sentences"));
     let sounds: Vec<_> = answered.parts.iter().filter_map(|out| if let PartOut::Sound { epoch: 1, sound } = out { Some((sound.clause, sound.pcm.clone())) } else { None }).collect();
     assert_eq!(answered.parts.first(), Some(&PartOut::Heard { text: HEARD_WORDS.to_string() }));
     assert_eq!(sounds, [(0, handed_out(first)), (1, handed_out(second))], "the reply's clauses as sound, in order");
@@ -155,7 +155,7 @@ fn after_a_close_a_reopen_and_a_tick_voice_sessions_lists_no_call_and_nothing_of
     // The call lives in the state its caller holds: the next part is taken as before the close, once.
     let (ended, receipt) = part(&mut vault, Some(answered.state), 2_000, PartIn::HangUp, &[]);
     assert_eq!((ended.parts, receipt.word), (vec![PartOut::Ended], Some(receipt_words::ENDED)));
-    assert_eq!(asked(&mut vault).len(), 3, "the reopen and the tick started no call of a filler again");
+    assert_eq!(asked(&mut vault).len(), 4, "one hearing call, one reply and two clauses: the reopen and the tick started none again");
 }
 
 // Sentence 9, its second clause, through the real pack `egress-policy`: a pattern the Owner wrote decides "stop".
@@ -168,7 +168,7 @@ fn with_a_rule_of_egress_policy_in_force_a_verdict_stop_cuts_the_reply_with_voic
     set(&mut vault, Name::new("egress.patterns"), Value::List(vec![Value::Map(pattern)]));
     let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &[]);
     let (answered, receipt) = part(&mut vault, Some(started.state), 1_000, utterance(), &[]);
-    let first = &REPLY_WORDS[..REPLY_WORDS.find("The second").expect("two sentences")];
+    let first = &REPLY_WORDS[..REPLY_WORDS.find(" The second").expect("two sentences")];
     assert_eq!(answered.parts.len(), 3, "{:?}", answered.parts);
     assert!(matches!(&answered.parts[1], PartOut::Sound { epoch: 1, sound } if sound.pcm == handed_out(first)), "the clause the rule lets through is spoken");
     assert_eq!(answered.parts[2], PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_VERDICT });
