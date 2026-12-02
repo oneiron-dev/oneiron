@@ -428,6 +428,9 @@ pub(crate) struct FromOuter {
     pub(crate) inside_own_work: bool,
     /// The Owner's yes to an act further out that covers this one when it would ask (ruling R1, `held::Cover`).
     pub(crate) cover: Option<held::Cover>,
+    /// This act would ask and its last judgement found it under `cover`: it is spent under the yes where it goes on,
+    /// and it hands the cover on to the acts its body starts. An act that went with no ask hands nothing on.
+    pub(crate) covered: std::cell::Cell<bool>,
 }
 
 /// What an inner act read, handed up to the act whose body called it (need G1, the second reading's fourth heavy
@@ -842,11 +845,11 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
         // judgement takes the answer as a value.
         let model = gate.ports.sure_model.as_deref().filter(|_| judge::reads_a_model(read, &facts, &judged.power));
         let answer = model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
-        let wait = match judge::does_it_wait_paying(read, &facts, &judged.power, answer.as_ref(), None)? {
-            // Ruling R1: the Owner's yes to an act further out on this chain covers this act for the same request.
-            Waits::Ask { .. } if f.from_outer.cover.as_ref().is_some_and(|cover| cover.covers(&facts, &judged, &f.origin)) => Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() }),
-            wait => wait,
-        };
+        let wait = judge::does_it_wait_paying(read, &facts, &judged.power, answer.as_ref(), None)?;
+        // Ruling R1: the Owner's yes to an act further out on this chain covers this act for the same request.
+        let covered = matches!(wait, Waits::Ask { .. }) && f.from_outer.cover.as_ref().is_some_and(|cover| cover.covers(&facts, &judged, &f.origin));
+        f.from_outer.covered.set(covered);
+        let wait = if covered { Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() }) } else { wait };
         let beyond = facts.act.reaches.iter().any(|n| !judged.verb.effects.contains(n));
         if beyond && matches!(wait, Waits::Ask { .. }) {
             body_would_answer(gate, read, f, &judged)?;
@@ -1086,6 +1089,10 @@ fn to_the_end(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<Aske
     {
         return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
     }
+    // Ruling R1: an act the yes further out went for is spent under it here, where it goes on.
+    if let Some(cover) = f.from_outer.cover.as_ref().filter(|_| f.from_outer.covered.get()) {
+        cover.spend(&judged);
+    }
     let mut out = match run_body(gate, &f, &judged, times) {
         Ok(Ran::Answered(out)) => out,
         // Need G2: an entry that hears does its stretch in ONE commit, with the cursor; it cannot wait on a held act.
@@ -1307,7 +1314,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             if let Origin::Nested { audience: carried, .. } = &f.origin {
                 audience.extend(carried.iter().copied());
             }
-            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory(), owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()), cover: f.resumed.as_ref().and_then(|(held, _)| held::Cover::of(held, judged, &f.origin)).or_else(|| f.from_outer.cover.clone()) };
+            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory(), owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()), cover: f.resumed.as_ref().and_then(|(held, _)| held::Cover::of(held, judged, &f.origin)).or_else(|| f.from_outer.cover.clone().filter(|_| f.from_outer.covered.get())) };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);

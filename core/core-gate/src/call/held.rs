@@ -228,12 +228,14 @@ pub(crate) fn owed_by_a_redaction(view: &dyn View, batch: &Batch, arrived: &[cor
 
 /// Ruling R1 of the Gate's chain (the packs' needs TAG-N10, CHAN-R1, GPU-N1): what the Owner's yes to a held act
 /// covers below it, in the run that the yes starts. An act its own chain starts goes with no second ask when it is of
-/// the same class, reaches no guarded effect the ask did not name, makes no more money leave than the ask named (in
-/// its unit), is a verb of the held act's own pack or the fill of an operation a verb on the chain lists, and is bound
-/// to no row but the held act's own and at most one more, which the chain read at the version bound, and is the
-/// first act of its verb under this yes (a second act of the same verb is another request). Anything else asks
-/// again. It can NOT reach: an act of another chain, a later run of the held act (after it waited), a try of a
-/// pack's work, or an act whose wait is no ask (a refusal stays a refusal).
+/// the same class, reaches no guarded effect the ask did not name, makes no more money leave, with every act gone
+/// under this yes before it, than the ask named (in its unit), is a verb of the held act's own pack or the fill of an
+/// operation a verb on the chain lists, is bound to no row the held ask did not carry (a row it carried, only at the
+/// revision the ask froze), and is the first act of its verb under this yes (a second act of the same verb is another
+/// request). Anything else asks again. The cover is handed on only from the held act and from an act it covered
+/// (`FromOuter::covered`). It can NOT reach: an act below an act of the chain that went with no ask (another pack's
+/// verb), a later run of the held act (after it waited), a try of a pack's work, or an act whose wait is no ask (a
+/// refusal stays a refusal).
 #[derive(Clone, Debug)]
 pub(crate) struct Cover {
     pack: Name,
@@ -241,42 +243,58 @@ pub(crate) struct Cover {
     reaches: Vec<Name>,
     money: Option<(Name, u64)>,
     bound: Vec<(RowKey, Id)>,
-    /// The acts gone under this yes so far, by verb, shared down the chain.
-    spent: std::rc::Rc<std::cell::RefCell<Vec<(Name, CallId)>>>,
+    /// The acts gone under this yes so far, shared down the chain; written where an act goes on ([`Cover::spend`]).
+    spent: std::rc::Rc<std::cell::RefCell<Vec<Spent>>>,
+}
+
+/// One act gone under a yes: its verb, its call and the money it held.
+#[derive(Clone, Debug)]
+struct Spent {
+    verb: Name,
+    call: CallId,
+    held: Option<(Name, u64)>,
+}
+
+fn held_money(judged: &Judged) -> Option<(Name, u64)> {
+    match &judged.money {
+        judge::Money::Hold { unit, amount, .. } => Some((unit.clone(), *amount)),
+        _ => None,
+    }
 }
 
 impl Cover {
     /// The cover of the yes to `held`, resumed and judged now; none for a read.
     pub(crate) fn of(held: &HeldAct, judged: &Judged, origin: &Origin) -> Option<Cover> {
         let core_pack_api::Access::Write { class, .. } = &judged.verb.access else { return None };
-        let money = match &judged.money {
-            judge::Money::Hold { unit, amount, .. } => Some((unit.clone(), *amount)),
-            _ => None,
-        };
         let bound = match origin {
             Origin::Nested { bound, .. } => bound.clone(),
             _ => Vec::new(),
         };
-        Some(Cover { pack: judged.owner.clone(), class: class.clone(), reaches: held.reaches.clone(), money, bound, spent: Default::default() })
+        Some(Cover { pack: judged.owner.clone(), class: class.clone(), reaches: held.reaches.clone(), money: held_money(judged), bound, spent: Default::default() })
     }
 
-    /// True when the act judged with `facts` would ask and this yes covers it (the rules above).
+    /// True when the act judged with `facts` would ask and this yes covers it (the rules above). It reads what went
+    /// under the yes so far and writes nothing: the act judged again (after a hook's rewrite) is the same request.
     pub(crate) fn covers(&self, facts: &judge::WaitFacts, judged: &Judged, origin: &Origin) -> bool {
-        let Origin::Nested { fills, bound, read, .. } = origin else { return false };
+        let Origin::Nested { fills, bound, .. } = origin else { return false };
+        let spent = self.spent.borrow();
+        let before: Vec<&Spent> = spent.iter().filter(|gone| gone.call != judged.call).collect();
         let named = facts.act.guarded(facts.actor.kind).into_iter().all(|g| self.reaches.contains(&g.name()));
-        let money = match &judged.money {
-            judge::Money::Hold { unit, amount, .. } => self.money.as_ref().is_some_and(|(u, cap)| u == unit && amount <= cap),
-            _ => true,
+        let money = match held_money(judged) {
+            Some((unit, amount)) => self.money.as_ref().is_some_and(|(u, cap)| *u == unit && before.iter().filter_map(|gone| gone.held.as_ref().filter(|(v, _)| *v == unit)).fold(amount, |sum, (_, a)| sum.saturating_add(*a)) <= *cap),
+            None => true,
         };
-        let extra: Vec<&(RowKey, Id)> = bound.iter().filter(|row| !self.bound.contains(row)).collect();
-        let rows = extra.len() <= 1 && extra.iter().all(|row| read.contains(row));
+        let rows = bound.iter().all(|row| self.bound.contains(row));
+        let again = before.iter().any(|gone| gone.verb == judged.verb.name);
+        facts.act.class == self.class && named && money && (judged.owner == self.pack || fills.is_some()) && rows && !again
+    }
+
+    /// The act judged as `judged` goes on under this yes: written where it goes on, once for its call.
+    pub(crate) fn spend(&self, judged: &Judged) {
         let mut spent = self.spent.borrow_mut();
-        // The same act judged again (after a hook's rewrite) is the same request.
-        if !(facts.act.class == self.class && named && money && (judged.owner == self.pack || fills.is_some()) && rows) || spent.iter().any(|(verb, call)| *verb == judged.verb.name && *call != judged.call) {
-            return false;
+        if !spent.iter().any(|gone| gone.call == judged.call) {
+            spent.push(Spent { verb: judged.verb.name.clone(), call: judged.call, held: held_money(judged) });
         }
-        spent.push((judged.verb.name.clone(), judged.call));
-        true
     }
 }
 
