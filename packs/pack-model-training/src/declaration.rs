@@ -101,8 +101,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         outside,
         work(verbs::TAKE, form::RUN_REF, Undo::OneWay).calling(ports::COMPUTE, ports::COMPUTE_POLL).calling(ports::COMPUTE, ports::COMPUTE_FETCH),
         work(verbs::TEST, form::RUN_REF, Undo::OneWay),
-        work(verbs::BIND, form::BIND_ARGS, by(verbs::UNBIND)),
-        work(verbs::UNBIND, form::RUN_REF, by(verbs::BIND)),
+        // Not built: both refuse every call, so neither promises the other as its undo until they are.
+        work(verbs::BIND, form::BIND_ARGS, Undo::Unstated),
+        work(verbs::UNBIND, form::RUN_REF, Undo::Unstated),
         // A cancel ends an order that cannot be placed again under the same act: it is one-way.
         work(verbs::CANCEL, form::RUN_REF, Undo::OneWay),
         // A start's binding (filler or order, spec, key), committed before the dispatch: never chosen again.

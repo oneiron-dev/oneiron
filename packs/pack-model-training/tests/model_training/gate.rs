@@ -1,7 +1,7 @@
 //! The sentences of the gate (the brief's section 6) that can pass on the core as it is, one test each, named as
 //! the sentence. The others are NOT PASSED in `NOTES.md`, each with the need or the pack it waits for.
 
-use crate::harness::{done, home, note, notes, open, prepare, refused};
+use crate::harness::{home, note, notes, open, prepare, refused};
 use core_gate::core_body::part_a::setting::SET;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
@@ -95,7 +95,6 @@ fn a_members_change_of_train_sources_others_is_refused_and_an_owners_is_taken_an
     assert_eq!((*who, change.under), (owner, None), "the Owner's own change, under no Grant");
     let core_setting::ChangeOf::Value { from, to, .. } = &change.of else { panic!("a change of the value: {change:?}") };
     assert_eq!((from.clone(), to.clone()), (None, Some(others_on(&home_key()))), "from nothing to the Owner's list");
-    let _ = done;
 }
 
 /// A key that names a source family in a Setting's value only (no row stands at it).

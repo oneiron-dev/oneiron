@@ -137,6 +137,11 @@ impl TrainBody {
         if files.len() > pure::CHECKPOINT_FILES_MAX {
             return refuse(words::TOO_LARGE, format!("a checkpoint pins at most {} files", pure::CHECKPOINT_FILES_MAX));
         }
+        // The manifest is validated before the first byte is fetched (old `custody/stream.rs` lines 100 to 122):
+        // plain names of a fixed shape, each once, at least one weight shard.
+        if pure::checkpoint_well_formed(&CheckpointPin { model: String::new(), files: files.clone() }).is_err() {
+            return Ok(Polled::Unfit);
+        }
         // Every pinned length is bounded before the first fetch: no length overflows and no file outgrows memory.
         if let Some(file) = files.iter().find(|f| f.bytes > FILE_BYTES_MAX) {
             return refuse(words::TOO_LARGE, format!("{} pins {} bytes: a returned file holds at most FILE_BYTES_MAX = {FILE_BYTES_MAX}", file.name, file.bytes));

@@ -17,12 +17,17 @@ fn open_with(one_wrong_hash: bool) -> Vault {
 pub(crate) fn open_with_service(faults: Faults) -> (Vault, std::sync::Arc<std::sync::atomic::AtomicU32>) {
     let (d, body) = connector(faults);
     let trains = body.trains.clone();
+    (vault_with(d, body), trains)
+}
+
+/// A vault with this stand-in service installed beside both packs.
+fn vault_with(d: core_pack_api::Declaration, body: connector::Connector) -> Vault {
     let build = Build::default().with_pack(pack_notes::declaration(), pack_notes::body()).with_pack(pack_model_training::declaration(), pack_model_training::body()).with_pack(d.clone(), body);
     let mut vault = Vault::open(build);
     vault.install(&pack_notes::declaration());
     vault.install(&pack_model_training::declaration());
     vault.install(&d);
-    (vault, trains)
+    vault
 }
 
 pub(crate) fn base() -> CheckpointPin {
@@ -183,11 +188,27 @@ fn a_fetch_answering_more_than_its_stretch_is_refused_train_too_large() {
 /// Rule 5: a pinned length past the ceiling (the largest there is: no overflow) is refused before any fetch.
 #[test]
 fn a_pinned_length_past_the_ceiling_is_refused_before_any_fetch_by_the_ceilings_name() {
-    let (mut vault, _) = open_with_service(Faults { length_past_ceiling: true, ..Faults::default() });
+    let (d, body) = connector(Faults { length_past_ceiling: true, ..Faults::default() });
+    let fetches = body.fetches.clone();
+    let mut vault = vault_with(d, body);
     let run = started(&mut vault);
     let refusal = proofs_host::refused(vault.owner_answer(verbs::TAKE, &RunRef { run: run.run }, home()));
     assert_eq!(refusal.word, words::TOO_LARGE);
     assert!(refusal.why.contains("FILE_BYTES_MAX"), "{}", refusal.why);
+    assert_eq!(fetches.load(std::sync::atomic::Ordering::SeqCst), 0, "no fetch ran");
+}
+
+/// Old `training_pack/custody/stream.rs` lines 100 to 122: the manifest is validated before the first byte is
+/// fetched; a manifest that names a file twice fails the custody and no fetch runs.
+#[test]
+fn a_manifest_naming_a_file_twice_fails_the_custody_before_any_fetch() {
+    let (d, body) = connector(Faults { duplicate_file: true, ..Faults::default() });
+    let fetches = body.fetches.clone();
+    let mut vault = vault_with(d, body);
+    let run = started(&mut vault);
+    let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: run.run }, home());
+    assert_eq!(taken.state, RunState::CustodyFailed { word: words::CUSTODY_FAILED });
+    assert_eq!(fetches.load(std::sync::atomic::Ordering::SeqCst), 0, "no fetch ran");
 }
 
 /// Ruling 1: a start reads its parts in the same act; after an erase of a row the set was cut from, its part is gone

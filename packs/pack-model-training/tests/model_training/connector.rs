@@ -7,7 +7,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::rows::store::{BlobHash, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
-use pack_model_training::forms::{ComputeFetch, ComputeKey, ComputeState, FilePin, Measure, ProbeOutcome};
+use pack_model_training::forms::{ComputeAsk, ComputeFetch, ComputeKey, ComputeState, FilePin, Measure, ProbeOutcome};
 use pack_model_training::ports;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -45,6 +45,8 @@ pub struct Faults {
     pub flipped_probe: bool,
     /// The service answers `Ended` for another spec than the one asked about.
     pub other_spec: bool,
+    /// The end's manifest names `tokenizer.json` twice.
+    pub duplicate_file: bool,
     /// The train call reaches the service, which takes the run, and then its act is refused: as a stop between the
     /// service taking the run and the caller's commit.
     pub refused_after_train: bool,
@@ -55,6 +57,10 @@ pub struct Connector {
     faults: Faults,
     /// How many train calls reached the service.
     pub trains: Arc<AtomicU32>,
+    /// How many fetches reached the service.
+    pub fetches: Arc<AtomicU32>,
+    /// The keys the service was asked to train: a poll or a fetch of another key is not this service's run.
+    keys: Arc<std::sync::Mutex<std::collections::BTreeSet<core_pack_api::base::fingerprint::Id>>>,
 }
 
 pub fn connector(faults: Faults) -> (Declaration, Connector) {
@@ -69,7 +75,7 @@ pub fn connector(faults: Faults) -> (Declaration, Connector) {
     d.ports_filled = vec![ports::COMPUTE];
     d.grant_asked.powers = [TRAIN, POLL, FETCH].into_iter().collect();
     d.words.error_words = vec![Name::new("trainshop.unreadable")];
-    (d.clone(), Connector { declaration: d, faults, trains: Arc::default() })
+    (d.clone(), Connector { declaration: d, faults, trains: Arc::default(), fetches: Arc::default(), keys: Arc::default() })
 }
 
 impl CompiledBody for Connector {
@@ -80,8 +86,13 @@ impl CompiledBody for Connector {
     fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let unreadable = || Refusal::new(Name::new("trainshop.unreadable"), "the request does not read");
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
+        let not_ours = || Refusal::new(Name::new("trainshop.unreadable"), "no run of this service has that key");
         let output = if name == &FETCH {
             let ask: ComputeFetch = postcard::from_bytes(&request).map_err(|_| unreadable())?;
+            self.fetches.fetch_add(1, Ordering::SeqCst);
+            if !self.keys.lock().expect("the keys").contains(&ask.key) {
+                return Err(not_ours());
+            }
             let bytes = files().into_iter().find(|(n, _)| n == &ask.name).map(|(_, b)| b).unwrap_or_default();
             let from = (ask.from as usize).min(bytes.len());
             let to = (from + ask.len as usize).min(bytes.len());
@@ -107,6 +118,9 @@ impl CompiledBody for Connector {
                 DataTimeline { planned: Vec::new(), executed: vec![first, again] }
             });
             if name == &TRAIN {
+                // The service reads the training part, the base and the recipe: never a held-out part.
+                let ask: ComputeAsk = postcard::from_bytes(&request).map_err(|_| unreadable())?;
+                self.keys.lock().expect("the keys").insert(ask.key);
                 self.trains.fetch_add(1, Ordering::SeqCst);
                 if self.faults.refused_after_train {
                     return Err(Refusal::new(Name::new("trainshop.unreadable"), "the line dropped after the service took the run"));
@@ -123,6 +137,13 @@ impl CompiledBody for Connector {
             } else {
                 // A poll names the run's key and spec; the service answers for the run it was asked about.
                 let asked: ComputeKey = postcard::from_bytes(&request).map_err(|_| unreadable())?;
+                if !self.keys.lock().expect("the keys").contains(&asked.key) {
+                    return Ok(Answer { output: postcard::to_allocvec(&ComputeState::NotKnown).expect("a state encodes"), ..Answer::default() });
+                }
+                let mut pins: Vec<FilePin> = pins;
+                if self.faults.duplicate_file {
+                    pins.push(pins[1].clone());
+                }
                 let spec = if self.faults.other_spec { core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("trainshop.spec"), &[b"another"]) } else { asked.spec };
                 let probes = vec![ProbeOutcome { probe: "probe-1".into(), training_argmax: 3, export_argmax: if self.faults.flipped_probe { 4 } else { 3 }, max_logit_difference: 0.001 }];
                 ComputeState::Ended { files: pins, measures: vec![Measure { name: "loss".into(), value: 0.25 }], timeline, key: asked.key, spec, probes }
