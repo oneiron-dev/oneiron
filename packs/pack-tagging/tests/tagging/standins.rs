@@ -1,6 +1,6 @@
-//! Two stand-in packs. `talk` writes a turn and its messages in the form `src/talk.rs` reads (the pack `talk` is
-//! not built; its brief is the source). `model` answers `model.tag` and `model.offers` in the published forms of
-//! the pack `model`, with the JSON a Setting holds; it refuses as that pack does (`model.no_offer`, `model.unpaid`).
+//! The stand-in packs. `talk` writes a turn and its messages in the form `src/talk.rs` reads (the pack `talk` is
+//! not built; its brief is the source). `tagger` is the OUTSIDE tagger: a filler of the port `model.slot` of the
+//! real pack `model-routing`, which serves `model.tag` and `model.offers` in these tests. `listener` hears.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -10,12 +10,11 @@ use core_pack_api::rows::memory::{EntityId, NewEntity, Source, TABLE_ENTITY, Wri
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, DocumentForm, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version, read_input};
-use pack_tagging::slot::{CallAsked, Finish, Locality, OfferAble, PaidBy, Part};
 use pack_tagging::talk::to_hex;
 use serde::{Deserialize, Serialize};
 
 fn unreadable(pack: &'static str) -> Refusal {
-    let word = if pack == "talk" { Name::new("talk.unreadable") } else { Name::new("model.unreadable") };
+    let word = if pack == "talk" { Name::new("talk.unreadable") } else { Name::new("tagger.unreadable") };
     Refusal::new(word, format!("the input of the stand-in {pack} does not read"))
 }
 
@@ -98,35 +97,44 @@ pub mod talk {
     }
 }
 
-pub mod model {
+/// The OUTSIDE tagger behind the real pack `model-routing`: a filler of its port `model.slot`, as the fillers of
+/// that pack's own tests are. It answers a request with the JSON a Setting of its own holds, or with the failure
+/// that Setting names, and keeps one row for each request it was handed.
+pub mod tagger {
     use super::*;
-    pub const PACK: Name = Name::new("model");
-    pub const TAG: Name = Name::new("model.tag");
-    pub const OFFERS: Name = Name::new("model.offers");
-    /// The JSON the tag slot answers; `unpaid`: the payer's line refuses the hold.
-    pub const ANSWER: Name = Name::new("model.standin.answer");
-    /// The model that serves the tag slot on this machine; empty: the role is bound to nothing.
-    pub const SERVES: Name = Name::new("model.standin.serves");
-    /// One row for each call of `model.tag` that was served: the count of what the tagger was asked.
-    pub const CALLS: Name = Name::new("model.standin.calls");
-    pub const NO_OFFER: Name = Name::new("model.no_offer");
-    pub const UNPAID: Name = Name::new("model.unpaid");
-    const ROWS: Name = Name::new("model.rows");
-    pub const TAGGER: &str = "stand-in-tagger-v1";
+    use core_pack_api::ActInput;
+    use core_pack_api::rows::scope::Place;
+    use pack_model_routing::forms::names as form;
+    use pack_model_routing::forms::{CacheWindows, CallKind, Failure, FailureClass, Finish, Locality, Model, ModelHere, Offer, PaidBy, Part, Prices, Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest, Terminal};
+    use pack_model_routing::{port, verbs};
+    use proofs_host::Vault;
+    use std::collections::BTreeMap;
+    pub const PACK: Name = Name::new("tagger");
+    const DESCRIBE: Name = Name::new("tagger.describe");
+    const SERVE: Name = Name::new("tagger.serve");
+    /// The JSON the tagger answers; `cut_after_send` and `rate_limited`: the failure it answers with.
+    pub const ANSWER: Name = Name::new("tagger.answer");
+    /// One row for each request the tagger was handed: the fingerprint of the request, as the tag pack makes it.
+    pub const CALLS: Name = Name::new("tagger.calls");
+    const ROWS: Name = Name::new("tagger.request_rows");
+    /// The two models of the catalogue; the season binds the tag slot's role to the first.
+    pub const MODEL: &str = "stand-in/tagger-v1";
+    pub const OTHER_MODEL: &str = "stand-in/tagger-v2";
+    /// The role the serving pack binds the purpose `tag` to.
+    const ROLE: &str = "extraction_encoder";
 
     pub fn declaration() -> Declaration {
         let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
         d.body = BodyForm::Compiled;
         d.kinds = vec![KindDecl::new(CALLS, CALLS, Shape::Table)];
         d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
-        // As the pack `model` publishes them: a write of reversible work that is one way, and a read.
-        d.verbs = vec![
-            VerbDecl::write(TAG, Name::new("model.form.call_asked"), Name::new("model.form.call_answered"), REVERSIBLE_WORK, Undo::OneWay, &[ROWS]),
-            VerbDecl::read(OFFERS, Name::new("model.form.offers_asked"), Name::new("model.form.offers_shown")),
-        ];
-        let text = |key, default: &str| KeyDecl::new(key, Value::Text(default.into()), Value::Text(default.into()), CompareRule::NotComparable);
-        d.keys = vec![text(ANSWER, ""), text(SERVES, TAGGER)];
-        d.words.error_words = vec![NO_OFFER, UNPAID, Name::new("model.unreadable")];
+        let mut serve = VerbDecl::write(SERVE, form::SLOT_REQUEST, form::SLOT_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[ROWS]).filling(port::SLOT, port::SERVE);
+        serve.answer_not_kept = true;
+        d.verbs = vec![VerbDecl::read(DESCRIBE, form::NOTHING, form::SLOT_DESCRIBED).filling(port::SLOT, port::DESCRIBE), serve];
+        d.ports_filled = vec![port::SLOT];
+        d.grant_asked.powers = [DESCRIBE, SERVE].into_iter().collect();
+        d.keys = vec![KeyDecl::new(ANSWER, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable)];
+        d.words.error_words = vec![Name::new("tagger.unreadable")];
         d
     }
 
@@ -134,29 +142,77 @@ pub mod model {
         Standin(declaration())
     }
 
-    pub(super) fn call(decl: &Declaration, name: &Name, cx: &ActContext, input: &[u8]) -> Result<Answer, Refusal> {
-        let verb = decl.verbs.iter().find(|verb| verb.name == *name).ok_or_else(|| unreadable("model"))?;
-        let frame = read_input(verb, &cx.place, input)?;
-        let text = |key: &Name| cx.settings.get(key).and_then(Value::as_text).unwrap_or_default().to_string();
-        let serves = text(&SERVES);
-        if *name == OFFERS {
-            let able: Vec<OfferAble> = (!serves.is_empty()).then(|| OfferAble { offer: "stand-in-offer".into(), model: serves, provider: "stand-in".into(), locality: Locality::OnDevice, paid: PaidBy::Free }).into_iter().collect();
-            return done(&("extraction_encoder".to_string(), able, Vec::<()>::new()), Batch::new());
+    fn offer_of(model: &str) -> String {
+        format!("offer-{}", model.replace('/', "-"))
+    }
+
+    /// The catalogue of the serving pack, put by the Owner at `place` through that pack's own verbs: one
+    /// provider (this filler), the two models with one offer each, and the season that binds the tag slot's role.
+    pub fn catalogue_at(vault: &mut Vault, place: Place) {
+        let put = |vault: &mut Vault, verb: Name, bytes: Vec<u8>| {
+            let changed: RowsChanged = proofs_host::decode(&proofs_host::done(vault.call(None, verb.clone(), ActInput { args: bytes, ..ActInput::default() }, place), &verb).0);
+            assert_eq!(changed, RowsChanged { put: 1, removed: 0 });
+        };
+        let bytes = |row: &dyn erased::Row| row.bytes();
+        let provider = Provider {
+            name: "tagger".into(),
+            filler: PACK,
+            // A provider with a host: an offer of a provider with none waits for its filler's report of this machine.
+            locality: Locality::ThirdParty,
+            host: Some("tagger.example.com".into()),
+            base_path: "/v1".into(),
+            login: None,
+            codecs: BTreeMap::from([(CallKind::Tag, "stand-in.tag".to_string())]),
+            requests_a_minute: 0,
+            cache: CacheWindows::default(),
+            prepaid: false,
+            sends_output_cap: false,
+            max_output_tokens: 0,
+        };
+        put(vault, verbs::PROVIDER_PUT, bytes(&provider));
+        for name in [MODEL, OTHER_MODEL] {
+            let model = Model { id: name.into(), kinds: vec![CallKind::Tag], takes_images: false, takes_audio: false, context_tokens: 100_000, max_output_tokens: 1_000, prices: Prices::default(), descriptions: ["a tagger".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
+            put(vault, verbs::MODEL_PUT, bytes(&model));
+            put(vault, verbs::OFFER_PUT, bytes(&Offer { name: offer_of(name), model: name.into(), provider: "tagger".into(), wire_model: name.into(), kinds: vec![CallKind::Tag], paid: PaidBy::Free }));
         }
-        let asked: CallAsked = postcard::from_bytes(&frame.args).map_err(|_| unreadable("model"))?;
+        put(vault, verbs::SEASON_PUT, bytes(&Season { name: "latest".into(), roles: BTreeMap::from([(ROLE.to_string(), vec![offer_of(MODEL)])]), replaced: None }));
+    }
+
+    /// The Owner's Setting of the serving pack that binds the tag slot's role to these models' offers, in the
+    /// whole vault; none: the role is bound to nothing, and no tagger serves.
+    pub fn bind(vault: &mut Vault, models: &[&str]) {
+        let offers = Value::List(models.iter().map(|model| Value::Text(offer_of(model))).collect());
+        let answer = vault.set(None, pack_model_routing::keys::ROLES, Value::Map([(ROLE.to_string(), offers)].into_iter().collect()));
+        vault.done_or_confirmed(answer, &Name::new("setting.set"));
+    }
+
+    mod erased {
+        pub trait Row {
+            fn bytes(&self) -> Vec<u8>;
+        }
+        impl<T: serde::Serialize> Row for T {
+            fn bytes(&self) -> Vec<u8> {
+                postcard::to_allocvec(self).expect("plain data")
+            }
+        }
+    }
+
+    pub(super) fn call(name: &Name, cx: &ActContext, input: &[u8]) -> Result<Answer, Refusal> {
+        let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable("tagger"))?.args;
+        if *name == DESCRIBE {
+            let models = [MODEL, OTHER_MODEL].map(|model| ModelHere { model: model.to_string(), ready: true, kinds: vec![CallKind::Tag] }).to_vec();
+            return done(&SlotDescribed { models, serve_keeps_no_answer: true }, Batch::new());
+        }
+        let request: SlotRequest = postcard::from_bytes(&request).map_err(|_| unreadable("tagger"))?;
         // The fingerprint of the request it was sent, as the tag pack makes it: kept in the row of the call.
-        let Some(Part::Text { text: request, .. }) = asked.messages.first().and_then(|message| message.parts.first()) else { return Err(unreadable("model")) };
-        let served = Id::of(pack_tagging::input::INPUT, &[request.as_bytes()]);
-        if serves.is_empty() {
-            return Err(Refusal::new(NO_OFFER, "the role is bound to no offer"));
-        }
-        let answer = text(&ANSWER);
-        if answer == "unpaid" {
-            return Err(Refusal::new(UNPAID, "the payer's line refused the hold"));
-        }
-        let parts = vec![Part::Text { text: answer, signature: None }];
-        // `CallAnswered`: parts, finish, usage, then `ServedBy` (offer, model, locality, passed over, cost, attempt).
-        let answered = (parts, Finish::Stop, None::<pack_tagging::slot::Usage>, "stand-in-offer".to_string(), serves, Locality::OnDevice, Vec::<()>::new(), None::<u64>, cx.act);
+        let Some(Part::Text { text: sent, .. }) = request.messages.first().and_then(|message| message.parts.first()) else { return Err(unreadable("tagger")) };
+        let served = Id::of(pack_tagging::input::INPUT, &[sent.as_bytes()]);
+        let answer = cx.settings.get(&ANSWER).and_then(Value::as_text).unwrap_or_default().to_string();
+        let answered = match answer.as_str() {
+            "cut_after_send" => SlotAnswer::Failed(Failure::of(FailureClass::CutAfterSend)),
+            "rate_limited" => SlotAnswer::Failed(Failure::of(FailureClass::RateLimited)),
+            _ => SlotAnswer::Served { parts: vec![Part::Text { text: answer, signature: None }], terminal: Terminal { finish: Finish::Stop, usage: None, model_answered: None, partial: None } },
+        };
         done(&answered, Batch::new().put(Draft::of(RowKey::new(CALLS, cx.act.to_stored().to_vec()), CALLS, cx.place, &served)))
     }
 }
@@ -219,7 +275,7 @@ impl CompiledBody for Standin {
         match self.0.name.as_str() {
             "talk" => talk::call(&self.0, name, cx, view, input, core),
             "listener" => listener::call(view, input, core),
-            _ => model::call(&self.0, name, cx, input),
+            _ => tagger::call(name, cx, input),
         }
     }
 

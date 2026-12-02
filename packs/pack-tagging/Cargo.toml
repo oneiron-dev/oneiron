@@ -25,7 +25,8 @@ core-pack = { workspace = true }
 core-secret = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
-# The pack that serves the tag slot: its forms are compared byte for byte with this pack's copy (`src/slot.rs`).
+# The pack that serves the tag slot: it is installed in the tests' vault, and its forms are compared byte for
+# byte with this pack's copy (`src/slot.rs`).
 pack-model-routing = { path = "../pack-model-routing" }
 proptest = { workspace = true }
 
