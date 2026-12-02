@@ -114,7 +114,8 @@ pub enum UnreadWhy {
     NotShown,
     /// The row's version is not the one asked (`extract.source_moved`).
     SourceMoved,
-    /// No saved tags cover it and no reading by a model is made (the model path waits: see NOTES.md).
+    /// Not answered since the reading by a model (a row with no tags is read, or `NotRead`); kept so that the numbers
+    /// of the variants after it stay as published.
     NoTags,
     /// The row is of a kind the pack does not read.
     NotEligible,

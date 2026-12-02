@@ -1,10 +1,10 @@
 # pack-claim-extraction (`extract`): notes of the first build
 
 Three numbers, on the builders' machine (shared with other builders; `tools/crate_seconds.sh`, the median of three):
-`cargo check -p pack-claim-extraction` after a one-line edit 0.47 s (the workspace's check after it 0.57 s); the
-pack's tests 2.55 s, build and run (68 tests: 58 in the crate, 10 through the base host); 7,219 lines of Rust in the
-crate, of which 5,886 are code (1,416 of them this build's spine, the rest the pure modules ported before it,
-`PORTED.md`) and 1,333 tests (574 of them this build's).
+`cargo check -p pack-claim-extraction` after a one-line edit 0.80 s (the workspace's check after it
+0.89 s); the pack's tests 5.13 s (2.55 s at an earlier, less loaded measurement), build and run (71 tests: 58 in the crate, 13 through the base host);
+7,830 lines of Rust in the crate, of which 6,313 are code (1,842 of them this build's spine, the rest the pure
+modules ported before it, `PORTED.md`) and 1,517 tests (758 of them this build's).
 
 The pack reads someone's own words and answers candidates (subject, predicate, value, confidence), each bound by
 code to its passage and a quote found exactly once; it stores no candidate and changes no belief. It keeps the list
@@ -22,13 +22,18 @@ the pack map, "Pack claim-extraction"; brief: `claim-extraction`.
 | 5 | NOT PASSED: NAMES[memory-consolidation] | `consolidate.settle` is not built and that pack has no names: the two hooks are declared and enqueue nothing. Also needed then: a work kind of this pack for each hook's Enqueue (page 04: a hook enqueues WORK of its own pack, a CoreOnly entry) |
 | 6 | PASSED | `gate::an_erase_of_the_claim_takes_its_hints_out_of_the_word_index_in_the_same_commit_and_an_erase_of_the_content_removes_its_owed_row`: the body switched off for both erases; the core's search and a scan of every stored row find nothing after them |
 | 7 | PASSED | `gate::a_reader_who_may_not_read_a_passage_gets_no_candidate_from_it`: a member elsewhere gets no span and the turn reads `NotShown`; a person with no power is refused `grant.missing_power` |
-| 8 | NOT PASSED: G41, MW-1 | no reading by a model is built (below). Candidates from tags are returned with no model call (sentence 1) |
-| 9 | PASSED, in part | data with no copy: the pack deletes hint rows only (the erase door asserts the claim stands after a drop); the sweep hears no diary (by construction). NOT PASSED, the secret half: no passage goes to any model (G109) |
+| 8 | NOT PASSED: MW-1, G41 | the half that can be shown: `model::money_leaving_a_reading_by_a_model_whose_call_would_be_paid_is_not_started_and_no_ask_stands` (the role bound to an offer paid by use alone: not started, no ask, `NotRead`). Not shown: a call that would ASK refused instead of held (G41: `nobody_waits` is read by no code; a held call is waited on). Under the default policy the Owner's reading at a free offer goes with no ask. Candidates from tags need no model (sentence 1) |
+| 9 | PASSED, in part | data with no copy: the pack deletes hint rows only (the erase door asserts the claim stands after a drop); the sweep hears no diary (by construction). NOT PASSED, the secret half: a passage goes to whatever offer the purpose `extraction` binds, a third party's too; a route that admits a passage is G109 |
 
 The four every pack owes: installed and used with no step by hand (`gate::installed_and_used_with_no_step_by_hand`);
 close, reopen and tick with the same result once (sentence 4); a second reader who must not see does not see
 (sentence 7); an erase reaches everything with the body switched off (sentence 6). Byte for byte with the landed
-`tagging` pack: `saved_tags::the_forms_of_tag_read_are_byte_for_byte_the_landed_tagging_packs`.
+packs: `saved_tags::the_forms_of_tag_read_are_byte_for_byte_the_landed_tagging_packs`,
+`model::the_forms_of_model_generate_are_byte_for_byte_the_landed_model_routing_packs`. The reading by a model:
+`model::a_row_with_no_saved_tags_is_read_by_a_model_whose_quotes_and_people_are_bound_by_code`, against the landed
+`model-routing` and a stand-in provider behind its port `model.slot` (its shapes copied from that pack's own test
+filler, `packs/pack-model-routing/tests/model_routing/fillers.rs`), under the Owner's row "reversible work never
+asks"; no kept answer and no row of the pack holds the passage's words after it.
 
 ## What this build added, and the old lines each piece stands for
 
@@ -38,6 +43,8 @@ close, reopen and tick with the same result once (sentence 4); a second reader w
 | the owed list and the entry that hears (REWRITE) | `body/owed.rs` | 162 | `dreamer_prefilter/` screen.rs, receipts.rs, supersession.rs, mod.rs, config.rs, setting_keys.rs, tables.rs (1,043) |
 | candidates from saved tags (PORT) | `body/candidates.rs`, `talk.rs`, `tag_forms.rs` | 347 | `dreamer_consolidation/relation_extraction.rs` 1 to 268 (268); the tag forms are `tagging`'s, spelled again |
 | hints (PORT) | `body/hints.rs` | 103 | `batch/lexical_query_hints.rs` (705) |
+| the reading by a model: the request and the reply's binding, people (PORT) | `body/model_reading.rs`, `model_forms.rs`, `EXTRACTOR.md` | 327 | `executor/extraction.rs` (743), `executor/extraction/wire.rs` (703), `extracted_people.rs` (301): the binding rules are the ported modules' |
+| the sieve's flags in the owed row | in `body/owed.rs` | 41 | `dreamer_wake/sieve/rules.rs` use (the rules are ported) |
 | the screen and the phrase reading as verbs | `body/reads.rs` | 89 | the ported scorer and temporal reader (`PORTED.md`) |
 | the dispatch, settings, writer | `body/mod.rs` | 170 | none |
 
@@ -54,16 +61,29 @@ close, reopen and tick with the same result once (sentence 4); a second reader w
 - Nothing else of the pack's is stored.
 
 ## What is NOT done, each with its reason
-- THE READING BY A MODEL (the brief's PORT rows "the request" and "binding the reply", "people a reply declares", "candidates from a document's segments"): the pure modules are ported (`call_labels`, `turn_projection`, `reply_wire`, `quote_binding`, `declared_people`, `document_segments`) and NOT wired. A held `model.generate` cannot be refused instead of waited on (G41: `nobody_waits` is read by no code), so a reading would leave a held act behind a done read and sentence 8 could not hold; a paid call is MW-1. The next run wires `model.generate` (a dev-dependency, bytes compared) with the extractor's prompt as a declared file, `extract.model.effort`, `extract.docs.segments_per_read`, and the prospective queries as hints.
-- The sieve's rules (ported) do not feed the owed score: the thirteen numbers of the policy row (`dreamer_wake/sieve/policy.rs`) are not ported and the brief's section 9 leaves the joining of the two screens open. The R1 keys are not declared until code reads them.
-- `extract.prior.project` (the projector and its key `extract.prior.every`): NOT STARTED; G132 can wait; `provider_confidence.rs` is its list of cases.
-- `extract.read_when_empty`: not declared (CE1-N1).
-- `extract.sweep.every`: not declared: G2 is built, the entry that hears keeps the list; a cadence job is not needed.
+- The request of the old executor showed the model the people and heads already known at the place, in stable
+  pages (`neighbourhood.rs`, `resources/`): not ported, those reads go through Memory and entity resolution. Today a
+  reading shows the row's own pieces only, and every subject is a person the reply declares (`new:P<n>`), bound to
+  served words of an admitted speaker (#8770). Listed subjects (`P<n>`) and claims as evidence (`C<n>`) wait for it.
+- Conversations an owner set aside (`excluded_conversations.rs`): not carried; there is no such row in the new form
+  yet (one line for the lead when one is named).
+- A call that does not wait (G41); the route and payer of the call (G109); a paid call (MW-1).
+- Candidates from a document's segments: no document kind is heard or named (`source-import` brings documents in,
+  no names); the ported `document_segments` waits, and `extract.docs.segments_per_read` with it.
+- The sieve's thirteen policy numbers (`dreamer_wake/sieve/policy.rs`, interests and confidences) are not ported:
+  the rules' flags are counted as features and do not change the score (brief section 9 leaves the join open).
+- `extract.prior.project` (the projector and its key `extract.prior.every`): NOT STARTED; G132 can wait;
+  `provider_confidence.rs` is its list of cases.
+- `extract.read_when_empty`: not declared (CE1-N1). `extract.model.effort`: not declared: `model.generate` takes no
+  effort in its form; it comes back when the serving pack takes one.
+- `extract.sweep.every`: not declared: G2 is built, the entry that hears keeps the list.
 - Hearing by the property "source content": kinds are heard by name (`notes.note`, `talk.turn`).
+- The two hooks after `consolidate.settle` enqueue nothing (NAMES[memory-consolidation]).
 
 ## The names other packs lean on
 `NAMES.md` in the job folder is the whole page: the verbs `extract.candidates`, `extract.screen`, `extract.phrase.read`
 (the workspace's one temporal phrase reader), `extract.owed.page`, `extract.owed.done`, `extract.owed.reopen`,
 `extract.hint.put`, `extract.hint.drop`; the kinds `extract.owed` and `extract.hint`; the words. A caller of
-`extract.candidates` needs `tag.read` too (a nested verb needs the first caller's power).
+`extract.candidates` needs `tag.read`, `model.generate.unkept`, `model.bind` and `model.attempt.free.unkept` too
+(a nested verb needs the first caller's power).
 NAMES[talk]: a turn's `side` reads `A` as the person, `B` as the agent, a word of `extract.speakers` as that speaker.
