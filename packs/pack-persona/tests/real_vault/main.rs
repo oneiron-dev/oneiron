@@ -16,6 +16,8 @@ use pack_persona::{PACK, body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, holds, refused};
 use serde::Serialize;
 
+mod proposing_pack;
+
 const TEST: Purpose = Purpose::new("persona.real_vault_test");
 
 /// A style token no other row of a test vault holds: what an erase must take.
@@ -423,6 +425,35 @@ fn a_proposed_style_leaves_the_acting_value_unchanged_until_the_person_accepts_i
 
     let _: ExpressionWritten = did(&mut vault, Some(ada), verbs::EXPRESSION_ACCEPT, &ExpressionRef { claim: terse });
     assert_eq!(values(&mut vault, Some(ada), her), [(ExpressionValue::Style("terse".into()), SaidBy::Inferred)], "from her accept on the proposed style acts");
+}
+
+/// Sentence 3, a PACK as the proposer. A pack's job proposes a style under the pack's own Grant: it does not act
+/// before the person's accept, and from her accept on it acts (the accept is the person's act, whoever proposed).
+#[test]
+fn a_style_a_pack_proposed_acts_from_the_persons_accept_on_and_not_before() {
+    let (proposer, proposer_body, subject) = proposing_pack::proposing("terse", home());
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(proposer.clone(), proposer_body));
+    vault.install(&declaration());
+    let ada = vault.let_in("Ada", Some(home()));
+    let her: Id = ada.person.into();
+    // NOT here: a value of her own first. The pack is not shown her entity, and its write of the entity again is
+    // refused `gate.stale` (LEAD.md, PERSONA-PACK-ENTITY).
+    // The Owner's row "reversible work never asks": a pack (an actor with no role) is otherwise always asked.
+    vault.never_ask_for_reversible_work();
+    vault.install(&proposer);
+    // Told after the install's own tick, so the job's one firing below is its only proposal.
+    subject.set(her).expect("told once");
+    let fired = vault.tick_after(proposing_pack::EVERY_MS + 1);
+    let asks = vault.open_asks();
+    let (receipts, refusals) = vault.ticks_and_refusals(4);
+    assert_eq!(refusals, [], "the pack's proposal lands: {fired:?} {asks:?} {receipts:?}");
+    let claims = stored_claims(&mut vault, &kinds::EXPRESSION);
+    let (terse, stored) = claims.iter().find(|(_, claim)| claim.value == "terse").unwrap_or_else(|| panic!("the pack's proposal is stored: {fired:?} {asks:?} {receipts:?}")).clone();
+    assert_eq!(stored.approval, ApprovalState::Proposed, "a pack's proposal waits: {stored:?}");
+    assert_eq!(stored.source, Source::ToolOutput, "a pack's proposal is labelled a tool's output");
+    assert_eq!(values(&mut vault, Some(ada), her), [], "before her accept it does not act");
+    let _: ExpressionWritten = did(&mut vault, Some(ada), verbs::EXPRESSION_ACCEPT, &ExpressionRef { claim: terse });
+    assert_eq!(values(&mut vault, Some(ada), her), [(ExpressionValue::Style("terse".into()), SaidBy::Inferred)], "from her accept on the pack's proposal acts");
 }
 
 /// Sentence 4, against the REAL board. The section for a room with a guest: the board builds a frame for the guest and
