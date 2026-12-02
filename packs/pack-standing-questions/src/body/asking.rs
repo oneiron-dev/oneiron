@@ -80,13 +80,19 @@ pub(super) fn ask(_body: &StandqBody, cx: &ActContext, view: &dyn View, asked: A
     Ok(Answer { output: encode(&done), ends_in: ended_in(&done), ..Answer::default() })
 }
 
+/// The answers the act may read among the claims about each unit of a version: claims of the kind `standq.answer`,
+/// read unit by unit (the claims about a unit sit under its id), never the vault's whole claim table.
+fn answers_about(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, units: &[EntityId]) -> Vec<core_pack_api::rows::memory::Seen> {
+    let filter = Filter { kinds: vec![kinds::ANSWER], inside: Some(cx.place), ..Filter::default() };
+    units.iter().flat_map(|unit| core.memory().read_rows_after(view, &TABLE_CLAIM, &filter, &unit.id().to_stored(), None, 0)).collect()
+}
+
 /// The answers of one version the act may read: claims of the kind `standq.answer` with the version's predicate.
 pub(super) fn answers_of(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, question: &EntityId, version: u32) -> Vec<AnswerShown> {
     let Some(predicate) = answer_predicate(question, version) else { return Vec::new() };
     let Ok(row) = version_of(cx, view, question, version) else { return Vec::new() };
-    let filter = Filter { kinds: vec![kinds::ANSWER], inside: Some(cx.place), ..Filter::default() };
     let mut shown = Vec::new();
-    for seen in core.memory().read_rows(view, &TABLE_CLAIM, &filter, 0) {
+    for seen in answers_about(cx, view, core, &row.authored.units) {
         let (Some(claim), Some((unit, id))) = (seen.row.read::<ClaimBody>(), claim_of_key(&seen.key)) else { continue };
         if claim.predicate != predicate {
             continue;
@@ -117,11 +123,11 @@ pub(super) fn withdraw(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, a
         return Err(super::no_such_question(&asked.question));
     }
     let Some(predicate) = answer_predicate(&asked.question, asked.version) else { return Err(super::no_such_question(&asked.question)) };
-    let filter = Filter { kinds: vec![kinds::ANSWER], inside: Some(cx.place), ..Filter::default() };
+    let units = version_of(cx, view, &asked.question, asked.version)?.authored.units;
     let writer = writer(cx, core);
     let mut batch = Batch::new();
     let mut withdrawn = 0u32;
-    for seen in core.memory().read_rows(view, &TABLE_CLAIM, &filter, 0) {
+    for seen in answers_about(cx, view, core, &units) {
         let Some(claim) = seen.row.read::<ClaimBody>() else { continue };
         if claim.predicate != predicate || claim.belief != core_pack_api::rows::memory::BeliefState::Believed {
             continue;
