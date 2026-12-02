@@ -1,5 +1,7 @@
 # core-setting: notes of the builder (notion 9, Setting)
 
+The fan-out, 2 Dec 2026: check 0.28 s | tests 1.53 s | 6,542 lines of Rust (`RUNS=3 JOBS=5 tools/crate_seconds.sh`, on the builders' host, other builders on the machine, Wed 2 Dec 2026). `SettingPlace`, `SlotStanding` and `Source` are defined in `core-decls` (`setting`), where a pack's body names them in the input of `setting.set` and the answer of `setting.read`; this crate names them again at the same paths. How a place is written in a row's key stays here (the private trait `InRowKey` of `row.rs`). No rule changed.
+
 Check after a warm one-line edit: 0.44 s. Tests (`cargo test -p core-setting`): 2.74 s. Lines of Rust: 6,611 (code 3,402; tests 3,209 in `tests.rs`, `tests/` and the test modules of `key.rs` and `compare.rs`). From `tools/crate_seconds.sh core-setting` on the builders' host, 5 jobs, at a load of about 30 on 32 threads; the same edit across the workspace 4.65 s.
 
 ## The fan-out: three findings of the read of the whole core, mended (H3 with M31, H10, H18; fixed form `id | kind | weight | one line`)

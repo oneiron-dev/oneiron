@@ -1302,7 +1302,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             if let Origin::Nested { audience: carried, .. } = &f.origin {
                 audience.extend(carried.iter().copied());
             }
-            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory() };
+            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory(), owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()) };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
@@ -1452,7 +1452,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };
     // Need G4: the work the body enqueues, and for a try's entry the end of its try, both in this act's commit.
-    let armed = match work::batch_of(gate, &read, f, judged, &out.work, &out.next, &under, times).map(|batch| armed.and(batch)) {
+    let armed = match work::batch_of(gate, &read, f, judged, &out.work, &out.next, &under, times, &mut notes).map(|batch| armed.and(batch)) {
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };
@@ -1480,7 +1480,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     // Need G2: what the entry that hears writes itself to the kinds its pack hears, marked below once the commit's basis is known.
     let own_heard = f.heard.as_ref().map(|_| out.batch.clone());
     // Need G2: the rows an erase takes away take with them the told marks that no stretch of a hearing pack will clear.
-    let erased = if judged.verb.name == crate::core_body::part_a::memory::ERASE { heard::marks_going_with(&read.snapshot, &read.tables, &out.batch) } else { Batch::new() };
+    let erased = if judged.verb.name == crate::core_body::part_a::memory::ERASE { heard::marks_going_with(&read.snapshot, &read.tables, &out.batch).and(crate::tick::hear::untold_marks_of_an_erase(gate, &out.batch, times)) } else { Batch::new() };
     // A body's plain delete does NOT travel yet. Replica's delete mark keeps its key out for good, whatever the stamp
     // of a later row: joined here, a row that a body deleted and wrote again in a LATER act was taken away on every
     // machine at the next exchange (seen in the walk on two machines). Until a mark and a later row are ordered by

@@ -217,10 +217,12 @@ pub(crate) fn owed_by_a_redaction(view: &dyn View, batch: &Batch, arrived: &[cor
         return Batch::new();
     }
     let held = view.scan(&TABLE_HELD, &[]).into_iter().filter_map(|(_, row)| row.read::<HeldAct>()).map(|act| act.origin);
-    let waiting = view.scan(&crate::kinds::TABLE_WAITING, &[]).into_iter().filter_map(|(_, row)| row.read::<super::WaitingAct>()).map(|act| act.origin);
-    let origins: Vec<FrozenOrigin> = held.chain(waiting).collect();
+    let waiting: Vec<super::WaitingAct> = view.scan(&crate::kinds::TABLE_WAITING, &[]).into_iter().filter_map(|(_, row)| row.read::<super::WaitingAct>()).collect();
+    // A waiting act is asked for the rows its handed answer was made from too; an intent, for the row it is bound to.
+    let handed: Vec<RowKey> = waiting.iter().flat_map(|act| act.handed.iter().flat_map(|handed| handed.read.iter().map(|(row, _)| row.clone()))).collect();
+    let origins: Vec<FrozenOrigin> = held.chain(waiting.into_iter().map(|act| act.origin)).collect();
     let read: Vec<RowKey> = view.scan(&crate::kinds::TABLE_MEASUREMENT, &[]).into_iter().filter_map(|(_, row)| row.read::<super::Measurement>()).flat_map(|measured| measured.served).collect();
-    let named = rows.into_iter().filter(|row| read.contains(row) || origins.iter().any(|origin| origin.names_row(row)));
+    let named = rows.into_iter().filter(|row| read.contains(row) || handed.contains(row) || origins.iter().any(|origin| origin.names_row(row)) || !crate::effect::drop_kept_of_row(view, row).is_empty());
     named.fold(Batch::new(), |batch, row| batch.owe(crate::kinds::WORK_REDACTION_SWEEP, postcard::to_allocvec(&row).expect("a row's key encodes")))
 }
 

@@ -68,6 +68,7 @@ pub mod moves;
 pub mod narrowed;
 pub mod read;
 pub mod shapes;
+mod source_in_batch;
 pub mod stored;
 pub mod words;
 
@@ -110,6 +111,7 @@ pub use read::{
     read_page, succession,
     read_claim, read_document, read_document_by_one_reader, read_entity_seen, read_record, read_row, read_row_by_one_reader, read_row_ignoring_archive, read_rows,
 };
+pub use source_in_batch::{put_table_row_in_batch, sources_read_as_the_batch_writes};
 pub use stored::Body;
 pub use shapes::{
     ClaimBody, ClaimId, DocumentEdit, EdgeBody, RecordBody, RecordId, Source, Stake, WriteContext, Writer, WriterClass,
