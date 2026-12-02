@@ -68,6 +68,40 @@ fn the_same_base_files_in_another_order_give_the_same_spec() {
     assert_eq!(TrainBody::spec_of(&run, &base, "lora-small"), TrainBody::spec_of(&run, &reordered, "lora-small"));
 }
 
+/// The lead's group C, line 3 (gpu-jobs' names page, "An order of the scope `train.scope.trainer`"): the trainer's
+/// workload names every output to keep (the base's load files, by name) and carries the base pin and the training
+/// part's reference in its spec; the held-out part is named nowhere.
+#[test]
+fn the_trainers_workload_names_its_outputs_and_the_base_and_never_the_held_out_part() {
+    let file = |name: &str| crate::forms::FilePin { name: name.into(), bytes: 1, hash: core_pack_api::rows::store::BlobHash::of(name.as_bytes()) };
+    let base = crate::forms::CheckpointPin { model: "base/small@1".into(), files: vec![file("model.safetensors"), file("tokenizer.json")] };
+    let part = |b: &[u8]| crate::forms::PartPin { hash: core_pack_api::rows::store::BlobHash::of(b), rows: 1, sources: 1 };
+    let id = |b: &[u8]| core_pack_api::base::fingerprint::Id::of(crate::pure::PURPOSE_RUN, &[b]);
+    let run = crate::forms::RunRow {
+        seat: crate::forms::Seat::Role { role: "chat".into() },
+        started_by: id(b"a person"),
+        made_at: core_pack_api::rows::scope::Moment(1),
+        training: part(b"training"),
+        held_out: part(b"held out"),
+        others_joined: Vec::new(),
+        runs_on: crate::forms::RunsOn::Here,
+        base: None,
+        recipe: String::new(),
+        spec: None,
+        state: crate::forms::RunState::Prepared,
+        checkpoint: None,
+        replaced: None,
+        sets: vec![id(b"training record"), id(b"held-out record")],
+    };
+    let spec = crate::body::TrainBody::spec_of(&run, &base, "lora-small");
+    let pin = crate::body::TrainBody::workload_of(&run, spec, &base, "lora-small", crate::forms::gpu::Request { threads: 0, memory_mib: 0, disk_mib: 0, devices: Vec::new(), tools: Vec::new(), whole_machine: false });
+    assert_eq!(pin.outputs, vec!["model.safetensors".to_string(), "tokenizer.json".to_string()]);
+    let named: crate::forms::TrainerSpec = postcard::from_bytes(&pin.spec).expect("the spec reads as its form");
+    assert_eq!((named.spec, named.base, named.training), (spec, base, (run.training.hash, id(b"training record"))));
+    let held = run.held_out.hash.to_hex();
+    assert!(!pin.args.iter().any(|a| a.contains(&held)) && !pin.spec.windows(32).any(|w| w == run.held_out.hash.0), "the held-out part is named nowhere");
+}
+
 /// custody.rs `SourcePin::validate`: a base's revision is immutable and neither part is blank.
 #[test]
 fn a_base_with_a_moving_or_blank_revision_is_refused() {

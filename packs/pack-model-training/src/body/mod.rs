@@ -339,16 +339,20 @@ impl TrainBody {
         Ok(Ok(()))
     }
 
-    /// The trainer's workload for a run with this spec and recipe: the training part's hash alone.
-    fn workload_of(body: &RunRow, spec: Id, recipe: &str, request: gpu::Request) -> gpu::WorkloadPin {
+    /// The trainer's workload for a run (gpu-jobs' names page, "An order of the scope `train.scope.trainer`"): every
+    /// output to keep is named (the base's load files, by name: an output the pin does not name is dropped); the
+    /// base pin and the training part's reference travel in the spec; the held-out part is named nowhere.
+    pub(crate) fn workload_of(body: &RunRow, spec: Id, base: &crate::forms::CheckpointPin, recipe: &str, request: gpu::Request) -> gpu::WorkloadPin {
+        let training = (body.training.hash, body.sets.first().copied().unwrap_or(spec));
+        let named = crate::forms::TrainerSpec { spec, training, base: base.clone(), recipe: recipe.to_string() };
         gpu::WorkloadPin {
-            spec: spec.to_stored().to_vec(),
+            spec: postcard::to_allocvec(&named).expect("a trainer's spec encodes"),
             scope_form: Name::new("train.scope.trainer"),
             args: vec![body.training.hash.to_hex(), recipe.to_string()],
             request,
             network: Name::new("none"),
             require: Vec::new(),
-            outputs: Vec::new(),
+            outputs: base.files.iter().map(|f| f.name.clone()).collect(),
             retry_safe: true,
             resumable: false,
         }
@@ -389,7 +393,7 @@ impl TrainBody {
             RunState::Prepared => {
                 self.startable(view, core, &body, &args.base, &args.recipe)?;
                 let spec = Self::spec_of(&body, &args.base, &args.recipe);
-                let workload: gpu::WorkloadRef = match nested(core, &gpu_names::WORKLOAD_PIN, &Self::workload_of(&body, spec, &args.recipe, args.request)) {
+                let workload: gpu::WorkloadRef = match nested(core, &gpu_names::WORKLOAD_PIN, &Self::workload_of(&body, spec, &args.base, &args.recipe, args.request)) {
                     InnerCall::Done(bytes) => decode(&bytes, "gpu.workload.pin's answer")?,
                     InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
                     other => return refuse(words::ORDER_REFUSED, format!("gpu.workload.pin: {other:?}")),

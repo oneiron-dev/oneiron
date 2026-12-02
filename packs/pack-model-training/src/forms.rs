@@ -275,6 +275,18 @@ pub enum ComputeState {
     CannotTell,
 }
 
+/// The spec bytes of the trainer's workload (`WorkloadPin.spec`, opaque to `gpu-jobs` and handed whole to the filler
+/// of `gpu.scope` for `train.scope.trainer`; gpu-jobs' names page: no other field can name a base). The training
+/// part's reference alone (its hash and its record), the base pin, the recipe: never the held-out part.
+// NAMES[gpu-jobs]: the trainer scope's own reading of these bytes is not published (no filler is designed).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrainerSpec {
+    pub spec: Id,
+    pub training: (BlobHash, Id),
+    pub base: CheckpointPin,
+    pub recipe: String,
+}
+
 /// One probe as the trainer read it on the checkpoint and on its export (old `connector.rs`, the output's probes).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProbeOutcome {
