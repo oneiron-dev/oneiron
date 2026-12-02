@@ -1,12 +1,12 @@
 # pack-linear: notes of the first build and of the mend run of its second reading
 
-- Lines of Rust (tests apart): 2,131 (`src/` without `tests.rs`), of which 290 are the forms of `tasks` spelled again
-  (`tasks_forms.rs`). Tests: 546 lines (`src/tests.rs`, `tests/linear/`). The old code it stands for: 6,803 lines
-  (11,919, less 3,456 dropped and 1,660 of tests). The mend run added 145 lines of code net (the issue key, the place
+- Lines of Rust (tests apart): 2,138 (`src/` without `tests.rs`), of which 290 are the forms of `tasks` spelled again
+  (`tasks_forms.rs`). Tests: 602 lines (`src/tests.rs`, `tests/linear/`). The old code it stands for: 6,803 lines
+  (11,919, less 3,456 dropped and 1,660 of tests). The mend run added 152 lines of code net (the issue key, the place
   of the pulled apply, the call of `tasks.revise`, the pending and send rules) after taking out the update's shape and
   the look-up reader.
-- `cargo check -p pack-linear` after a one-line edit: 0.70, 0.82, 0.70 s on the builders' machine (load 79 to 87 on
-  30 threads). `cargo test -p pack-linear`: 1.8 to 4.4 s warm; `tools/test_change.py`: build 5.5 s, run 1.6 s, 21 tests.
+- `cargo check -p pack-linear` after a one-line edit: 0.33 to 0.35 s on the builders' machine (load 38); the pack's
+  tests 0.8 s warm; `tools/test_change.py`: 31 tests, run 4.0 s (load 42).
 - One outside crate beside mail's: `chrono` `=0.4.45`, no default feature, `alloc` (the old wire read `updatedAt` with
   `DateTime::parse_from_rfc3339`); it is already in the lock file for mail, so its first build cost nothing here.
 
