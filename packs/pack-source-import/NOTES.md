@@ -124,8 +124,14 @@ sorted, so such an id is not the old engine's. Neither is reached by a format th
 - A PDF: refused by `import.pdf_not_carried`. The old reader used a patched copy of a PDF crate with a bound on each
   decoded stream; the sentence waits for a PDF leaf with such a bound (the chief's ruling; nothing filed).
 - Pictures and their own date (`I/image.rs`), the documents batch with the owner's approval (`I/docs_import.rs`),
-  the screen capture's rows (`I/ag_ui/`), the old registry's export layouts, the OKF file (`import.okf.write`,
+  the screen capture's rows (`I/ag_ui/`), the OKF file (`import.okf.write`,
   `crates/oneiron-store/src/serialize/okf_bundle.rs`): not reached in this run.
+- The old registry's second path, fifteen sources through the export layouts (`normalized::exports`): six of them
+  are read here by the history decoders, which keep more (threads, branches, skips). The other nine (an activity
+  takeout, a character log, memory directories, a markdown file, a knowledge file, an agent, a session and a memory
+  archive) are not wired: the knowledge file and the character log state claims beside their messages, and a claim
+  of an import needs the review of its batch; the remaining layouts were not read against the old registry in this
+  run, so none is landed in part.
 - An adapter written in the vault (through `skills` and `sandbox-runner`): not built in this run.
 - A note's links as links: SI-EDGE.
 - "Above `import.archive.entries_ask` the import asks and then goes on": a body cannot ask in the middle of its act;

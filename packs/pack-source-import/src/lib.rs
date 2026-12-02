@@ -100,8 +100,6 @@ pub mod purposes {
     pub const BATCH: Purpose = Purpose::new("import.batch");
     /// The key of an item: the source and the source's own id of it.
     pub const ITEM_KEY: Purpose = Purpose::new("import.item_key");
-    /// The origin of a document: its item's key and which version of the item it is.
-    pub const DOCUMENT: Purpose = Purpose::new("import.document");
 }
 
 /// The words a receipt of this pack ends in.

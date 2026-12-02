@@ -23,6 +23,7 @@ const READ: Name = Name::new("drive-stand-in.read");
 const EFFECT: Name = Name::new("drive-stand-in.rows");
 const UNREADABLE: Name = Name::new("drive-stand-in.unreadable");
 const UNREACHABLE: &str = "~unreachable";
+const ONE_SHOT: &str = "~one-shot";
 /// A page of the list holds this many items, so that two files are two pages.
 const PAGE: usize = 1;
 
@@ -74,7 +75,9 @@ impl CompiledBody for Drive {
             return answer(encode(&count), Batch::new());
         }
         if name == &DESCRIBE {
-            return answer(encode(&Described { formats: vec!["a drive's text files".into()], names_its_readers: false, can_stay_attached: true, terms: "the drive's terms allow an export of one's own files".into() }), Batch::new());
+            // A drive that holds a file named `~one-shot` says it cannot stay attached.
+            let can_stay_attached = files().iter().all(|(id, _)| id != ONE_SHOT);
+            return answer(encode(&Described { formats: vec!["a drive's text files".into()], names_its_readers: false, can_stay_attached, terms: "the drive's terms allow an export of one's own files".into() }), Batch::new());
         }
         if name == &LIST {
             let asked: ListAsked = postcard::from_bytes(&args).map_err(|_| unreadable())?;
@@ -176,6 +179,11 @@ fn a_source_another_pack_fills_is_described_listed_and_read_through_the_port_and
     let fourth = run(&mut vault);
     assert_eq!(fourth.counts, Counts { seen: 2, known: 1, left_out: 1, ..Counts::default() });
     assert_eq!(fourth.left_out.iter().map(|left| left.why).collect::<Vec<_>>(), [pack_source_import::forms::LeftOutWhy::PastBound]);
+
+    // A source that says it cannot stay attached is not attached as standing; for one run it is.
+    put(&mut vault, ONE_SHOT, Some("this drive is an export made once"));
+    assert_eq!(refused(vault.owner_answer(verbs::SOURCE_ATTACH, &Attach { adapter: Adapter::Filler(PACK), standing: true }, home())).word, words::CANNOT_STAY_ATTACHED);
+    let _ = attach(&mut vault, Adapter::Filler(PACK), false);
 
     // A pack that does not fill the port is no adapter, said at the attach.
     let refusal = refused(vault.owner_answer(verbs::SOURCE_ATTACH, &Attach { adapter: Adapter::Filler(Name::new("no-such-pack")), standing: false }, home()));
