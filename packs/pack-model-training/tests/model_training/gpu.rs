@@ -623,3 +623,29 @@ fn the_owners_give_up_of_a_held_run_takes_and_cancels_no_members_order_of_its_wo
     assert_eq!(state(&mut vault, members).state.state, OrderState::Done, "the member's done order stays as it is");
     assert_ne!(state(&mut vault, copy).state.state, OrderState::Cancelled, "the member's open copy is not cancelled");
 }
+
+/// The fourth reading's first LOW: `train.start` with an id that names no run, by a holder who keeps an order of
+/// their own under that id's bytes at that place (gpu-jobs' keys belong to a place and a person, not to a pack):
+/// the start is refused and that order, which names no run, is not cancelled, also when the Owner says yes to every
+/// ask.
+#[test]
+fn a_start_of_an_id_with_no_run_cancels_no_order_under_its_bytes_that_names_no_run() {
+    let Stopped { mut vault, person, holder, start, workload, .. } = stopped_between_the_pin_and_the_place();
+    vault.give(holder, None, &[gpu_names::ORDER_PLACE], core_grant::Reach::At(home()));
+    let other = Id::of(pack_gpu_jobs::purposes::BOX, &[b"another pack's own id"]);
+    let (mut place, _) = our_place(workload, other);
+    place.output_to = None;
+    let (_, refused) = as_person(&mut vault, &person.key, gpu_names::ORDER_PLACE, &(place, other.to_stored().to_vec()));
+    assert!(refused.is_empty(), "the holder's own order is placed: {refused:?}");
+    // The Owner's "always ask" for gpu-jobs' rows: a cancel the start asked for waits on his yes, and he says yes.
+    ask_for_every_gpu_row(&mut vault);
+    let answer = vault.call_as(&person.key, verbs::START, &StartArgs { run: other, ..start }, home());
+    let (_, refused) = vault.confirm_every_open_ask();
+    assert!(!matches!(answer, CallAnswer::Done { .. }), "no run of that id is started: {answer:?} {refused:?}");
+    let stood = gpu_rows(&mut vault, pack_gpu_jobs::kinds::ORDER);
+    let [order] = stood.as_slice() else { panic!("one order stands: {stood:?}") };
+    let order = Id::from_stored(&order.key).expect("an order's key is its id");
+    let read: pack_gpu_jobs::forms::OrderSeen = vault.owner(gpu_names::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, home());
+    assert_ne!(read.state.state, pack_gpu_jobs::forms::OrderState::Cancelled, "the holder's order, which names no run, is not cancelled");
+    assert_eq!(gpu_rows(&mut vault, pack_gpu_jobs::kinds::CANCEL).len(), 0, "nothing is cancelled");
+}
