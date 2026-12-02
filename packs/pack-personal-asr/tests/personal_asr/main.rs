@@ -4,6 +4,7 @@
 
 mod gate;
 mod runtime;
+mod scope;
 mod slot;
 mod tuning;
 

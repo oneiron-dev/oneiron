@@ -18,6 +18,24 @@ pub const BASE: &str = "stand-in-base-ja-en";
 /// What it writes for any audio: with the stock base, and with an adapter.
 pub const STOCK_WORDS: &str = "stock-words-41c2";
 pub const TUNED_WORDS: &str = "tuned-words-8e07";
+/// The adapters a test's trainer returns, and what the base writes with each: the first adds a word to what was
+/// said, the second writes what was said, the third writes what the stock base writes and a word more.
+pub const ADAPTER_ONE: &[u8] = b"adapter-bytes-one";
+pub const ADAPTER_TWO: &[u8] = b"adapter-bytes-two";
+pub const ADAPTER_THREE: &[u8] = b"adapter-bytes-three";
+/// What the person said in every held-out clip of the tests, as they corrected it.
+pub const SAID: &str = "kubo tuned-words-8e07";
+
+fn decoded_with(adapter: Option<core_pack_api::rows::store::BlobHash>) -> String {
+    use core_pack_api::rows::store::BlobHash;
+    match adapter {
+        None => STOCK_WORDS.to_string(),
+        Some(hash) if hash == BlobHash::of(ADAPTER_ONE) => format!("{SAID} uh"),
+        Some(hash) if hash == BlobHash::of(ADAPTER_TWO) => SAID.to_string(),
+        Some(hash) if hash == BlobHash::of(ADAPTER_THREE) => format!("{STOCK_WORDS} uh"),
+        Some(_) => TUNED_WORDS.to_string(),
+    }
+}
 
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
@@ -56,8 +74,7 @@ impl CompiledBody for Runtime {
             if asked.base != BASE {
                 return Err(unreadable());
             }
-            let text = if asked.adapter.is_some() { TUNED_WORDS } else { STOCK_WORDS };
-            postcard::to_allocvec(&Decoded { text: text.to_string(), took_ms: 1 })
+            postcard::to_allocvec(&Decoded { text: decoded_with(asked.adapter), took_ms: 1 })
         };
         Ok(Answer { output: output.expect("plain data"), ..Answer::default() })
     }

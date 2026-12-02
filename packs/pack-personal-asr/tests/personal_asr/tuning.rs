@@ -1,14 +1,14 @@
 //! A tuning run through the real `gpu-jobs`: one order, local only, and a run that waits while no GPU of the vault
 //! is ready.
 
-use super::{place, rows_in, runtime};
+use super::{place, rows_in, runtime, scope};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use pack_gpu_jobs::forms::{DeviceClaim, OrderRow, Request, Sharing, WorkloadPin, WorkloadRef};
-use pack_personal_asr::forms::{RunRef, RunSeen, TuneAsked};
-use pack_personal_asr::rows::RunEnd;
-use pack_personal_asr::{keys, verbs};
-use proofs_host::{Build, Vault, done};
+use pack_personal_asr::forms::{AdapterRef, AdapterSeen, AdaptersListed, ClipCorrectArgs, ClipCorrected, InForce, RunRef, RunSeen, TuneAsked};
+use pack_personal_asr::rows::{AdapterState, RunEnd};
+use pack_personal_asr::{keys, verbs, words};
+use proofs_host::{Build, Vault, done, refused};
 
 /// The vault of `super::installed` with `gpu-jobs` installed as well.
 fn with_gpu_jobs() -> Vault {
@@ -52,4 +52,100 @@ fn s4_a_tuning_run_places_one_order_local_only_and_with_no_gpu_of_the_vault_read
     assert_eq!(seen.order, asked.order);
     assert!(matches!(&seen.end, RunEnd::Waits { blocked } if !blocked.is_empty()), "it says what it waits for: {:?}", seen.end);
     assert_eq!(rows_in(&mut vault, &Name::new("gpu.order")).len(), 1, "the jobs placed no second order");
+}
+
+/// The vault of `with_gpu_jobs` with the scope's stand-in serving one machine, the trainer pinned, the base set and
+/// the Owner keeping his speech: what a run needs to come home.
+fn serving() -> Vault {
+    let build = Build::default()
+        .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
+        .with_pack(pack_personal_asr::declaration(), pack_personal_asr::body())
+        .with_pack(runtime::declaration(), runtime::body())
+        .with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body())
+        .with_pack(scope::declaration(), scope::body());
+    let mut vault = Vault::open(build);
+    for d in [pack_model_routing::declaration(), pack_personal_asr::declaration(), runtime::declaration(), pack_gpu_jobs::declaration(), scope::declaration()] {
+        vault.install(&d);
+    }
+    for (key, value) in [
+        (keys::RUNTIME_FILLED_BY, Value::Text(runtime::PACK.as_str().into())),
+        (pack_gpu_jobs::keys::SCOPE_FILLED_BY, Value::Text(scope::PACK.into())),
+        (pack_gpu_jobs::keys::MACHINE_EXECUTION, Value::Name(Name::new("on"))),
+        (keys::BASE, Value::Text(runtime::BASE.into())),
+    ] {
+        let answer = vault.set(None, key, value);
+        vault.done_or_confirmed(answer, &super::SET);
+    }
+    let WorkloadRef { workload } = vault.owner(Name::new("gpu.workload.pin"), &WorkloadPin { scope_form: scope::SCOPE_FORM, ..trainer() }, place());
+    let hex: String = workload.to_stored().iter().map(|b| format!("{b:02x}")).collect();
+    done(vault.set(None, keys::TUNE_WORKLOAD, Value::Text(hex)), &super::SET);
+    super::set_own(&mut vault, None, keys::RETAIN_AUDIO, Value::Bool(true));
+    vault
+}
+
+/// Clips kept until one falls in the held-out split; the person corrects its label to what they said.
+fn a_held_out_clip(vault: &mut Vault) -> core_pack_api::base::fingerprint::Id {
+    for n in 0..64 {
+        let kept = super::kept(super::keep(vault, None, &format!("clip-{n}")));
+        if kept.split == pack_personal_asr::rows::Split::HeldOut {
+            let _: ClipCorrected = vault.owner(verbs::CLIP_CORRECT, &ClipCorrectArgs { clip: kept.clip, text: runtime::SAID.into() }, place());
+            return kept.clip;
+        }
+    }
+    panic!("one clip in ten is held out: none in 64")
+}
+
+/// One run asked, placed and launched on the machine, ended there with `adapter` as its output, brought home and
+/// settled by the jobs: the version it wrote.
+fn a_run_that_returns(vault: &mut Vault, adapter: &[u8]) -> u32 {
+    let asked: TuneAsked = vault.owner(verbs::TUNE, &(), place());
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    let seen: pack_gpu_jobs::forms::OrderSeen = vault.owner(pack_gpu_jobs::verbs::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order: asked.order }, place());
+    let key = seen.placements.first().expect("the placing loop placed the order on the machine").1.key;
+    done(vault.owner_answer(scope::FINISH, &scope::Finish { key, outputs: vec![("adapter".into(), adapter.to_vec())] }, place()), &scope::FINISH);
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    vault.tick_after(3_600_000);
+    vault.ticks(4);
+    let run: RunSeen = vault.owner(verbs::RUN_READ, &RunRef { run: asked.run }, place());
+    match run.end {
+        RunEnd::Candidate { version } => version,
+        other => panic!("the run came home as a candidate: {other:?}"),
+    }
+}
+
+fn adapters(vault: &mut Vault) -> Vec<AdapterSeen> {
+    let listed: AdaptersListed = vault.owner(verbs::ADAPTERS_LIST, &(), place());
+    listed.adapters
+}
+
+#[test]
+fn s5_a_candidate_is_promoted_only_when_no_held_out_number_is_worse_and_one_is_better_and_s6_back_puts_the_earlier_version_in_force() {
+    let mut vault = serving();
+    let _ = a_held_out_clip(&mut vault);
+    // The first adapter: better than the stock base on both numbers.
+    let one = a_run_that_returns(&mut vault, runtime::ADAPTER_ONE);
+    let first = adapters(&mut vault);
+    assert_eq!(first.iter().map(|a| (a.version, a.state)).collect::<Vec<_>>(), vec![(one, AdapterState::Candidate)]);
+    assert_eq!((first[0].numbers.word_error, first[0].numbers.vocabulary_recall, first[0].numbers.clips), (5_000, 10_000, 1));
+    let in_force: InForce = vault.owner(verbs::ADAPTER_PROMOTE, &AdapterRef { version: one }, place());
+    assert_eq!(in_force, InForce { version: one, before: None });
+    // The second: better than the first on the same clips; the first is retired.
+    let two = a_run_that_returns(&mut vault, runtime::ADAPTER_TWO);
+    let _: InForce = vault.owner(verbs::ADAPTER_PROMOTE, &AdapterRef { version: two }, place());
+    // The third: worse than the one in force. It stays a candidate, and the answer names the number.
+    let three = a_run_that_returns(&mut vault, runtime::ADAPTER_THREE);
+    let not = refused(vault.owner_answer(verbs::ADAPTER_PROMOTE, &AdapterRef { version: three }, place()));
+    assert_eq!(not.word, words::NOT_BETTER);
+    assert!(not.why.contains("word error rate"), "{}", not.why);
+    let states: Vec<_> = adapters(&mut vault).iter().map(|a| (a.version, a.state)).collect();
+    assert_eq!(states, vec![(one, AdapterState::Retired), (two, AdapterState::InForce), (three, AdapterState::Candidate)]);
+    // Back, in one act: the earlier version is in force again.
+    let back: InForce = vault.owner(verbs::ADAPTER_BACK, &(), place());
+    assert_eq!(back, InForce { version: one, before: Some(two) });
+    let states: Vec<_> = adapters(&mut vault).iter().map(|a| (a.version, a.state)).collect();
+    assert_eq!(states, vec![(one, AdapterState::InForce), (two, AdapterState::Retired), (three, AdapterState::Candidate)]);
 }
