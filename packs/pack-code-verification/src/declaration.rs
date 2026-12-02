@@ -93,14 +93,15 @@ fn declared_keys() -> Vec<KeyDecl> {
         // NORMAL (the brief's ruling (a)); its doubt (RISKY?) stands for the owner. G80: one value per repository
         // waits; the key sits at the project.
         KeyDecl::new(keys::PERSON_SEES, weakening.clone(), weakening, CompareRule::SupersetIsStricter).at(&[Vault, Project]),
-        KeyDecl::new(keys::OFFER_AUTOHARNESS, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable).at(&[Vault, Project]),
-        KeyDecl::new(keys::SOLVER_LIMIT_IN, name("solver_steps"), name("solver_steps"), CompareRule::NotComparable).at(&[Vault, Project]),
+        // The four others sit at a project only (the brief's section 2).
+        KeyDecl::new(keys::OFFER_AUTOHARNESS, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable).at(&[Project]),
+        KeyDecl::new(keys::SOLVER_LIMIT_IN, name("solver_steps"), name("solver_steps"), CompareRule::NotComparable).at(&[Project]),
         // The brief says NotComparable; the core refuses an absent default on a key with no order, and a strictest
         // value at the loosest end. More faults tried is the stricter trial; absent (the tool's own count) stands at
         // the strictest end, so a value that does not read is the tool's own count.
         KeyDecl::new(keys::BITES_SEEDED_FAULTS, Value::Absent, Value::Absent, CompareRule::LargerIsStricter)
             .absent(AbsentEnd::Strictest, ValueType::Int)
-            .at(&[Vault, Project]),
-        KeyDecl::new(keys::BITES_PROOF_RUNG, name("one_rung_down"), name("one_rung_down"), CompareRule::NotComparable).at(&[Vault, Project]),
+            .at(&[Project]),
+        KeyDecl::new(keys::BITES_PROOF_RUNG, name("one_rung_down"), name("one_rung_down"), CompareRule::NotComparable).at(&[Project]),
     ]
 }

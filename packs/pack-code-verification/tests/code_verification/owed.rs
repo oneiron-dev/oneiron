@@ -203,13 +203,13 @@ fn a_second_reader_who_must_not_see_does_not_see() {
     let mut vault = installed();
     let place = repository_project();
     let args = ListArgs { repository: no_repository(), tree: None };
-    let gus = vault.let_in("a person with no Grant", None).key;
-    let no_grant = refused(vault.call(Some(gus), verbs::LIST, at(&args, place), place));
+    let stranger = vault.let_in("a person with no Grant", None).key;
+    let no_grant = refused(vault.call(Some(stranger), verbs::LIST, at(&args, place), place));
     assert_eq!(no_grant.word, core_grant::words::MISSING_POWER);
-    let mia = vault.let_in("a member of another project", Some(elsewhere())).key;
-    let other_place = refused(vault.call(Some(mia.clone()), verbs::LIST, at(&args, place), place));
+    let outsider = vault.let_in("a member of another project", Some(elsewhere())).key;
+    let other_place = refused(vault.call(Some(outsider.clone()), verbs::LIST, at(&args, place), place));
     assert_eq!(other_place.word, core_grant::words::MISSING_POWER, "the member's reach is not the repository's project");
-    let raise = refused(vault.call(Some(mia), verbs::RAISE, at(&raise_args(no_repository(), Rung::Test), place), place));
+    let raise = refused(vault.call(Some(outsider), verbs::RAISE, at(&raise_args(no_repository(), Rung::Test), place), place));
     assert_eq!(raise.word, core_grant::words::MISSING_POWER);
 }
 
@@ -269,12 +269,12 @@ fn a_task_holds_no_statement_name_and_no_path_of_the_repository() {
 #[test]
 fn a_repository_of_another_project_is_refused_with_no_row_read() {
     let mut q = installed_with_tasks_and_the_queue();
-    let mia = q.vault.let_in("a member of another project", Some(elsewhere())).key;
+    let outsider = q.vault.let_in("a member of another project", Some(elsewhere())).key;
     // Naming the tree: the queue's read refuses the repository (`queue.no_such_row`). Naming none: the queue's
     // status answers the empty status to a caller whose view does not give the repository's row at the act's place,
     // so green names no tree there. Neither reads as "no earlier list".
     for (args, why) in [(list_args(&q), "the repository is not this place's (queue.no_such_row)"), (ListArgs { tree: None, ..list_args(&q) }, "green names no tree")] {
-        let member = refused(q.vault.call(Some(mia.clone()), verbs::LIST, at(&args, elsewhere()), elsewhere()));
+        let member = refused(q.vault.call(Some(outsider.clone()), verbs::LIST, at(&args, elsewhere()), elsewhere()));
         assert_eq!((member.word.clone(), member.why.contains(why)), (words::NOT_CHECKED_HERE, true), "judged at the member's place: {member:?}");
         let owner = refused(q.vault.owner_frame(verbs::LIST, at(&args, elsewhere()), elsewhere()));
         assert_eq!((owner.word.clone(), owner.why.contains(why)), (words::NOT_CHECKED_HERE, true), "{owner:?}");
@@ -292,9 +292,23 @@ fn a_repository_of_another_project_is_refused_with_no_row_read() {
 fn a_member_at_the_repositorys_own_project_lists() {
     let mut q = installed_with_tasks_and_the_queue();
     let place = repository_project();
-    let ned = q.vault.let_in("a member of the repository's project", Some(place)).key;
-    let listed: Listing = decode(&done(q.vault.call(Some(ned.clone()), verbs::LIST, at(&list_args(&q), place), place), &verbs::LIST).0);
+    let member_key = q.vault.let_in("a member of the repository's project", Some(place)).key;
+    let listed: Listing = decode(&done(q.vault.call(Some(member_key.clone()), verbs::LIST, at(&list_args(&q), place), place), &verbs::LIST).0);
     assert_eq!(listed.statements.iter().map(|s| s.statement.symbol.as_str()).collect::<Vec<_>>(), ["tests::merge_rows_commute"]);
-    let unseen = refused(q.vault.call(Some(ned), verbs::LIST, at(&ListArgs { tree: None, ..list_args(&q) }, place), place));
+    let unseen = refused(q.vault.call(Some(member_key), verbs::LIST, at(&ListArgs { tree: None, ..list_args(&q) }, place), place));
     assert_eq!((unseen.word, unseen.why.as_str()), (words::NOT_CHECKED_HERE, "green names no tree"));
+}
+
+/// The brief's places of the five keys (section 2): `verification.person_sees` at the vault or a project; the four
+/// others at a project only. The Owner's value of any of the four at the vault is refused; of `person_sees`, done.
+#[test]
+fn four_keys_sit_at_a_project_only_and_person_sees_also_at_the_vault() {
+    use core_pack_api::decls::setting::Value;
+    use pack_code_verification::keys;
+    let mut vault = installed();
+    done(vault.set(None, keys::PERSON_SEES, Value::List(vec![Value::Text("rung_lowered".into())])), &keys::PERSON_SEES);
+    for (key, value) in [(keys::OFFER_AUTOHARNESS, Value::Bool(false)), (keys::SOLVER_LIMIT_IN, Value::Name(core_pack_api::base::register::Name::new("seconds"))), (keys::BITES_SEEDED_FAULTS, Value::Int(8)), (keys::BITES_PROOF_RUNG, Value::Name(core_pack_api::base::register::Name::new("at_rung")))] {
+        let at_the_vault = refused(vault.set(None, key.clone(), value));
+        assert!(!at_the_vault.word.as_str().is_empty(), "{key}: refused at the vault");
+    }
 }
