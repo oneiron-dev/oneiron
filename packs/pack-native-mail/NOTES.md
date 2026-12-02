@@ -52,6 +52,11 @@ Nothing: the pack keeps no row. What the make and the close leave in the Gate's 
 - The Gate's own look-up of a make whose send ended unknown: `read_look_up` reads an `x:Account/query` answer as taken
   when it names one account, and cannot tell otherwise (never "not there"); no make frame carries a look-up until
   NMAIL-LOOKUP-BODY. Meanwhile an unknown make is asked of the Owner by the Gate, and `identity` asks `prove`.
+- Could a make leave twice? A repeat of one act is the same act to the Gate, and `identity` calls `provision` once per
+  request (`prove` after). Two DIFFERENT acts for one address, both run before the first make is sent, would each find
+  no account and each journal a make: the pack keeps no row to stop the second. `identity` refuses a second request
+  for a held address (`identity.address_taken`); whether the server refuses a second account of one name is not
+  proved here (the stand-in counts accounts and does not refuse one). A second reader should weigh it.
 - The pace rows and the "always ask" mode row are not brought (NMAIL-VALUE-AT-ROWS): a row brought for `delivery.pace`
   would pace every mail address of the vault.
 
