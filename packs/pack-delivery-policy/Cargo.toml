@@ -21,6 +21,7 @@ core-gate = { workspace = true }
 core-pack = { workspace = true }
 core-vault = { workspace = true }
 core-setting = { workspace = true }
+core-grant = { workspace = true }
 pack-mail = { path = "../pack-mail" }
 # The mail pack's own test set-up (its Gmail-shaped stand-in service) is read by path for the sends of gate sentence 8.
 core-secret = { workspace = true }

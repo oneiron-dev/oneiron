@@ -2,7 +2,7 @@
 
 use crate::forms::{JudgeArgs, JudgeEnd, Judged, WaitBand, window_closed};
 use crate::ladder::{self, Decision, Send};
-use crate::{HOOK_BEFORE_SEND, PACK, VERB_JUDGE, declaration, keys, notes, words};
+use crate::{HOOK_BEFORE_SEND, PACK, VERB_JUDGE, declaration, keys, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::decls::setting::Value;
@@ -31,29 +31,18 @@ impl CompiledBody for DeliveryBody {
         Ok(Answer { output: postcard::to_allocvec(&judged).expect("a form encodes"), ..Answer::default() })
     }
 
-    /// The hook before a send. It judges with its OWN keys, handed at the act's place for the person the act is
-    /// for (the sender: the receiver's window is not handed, G182). A send that would interrupt is judged on the
-    /// sender's window on the verb's platform; with no quiet form named in the send. Under `run_before` it may go
-    /// on, drop or note: a window that holds the send adds the note `delivery.held_until` with its edge and the key,
-    /// and the send goes on as the Gate allowed (a hold is the Gate's ask with a delay, G181). It never grants.
-    fn hook(&self, hook: &Name, cx: &ActContext, _view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+    /// The hook before a send. It holds nothing and notes nothing: a window says when its OWNER may be interrupted,
+    /// and the keys this hook is handed are those of the person the act is for, the sender, never the receiver's
+    /// (G182; the hold itself is the Gate's ask with a delay, G181). Of the old door's frozen ambient set (old
+    /// `outbound/window_door.rs`, `"email" => verb == "send"`) an email send is ambient: `mail.message.send` is never
+    /// held and never noted as held. It never grants.
+    fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         if hook != &HOOK_BEFORE_SEND {
             return Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{PACK} has no hook {hook}")));
         }
-        let platform = point.verb.as_str().split('.').next().unwrap_or_default();
-        let send = Send { platform: Some(ladder::normalize_platform(platform)), interrupts: true, ..send_of(cx) };
-        let (windows, _) = ladder::members_of(cx.settings.get(&keys::WINDOW));
-        let outcome = match ladder::resolve(&send, &windows).effective {
-            Decision::Now => HookOutcome::Continue,
-            // No send names a quiet form here, so the ladder answers a hold or now.
-            Decision::Quiet { reason } | Decision::Held { until_s: None, reason } => {
-                HookOutcome::AddNote(format!("{}: the window {reason} of {} holds this send with no known end; it went on", notes::HELD_UNTIL, keys::WINDOW))
-            }
-            Decision::Held { until_s: Some(until), reason } => {
-                HookOutcome::AddNote(format!("{}: the window {reason} of {} holds this send until {until}; it went on", notes::HELD_UNTIL, keys::WINDOW))
-            }
-        };
-        Ok(vec![outcome])
+        // NAMES[channels]: whether a `channels.send` interrupts is its platform's `describe`, not given yet: judged by
+        // nothing here.
+        Ok(vec![HookOutcome::Continue])
     }
 }
 

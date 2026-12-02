@@ -30,8 +30,8 @@ pub fn declaration() -> Declaration {
         error_words: words::ALL.to_vec(),
         role_presets: role_presets(),
     };
-    // The power to run before each send verb it judges and nothing else: the hook answers Continue, Skip or a
-    // note (no Rewrite), and the body calls no verb and reads no row.
+    // The power to run before each send verb it stands before and nothing else: the hook answers Continue, and the
+    // body calls no verb and reads no row (no read of mail's rows: a pack reads another's only through its verb or a port).
     d.grant_asked = GrantAsked { powers: [sends::CHANNELS_SEND, sends::MAIL_SEND].iter().map(core_pack_api::run_before).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
@@ -73,8 +73,9 @@ fn declared_keys() -> Vec<KeyDecl> {
 }
 
 /// The hook before the send verbs, by name (G33: a selector by class is not built); `channels.send` waits until the
-/// channels pack is installed. Its outcomes under `run_before`: go on, drop a repeat, the receipt's note (the quiet
-/// form needs a Rewrite under the verb's own power, the hold an Ask: G181).
+/// channels pack is installed. It declares only the outcome its body returns, go on: the note and the hold wait for
+/// the receiver's window (G182) and the Ask (G181), the drop of a repeat for the send's content (G33), the quiet form
+/// for a Rewrite under the verb's own power. Declaring neither Skip nor Ask, it can stop no act.
 fn before_send_hook() -> HookDecl {
     HookDecl {
         name: HOOK_BEFORE_SEND,
@@ -84,7 +85,7 @@ fn before_send_hook() -> HookDecl {
         }),
         actors: Vec::new(),
         priority: 0,
-        outcomes: vec![OutcomeKind::Continue, OutcomeKind::Skip, OutcomeKind::AddNote],
+        outcomes: vec![OutcomeKind::Continue],
     }
 }
 

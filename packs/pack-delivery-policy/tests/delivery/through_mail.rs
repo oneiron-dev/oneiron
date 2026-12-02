@@ -5,7 +5,10 @@ use crate::mail_harness::{self as mail, KEPT, Mailbox};
 use crate::{all_day_members, set_window_at};
 use core_gate::core_body::part_a::pack::CatalogueAnswer;
 use core_pack_api::base::fingerprint::Id;
+use core_grant::words::MISSING_POWER;
+use core_pack_api::base::register::Name;
 use core_pack_api::{ActInput, NameTable};
+use core_secret::KeyHandle;
 use core_secret::broker::Placement;
 use pack_delivery_policy::{HOOK_BEFORE_SEND, PACK, body, declaration, keys, sends};
 use proofs_host::{Build, decode, done, refused};
@@ -19,7 +22,8 @@ fn with_mail_and_delivery() -> mail::Vault {
     vault
 }
 
-/// The rows that hold the hook's note (its sentence, not its word: the stored declaration lists the word), counted
+/// The rows that hold the sentence the hook wrote before this mend on a send it judged held (not the word: the stored
+/// declaration lists the word), counted
 /// over every stored row (a close, then the vault opened again).
 fn rows_holding_the_note(vault: &mut mail::Vault) -> usize {
     let note = format!("{} holds this send", keys::WINDOW);
@@ -36,35 +40,39 @@ fn owner_sends(vault: &mut mail::Vault, subject: &str) {
     vault.ticks(6);
 }
 
+/// The stranger, who holds no power of `mail.message.send`, asks for the Owner's draft to be sent: the Gate's word.
+fn stranger_is_refused(vault: &mut mail::Vault, stranger: KeyHandle, subject: &str) -> Name {
+    let draft = vault.draft(None, None, "bob@example.org", subject, "A stranger asks for this send.");
+    refused(vault.send(Some(stranger), &draft)).word
+}
+
+/// Gate sentence 8, the half that can be proved today: the hook grants nothing (a send the Gate refuses stays refused,
+/// pack on and pack off), and with the pack off a send goes as the Gate allows. That the hook was asked with the pack
+/// on has no witness yet: the hook writes nothing today (G182) and no receipt names the hooks an act ran (NOTES.md).
 #[test]
 fn the_hook_grants_nothing_a_refused_send_stays_refused_and_with_the_pack_off_a_send_goes_as_the_gate_allows() {
     let mut vault = with_mail_and_delivery();
     let stranger = vault.let_in("stranger", None);
-    let draft = vault.draft(None, None, "bob@example.org", "Not yours", "A stranger asks for this send.");
-    let refusal = refused(vault.send(Some(stranger), &draft));
-    assert!(!refusal.word.as_str().starts_with("delivery."), "refused by the Gate on mail.message.send, not by this pack: {refusal:?}");
-    assert_eq!(vault.sends_seen(), 0, "nothing left for the stranger");
+    assert_eq!(stranger_is_refused(&mut vault, stranger, "Not yours"), MISSING_POWER, "the Gate's own word, pack on");
+    owner_sends(&mut vault, "Pack on");
+    assert_eq!(vault.sends_seen(), 1, "the Owner's send went as the Gate allowed; nothing left for the stranger");
 
-    // With the pack on and no window, the hook lets the Owner's send go and notes nothing.
-    owner_sends(&mut vault, "No window");
-    assert_eq!((vault.sends_seen(), rows_holding_the_note(&mut vault)), (1, 0), "one send, no note");
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    owner_sends(&mut vault, "Pack switched off");
+    assert_eq!(vault.sends_seen(), 2, "with the pack off the send goes as the Gate allows");
+    assert_eq!(stranger_is_refused(&mut vault, stranger, "Still not yours"), MISSING_POWER, "the Gate's own word, pack off");
+    assert_eq!(vault.sends_seen(), 2, "a refused send stays refused with the pack off");
+}
 
-    // With his window holding every minute, the hook notes the hold on that send; it cannot hold it (G181).
+/// Old `outbound/window_door.rs`, the frozen ambient set (`"email" => verb == "send"`): an email send is ambient. Inside
+/// the Owner's window that holds every minute it goes, and no stored row notes a hold.
+#[test]
+fn an_email_send_is_ambient_inside_a_window_it_goes_with_no_note_of_a_hold() {
+    let mut vault = with_mail_and_delivery();
     let owner: Id = vault.owner_person().into();
     set_window_at(&mut vault, owner, all_day_members());
     owner_sends(&mut vault, "Inside the window");
-    let noted = rows_holding_the_note(&mut vault);
-    assert_eq!(vault.sends_seen(), 2, "the send went as the Gate allowed");
-    assert!(noted > 0, "a send the window holds is noted, unlike one it lets go");
-
-    // Switched off, the pack judges nothing: the send goes as the Gate allows and no new row holds the note.
-    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
-    owner_sends(&mut vault, "Pack switched off");
-    assert_eq!((vault.sends_seen(), rows_holding_the_note(&mut vault)), (3, noted), "one more send, the same count of notes");
-    let draft = vault.draft(None, None, "bob@example.org", "Still not yours", "A stranger asks again.");
-    let refusal = refused(vault.send(Some(stranger), &draft));
-    assert!(!refusal.word.as_str().starts_with("delivery."), "{refusal:?}");
-    assert_eq!(vault.sends_seen(), 3, "a refused send stays refused with the pack off");
+    assert_eq!((vault.sends_seen(), rows_holding_the_note(&mut vault)), (1, 0), "the email went, and no row notes a hold");
 }
 
 /// The hook on `channels.send` waits for the channels pack, which is not built: the install is taken without it and

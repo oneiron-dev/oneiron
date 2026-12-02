@@ -49,12 +49,13 @@ fn the_declaration_has_five_normal_keys_one_read_verb_and_one_hook() {
 }
 
 /// The pack asks the power to run before each send verb it judges and nothing else: no verb's own power, no read.
+/// The hook declares the one outcome its body returns (no note, no drop: G182, G33), so it can stop no act.
 #[test]
-fn the_pack_asks_only_to_run_before_the_two_send_verbs_and_its_hook_never_rewrites() {
+fn the_pack_asks_only_to_run_before_the_two_send_verbs_and_its_hook_declares_only_going_on() {
     let d = declaration();
     let expected: std::collections::BTreeSet<_> = [run_before(&sends::CHANNELS_SEND), run_before(&sends::MAIL_SEND)].into_iter().collect();
     assert_eq!(d.grant_asked.powers.iter().cloned().collect::<std::collections::BTreeSet<_>>(), expected);
-    assert_eq!(d.hooks[0].outcomes, vec![OutcomeKind::Continue, OutcomeKind::Skip, OutcomeKind::AddNote]);
+    assert_eq!(d.hooks[0].outcomes, vec![OutcomeKind::Continue]);
 }
 
 /// The strictest value of `delivery.window` (in force for a row that cannot be read and for a conflict) holds an
