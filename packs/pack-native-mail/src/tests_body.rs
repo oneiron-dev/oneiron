@@ -530,6 +530,21 @@ fn an_offerer_that_already_settled_the_address_ends_the_told_outcome_done_and_th
     assert!(view.get(&row_key).is_none(), "the row is deleted");
 }
 
+/// Line 4 of mend run 8: a `notCreated` of type `primaryKeyViolation` means an account of the derived name EXISTS
+/// (two makes raced, or the read-back missed it): it is never told as not made (the offerer would end the address
+/// NotMade while the account stands). Nothing is told; the outcome is known, so the row goes, and the offerer's
+/// `prove` reads the account back.
+#[test]
+fn a_make_refused_because_the_account_exists_tells_nothing_and_the_row_goes() {
+    let creation = crate::wire::creation_id(id("request-1"));
+    let (core, view) = (scripted(None), Kept::default());
+    call_kept(&core, &view, entries::PROVISION, &provision(&derived()));
+    let read: MakeRead = postcard::from_bytes(&call_kept(&core, &view, entries::MAKE_OUTCOME, &outcome(json!({ "accountId": MANAGER, "notCreated": { &creation: { "type": "primaryKeyViolation" } } }))).output).unwrap();
+    assert_eq!(read, MakeRead::NotCreated { reason: "primaryKeyViolation".into() });
+    assert!(core.told.borrow().is_empty(), "an account that exists is never told as not made");
+    assert!(view.get(&crate::make_row_key(id("request-1"))).is_none(), "the outcome is known: the row goes");
+}
+
 /// The names and the form of `make_told` are the REAL offerer's, byte for byte.
 #[test]
 fn make_told_is_the_offerers_operation_and_form_byte_for_byte() {

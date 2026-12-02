@@ -242,6 +242,11 @@ pub fn make_read(answer: &FarAnswer) -> (Option<Id>, crate::forms::MakeRead) {
     }
 }
 
+/// The set error type of a creation refused because an object of that unique name already exists: an account
+/// stands, so the make is never told as not made. The server's own type, as the second reading names it (not one of
+/// RFC 8620 5.3's, not in the old code; the server's source was not read by this run).
+pub const NAME_TAKEN: &str = "primaryKeyViolation";
+
 /// The server's word when it refused this wire's one call as a whole: a method-level `error` for the call's tag of
 /// any type but `serverPartialFail` (RFC 8620 3.6.2: with that one exception, a method that answers an error changed
 /// nothing). None for anything else (a result, a partial failure, a status that is no success, bytes that do not

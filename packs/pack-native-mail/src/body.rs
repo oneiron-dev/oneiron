@@ -250,17 +250,21 @@ fn make_outcome(declared: &Declaration, cx: &ActContext, view: &dyn View, core: 
         MakeRead::NotCreated { reason } => reason.clone(),
         _ => String::new(),
     };
-    let tell = MakeTold { key, made, reason };
-    let to = PortCall::new(port::PROVIDER, port::MAKE_TOLD).filled_by(port::OFFERER);
-    match core.call_port(&to, &postcard::to_allocvec(&tell).expect("a port form is plain data"), None) {
-        // No address stands under the key at the offerer any more: its own settle proved it (or it is gone), so the
-        // offerer already knows; the outcome ends done. Any other word stays this entry's refusal.
-        PortAnswer::Refused(refusal) if refusal.word == port::NO_SUCH_ADDRESS => {}
-        PortAnswer::Refused(refusal) => return Err(refusal),
-        PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
-        _ => {}
+    // An account of the derived name EXISTS (`primaryKeyViolation`: two makes raced, or the read-back missed it): it
+    // is never told as not made; nothing is told, and the offerer's `prove` reads the account back.
+    if reason != wire::NAME_TAKEN {
+        let to = PortCall::new(port::PROVIDER, port::MAKE_TOLD).filled_by(port::OFFERER);
+        match core.call_port(&to, &postcard::to_allocvec(&MakeTold { key, made, reason }).expect("a port form is plain data"), None) {
+            // No address stands under the key at the offerer any more: its own settle proved it (or it is gone), so
+            // the offerer already knows; the outcome ends done. Any other word stays this entry's refusal.
+            PortAnswer::Refused(refusal) if refusal.word == port::NO_SUCH_ADDRESS => {}
+            PortAnswer::Refused(refusal) => return Err(refusal),
+            PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
+            _ => {}
+        }
     }
-    // The read is this act's answer; the row, which only stood for the make not told, goes in the same commit.
+    // The read is this act's answer; the row, which only stood for a make whose outcome was not known, goes in the
+    // same commit.
     let row_key = make_row_key(key);
     let batch = Batch::new().expect(row_key.clone(), Expected::Version(was.version())).delete(row_key);
     Ok(Answer { batch, ..answer(&read) })
