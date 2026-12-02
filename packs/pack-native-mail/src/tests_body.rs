@@ -367,9 +367,15 @@ impl Kept {
     fn apply(&self, batch: &core_pack_api::rows::store::Batch) {
         let stamp = core_pack_api::rows::store::Stamp { who: id("pack"), when: Moment(1), basis: id("act"), machine: id("machine") };
         for want in &batch.wants {
-            if let core_pack_api::rows::store::Want::Put(draft) = want {
-                let (key, row) = draft.clone().stamped(&stamp);
-                self.0.borrow_mut().insert([key.table.as_str().as_bytes(), &key.key].concat(), (key, row));
+            match want {
+                core_pack_api::rows::store::Want::Put(draft) => {
+                    let (key, row) = draft.clone().stamped(&stamp);
+                    self.0.borrow_mut().insert([key.table.as_str().as_bytes(), &key.key].concat(), (key, row));
+                }
+                core_pack_api::rows::store::Want::Delete(key) => {
+                    self.0.borrow_mut().remove(&[key.table.as_str().as_bytes(), &key.key].concat());
+                }
+                _ => {}
             }
         }
     }
@@ -378,8 +384,8 @@ impl View for Kept {
     fn get(&self, key: &RowKey) -> Option<Row> {
         self.0.borrow().get(&[key.table.as_str().as_bytes(), &key.key].concat()).map(|(_, row)| row.clone())
     }
-    fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        Vec::new()
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.0.borrow().values().filter(|(key, _)| &key.table == table && key.key.starts_with(prefix)).map(|(key, row)| (key.key.clone(), row.clone())).collect()
     }
     fn seq(&self) -> u64 {
         0
@@ -410,21 +416,26 @@ fn told_to_offerer(core: &Scripted) -> Vec<pack_channel_identity::forms::MakeTol
     }).collect()
 }
 
-/// Item 1 (made) and item 2 of the lead's run: the server's `created` for this wire's creation is told to the offerer
-/// as made, under the make key, and kept; a `provision` asked again under that key sends nothing and answers the
-/// account the server made.
+/// Line 1 of mend run 8 (the lead's ruling on the row no erase reaches): the server's `created` for this wire's
+/// creation is told to the offerer as made, under the make key; the read is the entry's answer, and the make's row,
+/// which names no account (the server of now only), is DELETED in that same commit. A `provision` asked again under
+/// the key then reads the server back, as `prove` does.
 #[test]
-fn a_made_make_is_told_to_the_offerer_and_a_provision_asked_again_answers_it_without_a_request() {
+fn a_made_make_is_told_and_its_row_naming_no_account_is_deleted_in_that_commit() {
     let (core, view) = (scripted(None), Kept::default());
     let first: Provisioned = postcard::from_bytes(&call_kept(&core, &view, entries::PROVISION, &provision(&derived())).output).unwrap();
     assert_eq!(first, Provisioned::Unknown { reference: reference(SERVER, "") });
-    let sent = core.sent.borrow().len();
+    let row_key = crate::make_row_key(id("request-1"));
+    let kept: MakeRow = view.get(&row_key).unwrap().read().unwrap();
+    assert_eq!(kept.reference, reference(SERVER, ""), "the row names the server and no account");
     let creation = crate::wire::creation_id(id("request-1"));
-    call_kept(&core, &view, entries::MAKE_OUTCOME, &outcome(json!({ "accountId": MANAGER, "created": { &creation: { "id": "a9" } } })));
+    let read: MakeRead = postcard::from_bytes(&call_kept(&core, &view, entries::MAKE_OUTCOME, &outcome(json!({ "accountId": MANAGER, "created": { &creation: { "id": "a9" } } }))).output).unwrap();
+    assert_eq!(read, MakeRead::Created { account: "a9".into() }, "the read is kept as the entry's answer");
     assert_eq!(told_to_offerer(&core), vec![pack_channel_identity::forms::MakeTold { key: id("request-1"), made: true, reason: String::new() }]);
-    let again: Provisioned = postcard::from_bytes(&call_kept(&core, &view, entries::PROVISION, &provision(&derived())).output).unwrap();
-    assert_eq!(again, Provisioned::Held { login: None, reference: reference(SERVER, "a9") });
-    assert_eq!(core.sent.borrow().len(), sent, "the provision asked again sent no request");
+    assert!(view.get(&row_key).is_none(), "the row is deleted in the commit that tells");
+    let held = scripted(Some(&derived()));
+    let again: Provisioned = postcard::from_bytes(&call_kept(&held, &view, entries::PROVISION, &provision(&derived())).output).unwrap();
+    assert_eq!(again, Provisioned::Held { login: None, reference: reference(SERVER, "a1") }, "asked again: read back from the server");
 }
 
 /// Item 2: a `provision` asked again under one key before the outcome is told sends NO request (no second make for the
@@ -441,14 +452,15 @@ fn a_provision_asked_again_under_one_key_sends_nothing_and_answers_from_the_make
 }
 
 /// Item 1 (not made, doubt): the server's `notCreated` for this wire's creation is told as NOT made with its word,
-/// and a provision asked again answers `Failed`; no answer, an answer naming no creation of this wire, and an answer
-/// for another request of the core's tell nothing and keep the row as it was.
+/// and the row goes in that commit; no answer, an answer naming no creation of this wire, and an answer for another
+/// request of the core's tell nothing and keep the row as it was.
 #[test]
 fn a_refused_make_is_told_not_made_and_a_doubt_or_a_strange_answer_tells_nothing() {
     let creation = crate::wire::creation_id(id("request-1"));
     let (core, view) = (scripted(None), Kept::default());
     call_kept(&core, &view, entries::PROVISION, &provision(&derived()));
-    let row = || view.get(&crate::make_row_key(id("request-1"))).unwrap().read::<MakeRow>().unwrap();
+    let row = || view.get(&crate::make_row_key(id("request-1"))).map(|was| was.read::<MakeRow>().unwrap());
+    let first = row();
     let doubts = [
         core_pack_api::OutcomeTold { outcome: core_pack_api::OutsideOutcome::NotConfirmed, ..outcome(json!({})) },
         core_pack_api::OutcomeTold { outcome: core_pack_api::OutsideOutcome::Failed { word: Name::new("gate.outside_failed") }, ..outcome(json!({})) },
@@ -458,11 +470,10 @@ fn a_refused_make_is_told_not_made_and_a_doubt_or_a_strange_answer_tells_nothing
     for doubt in doubts {
         call_kept(&core, &view, entries::MAKE_OUTCOME, &doubt);
     }
-    assert!(core.told.borrow().is_empty() && row().read.is_none(), "a doubt tells nothing and gives nothing up");
+    assert!(core.told.borrow().is_empty() && first.is_some() && row() == first, "a doubt tells nothing and gives nothing up");
     call_kept(&core, &view, entries::MAKE_OUTCOME, &outcome(json!({ "accountId": MANAGER, "notCreated": { &creation: { "type": "invalidProperties" } } })));
     assert_eq!(told_to_offerer(&core), vec![pack_channel_identity::forms::MakeTold { key: id("request-1"), made: false, reason: "invalidProperties".into() }]);
-    let again: Provisioned = postcard::from_bytes(&call_kept(&core, &view, entries::PROVISION, &provision(&derived())).output).unwrap();
-    assert_eq!(again, Provisioned::Failed { reason: "invalidProperties".into() });
+    assert!(row().is_none(), "the row is deleted in the commit that tells");
     assert_eq!(methods(&core).iter().filter(|(op, _)| op == &server_port::MAKE).count(), 1);
 }
 

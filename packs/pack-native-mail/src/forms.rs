@@ -62,15 +62,16 @@ pub struct MakeTold {
     pub reason: String,
 }
 
-/// The row kept per make key (`nativemail.make`): the request the make was journalled as (its act and number, as the
-/// core tells the outcome), the reference handed back with `Unknown`, and what the outcome entry read of the server's
-/// answer. No address, no name, no word of a person. A `provision` asked again under the key answers from it.
+/// The row kept per make key (`nativemail.make`) while the make's outcome is not told: the request the make was
+/// journalled as (its act and number, as the core tells the outcome) and the reference handed back with `Unknown`
+/// (the server of now, no account). No account id, no address, no name, no word of a person. A `provision` asked
+/// again under the key answers `Unknown` from it; the outcome entry deletes it in the commit that tells the offerer
+/// (the read is that act's answer, and `prove` reads the account back).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MakeRow {
     pub act: Id,
     pub number: u32,
     pub reference: Vec<u8>,
-    pub read: Option<MakeRead>,
 }
 
 /// What the make's outcome entry read of the far side's answer to the make (old `stalwart.rs` 290-298: the make
@@ -78,7 +79,7 @@ pub struct MakeRow {
 /// `NotCreated`, never "sent and done".
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MakeRead {
-    /// The server made the account: its id, kept on the make's row; `prove` reads it back and its reference binds it.
+    /// The server made the account: its id, the outcome entry's answer (no row keeps it); `prove` reads it back.
     Created { account: String },
     /// The make made nothing: the server's set error type, or the fault of the answer, one word.
     NotCreated { reason: String },
