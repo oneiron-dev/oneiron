@@ -14,7 +14,7 @@ use crate::forms::{
 use crate::rules::{Read, Reliability, check_anchor, triage, weights};
 use crate::{keys, kinds, others, receipts, verbs, words};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::memory::{TABLE_ENTITY, TABLE_RECORD, WriterClass};
 use core_pack_api::rows::scope::Place;
@@ -34,16 +34,17 @@ impl CriticBody {
                 Ok(Read { id: *id, definition: review.critics[at].definition, hard_check: review.critics[at].hard_check, body })
             })
             .collect::<Result<Vec<_>, Refusal>>()?;
-        // Each critic's weight: `attribution.reliability` when that pack answers; "no such verb" (or any refusal) is
-        // the normal case of a vault without it, and every critic then weighs the same (CRIT-I3).
-        let work_type = type_of(core, view, &review.subject);
+        // Each critic's weight: `attribution.reliability` when that pack answers; "no such verb" is the normal case
+        // of a vault without it, and every critic then weighs the same (CRIT-I3). Any other refusal (a power the
+        // caller lacks) refuses the triage with its own word: it is not read as "not installed".
+        let work_type = type_of(core, view, &review.subject)?;
         let mut rows = BTreeMap::new();
         let mut critics = Vec::new();
         for critic in &review.critics {
             if critics.iter().any(|(definition, _)| definition == &critic.definition) {
                 continue;
             }
-            let row = reliability(core, &critic.definition, work_type);
+            let row = reliability(core, &critic.definition, work_type)?;
             if let Some(row) = row {
                 rows.insert(critic.definition, row);
             }
@@ -175,27 +176,32 @@ fn triage_place(view: &dyn View, cx: &ActContext, review: &Id, triage: &Id) -> R
         .ok_or_else(|| Refusal::new(words::NO_SUCH_REVIEW, "no triage with that id in this review at this place"))
 }
 
-/// What `outcome-attribution` knows of one critic, when that pack is installed and answers.
-// NAMES[outcome-attribution]: the question and the answer built against its brief.
-fn reliability(core: &dyn CoreCalls, definition: &Id, work_type: Option<Id>) -> Option<Reliability> {
-    let frame = ActInput { args: output(&ReliabilityAsked { executor: *definition, work_type }), ..ActInput::default() };
-    match core.call_verb(&others::ATTRIBUTION_RELIABILITY, &frame.encode()) {
-        InnerCall::Done(bytes) => postcard::from_bytes::<ReliabilityAnswer>(&bytes).ok().filter(|a| a.alpha_milli > 0 && a.beta_milli > 0).map(|a| Reliability {
-            alpha: a.alpha_milli as f64 / 1000.0,
-            beta: a.beta_milli as f64 / 1000.0,
-            runs: a.runs,
-        }),
-        _ => None,
+/// The Gate's word for a verb that no installed pack declares: the one refusal that reads as "not installed".
+const NO_SUCH_VERB: Name = Name::new("gate.no_such_verb");
+
+/// The answer of a read of another pack that may not be installed: its bytes; `None` when the Gate knows no such
+/// verb (or the read is not at hand); any other refusal as it is.
+fn read_if_installed(core: &dyn CoreCalls, verb: &Name, frame: ActInput) -> Result<Option<Vec<u8>>, Refusal> {
+    match core.call_verb(verb, &frame.encode()) {
+        InnerCall::Done(bytes) => Ok(Some(bytes)),
+        InnerCall::Refused(refusal) if refusal.word != NO_SUCH_VERB => Err(refusal),
+        _ => Ok(None),
     }
 }
 
+/// What `outcome-attribution` knows of one critic, when that pack is installed and answers.
+// NAMES[outcome-attribution]: the question and the answer built against its brief.
+fn reliability(core: &dyn CoreCalls, definition: &Id, work_type: Option<Id>) -> Result<Option<Reliability>, Refusal> {
+    let frame = ActInput { args: output(&ReliabilityAsked { executor: *definition, work_type }), ..ActInput::default() };
+    let answer = read_if_installed(core, &others::ATTRIBUTION_RELIABILITY, frame)?.and_then(|bytes| postcard::from_bytes::<ReliabilityAnswer>(&bytes).ok());
+    Ok(answer.filter(|a| a.alpha_milli > 0 && a.beta_milli > 0).map(|a| Reliability { alpha: a.alpha_milli as f64 / 1000.0, beta: a.beta_milli as f64 / 1000.0, runs: a.runs }))
+}
+
 /// The type of the reviewed work, when `task-types` is installed and placed it: `tasktype.of` at the reviewed row's
-/// place. "No such verb", a refusal or no placement read as no type.
-fn type_of(core: &dyn CoreCalls, view: &dyn View, subject: &RowKey) -> Option<Id> {
-    let place = view.get(subject)?.place;
+/// place. "No such verb" and no placement read as no type.
+fn type_of(core: &dyn CoreCalls, view: &dyn View, subject: &RowKey) -> Result<Option<Id>, Refusal> {
+    let Some(place) = view.get(subject).map(|row| row.place) else { return Ok(None) };
     let frame = ActInput { place: Some(place), args: output(&PlacedRef { placed: subject.clone() }), ..ActInput::default() };
-    match core.call_verb(&others::TASKTYPE_OF, &frame.encode()) {
-        InnerCall::Done(bytes) => postcard::from_bytes::<TypeOf>(&bytes).ok()?.placed.map(|placed| placed.type_id),
-        _ => None,
-    }
+    let answer = read_if_installed(core, &others::TASKTYPE_OF, frame)?.and_then(|bytes| postcard::from_bytes::<TypeOf>(&bytes).ok());
+    Ok(answer.and_then(|of| of.placed).map(|placed| placed.type_id))
 }

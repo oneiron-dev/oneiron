@@ -1,6 +1,6 @@
 # pack-critic-review: notes of the first build and of its mend run
 
-- Lines of Rust: 1,691 of code (src, tests apart) for 5,036 old lines carried (5,437 with the 401 dropped); 718 of tests.
+- Lines of Rust: 1,706 of code (src, tests apart) for 5,036 old lines carried (5,437 with the 401 dropped); 718 of tests.
 - `cargo check -p pack-critic-review` after a one-line edit: 0.38 s (median of 3, on the builders' machine under
   load); its tests: 1.8 s (28 tests: 17 on a bench, 11 through the base host).
 - Untangled: the crate names `core-pack-api` and nothing else of the core; dev-dependencies `core-gate`, `core-grant`,
@@ -94,7 +94,11 @@ finding can be written in a test yet).
 - The entry that hears passes a refused outcome by and counts it (`Heard::skipped`); no test provokes such a refusal.
 - A flaw's byte range is checked against the reviewed row's text only for a record of Memory's; an entity's document
   is not read.
-- Any answer but "done" of `attribution.reliability` still reads as "not installed" (equal weights).
+- `attribution.reliability` and `tasktype.of`: only the Gate's "no such verb" reads as "not installed"; another
+  refusal refuses the triage with its own word. The first half is proved (the triage with equal weights in a vault
+  without those packs); the second has no test until one of those packs lands.
+- An outcome anchored by a heard result is not removed when that result's row alone is erased (it holds the result's
+  id and no word of it; it goes with the erase of the task).
 - `critic.list` has no cursor: with `count` 0 it reads every review at the place.
 
 ## Names others lean on
