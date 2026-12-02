@@ -288,6 +288,17 @@ mod tests {
         }
     }
 
+    /// The promise of a cancel's text (old `calendar/invite/payload.rs`): the same UID at the SEQUENCE it is given,
+    /// as a CANCEL that says the event cancelled.
+    #[test]
+    fn a_cancel_is_the_same_uid_at_its_sequence_with_the_method_cancel_and_the_status_cancelled() {
+        let text = String::from_utf8(emit_imip_ics(&emit_request(CalendarInviteMethod::Cancel, 2)).expect("emit")).expect("utf-8");
+        for line in ["METHOD:CANCEL\r\n", "UID:one-1786@oneiron.test\r\n", "SEQUENCE:2\r\n", "STATUS:CANCELLED\r\n"] {
+            assert!(text.contains(line), "the text holds {line:?}: {text}");
+        }
+        assert!(!text.contains("METHOD:REQUEST") && !text.contains("STATUS:CONFIRMED"), "{text}");
+    }
+
     #[test]
     fn emit_imip_request_is_deterministic() {
         let request = emit_request(CalendarInviteMethod::Request, 0);

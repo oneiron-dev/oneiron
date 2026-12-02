@@ -1,5 +1,92 @@
 # pack-calendar: notes of the first build
 
+## Mend run 7, one more run before the landing: the fifth reading (the newest lines)
+
+Numbers on the builders' machine at the last commit of code of this run (shared, load 40 to 84): `cargo check -p
+pack-calendar` after a warm one-line edit 0.58, 0.52 and 0.48 s; `cargo test -p pack-calendar` by the wall clock 5.3 s
+for 135 tests: 44 in the crate, 91 through the base host. The crate holds 9,544 lines of Rust under `src/` apart
+from its two test files (this run: 242 added, 230 taken away; 11 of the added lines are a unit test beside the
+code it proves) and 3,923 lines of tests (298 added, 53 taken away).
+
+What it mended, each with a door that was run red before its mend:
+- THE ADMISSION THAT COUNTS, WHOLE (the reading's HIGH; the open half of the need CAL-N6; `body/import.rs`,
+  `body/wire.rs`, `body/push.rs`, `body/event.rs`). The import Setting reads as set also where a member set it under
+  a Grant that names the key; Memory counts only the Owner's own set; and a body cannot tell the two inside its act.
+  The pull settled on the Setting's VALUE: it closed the event's believed facts and wrote its words and its kept
+  text before Memory's verdict, and a decline then left the rejected words on an event that had lost its admitted
+  facts. Now NOTHING is settled on the Setting's value. EVERY revision lands WAITING (`Land::Settled` is gone):
+  nothing believed is closed, no word of it is written to the event, and its text is the waiting revision's own
+  row. Where the Setting reads as set the claims are stated FROM the account's row, so Memory approves them at
+  their birth where the Owner set it himself and holds them as proposed where anyone else did. The act then
+  enqueues ONE piece of the pack's own work, `calendar.pull.settle` (only the core calls it; one piece for each
+  such act), and its try at the next tick reads MEMORY'S OWN VERDICT on the claims each waiting revision of the
+  account's system stated: every one approved, the revision is settled as an approval settles it, with no act of
+  a person (the owner's ruling: a connected and admitted calendar syncs with no OK for each event; its events
+  come in ONE TICK after their pull); one held as proposed, the revision stays waiting and the review names it. An
+  absence and the passport of a push's look-up take the same route. A decline leaves no word and no byte of a
+  waiting revision (`end_waiting`). A claim that Memory approved and that a waiting revision still names reads
+  inside this pack as proposed and NOT as believed until its settle (`ClaimSeen::approved_waits`): no read, no
+  window, no push and no invitation builds on a fact of a revision before its settle. The try closes no claim a
+  person stated, and a revision that says an event a person wrote is left to a person. The review's "held back"
+  list of mend run 6 is gone with the rows it read: no admitted row names a proposed claim any more.
+  Doors (`tests/calendar/fifth_reading.rs`, both run red): a member's set under a named Grant, a pull, ticks: the
+  event keeps its words, its status and its believed passport, the revision waits, the review names it, a decline
+  leaves no row and no large bytes of its words; the Owner's own admission, a pull: the revision waits inside the
+  act, ticks: settled with no ask and no settle by a person, and a newer revision the same way. Red before: the
+  first showed the event renamed to the words nobody admitted while its claims waited; the second showed
+  `import.proposed` 0. Sentence 4's own door now ticks after each pull of the admitted account.
+  LIMITS, said as they are: between the pull and the tick ANOTHER pack that reads this pack's claims straight from
+  Memory sees an admitted account's new claims as believed BESIDE the ones they replace (the read of this pack does
+  not); `calendar.review.list` names an approved revision too until its tick, and a person's settle in that moment
+  decides it. The need CAL-N6 stays filed: with the verdict in the act the tick would not be needed.
+- THE PACK'S GRANT AND MAIL'S VERBS (the lead's piece B). The brief's row for `calendar.invite.send` says it
+  "renders the text of one revision, keeps it, calls mail's send verb", and its sentence 6 says "exactly one
+  message leaves through mail's send verb"; the brief also says of the Grant the pack asks for itself "nothing
+  that sends". What the Gate asks was run: with `mail.message.send` taken OUT of the Grant the pack asks for (and
+  nothing else changed), the Owner's OWN invitation, approved by him, is refused at the nested send with
+  `grant.missing_power` (told in the pack's word `calendar.mail_refused`), and no send of mail's is asked
+  (`fifth_reading::with_mails_send_taken_out_of_the_packs_own_grant_...`). The nested send cannot run without it,
+  so the send STAYS in the Grant on the ground of the brief's two sentences. Of mail's verbs the Grant names ONLY
+  the six the invitation's nested calls need: `mail.account.list` (the connected account that is the organiser),
+  `mail.draft.put` (the draft's fixed words and the frame's recipients), `mail.draft.put_parts` (the calendar part,
+  written from the event), `mail.draft.read` (the revision the send names; the state of the invitation before),
+  `mail.draft.discard` (the retire of the older draft that has not left), `mail.message.send` (the send). The ONE
+  entry of the pack that calls a verb of mail's is `calendar.invite.send`, a verb a person calls and that asks. NO
+  job and NO work of the pack's calls one (the pull, the import, the push's work, the look-up, the pull's settle):
+  `tests::the_packs_grant_names_of_mails_verbs_only_the_six_an_invitation_calls_and_no_job_and_no_work_of_the_pack_calls_one`
+  proves it of the declaration and of the body's modules (mail's verbs are named in `body/invite.rs` alone, and
+  the body reaches that module for the invitation's verb alone), and every door of the pull, the push and their
+  work runs in a vault where mail is not installed.
+- THE MARK "INVITED" (`body/invite.rs`; old `invite/hygiene.rs`, "bound"). A REQUEST's recipient is marked as
+  invited only where mail's send answered done in the same act. Where mail holds the send, the recipient is HANDED
+  (`InviteRow::handed`, a new last field), and the next invitation moves it to `invited` only when MAIL's own state
+  of that outgoing (`mail.draft.read`) says the send was admitted (sending, sent, not confirmed). A send that was
+  declined, dropped or set aside marks nobody, and a CANCEL to anyone not invited is refused
+  `calendar.not_invited`. Door, run red (the mark was written for a held send):
+  `invite::a_cancel_goes_only_to_a_recipient_whose_invitation_mail_says_left_and_a_send_that_mail_still_holds_marks_nobody_as_invited`.
+  NOT PROVED here: the cancel that goes once mail says the send left, and with it the CANCEL's draft through the
+  host: in this pack's tests no mail service is filled, so mail admits no send (mail's stand-in service,
+  CAL4-C-STAND-IN). The CANCEL's text is proved where it is rendered (`src/ics/emit.rs`,
+  `a_cancel_is_the_same_uid_at_its_sequence_with_the_method_cancel_and_the_status_cancelled`, added in this run
+  for the lines the host's door of the cancel's draft can no longer reach; not a mend, so not run red).
+- THE RETIRE FAILS CLOSED (`body/invite.rs`). The invitation before is read at mail ONCE for every invitation after
+  the first; when mail does not show it (refused, not at hand) the new invitation is refused
+  `calendar.mail_refused` and nothing is written. Door, run red against the read that failed open (a new draft was
+  opened beside the older send): `invite::a_newer_invitation_is_refused_and_writes_nothing_when_mail_does_not_show_the_older_draft`.
+- AN ACCOUNT'S ID (`body/wire.rs`, `check_opaque_id`). A location with no scheme is refused also on a host with no
+  dot (told by its port: `name:8080/...`) and with a user part before the host (`user@host/...`). Door, run red:
+  `fifth_reading::a_location_without_a_scheme_on_a_host_with_no_dot_or_with_a_user_part_is_refused_as_an_accounts_id`.
+
+NOT DONE in this run, each with its reason:
+- The try of the push's work names the intent's row beside the event's (the reading's line on binds): a port's fill
+  is bound to ONE row (`BoundEnvelope::of_row`; `CoreCalls::call_port` takes one envelope). Need CAL-N11.
+- A held invitation whose event's STATUS, zone or kind of time changed through a claim alone (no new version of
+  the event's row) still sends at the yes: the settle of this run puts the event's row again with every approval,
+  the review's and the work's; a claim changed by Memory's own verbs does not.
+- "Exactly one message leaves", counted at mail's service; sentence 5's passport read as a passport; the reading's
+  four LOW lines (the undo of a pause, the class of `calendar.push.write`, `handed_at` on a refusal, the length of
+  `forms.rs`, now 893 lines).
+
 ## Mend run 6, the fourth and last mend: the lines of the second reading of mend run 5 (the newest lines)
 
 Numbers on the builders' machine at the last commit of code of this run (shared, load 27 to 38): `cargo check -p
@@ -409,7 +496,7 @@ reason. The last two are read off the claims' stored writer and source and have 
 | 1 | PASSED | `gate::event_put_twice_with_one_uid_in_one_place_gives_one_event_a_put_with_no_origin_is_refused_and_read_returns_the_wall_time_the_zone_and_the_rule_word_for_word` |
 | 2 | PASSED | `gate::a_weekly_series_with_one_exception_and_one_cancelled_occurrence_occurrences_and_busy_over_a_window_give_the_right_spans_and_no_occurrence_row_and_no_busy_row_exists_on_disk` |
 | 3 | PASSED | `gate::calendar_import_of_a_file_from_a_new_source_lands_its_events_proposed_review_settle_accepts_them_in_one_answer_and_the_events_move_in_that_commit_and_a_second_import_of_the_same_text_writes_nothing`. The replay is held by its receipt (it names no row of the pack's or of Memory's) and by every stored row's body AND version. A file is no connected account: nobody admitted its source, so what it brings waits. The settle names the list's version (`calendar.review.list`). |
-| 4 | PASSED | `gate::through_a_test_filler_of_calendar_wire_a_pull_lands_an_event_with_its_passport_the_event_absent_from_the_next_whole_view_is_cancelled_with_the_basis_absent_seen_again_it_is_live_and_a_refused_login_pauses_the_account_and_cancels_nothing`: the Owner gives the account its standing admission himself, once (the import Setting at its row, off by default), and no pull is followed by a settle. An account he did not admit: `gate::with_no_admission_of_its_account_what_a_pull_brings_waits_and_each_step_stands_after_the_owners_settle_of_the_list`. Limits: the admission stays on the machine it was set on; CAL-N6. The filler is a test pack, not a wire (below). |
+| 4 | PASSED | `gate::through_a_test_filler_of_calendar_wire_a_pull_lands_an_event_with_its_passport_the_event_absent_from_the_next_whole_view_is_cancelled_with_the_basis_absent_seen_again_it_is_live_and_a_refused_login_pauses_the_account_and_cancels_nothing`: the Owner gives the account its standing admission himself, once (the import Setting at its row, off by default), and no pull is followed by a settle of a person. Mend run 7: it now TAKES THE TICK after each pull (the pack's own work settles on Memory's verdict: `fifth_reading::from_an_account_the_owner_admitted_himself_a_pulled_revision_is_settled_at_the_next_tick_with_no_ask_and_no_settle_by_a_person`); under a member's set nothing is settled (`fifth_reading::under_an_import_setting_that_a_member_set_a_pulled_revision_waits_the_event_keeps_its_believed_facts_the_review_names_it_and_a_decline_leaves_nothing_of_it`). An account he did not admit: `gate::with_no_admission_of_its_account_what_a_pull_brings_waits_and_each_step_stands_after_the_owners_settle_of_the_list`. Limits: the admission stays on the machine it was set on; the verdict is read one tick later (CAL-N6). The filler is a test pack, not a wire (below). |
 | 5 | PASSED (mend run 6: with the tests the lead named) | `push::calendar_push_then_a_close_before_the_outcome_a_reopen_and_a_tick_the_push_is_pending_the_look_up_settles_it_the_filler_saw_exactly_one_put_and_the_late_echo_of_our_own_text_writes_nothing`: the push's intent is committed and pending BEFORE any request to put (none counted at the stand-in right after the push's own commit); the try of the pack's work sends ONE; the close falls after the service took the put and before its outcome is read; after the reopen and more ticks still ONE request is counted, the refused ones too; the look-up settles the push by its intent. "The passport is pending" is read as the lead read it: the push's row is pending and no passport stands before the look-up. A reply that cannot be read: `push::a_put_whose_answer_cannot_be_read_leaves_the_push_pending_no_second_put_is_sent_and_the_look_up_settles_it`. The admitted account: `push::with_the_owners_admission_of_the_account_the_passport_the_look_up_states_is_settled_at_its_birth`. The echo before the look-up and after a conflict: `push::a_pull_between_a_push_and_its_look_up_reads_the_packs_own_text_and_writes_nothing`, `push::after_a_sequence_conflict_the_late_copy_of_the_packs_own_cancelled_write_is_known_as_its_own_and_cancels_nothing`. NOT REACHED: a cut between the filler's commit and the try's own (the base host has no such door); a connector whose `put` asks (CAL-N10). Single events only: a series is refused. |
 | 6 | NOT PASSED in two clauses | PASSED: "to a contact with no agreement ends in `calendar.no_agreement`" (`invite::calendar_invite_send_to_a_contact_with_no_agreement_ends_in_calendar_no_agreement_and_writes_no_draft`); "under one UID, and a later change raises the revision" (`invite::the_same_invitation_again_moves_nothing_and_after_a_change_of_the_event_the_next_is_a_new_draft_under_the_same_uid_at_the_next_sequence`); the draft with its part written from the event, mail's send asked and held, and the erase of the event before the yes (`invite::an_invitation_is_a_draft_of_mails_with_its_part_written_from_the_event_mails_send_is_asked_and_held_and_the_erase_of_the_event_before_the_yes_lets_nothing_leave`). NOT PASSED: "with a Grant that names them" (CAL-N7: the contract shows a body the frame's addresses and roles, and nothing of a Grant that names one; the Setting off stands in its place in the tests); "exactly one message leaves through mail's send verb" (CAL4-C-STAND-IN: it is counted at mail's service, which this pack's tests cannot open). |
 | 7 | NOT PASSED: G36 | The rung "Busy times" given to a contact needs G36. PROVED: a second reader does not see the event (`owed::a_second_reader_without_the_power_or_in_another_place_does_not_see_the_event`), and on an IMPORTED event with its passport Memory's own reads give a member of another place no row and refuse a person with no Grant (`owed::memorys_own_reads_give_a_member_of_another_place_no_row_of_an_imported_event_and_none_of_its_passport`). |
@@ -576,6 +663,14 @@ zone data stays in this pack alone until the contract shows civil time (BOOK-N1)
 `calendar.occurrences` answer in a zone the caller names, with the wall time and the offset of each instant.
 
 ## The names others lean on
+
+- Mend run 7: `calendar.pull` and the look-up of a push settle ONE TICK later (the pack's own work
+  `calendar.pull.settle`, only the core calls it; the pack's Grant asks for it); `ImportOutput::proposed` counts
+  every revision that landed waiting, an admitted account's too; `InviteRow` gains `handed` at its END; a cancel
+  is refused `calendar.not_invited` unless mail's send of the invitation to that recipient left; an invitation
+  whose older draft mail does not show is refused `calendar.mail_refused`; an account's id with a port or a user
+  part before a path is refused `calendar.bad_value`. No published form changed but at its end; `EventSeen` and
+  the attendee claims are as they were.
 
 - Verbs: `calendar.read`, `calendar.occurrences`, `calendar.busy`, `calendar.event.put`, `calendar.event.cancel`,
   `calendar.import`, `calendar.review.list`, `calendar.review.settle`, `calendar.account.attach`,
