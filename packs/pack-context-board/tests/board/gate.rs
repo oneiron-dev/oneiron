@@ -228,8 +228,8 @@ fn after_a_fold_the_frame_row_holds_no_served_word_and_the_read_and_a_repeat_of_
     let kept: Frame = vault.owner(verbs::FRAME_BUILD, &of_turn, home());
     let in_the_frame_row = |vault: &mut proofs_host::Vault, words: &[u8]| holding(vault, words).contains(&"board.frame (board.frame)".to_string());
     assert!(in_the_frame_row(&mut vault, b"water the beds"), "before the fold the frame row holds the served line: a check that can see");
-    let folded: Option<Folded> = owner_confirming(&mut vault, verbs::FRAME_FOLD, &FoldArgs { turns: vec![turn] }, home());
-    assert!(folded.is_none_or(|folded| folded.frames == 1), "one frame of the turn is folded");
+    // The Owner's own call of a one-way verb waits for his own yes; what the fold did is read from the stored rows.
+    let _: Option<Folded> = owner_confirming(&mut vault, verbs::FRAME_FOLD, &FoldArgs { turns: vec![turn] }, home());
     assert!(!in_the_frame_row(&mut vault, b"water the beds"), "after the fold the frame row holds no served word");
     assert_eq!(rows_in(&mut vault, &kinds::FRAME), 1, "the folded row stands: its hash is the step's record");
     let beyond = refused(vault.owner_answer(verbs::FRAME_READ, &FrameRef { run: run(), frame: kept.frame.expect("kept") }, home()));
@@ -274,8 +274,7 @@ fn a_drop_of_a_frame_takes_its_row_and_makes_the_layout_edits_its_build_applied_
     let built: Frame = vault.owner(verbs::FRAME_BUILD, &step("one", Part::State, Some(SHELF)), home());
     let peek: Frame = vault.owner(verbs::FRAME_PEEK, &step("peek", Part::State, Some(SHELF)), home());
     assert!(folded(&built) && folded(&peek), "the build applied the waiting fold, and it is the layout in force");
-    let dropped: Option<Dropped> = owner_confirming(&mut vault, verbs::FRAME_DROP, &FrameRef { run: run(), frame: built.frame.expect("kept") }, home());
-    assert!(dropped.is_none_or(|dropped| dropped.was_there), "the frame was there");
+    let _: Option<Dropped> = owner_confirming(&mut vault, verbs::FRAME_DROP, &FrameRef { run: run(), frame: built.frame.expect("kept") }, home());
     assert_eq!(rows_in(&mut vault, &kinds::FRAME), 0, "the frame row is gone");
     let after: Frame = vault.owner(verbs::FRAME_PEEK, &step("after", Part::State, Some(SHELF)), home());
     assert!(!folded(&after), "the fold is not in force any more: a peek applies no waiting edit");
