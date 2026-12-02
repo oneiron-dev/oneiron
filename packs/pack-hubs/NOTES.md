@@ -2,8 +2,8 @@
 
 `cargo check -p pack-hubs` after a one-line edit: 0.38 to 0.45 s (four runs, each the median of three; with the
 workspace 0.48 to 0.54 s). `cargo test -p pack-hubs`, build and run after such an edit: 3.0 to 3.5 s; the run
-alone 2.3 s (61 unit tests, 30 doors through the base host). Lines of Rust: 5,768, of which code 3,485 and tests
-2,283. Measured on the builders' machine with `tools/crate_seconds.sh pack-hubs`, four times, while other builds
+alone 2.0 to 2.7 s (61 unit tests, 31 doors through the base host). Lines of Rust: 5,797, of which code 3,485 and
+tests 2,312. Measured on the builders' machine with `tools/crate_seconds.sh pack-hubs`, four times, while other builds
 ran (its load went from 58 down to 8). The first build stood at 5,042 lines (code 3,295, tests 1,747; 57 unit
 tests, 19 doors). Files opened outside the crate in the first build: about 90; in the first mend about 45 more
 (the reading, the rules, the brief, the guide, two pages of the core's news, the contract's declaration, outside
@@ -78,7 +78,7 @@ from another pack's seat), `a_discover_lists_what_the_hub_holds_through_its_tran
 | the declaration and the rows (`tables.rs`, `mod.rs`, `import_rows.rs`, the verb wire) | REWRITE | 1,139 | 805 (`lib.rs`, `declaration.rs`, `forms.rs`) | DONE for what is built |
 | the verbs (`doors.rs`, `hub_owner.rs`) | REWRITE | 1,104 | 526 (`body/mod.rs`, `body/hub_rows.rs`, `body/take.rs`) | DONE but `hubs.restore_defaults` |
 | the git transport and the local folder (`git_fetch.rs`, `git_process.rs`, `local_dir.rs`) | REWRITE | 590 | 0 (their endpoint rules are ported, in `hub_index.rs`) | NOT STARTED: the brief's NEW need; such a hub is refused `hubs.transport_not_built` |
-| its sentences in a real vault | REWRITE | 0 | 1,311 lines of tests under `tests/hubs/` | 30 doors |
+| its sentences in a real vault | REWRITE | 0 | 1,331 lines of tests under `tests/hubs/` | 31 doors |
 | Sum | | 8,269 | 3,485 | |
 
 Rules of the old files that this build does NOT keep, each with its reason (the second reader's first question):
