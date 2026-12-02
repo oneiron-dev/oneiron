@@ -2,7 +2,7 @@
 //! search provider, and gets one form of result whichever renderer or provider made it.
 //!
 //! The one decision it hides: what a page read from the web is in the vault. A look ([`verbs::FETCH`],
-//! [`verbs::SEARCH`]) is an answer and leaves no row. A page that is kept ([`verbs::KEEP`], [`verbs::CRAWL`]) lands
+//! [`verbs::SEARCH`]) is an answer kept nowhere and leaves no page row. A page that is kept ([`verbs::KEEP`], [`verbs::CRAWL`]) lands
 //! as an Entity of Memory's with the page's text as its document, by version: the same text writes nothing, a new
 //! text is a new version. It is imported evidence (source `Imported`), not belief.
 //!
@@ -194,6 +194,7 @@ pub mod words {
 pub const RENDERER_PLAIN: Name = Name::new("plain");
 
 /// The id of a shipped provider's account, as a kept key's binding names it: the fingerprint of the provider's name.
+/// Named by no body until WEB-N2 (a paid search sent); a key's binding in custody names it meanwhile.
 pub fn provider_account_id(provider: &str) -> core_pack_api::base::fingerprint::Id {
     core_pack_api::base::fingerprint::Id::of(purposes::ACCOUNT, &[provider.as_bytes()])
 }

@@ -47,11 +47,11 @@ fn a_second_reader_without_the_power_or_at_another_place_does_not_keep_or_see() 
     assert_ne!(hers.page, owners.page, "one page per place: hers is not the Owner's");
 }
 
-/// Sentence 5's "the provider's key is in no body, row, receipt or kept answer", with the key placed in the
+/// Custody's proof, not the pack's (no part of sentence 5): the provider's key is in no row, with the key placed in the
 /// provider's own header (`x-api-key`, as Exa takes it): the Owner puts the key in custody bound to the account,
 /// the destination and `web.search`, an admin's connect keeps its handle, and a search is tried. No stored row holds
-/// the key's bytes, and the account row holds the handle alone. (The search itself does not leave: WEB-N2, and no
-/// line of money is at the place.)
+/// the key's bytes, and the account row holds the handle alone. (The search itself is refused
+/// `web.paid_search_not_sent` and sends nothing: WEB-N2.)
 #[test]
 fn a_providers_key_placed_in_its_own_header_is_in_no_stored_row() {
     use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
