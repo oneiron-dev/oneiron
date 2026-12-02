@@ -1,10 +1,23 @@
-//! The pack `voice`: the live spoken exchange. This first run holds its pure
-//! modules, ported from the old voice cascade; `PORTED.md` says from where.
+//! The pack `voice`: the live spoken exchange. A person speaks with an agent: sound becomes text, the text model
+//! answers, the answer becomes sound, and the person may cut in at any moment. The pack decides who holds the
+//! floor and what a cut does; it keeps no sound and no row of its own.
+//!
+//! A host adds it with two calls: [`declaration`] (the data the core carries it by) and [`body`] (the compiled
+//! body). Every name the pack declares stands in this file. Its pure modules are ported from the old voice
+//! cascade (`PORTED.md` says from where); the body calls them and reaches every other pack by a nested call.
+//!
+//! `// CHOICE[VOICE-G1]`: the contract has no verb whose input stays open for the length of a call, so
+//! [`verbs::SESSION`] takes ONE part of a call and answers the parts that follow from it; the session's state is
+//! handed out with the answer and handed in with the next part. Nothing of a call is kept by the process.
 
+mod body;
 pub mod call_wording;
+pub mod called;
+mod declaration;
 pub mod early_recall;
 pub mod extraction_answer;
 pub mod floor;
+pub mod forms;
 pub mod heard;
 pub mod listen_words;
 pub mod live_words;
@@ -12,6 +25,110 @@ pub mod pcm;
 pub mod playout;
 pub mod render_buffer;
 pub mod reply_marks;
+pub mod settings;
 pub mod speakable;
 pub mod speech_answer;
 pub mod stop_plan;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::VoiceBody;
+pub use declaration::{VERSION, declaration};
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("voice");
+
+/// Its verbs. Each is also the power a caller's Grant must name.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    /// One part of a live call in, the parts that follow from it out (`// CHOICE[VOICE-G1]`).
+    pub const SESSION: Name = Name::new("voice.session");
+    /// A text rendered as sound, with no call.
+    pub const SAY: Name = Name::new("voice.say");
+    /// Which calls are live, and where.
+    pub const SESSIONS: Name = Name::new("voice.sessions");
+}
+
+/// Its Setting keys (all NORMAL). A key is declared when code of this pack reads it: `NOTES.md` lists the keys of
+/// the design that come with a later piece.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// Speech this long (ms) with a word that is not a listener's sound takes the floor; kept inside 100 to 150.
+    pub const CUT_HOLD: Name = Name::new("voice.cut.hold");
+    /// Speech this long (ms) takes the floor with no clear word.
+    pub const CUT_SUSTAINED: Name = Name::new("voice.cut.sustained");
+    /// The sounds that do not take the floor, by language.
+    pub const LISTEN_WORDS: Name = Name::new("voice.listen.words");
+    /// The most bytes of text one speech call carries; a longer text is spoken as several calls in order.
+    pub const CLAUSE_MAX_BYTES: Name = Name::new("voice.clause.max_bytes");
+    /// The most seconds of one utterance handed to one hearing call.
+    pub const UTTERANCE_MAX_SECONDS: Name = Name::new("voice.utterance.max_seconds");
+    /// The deadline (ms) of recall for a reply: at the deadline recall answers what is ready.
+    pub const RECALL_DEADLINE: Name = Name::new("voice.recall.deadline");
+    /// How many rows recall is asked for: `early` for a try on unfinished words, `final` at the end of the speech.
+    pub const EARLY_RECALL_ROWS: Name = Name::new("voice.early_recall.rows");
+    /// How often recall is tried on the unfinished words of one utterance.
+    pub const EARLY_RECALL_FIRES: Name = Name::new("voice.early_recall.fires");
+    /// For calls with other people: off, no turn of the call is written.
+    pub const TRANSCRIPTS_KEEP: Name = Name::new("voice.transcripts.keep");
+    /// Off: the others are not told that a transcript is kept.
+    pub const TRANSCRIPTS_ANNOUNCE: Name = Name::new("voice.transcripts.announce");
+    /// On: a speaker whose voice matches nobody, or not the person the call is for, gets the smallest reach.
+    // CHOICE[VOICE-mismatch]: one Bool at the vault and a project, on by default; what a person may hear stays the Grant's.
+    pub const MISMATCH_NARROWS: Name = Name::new("voice.mismatch.narrows");
+}
+
+/// The one effect its writes reach: sound and heard words are handed to the caller. Unguarded; it changes no row.
+/// (A write that names no effect is refused at the install.)
+pub const EFFECT_SOUND_HANDED_OUT: Name = Name::new("voice.sound_handed_out");
+
+/// The words a done act's receipt ends in: why a reply stopped, or that the call ended.
+pub mod receipt_words {
+    use core_pack_api::base::register::Name;
+    pub const CUT_BY_SPEAKER: Name = Name::new("voice.cut_by_speaker");
+    pub const CUT_BY_VERDICT: Name = Name::new("voice.cut_by_verdict");
+    pub const CUT_ROSTER_CHANGED: Name = Name::new("voice.cut_roster_changed");
+    pub const CUT_OUTPUT_FAILED: Name = Name::new("voice.cut_output_failed");
+    pub const ENDED: Name = Name::new("voice.ended");
+    pub const ALL: &[Name] = &[CUT_BY_SPEAKER, CUT_BY_VERDICT, CUT_ROSTER_CHANGED, CUT_OUTPUT_FAILED, ENDED];
+}
+
+/// The words a refusal of this pack ends in.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    /// The arguments do not decode as the verb's input form, or bytes follow the form.
+    pub const INPUT_UNREADABLE: Name = Name::new("voice.input_unreadable");
+    /// The body was called with a name that is not one of its verbs.
+    pub const NO_SUCH_ENTRY: Name = Name::new("voice.no_such_entry");
+    /// A text to say that holds no word.
+    pub const TEXT_EMPTY: Name = Name::new("voice.text_empty");
+    /// A part with no state that is not the start of a call, or a start with a state.
+    pub const NOT_STARTED: Name = Name::new("voice.not_started");
+    /// The state handed in does not read as the state this pack handed out.
+    pub const STATE_UNREADABLE: Name = Name::new("voice.state_unreadable");
+    /// A part of a call that has ended.
+    pub const CALL_ENDED: Name = Name::new("voice.call_ended");
+    /// A Setting of this pack holds a value its reader refuses; the text names the key and the range.
+    pub const SETTING_REFUSED: Name = Name::new("voice.setting_refused");
+    /// Sound that is not what the call's start named, or a speech answer that holds no sound.
+    pub const SOUND_REFUSED: Name = Name::new("voice.sound_refused");
+    /// A part that does not fit the call's state (a moment earlier than the last, a ceiling of the ledger).
+    pub const PART_REFUSED: Name = Name::new("voice.part_refused");
+    /// A nested call was refused; the text names the verb and its word.
+    pub const CALL_REFUSED: Name = Name::new("voice.call_refused");
+    /// A nested call is done and its answer is not at hand (the act ran again): no sound can be handed out.
+    pub const ANSWER_NOT_AT_HAND: Name = Name::new("voice.answer_not_at_hand");
+
+    pub const ALL: &[Name] = &[
+        INPUT_UNREADABLE, NO_SUCH_ENTRY, TEXT_EMPTY, NOT_STARTED, STATE_UNREADABLE, CALL_ENDED, SETTING_REFUSED, SOUND_REFUSED,
+        PART_REFUSED, CALL_REFUSED, ANSWER_NOT_AT_HAND,
+    ];
+}
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> VoiceBody {
+    VoiceBody::new()
+}

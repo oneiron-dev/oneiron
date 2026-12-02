@@ -1,0 +1,143 @@
+//! The compiled body: three verbs. It writes no row and keeps nothing between two acts; everything it starts is a
+//! nested call of another pack's verb, judged by the Gate as an act of its own.
+
+mod say;
+mod session;
+
+use crate::forms::{SessionsLive, read_exactly};
+use crate::settings::InForce;
+use crate::{PACK, declaration, verbs, words};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::store::View;
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, InnerCall, Pin};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+/// The compiled body of the pack `voice`.
+pub struct VoiceBody {
+    decl: Declaration,
+    pin: Pin,
+}
+
+impl VoiceBody {
+    pub fn new() -> VoiceBody {
+        let decl = declaration();
+        VoiceBody { pin: decl.pin(), decl }
+    }
+}
+
+impl Default for VoiceBody {
+    fn default() -> Self {
+        VoiceBody::new()
+    }
+}
+
+impl CompiledBody for VoiceBody {
+    fn pin(&self) -> Pin {
+        self.pin.clone()
+    }
+
+    fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let verb = self.decl.verbs.iter().find(|v| &v.name == name).ok_or_else(|| Refusal::new(words::NO_SUCH_ENTRY, format!("{PACK} has no entry {name}")))?;
+        // The frame is read as the verb's declaration says: the audience of a part of a call is the frame's.
+        let frame = core_pack_api::read_input(verb, &cx.place, input)?;
+        let at = At { cx, core };
+        if name == &verbs::SAY {
+            at.say(args(name, &frame.args)?)
+        } else if name == &verbs::SESSION {
+            at.session(args(name, &frame.args)?, &frame.audience)
+        } else {
+            // `voice.sessions`. A call lives for the length of one act (`// CHOICE[VOICE-G1]`), and a read runs in
+            // an act of its own: no call is live beside it, on this machine or another. The list fills when an
+            // act can stay open for the length of a call (the core's G75).
+            if !frame.args.is_empty() {
+                return Err(unreadable(name));
+            }
+            Ok(done(&SessionsLive::default()))
+        }
+    }
+
+    fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{PACK} has no hook {hook}")))
+    }
+
+    /// Whether `input` reads as the form this pack declares for `verb`: the Gate asks before it holds an act.
+    fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
+        let Ok(frame) = postcard::from_bytes::<ActInput>(input) else { return false };
+        if verb == &verbs::SAY {
+            read_exactly::<crate::forms::SayAsked>(&frame.args).is_some()
+        } else if verb == &verbs::SESSION {
+            read_exactly::<crate::forms::SessionPart>(&frame.args).is_some()
+        } else {
+            verb == &verbs::SESSIONS && frame.args.is_empty()
+        }
+    }
+}
+
+fn unreadable(verb: &Name) -> Refusal {
+    Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its input form"))
+}
+
+fn args<T: DeserializeOwned>(verb: &Name, bytes: &[u8]) -> Result<T, Refusal> {
+    read_exactly(bytes).ok_or_else(|| unreadable(verb))
+}
+
+/// An answer with these output bytes and no row.
+fn done<T: Serialize>(output: &T) -> Answer {
+    Answer { output: postcard::to_allocvec(output).expect("plain data"), ..Answer::default() }
+}
+
+/// One act: its context and its calls of the core.
+struct At<'a> {
+    cx: &'a ActContext,
+    core: &'a dyn CoreCalls,
+}
+
+/// How a nested call ended, when it was not refused by this body's own rule.
+enum Inner<O> {
+    Done(O),
+    /// The inner act waits: this act answers `Answer::waiting_on`.
+    Held(HeldAct),
+    /// The inner act was refused, with its own word.
+    Refused(Refusal),
+}
+
+/// What a step of this body gives: its value, or the held act the whole act must wait on.
+enum Step<T> {
+    Went(T),
+    Waits(HeldAct),
+}
+
+impl At<'_> {
+    fn settings(&self) -> InForce<'_> {
+        InForce(&self.cx.settings)
+    }
+
+    /// Calls a verb of another pack at this act's place, for the caller alone.
+    fn call<A: Serialize, O: DeserializeOwned>(&self, verb: &Name, asked: &A) -> Result<Inner<O>, Refusal> {
+        let input = ActInput { args: postcard::to_allocvec(asked).expect("plain data"), ..ActInput::default() };
+        match self.core.call_verb(verb, &input.encode()) {
+            InnerCall::Done(bytes) => read_exactly(&bytes)
+                .map(Inner::Done)
+                .ok_or_else(|| Refusal::new(words::CALL_REFUSED, format!("the answer of {verb} does not read as its output form"))),
+            InnerCall::Held(held) => Ok(Inner::Held(held)),
+            // The act ran again and finds the inner act done before; its answer is kept nowhere or withheld.
+            InnerCall::DoneNotAtHand(why) => Err(Refusal::new(words::ANSWER_NOT_AT_HAND, format!("{verb} is done and its answer is not at hand ({why:?}); ask again"))),
+            InnerCall::Refused(refusal) => Ok(Inner::Refused(refusal)),
+        }
+    }
+
+    /// The same call, where a refusal of the inner act ends this act.
+    fn call_or_refuse<A: Serialize, O: DeserializeOwned>(&self, verb: &Name, asked: &A) -> Result<Step<O>, Refusal> {
+        match self.call(verb, asked)? {
+            Inner::Done(answer) => Ok(Step::Went(answer)),
+            Inner::Held(held) => Ok(Step::Waits(held)),
+            Inner::Refused(refusal) => Err(refused(verb, &refusal)),
+        }
+    }
+}
+
+/// This body's refusal for a nested call that was refused: it names the verb and the inner word.
+fn refused(verb: &Name, inner: &Refusal) -> Refusal {
+    Refusal::new(words::CALL_REFUSED, format!("{verb} was refused ({}): {}", inner.word, inner.why))
+}

@@ -1,0 +1,153 @@
+//! The pack's input and output forms: the arguments inside the core's frame (`core_pack_api::ActInput::args`) and
+//! the output bytes of each verb, postcard, fields in the order written, variants numbered in the order written.
+//! A field is only ever added at the end of a form. The core never reads them.
+//!
+//! WHO CAN HEAR is not a field of these forms: it is the audience of the frame (`ActInput::audience`), which the
+//! Gate judges and narrows the act's view by. A part whose frame names another audience than the part before it
+//! is a changed roster.
+
+use core_pack_api::Audience;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::{Moment, Place};
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the verbs' declarations give them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const SESSION_PART: Name = Name::new("voice.form.session_part");
+    pub const SESSION_PARTS: Name = Name::new("voice.form.session_parts");
+    pub const SAY_ASKED: Name = Name::new("voice.form.say_asked");
+    pub const SAID: Name = Name::new("voice.form.said");
+    /// `voice.sessions` takes nothing but its frame.
+    pub const NOTHING: Name = Name::new("voice.form.nothing");
+    pub const SESSIONS_LIVE: Name = Name::new("voice.form.sessions_live");
+}
+
+/// The agent's own voice, as the pack `agent-voices` knows it: the voice's label and the provider it is made at.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceWanted {
+    pub label: String,
+    pub provider: Name,
+}
+
+/// `voice.say`: the text, and the voice to say it in (`None`: the speech offer's own voice).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SayAsked {
+    pub text: String,
+    pub voice: Option<VoiceWanted>,
+}
+
+/// One stretch of sound: mono, 16 bits a sample, little-endian, at `sample_rate`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SoundPart {
+    /// The place of this stretch among the stretches of one text or reply, from 0.
+    pub clause: u64,
+    pub sample_rate: u32,
+    pub pcm: Vec<u8>,
+}
+
+/// What `voice.say` answers: the sound in parts, in order. The Gate keeps no answer of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Said {
+    pub parts: Vec<SoundPart>,
+}
+
+/// `voice.session`: one part of a call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionPart {
+    /// `None` with [`PartIn::Start`] alone. Every later part hands in [`SessionParts::state`] of the part before
+    /// it, byte for byte.
+    pub state: Option<Vec<u8>>,
+    /// The moment this part describes, in milliseconds of the caller's steady clock. Only differences are read
+    /// (how long speech has lasted); a moment earlier than the part before is refused.
+    pub at_ms: u64,
+    pub part: PartIn,
+}
+
+/// What a call's start names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallStart {
+    /// The sound the caller will hand in: samples a second and channels, 16 bits a sample, little-endian.
+    pub sample_rate: u32,
+    pub channels: u16,
+    /// The language spoken (BCP 47, `en`): which listener's sounds count.
+    pub language: String,
+    /// The thread of `talk` the call belongs to (`None`: the home thread of the call's place).
+    pub thread: Option<Id>,
+    pub voice: Option<VoiceWanted>,
+}
+
+/// One part of a call, from the caller.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PartIn {
+    /// The call starts.
+    Start(CallStart),
+    /// Sound the person made. `stopped`: "I stopped speaking" after it; the utterance is heard and answered.
+    Sound { pcm: Vec<u8>, stopped: bool },
+    /// The person speaks (or no longer does) while the agent's reply plays; `words`: what has been heard of it so
+    /// far, empty when nothing has.
+    Speaking { speaking: bool, words: String },
+    /// What was played of the reply `epoch`: this many samples of its sound in all, counted from its first.
+    Played { epoch: u64, samples: u64 },
+    /// Everything handed out of the reply `epoch` was played.
+    Drained { epoch: u64 },
+    /// Who can hear changed: the frame's audience is the roster now.
+    Roster,
+    /// The player failed; nothing more of the reply `epoch` can be played.
+    OutputFailed { epoch: u64 },
+    /// "I hang up."
+    HangUp,
+}
+
+/// One part of a call, to the caller.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PartOut {
+    /// The words of the utterance, as heard.
+    Heard { text: String },
+    /// Sound of the reply `epoch`. Play it only while no [`PartOut::StopPlaying`] of that reply has arrived.
+    Sound { epoch: u64, sound: SoundPart },
+    /// No more sound of the reply `epoch` follows.
+    ReplyRendered { epoch: u64 },
+    /// Stop playing the reply `epoch` now and drop what is queued of it; `word` says why (a receipt word).
+    StopPlaying { epoch: u64, word: Name },
+    /// The call has ended.
+    Ended,
+}
+
+/// What `voice.session` answers: the parts that follow from the part handed in, and the state for the next part.
+/// The Gate keeps no answer of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionParts {
+    pub state: Vec<u8>,
+    pub parts: Vec<PartOut>,
+}
+
+/// One live call, as `voice.sessions` lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallLive {
+    pub place: Place,
+    pub started: Moment,
+}
+
+/// What `voice.sessions` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SessionsLive {
+    pub calls: Vec<CallLive>,
+}
+
+/// Reads `bytes` as exactly one `T`: bytes after the form are refused, as bytes that do not decode are.
+pub fn read_exactly<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    match postcard::take_from_bytes::<T>(bytes) {
+        Ok((value, rest)) if rest.is_empty() => Some(value),
+        _ => None,
+    }
+}
+
+/// The roster of a part, as the frame's audience gives it, in one order.
+pub fn roster_of(audience: &[Audience]) -> Vec<Audience> {
+    let mut roster = audience.to_vec();
+    roster.sort();
+    roster.dedup();
+    roster
+}
