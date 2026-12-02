@@ -217,12 +217,10 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[ParsedVEvent], 
         }
         // (CAL-I3: a revision that is older is "unchanged" above: a revision does not go back.)
         let values = import_claim_values(parsed);
-        let mut facts: Vec<Fact> = Vec::new();
-        for fact in values.into_iter().filter_map(fact_of).chain(exception.map(Fact::SeriesException)) {
-            if !facts.contains(&fact) {
-                facts.push(fact);
-            }
-        }
+        // Each fact once, in the text's order. The text of a claim tells one fact of its predicate from another, so
+        // a set of those texts is asked instead of the list (an event with thousands of attendees is one pass).
+        let mut said_once = BTreeSet::new();
+        let facts: Vec<Fact> = values.into_iter().filter_map(fact_of).chain(exception.map(Fact::SeriesException)).filter(|fact| said_once.insert((fact.predicate(), fact.text()))).collect();
         let span = parsed.starts_at_utc.map_or((0, 0), |start| anchored_span(start, parsed.ends_at_utc));
         let said = Said { summary: parsed.summary.clone().unwrap_or_default(), description: parsed.description.clone().unwrap_or_default(), facts, span };
         let mut state = vec![Fact::Passport(PassportValue { system: system.to_owned(), uid: parsed.uid.clone(), revision: parsed.sequence, content_hash: parsed.content_hash, outbound: false, seen_at: now, present: true })];

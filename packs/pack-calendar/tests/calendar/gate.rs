@@ -257,7 +257,7 @@ fn a_dense_series_beside_a_plain_one_ends_a_page_at_its_step_budget_with_a_curso
     let ask = |vault: &mut proofs_host::Vault, cursor: Option<Vec<u8>>| -> Occurrences { owner(vault, verbs::OCCURRENCES, &OccurrencesQuery { event: None, from_utc: MARCH.0, to_utc: MARCH.1, zone: BERLIN.into(), cursor }) };
     let first = ask(&mut vault, None);
     let cursor = first.next.clone().expect("the page ends at the dense series' budget and says where the next starts");
-    let cut = u64::from_be_bytes(cursor.as_slice().try_into().expect("eight bytes"));
+    let cut = u64::from_be_bytes(cursor[..8].try_into().expect("a cursor begins with the next page's first second"));
     assert!(cut > MARCH.0 && cut < MARCH.0 + 35 * 86_400, "inside the first slice: {cut}");
     assert!(first.items.iter().any(|item| item.event == plain && item.start.utc == 1_772_438_400), "the plain series' first stand-up is on the first page");
     assert!(first.items.len() > 1_000 && first.items.iter().all(|item| item.start.utc < cut), "what was walked, and nothing past the cut");

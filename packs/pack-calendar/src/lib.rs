@@ -132,7 +132,9 @@ pub mod purposes {
     pub const TEXT: Purpose = Purpose::new("calendar.text");
     /// The version of one source's waiting list: the events and the claims that wait.
     pub const REVIEW: Purpose = Purpose::new("calendar.review");
-    pub const ALL: &[Purpose] = &[UID, ACCOUNT, TEXT, REVIEW];
+    /// The mark of the window a page's cursor was given for.
+    pub const CURSOR: Purpose = Purpose::new("calendar.cursor");
+    pub const ALL: &[Purpose] = &[UID, ACCOUNT, TEXT, REVIEW, CURSOR];
 }
 
 /// The words a refusal of this pack can end in, and the words of its receipts.

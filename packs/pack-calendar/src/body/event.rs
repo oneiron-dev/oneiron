@@ -340,8 +340,12 @@ pub(crate) fn write_event(call: &Call, existing: Option<&EventState>, uid: &str,
     match (said, existing.map_or(&[][..], |event| event.claims.as_slice())) {
         (Some(said), standing) if land == Land::Now => {
             let decided = |claim: &&ClaimSeen| SAID_WHOLE.contains(&claim.fact.predicate()) && claim.stands();
-            withdraw.extend(standing.iter().filter(decided).filter(|claim| !said.facts.contains(&claim.fact)).map(|claim| claim.id));
-            to_state.extend(said.facts.iter().filter(|fact| !standing.iter().filter(decided).any(|claim| &claim.fact == *fact)).cloned());
+            // Asked of two sets of the claims' texts, not of the lists: one pass over each side.
+            let text_of = |fact: &Fact| (fact.predicate(), fact.text());
+            let said_now: std::collections::BTreeSet<_> = said.facts.iter().map(text_of).collect();
+            let stands: std::collections::BTreeSet<_> = standing.iter().filter(decided).map(|claim| text_of(&claim.fact)).collect();
+            withdraw.extend(standing.iter().filter(decided).filter(|claim| !said_now.contains(&text_of(&claim.fact))).map(|claim| claim.id));
+            to_state.extend(said.facts.iter().filter(|fact| !stands.contains(&text_of(fact))).cloned());
         }
         // A revision that waits states its facts whole beside what stands. What it replaces is named by its
         // caller: the claims its own source's waiting revision stated, and no claim of another source.

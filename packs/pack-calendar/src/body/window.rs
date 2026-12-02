@@ -48,6 +48,13 @@ impl<'a> AnswerZone<'a> {
     }
 }
 
+/// A cursor: the first second of the next page, then a mark of the window it was given for, so that it is a
+/// place in that window and in no other.
+fn cursor_of(from: u64, to: u64, at: u64) -> Vec<u8> {
+    let mark = core_pack_api::base::fingerprint::Id::of(crate::purposes::CURSOR, &[&from.to_be_bytes(), &to.to_be_bytes()]);
+    [at.to_be_bytes().as_slice(), &mark.as_bytes()[..8]].concat()
+}
+
 /// The slices of this page of the window, and where the next page starts.
 pub(crate) fn page(from: u64, to: u64, cursor: Option<&[u8]>) -> Result<(Vec<TimeRange>, Option<Vec<u8>>), Refusal> {
     if from > to || to > MAX_SUPPORTED_UTC {
@@ -56,8 +63,8 @@ pub(crate) fn page(from: u64, to: u64, cursor: Option<&[u8]>) -> Result<(Vec<Tim
     let start = match cursor {
         None => from,
         Some(bytes) => {
-            let at = <[u8; 8]>::try_from(bytes).map(u64::from_be_bytes).map_err(|_| refuse(words::BAD_VALUE, "the cursor is not one this read gave"))?;
-            if at <= from || at > to {
+            let at = bytes.get(..8).and_then(|at| <[u8; 8]>::try_from(at).ok()).map(u64::from_be_bytes).ok_or_else(|| refuse(words::BAD_VALUE, "the cursor is not one this read gave"))?;
+            if at <= from || at > to || bytes != cursor_of(from, to, at) {
                 return Err(refuse(words::BAD_VALUE, "the cursor is not one this read gave for this window"));
             }
             at
@@ -73,7 +80,7 @@ pub(crate) fn page(from: u64, to: u64, cursor: Option<&[u8]>) -> Result<(Vec<Tim
         }
         at = end + 1;
     }
-    Ok((slices, Some(at.to_be_bytes().to_vec())))
+    Ok((slices, Some(cursor_of(from, to, at))))
 }
 
 /// The recurrence steps one series may take in one slice: the old code's scan check (100,000 steps), here the
@@ -102,14 +109,14 @@ fn budget_cut(row: &CalendarEventRow, slice: TimeRange) -> Result<Option<u64>, R
 }
 
 /// The slice as this page walks it: cut where the first series ends its budget, with the cursor of the next page.
-fn within_budget<'r>(rows: impl Iterator<Item = &'r CalendarEventRow>, slice: TimeRange) -> Result<(TimeRange, Option<Vec<u8>>), Refusal> {
+fn within_budget<'r>(rows: impl Iterator<Item = &'r CalendarEventRow>, slice: TimeRange, window: (u64, u64)) -> Result<(TimeRange, Option<Vec<u8>>), Refusal> {
     let mut cut: Option<u64> = None;
     for row in rows {
         if let Some(at) = budget_cut(row, slice)? {
             cut = Some(cut.map_or(at, |earlier| earlier.min(at)));
         }
     }
-    Ok(cut.map_or((slice, None), |at| (TimeRange { start: slice.start, end: at - 1 }, Some(at.to_be_bytes().to_vec()))))
+    Ok(cut.map_or((slice, None), |at| (TimeRange { start: slice.start, end: at - 1 }, Some(cursor_of(window.0, window.1, at)))))
 }
 
 /// The rows a window read takes: every event shown at the place whose facts are believed, with its state.
@@ -145,7 +152,7 @@ pub(crate) fn occurrences_in(call: &Call, query: OccurrencesQuery) -> Result<Ans
     let mut found: Vec<(u64, EntityId, u64, bool)> = Vec::new();
     let first_start = slices.first().map_or(query.from_utc, |slice| slice.start);
     for slice in &slices {
-        let (slice, cut) = within_budget(rows.iter().filter(|(event, _)| civil_in_zone(event, &query.zone).is_none()).map(|(_, row)| row), *slice)?;
+        let (slice, cut) = within_budget(rows.iter().filter(|(event, _)| civil_in_zone(event, &query.zone).is_none()).map(|(_, row)| row), *slice, (query.from_utc, query.to_utc))?;
         let slice = &slice;
         for (event, row) in &rows {
             let all_day = event.time_kind().is_some_and(|kind| kind.kind == CalendarTimeKind::AllDay);
@@ -203,7 +210,7 @@ pub(crate) fn busy_in(call: &Call, query: BusyQuery) -> Result<Answer, Refusal> 
     let mut cursors = [SeriesCursors::default(), SeriesCursors::default()];
     let mut intervals = civil;
     for slice in &slices {
-        let (slice, cut) = within_budget(busy_rows.written.iter().filter(|row| row.facts.blocks_time() && !row.facts.is_cancelled()), *slice)?;
+        let (slice, cut) = within_budget(busy_rows.written.iter().filter(|row| row.facts.blocks_time() && !row.facts.is_cancelled()), *slice, (query.from_utc, query.to_utc))?;
         intervals.extend(busy_union(&busy_rows, &selectors, slice, None, &mut cursors).map_err(bad_value)?);
         // A series ended its budget inside this slice: the page ends there, and its cursor names the next instant.
         if cut.is_some() {

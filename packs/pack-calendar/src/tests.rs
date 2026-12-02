@@ -209,6 +209,10 @@ mod properties {
     /// A cursor this read did not give for this window is refused, never read as a place in it.
     #[test]
     fn a_cursor_of_another_window_is_refused() {
-        assert!(page(100, 200, Some(&50u64.to_be_bytes())).is_err() && page(100, 200, Some(&201u64.to_be_bytes())).is_err() && page(100, 200, Some(b"short")).is_err() && page(200, 100, None).is_err());
+        assert!(page(100, 200, Some(&50u64.to_be_bytes())).is_err() && page(100, 200, Some(&201u64.to_be_bytes())).is_err() && page(100, 200, Some(b"short")).is_err() && page(200, 100, None).is_err());        // A cursor given for one window names a second INSIDE another window too: it is refused there all the same.
+        let (_, next) = page(1_000_000, 4_000_000_000, None).expect("a long window");
+        let next = next.expect("a long window has a second page");
+        assert!(page(1_000_000, 4_000_000_000, Some(&next)).is_ok(), "the window it was given for takes it");
+        assert!(page(999_999, 4_000_000_000, Some(&next)).is_err() && page(1_000_000, 4_000_000_001, Some(&next)).is_err(), "another window refuses it");
     }
 }
