@@ -13,7 +13,7 @@ use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey};
 use pack_meetings::forms::{BriefSeen, Evidence, EventRef, MeetingReason, MeetingSeen, OptIn, OptInStated, Outcome, OutcomeAnswer, OutcomeEvidence, OutcomeSeen, OutcomeStated, Watched, WatchRow};
 use pack_meetings::{declaration, jobs, kinds, receipts, verbs, words};
-use proofs_host::{Build, Vault, refused};
+use proofs_host::{Build, Vault, done, refused};
 
 const TEST: Purpose = Purpose::new("meetings.real_vault_test");
 const MINUTE: u64 = 60;
@@ -231,11 +231,22 @@ fn erase_the_event_and_its_outcome_and_opt_in_go_in_the_erases_commit() {
             .count()
     };
     assert_eq!(ours(&mut vault), 3, "the outcome, the opt-in and the watch stand before the erase");
-    vault.erase(&RowKey::by_id(TABLE_ENTITY, event), home());
+    // The erase reaches everything with the pack's body switched off (the core's verbs, at the vault's log).
+    let switch = |vault: &mut Vault, verb: core_pack_api::base::register::Name| done(vault.owner_answer(verb.clone(), &pack_meetings::PACK, core_vault::log::log_place()), &verb);
+    switch(&mut vault, core_pack::verbs::SWITCH_OFF);
+    vault.erase_confirmed(&RowKey::by_id(TABLE_ENTITY, event), home());
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    // Only the core's own word for a hearing told nothing across a close and an open (its need C-3) is allowed.
+    assert!(refusals.iter().all(|r| r.word.as_str() == "store.feed_gap"), "no other refusal: {refusals:?}");
     assert_eq!(ours(&mut vault), 0, "the erase took the outcome, the opt-in and the watch");
     let marker = event.to_stored();
     let left: Vec<_> = scan(&mut vault).into_iter().filter(|(_, row)| row.kind.as_str().starts_with("meetings.") && row.body.windows(marker.len()).any(|w| w == marker)).collect();
     assert!(left.is_empty(), "no row of this pack names the erased event: {left:?}");
+    switch(&mut vault, core_pack::verbs::SWITCH_ON);
+    // Switched on again, past the brief's lapse and the question's moment: no firing about the erased row is refused.
+    vault.tick_after(3 * HOUR * 1_000);
+    let (_, refusals) = vault.ticks_and_refusals(4);
+    assert!(refusals.iter().all(|r| r.word.as_str() == "store.feed_gap"), "no other refusal after the switch on: {refusals:?}");
 }
 
 /// The hearing (the brief, section 2): a cancel said before the start states `cancelled_pre_start` on the machine's

@@ -34,9 +34,9 @@ armed job's verb cannot be core-only (MEET-N3), and only the pack's own firing c
 
 The four every pack owes: installed and used with no step by hand (every test: `install` and ticks); a close, a reopen
 and a tick give the same result once (sentence 5's test); a second reader who must not see does not see (sentence 7's
-test, in the same place without the power); an erase reaches everything (sentence 8's test, a scan of every stored row
-for the event's stored id). NOT done: the erase with the body switched off, and the second reader in another place with
-the power.
+test, in the same place without the power); an erase reaches everything with the pack's body switched off (sentence 8's test, a scan of every stored row for
+the event's stored id, then switched on again with no refusal). NOT done: the second reader in another place with the
+power.
 
 ## The old lines
 
