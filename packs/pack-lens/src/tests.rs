@@ -326,6 +326,30 @@ mod file {
         }
     }
 
+    /// A tab, a line feed or a carriage return ends a word for a reader, and a parser of addresses drops all three
+    /// wherever they stand: a mark of the two lists that stands across one is refused, and the refusal names the
+    /// word as that parser reads it. Two plain lines whose words only join into the shape of a scheme stay plain.
+    #[test]
+    fn the_guard_refuses_a_listed_mark_split_by_a_tab_a_line_feed_or_a_carriage_return_and_two_plain_lines_stay_plain() {
+        for (address, mark, word) in [("javascript\t:alert(1)", "javascript:", "javascript:alert"), ("data\n:text/html,x", "data:", "data:text/html"), ("mailto\r:a@b.example", "mailto:", "mailto:a@b.example"), ("Jav\tascript\r\n:alert(1)", "javascript:", "javascript:alert"), ("see /\n/host.example/x", "//", "//host.example/x")] {
+            let refusal = check(&file(vec![leaf("a", address, None)], &[]), &WireBounds::TODAY, true).err().unwrap_or_else(|| panic!("a mark across a dropped character: {address:?}"));
+            assert_eq!(refusal.word, words::ADDRESS_IN_LEAF, "{address:?}");
+            assert!(refusal.why.contains(&format!("holds `{mark}` in the word `{word}`:")), "{}", refusal.why);
+            assert!(refusal.why.contains("lens.refuse_addresses_in_leaves"), "{}", refusal.why);
+            assert!(check(&file(vec![leaf("a", address, None)], &[]), &WireBounds::TODAY, false).is_ok(), "the Owner switched the guard off: {address:?}");
+        }
+        // The plain case: a heading at a line's end, a time or a face at a line's start, a path on two lines.
+        for plain in ["Summary:\nrevenue is up", "Revenue\tQ3:\r\n12 rows", "we meet\n12:30 at the gate", "thanks\n:D", "the metadata\n:3 rows", "a/\nb and/\tor"] {
+            assert!(check(&file(vec![leaf("a", plain, None)], &[]), &WireBounds::TODAY, true).is_ok(), "{plain:?}");
+        }
+        // A word that STARTS with a listed scheme is refused whatever follows, at a line's end too: the first pass,
+        // as before (`javascript: alert(1)` with a space is run by a host that follows it).
+        for listed in ["Data:\nrevenue", "Data: 3 rows"] {
+            let refusal = check(&file(vec![leaf("a", listed, None)], &[]), &WireBounds::TODAY, true).err().unwrap_or_else(|| panic!("a listed scheme at the start of a word: {listed:?}"));
+            assert!(refusal.why.contains("holds `data:` in the word `data:`:"), "{}", refusal.why);
+        }
+    }
+
     /// What a control resolves to is part of the fingerprint: another verb or another input for the same command
     /// gives another value, and the order a file names its actions in gives the same.
     #[test]

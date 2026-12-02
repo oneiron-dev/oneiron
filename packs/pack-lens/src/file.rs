@@ -75,7 +75,7 @@ fn address_mark(text: &str) -> Option<(&'static str, String)> {
     let lower: String = text.to_ascii_lowercase().chars().filter(|c| *c >= ' ' || c.is_whitespace()).map(|c| if c == '\\' { '/' } else { c }).collect();
     let anywhere = lower.split(char::is_whitespace).find_map(|word| MARKS_ANYWHERE.iter().find(|mark| word.contains(**mark)).map(|mark| (*mark, word)));
     let at_a_word = || lower.split(|c: char| c.is_whitespace() || WORD_ENDS.contains(c)).find_map(|word| word_mark(word).map(|mark| (mark, word)));
-    anywhere.or_else(at_a_word).map(|(mark, word)| (mark, cut(word, WORD_SHOWN_BYTES).to_string()))
+    anywhere.or_else(at_a_word).map(shown).or_else(|| mark_across_a_break(&lower))
 }
 
 /// The mark a word starts with, or the form it is shaped as.
@@ -99,6 +99,43 @@ fn word_mark(word: &str) -> Option<&'static str> {
     let named = labels.len() >= 2 && all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-') && labels.last().is_some_and(|last| last.len() >= 2 && last.bytes().all(|byte| byte.is_ascii_lowercase()));
     let numbered = labels.len() == 4 && all(|byte| byte.is_ascii_digit());
     (named || numbered || host == "localhost").then_some(MARK_HOST_AND_PATH)
+}
+
+/// A mark and the word that holds it, as a refusal repeats them.
+fn shown((mark, word): (&'static str, &str)) -> (&'static str, String) {
+    (mark, cut(word, WORD_SHOWN_BYTES).to_string())
+}
+
+/// What ends a word for a reader and is not there for a parser of addresses, wherever it stands.
+const BREAKS: [char; 3] = ['\t', '\n', '\r'];
+
+/// The words of a text and where each starts in it.
+fn words_at<'a>(text: &'a str, ends: impl Fn(char) -> bool + 'a) -> impl Iterator<Item = (usize, &'a str)> {
+    text.split(ends).map(move |word| (word.as_ptr() as usize - text.as_ptr() as usize, word))
+}
+
+/// The second reading, as a parser of addresses reads the text: a tab, a line feed and a carriage return are not
+/// there (`javascript<TAB>:alert(1)` is `javascript:alert(1)`). A mark of the two lists is refused here only where
+/// it stands ACROSS such a character: two plain lines whose words only meet ("Summary:", then "revenue") are no
+/// mark, and a mark that stands whole on one side of a break is the first reading's. The word it names is the
+/// word without its breaks.
+fn mark_across_a_break(lower: &str) -> Option<(&'static str, String)> {
+    if !lower.contains(BREAKS) {
+        return None;
+    }
+    let mut joined = String::with_capacity(lower.len());
+    let mut breaks: Vec<usize> = Vec::new();
+    for c in lower.chars() {
+        match BREAKS.contains(&c) {
+            true => breaks.push(joined.len()),
+            false => joined.push(c),
+        }
+    }
+    // `breaks` is in order: the first break behind a mark's start is found by halving, whatever the text's length.
+    let across = |from: usize, mark: &str| breaks.get(breaks.partition_point(|at| *at <= from)).is_some_and(|at| *at < from + mark.len());
+    let anywhere = words_at(&joined, char::is_whitespace).find_map(|(at, word)| MARKS_ANYWHERE.iter().find(|mark| word.match_indices(**mark).any(|(from, _)| across(at + from, mark))).map(|mark| (*mark, word)));
+    let at_a_word = || words_at(&joined, |c: char| c.is_whitespace() || WORD_ENDS.contains(c)).find_map(|(at, word)| MARKS_AT_A_WORD.iter().find(|mark| word.starts_with(**mark) && across(at, mark)).map(|mark| (*mark, word)));
+    anywhere.or_else(at_a_word).map(shown)
 }
 
 /// The ceilings of a file, in code: they keep the process alive and are no policy. A refusal names the one passed.
