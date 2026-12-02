@@ -3,16 +3,16 @@
 //! widens nothing.
 
 use super::read::{judgments, outcome_charging, prior};
-use super::{AttributionBody, counts, done, setting_int};
+use super::{AttributionBody, counts, done, setting_int, writer};
 use crate::declaration::{RETIRE_AFTER, RETIRE_UNDER};
-use crate::forms::{RetireArgs, RetireAsked};
+use crate::forms::{RetireArgs, RetireAsked, RetireRow};
 use crate::labels::Charged;
 use crate::reliability_estimate::{FloorDecision, floor_decision};
-use crate::{keys, others, verbs};
-use core_pack_api::base::fingerprint::Id;
+use crate::{keys, kinds, others, verbs};
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::{Batch, View};
+use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 use serde::{Deserialize, Serialize};
 
@@ -53,25 +53,40 @@ enum DefaultBranch {
 /// `tasks`' `Asked` begins with the ask's id.
 #[derive(Deserialize)]
 struct Asked {
-    #[allow(dead_code)]
     ask: Id,
+}
+
+/// The key of the question about one version on one body of evidence.
+fn retire_key(args: &RetireArgs, evidence: &[RowKey]) -> RowKey {
+    let mut parts: Vec<u8> = Vec::new();
+    for key in evidence {
+        parts.extend_from_slice(&(key.key.len() as u64).to_be_bytes());
+        parts.extend_from_slice(&key.key);
+    }
+    let work = args.work_type.map(|work| work.to_stored().to_vec()).unwrap_or_default();
+    let id = Id::of(Purpose::new("attribution.retire.id"), &[&args.skill.to_stored(), &args.executor.to_stored(), &work, &parts]);
+    RowKey::by_id(kinds::RETIRE, id)
 }
 
 impl AttributionBody {
     pub(super) fn retire(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let args: RetireArgs = self.args(&verbs::RETIRE_PROPOSE, cx, input)?;
         let mut estimate = prior(cx);
-        let mut runs = 0u32;
-        for (_, judgment) in judgments(view, cx) {
+        let mut evidence = Vec::new();
+        for (key, judgment) in judgments(view, cx) {
             let of_type = args.work_type.is_none_or(|work| judgment.type_id == Some(work));
             if judgment.doer == args.executor && judgment.skills.contains(&args.skill) && of_type && counts(&judgment) {
-                runs += 1;
                 estimate.apply_attributed(outcome_charging(&judgment, Charged::Skill));
+                evidence.push(key);
             }
         }
+        let runs = u32::try_from(evidence.len()).unwrap_or(u32::MAX);
         let under = setting_int(cx, &keys::RETIRE_UNDER, RETIRE_UNDER);
         let after = setting_int(cx, &keys::RETIRE_AFTER, RETIRE_AFTER);
-        if floor_decision(&estimate, f64::from(runs), under, after) == FloorDecision::Clear {
+        // One question on one body of evidence (old `floor.rs`: "none if one is open"): a row keyed by the version,
+        // the executor, the type and the judgments it rests on, written from those judgments.
+        let standing = retire_key(&args, &evidence);
+        if floor_decision(&estimate, f64::from(runs), under, after) == FloorDecision::Clear || view.get(&standing).is_some() {
             return done(&RetireAsked { asked: false }, Batch::new());
         }
         let ask = AskArgs {
@@ -92,14 +107,17 @@ impl AttributionBody {
             },
         };
         let frame = ActInput { args: super::output(&ask), ..ActInput::default() };
-        match core.call_verb(&others::TASKS_ASK, &frame.encode()) {
-            InnerCall::Done(bytes) => {
-                let _: Asked = postcard::from_bytes(&bytes).map_err(|_| Refusal::new(crate::words::ROW_UNREADABLE, "the answer of tasks.ask does not read"))?;
-                done(&RetireAsked { asked: true }, Batch::new())
-            }
-            InnerCall::DoneNotAtHand(_) => done(&RetireAsked { asked: true }, Batch::new()),
-            InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
-            InnerCall::Refused(refusal) => Err(refusal),
-        }
+        let ask = match core.call_verb(&others::TASKS_ASK, &frame.encode()) {
+            InnerCall::Done(bytes) => Some(
+                postcard::from_bytes::<Asked>(&bytes).map_err(|_| Refusal::new(crate::words::ROW_UNREADABLE, "the answer of tasks.ask does not read"))?.ask,
+            ),
+            InnerCall::DoneNotAtHand(_) => None,
+            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+            InnerCall::Refused(refusal) => return Err(refusal),
+        };
+        let draft = Draft::in_form(standing, kinds::RETIRE, cx.place, &RetireRow { ask })
+            .map_err(|_| Refusal::new(crate::words::ROW_UNREADABLE, "a row of the pack does not encode"))?;
+        let batch = core.memory().put_table_row_in_batch(view, self.kind(&kinds::RETIRE), &writer(cx, core), draft, &evidence, &Batch::new())?;
+        done(&RetireAsked { asked: true }, batch)
     }
 }

@@ -46,6 +46,8 @@ pub mod kinds {
     pub const USE: Name = Name::new("attribution.use");
     /// For one outcome: the shares over the six labels, the state, the question while it is unclear.
     pub const JUDGMENT: Name = Name::new("attribution.judgment");
+    /// A question about a weak version stands on this evidence (no second one is asked on it).
+    pub const RETIRE: Name = Name::new("attribution.retire");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -94,6 +96,7 @@ pub mod others {
     pub const TASKS_RESULT: Name = Name::new("tasks.result");
     pub const TASKS_ASK: Name = Name::new("tasks.ask");
     pub const TASKTYPE_OF: Name = Name::new("tasktype.of");
+    pub const TASKS_GET: Name = Name::new("tasks.get");
 }
 
 /// The one effect its writes reach: its own rows change. Unguarded.
@@ -112,7 +115,8 @@ pub mod purposes {
     use core_pack_api::base::register::Name;
     pub const USE_ID: Name = Name::new("attribution.use.id");
     pub const JUDGMENT_ID: Name = Name::new("attribution.judgment.id");
-    pub const ALL: &[Name] = &[USE_ID, JUDGMENT_ID];
+    pub const RETIRE_ID: Name = Name::new("attribution.retire.id");
+    pub const ALL: &[Name] = &[USE_ID, JUDGMENT_ID, RETIRE_ID];
 }
 
 /// The words a refusal of this pack can end in.

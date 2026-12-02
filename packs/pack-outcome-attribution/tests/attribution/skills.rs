@@ -87,6 +87,9 @@ fn under_the_floor_one_question_goes_to_the_owners_and_nothing_is_archived() {
     let answer = vault.owner_answer(verbs::RETIRE_PROPOSE, &args, home());
     vault.done_or_confirmed(answer, &verbs::RETIRE_PROPOSE);
     assert_eq!(asks(&mut vault), asks_before + 1, "one question to the Owners");
+    let again: pack_outcome_attribution::forms::RetireAsked = vault.owner(verbs::RETIRE_PROPOSE, &args, home());
+    assert!(!again.asked, "no second question on the same evidence");
+    assert_eq!(asks(&mut vault), asks_before + 1, "still one question");
     assert!(skills_rows_unchanged(&mut vault), "nothing is archived");
 }
 

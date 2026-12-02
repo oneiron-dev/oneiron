@@ -46,9 +46,10 @@ pub fn declaration() -> Declaration {
         role_presets: role_presets(),
     };
     // The Grant it asks for itself: the two entries only the core calls, the read its entry that hears makes
-    // (`memory.read`), and every nested call on the way (`tasktype.of` from the entry that hears, `tasks.ask` from
+    // (`memory.read`), and every nested call on the way (`tasktype.of` and `tasks.get` from the entry that hears and
+    // from `attribution.judge`, `tasks.ask` from
     // `attribution.retire.propose`: each holder on the way of a nested call must hold its power).
-    let powers = [verbs::HEARD, verbs::RANK, others::TASKTYPE_OF, others::TASKS_ASK, core_pack_api::decls::grant::powers::READ];
+    let powers = [verbs::HEARD, verbs::RANK, others::TASKTYPE_OF, others::TASKS_GET, others::TASKS_ASK, core_pack_api::decls::grant::powers::READ];
     d.grant_asked = GrantAsked { powers: powers.into_iter().collect() };
     d
 }
@@ -59,7 +60,7 @@ pub fn declaration() -> Declaration {
 /// code that states them (NOTES.md).
 fn declared_kinds() -> Vec<KindDecl> {
     let derived = |name: Name| KindDecl::new(name.clone(), name, Shape::Table).read_by(ReaderRule::ReadersOfSources);
-    vec![derived(kinds::USE), derived(kinds::JUDGMENT)]
+    vec![derived(kinds::USE), derived(kinds::JUDGMENT), derived(kinds::RETIRE)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

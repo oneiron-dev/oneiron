@@ -4,7 +4,7 @@
 //! and waits for a person's label, the ladder's last rung).
 
 use super::{AttributionBody, done, judgment_at, judgment_key, outcome_at, per_mille_shares, read_of_neighbour, row_in_form, setting_int, writer};
-use crate::forms::{Heard, JudgeArgs, Judged, JudgmentRow, LabelArgs, OutcomeState, PlacedRef, TaskOutcome, TaskResultRow, UseRow, WithdrawArgs};
+use crate::forms::{Heard, JudgeArgs, Judged, JudgmentRow, LabelArgs, OutcomeState, PlacedRef, TaskOutcome, TaskRef, TaskResultRow, TaskSeenHead, UseRow, WithdrawArgs};
 use crate::labels::{JudgedLane, OutcomeLabel, RoutingFacts, TryEnded};
 use crate::rule_tier::{RULE_TIER_PIN, rule_answers};
 use crate::split::{floor_from_per_mille, split_from_answers};
@@ -62,7 +62,7 @@ impl AttributionBody {
     pub(super) fn judge(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let args: JudgeArgs = self.args(&verbs::JUDGE, cx, input)?;
         let (row, result) = outcome_at(view, cx, &args.outcome)?;
-        refuse_the_doer(cx, &result)?;
+        refuse_the_doer_of(cx, &doers(core, &row, &result))?;
         let key = judgment_key(&args.outcome);
         if let Ok((_, standing)) = judgment_at(view, cx, &key) {
             return done(&Judged { judgment: key, state: standing.state }, Batch::new());
@@ -76,7 +76,7 @@ impl AttributionBody {
     pub(super) fn withdraw(&self, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let args: WithdrawArgs = self.args(&verbs::JUDGE_WITHDRAW, cx, input)?;
         let (_, judgment) = judgment_at(view, cx, &args.judgment)?;
-        refuse_the_doer_of(cx, judgment.doer)?;
+        refuse_the_doer_of(cx, &[judgment.doer, judgment.ended_by])?;
         done(&Judged { judgment: args.judgment.clone(), state: judgment.state }, Batch::new().delete(args.judgment))
     }
 
@@ -85,7 +85,7 @@ impl AttributionBody {
     pub(super) fn label(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let args: LabelArgs = self.args(&verbs::LABEL, cx, input)?;
         let (row, judgment) = judgment_at(view, cx, &args.judgment)?;
-        refuse_the_doer_of(cx, judgment.doer)?;
+        refuse_the_doer_of(cx, &[judgment.doer, judgment.ended_by])?;
         if judgment.succeeded || (judgment.state != OutcomeState::Unclear && judgment.labelled_by.is_none()) {
             return Err(Refusal::new(words::NOT_UNCLEAR, "only a judgment held unclear, or one a person labelled, takes a label"));
         }
@@ -120,11 +120,13 @@ impl AttributionBody {
                 None => (OutcomeState::Unclear, vec![(OutcomeLabel::Unclear, 1000)]),
             },
         };
+        let [doer, ended_by] = doers(core, row, &result);
         let body = JudgmentRow {
             outcome: outcome.clone(),
             run,
             task: result.task,
-            doer: result.by,
+            doer,
+            ended_by,
             type_id: type_of(core, row, result.task),
             succeeded: result.outcome == TaskOutcome::Done,
             state,
@@ -167,13 +169,23 @@ fn type_of(core: &dyn CoreCalls, row: &Row, task: Id) -> Option<Id> {
     read_of_neighbour::<Option<Id>>(core, &others::TASKTYPE_OF, frame).flatten()
 }
 
-fn refuse_the_doer(cx: &ActContext, result: &TaskResultRow) -> Result<(), Refusal> {
-    refuse_the_doer_of(cx, result.by)
+/// Who did the try and who ended it. A result names who wrote it: the holder who finished, or the task's owner who
+/// failed it; the try's holder (or its assignee) is read with `tasks.get` at the outcome row's place. With `tasks`
+/// not answering, the writer stands for both.
+fn doers(core: &dyn CoreCalls, row: &Row, result: &TaskResultRow) -> [Id; 2] {
+    let frame = ActInput { place: Some(row.place), args: super::output(&TaskRef { task: result.task }), ..ActInput::default() };
+    let seen: Option<TaskSeenHead> = read_of_neighbour(core, &others::TASKS_GET, frame);
+    let doer = match result.outcome {
+        TaskOutcome::Done => result.by,
+        TaskOutcome::Failed => seen.and_then(|seen| seen.holder.or(seen.assignee)).unwrap_or(result.by),
+    };
+    [doer, result.by]
 }
 
-/// The doer of a try does not report on itself: not as the actor, and not as the one an act is for.
-fn refuse_the_doer_of(cx: &ActContext, doer: Id) -> Result<(), Refusal> {
-    if cx.actor.id == doer || cx.for_whom.id == doer {
+/// The doer of a try does not report on itself, nor does the one who ended it: not as the actor, and not as the one
+/// an act is for (its lineage, a child run it started, is G76).
+fn refuse_the_doer_of(cx: &ActContext, doers: &[Id]) -> Result<(), Refusal> {
+    if doers.contains(&cx.actor.id) || doers.contains(&cx.for_whom.id) {
         return Err(Refusal::new(words::DOER_JUDGES, "the doer of a try does not judge, label or withdraw the judgment of its own outcome"));
     }
     Ok(())

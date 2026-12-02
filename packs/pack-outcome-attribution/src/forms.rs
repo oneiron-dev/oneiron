@@ -268,8 +268,11 @@ pub struct JudgmentRow {
     /// The try: the result's attempt, else its task.
     pub run: Id,
     pub task: Id,
-    /// Who did the try (the result's writer): the executor its estimate is kept for.
+    /// Who did the try (its holder, as `tasks.get` names it; else the result's writer): the executor its estimate is
+    /// kept for.
     pub doer: Id,
+    /// Who ended the try (the result's writer: the holder who finished it, or the task's owner who failed it).
+    pub ended_by: Id,
     pub type_id: Option<Id>,
     pub succeeded: bool,
     pub state: OutcomeState,
@@ -332,6 +335,38 @@ pub struct LoadSeen {
     pub hash: String,
     pub whole: bool,
     pub at: Moment,
+}
+
+/// A row of `attribution.retire`: a question about one version stands on this evidence (its sources are the
+/// judgments it was asked on, so a new judgment, or an erase of one, makes another key).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetireRow {
+    pub ask: Option<Id>,
+}
+
+/// `tasks`' `TaskRef`, the question of `tasks.get`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskRef {
+    pub task: Id,
+}
+
+/// The head of `tasks`' `TaskSeen` (shared/names/tasks.md), as far as the try's holder: the rest is not read.
+/// `role` and `state` are unit enums of that page, read as their variant's number.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskSeenHead {
+    pub task: Id,
+    pub line: String,
+    pub role: u32,
+    pub state: u32,
+    pub ready: bool,
+    pub parent: Option<Id>,
+    pub waits_on: Vec<Id>,
+    pub due: Option<Moment>,
+    pub type_ref: Option<Id>,
+    pub owner: Option<Id>,
+    pub assignee: Option<Id>,
+    pub holder: Option<Id>,
+    pub attempt: Option<Id>,
 }
 
 /// `task-types`' `PlacedRef`, the question of `tasktype.of`.
