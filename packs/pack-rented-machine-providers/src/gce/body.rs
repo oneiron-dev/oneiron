@@ -382,7 +382,7 @@ fn down(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentDown) -
 
 /// The core's word for a request that LEFT and that the far side answered with a status of the 4xx class
 /// (`core-gate`, `effect::words::SEND_FAILED`): it names no status and no error, so it proves nothing about a box.
-/// Every other word of a failed outcome is the core's refusal before the request left (NEED-NOW G-UPTOLD-STATUS).
+/// Every other word of a failed outcome is the core's refusal before the request left (need RP-1).
 pub const FAR_SIDE_ANSWERED_4XX: Name = Name::new("gate.send_failed");
 
 /// GCE's answers to `instances.insert` that refuse the create and make nothing (GCE's error reference): 400
