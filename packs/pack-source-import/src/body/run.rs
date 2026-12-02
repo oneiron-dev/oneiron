@@ -58,7 +58,7 @@ pub(crate) fn ask<T: serde::de::DeserializeOwned>(act: &Act, pack: &core_pack_ap
 }
 
 /// A filler's source: its list, page by page, then a read of each item whose listed hash the ledger does not hold.
-fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id, ledger: &BTreeMap<Id, Kept>, title_bytes: usize, reads: bool) -> Result<FromFiller, Refusal> {
+fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id, ledger: &BTreeMap<Id, Kept>, bounds: &Bounds, reads: bool) -> Result<FromFiller, Refusal> {
     let mut gathered = Gathered { complete: true, ..Gathered::default() };
     let mut unchanged = Vec::new();
     let mut cursor = None;
@@ -72,6 +72,9 @@ fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id
             Err(held) => return Ok(FromFiller::Held(held)),
         };
         gathered.complete &= listed.complete;
+        if ordinal as usize + listed.items.len() > adapters::ITEMS_CEILING {
+            return refuse(words::OVER_CEILING, format!("a source's list holds at most {} items in one run", adapters::ITEMS_CEILING));
+        }
         for item in listed.items {
             let this = ordinal;
             ordinal += 1;
@@ -92,13 +95,16 @@ fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id
                 Ok(read) => read,
                 Err(held) => return Ok(FromFiller::Held(held)),
             };
-            let title = adapters::cut(&read.title, title_bytes);
+            let title = adapters::cut(&read.title, bounds.title_bytes);
             let mut given = match read.content {
                 ItemContent::Turns(turns) => adapters::given_turns(item.id, this, title, &turns),
                 ItemContent::Document { text, original } => Given { own_id: item.id, ordinal: this, title, text, original, of_turns: false, listed: None },
             };
             given.listed = Some(hash);
-            if given.text.trim().is_empty() || given.original.is_empty() {
+            // What another pack hands over meets the bounds a file handed in meets.
+            if given.text.len() > if given.of_turns { bounds.record_bytes } else { bounds.note_bytes } {
+                gathered.left_out.push((given.own_id, this, LeftOutWhy::PastBound));
+            } else if given.text.trim().is_empty() || given.original.is_empty() {
                 gathered.left_out.push((given.own_id, this, LeftOutWhy::Empty));
             } else {
                 gathered.items.push(given);
@@ -144,7 +150,7 @@ fn sourced(act: &Act, source: &SourceRow, args: &Run, ledger: &BTreeMap<Id, Kept
             let (key, bytes) = act.upload_bytes(upload)?;
             Ok(Ok((adapters::gather(*format, &bytes, args.file_stem.as_deref(), &bounds)?, Vec::new(), Some(key))))
         }
-        Adapter::Filler(pack) => Ok(match from_filler(act, pack, args.source, ledger, bounds.title_bytes, reads)? {
+        Adapter::Filler(pack) => Ok(match from_filler(act, pack, args.source, ledger, &bounds, reads)? {
             FromFiller::Gathered(gathered, unchanged) => Ok((gathered, unchanged, None)),
             FromFiller::Held(held) => Err(held),
         }),

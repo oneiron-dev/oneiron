@@ -152,6 +152,16 @@ fn a_source_another_pack_fills_is_described_listed_and_read_through_the_port_and
     let april = items.iter().filter_map(|item| item.document).map(|id| document(&mut vault, id)).find(|seen| seen.text.contains("April"));
     assert!(april.is_some(), "the new version is read back");
 
+    // What a filler hands over meets the parsers' bounds, as the Setting in force gives them: the Owner sets the
+    // bound of a document low, and a new file past it is left out with its reason.
+    use core_pack_api::decls::setting::Value;
+    let low = Value::Map([("note_bytes".to_owned(), Value::Int(16))].into_iter().collect());
+    proofs_host::done(vault.set(None, pack_source_import::keys::PARSE_BOUNDS, low), &Name::new("setting.set"));
+    put(&mut vault, "long.txt", Some("A file of many more than sixteen bytes."));
+    let fourth = run(&mut vault);
+    assert_eq!(fourth.counts, Counts { seen: 2, known: 1, left_out: 1, ..Counts::default() });
+    assert_eq!(fourth.left_out.iter().map(|left| left.why).collect::<Vec<_>>(), [pack_source_import::forms::LeftOutWhy::PastBound]);
+
     // A pack that does not fill the port is no adapter, said at the attach.
     let refusal = refused(vault.owner_answer(verbs::SOURCE_ATTACH, &Attach { adapter: Adapter::Filler(Name::new("no-such-pack")), standing: false }, home()));
     assert_eq!(refusal.word, words::NO_ADAPTER);
