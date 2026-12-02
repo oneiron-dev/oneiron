@@ -4,6 +4,7 @@
 
 use crate::forms::{EventIn, EventSort};
 use crate::purposes;
+use crate::reaction_chain::{MarkFault, check_mark};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 
@@ -25,6 +26,8 @@ pub enum EventFault {
     NoTarget,
     /// A reaction with no mark.
     NoMark,
+    /// A reaction whose mark is not 1 to 64 printable scalars: over the bound, or with a control character.
+    NotAMark,
     /// An id or an address with a control character: it could not stand on a line of its own in a row.
     NotAnId,
     /// An id or an address over [`MAX_OUTSIDE_ID_BYTES`].
@@ -44,6 +47,7 @@ impl EventFault {
             EventFault::NoSender => "no_sender",
             EventFault::NoTarget => "no_target",
             EventFault::NoMark => "no_mark",
+            EventFault::NotAMark => "not_a_mark",
             EventFault::NotAnId => "not_an_id",
             EventFault::OverTheCeiling => "id_over_1024_bytes",
             EventFault::NoReactionId => "no_reaction_id",
@@ -66,8 +70,8 @@ fn check_id(id: &str, blank: EventFault) -> Result<(), EventFault> {
     Ok(())
 }
 
-/// The checks of one event: it names its own id, its conversation and its sender; a reaction names its mark, its
-/// message and the id of its add. A target is checked ONLY WHEN PRESENT for every other sort: a tap or a finished
+/// The checks of one event: it names its own id, its conversation and its sender; a reaction names its mark (1 to
+/// 64 printable scalars, as a mark put here), its message and the id of its add. A target is checked ONLY WHEN PRESENT for every other sort: a tap or a finished
 /// card that names no message is taken (old `SurfaceEventAction::validate`). Its words are never checked here:
 /// what comes in is the contact's turn and carries nobody's authority.
 /// Old `surface_event/inbound.rs`, `InboundSurfaceEventInput::validate` and the checks of
@@ -76,8 +80,15 @@ pub fn check_event(event: &EventIn) -> Result<(), EventFault> {
     check_id(&event.id, EventFault::NoEventId)?;
     check_id(&event.thread, EventFault::NoThread)?;
     check_id(&event.from, EventFault::NoSender)?;
-    if event.sort == EventSort::Reaction && event.mark.as_deref().is_none_or(str::is_empty) {
-        return Err(EventFault::NoMark);
+    // A mark that comes in is judged by the rule a mark put here is judged by (old `reaction/mirror.rs`,
+    // `ingest_reaction`: the platform's own form of the mark is made the common one, which here is the platform
+    // pack's `decode`, and the write then checks it: `reaction/write.rs`, `value.validate()`, `validate_glyph`).
+    if event.sort == EventSort::Reaction {
+        match check_mark(event.mark.as_deref().unwrap_or_default()) {
+            Ok(()) => {}
+            Err(MarkFault::Empty) => return Err(EventFault::NoMark),
+            Err(MarkFault::TooLong | MarkFault::ControlCharacter) => return Err(EventFault::NotAMark),
+        }
     }
     // A target named by any sort is not blank (old `SurfaceEventAction::validate`: checked only when present). A
     // reaction alone must name one (old `ingest_surface_reaction`: `target_ref: Some(..)`).
@@ -233,6 +244,19 @@ mod tests {
             .map(EventFault::word)
             .to_vec();
         assert_eq!(words, ["no_event_id", "no_thread", "no_sender", "no_target", "no_mark", "not_an_id"]);
+    }
+
+    /// Old `reaction/write.rs`, `value.validate()` (`claim/reaction_record.rs`, `validate_glyph`), which a mirrored
+    /// reaction went through as one put here did: a mark that comes in is 1 to 64 printable scalars. A control
+    /// character or a mark over the bound is refused at the intake, with a word of its own; the bound itself is taken.
+    #[test]
+    fn a_reaction_that_comes_in_carries_a_mark_of_1_to_64_printable_scalars_as_one_put_here_does() {
+        let marked = |mark: String| check_event(&EventIn { mark: Some(mark), ..reaction() });
+        assert_eq!(marked("\u{7}".to_string()), Err(EventFault::NotAMark), "a control character");
+        assert_eq!(marked("+1\n".to_string()), Err(EventFault::NotAMark), "a line break");
+        assert_eq!(marked("\u{1F44D}".repeat(crate::reaction_chain::MAX_MARK_SCALARS + 1)), Err(EventFault::NotAMark), "one scalar over the bound");
+        assert_eq!(marked("\u{1F44D}".repeat(crate::reaction_chain::MAX_MARK_SCALARS)), Ok(()), "the bound itself");
+        assert_eq!(EventFault::NotAMark.word(), "not_a_mark");
     }
 
     /// A reaction names its mark, its message and the platform's id of its add; a target any sort names is not

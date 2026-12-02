@@ -2,7 +2,7 @@
 
 Three numbers, measured three times on the builders' machine (shared with other builders, load about 20):
 `cargo check -p pack-channels` after a one-line edit 0.38, 0.48, 0.48 s; `cargo test -p pack-channels` 2.2 (built
-again), 1.5, 1.4 s (79 tests: 42 unit, 37 through the base host); 4,723 lines of Rust in the crate: 1,525 the
+again), 1.5, 1.4 s (80 tests: 43 unit, 37 through the base host); 4,723 lines of Rust in the crate: 1,525 the
 declaration, the forms and the body, 841 the five pure modules ported from the old code, the rest tests. This run
 changed 187 lines of code (110 taken out) and 268 lines of tests (66 taken out).
 
@@ -41,14 +41,14 @@ changed 187 lines of code (110 taken out) and 268 lines of tests (66 taken out).
 - A METERED WORD IS REFUSED, NOT CARRIED (the second reading's line 28): the send of a word the platform says costs
   money ends `channels.metered_word` before the platform's send entry is called. Carrying it waits for the core's
   hold of a platform's quote (need G73) and for the undo-send window (CHAN-R2).
-- NOT REACHED, each as the second reading left it (its line numbers): 31, 21,
+- NOT REACHED, each as the second reading left it (its line numbers): 21,
   20, 22, 23, 30, 18, 19 (the old rules of the pure modules the reading names: none carried in this run), 17 (the
   wire stand-in still accepts any body and a call with no bearer, and its recovery of a send reads the fixture's
   own rows, not the provider), 24 (the quadratic fold over a turn's reactions: no code for speed now, by the
   beacons), 29 (`turn_at` takes any record of Memory's as a turn: it waits for the names of the pack `talk`), and
   the LOW lines 32 to 37.
 
-## What the third mend run changed (the second reading's lines 2 to 7, 26, 27 and 28)
+## What the third mend run changed (the second reading's lines 2 to 7, 26, 27, 28 and 31)
 - A DELIVERY KEEPS ITS ROUTE (`forms::Route`): the version of the thread's binding row as the send read it, the
   conversation, the address that spoke. A word about a message (edit, reply, react) takes its target only from a
   delivery whose platform and route are the thread's binding as it reads now; else `channels.target_elsewhere`,
@@ -69,14 +69,19 @@ changed 187 lines of code (110 taken out) and 268 lines of tests (66 taken out).
   `channels.lookup.held_after_ms`, 300,000: old `outbound/send_lookup.rs`, `UNCERTAIN_SEND_ANSWER_POLL_SECS`).
 - A WORD A PLATFORM DESCRIBES AS METERED IS NOT HANDED TO IT (`WordCarried::metered`, a last field of the port's
   form; `channels.metered_word`): `channels.send` declares no money that leaves and holds none.
+- A REACTION THAT COMES IN CARRIES A MARK AS ONE PUT HERE DOES (`event_check::check_event`, `EventFault::NotAMark`):
+  1 to 64 printable scalars, by the one rule `reaction_chain::check_mark` (old `reaction/write.rs`,
+  `value.validate()`, which a mirrored reaction went through). The first port checked only that it was not empty.
+  Not called by a verb yet, like the rest of the intake's rules.
 - `Delivery::sender` is gone: nothing read it.
 - TWO TESTS WERE TURNED ROUND after the merge of the core's held acts in depth: a member's send asks the Owner once
   (it pinned two asks), and the erase of a turn under a held fill is reached through the fill that asks again after
   a bind again (it was reached through the platform pack's own second ask, which is gone).
 - Each new door test was run with its mend taken out and seen to fail: the route's check, the envelope on the
   binding row, the unknown delivery, the thread as a source of the delivery, the filler's answer kept, the held
-  pace, the metered word. One was not seen failing at run time, because without its mend it does not compile: the contacts' test
-  names the new word `channels.no_contacts`.
+  pace, the metered word. Two were not seen failing at run time, because without their mend they do not compile:
+  the contacts' test names the new word `channels.no_contacts`, the incoming mark's test the new fault
+  `EventFault::NotAMark`.
 - STORED FORMS CHANGED IN THEIR MIDDLE (`Delivery`: `route` where `sender` stood; the binding row): the pack has
   not landed and no vault holds a row of it. After a landing a field is added only at the end, with a default.
 
