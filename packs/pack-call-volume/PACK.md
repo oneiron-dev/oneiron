@@ -7,6 +7,9 @@ burst), then the typed path, then a question to the role that may answer. There 
 crossing, and an answer covers the next crossing of its kind for `volume.answer.covers_seconds`. An Owner or an Admin may later label a question "a bot" or "a valid burst".
 The answer "a bot" changes no Grant: a person acts on it. A question holds counts and names, never what a call carried.
 When a person or an agent is erased, every question about it goes with it, and every other question that names it is
-written again without it: its name and the count beside that name are dropped, the subject's own tally stays, and an
-answer or a label that person gave stands without the id. Open: a person let in before this pack was installed and
-not changed since is not told to the pack when erased, so its name stays in other subjects' questions.
+written again without it at the next tick after the erase (not in the erase's own commit): its name and the count
+beside that name are dropped, the subject's own tally stays, an answer or a label that person gave stands without
+the id, and a question to a person that named it is withdrawn and asked again without it. A report counts only the
+callers the reporter can see: a caller whose person row the reporter's view does not give (erased, or withheld from
+the reporter) gets no question and is named in none. An ask that gets neither answer is asked once more, an hour
+later by default (`volume.answer.covers_seconds`), then left to a label.
