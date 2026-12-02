@@ -80,15 +80,20 @@ pub(crate) fn fetch(core: &dyn CoreCalls, hub: &HubSeen, followed: &RefRow, boun
 
 /// What a hub over HTTP lists. A native index names each entry's version and hash; a discovery index names
 /// neither, and its entries are listed by name alone (the old fetcher read every listed skill to learn them:
-/// reading a skill's record is its taker's). `query` keeps the entries whose name holds the words.
+/// reading a skill's record is its taker's). The index is static: `query` sifts it here.
 pub(crate) fn list(core: &dyn CoreCalls, hub: &HubSeen, query: Option<&str>, index_max_bytes: usize) -> Result<Listing, Refusal> {
     let endpoint = checked_hub_url(&hub.endpoint).map_err(hub_said)?;
-    let mut entries: Vec<ListedEntry> = match listing(core, &endpoint, index_max_bytes)? {
+    let entries: Vec<ListedEntry> = match listing(core, &endpoint, index_max_bytes)? {
         HubListing::Native(index) => index.packages.into_iter().map(|e| ListedEntry { ref_string: e.ref_string, name: e.name, version: e.version, content_hash: Some(e.content_hash) }).collect(),
         HubListing::WellKnown(index) => index.skills.into_iter().map(|e| ListedEntry { ref_string: e.name.clone(), name: e.name, version: String::new(), content_hash: None }).collect(),
     };
+    Ok(sifted(Listing { entries }, query))
+}
+
+/// A listing sifted here by a person's words: the entries whose name holds them, whatever the case. No request.
+pub(crate) fn sifted(mut listing: Listing, query: Option<&str>) -> Listing {
     if let Some(words) = query.map(str::to_ascii_lowercase) {
-        entries.retain(|entry| entry.name.to_ascii_lowercase().contains(&words));
+        listing.entries.retain(|entry| entry.name.to_ascii_lowercase().contains(&words));
     }
-    Ok(Listing { entries })
+    listing
 }

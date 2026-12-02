@@ -22,6 +22,24 @@ fn every_port_has_its_operations_with_their_reach() {
     }
 }
 
+/// A verb that sends something of the vault out says so: the search (a person's words) and the scan (the names
+/// of a package's dependencies) each reach a guarded effect and name the loss; a search's listing is not kept; the
+/// listing that sifts here is a read that reaches no effect.
+#[test]
+fn what_leaves_the_vault_is_declared_as_leaving() {
+    use core_pack_api::decls::setting::Loss;
+    let d = declaration();
+    let verb = |name: Name| d.verbs.iter().find(|verb| verb.name == name).cloned().expect("a declared verb");
+    let guarded = |effect: &Name| d.effects.iter().any(|declared| &declared.name == effect && declared.guarded);
+    let (search, scan, discover) = (verb(crate::verbs::SEARCH), verb(crate::verbs::SCAN), verb(crate::verbs::DISCOVER));
+    assert!(search.is_write() && search.holds_on_silence() && search.answer_not_kept && search.losses == vec![Loss::SecretLeaving] && search.effects.iter().any(guarded));
+    assert!(scan.is_write() && scan.losses == vec![Loss::SecretLeaving] && scan.effects.iter().any(guarded));
+    assert!(!discover.is_write() && discover.effects.is_empty() && discover.losses.is_empty());
+    let leaving: Vec<Name> = d.verbs.iter().filter(|verb| !verb.losses.is_empty()).map(|verb| verb.name.clone()).collect();
+    assert_eq!(leaving, vec![crate::verbs::SCAN, crate::verbs::SEARCH], "no other verb sends a word of the vault");
+    assert!(d.words.role_presets.iter().all(|preset| !preset.powers.contains(&crate::verbs::SEARCH)), "no role gives a guarded power");
+}
+
 /// The forms of the three ports read back from their own bytes, a pin of each variant included.
 #[test]
 fn the_forms_of_the_ports_keep_their_bytes() {

@@ -11,7 +11,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{EntityBody, EntityId, MemoryCalls, NewEntity, Source, TABLE_ENTITY, WriterClass, read_entity};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Row, View};
-use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, PortCall};
+use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, PortAnswer, PortCall};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -119,20 +119,30 @@ impl HubsBody {
         Ok(Answer { output: encode(&hubs), ..Answer::default() })
     }
 
-    /// `hubs.discover`: what a hub lists, answered and not kept. The words of a search go to the pack the hub's
-    /// row names; this pack's own index over HTTP is static, and the words only sift what it lists.
-    pub(super) fn discover(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: Discover) -> Result<Answer, Refusal> {
+    /// `hubs.discover` and `hubs.search`: what a hub lists, answered and not kept. `hubs.discover` asks the hub
+    /// what it lists and sifts the listing here by its words: nothing a person typed leaves. `hubs.search`
+    /// (`sends_words`) hands the words to the pack the hub's row names, which asks its own service: the guarded
+    /// effect its declaration names. This pack's own index over HTTP is static, so there the words sift here too.
+    pub(super) fn discover(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: Discover, sends_words: bool) -> Result<Answer, Refusal> {
         let (hub_row, hub) = hub_shown(view, cx, &args.hub)?;
         args.query.iter().try_for_each(|query| check_hub_text(query, "search words must be non-empty")).map_err(invalid)?;
+        if sends_words && args.query.is_none() {
+            return Err(invalid("search words must be non-empty: hubs.discover lists a hub with no words"));
+        }
+        let max_bytes = bound(cx, &keys::INDEX_MAX_BYTES, crate::declaration::defaults::INDEX_MAX_BYTES);
         let listing: Listing = match (hub.filler.clone(), hub.kind) {
             (Some(filler), _) => {
                 // The request is made from the hub's row: the fill is bound to it at the version read.
                 let bound_to_the_hub = BoundEnvelope::of_row(hub_key(&args.hub), hub_row.version(), cx.actor.id);
-                let answer = core.call_port(&PortCall::new(ports::TRANSPORT, ports::TRANSPORT_LIST).filled_by(filler), &encode(&ListRequest { hub, query: args.query }), Some(&bound_to_the_hub)).answered()?;
-                let max_bytes = bound(cx, &keys::INDEX_MAX_BYTES, crate::declaration::defaults::INDEX_MAX_BYTES);
-                exactly(&answer).filter(|_| answer.len() <= max_bytes).ok_or_else(|| Refusal::new(words::HUB_ANSWER_UNREADABLE, format!("the transport's listing does not read, or is larger than {} allows ({max_bytes} bytes)", keys::INDEX_MAX_BYTES)))?
+                let sent = args.query.clone().filter(|_| sends_words);
+                let answer = match core.call_port(&PortCall::new(ports::TRANSPORT, ports::TRANSPORT_LIST).filled_by(filler), &encode(&ListRequest { hub, query: sent }), Some(&bound_to_the_hub)) {
+                    PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
+                    other => other.answered()?,
+                };
+                let listing = exactly(&answer).filter(|_| answer.len() <= max_bytes).ok_or_else(|| Refusal::new(words::HUB_ANSWER_UNREADABLE, format!("the transport's listing does not read, or is larger than {} allows ({max_bytes} bytes)", keys::INDEX_MAX_BYTES)))?;
+                if sends_words { listing } else { http_index::sifted(listing, args.query.as_deref()) }
             }
-            (None, HubKind::HttpIndex) => http_index::list(core, &hub, args.query.as_deref(), bound(cx, &keys::INDEX_MAX_BYTES, crate::declaration::defaults::INDEX_MAX_BYTES))?,
+            (None, HubKind::HttpIndex) => http_index::list(core, &hub, args.query.as_deref(), max_bytes)?,
             (None, HubKind::Git | HubKind::LocalDir) => return Err(transport_not_built()),
         };
         Ok(Answer { output: encode(&listing), ..Answer::default() })

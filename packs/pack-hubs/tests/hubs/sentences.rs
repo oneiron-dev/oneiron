@@ -206,8 +206,8 @@ fn with_the_cadence_set_one_tick_after_a_reopen_writes_one_proposed_update_and_a
     assert_eq!(word_of(vault.owner_answer(verbs::UPDATE_SETTLE, &UpdateSettle { hub, ref_string: ref_string.into(), take: true }, home())), words::NO_SUCH_UPDATE.to_string());
 }
 
-/// What a hub lists, through the pack its row names: the words of a search reach that pack's own service, and
-/// the listing is answered and kept nowhere.
+/// What a hub lists, through the pack its row names: the listing is answered and kept nowhere. (The words of a
+/// listing sift it here and the words of a search leave under the Gate's judgement: the two doors in `mends`.)
 #[test]
 fn a_discover_lists_what_the_hub_holds_through_its_transport_and_keeps_no_row() {
     let mut vault = Vault::installed();
@@ -215,9 +215,6 @@ fn a_discover_lists_what_the_hub_holds_through_its_transport_and_keeps_no_row() 
     vault.shelve("skills/reed-warbler", "rev-3", skill_files());
     let all: Listing = vault.owner(verbs::DISCOVER, &Discover { hub, query: None }, home());
     assert_eq!(all.entries.iter().map(|entry| entry.ref_string.as_str()).collect::<Vec<_>>(), vec![REF, "skills/reed-warbler"]);
-    let found: Listing = vault.owner(verbs::DISCOVER, &Discover { hub, query: Some("warbler".into()) }, home());
-    assert_eq!(found.entries, vec![ListedEntry { ref_string: "skills/reed-warbler".into(), name: "reed-warbler".into(), version: "rev-3".into(), content_hash: None }]);
-    assert!(vault.market.seen().iter().any(|seen| seen.path.ends_with("?q=warbler")), "the search words went to the marketplace's own service");
     assert!(vault.holding("reed-warbler").is_empty(), "a listing is kept in no row");
 }
 

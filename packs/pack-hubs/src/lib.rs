@@ -81,6 +81,8 @@ pub mod verbs {
     pub const ORIGIN: Name = Name::new("hubs.origin");
     pub const SIGNALS: Name = Name::new("hubs.signals");
     pub const DISCOVER: Name = Name::new("hubs.discover");
+    /// The words a person typed are sent to the hub's transport: a guarded write, its listing kept nowhere.
+    pub const SEARCH: Name = Name::new("hubs.search");
     pub const UPDATES: Name = Name::new("hubs.updates");
     pub const UPDATE_CHECK: Name = Name::new("hubs.update.check");
     pub const UPDATE_SETTLE: Name = Name::new("hubs.update.settle");
@@ -107,12 +109,13 @@ pub mod keys {
 }
 
 /// The effects its verbs reach. Its rows change (unguarded); a request leaves to a hub (a read); dependency names
-/// and versions leave to the advisory service (a secret leaving: guarded).
+/// and versions leave to the advisory service, and the words of a search leave to a hub (a secret leaving: guarded).
 pub mod effects {
     use core_pack_api::base::register::Name;
     pub const ROWS: Name = Name::new("hubs.rows");
     pub const HUB_REQUEST: Name = Name::new("hubs.hub_request");
     pub const ADVISORY_REQUEST: Name = Name::new("hubs.advisory_request");
+    pub const SEARCH_REQUEST: Name = Name::new("hubs.search_request");
 }
 
 /// The purposes of its fingerprints, and the same words as the names the declaration lists. (A hub's own id is

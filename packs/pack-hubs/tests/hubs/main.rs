@@ -4,6 +4,7 @@
 
 mod harness;
 mod market;
+mod mends;
 mod owed;
 mod saver;
 mod sentences;

@@ -8,7 +8,7 @@ use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Value};
+use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
@@ -43,6 +43,7 @@ pub fn declaration() -> Declaration {
         EffectDecl { name: effects::ROWS, guarded: false },
         EffectDecl { name: effects::HUB_REQUEST, guarded: false },
         EffectDecl { name: effects::ADVISORY_REQUEST, guarded: true },
+        EffectDecl { name: effects::SEARCH_REQUEST, guarded: true },
     ];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
@@ -100,6 +101,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // The first filler of `hubs.scanner`: the static pass. A read: it keeps nothing and may run twice.
     let mut static_scan = VerbDecl::read(verbs::STATIC_SCAN, form::SCAN_REQUEST, form::SIGNAL).filling(ports::SCANNER, ports::SCANNER_SCAN);
     static_scan.callers = Callers::CoreOnly;
+    // A signal is a record of what a scanner said: no verb takes it back. The lookup sends the names and versions
+    // of the package's dependencies to the advisory service: a secret leaving, under a guarded effect.
+    let mut scan = write(verbs::SCAN, form::PACKAGE_ARGS, form::SCANNED, Undo::Unstated, &[effects::ROWS, effects::ADVISORY_REQUEST]).calling(ports::SCANNER, ports::SCANNER_ADVISORY);
+    scan.losses = vec![Loss::SecretLeaving];
+    // A search hands the words a person typed to the hub's transport, which asks a hub outside: a secret leaving,
+    // under a guarded effect, and its listing is answered once and kept nowhere. No verb takes sent words back.
+    let mut search = write(verbs::SEARCH, form::DISCOVER, form::LISTING, Undo::Unstated, &[effects::HUB_REQUEST, effects::SEARCH_REQUEST]).calling(ports::TRANSPORT, ports::TRANSPORT_GET).calling(ports::TRANSPORT, ports::TRANSPORT_LIST);
+    search.losses = vec![Loss::SecretLeaving];
+    search.answer_not_kept = true;
     vec![
         write(verbs::PUT, form::HUB_PUT, form::HUB_DONE, Undo::ByVerb { verb: verbs::REMOVE }, &rows),
         // A removed hub is put again by `hubs.put`, as a new hub: the refs are followed again by hand.
@@ -110,9 +120,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
             .calling(ports::TRANSPORT, ports::TRANSPORT_GET)
             .calling(ports::TRANSPORT, ports::TRANSPORT_FETCH),
         write(verbs::DROP, form::PACKAGE_ARGS, form::PACKAGE_DONE, Undo::ByVerb { verb: verbs::FETCH }, &rows),
-        // A signal is a record of what a scanner said: no verb takes it back.
-        write(verbs::SCAN, form::PACKAGE_ARGS, form::SCANNED, Undo::Unstated, &[effects::ROWS, effects::ADVISORY_REQUEST])
-            .calling(ports::SCANNER, ports::SCANNER_ADVISORY),
+        scan,
         take,
         // A look for updates fetches as `hubs.fetch` does and writes at most one proposal; it takes nothing.
         write(verbs::UPDATE_CHECK, form::REF_ARGS, form::UPDATES_CHECKED, Undo::Unstated, &hub_rows).calling(ports::TRANSPORT, ports::TRANSPORT_GET).calling(ports::TRANSPORT, ports::TRANSPORT_FETCH),
@@ -120,8 +128,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::JOB_UPDATE, form::NOTHING, form::UPDATES_CHECKED, Undo::Unstated, &hub_rows).calling(ports::TRANSPORT, ports::TRANSPORT_GET).calling(ports::TRANSPORT, ports::TRANSPORT_FETCH),
         // The other answer takes a decline back; a taken update is undone by the taker's own verb.
         write(verbs::UPDATE_SETTLE, form::UPDATE_SETTLE, form::UPDATE_SETTLED, Undo::ByVerb { verb: verbs::UPDATE_SETTLE }, &rows).calling(ports::TAKER, ports::TAKER_TAKE),
-        // A listing is answered and not kept: a read. The words of a search go to the pack the hub's row names.
+        // A listing is answered and not kept: a read. Its words sift the listing here and are sent nowhere.
         VerbDecl::read(verbs::DISCOVER, form::DISCOVER, form::LISTING).calling(ports::TRANSPORT, ports::TRANSPORT_GET).calling(ports::TRANSPORT, ports::TRANSPORT_LIST),
+        search,
         VerbDecl::read(verbs::UPDATES, form::HUB_ARGS, form::UPDATES),
         VerbDecl::read(verbs::LIST, form::NOTHING, form::HUBS),
         VerbDecl::read(verbs::ORIGIN, form::PACKAGE_ARGS, form::ORIGINS),
