@@ -1,12 +1,12 @@
-# pack-web-access: notes of the first build
+# pack-web-access: notes of the first build and its mend runs
 
-- Lines of Rust: 2,619, of which code 1,651 and tests 968 (`src/tests.rs`, `tests/gate/`), against 4,704 old lines in
-  scope (5,695 in the brief, less the 991 it drops). This mend run (web-access-3) added 11 lines of code net
-  (+48 -37) and 270 of tests.
+- Lines of Rust: 2,798, of which code 1,672 and tests 1,126 (`src/tests.rs`, `tests/gate/`), against 4,704 old lines
+  in scope (5,695 in the brief, less the 991 it drops). The second mend run (web-access-4) added 21 lines of code net
+  (+44 -23, most of them comments) and 158 of tests (+167 -9).
 - `cargo check -p pack-web-access` after a one-line edit: 0.25 s; `cargo test -p pack-web-access`: 1.96 s
   (`tools/crate_seconds.sh`, on the builders' machine with other builders running). First check with the three
   brought libraries: 7 s.
-- Tests: 37 (25 of the pure parts, the declaration and the body on a bench; 12 through the Gate in one binary).
+- Tests: 44 (29 of the pure parts, the declaration and the body on a bench; 15 through the Gate in one binary).
 
 ## What it is
 The pack `web`: `web.fetch` (a look: six fields in the call, no row), `web.search` (a paid look at a provider; at
@@ -16,7 +16,9 @@ a shipped provider it does not work yet: refused, nothing sent, WEB-N2),
 `web.provider_account` row; the broker places the key in the provider's own header). It holds no client: a page is read through the port `web.exit` (one GET a hop, each
 redirect judged by the pack first), or through a pack that fills `web.render`; a search through a pack that fills
 `web.source` (`web.exit.search` is declared, an effect outside, and sent by no body until WEB-N2). `web.fetch` and
-`web.search` write no row and are declared writes of reversible work that leave (`CHOICE[read-leaves]`, until G78).
+`web.search` write no row and are declared writes of reversible work that leave (`CHOICE[read-leaves]`, until G78);
+both say `answer_not_kept`, so the Gate keeps neither a page nor a hit for a repeat (a kept answer is a row no erase
+reaches). `web.crawl` says it too (its failed list names addresses). `web.keep` answers an id, a hash and a word.
 
 ## The gate (pack brief web-access, section 6)
 
@@ -27,12 +29,12 @@ proved on the filler's path and NOT PASSED on the host's path with G26.
 
 | # | Sentence | Result | Test |
 | --- | --- | --- | --- |
-| 1 | `web.fetch` answers the six fields in the call and leaves no row | NOT PASSED: G26 (WEB-N1 is built: the redirect is followed hop by hop from `location`, the charset read from `content-type`, both on the bench only). Through a base host that reaches a stand-in web server the Gate refuses the plain read `gate.read_outside_not_a_read` (no row "any host, read"); the ladder ends there and nothing reaches the server | `host_exit::the_gates_refusal_of_an_undeclared_host_ends_the_ladder_and_nothing_leaves` (pins G26 as today); the body's side on a bench: `plain_read_on_a_bench::a_page_is_read_in_one_get_and_answers_six_fields` |
+| 1 | `web.fetch` answers the six fields in the call and leaves no row | THE DOOR OF THE SECOND MEND PROVES: through the base host, after the Owner's fetch (no keep) a scan of every stored row finds the page's words, its title and its address in no table, nor a search's query, hit title, hit address or snippet after a search through a filler of `web.source`; a page fetched, kept and erased leaves nothing of it in any row. A fetch leaves its receipt, not a page row. STILL NOT PASSED: G26 (WEB-N1 is built: the redirect is followed hop by hop from `location`, the charset read from `content-type`, both on the bench only). Through a base host that reaches a stand-in web server the Gate refuses the plain read `gate.read_outside_not_a_read` (no row "any host, read"); the ladder ends there and nothing reaches the server | `answers::a_fetch_and_a_search_through_a_filler_leave_no_word_title_or_address_in_any_row`, `answers::a_page_fetched_then_kept_then_erased_leaves_nothing_of_it_in_any_row`; `host_exit::the_gates_refusal_of_an_undeclared_host_ends_the_ladder_and_nothing_leaves` (pins G26 as today); the body's side on a bench: `plain_read_on_a_bench::a_page_is_read_in_one_get_and_answers_six_fields` |
 | 2 | `web.keep` twice: one version, source imported; a changed text a second version | PART: one version row whose stored source is `imported`; a keep of the same text leaves Memory's rows equal; a changed text is a second version row. Host path: G26 | `sentences::a_kept_page_is_one_version_per_text_hidden_from_another_place_and_erased_whole` |
 | 3 | a redirect to a metadata address refused at that hop; the Owner's shortening of the floor leaves a row of changes, a member's not | NOT PASSED: G26 (first half); second half passes, but the member's refusal is the missing power of `setting.set`, not the risky mark | `sentences::an_owner_who_shortens_the_destinations_floor_leaves_a_row_in_the_list_of_changes_and_a_member_cannot`; the hop rule: `address_rules::a_redirect_is_judged_before_it_leaves`; a filler's landing in the floor: `plain_read_on_a_bench::a_fillers_landing_in_the_floor_ends_the_ladder`; the first address on a bench: `plain_read_on_a_bench::an_address_of_the_floor_or_with_a_login_sends_nothing`; the floor's default list: `address_rules::the_default_floor_holds_the_machine_the_loopback_link_local_metadata_and_private_networks` |
-| 4 | a private row's text in a fetch's query is stopped or asked before it leaves | NOT PASSED: G78. The test shows what the Gate answers today: a test pack reads a private kept page and fetches its title in a query; the inner `web.fetch` is neither stopped nor asked, with `web.fetch` declared a read and declared a write of reversible work alike (no route is bound to a call that leaves). So the reads are declared writes, the brief's `CHOICE[read-leaves]` | `private_text::a_private_rows_text_in_a_fetchs_query_is_not_stopped_today` (pins today; it turns round with G78) |
-| 5 | a paid search: held before, settled at the true cost, nothing at the cap, the key nowhere | NOT PASSED: WEB-N2, G21. Search at a shipped provider does not work yet: refused `web.paid_search_not_sent`, nothing sent. No hold is proved: with no line of money at the place the Gate refuses `gate.no_line_of_place` before the body runs, a refusal and not a hold | nothing sent: `plain_read_on_a_bench::a_search_at_a_shipped_provider_sends_nothing_and_names_what_is_missing`; the refusal before the body: `owed::the_pack_is_installed_and_used_with_no_step_by_hand`; no key in a request: `provider_shapes::every_search_request_is_a_declared_row_of_the_class_pay_and_carries_no_key` |
-| 6 | a walk of three pages lands in one commit; closed in the middle, none or all; a second run writes nothing | PART: one act wrote the three page rows (one commit); a second run leaves Memory's rows equal. The close in the middle is not tried (NOT PASSED: not built). Host path: G26 | `sentences::a_walk_of_three_pages_lands_them_in_one_commit_and_a_second_run_writes_nothing` |
+| 4 | a private row's text in a fetch's query is stopped or asked before it leaves | NOT PASSED: G78. The test shows what the Gate answers today: a test pack reads a private kept page and fetches its title in a query; the inner `web.fetch` is neither stopped nor asked, with `web.fetch` declared a read and declared a write of reversible work alike (no route is bound to a call that leaves). So the reads are declared writes, the brief's `CHOICE[read-leaves]`. The vault of this test fills no `web.exit`: the private title reaches only the in-vault renderer pack and nothing leaves the machine, so "not stopped" is shown on the in-vault path only | `private_text::a_private_rows_text_in_a_fetchs_query_is_not_stopped_today` (pins today; it turns round with G78) |
+| 5 | a paid search: held before, settled at the true cost, nothing at the cap, the key nowhere | NOT PASSED: WEB-N2, G21. Search at a shipped provider does not work yet: refused `web.paid_search_not_sent`, nothing sent. No hold is asked: no money is asked for a request that does not leave to a paid provider (the lead's ruling), so `web.search` declares no quote until WEB-N2; a filler's own price quoted is WEB-N6 | nothing sent: `plain_read_on_a_bench::a_search_at_a_shipped_provider_sends_nothing_and_names_what_is_missing`; no money asked, refused `web.not_connected` with no account: `owed::the_pack_is_installed_and_used_with_no_step_by_hand`; no key in a request: `provider_shapes::every_search_request_is_a_declared_row_of_the_class_pay_and_carries_no_key` |
+| 6 | a walk of three pages lands in one commit; closed in the middle, none or all; a second run writes nothing | PART: one act wrote the three page rows (one commit); a second run leaves Memory's rows equal; a walk after the Owner erased one page lands the others and names the erased one as failed (`memory.row_erased`). The close in the middle is not tried (NOT PASSED: not built). Host path: G26 | `sentences::a_walk_of_three_pages_lands_them_in_one_commit_and_a_second_run_writes_nothing`; `sentences::a_walk_after_one_page_is_erased_lands_the_others_and_names_the_erased_one_as_failed` |
 | 7 | a member who cannot read the place finds the page neither by words nor by address | PART: her search at her place finds nothing; her search and her read by the page's key aimed at the home place are refused (missing power); her read by key at her place answers nothing. Host path: G26 | `sentences::a_kept_page_is_one_version_per_text_hidden_from_another_place_and_erased_whole` |
 | 8 | an erase removes the versions, the text and the words index entry | PART: the Owner's `memory.search` finds the page by two words before the erase and nothing for four words after it; a scan of every stored row holds no word of either version and not the address; erased with no pack compiled in. Host path: G26 | `sentences::a_kept_page_is_one_version_per_text_hidden_from_another_place_and_erased_whole`; kept again after the erase: `sentences::a_page_kept_again_after_its_erase_is_refused_and_the_fence_holds_no_address` |
 
@@ -79,10 +81,14 @@ the copy, so the versions are the ones in this workspace's lock or cache): `url`
   next; the floor, another site and an unsafe hop end the ladder; a walk's page (its seed too) needs a witnessed
   landing and uses no outside renderer; links join to the landing.
 - `web_fetch.rs` `crawl`: tries count attempts; a seen address costs none; a failed seed ends the walk; a later
-  failure is listed; a budget of zero is refused. New: more than 10,000 tries is refused, naming the ceiling (the
+  failure is listed; a budget of zero is refused. A page the Owner erased (`memory.row_erased`) is listed as failed
+  and the walk goes on. New: more than 10,000 tries is refused, naming the ceiling (the
   chief's word on bounds: a ceiling in code, set high, on a count the caller chooses).
 - `ladder.rs`: a refusal of the destination, the pack's own or the host's (read by its word), ends the ladder for
-  that address (FIX 6101; on the bench, and through the base host's own exit in `host_exit.rs`); a held filler is waited on; a filler's landing is judged by the floor and the pin; a
+  that address (FIX 6101; on the bench, and through the base host's own exit in `host_exit.rs`); a filler's own
+  refusal ends the ladder with its word, and only the core's words for no filler here (`gate.port_names_no_filler`,
+  `gate.not_a_filler`, `pack.route_halted`) let the next filler try (old `ladder_end`, FIX 6101 and FIX 7657, one
+  bench test each); a held filler is waited on; a filler's landing is judged by the floor and the pin; a
   walk keeps a set of the queued addresses beside the queue; a final address already landed is not landed again
   (`completed_finals`).
 - `memory/web_fetch.rs`: one page per writer and address (here: and place); the same text writes nothing; an erased
@@ -90,7 +96,16 @@ the copy, so the versions are the ones in this workspace's lock or cache): `url`
 - `settings/web_connector/provider.rs` (old store crate): the six search prices; `web.price`'s default is the
   largest of them (Tavily's 8,000 millionths), so no default hold is under a search's cost.
 
+## What a caller sees when a fetch or a search is run again
+Their answers are kept nowhere (`answer_not_kept`). The same call run again (the same call id) is done once and not
+sent again: the Gate answers `Done` with the first receipt and an EMPTY output (core `core-gate/src/call.rs`,
+`repeat`, CHOICE[C74]); a body that called `web.fetch` as an inner act is told `InnerCall::DoneNotAtHand(NotKept)`,
+never handed empty bytes in its place (the guide, part 4). A caller that needs the page again fetches it with a new
+call. No body of this pack calls `web.fetch` or `web.search` as an inner act (`web.keep` and `web.crawl` read through
+the ladder themselves), so none of them is handed an empty answer.
+
 ## What stays after an erase
+Of a look, nothing: a fetch's page and a search's hits are kept in no row, not in the Gate's (`answers.rs`).
 Of a kept page, nothing of its content: it is an Entity of Memory's with its document and fields, and the erase
 takes them with its lineage and archive mark (the scan and the search of sentence 8). What STAYS is the core's shut
 key of the page (core news page 18): a fingerprint of the writer, the place and the address asked, held by the
@@ -113,6 +128,8 @@ no content, and no erase of a page reaches it.
 - "Infrastructure wins over a private network the operator admitted" (`egress.rs`): the floor is one list with no
   exception; it is the broker's (G26).
 - The walk closed in the middle and reopened (sentence 6).
+- A search through a filler of `web.source` asks no money: the filler's own price is not quoted (WEB-N6); a paid
+  provider's search, and `web.price` held for it, wait for WEB-N2.
 - `web.price` is one `Int` for every provider until WEB-N4 (its default the largest shipped price); the floor's
   default is ONE list until WEB-N5: the stricter one (the machine's own addresses, the loopback, link-local, the
   metadata addresses, the private networks); the Owner of an own machine shortens it (the key is risky).
@@ -121,7 +138,8 @@ no content, and no erase of a page reaches it.
 
 ## Names other packs lean on
 In `src/forms.rs` and `src/lib.rs`: the verbs `web.fetch` (`FetchArgs` -> `Page`), `web.search` (`SearchArgs` ->
-`Hits`), both declared writes of reversible work that leave (until G78), `web.keep` (`KeepArgs` -> `Kept`),
+`Hits`), both declared writes of reversible work that leave (until G78) whose answers are not kept, `web.search` with
+no money quote (until WEB-N2), `web.keep` (`KeepArgs` -> `Kept`),
 `web.crawl` (`CrawlArgs` -> `Walked`); `web.search` at a shipped provider refuses `web.paid_search_not_sent` (until
 WEB-N2); the port `web.exit` (`web.exit.page`: a read outside; `web.exit.search`: an effect outside, not safe to send
 again); the port `web.render` (operation `web.render.render`: `RenderRequest` -> `RenderAnswer`) that
