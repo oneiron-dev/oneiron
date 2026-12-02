@@ -5,9 +5,10 @@
 //! weight came from. An outcome records what became of the work, only with an anchor: agreement among
 //! critics is none.
 //!
-//! Every row it writes is a record of Memory's, written once, derived from its sources: an erase of
-//! the reviewed row reaches the review, its findings, the triage made from them and the outcome of
-//! that triage, with this body switched off.
+//! Every row it writes is a row of a derived table of its own, written with the rows of Memory's it was
+//! made from: an erase of the reviewed row reaches the review, its findings, the triage made from them
+//! and the outcome of that triage, with this body switched off. (The brief names the finding, the triage
+//! and the outcome as records of Memory's; that form is not built yet: NOTES.md, "NOT done".)
 
 mod body;
 mod declaration;
@@ -25,7 +26,7 @@ use core_pack_api::base::register::Name;
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = Name::new("critic");
 
-/// Its kinds of row: each a record in Memory's record table, written once.
+/// Its kinds of row: each a derived table of the pack's own, read by the readers of its sources.
 pub mod kinds {
     use core_pack_api::base::register::Name;
     /// One review of one reviewed row: the critics asked, their lenses, the text they were told.
@@ -94,8 +95,8 @@ pub mod others {
     pub const UNIT_MICRO_USD: Name = Name::new("model.unit.micro_usd");
 }
 
-/// The words a refusal of this pack can end in. (The brief's receipt words are not declared: the contract gives a
-/// body no way to put a word on its receipt, and a declared word that no code says is untrue.)
+/// The words a refusal of this pack can end in. (No receipt word is declared: the brief names none, and a
+/// declared word that no code says is untrue.)
 pub mod words {
     use core_pack_api::base::register::Name;
     /// An outcome with no anchor while `critic.outcome.needs_anchor` is on.

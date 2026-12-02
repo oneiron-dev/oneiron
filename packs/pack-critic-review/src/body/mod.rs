@@ -1,5 +1,5 @@
 //! The compiled body of the critic pack. A body does not write: it answers a batch the Gate applies
-//! whole. Every row it writes is a row of one of its four tables with a reader rule, written with
+//! whole. Every row it writes is a row of one of its five tables with a reader rule, written with
 //! the rows it was made from (`put_table_row`), so the readers of the reviewed row read it and an
 //! erase of the reviewed row reaches it.
 
