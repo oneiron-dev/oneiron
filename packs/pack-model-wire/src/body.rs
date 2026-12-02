@@ -356,12 +356,12 @@ impl WireBody {
             "cartesia.speech" | "elevenlabs.speech" => hosted(&route.codec),
             codec => return Err(self.refusal(words::NOT_CARRIED, format!("the codec {codec:?} clones no voice"))),
         };
-        let host = route.host.clone().ok_or_else(|| self.refusal(words::ROUTE_REFUSED, "the route names no host"))?;
+        let host = route.host.clone().ok_or_else(|| self.refusal(words::CLONE_ROUTE_REFUSED, "the route names no host"))?;
         if !self.declaration.requests.shapes.iter().any(|shape| shape.host == host) {
-            return Err(self.refusal(words::ROUTE_REFUSED, format!("no request row of this wire covers the host {host}")));
+            return Err(self.refusal(words::CLONE_ROUTE_REFUSED, format!("no request row of this wire covers the host {host}")));
         }
         if route.login.is_none() {
-            return Err(self.refusal(words::ROUTE_REFUSED, "the route names no login"));
+            return Err(self.refusal(words::CLONE_ROUTE_REFUSED, "the route names no login"));
         }
         Ok((vendor, host))
     }

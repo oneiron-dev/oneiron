@@ -16,12 +16,16 @@ use serde::de::DeserializeOwned;
 use std::fmt::Debug;
 
 /// What this crate writes reads as the offering pack's form, and that form writes the same bytes and prints the
-/// same fields under the same names, in the same order.
-fn one_form<Mine: Serialize + Debug, Theirs: Serialize + DeserializeOwned + Debug>(mine: &Mine) {
+/// same fields under the same names, in the same order; the offerer's value is handed back. Only the type names of
+/// one form spelled under two names are set aside: the offerer's `ProviderRoute` and `ProviderLogin` are this
+/// crate's `Route` and `LoginHandle`.
+fn one_form<Mine: Serialize + Debug, Theirs: Serialize + DeserializeOwned + Debug>(mine: &Mine) -> Theirs {
     let bytes = postcard::to_allocvec(mine).expect("plain data");
     let theirs: Theirs = postcard::from_bytes(&bytes).unwrap_or_else(|error| panic!("the offering pack does not read {mine:?}: {error}"));
     assert_eq!(postcard::to_allocvec(&theirs).expect("plain data"), bytes, "{mine:?}");
-    assert_eq!(format!("{theirs:?}"), format!("{mine:?}"), "the names and the order of the fields");
+    let named = format!("{theirs:?}").replace("ProviderRoute {", "Route {").replace("ProviderLogin {", "LoginHandle {");
+    assert_eq!(named, format!("{mine:?}"), "the names and the order of the fields");
+    theirs
 }
 
 fn every_part() -> Vec<Part> {
@@ -122,15 +126,6 @@ fn the_ports_forms_spelled_again_here_are_byte_for_byte_the_offering_packs() {
     one_form::<SlotDescribed, offered::SlotDescribed>(&described);
 }
 
-/// What this crate writes reads as the offering pack's form and writes the same bytes again (the route is the
-/// offerer's `ProviderRoute`, spelled here as `Route`: one form under two names, so the bytes are compared).
-fn same_bytes<Mine: Serialize + Debug, Theirs: Serialize + DeserializeOwned + Debug>(mine: &Mine) -> Theirs {
-    let bytes = postcard::to_allocvec(mine).expect("plain data");
-    let theirs: Theirs = postcard::from_bytes(&bytes).unwrap_or_else(|error| panic!("the offering pack does not read {mine:?}: {error}"));
-    assert_eq!(postcard::to_allocvec(&theirs).expect("plain data"), bytes, "{mine:?}");
-    theirs
-}
-
 /// The port `agentvoice.cloner` as `shared/names/agent-voices.md` publishes it since its change MW-4: each of the
 /// three requests carries the route, and one request and one answer of each operation are the real pack's bytes.
 #[test]
@@ -146,22 +141,22 @@ fn the_cloners_three_requests_carry_the_route_and_each_request_and_answer_is_byt
     let provider = core_pack_api::base::register::Name::new("stand-in-voices");
     let clip = Clip { media_type: "audio/wav".into(), audio: vec![1, 2, 3], words: "the words spoken".into() };
     let make = CloneMake { act: id(b"act"), provider: provider.clone(), route: route.clone(), name: "narrator".into(), language: "en".into(), clips: vec![clip] };
-    let theirs: cloner::CloneMake = same_bytes(&make);
+    let theirs: cloner::CloneMake = one_form(&make);
     assert_eq!((theirs.route.host.as_deref(), theirs.route.login.map(|login| login.account)), (Some("api.elevenlabs.io"), Some(id(b"account"))));
-    same_bytes::<CloneMade, cloner::CloneMade>(&CloneMade { provider_voice_id: Some("voice-1".into()), state: TargetState::Awaiting });
+    one_form::<CloneMade, cloner::CloneMade>(&CloneMade { provider_voice_id: Some("voice-1".into()), state: TargetState::Awaiting });
     let look = CloneLook { act: id(b"act"), provider: provider.clone(), route: route.clone() };
-    let theirs: cloner::CloneLook = same_bytes(&look);
+    let theirs: cloner::CloneLook = one_form(&look);
     assert_eq!(theirs.route.codec, "elevenlabs.speech");
     for seen in [CloneSeen::Made { provider_voice_id: "voice-1".into(), state: TargetState::Verified }, CloneSeen::NotThere, CloneSeen::CannotTell] {
-        same_bytes::<CloneSeen, cloner::CloneSeen>(&seen);
+        one_form::<CloneSeen, cloner::CloneSeen>(&seen);
     }
     let delete = CloneDelete { provider, route, provider_voice_id: "voice-1".into() };
-    let theirs: cloner::CloneDelete = same_bytes(&delete);
+    let theirs: cloner::CloneDelete = one_form(&delete);
     assert_eq!(theirs.provider_voice_id, "voice-1");
-    same_bytes::<CloneDeleted, cloner::CloneDeleted>(&CloneDeleted { deleted: true });
+    one_form::<CloneDeleted, cloner::CloneDeleted>(&CloneDeleted { deleted: true });
     // The state's variants in the published order: 0 Making, 1 Awaiting, 2 Verified.
     for (number, state) in [TargetState::Making, TargetState::Awaiting, TargetState::Verified].into_iter().enumerate() {
         assert_eq!(postcard::to_allocvec(&state).expect("plain data"), vec![number as u8]);
-        same_bytes::<TargetState, cloner::TargetState>(&state);
+        one_form::<TargetState, cloner::TargetState>(&state);
     }
 }

@@ -2,7 +2,8 @@
 //! entries, and only the outside provider behind the wire is a stand-in on loopback. It answers as ElevenLabs does:
 //! the make's answer `{voice_id, requires_verification}` and the voice's `voice_verification` are the shapes old
 //! `crates/oneiron-speech/src/design/elevenlabs.rs` reads; the list `{voices: [...]}` with each voice's `description`
-//! and the delete's `{status}` are the provider's own API reference (Voices: list, add, delete).
+//! and the delete's `{status}` are the provider's own API reference (Voices: list, add, delete). The Cartesia
+//! stand-in's shapes, each with where it was read, are in `NOTES.md` ("The Cartesia stand-in").
 
 use crate::caller::home;
 use pack_agent_voices::forms::{
@@ -19,7 +20,20 @@ use core_secret::broker::{Binding, Destination, Placement};
 use std::sync::{Arc, Mutex};
 
 const ELEVENLABS: &str = "api.elevenlabs.io";
+const CARTESIA: &str = "api.cartesia.ai";
 const VOICE_ID: &str = "stand-in-voice-0001";
+const CARTESIA_VOICE_ID: &str = "stand-in-voice-0002";
+
+/// A provider the doors reach: its name, its codec, its host, and the header its login goes in.
+struct Provider {
+    name: &'static str,
+    codec: &'static str,
+    host: &'static str,
+    login_header: &'static str,
+}
+
+const ELEVENLABS_PROVIDER: Provider = Provider { name: "elevenlabs", codec: "elevenlabs.speech", host: ELEVENLABS, login_header: "xi-api-key" };
+const CARTESIA_PROVIDER: Provider = Provider { name: "cartesia", codec: "cartesia.speech", host: CARTESIA, login_header: "x-api-key" };
 
 /// The text of the multipart field `name` of a request body, as the provider reads it.
 fn field(body: &[u8], name: &str) -> Option<String> {
@@ -55,32 +69,73 @@ fn elevenlabs() -> Service {
     ])
 }
 
+/// Cartesia on loopback, refusing every call that names no `cartesia-version` (status 400): `POST /voices/clone`
+/// makes the voice (its description kept) and answers its `id`; `GET /voices` lists the caller's own voices when
+/// asked `is_owner=true`, else a first page of ten voices of others with `has_more`; `DELETE /voices/<id>` deletes
+/// it and answers 204 with no body.
+fn cartesia() -> Service {
+    let made: Arc<Mutex<Option<String>>> = Arc::default();
+    let (on_clone, on_list, on_delete) = (made.clone(), made.clone(), made);
+    let versioned = |seen: &Seen| seen.header("cartesia-version").is_some();
+    let unversioned = || Answer::new(400, r#"{"error":"the cartesia-version header is required"}"#);
+    Service::start(vec![
+        ServiceRoute::new("POST", "/voices/clone", move |seen: &Seen| {
+            if !versioned(seen) {
+                return unversioned();
+            }
+            *on_clone.lock().unwrap() = field(&seen.body, "description");
+            Answer::new(200, format!(r#"{{"id":"{CARTESIA_VOICE_ID}","name":"Narrator","language":"en"}}"#))
+        }),
+        ServiceRoute::new("GET", "/voices", move |seen: &Seen| {
+            if !versioned(seen) {
+                return unversioned();
+            }
+            if !seen.path.contains("is_owner=true") {
+                let others: Vec<String> = (0..10).map(|n| format!(r#"{{"id":"public-voice-{n}","name":"Public {n}","description":"a voice of others","is_owner":false}}"#)).collect();
+                return Answer::new(200, format!(r#"{{"data":[{}],"has_more":true}}"#, others.join(",")));
+            }
+            let own = match on_list.lock().unwrap().as_deref() {
+                Some(description) => format!(r#"[{{"id":"{CARTESIA_VOICE_ID}","name":"Narrator","description":"{description}","is_owner":true}}]"#),
+                None => "[]".to_string(),
+            };
+            Answer::new(200, format!(r#"{{"data":{own},"has_more":false}}"#))
+        }),
+        ServiceRoute::new("DELETE", &format!("/voices/{CARTESIA_VOICE_ID}"), move |seen: &Seen| {
+            if !versioned(seen) {
+                return unversioned();
+            }
+            *on_delete.lock().unwrap() = None;
+            Answer::new(204, "")
+        }),
+    ])
+}
+
 fn account() -> Id {
     Id::of(Purpose::new("model-wire.tests"), &[b"stand-in-account-0001"])
 }
 
 /// The Owner keeps a made-up login for the provider's host with the core's verb `secret.put`, bound to every verb
-/// whose act sends with it, sent as ElevenLabs takes it (`xi-api-key`).
-fn keep_login(vault: &mut Vault) -> Id {
+/// whose act sends with it, sent in the header the provider takes it in.
+fn keep_login(vault: &mut Vault, provider: &Provider) -> Id {
     let wire = Wire::SpeechHosted;
     let purposes = [verbs::TARGET_MAKE, verbs::TARGET_LOOK, verbs::TARGET_DROP, wire.clone_entry("clone_make"), wire.clone_entry("clone_look"), wire.clone_entry("clone_delete")];
-    let bindings = purposes.map(|purpose| Binding { account: account(), destination: Destination { host: ELEVENLABS.into(), subdomains: false }, purpose }).to_vec();
-    let args = PutArgs { bindings, placement: Placement::Header("xi-api-key".into()), paid: false, value: b"stand-in-token-0001".to_vec() };
+    let bindings = purposes.map(|purpose| Binding { account: account(), destination: Destination { host: provider.host.into(), subdomains: false }, purpose }).to_vec();
+    let args = PutArgs { bindings, placement: Placement::Header(provider.login_header.into()), paid: false, value: b"stand-in-token-0001".to_vec() };
     let kept: PutDone = vault.owner(Name::new("secret.put"), &args, core_vault::log::log_place());
     kept.secret.0
 }
 
-fn route(host: &str, login: Id) -> ProviderRoute {
+fn route(provider: &Provider, host: &str, login: Id) -> ProviderRoute {
     let login = Some(ProviderLogin { login, account: account() });
-    ProviderRoute { provider: "elevenlabs".into(), codec: "elevenlabs.speech".into(), host: Some(host.into()), base_path: String::new(), login }
+    ProviderRoute { provider: provider.name.into(), codec: provider.codec.into(), host: Some(host.into()), base_path: String::new(), login }
 }
 
-fn make(host: &str, login: Id) -> ActInput {
+fn make(provider: &Provider, host: &str, login: Id) -> ActInput {
     let make = TargetMake {
         voice: "narrator".into(),
-        provider: Name::new("elevenlabs"),
+        provider: Name::new(provider.name),
         filler: Wire::SpeechHosted.pack(),
-        route: route(host, login),
+        route: route(provider, host, login),
         name: "Narrator".into(),
         language: "en".into(),
         include_generated: false,
@@ -90,7 +145,7 @@ fn make(host: &str, login: Id) -> ActInput {
 
 /// A rooted vault with the real `agent-voices` pack and the hosted speech wire, its ElevenLabs host leading to
 /// `service`, the Owner's line at the project in the unit of a voice's price, and one designed voice.
-fn vault_reaching(service: &Service, hosts: &[&str]) -> (Vault, Id) {
+fn vault_reaching(service: &Service, hosts: &[&str], provider: &Provider) -> (Vault, Id) {
     let wire = Wire::SpeechHosted;
     let mut build = Build::default().with_pack(pack_agent_voices::declaration(), pack_agent_voices::body()).with_pack(declaration(wire), body(wire));
     for host in hosts {
@@ -104,7 +159,7 @@ fn vault_reaching(service: &Service, hosts: &[&str]) -> (Vault, Id) {
     let clip = Clip { media_type: "audio/wav".into(), audio: b"RIFF\0\0\0\0WAVEstand-in-audio".to_vec(), words: "the words spoken".into() };
     let designed = RefAdd { voice: "narrator".into(), register: "calm".into(), origin: Origin::Designed { vendor: "example-design-tool".into() }, clips: vec![clip] };
     let _: RefAdded = vault.owner(verbs::REF_ADD, &designed, home());
-    let login = keep_login(&mut vault);
+    let login = keep_login(&mut vault, provider);
     (vault, login)
 }
 
@@ -117,46 +172,95 @@ fn pointers(vault: &mut Vault) -> Vec<TargetRow> {
     vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::DESIGNED_TARGET).map(|(_, row)| row.read_in_form::<TargetRow>().expect("a pointer reads")).collect()
 }
 
-fn look() -> TargetLook {
-    TargetLook { voice: "narrator".into(), provider: Name::new("elevenlabs") }
+fn look(provider: &Provider) -> TargetLook {
+    TargetLook { voice: "narrator".into(), provider: Name::new(provider.name) }
 }
 
 #[test]
 fn the_offering_packs_make_reaches_the_make_entry_with_one_request_and_the_look_settles_the_voice_still_making() {
     let service = elevenlabs();
-    let (mut vault, login) = vault_reaching(&service, &[ELEVENLABS]);
-    let made: TargetStateSeen = decode(&done(vault.owner_frame(verbs::TARGET_MAKE, make(ELEVENLABS, login), home()), &verbs::TARGET_MAKE).0);
+    let (mut vault, login) = vault_reaching(&service, &[ELEVENLABS], &ELEVENLABS_PROVIDER);
+    let made: TargetStateSeen = decode(&done(vault.owner_frame(verbs::TARGET_MAKE, make(&ELEVENLABS_PROVIDER, ELEVENLABS, login), home()), &verbs::TARGET_MAKE).0);
     assert_eq!(made.state, TargetState::Making, "the make's request leaves at the commit: no id yet");
     vault.ticks(4);
     assert_eq!(seen(&service, "POST", "/v1/voices/add"), 1, "ONE request made the voice: {:?}", service.seen());
     // The login is named by its handle in the route; the broker placed its value, as ElevenLabs takes it.
     assert!(service.seen().iter().all(|seen| seen.header("xi-api-key") == Some("stand-in-token-0001")), "every request carries the kept login");
-    let looked: TargetLooked = vault.owner(verbs::TARGET_LOOK, &look(), home());
+    let looked: TargetLooked = vault.owner(verbs::TARGET_LOOK, &look(&ELEVENLABS_PROVIDER), home());
     assert_eq!(looked, TargetLooked::Stands { state: TargetState::Verified, crossed: Vec::new() }, "the look finds the voice by the make's act");
     let pointer = pointers(&mut vault);
     assert_eq!(pointer.iter().map(|row| row.provider_voice_id.as_deref()).collect::<Vec<_>>(), vec![Some(VOICE_ID)]);
     assert_eq!((seen(&service, "POST", "/v1/voices/add"), seen(&service, "GET", "/v1/voices")), (1, 1), "no second make; one look");
 }
 
+/// Gate 8: the drop's DELETE leaves under the delete entry, of class destructive, once; the pointer is the ONE
+/// row of the vault that goes, and the designed clips and every other row stand as they were.
 #[test]
-fn the_offering_packs_drop_deletes_the_voice_at_the_provider_once() {
+fn the_offering_packs_drop_deletes_the_voice_at_the_provider_once_and_removes_no_other_row() {
     let service = elevenlabs();
-    let (mut vault, login) = vault_reaching(&service, &[ELEVENLABS]);
-    let _ = done(vault.owner_frame(verbs::TARGET_MAKE, make(ELEVENLABS, login), home()), &verbs::TARGET_MAKE);
+    let (mut vault, login) = vault_reaching(&service, &[ELEVENLABS], &ELEVENLABS_PROVIDER);
+    let _ = done(vault.owner_frame(verbs::TARGET_MAKE, make(&ELEVENLABS_PROVIDER, ELEVENLABS, login), home()), &verbs::TARGET_MAKE);
     vault.ticks(4);
-    let _: TargetLooked = vault.owner(verbs::TARGET_LOOK, &look(), home());
-    let dropped: TargetDropped = vault.owner(verbs::TARGET_DROP, &TargetDrop { voice: "narrator".into(), provider: Name::new("elevenlabs") }, home());
+    let _: TargetLooked = vault.owner(verbs::TARGET_LOOK, &look(&ELEVENLABS_PROVIDER), home());
+    let before = vault.stored_rows();
+    vault.reopen();
+    let drop = TargetDrop { voice: "narrator".into(), provider: Name::new("elevenlabs") };
+    let frame = ActInput { args: postcard::to_allocvec(&drop).expect("plain data"), ..ActInput::default() };
+    let (output, receipt) = done(vault.owner_frame(verbs::TARGET_DROP, frame, home()), &verbs::TARGET_DROP);
+    let dropped: TargetDropped = decode(&output);
+    // NAMES[agent-voices]: the DELETE is journalled to leave at the commit, so its end is not known inside the
+    // drop: `deleted` false means NOT KNOWN YET (the offerer's `agentvoice.cloner.told` will carry it).
+    assert_eq!(dropped, TargetDropped { asked_provider: true, deleted: Some(false) });
+    let ticked = vault.ticks(4);
+    assert_eq!(seen(&service, "DELETE", &format!("/v1/voices/{VOICE_ID}")), 1, "ONE delete at the provider: {:?}", service.seen());
+    // Under which verb and class: the drop's receipt names the offerer's drop; the entry the DELETE left by is the
+    // wire's delete entry, declared destructive (`checkin.class.delete_items`) and the only one that reaches the
+    // provider port's delete operation.
+    assert_eq!(receipt.verb, verbs::TARGET_DROP);
+    let delete_entry = Wire::SpeechHosted.clone_entry("clone_delete");
+    let declared = declaration(Wire::SpeechHosted);
+    let entry = declared.verbs.iter().find(|verb| verb.name == delete_entry).expect("the delete entry");
+    assert_eq!(entry.access, core_pack_api::Access::Write { class: Name::new("checkin.class.delete_items"), undo: core_pack_api::Undo::OneWay });
+    let verbs_seen: Vec<String> = std::iter::once(&receipt).chain(&ticked).map(|receipt| receipt.verb.as_str().to_string()).collect();
+    assert!(verbs_seen.contains(&delete_entry.as_str().to_string()), "a receipt of the drop or its ticks names the delete entry: {verbs_seen:?}");
+    // The rows: the pointer is the one that went; every row stored before the drop but the pointer stands, unchanged.
+    let after = vault.stored_rows();
+    let gone: Vec<_> = before.iter().filter(|(key, _)| !after.iter().any(|(kept, _)| kept == key)).map(|(key, _)| key.clone()).collect();
+    assert_eq!(gone.iter().map(|key| key.table.clone()).collect::<Vec<_>>(), vec![kinds::DESIGNED_TARGET], "only the pointer went ({verbs_seen:?})");
+    for (key, row) in before.iter().filter(|(key, _)| key.table != kinds::DESIGNED_TARGET) {
+        assert_eq!(after.iter().find(|(kept, _)| kept == key).map(|(_, kept)| kept), Some(row), "the row {key:?} stands unchanged");
+    }
+    assert!(before.iter().any(|(key, _)| key.table == kinds::DESIGNED_REF), "the designed clips were there before and stand");
+}
+
+/// Cartesia through the base host: every call names `cartesia-version` (old `design/cartesia.rs` lines 3-4); the
+/// look asks for the caller's own voices and settles the voice still making; the drop's DELETE reaches it.
+#[test]
+fn cartesias_make_look_and_drop_name_its_version_and_the_look_settles_the_voice_still_making() {
+    let service = cartesia();
+    let (mut vault, login) = vault_reaching(&service, &[CARTESIA], &CARTESIA_PROVIDER);
+    let made: TargetStateSeen = decode(&done(vault.owner_frame(verbs::TARGET_MAKE, make(&CARTESIA_PROVIDER, CARTESIA, login), home()), &verbs::TARGET_MAKE).0);
+    assert_eq!(made.state, TargetState::Making, "the make's request leaves at the commit: no id yet");
+    vault.ticks(4);
+    let looked: TargetLooked = vault.owner(verbs::TARGET_LOOK, &look(&CARTESIA_PROVIDER), home());
+    assert_eq!(looked, TargetLooked::Stands { state: TargetState::Verified, crossed: Vec::new() }, "the look settles it: {:?}", service.seen());
+    assert_eq!(pointers(&mut vault).iter().map(|row| row.provider_voice_id.as_deref()).collect::<Vec<_>>(), vec![Some(CARTESIA_VOICE_ID)]);
+    vault.reopen();
+    let dropped: TargetDropped = vault.owner(verbs::TARGET_DROP, &TargetDrop { voice: "narrator".into(), provider: Name::new("cartesia") }, home());
     assert!(dropped.asked_provider, "{dropped:?}");
     vault.ticks(4);
-    assert_eq!(seen(&service, "DELETE", &format!("/v1/voices/{VOICE_ID}")), 1, "ONE delete at the provider: {:?}", service.seen());
+    assert_eq!(seen(&service, "DELETE", &format!("/voices/{CARTESIA_VOICE_ID}")), 1, "ONE delete reached Cartesia: {:?}", service.seen());
+    let all = service.seen();
+    assert!(all.iter().all(|seen| seen.header("cartesia-version").is_some() && seen.header("x-api-key") == Some("stand-in-token-0001")), "every call names the version and carries the login: {all:?}");
+    assert!(all.iter().filter(|seen| seen.method == "GET").all(|seen| seen.path.contains("is_owner=true") && seen.path.contains("limit=100")), "the look asks for the caller's own voices: {all:?}");
     assert!(pointers(&mut vault).is_empty(), "the pointer is gone");
 }
 
 #[test]
 fn a_route_whose_host_no_declared_request_row_covers_leaves_nothing_and_writes_no_pointer() {
     let service = elevenlabs();
-    let (mut vault, login) = vault_reaching(&service, &[ELEVENLABS, "voices.example.com"]);
-    let refusal = refused(vault.owner_frame(verbs::TARGET_MAKE, make("voices.example.com", login), home()));
+    let (mut vault, login) = vault_reaching(&service, &[ELEVENLABS, "voices.example.com"], &ELEVENLABS_PROVIDER);
+    let refusal = refused(vault.owner_frame(verbs::TARGET_MAKE, make(&ELEVENLABS_PROVIDER, "voices.example.com", login), home()));
     assert_eq!(refusal.word, words::MAKE_FAILED, "{refusal}");
     vault.ticks(4);
     assert!(service.seen().is_empty(), "nothing left for any host: {:?}", service.seen());
