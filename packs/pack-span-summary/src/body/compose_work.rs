@@ -35,7 +35,7 @@ pub(super) enum Composing {
     Landed(EntityId, Batch),
     /// The writer's call waits for an ask (money leaving).
     Held(HeldAct),
-    /// The writer's call was held, then made once, and its answer (kept nowhere) is not handed to this run.
+    /// The writer's call was held, then made once, and its answer (kept nowhere, handed once) is not at this run.
     AnswerNotAtHand,
     /// No writer answered, or its reply does not read: no text is made up. The sentence says which, with the
     /// word the writer's call was refused with.

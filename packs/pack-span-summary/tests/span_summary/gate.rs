@@ -343,6 +343,49 @@ fn a_members_request_is_held_before_the_writer_is_called_and_lands_the_summary_a
     assert_eq!(summaries(&mut vault).len(), 1, "the summary landed");
     assert!(vault.tables_holding(WRITER_WORDS.as_bytes()).iter().all(|table| !table.starts_with("gate.")), "and the Gate keeps the writer's words on no row of its own");
     vault.reopen();
+    assert!(vault.open_asks().is_empty(), "and no ask is left on the Owner's list");
+}
+
+/// The words of the one turn of the session a held request reads; no other row holds them.
+const HELD_TURN_WORDS: &str = "Lanternfish";
+
+/// A member's request waits on the writer's held call; then the Owner erases (or redacts) the one turn it read,
+/// BEFORE the hand-over. The waiting request ends refused, the writer is never called, nothing lands, no ask is
+/// left on the Owner's list, and the Gate keeps the turn's words on no row of its own (core news 13, lines 10, 11, 20).
+fn a_held_request_whose_cover_is_taken_before_the_hand_over(take: fn(&mut Vault, Id)) {
+    let (mut vault, calls) = vault_whose_writer(true, true);
+    let bob = vault.let_in("Bob", Some(home()));
+    let s = session("taken");
+    let turn: Id = vault.done_by(Some(bob.key), TURN_POST, &TurnPosted { session: s, text: format!("{HELD_TURN_WORDS} at the pier."), summary_reply: false, level: level::PRIVATE }, home());
+    let answer = vault.call_as(&bob.key, verbs::REQUEST, &request(Span::Session { session: s }), home());
+    let core_gate::types::CallAnswer::Held { receipt: held, .. } = answer else { panic!("the member's request waits on the writer's held call: {answer:?}") };
+    assert_eq!(vault.open_asks().len(), 1, "one ask, the writer's call's");
+    take(&mut vault, turn);
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    let ended: Vec<_> = receipts.iter().filter(|r| r.call == held.call && r.verb == verbs::REQUEST).map(|r| r.end).collect();
+    assert_eq!(ended, vec![core_gate::types::ReceiptEnd::Refused], "the waiting request ends refused, once: {refusals:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "the writer is never called: no money leaves for nothing");
+    assert!(vault.open_asks().is_empty(), "no ask is left on the Owner's list");
+    assert!(summaries(&mut vault).is_empty(), "nothing lands");
+    let kept: Vec<String> = vault.tables_holding(HELD_TURN_WORDS.as_bytes()).into_iter().filter(|table| table.starts_with("gate.")).collect();
+    assert!(kept.is_empty(), "the Gate keeps the turn's words on no row of its own: {kept:?}");
+    vault.reopen();
+}
+
+#[test]
+fn a_held_request_whose_cover_is_erased_before_the_hand_over_ends_refused_and_nothing_lands_and_no_ask_stays() {
+    a_held_request_whose_cover_is_taken_before_the_hand_over(|vault, turn| vault.erase_confirmed(&turn_key(turn), home()));
+}
+
+#[test]
+fn a_held_request_whose_cover_is_redacted_before_the_hand_over_ends_refused_and_nothing_lands_and_no_ask_stays() {
+    a_held_request_whose_cover_is_taken_before_the_hand_over(|vault, turn| {
+        use core_gate::core_body::part_a::memory::{REDACT, Redaction};
+        let redaction = Redaction { key: turn_key(turn), text: "taken back".into() };
+        let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&redaction).expect("plain data"), ..core_pack_api::ActInput::default() };
+        let redacted = vault.owner_frame(REDACT, frame, home());
+        vault.done_or_confirmed(redacted, &REDACT);
+    });
 }
 
 /// A summary is made again when a cover changed (no person's edit stands): the new text is read, and not stale.

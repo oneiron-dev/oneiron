@@ -29,9 +29,9 @@ impl At<'_> {
             Composing::Unchanged(id) => Ok(done(&Requested::Unchanged { summary: id.0 }, Batch::new()).ending_in(words::UNCHANGED)),
             Composing::Landed(id, batch) => Ok(done(&Requested::Landed { summary: id.0 }, batch).ending_in(words::LANDED)),
             Composing::Held(held) => Ok(Answer::waiting_on(held)),
-            // The held call was made ONCE, after its ask; its answer is kept nowhere (the erase rule), so it is not
-            // handed to this second run (need SUM-HELD-UNKEPT). The request ends here and says so.
-            Composing::AnswerNotAtHand => Err(Refusal::new(words::WRITER_ANSWER_NOT_KEPT, "the writer's call waited for an ask and was then made once; its answer is kept nowhere and did not reach this request, so no summary landed. A new request calls the writer a second time and, where that call asks first, ends the same way")),
+            // The held call was made ONCE, after its ask; its answer is kept nowhere (the erase rule) and handed ONCE
+            // to the run that waited (core news 13, line 9). A later run of the same act is not handed it again.
+            Composing::AnswerNotAtHand => Err(Refusal::new(words::WRITER_ANSWER_NOT_KEPT, "the writer's call waited for an ask and was then made once; its answer is kept nowhere and was handed once, to the run that waited, not to this one: no summary lands from this run")),
             Composing::NoWriter(why) => Err(Refusal::new(words::NO_WRITER, why)),
         }
     }
