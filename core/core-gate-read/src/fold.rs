@@ -1786,6 +1786,27 @@ mod tests {
         assert!(m.folded.grant.standing_of(&Holder::person(p2)).is_empty(), "no Grant of before stands");
     }
 
+    /// MED 6 of the second reading of c-people-4: a key put out, let back in and put out again reports the SECOND
+    /// put-out as its end, and none while its person is in.
+    #[test]
+    fn a_keys_standing_ends_at_the_put_out_that_holds_not_at_a_lifted_one() {
+        let Second { mut m, mut a, p2, k2, .. } = second();
+        let k2_pub = a.s.ks.public(&k2).expect("a key of the test");
+        let mut step = |m: &mut TestMachine, kind, body: Vec<u8>| {
+            let act = a.s.next(m, &a.owner, a.vault, kind, body);
+            assert_eq!(m.take(&act), FoldOutcome::Counted, "{}", act.body.kind);
+            act.id()
+        };
+        let out = bytes(&PutOut { person: p2, how: PutOutHow::Remove });
+        let back = bytes(&people_acts::LetBackIn { person: p2 });
+        let first = step(&mut m, KIND_PERSON_PUT_OUT, out.clone());
+        assert_eq!(m.folded.standing_of(&k2_pub).and_then(|s| s.until), Some(first));
+        step(&mut m, people_acts::KIND_PERSON_LET_BACK_IN, back);
+        assert_eq!(m.folded.standing_of(&k2_pub).and_then(|s| s.until), None, "in again: the first end is lifted");
+        let second = step(&mut m, KIND_PERSON_PUT_OUT, out);
+        assert_eq!(m.folded.standing_of(&k2_pub).and_then(|s| s.until), Some(second), "the second put-out ends it");
+    }
+
     fn assert_same(x: &Folded, y: &Folded) {
         assert_eq!(x.vault, y.vault);
         assert_eq!(x.people, y.people);

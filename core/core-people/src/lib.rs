@@ -240,6 +240,15 @@ impl PeoplePart {
     fn ends_of(&self, key: &PublicKey) -> impl Iterator<Item = ActId> + '_ {
         self.key_standing_acts(key).1.into_iter().chain(self.ended_again.get(key).into_iter().flatten().copied())
     }
+    /// The end of `key`'s standing that holds now: the first of its ends that no let-back-in lifted (MED 6 of the
+    /// second reading of c-people-4: a key put out, let back in and put out again is ended by the second put-out).
+    pub fn key_standing_end(&self, key: &PublicKey) -> Option<ActId> {
+        self.ends_of(key).find(|end| !self.end_lifted_now(key, end))
+    }
+    /// True when a let-back-in folded so far lifted `end`, an end of `key`'s standing.
+    pub fn end_lifted_now(&self, key: &PublicKey, end: &ActId) -> bool {
+        self.end_lifted_for(key, end, |_| true)
+    }
     /// Everyone who is in, in id order.
     pub fn everyone_in(&self) -> Vec<PersonId> {
         self.persons.iter().filter(|(_, (_, s))| *s == Standing::In).map(|(p, _)| *p).collect()
