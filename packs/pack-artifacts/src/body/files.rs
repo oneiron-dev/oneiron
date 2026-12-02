@@ -157,7 +157,10 @@ impl Act<'_> {
             Target::New { origin, place } => {
                 let new = NewEntity { origin, place, label: name.to_owned(), fields: Default::default(), level: level::PRIVATE, document: None, source, written_from: from_artifact };
                 let (EntityId(file), batch) = memory.put_entity(self.view, self.kind(&kinds::FILE), &wcx, new)?;
-                (file, place, batch)
+                // A file that stands (the artifact was exported before) is not written again: the rows written
+                // from it keep the file as they read it.
+                let stands = self.view.get(&numbering_key(file)).is_some();
+                (file, place, if stands { Batch::new() } else { batch })
             }
             Target::Standing(file) => {
                 let row = self.artifact(&file_key(file)).ok().filter(is_file).ok_or_else(|| refuse(words::NO_SUCH_ARTIFACT, "no file with that id is shown to this act at its place"))?;

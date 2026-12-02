@@ -53,6 +53,8 @@ fn an_export_of_a_plain_file_and_of_a_test_kind_each_reach_their_own_filler_and_
     let versions: Vec<VersionSeen> = vault.owner(verbs::VERSIONS, &ArtifactAsked { artifact: file_key(of_sketch.file) }, home());
     assert_eq!(versions[0].made_from, Some(VersionAsked { artifact: sketch, version: 1 }), "an export says what it was made from");
 
+    let again: Uploaded = vault.owner(verbs::EXPORT, &VersionAsked { artifact: file, version: 1 }, home());
+    assert_eq!((again.file, again.version, again.new_version), (of_file.file, 1, false), "the same version exported again is the same file and no new version");
     assert_eq!(word(vault.owner_answer(verbs::EXPORT, &VersionAsked { artifact: doodle, version: 1 }, home())), words::NO_FILLER);
 }
 

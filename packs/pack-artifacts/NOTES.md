@@ -2,8 +2,9 @@
 
 The three numbers, measured on the builders' machine (three runs each, load about 7 of 30 threads):
 `cargo check -p pack-artifacts` after a one-line edit 0.36 to 0.37 s; `cargo test -p pack-artifacts` after a one-line
-edit (build and run) 1.7 to 1.9 s, 93 tests; 2,940 lines of Rust, tests apart (1,717 written in this build, 1,223 in
-the pure modules ported ahead of it), and 1,560 lines of tests.
+edit (build and run) 1.7 to 1.9 s, with 93 of today's 95 tests (the hand-in run of all 95 took 5.2 s while the
+machine's load was 50); 2,940 lines of Rust, tests apart (1,717 written in this build, 1,223 in the pure modules
+ported ahead of it), and 1,603 lines of tests.
 
 What it is: the brief's section 1. An artifact is the row of its own kind; this pack gives every kind numbered
 versions (for plain files), threads of review, an export and a published pointer, and asks the kind's own pack for
@@ -33,7 +34,9 @@ powers there); an erase with the body switched off (sentence 8).
 Also proved through the base host: a version changed between the ask and the Owner's yes is not published under
 that yes (`owed::a_version_changed_between_the_ask_and_the_yes_...`; the call names the version's row in
 `ActInput::binds`); a member's reads survive a source written again (`owed::a_member_still_reads_...`); a thread's
-briefing within its bound (`gate::a_threads_briefing_...`).
+briefing within its bound (`gate::a_threads_briefing_...`); a fork keeps the head it replaced
+(`owed::a_version_forked_from_an_older_one_...`); the list's pages and ceiling, and a copy's `made_from`
+(`owed::the_list_answers_in_pages_...`).
 
 ## What the proving showed (read these before trusting the table)
 
