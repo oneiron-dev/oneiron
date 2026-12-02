@@ -193,3 +193,22 @@ pub(super) fn up_told(call: &Call) -> Result<Answer, Refusal> {
     let batch = call.put_as_read(Batch::new(), call.draft_beside(&key, key.clone(), &BoxRow { up_told: Some(sent), ..row })?);
     Ok(Answer { batch, ..Answer::default() })
 }
+
+/// `gpu.box.write_off`: the Owner ends a box whose create's word never came, as he writes off an attempt whose end
+/// cannot be confirmed: not before the wait of `gpu.write_off.wait_ms` has passed since the rent. Nothing is asked
+/// of the provider, whose answer before the create left proves nothing: the box is written lost by his word. Its
+/// let-go stays owed: should the word "sent" still come, the placing loop sends it.
+pub(super) fn write_off(call: &Call) -> Result<Answer, Refusal> {
+    let BoxRef { box_id } = call.args()?;
+    let key = RowKey::by_id(kinds::BOX, box_id);
+    let row: BoxRow = call.row(&key).ok_or_else(|| refuse(words::NO_SUCH_BOX, "no box of this id is rented here"))?;
+    if row.state != BoxState::UpNotTold || row.up_told.is_some() {
+        return Err(refuse(words::BOX_STANDS, "only a box whose create's word did not come is written off: this box stands, or its word came"));
+    }
+    let from = row.rented_at.map_or(0, |at| at.0).saturating_add(call.setting_int(&keys::WRITE_OFF_WAIT_MS, crate::declaration::defaults::WRITE_OFF_WAIT_MS));
+    if call.cx.at < Moment(from) {
+        return Err(refuse(words::WRITE_OFF_TOO_EARLY, format!("the box may be written off from the moment {from}: the wait is the Setting {}", keys::WRITE_OFF_WAIT_MS)));
+    }
+    let batch = call.put_as_read(Batch::new(), call.draft_beside(&key, key.clone(), &BoxRow { state: BoxState::Lost, let_go_owed: true, ..row.clone() })?);
+    Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state: BoxState::Lost, ends_at: row.ends_at }) })
+}

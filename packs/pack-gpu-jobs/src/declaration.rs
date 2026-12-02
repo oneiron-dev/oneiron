@@ -157,6 +157,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         rent_port(VerbDecl::read(verbs::BOX_QUOTE, form::RENT_ARGS, form::BOX_QUOTE), &[ports::RENT_QUOTE]),
         rent,
         let_go,
+        // Final, as the write-off of an attempt: a box whose create's word never came is ended by the Owner's word.
+        // In no preset: the Owner's, or a Grant of his that names it.
+        write(verbs::BOX_WRITE_OFF, form::BOX_REF, form::BOX_OUTCOME, Undo::OneWay, &rows),
         // The word on a create settles nothing at a provider and writes the box's row alone: it asks nobody.
         write(verbs::BOX_UP_TOLD, form::UP_TOLD, form::NOTHING, Undo::Unstated, &rows).filling(ports::RENT, ports::RENT_UP_TOLD),
         // One write clears a machine's drain and records the moment: a refused call clears neither half.

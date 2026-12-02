@@ -206,6 +206,7 @@ impl CompiledBody for GpuBody {
             n if n == &verbs::BOX_QUOTE => renting::quote_read(&call),
             n if n == &verbs::BOX_RENT => renting::rent(&call),
             n if n == &verbs::BOX_UP_TOLD => renting::up_told(&call),
+            n if n == &verbs::BOX_WRITE_OFF => renting::write_off(&call),
             _ => renting::let_go(&call),
         }
     }

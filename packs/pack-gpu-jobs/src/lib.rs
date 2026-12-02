@@ -96,6 +96,8 @@ pub mod verbs {
     pub const BOX_QUOTE: Name = Name::new("gpu.box.quote");
     pub const BOX_RENT: Name = Name::new("gpu.box.rent");
     pub const BOX_LET_GO: Name = Name::new("gpu.box.let_go");
+    /// The Owner ends a box whose create's word never came, after the wait of `gpu.write_off.wait_ms`.
+    pub const BOX_WRITE_OFF: Name = Name::new("gpu.box.write_off");
     /// The entry that fills `gpu.rent.up_told`: only the core calls it, for a provider's own act.
     pub const BOX_UP_TOLD: Name = Name::new("gpu.box.up_told");
     pub const MACHINE_CLEAR_DRAIN: Name = Name::new("gpu.machine.clear_drain");

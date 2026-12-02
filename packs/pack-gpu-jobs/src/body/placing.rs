@@ -210,7 +210,9 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
 fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Refusal> {
     for (key, row) in call.rows::<BoxRow>(&kinds::BOX, &[]) {
         let Some(box_id) = Id::from_stored(&key) else { continue };
-        if matches!(row.state, BoxState::Gone | BoxState::Lost) {
+        // A lost box is looked at once more only when the Owner wrote it off for a word that then came as "sent":
+        // its let-go is owed.
+        if row.state == BoxState::Gone || (row.state == BoxState::Lost && !(row.let_go_owed && row.up_told == Some(true))) {
             continue;
         }
         let row_key = RowKey::by_id(kinds::BOX, box_id);

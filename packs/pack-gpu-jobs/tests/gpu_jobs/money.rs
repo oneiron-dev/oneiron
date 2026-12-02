@@ -377,3 +377,29 @@ fn a_second_word_for_a_box_already_told_changes_nothing() {
     assert_eq!(boxes(&mut vault), vec![told], "the row is as the first word left it");
     assert_eq!(downs(&mut vault), 0);
 }
+
+#[test]
+fn a_box_whose_create_is_never_told_is_written_off_by_the_owner_only_after_the_wait_and_a_late_word_sent_still_takes_it_down() {
+    let (mut vault, box_id) = a_box_whose_create_is_told(None);
+    vault.tick_after(31_000);
+    assert_eq!(refused(vault.owner_answer(verbs::BOX_WRITE_OFF, &BoxRef { box_id }, home())).word, words::BOX_STANDS, "a box inside the offer's stale time waits for its word");
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::UpNotTold], "the word is out past the stale time: the state says so");
+    assert_eq!(refused(vault.owner_answer(verbs::BOX_WRITE_OFF, &BoxRef { box_id }, home())).word, words::WRITE_OFF_TOO_EARLY, "not before the wait");
+    vault.tick_after(3_600_000);
+    assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::UpNotTold], "silence settles nothing");
+    let written = vault.owner_answer(verbs::BOX_WRITE_OFF, &BoxRef { box_id }, home());
+    vault.done_or_confirmed(written, &verbs::BOX_WRITE_OFF);
+    vault.tick_after(31_000);
+    assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::Lost], "the Owner's word ends it");
+    assert_eq!(downs(&mut vault), 0, "nothing was asked of the provider");
+    // The word comes after all, and says that the create was sent: a box bills. The owed let-go goes out, once.
+    the_core_tells(&mut vault, box_id, true);
+    for _ in 0..4 {
+        vault.tick_after(31_000);
+    }
+    assert_eq!(downs(&mut vault), 1, "the box that was made after all is taken down");
+    assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::Gone]);
+}
