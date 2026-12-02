@@ -62,6 +62,10 @@ pub fn keep(body: &WebBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCal
 /// "not zero".
 pub const MAX_WALK_TRIES: u32 = 10_000;
 
+/// Memory's word for a row that was erased and is never made again (core `core-memory`, `body_moves.rs`): a word
+/// "a body can tell from every other refusal and pass over".
+const ROW_ERASED: &str = "memory.row_erased";
+
 /// `web.crawl`: a breadth-first walk under the caller's number of tries. A try is counted per page attempted, not
 /// per success; an address already reached is skipped and costs no try. The seed is read with no pin; its landing
 /// pins the walk (scheme, host and port) unless the walk may leave it. A failed seed ends the walk with its word; a
@@ -116,9 +120,15 @@ pub fn walk(body: &WebBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCal
                         frontier.push_back(link.clone());
                     }
                 }
-                let (kept, more) = land(body, cx, view, core, &current, &read)?;
-                landed.push(kept);
-                batch = batch.and(more);
+                match land(body, cx, view, core, &current, &read) {
+                    Ok((kept, more)) => {
+                        landed.push(kept);
+                        batch = batch.and(more);
+                    }
+                    // Memory's word for a page the Owner erased: passed over, named as failed, and the walk goes on.
+                    Err(refusal) if refusal.word.as_str() == ROW_ERASED => failed.push(PageFailed { address: crate::address::redact(&current), word: refusal.word }),
+                    Err(refusal) => return Err(refusal.into()),
+                }
             }
             Err(NotRead::Waits(held)) => return Err(NotRead::Waits(held)),
             Err(NotRead::Refused(refusal)) if first => return Err(refusal.into()),
