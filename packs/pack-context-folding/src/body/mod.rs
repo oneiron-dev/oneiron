@@ -2,6 +2,7 @@
 //! the call's place; every row it writes is in the answer's batch.
 
 mod ledger_rows;
+mod owed_fold;
 mod section;
 mod window;
 
@@ -71,6 +72,9 @@ impl CompiledBody for FoldBody {
         if name == &verbs::IDLE_REBUILD {
             return ledger_rows::idle_rebuild(&call);
         }
+        if name == &verbs::WRITE {
+            return owed_fold::write(&call, input);
+        }
         let bytes = read_input(verb, &cx.place, input)?.args;
         match name.as_str() {
             "fold.window" => window::window(&call, args(&bytes, "the window's arguments")?),
@@ -79,6 +83,7 @@ impl CompiledBody for FoldBody {
             "fold.stub.put" => ledger_rows::stub_put(&call, args(&bytes, "the stub's arguments")?),
             "fold.unfold" => ledger_rows::unfold(&call, args(&bytes, "the unfold's arguments")?),
             "fold.list" => ledger_rows::list(&call, args(&bytes, "the list's arguments")?),
+            "fold.compact" => owed_fold::compact(&call, args(&bytes, "the ask's arguments")?),
             "fold.describe" => ledger_rows::describe(&call, args(&bytes, "the description's arguments")?),
             "fold.section.fill" => section::fill(&call, args(&bytes, "the section's request")?),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{name} is declared and not built in this version"))),

@@ -64,7 +64,7 @@ impl RunRows {
     }
 }
 
-fn prefix(run: Id) -> Vec<u8> {
+pub(crate) fn prefix(run: Id) -> Vec<u8> {
     let mut prefix = run.to_stored().to_vec();
     prefix.push(b'/');
     prefix
@@ -72,7 +72,7 @@ fn prefix(run: Id) -> Vec<u8> {
 
 /// A new row of a run: keyed by the run, then by the act that writes it (a key is never used twice, so a key an
 /// erase shut is never asked again).
-fn new_key(table: Name, run: Id, act: Id) -> RowKey {
+pub(crate) fn new_key(table: Name, run: Id, act: Id) -> RowKey {
     RowKey::new(table, [prefix(run), act.to_stored().to_vec()].concat())
 }
 
