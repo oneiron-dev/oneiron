@@ -1,0 +1,294 @@
+//! One test per sentence of the pack's gate that can pass on the core as it is, named as the sentence. Sentences
+//! 3 and 4 (one hold for a root of work) and the first half of 5 (a check-in class of the pack's own) are NOT
+//! PASSED and have no test: the notes name the needs.
+
+use super::dispatch_fixture::{self, Switch};
+use super::harness::{Member, Plans, cut_of, definition, elsewhere, project, spec, task_row};
+use core_gate::types::CallAnswer;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::Holder;
+use core_pack_api::decls::setting::Value;
+use pack_tasks::forms::Role;
+use pack_work_planning::forms::{BallotPut, BallotSort, ForecastArgs, ForecastSeen, LaunchArgs, Launched, PlanRef, PlanState, RecordArgs, Recorded, RefereeTerms, SubmitArgs, TeamRef, TeamSeen, TeamStartArgs, TeamStarted, VoteArgs};
+use pack_work_planning::{caller_key_of_a_task, keys, verbs, words};
+use proofs_host::refused;
+
+fn need() -> Name {
+    Name::new("dispatch.need.work")
+}
+
+/// How many stored rows are the pack's own: a row of one of its tables, or a row of Memory's of one of its kinds.
+fn pack_rows(plans: &mut Plans) -> usize {
+    plans.stored().into_iter().filter(|(key, row)| key.table.as_str().starts_with("plan.") || row.kind.as_str().starts_with("plan.")).count()
+}
+
+/// Sentence 1.
+#[test]
+fn a_cut_of_a_goal_into_five_tasks_is_applied_through_tasks_create_each_waiting_on_what_the_plan_says_and_a_ring_or_a_missing_key_is_refused_and_writes_nothing() {
+    let mut plans = Plans::open();
+    let goal = plans.task(None, "move the orchard", Role::Goal);
+    let specs = vec![spec("ship", "plant the saplings", &["test", "docs"]), spec("test", "test the soil", &["build"]), spec("build", "dig the trenches", &[]), spec("docs", "draw the map", &[]), spec("announce", "tell the neighbours", &["ship"])];
+    let plan = plans.cut(None, &cut_of("orchard relocation", Some(goal), specs.clone()));
+    assert_eq!(plans.rows_of("tasks.task"), 1, "a cut stores the plan and nothing else: no task yet");
+    let applied = plans.apply(None, plan);
+    assert_eq!((applied.tasks.len(), applied.made), (5, 5));
+    let task_of = |key: &str| applied.tasks[specs.iter().position(|spec| spec.key == key).expect("a key of the cut")];
+    for (spec, task) in specs.iter().zip(&applied.tasks) {
+        let seen = plans.task_seen(*task);
+        let mut waits: Vec<Id> = spec.waits_on.iter().map(|key| task_of(key)).collect();
+        waits.sort();
+        let mut seen_waits = seen.waits_on.clone();
+        seen_waits.sort();
+        assert_eq!((seen.line.as_str(), seen.parent, seen_waits), (spec.line.as_str(), Some(goal), waits), "the task of {:?}", spec.key);
+    }
+    assert_eq!(plans.rows_of("tasks.task"), 6, "the goal and five tasks");
+    // The same apply sent again makes nothing.
+    let again = plans.apply(None, plan);
+    assert_eq!((&again.tasks, again.made), (&applied.tasks, 0));
+    assert_eq!(plans.rows_of("tasks.task"), 6);
+    let seen = plans.plan(None, plan);
+    assert_eq!((seen.state, &seen.tasks, &seen.specs, seen.goal), (PlanState::Applied, &applied.tasks, &specs, Some(goal)));
+    // A ring and a missing key: refused in the pack's word, and no row of the pack is written.
+    let before = pack_rows(&mut plans);
+    let ring = plans.refused(None, verbs::CUT, &cut_of("a ring", None, vec![spec("a", "one", &["b"]), spec("b", "two", &["a"])]));
+    assert_eq!(ring.word, words::CYCLE, "{}", ring.why);
+    let missing = plans.refused(None, verbs::CUT, &cut_of("a gap", None, vec![spec("a", "one", &["zz"])]));
+    assert_eq!(missing.word, words::UNKNOWN_KEY, "{}", missing.why);
+    assert_eq!(pack_rows(&mut plans), before);
+}
+
+/// Sentence 2, as far as a test can stop a process: the apply meets what its first two inner acts left (the tasks
+/// of two keys standing under the plan's caller keys), and the launch is refused at its second spawn after the
+/// first landed. Each is followed by a close, a reopen and a tick, and the act sent again makes only the rest.
+#[test]
+fn an_apply_whose_first_two_tasks_stand_and_a_launch_stopped_after_its_first_spawn_make_only_the_rest_when_sent_again_after_a_close_a_reopen_and_a_tick() {
+    let mut plans = Plans::open();
+    let (first, second) = (definition("first"), definition("second"));
+    let mut specs = vec![spec("build", "dig the trenches", &[]), spec("docs", "draw the map", &[]), spec("test", "test the soil", &["build"])];
+    specs[0].definition = Some(first);
+    specs[2].definition = Some(second);
+    let plan = plans.cut(None, &cut_of("orchard relocation", None, specs));
+    // What an apply stopped after two inner acts leaves: the tasks of its first two keys, made by the planner.
+    let mut left = Vec::new();
+    for key in ["build", "docs"] {
+        let args = pack_tasks::forms::CreateArgs { caller_key: Some(caller_key_of_a_task(plan, key)), ..pack_tasks::forms::CreateArgs::line("made before the stop") };
+        left.push(plans.done::<_, pack_tasks::forms::Created>(None, pack_tasks::verbs::CREATE, &args).task);
+    }
+    plans.vault.reopen();
+    plans.vault.ticks(1);
+    let applied = plans.apply(None, plan);
+    assert_eq!((applied.made, &applied.tasks[..2]), (1, &left[..]), "only the missing task is made, and the two that stood are the plan's");
+    assert_eq!(plans.rows_of("tasks.task"), 3, "no task exists twice");
+    // The launch: the second child's definition is off, so the launch is refused after its first spawn landed.
+    let _: () = plans.done(None, dispatch_fixture::SWITCH, &Switch { definition: second, off: true });
+    let stopped = plans.refused(None, verbs::LAUNCH, &LaunchArgs { plan, need: need() });
+    assert_eq!(stopped.word, dispatch_fixture::AGENT_OFF);
+    assert_eq!((plans.rows_of("dispatch.run"), plans.rows_of("plan.launch_row")), (1, 0), "the first child stands and the launch has no row");
+    plans.vault.reopen();
+    plans.vault.ticks(1);
+    let _: () = plans.done(None, dispatch_fixture::SWITCH, &Switch { definition: second, off: false });
+    let launched: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan, need: need() });
+    assert_eq!(launched.children.iter().map(|child| child.task).collect::<Vec<_>>(), [applied.tasks[0], applied.tasks[2]]);
+    assert_eq!(plans.rows_of("dispatch.run"), 2, "no child exists twice");
+    let again: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan, need: need() });
+    assert_eq!((again.children, plans.rows_of("dispatch.run")), (launched.children, 2), "a launch sent again starts nothing");
+    assert_eq!(plans.plan(None, plan).state, PlanState::Launched);
+}
+
+/// Sentence 5, its second half, and the mark a launch above the key carries (the check itself waits for G90).
+#[test]
+fn a_members_write_of_plan_wide_above_is_refused_and_the_owners_lands_and_a_launch_above_it_is_marked_wide() {
+    let mut plans = Plans::open();
+    let bea = plans.member("Bea", Some(project()));
+    let mut specs = vec![spec("build", "dig the trenches", &[]), spec("test", "test the soil", &["build"])];
+    specs[0].definition = Some(definition("first"));
+    specs[1].definition = Some(definition("second"));
+    let plan = plans.cut(None, &cut_of("orchard relocation", None, specs));
+    let forecast = |plans: &mut Plans| -> ForecastSeen { plans.done(None, verbs::FORECAST, &ForecastArgs { plan, unit: "tokens".into(), cap: Some(20_000), left: Some(10_000) }) };
+    let quote = forecast(&mut plans);
+    assert_eq!((quote.runs, quote.tasks, quote.expected_units, quote.from_prior, quote.wide, quote.short), (2, 2, 16_000, 2, false, true), "two runs at the prior, more than what is left: said, and nothing is refused");
+    // The member is given the power to set Settings, so that what stops her is the key's risky mark alone.
+    plans.vault.give(Holder::person(bea.id), None, &[Name::new("setting.set")], core_grant::Reach::Vault);
+    let by_member = refused(plans.vault.set(Some(bea.key), keys::WIDE_ABOVE, Value::Int(1_000_000)));
+    assert_eq!(by_member.word.as_str(), "setting.risky_needs_owner", "{}", by_member.why);
+    assert!(by_member.why.contains(keys::WIDE_ABOVE.as_str()), "{}", by_member.why);
+    assert!(!forecast(&mut plans).wide, "the member's try changed nothing");
+    match plans.vault.set(None, keys::WIDE_ABOVE, Value::Int(1)) {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { .. } => drop(plans.vault.confirm_the_one_open_ask()),
+        other => panic!("the Owner changes the risky Setting: {other:?}"),
+    }
+    assert!(forecast(&mut plans).wide, "the Owner's write landed: two tasks are above one");
+    plans.apply(None, plan);
+    let launched: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan, need: need() });
+    assert!(launched.wide && plans.plan(None, plan).launches[0].wide);
+}
+
+fn team_of(plans: &mut Plans, task: Id, pattern: &str, members: &[&Member], referee: Option<RefereeTerms>) -> TeamStarted {
+    plans.done(None, verbs::TEAM_START, &TeamStartArgs { task, pattern: pattern.into(), lead_run: None, members: members.iter().map(|member| member.id).collect(), referee })
+}
+
+fn submit(plans: &mut Plans, member: &Member, task: Id, team: Id, what: &str) -> Id {
+    plans.done::<_, BallotPut>(Some(member), verbs::TEAM_SUBMIT, &SubmitArgs { task, team, result: what.into(), harness: "stand-in-harness".into(), model: "stand-in-model".into(), bid: None }).ballot
+}
+
+fn team_seen(plans: &mut Plans, task: Id, team: Id) -> TeamSeen {
+    plans.done(None, verbs::TEAM_GET, &TeamRef { task, team })
+}
+
+/// Sentence 6.
+#[test]
+fn a_vote_by_three_members_gives_three_ballots_one_count_and_one_pick_and_the_losers_submissions_are_archived_and_still_read() {
+    let mut plans = Plans::open();
+    let (ann, bo, cy) = (plans.member("Ann", Some(project())), plans.member("Bo", Some(project())), plans.member("Cy", Some(project())));
+    let task = plans.task(None, "name the new variety", Role::Task);
+    let team = team_of(&mut plans, task, "vote", &[&ann, &bo, &cy], None).team;
+    for (member, what) in [(&ann, "the name amber"), (&bo, "the name russet"), (&cy, "the name pippin")] {
+        submit(&mut plans, member, task, team, what);
+    }
+    for (voter, choice) in [(&ann, &bo), (&bo, &bo), (&cy, &ann)] {
+        let _: BallotPut = plans.done(Some(voter), verbs::TEAM_VOTE, &VoteArgs { task, team, choice: choice.id });
+    }
+    let open = team_seen(&mut plans, task, team);
+    let votes: Vec<(Id, Id)> = open.ballots.iter().filter(|ballot| ballot.sort == BallotSort::Vote).map(|ballot| (ballot.by, ballot.member)).collect();
+    assert_eq!(votes.len(), 3, "three members, three ballots");
+    for pair in [(ann.id, bo.id), (bo.id, bo.id), (cy.id, ann.id)] {
+        assert!(votes.contains(&pair), "each ballot is its voter's: {votes:?}");
+    }
+    let mut count = vec![(ann.id, 1u32), (bo.id, 2u32)];
+    count.sort();
+    assert_eq!((open.count.clone(), open.pick), (count, None), "one count, read from the ballots; no pick yet");
+    let outsider = plans.member("Dee", Some(project()));
+    assert_eq!(plans.refused(Some(&outsider), verbs::TEAM_VOTE, &VoteArgs { task, team, choice: bo.id }).word, words::NOT_OF_THE_TEAM);
+    assert_eq!(plans.refused(Some(&ann), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: None, charged: None }).word, words::NOT_OF_THE_TEAM, "only the lead records the pick");
+    let recorded: Recorded = plans.done(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: None, score: None, charged: None });
+    assert_eq!((recorded.pick, recorded.votes, recorded.archived), (Some(bo.id), 2, 2));
+    let closed = team_seen(&mut plans, task, team);
+    assert_eq!((closed.pick, closed.ballots.iter().filter(|ballot| ballot.sort == BallotSort::Pick).count()), (Some(bo.id), 1), "one pick");
+    // Data with no copy: the losers' submissions are archived, and still read with their results.
+    let mut submissions: Vec<(Id, Option<&str>, bool)> = closed.ballots.iter().filter(|ballot| ballot.sort == BallotSort::Submission).map(|ballot| (ballot.member, ballot.result.as_deref(), ballot.archived)).collect();
+    submissions.sort();
+    let mut expected = vec![(ann.id, Some("the name amber"), true), (bo.id, Some("the name russet"), false), (cy.id, Some("the name pippin"), true)];
+    expected.sort();
+    assert_eq!(submissions, expected, "the losers' results are archived and still read; the pick's stands");
+    assert_eq!((plans.rows_of("plan.ballot"), plans.rows_of("plan.submission")), (7, 3), "three votes, three submissions and one pick are stored: nothing was destroyed");
+    assert!(plans.holding(b"the name amber").contains(&"memory.record (plan.submission)".to_owned()), "an archived result's words are still stored");
+    // The pick is written once.
+    assert_eq!(plans.refused(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: None, charged: None }).word, words::TEAM_FINISHED);
+    assert_eq!(plans.refused(Some(&cy), verbs::TEAM_VOTE, &VoteArgs { task, team, choice: ann.id }).word, words::TEAM_FINISHED);
+}
+
+/// Sentence 7. The referee is fixed in the team's own row at its start, by the proved caller; "before any member is
+/// spawned" is the order of the lead's calls, which the pack `agent-dispatch` makes: it waits for that pack.
+#[test]
+fn a_markets_referee_is_fixed_at_the_start_a_score_from_anyone_else_does_not_count_an_override_is_logged_beside_it_and_moves_no_award_and_a_member_whose_share_is_spent_is_refused_and_nothing_is_written() {
+    let mut plans = Plans::open();
+    let (ann, bo, referee) = (plans.member("Ann", Some(project())), plans.member("Bo", Some(project())), plans.member("Ref", Some(project())));
+    let owner: Id = plans.vault.owner_person().into();
+    let task = plans.task(None, "breed the hardier stock", Role::Task);
+    // A pool of 1,000 with the bounty share at its default of 200 per mille: 800 for two members, 400 each.
+    let terms = RefereeTerms { kind: Name::new("referee.test_suite"), rule: "suite/hardiness".into(), digest: "stand-in-digest-0001".into(), referee: referee.id, pool: 1_000 };
+    assert_eq!(plans.refused(None, verbs::TEAM_START, &TeamStartArgs { task, pattern: "market".into(), lead_run: None, members: vec![ann.id, bo.id], referee: None }).word, words::TEAM_MALFORMED, "a market names its referee at the start");
+    let started = team_of(&mut plans, task, "market", &[&ann, &bo], Some(terms.clone()));
+    let team = started.team;
+    let fixed = team_seen(&mut plans, task, team);
+    assert_eq!((fixed.referee.clone(), fixed.started_by, fixed.ballots.len()), (Some(terms.clone()), owner, 0), "the referee stands, set by the proved caller, before any ballot");
+    // The same terms keep the first record; other terms name another team and leave this one as it is.
+    let same = team_of(&mut plans, task, "market", &[&ann, &bo], Some(terms.clone()));
+    assert_eq!((same.team, same.already_stood), (team, true));
+    let other = team_of(&mut plans, task, "market", &[&ann, &bo], Some(RefereeTerms { rule: "suite/yield".into(), ..terms.clone() }));
+    assert_ne!(other.team, team);
+    assert_eq!(team_seen(&mut plans, task, team).referee, Some(terms.clone()));
+    submit(&mut plans, &ann, task, team, "the stock from the north slope");
+    submit(&mut plans, &bo, task, team, "the stock from the river field");
+    // The referee's own verdict counts.
+    let verdict: Recorded = plans.done(Some(&referee), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(bo.id), score: Some(700), charged: Some(100) });
+    assert_eq!(verdict.pick, Some(bo.id));
+    // A score from the lead is an override: logged beside the referee's result, with no score, and the award stays.
+    let overridden: Recorded = plans.done(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: Some(999), charged: None });
+    assert_eq!(overridden.pick, Some(bo.id), "the award follows the referee");
+    let seen = team_seen(&mut plans, task, team);
+    let logged: Vec<_> = seen.ballots.iter().filter(|ballot| ballot.sort == BallotSort::Override).collect();
+    assert_eq!((logged.len(), logged[0].by, logged[0].member, logged[0].score), (1, owner, ann.id, None));
+    assert_eq!((seen.pick, seen.ballots.iter().filter(|ballot| ballot.sort == BallotSort::Pick && ballot.by == referee.id).count()), (Some(bo.id), 1));
+    // A member and a stranger to the team score nothing.
+    assert_eq!(plans.refused(Some(&ann), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: Some(1_000), charged: None }).word, words::NOT_OF_THE_TEAM);
+    // A verdict whose charge the member's share cannot pay: refused, and nothing is written.
+    let before = plans.rows_of("plan.ballot");
+    let spent = plans.refused(Some(&referee), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: Some(950), charged: Some(401) });
+    assert_eq!(spent.word, words::MARKET_SHARE_SPENT, "{}", spent.why);
+    assert_eq!((plans.rows_of("plan.ballot"), team_seen(&mut plans, task, team).pick), (before, Some(bo.id)));
+    // Charges add up: bo has 300 left after the first verdict.
+    assert_eq!(plans.refused(Some(&referee), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(bo.id), score: Some(800), charged: Some(301) }).word, words::MARKET_SHARE_SPENT);
+    let second: Recorded = plans.done(Some(&referee), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(bo.id), score: Some(800), charged: Some(300) });
+    assert_eq!(second.pick, Some(bo.id));
+}
+
+/// Sentence 8.
+#[test]
+fn a_second_reader_with_no_grant_at_the_project_gets_no_plan_launch_team_or_ballot_from_any_read_of_the_pack() {
+    let mut plans = Plans::open();
+    let (ann, bo, cy) = (plans.member("Ann", Some(project())), plans.member("Bo", Some(project())), plans.member("Cy", Some(project())));
+    let mut specs = vec![spec("build", "dig the trenches", &[])];
+    specs[0].definition = Some(definition("first"));
+    let plan = plans.cut(None, &cut_of("orchard relocation", None, specs));
+    plans.apply(None, plan);
+    let _: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan, need: need() });
+    let task = plans.task(None, "name the new variety", Role::Task);
+    let team = team_of(&mut plans, task, "vote", &[&ann, &bo, &cy], None).team;
+    let _: BallotPut = plans.done(Some(&ann), verbs::TEAM_VOTE, &VoteArgs { task, team, choice: bo.id });
+    // The rows are there for one who may read them.
+    assert_eq!((plans.plan(Some(&ann), plan).launches.len(), team_seen(&mut plans, task, team).ballots.len()), (1, 1));
+    // One with the pack's powers at another place, and one with no Grant at all.
+    let elsewhere_reader = plans.member("Eve", Some(elsewhere()));
+    let no_grant = plans.member("Fay", None);
+    let forecast = ForecastArgs { plan, unit: "tokens".into(), cap: None, left: None };
+    // With the power, in another place: every read answers as if the row were not there.
+    assert_eq!(refused(plans.answer(Some(&elsewhere_reader), verbs::GET, &PlanRef { plan }, elsewhere())).word, words::NO_SUCH_PLAN);
+    assert_eq!(refused(plans.answer(Some(&elsewhere_reader), verbs::FORECAST, &forecast, elsewhere())).word, words::NO_SUCH_PLAN);
+    assert_eq!(refused(plans.answer(Some(&elsewhere_reader), verbs::TEAM_GET, &TeamRef { task, team }, elsewhere())).word, words::NO_SUCH_TEAM);
+    // At the project, without the power: the Gate refuses before the body runs.
+    for reader in [&elsewhere_reader, &no_grant] {
+        for answer in [plans.answer(Some(reader), verbs::GET, &PlanRef { plan }, project()), plans.answer(Some(reader), verbs::FORECAST, &forecast, project()), plans.answer(Some(reader), verbs::TEAM_GET, &TeamRef { task, team }, project())] {
+            let refusal = refused(answer);
+            assert!(!refusal.word.is_under(&pack_work_planning::PACK), "refused by the Gate, not answered by the body: {} ({})", refusal.word, refusal.why);
+        }
+    }
+}
+
+/// Sentence 9: the erase. Its last clause (no verb leaves the Store, no project is minted, no Grant is given) is
+/// read from the declaration in the pack's own tests.
+#[test]
+fn erasing_the_goals_task_erases_the_plan_and_its_launch_rows_and_erasing_a_task_erases_its_team_with_its_ballots() {
+    let mut plans = Plans::open();
+    let goal = plans.task(None, "move the orchard", Role::Goal);
+    let mut specs = vec![spec("graft", "graft the medlar scions", &[])];
+    specs[0].definition = Some(definition("first"));
+    let plan = plans.cut(None, &cut_of("quince relocation", Some(goal), specs));
+    plans.apply(None, plan);
+    let _: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan, need: need() });
+    // Where the words and the rows sit before the erase: the check below can see them.
+    assert!(plans.holding(b"quince relocation").contains(&"memory.record (plan.plan)".to_owned()));
+    assert!(plans.holding(b"medlar").contains(&"memory.record (plan.plan)".to_owned()));
+    assert_eq!((plans.rows_of("plan.mark"), plans.rows_of("plan.launch_row")), (1, 1));
+    plans.vault.erase(&task_row(goal), project());
+    for words in [&b"quince"[..], b"medlar"] {
+        let holding = plans.holding(words);
+        assert!(holding.is_empty(), "rows that still hold the erased plan's words: {holding:?}");
+    }
+    assert_eq!(pack_rows(&mut plans), 0, "no plan, no mark and no launch row is left");
+
+    // A team and its ballots go with their task.
+    let (ann, bo, cy) = (plans.member("Ann", Some(project())), plans.member("Bo", Some(project())), plans.member("Cy", Some(project())));
+    let task = plans.task(None, "name the new variety", Role::Task);
+    let team = team_of(&mut plans, task, "vote", &[&ann, &bo, &cy], None).team;
+    submit(&mut plans, &ann, task, team, "the name amber");
+    let _: BallotPut = plans.done(Some(&bo), verbs::TEAM_VOTE, &VoteArgs { task, team, choice: ann.id });
+    let _: Recorded = plans.done(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(bo.id), score: None, charged: None });
+    assert_eq!((plans.rows_of("plan.team"), plans.rows_of("plan.ballot"), plans.rows_of("plan.submission")), (1, 3, 1), "a team, a submission (archived), a vote and a pick");
+    assert!(plans.holding(b"the name amber").contains(&"memory.record (plan.submission)".to_owned()));
+    plans.vault.erase(&task_row(task), project());
+    assert!(plans.holding(b"the name amber").is_empty(), "the archived submission's words went with the task");
+    assert_eq!(pack_rows(&mut plans), 0, "no team, no ballot and no submission is left, the archived one included");
+}

@@ -38,9 +38,6 @@ pub mod names {
     pub const WORKFLOW_REF: Name = Name::new("plan.form.workflow_ref");
     pub const WORKFLOW_SEEN: Name = Name::new("plan.form.workflow_seen");
     pub const WORKFLOW_RUN_ARGS: Name = Name::new("plan.form.workflow_run_args");
-    /// The job's verb takes the core's frame alone.
-    pub const FIT_ARGS: Name = Name::new("plan.form.fit_args");
-    pub const FITTED: Name = Name::new("plan.form.fitted");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -83,13 +80,16 @@ pub struct Choices {
 }
 
 /// `plan.cut`: called AT THE PROJECT (the plan is written at the call's place). It stores the plan and nothing
-/// else. The same cut sent again by the same caller at the same place answers the plan that stands.
+/// else. A plan is written once: a changed cut is another plan, cut by another act.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CutArgs {
     /// The title of the plan.
     pub title: String,
     /// The task the plan cuts (the goal), when it cuts one: the plan is written from it and goes with its erase.
     pub goal: Option<Id>,
+    /// The role the plan's tasks are made with, as the tasks pack nests them: a milestone under a goal, a task
+    /// under a milestone or with no goal. The tasks pack judges it at the apply.
+    pub role: tasks::Role,
     pub specs: Vec<TaskSpec>,
     pub choices: Choices,
     /// What the planner asks for the whole plan, in the line's unit; `None`: no ask.
@@ -104,8 +104,6 @@ pub struct CutArgs {
 pub struct Cut {
     pub plan: Id,
     pub tasks: u32,
-    /// True when this cut stood already: nothing was written.
-    pub already_stood: bool,
 }
 
 /// The input of `plan.withdraw`, `plan.apply` and `plan.get`.
@@ -168,6 +166,7 @@ pub struct PlanSeen {
     pub state: PlanState,
     pub title: String,
     pub goal: Option<Id>,
+    pub role: tasks::Role,
     pub specs: Vec<TaskSpec>,
     pub choices: Choices,
     pub budget_ask: Option<u64>,
@@ -200,8 +199,9 @@ pub struct ShapeSeen {
     pub shape: String,
     pub pattern: String,
     pub width: u32,
-    /// Per mille: the rate the vault has measured for this shape on this type of task, with the bonus for a shape
-    /// with little record.
+    /// The model the shape is quoted for.
+    pub model: String,
+    /// Per mille: the rate the vault expects of this shape on this type of task.
     pub score: u32,
     /// How many finished runs the rate stands on.
     pub runs: u32,
@@ -211,6 +211,8 @@ pub struct ShapeSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shapes {
     pub shapes: Vec<ShapeSeen>,
+    /// The rung of the planner's ladder that would answer this need: `cheap_classifier`, `small_thinking`, `strong`.
+    pub rung: String,
 }
 
 /// `plan.forecast`: for a launch of this plan.
@@ -247,8 +249,7 @@ pub struct ForecastSeen {
 // The launch: `plan.launch`, `plan.workflow.run`
 // ---------------------------------------------------------------------------------------------
 
-/// `plan.launch`: called AT THE PROJECT. The amount of the quote and the payer's line are in the core's frame
-/// (`ActInput::amount`, `ActInput::payer`), not here.
+/// `plan.launch`: called AT THE PLAN'S PLACE by the one who cut the plan, after its apply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchArgs {
     pub plan: Id,
@@ -319,8 +320,9 @@ pub struct VoteArgs {
 pub struct SubmitArgs {
     pub task: Id,
     pub team: Id,
-    /// The row of the result (a record or a document the member wrote); the caller's act must be shown it.
-    pub result: RowKey,
+    /// The result in words (at most the key `plan.cut.brief_bytes_max`). It is kept as a record of Memory's
+    /// written from the task: when another member is picked it is archived, never destroyed, and still read.
+    pub result: String,
     /// The harness and the model behind the submission (each at most the key `plan.ref_bytes_max`).
     pub harness: String,
     pub model: String,
@@ -353,7 +355,9 @@ pub struct RecordArgs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recorded {
     pub team: Id,
-    pub pick: Id,
+    /// The member the award follows after this record: the lead's pick, or in a market the member the referee
+    /// scored best (`None` while the referee has scored nobody).
+    pub pick: Option<Id>,
     /// How many votes the pick had.
     pub votes: u32,
     /// How many submissions of other members were archived.
@@ -387,12 +391,15 @@ pub struct BallotSeen {
     pub at: Moment,
     /// A vote's, a pick's and an override's member; a submission's own member.
     pub member: Id,
-    pub result: Option<RowKey>,
+    /// A submission's result, in words; `None` for a ballot that has none or whose record the reader is not shown.
+    pub result: Option<String>,
     pub harness: String,
     pub model: String,
     pub bid: Option<u64>,
     pub score: Option<u32>,
     pub charged: Option<u64>,
+    /// True for a submission that was archived when another member was picked: it is kept and still read.
+    pub archived: bool,
 }
 
 /// What `plan.team.get` answers: the team, its ballots, the count and the pick.
@@ -467,12 +474,6 @@ pub struct WorkflowRunArgs {
     pub need: Name,
 }
 
-/// What the job `plan.fit` answers: how many learned keys it wrote a fit for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Fitted {
-    pub keys: u32,
-}
-
 // ---------------------------------------------------------------------------------------------
 // The rows of the pack's own tables (the stored form by name)
 // ---------------------------------------------------------------------------------------------
@@ -482,6 +483,7 @@ pub struct Fitted {
 pub struct PlanRecord {
     pub title: String,
     pub goal: Option<Id>,
+    pub role: tasks::Role,
     pub specs: Vec<TaskSpec>,
     pub choices: Choices,
     pub budget_ask: Option<u64>,
@@ -527,7 +529,8 @@ pub struct BallotRow {
     pub ballot: Id,
     pub sort: BallotSort,
     pub member: Id,
-    pub result: Option<RowKey>,
+    /// The record of a submission's result (a `plan.submission`); a verdict names the record it scored.
+    pub record: Option<Id>,
     pub harness: String,
     pub model: String,
     pub bid: Option<u64>,
@@ -588,11 +591,14 @@ pub mod tasks {
         pub caller_key: Option<Vec<u8>>,
     }
 
-    /// What `tasks.create` answers, as far as this pack reads it: the task's id. The state and the mark that
-    /// follow it in the answer are not read (postcard reads a form's first fields from a longer answer).
+    /// What `tasks.create` answers. The state is read as its number in the order of the names page (a variant
+    /// with no field is written as that number); this pack reads the id and the mark.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub struct Created {
         pub task: Id,
+        pub state: u32,
+        /// True when the create named a caller's key whose task stood already: nothing was made.
+        pub already_stood: bool,
     }
 }
 

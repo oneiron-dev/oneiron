@@ -1,0 +1,255 @@
+//! The cut and its tasks: `plan.cut`, `plan.withdraw`, `plan.apply`, `plan.get`. A plan is one record of
+//! Memory's, written once; where it stands is read from the rows written from it (a mark, a launch).
+
+use super::{Act, Nested, done, encode, refuse};
+use crate::cut::{CutRefusal, order_of_a_cut};
+use crate::forms::{self, Applied, Cut, CutArgs, LaunchRow, LaunchSeen, MarkRow, PlanRecord, PlanRef, PlanSeen, PlanState, TaskSpec, Withdrawn};
+use crate::{ceilings, keys, kinds, leans_on, purposes, receipts, words};
+use core_pack_api::Answer;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::hex;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, TABLE_ENTITY, WriterClass, record_key};
+use core_pack_api::rows::scope::{Moment, Place, level};
+use core_pack_api::rows::store::{Batch, RowKey};
+use std::collections::BTreeMap;
+
+/// The field of a plan's record that holds the cut in its form.
+const FIELD_CUT: &str = "cut";
+
+/// A plan as it was cut, with who cut it, when and where.
+pub(crate) struct Loaded {
+    pub plan: Id,
+    pub key: RowKey,
+    pub place: Place,
+    pub by: Id,
+    pub at: Moment,
+    pub record: PlanRecord,
+}
+
+/// The key of a plan: its record's.
+pub(crate) fn plan_key(plan: Id) -> RowKey {
+    record_key(RecordId(plan))
+}
+
+/// The key of a row that hangs on a plan: the plan's stored id, `/`, the row's own part.
+fn part_key(kind: &core_pack_api::base::register::Name, plan: Id, part: &[u8]) -> RowKey {
+    RowKey::new(kind.clone(), [plan.to_stored().as_slice(), b"/", part].concat())
+}
+
+/// The key of a task of another pack: its entity's.
+pub(crate) fn task_key(task: Id) -> RowKey {
+    RowKey::by_id(TABLE_ENTITY, task)
+}
+
+fn refused(refusal: CutRefusal) -> Refusal {
+    match refusal {
+        CutRefusal::Empty => refuse(words::INPUT_UNREADABLE, "a cut has at least one task"),
+        CutRefusal::OverCeiling { what, ceiling } => refuse(words::INPUT_TOO_LARGE, format!("{what} are over the ceiling of {ceiling}")),
+        CutRefusal::BadKey(place) => refuse(words::INPUT_UNREADABLE, format!("task {place} of the cut has a blank key, or one over {} bytes", ceilings::KEY_BYTES)),
+        CutRefusal::KeyTwice(key) => refuse(words::UNKNOWN_KEY, format!("two tasks of the cut have the key {key:?}: a key names one task")),
+        CutRefusal::UnknownKey { of, waits_on } => refuse(words::UNKNOWN_KEY, format!("the task {of:?} waits on {waits_on:?}, and no task of the cut has that key")),
+        CutRefusal::Ring(key) => refuse(words::CYCLE, format!("the tasks of the cut wait on each other in a ring through {key:?}")),
+    }
+}
+
+fn order(specs: &[TaskSpec]) -> Result<Vec<usize>, Refusal> {
+    let pairs: Vec<(&str, &[String])> = specs.iter().map(|spec| (spec.key.as_str(), spec.waits_on.as_slice())).collect();
+    order_of_a_cut(&pairs).map_err(refused)
+}
+
+impl Act<'_> {
+    /// `plan.cut`: checks the cut and stores it as one record at the call's place. Nothing else is written.
+    pub fn cut(&self, args: CutArgs) -> Result<Answer, Refusal> {
+        if args.title.trim().is_empty() {
+            return Err(refuse(words::INPUT_UNREADABLE, "a plan has a title"));
+        }
+        self.fits("the plan's title", args.title.len(), &keys::LINE_BYTES_MAX)?;
+        self.under("the rows a cut is written from", args.written_from.len(), ceilings::SOURCES)?;
+        order(&args.specs)?;
+        for spec in &args.specs {
+            if spec.line.trim().is_empty() {
+                return Err(refuse(words::INPUT_UNREADABLE, format!("the task {:?} has no line", spec.key)));
+            }
+            self.fits("a task's line", spec.line.len(), &keys::LINE_BYTES_MAX)?;
+            self.fits("a task's brief", spec.objective.len() + spec.done_means.iter().map(String::len).sum::<usize>(), &keys::BRIEF_BYTES_MAX)?;
+            self.fits("a task's list to read first", spec.read_first.len(), &keys::READ_FIRST_MAX)?;
+            self.fits("a task's references to read first", spec.read_first.iter().map(String::len).sum(), &keys::BRIEF_BYTES_MAX)?;
+        }
+        // The goal is a task the caller is shown at this place; the plan is written from it and goes with it.
+        let mut written_from = args.written_from.clone();
+        if let Some(goal) = args.goal {
+            let key = task_key(goal);
+            if !self.view.get(&key).is_some_and(|row| row.place.is_inside(&self.cx.place)) {
+                return Err(refuse(words::INPUT_UNREADABLE, "the goal is no task at this place"));
+            }
+            written_from.insert(0, key);
+        }
+        written_from.sort();
+        written_from.dedup();
+        let writer = self.writer();
+        let source = match writer.writer.class {
+            WriterClass::Human => Source::UserStated,
+            WriterClass::Agent => Source::Generated,
+            _ => Source::ToolOutput,
+        };
+        let tasks = u32::try_from(args.specs.len()).unwrap_or(u32::MAX);
+        let record = PlanRecord { title: args.title, goal: args.goal, role: args.role, specs: args.specs, choices: args.choices, budget_ask: args.budget_ask };
+        // The text a person reads; the form the pack reads back is beside it, in the same record.
+        let text = std::iter::once(record.title.clone()).chain(record.specs.iter().map(|spec| format!("- {}: {}", spec.key, spec.line))).collect::<Vec<_>>().join("\n");
+        let new = NewRecord {
+            place: self.cx.place,
+            text,
+            fields: BTreeMap::from([(FIELD_CUT.to_owned(), hex::encode(&encode(&record)))]),
+            source,
+            level: level::PRIVATE,
+            written_from,
+            // One plan for each act: the plan's id is made from who cut it and by which act, never from its words.
+            origin: Id::of(purposes::PLAN, &[&self.me().to_stored(), &self.cx.act.to_stored()]).to_stored().to_vec(),
+        };
+        let (RecordId(plan), batch) = self.core.memory().put_record(self.view, self.kind(&kinds::PLAN), &writer, new)?;
+        Ok(done(&Cut { plan, tasks }, batch)?.ending_in(receipts::CUT))
+    }
+
+    /// Reads one plan inside the call's place. A plan that is not there, is outside the place or is not shown to
+    /// this act's reader answers as one that does not exist.
+    pub(crate) fn load_plan(&self, plan: Id) -> Result<Loaded, Refusal> {
+        let key = plan_key(plan);
+        let row = self.core.memory().read_row(self.view, &key).filter(|row| row.kind == kinds::PLAN && row.place.is_inside(&self.cx.place)).ok_or_else(|| refuse(words::NO_SUCH_PLAN, "no plan with that id at this place"))?;
+        let unreadable = || refuse(words::ROW_UNREADABLE, "the plan's record does not read as a cut");
+        let body = row.read::<RecordBody>().ok_or_else(unreadable)?;
+        let bytes = body.fields.get(FIELD_CUT).and_then(|text| hex::decode_vec(text)).ok_or_else(unreadable)?;
+        let record: PlanRecord = postcard::from_bytes(&bytes).map_err(|_| unreadable())?;
+        Ok(Loaded { plan, key, place: row.place, by: row.stamp.who, at: row.stamp.when, record })
+    }
+
+    /// The mark of one state of a plan, when it stands.
+    fn mark(&self, plan: &Loaded, state: PlanState) -> Option<MarkRow> {
+        let row = self.view.get(&mark_key(plan.plan, state))?;
+        row.read_in_form::<MarkRow>().ok().filter(|mark| row.kind == kinds::MARK && mark.plan == plan.plan && mark.state == state)
+    }
+
+    /// The tasks an apply made, when the plan was applied.
+    pub(crate) fn applied(&self, plan: &Loaded) -> Option<Vec<Id>> {
+        self.mark(plan, PlanState::Applied).map(|mark| mark.tasks)
+    }
+
+    /// The launches of a plan, in the order of their ids.
+    pub(crate) fn launches(&self, plan: &Loaded) -> Vec<(LaunchRow, Id, Moment)> {
+        let prefix = [plan.plan.to_stored().as_slice(), b"/"].concat();
+        self.view
+            .scan(&kinds::LAUNCH, &prefix)
+            .into_iter()
+            .filter_map(|(_, row)| {
+                let launch = row.read_in_form::<LaunchRow>().ok()?;
+                (row.kind == kinds::LAUNCH && launch.plan == plan.plan).then_some((launch, row.stamp.who, row.stamp.when))
+            })
+            .collect()
+    }
+
+    /// Only the one who cut a plan applies, launches or withdraws it at the plan's own place. The tasks' ids are
+    /// made from the plan's key and their MAKER, so a second maker would make every task a second time.
+    pub(crate) fn planner_at_the_plans_place(&self, plan: &Loaded) -> Result<(), Refusal> {
+        if plan.by != self.me() {
+            return Err(refuse(words::NOT_THE_PLANNER, "the plan was cut by someone else: its tasks and its children are made by the one who cut it"));
+        }
+        if plan.place != self.cx.place {
+            return Err(refuse(words::NOT_AT_THE_PLANS_PLACE, "the plan stands at a place inside this one: call at the plan's own place, where its tasks are made"));
+        }
+        Ok(())
+    }
+
+    /// `plan.withdraw`: closes a plan that was not applied. A second withdraw writes nothing.
+    pub fn withdraw(&self, args: PlanRef) -> Result<Answer, Refusal> {
+        let plan = self.load_plan(args.plan)?;
+        self.planner_at_the_plans_place(&plan)?;
+        if self.applied(&plan).is_some() {
+            return Err(refuse(words::PLAN_APPLIED, "the plan was applied: cancel its tasks with tasks.cancel"));
+        }
+        let batch = if self.mark(&plan, PlanState::Withdrawn).is_some() { Batch::new() } else { self.put_mark(&plan, PlanState::Withdrawn, Vec::new())? };
+        Ok(done(&Withdrawn { plan: plan.plan }, batch)?.ending_in(receipts::WITHDRAWN))
+    }
+
+    fn put_mark(&self, plan: &Loaded, state: PlanState, tasks: Vec<Id>) -> Result<Batch, Refusal> {
+        let draft = self.draft(mark_key(plan.plan, state), &kinds::MARK, plan.place, &MarkRow { plan: plan.plan, state, tasks })?;
+        self.core.memory().put_table_row(self.view, self.kind(&kinds::MARK), &self.writer(), draft, std::slice::from_ref(&plan.key))
+    }
+
+    /// `plan.apply`: makes the plan's tasks through `tasks.create`, a task after every task it waits on, each
+    /// under a key made from the plan and its local key: sent again, it makes exactly the tasks that are missing.
+    pub fn apply(&self, args: PlanRef) -> Result<Answer, Refusal> {
+        let plan = self.load_plan(args.plan)?;
+        self.planner_at_the_plans_place(&plan)?;
+        if let Some(tasks) = self.applied(&plan) {
+            return Ok(done(&Applied { plan: plan.plan, tasks, made: 0 }, Batch::new())?.ending_in(receipts::APPLIED));
+        }
+        if self.mark(&plan, PlanState::Withdrawn).is_some() {
+            return Err(refuse(words::PLAN_WITHDRAWN, "the plan was withdrawn: cut it again"));
+        }
+        let specs = &plan.record.specs;
+        let place_of: BTreeMap<&str, usize> = specs.iter().enumerate().map(|(place, spec)| (spec.key.as_str(), place)).collect();
+        let mut tasks: Vec<Option<Id>> = vec![None; specs.len()];
+        let mut made = 0u32;
+        for place in order(specs)? {
+            let spec = &specs[place];
+            let mut waits_on: Vec<Id> = spec.waits_on.iter().filter_map(|key| place_of.get(key.as_str()).and_then(|on| tasks[*on])).collect();
+            waits_on.sort();
+            waits_on.dedup();
+            let create = forms::tasks::CreateArgs {
+                line: spec.line.clone(),
+                role: plan.record.role,
+                brief: forms::tasks::Brief { objective: spec.objective.clone(), read_first: spec.read_first.clone(), done_means: spec.done_means.clone(), ..forms::tasks::Brief::default() },
+                parent: plan.record.goal,
+                waits_on,
+                due: None,
+                type_ref: spec.type_ref,
+                assignee: spec.assignee,
+                open_to_take: None,
+                watch: false,
+                origin: None,
+                // The task's words come from the plan: it is written from the plan and goes with the plan's erase.
+                written_from: vec![plan.key.clone()],
+                caller_key: Some(crate::caller_key_of_a_task(plan.plan, &spec.key)),
+            };
+            match self.nested::<_, forms::tasks::Created>(&leans_on::TASKS_CREATE, &create, vec![plan.key.clone()])? {
+                Nested::Done(created) => {
+                    made += u32::from(!created.already_stood);
+                    tasks[place] = Some(created.task);
+                }
+                Nested::Held(held) => return Ok(Answer::waiting_on(held)),
+                Nested::DoneBefore => return Err(refuse(words::TASK_NOT_AT_HAND, format!("the task {:?} was made before and its answer is withheld: a row it was made from is gone", spec.key))),
+            }
+        }
+        let tasks: Vec<Id> = tasks.into_iter().flatten().collect();
+        let batch = self.put_mark(&plan, PlanState::Applied, tasks.clone())?;
+        Ok(done(&Applied { plan: plan.plan, tasks, made }, batch)?.ending_in(receipts::APPLIED))
+    }
+
+    /// `plan.get`: the plan as it was cut, where it stands, its tasks once applied, its launches.
+    pub fn get(&self, args: PlanRef) -> Result<Answer, Refusal> {
+        let plan = self.load_plan(args.plan)?;
+        let tasks = self.applied(&plan);
+        let launches: Vec<LaunchSeen> = self.launches(&plan).into_iter().map(|(row, by, at)| LaunchSeen { launch: row.launch, by, at, children: row.children, expected_units: row.expected_units, wide: row.wide }).collect();
+        // The rows meet as a set: a launch says more than an apply, an apply more than a withdrawal.
+        let state = match (launches.is_empty(), tasks.is_some(), self.mark(&plan, PlanState::Withdrawn).is_some()) {
+            (false, _, _) => PlanState::Launched,
+            (true, true, _) => PlanState::Applied,
+            (true, false, true) => PlanState::Withdrawn,
+            (true, false, false) => PlanState::Cut,
+        };
+        let PlanRecord { title, goal, role, specs, choices, budget_ask } = plan.record;
+        done(&PlanSeen { plan: plan.plan, place: plan.place, by: plan.by, at: plan.at, state, title, goal, role, specs, choices, budget_ask, tasks: tasks.unwrap_or_default(), launches }, Batch::new())
+    }
+}
+
+fn mark_key(plan: Id, state: PlanState) -> RowKey {
+    part_key(&kinds::MARK, plan, match state {
+        PlanState::Withdrawn => b"withdrawn",
+        _ => b"applied",
+    })
+}
+
+/// The key of one launch of a plan.
+pub(crate) fn launch_key(plan: Id, launch: Id) -> RowKey {
+    part_key(&kinds::LAUNCH, plan, &launch.to_stored())
+}

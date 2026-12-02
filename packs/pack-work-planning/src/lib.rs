@@ -48,8 +48,10 @@ pub mod kinds {
     pub const MARK: Name = Name::new("plan.mark");
     /// One team at work on one task, written once from the task.
     pub const TEAM: Name = Name::new("plan.team");
-    /// One member's vote, bid or submission in one team, written from the task.
+    /// One member's vote, bid or submission in one team, written from the task. Ids and states only.
     pub const BALLOT: Name = Name::new("plan.ballot");
+    /// The result a member submitted, in words: a record of Memory's, written from the task.
+    pub const SUBMISSION: Name = Name::new("plan.submission");
     /// A saved workflow: an entity of Memory's whose document is the ordered list of definitions.
     pub const WORKFLOW: Name = Name::new("plan.workflow");
 }
@@ -77,12 +79,6 @@ pub mod verbs {
     pub const READS: &[Name] = &[SHAPE, GET, FORECAST, TEAM_GET, WORKFLOW_GET];
 }
 
-/// The job that works out the fit of the learned keys. It is also a verb of its name.
-pub mod jobs {
-    use core_pack_api::base::register::Name;
-    pub const FIT: Name = Name::new("plan.fit");
-}
-
 /// The verbs of other packs the body calls, spelt as their names pages publish them.
 pub mod leans_on {
     use core_pack_api::base::register::Name;
@@ -103,14 +99,6 @@ pub mod keys {
     pub const SOLO_MARGIN: Name = Name::new("plan.solo_margin");
     /// The width from which a plan is a big plan.
     pub const BIG_PLAN_WIDTH: Name = Name::new("plan.big_plan_width");
-    /// The cadence of the job `plan.fit`.
-    pub const FIT_EVERY: Name = Name::new("plan.fit_every");
-    /// Per mille: the bonus a shape with little record gets in the ranking.
-    pub const SHAPE_EXPLORE: Name = Name::new("plan.shape.explore");
-    /// The weight of a pattern file's "works well for" line, in runs.
-    pub const SHAPE_PRIOR_RUNS: Name = Name::new("plan.shape.prior_runs");
-    /// Per mille: the mean that line stands for.
-    pub const SHAPE_PRIOR_MEAN: Name = Name::new("plan.shape.prior_mean");
     /// The most models one answer of `plan.shape` lists.
     pub const SHAPE_MODELS_MAX: Name = Name::new("plan.shape.models_max");
     /// Per mille: the part of a market's pool kept for the bounty.
@@ -141,9 +129,13 @@ pub mod purposes {
     pub const TEAM: Purpose = Purpose::new("plan.team");
     /// A ballot: the team, the member and the ballot's sort.
     pub const BALLOT: Purpose = Purpose::new("plan.ballot");
+    /// A submission's record: the team, the member and the act that handed it in.
+    pub const SUBMISSION: Purpose = Purpose::new("plan.submission");
     /// A workflow's origin: who saved it first and by which act.
     pub const WORKFLOW: Purpose = Purpose::new("plan.workflow");
-    pub const ALL: &[Purpose] = &[PLAN, LAUNCH, CHILD, TEAM, BALLOT, WORKFLOW];
+    /// The digest of a long candidate of the planner.
+    pub const SHAPE: Purpose = Purpose::new("plan.shape");
+    pub const ALL: &[Purpose] = &[PLAN, LAUNCH, CHILD, TEAM, BALLOT, SUBMISSION, WORKFLOW, SHAPE];
 }
 
 /// The words a done act's receipt ends in.
@@ -198,12 +190,18 @@ pub mod words {
     pub const ROW_UNREADABLE: Name = Name::new("plan.row_unreadable");
     /// The body was called with a name that is not one of its verbs or jobs.
     pub const NO_SUCH_ENTRY: Name = Name::new("plan.no_such_entry");
+    /// The caller did not cut the plan: only the one who cut it applies, launches or withdraws it.
+    pub const NOT_THE_PLANNER: Name = Name::new("plan.not_the_planner");
+    /// The plan stands at a place inside the call's: apply and launch it at its own place.
+    pub const NOT_AT_THE_PLANS_PLACE: Name = Name::new("plan.not_at_the_plans_place");
+    /// A task of the plan was made before and its answer is withheld today.
+    pub const TASK_NOT_AT_HAND: Name = Name::new("plan.task_not_at_hand");
     /// The verb is declared and waits for a pack or a move of the core; the refusal says which.
     pub const WAITS_FOR: Name = Name::new("plan.waits_for");
 
     pub const ALL: &[Name] = &[
         CYCLE, UNKNOWN_KEY, MARKET_SHARE_SPENT, NO_SUCH_PLAN, NO_SUCH_TEAM, NO_SUCH_WORKFLOW, PLAN_WITHDRAWN, PLAN_APPLIED, PLAN_NOT_APPLIED, TEAM_MALFORMED, NOT_OF_THE_TEAM, TEAM_FINISHED,
-        NOTHING_TO_PICK, INPUT_TOO_LARGE, INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_ENTRY, WAITS_FOR,
+        NOTHING_TO_PICK, INPUT_TOO_LARGE, INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_ENTRY, NOT_THE_PLANNER, NOT_AT_THE_PLANS_PLACE, TASK_NOT_AT_HAND, WAITS_FOR,
     ];
 }
 
@@ -222,6 +220,13 @@ pub mod ceilings {
     pub const DEFINITIONS: usize = 1_024;
     /// The most rows of Memory one cut names as its sources.
     pub const SOURCES: usize = 64;
+}
+
+/// The key a task of a plan is made under (`tasks.create`, `caller_key`): the plan's stored id, `/`, the task's
+/// local key. The tasks pack makes the task's id from it, the place and the maker, so the same plan applied
+/// again by the same maker meets the task that stands.
+pub fn caller_key_of_a_task(plan: core_pack_api::base::fingerprint::Id, key: &str) -> Vec<u8> {
+    [plan.to_stored().as_slice(), b"/", key.as_bytes()].concat()
 }
 
 /// The compiled body a host adds beside [`declaration`].
