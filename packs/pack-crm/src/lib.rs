@@ -5,6 +5,7 @@
 
 pub mod consultancy_ladder;
 pub mod copy_review_rule;
+pub mod fit_fold;
 pub mod judgment_rows;
 pub mod ladder;
 pub mod member_fold;
