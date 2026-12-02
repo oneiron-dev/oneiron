@@ -83,7 +83,8 @@ pub mod keys {
     pub const SNAPSHOT_STALE_AFTER: Name = Name::new("persona.snapshot.stale_after");
     /// RISKY: claims of the restricted band about an exporting live Owner may enter a card.
     pub const SNAPSHOT_RESTRICTED: Name = Name::new("persona.snapshot.restricted");
-    /// RISKY: a claim of the top band (or of an unclear band) may enter a card.
+    /// RISKY: with `persona.snapshot.restricted` also on, a claim of a band above the restricted one may enter a
+    /// live Owner's card. It only narrows: a claim of an unclear band enters under no key.
     pub const SNAPSHOT_TOP_BAND: Name = Name::new("persona.snapshot.top_band");
 }
 

@@ -102,15 +102,6 @@ pub fn said_by(source: Source) -> Option<SaidBy> {
     }
 }
 
-/// The source a value is written with: the person about themselves states; anyone else observes; a proposal infers.
-pub fn source_of(said: SaidBy) -> Source {
-    match said {
-        SaidBy::Stated => Source::UserStated,
-        SaidBy::Observed => Source::Observed,
-        SaidBy::Inferred => Source::Inferred,
-    }
-}
-
 /// A value that would hold from a moment after now is refused: this family schedules nothing (old lines 113 to 121:
 /// a later `valid_from` would win and hide the standing value until its moment).
 pub fn holds_from(from: Option<Moment>, now: Moment) -> Result<Moment, Refusal> {

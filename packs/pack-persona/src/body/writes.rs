@@ -45,6 +45,9 @@ fn stance(verb: &Name, writer: &Writer, subject: &Id) -> Result<Stance, Refusal>
         // agent something critical hangs, so Memory holds it at birth for a person's accept.
         // CHOICE[persona-5]: no floor of rounds and no bound on how fast an identity may change; an accept alone.
         Ok(Stance { source: of(Source::UserStated, Source::Generated), stake: Stake::Critical })
+    } else if verb == &verbs::EXPRESSION_PROPOSE && human && &writer.id != subject {
+        // A person's claim is approved at birth: a person's "proposal" about another would act with no accept.
+        Err(Refusal::new(words::NOT_THE_SUBJECT, "a person states their own preference and proposes none about another"))
     } else if verb == &verbs::EXPRESSION_PROPOSE {
         // CHOICE[persona-4]: what a miner infers is a proposal the person accepts.
         Ok(Stance { source: of(Source::Inferred, Source::Inferred), stake: Stake::Critical })

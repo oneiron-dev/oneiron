@@ -310,6 +310,9 @@ fn a_member_who_states_another_members_preference_is_refused_and_writes_nothing(
     let (ada, bo) = (vault.let_in("Ada", Some(home())), vault.let_in("Bo", Some(home())));
     let refusal = refused(vault.call(Some(ada.key), verbs::EXPRESSION_SET, framed(&style_of(bo.person.into(), STYLE), home()), home()));
     assert_eq!(refusal.word, words::NOT_THE_SUBJECT);
+    // Nor does a person propose one: a person's claim is approved at birth and would act with no accept.
+    let proposal = refused(vault.call(None, verbs::EXPRESSION_PROPOSE, framed(&style_of(bo.person.into(), STYLE), home()), home()));
+    assert_eq!(proposal.word, words::NOT_THE_SUBJECT, "the Owner proposes no preference about a member");
     assert!(stored_claims(&mut vault, &kinds::EXPRESSION).is_empty(), "no claim was written");
 }
 
