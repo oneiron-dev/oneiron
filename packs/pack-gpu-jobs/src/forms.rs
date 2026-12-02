@@ -21,6 +21,8 @@ pub mod names {
     pub const PLACE_ARGS: Name = Name::new("gpu.form.place_args");
     pub const ORDER_REF: Name = Name::new("gpu.form.order_ref");
     pub const ORDER_SEEN: Name = Name::new("gpu.form.order_seen");
+    pub const CALLER_KEY: Name = Name::new("gpu.form.caller_key");
+    pub const ORDER_FOUND: Name = Name::new("gpu.form.order_found");
     pub const CANCEL_ARGS: Name = Name::new("gpu.form.cancel_args");
     pub const ORDER_OUTCOME: Name = Name::new("gpu.form.order_outcome");
     pub const ORDERS_SEEN: Name = Name::new("gpu.form.orders_seen");
@@ -432,6 +434,9 @@ pub enum BoxState {
     /// The word on the box's create (`gpu.rent.up_told`) did not come within the offer's stale time: nothing is
     /// known of the box, nothing is asked of its provider, and silence settles nothing.
     UpNotTold,
+    /// The word on the box's create came as "not confirmed": the create may have made a box. The box is not gone:
+    /// its provider is asked at each pass what it shows under the key, and only a box it shows settles the doubt.
+    CreateNotKnown,
 }
 
 /// A `gpu.box` row.
@@ -486,8 +491,14 @@ pub struct OrderRef {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CancelArgs {
+    /// The order's id. Not read when `key` is present.
     pub order: Id,
     pub why: Name,
+    /// The caller's key, in the place of the order's id: the order that stands under it is cancelled, and when none
+    /// stands nothing is placed. The same bytes as on `gpu.order.place`. At the end of the form and left out of the
+    /// bytes when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "absent_at_the_end")]
+    pub key: Option<Vec<u8>>,
 }
 
 /// What `place`, `place_open` and `cancel` answer: the order and its state. Ids and states, no word of content.
@@ -511,6 +522,12 @@ pub struct OrderSeen {
     pub outputs: Vec<(u16, String, OutputRow)>,
 }
 
+/// The input of `gpu.order.by_key`: the caller's key, the same bytes as after the form of `gpu.order.place`.
+pub type CallerKey = Vec<u8>;
+
+/// The answer of `gpu.order.by_key`: the order that stands under the key, or nothing.
+pub type OrderFound = Option<OrderSeen>;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderListed {
     pub order: Id,
@@ -524,7 +541,8 @@ pub struct MachineSeen {
     pub offer: OfferRow,
 }
 
-/// The input of `gpu.output.read`: one output's stretch of bytes, or (`name: None`) the list of an order's outputs.
+/// The input of `gpu.output.read`: one output's stretch of bytes, read by its key, or (`name: None`) the list of an
+/// order's outputs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputAsk {
     pub order: Id,
@@ -536,6 +554,7 @@ pub struct OutputAsk {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputsSeen {
+    /// With no name asked: every output of the order that has a row. With a name: that one output's row alone.
     pub outputs: Vec<(u16, String, OutputRow)>,
     /// The stretch asked for, when one output was named.
     pub bytes: Vec<u8>,
@@ -767,15 +786,30 @@ pub struct RentLookUp {
 }
 
 /// The request of `gpu.rent.up_told`, which this pack fills itself: the provider's pack hands on, from the outcome
-/// entry of its create, what the core told it. No answer bytes.
+/// entry of its create, what the core told it. No answer bytes. The core tells a create in three ways, and each has
+/// its own bytes: sent (`sent: true`); failed, so that no box was or will be made (`sent: false` alone); and not
+/// confirmed, so that a box may have been made (`sent: false, not_confirmed: true`). A doubt is never told as
+/// "not sent": on that word the box is written gone and nothing is asked of the provider.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpTold {
     /// The key of the rent, as in `RentUp`.
     pub key: Id,
-    /// The create was sent to the provider.
+    /// The create was sent to the provider. `false` with `not_confirmed` left out is the filler's word that no box
+    /// was or will be made.
     pub sent: bool,
     /// The core's word when the create failed or is not confirmed; empty when it was sent.
     pub word: String,
+    /// The core could not confirm the create: it may have happened. At the end of the form and left out of the
+    /// bytes when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not", deserialize_with = "doubt_at_the_end")]
+    pub not_confirmed: bool,
+}
+
+/// Reads `UpTold::not_confirmed`: bytes that end before it read as false, so a form written before the field was
+/// added still reads; a byte there that is not the byte of "false" reads as a doubt, the side on which a box is
+/// looked for and never written gone.
+fn doubt_at_the_end<'de, D: serde::Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
+    Ok(u8::deserialize(from).is_ok_and(|byte| byte != 0))
 }
 
 /// What a provider answers about one key (`up`, `down`, `look_up`).

@@ -244,7 +244,7 @@ fn a_rent_is_refused_for_an_attempt_that_is_not_the_orders_next_for_a_line_the_o
     assert_eq!(asked(&mut vault).iter().map(|one| one.ups).sum::<u32>(), 1, "the provider was asked for one box");
     assert_eq!(counted(&mut vault, line), (0, AMOUNT), "and the line counts one amount, not two");
     // The order closes with no attempt: no box is rented for it, and the box of the attempt that never was is let go.
-    let closed: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &pack_gpu_jobs::forms::CancelArgs { order, why: words::STOPPED }, home());
+    let closed: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &pack_gpu_jobs::forms::CancelArgs { order, why: words::STOPPED, key: None }, home());
     assert_eq!(closed.state, pack_gpu_jobs::forms::OrderState::Cancelled);
     assert_eq!(refused(rent(&mut vault, order, line)).word, words::ORDER_CLOSED);
     let let_go = vault.owner_answer(verbs::BOX_LET_GO, &BoxRef { box_id: rented.box_id }, home());
@@ -319,7 +319,7 @@ fn downs(vault: &mut Vault) -> u32 {
 }
 
 fn the_core_tells(vault: &mut Vault, box_id: Id, sent: bool) {
-    done(vault.owner_answer(rent_filler::CORE_TELLS, &UpTold { key: box_id, sent, word: String::new() }, home()), &rent_filler::CORE_TELLS);
+    done(vault.owner_answer(rent_filler::CORE_TELLS, &UpTold { key: box_id, sent, word: String::new(), not_confirmed: false }, home()), &rent_filler::CORE_TELLS);
 }
 
 /// The word on a create. A provider's create leaves after the act that asked for it; a request to take the box down
@@ -402,4 +402,85 @@ fn a_box_whose_create_is_never_told_is_written_off_by_the_owner_only_after_the_w
     }
     assert_eq!(downs(&mut vault), 1, "the box that was made after all is taken down");
     assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::Gone]);
+}
+
+/// The core could not confirm the create of the box: the provider hands the doubt on, never as "not sent".
+fn the_core_cannot_confirm(vault: &mut Vault, box_id: Id) {
+    let doubt = UpTold { key: box_id, sent: false, word: "the create is not confirmed".into(), not_confirmed: true };
+    done(vault.owner_answer(rent_filler::CORE_TELLS, &doubt, home()), &rent_filler::CORE_TELLS);
+}
+
+/// A create the core could not confirm may have made a box. Told as "not sent" it was written gone with no look-up
+/// and no request to take it down: a box that may stand billed to its end.
+#[test]
+fn a_create_told_not_confirmed_is_not_written_gone_and_a_look_up_that_finds_the_box_makes_it_up_and_an_owed_let_go_goes_out_once() {
+    let (mut vault, box_id) = a_box_whose_create_is_told(None);
+    the_core_cannot_confirm(&mut vault, box_id);
+    // The end the box was asked with passes while the provider shows no box: a let-go is owed, and nothing is sent.
+    let ends_at = boxes(&mut vault)[0].ends_at;
+    vault.tick_after(ends_at.0);
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    let [row] = boxes(&mut vault).try_into().expect("one box row");
+    assert_eq!((row.state, row.up_told, row.let_go_owed), (BoxState::CreateNotKnown, None, true), "the box is not gone: its state says the create is not known");
+    assert_eq!(downs(&mut vault), 0, "no request to take a box down leaves on a doubt");
+    // The provider shows a box under the key: the look-up of the next pass finds it, and the create was sent.
+    let up = RentState::Up { resource: "box-0002".into(), rate: RATE, machine: None };
+    done(vault.owner_answer(rent_filler::BECOMES, &rent_filler::Becomes { key: box_id, state: up }, home()), &rent_filler::BECOMES);
+    vault.tick_after(31_000);
+    let [row] = boxes(&mut vault).try_into().expect("one box row");
+    assert_eq!((row.state, row.resource.as_deref(), row.up_told), (BoxState::Up, Some("box-0002"), Some(true)), "a look-up was asked and found the box: it is up");
+    for _ in 0..4 {
+        vault.tick_after(31_000);
+    }
+    let [one] = asked(&mut vault).try_into().expect("one box at the provider");
+    assert_eq!((one.downs, one.down_told), (1, Some(true)), "the owed let-go goes out once, and carries the word");
+    let [row] = boxes(&mut vault).try_into().expect("one box row");
+    assert_eq!((row.state, row.let_go_owed), (BoxState::Gone, false));
+}
+
+#[test]
+fn a_create_told_not_confirmed_whose_provider_shows_no_box_stays_for_the_owners_write_off_after_the_wait() {
+    let (mut vault, box_id) = a_box_whose_create_is_told(None);
+    the_core_cannot_confirm(&mut vault, box_id);
+    for _ in 0..4 {
+        vault.tick_after(31_000);
+    }
+    let states = |vault: &mut Vault| boxes(vault).iter().map(|row| (row.state, row.up_told)).collect::<Vec<_>>();
+    assert_eq!(states(&mut vault), vec![(BoxState::CreateNotKnown, None)], "a look-up that cannot tell settles nothing: the box is neither gone nor lost");
+    assert_eq!(refused(vault.owner_answer(verbs::BOX_WRITE_OFF, &BoxRef { box_id }, home())).word, words::WRITE_OFF_TOO_EARLY, "not before the wait");
+    vault.tick_after(3_600_000);
+    assert_eq!(states(&mut vault), vec![(BoxState::CreateNotKnown, None)]);
+    let written = vault.owner_answer(verbs::BOX_WRITE_OFF, &BoxRef { box_id }, home());
+    vault.done_or_confirmed(written, &verbs::BOX_WRITE_OFF);
+    vault.tick_after(31_000);
+    assert_eq!(states(&mut vault), vec![(BoxState::Lost, None)], "the Owner's word ends it, as a create never told");
+    assert_eq!(downs(&mut vault), 0, "nothing was asked to be taken down");
+}
+
+/// A caller whose placing was interrupted cancels by its key. With no order standing the cancel places nothing.
+#[test]
+fn a_cancel_by_the_callers_key_with_none_standing_places_nothing_and_of_a_standing_order_ends_it_as_a_cancel_by_id() {
+    let (mut vault, line, other) = vault_with(true);
+    let orders = |vault: &mut Vault| {
+        let count = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::ORDER).count();
+        vault.reopen();
+        count
+    };
+    // The id in the form's first field is not read beside a key: here it names another order, which stays open.
+    let by_key = pack_gpu_jobs::forms::CancelArgs { order: other, why: words::STOPPED, key: Some(b"run-0003".to_vec()) };
+    assert_eq!(refused(vault.owner_answer(verbs::ORDER_CANCEL, &by_key, home())).word, words::NO_ORDER_UNDER_KEY, "none stands under the key: a word says so");
+    assert_eq!((orders(&mut vault), counted(&mut vault, line)), (1, (0, 0)), "no order row was placed and the line holds nothing");
+    let untouched: OrderSeen = vault.owner(verbs::ORDER_READ, &OrderRef { order: other }, home());
+    assert!(untouched.cancelled.is_none(), "the order named in the unread field is not cancelled");
+    // A later place under the same key is a new order; the cancel by its key closes it as a cancel by its id does.
+    let args = PlaceArgs { rent_from: Some(line.0), cutoff_ms: Some(CUTOFF_MS), ..order_of(untouched.row.workload) };
+    let placed: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &(args, b"run-0003".to_vec()), home());
+    let cancelled: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &by_key, home());
+    assert_eq!((cancelled.order, cancelled.state), (placed.order, pack_gpu_jobs::forms::OrderState::Cancelled));
+    let read: OrderSeen = vault.owner(verbs::ORDER_READ, &OrderRef { order: placed.order }, home());
+    assert_eq!(read.cancelled.map(|row| row.why), Some(words::STOPPED), "the cancel's row is the one a cancel by id writes");
+    assert_eq!(refused(vault.owner_answer(verbs::ORDER_CANCEL, &by_key, home())).word, words::ORDER_CLOSED, "and a closed order is refused as by its id");
+    assert_eq!((orders(&mut vault), counted(&mut vault, line)), (2, (0, 0)));
 }

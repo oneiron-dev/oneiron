@@ -69,7 +69,7 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
     if args.n != next {
         return Err(refuse(words::NO_SUCH_ATTEMPT, format!("a box is rented for the order's next attempt, which is attempt {next}")));
     }
-    let stands = |row: &BoxRow| row.order == args.order && row.n == args.n && matches!(row.state, BoxState::Asked | BoxState::Up | BoxState::Stopped | BoxState::LettingGo | BoxState::UpNotTold);
+    let stands = |row: &BoxRow| row.order == args.order && row.n == args.n && matches!(row.state, BoxState::Asked | BoxState::Up | BoxState::Stopped | BoxState::LettingGo | BoxState::UpNotTold | BoxState::CreateNotKnown);
     if call.rows::<BoxRow>(&kinds::BOX, &[]).iter().any(|(_, row)| stands(row)) {
         return Err(refuse(words::BOX_STANDS, "a box already stands for this attempt of the order"));
     }
@@ -178,9 +178,11 @@ pub(super) fn let_go(call: &Call) -> Result<Answer, Refusal> {
 /// of its create, what the core told it. The word is written on the box's row, expected as read, and nothing else
 /// is done here: the placing loop's next pass sends an owed let-go or ends a box that was never made. Only the
 /// provider of the box is heard, in an act of its own, and only for a box that waits for the word: a second word
-/// changes nothing.
+/// changes nothing. A create told "not confirmed" may have made a box: it is no word that settles the box, which is
+/// written `CreateNotKnown` (the placing loop then asks its provider what it shows) and still waits for a word; a
+/// box the Owner wrote off stays as his word left it.
 pub(super) fn up_told(call: &Call) -> Result<Answer, Refusal> {
-    let UpTold { key: box_id, sent, .. } = call.args()?;
+    let UpTold { key: box_id, sent, not_confirmed, .. } = call.args()?;
     let key = RowKey::by_id(kinds::BOX, box_id);
     let none = || refuse(words::NO_SUCH_BOX, "no box of this key waits here for the word on its create");
     let row: BoxRow = call.row(&key).ok_or_else(none)?;
@@ -190,19 +192,24 @@ pub(super) fn up_told(call: &Call) -> Result<Answer, Refusal> {
     if row.up_told.is_some() {
         return Ok(Answer::default());
     }
-    let batch = call.put_as_read(Batch::new(), call.draft_beside(&key, key.clone(), &BoxRow { up_told: Some(sent), ..row })?);
+    let told = match (sent, not_confirmed) {
+        (false, true) if matches!(row.state, BoxState::Lost | BoxState::CreateNotKnown) => return Ok(Answer::default()),
+        (false, true) => BoxRow { state: BoxState::CreateNotKnown, ..row },
+        _ => BoxRow { up_told: Some(sent), ..row },
+    };
+    let batch = call.put_as_read(Batch::new(), call.draft_beside(&key, key.clone(), &told)?);
     Ok(Answer { batch, ..Answer::default() })
 }
 
-/// `gpu.box.write_off`: the Owner ends a box whose create's word never came, as he writes off an attempt whose end
-/// cannot be confirmed: not before the wait of `gpu.write_off.wait_ms` has passed since the rent. Nothing is asked
+/// `gpu.box.write_off`: the Owner ends a box whose create's word never came, or came as "not confirmed" and whose
+/// provider shows no box, as he writes off an attempt whose end cannot be confirmed: not before the wait of `gpu.write_off.wait_ms` has passed since the rent. Nothing is asked
 /// of the provider, whose answer before the create left proves nothing: the box is written lost by his word. Its
 /// let-go stays owed: should the word "sent" still come, the placing loop sends it.
 pub(super) fn write_off(call: &Call) -> Result<Answer, Refusal> {
     let BoxRef { box_id } = call.args()?;
     let key = RowKey::by_id(kinds::BOX, box_id);
     let row: BoxRow = call.row(&key).ok_or_else(|| refuse(words::NO_SUCH_BOX, "no box of this id is rented here"))?;
-    if row.state != BoxState::UpNotTold || row.up_told.is_some() {
+    if !matches!(row.state, BoxState::UpNotTold | BoxState::CreateNotKnown) || row.up_told.is_some() {
         return Err(refuse(words::BOX_STANDS, "only a box whose create's word did not come is written off: this box stands, or its word came"));
     }
     let from = row.rented_at.map_or(0, |at| at.0).saturating_add(call.setting_int(&keys::WRITE_OFF_WAIT_MS, crate::declaration::defaults::WRITE_OFF_WAIT_MS));

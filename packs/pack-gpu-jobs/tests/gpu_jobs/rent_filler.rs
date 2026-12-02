@@ -39,6 +39,8 @@ pub struct Asked {
     pub handed_on: bool,
     /// The `up_told` the last request to take the box down carried.
     pub down_told: Option<bool>,
+    /// The core could not confirm the create: the word is handed on as a doubt (`not_confirmed`).
+    pub doubt: bool,
     /// The terms the last start was handed. The last field: the terms' own last field is left out when absent.
     pub terms: Option<RentTerms>,
 }
@@ -121,7 +123,7 @@ impl CompiledBody for Provider {
                 let (Some(asked), Some(id)) = (row.read::<Asked>(), Id::from_stored(&key)) else { continue };
                 let Some(sent) = asked.word.filter(|_| !asked.handed_on) else { continue };
                 let told = PortCall::new(ports::RENT, ports::RENT_UP_TOLD).filled_by(pack_gpu_jobs::PACK).at(row.place);
-                let request = postcard::to_allocvec(&UpTold { key: id, sent, word: String::new() }).expect("plain data");
+                let request = postcard::to_allocvec(&UpTold { key: id, sent, word: String::new(), not_confirmed: asked.doubt }).expect("plain data");
                 if matches!(core.call_port(&told, &request, None), PortAnswer::Answered(_)) {
                     batch = batch.put(Draft::of(RowKey::by_id(BOXES, id), BOXES, row.place, &Asked { handed_on: true, ..asked }));
                 }
@@ -129,11 +131,11 @@ impl CompiledBody for Provider {
             return Ok(Answer { batch, ..Answer::default() });
         }
         if name == &CORE_TELLS {
-            let UpTold { key, sent, .. } = read(input)?;
+            let UpTold { key, sent, not_confirmed, .. } = read(input)?;
             let key = RowKey::by_id(BOXES, key);
             let Some(before) = kept(&key) else { return Err(Refusal::new(UNREADABLE, "the provider has no box under this key")) };
             let place = view.get(&key).map_or(cx.place, |row| row.place);
-            return Ok(Answer { batch: Batch::new().put(Draft::of(key, BOXES, place, &Asked { word: Some(sent), handed_on: false, ..before })), ..Answer::default() });
+            return Ok(Answer { batch: Batch::new().put(Draft::of(key, BOXES, place, &Asked { word: Some(sent), doubt: not_confirmed, handed_on: false, ..before })), ..Answer::default() });
         }
         if name == &entry("quote") {
             let ask: RentQuoteAsk = read(input)?;

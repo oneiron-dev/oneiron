@@ -82,6 +82,8 @@ pub mod verbs {
     pub const WORKLOAD_READ: Name = Name::new("gpu.workload.read");
     pub const ORDER_READ: Name = Name::new("gpu.order.read");
     pub const ORDER_LIST: Name = Name::new("gpu.order.list");
+    /// The order that stands under a caller's key, or nothing: it places nothing.
+    pub const ORDER_BY_KEY: Name = Name::new("gpu.order.by_key");
     pub const MACHINE_LIST: Name = Name::new("gpu.machine.list");
     pub const OUTPUT_READ: Name = Name::new("gpu.output.read");
     pub const WORKLOAD_PIN: Name = Name::new("gpu.workload.pin");
@@ -284,6 +286,8 @@ pub mod words {
     pub const QUOTE_STALE: Name = Name::new("gpu.quote_stale");
     /// A caller's key of `gpu.order.place` names an order that stands with another workload, request or limits.
     pub const KEY_OF_ANOTHER_ORDER: Name = Name::new("gpu.key_of_another_order");
+    /// A cancel by a caller's key found no order standing under it: nothing was cancelled and nothing was placed.
+    pub const NO_ORDER_UNDER_KEY: Name = Name::new("gpu.no_order_under_key");
     /// The port's word for a filler of `gpu.rent`: it no longer gives the terms a rent was handed (its price list
     /// changed since the quote). Nothing was rented; the quote is read again.
     pub const RENT_TERMS_CHANGED: Name = Name::new("gpu.rent_terms_changed");
@@ -317,7 +321,7 @@ pub mod words {
         NO_MACHINE, NOT_THIS_MACHINE, MACHINE_NOT_READY, MACHINE_DRAINING, EXECUTION_OFF, NETWORK_CLOSED, NO_SCOPE, BOUND_MISSING,
         NO_TOOL, NO_DEVICE, ABOVE_CEILING, DEVICE_BUSY, MEMORY_BUSY, THREADS_BUSY, DISK_SHORT, KEEP_FREE,
         RESUMABLE_ONLY, WARM_INPUT_ABSENT, AFTER_ORDER, CAP_FULL, RETRY_NOT_BEFORE, ATTEMPT_OPEN, ATTEMPT_UNCONFIRMED, WAIT_OVER,
-        NO_ACCOUNT, BOX_HAS_NO_END, NOT_THE_ORDERS_LINE, BOX_STANDS, QUOTE_SHORT, AMOUNT_NOT_THE_QUOTE, QUOTE_STALE, RENT_TERMS_CHANGED, KEY_OF_ANOTHER_ORDER, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
+        NO_ACCOUNT, BOX_HAS_NO_END, NOT_THE_ORDERS_LINE, BOX_STANDS, QUOTE_SHORT, AMOUNT_NOT_THE_QUOTE, QUOTE_STALE, RENT_TERMS_CHANGED, KEY_OF_ANOTHER_ORDER, NO_ORDER_UNDER_KEY, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
         START_WINDOW_PASSED, LOST, EXITED, MEMORY_LIMIT, DISK_LIMIT, TIME_LIMIT, STOPPED, REVOKED, OUTPUT_MISMATCH, OUTPUT_GONE, WRITTEN_OFF,
         DRAIN_NOT_CLEARABLE, PORT_ANSWER_UNREADABLE,
     ];

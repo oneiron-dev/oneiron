@@ -197,6 +197,7 @@ impl CompiledBody for GpuBody {
             n if n == &verbs::ORDER_CANCEL => orders::cancel(&call),
             n if n == &verbs::ORDER_READ => orders::order_read(&call),
             n if n == &verbs::ORDER_LIST => orders::order_list(&call),
+            n if n == &verbs::ORDER_BY_KEY => orders::order_by_key(&call),
             n if n == &verbs::MACHINE_LIST => orders::machine_list(&call),
             n if n == &verbs::OUTPUT_READ => orders::output_read(&call),
             n if n == &verbs::MACHINE_CLEAR_DRAIN => orders::clear_drain(&call),

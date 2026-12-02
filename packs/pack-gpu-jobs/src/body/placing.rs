@@ -222,6 +222,14 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
             // since "gone" or "not there" before the create left is no proof, and the create could leave afterwards.
             // A let-go that is due is owed on the row. A word that stays out past the offer's stale time is said in
             // the box's state, and silence settles nothing.
+            // A create told "not confirmed" may have made a box: its provider is asked what it shows under the key,
+            // with the word left out, so that it answers on what it shows and never "gone" by silence. A box it shows
+            // is up and its create was sent: the next pass sends an owed let-go. Any other answer tells nothing, and
+            // the box stays for the Owner's write-off after the wait.
+            None if row.state == BoxState::CreateNotKnown => match call.ask_port::<_, RentState>(ports::RENT, ports::RENT_LOOK_UP, &row.provider, &RentLookUp { key: box_id, account: row.account, up_told: None }) {
+                Ok(RentState::Up { resource, machine, .. }) => BoxRow { state: BoxState::Up, resource: Some(resource), machine, up_told: Some(true), let_go_owed: owed, ..row.clone() },
+                _ => BoxRow { let_go_owed: owed, ..row.clone() },
+            },
             None => {
                 let silent = row.rented_at.is_some_and(|at| now.0 >= at.0.saturating_add(call.window_ms()));
                 BoxRow { let_go_owed: owed, state: if silent { BoxState::UpNotTold } else { row.state }, ..row.clone() }
@@ -230,7 +238,7 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
             Some(false) => BoxRow { state: BoxState::Gone, let_go_owed: false, ..row.clone() },
             Some(true) => {
                 // The word came late: the box is asked for, as it was before the silence was written.
-                let row = BoxRow { state: if row.state == BoxState::UpNotTold { BoxState::Asked } else { row.state }, ..row.clone() };
+                let row = BoxRow { state: if matches!(row.state, BoxState::UpNotTold | BoxState::CreateNotKnown) { BoxState::Asked } else { row.state }, ..row.clone() };
                 if owed && row.state != BoxState::LettingGo {
                     let state = match super::renting::taken_down(call, box_id, &row) {
                         Ok(state) => state,

@@ -137,6 +137,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::WORKLOAD_READ, form::WORKLOAD_REF, form::WORKLOAD_SEEN),
         VerbDecl::read(verbs::ORDER_READ, form::ORDER_REF, form::ORDER_SEEN),
         VerbDecl::read(verbs::ORDER_LIST, form::NOTHING, form::ORDERS_SEEN),
+        // A caller learns whether its order stands without placing one.
+        VerbDecl::read(verbs::ORDER_BY_KEY, form::CALLER_KEY, form::ORDER_FOUND),
         VerbDecl::read(verbs::MACHINE_LIST, form::NOTHING, form::MACHINES_SEEN),
         // An output's bytes are answered by a read: no answer of it is kept.
         VerbDecl::read(verbs::OUTPUT_READ, form::OUTPUT_ASK, form::OUTPUTS_SEEN),
@@ -241,7 +243,7 @@ fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{GUEST, MEMBER};
     use verbs::*;
     vec![
-        RolePreset { role: MEMBER, powers: vec![WORKLOAD_READ, ORDER_READ, ORDER_LIST, MACHINE_LIST, OUTPUT_READ, WORKLOAD_PIN, WORKLOAD_WITHDRAW, ORDER_PLACE, ORDER_CANCEL] },
+        RolePreset { role: MEMBER, powers: vec![WORKLOAD_READ, ORDER_READ, ORDER_LIST, ORDER_BY_KEY, MACHINE_LIST, OUTPUT_READ, WORKLOAD_PIN, WORKLOAD_WITHDRAW, ORDER_PLACE, ORDER_CANCEL] },
         RolePreset { role: GUEST, powers: vec![ORDER_READ] },
     ]
 }
