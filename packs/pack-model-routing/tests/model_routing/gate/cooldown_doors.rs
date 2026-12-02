@@ -57,7 +57,7 @@ fn a_prepaid_providers_spent_credit_parks_every_offer_of_it_and_one_clear_puts_t
     use pack_model_routing::forms::{Named, Offer, RowsChanged};
     let mut vault = vault_with(&[Offered { prepaid: true, ..offered("filler-a", credit_spent) }, offered("filler-b", serves)]);
     // A second offer of the same provider, bound to no role.
-    let second = Offer { name: "offer-filler-a-second".to_string(), model: "family/filler-a".to_string(), provider: "filler-a".to_string(), wire_model: model_of("filler-a"), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent: false };
+    let second = Offer { name: "offer-filler-a-second".to_string(), model: "family/filler-a".to_string(), provider: "filler-a".to_string(), wire_model: model_of("filler-a"), kinds: vec![CallKind::Generate], paid: PaidBy::Free };
     let put: RowsChanged = vault.owner(verbs::OFFER_PUT, &second, home());
     assert_eq!(put.put, 1);
     let answered: CallAnswered = vault.owner(verbs::GENERATE, &chat(), home());
@@ -202,7 +202,7 @@ fn an_owners_clear_at_a_world_ends_a_rest_written_at_a_place_inside_it_with_one_
 fn a_sibling_offer_parked_by_a_spent_prepaid_account_in_this_very_call_is_passed_over_as_resting_for_spent_credit() {
     use pack_model_routing::forms::{Offer, RowsChanged};
     let mut vault = vault_with(&[Offered { prepaid: true, ..offered("filler-a", credit_spent) }, offered("filler-b", serves)]);
-    let second = Offer { name: "offer-filler-a-second".to_string(), model: "family/filler-a".to_string(), provider: "filler-a".to_string(), wire_model: model_of("filler-a"), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent: false };
+    let second = Offer { name: "offer-filler-a-second".to_string(), model: "family/filler-a".to_string(), provider: "filler-a".to_string(), wire_model: model_of("filler-a"), kinds: vec![CallKind::Generate], paid: PaidBy::Free };
     let put: RowsChanged = vault.owner(verbs::OFFER_PUT, &second, home());
     assert_eq!(put.put, 1);
     let roles = Value::Map([("chat".to_string(), Value::List(vec![Value::Text(offer_of("filler-a")), Value::Text(second.name.clone()), Value::Text(offer_of("filler-b"))]))].into());

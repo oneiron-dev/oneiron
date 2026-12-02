@@ -1,4 +1,68 @@
-# The model routing pack: notes of the first build and of its mend runs (the latest: the tenth run, a short run after landing 58)
+# The model routing pack: notes of the first build and of its mend runs (the latest: the twelfth run, a short run after landing 62)
+
+## The three numbers at the twelfth run's tip (measured on the builders' machine, after the merge of landing 62)
+- Lines of Rust: 6,860 (3,129 of them tests, by `tools/check_budget.py`). The twelfth run added 123 lines of code and
+  took out 43 (the fill turn in `src/body/catalogue.rs` and `src/body/attempt.rs`, the two forms `OfferRow` and
+  `RungAsked`), and added 134 lines of tests and took out 49 (three doors new or shaped again). No old line is newly
+  ported.
+- `cargo check -p pack-model-routing` after a one-line edit: 1.2 s (load about 10 on 30 threads).
+- `cargo test -p pack-model-routing`: 147 tests (88 of the crate, 59 through the base host in one binary), all pass.
+  `tools/test_change.py`: 147 passed, 0 failed, in 8.1 s. The tests of the four packs that name this crate pass with
+  it: tagging 46; model-wire, seat-endpoint and typed-judgments 201.
+
+## What the twelfth run changed (landing 61: one yes covers only a row the held call NAMED)
+- WHY. Since landing 61 the Gate lets an act below a held call go under that one yes only when the row it is bound
+  to is the held act's own or was named by the held call (`ActInput::binds`). The follow-up of the fifth mend run
+  bound a waiting attempt's fill to the OFFER's row. The walk chooses the offer inside this pack, so no caller can
+  name that row: a caller held first (the tagging pack's job, a guest's direct call) would be asked a second time.
+  The landed hub bound a walk's fill to the place's fill turn, and the tagging pack names that row.
+- THE FILL TURN STANDS AGAIN, as landed: the kind `model.fill`, one row a place, keyed by the place's encoding, one
+  machine's. `model.bind` puts it where none stands (its effects are `model.walk_bound` and `model.rows` again). The
+  fill of a RUNG OF A WALK is bound to it, also when the walk waits on a filler that asks first
+  (`attempt.rs`, the lines above `BoundEnvelope::of_row`). An attempt that is no rung, and a rung at a place where no
+  bind put a turn (a walk of another pack that never bound there), stays bound to the offer's own row.
+- WHAT THE OFFER'S ROW GAVE IS KEPT ANOTHER WAY (`Act::with_turns_put_again`, one place). Every verb that changes or
+  removes a row a request is made from puts every standing fill turn of its reach again in the same commit: the put
+  and the remove of a provider, a model and an offer (the turns at the act's place and inside it: exactly the places
+  the changed row is in force at), and `model.here.report` when a filler's report SAYS something else than its row
+  said, its moment apart, or a report's row goes (as the daily job: every turn). A season's put changes the binding
+  and no request: it puts no turn. A fill held under a turn that was put again is dropped by the Gate
+  (`gate.envelope_changed`) before its entry runs; the rung reads the drop (`fill_outcome`) and ends
+  `model.offer_changed`, and so does the call. This is STRICTER than the offer's row was: a provider's or a model's
+  row changed during the hold did not stop the request before (the need CHAN-R9 stood for it).
+- A REPORT THAT SAYS THE SAME PUTS NO TURN: the daily report would otherwise end every fill held over a day.
+- TWO PUBLISHED FORMS HAVE THEIR LANDED FIELDS AGAIN. The follow-up had added a public field to `Offer`
+  (`outside_agent`) and to `AttemptAsked` (`rung_of_walk`). The bytes were compatible; the Rust was not: a pack that
+  writes either form in full in its tests (tagging, seat-endpoint, typed-judgments) no longer compiled against this
+  crate. `Offer` has six fields and `AttemptAsked` four, as landed. The mark of an outside agent is the last field of
+  `OfferRow` (the row's own form and what `model.offer.put` reads); the mark of a rung is the last field of
+  `RungAsked` (what the attempt verbs read; the hub's walk writes it). Both are FLAT: a stored row names its fields,
+  so a nested form would have changed the stored bytes. A row or an attempt with no mark has the bytes of the
+  published form, stored and in a call (`tests::unable_has_eleven_variants_…` pins both encodings).
+- THE DOORS. Green again with the bytes the landing has: the Gate builder's two doors in `held_first_caller.rs`.
+  New (not run against the earlier code in this short run; under it a provider's or a model's row changed during
+  the hold left the yes its request): `held_fill::a_providers_a_models_or_an_offers_row_put_or_removed_while_a_walks_fill_is_held_…`
+  (four changes, each: no request after the yes, the rung ends `model.offer_changed`) and
+  `held_fill::a_fillers_report_that_says_something_else_while_a_walks_fill_is_held_…` (both halves: a report that
+  turned ends the fill with no request; one that says the same leaves the yes its one request). SHAPED AGAIN:
+  `held_fill::an_offer_marked_as_an_outside_agent_while_an_earlier_rung_waited_…`: the mark is a change of an offer's
+  row, so the held rung's fill ends and the call ends `model.offer_changed` with no request at any filler (before:
+  the yes sent rung one's request and the walk passed the marked offer over); its second half keeps the old
+  sentence, a rung handed a marked offer is refused by name with no request. Unchanged and green: the door of a
+  direct attempt whose offer is erased or changed while its fill is held (`gate::the_offer_erased_or_changed_…`),
+  and every door of the runs five to eleven.
+- WHAT DOES NOT HOLD, each said plainly:
+  (1) TWO MACHINES. The fill turn is one machine's. A change of the catalogue made on another machine arrives
+  without putting this machine's turn again: a walk's fill held here is then sent under the request made from the
+  rows as they were. Need MR-10 (a bound envelope that names rows which only END the held fill).
+  (2) A DIRECT ATTEMPT (no rung) is bound to the offer's row alone, as before this run: a provider's or a model's
+  row changed during its hold does not stop its request (the doors of the tenth run pin what it is handed).
+  (3) After a REMOVE of a row the binding read, the rung ends `model.offer_changed` and the walk, whose kept binding
+  the Gate withholds, ends `model.not_confirmed`: the cautious word, though nothing was sent.
+  (4) A caller held first at a place where no walk ever ran names a row that is absent; another act's first bind
+  there before the yes puts it, and by the Gate's rule the yes then runs nothing. No door of this pack proves that
+  case or the change of the catalogue under a caller held first: both follow from the Gate's own rule of landing 61.
+  (5) A direct attempt under a caller held first is asked a second time: its row's key is this pack's own.
 
 ## The three numbers at the tenth run's tip (measured on the builders' machine, after the merge of landing 58)
 - Lines of Rust: 6,567 (2,945 of them tests, by `tools/check_budget.py`). The tenth run added 94 lines and took out
@@ -626,6 +690,10 @@ answer holds the model's words.
   over a bound is refused with `model.over_bound`, which names the number.
 
 ## The names other packs lean on
+- SINCE THE TWELFTH RUN: the kind `model.fill` (the fill turn of a place, key = the place's postcard bytes), which a
+  caller that can be held first names in `ActInput::binds`; `forms::Offer` with six fields and `forms::AttemptAsked`
+  with four, as landed, which other packs write in full; `forms::OfferRow` and `forms::RungAsked`, the two forms
+  with a mark at their end.
 - The port `model.slot`: `model.slot.serve` (`forms::SlotRequest` in, `forms::SlotAnswer` out) and
   `model.slot.describe` (`()` in, `forms::SlotDescribed` out), both inside the vault, one filler a call, named by the
   `filler` of the offer's provider row. `tests/model_routing/fillers.rs` is the smallest filler that works.

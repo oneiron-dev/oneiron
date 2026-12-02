@@ -651,10 +651,21 @@ pub struct AttemptAsked {
     /// too): the attempt waits on the held entry, bound to the offer's row as it stands, and is handed its answer
     /// after the yes.
     pub ends_when_held: bool,
+}
+
+/// An attempt as its verb reads it: the four fields of [`AttemptAsked`], which other packs write in full, then the
+/// mark of a rung. The bytes of an attempt that is no rung are the bytes of its `AttemptAsked`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RungAsked {
+    pub offer: String,
+    pub kind: CallKind,
+    pub call: CallAsked,
+    /// As [`AttemptAsked::ends_when_held`].
+    pub ends_when_held: bool,
     /// This attempt is a rung of a WALK: it is never served by an offer that is marked as an outside agent at the
-    /// moment of the rung, whatever the walk's binding listed (`model.offer_outside_agent`). The hub's walk sets it
-    /// for every rung; a caller who sets it narrows its own attempt and gains nothing. Left out of the bytes when
-    /// not set: a caller's copy of the form from before the field writes an attempt of its own, which names its offer.
+    /// moment of the rung, whatever the walk's binding listed (`model.offer_outside_agent`), and its fill is bound to
+    /// the place's fill turn where one stands. The hub's walk sets it for every rung; a caller who sets it narrows
+    /// its own attempt. Left out of the bytes when not set: an `AttemptAsked` is an attempt of the caller's own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rung_of_walk: bool,
 }
@@ -706,7 +717,7 @@ pub enum Unable {
     /// The call is off the record and this offer's filler has not said that its entry keeps no answer
     /// (`model.answer_kept`): it is not asked.
     AnswerKept,
-    /// Its row is marked as an outside agent ([`Offer::outside_agent`]): no walk hands a call to it. An attempt that
+    /// Its row is marked as an outside agent ([`OfferRow::outside_agent`]): no walk hands a call to it. An attempt that
     /// names it is served.
     OutsideAgent,
 }

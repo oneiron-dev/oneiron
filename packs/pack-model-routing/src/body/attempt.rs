@@ -5,11 +5,11 @@
 //! verbs refuse before anything is read or sent, and the Gate gives the hold of the refused act back. The pack's
 //! notes list what the paid attempt must do when the core carries it.
 
-use super::catalogue::{ATTESTED_ROUTE, Catalogue, cooldown_key, no_role, recovered_key};
+use super::catalogue::{ATTESTED_ROUTE, Catalogue, cooldown_key, fill_turn_key, no_role, recovered_key};
 use super::{Act, bounded_name, encode, read_with_last_flag, unreadable};
 use crate::call_deadline::CallDeadline;
 use crate::cooldown::{self, AfterAnswer};
-use crate::forms::{AttemptAnswered, AttemptAsked, Cooldown, CooldownWhy, Failure, FailureClass, Finish, Locality, ModelLimits, Route, SlotAnswer, SlotRequest, Terminal, Unable, bounds, raw_control_needs, raw_controls_admitted, wire_params};
+use crate::forms::{AttemptAnswered, Cooldown, CooldownWhy, Failure, FailureClass, Finish, Locality, ModelLimits, Route, RungAsked, SlotAnswer, SlotRequest, Terminal, Unable, bounds, raw_control_needs, raw_controls_admitted, wire_params};
 use crate::{kinds, port, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Draft};
@@ -86,7 +86,7 @@ fn standing_fill(act: &Act<'_>, catalogue: &Catalogue, named: Option<&Name>) -> 
 }
 
 pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
-    let asked: AttemptAsked = read_with_last_flag(&act.input.args, "the attempt")?;
+    let asked: RungAsked = read_with_last_flag(&act.input.args, "the attempt")?;
     super::walk::check(&asked.call)?;
     bounded_name(&asked.offer, "the offer's name")?;
     if act.name == &verbs::ATTEMPT_PAID || act.name == &verbs::ATTEMPT_PAID_UNKEPT {
@@ -158,9 +158,14 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     if !ran_before && unkept && !catalogue.here.get(&provider.filler).is_some_and(|here| here.serve_keeps_no_answer) {
         return Err(Refusal::new(words::ANSWER_KEPT, format!("the filler of this offer has not said that its entry keeps no answer ({} asks it): a call off the record is not handed to it", verbs::HERE_REPORT)));
     }
-    // EVERY fill is bound to the offer's own row, at the version this act read: a change, a remove or an erase of
-    // the offer ends a held fill refused.
-    let (bound_row, revision) = act.offer_row(&asked.offer).ok_or_else(|| gone("the offer's row does not stand here"))?;
+    // EVERY fill is bound to a row of this pack, at the version this act read. A RUNG OF A WALK is bound to the
+    // place's fill turn, the one row a caller that is held first can name (`ActInput::binds`), so that a person's one
+    // yes carries the walk's fills: every verb that changes or removes a row a request is made from puts the turn
+    // again, and a held fill then ends refused with nothing sent. Any other attempt, and a rung at a place where no
+    // bind put a turn, is bound to the offer's own row: a change, a remove or an erase of the offer ends it refused.
+    let turn = fill_turn_key(&act.cx.place);
+    let on_the_turn = act.view.get(&turn).filter(|_| asked.rung_of_walk).map(|row| (turn, row.version()));
+    let (bound_row, revision) = on_the_turn.or_else(|| act.offer_row(&asked.offer)).ok_or_else(|| gone("the offer's row does not stand here"))?;
     let envelope = BoundEnvelope::of_row(bound_row, revision, act.cx.actor.id);
     // The offer's rest as this act counts it, whatever place's row carries it: a rest written above this place
     // binds an act here that has no row of its own (old `cooldown/offer_core.rs`: one state an offer). On probation
@@ -168,7 +173,7 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     // answer are inside this act.
     let earlier = catalogue.cooldowns.get(&asked.offer);
     let route = Route { provider: provider.name.clone(), codec: codec.clone(), host: provider.host.clone(), base_path: provider.base_path.clone(), login: provider.login };
-    let AttemptAsked { kind, call, .. } = asked.clone();
+    let RungAsked { kind, call, .. } = asked.clone();
     let limits = ModelLimits { provider_max_output_tokens: provider.max_output_tokens, ..catalogue.models.get(&offer.model).map(ModelLimits::of).unwrap_or_default() };
     // No route is attested: the parameters kept for an own server are stripped for every filler.
     let params = wire_params(&call.params, ATTESTED_ROUTE.unwrap_or(Locality::ThirdParty)).unwrap_or_default();
