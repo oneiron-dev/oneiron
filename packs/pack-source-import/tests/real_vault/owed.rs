@@ -1,0 +1,128 @@
+//! The tests every pack owes (the guide, part 6) that no sentence of the gate carries, and the pack's other doors.
+
+use crate::fixtures::{document, documents_of, elsewhere, folder, home, installed, read, run, stored_documents, upload, zip_of};
+use core_gate::core_body::part_a::memory::{EDIT_DOCUMENT, EditDocumentInput};
+use core_pack_api::rows::memory::{EntityId, Source, TABLE_ENTITY};
+use core_pack_api::rows::store::RowKey;
+use pack_source_import::forms::{Counts, Read, ReadAnswer, Run, SourceNamed, SourceState, SourceStated, UploadNamed, Uploaded};
+use pack_source_import::{PACK, kinds, verbs, words};
+use proofs_host::{decode, done, holds, refused};
+
+const LEDGER: [(&str, &[u8]); 1] = [("ledgers/curlew.md", b"---\ntitle: Godwit ledger\n---\nThe sandpiper count was forty.\n")];
+
+/// A second reader who must not see does not see: with no Grant every verb is refused; a member of another place
+/// is refused at the import's place and is given nothing of it from her own; a member of the place reads it.
+#[test]
+fn a_reader_with_no_grant_is_refused_a_member_of_another_place_is_given_nothing_of_the_import_and_a_member_of_its_place_reads_it() {
+    let mut vault = installed();
+    let source = folder(&mut vault, true);
+    let ran = run(&mut vault, source, &zip_of(&LEDGER, &[]), None);
+    let ledger = documents_of(&mut vault, ran.batch)[0];
+    let reads = [Read::Sources, Read::Batches { source: None }, Read::Items { batch: ran.batch }, Read::Document { document: ledger }];
+
+    let gus = vault.let_in("Gus", None).key;
+    for what in &reads {
+        assert_eq!(refused(vault.call_as(&gus, verbs::READ, what, home())).word, core_grant::words::MISSING_POWER);
+    }
+    let mia = vault.let_in("Mia", Some(elsewhere())).key;
+    assert_eq!(refused(vault.call_as(&mia, verbs::READ, &Read::Document { document: ledger }, home())).word, core_grant::words::MISSING_POWER, "her reach is not the import's place");
+    let from_her_place = |vault: &mut proofs_host::Vault, what: &Read| vault.call_as(&mia, verbs::READ, what, elsewhere());
+    assert_eq!(decode::<ReadAnswer>(&done(from_her_place(&mut vault, &Read::Sources), &verbs::READ).0), ReadAnswer::Sources(Vec::new()));
+    assert_eq!(decode::<ReadAnswer>(&done(from_her_place(&mut vault, &Read::Batches { source: None }), &verbs::READ).0), ReadAnswer::Batches(Vec::new()));
+    assert_eq!(refused(from_her_place(&mut vault, &Read::Items { batch: ran.batch })).word, words::NO_SUCH_BATCH, "a batch out of her reach is one that is not there");
+    assert_eq!(refused(from_her_place(&mut vault, &Read::Document { document: ledger })).word, words::NO_SUCH_DOCUMENT);
+    // Her own run from her place cannot name the source, and her undo cannot name the batch.
+    vault.never_ask_for_reversible_work();
+    assert_eq!(refused(vault.call_signed(&mia, verbs::RUN, &Run { source, upload: None, file_stem: None }, elsewhere())).word, words::NO_SUCH_SOURCE);
+    assert_eq!(refused(vault.call_signed(&mia, verbs::BATCH_UNDO, &pack_source_import::forms::BatchNamed { batch: ran.batch }, elsewhere())).word, words::NO_SUCH_BATCH);
+    assert_eq!(stored_documents(&mut vault), ["Godwit ledger"], "nothing of the import changed");
+
+    let bea = vault.let_in("Bea", Some(home())).key;
+    let ReadAnswer::Document(seen) = decode(&done(vault.call_as(&bea, verbs::READ, &Read::Document { document: ledger }, home()), &verbs::READ).0) else { panic!("a document") };
+    assert!(seen.text.contains("sandpiper"), "a member of the place reads it, by the role preset");
+}
+
+/// An erase reaches everything, with the body switched off: the text, the title, the original bytes and the index.
+/// What stays is the item's row: ids and the hash of the landed text, no word.
+#[test]
+fn an_erase_of_a_landed_document_reaches_its_text_its_title_and_its_original_bytes_with_the_body_switched_off_and_its_item_keeps_ids_and_a_hash_alone() {
+    let mut vault = installed();
+    let source = folder(&mut vault, true);
+    let ran = run(&mut vault, source, &zip_of(&LEDGER, &[]), None);
+    let ledger = documents_of(&mut vault, ran.batch)[0];
+    // A read of it, whose answer the Gate must not keep.
+    assert!(document(&mut vault, ledger).text.contains("sandpiper"));
+    let holding = |vault: &mut proofs_host::Vault, value: &[u8]| -> Vec<String> {
+        let tables = vault.tables_holding(value);
+        vault.reopen();
+        tables
+    };
+    let in_large_bytes = |vault: &mut proofs_host::Vault, value: &[u8]| -> Vec<String> {
+        let found = vault.large_bytes_holding(value);
+        vault.reopen();
+        found
+    };
+    assert!(!holding(&mut vault, b"sandpiper").is_empty() && !holding(&mut vault, b"Godwit ledger").is_empty(), "the text and the title are stored");
+    assert!(!in_large_bytes(&mut vault, b"sandpiper").is_empty(), "the original is stored as large bytes");
+    assert!(holding(&mut vault, b"curlew.md").is_empty(), "the file's path is kept in no row: an item is keyed by its fingerprint");
+    let uploads = in_large_bytes(&mut vault, b"ledgers/curlew.md");
+    assert!(uploads.is_empty(), "the run took the upload: the archive's bytes are gone: {uploads:?}");
+
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, ledger), home());
+    for words in [b"sandpiper".as_slice(), b"Godwit ledger", b"forty"] {
+        let held = holding(&mut vault, words);
+        assert!(held.is_empty(), "rows that still hold {:?} of the erased document: {held:?}", String::from_utf8_lossy(words));
+        let bytes = in_large_bytes(&mut vault, words);
+        assert!(bytes.is_empty(), "large bytes that still hold {:?}: {bytes:?}", String::from_utf8_lossy(words));
+    }
+    let id = ledger.to_stored();
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let naming: Vec<String> = rows.iter().filter(|(key, row)| key.table.as_str().starts_with("memory.") && row.kind.as_str() != "memory.erase_mark" && (holds(&key.key, &id) || holds(&row.body, &id))).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
+    assert!(naming.is_empty(), "rows of Memory left of the erased document: {naming:?}");
+    let items = rows.iter().filter(|(key, _)| key.table == kinds::ITEM).count();
+    assert_eq!(items, 1, "the item's row stays: by its hash the erased file does not land again");
+}
+
+/// A person's edit stands: when the source's file changes after a person edited the landed document, the edited
+/// document is not archived and the source's change is a version beside it.
+#[test]
+fn a_persons_edit_of_a_landed_document_stands_and_the_sources_change_becomes_a_version_beside_it() {
+    let mut vault = installed();
+    let source = folder(&mut vault, true);
+    let first = run(&mut vault, source, &zip_of(&LEDGER, &[]), None);
+    let ledger = documents_of(&mut vault, first.batch)[0];
+    let edit = EditDocumentInput { entity: EntityId(ledger), offset: 0, remove: 0, insert: "Checked by hand. ".into(), source: Source::UserStated, written_from: Vec::new() };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&edit).expect("plain data"), ..core_pack_api::ActInput::default() };
+    done(vault.owner_frame(EDIT_DOCUMENT, frame, home()), &EDIT_DOCUMENT);
+    let changed = zip_of(&[("ledgers/curlew.md", b"---\ntitle: Godwit ledger\n---\nThe sandpiper count was forty-two.\n")], &[]);
+    let second = run(&mut vault, source, &changed, None);
+    assert_eq!(second.counts, Counts { seen: 1, superseded: 1, ..Counts::default() });
+    assert!(document(&mut vault, ledger).text.starts_with("Checked by hand."), "the edited document still stands, unarchived");
+    let beside = documents_of(&mut vault, second.batch)[0];
+    assert!(beside != ledger && document(&mut vault, beside).text.contains("forty-two"), "the source's change is a version beside it");
+}
+
+/// The pack's other doors: a discarded upload is gone, a detached source runs no more and keeps what it brought.
+#[test]
+fn a_discarded_upload_is_gone_and_a_detached_source_runs_no_more_and_keeps_what_it_brought() {
+    let mut vault = installed();
+    let source = folder(&mut vault, false);
+    let ran = run(&mut vault, source, &zip_of(&LEDGER, &[]), None);
+    let handed = upload(&mut vault, &zip_of(&[("b.txt", b"a dunlin on the mud")], &[]));
+    let _: Uploaded = vault.owner(verbs::UPLOAD_DISCARD, &UploadNamed { upload: handed }, home());
+    let found = vault.large_bytes_holding(b"a dunlin on the mud");
+    vault.reopen();
+    assert!(found.is_empty(), "a discarded upload leaves no byte: {found:?}");
+    assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(handed), file_stem: None }, home())).word, words::NO_SUCH_UPLOAD);
+    assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: None, file_stem: None }, home())).word, words::NO_ADAPTER, "a shipped adapter reads an upload");
+
+    let stated: SourceStated = vault.owner(verbs::SOURCE_DETACH, &SourceNamed { source }, home());
+    assert_eq!(stated.state, SourceState::Detached);
+    let again = upload(&mut vault, &zip_of(&LEDGER, &[]));
+    assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(again), file_stem: None }, home())).word, words::SOURCE_DETACHED);
+    assert_eq!(documents_of(&mut vault, ran.batch).len(), 1, "a detach keeps what the source brought");
+    let ReadAnswer::Sources(sources) = read(&mut vault, Read::Sources) else { panic!("sources") };
+    assert_eq!(sources.iter().map(|seen| seen.state).collect::<Vec<_>>(), [SourceState::Detached]);
+}

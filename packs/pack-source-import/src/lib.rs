@@ -117,6 +117,8 @@ pub mod words {
     pub const NO_SUCH_DOCUMENT: Name = Name::new("import.no_such_document");
     /// The source is detached: attach it again before a run.
     pub const SOURCE_DETACHED: Name = Name::new("import.source_detached");
+    /// A standing attach of a source whose adapter says it cannot stay attached.
+    pub const CANNOT_STAY_ATTACHED: Name = Name::new("import.cannot_stay_attached");
     /// The source's adapter cannot read what was handed in (no upload for a shipped adapter; a filler that is not
     /// installed).
     pub const NO_ADAPTER: Name = Name::new("import.no_adapter");
@@ -143,6 +145,7 @@ pub mod words {
         NO_SUCH_BATCH,
         NO_SUCH_DOCUMENT,
         SOURCE_DETACHED,
+        CANNOT_STAY_ATTACHED,
         NO_ADAPTER,
         UNSAFE_ARCHIVE,
         NOT_AN_ARCHIVE,

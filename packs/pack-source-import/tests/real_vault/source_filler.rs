@@ -1,0 +1,155 @@
+//! The port `import.source` filled by a test pack: a stand-in of a connector pack (a drive), which keeps its files
+//! in a table of its own and fills `describe`, `list` and `read`. Its `read` counts in a row, so that a test sees
+//! which items a run read.
+
+use crate::fixtures::{attach, document, documents_of, home, installed_with, read};
+use core_pack_api::base::fingerprint::file_hash;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::checkin::classes;
+use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, RolePreset, Undo, VerbDecl, Version};
+use pack_source_import::forms::{names as form, Adapter, Attach, Counts, Described, ItemContent, ItemListed, ItemRead, ListAsked, Listed, Ran, Read, ReadAnswer, ReadAsked, Run};
+use pack_source_import::{port, verbs, words};
+use proofs_host::refused;
+
+const PACK: Name = Name::new("drive-stand-in");
+const FILE: Name = Name::new("drive-stand-in.file");
+const READS: Name = Name::new("drive-stand-in.reads");
+const PUT: Name = Name::new("drive-stand-in.put");
+const COUNT: Name = Name::new("drive-stand-in.count");
+const DESCRIBE: Name = Name::new("drive-stand-in.describe");
+const LIST: Name = Name::new("drive-stand-in.list");
+const READ: Name = Name::new("drive-stand-in.read");
+const EFFECT: Name = Name::new("drive-stand-in.rows");
+const UNREADABLE: Name = Name::new("drive-stand-in.unreadable");
+/// A page of the list holds this many items, so that two files are two pages.
+const PAGE: usize = 1;
+
+struct Drive(Declaration);
+
+fn drive() -> (Declaration, Drive) {
+    let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(FILE, FILE, Shape::Table), KindDecl::new(READS, READS, Shape::Table)];
+    d.effects = vec![EffectDecl { name: EFFECT, guarded: false }];
+    let nothing = Name::new("drive-stand-in.form.nothing");
+    d.verbs = vec![
+        VerbDecl::write(PUT, nothing.clone(), nothing.clone(), classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]),
+        VerbDecl::read(COUNT, nothing.clone(), nothing),
+        VerbDecl::read(DESCRIBE, form::DESCRIBE_ASKED, form::DESCRIBED).filling(port::SOURCE, port::DESCRIBE),
+        VerbDecl::read(LIST, form::LIST_ASKED, form::LISTED).filling(port::SOURCE, port::LIST),
+        VerbDecl::write(READ, form::READ_ASKED, form::ITEM_READ, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]).filling(port::SOURCE, port::READ),
+    ];
+    d.ports_filled = vec![port::SOURCE];
+    d.grant_asked.powers = [DESCRIBE, LIST, READ].into_iter().collect();
+    d.words.error_words = vec![UNREADABLE];
+    d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![PUT, COUNT] }];
+    (d.clone(), Drive(d))
+}
+
+impl CompiledBody for Drive {
+    fn pin(&self) -> Pin {
+        self.0.pin()
+    }
+
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let unreadable = || Refusal::new(UNREADABLE, format!("the request of {name} does not read"));
+        let args = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
+        let files = || -> Vec<(String, String)> { view.scan(&FILE, b"").into_iter().filter_map(|(key, row)| Some((String::from_utf8(key).ok()?, row.read::<String>()?))).collect() };
+        let answer = |output: Vec<u8>, batch: Batch| Ok(Answer { output, batch, ..Answer::default() });
+        let encode = |value: &dyn erased::Encodes| value.bytes();
+        let reads = RowKey::new(READS, b"count".to_vec());
+        let count = view.get(&reads).and_then(|row| row.read::<u64>()).unwrap_or(0);
+        if name == &PUT {
+            // `(id, Some(text))` puts a file, `(id, None)` removes it.
+            let (id, text): (String, Option<String>) = postcard::from_bytes(&args).map_err(|_| unreadable())?;
+            let key = RowKey::new(FILE, id.into_bytes());
+            return answer(Vec::new(), match text {
+                Some(text) => Batch::new().put(Draft::of(key, FILE, cx.place, &text)),
+                None => Batch::new().delete(key),
+            });
+        }
+        if name == &COUNT {
+            return answer(encode(&count), Batch::new());
+        }
+        if name == &DESCRIBE {
+            return answer(encode(&Described { formats: vec!["a drive's text files".into()], names_its_readers: false, can_stay_attached: true, terms: "the drive's terms allow an export of one's own files".into() }), Batch::new());
+        }
+        if name == &LIST {
+            let asked: ListAsked = postcard::from_bytes(&args).map_err(|_| unreadable())?;
+            let from = asked.cursor.and_then(|cursor| postcard::from_bytes::<u32>(&cursor).ok()).unwrap_or(0) as usize;
+            let all = files();
+            let items = all.iter().skip(from).take(PAGE).map(|(id, text)| ItemListed { id: id.clone(), hash: file_hash(text.as_bytes()) }).collect();
+            let next = (from + PAGE < all.len()).then(|| postcard::to_allocvec(&((from + PAGE) as u32)).expect("plain data"));
+            return answer(encode(&Listed { items, next, complete: true }), Batch::new());
+        }
+        if name == &READ {
+            let asked: ReadAsked = postcard::from_bytes(&args).map_err(|_| unreadable())?;
+            let (_, text) = files().into_iter().find(|(id, _)| id == &asked.id).ok_or_else(unreadable)?;
+            let read = ItemRead { id: asked.id.clone(), title: asked.id, content: ItemContent::Document { original: text.clone().into_bytes(), text }, readers: Vec::new() };
+            return answer(encode(&read), Batch::new().put(Draft::of(reads, READS, cx.place, &(count + 1))));
+        }
+        Err(unreadable())
+    }
+
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+/// Postcard of a value behind one object-safe call, so that one closure encodes every answer.
+mod erased {
+    pub trait Encodes {
+        fn bytes(&self) -> Vec<u8>;
+    }
+    impl<T: serde::Serialize> Encodes for T {
+        fn bytes(&self) -> Vec<u8> {
+            postcard::to_allocvec(self).expect("plain data")
+        }
+    }
+}
+
+fn put(vault: &mut proofs_host::Vault, id: &str, text: Option<&str>) {
+    let _: () = vault.owner(PUT, &(id.to_owned(), text.map(str::to_owned)), home());
+}
+
+fn reads(vault: &mut proofs_host::Vault) -> u64 {
+    vault.owner(COUNT, &(), home())
+}
+
+/// The port between packs: a source another pack fills is described at the attach, listed page by page and read
+/// item by item; an item whose listed hash the import knows is not read again; a changed one supersedes and a
+/// removed one is retracted after the complete list.
+#[test]
+fn a_source_another_pack_fills_is_described_listed_and_read_through_the_port_and_an_item_whose_listed_hash_is_known_is_not_read_again() {
+    let (declaration, body) = drive();
+    let mut vault = installed_with(declaration, body);
+    put(&mut vault, "ledger.txt", Some("The curlew ledger for March."));
+    put(&mut vault, "minutes.txt", Some("Minutes of the dunlin committee."));
+    let source = attach(&mut vault, Adapter::Filler(PACK), true);
+    let run = |vault: &mut proofs_host::Vault| -> Ran { vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None }, home()) };
+    let first = run(&mut vault);
+    assert_eq!(first.counts, Counts { seen: 2, landed: 2, ..Counts::default() }, "two pages of one item each are both listed");
+    assert_eq!(reads(&mut vault), 2);
+    let mut titles: Vec<String> = documents_of(&mut vault, first.batch).into_iter().map(|id| document(&mut vault, id).title).collect();
+    titles.sort();
+    assert_eq!(titles, ["ledger.txt", "minutes.txt"]);
+
+    // Nothing changed: the list is asked again, no item is read.
+    assert_eq!(run(&mut vault).counts, Counts { seen: 2, known: 2, ..Counts::default() });
+    assert_eq!(reads(&mut vault), 2, "an item whose listed hash is known is not read again");
+
+    // One changed, one removed: one read, one new version, one retraction.
+    put(&mut vault, "ledger.txt", Some("The curlew ledger for April."));
+    put(&mut vault, "minutes.txt", None);
+    let third = run(&mut vault);
+    assert_eq!(third.counts, Counts { seen: 1, superseded: 1, retracted: 1, ..Counts::default() });
+    assert_eq!(reads(&mut vault), 3);
+    let ReadAnswer::Items(items) = read(&mut vault, Read::Items { batch: third.batch }) else { panic!("items") };
+    let april = items.iter().filter_map(|item| item.document).map(|id| document(&mut vault, id)).find(|seen| seen.text.contains("April"));
+    assert!(april.is_some(), "the new version is read back");
+
+    // A pack that does not fill the port is no adapter, said at the attach.
+    let refusal = refused(vault.owner_answer(verbs::SOURCE_ATTACH, &Attach { adapter: Adapter::Filler(Name::new("no-such-pack")), standing: false }, home()));
+    assert_eq!(refusal.word, words::NO_ADAPTER);
+}

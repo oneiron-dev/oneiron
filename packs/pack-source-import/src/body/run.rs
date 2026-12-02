@@ -40,7 +40,7 @@ enum FromFiller {
 
 /// One call of the filler's entry. A filler that is not installed, is switched off or does not fill the port is
 /// `import.no_adapter`; its own refusal stands as it is.
-fn ask<T: serde::de::DeserializeOwned>(act: &Act, pack: &core_pack_api::base::register::Name, operation: core_pack_api::base::register::Name, request: Vec<u8>) -> Result<Result<T, HeldAct>, Refusal> {
+pub(crate) fn ask<T: serde::de::DeserializeOwned>(act: &Act, pack: &core_pack_api::base::register::Name, operation: core_pack_api::base::register::Name, request: Vec<u8>) -> Result<Result<T, HeldAct>, Refusal> {
     match act.core.call_port(&PortCall::new(port::SOURCE, operation).filled_by(pack.clone()), &request, None) {
         PortAnswer::Held(held) => Ok(Err(held)),
         PortAnswer::Refused(refusal) if ["gate.not_a_filler", "pack.route_halted"].contains(&refusal.word.as_str()) => refuse(words::NO_ADAPTER, format!("the pack {pack} does not fill the port {} here", port::SOURCE)),

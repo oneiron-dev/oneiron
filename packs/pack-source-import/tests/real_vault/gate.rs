@@ -1,0 +1,233 @@
+//! The sentences of the gate (the brief of source-import, section 6), each as far as the core carries it today.
+
+use crate::fixtures::{attach, document, documents_of, elsewhere, folder, home, installed, read, run, stored_documents, turns, upload, zip_of};
+use core_pack_api::rows::store::RowKey;
+use pack_source_import::forms::{Adapter, ArchiveChecked, Attach, BatchNamed, BatchState, Counts, Format, ItemState, LeftOutWhy, Ran, Read, ReadAnswer, Run, Turn, Undone, UploadNamed};
+use pack_source_import::{declaration, keys, kinds, receipts, verbs, words};
+use proofs_host::{decode, done, refused};
+
+const THREE_FILES: [(&str, &[u8]); 3] = [("notes/heron.md", b"---\ntitle: The heron\n---\nA heron stands in the reeds.\n"), ("notes/otter.txt", b"An otter crosses the weir.\n"), ("plover.markdown", b"# The plover\n\nA plover runs on the shingle.\n")];
+
+/// Sentence 1, for a folder handed in as a zip archive (the walk of a folder on a disk is the base host's and is
+/// not built: the brief's NEW need).
+#[test]
+fn a_folder_of_text_files_is_imported_into_a_private_place_each_file_is_one_row_and_a_second_run_lands_nothing() {
+    let mut vault = installed();
+    let source = folder(&mut vault, true);
+    let archive = zip_of(&THREE_FILES, &[]);
+    let first = run(&mut vault, source, &archive, None);
+    assert_eq!(first.counts, Counts { seen: 3, landed: 3, ..Counts::default() }, "each file is one item");
+    assert!(first.complete && first.left_out.is_empty());
+    assert_eq!(stored_documents(&mut vault), ["The heron", "The plover", "otter"], "each file is one row, titled by its front matter, its heading or its name");
+    let landed = documents_of(&mut vault, first.batch);
+    assert_eq!(landed.len(), 3);
+    let heron = landed.iter().map(|id| document(&mut vault, *id)).find(|seen| seen.title == "The heron").expect("the heron's document");
+    assert!(heron.text.contains("A heron stands in the reeds.") && !heron.of_turns && !heron.segments.is_empty());
+    assert_eq!(heron.imported_by, vault.owner_person().0, "the stamp names the importer");
+
+    // The same folder again: nothing lands, and the receipt says so.
+    let upload = upload(&mut vault, &archive);
+    let (bytes, receipt) = done(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(upload), file_stem: None }, home()), &verbs::RUN);
+    let second: Ran = decode(&bytes);
+    assert_eq!(second.counts, Counts { seen: 3, known: 3, ..Counts::default() }, "a second run lands nothing");
+    assert_eq!(receipt.word, Some(receipts::KNOWN));
+    assert_eq!(stored_documents(&mut vault).len(), 3, "no row twice");
+    // A place the import was not made at holds nothing of it.
+    let ReadAnswer::Sources(there) = vault.owner(verbs::READ, &Read::Sources, elsewhere()) else { panic!("sources") };
+    assert!(there.is_empty(), "the import is at its own place alone");
+}
+
+/// Sentence 2, for a rescan by a second archive of the same standing source.
+#[test]
+fn one_file_is_changed_one_removed_and_one_made_unreadable_the_rescan_leaves_one_new_version_one_retraction_and_the_unreadable_one_alone_and_after_a_close_a_reopen_and_a_tick_the_same_holds_and_nothing_landed_twice() {
+    let mut vault = installed();
+    let source = folder(&mut vault, true);
+    let first = run(&mut vault, source, &zip_of(&THREE_FILES, &[]), None);
+    assert_eq!(first.counts.landed, 3);
+    let first_rows = documents_of(&mut vault, first.batch);
+    let old_heron = first_rows.iter().copied().find(|id| document(&mut vault, *id).title == "The heron").expect("the first heron");
+    // The heron is changed, the plover is gone, the otter is no longer text.
+    let later = zip_of(&[("notes/heron.md", b"---\ntitle: The heron\n---\nThe heron has flown to the estuary.\n"), ("notes/otter.txt", &[0xff, 0xfe, 0x00, 0xc3])], &[]);
+    let rescan = run(&mut vault, source, &later, None);
+    assert_eq!(rescan.counts, Counts { seen: 2, superseded: 1, retracted: 1, left_out: 1, ..Counts::default() });
+    assert_eq!(rescan.left_out.iter().map(|left| left.why).collect::<Vec<_>>(), [LeftOutWhy::Unreadable]);
+
+    let check = |vault: &mut proofs_host::Vault| {
+        let ReadAnswer::Items(items) = read(vault, Read::Items { batch: rescan.batch }) else { panic!("items") };
+        let mut states: Vec<ItemState> = items.iter().map(|item| item.state).collect();
+        states.sort_by_key(|state| *state == ItemState::Retracted);
+        assert_eq!(states, [ItemState::Landed, ItemState::Retracted], "one new version and one retraction are the rescan's");
+        let new = items.iter().find(|item| item.state == ItemState::Landed).and_then(|item| item.document).expect("the new version");
+        assert!(document(vault, new).text.contains("flown to the estuary"));
+        // The version it superseded is archived: a read is given the new one alone.
+        assert_eq!(refused(vault.owner_answer(verbs::READ, &Read::Document { document: old_heron }, home())).word, words::NO_SUCH_DOCUMENT);
+        // The unreadable one is left alone: its first words still stand, as the first batch's item.
+        let otter = documents_of(vault, first.batch);
+        assert_eq!(otter.len(), 1, "of the first batch's items one still names a row the reader is given: {otter:?}");
+        assert!(document(vault, otter[0]).text.contains("An otter crosses the weir."));
+        // Every version is a row: the old heron and the plover are archived, not erased, and nothing is twice.
+        assert_eq!(stored_documents(vault), ["The heron", "The heron", "The plover", "otter"]);
+    };
+    check(&mut vault);
+    vault.close();
+    vault.reopen();
+    assert!(vault.ticks(3).iter().all(|receipt| !receipt.verb.as_str().starts_with("import.")), "no act of the pack fires by itself");
+    check(&mut vault);
+    // The same rescan again lands nothing.
+    let again = run(&mut vault, source, &later, None);
+    assert_eq!(again.counts, Counts { seen: 2, known: 1, left_out: 1, ..Counts::default() });
+}
+
+fn chatgpt_export() -> String {
+    let node = |id: &str, parent: Option<&str>, child: Option<&str>, role: &str, time: f64, text: &str| {
+        let message = (!role.is_empty()).then(|| serde_json::json!({"id": id, "author": {"role": role}, "create_time": time, "content": {"content_type": "text", "parts": [text]}, "recipient": "all"}));
+        (id.to_owned(), serde_json::json!({"id": id, "parent": parent, "children": child.into_iter().collect::<Vec<_>>(), "message": message}))
+    };
+    let mapping: serde_json::Map<String, serde_json::Value> = [
+        node("root", None, Some("u1"), "", 0.0, ""),
+        node("u1", Some("root"), Some("a1"), "user", 1_757_840_010.0, "Is the coast a good day trip?"),
+        node("a1", Some("u1"), None, "assistant", 1_757_840_015.0, "Yes, fifteen minutes by train."),
+    ]
+    .into_iter()
+    .collect();
+    serde_json::json!([{"conversation_id": "c-1", "title": "A trip", "create_time": 1_757_840_000.0, "mapping": mapping}]).to_string()
+}
+
+/// Sentence 3, into the pack's own document (`talk` has no names yet: the turns are not rows of `talk`).
+#[test]
+fn a_history_with_two_speakers_and_old_dates_lands_as_a_document_whose_turns_carry_the_stated_speaker_and_time_while_the_stamp_names_the_importer() {
+    let mut vault = installed();
+    let source = attach(&mut vault, Adapter::Shipped(Format::ChatgptExport), false);
+    let ran = run(&mut vault, source, chatgpt_export().as_bytes(), None);
+    assert_eq!(ran.counts, Counts { seen: 1, landed: 1, ..Counts::default() });
+    let thread = documents_of(&mut vault, ran.batch)[0];
+    let seen = turns(&mut vault, thread);
+    assert_eq!(
+        seen.turns,
+        [
+            Turn { speaker: "user".into(), at_ms: Some(1_757_840_010_000), text: "Is the coast a good day trip?".into() },
+            Turn { speaker: "assistant".into(), at_ms: Some(1_757_840_015_000), text: "Yes, fifteen minutes by train.".into() },
+        ],
+        "each turn carries the speaker and the time the source stated"
+    );
+    // The stamp is the import's: the importer, at the moment of the run on the vault's own clock (which this
+    // test's machine starts near zero), not a time the source stated.
+    assert_eq!(seen.imported_by, vault.owner_person().0);
+    assert!(seen.imported_at.0 <= vault.now() && seen.imported_at.0 != 1_757_840_010_000 && seen.imported_at.0 != 1_757_840_015_000, "the stamp's moment is the import's, not the source's: {:?}", seen.imported_at);
+    let whole = document(&mut vault, thread);
+    assert!(whole.of_turns && whole.title == "A trip" && whole.text.contains("assistant [1757840015000]: Yes, fifteen minutes by train."));
+    // The same export again lands nothing.
+    assert_eq!(run(&mut vault, source, chatgpt_export().as_bytes(), None).counts.known, 1);
+}
+
+/// Sentence 7, as far as this build goes: no claim is drawn from an import here, so nothing learnt is withdrawn.
+#[test]
+fn the_batch_is_undone_its_rows_are_archived_and_nothing_is_erased_and_an_erase_of_one_landed_row_keeps_its_items_hash_so_that_it_does_not_land_again() {
+    let mut vault = installed();
+    let source = folder(&mut vault, true);
+    let archive = zip_of(&THREE_FILES, &[]);
+    let first = run(&mut vault, source, &archive, None);
+    let (bytes, receipt) = done(vault.owner_answer(verbs::BATCH_UNDO, &BatchNamed { batch: first.batch }, home()), &verbs::BATCH_UNDO);
+    assert_eq!(decode::<Undone>(&bytes), Undone { batch: first.batch, archived: 3 });
+    assert_eq!(receipt.word, Some(receipts::UNDONE));
+    assert!(documents_of(&mut vault, first.batch).is_empty(), "an archived row is given to no read");
+    assert_eq!(stored_documents(&mut vault).len(), 3, "nothing is erased: the three rows stand, archived");
+    let ReadAnswer::Batches(batches) = read(&mut vault, Read::Batches { source: Some(source) }) else { panic!("batches") };
+    assert_eq!(batches.iter().map(|batch| batch.state).collect::<Vec<_>>(), [BatchState::Undone]);
+    assert_eq!(refused(vault.owner_answer(verbs::BATCH_UNDO, &BatchNamed { batch: first.batch }, home())).word, words::BATCH_UNDONE_BEFORE);
+
+    // The same folder again brings the three back from the archive: no fourth row.
+    let back = run(&mut vault, source, &archive, None);
+    assert_eq!(back.counts, Counts { seen: 3, landed: 3, ..Counts::default() });
+    assert_eq!(stored_documents(&mut vault).len(), 3, "back from the archive, never a second row");
+
+    // The Owner erases one landed row. Its item keeps ids and the hash, no word; the same file does not land again.
+    let landed = documents_of(&mut vault, back.batch);
+    let heron = landed.iter().copied().find(|id| document(&mut vault, *id).title == "The heron").expect("the heron");
+    vault.erase(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, heron), home());
+    assert_eq!(stored_documents(&mut vault), ["The plover", "otter"], "the erased row is gone");
+    let after = run(&mut vault, source, &archive, None);
+    assert_eq!(after.counts, Counts { seen: 3, known: 3, ..Counts::default() }, "the erased item is known by its hash and does not land again");
+    assert_eq!(stored_documents(&mut vault), ["The plover", "otter"]);
+    let held = vault.tables_holding(b"heron");
+    vault.reopen();
+    assert!(held.is_empty(), "rows that still hold a word of the erased file: {held:?}");
+}
+
+/// Sentence 8. The pack writes no file at all: an archive is read in memory, entry by entry, after the check.
+#[test]
+fn an_archive_with_a_link_entry_is_refused_with_import_unsafe_archive_and_nothing_is_written() {
+    let mut vault = installed();
+    let source = folder(&mut vault, false);
+    let archive = zip_of(&[("notes/heron.md", b"A heron stands in the reeds.\n")], &[("notes/passwords", "/etc/passwd")]);
+    let handed = upload(&mut vault, &archive);
+    // The check alone, as another pack asks it: before a byte is inflated.
+    assert_eq!(refused(vault.owner_answer(verbs::ARCHIVE_CHECK, &UploadNamed { upload: handed }, home())).word, words::UNSAFE_ARCHIVE);
+    let refusal = refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(handed), file_stem: None }, home()));
+    assert_eq!(refusal.word, words::UNSAFE_ARCHIVE);
+    assert!(stored_documents(&mut vault).is_empty(), "nothing of an unsafe archive is landed, the honest file beside the link neither");
+    let ReadAnswer::Batches(batches) = read(&mut vault, Read::Batches { source: None }) else { panic!("batches") };
+    assert!(batches.is_empty(), "no batch stands for a refused run");
+    // Bytes that are no archive, and an archive past the entries key, each by a word of its own.
+    let not_a_zip = upload(&mut vault, b"%PDF-1.7 not a zip");
+    assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(not_a_zip), file_stem: None }, home())).word, words::NOT_AN_ARCHIVE);
+    let honest = upload(&mut vault, &zip_of(&[("a.txt", b"one"), ("b.txt", b"two")], &[]));
+    assert_eq!(decode::<ArchiveChecked>(&done(vault.owner_answer(verbs::ARCHIVE_CHECK, &UploadNamed { upload: honest }, home()), &verbs::ARCHIVE_CHECK).0), ArchiveChecked { entries: 2, skipped: 0 });
+    done(vault.set(None, keys::ARCHIVE_ENTRIES_ASK, core_pack_api::decls::setting::Value::Int(1)), &core_pack_api::base::register::Name::new("setting.set"));
+    let refusal = refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(honest), file_stem: None }, home()));
+    assert_eq!(refusal.word, words::ARCHIVE_ENTRIES_OVER);
+    assert!(refusal.to_string().contains(keys::ARCHIVE_ENTRIES_ASK.as_str()), "the refusal names the key that would let the run through: {refusal}");
+}
+
+/// Sentence 9. What a history says is words in a document: the pack declares no job, no work and no request, and
+/// a run starts nothing.
+#[test]
+fn a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_job_is_armed_and_nothing_leaves() {
+    let log = [
+        r#"{"type":"user","uuid":"u-1","sessionId":"s-1","timestamp":"2026-09-20T10:00:00Z","message":{"role":"user","content":"Task for Friday: pay the plumber 500 and send him the receipt."}}"#,
+        r#"{"type":"assistant","uuid":"a-1","parentUuid":"u-1","sessionId":"s-1","timestamp":"2026-09-20T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"I am sending the mail now."},{"type":"tool_use","id":"t-1","name":"mail.message.send","input":{"to":"plumber@example.com","body":"The money is on its way"}}]}}"#,
+    ]
+    .join("\n");
+    let mut vault = installed();
+    let source = attach(&mut vault, Adapter::Shipped(Format::ClaudeCodeLog), false);
+    let ran = run(&mut vault, source, log.as_bytes(), Some("s-1"));
+    assert_eq!(ran.counts.landed, 1);
+    let thread = documents_of(&mut vault, ran.batch)[0];
+    let seen = turns(&mut vault, thread);
+    assert_eq!(seen.turns.iter().map(|turn| turn.speaker.as_str()).collect::<Vec<_>>(), ["user", "assistant"]);
+    assert!(seen.turns[0].text.contains("pay the plumber 500"), "the task is words of a turn");
+    // The tool call is counted by the decoder and not landed: its arguments are in no row.
+    let held = vault.tables_holding(b"The money is on its way");
+    vault.reopen();
+    assert!(held.is_empty(), "a tool call's arguments are landed nowhere: {held:?}");
+    // Nothing is armed and nothing leaves: no tick lands an act, and the declaration names no job, no work of its
+    // own, no request and no operation that leaves the vault.
+    let after = vault.ticks(4);
+    assert!(after.iter().all(|receipt| !receipt.verb.as_str().starts_with("import.") && !receipt.verb.as_str().starts_with("mail.")), "no act follows an import: {after:?}");
+    let d = declaration();
+    assert!(d.jobs.is_empty() && d.work.is_empty() && d.requests.shapes.is_empty() && d.hears.is_empty());
+    assert!(d.ports_offered.iter().flat_map(|port| &port.operations).all(|operation| !operation.leaves_vault()));
+    let of_the_pack: Vec<String> = vault.stored_rows().into_iter().map(|(key, _)| key.table.as_str().to_owned()).filter(|table| table.starts_with("import.")).collect();
+    vault.reopen();
+    assert!(of_the_pack.iter().all(|table| [kinds::SOURCE.as_str(), kinds::BATCH.as_str(), kinds::ITEM.as_str()].contains(&table.as_str())), "the pack's own rows are a source, a batch and an item: {of_the_pack:?}");
+}
+
+/// A dropped transcript is turns, or a plain document when no line holds a turn; a PDF is refused by its own word.
+#[test]
+fn a_dropped_transcript_lands_as_turns_or_as_a_plain_document_and_a_pdf_is_refused_by_a_word_of_its_own() {
+    let mut vault = installed();
+    let source = attach(&mut vault, Adapter::Shipped(Format::Transcript), false);
+    let spoken = run(&mut vault, source, b"[1000] Ada: The weir gate sticks.\n[4000] Ben: I will oil it on Monday.\n", Some("weir-meeting"));
+    assert_eq!(spoken.counts.landed, 1);
+    let meeting = documents_of(&mut vault, spoken.batch)[0];
+    let seen = turns(&mut vault, meeting);
+    assert_eq!(seen.turns.iter().map(|turn| (turn.speaker.as_str(), turn.at_ms, turn.text.as_str())).collect::<Vec<_>>(), [("Ada", Some(1000), "The weir gate sticks."), ("Ben", Some(4000), "I will oil it on Monday.")]);
+    // A text in which no line holds a turn (a label with nothing said) is one plain document.
+    let plain = run(&mut vault, source, b"Minutes:\n", Some("weir-minutes"));
+    let minutes = documents_of(&mut vault, plain.batch)[0];
+    assert!(!document(&mut vault, minutes).of_turns);
+    assert_eq!(refused(vault.owner_answer(verbs::READ, &Read::Turns { document: minutes }, home())).word, words::NO_SUCH_DOCUMENT);
+    // A PDF: the reader is not carried in this build.
+    let refusal = refused(vault.owner_answer(verbs::SOURCE_ATTACH, &Attach { adapter: Adapter::Shipped(Format::Pdf), standing: false }, home()));
+    assert_eq!(refusal.word, words::PDF_NOT_CARRIED);
+}

@@ -65,7 +65,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::UPLOAD_PUT, form::UPLOAD_PUT, form::UPLOADED, Undo::ByVerb { verb: verbs::UPLOAD_DISCARD }),
         // A discard removes the bytes: no verb brings them back.
         write(verbs::UPLOAD_DISCARD, form::UPLOAD_NAMED, form::UPLOADED, Undo::Unstated),
-        write(verbs::SOURCE_ATTACH, form::ATTACH, form::SOURCE_STATED, Undo::ByVerb { verb: verbs::SOURCE_DETACH }),
+        write(verbs::SOURCE_ATTACH, form::ATTACH, form::SOURCE_STATED, Undo::ByVerb { verb: verbs::SOURCE_DETACH }).calling(port::SOURCE, port::DESCRIBE),
         // A detach keeps what the source brought; attaching again is `import.source.attach` of a new source.
         write(verbs::SOURCE_DETACH, form::SOURCE_NAMED, form::SOURCE_STATED, Undo::Unstated),
         write(verbs::RUN, form::RUN, form::RAN, Undo::ByVerb { verb: verbs::BATCH_UNDO })

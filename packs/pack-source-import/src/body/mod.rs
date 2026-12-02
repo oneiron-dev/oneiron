@@ -8,8 +8,8 @@ mod read;
 mod run;
 
 use crate::declaration::declaration;
-use crate::forms::{Adapter, Attach, BatchState, Counts, Format, ItemState, SourceNamed, SourceState, SourceStated, UploadNamed, UploadPut, Uploaded};
-use crate::{keys, kinds, purposes, verbs, words};
+use crate::forms::{Adapter, Attach, BatchState, Counts, DescribeAsked, Described, Format, ItemState, SourceNamed, SourceState, SourceStated, UploadNamed, UploadPut, Uploaded};
+use crate::{keys, kinds, port, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{MemoryCalls, TABLE_ENTITY, WriteContext, Writer, WriterClass};
@@ -191,9 +191,17 @@ impl Act<'_> {
         done(&Uploaded { upload: args.upload, len: row.len }, Batch::new().delete(key))
     }
 
+    /// A shipped adapter is attached as it is named. A filler is asked to describe itself first: a pack that does
+    /// not fill the port is no adapter, and a source that cannot stay attached is not attached as standing.
     fn source_attach(&self, args: Attach) -> Result<Answer, Refusal> {
-        if args.adapter == Adapter::Shipped(Format::Pdf) {
-            return refuse(words::PDF_NOT_CARRIED, "this build carries no reader of a PDF (it waits for a PDF leaf with a bound on each decoded stream)");
+        match &args.adapter {
+            Adapter::Shipped(Format::Pdf) => return refuse(words::PDF_NOT_CARRIED, "this build carries no reader of a PDF (it waits for a PDF leaf with a bound on each decoded stream)"),
+            Adapter::Shipped(_) => {}
+            Adapter::Filler(pack) => match run::ask::<Described>(self, pack, port::DESCRIBE, encode(&DescribeAsked {}))? {
+                Err(held) => return Ok(Answer::waiting_on(held)),
+                Ok(described) if args.standing && !described.can_stay_attached => return refuse(words::CANNOT_STAY_ATTACHED, format!("the source of the pack {pack} says it cannot stay attached: attach it for one run")),
+                Ok(_) => {}
+            },
         }
         let source = Id::of(purposes::SOURCE, &[&self.cx.act.to_stored()]);
         let row = SourceRow { adapter: args.adapter, standing: args.standing, state: SourceState::Attached, by: self.cx.actor.id };
