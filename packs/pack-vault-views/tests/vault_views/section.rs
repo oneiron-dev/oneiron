@@ -113,16 +113,13 @@ fn the_inbox_is_not_empty_behind_more_than_a_window_of_items_its_reader_is_not_s
     assert_eq!((bens.rows.len(), bens.total, bens.counts[0].count, bens.counts[0].rows.len()), (16, 260, 260, 16), "bounded rows, and the total of a slice of more than one window");
 }
 
-/// The port's two forms against the bytes the board's published names give (postcard, the fields in the order
-/// written there, an enum's variants numbered from 0 in the order written): one request and one answer, written
-/// out here byte by byte from that page, not from this crate's types. The same comparison with the board's own
-/// crate is owed when it has landed (`NOTES.md`).
+/// The port's two forms are the board crate's own, byte for byte: a request and an answer that use every field
+/// and a case of each enum written by this crate read as the board's types, and the board's bytes of them are this
+/// crate's bytes.
 #[test]
-fn the_request_and_the_answer_of_the_boards_section_are_the_published_bytes() {
+fn the_request_and_the_answer_of_the_boards_section_are_the_board_crates_own_forms_byte_for_byte() {
+    use pack_context_board::forms as board;
     let key = RowKey::new(Name::new("views.activity_item"), vec![1, 2]);
-    // A row key: its table's name (length, text), then its key (length, bytes).
-    let key_bytes: Vec<u8> = [&[19u8][..], b"views.activity_item", &[2, 1, 2]].concat();
-
     let request = SectionRequest {
         part: Part::Query,
         message: Some("hi".into()),
@@ -131,44 +128,20 @@ fn the_request_and_the_answer_of_the_boards_section_are_the_published_bytes() {
         after: Some(key.clone()),
         layout: SectionLayoutState { folded: true, keep: vec![key.clone()], who: Some(WhoFilter::Class(ActorClass::Agent)), status: vec!["new".into()] },
     };
-    let published: Vec<u8> = [
-        &[1u8][..],              // 1. part: Query, the second of `Part { State, Query }`
-        &[1, 2], b"hi",          // 2. message: Some, two bytes
-        &[0xB0, 0x09],           // 3. budget_tokens: 1200
-        &[16],                   // 4. rows_max
-        &[1], &key_bytes,        // 5. after: Some(key)
-        &[1],                    // 6.1 layout.folded
-        &[1], &key_bytes,        // 6.2 layout.keep: one key
-        &[1, 2, 1],              // 6.3 layout.who: Some, `Class` the third of four, `Agent` the second of three
-        &[1, 3], b"new",         // 6.4 layout.status: one token
-    ]
-    .concat();
-    assert_eq!(postcard::to_allocvec(&request).expect("plain data"), published, "the request, byte for byte");
-    assert_eq!(postcard::from_bytes::<SectionRequest>(&published).expect("the published request reads"), request);
-
+    let ours = postcard::to_allocvec(&request).expect("plain data");
+    let theirs: board::SectionRequest = postcard::from_bytes(&ours).expect("the board reads this crate's request");
+    assert_eq!(postcard::to_allocvec(&theirs).expect("plain data"), ours, "the request, byte for byte");
     let answer = SectionAnswer {
         rows: vec![TypedRow {
             key: key.clone(),
             cells: vec![Cell { label: "at".into(), value: CellValue::At(Moment(7)) }, Cell { label: "line".into(), value: CellValue::Text("x".into()) }],
             verbs: vec![verbs::MARK],
-            pinned: false,
+            pinned: true,
         }],
         total: 3,
         counts: vec![Count { label: "new".into(), count: 2, rows: vec![key] }],
     };
-    let published: Vec<u8> = [
-        &[1u8][..], &key_bytes,  // 1. rows: one typed row; its key
-        &[2],                    //    cells: two
-        &[2], b"at", &[3, 7],    //    label, then `At` the fourth of `CellValue`, the moment 7
-        &[4], b"line", &[0, 1], b"x", // label, then `Text` the first, one byte
-        &[1, 10], b"views.mark", //    verbs: one name
-        &[0],                    //    pinned: false
-        &[3],                    // 2. total
-        &[1],                    // 3. counts: one
-        &[3], b"new", &[2],      //    label, count
-        &[1], &key_bytes,        //    rows: one key
-    ]
-    .concat();
-    assert_eq!(postcard::to_allocvec(&answer).expect("plain data"), published, "the answer, byte for byte");
-    assert_eq!(postcard::from_bytes::<SectionAnswer>(&published).expect("the published answer reads"), answer);
+    let ours = postcard::to_allocvec(&answer).expect("plain data");
+    let theirs: board::SectionAnswer = postcard::from_bytes(&ours).expect("the board reads this crate's answer");
+    assert_eq!(postcard::to_allocvec(&theirs).expect("plain data"), ours, "the answer, byte for byte");
 }
