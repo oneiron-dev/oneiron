@@ -63,7 +63,7 @@ pub fn dispatch() -> Declaration {
     d.words.role_presets = vec![RolePreset { role: MEMBER, powers: vec![TRY] }];
     // Every holder on the way narrows the onward calls: the try's pack holds the powers its seat's entry calls, and
     // the power of the verb an endpoint's answer names (sentence 4), so that a seat that obeyed it would not be stopped here.
-    d.grant_asked.powers = [outside::AGENTDEF_GET, outside::MODEL_OFFERS, outside::MODEL_BIND, outside::MODEL_ATTEMPT_FREE_UNKEPT, pack_tasks::verbs::CANCEL_FORCE].into_iter().collect();
+    d.grant_asked.powers = [outside::AGENTDEF_GET, outside::MODEL_OFFERS, outside::MODEL_ATTEMPT_FREE_UNKEPT, pack_tasks::verbs::CANCEL_FORCE].into_iter().collect();
     d
 }
 

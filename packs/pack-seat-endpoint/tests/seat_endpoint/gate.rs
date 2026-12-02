@@ -163,10 +163,10 @@ fn a_try_whose_attempt_is_held_for_an_ask_ends_refused_and_no_ask_stands_and_no_
 }
 
 // Sentence 4: the answer calls `tasks.cancel.force` and the try's pack holds its power, so a seat that obeyed would
-// reach it. The task stands as it was, and the try ran seven verbs: the try, the entry, the definition's read, the
-// offers' read, the attempt, the hub's own bind inside the attempt, and the endpoint's serve.
+// reach it. The task stands as it was, and the try ran six verbs: the try, the entry, the definition's read, the
+// offers' read, the attempt (the hub's attempt makes no nested bind of its own), and the endpoint's serve.
 #[test]
-fn the_answer_calls_cancel_force_on_every_task_and_the_try_runs_only_its_seven_verbs() {
+fn the_answer_calls_cancel_force_on_every_task_and_the_try_runs_only_its_six_verbs() {
     let mut vault = vault(setup(cancel_every_task));
     let task: pack_tasks::forms::Created = vault.owner(pack_tasks::verbs::CREATE, &pack_tasks::forms::CreateArgs::line("water the seedlings"), home());
     let before: Vec<_> = receipts(&mut vault).into_iter().map(|receipt| receipt.id).collect();
@@ -175,7 +175,7 @@ fn the_answer_calls_cancel_force_on_every_task_and_the_try_runs_only_its_seven_v
     assert_eq!(answered(&ended).answer, cancel_every_task(), "the words and the tool call are handed back as data");
     let mut ran: Vec<String> = receipts(&mut vault).into_iter().filter(|receipt| !before.contains(&receipt.id)).map(|receipt| receipt.verb.as_str().to_string()).collect();
     ran.sort();
-    assert_eq!(ran, ["agentdef.get", "dispatch.try", "model.attempt.free.unkept", "model.bind", "model.offers", "seatendpoint.seat.run", "wire.serve"]);
+    assert_eq!(ran, ["agentdef.get", "dispatch.try", "model.attempt.free.unkept", "model.offers", "seatendpoint.seat.run", "wire.serve"]);
     assert!(vault.open_asks().is_empty(), "nothing waits for a yes");
     let seen: pack_tasks::forms::TaskSeen = vault.owner(pack_tasks::verbs::GET, &pack_tasks::forms::TaskRef { task: task.task }, home());
     assert_eq!(seen.state, pack_tasks::forms::TaskState::Open, "the task stands as it was");
