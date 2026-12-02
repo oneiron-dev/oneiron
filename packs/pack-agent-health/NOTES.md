@@ -1,13 +1,14 @@
 # agent-health (`health`): notes of the first build
 
 ## The three numbers (on the builders' machine)
-- Lines of Rust: 2,875 in the crate; 1,965 of code and 910 of tests (`src/tests.rs` 287, `tests/agent_health/` 623).
+- Lines of Rust: 2,943 in the crate; 1,978 of code and 965 of tests (`src/tests.rs` 300, `tests/agent_health/` 665).
   The second mend run added 354 lines of code (net; about 195 of them the published forms of `tasks`, `agent-definitions` and
-  `agent-dispatch`, spelt again as the rules ask) and 246 of tests. The old code the built pieces stand for: about 3,500
-  lines (table below); the brief's estimate for the whole pack is 5,500 against 11,111 old lines.
-- `cargo check -p pack-agent-health` after a warm one-line edit: 0.45 s; its tests (`tools/test_change.py`): build 0.3 s,
-  run 1.9 s (on a shared machine, load 23).
-- Tests: 36 (18 pure, 18 through the base host), one test binary. The base-host tests install the landed packs `tasks`
+  `agent-dispatch`, spelt again as the rules ask) and 246 of tests; the follow-up run after the landing 13 of code (net) and
+  55 of tests. The old code the built pieces stand for: about 3,500 lines (table below); the brief's estimate for the whole
+  pack is 5,500 against 11,111 old lines.
+- `cargo check -p pack-agent-health` after a warm one-line edit: 0.78 s; its tests (`tools/test_change.py`): build 1.2 s,
+  run 0.9 s (on a shared machine, load 15).
+- Tests: 38 (19 pure, 19 through the base host), one test binary. The base-host tests install the landed packs `tasks`
   (whose tries are sealed) and, for sentence 8, `agent-definitions`, as dev-dependencies.
 
 ## The gate (the brief's section 6), sentence by sentence
