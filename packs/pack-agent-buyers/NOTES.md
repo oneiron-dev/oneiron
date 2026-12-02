@@ -2,8 +2,9 @@
 
 - Lines of Rust: 66 of code (`src/lib.rs`, `src/declaration.rs`, unchanged by the mend run), 387 of tests (290
   before the mend run); the old code it stands for: 0 lines (none was found).
-- `cargo check -p pack-agent-buyers` after a one-line edit: 0.12, 0.19 and 0.12 s; its tests, build and run: 1.3 s (mend run; the first build: 0.16 to 0.18 s and 2.2 to 2.7 s)
-  (`tools/crate_seconds.sh`, three runs on the builders' machine, shared with other builders).
+- `cargo check -p pack-agent-buyers` after a one-line edit: 0.12, 0.19 and 0.12 s; its tests, build and run: 1.3 s
+  (mend run: wall seconds of each cargo command after a one-line edit of `src/lib.rs`, on the builders' machine,
+  shared with other builders; the first build measured 0.16 to 0.18 s and 2.2 to 2.7 s with `tools/crate_seconds.sh`).
 - Gate: 2 sentences passed, 4 not passed (G14; G14 and `artifacts`; `artifacts` and G14; AB-G1); the table
   below. Before the mend run it read 3 passed: sentence 4 was proved on a note, and the sentence speaks of an
   artifact.
