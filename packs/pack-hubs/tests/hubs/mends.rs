@@ -6,9 +6,11 @@ use crate::harness::*;
 use core_gate::types::CallAnswer;
 use core_pack_api::ActInput;
 use core_pack_api::base::register::Name;
+use crate::market;
 use core_pack_api::decls::grant::{Holder, Reach, roles};
 use pack_hubs::forms::*;
 use pack_hubs::{hub_key, kinds, verbs, words};
+use proofs_host::done;
 
 /// The requests the marketplace saw whose path or query holds `words`.
 fn seen_holding(vault: &Vault, words: &str) -> usize {
@@ -119,4 +121,80 @@ fn a_settlement_of_a_proposal_that_was_replaced_or_whose_refs_pin_changed_is_ref
     assert_eq!(settled.state, UpdateState::Taken);
     assert_eq!(vault.definitions().len(), 2);
     assert_eq!(vault.list().remove(0).refs[0].latest_taken.as_deref(), Some(replaced_hash.as_str()));
+}
+
+/// A take belongs to its source: two refs that serve the same bytes for different takers are two packages of one
+/// set of bytes. The take of the one whose taker is not installed is refused by the route and lands nowhere; the
+/// take of the other goes to its own taker and marks its own ref, and the first still waits.
+#[test]
+fn two_refs_with_the_same_bytes_and_different_takers_are_each_taken_by_their_own_taker() {
+    let mut vault = Vault::installed();
+    let files = definition_files("Count the otters at dusk and say how many.");
+    let hash = hash_of(&files);
+    let (agents, mirror) = ("agents/otter-watcher", "mirror/otter-watcher");
+    vault.shelve(agents, "rev-7", files.clone());
+    vault.shelve(mirror, "rev-7", files);
+    let a = vault.put_hub(HUB_NAME, market::HOST_A, HubTrust::Community);
+    vault.follow(a, agents, &hash, Name::new("agentdef.definition"), pack_agent_definitions::PACK);
+    let b = vault.put_hub("Marshlight shelf", market::HOST_B, HubTrust::Untrusted);
+    vault.follow(b, mirror, &hash, Name::new("skills.skill"), Name::new("skills"));
+    vault.fetch(a, agents);
+    vault.fetch(b, mirror);
+    assert_eq!(vault.large_bytes_holding(b"Count the otters at dusk").len(), 1, "the bytes are kept once, by their hash");
+    vault.reopen();
+
+    let refused = word_of(vault.take_from(b, mirror, &hash, home()));
+    assert!(["pack.route_halted", "gate.not_a_filler"].contains(&refused.as_str()), "the second ref's taker is not installed: {refused}");
+    assert!(vault.definitions().is_empty(), "nothing landed at the other ref's taker");
+
+    done(vault.take_from(a, agents, &hash, home()), &verbs::TAKE);
+    assert_eq!(vault.definitions().len(), 1);
+    let taken_of = |vault: &mut Vault, hub| vault.list().into_iter().find(|listed| listed.hub.hub == hub).expect("the hub").refs.remove(0).latest_taken;
+    assert_eq!((taken_of(&mut vault, a), taken_of(&mut vault, b)), (Some(hash.clone()), None), "the take marks its own ref");
+    assert_eq!(vault.stored_in(&kinds::PACKAGE), 1, "the package of the other ref still waits");
+}
+
+/// A fetch at another place of bytes that are already held answers as any fetch does: it keeps its own package
+/// row and origin row there, and neither place is shown anything of the other's.
+#[test]
+fn a_fetch_at_a_second_place_of_bytes_already_held_keeps_its_own_package_and_tells_nothing_of_the_first() {
+    let mut vault = Vault::installed();
+    let (first, hash) = vault.hub_following_the_skill();
+    vault.fetch(first, REF);
+    let put = HubPut { name: "Marshlight shelf".into(), kind: HubKind::HttpIndex, endpoint: endpoint(market::HOST_B), trust: HubTrust::Untrusted, filler: Some(market::PACK) };
+    let second = vault.owner::<_, HubDone>(verbs::PUT, &put, elsewhere()).hub;
+    let set = RefSet { hub: second, ref_string: REF.into(), pin: HubPin::ContentHash(hash.clone()), policy: HubSyncPolicy::ContentHashFrozen, take_updates: false, kind: Name::new("skills.skill"), taker: Name::new("skills") };
+    vault.owner::<_, HubDone>(verbs::REF_SET, &set, elsewhere());
+    let fetched: PackageDone = vault.owner(verbs::FETCH, &RefArgs { hub: second, ref_string: REF.into() }, elsewhere());
+    assert_eq!(fetched, PackageDone { content_hash: hash.clone(), package_changed: true, origin_written: true }, "as the first fetch of these bytes anywhere");
+
+    let package = PackageArgs { content_hash: hash.clone() };
+    let there: Vec<OriginRow> = vault.owner(verbs::ORIGIN, &package, elsewhere());
+    assert_eq!(there.iter().map(|origin| origin.hub).collect::<Vec<_>>(), vec![second]);
+    assert_eq!(vault.origins(&hash).iter().map(|origin| origin.hub).collect::<Vec<_>>(), vec![first]);
+    assert_eq!(vault.stored_in(&kinds::PACKAGE), 2, "a row at each place");
+    assert_eq!(vault.large_bytes_holding(b"Count the herons").len(), 1, "one set of bytes");
+    vault.reopen();
+}
+
+/// A take leaves a durable link to its holder on its origin row: after a take from A and the removal of A, a fetch
+/// and a drop of the same bytes from B delete B's origin and leave A's, with the signals of what is in use.
+#[test]
+fn after_a_take_from_one_hub_and_its_removal_a_drop_of_the_same_bytes_from_another_leaves_the_first_origin() {
+    let mut vault = Vault::installed();
+    let ref_string = "agents/otter-watcher";
+    let (a, hash) = vault.definition_in_use(ref_string);
+    vault.owner::<_, HubDone>(verbs::REMOVE, &HubArgs { hub: a }, home());
+    let b = vault.put_hub("Marshlight shelf", market::HOST_B, HubTrust::Untrusted);
+    vault.follow(b, ref_string, &hash, Name::new("agentdef.definition"), pack_agent_definitions::PACK);
+    vault.fetch(b, ref_string);
+    assert_eq!(vault.origins(&hash).len(), 2, "one origin per source");
+
+    let dropped = vault.drop_from(b, ref_string, &hash);
+    assert_eq!(dropped, PackageDone { content_hash: hash.clone(), package_changed: true, origin_written: false });
+    assert_eq!(vault.origins(&hash).iter().map(|origin| origin.hub).collect::<Vec<_>>(), vec![a], "the origin of what was taken stands");
+    let signals: Vec<Signal> = vault.owner(verbs::SIGNALS, &PackageArgs { content_hash: hash }, home());
+    assert_eq!(signals.len(), 1, "and the signal of what is in use");
+    assert_eq!(vault.stored_in(&kinds::PACKAGE), 0);
+    assert_eq!(vault.definitions().len(), 1);
 }

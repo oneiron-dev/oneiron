@@ -1,12 +1,14 @@
 //! A fetched package: `hubs.fetch`, `hubs.drop`, `hubs.origin`. Old rules: a package is kept only whole and by
 //! its content hash (`package_tree`), under the bounds of a package (`skill_archive`); bytes that are not the
 //! bytes a ref is pinned to are dropped before anything reads them; the same content through two hubs is one
-//! package with two origin rows.
+//! set of bytes with two origin rows. A package's row is its source's (the hub and the ref it was fetched from);
+//! an origin that was taken carries a durable link to its holder (old `source_custody`: kept rows hold holder
+//! and hash, not source bytes).
 
 use super::hub_rows::hub_shown;
 use super::{HubsBody, bound, done, draft, encode, exactly, invalid, key_of_this_act, no_such_package, origin_prefix, own_row, own_rows, package_key, ref_key, stored, transport_not_built, under_hash};
 use crate::declaration::defaults;
-use crate::forms::{FetchRequest, FetchedPackage, HubKind, HubPin, OriginRow, PackageArgs, PackageDone, PackageFile, PackageRow, RefArgs, RefRow};
+use crate::forms::{FetchRequest, FetchedPackage, HubKind, HubPin, OriginKept, OriginRow, PackageArgs, PackageDone, PackageFile, PackageOfRef, PackageRow, RefArgs, RefRow};
 use crate::package_tree::tree_hash;
 use crate::ref_policy::{check_content_hash_hex, check_hub_text};
 use crate::skill_archive::{PackageBounds, encoded_file_bytes};
@@ -62,11 +64,11 @@ fn check_pin(pin: &HubPin, content_hash: &str, revision: &str) -> Result<(), Ref
     }
 }
 
-/// A package row the call may see, with its key.
-pub(super) fn package_shown(view: &dyn View, cx: &ActContext, content_hash: &str) -> Result<(RowKey, Row, PackageRow), Refusal> {
-    check_content_hash_hex(content_hash).map_err(invalid)?;
-    let key = package_key(content_hash);
-    let row = own_row(view, cx, &key).ok_or_else(|| no_such_package(content_hash))?;
+/// The package row of one source that the call may see, with its key.
+pub(super) fn package_shown(view: &dyn View, cx: &ActContext, of: &PackageOfRef) -> Result<(RowKey, Row, PackageRow), Refusal> {
+    check_content_hash_hex(&of.content_hash).map_err(invalid)?;
+    let key = package_key(&of.content_hash, &of.hub, &of.ref_string);
+    let row = own_row(view, cx, &key).ok_or_else(|| no_such_package(&of.content_hash))?;
     let package = stored(&row)?;
     Ok((key, row, package))
 }
@@ -133,9 +135,11 @@ impl HubsBody {
         let (files, content_hash) = checked_package(fetched.files, &bounds)?;
         check_pin(&followed.pin, &content_hash, &fetched.revision)?;
 
-        // What a fetch keeps lands at the place of the ref's row: where the hub lives, whoever asked.
+        // What a fetch keeps lands at the place of the ref's row: where the hub lives, whoever asked. The package's
+        // row is this source's own (its kind, its taker): the same bytes held for another source, here or at a
+        // place this call does not reach, change nothing of this answer; the Store keeps the bytes once.
         let mut batch = Batch::new();
-        let package_key = package_key(&content_hash);
+        let package_key = package_key(&content_hash, &hub.hub, &followed.ref_string);
         let package_changed = own_row(view, cx, &package_key).is_none();
         if package_changed {
             let bytes = encode(&files);
@@ -146,7 +150,7 @@ impl HubsBody {
         let origin_prefix = origin_prefix(&content_hash, &hub.hub, &followed.ref_string);
         let origin_written = own_rows(view, cx, &kinds::ORIGIN, &origin_prefix).is_empty();
         if origin_written {
-            let origin = OriginRow { content_hash: content_hash.clone(), hub: hub.hub, ref_string: followed.ref_string.clone(), pin: followed.pin.clone(), revision: fetched.revision };
+            let origin = OriginKept { content_hash: content_hash.clone(), hub: hub.hub, ref_string: followed.ref_string.clone(), pin: followed.pin.clone(), revision: fetched.revision, holder: None };
             batch = batch.put(draft(key_of_this_act(kinds::ORIGIN, &origin_prefix, cx), kinds::ORIGIN, ref_row.place, &origin)?);
         }
         let mut followed = followed;
@@ -157,22 +161,24 @@ impl HubsBody {
         Ok(Fetching::Kept { kept: PackageDone { content_hash, package_changed, origin_written }, batch, followed, place: ref_row.place })
     }
 
-    /// `hubs.drop`: the package's row goes, and its bytes with it. An origin row stays only where its ref says
-    /// the hash was taken; the signals stay while an origin does.
-    pub(super) fn drop_package(&self, cx: &ActContext, view: &dyn View, args: PackageArgs) -> Result<Answer, Refusal> {
-        let (key, _, _) = package_shown(view, cx, &args.content_hash)?;
-        let mut batch = Batch::new().delete(key);
-        let mut origin_stays = false;
+    /// `hubs.drop`: the package's row of this source goes, and the bytes with their last row. Of the origins only
+    /// this source's go, and only where nothing was taken from it (no holder link). The signals of the hash go
+    /// when nothing of it is left in reach: no origin and no other package. Whether a holder still lives is its
+    /// taker's to know: an origin with a holder is deleted with its last holder only once the core does it (G85).
+    pub(super) fn drop_package(&self, cx: &ActContext, view: &dyn View, args: PackageOfRef) -> Result<Answer, Refusal> {
+        let (key, _, _) = package_shown(view, cx, &args)?;
+        let mut batch = Batch::new().delete(key.clone());
+        let of_this_source = origin_prefix(&args.content_hash, &args.hub, &args.ref_string);
+        let mut origins_left = 0usize;
         for (origin_key, row) in own_rows(view, cx, &kinds::ORIGIN, &under_hash(&args.content_hash)) {
-            let origin: OriginRow = stored(&row)?;
-            let taken = own_row(view, cx, &ref_key(&origin.hub, &origin.ref_string)).and_then(|row| stored::<RefRow>(&row).ok()).is_some_and(|followed| followed.latest_taken.as_deref() == Some(args.content_hash.as_str()));
-            if taken {
-                origin_stays = true;
-            } else {
+            if origin_key.key.starts_with(&of_this_source) && stored::<OriginKept>(&row)?.holder.is_none() {
                 batch = batch.delete(origin_key);
+            } else {
+                origins_left += 1;
             }
         }
-        if !origin_stays {
+        let other_packages = own_rows(view, cx, &kinds::PACKAGE, &under_hash(&args.content_hash)).iter().filter(|(other, _)| *other != key).count();
+        if origins_left == 0 && other_packages == 0 {
             for (signal_key, _) in own_rows(view, cx, &kinds::SIGNAL, &under_hash(&args.content_hash)) {
                 batch = batch.delete(signal_key);
             }
@@ -183,7 +189,7 @@ impl HubsBody {
     /// `hubs.origin`: where a hash came from, one row per hub and ref.
     pub(super) fn origins(&self, cx: &ActContext, view: &dyn View, args: PackageArgs) -> Result<Answer, Refusal> {
         check_content_hash_hex(&args.content_hash).map_err(invalid)?;
-        let origins: Vec<OriginRow> = own_rows(view, cx, &kinds::ORIGIN, &under_hash(&args.content_hash)).iter().filter_map(|(_, row)| stored(row).ok()).collect();
+        let origins: Vec<OriginRow> = own_rows(view, cx, &kinds::ORIGIN, &under_hash(&args.content_hash)).iter().filter_map(|(_, row)| stored::<OriginKept>(row).ok()).map(OriginKept::origin).collect();
         Ok(Answer { output: encode(&origins), ..Answer::default() })
     }
 }

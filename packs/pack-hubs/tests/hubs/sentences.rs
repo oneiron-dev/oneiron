@@ -84,7 +84,7 @@ fn a_take_hands_the_package_to_the_filler_of_the_taker_and_its_origin_names_hub_
     vault.follow(hub, ref_string, &hash, Name::new("agentdef.definition"), pack_agent_definitions::PACK);
     vault.fetch(hub, ref_string);
 
-    let answer = vault.take_at(&hash, home());
+    let answer = vault.take_from(hub, ref_string, &hash, home());
     let took: TakeDone = decode(&done(answer, &verbs::TAKE).0);
     let taken = took.taken.expect("the taker's answer is at hand");
     assert_eq!(taken.state, Name::new("agentdef.receipt.off"), "the taker's own rule: a fetched definition lands off");
@@ -119,7 +119,7 @@ fn a_take_by_an_admin_lands_in_the_takers_rows_as_that_caller_at_the_place_of_th
     let admin_holder = Holder::person(admin.person);
     vault.give(admin_holder.clone(), Some(roles::ADMIN), &[], Reach::At(home()));
 
-    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&PackageArgs { content_hash: hash.clone() }).expect("plain data"), binds: vec![pack_hubs::package_key(&hash)], ..ActInput::default() };
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&package_of(hub, ref_string, &hash)).expect("plain data"), binds: vec![pack_hubs::package_key(&hash, &hub, ref_string)], ..ActInput::default() };
     let took: TakeDone = decode(&done(vault.call(Some(admin.key.clone()), verbs::TAKE, frame, home()), &verbs::TAKE).0);
     let taken = took.taken.expect("the taker's answer is at hand");
 
@@ -142,12 +142,13 @@ fn with_the_scan_before_a_take_switched_off_a_take_writes_no_signal() {
     let hub = vault.put_hub(HUB_NAME, market::HOST_A, HubTrust::Community);
     vault.follow(hub, ref_string, &hash, Name::new("agentdef.definition"), pack_agent_definitions::PACK);
     vault.fetch(hub, ref_string);
-    done(vault.take_at(&hash, home()), &verbs::TAKE);
+    done(vault.take_from(hub, ref_string, &hash, home()), &verbs::TAKE);
     assert_eq!(vault.definitions().len(), 1);
     assert_eq!(vault.stored_in(&kinds::SIGNAL), 0);
 }
 
-/// Sentence 4: the same bytes fetched through a second hub make no second package and one more origin row.
+/// Sentence 4: the same bytes fetched through a second hub make no second package and one more origin row. The
+/// package is its bytes, kept once by their hash; each source has its own row of them (its kind, its taker).
 #[test]
 fn the_same_bytes_fetched_through_a_second_hub_make_no_second_package_and_one_more_origin_row() {
     let mut vault = Vault::installed();
@@ -155,7 +156,7 @@ fn the_same_bytes_fetched_through_a_second_hub_make_no_second_package_and_one_mo
     assert!(vault.fetch(first, REF).package_changed);
     let second = vault.put_hub("Marshlight shelf", market::HOST_B, HubTrust::Untrusted);
     vault.follow(second, REF, &hash, Name::new("skills.skill"), Name::new("skills"));
-    assert_eq!(vault.fetch(second, REF), PackageDone { content_hash: hash.clone(), package_changed: false, origin_written: true });
+    assert_eq!(vault.fetch(second, REF), PackageDone { content_hash: hash.clone(), package_changed: true, origin_written: true }, "the second source's own row");
 
     let hosts: Vec<String> = vault.market.seen().iter().filter_map(|seen| seen.header("host").map(str::to_owned)).collect();
     assert!(hosts.len() == 2 && hosts[0].starts_with(market::HOST_A) && hosts[1].starts_with(market::HOST_B), "each hub was asked at its own host: {hosts:?}");
@@ -164,7 +165,10 @@ fn the_same_bytes_fetched_through_a_second_hub_make_no_second_package_and_one_mo
     let mut both = vec![first, second];
     both.sort();
     assert_eq!(hubs, both);
-    assert_eq!((vault.stored_in(&kinds::PACKAGE), vault.stored_in(&kinds::ORIGIN)), (1, 2));
+    assert_eq!((vault.stored_in(&kinds::PACKAGE), vault.stored_in(&kinds::ORIGIN)), (2, 2));
+    let bytes = vault.large_bytes_holding(b"Count the herons");
+    assert!(bytes.len() == 1 && bytes[0].starts_with("hubs.package ("), "no second copy of the bytes: {bytes:?}");
+    vault.reopen();
 }
 
 /// Sentence 5: with `hubs.update.every` set, after a close and a reopen one tick writes one proposed
@@ -291,7 +295,7 @@ fn the_request_a_scan_makes_holds_names_and_versions_of_dependencies_and_no_row_
     let mut vault = Vault::installed();
     let (hub, hash) = vault.hub_following_the_skill();
     vault.fetch(hub, REF);
-    let answer = vault.owner_answer(verbs::SCAN, &PackageArgs { content_hash: hash.clone() }, home());
+    let answer = vault.owner_answer(verbs::SCAN, &package_of(hub, REF, &hash), home());
     vault.done_or_confirmed(answer, &verbs::SCAN);
 
     let seen = vault.advisory.seen();
@@ -322,21 +326,21 @@ fn a_held_scan_names_the_packages_row_and_leaves_once_under_the_yes_and_not_at_a
     let mut vault = Vault::installed();
     let (hub, hash) = vault.hub_following_the_skill();
     vault.fetch(hub, REF);
-    let package = PackageArgs { content_hash: hash.clone() };
+    let (package, by_hash) = (package_of(hub, REF, &hash), PackageArgs { content_hash: hash.clone() });
     let admin = vault.let_in("admin", Some(home()));
     vault.give(Holder::person(admin.person), Some(roles::ADMIN), &[], Reach::At(home()));
     assert_eq!(word_of(vault.call_as(&admin.key, verbs::SCAN, &package, home())), "grant.missing_power");
     assert!(vault.advisory.seen().is_empty(), "nothing left for the advisory service");
 
     vault.give(Holder::person(admin.person), None, &[verbs::SCAN], Reach::At(home()));
-    let naming_the_package = || ActInput { args: postcard::to_allocvec(&package).expect("plain data"), binds: vec![pack_hubs::package_key(&hash)], ..ActInput::default() };
+    let naming_the_package = || ActInput { args: postcard::to_allocvec(&package).expect("plain data"), binds: vec![pack_hubs::package_key(&hash, &hub, REF)], ..ActInput::default() };
     let held = vault.call(Some(admin.key.clone()), verbs::SCAN, naming_the_package(), home());
     assert!(matches!(held, CallAnswer::Held { .. }), "the scan waits for the Owner: {held:?}");
     assert!(vault.advisory.seen().is_empty(), "nothing leaves while it waits");
     vault.confirm_the_one_open_ask();
     assert_eq!(vault.advisory.seen().len(), 1, "under the yes the lookup leaves once");
     assert!(vault.open_asks().is_empty(), "one ask for one scan");
-    assert_eq!(vault.owner::<_, Vec<Signal>>(verbs::SIGNALS, &package, home()).len(), 2);
+    assert_eq!(vault.owner::<_, Vec<Signal>>(verbs::SIGNALS, &by_hash, home()).len(), 2);
 
     // Held again, and the package is dropped between the ask and the yes: the yes sends nothing.
     let held = vault.call(Some(admin.key.clone()), verbs::SCAN, naming_the_package(), home());

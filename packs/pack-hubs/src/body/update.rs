@@ -8,7 +8,7 @@
 use super::package::Fetching;
 use super::take::Taking;
 use super::{HubsBody, done, draft, encode, key_of_this_act, origin_prefix, own_row, own_rows, ref_key, stored, under_hash, updates_prefix};
-use crate::forms::{HubArgs, RefArgs, RefRow, UpdateRow, UpdateSeen, UpdateSettle, UpdateSettled, UpdateState, UpdatesChecked};
+use crate::forms::{HubArgs, PackageOfRef, RefArgs, RefRow, UpdateRow, UpdateSeen, UpdateSettle, UpdateSettled, UpdateState, UpdatesChecked};
 use crate::update_proposal::{UpdatePlan, plan_update};
 use crate::{kinds, purposes, receipt_words, words};
 use core_pack_api::base::fingerprint::Id;
@@ -126,7 +126,7 @@ impl HubsBody {
             let declined = UpdateRow { state: UpdateState::Declined, ..update };
             return done(&UpdateSettled { state: UpdateState::Declined, taken: None }, Batch::new().put(draft(key, kinds::UPDATE, row.place, &declined)?));
         }
-        match self.take_package(cx, view, core, &update.content_hash)? {
+        match self.take_package(cx, view, core, &PackageOfRef { hub: args.hub, ref_string: args.ref_string, content_hash: update.content_hash.clone() })? {
             Taking::Waiting(held) => Ok(Answer::waiting_on(held)),
             Taking::Taken { taken, batch } => {
                 let settled = UpdateRow { state: UpdateState::Taken, ..update };

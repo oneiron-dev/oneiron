@@ -6,8 +6,8 @@
 use super::hub_rows::hub_shown;
 use super::package::{bounds, files_of, package_shown};
 use super::scan::{SKILL_RECORD, input_digest, keep, seconds, standing, static_receipt};
-use super::{HubsBody, done, draft, encode, exactly, invalid, own_row, ref_key, stored};
-use crate::forms::{Fetched, HubTrust, PackageArgs, RefRow, StaticScan, TakeDone, Taken};
+use super::{HubsBody, done, draft, encode, exactly, invalid, origin_prefix, own_row, own_rows, ref_key, stored};
+use crate::forms::{Fetched, HubTrust, OriginHolder, OriginKept, PackageOfRef, RefRow, StaticScan, TakeDone, Taken};
 use crate::signal::static_scan_is_current;
 use crate::static_scan::{STATIC_PACK_SCAN_PROVIDER, STATIC_SCAN_PROVIDER};
 use crate::{keys, kinds, ports, receipt_words, words};
@@ -25,16 +25,17 @@ pub(super) enum Taking {
 
 impl HubsBody {
     /// `hubs.take`.
-    pub(super) fn take(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PackageArgs) -> Result<Answer, Refusal> {
-        match self.take_package(cx, view, core, &args.content_hash)? {
+    pub(super) fn take(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PackageOfRef) -> Result<Answer, Refusal> {
+        match self.take_package(cx, view, core, &args)? {
             Taking::Waiting(held) => Ok(Answer::waiting_on(held)),
             Taking::Taken { taken, batch } => Ok(done(&TakeDone { content_hash: args.content_hash, taken }, batch)?.ending_in(receipt_words::TAKEN)),
         }
     }
 
     /// The take itself, for `hubs.take` and for a proposed update that is taken.
-    pub(super) fn take_package(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, content_hash: &str) -> Result<Taking, Refusal> {
-        let (key, row, package) = package_shown(view, cx, content_hash)?;
+    pub(super) fn take_package(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, of: &PackageOfRef) -> Result<Taking, Refusal> {
+        let content_hash = of.content_hash.as_str();
+        let (key, row, package) = package_shown(view, cx, of)?;
         let mut files = files_of(view, core, &key, &package)?;
         let mut batch = Batch::new();
 
@@ -74,9 +75,15 @@ impl HubsBody {
             PortAnswer::Journalled(_) => return Err(Refusal::new(words::UNREADABLE, "a taker answers inside the vault")),
         };
 
-        // Taken: the package's row goes (its bytes with it), and the ref says what was taken, apart from what
-        // was seen. A ref that is no longer shown is left alone.
+        // Taken: the package's row goes (the bytes with their last row), the origin of this source keeps a durable
+        // link to its holder, and the ref says what was taken, apart from what was seen. A ref that is no longer
+        // shown is left alone; the link on the origin row outlives it.
         batch = batch.delete(key);
+        let holder = OriginHolder { taker: package.taker.clone(), version: taken.as_ref().map(|taken| taken.version) };
+        for (origin_key, origin_row) in own_rows(view, cx, &kinds::ORIGIN, &origin_prefix(content_hash, &package.hub, &package.ref_string)) {
+            let origin = OriginKept { holder: Some(holder.clone()), ..stored(&origin_row)? };
+            batch = batch.put(draft(origin_key, kinds::ORIGIN, origin_row.place, &origin)?);
+        }
         let ref_key = ref_key(&package.hub, &package.ref_string);
         if let Some(ref_row) = own_row(view, cx, &ref_key) {
             let followed: RefRow = stored(&ref_row)?;

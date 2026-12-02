@@ -72,7 +72,7 @@ fn an_origin_and_a_signal_the_owner_erased_are_written_again_at_new_keys() {
     let mut vault = Vault::installed();
     let (hub, hash) = vault.hub_following_the_skill();
     vault.fetch(hub, REF);
-    let package = PackageArgs { content_hash: hash.clone() };
+    let package = package_of(hub, REF, &hash);
     let scanned = vault.owner_answer(verbs::SCAN, &package, home());
     vault.done_or_confirmed(scanned, &verbs::SCAN);
     let (origins, signals) = (vault.keys_in(&kinds::ORIGIN), vault.keys_in(&kinds::SIGNAL));

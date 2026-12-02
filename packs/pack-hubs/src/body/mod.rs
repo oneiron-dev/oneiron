@@ -16,7 +16,7 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{MemoryCalls, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
-use crate::forms::{Discover, HubArgs, HubPut, Nothing, PackageArgs, RefArgs, RefSet, ScanRequest, UpdateSettle};
+use crate::forms::{Discover, HubArgs, HubPut, Nothing, PackageArgs, PackageOfRef, RefArgs, RefSet, ScanRequest, UpdateSettle};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -45,9 +45,12 @@ pub fn ref_key(hub: &Id, ref_string: &str) -> RowKey {
     RowKey::new(kinds::REF, [&refs_prefix(hub)[..], &Id::of(purposes::REF, &[ref_string.as_bytes()]).to_stored()].concat())
 }
 
-/// The key of a fetched package: its content hash, 64 lowercase hex characters.
-pub fn package_key(content_hash: &str) -> RowKey {
-    RowKey::new(kinds::PACKAGE, content_hash.as_bytes())
+/// The key of a fetched package: under its content hash (64 lowercase hex characters), by the fingerprint of the
+/// hub and the ref it was fetched from. The bytes are shared by their hash in the Store; the row is its source's,
+/// so it lives where its hub lives and a fetch elsewhere never meets it.
+pub fn package_key(content_hash: &str, hub: &Id, ref_string: &str) -> RowKey {
+    let of_the_source = origin_prefix(content_hash, hub, ref_string);
+    RowKey::new(kinds::PACKAGE, &of_the_source[..of_the_source.len() - 1])
 }
 
 /// The prefix of the origin rows and of the signal rows of one hash.
@@ -108,12 +111,12 @@ enum Asked {
     Discover(Discover),
     Search(Discover),
     Fetch(RefArgs),
-    Drop(PackageArgs),
+    Drop(PackageOfRef),
     Origin(PackageArgs),
-    Scan(PackageArgs),
+    Scan(PackageOfRef),
     Signals(PackageArgs),
     StaticScan(ScanRequest),
-    Take(PackageArgs),
+    Take(PackageOfRef),
     UpdateCheck(RefArgs),
     UpdateJob,
     UpdateSettle(UpdateSettle),
@@ -261,5 +264,5 @@ fn no_such_hub(hub: &Id) -> Refusal {
 }
 
 fn no_such_package(content_hash: &str) -> Refusal {
-    Refusal::new(words::NO_SUCH_PACKAGE, format!("no fetched package {content_hash} is shown at the call's place"))
+    Refusal::new(words::NO_SUCH_PACKAGE, format!("no package {content_hash} fetched from that hub and ref is shown at the call's place"))
 }

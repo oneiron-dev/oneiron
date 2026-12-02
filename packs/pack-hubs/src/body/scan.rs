@@ -7,7 +7,7 @@ use super::package::{bounds, checked_package, files_of, package_shown};
 use super::{HubsBody, bound, done, draft, encode, invalid, key_of_this_act, own_rows, signal_prefix, stored, under_hash};
 use crate::advisory::{ADVISORY_PROVIDER, DependencyCoordinate, advisory_outcome, advisory_request_bodies, dependency_inventory, read_advisory_answer};
 use crate::declaration::defaults;
-use crate::forms::{PackageArgs, PackageFile, ScanRequest, Scanned, Signal, SignalRow};
+use crate::forms::{PackageArgs, PackageFile, PackageOfRef, ScanRequest, Scanned, Signal, SignalRow};
 use crate::ref_policy::check_content_hash_hex;
 use crate::signal::{ScanCompleteness, SignalReceipt, SignalStanding, check_provider, receipt_for_keeping, standing_after, static_input_digest};
 use crate::skill_archive::PackageBounds;
@@ -80,8 +80,8 @@ pub(super) fn keep(view: &dyn View, cx: &ActContext, place: Place, content_hash:
 impl HubsBody {
     /// `hubs.scan`: the static pass over the package's bytes, and the advisory lookup for the dependencies its
     /// lock files name. The request holds names and versions of dependencies and nothing else of the vault.
-    pub(super) fn scan(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PackageArgs) -> Result<Answer, Refusal> {
-        let (key, package_row, package) = package_shown(view, cx, &args.content_hash)?;
+    pub(super) fn scan(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PackageOfRef) -> Result<Answer, Refusal> {
+        let (key, package_row, package) = package_shown(view, cx, &args)?;
         let files = files_of(view, core, &key, &package)?;
         let mut providers: std::collections::BTreeSet<String> = standing(view, cx, &args.content_hash).into_iter().map(|row| row.signal.provider).collect();
         let (mut batch, kept) = keep(view, cx, package_row.place, &args.content_hash, static_receipt(&files, &bounds(cx), seconds(cx)), Vec::new(), Batch::new())?;

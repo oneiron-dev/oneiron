@@ -145,7 +145,7 @@ impl Vault {
         let set = RefSet { hub, ref_string: ref_string.into(), pin: HubPin::Tag("stable".into()), policy: HubSyncPolicy::PinnedRef, take_updates: false, kind: Name::new("agentdef.definition"), taker: pack_agent_definitions::PACK };
         self.owner::<_, HubDone>(verbs::REF_SET, &set, home());
         self.fetch(hub, ref_string);
-        done(self.take_at(&hash, home()), &verbs::TAKE);
+        done(self.take_from(hub, ref_string, &hash, home()), &verbs::TAKE);
         (hub, hash)
     }
 
@@ -166,10 +166,16 @@ impl Vault {
         self.owner(verbs::LIST, &Nothing {}, home())
     }
 
-    /// `hubs.take` at `place`: the verb takes its place from the input's frame.
-    pub fn take_at(&mut self, content_hash: &str, place: Place) -> CallAnswer {
-        let frame = ActInput { place: Some(place), args: postcard::to_allocvec(&PackageArgs { content_hash: content_hash.into() }).expect("plain data"), ..ActInput::default() };
+    /// `hubs.take` of the package fetched from `hub` at `ref_string`, at `place`: the verb takes its place from the
+    /// input's frame, and the call names the package's row, whose content goes to the taker.
+    pub fn take_from(&mut self, hub: Id, ref_string: &str, content_hash: &str, place: Place) -> CallAnswer {
+        let frame = ActInput { place: Some(place), args: postcard::to_allocvec(&package_of(hub, ref_string, content_hash)).expect("plain data"), binds: vec![pack_hubs::package_key(content_hash, &hub, ref_string)], ..ActInput::default() };
         self.owner_frame(verbs::TAKE, frame, place)
+    }
+
+    /// `hubs.drop` of the package fetched from `hub` at `ref_string`.
+    pub fn drop_from(&mut self, hub: Id, ref_string: &str, content_hash: &str) -> PackageDone {
+        self.owner(verbs::DROP, &package_of(hub, ref_string, content_hash), home())
     }
 
     /// How many stored rows a table of the pack holds, after a close; the vault is opened again.
@@ -200,6 +206,11 @@ impl Vault {
     pub fn switch_the_pack_off(&mut self) {
         done(self.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     }
+}
+
+/// One fetched package, by its source and its hash.
+pub fn package_of(hub: Id, ref_string: &str, content_hash: &str) -> PackageOfRef {
+    PackageOfRef { hub, ref_string: ref_string.into(), content_hash: content_hash.into() }
 }
 
 /// The word a call was refused with.

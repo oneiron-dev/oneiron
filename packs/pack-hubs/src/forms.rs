@@ -20,6 +20,7 @@ pub mod names {
     pub const REF_SET: Name = Name::new("hubs.form.ref_set");
     pub const REF_ARGS: Name = Name::new("hubs.form.ref_args");
     pub const PACKAGE_ARGS: Name = Name::new("hubs.form.package_args");
+    pub const PACKAGE_OF_REF: Name = Name::new("hubs.form.package_of_ref");
     pub const PACKAGE_DONE: Name = Name::new("hubs.form.package_done");
     pub const SCANNED: Name = Name::new("hubs.form.scanned");
     pub const TAKE_DONE: Name = Name::new("hubs.form.take_done");
@@ -224,9 +225,19 @@ pub struct RefArgs {
     pub ref_string: String,
 }
 
-/// The input of `hubs.drop`, `hubs.scan`, `hubs.take`, `hubs.origin` and `hubs.signals`: a package by its hash, lowercase hex.
+/// The input of `hubs.origin` and `hubs.signals`: what is known of a content hash, lowercase hex.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageArgs {
+    pub content_hash: String,
+}
+
+/// The input of `hubs.take`, `hubs.drop` and `hubs.scan`: ONE fetched package, by the hub and the ref it was
+/// fetched from and its hash. The same bytes fetched from two refs are two packages: each has its own kind and
+/// taker, and a take or a drop of one leaves the other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageOfRef {
+    pub hub: Id,
+    pub ref_string: String,
     pub content_hash: String,
 }
 
@@ -234,7 +245,7 @@ pub struct PackageArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageDone {
     pub content_hash: String,
-    /// `fetch`: a package row was written (false: the bytes were held already). `drop`: a row was dropped.
+    /// `fetch`: a package row was written (false: this hub and ref held these bytes already). `drop`: a row was dropped.
     pub package_changed: bool,
     /// `fetch`: an origin row was written (false: this hub and ref were known for the hash).
     pub origin_written: bool,
@@ -356,7 +367,7 @@ pub struct RefRow {
     pub latest_taken: Option<String>,
 }
 
-/// The body of a `hubs.origin` row, and one entry of the output of `hubs.origin` (`Vec<OriginRow>`).
+/// One entry of the output of `hubs.origin` (`Vec<OriginRow>`): this hash came from this hub at this ref.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OriginRow {
     pub content_hash: String,
@@ -367,7 +378,36 @@ pub struct OriginRow {
     pub revision: String,
 }
 
-/// The body of a `hubs.package` row: what the large bytes hold. The bytes are the postcard of `Vec<PackageFile>`.
+/// The body of a `hubs.origin` row: the origin, and the durable link a take leaves to its holder. The link
+/// outlives the hub's ref row: an origin with a holder is what was taken, and a drop does not delete it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OriginKept {
+    pub content_hash: String,
+    pub hub: Id,
+    pub ref_string: String,
+    pub pin: HubPin,
+    pub revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<OriginHolder>,
+}
+
+/// Who holds what was taken from an origin: the pack that took it, and the version its answer named (none when
+/// the taker's answer was not at hand).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OriginHolder {
+    pub taker: Name,
+    pub version: Option<Id>,
+}
+
+impl OriginKept {
+    /// The origin as `hubs.origin` answers it.
+    pub fn origin(self) -> OriginRow {
+        OriginRow { content_hash: self.content_hash, hub: self.hub, ref_string: self.ref_string, pin: self.pin, revision: self.revision }
+    }
+}
+
+/// The body of a `hubs.package` row: what the large bytes hold, for ONE source (the hub and the ref of its key).
+/// The bytes are the postcard of `Vec<PackageFile>`, shared by their hash with every row that uses them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageRow {
     pub kind: Name,

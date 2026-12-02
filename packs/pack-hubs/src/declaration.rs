@@ -96,14 +96,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let write = |name, input, output, undo, fx: &[_]| VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, undo, fx);
     // A take writes where its caller says: the taker's rows land at the place of the call (a project, a person).
     // Its undo is the taker's own verb, which this pack cannot name: not stated.
-    let mut take = write(verbs::TAKE, form::PACKAGE_ARGS, form::TAKE_DONE, Undo::Unstated, &rows).calling(ports::TAKER, ports::TAKER_TAKE);
+    let mut take = write(verbs::TAKE, form::PACKAGE_OF_REF, form::TAKE_DONE, Undo::Unstated, &rows).calling(ports::TAKER, ports::TAKER_TAKE);
     take.place = PlaceFrom::Input;
     // The first filler of `hubs.scanner`: the static pass. A read: it keeps nothing and may run twice.
     let mut static_scan = VerbDecl::read(verbs::STATIC_SCAN, form::SCAN_REQUEST, form::SIGNAL).filling(ports::SCANNER, ports::SCANNER_SCAN);
     static_scan.callers = Callers::CoreOnly;
     // A signal is a record of what a scanner said: no verb takes it back. The lookup sends the names and versions
     // of the package's dependencies to the advisory service: a secret leaving, under a guarded effect.
-    let mut scan = write(verbs::SCAN, form::PACKAGE_ARGS, form::SCANNED, Undo::Unstated, &[effects::ROWS, effects::ADVISORY_REQUEST]).calling(ports::SCANNER, ports::SCANNER_ADVISORY);
+    let mut scan = write(verbs::SCAN, form::PACKAGE_OF_REF, form::SCANNED, Undo::Unstated, &[effects::ROWS, effects::ADVISORY_REQUEST]).calling(ports::SCANNER, ports::SCANNER_ADVISORY);
     scan.losses = vec![Loss::SecretLeaving];
     // A search hands the words a person typed to the hub's transport, which asks a hub outside: a secret leaving,
     // under a guarded effect, and its listing is answered once and kept nowhere. No verb takes sent words back.
@@ -119,7 +119,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::FETCH, form::REF_ARGS, form::PACKAGE_DONE, Undo::ByVerb { verb: verbs::DROP }, &hub_rows)
             .calling(ports::TRANSPORT, ports::TRANSPORT_GET)
             .calling(ports::TRANSPORT, ports::TRANSPORT_FETCH),
-        write(verbs::DROP, form::PACKAGE_ARGS, form::PACKAGE_DONE, Undo::ByVerb { verb: verbs::FETCH }, &rows),
+        write(verbs::DROP, form::PACKAGE_OF_REF, form::PACKAGE_DONE, Undo::ByVerb { verb: verbs::FETCH }, &rows),
         scan,
         take,
         // A look for updates fetches as `hubs.fetch` does and writes at most one proposal; it takes nothing.
