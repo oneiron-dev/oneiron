@@ -1,6 +1,6 @@
 ---
 name: owner-authority
-description: Reads who holds which power where, and proposes a narrower or a wider Grant; the Owner gives or takes back.
+description: Reads who holds which power where and proposes a narrower or a wider Grant, which the Owner gives or takes back.
 ---
 # Review authority
 

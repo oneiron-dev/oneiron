@@ -1,6 +1,6 @@
 ---
 name: owner-delegation
-description: Prepares one delegation for the Owner as a note: who would do the work, which verbs, at which place.
+description: Prepares one delegation for the Owner as a note, naming who would do the work, which verbs and at which place.
 ---
 # Prepare a delegation
 

@@ -1,6 +1,6 @@
 ---
 name: owner-cash-runway
-description: Works out how long the cash lasts from the lines the Owner shows, and advises; it sets no cap and switches nothing on.
+description: Works out how long the cash lasts from the lines the Owner shows and advises, setting no cap and switching nothing on.
 ---
 # Cash runway
 

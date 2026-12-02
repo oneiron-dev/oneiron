@@ -1,6 +1,6 @@
 ---
 name: owner-hiring
-description: Prepares a hiring decision for a person, an agent or a vendor, and says where each duty sits; it screens no one.
+description: Prepares a hiring decision for a person, an agent or a vendor and says where each duty sits, screening no one.
 ---
 # Prepare a hiring decision
 

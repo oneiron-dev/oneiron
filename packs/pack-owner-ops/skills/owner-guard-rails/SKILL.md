@@ -1,6 +1,6 @@
 ---
 name: owner-guard-rails
-description: Explains risky and normal Settings and proposes a change of one; the Owner, or whom his Grant names, makes it.
+description: Explains risky and normal Settings and proposes a change of one, which the Owner or whom his Grant names makes.
 ---
 # Guard rails as Settings
 
