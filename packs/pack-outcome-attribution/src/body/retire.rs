@@ -2,7 +2,7 @@
 //! core has no "propose" move yet, G64). The pack holds no power to archive and archives nothing; a high estimate
 //! widens nothing.
 
-use super::read::{judgments, outcome_charging, prior};
+use super::read::{Seen, judgments, outcome_charging, prior};
 use super::{AttributionBody, counts, done, setting_int, writer};
 use crate::declaration::{RETIRE_AFTER, RETIRE_UNDER};
 use crate::forms::{RetireArgs, RetireAsked, RetireRow};
@@ -73,9 +73,9 @@ impl AttributionBody {
         let args: RetireArgs = self.args(&verbs::RETIRE_PROPOSE, cx, input)?;
         let mut estimate = prior(cx);
         let mut evidence = Vec::new();
-        for (key, judgment) in judgments(view, cx) {
+        for Seen { key, judgment, skills } in judgments(view, cx) {
             let of_type = args.work_type.is_none_or(|work| judgment.type_id == Some(work));
-            if judgment.doer == args.executor && judgment.skills.contains(&args.skill) && of_type && counts(&judgment) {
+            if judgment.doer == args.executor && skills.contains(&args.skill) && of_type && counts(&judgment) {
                 estimate.apply_attributed(outcome_charging(&judgment, Charged::Skill));
                 evidence.push(key);
             }

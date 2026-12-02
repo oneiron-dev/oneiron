@@ -30,10 +30,11 @@ fn hash_of(skill: &Id) -> String {
     format!("{:0>64}", skill.to_stored().iter().take(8).map(|byte| format!("{byte:02x}")).collect::<String>())
 }
 
-/// The run of `task` is shown `skill` (a `skills.load` record) and the Owner witnesses the use.
-fn ride(vault: &mut Vault, task: Id, skill: Id) {
+/// The run of `task` is shown `skill` (a `skills.load` record) and the Owner witnesses the use; the load's key.
+fn ride(vault: &mut Vault, task: Id, skill: Id) -> RowKey {
     let shown: RowKey = vault.owner(SHOW, &LoadSeen { run: task, skill, hash: hash_of(&skill), whole: true, at: Moment(0) }, home());
-    let _: Witnessed = vault.owner(verbs::WITNESS, &WitnessArgs { load: shown, how: UseHow::StepTaken }, home());
+    let _: Witnessed = vault.owner(verbs::WITNESS, &WitnessArgs { load: shown.clone(), how: UseHow::StepTaken }, home());
+    shown
 }
 
 fn ranked(answer: &RankAnswer, skill: Id) -> i64 {
@@ -52,8 +53,12 @@ fn after_a_judged_defect_of_a_skill_the_rank_through_skills_rank_puts_that_versi
     let mut vault = open_with_skills();
     let doer = vault.let_in("Doer", Some(home()));
     let (weak, sound) = (version(b"weak"), version(b"sound"));
-    a_try_riding(&mut vault, Some(doer.key), "a try on the weak version", true, |vault, task| ride(vault, task, weak));
-    a_try_riding(&mut vault, Some(doer.key), "a try on the sound version", false, |vault, task| ride(vault, task, sound));
+    a_try_riding(&mut vault, Some(doer.key), "a try on the weak version", true, |vault, task| {
+        ride(vault, task, weak);
+    });
+    a_try_riding(&mut vault, Some(doer.key), "a try on the sound version", false, |vault, task| {
+        ride(vault, task, sound);
+    });
     vault.ticks(2);
     let failed = outcomes(&mut vault).into_iter().find(|outcome| !outcome.succeeded).expect("the failed try is judged");
     let _: Judged = vault.owner(verbs::LABEL, &LabelArgs { judgment: failed.row, label: OutcomeLabel::SkillDefect }, home());
@@ -73,7 +78,9 @@ fn under_the_floor_one_question_goes_to_the_owners_and_nothing_is_archived() {
     let mut vault = open_with_skills();
     let doer = vault.let_in("Doer", Some(home()));
     let weak = version(b"weak");
-    a_try_riding(&mut vault, Some(doer.key), "a try on the weak version", true, |vault, task| ride(vault, task, weak));
+    a_try_riding(&mut vault, Some(doer.key), "a try on the weak version", true, |vault, task| {
+        ride(vault, task, weak);
+    });
     vault.ticks(2);
     let failed = outcomes(&mut vault).remove(0);
     let _: Judged = vault.owner(verbs::LABEL, &LabelArgs { judgment: failed.row, label: OutcomeLabel::SkillDefect }, home());
@@ -111,4 +118,36 @@ fn skills_rows_unchanged(vault: &mut Vault) -> bool {
     vault.reopen();
     !rows.iter().any(|(_, row)| row.kind.as_str().starts_with("skills.") && row.kind != skills_fixture::LOAD_KIND)
         && !declaration().grant_asked.powers.iter().any(|power| power.as_str() == "skills.archive")
+}
+
+/// Sentence 6 (second half), against the fixture of `skills`: the erase of a version's load (the pack `skills` erases a
+/// version's loads with the version) takes the witnessed use with this pack switched off; after it no stored row of
+/// this pack holds the version's id, and the rank reads the version again as one no run used.
+#[test]
+fn an_erase_of_a_versions_load_takes_its_use_and_no_row_of_this_pack_names_the_version_after() {
+    let mut vault = open_with_skills();
+    let doer = vault.let_in("Doer", Some(home()));
+    let (used, unseen) = (version(b"used"), version(b"unseen"));
+    let mut shown = None;
+    a_try_riding(&mut vault, Some(doer.key), "a try on a version", false, |vault, task| shown = Some(ride(vault, task, used)));
+    vault.ticks(2);
+    let before: RankAnswer = decoded(vault.call_as(&doer.key, FIND, &request(&[used, unseen]), home()), &FIND);
+    assert!(ranked(&before, used) > ranked(&before, unseen), "the win counts before the erase: {before:?}");
+    // Where the version's id sits before the erase: the use row of this pack.
+    let ours = |tables: Vec<String>| tables.into_iter().filter(|table| table.starts_with("attribution.")).collect::<Vec<_>>();
+    let needle = [used.to_stored().to_vec(), postcard::to_allocvec(&used).expect("plain data")]
+        .into_iter()
+        .find(|form| !ours(vault.tables_holding(form)).is_empty())
+        .expect("a row of this pack holds the version's id before the erase");
+    vault.reopen();
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_outcome_attribution::PACK, vault_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase(&shown.expect("the try was shown a version"), home());
+    assert_eq!(rows_in(&mut vault, &pack_outcome_attribution::kinds::USE), 0, "the use went with its load");
+    let left = ours(vault.tables_holding(&needle));
+    vault.reopen();
+    assert!(left.is_empty(), "no row of this pack holds the version's id: {left:?}");
+    done(vault.owner_answer(core_pack::verbs::SWITCH_ON, &pack_outcome_attribution::PACK, vault_place()), &core_pack::verbs::SWITCH_ON);
+    vault.ticks(2);
+    let after: RankAnswer = decoded(vault.call_as(&doer.key, FIND, &request(&[used, unseen]), home()), &FIND);
+    assert_eq!(ranked(&after, used), ranked(&after, unseen), "the version reads as one no run used: {after:?}");
 }

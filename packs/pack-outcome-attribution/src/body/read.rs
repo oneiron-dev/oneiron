@@ -5,7 +5,7 @@
 
 use super::{AttributionBody, counts, done, judgment_at, setting_int};
 use crate::forms::{
-    Axis, JudgmentRow, OutcomeSeen, OutcomesAsked, OutcomesSeen, RankAnswer, RankRequest, RankScore, ReliabilityAnswer, ReliabilityAsked, Winner,
+    Axis, JudgmentRow, OutcomeSeen, UseRow, OutcomesAsked, OutcomesSeen, RankAnswer, RankRequest, RankScore, ReliabilityAnswer, ReliabilityAsked, Winner,
 };
 use crate::labels::{Charged, OutcomeLabel};
 use crate::reliability_estimate::{AttributedOutcome, ReliabilityEstimate, SkillOrigin};
@@ -15,6 +15,7 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, Answer};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Ceilings in code over lists a caller chose (rule 5: they keep the process alive; they are no policy).
 const MAX_ROWS_ASKED: usize = 4096;
@@ -28,7 +29,7 @@ impl AttributionBody {
         let asked: ReliabilityAsked = self.args(&verbs::RELIABILITY, cx, input)?;
         let mut estimate = prior(cx);
         let mut runs = 0u64;
-        for (_, judgment) in judgments(view, cx) {
+        for Seen { judgment, .. } in judgments(view, cx) {
             if judgment.doer != asked.executor || asked.work_type.is_some_and(|work| judgment.type_id != Some(work)) || !counts(&judgment) {
                 continue;
             }
@@ -57,13 +58,17 @@ impl AttributionBody {
         let of_type = |judgment: &JudgmentRow| asked.type_id.is_none_or(|wanted| judgment.type_id == Some(wanted));
         let mut seen = OutcomesSeen { outcomes: Vec::new(), not_runs: Vec::new(), more: false };
         if asked.rows.is_empty() {
-            let all: Vec<(RowKey, JudgmentRow)> = judgments(view, cx).into_iter().filter(|(_, judgment)| of_type(judgment)).collect();
+            let all: Vec<Seen> = judgments(view, cx).into_iter().filter(|seen| of_type(&seen.judgment)).collect();
             seen.more = all.len() > count;
-            seen.outcomes = all.into_iter().take(count).map(|(key, judgment)| outcome_seen(view, key, judgment)).collect();
+            seen.outcomes = all.into_iter().take(count).map(|judged| outcome_seen(view, judged)).collect();
         } else {
+            let uses = uses_by_run(view);
             for key in asked.rows {
                 match judgment_at(view, cx, &key) {
-                    Ok((_, judgment)) if of_type(&judgment) => seen.outcomes.push(outcome_seen(view, key, judgment)),
+                    Ok((_, judgment)) if of_type(&judgment) => {
+                        let skills = skills_of(&uses, &judgment);
+                        seen.outcomes.push(outcome_seen(view, Seen { key, judgment, skills }));
+                    }
                     _ => seen.not_runs.push(key),
                 }
             }
@@ -81,16 +86,16 @@ impl AttributionBody {
         }
         // NAMES[skills]: the request names the type of task by a name, not by `task-types`' id: every type counts (L1).
         let executor = cx.actor.id;
-        let judged: Vec<JudgmentRow> = judgments(view, cx).into_iter().map(|(_, judgment)| judgment).filter(|j| j.doer == executor && counts(j)).collect();
+        let judged: Vec<Seen> = judgments(view, cx).into_iter().filter(|seen| seen.judgment.doer == executor && counts(&seen.judgment)).collect();
         let mut pulls = 0u32;
         let estimates: Vec<(Id, ReliabilityEstimate)> = request
             .found
             .iter()
             .map(|candidate| {
                 let mut estimate = prior(cx);
-                for judgment in judged.iter().filter(|judgment| judgment.skills.contains(&candidate.skill)) {
+                for seen in judged.iter().filter(|seen| seen.skills.contains(&candidate.skill)) {
                     pulls = pulls.saturating_add(1);
-                    estimate.apply_attributed(outcome_charging(judgment, Charged::Skill));
+                    estimate.apply_attributed(outcome_charging(&seen.judgment, Charged::Skill));
                 }
                 (candidate.skill, estimate)
             })
@@ -104,13 +109,41 @@ impl AttributionBody {
     }
 }
 
-/// Every judgment the act's view gives inside the call's place, in key order (the same rows give the same order).
-pub(super) fn judgments(view: &dyn View, cx: &ActContext) -> Vec<(RowKey, JudgmentRow)> {
+/// A judgment as a read sees it, with the versions its try used.
+pub(super) struct Seen {
+    pub key: RowKey,
+    pub judgment: JudgmentRow,
+    pub skills: BTreeSet<Id>,
+}
+
+/// Every judgment the act's view gives inside the call's place, in key order (the same rows give the same order),
+/// each with the versions its try used as the witnessed uses the act is shown name them NOW: a judgment keeps no
+/// version's id, so the erase of a load (with its version) takes the use, and no row of this pack names it after.
+pub(super) fn judgments(view: &dyn View, cx: &ActContext) -> Vec<Seen> {
+    let uses = uses_by_run(view);
     view.scan(&kinds::JUDGMENT, &[])
         .into_iter()
         .filter(|(_, row)| row.place.is_inside(&cx.place))
-        .filter_map(|(key, row)| Some((RowKey::new(kinds::JUDGMENT, key), row.read_in_form::<JudgmentRow>().ok()?)))
+        .filter_map(|(key, row)| {
+            let judgment = row.read_in_form::<JudgmentRow>().ok()?;
+            let skills = skills_of(&uses, &judgment);
+            Some(Seen { key: RowKey::new(kinds::JUDGMENT, key), judgment, skills })
+        })
         .collect()
+}
+
+/// The witnessed uses the act is shown, by run.
+fn uses_by_run(view: &dyn View) -> BTreeMap<Id, BTreeSet<Id>> {
+    let mut uses: BTreeMap<Id, BTreeSet<Id>> = BTreeMap::new();
+    for used in view.scan(&kinds::USE, &[]).into_iter().filter_map(|(_, row)| row.read_in_form::<UseRow>().ok()) {
+        uses.entry(used.run).or_default().insert(used.skill);
+    }
+    uses
+}
+
+/// The versions a judged try used: a load names the run by the try's id, or by its task's.
+fn skills_of(uses: &BTreeMap<Id, BTreeSet<Id>>, judgment: &JudgmentRow) -> BTreeSet<Id> {
+    [judgment.run, judgment.task].iter().filter_map(|run| uses.get(run)).flatten().copied().collect()
 }
 
 /// A judgment as the estimate folds it: a success is a win; a failure weighs the shares that charge `whom`.
@@ -136,12 +169,11 @@ fn milli(value: f32) -> u64 {
     (f64::from(value) * 1000.0).round().max(0.0) as u64
 }
 
-fn outcome_seen(view: &dyn View, row: RowKey, judgment: JudgmentRow) -> OutcomeSeen {
+fn outcome_seen(view: &dyn View, Seen { key: row, judgment, skills }: Seen) -> OutcomeSeen {
     let at = view.get(&row).map(|stored| stored.stamp.when).unwrap_or_default();
     // What won a run: a run that succeeded is won by the versions it used and by its executor; a failure won nothing.
     let winners = if judgment.succeeded {
-        judgment
-            .skills
+        skills
             .iter()
             .map(|skill| Winner { axis: Axis::WinningPattern, winner: hex(skill) })
             .chain(std::iter::once(Winner { axis: Axis::WinningModel, winner: hex(&judgment.doer) }))

@@ -278,8 +278,6 @@ pub struct JudgmentRow {
     pub state: OutcomeState,
     /// Per mille, only labels with a share, in [`OutcomeLabel::ALL`] order.
     pub shares: Vec<(OutcomeLabel, u16)>,
-    /// The versions the run used (witnessed), by id.
-    pub skills: Vec<Id>,
     /// The pin of the judge that answered: the rule tier's, or `label` for a person's word.
     pub judge: String,
     /// The person whose label settled it.

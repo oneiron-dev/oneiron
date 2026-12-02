@@ -130,7 +130,6 @@ impl AttributionBody {
             succeeded: result.outcome == TaskOutcome::Done,
             state,
             shares,
-            skills: skills.into_iter().collect(),
             judge: RULE_TIER_PIN.into(),
             labelled_by: None,
         };
