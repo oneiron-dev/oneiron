@@ -1,8 +1,9 @@
 //! What ONE yes to a held act does NOT cover below it (ruling R1 of the Gate's chain, as the chief ruled it on the
 //! second reading of HELD ACTS IN DEPTH), through the base host in a rooted vault with the packs of
 //! [`super::model_hub`]: a row edited between the ask and the yes, an act reached through a verb of another pack
-//! that went with no ask, and money held under the yes beyond the ask's amount. Each asks again, and nothing is
-//! served before its own yes. A fill bound to a row as it stood at the ask goes under the yes.
+//! that went with no ask, money held under the yes beyond the ask's amount (the held act's own hold counted), and a
+//! row changed since the ask that the run puts again. Each asks again, and nothing is served before its own yes. A
+//! fill bound to a row whose content is the content at the ask goes under the yes.
 
 use super::home;
 use super::model_hub::{Ask, Reply, asker, hub, serving};
@@ -51,6 +52,51 @@ fn a_fill_bound_to_a_row_as_it_stood_at_the_ask_goes_under_the_yes_and_is_served
     vault.confirm_the_one_open_ask();
     assert!(vault.open_asks().is_empty(), "no second ask for the bound fill");
     assert_eq!(served(&mut vault), 1, "one request served for one yes");
+}
+
+/// Bea writes her draft and calls the hub's one-way `MARK_AND_SEND`: held for its own ask.
+fn draft_and_mark_and_send(vault: &mut Vault, bea: &LetIn, text: &str) {
+    let _: Reply = vault.done_by(Some(bea.key), hub::DRAFT, &ask(hub::SERVE, text), home());
+    let answer = vault.call_as(&bea.key, hub::MARK_AND_SEND, &ask(hub::SERVE, text), home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "the send waits for its ask: {answer:?}");
+}
+
+/// The reading of c-gate-10, its row line 19: the draft is EDITED between the ask and the yes; after the yes an act
+/// of the run puts it again and keeps the edit (`MARK`), and the send binds its fill to that last put. The content
+/// sent is not the content shown at the ask: a second ask, nothing served.
+#[test]
+fn a_draft_edited_before_the_yes_and_put_again_by_the_run_is_not_sent_under_that_yes() {
+    let (mut vault, bea) = vault();
+    draft_and_mark_and_send(&mut vault, &bea, "a gannet");
+    let _: Reply = vault.done_by(Some(bea.key), hub::DRAFT, &ask(hub::SERVE, "a skua"), home());
+    vault.confirm_the_one_open_ask();
+    assert_eq!(vault.open_asks().len(), 1, "the changed send asks again");
+    assert_eq!(served(&mut vault), 0, "nothing served under the yes to the earlier draft");
+}
+
+/// The reading's LOW 26, the walk "a row the run itself puts after the yes": nobody edits the draft, the run puts it
+/// again after the yes (`MARK`) and the send binds its fill to that put. No other act changed the draft between the
+/// ask and the yes: the fill goes under the yes, one ask, one request served.
+#[test]
+fn a_draft_the_run_itself_puts_again_after_the_yes_goes_under_the_yes_when_no_other_act_changed_it() {
+    let (mut vault, bea) = vault();
+    draft_and_mark_and_send(&mut vault, &bea, "a gannet");
+    vault.confirm_the_one_open_ask();
+    assert!(vault.open_asks().is_empty(), "no second ask for the fill bound to the run's own put");
+    assert_eq!(served(&mut vault), 1, "one request served for one yes");
+}
+
+/// The reading's LOW 26, the walk "edit and edit back": the draft is edited and edited back between the ask and the
+/// yes (the same content, a new revision); the send's fill bound to it asks again (the ask carried no row).
+#[test]
+fn a_draft_edited_and_edited_back_between_the_ask_and_the_yes_asks_again() {
+    let (mut vault, bea) = vault();
+    draft_and_send(&mut vault, &bea, "a gannet");
+    let _: Reply = vault.done_by(Some(bea.key), hub::DRAFT, &ask(hub::SERVE, "a skua"), home());
+    let _: Reply = vault.done_by(Some(bea.key), hub::DRAFT, &ask(hub::SERVE, "a gannet"), home());
+    vault.confirm_the_one_open_ask();
+    assert_eq!(vault.open_asks().len(), 1, "the fill asks again");
+    assert_eq!(served(&mut vault), 0, "nothing served under the first yes");
 }
 
 /// The door of the reading's HIGH: the draft is EDITED between the ask and the yes. The send's body then binds its
