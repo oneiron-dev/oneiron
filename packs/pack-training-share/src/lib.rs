@@ -2,7 +2,7 @@
 //! with what identifies a person removed and no link back, on one switch that is off until it is turned on.
 //!
 //! The one decision it hides: which talk may leave, and in what form. A month is one `share.batch` row in preview;
-//! its pieces are `share.piece` rows that name their sources (an erase of a source takes the piece); the opaque
+//! its pieces are `share.piece` records of Memory's that name their sources (an erase of a source takes the piece); the opaque
 //! codes by which a withdrawal names a piece are `share.code` rows; the intake's signed answers are `share.receipt`
 //! rows. The send is the Gate's held act, named by the batch: it sends the batch as it then stands.
 //!
@@ -36,10 +36,11 @@ pub mod kinds {
     /// One month: the sources selected, each removal with its reason, what an Admin took out, the state. Stays on
     /// the home machine.
     pub const BATCH: Name = Name::new("share.batch");
-    /// One conversation or run with what identifies a person removed: names its sources, so an erase of a source
-    /// takes it. Sealed bytes once the core can seal to an outside key (need SHARE-SEAL).
+    /// One conversation or run with what identifies a person removed: a record of Memory's (`memory.record`) whose
+    /// lineage names its sources, so the view narrows it and an erase of a source takes it. It holds no source's or
+    /// message's key. Sealed bytes once the core can seal to an outside key (need SHARE-SEAL).
     pub const PIECE: Name = Name::new("share.piece");
-    /// The opaque code by which a later withdrawal names a piece without naming a person.
+    /// The opaque code by which a later withdrawal names a piece without naming a person. Stays on the home machine.
     pub const CODE: Name = Name::new("share.code");
     /// The intake's signed answer for one piece.
     pub const RECEIPT: Name = Name::new("share.receipt");

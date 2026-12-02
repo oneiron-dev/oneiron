@@ -40,7 +40,9 @@ pub enum BatchState {
     Sent,
     /// The send's outcome is not known; it is looked up, never sent again blindly.
     Uncertain,
-    /// Withdrawn after the send: the codes were named to the intake.
+    /// Withdrawn after the send: the intake's own answer, its signature checked, proved "removed" for every code of
+    /// the pending withdrawal. Never on the journal's admission (the core's check of a published key's signature is
+    /// need SHARE-SEAL: no batch reaches this state today).
     Withdrawn,
 }
 
@@ -96,17 +98,46 @@ pub struct BatchRow {
     pub sources: Vec<Vec<u8>>,
     /// Every removal with its reason.
     pub removals: Vec<Removal>,
-    /// The stored keys of this batch's pieces.
-    pub pieces: Vec<Vec<u8>>,
+    /// The batch's staged pieces: only these may be sent. A drop or a redaction takes the pieces it touches out in
+    /// the same act, so no send uses a piece that holds what was removed.
+    pub pieces: Vec<StagedPiece>,
     pub assembled_at: Moment,
     /// The held act of the send, while it waits.
     pub held_send: Option<Id>,
     /// The intake's own id for the batch, kept from the answer that proved the send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intake_batch: Option<String>,
-    /// The act that named this batch's codes to the intake for removal: intent until the signed "removed".
+    /// The ONE pending withdrawal after the send, keyed to the codes it affects: work until the intake's checked
+    /// "removed"; a failure leaves it pending; a second call on the same codes joins it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub withdraw_act: Option<Id>,
+    pub withdrawal: Option<PendingWithdrawal>,
+}
+
+/// One staged piece, as the home-only batch row knows it: the stored key of its `share.piece` record (Memory's, which
+/// holds the text and names its source by lineage), its source and its messages with the length of each text. The
+/// piece record itself holds no source's or message's key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedPiece {
+    pub piece: Vec<u8>,
+    pub source: Vec<u8>,
+    pub messages: Vec<StagedMessage>,
+}
+
+/// One message of a staged piece: its stored key and the length of its text in bytes, the bounds a redaction is
+/// judged against.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedMessage {
+    pub message: Vec<u8>,
+    pub len: u32,
+}
+
+/// A withdrawal after the send: the codes it names, the act of its latest request, and whether that act failed (a
+/// failed one is asked again under the same codes by the next call).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingWithdrawal {
+    pub codes: Vec<String>,
+    pub act: Id,
+    pub failed: bool,
 }
 
 /// `share.code`: the opaque code a later withdrawal names a piece by. The raw ids stay in the vault.

@@ -11,7 +11,8 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, InnerCall, LookUpVerdict, OutcomeTold, OutsideOutcome, Pin, PortAnswer, PortCall, read_input};
+use core_pack_api::rows::memory::TABLE_RECORD;
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, OutcomeTold, OutsideOutcome, Pin, PortAnswer, PortCall, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -76,25 +77,25 @@ impl ShareBody {
             let mut out = Batch::new();
             for (key, mut row) in waiting {
                 for piece in batch::end(&mut row, BatchState::Retired).map_err(|w| Refusal::new(w, "only a batch in preview is retired"))? {
-                    out = out.delete(RowKey::new(kinds::PIECE, piece));
+                    out = out.delete(piece_key(piece));
                 }
                 out = out.put(put_batch(key, &row)?);
             }
-            return Ok(Answer { batch: out, ..answer(&Assembled { batch: None, sources: 0, removals: 0, pieces: 0, word: words::OFF }) });
+            return Ok(Answer { batch: out, ..assembled(None, words::OFF) });
         }
         if let Some((key, _)) = waiting.first() {
             let id = Id::from_stored(&key.0.key).ok_or_else(|| Refusal::new(words::NO_SUCH_BATCH, "a batch row's key is not an id"))?;
-            return Ok(answer(&Assembled { batch: Some(id), sources: 0, removals: 0, pieces: 0, word: words::IN_PREVIEW }));
+            return Ok(assembled(Some(id), words::IN_PREVIEW));
         }
         // One batch a month: a batch of this month that stands in any state is not assembled again.
         let month = batch::month_of(cx.at);
         let this_month = batch::batch_id(&month);
         if read_batch(view, cx, &this_month).is_ok() {
-            return Ok(answer(&Assembled { batch: Some(this_month), sources: 0, removals: 0, pieces: 0, word: words::ASSEMBLED }));
+            return Ok(assembled(Some(this_month), words::ASSEMBLED));
         }
         match filter_is_there(core) {
             Ok(true) => {}
-            Ok(false) => return Ok(answer(&Assembled { batch: None, sources: 0, removals: 0, pieces: 0, word: words::WITHHELD_NO_FILTER })),
+            Ok(false) => return Ok(assembled(None, words::WITHHELD_NO_FILTER)),
             Err(held) => return Ok(held),
         }
         // NAMES[talk]: the rows of the pack `talk` (its conversations, turns and messages) are read here, judged by
@@ -117,7 +118,7 @@ impl ShareBody {
         let purged = apply(&mut row).map_err(|w| Refusal::new(w.clone(), format!("{w}: the batch is {:?}", row.state)))?;
         let mut out = Batch::new().put(put_batch(key, &row)?);
         for piece in purged {
-            out = out.delete(RowKey::new(kinds::PIECE, piece));
+            out = out.delete(piece_key(piece));
         }
         Ok(Answer { batch: out, ..answer(&BatchStateSeen { batch: *id, state: row.state, removals: row.removals.len() as u32 }) })
     }
@@ -137,14 +138,17 @@ impl ShareBody {
     /// `share.send.settle`: the outcome of a send, told once by the core. "Sent" needs the intake's signed receipts,
     /// whose check is the core's (SHARE-SEAL): until then a success settles nothing and the batch stays going.
     fn settle(&self, cx: &ActContext, view: &dyn View, told: OutcomeTold) -> Result<Answer, Refusal> {
-        // A withdrawal's outcome settles nothing here: only the intake's signed "removed" ends it (SHARE-SEAL).
-        if batches(view, cx).iter().any(|(_, r)| r.withdraw_act == Some(told.act)) {
-            return Ok(Answer::default());
+        let all = batches(view, cx);
+        let failed = matches!(told.outcome, OutsideOutcome::Failed { .. });
+        // A withdrawal's outcome: a failure leaves it pending; a success moves nothing, as only the intake's answer
+        // with a CHECKED signature proves "removed" (SHARE-SEAL).
+        if let Some((key, mut row)) = all.iter().find(|(_, r)| r.withdrawal.as_ref().is_some_and(|p| p.act == told.act)).cloned() {
+            let changed = batch::withdrawal_told(&mut row, told.act, failed);
+            return Ok(Answer { batch: if changed { Batch::new().put(put_batch(key, &row)?) } else { Batch::new() }, ..Answer::default() });
         }
-        let Some((key, mut row)) = batches(view, cx).into_iter().find(|(_, r)| r.held_send == Some(told.act)) else {
+        let Some((key, mut row)) = all.into_iter().find(|(_, r)| r.held_send == Some(told.act)) else {
             return Err(Refusal::new(words::NO_SUCH_BATCH, "no batch was sent under that act"));
         };
-        let failed = matches!(told.outcome, OutsideOutcome::Failed { .. });
         // The entry's output form is nothing: a success settles nothing until the signed receipts are checked.
         if matches!(told.outcome, OutsideOutcome::Sent { .. }) {
             return Ok(Answer::default());
@@ -154,20 +158,19 @@ impl ShareBody {
     }
 
     /// `share.withdraw`: before the send it only purges (the batch is skipped). After it, it names the batch's pieces
-    /// to the intake by their codes alone, through the declared request; the withdrawal is intent until the intake's
-    /// signed "removed". A code is a keyed digest of the vault (G5): until the core makes one, no batch has a code.
+    /// to the intake by their codes alone, through the declared request: ONE pending withdrawal keyed to those codes,
+    /// which a second call joins and a failure leaves pending; "withdrawn" only on the intake's checked "removed"
+    /// (SHARE-SEAL). A code is a keyed digest of the vault (G5): until the core makes one, no batch has a code.
     fn withdraw(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: WithdrawArgs) -> Result<Answer, Refusal> {
         let (key, mut row) = read_batch(view, cx, &args.batch)?;
         if row.state == BatchState::InPreview {
             return self.change(cx, view, &args.batch, |row| batch::end(row, BatchState::Skipped));
         }
-        if !matches!(row.state, BatchState::Sent | BatchState::Uncertain | BatchState::Withdrawn) {
-            return Err(Refusal::new(words::WRONG_STATE, format!("a batch that is {:?} is not withdrawn", row.state)));
-        }
+        let seen = |row: &BatchRow| answer(&BatchStateSeen { batch: args.batch, state: row.state, removals: row.removals.len() as u32 });
         if !args.sources.is_empty() {
             return Err(Refusal::new(words::NOT_IN_BATCH, "a withdrawal by source after the send needs the pieces' sources, which wait for the pack talk"));
         }
-        let codes: Vec<String> = view
+        let mut codes: Vec<String> = view
             .scan(&kinds::CODE, &[])
             .into_iter()
             .filter(|(_, r)| r.kind == kinds::CODE && r.place.is_inside(&cx.place))
@@ -175,6 +178,12 @@ impl ShareBody {
             .filter(|c| c.batch == args.batch)
             .map(|c| c.code)
             .collect();
+        codes.sort();
+        codes.dedup();
+        let state = row.state;
+        let Some(codes) = batch::withdrawal_to_ask(&row, &codes).map_err(|w| Refusal::new(w, format!("a batch that is {state:?} is not withdrawn")))? else {
+            return Ok(seen(&row));
+        };
         if codes.is_empty() {
             return Err(Refusal::new(words::NOT_IN_BATCH, "no code names a piece of this batch (the codes wait for the core's keyed digest, G5)"));
         }
@@ -185,9 +194,8 @@ impl ShareBody {
             PortAnswer::Refused(refusal) => return Err(refusal),
             PortAnswer::Answered(_) => return Err(Refusal::new(words::ANSWER_UNREADABLE, "an effect outside was answered inside the act")),
         }
-        row.state = BatchState::Withdrawn;
-        row.withdraw_act = Some(cx.act);
-        Ok(Answer { batch: Batch::new().put(put_batch(key, &row)?), ..answer(&BatchStateSeen { batch: args.batch, state: row.state, removals: row.removals.len() as u32 }) })
+        batch::withdrawal_asked(&mut row, codes, cx.act);
+        Ok(Answer { batch: Batch::new().put(put_batch(key, &row)?), ..seen(&row) })
     }
 
     /// `share.status`: any person in the vault sees that training is on and what it means; no batch, no removal.
@@ -211,10 +219,10 @@ impl CompiledBody for ShareBody {
             self.preview(cx, view, self.args(n, cx, input)?)
         } else if *n == verbs::DROP {
             let a: DropArgs = self.args(n, cx, input)?;
-            self.change(cx, view, &a.batch, |row| batch::take_out(row, &a.source, a.message.as_deref()).map(|()| Vec::new()))
+            self.change(cx, view, &a.batch, |row| batch::take_out(row, &a.source, a.message.as_deref()))
         } else if *n == verbs::REDACT {
             let a: RedactArgs = self.args(n, cx, input)?;
-            self.change(cx, view, &a.batch, |row| batch::redact(row, &a.source, &a.message, a.span).map(|()| Vec::new()))
+            self.change(cx, view, &a.batch, |row| batch::redact(row, &a.source, &a.message, a.span))
         } else if *n == verbs::SKIP {
             let a: BatchRef = self.args(n, cx, input)?;
             self.change(cx, view, &a.batch, |row| batch::end(row, BatchState::Skipped))
@@ -231,11 +239,6 @@ impl CompiledBody for ShareBody {
         }
     }
 
-    /// The look-up of a send whose outcome is unknown: the intake's receipts for its codes (`wire::read_look_up`).
-    fn read_look_up(&self, _operation: &Name, answer: &FarAnswer) -> LookUpVerdict {
-        crate::wire::read_look_up(answer)
-    }
-
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the pack declares no hook; asked {hook}")))
     }
@@ -250,7 +253,18 @@ fn answer<T: Serialize>(output: &T) -> Answer {
 }
 
 fn batch_key(id: &Id) -> RowKey {
-    RowKey::new(kinds::BATCH, id.to_stored().to_vec())
+    RowKey::by_id(kinds::BATCH, *id)
+}
+
+/// The stored key of a staged piece: a record of Memory's (`share.piece` is a kind of Memory's record table).
+fn piece_key(key: Vec<u8>) -> RowKey {
+    RowKey::new(TABLE_RECORD, key)
+}
+
+/// What one tick of the job did. A word of the pack's receipt words is the word the job's receipt ends in.
+fn assembled(batch: Option<Id>, word: Name) -> Answer {
+    let out = answer(&Assembled { batch, sources: 0, removals: 0, pieces: 0, word: word.clone() });
+    if words::RECEIPT_WORDS.contains(&word) { out.ending_in(word) } else { out }
 }
 
 /// A batch row put again where it stands: at the place its first write gave it, never moved to the call's place.

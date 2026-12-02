@@ -37,10 +37,17 @@ pub fn owner_turns_it_on(vault: &mut Vault) {
     }
 }
 
-/// The rows of the pack's own tables as they are stored (after a close; the vault is reopened).
+/// The receipt words of the job's own acts in one tick's report (the acts the pack made, not the run's bookkeeping
+/// the machine signs), one per act of `share.assemble`.
+pub fn job_words(report: &core_gate::tick::TickReport) -> Vec<Option<core_pack_api::base::register::Name>> {
+    use core_pack_api::decls::grant::HolderKind;
+    report.receipts.iter().filter(|r| r.verb == pack_training_share::verbs::ASSEMBLE && r.actor.kind == HolderKind::Pack).map(|r| r.word.clone()).collect()
+}
+
+/// The rows of the pack's own kinds as they are stored (after a close; the vault is reopened).
 pub fn pack_rows(vault: &mut Vault) -> usize {
-    let tables = [pack_training_share::kinds::BATCH, pack_training_share::kinds::PIECE, pack_training_share::kinds::CODE, pack_training_share::kinds::RECEIPT];
-    let n = vault.stored_rows().into_iter().filter(|(key, _)| tables.contains(&key.table)).count();
+    use pack_training_share::kinds::{BATCH, CODE, PIECE, RECEIPT};
+    let n = vault.stored_rows().into_iter().filter(|(key, row)| [BATCH, CODE, RECEIPT].contains(&key.table) || row.kind == PIECE).count();
     vault.reopen();
     n
 }

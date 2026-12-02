@@ -9,7 +9,7 @@ use crate::cut::SizeRefusal;
 use crate::forms::{ReceiptRow, ReceiptState};
 use crate::intake;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::{FarAnswer, LookUpVerdict, RequestFrame};
+use core_pack_api::RequestFrame;
 use serde::{Deserialize, Serialize};
 
 /// The wire's version.
@@ -181,9 +181,9 @@ pub fn boundary(act: &Id) -> String {
     stored.iter().map(|b| format!("{b:02x}")).collect::<String>()
 }
 
-/// `POST /feedback/training/v1/batches` naming codes for removal: one multipart part, `batch`, holding the JSON. Its
-/// look-up would ask the intake for the codes' receipts, a `POST` with a JSON body, and a look-up carries no body
-/// (need SHARE-LOOKUP-BODY): the frame names none, and an unknown outcome goes to the Owner.
+/// `POST /feedback/training/v1/batches` naming codes for removal: one multipart part, `batch`, holding the JSON. The
+/// send asks no look-up (its reading would need a checked signature, SHARE-SEAL, and a body, SHARE-LOOKUP-BODY): an
+/// unknown outcome goes to the Owner.
 pub fn withdrawals_request(act: &Id, codes: &[String]) -> RequestFrame {
     let batch = BatchRequest { version: WIRE_VERSION, pieces: Vec::new(), withdrawals: codes.iter().map(|code| Withdrawal { code: code.clone() }).collect(), install_check: None };
     let json = serde_json::to_vec(&batch).expect("plain data");
@@ -224,27 +224,4 @@ pub fn size_refusal(body: &ErrorBody) -> Option<SizeRefusal> {
         max_pieces_per_request: body.bounds.as_ref().map(|b| b.max_pieces_per_batch),
         dimension: body.dimension.clone(),
     })
-}
-
-/// The reading of the look-up of a send to `batches` (asked by the core once a look-up can carry the ask's body): the receipts the intake answers for the codes. Every code
-/// with a receipt that proves arrival (or a withdrawal's `removal_pending` or `removed`): taken. Every code
-/// `unknown`, which the intake documents as "holds nothing" for the code, and a repeat under the same code is a
-/// duplicate there, never a second copy: not there. Anything else, or an answer that does not read: nobody can tell.
-pub fn read_look_up(answer: &FarAnswer) -> LookUpVerdict {
-    if !(200..300).contains(&answer.status) {
-        return LookUpVerdict::CannotTell;
-    }
-    let Ok(page) = serde_json::from_slice::<ReceiptPage>(&answer.body) else { return LookUpVerdict::CannotTell };
-    let last = |entry: &ReceiptEntry| entry.receipts.iter().max_by_key(|r| r.body.revision).and_then(|r| receipt_state(&r.body.state)).map(|(s, _)| s);
-    let states: Vec<Option<ReceiptState>> = page.entries.iter().map(last).collect();
-    if states.is_empty() {
-        return LookUpVerdict::CannotTell;
-    }
-    if states.iter().all(|s| *s == Some(ReceiptState::Unknown)) {
-        return LookUpVerdict::NotThere;
-    }
-    if states.iter().all(|s| s.is_some_and(|s| crate::receipts::proves_arrival(s) || matches!(s, ReceiptState::RemovalPending | ReceiptState::Removed))) {
-        return LookUpVerdict::Taken(answer.clone());
-    }
-    LookUpVerdict::CannotTell
 }

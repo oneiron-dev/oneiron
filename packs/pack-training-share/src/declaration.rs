@@ -7,7 +7,8 @@ use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STA
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::secret::{CapsuleClass, RequestClass, RequestShape, RequestTable, SealedFormatDecl};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, Value};
-use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
+use core_pack_api::rows::memory::TABLE_RECORD;
+use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -61,13 +62,15 @@ pub fn requests() -> Vec<RequestShape> {
     vec![shape("GET", intake::KEYS_PATH, RequestClass::Read), shape("POST", intake::BATCHES_PATH, RequestClass::Send), shape("POST", intake::RECEIPTS_PATH, RequestClass::Read)]
 }
 
-/// The kinds. A piece names its sources, so the reader rule gives it only to the readers of every source, and an
-/// erase of a source takes it.
+/// The kinds. A piece holds content: it is a record of Memory's whose lineage names its sources, so the view gives it
+/// only to the readers of every source and an erase of a source takes it (the guide, part 3). A batch and a code name
+/// the vault's sources, messages and pieces by key: they stay on the home machine (brief, section 2).
 fn declared_kinds() -> Vec<KindDecl> {
+    const HOME: &str = "it names the vault's sources, messages and pieces by key: it stays on the home machine";
     vec![
-        KindDecl::new(kinds::BATCH, kinds::BATCH, Shape::Table),
-        KindDecl::new(kinds::PIECE, kinds::PIECE, Shape::Table).read_by(ReaderRule::ReadersOfSources),
-        KindDecl::new(kinds::CODE, kinds::CODE, Shape::Table),
+        KindDecl::new(kinds::BATCH, kinds::BATCH, Shape::Table).stays_on_one_machine(HOME),
+        KindDecl::new(kinds::PIECE, TABLE_RECORD, Shape::Record),
+        KindDecl::new(kinds::CODE, kinds::CODE, Shape::Table).stays_on_one_machine(HOME),
         KindDecl::new(kinds::RECEIPT, kinds::RECEIPT, Shape::Table),
     ]
 }
@@ -75,7 +78,9 @@ fn declared_kinds() -> Vec<KindDecl> {
 /// The port a request to the intake leaves through.
 fn intake_port() -> PortDecl {
     let read = |name: Name| PortOperation::new(name, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER);
-    let send = PortOperation { look_up: true, ..PortOperation::new(ports::SEND, Reach::EffectOutside, form::REQUEST_FRAME, form::FAR_ANSWER) };
+    // No look-up: "taken" or "not there" needs an answer whose signature is CHECKED (SHARE-SEAL), and the intake's
+    // `unknown` never says a code was not seen; an unknown outcome goes to the Owner.
+    let send = PortOperation::new(ports::SEND, Reach::EffectOutside, form::REQUEST_FRAME, form::FAR_ANSWER);
     PortDecl::new(ports::INTAKE, form::REQUEST_FRAME, form::FAR_ANSWER).with(read(ports::KEYS)).with(send).with(read(ports::RECEIPTS))
 }
 

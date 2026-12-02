@@ -48,18 +48,18 @@ fn with_no_filter_there_nothing_is_assembled() {
 fn a_member_reads_share_status_and_no_batch_no_removal_and_no_piece() {
     let mut vault = vault();
     owner_turns_it_on(&mut vault);
-    let mia = vault.let_in("Mia", Some(home()));
-    let status: Status = decode(&done(vault.call_as(&mia.key, verbs::STATUS, &(), home()), &verbs::STATUS).0);
+    let member = vault.let_in("member-1", Some(home()));
+    let status: Status = decode(&done(vault.call_as(&member.key, verbs::STATUS, &(), home()), &verbs::STATUS).0);
     assert_eq!(status.line.as_deref(), Some(pack_training_share::STATUS_LINE));
     let any = BatchRef { batch: core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("share.gate_test"), &[b"a batch"]) };
     for verb in [verbs::PREVIEW, verbs::DROP, verbs::SKIP, verbs::SEND, verbs::WITHDRAW] {
         let word = match verb.clone() {
-            v if v == verbs::PREVIEW || v == verbs::SKIP || v == verbs::SEND => refused(vault.call_as(&mia.key, v, &any, home())).word,
-            v => refused(vault.call_as(&mia.key, v, &(any.batch, Vec::<Vec<u8>>::new()), home())).word,
+            v if v == verbs::PREVIEW || v == verbs::SKIP || v == verbs::SEND => refused(vault.call_as(&member.key, v, &any, home())).word,
+            v => refused(vault.call_as(&member.key, v, &(any.batch, Vec::<Vec<u8>>::new()), home())).word,
         };
         assert_eq!(word, core_grant::words::MISSING_POWER, "{verb}");
     }
-    let ada = vault.let_in("Ada", None);
-    vault.give(Holder::person(ada.person), Some(ADMIN), &[], Reach::Vault);
-    assert_eq!(refused(vault.call_as(&ada.key, verbs::PREVIEW, &any, home())).word, words::NO_SUCH_BATCH, "the Admin holds the preview; no batch stands");
+    let admin_person = vault.let_in("admin-1", None);
+    vault.give(Holder::person(admin_person.person), Some(ADMIN), &[], Reach::Vault);
+    assert_eq!(refused(vault.call_as(&admin_person.key, verbs::PREVIEW, &any, home())).word, words::NO_SUCH_BATCH, "the Admin holds the preview; no batch stands");
 }

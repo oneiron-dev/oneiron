@@ -3,7 +3,7 @@
 
 use crate::cut::{Bounds, SizeRefusal, cut};
 use crate::declaration::{declaration, requests};
-use crate::forms::{BatchRow, BatchState, Reason, ReceiptRow, ReceiptState, Span};
+use crate::forms::{BatchRow, BatchState, Reason, ReceiptRow, ReceiptState, Span, StagedMessage, StagedPiece};
 use crate::receipts::{Applied, apply, withdrawal_done};
 use crate::select::{Author, Judge, Part, Source, Speaker, Subject, select, speaker};
 use crate::{batch, keys, words};
@@ -221,33 +221,78 @@ fn a_signed_receipt_moves_a_piece_only_by_the_old_rules() {
     assert!(ReceiptState::Rejected.is_final() && ReceiptState::Conflict.is_final() && ReceiptState::InvalidSubmission.is_final() && !ReceiptState::Accepted.is_final());
 }
 
-fn a_batch() -> BatchRow {
-    BatchRow { month: "2026-12".into(), state: BatchState::InPreview, sources: vec![b"s1".to_vec(), b"s2".to_vec()], removals: vec![], pieces: vec![b"p1".to_vec()], assembled_at: Moment(0), held_send: None, intake_batch: None, withdraw_act: None }
+fn staged(piece: &[u8], source: &[u8], messages: &[(&[u8], u32)]) -> StagedPiece {
+    StagedPiece { piece: piece.to_vec(), source: source.to_vec(), messages: messages.iter().map(|(m, len)| StagedMessage { message: m.to_vec(), len: *len }).collect() }
 }
 
-/// What an Admin takes out is taken out of the batch in preview; no verb adds text; a batch out of preview takes no
-/// change; a skip purges the pieces; a sent batch is not sent again; "sent" needs the intake's proof.
+fn a_batch() -> BatchRow {
+    let pieces = vec![staged(b"p1", b"s1", &[(b"m1", 22), (b"m2", 9)]), staged(b"p2", b"s2", &[(b"m3", 5)])];
+    BatchRow { month: "2026-12".into(), state: BatchState::InPreview, sources: vec![b"s1".to_vec(), b"s2".to_vec()], removals: vec![], pieces, assembled_at: Moment(0), held_send: None, intake_batch: None, withdrawal: None }
+}
+
+/// What an Admin takes out is taken out of the batch in preview, judged against the staged pieces; no verb adds
+/// text; a batch out of preview takes no change; a skip purges the pieces; a sent batch is not sent again; "sent"
+/// needs the intake's proof.
 #[test]
 fn a_batch_changes_only_in_preview_and_is_settled_sent_only_on_proof() {
     let mut row = a_batch();
-    batch::take_out(&mut row, b"s1", Some(b"m1")).unwrap();
-    batch::take_out(&mut row, b"s1", Some(b"m1")).unwrap();
+    assert_eq!(batch::take_out(&mut row, b"s1", Some(b"m9")), Err(words::NOT_IN_BATCH), "a message no staged piece holds");
+    assert_eq!(batch::redact(&mut row, b"s2", b"m1", Span { from: 0, len: 1 }), Err(words::NOT_IN_BATCH), "a message of another source");
+    assert_eq!(batch::redact(&mut row, b"s1", b"m2", Span { from: 3, len: 0 }), Err(words::BAD_SPAN));
+    assert_eq!(batch::redact(&mut row, b"s1", b"m2", Span { from: 3, len: 7 }), Err(words::BAD_SPAN), "past the end of its text");
+    assert_eq!(row, a_batch(), "a refused change changes nothing");
+    assert_eq!(batch::take_out(&mut row, b"s1", Some(b"m1")).unwrap(), vec![b"p1".to_vec()]);
+    assert_eq!(batch::take_out(&mut row, b"s1", Some(b"m1")).unwrap(), Vec::<Vec<u8>>::new());
     assert_eq!(row.removals.len(), 1, "taken out twice is taken out once");
     batch::take_out(&mut row, b"s2", None).unwrap();
     assert_eq!(row.sources, vec![b"s1".to_vec()]);
     assert_eq!(batch::take_out(&mut row, b"s9", None), Err(words::NOT_IN_BATCH));
-    assert_eq!(batch::redact(&mut row, b"s1", b"m2", Span { from: 3, len: 0 }), Err(words::BAD_SPAN));
-    batch::redact(&mut row, b"s1", b"m2", Span { from: 3, len: 4 }).unwrap();
-    assert_eq!(batch::end(&mut row, BatchState::Skipped).unwrap(), vec![b"p1".to_vec()]);
-    assert_eq!((row.state, row.pieces.len()), (BatchState::Skipped, 0));
-    assert_eq!(batch::take_out(&mut row, b"s1", None), Err(words::WRONG_STATE));
-    assert_eq!(batch::may_go(&row), Err(words::WRONG_STATE));
+    let mut skipped = a_batch();
+    assert_eq!(batch::end(&mut skipped, BatchState::Skipped).unwrap(), vec![b"p1".to_vec(), b"p2".to_vec()]);
+    assert_eq!((skipped.state, skipped.pieces.len()), (BatchState::Skipped, 0));
+    assert_eq!(batch::take_out(&mut skipped, b"s1", None), Err(words::WRONG_STATE));
+    assert_eq!(batch::may_go(&skipped), Err(words::WRONG_STATE));
     let mut going = BatchRow { state: BatchState::Going, ..a_batch() };
     batch::settle(&mut going, None, false).unwrap();
     assert_eq!(going.state, BatchState::Uncertain, "not confirmed is not sent");
     batch::settle(&mut going, Some("intake-batch-0001".into()), false).unwrap();
     assert_eq!(going.state, BatchState::Sent);
     assert_eq!(batch::may_go(&going), Err(words::WRONG_STATE), "a replay makes no second send");
+}
+
+/// What was removed does not leave: after a drop or a redaction, the bytes a send would take (the staged pieces
+/// the batch still lists) hold none of the removed words.
+#[test]
+fn after_a_drop_or_a_redaction_the_bytes_to_send_hold_none_of_the_removed_words() {
+    let texts = [(b"p1".to_vec(), "my card is 4111-0000 ok"), (b"p2".to_vec(), "hello")];
+    let to_send = |row: &BatchRow| row.pieces.iter().filter_map(|p| texts.iter().find(|(k, _)| *k == p.piece)).map(|(_, t)| *t).collect::<String>();
+    let mut row = a_batch();
+    assert!(to_send(&row).contains("4111-0000"), "the canary is staged first");
+    assert_eq!(batch::redact(&mut row, b"s1", b"m1", Span { from: 11, len: 9 }).unwrap(), vec![b"p1".to_vec()]);
+    assert!(!to_send(&row).contains("4111-0000"), "{}", to_send(&row));
+    let mut dropped = a_batch();
+    batch::take_out(&mut dropped, b"s2", Some(b"m3")).unwrap();
+    assert!(!to_send(&dropped).contains("hello"));
+}
+
+/// A withdrawal after the send is ONE pending piece of work keyed to its codes: a second call joins it; the
+/// journal's admission and a success told by the core move nothing ("withdrawn" needs the intake's checked
+/// "removed", SHARE-SEAL); a failure leaves it pending and the next call asks again for the SAME codes.
+#[test]
+fn a_withdrawal_is_one_pending_work_and_never_withdrawn_on_admission() {
+    let codes = vec!["code-a".to_string(), "code-b".to_string()];
+    let mut row = BatchRow { state: BatchState::Sent, ..a_batch() };
+    assert_eq!(batch::withdrawal_to_ask(&a_batch(), &codes), Err(words::WRONG_STATE));
+    assert_eq!(batch::withdrawal_to_ask(&row, &codes), Ok(Some(codes.clone())));
+    batch::withdrawal_asked(&mut row, codes.clone(), id(1));
+    assert_eq!(row.state, BatchState::Sent, "the journal's admission is not a withdrawal");
+    assert_eq!(batch::withdrawal_to_ask(&row, &["code-c".to_string()]), Ok(None), "a second call joins the pending one");
+    assert!(!batch::withdrawal_told(&mut row, id(2), true), "the outcome of another act");
+    assert!(!batch::withdrawal_told(&mut row, id(1), false), "a success told moves nothing");
+    assert_eq!(row.state, BatchState::Sent);
+    assert!(batch::withdrawal_told(&mut row, id(1), true));
+    assert_eq!(row.state, BatchState::Sent, "a failure leaves it pending");
+    assert_eq!(batch::withdrawal_to_ask(&row, &["code-c".to_string()]), Ok(Some(codes)), "asked again for its own codes");
 }
 
 mod wire_shapes {
@@ -262,7 +307,7 @@ mod wire_shapes {
     const PAGE: &str = r#"{"entries":[{"code":"c1","receipts":[{"body":{"code":"c1","revision":1,"state":{"uploading":{"cursor":{"next_index":0,"next_offset":0,"persons_next":0,"worlds_next":0,"chunks_next":0,"head_received":true}}},"at":10},"signature":"00"},{"body":{"code":"c1","revision":2,"state":"accepted","at":11},"signature":"00"}],"more":false},{"code":"c2","receipts":[{"body":{"code":"c2","revision":4,"state":{"rejected":{"reason":"filter"}},"at":12},"signature":"00"}],"more":false}]}"#;
 
     fn answer(status: u16, body: &str) -> FarAnswer {
-        FarAnswer { status, body: body.as_bytes().to_vec() }
+        FarAnswer { status, body: body.as_bytes().to_vec(), ..Default::default() }
     }
 
     /// The intake's answers read in its own JSON, as strictly as the old contract: an unknown field is refused.
@@ -299,18 +344,17 @@ mod wire_shapes {
         assert_eq!(wire::withdrawals_request(&act, &["c1".into()]), frames[2]);
     }
 
-    /// The look-up's reading: every code "unknown" (the intake holds nothing; a repeat under the same code is a
-    /// duplicate there) is not there; every code with a state that proves arrival is taken; a mix, an error status
-    /// or an answer that does not read: nobody can tell.
+    /// "Taken" and "not there" only on proof: the send asks no look-up, and the body reads every answer as "cannot
+    /// tell", a whole page of `unknown` or of `accepted` too: no signature is checked (SHARE-SEAL), and the intake's
+    /// `unknown` never says a code was not seen.
     #[test]
-    fn the_look_up_reads_taken_only_on_proof_and_not_there_only_on_unknown() {
+    fn a_look_up_answers_cannot_tell_while_no_signature_is_checked() {
+        use core_pack_api::CompiledBody;
+        let send = crate::declaration().ports_offered.into_iter().flat_map(|p| p.operations).find(|o| o.name == crate::ports::SEND).unwrap();
+        assert!(!send.look_up, "the send asks no look-up");
         let unknown = r#"{"entries":[{"code":"c1","receipts":[{"body":{"code":"c1","revision":1,"state":"unknown","at":1},"signature":"00"}],"more":false}]}"#;
-        assert_eq!(wire::read_look_up(&answer(200, unknown)), LookUpVerdict::NotThere);
-        assert!(matches!(wire::read_look_up(&answer(200, PAGE)), LookUpVerdict::Taken(_)));
-        let mixed = PAGE.replace(r#""state":{"rejected":{"reason":"filter"}}"#, r#""state":"unknown""#);
-        assert_eq!(wire::read_look_up(&answer(200, &mixed)), LookUpVerdict::CannotTell);
-        assert_eq!(wire::read_look_up(&answer(503, unknown)), LookUpVerdict::CannotTell);
-        assert_eq!(wire::read_look_up(&answer(200, r#"{"entries":[]}"#)), LookUpVerdict::CannotTell, "an empty page proves nothing");
-        assert_eq!(wire::read_look_up(&answer(200, "[]")), LookUpVerdict::CannotTell);
+        for body in [unknown, PAGE] {
+            assert_eq!(crate::body().read_look_up(&crate::ports::SEND, &answer(200, body)), LookUpVerdict::CannotTell, "{body}");
+        }
     }
 }
