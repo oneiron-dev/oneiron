@@ -56,7 +56,8 @@ pub mod kinds {
     pub const EXPOSURE: Name = Name::new("experiment.exposure");
     /// One verdict: a candidate hash against an incumbent hash on one revision of the goal.
     pub const VERDICT: Name = Name::new("experiment.verdict");
-    /// A pick between two candidates on a trade-off, and who made it.
+    /// A pick between a candidate and the incumbent on a trade-off, and who made it: keyed under the goal, whose
+    /// preference a person's pick becomes.
     pub const PICK: Name = Name::new("experiment.pick");
 }
 
@@ -81,6 +82,8 @@ pub mod verbs {
     pub const CASES_GET: Name = Name::new("experiment.cases.get");
     pub const SELECT: Name = Name::new("experiment.select");
     pub const PICK_RECORD: Name = Name::new("experiment.pick.record");
+    /// The first step of a trade-off: a preference the goal already holds answers the same question again.
+    pub const TRADEOFF: Name = Name::new("experiment.tradeoff");
     /// The pack's own job, and the verb of the same name a holder may call by hand.
     pub const ADVANCE: Name = Name::new("experiment.advance");
 }

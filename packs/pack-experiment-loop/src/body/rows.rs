@@ -120,6 +120,11 @@ pub struct PickRow {
     /// The proved actor of the act that recorded it.
     pub who: Id,
     pub at: Moment,
+    /// The question the pick answers: the names of the axes gained and of the axes lost, and whether the candidate
+    /// was picked. A person's pick answers the same question of the same goal again.
+    pub gains: Vec<String>,
+    pub losses: Vec<String>,
+    pub approved: bool,
 }
 
 fn bytes_of<T: Serialize>(value: &T) -> Vec<u8> {
@@ -187,8 +192,9 @@ pub fn verdict_key(campaign: Id, candidate: &VersionHash, cohort: Id) -> RowKey 
     under(kinds::VERDICT, campaign, &[VERDICTS, candidate, &cohort.to_stored()])
 }
 
-pub fn pick_key(campaign: Id, verdict: Id, pick: Id) -> RowKey {
-    under(kinds::PICK, campaign, &[PICKS, &verdict.to_stored(), &pick.to_stored()])
+/// Keyed under the goal's fingerprint, then the verdict: the picks of one goal are one stretch of the table.
+pub fn pick_key(goal: &RowKey, verdict: Id, pick: Id) -> RowKey {
+    under(kinds::PICK, row_named(goal), &[PICKS, &verdict.to_stored(), &pick.to_stored()])
 }
 
 pub fn cohort_key(cohort: Id) -> RowKey {

@@ -36,6 +36,7 @@ pub mod names {
     pub const SELECTION: Name = Name::new("experiment.form.selection");
     pub const PICK_ARGS: Name = Name::new("experiment.form.pick_args");
     pub const PICKED: Name = Name::new("experiment.form.picked");
+    pub const TRADEOFF_SETTLED: Name = Name::new("experiment.form.tradeoff_settled");
     pub const ADVANCE_ARGS: Name = Name::new("experiment.form.advance_args");
     pub const ADVANCED: Name = Name::new("experiment.form.advanced");
     pub const MAKE_REQUEST: Name = Name::new("experiment.form.make_request");
@@ -543,6 +544,15 @@ pub struct PickArgs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Picked {
     pub pick: Id,
+}
+
+/// The output of `experiment.tradeoff` (its input is a [`VerdictRef`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TradeoffSettled {
+    /// A pick stands on this verdict: the one a preference of the goal just made, or an earlier one.
+    Picked { pick: Id, choice: VersionHash, by: PickedBy },
+    /// No preference of the goal answers this question: a pick is recorded with `experiment.pick.record`.
+    NeedsAPick,
 }
 
 /// The input of `experiment.advance` called by hand: nothing. The job's firing carries the core's own frame.

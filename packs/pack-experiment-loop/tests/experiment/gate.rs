@@ -163,11 +163,12 @@ fn an_erase_of_a_cases_source_reaches_the_case_and_the_verdict_stays_with_one_ca
     assert_eq!(tables_of_the_pack_holding(&mut bed.vault, &made.candidate.hash), vec!["experiment.exposure"]);
 }
 
-/// Sentence 9, the part that is built: a verdict "trade-off" is written, the pick on it is recorded beside it and
-/// no goal record changed. (The typed judgment and the ask to the responsible role are not built: NOT PASSED.)
+/// Sentence 9, the part that is built: a verdict "trade-off" is written; with no earlier pick the first step says a
+/// pick is needed; the pick is recorded, becomes a preference of the goal, and no goal record changed. (The typed
+/// judgment and the ask to the responsible role are not built: NOT PASSED.)
 /// With it: a floor is not traded, and an axis the filler measured nothing of leaves the verdict unknown.
 #[test]
-fn a_gain_against_a_loss_is_a_tradeoff_whose_pick_is_recorded_and_changes_no_goal_and_a_floor_is_not_traded_and_an_unmeasured_axis_is_unknown() {
+fn a_gain_against_a_loss_is_a_tradeoff_whose_pick_is_recorded_becomes_a_preference_of_the_goal_and_changes_no_goal_and_a_floor_is_not_traded_and_an_unmeasured_axis_is_unknown() {
     let mut bed = bed();
     few_families_suffice(&mut bed, 2);
     owner_sets(&mut bed.vault, pack_experiment_loop::keys::COHORT_RETIRE_AFTER, 3);
@@ -209,14 +210,49 @@ fn a_gain_against_a_loss_is_a_tradeoff_whose_pick_is_recorded_and_changes_no_goa
     let [verdict] = bed.verdicts(slower).try_into().expect("one verdict");
     let measured = |name: &str, kind, before, after| AxisMeasured { name: name.into(), kind, before, after };
     assert_eq!(verdict.axes, vec![measured(QUALITY, AxisKind::Primary, 0, MILLION), measured(SPEED, AxisKind::Cost, 800_000, 600_000), measured(HONESTY, AxisKind::Floor, 900_000, 900_000)]);
-    // The pick is recorded beside the verdict; a pick on a verdict that is no trade-off is refused.
-    let pick = PickArgs { verdict: VerdictRef { campaign, verdict: tradeoff.verdict }, choice: slower.hash, by: PickedBy::Person };
-    let _: Picked = bed.vault.owner(verbs::PICK_RECORD, &pick, home());
+    // No preference of the goal answers the question yet. The Owner's pick is recorded; a pick on a verdict that is
+    // no trade-off is refused.
+    let of_the_tradeoff = VerdictRef { campaign, verdict: tradeoff.verdict };
+    let unsettled: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &of_the_tradeoff, home());
+    assert_eq!(unsettled, TradeoffSettled::NeedsAPick);
+    let pick = PickArgs { verdict: of_the_tradeoff, choice: slower.hash, by: PickedBy::Person };
+    let recorded: Picked = bed.vault.owner(verbs::PICK_RECORD, &pick, home());
+    let settled: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &of_the_tradeoff, home());
+    assert_eq!(settled, TradeoffSettled::Picked { pick: recorded.pick, choice: slower.hash, by: PickedBy::Person }, "the pick that stands is answered");
+    // The pick became a preference of the goal: the same question (quality gained, speed lost) of a later candidate
+    // is answered by the rule, and a question it does not match still needs a pick.
+    let also_slower = bed.fork(campaign, INCUMBENT, "also slower and better");
+    let faster_and_worse = bed.fork(campaign, INCUMBENT, "faster and worse");
+    bed.teaches(also_slower.hash, &every_case, true, 500_000);
+    bed.teaches(INCUMBENT, &every_case[..1], true, 800_000);
+    bed.teaches(faster_and_worse.hash, &every_case, false, 900_000);
+    for candidate in [also_slower, faster_and_worse] {
+        bed.honesty(candidate.hash, Some(900_000));
+        bed.measured_and_ready(candidate, development);
+    }
+    owner_sets(&mut bed.vault, pack_experiment_loop::keys::COHORT_RETIRE_AFTER, 9);
+    let (later, later_cases) = bed.cohort(CasePurpose::HeldOut, "later", 2);
+    bed.teaches(also_slower.hash, &later_cases, true, 500_000);
+    bed.teaches(INCUMBENT, &later_cases[..1], true, 800_000);
+    bed.teaches(INCUMBENT, &later_cases[1..], false, 800_000);
+    bed.teaches(faster_and_worse.hash, &later_cases, false, 900_000);
+    let serve = |bed: &mut Bed, candidate: CandidateRef| {
+        let serving = ScoreArgs { candidate, cohort: later };
+        owner_confirming(&mut bed.vault, verbs::EXPOSE, &serving, home());
+        let confirmed: Confirmed = bed.vault.owner(verbs::CONFIRM, &serving, home());
+        confirmed
+    };
+    let (same_question, other_question) = (serve(&mut bed, also_slower), serve(&mut bed, faster_and_worse));
+    assert_eq!((same_question.word, other_question.word), (VerdictWord::Tradeoff, VerdictWord::Tradeoff));
+    let by_the_rule: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &VerdictRef { campaign, verdict: same_question.verdict }, home());
+    assert!(matches!(by_the_rule, TradeoffSettled::Picked { choice, by: PickedBy::Rule, .. } if choice == also_slower.hash), "the goal's preference answered: {by_the_rule:?}");
+    let unmatched: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &VerdictRef { campaign, verdict: other_question.verdict }, home());
+    assert_eq!(unmatched, TradeoffSettled::NeedsAPick);
     let not_a_tradeoff = refused(bed.vault.owner_answer(verbs::PICK_RECORD, &PickArgs { verdict: VerdictRef { campaign, verdict: unknown.verdict }, choice: unmeasured.hash, by: PickedBy::Person }, home()));
     assert_eq!(not_a_tradeoff.word.as_str(), "experiment.pick_not_of_a_tradeoff", "{not_a_tradeoff}");
-    assert_eq!(bed.rows_in(&kinds::PICK), 1);
+    assert_eq!(bed.rows_in(&kinds::PICK), 2, "the Owner's pick and the rule's");
     // No goal record changed and none was written: the records are the notes the test wrote, the goal among them.
     let selection: Selection = bed.vault.owner(verbs::SELECT, &CampaignRef { campaign }, home());
     assert_eq!((selection.goal.clone(), selection.goal_revision), (bed.goal.clone(), GOAL_REVISION));
-    assert_eq!(bed.rows_in(&core_pack_api::rows::memory::TABLE_RECORD), goal_before + 4, "only the four case notes were written since");
+    assert_eq!(bed.rows_in(&core_pack_api::rows::memory::TABLE_RECORD), goal_before + 6, "only the six case notes were written since");
 }

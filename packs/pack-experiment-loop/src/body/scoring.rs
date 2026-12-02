@@ -8,8 +8,9 @@
 
 use super::rows::{self, CampaignRow, ExposureRow, PickRow, VerdictRow};
 use super::{Call, Step, campaign, cases, done, draft, stored};
-use crate::forms::{AxisFrom, AxisMeasured, AxisRequest, AxisSubject, AxisValue, CandidateStateWord, CasePurpose, Confirmed, Exposed, MILLION, Measured, PartsPerMillion, PickArgs, Picked, Ran, RunRequest, ScoreArgs, Scorer, VerdictAsk, VerdictRef, VerdictShown, VerdictWord, Verdicts, VersionHash};
-use crate::goal_vector::{AxisKind, AxisScore, Disposition, GoalVector, VectorContext, rule_on_vector};
+use crate::forms::{AxisFrom, AxisMeasured, AxisRequest, AxisSubject, AxisValue, CandidateStateWord, CasePurpose, Confirmed, Exposed, MILLION, Measured, PartsPerMillion, PickArgs, Picked, PickedBy, Ran, RunRequest, ScoreArgs, Scorer, TradeoffSettled, VerdictAsk, VerdictRef, VerdictShown, VerdictWord, Verdicts, VersionHash};
+use crate::goal_vector::{AxisKind, AxisScore, Disposition, GoalVector, VectorContext, gains_and_losses, rule_on_vector};
+use crate::tradeoff_steps::{TradeoffChoice, TradeoffInputs, TradeoffPlan, TradeoffRule, plan_tradeoff};
 use crate::parent_selection::TREE_NODES_MAX;
 use crate::{axis, keys, kinds, target, words};
 use core_pack_api::base::fingerprint::Id;
@@ -109,10 +110,8 @@ fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &
 /// axes still rejects"). Then, with an unknown axis or below `min_families` families, nothing better is said: the
 /// verdict is unknown.
 pub(crate) fn word_of(scored: &Scored, min_families: u64) -> VerdictWord {
-    let score = |ppm: PartsPerMillion| ppm as f32 / MILLION as f32;
-    let measured = scored.axes.iter().map(|axis| (axis.name.clone(), AxisScore { kind: axis.kind, before: score(axis.before), after: score(axis.after) }));
     let tied = scored.unknown.iter().map(|(name, kind)| (name.clone(), AxisScore { kind: *kind, before: 0.0, after: 0.0 }));
-    let vector: GoalVector = measured.chain(tied).collect();
+    let vector: GoalVector = vector_of(&scored.axes).into_iter().chain(tied).collect();
     let context = VectorContext { primary_unknown: !scored.unknown.is_empty() || u64::from(scored.families) < min_families, ..VectorContext::default() };
     match rule_on_vector(&vector, context) {
         Disposition::Accepted | Disposition::AcceptedTradeoff => VerdictWord::Better,
@@ -302,15 +301,78 @@ pub(crate) fn verdicts(call: &Call, ask: VerdictAsk) -> Result<Verdicts, Refusal
     }
 }
 
-/// A pick on a verdict "trade-off" is recorded beside it. It changes no goal and admits nothing.
-pub(crate) fn pick(call: &Call, args: PickArgs) -> Result<Answer, Refusal> {
-    let (campaign_row, _) = campaign::load(call, args.verdict.campaign)?;
-    let found = verdict_rows(call, args.verdict.campaign, &[])?.into_iter().map(|(_, row)| stored::<VerdictRow>(&row, "the verdict's row")).find(|verdict| verdict.as_ref().map_or(true, |verdict| verdict.verdict == args.verdict.verdict));
+fn vector_of(axes: &[AxisMeasured]) -> GoalVector {
+    let score = |ppm: PartsPerMillion| ppm as f32 / MILLION as f32;
+    axes.iter().map(|axis| (axis.name.clone(), AxisScore { kind: axis.kind, before: score(axis.before), after: score(axis.after) })).collect()
+}
+
+/// The standing verdict "trade-off" of that id.
+fn standing_tradeoff(call: &Call, of: &VerdictRef) -> Result<VerdictRow, Refusal> {
+    let found = verdict_rows(call, of.campaign, &[])?.into_iter().map(|(_, row)| stored::<VerdictRow>(&row, "the verdict's row")).find(|verdict| verdict.as_ref().map_or(true, |verdict| verdict.verdict == of.verdict));
     let verdict = found.ok_or_else(|| Refusal::new(words::NO_SUCH_VERDICT, "the campaign holds no verdict of that id"))??;
-    if verdict.word != VerdictWord::Tradeoff || verdict.voided || (args.choice != verdict.candidate && args.choice != verdict.incumbent) {
-        return Err(Refusal::new(words::PICK_NOT_OF_A_TRADEOFF, "a pick is of a standing verdict `trade-off`, and names its candidate or its incumbent"));
+    if verdict.word != VerdictWord::Tradeoff || verdict.voided {
+        return Err(Refusal::new(words::PICK_NOT_OF_A_TRADEOFF, "a pick is of a standing verdict `trade-off`"));
     }
+    Ok(verdict)
+}
+
+/// The picks of a goal within reach, the oldest first. Bounded in code.
+fn picks_of(call: &Call, campaign: &CampaignRow, verdict: Option<Id>) -> Result<Vec<PickRow>, Refusal> {
+    let of_the_verdict = verdict.map(|verdict| verdict.to_stored());
+    let mut parts = vec![rows::PICKS];
+    parts.extend(of_the_verdict.as_ref().map(|stored| stored.as_slice()));
+    let found = call.own_rows(&kinds::PICK, &rows::prefix_under(rows::row_named(&campaign.goal), &parts));
+    if found.len() > TREE_NODES_MAX {
+        return Err(Refusal::new(words::CEILING_REACHED, format!("more than {TREE_NODES_MAX} picks under one goal (TREE_NODES_MAX)")));
+    }
+    let mut picks = found.iter().map(|(_, row)| stored(row, "a pick's row")).collect::<Result<Vec<PickRow>, _>>()?;
+    picks.sort_by_key(|pick| (pick.at, pick.pick));
+    Ok(picks)
+}
+
+/// The pick's row, written from the goal: read by the goal's readers, gone with the goal.
+fn put_pick(call: &Call, place: Place, campaign: &CampaignRow, verdict: &VerdictRow, choice: VersionHash, by: PickedBy) -> Result<(Id, Batch), Refusal> {
+    let (gains, losses) = gains_and_losses(&vector_of(&verdict.axes));
     let pick = rows::pick_id(verdict.verdict, call.cx.act);
-    let row = PickRow { pick, verdict: verdict.verdict, choice: args.choice, by: args.by, who: call.cx.actor.id, at: call.cx.at };
-    done(&Picked { pick }, Batch::new().put(draft(rows::pick_key(args.verdict.campaign, verdict.verdict, pick), kinds::PICK, campaign_row.place, &row)?))
+    let row = PickRow { pick, verdict: verdict.verdict, choice, by, who: call.cx.actor.id, at: call.cx.at, gains: gains.into_iter().collect(), losses: losses.into_iter().collect(), approved: choice == verdict.candidate };
+    let drafted = draft(rows::pick_key(&campaign.goal, verdict.verdict, pick), kinds::PICK, place, &row)?;
+    let batch = call.core.memory().put_table_row(call.view, call.kind(&kinds::PICK), &call.writer(), drafted, &[campaign.goal.clone()])?;
+    Ok((pick, batch))
+}
+
+/// A pick on a verdict "trade-off" is recorded under the goal. It changes no goal and admits nothing; a person's
+/// pick becomes a preference of the goal (old `settle_ask_in_txn`: the pick is learned for the exact question).
+pub(crate) fn pick(call: &Call, args: PickArgs) -> Result<Answer, Refusal> {
+    let (campaign_row, campaign) = campaign::load(call, args.verdict.campaign)?;
+    let verdict = standing_tradeoff(call, &args.verdict)?;
+    if args.choice != verdict.candidate && args.choice != verdict.incumbent {
+        return Err(Refusal::new(words::PICK_NOT_OF_A_TRADEOFF, "a pick names the verdict's candidate or its incumbent"));
+    }
+    let (pick, batch) = put_pick(call, campaign_row.place, &campaign, &verdict, args.choice, args.by)?;
+    done(&Picked { pick }, batch)
+}
+
+/// The first step of a trade-off (old `gate/tradeoff/ladder.rs`, through `tradeoff_steps::plan_tradeoff`): a pick
+/// that stands on the verdict is answered; else a preference of the goal that matches the exact axes gained and
+/// lost decides, and its pick is recorded; else a pick is needed. The typed judgment and the ask to the responsible
+/// role, the ladder's next steps, are not built: no band and no judgment are handed to the plan.
+pub(crate) fn tradeoff(call: &Call, of: VerdictRef) -> Result<Answer, Refusal> {
+    let (campaign_row, campaign) = campaign::load(call, of.campaign)?;
+    let verdict = standing_tradeoff(call, &of)?;
+    if let Some(standing) = picks_of(call, &campaign, Some(verdict.verdict))?.first() {
+        return done(&TradeoffSettled::Picked { pick: standing.pick, choice: standing.choice, by: standing.by }, Batch::new());
+    }
+    // Only a person's pick is learned: a rule's own pick and a judgment's are not carried as preferences.
+    let choice_of = |pick: &PickRow| if pick.approved { TradeoffChoice::Approve } else { TradeoffChoice::Reject };
+    let learned: Vec<TradeoffRule> = picks_of(call, &campaign, None)?.iter().filter(|pick| pick.by == PickedBy::Person).map(|pick| TradeoffRule { gains: pick.gains.iter().cloned().collect(), losses: pick.losses.iter().cloned().collect(), choice: choice_of(pick) }).collect();
+    let inputs = TradeoffInputs { authored: &[], project: &[], learned: &learned, band: None, judgment: None };
+    match plan_tradeoff(&vector_of(&verdict.axes), inputs) {
+        Ok(TradeoffPlan::Decided { choice, .. }) => {
+            let picked = if choice == TradeoffChoice::Approve { verdict.candidate } else { verdict.incumbent };
+            let (pick, batch) = put_pick(call, campaign_row.place, &campaign, &verdict, picked, PickedBy::Rule)?;
+            done(&TradeoffSettled::Picked { pick, choice: picked, by: PickedBy::Rule }, batch)
+        }
+        Ok(TradeoffPlan::Ask) => done(&TradeoffSettled::NeedsAPick, Batch::new()),
+        Ok(TradeoffPlan::NotATradeoff) | Err(_) => Err(Refusal::new(words::PICK_NOT_OF_A_TRADEOFF, "the verdict's axes put no trade-off: a gain on one axis against a loss on another, no floor lost")),
+    }
 }

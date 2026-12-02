@@ -58,18 +58,18 @@ pub fn declaration() -> Declaration {
 fn declared_kinds() -> Vec<KindDecl> {
     // Every kind is a plain table of the pack's own: ids, hashes, counts, states and moments. A campaign names the
     // goal and the thing as its sources and a case names its source row, so each is shown only to a reader of those
-    // rows and goes with their erase. What is keyed under a campaign (its candidates, verdicts and picks) and under
-    // a cohort (its cases and exposures) goes with it.
+    // rows and goes with their erase. What is keyed under a campaign (its candidates and verdicts) and under a
+    // cohort (its cases and exposures) goes with it. A pick names the goal as its source: it is the goal's preference.
     let table = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table);
     let mut campaign = table(kinds::CAMPAIGN).read_by(ReaderRule::ReadersOfSources);
-    campaign.erased_with = vec![kinds::CANDIDATE, kinds::VERDICT, kinds::PICK];
+    campaign.erased_with = vec![kinds::CANDIDATE, kinds::VERDICT];
     let mut cohort = table(kinds::CASES);
     cohort.erased_with = vec![kinds::CASE, kinds::EXPOSURE];
     // A candidate and a verdict are told to a pack that hears them: read by anyone in the campaign's place.
     let heard = |kind: Name| table(kind).read_by(ReaderRule::AnyoneInThePlace);
     // A family's purpose is kept on purpose after its cases went: it holds two ids and a purpose, and a family
     // whose held-out cases were erased must not come back as development cases.
-    vec![campaign, heard(kinds::CANDIDATE), cohort, table(kinds::CASE).read_by(ReaderRule::ReadersOfSources), table(kinds::FAMILY), table(kinds::EXPOSURE), heard(kinds::VERDICT), table(kinds::PICK)]
+    vec![campaign, heard(kinds::CANDIDATE), cohort, table(kinds::CASE).read_by(ReaderRule::ReadersOfSources), table(kinds::FAMILY), table(kinds::EXPOSURE), heard(kinds::VERDICT), table(kinds::PICK).read_by(ReaderRule::ReadersOfSources)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -104,6 +104,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::SELECT, form::CAMPAIGN_REF, form::SELECTION),
         // A later pick stands beside this one.
         VerbDecl::write(verbs::PICK_RECORD, form::PICK_ARGS, form::PICKED, REVERSIBLE_WORK, Undo::Unstated, &verdict_rows),
+        // A pick is kept.
+        VerbDecl::write(verbs::TRADEOFF, form::VERDICT_REF, form::TRADEOFF_SETTLED, REVERSIBLE_WORK, Undo::OneWay, &verdict_rows),
         // The job's act: it exposes and confirms by nested calls of the two verbs above.
         VerbDecl::write(verbs::ADVANCE, form::ADVANCE_ARGS, form::ADVANCED, REVERSIBLE_WORK, Undo::Unstated, &[effects::CASE_ROWS, effects::VERDICT_ROWS]),
     ]
@@ -137,7 +139,7 @@ fn role_presets() -> Vec<RolePreset> {
         .chain([verbs::OPEN, verbs::CLOSE, verbs::FORK, verbs::WEAVE, verbs::MEASURE, verbs::READY, verbs::PRUNE, verbs::MARK_INVALID])
         .chain([verbs::CASES_AUTHOR, verbs::CASES_SEAL, verbs::CASES_RETIRE, verbs::PICK_RECORD])
         .collect();
-    let admin: Vec<Name> = steward.iter().cloned().chain([verbs::EXPOSE, verbs::CONFIRM, verbs::VERDICT_VOID, verbs::ADVANCE]).collect();
+    let admin: Vec<Name> = steward.iter().cloned().chain([verbs::EXPOSE, verbs::CONFIRM, verbs::VERDICT_VOID, verbs::TRADEOFF, verbs::ADVANCE]).collect();
     vec![
         RolePreset { role: roles::MEMBER, powers: reads.to_vec() },
         RolePreset { role: roles::DELEGATE, powers: reads.to_vec() },
