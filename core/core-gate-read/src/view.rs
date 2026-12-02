@@ -388,11 +388,6 @@ impl NarrowedView {
             if !(CONTENT.contains(&about.table) || about.table == core_memory::shapes::TABLE_DOCUMENT) {
                 return false;
             }
-            // The mark of a row MADE AGAIN after an erase it only went with names that erase's row (its case) and
-            // moment: no body is given it. Memory's moves answer the same without it.
-            if *t == core_memory::shapes::TABLE_MARK && matches!(core_memory::mark_of(&self.base, &about), Some(core_memory::Mark::Erased { case, .. }) if case != about) {
-                return false;
-            }
             let Some(about_row) = self.base.get(&about) else { return false };
             return self.memory_admits(reader, &about, &about_row);
         }

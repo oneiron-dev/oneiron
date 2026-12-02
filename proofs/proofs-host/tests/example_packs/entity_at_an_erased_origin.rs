@@ -1,5 +1,5 @@
-//! An entity made again after an erase it went with, and one itself erased, put again through the Gate's door
-//! (ENTRES-N6; the Gate's halves of the run c-memory-6b): the `library` pack's topic, written from a page.
+//! An entity put again at an erased origin through the Gate's door (ENTRES-N6; the key an erase closed stays closed
+//! for good), and the archived reads: the `library` pack's topic, written from a page.
 
 use super::home;
 use super::library::{TopicArgs, verbs};
@@ -13,25 +13,24 @@ fn topic(page: Id, text: &str) -> TopicArgs {
     TopicArgs { name: "a topic".into(), text: text.into(), page, made_up_view: false }
 }
 
-/// The door: `put_entity` (and so `put_entity_with_claims`) at the origin of an entity an erase took, and the act's
-/// view over the entity made again. The promise: an entity that only went with the erase of its page is made again
-/// at its id from a page that stands, and no body is given its mark, which names the erased page's key and the
-/// erase's moment; an entity itself erased is refused at its origin with the erase's word, never answered with an
-/// id of nothing.
+/// The door: `put_entity` (and so `put_entity_with_claims`) at the origin of an entity an erase took. The promise: the
+/// key stays closed for good, whether the entity went with the erase of its page or was itself erased; the put is
+/// refused with the erase's word, nothing is stored, and no id of nothing is answered.
 #[test]
-fn an_entity_made_again_after_an_erase_it_went_with_shows_no_mark_and_one_itself_erased_is_refused_with_the_word() {
+fn an_entity_at_an_erased_origin_is_refused_with_the_word_whether_it_went_with_its_page_or_was_itself_erased() {
     let mut vault = vault();
     let (gone, stays) = (page(&mut vault, "the page an erase takes"), page(&mut vault, "the page that stays"));
     let first: Id = vault.owner(verbs::PUT_TOPIC, &topic(gone, "written from the first page"), home());
     vault.erase(&record_key(RecordId(gone)), home());
-    let again: Id = vault.owner(verbs::PUT_TOPIC, &topic(stays, "written from the page that stays"), home());
-    assert_eq!(again, first, "made again at the id its origin gives");
-    let read: Option<String> = vault.owner(verbs::READ_TOPIC, &again, home());
-    assert_eq!(read.as_deref(), Some("written from the page that stays"), "and shown");
-    let marks: u64 = vault.owner(verbs::MARKS_GIVEN, &(), home());
-    assert_eq!(marks, 0, "no body is given the mark of the entity made again: it names the erased page");
-    vault.erase(&RowKey::by_id(TABLE_ENTITY, again), home());
-    let word = refused(vault.owner_answer(verbs::PUT_TOPIC, &topic(stays, "put at an erased origin"), home())).word;
+    let word = refused(vault.owner_answer(verbs::PUT_TOPIC, &topic(stays, "written from the page that stays"), home())).word;
+    assert_eq!(word.as_str(), "memory.row_erased", "the entity went with its page: its key stays closed");
+    let read: Option<String> = vault.owner(verbs::READ_TOPIC, &first, home());
+    assert_eq!(read, None, "and nothing is stored");
+
+    let other = TopicArgs { name: "another topic".into(), ..topic(stays, "written from the page that stays") };
+    let itself: Id = vault.owner(verbs::PUT_TOPIC, &other, home());
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, itself), home());
+    let word = refused(vault.owner_answer(verbs::PUT_TOPIC, &TopicArgs { text: "put at an erased origin".into(), ..other }, home())).word;
     assert_eq!(word.as_str(), "memory.row_erased", "the entity itself erased: the erase's word, no id");
 }
 
