@@ -25,7 +25,7 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     d.words = Words {
         purposes: vec![Name::new(crate::PURPOSE_RESULT.as_str())],
-        receipt_words: Vec::new(),
+        receipt_words: words::RECEIPTS.to_vec(),
         error_words: words::ERRORS.to_vec(),
         // A member may key and look up; `buildcache.store` and `buildcache.remove` are given by name to whoever may
         // run checks and builds.
@@ -55,18 +55,15 @@ fn name(n: Name) -> Value {
 }
 
 fn declared_keys() -> Vec<KeyDecl> {
-    // CHOICE[BCACHE-2]: sharing stops at one vault by default. RISKY: outputs hold the source they were built from
-    // (a secret leaving). `account` needs the pack `vault-federation`.
-    // TRIAL[buildcache-1]: no compare rule orders a list of names (`vault` stricter than `account`); NotComparable.
-    let share = KeyDecl::new(keys::SHARE, name(values::SHARE_VAULT), name(values::SHARE_VAULT), CompareRule::NotComparable)
-        .at(&[PlaceKind::Vault])
-        .risky();
-    // Under the default another run's result is used only when its inputs are a named commit and its fence was
-    // proved; else only by the run tree that made it. It refuses no work: the step is run instead.
+    // CHOICE[BCACHE-2]: sharing stops at one vault. `buildcache.share` (RISKY) is not declared while no code shares
+    // wider (a key no code reads is a promise not kept): it comes back with the pack `vault-federation`.
+    // Under the default a result is used only by the one whose act stored it (the row's stamp): that a fence was
+    // proved and which run tree asks are a caller's words until the core proves them (need BCACHE-N4). `any` serves
+    // a result to every reader who is shown it. It refuses no work: the step is run instead.
     let reuse_default = name(values::REUSE_NAMED_COMMIT_AND_PROVED_FENCE);
     let reuse = KeyDecl::new(keys::REUSE, reuse_default.clone(), reuse_default, CompareRule::NotComparable)
         .at(&[PlaceKind::Vault, PlaceKind::Project]);
     // `buildcache.disk.share` (brief section 2) is NOT declared: a machine's local copies are the Store's to drop and
     // the Store reads no key of a pack; a key no code reads is a promise not kept (the guide, part 3). Need BCACHE-N3.
-    vec![share, reuse]
+    vec![reuse]
 }

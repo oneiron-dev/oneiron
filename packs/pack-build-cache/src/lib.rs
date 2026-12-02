@@ -47,17 +47,15 @@ pub mod verbs {
 /// Its Setting keys.
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// RISKY. Who shares the outputs: `vault` (the machines of this vault) or `account`.
-    pub const SHARE: Name = Name::new("buildcache.share");
+    // `buildcache.share` (RISKY: who shares the outputs beyond one vault) is not declared while no code shares: it
+    // comes back, risky, with the code that reads it (the pack `vault-federation`).
     /// Which results another run may use: `named_commit_and_proved_fence` or `any`.
     pub const REUSE: Name = Name::new("buildcache.reuse");
 }
 
-/// The values of the two Name keys.
+/// The values of the Name key.
 pub mod values {
     use core_pack_api::base::register::Name;
-    pub const SHARE_VAULT: Name = Name::new("vault");
-    pub const SHARE_ACCOUNT: Name = Name::new("account");
     pub const REUSE_NAMED_COMMIT_AND_PROVED_FENCE: Name = Name::new("named_commit_and_proved_fence");
     pub const REUSE_ANY: Name = Name::new("any");
 }
@@ -71,22 +69,35 @@ pub const EFFECT_ROWS: Name = Name::new("buildcache.rows");
 /// The words of its receipts and refusals.
 pub mod words {
     use core_pack_api::base::register::Name;
-    // The receipt words of the brief (`stored`, `hit`, `missed`, `removed`, `differs`) are not declared: a body puts
-    // no word in a receipt (need BCACHE-N1); the outputs say it (`LookupOutput::Hit`, `Missed`, `Differs`).
+    /// A store's receipt: the result stands.
+    pub const STORED: Name = Name::new("buildcache.stored");
+    /// A lookup's receipt: a result was served.
+    pub const HIT: Name = Name::new("buildcache.hit");
+    /// A lookup's receipt: no result the caller may use stands under the key.
+    pub const MISSED: Name = Name::new("buildcache.missed");
+    /// A lookup's receipt: results under the key differ and none of them is used.
+    pub const DIFFERS: Name = Name::new("buildcache.differs");
+    /// A remove's receipt: the result is gone.
+    pub const REMOVED: Name = Name::new("buildcache.removed");
+    pub const RECEIPTS: &[Name] = &[STORED, HIT, MISSED, DIFFERS, REMOVED];
 
     /// The result's rows are here, its output bytes are not (yet) on this machine (need G108).
     pub const BYTES_NOT_HERE: Name = Name::new("buildcache.bytes_not_here");
     /// The arguments do not decode as the verb's input form.
     pub const INPUT_UNREADABLE: Name = Name::new("buildcache.input_unreadable");
-    /// A step that cannot be keyed: no command, an empty or repeated name, a bad output path.
+    /// A step that cannot be keyed: no command, an empty or repeated name (an input, an environment variable, a
+    /// platform property), a bad output path, a REAPI input root beside another input.
     pub const STEP_INVALID: Name = Name::new("buildcache.step_invalid");
-    /// A stored output whose path the step did not declare, or a declared output that is missing.
+    /// A stored output whose path the step did not declare, or that is handed in twice.
     pub const OUTPUT_UNDECLARED: Name = Name::new("buildcache.output_undeclared");
     /// No result with that id under that key at the call's place.
     pub const NO_SUCH_RESULT: Name = Name::new("buildcache.no_such_result");
+    /// A row under the key asked does not read, stands under a key that is not its own, or holds outputs out of
+    /// order (the old `CorruptRecord`): it is answered, never dropped in silence; `buildcache.remove` clears it.
+    pub const RESULT_CORRUPT: Name = Name::new("buildcache.result_corrupt");
     /// The body was called with a name that is not one of its verbs.
     pub const NO_SUCH_ENTRY: Name = Name::new("buildcache.no_such_entry");
-    pub const ERRORS: &[Name] = &[BYTES_NOT_HERE, INPUT_UNREADABLE, STEP_INVALID, OUTPUT_UNDECLARED, NO_SUCH_RESULT, NO_SUCH_ENTRY];
+    pub const ERRORS: &[Name] = &[BYTES_NOT_HERE, INPUT_UNREADABLE, STEP_INVALID, OUTPUT_UNDECLARED, NO_SUCH_RESULT, RESULT_CORRUPT, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].

@@ -2,6 +2,7 @@
 //! The body: four verbs. A body proposes rows; the Gate writes them. It runs no step (CHOICE[BCACHE-3]).
 
 use crate::forms::{Fence, InputValue, KeyOutput, LookupArgs, LookupOutput, OutputFile, ReapiDigest, RemoveArgs, RemoveOutput, ResultSeen, Step, StoreArgs, StoreOutput, StoredOutput};
+use core_pack_api::rows::scope::Place;
 use crate::reapi::{self, StepFault};
 use crate::{PURPOSE_RESULT, declaration, keys, kinds, values, verbs, words};
 use core_pack_api::base::fingerprint::Id;
@@ -25,17 +26,17 @@ const KEY_PREFIX: &str = "reapi/";
 /// The stored form of one result (`Draft::in_form`). Content: paths and the log's bytes hang on this row, which
 /// names the commit of its inputs as its source (Memory's lineage), so the commit's erase takes it with its bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct ResultRow {
-    id: Id,
-    key: ReapiDigest,
-    outputs: Vec<StoredOutput>,
-    exit_code: i32,
-    log: Option<(BlobHash, u64)>,
-    run: Id,
-    run_tree: Id,
-    fence: Fence,
+pub(crate) struct ResultRow {
+    pub(crate) id: Id,
+    pub(crate) key: ReapiDigest,
+    pub(crate) outputs: Vec<StoredOutput>,
+    pub(crate) exit_code: i32,
+    pub(crate) log: Option<(BlobHash, u64)>,
+    pub(crate) run: Id,
+    pub(crate) run_tree: Id,
+    pub(crate) fence: Fence,
     /// The commits its inputs name (its sources); empty: its inputs are not a named commit.
-    commits: Vec<RowKey>,
+    pub(crate) commits: Vec<RowKey>,
 }
 
 impl ResultRow {
@@ -80,8 +81,9 @@ fn step_invalid(fault: StepFault) -> Refusal {
     Refusal::new(words::STEP_INVALID, fault.to_string())
 }
 
-fn answer<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
-    Ok(Answer { output: postcard::to_allocvec(output).expect("plain data encodes"), batch, ..Answer::default() })
+/// An answer whose receipt ends in `word`, a receipt word of the pack's.
+fn answer<T: Serialize>(output: &T, batch: Batch, word: Name) -> Result<Answer, Refusal> {
+    Ok(Answer { output: postcard::to_allocvec(output).expect("plain data encodes"), batch, ..Answer::default() }.ending_in(word))
 }
 
 /// The rows of one key: `reapi/<hex>-<size>/`, then the result's id.
@@ -89,7 +91,7 @@ fn key_prefix(key: &ReapiDigest) -> Vec<u8> {
     format!("{KEY_PREFIX}{}-{}/", key.to_hex(), key.size_bytes).into_bytes()
 }
 
-fn row_key(key: &ReapiDigest, result: &Id) -> RowKey {
+pub(crate) fn row_key(key: &ReapiDigest, result: &Id) -> RowKey {
     let mut bytes = key_prefix(key);
     bytes.extend_from_slice(result.to_hex().as_bytes());
     RowKey::new(kinds::RESULT, bytes)
@@ -98,20 +100,34 @@ fn row_key(key: &ReapiDigest, result: &Id) -> RowKey {
 fn commits_of(step: &Step) -> Vec<RowKey> {
     step.inputs.iter().filter_map(|i| match &i.value {
         InputValue::Commit(row) => Some(row.clone()),
-        InputValue::Digest(_) => None,
+        InputValue::Digest(_) | InputValue::Root(_) => None,
     }).collect()
 }
 
-/// The results stored under one key that this act may see: at the call's place or inside it, read through the
-/// strict reader, whose own key is the key asked (old `verify_action_key`), and whose every source the act's view
-/// gives (a reader who may not see one input gets no hit). A row that does not pass is not served and not removed.
-fn results_seen(view: &dyn View, cx: &ActContext, key: &ReapiDigest) -> Vec<(RowKey, ResultRow)> {
-    view.scan(&kinds::RESULT, &key_prefix(key))
-        .into_iter()
-        .filter(|(_, row): &(Vec<u8>, Row)| row.kind == kinds::RESULT && row.place.is_inside(&cx.place))
-        .filter_map(|(k, row)| Some((RowKey::new(kinds::RESULT, k), row.read_in_form::<ResultRow>().ok()?)))
-        .filter(|(k, r)| &r.key == key && *k == row_key(key, &r.id) && canonical(r) && r.commits.iter().all(|c| view.get(c).is_some()))
-        .collect()
+/// The results under one key at `place` or inside it, as the view gives them. Only an absent row is a miss (old
+/// `BuildCache::get`): a row that does not read through the strict reader, that stands under a key which is not
+/// its own (old `verify_action_key`) or whose outputs are out of order is answered `buildcache.result_corrupt`,
+/// never dropped in silence and never removed here. A result one of whose commits the act is not shown is no hit.
+pub(crate) fn results_seen(view: &dyn View, place: &Place, key: &ReapiDigest) -> Result<Vec<(RowKey, Row, ResultRow)>, Refusal> {
+    let mut seen = Vec::new();
+    for (k, row) in view.scan(&kinds::RESULT, &key_prefix(key)) {
+        if row.kind != kinds::RESULT || !row.place.is_inside(place) {
+            continue;
+        }
+        let at = RowKey::new(kinds::RESULT, k);
+        let corrupt = |why: &str| Refusal::new(words::RESULT_CORRUPT, format!("the result row {} {why}", String::from_utf8_lossy(&at.key)));
+        let result = row.read_in_form::<ResultRow>().map_err(|_| corrupt("does not read"))?;
+        if &result.key != key || at != row_key(key, &result.id) {
+            return Err(corrupt("stands under a key that is not its own"));
+        }
+        if !canonical(&result) {
+            return Err(corrupt("holds outputs out of order or an output path that is not valid"));
+        }
+        if result.commits.iter().all(|c| view.get(c).is_some()) {
+            seen.push((at, row, result));
+        }
+    }
+    Ok(seen)
 }
 
 /// The old decoder's last checks of a row: its outputs strictly in path order, each path a valid output path.
@@ -131,7 +147,7 @@ impl CompiledBody for BuildCacheBody {
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         if name == &verbs::KEY {
             let step: Step = self.args(name, cx, input)?;
-            answer(&KeyOutput { key: reapi::key_of(&step).map_err(step_invalid)? }, Batch::new())
+            Ok(Answer { output: postcard::to_allocvec(&KeyOutput { key: reapi::key_of(&step).map_err(step_invalid)? }).expect("plain data encodes"), ..Answer::default() })
         } else if name == &verbs::STORE {
             self.store(cx, view, self.args(name, cx, input)?, core)
         } else if name == &verbs::LOOKUP {
@@ -149,8 +165,10 @@ impl CompiledBody for BuildCacheBody {
 }
 
 impl BuildCacheBody {
-    /// Keeps what one run made. Immutable: the same outputs under a key already stored answer the result that
-    /// stands (first writer wins); unequal outputs are kept beside it (CHOICE[BCACHE-4]).
+    /// Keeps what one run made, as a row of that run's own. Immutable: the same run handing in the same outputs
+    /// again is answered the row that stands and writes nothing (`written` false). Another run's equal or unequal
+    /// outputs are kept beside it (CHOICE[BCACHE-4]): no caller is answered another run's row, so the undo of a
+    /// store never removes one, and every storer keeps a result it can itself read.
     fn store(&self, cx: &ActContext, view: &dyn View, args: StoreArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let key = reapi::key_of(&args.step).map_err(step_invalid)?;
         let declared = reapi::declared_outputs(&args.step).map_err(step_invalid)?;
@@ -174,13 +192,13 @@ impl BuildCacheBody {
         if let Some(c) = commits.iter().find(|c| view.get(c).is_none_or(|row| row.kind != KIND_COMMIT)) {
             return Err(Refusal::new(words::STEP_INVALID, format!("the input named as a commit is not a {KIND_COMMIT} row here: {}", c.table)));
         }
-        let id = result_id(&key, &args.run, &outputs, args.exit_code);
-        let row = ResultRow { id, key, outputs, exit_code: args.exit_code, log, run: args.run, run_tree: args.run_tree, fence: args.fence, commits };
-        if let Some((_, stands)) = results_seen(view, cx, &key).into_iter().find(|(_, r)| r.same_outputs(&row)) {
-            return answer(&StoreOutput { key, result: stands.id, outputs: row.outputs.len() as u32 }, Batch::new());
-        }
-        let result = row.id;
+        let result = result_id(&key, &args.run, &outputs, args.exit_code);
         let at = row_key(&key, &result);
+        let row = ResultRow { id: result, key, outputs, exit_code: args.exit_code, log, run: args.run, run_tree: args.run_tree, fence: args.fence, commits };
+        let count = row.outputs.len() as u32;
+        if view.get(&at).is_some_and(|stands| stands.kind == kinds::RESULT && stands.place.is_inside(&cx.place)) {
+            return answer(&StoreOutput { key, result, outputs: count, written: false }, Batch::new(), words::STORED);
+        }
         let draft = Draft::in_form(at.clone(), kinds::RESULT, cx.place, &row).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the result does not encode"))?;
         let kind = self.declaration.kinds.iter().find(|k| k.name == kinds::RESULT).expect("the declaration holds its one kind");
         let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Outside }, at: cx.at };
@@ -188,7 +206,7 @@ impl BuildCacheBody {
         for hash in row.outputs.iter().map(|o| o.blob).chain(row.log.map(|(h, _)| h)) {
             batch = batch.use_blob(at.clone(), hash);
         }
-        answer(&StoreOutput { key, result, outputs: row.outputs.len() as u32 }, batch)
+        answer(&StoreOutput { key, result, outputs: count, written: true }, batch, words::STORED)
     }
 }
 
@@ -198,42 +216,60 @@ fn result_id(key: &ReapiDigest, run: &Id, outputs: &[StoredOutput], exit_code: i
     Id::of(PURPOSE_RESULT, &[&key.hash, &run.to_stored(), &Sha256::digest(made)])
 }
 
-/// The result for a key. Another caller's result is used only when its inputs are a named commit and its fence was
-/// proved (`buildcache.reuse`); a key with unequal results is `differs` and none of them is used by another caller.
+/// The Gate's one word for large bytes a shown row names and this machine cannot hand out.
+const NO_SUCH_LARGE_BYTES: Name = Name::new("gate.no_such_large_bytes");
+
+/// The result for a key. A caller is served the result its own act stored (the row's stamp, which the Gate wrote);
+/// with `buildcache.reuse` at `any`, every result it is shown. That a fence was proved and which run tree asks are
+/// a caller's words and open nothing (need BCACHE-N4). A key with unequal results is `differs`: none of them is
+/// used by another caller. No bytes are opened but the stretches asked for.
 fn lookup(cx: &ActContext, view: &dyn View, args: LookupArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-    let seen = results_seen(view, cx, &args.key);
-    let differs = seen.windows(2).any(|p| !p[0].1.same_outputs(&p[1].1));
-    let own = |r: &ResultRow| args.run_tree == Some(r.run_tree);
-    let usable = |r: &ResultRow| own(r) || (!differs && (reuse_any(cx) || (!r.commits.is_empty() && r.fence.proved)));
-    let Some((at, row)) = seen.iter().find(|(_, r)| own(r)).or_else(|| seen.iter().find(|(_, r)| usable(r))) else {
-        return answer(&if differs { LookupOutput::Differs } else { LookupOutput::Missed }, Batch::new());
+    let seen = results_seen(view, &cx.place, &args.key)?;
+    let differ = |rows: &[&(RowKey, Row, ResultRow)]| rows.windows(2).any(|p| !p[0].2.same_outputs(&p[1].2));
+    let all: Vec<_> = seen.iter().collect();
+    let own: Vec<_> = seen.iter().filter(|(_, stored, _)| stored.stamp.who == cx.actor.id).collect();
+    let served = if !own.is_empty() && !differ(&own) {
+        own[0]
+    } else if differ(&all) {
+        return answer(&LookupOutput::Differs { results: seen.iter().map(|(_, _, r)| r.id).collect() }, Batch::new(), words::DIFFERS);
+    } else if let (true, Some(first)) = (reuse_any(cx), all.first()) {
+        first
+    } else {
+        return answer(&LookupOutput::Missed, Batch::new(), words::MISSED);
     };
-    // Only a result whose every output's bytes are here is served (the old admission of a dangling version).
-    let not_here = |_| Refusal::new(words::BYTES_NOT_HERE, "the result stands and its output bytes are not on this machine");
-    for o in &row.outputs {
-        core.read_blob(view, at, &o.blob, ByteRange { from: 0, len: o.size_bytes.min(1) }).map_err(not_here)?;
-    }
-    let log = match row.log {
-        Some((hash, len)) => core.read_blob(view, at, &hash, ByteRange { from: 0, len }).map_err(not_here)?,
-        None => Vec::new(),
+    let (at, _, row) = served;
+    // The row is shown and names these bytes: the Gate's word then says they are not on this machine (need G108).
+    // Every other refusal (a stretch past the end) is passed on as it is.
+    let read = |hash: &BlobHash, from: u64, len: u64| {
+        core.read_blob(view, at, hash, ByteRange { from, len }).map_err(|refusal| match refusal.word == NO_SUCH_LARGE_BYTES {
+            true => Refusal::new(words::BYTES_NOT_HERE, "the result stands and those bytes of it are not on this machine"),
+            false => refusal,
+        })
     };
     let bytes = match &args.read {
-        Some(read) => {
-            let o = row.outputs.iter().find(|o| o.path == read.path).ok_or_else(|| Refusal::new(words::NO_SUCH_RESULT, format!("the result has no output {:?}", read.path)))?;
-            Some(core.read_blob(view, at, &o.blob, ByteRange { from: read.from, len: read.len })?)
+        Some(asked) => {
+            let o = row.outputs.iter().find(|o| o.path == asked.path).ok_or_else(|| Refusal::new(words::NO_SUCH_RESULT, format!("the result has no output {:?}", asked.path)))?;
+            Some(read(&o.blob, asked.from, asked.len)?)
         }
         None => None,
     };
-    let seen = ResultSeen { result: row.id, outputs: row.outputs.clone(), exit_code: row.exit_code, log, run: row.run, run_tree: row.run_tree, fence: row.fence.clone(), bytes };
-    answer(&LookupOutput::Hit(seen), Batch::new())
+    let log = match (args.log, row.log) {
+        (Some(asked), Some((hash, _))) => read(&hash, asked.from, asked.len)?,
+        _ => Vec::new(),
+    };
+    let log_bytes = row.log.map_or(0, |(_, len)| len);
+    let seen = ResultSeen { result: row.id, outputs: row.outputs.clone(), exit_code: row.exit_code, log, run: row.run, run_tree: row.run_tree, fence: row.fence.clone(), bytes, log_bytes };
+    answer(&LookupOutput::Hit(seen), Batch::new(), words::HIT)
 }
 
-/// Takes one result away; its bytes go with the last row that uses them. A result out of the act's reach is
-/// answered as one that is not there.
+/// Takes one result away; its bytes go with the last row that uses them. A result out of the act's reach (another
+/// place, or a commit of its inputs the act is not shown) is answered as one that is not there. A row that does
+/// not read is taken all the same: this is how a corrupt row is cleared.
 fn remove(cx: &ActContext, view: &dyn View, args: RemoveArgs) -> Result<Answer, Refusal> {
     let at = row_key(&args.key, &args.result);
+    let hidden = |row: &Row| row.read_in_form::<ResultRow>().is_ok_and(|r| r.commits.iter().any(|c| view.get(c).is_none()));
     match view.get(&at) {
-        Some(row) if row.kind == kinds::RESULT && row.place.is_inside(&cx.place) => answer(&RemoveOutput { removed: 1 }, Batch::new().delete(at)),
+        Some(row) if row.kind == kinds::RESULT && row.place.is_inside(&cx.place) && !hidden(&row) => answer(&RemoveOutput { removed: 1 }, Batch::new().delete(at), words::REMOVED),
         _ => Err(Refusal::new(words::NO_SUCH_RESULT, "no such result at this place")),
     }
 }

@@ -1,9 +1,14 @@
 //! The pure parts: the declaration, and the rules ported from the old `build_cache.rs` and `build_cache/reapi.rs`,
 //! as properties.
 
-use crate::forms::{InputValue, NamedInput, ReapiDigest, Step};
+use crate::body::{ResultRow, results_seen, row_key};
+use crate::forms::{Fence, InputValue, NamedInput, ReapiDigest, Step, StoredOutput};
 use crate::reapi::{StepFault, command_bytes, declared_outputs, key_of, output_path_valid};
 use crate::{declaration, keys, kinds, verbs};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::{BlobHash, Draft, Row, RowKey, Stamp, View};
 use proptest::prelude::*;
 
 fn step(inputs: Vec<NamedInput>, outputs: Vec<String>) -> Step {
@@ -14,12 +19,15 @@ fn digest_input(name: &str, bytes: &[u8]) -> NamedInput {
     NamedInput { name: name.into(), value: InputValue::Digest(ReapiDigest::of(bytes)) }
 }
 
+/// Sentence 6, first half, is NOT PASSED (sharing wider than one vault comes with the pack `vault-federation`): what
+/// holds today is that no key promises it. The one key declared is the one the body reads, and none is risky.
 #[test]
-fn the_declaration_is_stable_and_marks_only_share_risky() {
+fn the_declaration_is_stable_and_declares_no_key_that_no_code_reads() {
     assert_eq!(declaration().pin(), declaration().pin());
     let d = declaration();
-    let risky: Vec<_> = d.keys.iter().filter(|k| k.set_by == core_pack_api::decls::setting::SetBy::Risky).map(|k| k.name.clone()).collect();
-    assert_eq!(risky, vec![keys::SHARE]);
+    assert_eq!(d.keys.iter().map(|k| k.name.clone()).collect::<Vec<_>>(), vec![keys::REUSE]);
+    assert!(d.keys.iter().all(|k| k.set_by != core_pack_api::decls::setting::SetBy::Risky));
+    assert_eq!(d.words.receipt_words, crate::words::RECEIPTS.to_vec());
     assert_eq!(d.kinds.iter().map(|k| k.name.clone()).collect::<Vec<_>>(), vec![kinds::RESULT]);
     assert_eq!(d.verbs.len(), 4);
     assert!(d.verbs.iter().any(|v| v.name == verbs::KEY));
@@ -31,8 +39,8 @@ fn the_declaration_is_stable_and_marks_only_share_risky() {
 fn the_command_is_the_reapi_protobuf_spelt_by_hand() {
     let s = Step {
         argv: vec!["cc".into()],
-        env: [("A".to_string(), "b".to_string())].into_iter().collect(),
-        platform: [("os".to_string(), "x".to_string())].into_iter().collect(),
+        env: vec![("A".to_string(), "b".to_string())],
+        platform: vec![("os".to_string(), "x".to_string())],
         declared_outputs: vec!["z".into(), "y".into()],
         inputs: Vec::new(),
     };
@@ -61,6 +69,84 @@ fn a_step_with_no_command_a_repeated_input_or_a_repeated_output_cannot_be_keyed(
     assert_eq!(key_of(&step(vec![digest_input("a", b"1"), digest_input("a", b"2")], vec![])), Err(StepFault::InputNameRepeated("a".into())));
     assert_eq!(key_of(&step(vec![digest_input("", b"1")], vec![])), Err(StepFault::InputNameEmpty));
     assert_eq!(key_of(&step(vec![], vec!["o".into(), "o".into()])), Err(StepFault::OutputRepeated("o".into())));
+}
+
+/// Old `canonical_map`: an environment variable or a platform property named twice is refused, and the wire form of
+/// the two lists is the wire form of the map they were (a caller that encodes a map is read unchanged).
+#[test]
+fn a_repeated_env_or_platform_name_is_refused_and_a_list_of_pairs_is_a_map_on_the_wire() {
+    let twice = vec![("A".to_string(), "1".to_string()), ("A".to_string(), "2".to_string())];
+    let mut env = step(vec![], vec![]);
+    env.env = twice.clone();
+    assert_eq!(key_of(&env), Err(StepFault::EnvNameRepeated("A".into())));
+    let mut platform = step(vec![], vec![]);
+    platform.platform = twice;
+    assert_eq!(key_of(&platform), Err(StepFault::PlatformNameRepeated("A".into())));
+    let pairs = vec![("A".to_string(), "1".to_string()), ("B".to_string(), "2".to_string())];
+    let map: std::collections::BTreeMap<String, String> = pairs.iter().cloned().collect();
+    assert_eq!(postcard::to_allocvec(&pairs).unwrap(), postcard::to_allocvec(&map).unwrap());
+    let mut turned = step(vec![], vec![]);
+    turned.env = pairs.iter().rev().cloned().collect();
+    let mut sorted = step(vec![], vec![]);
+    sorted.env = pairs;
+    assert_eq!(key_of(&turned), key_of(&sorted));
+}
+
+/// Old `with_reapi_input_root`: a real REAPI Directory's digest IS the Action's input root, so the key is the
+/// Action digest spelt by hand from the Command's digest and that root; beside another input it is refused.
+#[test]
+fn a_real_directory_is_the_actions_input_root_and_stands_alone() {
+    let root = ReapiDigest::of(b"a real REAPI Directory");
+    let rooted = step(vec![NamedInput { name: "root".into(), value: InputValue::Root(root) }], vec![]);
+    let digest = |d: &ReapiDigest| [&[0x0a, 64][..], d.to_hex().as_bytes(), &[0x10, d.size_bytes as u8]].concat();
+    let command = ReapiDigest::of(&command_bytes(&rooted).unwrap());
+    let action = [&[0x0a, 68][..], &digest(&command), &[0x12, 68], &digest(&root)].concat();
+    assert_eq!(key_of(&rooted), Ok(ReapiDigest::of(&action)));
+    let mut beside = rooted.clone();
+    beside.inputs.push(digest_input("more", b"1"));
+    assert_eq!(key_of(&beside), Err(StepFault::RootNotAlone));
+}
+
+/// A stand-in view over rows written by hand: the one way to stand a corrupt row under a key.
+struct Rows(Vec<(RowKey, Row)>);
+
+impl View for Rows {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.0.iter().find(|(k, _)| k == key).map(|(_, row)| row.clone())
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.0.iter().filter(|(k, _)| &k.table == table && k.key.starts_with(prefix)).map(|(k, row)| (k.key.clone(), row.clone())).collect()
+    }
+    fn seq(&self) -> u64 {
+        0
+    }
+}
+
+/// Old `BuildCache::get` ("only an absent row is a miss") and `verify_action_key`: a row that does not read, that
+/// stands under a key which is not its own, or whose outputs are out of order is answered as corrupt, never as a miss.
+#[test]
+fn a_row_that_does_not_read_or_stands_under_another_key_or_holds_outputs_out_of_order_is_corrupt_not_a_miss() {
+    let place = Place::whole_world(Id::of(crate::PURPOSE_RESULT, &[b"a place"]));
+    let who = Id::of(crate::PURPOSE_RESULT, &[b"a writer"]);
+    let stamp = Stamp { who, when: Moment(1), basis: who, machine: who };
+    let key = ReapiDigest::of(b"a step");
+    let output = |path: &str| StoredOutput { path: path.into(), sha256: [0; 32], size_bytes: 0, blob: BlobHash([0; 32]) };
+    let result = |key: ReapiDigest, outputs: Vec<StoredOutput>| {
+        let id = Id::of(crate::PURPOSE_RESULT, &[b"a result"]);
+        ResultRow { id, key, outputs, exit_code: 0, log: None, run: id, run_tree: id, fence: Fence { name: "f".into(), proved: false }, commits: Vec::new() }
+    };
+    let stored = |at: RowKey, row: &ResultRow| Draft::in_form(at, kinds::RESULT, place, row).unwrap().stamped(&stamp);
+    let good = result(key, vec![output("a"), output("b")]);
+    let at = row_key(&key, &good.id);
+    assert_eq!(results_seen(&Rows(Vec::new()), &place, &key).unwrap().len(), 0, "only an absent row is a miss");
+    assert_eq!(results_seen(&Rows(vec![stored(at.clone(), &good)]), &place, &key).unwrap().len(), 1);
+    let unreadable = Row::new(kinds::RESULT, place, stamp, b"not a result".to_vec());
+    let other_key = stored(at.clone(), &result(ReapiDigest::of(b"another step"), vec![output("a")])).1;
+    let out_of_order = stored(at.clone(), &result(key, vec![output("b"), output("a")])).1;
+    for corrupt in [unreadable, other_key, out_of_order] {
+        let refusal = results_seen(&Rows(vec![(at.clone(), corrupt)]), &place, &key).expect_err("a corrupt row is answered");
+        assert_eq!(refusal.word, crate::words::RESULT_CORRUPT);
+    }
 }
 
 fn segment() -> impl Strategy<Value = String> {
@@ -113,7 +199,7 @@ proptest! {
         more.push(digest_input("~another", b"x"));
         prop_assert_ne!(base, key_of(&step(more, vec![])).unwrap());
         let mut platform = step(inputs, vec![]);
-        platform.platform.insert("device_class".into(), "gpu".into());
+        platform.platform.push(("device_class".into(), "gpu".into()));
         prop_assert_ne!(base, key_of(&platform).unwrap());
     }
 }

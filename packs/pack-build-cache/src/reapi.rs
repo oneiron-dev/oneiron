@@ -4,6 +4,7 @@
 //! fingerprint of the core, and a hash of another sort is never passed off as one.
 
 use crate::forms::{InputValue, ReapiDigest, Step};
+use core_pack_api::base::hex;
 use sha2::{Digest, Sha256};
 
 /// Why a step cannot be keyed (each refusal names its rule; the old `BuildCacheError::InvalidAction` and
@@ -13,6 +14,9 @@ pub enum StepFault {
     EmptyArgv,
     InputNameEmpty,
     InputNameRepeated(String),
+    EnvNameRepeated(String),
+    PlatformNameRepeated(String),
+    RootNotAlone,
     OutputPathInvalid(String),
     OutputRepeated(String),
 }
@@ -23,6 +27,9 @@ impl std::fmt::Display for StepFault {
             StepFault::EmptyArgv => f.write_str("empty argv"),
             StepFault::InputNameEmpty => f.write_str("an input with an empty name"),
             StepFault::InputNameRepeated(n) => write!(f, "two inputs named {n:?}"),
+            StepFault::EnvNameRepeated(n) => write!(f, "duplicate environment variable {n:?}"),
+            StepFault::PlatformNameRepeated(n) => write!(f, "duplicate platform property {n:?}"),
+            StepFault::RootNotAlone => f.write_str("an input that is the REAPI input root stands alone"),
             StepFault::OutputPathInvalid(p) => write!(f, "invalid declared output path {p:?}"),
             StepFault::OutputRepeated(p) => write!(f, "duplicate declared output {p:?}"),
         }
@@ -38,7 +45,7 @@ impl ReapiDigest {
     /// The protobuf `Digest`: field 1 the lowercase hex of the hash, field 2 the size (left out when 0).
     fn encode(self) -> Vec<u8> {
         let mut out = Vec::new();
-        field(&mut out, 1, hex(&self.hash).as_bytes());
+        field(&mut out, 1, hex::encode(&self.hash).as_bytes());
         if self.size_bytes != 0 {
             varint(&mut out, 16);
             varint(&mut out, self.size_bytes);
@@ -48,7 +55,7 @@ impl ReapiDigest {
 
     /// The lowercase hex of the hash.
     pub fn to_hex(&self) -> String {
-        hex(&self.hash)
+        hex::encode(&self.hash)
     }
 }
 
@@ -81,7 +88,17 @@ pub fn declared_outputs(step: &Step) -> Result<Vec<&str>, StepFault> {
     Ok(outputs)
 }
 
-/// The deterministic REAPI Command: argv in order, env and platform sorted by name (a map), outputs sorted.
+/// A list of (name, value) sorted by name; a name handed in twice is refused (old `canonical_map`).
+fn sorted_by_name(pairs: &[(String, String)], repeated: fn(String) -> StepFault) -> Result<Vec<&(String, String)>, StepFault> {
+    let mut sorted: Vec<_> = pairs.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    match sorted.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+        Some(pair) => Err(repeated(pair[0].0.clone())),
+        None => Ok(sorted),
+    }
+}
+
+/// The deterministic REAPI Command: argv in order, env and platform sorted by name, outputs sorted.
 pub(crate) fn command_bytes(step: &Step) -> Result<Vec<u8>, StepFault> {
     if step.argv.is_empty() {
         return Err(StepFault::EmptyArgv);
@@ -90,11 +107,11 @@ pub(crate) fn command_bytes(step: &Step) -> Result<Vec<u8>, StepFault> {
     for arg in &step.argv {
         field(&mut out, 1, arg.as_bytes());
     }
-    for (name, value) in &step.env {
+    for (name, value) in sorted_by_name(&step.env, StepFault::EnvNameRepeated)? {
         field(&mut out, 2, &pair(name.as_bytes(), value.as_bytes()));
     }
     let mut platform = Vec::new();
-    for (name, value) in &step.platform {
+    for (name, value) in sorted_by_name(&step.platform, StepFault::PlatformNameRepeated)? {
         field(&mut platform, 1, &pair(name.as_bytes(), value.as_bytes()));
     }
     if !platform.is_empty() {
@@ -106,9 +123,10 @@ pub(crate) fn command_bytes(step: &Step) -> Result<Vec<u8>, StepFault> {
     Ok(out)
 }
 
-/// The input root: a valid REAPI Directory holding ONE FileNode whose digest is that of a descriptor of the named
-/// inputs, sorted by name (the old `descriptor_directory_digest`, its repo, fork hash and extra inputs now items of
-/// one list). A REAPI Directory a host already has is one more named input, never the root itself.
+/// The input root. A real REAPI Directory a host already has IS the root (old `reapi_input_root_digest`), and it
+/// stands alone. Else: a valid REAPI Directory holding ONE FileNode whose digest is that of a descriptor of the
+/// named inputs, sorted by name (the old `descriptor_directory_digest`, its repo, fork hash and extra inputs now
+/// items of one list); a hash of another sort is never passed off as a SHA-256 Digest.
 fn input_root(step: &Step) -> Result<ReapiDigest, StepFault> {
     let mut inputs: Vec<_> = step.inputs.iter().collect();
     inputs.sort_by(|a, b| a.name.cmp(&b.name));
@@ -118,11 +136,17 @@ fn input_root(step: &Step) -> Result<ReapiDigest, StepFault> {
     if let Some(pair) = inputs.windows(2).find(|pair| pair[0].name == pair[1].name) {
         return Err(StepFault::InputNameRepeated(pair[0].name.clone()));
     }
+    if let Some(root) = inputs.iter().find_map(|i| match &i.value {
+        InputValue::Root(root) => Some(*root),
+        _ => None,
+    }) {
+        return if inputs.len() == 1 { Ok(root) } else { Err(StepFault::RootNotAlone) };
+    }
     let mut descriptor = Vec::new();
     for input in inputs {
         let value = match &input.value {
             InputValue::Commit(row) => pair(row.table.as_str().as_bytes(), &row.key),
-            InputValue::Digest(digest) => digest.encode(),
+            InputValue::Digest(digest) | InputValue::Root(digest) => digest.encode(),
         };
         field(&mut descriptor, 1, &pair(input.name.as_bytes(), &value));
     }
@@ -154,9 +178,4 @@ fn varint(out: &mut Vec<u8>, mut value: u64) {
         value >>= 7;
     }
     out.push(value as u8);
-}
-
-pub fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    bytes.iter().flat_map(|b| [DIGITS[usize::from(b >> 4)] as char, DIGITS[usize::from(b & 15)] as char]).collect()
 }
