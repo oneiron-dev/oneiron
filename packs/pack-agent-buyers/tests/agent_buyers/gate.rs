@@ -166,10 +166,34 @@ fn each_skill_file_has_the_form_skills_publishes() {
     }
 }
 
-/// Sentence 3: an agent, a member at the project by `notes`' preset, writes one description as a note at the
-/// project's place; it is there and not at another place, and nothing of this pack ran, published or served.
+/// The lead's line, a skill promises nothing the engine does not do: every verb a skill names in `allowed-tools`
+/// is in force once its pack is installed, and the core's verb through which the Owner gives the power,
+/// `grant.give`, which every skill names, is the core's.
 #[test]
-fn an_agent_with_the_skills_writes_one_description_at_the_projects_place_and_this_pack_serves_nothing() {
+fn every_verb_a_skill_names_is_in_force_once_its_pack_is_installed() {
+    let mut vault = vault_with_notes();
+    let verbs: Vec<VerbListed> = vault.owner(pack_verbs::LIST_VERBS, &Nothing, vault_place());
+    let in_force = |name: &str, owner: &str| verbs.iter().any(|v| v.name.as_str() == name && v.owner.as_str() == owner);
+    assert!(in_force("grant.give", "core"));
+    for (name, bytes) in SKILLS {
+        let text = std::str::from_utf8(bytes).expect("UTF-8");
+        assert!(text.contains("grant.give"), "{name} names the core's verb the Owner gives the power with");
+        let line = text.lines().find_map(|l| l.strip_prefix("allowed-tools: ")).expect("allowed-tools");
+        let tools: Vec<String> = serde_json::from_str(line).expect("a JSON array on one line");
+        for tool in tools {
+            // NAMES[web-access]: `web.fetch` is the read of `web-access`'s names file; that pack has not landed.
+            if tool != "web.fetch" {
+                assert!(in_force(&tool, "notes"), "{name}: {tool} is a verb of notes in force");
+            }
+        }
+    }
+}
+
+/// Sentence 3, the part that holds without G14 (the skills in the agent's hand): an agent, a member at the project
+/// by `notes`' preset, writes one description as a note at the project's place; it is there and not at another
+/// place, and nothing of this pack ran, published or served.
+#[test]
+fn an_agent_writes_one_description_at_the_projects_place_and_this_pack_publishes_or_serves_nothing() {
     let mut vault = vault_with_notes();
     let (agent, record) = agent_writes_the_description(&mut vault);
     let reports = vault.tick_reports(3);
