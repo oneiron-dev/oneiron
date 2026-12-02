@@ -128,8 +128,10 @@ pub(crate) fn compact(call: &Call<'_>, args: CompactArgs) -> Result<Answer, Refu
 
 /// The asks of `order` go (the old ledger took an ask when its fold started) and an ask that waited while it was in
 /// flight is owed next, from `from` (past the epoch just landed, or where the ended fold began). An ask whose next
-/// span cannot be read waits for the next `fold.compact`.
-fn answered_and_next(call: &Call<'_>, order: &WriteOrder, from: u64, mut answer: Answer) -> Result<Answer, Refusal> {
+/// span cannot be read waits for the next `fold.compact`. At a landing (`landed`, the span's sources) the waiting
+/// ask is held to the epoch that just landed: its list names the same turns at that span, or it is not owed and
+/// waits (old `compaction/driver/mod.rs` 609 to 615: nothing begins while the log disagrees with the watermark).
+fn answered_and_next(call: &Call<'_>, order: &WriteOrder, from: u64, landed: Option<&[RowKey]>, mut answer: Answer) -> Result<Answer, Refusal> {
     let asks = asks_of(call, order.run);
     for (key, _) in asks.iter().filter(|(key, _)| order.asks.contains(key)) {
         answer.batch = std::mem::take(&mut answer.batch).delete(key.clone());
@@ -137,6 +139,9 @@ fn answered_and_next(call: &Call<'_>, order: &WriteOrder, from: u64, mut answer:
     let Some((key, ask)) = asks.into_iter().find(|(key, ask)| !ask.in_flight && !order.asks.contains(key)) else {
         return Ok(answer);
     };
+    if landed.is_some_and(|span| super::ledger_rows::span_sources(&ask.asked_on, order.from, order.through).ok().as_deref() != Some(span)) {
+        return Ok(answer);
+    }
     let place = call.view.get(&key).map_or(call.cx.place, |row| row.place);
     let Ok(Some(next)) = order_over(call, order.run, ask.asked_on.clone(), from, (key.clone(), ask.asked_note.clone()), ask.asker.or(order.reader)) else {
         return Ok(answer);
@@ -168,7 +173,7 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     let order: WriteOrder = postcard::from_bytes(&tried.bytes).map_err(|_| unreadable("the order of the fold"))?;
     let span = order.turns.get(order.from as usize..=order.through as usize).filter(|span| span.len() == order.versions.len()).ok_or_else(|| unreadable("the order's span"))?;
     // A fold that ends unlanded answers its asks and owes the one that waited, from where it began.
-    let give_up = |word| answered_and_next(call, &order, order.from, Answer::default().then(NextMove::GiveUp { word }));
+    let give_up = |word| answered_and_next(call, &order, order.from, None, Answer::default().then(NextMove::GiveUp { word }));
     // A span that has its epoch is never written again (old `compaction/tables.rs`: no second epoch for a span);
     // what is left of the work is the board's fold, piece by piece. A try after a held board fold is handed no
     // `left` and starts again at the first piece: the board passes over a frame it folded already.
@@ -287,7 +292,7 @@ fn land(call: &Call<'_>, order: &WriteOrder, span: &[RowKey], summary: String) -
     // CHOICE[FOLD-12]: the folded turns' frames are folded by one owed call after the epoch's own commit: the next try.
     let landed = Answer { output: output(&written), batch, ..Answer::default() }.ending_in(words::LANDED).then(NextMove::TryAgainAfter { after_ms: 0, left: BOARD_STEP.to_vec() });
     // The asks this fold answers go with the landing; an ask made while it was in flight is folded next.
-    answered_and_next(call, order, order.through.saturating_add(1), landed)
+    answered_and_next(call, order, order.through.saturating_add(1), Some(span), landed)
 }
 
 /// What a landed fold leaves for the next try of its work: the owed call of the board's fold.

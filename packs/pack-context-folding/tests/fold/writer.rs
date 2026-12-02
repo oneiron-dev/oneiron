@@ -287,6 +287,23 @@ fn an_ask_made_while_a_fold_is_in_flight_is_folded_next_with_its_own_note() {
     assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "both asks were answered");
 }
 
+/// The ask owed next at a landing is held to the epoch that just landed (second reading, MED): an ask made while
+/// the fold was in flight, whose list names other turns at the landed span, is not owed; it waits, and no epoch
+/// lands from a list that disagrees with the log.
+#[test]
+fn an_ask_made_in_flight_whose_turns_at_the_landed_span_are_others_is_not_folded_next_and_waits() {
+    let mut vault = vault_with_a_writer(Replies::Summary);
+    let turns = log(&mut vault, &TEXTS, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    let mut other = turns.clone();
+    other[1] = log(&mut vault, &["a turn of another log"], home()).remove(0);
+    other.extend(log(&mut vault, &MORE, home()));
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: other, note: Some(NOTE.into()) }, home());
+    vault.ticks(12);
+    assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2)], "only the first span landed");
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 1, "the second ask waits");
+}
+
 /// The chief's rule of 03:45 (`ActInput::binds`): the writer's call may be held, and it names every turn its request
 /// is made from. Through the base host: the call that names them is asked, not refused (`gate.named_row_not_seen`
 /// would be the word of a named row the work's view does not give), and with a turn of the span erased before the
