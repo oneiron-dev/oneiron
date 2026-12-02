@@ -5,7 +5,7 @@ module takes values and gives values: no row, no core call, no clock, no random 
 the old code took is an argument (`now`, `occurred_at`); a bound the old code had is an argument that the spine fills
 from its Setting; a ceiling added only to keep the process alive is a constant and its refusal names it.
 
-Lines of Rust: 1,428 of code (doc comments included), 719 of tests (all in the modules' own `tests`).
+Lines of Rust: 1,543 of code (doc comments included), 797 of tests (all in the modules' own `tests`).
 
 ## Modules
 
