@@ -47,7 +47,6 @@ pub mod outside {
     // model-routing (landed)
     pub const MODEL_OFFERS: Name = Name::new("model.offers");
     pub const MODEL_ATTEMPT_FREE: Name = Name::new("model.attempt.free");
-    pub const MODEL_ATTEMPT_PAID: Name = Name::new("model.attempt.paid");
 }
 
 /// The words the pack answers with: receipt words, and the words a try ends `Failed` with.
@@ -67,6 +66,12 @@ pub mod words {
     pub const SLUG_NOT_BOUND: Name = Name::new("seatendpoint.slug_not_bound");
     /// The attempt was done before and its answer is not at hand (it is not kept): nothing is sent again.
     pub const ANSWER_NOT_AT_HAND: Name = Name::new("seatendpoint.answer_not_at_hand");
+}
+
+pub mod effects {
+    use core_pack_api::base::register::Name;
+    /// The one effect of a try: one request handed to `model-routing`'s attempt (which reaches its own effects).
+    pub const REQUEST_HANDED: Name = Name::new("seatendpoint.request_handed");
 }
 
 /// The label of the one stream a try leaves: the endpoint's answer as `model-routing` handed it.

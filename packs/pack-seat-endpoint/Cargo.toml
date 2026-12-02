@@ -18,3 +18,4 @@ postcard = { workspace = true }
 proofs-host = { workspace = true }
 pack-model-routing = { path = "../pack-model-routing" }
 pack-tasks = { path = "../pack-tasks" }
+core-gate = { workspace = true }

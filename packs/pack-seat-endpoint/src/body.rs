@@ -75,18 +75,19 @@ pub fn endpoints(shown: OffersShown) -> EndpointsSeen {
     EndpointsSeen { endpoints: able.chain(unable).collect() }
 }
 
-/// Which attempt verb a slug goes to, or None when the role does not bind it here (a slug the map does not bind is
-/// refused, not passed on: old `dispatch_byoa/connector.rs`). An offer paid by use goes to the paid twin, which
-/// carries the money through the Gate (and refuses `model.paid_not_carried` until the core's piece MW-1).
-pub fn attempt_verb(shown: &OffersShown, slug: &str) -> Option<Name> {
+/// Whether a try at `slug` may be attempted: a slug the role does not bind here is refused, not passed on (old
+/// `dispatch_byoa/connector.rs`); an offer paid by use ends with model-routing's own word for its reason
+/// (`Unable::PaidNotCarried`: `model.paid_not_carried`, until the core's piece MW-1). The seat states no amount: the
+/// paid twin takes a quote in its frame, which the seat does not make (LEAD.md, NAMES-GAP).
+pub fn may_attempt(shown: &OffersShown, slug: &str) -> Result<(), Name> {
     if shown.able.iter().any(|offer| offer.offer == slug) {
-        return Some(outside::MODEL_ATTEMPT_FREE);
+        return Ok(());
     }
     match shown.unable.iter().find(|passed| passed.offer == slug) {
-        Some(PassedOver { why: Unable::PaidNotCarried, .. }) => Some(outside::MODEL_ATTEMPT_PAID),
+        Some(PassedOver { why: Unable::PaidNotCarried, .. }) => Err(Name::new("model.paid_not_carried")),
         // Bound but resting, retired, not ready: model-routing's own attempt says why, with its own word.
-        Some(_) => Some(outside::MODEL_ATTEMPT_FREE),
-        None => None,
+        Some(_) => Ok(()),
+        None => Err(words::SLUG_NOT_BOUND),
     }
 }
 
@@ -127,10 +128,12 @@ impl SeatEndpoint {
         }
         let Some(slug) = seen.fields.models.first() else { return Ok(failed(words::NO_ENDPOINT_NAMED)) };
         // NAMES-GAP[model-routing]: the role binds the endpoint; no mark keeps it out of another role's walk.
-        let Some(verb) = attempt_verb(&offers(core)?, slug) else { return Ok(failed(words::SLUG_NOT_BOUND)) };
+        if let Err(word) = may_attempt(&offers(core)?, slug) {
+            return Ok(failed(word));
+        }
         let call = CallAsked { bind: Bind::Role(ROLE.to_string()), messages: request(&seen.fields, &run), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
         let asked = AttemptAsked { offer: slug.clone(), kind: CallKind::Generate, call, ends_when_held: false };
-        let bytes = match done_bytes(core.call_verb(&verb, &frame(&asked))) {
+        let bytes = match done_bytes(core.call_verb(&outside::MODEL_ATTEMPT_FREE, &frame(&asked))) {
             Ok(bytes) => bytes,
             Err(NotDone::Waits(answer)) => return Ok(answer),
             Err(NotDone::Ends(word)) => return Ok(failed(word)),
