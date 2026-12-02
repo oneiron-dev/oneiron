@@ -2,7 +2,7 @@
 //! work through the port. The state of a request is read from its events, every time: the request's own row holds
 //! ids, states and moments for a list and for those who hear it, and decides nothing.
 use crate::declaration::{REMIND_STEPS_DAYS, SEAL_RETRY_MS, WINDOW_DAYS, declaration};
-use crate::event_chain::{check_event_chain, fold_event_rows, forked, next_event_row};
+use crate::event_chain::{check_event_chain, common_part, fold_event_rows, forked, next_event_row};
 use crate::forms::*;
 use crate::request_fold::EsignState;
 use crate::request_forms::*;
@@ -19,7 +19,7 @@ use core_pack_api::decls::grant::powers::{DELETE, DELETE_OWN};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, NextMove, Pin, PortAnswer, PortCall, WorkTry, armed_about, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The most bytes one frozen item is taken with: a ceiling in code (the old engine's bound on a PDF, 256 MiB).
 pub const ORIGINAL_BYTES_AT_MOST: usize = 256 << 20;
@@ -193,13 +193,28 @@ struct Loaded {
     /// How many events stood when the act read the request: the ones after them are this act's.
     read_events: usize,
     state: EsignState,
+    /// Where two machines each appended at one place: every event past the part the branches share (`events` is
+    /// then that part). Empty: one chain.
+    fork: Vec<EsignEventRow>,
 }
 
 impl Loaded {
+    /// The request of this id for an act that extends its chain: as [`Loaded::read_over_a_fork`] reads it, and
+    /// refused with the fork's word while a fork stands.
+    fn read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, id: Id) -> Result<Loaded, Refusal> {
+        let request = Loaded::read_over_a_fork(cx, view, core, id)?;
+        if !request.fork.is_empty() {
+            return Err(refusal(words::CHAIN_FORKED, "two events of this request name the same event before them: two machines each appended at one place, and both events are kept; the request is read and may be voided, and takes no other act until the fork is settled"));
+        }
+        Ok(request)
+    }
+
     /// The request of this id, cut to the call's place: a request out of reach answers as one that is not there,
     /// and so does one whose events this act's view does not give (one rule for every read). Its events are records
-    /// of Memory's, found by the rows of the pack's own table that name each event's place in the chain.
-    fn read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, id: Id) -> Result<Loaded, Refusal> {
+    /// of Memory's, found by the rows of the pack's own table that name each event's place in the chain. Over a
+    /// fork the chain is the part the branches share, the state is that part's, and the branches are kept beside
+    /// it: what a read shows, and what a void is appended to.
+    fn read_over_a_fork(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, id: Id) -> Result<Loaded, Refusal> {
         let gone = no_such_request;
         let stored = view.get(&RowKey::by_id(kinds::REQUEST, id)).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(gone)?;
         let row: RequestRow = stored.read_in_form().map_err(|_| unreadable("the request's row"))?;
@@ -221,16 +236,22 @@ impl Loaded {
             }
             events.push(event);
         }
-        if forked(&events) {
-            return Err(refusal(words::CHAIN_FORKED, "two events of this request name the same event before them: two machines each appended at one place, and both events are kept; the request takes no act until the fork is settled"));
-        }
+        let fork = if forked(&events) { events.split_off(common_part(&events)) } else { Vec::new() };
         check_event_chain(&events, event_hash).map_err(invalid)?;
-        // The request's row names the count and the hash of the last event: a changed or missing last row shows too.
-        if row.events != events.len() as u64 || row.head != events.last().map_or([0; 32], event_hash) {
+        // Every event of a branch names an event that stands: the last of the shared part, or one of a branch.
+        let stands: BTreeSet<(u64, [u8; 32])> = events.last().into_iter().chain(&fork).map(|row| (row.sequence + 1, event_hash(row))).collect();
+        // The request's row names the count and the hash of the last event of ONE chain: a changed or missing last
+        // row shows too. Over a fork the row is the later machine's, and names one branch.
+        let row_names_the_chain = row.events == events.len() as u64 && row.head == events.last().map_or([0; 32], event_hash);
+        if fork.iter().any(|row| !stands.contains(&(row.sequence, row.previous_sha256))) || (fork.is_empty() && !row_names_the_chain) {
             return Err(invalid(Refused("broken document hash chain")));
         }
-        let state = fold_event_rows(&events).map_err(invalid)?.ok_or_else(gone)?;
-        Ok(Loaded { id, row, version: Some(stored.version()), place: stored.place, read_events: events.len(), events, state })
+        let mut state = fold_event_rows(&events).map_err(invalid)?.ok_or_else(gone)?;
+        // A void among the branches ends the request on every branch: the first one the shared part's state takes.
+        for voided in fork.iter().filter(|row| matches!(row.event, EsignEvent::Voided { .. })) {
+            state.apply(&voided.event, voided.at).ok();
+        }
+        Ok(Loaded { id, row, version: Some(stored.version()), place: stored.place, read_events: events.len(), events, state, fork })
     }
 
     /// Applies `event` at the act's moment and puts it after the chain's last.
@@ -468,7 +489,7 @@ impl EsignBody {
         // The request's id is the id of its first event's record, which Memory makes from the act: the same call,
         // told again, drafts the same request. Until that record is put the act's own id stands in.
         let row = RequestRow { status: Status::Draft, events: 0, head: [0; 32], drafted_by: cx.actor.id, frozen: Vec::new() };
-        let mut loaded = Loaded { id: cx.act, row, version: None, place: cx.place, events: Vec::new(), read_events: 0, state };
+        let mut loaded = Loaded { id: cx.act, row, version: None, place: cx.place, events: Vec::new(), read_events: 0, state, fork: Vec::new() };
         let mut batch = loaded.put_event(cx, view, core, self.event_kind(), EsignEvent::Drafted { document }, Batch::new())?;
         let id = loaded.id;
         for (item, bytes) in originals.iter().enumerate() {
@@ -596,9 +617,10 @@ impl EsignBody {
         request.done_armed(batch)
     }
 
-    /// `esign.void`: the request ends with no seal; its expiry is disarmed.
+    /// `esign.void`: the request ends with no seal; its expiry is disarmed. A fork does not stop it: the void is
+    /// appended to the part the branches share, and ends the request on every branch.
     fn void(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: VoidArgs) -> Result<Answer, Refusal> {
-        let mut request = Loaded::read(cx, view, core, args.request)?;
+        let mut request = Loaded::read_over_a_fork(cx, view, core, args.request)?;
         let batch = request.append(cx, view, core, self.event_kind(), EsignEvent::Voided { reason: args.reason }, Batch::new())?;
         request.done_armed(batch)
     }
@@ -826,7 +848,8 @@ impl EsignBody {
     }
 
     fn read(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RequestRef) -> Result<Answer, Refusal> {
-        let request = Loaded::read(cx, view, core, args.request)?;
+        let mut request = Loaded::read_over_a_fork(cx, view, core, args.request)?;
+        let fork = std::mem::take(&mut request.fork);
         let sealed = view.scan(&kinds::SEALED, &[request.id.to_stored().as_slice(), b"/sealed/"].concat()).into_iter().filter_map(|(_, row)| row.read_in_form::<SealedRow>().ok());
         let shown = RequestShown {
             state: request.shown(),
@@ -835,6 +858,7 @@ impl EsignBody {
             sealed: sealed.map(|row| SealedShown { item: row.item, event: row.event, hash: row.hash, len: row.len, achieved: row.achieved, rejected: row.rejected }).collect(),
             document: request.state.document,
             events: request.events,
+            fork: (!fork.is_empty()).then(|| ForkShown { word: words::CHAIN_FORKED.as_str().to_string(), events: fork }),
         };
         Ok(Answer { output: encode(&shown), ..Answer::default() })
     }
@@ -852,7 +876,7 @@ impl EsignBody {
     /// The sealed copy of one item of a request: its row and its key. ONE rule for every read: the request is
     /// loaded first, as its own read loads it, so a caller who may not read the request hears of no copy of it.
     fn sealed_row(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, request: Id, item: u32, event: Option<u64>) -> Result<(RowKey, SealedRow), Refusal> {
-        let request = Loaded::read(cx, view, core, request)?.id;
+        let request = Loaded::read_over_a_fork(cx, view, core, request)?.id;
         let found = match event {
             Some(event) => view.get(&sealed_key(request, item, event)).map(|row| (sealed_key(request, item, event), row)),
             None => view.scan(&kinds::SEALED, &sealed_prefix(request, item)).pop().map(|(key, row)| (RowKey::new(kinds::SEALED, key), row)),
@@ -890,7 +914,7 @@ impl EsignBody {
 
     /// `esign.item.read`: a stretch of a frozen item of a request, by the rule of the request's own read.
     fn read_item(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ItemRange) -> Result<Answer, Refusal> {
-        let key = item_key(Loaded::read(cx, view, core, args.request)?.id, args.item);
+        let key = item_key(Loaded::read_over_a_fork(cx, view, core, args.request)?.id, args.item);
         let row = view.get(&key).ok_or_else(|| refusal(words::NO_SUCH_REQUEST, "the request holds no such item"))?;
         let kept: ItemRow = row.read_in_form().map_err(|_| unreadable("an item's row"))?;
         Ok(Answer { output: core.read_blob(view, &key, &BlobHash(kept.hash), ByteRange { from: args.from, len: args.len })?, ..Answer::default() })

@@ -202,6 +202,17 @@ pub struct SealedShown {
     pub rejected: bool,
 }
 
+/// A fork of a request's chain, as `esign.read` shows it: two machines each appended at one place, and every
+/// event of both is kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForkShown {
+    /// The word every act that would extend the chain is refused with while the fork stands (`esign.chain_forked`).
+    pub word: String,
+    /// Every event past the part the branches share, in the order of the sequences. Each names the hash of the
+    /// event before it, which tells the branches apart.
+    pub events: Vec<EsignEventRow>,
+}
+
 /// `esign.read`: the request whole, for a reader of its place.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RequestShown {
@@ -213,6 +224,9 @@ pub struct RequestShown {
     pub values: Vec<SignatureRow>,
     pub events: Vec<EsignEventRow>,
     pub sealed: Vec<SealedShown>,
+    /// Added last. None: one chain. With a fork, everything above is of the part the branches share (a void among
+    /// the branches ends the request on all of them), and the branches are here.
+    pub fork: Option<ForkShown>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

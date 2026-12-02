@@ -17,7 +17,7 @@ fn event_word(body: &[u8]) -> String {
 }
 
 #[test]
-fn two_machines_that_each_append_at_the_same_place_both_keep_their_event_and_the_request_answers_esign_chain_forked() {
+fn with_a_fork_standing_both_events_are_kept_the_reads_answer_the_sender_voids_and_every_other_append_is_refused_esign_chain_forked() {
     let mut vault = vault();
     name_the_sealer(&mut vault, GOOD);
     let (first_signer, second_signer) = (vault.let_in("signer-a", Some(home())), vault.let_in("signer-b", Some(home())));
@@ -29,20 +29,59 @@ fn two_machines_that_each_append_at_the_same_place_both_keep_their_event_and_the
     assert_eq!(signs(&mut vault, &first_signer, request, "signer-a").state.status, Status::Pending);
     assert_eq!(signs(&mut second, &second_signer, request, "signer-b").state.status, Status::Pending);
     vault.exchange_with(&mut second);
-    // Both chains of events stand on both machines: nothing signed is lost to a later stamp.
+    let read = |machine: &mut Vault| -> RequestShown { proofs_host::decode(&done(machine.call_as(&first_signer.key, verbs::READ, &RequestRef { request }, home()), &verbs::READ).0) };
     for machine in [&mut vault, &mut second] {
+        // Both chains of events stand on both machines: nothing signed is lost to a later stamp.
         let words = stored_event_words(machine);
         assert_eq!(words.iter().filter(|word| *word == "Signed").count(), 2, "both machines' signatures are kept: {words:?}");
-        // A member reads on either machine (on the second, the test set-up's Owner call is the machine's own).
-        let read = refused(machine.call_as(&first_signer.key, verbs::READ, &RequestRef { request }, home()));
-        assert_eq!(read.word.as_str(), "esign.chain_forked", "a forked request answers a word of its own: {read:?}");
+        // The request's read answers: the state of the part both branches share, both branches, and the fork's word.
+        let seen = read(machine);
+        assert_eq!((seen.state.status, words_of(&seen)), (Status::Pending, vec!["drafted", "frozen"]), "the state is of the shared part");
+        let fork = seen.fork.expect("the read says the chain is forked");
+        assert_eq!(fork.word, "esign.chain_forked");
+        let branches: std::collections::BTreeSet<[u8; 32]> = fork.events.iter().filter(|row| matches!(row.event, EsignEvent::Signed { .. })).map(|row| row.previous_sha256).collect();
+        assert_eq!((fork.events.len(), branches.len()), (8, 2), "both branches are shown whole: {:?}", fork.events.iter().map(|row| row.event.receipt_word()).collect::<Vec<_>>());
+        // Each signer reads the frozen bytes they signed; a sealed copy's read and the report answer as they do for
+        // a request that has no sealed copy, and not with the fork's word.
+        for signer in [&first_signer, &second_signer] {
+            let bytes: Vec<u8> = done(machine.call_as(&signer.key, verbs::ITEM_READ, &ItemRange { request, item: 0, from: 0, len: ORIGINAL.len() as u64 }, home()), &verbs::ITEM_READ).0;
+            assert_eq!(bytes, ORIGINAL, "the frozen bytes are read over the fork");
+        }
+        let no_copy = [
+            refused(machine.call_as(&first_signer.key, verbs::SEALED_READ, &SealedRange { request, item: 0, event: None, from: 0, len: 4 }, home())),
+            refused(machine.call_as(&first_signer.key, verbs::VERIFY, &ItemRef { request, item: 0, event: None }, home())),
+        ];
+        for refusal in no_copy {
+            assert_eq!((refusal.word, refusal.why.as_str()), (words::NO_SUCH_REQUEST, "the request holds no such sealed copy of that item"));
+        }
+        // An act that would extend the chain is refused with the fork's word: a sign step, an image, an extend.
+        let again = SignArgs { request, recipient: reference("signer-a"), action: SignAction::Decline { reason: "after the fork".to_string() }, shown: None, next: None };
+        assert_eq!(refused(machine.call_as(&first_signer.key, verbs::SIGN, &again, home())).word.as_str(), "esign.chain_forked");
+        let image = SignatureArgs { request, recipient: reference("signer-a"), image: png() };
+        assert_eq!(refused(machine.call_as(&first_signer.key, verbs::SIGNATURE_PUT, &image, home())).word.as_str(), "esign.chain_forked");
     }
-    // While the fork stands the request takes no signature and starts no seal.
-    let again = SignArgs { request, recipient: reference("signer-a"), action: SignAction::Load, shown: None, next: None };
-    assert_eq!(refused(vault.call_as(&first_signer.key, verbs::SIGN, &again, home())).word.as_str(), "esign.chain_forked");
+    let later = vault.now() / 1_000 + 200_000;
+    assert_eq!(refused(vault.owner_answer(verbs::EXTEND, &ExtendArgs { request, expires_at: later }, home())).word.as_str(), "esign.chain_forked");
+    // While the fork stands the request starts no seal.
     vault.ticks_and_refusals(4);
     assert!(!stored_event_words(&mut vault).contains(&"Sealed".to_string()), "no seal while the fork stands");
     assert_eq!(vault.stored_rows().iter().filter(|(key, _)| key.table == kinds::SEALED).count(), 0, "no sealed copy is written");
+    vault.reopen();
+    // The sender voids over the fork: the request ends on both machines, and both branches stay shown.
+    let voided: RequestState = vault.owner(verbs::VOID, &VoidArgs { request, reason: "two machines signed apart".to_string() }, home());
+    assert_eq!(voided.status, Status::Voided);
+    vault.exchange_with(&mut second);
+    for machine in [&mut vault, &mut second] {
+        let seen = read(machine);
+        assert_eq!(seen.state.status, Status::Voided, "the void ends the request whatever the branches say");
+        let fork = seen.fork.expect("the fork still stands and is shown");
+        let words: Vec<&str> = fork.events.iter().map(|row| row.event.receipt_word()).collect();
+        assert_eq!((words.iter().filter(|word| **word == "signed").count(), words.iter().filter(|word| **word == "voided").count()), (2, 1), "both signatures and the void are kept: {words:?}");
+        let listed: Listed = machine.done_by(Some(first_signer.key), verbs::LIST, &ListArgs {}, home());
+        assert_eq!(listed.requests.iter().map(|listed| listed.status).collect::<Vec<_>>(), [Status::Voided]);
+    }
+    let twice = refused(vault.owner_answer(verbs::VOID, &VoidArgs { request, reason: "again".to_string() }, home()));
+    assert_eq!(twice.word, words::REQUEST_INVALID, "an ended request is not voided again: {twice:?}");
 }
 
 /// The stored records of the pack's events in the chain's order: each event's word and the class of the writer

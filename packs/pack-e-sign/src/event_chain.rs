@@ -24,11 +24,17 @@ pub fn append_admitted(standing: usize, ends_the_request: bool) -> Checked<()> {
 }
 
 /// Whether two of `rows` name the same event before them: a FORK, two machines that each appended at one place.
-/// Both events stand (an event's key holds its place in the chain and its own hash), and the request is read by
-/// neither branch until the fork is settled.
+/// Both events stand (an event's key holds its place in the chain and its own hash). The part of the chain the
+/// branches share is read; no act extends the chain while the fork stands, but a void.
 pub fn forked(rows: &[EsignEventRow]) -> bool {
     let mut named = std::collections::BTreeSet::new();
     rows.iter().any(|row| !named.insert((row.sequence, row.previous_sha256)))
+}
+
+/// How many of `rows`, in the order of their sequence, stand before the first place two events stand at: the part
+/// of a forked chain that every branch shares (all of an unforked one).
+pub fn common_part(rows: &[EsignEventRow]) -> usize {
+    rows.windows(2).position(|pair| pair[0].sequence == pair[1].sequence).unwrap_or(rows.len())
 }
 
 /// Whether `rows`, in the order of their sequence, are one hash chain from the first event: the sequences run from
