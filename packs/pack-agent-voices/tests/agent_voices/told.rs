@@ -3,7 +3,7 @@
 
 use super::stand_in_cloner::Answers;
 use super::{designed, home, make, name, priced};
-use pack_agent_voices::forms::{RefAdded, TargetDrop, TargetDropped, TargetLook, TargetLooked, TargetRow, TargetState, TargetStateSeen};
+use pack_agent_voices::forms::{RefAdded, TargetDrop, TargetDropped, TargetLook, TargetLooked, TargetRow, TargetState, TargetStateSeen, ToldMakeRow};
 use pack_agent_voices::{kinds, verbs};
 use proofs_host::{Vault, decode, done};
 
@@ -61,4 +61,52 @@ fn a_told_for_an_act_no_pointer_waits_for_changes_nothing() {
     assert!(super::rows_in_form::<pack_agent_voices::forms::CloneTold>(&mut vault, &super::stand_in_cloner::TABLE_ENDS).is_empty(), "the end was told");
     vault.reopen();
     assert_eq!(pointer(&mut vault), before, "a told under another act changes nothing");
+}
+
+/// The told makes that wait for an act shown their pointer (a read of the stored rows: the vault is opened again).
+fn told_makes(vault: &mut Vault) -> Vec<ToldMakeRow> {
+    let told = super::rows_in_form::<ToldMakeRow>(vault, &kinds::TOLD_MAKE);
+    vault.reopen();
+    told
+}
+
+/// A designed voice whose make leaves after the commit; the stand-in's job tells its end.
+fn made_then_told(answers: Answers) -> (Vault, TargetRow) {
+    let mut vault = super::vault_with(answers);
+    let _: RefAdded = vault.owner(verbs::REF_ADD, &designed("narrator", "calm", "designed-told-make"), home());
+    assert_eq!(made(&mut vault).state, TargetState::Making);
+    let first = pointer(&mut vault).expect("the make's pointer");
+    vault.ticks(4);
+    (vault, first)
+}
+
+#[test]
+fn a_make_told_not_done_lets_the_voice_be_made_again_and_its_told_row_goes_in_that_act() {
+    let (mut vault, first) = made_then_told(Answers::ToldNotMade);
+    assert_eq!(told_makes(&mut vault).len(), 1, "the end waits in its told row");
+    assert_eq!(made(&mut vault).state, TargetState::Making, "the voice is made again");
+    let again = pointer(&mut vault).expect("the second make's pointer");
+    assert_ne!(again.made_by_act, first.made_by_act, "the pointer told not done went in the second make's act");
+    assert!(told_makes(&mut vault).is_empty(), "the told row goes in the act that settled its pointer");
+}
+
+#[test]
+fn a_make_told_done_is_verified_at_the_next_look_with_no_request_to_the_provider() {
+    let (mut vault, _) = made_then_told(Answers::ToldMade);
+    assert_eq!(look(&mut vault), TargetLooked::Stands { state: TargetState::Verified, crossed: Vec::new() }, "a look the stand-in is asked is refused");
+    let settled = pointer(&mut vault).expect("the pointer stands");
+    assert!(settled.provider_voice_id.is_some_and(|id| !id.is_empty()), "the told id is kept");
+    assert!(told_makes(&mut vault).is_empty(), "the told row goes in the look's act");
+}
+
+/// TODAY'S TRUTH (need AV-5): the told entry, reached from the filler's own act, is shown no row of
+/// `agentvoice.designed_target` (a table under a reader rule), so it cannot settle the pointer itself and its end
+/// waits in a told row. When the core gives AV-5 the entry settles the pointer in its own act and this door turns.
+#[test]
+fn todays_truth_av5_the_told_entry_from_the_fillers_own_act_is_shown_no_pointer_so_the_end_waits_in_a_told_row() {
+    let (mut vault, first) = made_then_told(Answers::ToldMade);
+    assert_eq!(pointer(&mut vault), Some(first), "the told entry settled nothing");
+    let told = told_makes(&mut vault);
+    assert_eq!(told.len(), 1);
+    assert!(told[0].done && told[0].provider_voice_id.is_some() && told[0].word.is_empty());
 }

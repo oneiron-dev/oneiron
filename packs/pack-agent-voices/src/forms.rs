@@ -4,6 +4,8 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::Holder;
+use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them. The port's forms are in [`crate::port`].
@@ -331,4 +333,18 @@ pub struct DropRow {
     pub deleted: Option<bool>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub word: String,
+}
+
+/// A row of `agentvoice.told_make`: the end a filler told of a make that left after its act's commit, kept under the
+/// make's act id and the teller until an act shown the pointer settles the pointer from it. No voice label, no name,
+/// no address: the make's act, the teller, the end, the provider's id, the bounded word and the moment it was told.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToldMakeRow {
+    pub act: Id,
+    pub teller: Holder,
+    pub done: bool,
+    pub provider_voice_id: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub word: String,
+    pub at: Moment,
 }

@@ -64,6 +64,9 @@ pub enum Answers {
     ToldNotMade,
     /// The make leaves after the commit; an end is told under another act id than the make's.
     ToldOtherAct,
+    /// The make leaves after the commit and is made: the end is told done with the provider's id. A look is refused,
+    /// so a pointer settled without a request to the provider shows it was settled from the told end.
+    ToldMade,
     /// The make is verified at once; the delete leaves after the commit (answered "not known") and its end is told
     /// done (`Some(true)`), not done (`Some(false)`), or never (`None`).
     DeleteTold(Option<bool>),
@@ -132,13 +135,16 @@ impl CompiledBody for StandIn {
             let kept = Batch::new().put(Draft::of(voice_key(make.act), TABLE_VOICES, cx.place, &voice));
             let not_yet = CloneMade { provider_voice_id: None, state: TargetState::Making };
             let end = |act: Id| {
-                let told = CloneTold { act, what: ToldOf::Made, done: false, provider_voice_id: None, word: "login_ended".into() };
+                let told = match self.answers {
+                    Answers::ToldMade => CloneTold { act, what: ToldOf::Made, done: true, provider_voice_id: Some(provider_id(act)), word: String::new() },
+                    _ => CloneTold { act, what: ToldOf::Made, done: false, provider_voice_id: None, word: "login_ended".into() },
+                };
                 Batch::new().put(Draft::of(RowKey::by_id(TABLE_ENDS, act), TABLE_ENDS, cx.place, &told))
             };
             return match self.answers {
                 Answers::AtOnce(state) => out(&CloneMade { provider_voice_id: Some(voice.provider_voice_id), state }, kept),
                 Answers::DeleteTold(_) => out(&CloneMade { provider_voice_id: Some(voice.provider_voice_id), state: TargetState::Verified }, kept),
-                Answers::ToldNotMade => out(&not_yet, end(make.act)),
+                Answers::ToldNotMade | Answers::ToldMade => out(&not_yet, end(make.act)),
                 Answers::ToldOtherAct => out(&not_yet, end(Id::of(Purpose::new("cloner-stand-in.other"), &[b"another act"]))),
                 Answers::NotYet => out(&not_yet, kept),
                 Answers::NotYetThenNotThere | Answers::NotYetThenCannotTell => out(&not_yet, Batch::new()),
@@ -148,6 +154,9 @@ impl CompiledBody for StandIn {
         if name == &LOOK {
             let look: CloneLook = postcard::from_bytes(&request).map_err(|_| unreadable())?;
             carried(&look.route)?;
+            if self.answers == Answers::ToldMade {
+                return Err(Refusal::new(REFUSED, "this stand-in is asked no look"));
+            }
             let seen = match view.get(&voice_key(look.act)).and_then(|row| row.read::<ProviderVoice>()) {
                 Some(voice) => CloneSeen::Made { provider_voice_id: voice.provider_voice_id, state: TargetState::Verified },
                 None if self.answers == Answers::NotYetThenNotThere => CloneSeen::NotThere,

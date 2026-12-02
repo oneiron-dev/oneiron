@@ -43,6 +43,9 @@ pub mod kinds {
     pub const TARGET_TABLES: [Name; 2] = [TARGET, DESIGNED_TARGET];
     /// A pointer's last drop that sent a delete, under the pointer's key: the end told of the delete.
     pub const TARGET_DROP: Name = Name::new("agentvoice.target_drop");
+    /// The end a filler told of a make that left after its act's commit, under the make's act id and the teller, until
+    /// the act shown the pointer settles the pointer from it: ids, a state, a moment, the word.
+    pub const TOLD_MAKE: Name = Name::new("agentvoice.told_make");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.

@@ -36,6 +36,8 @@ pub fn declaration() -> Declaration {
         // A last drop holds no voice label and no person (the filler, the drop's act, the end told of it): a plain
         // table, so the filler's own act that tells its end is shown it.
         KindDecl::new(kinds::TARGET_DROP, kinds::TARGET_DROP, Shape::Table),
+        // A told make holds ids, a state, a moment and a word: plain, so the told entry is shown it (need AV-5).
+        KindDecl::new(kinds::TOLD_MAKE, kinds::TOLD_MAKE, Shape::Table),
     ];
     d.effects = vec![
         EffectDecl { name: effects::REF_ROWS, guarded: false },
