@@ -1150,7 +1150,7 @@ fn to_the_end(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<Aske
     }
     // Ruling R1: an act the yes further out went for is spent under it here, where it goes on.
     if let Some(cover) = f.from_outer.cover.as_ref().filter(|_| f.from_outer.covered.get()) {
-        cover.spend(&judged);
+        cover.spend(&judged, &f.origin);
     }
     let mut out = match run_body(gate, &f, &judged, times) {
         Ok(Ran::Answered(out)) => out,

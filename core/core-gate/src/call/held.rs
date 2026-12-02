@@ -318,12 +318,13 @@ pub(crate) struct Cover {
     spent: std::rc::Rc<std::cell::RefCell<Vec<Spent>>>,
 }
 
-/// One act gone under a yes: its verb, its call, the money it held, and whether it sent a request out itself (the
-/// held act counts as one that did).
+/// One act gone under a yes: its verb, its call, the act whose body called it (`Origin::Nested::outer`), the money it
+/// held, and whether a request left through it: itself or an act below it (the held act counts as one that did).
 #[derive(Clone, Debug)]
 struct Spent {
     verb: Name,
     call: CallId,
+    outer: Option<CallId>,
     held: Option<(Name, u64)>,
     sent: bool,
 }
@@ -343,7 +344,7 @@ impl Cover {
             Origin::Nested { bound, .. } => bound.clone(),
             _ => Vec::new(),
         };
-        let own = Spent { verb: held.verb.clone(), call: held.call, held: held_money(judged), sent: true };
+        let own = Spent { verb: held.verb.clone(), call: held.call, outer: None, held: held_money(judged), sent: true };
         Some(Cover { pack: judged.owner.clone(), class: class.clone(), reaches: held.reaches.clone(), money: held_money(judged), bound, named: held.origin.named(), spent: std::rc::Rc::new(std::cell::RefCell::new(vec![own])) })
     }
 
@@ -359,28 +360,50 @@ impl Cover {
             None => true,
         };
         let rows = bound.iter().all(|row| self.bound.contains(row) || self.named.contains(&row.0));
-        // A failover (c-gate-11's reading, MED 15): a second act of a verb whose earlier acts under this yes sent nothing
-        // out themselves goes on; a second fill of the same entry, or of a verb that sent, is another request.
-        let again = before.iter().any(|gone| gone.verb == judged.verb.name && (gone.sent || fills.is_some()));
+        let again = self.another_request(&judged.verb.name, judged.call, fills.is_some());
         // Need CHID-N6: an act of the held act's own pack of the laxest class (reversible work) goes under a yes to
         // any class; never one of another pack, never a stricter class.
         let class = facts.act.class == self.class || (judged.owner == self.pack && facts.act.class == core_checkin::classes::REVERSIBLE_WORK);
         class && named && money && (judged.owner == self.pack || fills.is_some()) && rows && !again
     }
 
-    /// The act judged as `judged` goes on under this yes: written where it goes on, once for its call.
-    pub(crate) fn spend(&self, judged: &Judged) {
+    /// A failover: a second act of a verb through whose earlier acts under this yes no request left goes on; a second
+    /// fill of the same entry, or a second act of a verb through which a request left, is another request.
+    fn another_request(&self, verb: &Name, call: CallId, fill: bool) -> bool {
+        self.spent.borrow().iter().any(|gone| gone.call != call && gone.verb == *verb && (gone.sent || fill))
+    }
+
+    /// The act judged as `judged`, started under `origin`, goes on under this yes: written where it goes on, once for
+    /// its call.
+    pub(crate) fn spend(&self, judged: &Judged, origin: &Origin) {
         let mut spent = self.spent.borrow_mut();
         if !spent.iter().any(|gone| gone.call == judged.call) {
-            spent.push(Spent { verb: judged.verb.name.clone(), call: judged.call, held: held_money(judged), sent: false });
+            let outer = match origin {
+                Origin::Nested { outer, .. } => Some(*outer),
+                _ => None,
+            };
+            spent.push(Spent { verb: judged.verb.name.clone(), call: judged.call, outer, held: held_money(judged), sent: false });
         }
     }
 
-    /// The act `call` gone under this yes sent a request out itself (its answer carries one).
+    /// The act `call` gone under this yes sent a request out itself (its answer carries one): the request left
+    /// through it and through every act above it under this yes (the attempt whose fill sent, and so on up).
     pub(crate) fn sent(&self, call: CallId) {
-        self.spent.borrow_mut().iter_mut().filter(|gone| gone.call == call).for_each(|gone| gone.sent = true);
+        let mut spent = self.spent.borrow_mut();
+        let mut next = Some(call);
+        while let Some(call) = next.take() {
+            // An act already marked had every act above it marked with it.
+            next = spent.iter_mut().find(|gone| gone.call == call && !gone.sent).and_then(|gone| {
+                gone.sent = true;
+                gone.outer
+            });
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "cover_tests.rs"]
+mod cover_tests;
 
 /// A row of `gate.held`, keyed by the held id. It stays on this machine (CK-11).
 // TRIAL[gate-g6-10]: the design's held act keeps "its preview"; a preview needs the body run at hold time on a view, and nothing says what a preview of a pack's opaque batch is; not built.
