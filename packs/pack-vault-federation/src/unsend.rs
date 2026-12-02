@@ -1,7 +1,8 @@
 // PORTED FROM crates/oneiron/src/deletion/coop_delivery.rs @ fc850abbb26
 // with crates/oneiron/src/deletion/coop_delivery/answer.rs, setting_answer.rs, reply_setting.rs,
 // crates/oneiron-store/src/deletion/coop_request.rs, coop_reply.rs and
-// crates/oneiron-verb-wire/src/deletion/coop_delivery/types.rs, all @ fc850abbb26.
+// crates/oneiron-verb-wire/src/deletion/coop_delivery/types.rs, crates/oneiron/src/deletion/coop_delivery/leave.rs
+// and the status rule of crates/oneiron-server/src/server/courtesy_delete.rs, all @ fc850abbb26.
 //! The ask to delete (`fed.unsend`, FED-I8): an ask is a request and the receiver decides. After a
 //! pact ended, an Owner may ask the former peer to drop what it was delivered up to an epoch in the
 //! named places. Receiving an ask deletes nothing under any setting; the receiver's Owner picks one
@@ -388,6 +389,54 @@ pub fn land_reply(current: Option<DeliveryState>, outcome: ReplyOutcome) -> (Arr
     }
 }
 
+/// Who queues an ask: the Owner's hand-picked ask, or the leave action's one whole-pact ask per ended
+/// pact (whose nonce the spine derives from the pact and its last epoch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskOrigin {
+    HandPicked,
+    LeaveAction,
+}
+
+/// What queuing an ask does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueStep {
+    /// Stage it, `queued`.
+    Stage,
+    /// The leave action's ask is already queued: answer it as it stands, queue nothing again.
+    AnswerQueued,
+}
+
+/// Whether an ask is the leave action's shape: it names no place and is cut off at the pact's last
+/// epoch.
+#[must_use]
+pub fn is_whole_pact_ask(body: &AskBody, last_epoch: u64) -> bool {
+    body.places.is_empty() && body.epoch_cutoff == last_epoch
+}
+
+/// The step of queuing `body` from `origin`: the leave action's nonce is its alone, so a hand-picked
+/// ask under it refuses even in the leave ask's shape, and so does any ask under it not of that
+/// shape (REVIEW L7-09 P2); a second ask under a nonce already queued refuses when hand-picked (it
+/// takes a fresh nonce) and answers the queued one from the leave action.
+///
+/// # Errors
+/// The rule that refuses.
+pub fn queue_step(
+    origin: AskOrigin,
+    body: &AskBody,
+    last_epoch: u64,
+    nonce_is_leave_nonce: bool,
+    already_queued: bool,
+) -> Result<QueueStep, &'static str> {
+    if nonce_is_leave_nonce && (origin == AskOrigin::HandPicked || !is_whole_pact_ask(body, last_epoch)) {
+        return Err("this nonce is the leave action's whole-pact ask");
+    }
+    match (already_queued, origin) {
+        (false, _) => Ok(QueueStep::Stage),
+        (true, AskOrigin::HandPicked) => Err("an ask under this nonce is already queued"),
+        (true, AskOrigin::LeaveAction) => Ok(QueueStep::AnswerQueued),
+    }
+}
+
 /// The signed body of an ask to delete. An empty list of places asks about everything the pact
 /// delivered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -635,6 +684,17 @@ mod tests {
         assert_eq!(file_arriving_ask(Some(&filed), &filed), Arrival::AlreadyFiled);
         let other = encode_ask(&AskBody { epoch_cutoff: 3, ..ask() }).unwrap();
         assert_eq!(file_arriving_ask(Some(&filed), &other), Arrival::Conflict);
+    }
+
+    #[test]
+    fn the_leave_actions_nonce_is_its_alone_and_a_second_ask_is_not_queued() {
+        let whole = AskBody { places: vec![], epoch_cutoff: 4, ..ask() };
+        assert_eq!(queue_step(AskOrigin::LeaveAction, &whole, 4, true, false), Ok(QueueStep::Stage));
+        assert_eq!(queue_step(AskOrigin::LeaveAction, &whole, 4, true, true), Ok(QueueStep::AnswerQueued));
+        assert!(queue_step(AskOrigin::HandPicked, &whole, 4, true, false).is_err(), "a hand-picked ask in the leave shape");
+        assert!(queue_step(AskOrigin::LeaveAction, &ask(), 4, true, false).is_err(), "not the whole-pact shape");
+        assert_eq!(queue_step(AskOrigin::HandPicked, &ask(), 4, false, false), Ok(QueueStep::Stage));
+        assert!(queue_step(AskOrigin::HandPicked, &ask(), 4, false, true).is_err());
     }
 
     #[test]
