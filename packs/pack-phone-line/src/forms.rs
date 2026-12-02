@@ -252,6 +252,8 @@ pub mod provider {
 pub mod identity {
     use super::*;
     pub const READ: Name = Name::new("identity.read");
+    /// The same reads, answered only for the addresses that speak for the person the act is for.
+    pub const READ_OWN: Name = Name::new("identity.read.own");
 
     /// Only the first two variants are spelt: the read of one address is variant 1.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

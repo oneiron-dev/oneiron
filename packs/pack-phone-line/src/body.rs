@@ -65,11 +65,12 @@ fn call_row(view: &dyn View, cx: &ActContext, key: &RowKey) -> Result<Option<Cal
 /// The line: a live address of the vault's own on the platform `phone`, held by an agent (old `line_in_txn`: absent,
 /// delegated, of another channel or not live is refused; which provider made the number is not asked, as the old
 /// line did not ask which carrier gave it). Read through `identity.read`
-/// (the chief's ruling JUDGE-N1: another pack's rows only through its read verb).
-fn line_of(core: &dyn CoreCalls, line: Id) -> Result<AddressSeen, Refusal> {
+/// (the chief's ruling JUDGE-N1: another pack's rows only through its read verb): `identity.read` for the bridge,
+/// `identity.read.own` for the agent, who reads only the lines that speak for it.
+fn line_of(core: &dyn CoreCalls, read: &Name, line: Id) -> Result<AddressSeen, Refusal> {
     let no_line = |why: &str| refuse(words::NO_SUCH_LINE, format!("the number is no live line of this pack's: {why}"));
     let args = postcard::to_allocvec(&ReadArgs::Address { identity: line }).expect("a form of identity is plain data");
-    let seen = match core.call_verb(&crate::forms::identity::READ, &ActInput { args, ..ActInput::default() }.encode()) {
+    let seen = match core.call_verb(read, &ActInput { args, ..ActInput::default() }.encode()) {
         InnerCall::Done(bytes) => match postcard::from_bytes::<ReadAnswer>(&bytes) {
             Ok(ReadAnswer::Addresses(rows)) => rows.into_iter().find(|row| row.identity == line),
             Err(_) => return Err(no_line("identity's answer does not read")),
@@ -94,7 +95,7 @@ fn arrive(declared: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8]
     let report: Report = args_of(declared, &verbs::ARRIVE, cx, input, words::UNREADABLE)?;
     call::check(&report)?;
     let not_taken = || refuse(words::NO_SUCH_LINE, "no line of this pack's takes this report from this reporter");
-    let line = line_of(core, report.line).map_err(|_| not_taken())?;
+    let line = line_of(core, &crate::forms::identity::READ, report.line).map_err(|_| not_taken())?;
     let bridge = line.provider.clone().filter(|bridge| cx.is_own_act_of(bridge)).ok_or_else(not_taken)?;
     let key = call_key(line.speaks_for, call_id(report.line, &report.call));
     let kept = call_row(view, cx, &key)?;
@@ -125,6 +126,13 @@ fn answer_call(declared: &Declaration, cx: &ActContext, view: &dyn View, input: 
     // Old `answer.rs`: a call is answered only for the line's own agent.
     if cx.for_whom.id != row.agent {
         return Err(refuse(words::NO_SUCH_LINE, "the call is answered only for the line's own agent"));
+    }
+    // Old `answer_line_in_txn`: the line is read again before the answer. It is still a live number of the vault's
+    // own (not released, not held back), still bound to the call's agent and still of the bridge the call rang from;
+    // that agent is the act's proved `for_whom`, so it is in. Else refused, and no session starts.
+    let line = line_of(core, &crate::forms::identity::READ_OWN, row.line)?;
+    if line.speaks_for != row.agent || line.provider != row.bridge {
+        return Err(refuse(words::NO_SUCH_LINE, "the line is no longer bound to this call's agent and bridge"));
     }
     // The reach in force at the answer is kept; the narrowing during the call is Scope's (G31).
     let reach_value = cx.settings.get(&keys::REACH);

@@ -14,7 +14,7 @@ use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version};
-use pack_channel_identity::forms::{AddressShape, Described, ProveRequest, Proved, ProvisionRequest, Provisioned, names as form};
+use pack_channel_identity::forms::{AddressShape, Described, ProveRequest, Proved, ProvisionRequest, Provisioned, Released, names as form};
 use pack_channel_identity::port;
 
 pub const PROVIDER: Name = Name::new("numbers");
@@ -48,6 +48,8 @@ pub fn numbers() -> (Declaration, Numbers) {
         // It sends nothing: the number is the vault's already. A read, as a write with no effect is refused.
         VerbDecl::read(entry("provision"), form::PROVISION_REQUEST, form::PROVISIONED).filling(port::PROVIDER, port::PROVISION),
         VerbDecl::read(entry("prove"), form::PROVE_REQUEST, form::PROVED).filling(port::PROVIDER, port::PROVE),
+        // It gives the number back to the network: nothing is sent from this machine.
+        VerbDecl::read(entry("release"), form::RELEASE_REQUEST, form::RELEASED).filling(port::PROVIDER, port::RELEASE),
     ];
     d.kinds = [REPORT, OUTCOME].map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table)).to_vec();
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
@@ -103,6 +105,7 @@ impl CompiledBody for Numbers {
                 let asked: ProveRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
                 out(&if asked.reference == reference() { Proved::Held { login: None, reference: reference() } } else { Proved::CannotTell })
             }
+            "numbers.release" => out(&Released::Done),
             _ => Err(unreadable()),
         }
     }

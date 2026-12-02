@@ -18,6 +18,8 @@ pub mod called {
     use super::Name;
     // NAMES[channel-identity]: `identity.read` (`ReadArgs::Address`), the line's address, its agent and provider.
     pub const IDENTITY_READ: Name = Name::new("identity.read");
+    // NAMES[channel-identity]: `identity.read.own`, the answer's read of the agent's own line.
+    pub const IDENTITY_READ_OWN: Name = Name::new("identity.read.own");
     // NAMES[voice]: `voice.session` (the page of bd81f25e), started by the answer.
     pub const VOICE_SESSION: Name = Name::new("voice.session");
 }
@@ -33,7 +35,7 @@ pub fn declaration() -> Declaration {
     d.ports_filled = vec![platform::PORT, provider::PORT];
     // The Grant it asks for itself (the brief, section 2): its own arrival and answer, the line's read and the start
     // of the session. `channels.land` is not declared by `channels` yet: not asked (NOTES.md, "not done").
-    let own = [verbs::ARRIVE, verbs::ANSWER, called::IDENTITY_READ, called::VOICE_SESSION];
+    let own = [verbs::ARRIVE, verbs::ANSWER, called::IDENTITY_READ, called::IDENTITY_READ_OWN, called::VOICE_SESSION];
     let filled = [entries::PLATFORM_DESCRIBE, entries::PROVIDER_DESCRIBE, entries::PROVIDER_PROVISION, entries::PROVIDER_PROVE, entries::PROVIDER_RELEASE, entries::PROVIDER_SIGNALS];
     d.grant_asked = GrantAsked { powers: own.into_iter().chain(filled).collect() };
     d.words = Words {
