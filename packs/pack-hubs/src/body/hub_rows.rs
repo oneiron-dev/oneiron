@@ -3,7 +3,7 @@
 
 use super::{HubsBody, bound, in_reach, done, draft, encode, exactly, hub_key, http_index, invalid, no_such_hub, own_row, own_rows, ref_key, refs_prefix, stored, transport_not_built, updates_prefix, writer};
 use crate::forms::{Discover, HubArgs, HubDone, HubKind, HubListed, HubPut, HubSeen, HubTrust, ListRequest, Listing, RefRow, RefSet};
-use crate::hub_index::checked_hub_url;
+use crate::hub_index::{checked_git_endpoint, checked_hub_url, checked_local_endpoint};
 use crate::{keys, kinds, ports, words};
 use crate::ref_policy::check_hub_text;
 use core_pack_api::base::fingerprint::Id;
@@ -60,12 +60,17 @@ impl HubsBody {
     /// hub and a hub erased is never written again at its key.
     pub(super) fn put(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: HubPut) -> Result<Answer, Refusal> {
         check_hub_text(&args.name, "hub name must be non-empty").map_err(invalid)?;
-        match args.kind {
-            HubKind::HttpIndex => drop(checked_hub_url(&args.endpoint).map_err(invalid)?),
-            HubKind::Git | HubKind::LocalDir => check_hub_text(&args.endpoint, "hub endpoint must be non-empty").map_err(invalid)?,
+        // The endpoint is a hub text of every kind (the old hub record's bound), then its kind's own location: a
+        // location that carries a login is refused here, before any row is written.
+        check_hub_text(&args.endpoint, "skill hub endpoint must be non-empty configurable data").map_err(invalid)?;
+        let endpoint = match args.kind {
+            HubKind::HttpIndex => checked_hub_url(&args.endpoint).map(|_| args.endpoint.clone()),
+            HubKind::Git => checked_git_endpoint(&args.endpoint),
+            HubKind::LocalDir => checked_local_endpoint(&args.endpoint),
         }
+        .map_err(invalid)?;
         let who = writer(cx, memory);
-        let mut fields = std::collections::BTreeMap::from([(field::KIND.to_owned(), word(&args.kind)), (field::ENDPOINT.to_owned(), args.endpoint), (field::TRUST.to_owned(), word(&args.trust))]);
+        let mut fields = std::collections::BTreeMap::from([(field::KIND.to_owned(), word(&args.kind)), (field::ENDPOINT.to_owned(), endpoint), (field::TRUST.to_owned(), word(&args.trust))]);
         if let Some(filler) = &args.filler {
             fields.insert(field::FILLER.to_owned(), filler.as_str().to_owned());
         }

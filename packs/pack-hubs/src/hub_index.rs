@@ -130,6 +130,47 @@ pub fn checked_hub_url(endpoint: &str) -> Result<url::Url, &'static str> {
     Ok(url)
 }
 
+/// `owner/repo`, the shorthand for a repository at GitHub, written out (the old git fetcher's `github_shorthand`).
+fn github_shorthand(endpoint: &str) -> Option<String> {
+    let (owner, repo) = endpoint.split_once('/')?;
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    let valid = |part: &str| !part.is_empty() && part.len() <= 100 && !part.starts_with('.') && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    (valid(owner) && valid(repo)).then(|| format!("https://github.com/{owner}/{repo}.git"))
+}
+
+/// A git hub's endpoint as it is kept (the old git fetcher's `normalize_endpoint`): the `owner/repo` shorthand
+/// written out; an absolute path of a repository on the host, as written (the host's reader resolves it); else an
+/// `http` or `https` URL with no user, password, query or fragment, in the URL's own form.
+///
+/// # Errors
+/// The endpoint is none of the three: "invalid Git endpoint", or "Git endpoint scheme or credentials refused".
+pub fn checked_git_endpoint(endpoint: &str) -> Result<String, &'static str> {
+    if let Some(url) = github_shorthand(endpoint) {
+        return Ok(url);
+    }
+    if endpoint.starts_with('/') {
+        return Ok(endpoint.to_owned());
+    }
+    let url = url::Url::parse(endpoint).map_err(|_| "invalid Git endpoint")?;
+    if !matches!(url.scheme(), "https" | "http") || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
+        return Err("Git endpoint scheme or credentials refused");
+    }
+    Ok(url.to_string())
+}
+
+/// A local folder hub's endpoint (the old `normalize_local_endpoint`, FIX 21922): an absolute directory on the
+/// host. A URL, the `owner/repo` shorthand and a relative path are refused. Whether the directory exists is the
+/// host's bounded reader's to say: a pack opens no file.
+///
+/// # Errors
+/// The endpoint is no absolute path.
+pub fn checked_local_endpoint(endpoint: &str) -> Result<String, &'static str> {
+    if !endpoint.starts_with('/') {
+        return Err("a local folder hub requires an absolute directory on the engine host");
+    }
+    Ok(endpoint.to_owned())
+}
+
 /// `reference` joined to the endpoint, checked as the endpoint is, and of the endpoint's origin.
 ///
 /// # Errors
@@ -411,5 +452,21 @@ mod tests {
         assert!(check_identity(&expected, "m", "9", "d").is_err());
         assert_eq!(read_bounded_answer(404, b"", 1), Err("HTTP hub status or length refused"));
         assert_eq!(read_bounded_answer(200, b"ab", 1), Err("HTTP hub body exceeds bound"));
+    }
+    /// The old git fetcher's endpoint rule: the shorthand is written out, a path is kept, a URL carries no
+    /// login, query or fragment and is `http` or `https`; a local folder is an absolute path alone.
+    #[test]
+    fn a_git_endpoint_is_the_shorthand_a_path_or_a_url_with_no_login_and_a_local_folder_is_an_absolute_path() {
+        assert_eq!(checked_git_endpoint("heron/shelf.git"), Ok("https://github.com/heron/shelf.git".into()));
+        assert_eq!(checked_git_endpoint("/srv/shelf"), Ok("/srv/shelf".into()));
+        assert_eq!(checked_git_endpoint("https://git.example/shelf.git"), Ok("https://git.example/shelf.git".into()));
+        for refused in ["https://heron:stand-in-token-0001@git.example/shelf.git", "https://heron@git.example/s.git", "https://git.example/s.git?t=1", "https://git.example/s.git#t", "ssh://git.example/s.git", "file:///srv/shelf"] {
+            assert_eq!(checked_git_endpoint(refused), Err("Git endpoint scheme or credentials refused"), "{refused}");
+        }
+        assert_eq!(checked_git_endpoint(".hidden/shelf/of herons"), Err("invalid Git endpoint"));
+        assert_eq!(checked_local_endpoint("/srv/shelf"), Ok("/srv/shelf".into()));
+        for refused in ["https://git.example/shelf", "file:///srv/shelf", "heron/shelf", "shelf"] {
+            assert!(checked_local_endpoint(refused).is_err(), "{refused}");
+        }
     }
 }

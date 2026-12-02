@@ -10,7 +10,7 @@ use crate::market;
 use core_pack_api::decls::grant::{Holder, Reach, roles};
 use pack_hubs::forms::*;
 use pack_hubs::{hub_key, kinds, verbs, words};
-use proofs_host::done;
+use proofs_host::{decode, done};
 
 /// The requests the marketplace saw whose path or query holds `words`.
 fn seen_holding(vault: &Vault, words: &str) -> usize {
@@ -197,4 +197,36 @@ fn after_a_take_from_one_hub_and_its_removal_a_drop_of_the_same_bytes_from_anoth
     assert_eq!(signals.len(), 1, "and the signal of what is in use");
     assert_eq!(vault.stored_in(&kinds::PACKAGE), 0);
     assert_eq!(vault.definitions().len(), 1);
+}
+
+/// A git endpoint is checked as the old git fetcher checked it: a location that carries a login (or a query, a
+/// fragment, another scheme) is refused before a row is written, so no login is stored or shown to a Member. A
+/// local folder is an absolute path and no URL. A clean location is kept, the `owner/repo` shorthand written out.
+#[test]
+fn a_git_endpoint_that_carries_a_login_is_refused_before_a_row_is_written_and_none_is_stored_or_shown() {
+    let mut vault = Vault::installed();
+    let hub_at = |kind, endpoint: &str| HubPut { name: "A git shelf".into(), kind, endpoint: endpoint.into(), trust: HubTrust::Community, filler: None };
+    for (kind, endpoint) in [
+        (HubKind::Git, "https://heron:stand-in-token-0001@git.example/shelf.git"),
+        (HubKind::Git, "https://stand-in-token-0001@git.example/shelf.git"),
+        (HubKind::Git, "https://git.example/shelf.git?token=stand-in-token-0001"),
+        (HubKind::Git, "https://git.example/shelf.git#stand-in-token-0001"),
+        (HubKind::Git, "ssh://heron@git.example/shelf.git"),
+        (HubKind::LocalDir, "https://heron:stand-in-token-0001@git.example/shelf"),
+        (HubKind::LocalDir, "shelf/of/herons"),
+    ] {
+        assert_eq!(word_of(vault.owner_answer(verbs::PUT, &hub_at(kind, endpoint), home())), words::ROW_INVALID.to_string(), "{endpoint}");
+    }
+    assert!(vault.list().is_empty(), "no hub was written");
+    assert!(vault.holding("stand-in-token-0001").is_empty(), "no stored row holds the login");
+
+    let written = vault.owner::<_, HubDone>(verbs::PUT, &hub_at(HubKind::Git, "heron/shelf"), home()).hub;
+    vault.owner::<_, HubDone>(verbs::PUT, &hub_at(HubKind::Git, "https://git.example/shelf.git"), home());
+    vault.owner::<_, HubDone>(verbs::PUT, &hub_at(HubKind::LocalDir, "/srv/shelf"), home());
+    let member = vault.let_in("member", Some(home()));
+    let shown: Vec<HubListed> = decode(&done(vault.call_as(&member.key, verbs::LIST, &Nothing {}, home()), &verbs::LIST).0);
+    let mut endpoints: Vec<&str> = shown.iter().map(|listed| listed.hub.endpoint.as_str()).collect();
+    endpoints.sort();
+    assert_eq!(endpoints, vec!["/srv/shelf", "https://git.example/shelf.git", "https://github.com/heron/shelf.git"]);
+    assert!(shown.iter().any(|listed| listed.hub.hub == written));
 }
