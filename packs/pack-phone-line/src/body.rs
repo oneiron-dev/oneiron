@@ -8,7 +8,7 @@ use crate::forms::provider::{self, AddressShape, Described as ProviderDescribed,
 use crate::forms::voice::{CallStart, PartIn, SessionPart, SessionStarted};
 use crate::forms::{Answered, CallChanged, CallRef, CallRow, CallSeen, Calls, ReadArgs as CallsAsked, Report, ReviewArgs};
 use crate::reach::{self, CallReach};
-use crate::{PACK, call_id, call_key, declaration, entries, keys, kinds, purposes, verbs, words};
+use crate::{call_id, call_key, declaration, entries, keys, kinds, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -62,8 +62,9 @@ fn call_row(view: &dyn View, cx: &ActContext, key: &RowKey) -> Result<Option<Cal
     }
 }
 
-/// The line: a live address of the vault's own on the platform `phone`, made by this pack, held by an agent (old
-/// `line_in_txn`: absent, delegated, of another channel or not live is refused). Read through `identity.read`
+/// The line: a live address of the vault's own on the platform `phone`, held by an agent (old `line_in_txn`: absent,
+/// delegated, of another channel or not live is refused; which provider made the number is not asked, as the old
+/// line did not ask which carrier gave it). Read through `identity.read`
 /// (the chief's ruling JUDGE-N1: another pack's rows only through its read verb).
 fn line_of(core: &dyn CoreCalls, line: Id) -> Result<AddressSeen, Refusal> {
     let no_line = |why: &str| refuse(words::NO_SUCH_LINE, format!("the number is no live line of this pack's: {why}"));
@@ -78,8 +79,8 @@ fn line_of(core: &dyn CoreCalls, line: Id) -> Result<AddressSeen, Refusal> {
     };
     let address = seen.ok_or_else(|| no_line("no address under this id at this place"))?;
     let live = matches!(address.state, StateSeen::Provisioned | StateSeen::Bound);
-    if address.platform != PLATFORM || address.provider != Some(PACK) || address.shape == AddressShape::Delegated || !live {
-        return Err(no_line("not a live number of the vault's own that this pack provides"));
+    if address.platform != PLATFORM || address.shape == AddressShape::Delegated || !live {
+        return Err(no_line("not a live number of the vault's own"));
     }
     Ok(address)
 }

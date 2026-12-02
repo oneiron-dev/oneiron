@@ -1,1 +1,216 @@
-//! The pack in a real, rooted vault through the base host and the Gate: one binary.
+//! The pack in a real, rooted vault through the base host and the Gate: one binary. The real `identity` holds the
+//! line (a number given by the test provider `numbers`); the Owner reports a call in the bridge's place until the
+//! core has a door in for the bridge (G24).
+
+mod number_provider;
+
+use core_gate::types::CallAnswer;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::RowKey;
+use core_pack_api::{ActInput, Audience};
+use pack_channel_identity::forms::{AddressShape, Changed, Face, RequestArgs};
+use pack_phone_line::forms::{CallChanged, CallRef, CallRow, CallState, Calls, ReadArgs, Report, Reported, ReviewArgs};
+use pack_phone_line::{entries, keys, kinds, verbs, words};
+use proofs_host::{Build, LetIn, Vault, done, refused};
+
+fn home() -> Place {
+    Place::whole_world(Id::of(Purpose::new("phone.test"), &[b"home"]))
+}
+
+fn elsewhere() -> Place {
+    Place::whole_world(Id::of(Purpose::new("phone.test"), &[b"elsewhere"]))
+}
+
+/// The number of the line: in a range kept for fiction.
+const NUMBER: &str = "+15550100";
+/// The caller's number: in the same range, distinctive bytes for the scan of every stored row.
+const CALLER: &str = "+15550199";
+
+/// A rooted vault with `identity`, the test provider and this pack, each installed with the core's verb and one tick,
+/// an agent let in, and a live number of the vault's own that speaks for it: the line.
+fn open() -> (Vault, LetIn, Id) {
+    let (numbers_declaration, numbers) = number_provider::numbers();
+    let build = Build::default()
+        .with_pack(pack_channel_identity::declaration(), pack_channel_identity::body())
+        .with_pack(numbers_declaration.clone(), numbers)
+        .with_pack(pack_phone_line::declaration(), pack_phone_line::body());
+    let mut vault = Vault::open(build);
+    vault.install(&pack_channel_identity::declaration());
+    vault.install(&numbers_declaration);
+    vault.install(&pack_phone_line::declaration());
+    let agent = vault.let_in_agent("Line agent", Some(home()));
+    let request = RequestArgs { provider: number_provider::PROVIDER, platform: Name::new("phone"), address: NUMBER.into(), shape: AddressShape::OwnAddress, face: Face::AgentNamedAddress, speaks_for: agent.person.id(), facet: None };
+    let made: Changed = vault.owner(pack_channel_identity::verbs::REQUEST, &request, home());
+    (vault, agent, made.identity)
+}
+
+fn report(line: Id, call: &str, caller: Option<&str>, what: Reported) -> Report {
+    Report { line, call: call.into(), caller: caller.map(str::to_owned), what }
+}
+
+fn arrive(vault: &mut Vault, report: &Report) -> CallAnswer {
+    vault.owner_answer(verbs::ARRIVE, report, home())
+}
+
+fn arrived(vault: &mut Vault, report: &Report) -> CallChanged {
+    postcard::from_bytes(&done(arrive(vault, report), &verbs::ARRIVE).0).expect("the answer's form")
+}
+
+fn calls(vault: &mut Vault, not_reviewed_only: bool) -> Calls {
+    vault.owner(verbs::READ, &ReadArgs { line: None, not_reviewed_only }, home())
+}
+
+fn line_on(vault: &mut Vault, on: bool) {
+    done(vault.set(None, keys::LINE_ON, Value::Bool(on)), &Name::new("setting.set"));
+}
+
+/// Every stored row of a call, read from the closed store; the vault is opened again after it.
+fn call_rows(vault: &mut Vault) -> Vec<(RowKey, CallRow)> {
+    let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::CALL).map(|(key, row)| (key, row.read_in_form::<CallRow>().expect("the stored form"))).collect();
+    vault.reopen();
+    rows
+}
+
+/// The tables of every stored row that holds `bytes`; the vault is opened again after the scan.
+fn tables_holding(vault: &mut Vault, bytes: &[u8]) -> Vec<String> {
+    let tables = vault.tables_holding(bytes);
+    vault.reopen();
+    tables
+}
+
+#[test]
+fn installed_and_used_with_no_step_by_hand_a_call_is_listed() {
+    let (mut vault, _agent, line) = open();
+    let changed = arrived(&mut vault, &report(line, "call-1", Some(CALLER), Reported::Rang));
+    let listed = calls(&mut vault, true).calls;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!((listed[0].call.clone(), listed[0].caller.as_deref(), listed[0].line), (changed.call, Some(CALLER), line));
+}
+
+/// Sentence 1, the part the core can carry today: the call while the line is off, kept once, the same id with other
+/// content refused. NOT PASSED as a whole: the bridge's door in and its signature (G24, G5), the event of `channels`
+/// (`channels.land` is not declared).
+#[test]
+fn sentence_1_part_a_call_while_the_line_is_off_is_missed_with_line_off_listed_and_kept_once() {
+    let (mut vault, _agent, line) = open();
+    let rang = report(line, "call-1", Some(CALLER), Reported::Rang);
+    let first = arrived(&mut vault, &rang);
+    assert_eq!(first.state, CallState::Missed);
+    let again = arrived(&mut vault, &rang);
+    assert_eq!(again, first, "the same report again answers the first result");
+    let rows = call_rows(&mut vault);
+    assert_eq!(rows.len(), 1, "one call for two reports");
+    assert_eq!((rows[0].1.state, rows[0].1.why.clone(), rows[0].1.reviewed), (CallState::Missed, Some(words::LINE_OFF), false));
+    // The same id with another caller is refused, and writes nothing.
+    let other = refused(arrive(&mut vault, &report(line, "call-1", Some("+15550198"), Reported::Rang)));
+    assert_eq!(other.word, words::ARRIVAL_DIFFERS);
+    assert_eq!(call_rows(&mut vault).len(), 1);
+    // A number that is no line of the vault's: refused, no row.
+    let stranger = refused(arrive(&mut vault, &report(Id::of(Purpose::new("phone.test"), &[b"no line"]), "call-2", None, Reported::Rang)));
+    assert_eq!(stranger.word, words::NO_SUCH_LINE);
+    assert_eq!(calls(&mut vault, false).calls.len(), 1, "still listed while the line is off, and only it");
+}
+
+/// Sentence 2, the part the core can carry today: with the line on the call rings and only the line's agent answers
+/// it; without `voice` installed the answer is refused and the call rings on. NOT PASSED as a whole: the session and
+/// the reach (waits for voice's landing; G31, G87).
+#[test]
+fn sentence_2_part_with_the_line_on_the_call_rings_and_without_voice_the_answer_ends_refused() {
+    let (mut vault, agent, line) = open();
+    line_on(&mut vault, true);
+    let rang = arrived(&mut vault, &report(line, "call-1", Some(CALLER), Reported::Rang));
+    assert_eq!(rang.state, CallState::Rang);
+    let asked = CallRef { call: rang.call.clone(), sample_rate: 8_000, channels: 1, language: "en".into() };
+    // The Owner is not the line's agent: the call is answered only for that agent.
+    let owner = refused(vault.owner_answer(verbs::ANSWER, &asked, home()));
+    assert_eq!(owner.word, words::NO_SUCH_LINE);
+    // The agent, under the Owner's Grant of the verb, answers; its send asks the Owner first.
+    vault.give(core_pack_api::decls::grant::Holder::person(agent.person), None, &[verbs::ANSWER], core_grant::Reach::At(home()));
+    let frame = ActInput { args: postcard::to_allocvec(&asked).expect("a form"), audience: vec![Audience::Contact(Id::of(Purpose::new("phone.test"), &[b"caller"]))], ..ActInput::default() };
+    let answered = vault.call(Some(agent.key.clone()), verbs::ANSWER, frame, home());
+    let CallAnswer::Held { .. } = answered else { panic!("an agent's answer of a call asks the Owner: {answered:?}") };
+    let (_, refusals) = vault.confirm_every_open_ask();
+    assert_eq!(refusals.iter().map(|refusal| refusal.word.clone()).collect::<Vec<_>>(), vec![words::SESSION_REFUSED], "{refusals:?}");
+    assert!(refusals[0].why.contains("voice.session"), "the refusal names the verb it waits for: {refusals:?}");
+    assert_eq!(call_rows(&mut vault)[0].1.state, CallState::Rang, "the call rings on: nothing was answered");
+}
+
+/// Sentence 4: the line's switch and its reach are the Owner's. An agent that holds `setting.set` is refused both
+/// (the risky mark), while the same agent changes a NORMAL key of the pack; the Owner changes both. The plain warning
+/// for a reach wider than the caller's history is NOT PASSED (PHONE-N2), so is "in the list of changes" (not read here).
+#[test]
+fn sentence_4_part_an_agent_holding_setting_set_is_refused_the_line_switch_and_the_reach() {
+    let (mut vault, agent, _line) = open();
+    let set = Name::new("setting.set");
+    vault.give(core_pack_api::decls::grant::Holder::person(agent.person), None, &[set.clone()], core_grant::Reach::At(core_vault::log::log_place()));
+    let normal = vault.set_signed(Some(agent.key.clone()), keys::RECORDING, Value::Bool(false));
+    assert!(matches!(normal, CallAnswer::Done { .. } | CallAnswer::Held { .. }), "a NORMAL key is the agent's to change: {normal:?}");
+    let switch = refused(vault.set_signed(Some(agent.key.clone()), keys::LINE_ON, Value::Bool(true)));
+    let reach = refused(vault.set_signed(Some(agent.key.clone()), keys::REACH, Value::Name(pack_phone_line::reach::WHOLE_VAULT)));
+    let risky = Name::new("setting.risky_needs_owner");
+    assert_eq!((switch.word, reach.word), (risky.clone(), risky), "both keys are the Owner's");
+    done(vault.set(None, keys::REACH, Value::Name(pack_phone_line::reach::WHOLE_VAULT)), &set);
+    line_on(&mut vault, true);
+}
+
+/// Sentence 5, the part the core can carry today: a call that rang and ended unanswered is missed, the review marks
+/// it, and a close, a reopen and a tick change nothing. NOT PASSED as a whole: an answered call and its turns of talk
+/// (waits for voice's landing).
+#[test]
+fn sentence_5_part_review_marks_a_call_and_a_close_reopen_and_tick_leave_it_as_it_was() {
+    let (mut vault, _agent, line) = open();
+    line_on(&mut vault, true);
+    let rang = arrived(&mut vault, &report(line, "call-1", Some(CALLER), Reported::Rang));
+    let ended = arrived(&mut vault, &report(line, "call-1", Some(CALLER), Reported::Ended));
+    assert_eq!(ended.state, CallState::Missed, "a call nobody answered is missed when it ends");
+    let marked: ReviewArgs = vault.owner(verbs::REVIEW, &ReviewArgs { call: rang.call.clone(), reviewed: true }, home());
+    assert!(marked.reviewed);
+    assert!(calls(&mut vault, true).calls.is_empty(), "a reviewed call is not among those not reviewed");
+    let before = call_rows(&mut vault);
+    vault.close();
+    vault.reopen();
+    vault.ticks(2);
+    assert_eq!(call_rows(&mut vault), before, "unchanged after a close, a reopen and a tick");
+    let again = arrived(&mut vault, &report(line, "call-1", Some(CALLER), Reported::Ended));
+    assert_eq!(again.state, CallState::Missed, "the same end again is one end");
+}
+
+/// Sentence 6, the part the core can carry today: a member with no `phone.read` reads no call, nor a member with it at
+/// another place; an erase of the line's agent takes the call row with the pack's body switched off. NOT PASSED as a
+/// whole: an erase of the SESSION (waits for voice's landing; the brief's NEW need: a row names its sources).
+#[test]
+fn sentence_6_part_a_member_without_the_power_reads_no_call_and_the_agents_erase_takes_the_row() {
+    let (mut vault, agent, line) = open();
+    arrived(&mut vault, &report(line, "call-1", Some(CALLER), Reported::Rang));
+    let member = vault.let_in("Member", Some(home()));
+    let asked = ReadArgs { line: None, not_reviewed_only: false };
+    let without = refused(vault.call_as(&member.key, verbs::READ, &asked, home()));
+    assert_eq!(without.word, Name::new("grant.missing_power"), "{without:?}");
+    let away = vault.let_in("Member elsewhere", Some(elsewhere()));
+    vault.give(core_pack_api::decls::grant::Holder::person(away.person), None, &[verbs::READ], core_grant::Reach::At(elsewhere()));
+    let seen: Calls = proofs_host::decode(&done(vault.call_as(&away.key, verbs::READ, &asked, elsewhere()), &verbs::READ).0);
+    assert!(seen.calls.is_empty(), "a reader at another place reads no call of this one");
+    assert!(!tables_holding(&mut vault, CALLER.as_bytes()).is_empty(), "before the erase the caller's number sits in a stored row");
+    let off = Name::new("pack.switch_off");
+    let switched = vault.owner_answer(off.clone(), &pack_phone_line::PACK, core_vault::log::log_place());
+    vault.done_or_confirmed(switched, &off);
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, agent.person.id()), core_vault::log::log_place());
+    assert!(call_rows(&mut vault).is_empty(), "the call row went with its agent");
+    let left = tables_holding(&mut vault, CALLER.as_bytes());
+    assert!(left.is_empty(), "no stored row holds the caller's number: {left:?}");
+}
+
+/// The make of a number asked of this pack: nothing is made and nothing leaves while the rent has no hold.
+#[test]
+fn sentence_7_part_a_number_asked_of_this_pack_is_not_made_while_the_rent_has_no_hold() {
+    let (mut vault, agent, _line) = open();
+    let request = RequestArgs { provider: pack_phone_line::PACK, platform: Name::new("phone"), address: "+15550101".into(), shape: AddressShape::OwnAddress, face: Face::AgentNamedAddress, speaks_for: agent.person.id(), facet: None };
+    let answer = vault.owner_answer(pack_channel_identity::verbs::REQUEST, &request, home());
+    let refusal = refused(answer);
+    assert_eq!(refusal.word, words::RENT_HAS_NO_HOLD, "{refusal:?}");
+    let _ = entries::PROVIDER_PROVISION;
+}

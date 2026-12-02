@@ -3586,7 +3586,12 @@ dependencies = [
 name = "pack-phone-line"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
+ "core-grant",
  "core-pack-api",
+ "core-vault",
+ "pack-channel-identity",
+ "pack-channels",
  "postcard",
  "proofs-host",
  "proptest",
