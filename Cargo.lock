@@ -2279,6 +2279,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-agent-buyers"
+version = "0.0.1"
+dependencies = [
+ "core-pack",
+ "core-pack-api",
+]
+
+[[package]]
 name = "pack-clipboard"
 version = "0.0.1"
 dependencies = [
