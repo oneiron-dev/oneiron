@@ -1,11 +1,11 @@
-# pack-agent-definitions: notes (fourth run: the second and last mend run)
+# pack-agent-definitions: notes (fifth run: a short run on the landed pack)
 
-- Lines of Rust, as `tools/check_budget.py` counts them: 1,232 of code, 569 of tests (1,801 in all). The pieces
+- Lines of Rust, as `tools/check_budget.py` counts them: 1,232 of code, 620 of tests (1,852 in all). The pieces
   marked DONE below stand for 2,939 old lines, the pieces marked PART for 3,202 more; 11,821 old
   lines for the whole brief.
-- `cargo check -p pack-agent-definitions` after a one-line edit: 0.36, 0.31 s; `cargo test -p
-  pack-agent-definitions` after a one-line edit (build and run): 2.5, 2.3 s. On the builders' machine, shared with other
-  builders (load about 15 to 24).
+- `cargo check -p pack-agent-definitions` after a one-line edit: 0.24, 0.25 s; `cargo test -p
+  pack-agent-definitions` after a one-line edit (build and run): 1.98, 1.75 s. On the builders' machine, shared with
+  other builders (load about 12 to 23).
 - Tests: 20 (5 of the pure rules, 3 of them properties; 15 through the base host in a rooted vault).
 
 ## What the pack is
