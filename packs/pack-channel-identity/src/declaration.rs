@@ -91,9 +91,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // mailbox, a number) may have no way back: the class and the undo are the strictest of what a filler does,
         // so one yes of the Owner's covers the make and the filler's own send, and no other is asked.
         VerbDecl::write(verbs::REQUEST, form::REQUEST_ARGS, form::CHANGED, classes::OUTBOUND_SEND, Undo::OneWay, &asked),
-        // The reservation is a row of the pack's own and asks a provider only what it gives (a read): its way
-        // back is not stated (a reserved row that is never made stays as it is).
-        VerbDecl::write(verbs::RESERVE, form::RESERVE_ARGS, form::CHANGED, work.clone(), Undo::Unstated, &rows).calling(port::PROVIDER, port::DESCRIBE),
+        // The reservation is a row of the pack's own and asks a provider only what it gives (a read). Its way back
+        // is `withdraw`: a reservation whose make was never asked holds nothing after it. A withdrawn row is
+        // never opened again (a fresh reservation is another row), so `withdraw` names no way back itself.
+        VerbDecl::write(verbs::RESERVE, form::RESERVE_ARGS, form::CHANGED, work.clone(), Undo::ByVerb { verb: verbs::WITHDRAW }, &rows).calling(port::PROVIDER, port::DESCRIBE),
+        VerbDecl::write(verbs::WITHDRAW, form::ADDRESS_REF, form::CHANGED, work.clone(), Undo::Unstated, &rows),
         VerbDecl::write(verbs::MAKE, form::ADDRESS_REF, form::CHANGED, classes::OUTBOUND_SEND, Undo::OneWay, &asked).calling(port::PROVIDER, port::PROVISION),
         release,
         // The job's verb, with the one input a firing carries. In no role's preset, and the body runs it only as
@@ -170,7 +172,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// selects. No role notes a signal: only an address's own provider tells one.
 fn role_presets() -> Vec<RolePreset> {
     let own = [verbs::READ_OWN, verbs::SELECT, verbs::PIN, verbs::BIND, verbs::UNBIND];
-    let manage = [verbs::READ, verbs::REQUEST, verbs::RESERVE, verbs::MAKE, verbs::RELEASE];
+    let manage = [verbs::READ, verbs::REQUEST, verbs::RESERVE, verbs::MAKE, verbs::WITHDRAW, verbs::RELEASE];
     vec![
         RolePreset { role: roles::ADMIN, powers: own.iter().chain(&manage).cloned().collect() },
         RolePreset { role: roles::MEMBER, powers: own.to_vec() },

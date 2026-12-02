@@ -252,6 +252,7 @@ impl CompiledBody for IdentityBody {
             n if n == &verbs::REQUEST => run.request(decode(&args, "the request")?),
             n if n == &verbs::RESERVE => run.reserve(decode(&args, "the reservation")?),
             n if n == &verbs::MAKE => run.make(decode(&args, "the address")?),
+            n if n == &verbs::WITHDRAW => run.withdraw(decode(&args, "the address")?),
             n if n == &verbs::RELEASE => run.release(decode(&args, "the address")?),
             n if n == &verbs::SIGNAL => run.note_signal(decode(&args, "the signal")?),
             n if n == &verbs::MAKE_TOLD => run.make_told(decode(&args, "the provider's telling")?),

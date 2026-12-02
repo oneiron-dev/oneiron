@@ -69,6 +69,8 @@ pub mod verbs {
     pub const RESERVE: Name = Name::new("identity.reserve");
     /// The one `provision` of a reserved address, asked from its committed row.
     pub const MAKE: Name = Name::new("identity.make");
+    /// A reservation whose make was never asked is given up: its row says "not made" and holds nothing.
+    pub const WITHDRAW: Name = Name::new("identity.withdraw");
     pub const RELEASE: Name = Name::new("identity.release");
     /// The job armed for one requested address: it asks the provider's `prove` and settles the row.
     pub const SETTLE: Name = Name::new("identity.settle");
@@ -151,7 +153,8 @@ pub mod words {
     pub const NOT_ITS_ROWS: Name = Name::new("identity.address_not_its_rows");
     /// The provider names a price and no hold of the payer's can be bound to it yet: nothing is asked of it.
     pub const PRICED_MAKE: Name = Name::new("identity.priced_make_has_no_hold");
-    /// A make of the address is open: it is settled (or told as not made) before the address is released.
+    /// A make of the address is open: it is settled (or told as not made) before the address is released, and a
+    /// make that was asked is not withdrawn.
     pub const MAKE_UNRESOLVED: Name = Name::new("identity.make_unresolved");
     pub const UNREADABLE: Name = Name::new("identity.unreadable");
     pub const NO_SUCH_ENTRY: Name = Name::new("identity.no_such_entry");

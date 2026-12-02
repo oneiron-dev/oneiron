@@ -579,6 +579,9 @@ fn a_provider_that_answers_unreadably_after_it_made_the_address_leaves_the_reser
         vault.tick_after(1_000);
     }
     assert_eq!((provider_count(&mut vault, "provisions"), provider_count(&mut vault, "attempts")), (1, 1), "no second make, by the request or by the make's own verb");
+    // A make that was asked is not withdrawn: what became of it at the provider is not assumed.
+    let asked_already = refusal(&mut vault, None, verbs::WITHDRAW, &AddressRef { identity: asked.identity });
+    assert_eq!(asked_already.word, words::MAKE_UNRESOLVED, "{asked_already:?}");
     // The job's verb is reached by no call by hand, the Owner's neither.
     let by_hand = refusal(&mut vault, None, verbs::SETTLE, &AddressRef { identity: asked.identity });
     assert_eq!(by_hand.word, words::NO_SUCH_ENTRY, "{by_hand:?}");

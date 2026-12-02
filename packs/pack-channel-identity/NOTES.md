@@ -72,6 +72,10 @@ elsewhere, and a second member of the same place); an erase with the body switch
 - "NOT MADE" TRAVELS. The row is written with `no_make`, never deleted; it holds nothing; a fresh request is a new
   row under a new key. Door, with a second machine that held the open row:
   `a_make_the_provider_tells_made_nothing_is_not_made_for_good_on_both_machines_and_a_fresh_request_is_a_new_row_under_a_new_key`.
+- A RESERVATION IS WITHDRAWN, not left: `identity.withdraw` gives up a reservation whose make was never asked
+  (its row says "not made", its text is free); a make that was asked is not withdrawn
+  (`identity.make_unresolved`). It is the way back that `identity.reserve` declares. Door: `real_filler.rs` (the
+  reservation the real filler refuses to make) and the unreadable-answer test.
 - NO PRICED MAKE: a provider whose `describe` names a price or a currency is refused before a row is reserved
   (`identity.priced_make_has_no_hold`; the sentence names G73).
 - A MEMBER READS THEIR OWN: `identity.read` (every address of the place) is in the admin's preset alone;
@@ -145,7 +149,7 @@ binding is an agent's, by the shown row of the person or the act's proved writer
 - An agent's `identity.request` is asked three times today for one make (CHID-N6). An agent that calls
   `identity.reserve` and then `identity.make` itself is asked twice.
 - A reserved row whose make a provider REFUSED outright (the real filler's "name not derived", a filler switched
-  off) stays reserved: no verb withdraws it. It is shown as requested and blocks its text for others.
+  off) stays reserved until someone withdraws it (`identity.withdraw`): nothing withdraws it by itself.
 - Hearing the deliveries of `channels` and `mail` (sentence 6), and the signals of a bound account: above.
 - The port's `signals` operation is called by no code. It is not withdrawn: the landed filler declares its entry.
 - The provider's own telling of a make (`make_told`) is called by the test provider only: the mailbox provider's
@@ -187,7 +191,7 @@ beside its makes. It differs from the real filler in three things, said here: it
 ## The names other packs lean on
 
 Verbs: `identity.select`, `identity.pin`, `identity.repin`, `identity.bind`, `identity.unbind`, `identity.request`
-(with `identity.reserve` and `identity.make` inside it), `identity.release`, `identity.read` and
+(with `identity.reserve` and `identity.make` inside it), `identity.withdraw`, `identity.release`, `identity.read` and
 `identity.read.own` (the standing a sender reads: `ReadArgs::Address`, field `standing`). The job
 `identity.settle`. Kinds: `identity.address`, `identity.address_text`, `identity.passport`, `identity.signal`.
 Keys: `identity.select.rules`, `identity.release.hold` (risky), `identity.delegated.start_mode` (risky),

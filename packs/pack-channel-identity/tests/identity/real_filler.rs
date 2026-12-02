@@ -16,7 +16,7 @@ use proofs_host::{Build, Vault, done};
 const DOMAIN: &str = "mail.example.net";
 
 #[test]
-fn a_request_that_names_the_domain_alone_reserves_the_address_the_real_filler_derives_and_the_real_filler_takes_that_name_and_no_other() {
+fn a_request_that_names_the_domain_alone_reserves_the_address_the_real_filler_derives_the_real_filler_takes_that_name_and_no_other_and_a_reservation_it_refuses_is_withdrawn() {
     let mut vault = Vault::open(Build::default().with_pack(pack_channel_identity::declaration(), pack_channel_identity::body()).with_pack(pack_native_mail::declaration(), pack_native_mail::body()));
     vault.install(&pack_channel_identity::declaration());
     vault.install(&pack_native_mail::declaration());
@@ -46,4 +46,13 @@ fn a_request_that_names_the_domain_alone_reserves_the_address_the_real_filler_de
     let named: Changed = call(&mut vault, None, verbs::RESERVE, &ReserveArgs { request: request(&format!("scout@{DOMAIN}")), key: login_handle("another key") });
     let not_derived = refusal(&mut vault, None, verbs::MAKE, &AddressRef { identity: named.identity });
     assert_eq!(not_derived.word, Name::new("nativemail.name_not_derived"), "{not_derived:?}");
+    // That reservation can never be made: it is withdrawn, its row says "not made", and its text is free again.
+    let withdrawn: Changed = call(&mut vault, None, verbs::WITHDRAW, &AddressRef { identity: named.identity });
+    assert_eq!(withdrawn.state, StateSeen::NotMade);
+    let never: Changed = call(&mut vault, None, verbs::MAKE, &AddressRef { identity: named.identity });
+    assert_eq!(never.state, StateSeen::NotMade, "a withdrawn reservation is made by nobody");
+    let courier = id_of(&vault.let_in_agent("Courier", Some(home())));
+    let free: Changed = call(&mut vault, None, verbs::RESERVE, &ReserveArgs { request: RequestArgs { speaks_for: courier, ..request(&format!("scout@{DOMAIN}")) }, key: login_handle("a third key") });
+    assert_eq!(free.state, StateSeen::Requested, "the withdrawn text is reserved by another agent: a new row");
+    assert_ne!(free.identity, named.identity);
 }

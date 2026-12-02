@@ -10,7 +10,8 @@ Use this pack to learn which address speaks on a thread, and to get, bind or rel
 - `identity.bind` and `identity.unbind`: an account a person already has, under a login they gave.
 - `identity.request`, `identity.release`: an address of the vault's own, for an agent, through the pack that
   provides that kind of address. A request reserves the address first (`identity.reserve`), then asks its one
-  make (`identity.make`); it is a send with no way back and waits for the Owner's yes when an agent asks. Name
+  make (`identity.make`); it is a send with no way back and waits for the Owner's yes when an agent asks. A
+  reservation whose make was never asked is given up with `identity.withdraw`. Name
   the whole address, or the domain alone for a provider that derives the local part. A new address for the same
   agent is a new request; the old one is released by a call of its own. A released address is held back from
   everyone else for `identity.release.hold`, and a release is one-way. A person's own account is bound

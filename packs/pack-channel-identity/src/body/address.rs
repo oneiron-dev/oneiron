@@ -312,6 +312,24 @@ impl Run<'_> {
         done(&Self::changed(args.identity, &row), Answer { batch, ..answer })
     }
 
+    /// `identity.withdraw`: a reservation whose make was never asked is given up. Its row says "not made" for
+    /// good and holds nothing: the text is free for a fresh request. A make that WAS asked is not withdrawn: what
+    /// became of it at the provider is settled (`prove`) or told, never assumed.
+    pub(super) fn withdraw(&self, args: AddressRef) -> Result<Answer, Refusal> {
+        let (was, row) = self.address_or_refuse(args.identity)?;
+        if row.no_make {
+            return done(&Self::changed(args.identity, &row), Answer::default());
+        }
+        if row.life.state != AddressState::Requested || !row.life.shape.is_vault_held() {
+            return Err(life_refusal(LifeRefusal::NotOnTable));
+        }
+        if row.asked {
+            return Err(refuse(words::MAKE_UNRESOLVED, "the make of this address was asked of its provider: its outcome is settled or told, not withdrawn"));
+        }
+        let (changed, answer) = self.not_made(args.identity, &was, row)?;
+        done(&changed, answer)
+    }
+
     /// The provider holds the address: requested becomes provisioned, and the row names its login's handle.
     fn provisioned(&self, row: &mut AddressRow, login: Option<Id>, reference: Vec<u8>) -> Result<(), Refusal> {
         row.life = row.life.step(AddressStep::Bind(FulfilmentLane::Api), secs(self.cx), NO_WINDOW).map_err(life_refusal)?;
