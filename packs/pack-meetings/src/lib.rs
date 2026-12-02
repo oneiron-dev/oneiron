@@ -172,7 +172,10 @@ pub mod words {
     /// is not at hand or does not read): the hearing is refused, nothing of its stretch is acknowledged, and the core
     /// tells the stretch again.
     pub const CALENDAR_NO_ANSWER: Name = Name::new("meetings.calendar_no_answer");
-    pub const ALL: &[Name] = &[NO_EVIDENCE, INPUT_UNREADABLE, NO_SUCH_EVENT, NO_SUCH_ENTRY, NOT_A_PERSON, NOT_THE_OWNER, JOB_ONLY, NOT_EVIDENCE, EVIDENCE_NOT_LANDED, NOT_ANSWERABLE, CALENDAR_NO_ANSWER];
+    /// `meetings.outcome.record` by a writer whose claim would count at no head and settle no watch (anyone but an
+    /// Owner in person, until a claim tells which verb stated it: CLAIM-KIND-DOOR); refused before anything is written.
+    pub const RECORD_NOT_COUNTED: Name = Name::new("meetings.record_not_counted");
+    pub const ALL: &[Name] = &[NO_EVIDENCE, INPUT_UNREADABLE, NO_SUCH_EVENT, NO_SUCH_ENTRY, NOT_A_PERSON, NOT_THE_OWNER, JOB_ONLY, NOT_EVIDENCE, EVIDENCE_NOT_LANDED, NOT_ANSWERABLE, CALENDAR_NO_ANSWER, RECORD_NOT_COUNTED];
 }
 
 /// The compiled body a host adds beside [`declaration`].

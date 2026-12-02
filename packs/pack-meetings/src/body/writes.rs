@@ -40,6 +40,11 @@ impl MeetingsBody {
     /// A machine's outcome: every cited row must be evidence this pack takes for the outcome, about this event; the
     /// outcome is worked out from the row's facts. `held` and `no_show` wait for `// NAMES[source-import]`.
     pub(super) fn outcome_record(&self, cx: &ActContext, view: &dyn View, args: OutcomeEvidence, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        // A record whose claim would count at no head and settle no watch is refused FIRST: it would only take the id
+        // the hearing states for the same evidence (CLAIM-KIND-DOOR).
+        if !machine_writer(&writer(cx, core)?.writer, &core.owners()?) {
+            return Err(Refusal::new(words::RECORD_NOT_COUNTED, "only an Owner's own record counts until a claim tells which verb stated it; nothing is written"));
+        }
         if args.sources.is_empty() {
             return Err(Refusal::new(words::NO_EVIDENCE, "a machine's outcome cites at least one evidence row"));
         }

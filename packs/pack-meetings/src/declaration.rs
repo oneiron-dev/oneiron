@@ -151,10 +151,11 @@ fn declared_jobs() -> Vec<JobDecl> {
     vec![armed(jobs::BRIEF_DELIVER), armed(jobs::OUTCOME_ASK), JobDecl::hearing(jobs::HEARD).under_power(jobs::HEARD)]
 }
 
-/// The Owner holds every power. An admin and an agent's Grant (`delegate`): the reads, a machine's outcome and
-/// the watch. The owner's answer and the opt-in are the Owner's alone (the body refuses anyone else: a Grant of
-/// them lets a call reach the body, never an answer stand). The follow-up's approve is not built.
+/// The Owner holds every power. An admin and an agent's Grant (`delegate`): the reads and the watch. A machine's
+/// outcome recorded by hand counts only in an Owner's own hand (`machine_writer`; CLAIM-KIND-DOOR), so no preset
+/// grants `meetings.outcome.record`. The owner's answer and the opt-in are the Owner's alone (the body refuses anyone
+/// else: a Grant of them lets a call reach the body, never an answer stand). The follow-up's approve is not built.
 fn role_presets() -> Vec<RolePreset> {
-    let all = [verbs::IS_MEETING, verbs::BRIEF_RENDER, verbs::OUTCOME_READ, verbs::OUTCOME_RECORD, verbs::WATCH];
+    let all = [verbs::IS_MEETING, verbs::BRIEF_RENDER, verbs::OUTCOME_READ, verbs::WATCH];
     [ADMIN, DELEGATE].into_iter().map(|role| RolePreset { role, powers: all.iter().cloned().collect() }).collect()
 }

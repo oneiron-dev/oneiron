@@ -53,6 +53,15 @@ fn no_preset_but_the_owners_holds_the_answer_or_the_opt_in() {
     }
 }
 
+/// The verb tells the truth (fourth mend, step 1): a machine's outcome recorded by hand counts only in an Owner's own
+/// hand, so no preset grants `meetings.outcome.record` to a holder whose claim would count at no head.
+#[test]
+fn no_preset_grants_the_record_of_an_outcome_that_would_count_at_no_head() {
+    for preset in &declaration().words.role_presets {
+        assert!(!preset.powers.contains(&crate::verbs::OUTCOME_RECORD), "{}", preset.role);
+    }
+}
+
 #[test]
 fn every_key_is_normal_and_holds_todays_number() {
     let d = declaration();

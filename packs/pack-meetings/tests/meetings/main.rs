@@ -399,14 +399,12 @@ fn an_outcome_that_lands_proposed_settles_nothing_and_the_cited_status_is_writte
     assert!(!cancels[0].believed_at(core_pack_api::rows::scope::Moment(vault.now())), "it lands proposed");
     let read: OutcomeSeen = vault.owner(verbs::OUTCOME_READ, &EventRef { event }, home());
     assert_eq!(read.head, Outcome::Unknown, "the head is still the Owner's");
+    // An agent's Grant (`delegate`) no longer carries the record (fourth mend, step 1): its call writes nothing.
     let agent = vault.let_in_agent("agent", Some(home()));
     vault.give(core_pack_api::decls::grant::Holder::person(agent.person), Some(core_pack_api::decls::grant::roles::DELEGATE), &[calendar_stand_in::READ], core_grant::Reach::At(home()));
     let status = status_claim(&mut vault, event);
     let answer = vault.call_as(&agent.key, verbs::OUTCOME_RECORD, &OutcomeEvidence { event, evidence: Evidence::CancelReceived, sources: vec![status] }, home());
-    let CallAnswer::Held { held, .. } = answer else { panic!("held for the Owner's yes: {answer:?}") };
-    vault.answer_the_ask_of(held);
-    let (_, refusals) = vault.ticks_and_refusals(4);
-    assert!(refusals.iter().all(|r| r.word.as_str() == "memory.row_exists"), "the same status is written once: {refusals:?}");
+    assert!(matches!(answer, CallAnswer::Refused { .. }), "an agent's record is refused: {answer:?}");
     let again = rows_of_kind(&mut vault, &kinds::OUTCOME).into_iter().filter_map(|(_, row)| row.read::<ClaimBody>()).filter(|c| c.subject.0 == event && c.value.starts_with("cancelled_pre_start;")).count();
     assert_eq!(again, 1, "one claim for one cited status");
 }
@@ -738,4 +736,24 @@ fn the_owners_answer_and_opt_in_sit_at_the_events_place_and_a_reader_not_shown_t
         let row: Option<SeenRow> = vault.done_by(Some(reader.key.clone()), memory_verbs::READ_ROW, key, inner);
         assert!(row.is_none(), "no claim by its key");
     }
+}
+
+/// The verb tells the truth (fourth mend, step 1; the third mend's reading, HIGH at body/jobs.rs 261 and MED at
+/// body/mod.rs 191): an Admin given `meetings.outcome.record` records calendar's cancel before the hearing runs. His
+/// claim would count at no head and settle no watch, and would only take the id the hearing states: it is refused by
+/// the pack's own word before anything is written, and the hearing then states the cancel.
+#[test]
+fn a_record_by_a_writer_whose_claim_counts_at_no_head_is_refused_before_anything_is_written() {
+    let mut vault = vault();
+    let event = meeting(&mut vault, "uid-admin-record", 2 * HOUR, &["ada@example.com"]);
+    let admin = vault.let_in("admin", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(admin.person), Some(core_pack_api::decls::grant::roles::ADMIN), &[verbs::OUTCOME_RECORD, calendar_stand_in::READ], core_grant::Reach::At(home()));
+    cancel(&mut vault, calendar_stand_in::CANCEL, event);
+    let status = status_claim(&mut vault, event);
+    let answer = vault.call_as(&admin.key, verbs::OUTCOME_RECORD, &OutcomeEvidence { event, evidence: Evidence::CancelReceived, sources: vec![status] }, home());
+    assert_eq!(refused(answer).word, words::RECORD_NOT_COUNTED, "an Admin's record would count at no head");
+    assert!(rows_of_kind(&mut vault, &kinds::OUTCOME).is_empty(), "nothing is written");
+    let (_, refusals) = vault.ticks_and_refusals(3);
+    assert!(refusals.iter().all(|r| r.word.as_str() == "store.feed_gap"), "the hearing is not refused: {refusals:?}");
+    assert_eq!(rows_of_kind(&mut vault, &kinds::OUTCOME).len(), 1, "the hearing states the cancel");
 }
