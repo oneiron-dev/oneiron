@@ -228,10 +228,10 @@ pub struct AdmittedBrought {
     pub admission: Option<ActDraft>,
 }
 
-/// The pack tap (the owner's ruling on nested signed acts): an agent a pack brings, admitted with no invitation, as
+/// The pack tap (one act per pack names its agents): an agent a pack brings, admitted with no invitation, as
 /// the act of `by`, the person whose install act named it. Its row lands at once; the admission names no
 /// invitation and is `by`'s act, judged by People's rule as any admission by them: they must hold the power to add
-/// people. `seed` makes the id (the act's bytes and the agent's name: two admissions are two agents).
+/// people. `seed` makes the id (the pack, the agent's name and its digest: a second admission meets the first).
 pub fn admit_brought(part: &PeoplePart, by: PersonId, label: &str, seed: &[&[u8]], place: Place, rooted: bool) -> Result<AdmittedBrought, Refusal> {
     if !part.is_in(&by) {
         return Err(Refusal::new(words::PERSON_NOT_IN, "the person whose act named the agent is not in"));

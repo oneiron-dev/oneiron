@@ -8,6 +8,7 @@ use crate::words;
 use core_base::fingerprint::Id;
 use core_base::register::{Life, Name, Refusal, Row as LifeRow};
 use core_decls::grant::Holder;
+use core_pack_api::AgentBrought;
 use core_rows::scope::Place;
 use core_decls::secret::RequestShape;
 use core_decls::setting::Loss;
@@ -143,6 +144,10 @@ pub struct UpgradeCandidate {
 pub struct CarriedGive {
     pub installer: Holder,
     pub powers: BTreeSet<Name>,
+    /// The act was made by the installer's own hand, not by a pack's body nested in their act: only such an act names
+    /// the agents its declaration brings (the pack tap). Written always, as `reach` is (the row is read by position).
+    #[serde(default)]
+    pub by_own_hand: bool,
 }
 
 /// One row of the catalogue.
@@ -358,6 +363,9 @@ pub struct Widening {
     /// farther than before, or newly says it is safe to repeat (card T12; the second reader of brief 19's first run).
     /// Written always: the catalogue row is still read by position (`Row::read`), where a skipped field cannot be.
     pub reach: BTreeSet<(Name, Name, Reach, bool)>,
+    /// Agents it brings that the old version did not bring with the same definition and no fewer powers
+    /// ([`agent_tapped_in`]): an upgrade that brings them asks again. Written always, as `reach` is.
+    pub agents: BTreeSet<Name>,
 }
 
 impl Widening {
@@ -374,6 +382,7 @@ impl Widening {
             && self.port_calls.is_empty()
             && self.callers.is_empty()
             && self.reach.is_empty()
+            && self.agents.is_empty()
     }
 }
 
@@ -427,7 +436,14 @@ pub fn widening(old: &Declaration, new: &Declaration) -> Widening {
             .map(|v| v.name.clone())
             .collect(),
         reach: reach_widened(old, new),
+        agents: new.agents.iter().filter(|a| !agent_tapped_in(old, a)).map(|a| a.name.clone()).collect(),
     }
+}
+
+/// True when `decl` brings `agent` by the same name and definition (digest) with no fewer powers: an act that named
+/// `decl` tapped it already. It can NOT say whether such an act was made (that is the catalogue row's give).
+pub fn agent_tapped_in(decl: &Declaration, agent: &AgentBrought) -> bool {
+    decl.agents.iter().any(|b| b.name == agent.name && b.digest() == agent.digest() && agent.grant.powers.is_subset(&b.grant.powers))
 }
 
 fn reach_widened(old: &Declaration, new: &Declaration) -> BTreeSet<(Name, Name, Reach, bool)> {
@@ -541,12 +557,12 @@ fn with_row_written(mut batch: Batch, pack: &Name, change: impl Fn(&mut Catalogu
 /// row for the hash of `decl`: `installer`, the act's proved actor, and the powers the declaration asks. A batch that
 /// writes no row (a replay) and a declaration that asks nothing and brings no agent carry none. A new row starts with
 /// no give, so the give of a replaced hash is gone, and no hash uses another's. The installer it records is also the
-/// one whose act named the agents the declaration brings (the pack tap).
-pub fn carry_give(batch: Batch, decl: &Declaration, installer: Holder) -> Batch {
+/// one whose act named the agents the declaration brings (the pack tap), when `by_own_hand`: no pack's body made the call.
+pub fn carry_give(batch: Batch, decl: &Declaration, installer: Holder, by_own_hand: bool) -> Batch {
     if decl.grant_asked.powers.is_empty() && decl.agents.is_empty() {
         return batch;
     }
-    let give = CarriedGive { installer, powers: decl.grant_asked.powers.clone() };
+    let give = CarriedGive { installer, powers: decl.grant_asked.powers.clone(), by_own_hand };
     with_row_written(batch, &decl.name, |row| {
         row.gives.insert(decl.content_hash(), give.clone());
     })

@@ -1,6 +1,5 @@
-//! The pack tap (the owner's ruling on nested signed acts: "a tap for the pack but you see the agents and can open
-//! their definitions etc, think android permissions"), through the base host in a rooted vault, with the example pack
-//! [`scouts`], which brings two agents.
+//! The pack tap (one act per pack names its agents, each shown with its definition), through the base host in a
+//! rooted vault, with the example pack [`scouts`], which brings two agents.
 
 use super::scouts::{self, ADMIT, READER, WIDEN, WRITER, digest_of};
 use super::vault_place;
@@ -9,7 +8,12 @@ use core_gate::core_body::part_b::people::WhoIsIn;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, powers};
 use core_pack_api::decls::people::{PersonId, PersonKind};
-use core_pack_api::{ADMIT_AGENT, AGENTS_BROUGHT, ActInput, AdmitAgentArgs, AgentOnScreen, ContentHash, Declaration, Version};
+use core_pack_api::rows::store::View;
+use core_pack_api::{
+    ADMIT_AGENT, AGENTS_BROUGHT, ActContext, ActInput, AdmitAgentArgs, AgentOnScreen, Answer, BodyForm, CompiledBody, ContentHash, CoreCalls, Declaration, EffectDecl,
+    GrantAsked, HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version,
+};
+use core_pack_api::base::register::Refusal;
 use proofs_host::{Build, Vault, decode, done, refused};
 use std::collections::BTreeSet;
 
@@ -109,4 +113,68 @@ fn an_upgrade_that_brings_a_new_or_changed_agent_shows_it_untapped_and_its_body_
     assert_eq!(tapped, vec![(mapper.name.clone(), false), (READER, true), (WRITER, false)], "the new agent and the changed one ask the upgrade's tap");
     let not_yet = refused(admit(&mut vault, mapper.name.clone(), mapper.digest()));
     assert_eq!(not_yet.word, Name::new("pack.agent_not_tapped"), "{not_yet:?}");
+}
+
+#[test]
+fn one_install_act_admits_each_agent_it_named_once() {
+    let mut vault = vault();
+    let before = roster(&mut vault);
+    let agent: PersonId = decode(&done(admit(&mut vault, READER, digest_of(&READER)), &ADMIT).0);
+    let again = refused(admit(&mut vault, READER, digest_of(&READER)));
+    assert_eq!(again.word, Name::new("pack.agent_admitted_already"), "{again:?}");
+    let added: Vec<_> = roster(&mut vault).into_iter().filter(|p| !before.contains(p)).collect();
+    assert_eq!(added, vec![(agent, PersonKind::Agent)], "one person for the agent, never a second");
+}
+
+/// The example pack `porter`: its one verb installs the declaration it is handed by a nested call of `pack.install`.
+const PORTER: Name = Name::new("porter");
+const PORTER_INSTALL: Name = Name::new("porter.install");
+const PORTER_UNREADABLE: Name = Name::new("porter.unreadable");
+
+fn porter() -> Declaration {
+    let mut d = Declaration::new(PORTER, Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.effects = vec![EffectDecl { name: Name::new("porter.porter"), guarded: false }];
+    let class = Name::new("checkin.class.reversible_work");
+    d.verbs = vec![VerbDecl::write(PORTER_INSTALL, Name::new("porter.declaration"), Name::new("porter.nothing"), class, Undo::Unstated, &[Name::new("porter.porter")])];
+    d.words.error_words = vec![PORTER_UNREADABLE];
+    d.grant_asked = GrantAsked { powers: [core_pack::verbs::INSTALL].into_iter().collect() };
+    d
+}
+
+struct Porter;
+
+impl CompiledBody for Porter {
+    fn pin(&self) -> Pin {
+        porter().pin()
+    }
+
+    fn call(&self, _name: &Name, _cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let frame: ActInput = postcard::from_bytes(input).map_err(|_| Refusal::new(PORTER_UNREADABLE, "the bytes do not read as a frame"))?;
+        match core.call_verb(&core_pack::verbs::INSTALL, &ActInput { args: frame.args, ..ActInput::default() }.encode()) {
+            InnerCall::Done(output) => Ok(Answer { output, ..Answer::default() }),
+            InnerCall::Refused(refusal) => Err(refusal),
+            _ => Err(Refusal::new(PORTER_UNREADABLE, "the nested install did not end at once")),
+        }
+    }
+
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn an_install_a_body_made_inside_the_owners_act_names_no_agent_its_body_may_admit() {
+    let mut vault = Vault::open(Build::default().with_pack(scouts::declaration(), scouts::body()).with_pack(porter(), Porter));
+    vault.install(&porter());
+    vault.never_ask_for_reversible_work();
+    let before = roster(&mut vault);
+    // The install act names the declaration's hash and is signed: a body holds no key, and the Owner's key signs only
+    // what his own hand made. The catalogue also records the tap only for an install no body called.
+    let nested = refused(vault.owner_frame(PORTER_INSTALL, ActInput { args: scouts::declaration().encode(), ..ActInput::default() }, vault_place()));
+    assert_eq!(nested.word, Name::new("gate.no_key_here"), "{nested:?}");
+    vault.tick_after(100);
+    assert!(!screen(&mut vault, &scouts::declaration()).iter().any(|l| l.tapped_before), "no declaration of scouts came into force");
+    assert_eq!(refused(admit(&mut vault, READER, digest_of(&READER))).word, Name::new("gate.no_such_verb"), "its body runs no verb");
+    assert_eq!(roster(&mut vault), before, "nobody was let in");
 }
