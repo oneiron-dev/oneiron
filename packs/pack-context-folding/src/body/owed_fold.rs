@@ -6,10 +6,10 @@
 //! or changed before the landing ends the work and nothing lands (the epoch's batch expects every source at the
 //! version read).
 
-use super::ledger_rows::{StubRow, new_key, run_rows};
+use super::ledger_rows::{StubEpoch, StubRow, new_key, run_rows};
 use super::{Call, output, unreadable};
 use crate::fold_ledger::FoldRecord;
-use crate::forms::{CompactArgs, CompactAsked, EpochRef, StubPut, WriteOrder, Written};
+use crate::forms::{CompactArgs, CompactAsked, StubPut, WriteOrder, Written};
 use crate::model_forms::{Bind, CallAsked, CallAnsweredHead, Finish, Message, Part, Role};
 use crate::summary_checks::{self, CheckPolicy, SealedSpan, SummaryCheck};
 use crate::forms::board_forms::FoldArgs;
@@ -247,7 +247,7 @@ fn land(call: &Call<'_>, order: &WriteOrder, span: &[RowKey], summary: String) -
     let new = NewEntity { origin, place: call.cx.place, label: format!("fold epoch {number}"), fields: Default::default(), level: level::PRIVATE, document: Some(summary), source, written_from: span.to_vec() };
     let (EntityId(id), mut batch) = call.core.memory().put_entity(call.view, call.kind(&kinds::EPOCH), &writer, new)?;
     let key = RowKey::by_id(TABLE_ENTITY, id);
-    let epoch = EpochRef { key: key.clone(), version: id, number, from: order.from, through: order.through };
+    let epoch = StubEpoch { key: key.clone(), number, from: order.from, through: order.through };
     let mut ledger = rows.ledger();
     ledger.last = ledger.last.saturating_add(1);
     // The summary's one copy is the epoch's document: the stub renders from it (old `folds.rs`: "its summary is the

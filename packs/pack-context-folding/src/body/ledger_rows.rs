@@ -29,7 +29,17 @@ pub(crate) struct StubRow {
     pub record: FoldRecord,
     pub unfolds: Vec<u64>,
     pub sources: Vec<RowKey>,
-    pub epoch: Option<EpochRef>,
+    pub epoch: Option<StubEpoch>,
+}
+
+/// The epoch a stub belongs to, as the stub stores it: its key, number and span, and no version (a row's version
+/// is what a view gives with the row: [`epoch_as_read`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StubEpoch {
+    pub key: RowKey,
+    pub number: u64,
+    pub from: u64,
+    pub through: u64,
 }
 
 /// A run's rows as the call's view gives them at the call's place.
@@ -202,8 +212,8 @@ fn line_of_mark(row: &PendingRow) -> FoldLine {
 }
 
 /// The epoch a stub belongs to, by key and by its row's version as the call's view gives it; none if not shown.
-pub(crate) fn epoch_as_read(call: &Call<'_>, epoch: &EpochRef) -> Option<EpochRef> {
-    call.view.get(&epoch.key).map(|stored| EpochRef { version: stored.version(), ..epoch.clone() })
+pub(crate) fn epoch_as_read(call: &Call<'_>, epoch: &StubEpoch) -> Option<EpochRef> {
+    call.view.get(&epoch.key).map(|stored| EpochRef { key: epoch.key.clone(), version: stored.version(), number: epoch.number, from: epoch.from, through: epoch.through })
 }
 
 fn line_of_stub(call: &Call<'_>, key: &RowKey, row: &StubRow) -> FoldLine {

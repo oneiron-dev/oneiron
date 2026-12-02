@@ -58,7 +58,8 @@ pub fn declaration() -> Declaration {
     d.words.receipt_words = words::RECEIPTS.to_vec();
     d.words.error_words = words::ERRORS.to_vec();
     // An agent (a member's role) holds every verb a person may call, for its own runs.
-    let own = [verbs::WINDOW, verbs::MARK, verbs::UNMARK, verbs::PACKET_PUT, verbs::COMPACT, verbs::STUB_PUT, verbs::UNFOLD, verbs::IDLE_NOTE, verbs::LIST, verbs::DESCRIBE, verbs::OUTPUT_READ];
+    // `fold.output.read` joins the preset when it is built: until then every call of it would be refused by its body.
+    let own = [verbs::WINDOW, verbs::MARK, verbs::UNMARK, verbs::PACKET_PUT, verbs::COMPACT, verbs::STUB_PUT, verbs::UNFOLD, verbs::IDLE_NOTE, verbs::LIST, verbs::DESCRIBE];
     d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: own.to_vec() }];
     // The Grant it asks for itself: its work, its jobs, its filler's entry, the board's fold, and the core's read
     // (a filler's entry and a job are shown no row of Memory's without it).

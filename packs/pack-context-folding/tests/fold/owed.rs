@@ -65,3 +65,34 @@ fn with_the_body_switched_off_an_erase_of_a_turn_takes_the_mark_and_its_note_fro
     assert!(holding(&mut vault, NOTE.as_bytes()).is_empty(), "the erase took the note with the pack switched off");
     assert_eq!(rows_in(&mut vault, &kinds::PENDING), 0);
 }
+
+/// The brief's rows give `fold.write` and `fold.compact` the loss "money leaving" (the writer's nested model call)
+/// and `fold.write` the undo OneWay. Both stay out, each for the reason this test pins (the lead's piece H):
+/// a money loss needs a quote and a payer, and the nested call's money is the hub's (the chief, 02:28); and a work
+/// entry that declares itself one-way is never tried with no ask (measured: every try ends gate.work_entry_guarded).
+#[test]
+fn the_writers_money_is_the_hubs_so_no_loss_is_declared_and_fold_write_stays_undo_unstated() {
+    use core_pack_api::decls::setting::Loss;
+    use core_pack_api::{Access, Undo};
+    let declared = pack_context_folding::declaration();
+    let verb = |name: &core_pack_api::base::register::Name| declared.verbs.iter().find(|verb| &verb.name == name).expect("declared").clone();
+    for name in [verbs::WRITE, verbs::COMPACT] {
+        assert!(verb(&name).losses.is_empty(), "{name} declares no loss");
+        let mut with_money = declared.clone();
+        with_money.verbs.iter_mut().filter(|verb| verb.name == name).for_each(|verb| verb.losses = vec![Loss::MoneyLeaving]);
+        let refused = core_pack::validate::validate(&with_money).expect_err("a money loss with no quote and no payer");
+        assert_eq!(refused.word.as_str(), "pack.money_without_quote", "{refused}");
+    }
+    assert!(matches!(verb(&verbs::WRITE).access, Access::Write { undo: Undo::Unstated, .. }), "fold.write stays Unstated while a one-way work is never tried");
+}
+
+/// `fold.output.read` is declared and not built: an agent's role preset does not hold it until it is, so a member's
+/// call is refused by the Gate for its power, never handed to a body that refuses every call.
+#[test]
+fn a_members_call_of_fold_output_read_is_refused_for_its_power_while_the_verb_is_not_built() {
+    let mut vault = vault();
+    let agent = vault.let_in_agent("Scout", Some(home()));
+    let args = pack_context_folding::forms::OutputReadArgs { run: run(), handle: "output:stand-in-0001".into(), from: 0, len: 8 };
+    let refusal = refused(vault.call_as(&agent.key, verbs::OUTPUT_READ, &args, home()));
+    assert_ne!(refusal.word.as_str(), "fold.no_such_entry", "the Gate refuses it before the body: {refusal}");
+}
