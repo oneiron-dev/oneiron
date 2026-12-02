@@ -110,10 +110,9 @@ pub(crate) fn compact(call: &Call<'_>, args: CompactArgs) -> Result<Answer, Refu
     let from = rows.prefix_end().map_or(0, |end| end.saturating_add(1));
     let asker = Some(call.cx.for_whom.id);
     // The fold in flight is owed again under its own key: the core makes nothing for work that is queued or open,
-    // and says it asks again work whose entry was refused. Measured: a try the Gate ended `gate.work_entry_guarded`
-    // (its held call ended `gate.envelope_changed`) is not asked again and `work_not_asked_again` answers None, so
-    // the in-flight mark outlives that work (NEED[FOLD-HELD-TRY-ASKED-AGAIN]), as it outlives work cancelled for good
-    // (NEED[FOLD-WORK-CANCELLED]).
+    // and asks again work its entry refused for good. A try the Gate ended `gate.work_entry_guarded` (its held call
+    // ended `gate.envelope_changed`) stays queued: that word is declared taken again, and the core tries it after its
+    // back-off. Work cancelled for good is not asked again (NEED[FOLD-WORK-CANCELLED]).
     let (order, again) = match in_flight {
         Some((owed, ask)) => (None, order_over(call, args.run, ask.asked_on.clone(), from, (owed.clone(), ask.asked_note.clone()), ask.asker.or(asker)).ok().flatten()),
         None => (order_over(call, args.run, args.turns.clone(), from, (key.clone(), note.clone()), asker)?, None),

@@ -344,6 +344,42 @@ fn a_held_writers_call_is_served_under_one_yes_and_no_second_ask_opens() {
     assert!(vault.open_asks().is_empty(), "no second ask opened: {:?}", vault.open_asks());
 }
 
+/// A held writer's call names the hub's fill turn; the first walk at the place puts that turn while the call waits,
+/// so the Gate ends the call `gate.envelope_changed` and the work's try `gate.work_entry_guarded`. That word is
+/// declared taken again: the core itself tries the work again after its back-off (a minute after the first try),
+/// and the fold lands; a `fold.compact` in between owes nothing new. The in-flight mark does not outlive the work.
+#[test]
+fn a_held_writers_call_the_gate_ended_is_tried_again_after_the_back_off_and_the_fold_lands() {
+    use pack_model_routing::forms as hub;
+    let (mut vault, heard) = vault_with_a_writer_that_asks(Replies::Summary);
+    let turns = log(&mut vault, &TEXTS, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    let _ = vault.ticks_and_refusals(4);
+    assert_eq!(vault.open_asks().len(), 1, "the writer's call waits for the Owner's word");
+    // The Owner's own call of the hub at home: the first walk there puts the fill turn.
+    let request = serde_json::json!({ "from": 0, "through": 0, "pins": [], "note": "the Owner's own question" }).to_string();
+    let asked = hub::CallAsked { bind: hub::Bind::Role("compaction".into()), messages: vec![hub::Message { role: hub::Role::User, parts: vec![Part::Text { text: request, signature: None }] }], tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: None, nobody_waits: false, voice: None };
+    let _: hub::CallAnswered = vault.owner(pack_model_routing::verbs::GENERATE, &asked, home());
+    vault.answer_the_one_open_ask();
+    let _ = vault.ticks_and_refusals(8);
+    let (ended, refused) = (vault.tables_holding(b"gate.envelope_changed"), vault.tables_holding(b"gate.work_entry_guarded"));
+    vault.reopen();
+    assert!(ended.iter().any(|table| table == "gate.receipt (gate.receipt)"), "the held call ended by its named row: {ended:?}");
+    assert!(refused.iter().any(|table| table == "run.work (run.work)"), "the work's try was refused by the Gate, not given up: {refused:?}");
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 1, "its ask stays in flight");
+    assert_eq!(epochs(&mut vault), 0, "nothing landed");
+    vault.never_ask_for_reversible_work();
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns, note: Some(NOTE.into()) }, home());
+    vault.ticks(8);
+    assert_eq!(epochs(&mut vault), 0, "the core's back-off holds the next try");
+    let _ = vault.tick_after(61_000);
+    vault.ticks(8);
+    assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2)], "the core's own next try landed the fold");
+    assert!(vault.open_asks().is_empty(), "no ask opened again");
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 1, "the in-flight ask went; the second waits, nothing past the epoch to fold");
+    assert_eq!(heard.lock().unwrap().len(), 2, "the Owner's own call and the fold's");
+}
+
 /// Until talk reads the log (G82): an ask whose list of turns does not begin with what the standing epoch was
 /// written from is refused `fold.stale_request`, and an ask that names no turn `fold.input_unreadable`.
 #[test]
