@@ -1,23 +1,26 @@
 //! Draft, send and the outcome of a send.
 //!
 //! A draft is a record for each revision (its words, its subject and its recipients), so an approval covers exact
-//! words and an erase of the record takes all of them. A send names its recipients in the
+//! words and an erase of the record takes all of them. Its parts (a calendar part, files) stand ONCE, in one row
+//! beside the outgoing row, and each revision's record names them by their hash: a new revision of the words
+//! carries them forward and writes no copy. A send names its recipients in the
 //! frame, is bound to its envelope (the outgoing row at the version that was approved, every recipient, the
 //! account's login, the attachments) and leaves as an effect outside: nothing is sent while the body runs. The
 //! outcome is heard at the entry only the core calls, which proposes the outgoing row's settlement. A send whose
 //! outcome nobody could confirm is not sent again by the pack: the Gate looks it up, and after that a person decides.
 
 use super::{MailBody, account_row, done, outgoing_key, with_login, write_context};
-use crate::forms::{DraftArgs, DraftOutput, DraftView, OutgoingRef, OutgoingRow, OutgoingState, SendArgs, SendOutput};
-use crate::parse::{self, AddressHeaders, DraftToRender};
+use crate::forms::{DraftArgs, DraftOutput, DraftParts, DraftView, FileShown, OutgoingRef, OutgoingRow, OutgoingState, PartsRow, SendArgs, SendOutput};
+use crate::parse::{self, AddressHeaders, DraftToRender, PartBounds, PartRefusal};
 use crate::wire::gmail;
 use crate::{keys, kinds, ports, purposes, words};
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::hex;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, WriterClass, record_key};
 use core_pack_api::rows::scope::level;
-use core_pack_api::rows::store::{Batch, Draft, Expected, Row, View};
-use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, FarAnswer, OutcomeTold, OutsideOutcome, PortCall, Recipient, RecipientRole};
+use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, Row, RowKey, View};
+use core_pack_api::{ActContext, Answer, AttachmentEvidence, BoundEnvelope, CoreCalls, FarAnswer, OutcomeTold, OutsideOutcome, PortCall, Recipient, RecipientRole};
 use std::collections::BTreeMap;
 
 /// The outgoing row inside the call's place; a row out of reach is answered exactly as one that is not there.
@@ -79,25 +82,124 @@ pub(super) fn draft_put(body: &MailBody, cx: &ActContext, view: &dyn View, core:
             fields.insert(field.to_string(), addresses.join("\n"));
         }
     }
+    // A put carries the parts forward: the new revision names the parts as they stand, and no copy is written. It
+    // is written from the rows the parts were written from, so the erase of one of them takes it as it takes them.
+    let mut written_from = Vec::new();
+    if let Some(parts) = args.outgoing.and_then(|id| parts_row(cx, view, id)).filter(|parts| !parts.is_empty()) {
+        fields.insert(PARTS.to_string(), hex::encode(&parts.hash().to_stored()));
+        written_from = parts.sources();
+    }
     let origin = Id::of(purposes::DRAFT, &[&id.to_stored(), &revision.to_be_bytes()]).to_stored().to_vec();
-    let new = NewRecord { place: cx.place, text: args.text, fields, source: Source::Generated, level: level::PRIVATE, written_from: Vec::new(), origin };
+    let new = NewRecord { place: cx.place, text: args.text, fields, source: Source::Generated, level: level::PRIVATE, written_from, origin };
     let (RecordId(draft), put) = core.memory().put_record(view, body.kind(&kinds::DRAFT), &write_context(cx, WriterClass::Agent), new)?;
     let row = OutgoingRow { account: args.account, login: account.login, revision, draft, answers: args.answers, state: OutgoingState::Drafted, sent_under: None, message_id: None, provider_id: None, provider_thread: None, failed_with: None, settled_at: None };
     let key = outgoing_key(id);
     done(&DraftOutput { outgoing: id, revision }, put.expect(key.clone(), expected).put(Draft::of(key, kinds::OUTGOING, cx.place, &row)))
 }
 
-fn view_of(view: &dyn View, core: &dyn CoreCalls, id: Id, stored: &Row, row: &OutgoingRow) -> Result<DraftView, Refusal> {
+/// The field of a draft revision's record that names its parts: the hash of the parts' row, in hex. A revision
+/// with no part has no such field, so its record holds the bytes it held before a draft could carry parts.
+const PARTS: &str = "parts";
+/// The most rows the parts of one draft are written from, all parts together. A ceiling of the code.
+const MOST_SOURCES: usize = 64;
+
+fn parts_key(outgoing: Id) -> RowKey {
+    RowKey::by_id(kinds::TABLE_DRAFT_PARTS, outgoing)
+}
+
+/// The parts' row of a draft inside the call's place, read as the outgoing row beside it is. `None`: no part was
+/// ever put, or the row is gone (the erase of the draft, or of a row it was written from, took it).
+fn parts_row(cx: &ActContext, view: &dyn View, outgoing: Id) -> Option<PartsRow> {
+    view.get(&parts_key(outgoing)).filter(|row| row.kind == kinds::DRAFT_PARTS && row.place.is_inside(&cx.place))?.read()
+}
+
+/// The parts a revision was written with: none when its record names none, else the parts' row, which must still
+/// stand and hash to what the record names. A revision never leaves, and is never shown, with other parts.
+fn parts_of(cx: &ActContext, view: &dyn View, outgoing: Id, draft: &RecordBody) -> Result<PartsRow, Refusal> {
+    let Some(named) = draft.fields.get(PARTS) else { return Ok(PartsRow::default()) };
+    parts_row(cx, view, outgoing).filter(|parts| hex::encode(&parts.hash().to_stored()) == *named).ok_or_else(|| Refusal::new(words::DRAFT_CHANGED, "the parts this revision was written with are gone or changed: put the parts again"))
+}
+
+/// What the envelope of a send says of its parts: the hash and the length of the calendar text and of each file.
+fn evidence_of(parts: &PartsRow) -> Vec<AttachmentEvidence> {
+    let bytes = parts.calendar.iter().map(|c| &c.text).chain(parts.attachments.iter().map(|f| &f.bytes));
+    bytes.map(|bytes| AttachmentEvidence { hash: BlobHash::of(bytes), len: bytes.len() as u64 }).collect()
+}
+
+/// `mail.draft.put_parts`: the next revision of a draft that has not left, with the words of the revision named
+/// and exactly the parts handed in (none: the draft's parts are taken away). Every ceiling and rule of a part
+/// refuses before anything is written. The parts' row is written anew, from the rows the caller names as their
+/// sources; the outgoing row and the record change, so an approval of the earlier revision sends nothing.
+pub(super) fn draft_put_parts(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: DraftParts) -> Result<Answer, Refusal> {
+    parse::check_parts(args.calendar.as_ref(), &args.attachments, &PartBounds::DEFAULT).map_err(|refused| {
+        let word = match refused {
+            PartRefusal::TooManyAttachments => words::TOO_MANY_ATTACHMENTS,
+            PartRefusal::PartTooLarge => words::PART_TOO_LARGE,
+            PartRefusal::PartsTooLarge => words::PARTS_TOO_LARGE,
+            PartRefusal::BadFileName => words::BAD_FILE_NAME,
+            PartRefusal::BadMediaType => words::BAD_MEDIA_TYPE,
+            PartRefusal::BadCalendarText => words::BAD_CALENDAR_TEXT,
+        };
+        Refusal::new(word, refused.why())
+    })?;
+    let (stored, old) = outgoing(cx, view, args.outgoing)?;
+    // A draft a person set aside is taken up again by a put of words, never by a put of parts.
+    if !matches!(old.state, OutgoingState::Drafted | OutgoingState::Failed) {
+        return Err(Refusal::new(words::WRONG_STATE, "this outgoing message was discarded, has left, or may have: it takes no parts"));
+    }
+    if old.revision != args.revision {
+        return Err(Refusal::new(words::DRAFT_CHANGED, "this outgoing message has another revision than the one named: read it again"));
+    }
+    let (_, account) = account_row(cx, view, old.account)?;
+    let current = record_of(view, core, old.draft).ok_or_else(draft_not_shown)?;
+    let parts = PartsRow { calendar: args.calendar, attachments: args.attachments };
+    let sources = parts.sources();
+    if sources.len() > MOST_SOURCES {
+        return Err(Refusal::new(words::PARTS_TOO_LARGE, "the parts name more rows they were written from than one draft carries (64)"));
+    }
+    let revision = old.revision + 1;
+    let mut fields = current.fields;
+    fields.insert("revision".to_string(), revision.to_string());
+    fields.remove(PARTS);
+    if !parts.is_empty() {
+        fields.insert(PARTS.to_string(), hex::encode(&parts.hash().to_stored()));
+    }
+    let writer = write_context(cx, WriterClass::Agent);
+    let parts_put = core.memory().put_table_row(view, body.kind(&kinds::DRAFT_PARTS), &writer, Draft::of(parts_key(args.outgoing), kinds::DRAFT_PARTS, cx.place, &parts), &sources)?;
+    let origin = Id::of(purposes::DRAFT, &[&args.outgoing.to_stored(), &revision.to_be_bytes()]).to_stored().to_vec();
+    // The revision is written from the parts' sources as the parts' row is: the erase of one of them takes the words
+    // that would carry it (the envelope's row), so a send already journalled does not leave with the part either.
+    let new = NewRecord { place: cx.place, text: current.text, fields, source: Source::Generated, level: level::PRIVATE, written_from: sources, origin };
+    let (RecordId(draft), put) = core.memory().put_record(view, body.kind(&kinds::DRAFT), &writer, new)?;
+    let row = OutgoingRow { account: old.account, login: account.login, revision, draft, answers: old.answers, state: OutgoingState::Drafted, sent_under: None, message_id: None, provider_id: None, provider_thread: None, failed_with: None, settled_at: None };
+    let key = outgoing_key(args.outgoing);
+    done(&DraftOutput { outgoing: args.outgoing, revision }, parts_put.and(put).expect(key.clone(), Expected::Version(stored.version())).put(Draft::of(key, kinds::OUTGOING, cx.place, &row)))
+}
+
+/// `mail.draft.read_parts`: the parts of the current revision, each with the rows it was written from. What an
+/// approval of that revision covers beside its words: an approval surface shows them from here.
+pub(super) fn draft_read_parts(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: OutgoingRef) -> Result<Answer, Refusal> {
+    let (_, row) = outgoing(cx, view, args.outgoing)?;
+    let draft = record_of(view, core, row.draft).ok_or_else(draft_not_shown)?;
+    let parts = parts_of(cx, view, args.outgoing, &draft)?;
+    done(&DraftParts { outgoing: args.outgoing, revision: row.revision, calendar: parts.calendar, attachments: parts.attachments }, Batch::new())
+}
+
+fn view_of(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, id: Id, stored: &Row, row: &OutgoingRow) -> Result<DraftView, Refusal> {
     let record = core.memory().read_row(view, &record_key(RecordId(row.draft))).ok_or_else(draft_not_shown)?;
     let draft: RecordBody = record.read().ok_or_else(draft_not_shown)?;
     let subject = draft.fields.get("subject").cloned().unwrap_or_default();
-    Ok(DraftView { outgoing: id, version: stored.version(), revision: row.revision, draft: row.draft, draft_version: record.version(), state: row.state, recipients: recipients_of(&draft), subject, text: draft.text, message_id: row.message_id.clone(), provider_id: row.provider_id.clone() })
+    // What an approval covers beside the words. Parts that are gone are shown as none: such a revision never leaves.
+    let parts = parts_of(cx, view, id, &draft).unwrap_or_default();
+    let files = parts.attachments.iter().map(|f| FileShown { name: f.name.clone(), media_type: f.media_type.clone(), size: f.bytes.len() as u64 }).collect();
+    let calendar_method = parts.calendar.as_ref().map(|c| c.method);
+    Ok(DraftView { outgoing: id, version: stored.version(), revision: row.revision, draft: row.draft, draft_version: record.version(), state: row.state, recipients: recipients_of(&draft), subject, text: draft.text, message_id: row.message_id.clone(), provider_id: row.provider_id.clone(), calendar_method, files })
 }
 
 /// `mail.draft.read`: the outgoing message as it stands, with the version of its row that a send names.
 pub(super) fn draft_read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: OutgoingRef) -> Result<Answer, Refusal> {
     let (stored, row) = outgoing(cx, view, args.outgoing)?;
-    done(&view_of(view, core, args.outgoing, &stored, &row)?, Batch::new())
+    done(&view_of(cx, view, core, args.outgoing, &stored, &row)?, Batch::new())
 }
 
 /// `mail.draft.discard`: a draft that has not left is set aside; `mail.draft.put` takes it up again. It answers
@@ -156,9 +258,12 @@ pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn
     let message_id = parse::message_id_for_revision(&cx.act.to_stored(), &row.revision.to_be_bytes(), &account.address).ok_or_else(|| Refusal::new(words::BAD_ADDRESS, "the account's address does not read as a mail address"))?;
     let subject = draft.fields.get("subject").map(String::as_str).unwrap_or_default();
     let render = DraftToRender { from: &account.address, recipients: &recipients, subject, text: &draft.text, message_id: &message_id, in_reply_to: in_reply_to.as_deref(), references: &parents, at: cx.at };
-    let raw = parse::draft_bytes_within(&render, &bounds).map_err(|why| Refusal::new(words::MESSAGE_UNREADABLE, format!("the draft does not render as mail: {why}")))?;
+    // The parts are read from their one row and must be the parts this revision names: a row that is gone (the
+    // erase of a row a part was written from) or another refuses the send, at the call and at a resume.
+    let parts = parts_of(cx, view, args.outgoing, &draft)?;
+    let raw = parse::draft_bytes_with_parts(&render, parts.calendar.as_ref(), &parts.attachments, &bounds).map_err(|why| Refusal::new(words::MESSAGE_UNREADABLE, format!("the draft does not render as mail: {why}")))?;
     let key = outgoing_key(args.outgoing);
-    let envelope = BoundEnvelope { row: record_key(RecordId(row.draft)), revision: args.draft_version, recipients, account: row.account, attachments: Vec::new() };
+    let envelope = BoundEnvelope { row: record_key(RecordId(row.draft)), revision: args.draft_version, recipients, account: row.account, attachments: evidence_of(&parts) };
     // The send carries its look-up (the search of the sent mail for this Message-ID): the Gate asks it, with the
     // send's login, when nobody heard the send's answer.
     let request = with_login(gmail::send(&raw, thread.as_deref(), &message_id), row.account, &account);

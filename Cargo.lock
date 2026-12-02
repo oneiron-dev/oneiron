@@ -2494,6 +2494,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-code-verification"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-commitments"
 version = "0.0.1"
 dependencies = [
@@ -2502,6 +2518,7 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "pack-tasks",
  "postcard",
  "proofs-host",
  "proptest",
@@ -2655,6 +2672,25 @@ dependencies = [
  "core-vault",
  "jsonschema",
  "pack-notes",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-lens-adoption"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-line",
+ "core-machine",
+ "core-pack-api",
+ "core-setting",
+ "core-vault",
+ "pack-lens",
  "postcard",
  "proofs-host",
  "proptest",
