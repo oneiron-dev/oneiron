@@ -61,6 +61,9 @@ fn a_body_is_told_who_the_owners_are_and_whether_its_proved_actor_is_one() {
 /// The door of the forms of `setting.set` and `setting.read`: a body sets a Setting ANOTHER pack declared and reads
 /// it back by nested calls, building the input and reading the answer by the forms the contract names. The Owner's
 /// own read with the core's verb then gives the value the body set.
+/// The key is `sync: install`: its value is a row of this machine. A key that travels (`sync: vault`, the default of
+/// a key) is changed by a signed act, and a nested call's signed act is given no acting key in a rooted vault
+/// (`TRIAL[gate-g6-15]`): seen once by hand, the body's set of such a key ends in `gate.no_key_here`.
 #[test]
 fn a_body_sets_and_reads_another_packs_setting_by_the_forms_the_contract_names() {
     let mut vault = vault();
