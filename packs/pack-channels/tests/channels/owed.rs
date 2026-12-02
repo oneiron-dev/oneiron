@@ -306,3 +306,24 @@ fn an_erase_of_an_unbound_thread_takes_the_row_of_its_unbound_state() {
     vault.ticks_and_refusals(8);
     assert_eq!(binding_row(&mut vault), (0, false), "the row of the state went with its thread");
 }
+
+/// Sentence 5, its second half, AS FAR AS THIS PACK PROVES IT: a send is judged for its caller, and the Gate's own
+/// judgment of the audience a send reaches is not built (request CHAN-R4). Until it stands the send fails closed:
+/// a turn kept at a narrower place than its thread's own (here a person's own place under the place of the
+/// thread), whose readers may be fewer than the thread's contacts, is refused before the platform is asked
+/// anything, and no delivery is written. The same words kept at the thread's own place go.
+#[test]
+fn a_turn_kept_at_a_narrower_place_than_its_threads_is_refused_before_any_fill_and_at_the_threads_place_it_goes() {
+    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
+    let thread = a_thread(&mut vault, "test-platform", "chat-42", home());
+    let own = a_turn(&mut vault, room(b"a person's own place"));
+    let taken = |vault: &mut Vault| vault.rows_of::<super::platform::Taken>(&super::platform::table_taken("test-platform")).len();
+    let refusal = refused(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &own), home()), home()));
+    assert_eq!(refusal.word.as_str(), "channels.narrower_turn", "{refusal}");
+    assert!(refusal.to_string().contains("CHAN-R4"), "the sentence names what it waits for: {refusal}");
+    assert_eq!((taken(&mut vault), deliveries(&mut vault).len()), (0, 0), "nothing reached the platform and no delivery was written");
+    vault.reopen();
+    let shared = a_turn(&mut vault, home());
+    done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &shared), home()), home()), &verbs::SEND);
+    assert_eq!(taken(&mut vault), 1, "the same words at the thread's own place went");
+}

@@ -177,6 +177,10 @@ pub mod words {
     pub const NOT_BOUND: Name = Name::new("channels.not_bound");
     /// The turn named is not there, or the caller is not shown it.
     pub const NO_SUCH_TURN: Name = Name::new("channels.no_such_turn");
+    /// The turn named is kept at a narrower place than its thread's own: it may have fewer readers than the thread
+    /// has contacts, and a send is judged for its caller until the Gate judges the audience a send reaches
+    /// (request CHAN-R4). Only a turn at the thread's own place is sent.
+    pub const NARROWER_TURN: Name = Name::new("channels.narrower_turn");
     /// The delivery named is not there, or the caller is not shown it.
     pub const NO_SUCH_DELIVERY: Name = Name::new("channels.no_such_delivery");
     /// A reaction dated outside `channels.reaction.clock_skew` of the act's moment. Declared with the reaction.
@@ -197,7 +201,7 @@ pub mod words {
     /// The pack has no verb of that name.
     pub const NO_SUCH_ENTRY: Name = Name::new("channels.no_such_entry");
     /// The words the declaration names: every one is a word some code of the body ends in.
-    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, NO_IDENTITY, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NO_SUCH_DELIVERY, NO_TARGET, TARGET_ELSEWHERE, METERED_WORD, NO_CONTACTS, RECIPIENTS_DIFFER, UNREADABLE, NO_SUCH_ENTRY];
+    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, NO_IDENTITY, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NARROWER_TURN, NO_SUCH_DELIVERY, NO_TARGET, TARGET_ELSEWHERE, METERED_WORD, NO_CONTACTS, RECIPIENTS_DIFFER, UNREADABLE, NO_SUCH_ENTRY];
 
 }
 

@@ -54,14 +54,24 @@ fn reason_of(reason: String) -> String {
 }
 
 /// The turn at `key`: its words, and the version of its row as this act reads it. A record of Memory's that this
-/// act's view gives and that sits inside `place`, THE THREAD'S OWN PLACE. A turn of another place (a sibling room
+/// act's view gives and that sits AT `place`, THE THREAD'S OWN PLACE. A turn of another place (a sibling room
 /// under the place the call was judged at, too) is not sent into this thread: it answers as a turn that is not
 /// there.
+///
+/// FAILS CLOSED UNTIL THE GATE JUDGES A SEND'S AUDIENCE (request CHAN-R4). The Gate judges this act's reads for
+/// its caller, not for the thread's contacts, who are whom the words reach. A turn kept at a NARROWER place
+/// inside the thread's own has fewer readers than the thread's place: the caller may read it, and nothing here
+/// proves the contacts may. Such a turn is refused with `channels.narrower_turn` before anything is asked of the
+/// platform; a turn at the thread's own place is sent. (The place is compared, nothing else: whether each contact
+/// may read a turn at the thread's place is the same request.)
 // NAMES[talk]: any record of Memory's is taken as a turn until the pack `talk` publishes its turn's kind; then the
 // row's kind is checked against it.
 fn turn_at(place: &Place, view: &dyn View, key: &RowKey) -> Result<(String, Id), Refusal> {
     let none = || Refusal::new(words::NO_SUCH_TURN, "no turn stands in the thread's place under that key for this reader");
     let row = view.get(key).filter(|row| key.table == TABLE_RECORD && row.place.is_inside(place)).ok_or_else(none)?;
+    if &row.place != place {
+        return Err(Refusal::new(words::NARROWER_TURN, "the turn is kept at a narrower place than the thread's own, so it may have fewer readers than the thread has contacts; a send is judged for its caller until the Gate judges the audience a send reaches (request CHAN-R4), and until then only a turn kept at the thread's own place is sent: nothing was sent"));
+    }
     Ok((row.read::<RecordBody>().ok_or_else(none)?.text, row.version()))
 }
 
