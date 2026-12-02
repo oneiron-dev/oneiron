@@ -745,6 +745,11 @@ pub struct InviteRow {
     /// account: a cancel goes to these and to no other. Marks, no address.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invited: Vec<Id>,
+    /// A mark of each address the REQUEST that `outgoing` carries was handed to mail for while mail's send of it
+    /// was HELD: not invited yet. The next invitation reads mail's own state of that outgoing and moves these to
+    /// `invited` only where mail admitted the send; one that was declined, dropped or set aside marks nobody.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handed: Vec<Id>,
 }
 
 /// Mail's verbs and forms that an invitation uses, as the pack `mail` publishes them (`// NAMES[mail]`): this

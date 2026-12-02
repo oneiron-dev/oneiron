@@ -81,7 +81,10 @@ pub(crate) fn check_opaque_id(id: &str) -> Result<(), Refusal> {
         let name = first.split(':').next().unwrap_or(first);
         name.contains('.') && !name.starts_with('.') && !name.ends_with('.') && first.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b':'))
     };
-    let location = lower.starts_with("//") || lower.split_once('/').is_some_and(|(first, _)| host_like(first));
+    // A host with no dot is told by its port (`name:8080/...`), and a user part before the host by its at sign
+    // (`user@host/...`): each is a location too, whatever the host's name.
+    let with_port = |first: &str| first.rsplit_once(':').is_some_and(|(name, port)| !name.is_empty() && !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()));
+    let location = lower.starts_with("//") || lower.split_once('/').is_some_and(|(first, _)| host_like(first) || with_port(first) || first.contains('@'));
     if link || location || login || lower.contains("[secret") || lower.starts_with(super::import::FILE_SOURCE) {
         return Err(refuse(words::BAD_VALUE, "a system and a calendar are named by the connector's opaque id: not by a link or a location (a host and a path), not with a login in it, not as a handle of custody and not as a file's source"));
     }

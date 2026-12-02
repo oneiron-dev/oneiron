@@ -181,12 +181,12 @@ fn the_same_invitation_again_moves_nothing_and_after_a_change_of_the_event_the_n
     let (before, after) = (part_of(&mut invited.vault, first[0].outgoing), part_of(&mut invited.vault, second[0].outgoing));
     assert!(before.contains("SEQUENCE:0\r\n") && before.contains("SUMMARY:planning of the quarter\r\n"), "the draft written before is as it was: {before}");
     assert!(after.contains("SEQUENCE:1\r\n") && after.contains("UID:planning-0002@example.com\r\n") && after.contains("SUMMARY:planning of the quarter\\, in the large room\r\n"), "{after}");
-    // A cancel: the same UID, one SEQUENCE higher, as a CANCEL.
-    ask(&mut invited, true);
-    let third = invite_rows(&mut invited.vault);
-    assert!(third.len() == 1 && third[0].sequence == 2 && third[0].cancel, "{third:?}");
-    let cancel = part_of(&mut invited.vault, third[0].outgoing);
-    assert!(cancel.contains("METHOD:CANCEL\r\n") && cancel.contains("SEQUENCE:2\r\n") && cancel.contains("STATUS:CANCELLED\r\n"), "{cancel}");
+    // A cancel while mail holds every invitation of the event unsent reaches nobody the invitation reached: it
+    // is refused, and nothing moves. (A cancel's own draft, the same UID one SEQUENCE higher as a CANCEL, needs a
+    // send that mail admitted: mail's stand-in service, which this pack's tests cannot open.)
+    let asked = frame(&invited, true);
+    assert_eq!(invite_as_member(&mut invited, asked), vec![words::NOT_INVITED]);
+    assert_eq!((invite_rows(&mut invited.vault), outgoing_rows(&mut invited.vault)), (second, 2), "the refused cancel wrote nothing");
 }
 
 const SECOND_GUEST: &str = "second-guest@example.org";
@@ -234,13 +234,13 @@ fn a_change_of_one_recipient_is_a_new_invitation_and_never_a_replay_and_the_same
     let asked = frame_to(&invited, false, vec![to(GUEST)]);
     assert!(invite_as_member(&mut invited, asked).is_empty());
     let first = invite_rows(&mut invited.vault);
-    assert!(first.len() == 1 && first[0].envelope.is_some() && first[0].invited.len() == 1, "{first:?}");
+    assert!(first.len() == 1 && first[0].envelope.is_some() && first[0].invited.is_empty() && first[0].handed.len() == 1, "mail holds the send: its recipient is handed, not invited: {first:?}");
     // One more recipient, reached and named nowhere in the text: the same text, another envelope.
     let wider = vec![to(GUEST), Recipient { role: RecipientRole::Bcc, address: SECOND_GUEST.to_owned() }];
     let asked = frame_to(&invited, false, wider.clone());
     assert!(invite_as_member(&mut invited, asked).is_empty());
     let second = invite_rows(&mut invited.vault);
-    assert!(second.len() == 1 && second[0].outgoing != first[0].outgoing && second[0].sequence == first[0].sequence && second[0].content_hash == first[0].content_hash && second[0].envelope != first[0].envelope && second[0].invited.len() == 2, "a new intent for the new envelope: {second:?}");
+    assert!(second.len() == 1 && second[0].outgoing != first[0].outgoing && second[0].sequence == first[0].sequence && second[0].content_hash == first[0].content_hash && second[0].envelope != first[0].envelope && second[0].invited.is_empty() && second[0].handed.len() == 2, "a new intent for the new envelope: {second:?}");
     assert_eq!(outgoing_rows(&mut invited.vault), 2, "the new envelope is a new draft of mail's");
     assert_eq!(draft_of(&mut invited.vault, second[0].outgoing).recipients.len(), 2, "the new draft reaches both");
     // The same invitation, approved again: mail still holds the draft unsent. Mail's send is asked again.
@@ -251,28 +251,6 @@ fn a_change_of_one_recipient_is_a_new_invitation_and_never_a_replay_and_the_same
     assert_eq!(invite_rows(&mut invited.vault), second, "the same invitation again moves no row of the pack");
     assert_eq!(outgoing_rows(&mut invited.vault), 2, "and writes no other draft");
     assert_eq!(sends_asked(&mut invited.vault), before + 1, "the new approval asked mail's send of the standing draft again");
-}
-
-/// A CANCEL goes only to a recipient whom an invitation of THIS event was handed to mail for (old
-/// `crates/oneiron/src/calendar/invite/hygiene.rs`: "a cancellation may only reach someone the invite already
-/// bound"), whatever the agreement Setting says: here it is off. The row that remembers them is written from the
-/// event and holds marks, no address.
-#[test]
-fn a_cancel_goes_only_to_a_recipient_an_invitation_of_this_event_was_handed_to_mail_for_whatever_the_agreement_setting_says() {
-    let mut invited = opened_to_invite_whoever_is_named();
-    let asked = frame_to(&invited, false, vec![to(GUEST)]);
-    assert!(invite_as_member(&mut invited, asked).is_empty());
-    let asked = frame_to(&invited, true, vec![to(GUEST), to(STRANGER)]);
-    assert_eq!(invite_as_member(&mut invited, asked), vec![words::NOT_INVITED], "a cancel does not reach someone who was never invited");
-    assert_eq!(outgoing_rows(&mut invited.vault), 1, "and no draft was written for it");
-    let asked = frame_to(&invited, true, vec![to(GUEST)]);
-    assert!(invite_as_member(&mut invited, asked).is_empty());
-    let rows = invite_rows(&mut invited.vault);
-    assert!(rows.len() == 1 && rows[0].cancel && rows[0].sequence == 1, "{rows:?}");
-    let cancel = draft_of(&mut invited.vault, rows[0].outgoing);
-    assert_eq!(cancel.recipients, vec![to(GUEST)], "the cancel goes to the one who was invited");
-    let held: Vec<_> = stored(&mut invited.vault).into_iter().filter(|(key, row)| key.table == kinds::INVITE_STATE && row.body.windows(GUEST.len()).any(|bytes| bytes == GUEST.as_bytes())).collect();
-    assert!(held.is_empty(), "the pack's row keeps marks of the invited addresses, no address");
 }
 
 /// A newer revision RETIRES the older held send before the next is opened (mail's own `mail.draft.discard`: its
@@ -332,3 +310,35 @@ mod erased {
     }
 }
 
+
+/// The fifth reading's line on the mark "invited", and the old rule it keeps (old
+/// `crates/oneiron/src/calendar/invite/hygiene.rs`: "a cancellation may only reach someone the invite already
+/// bound"). A recipient is marked as invited only where MAIL admitted the send of the REQUEST: in the invitation's
+/// own act, or as mail's own state of that outgoing says at the next invitation. While mail holds the send for its
+/// ask the recipient is HANDED, not invited: no CANCEL with the event's title and time goes to someone the REQUEST
+/// has not reached, whatever the agreement Setting says (here it is off), and none to a stranger. The row keeps
+/// marks, no address. After the Owner's yes mail's send still does not leave here (no mail service is filled on
+/// this machine) and mail says so: the cancel stays refused. NOT PROVED here: the cancel that goes once mail says
+/// the send left (mail's stand-in service, which this pack's tests cannot open).
+#[test]
+fn a_cancel_goes_only_to_a_recipient_whose_invitation_mail_says_left_and_a_send_that_mail_still_holds_marks_nobody_as_invited() {
+    use pack_mail::forms::OutgoingState;
+    let mut invited = opened_to_invite_whoever_is_named();
+    let asked = frame_to(&invited, false, vec![to(GUEST)]);
+    assert!(invite_as_member(&mut invited, asked).is_empty());
+    let request = invite_rows(&mut invited.vault);
+    assert_eq!(draft_of(&mut invited.vault, request[0].outgoing).state, OutgoingState::Drafted, "mail's send of the invitation is held for its ask");
+    assert!(request[0].invited.is_empty() && request[0].handed.len() == 1, "a send that has not left marks nobody as invited: {request:?}");
+    for reached in [vec![to(GUEST), to(STRANGER)], vec![to(GUEST)]] {
+        let asked = frame_to(&invited, true, reached);
+        assert_eq!(invite_as_member(&mut invited, asked), vec![words::NOT_INVITED], "no cancel goes to someone the invitation has not reached");
+    }
+    assert_eq!((invite_rows(&mut invited.vault), outgoing_rows(&mut invited.vault)), (request.clone(), 1), "and nothing was written for it");
+    let held: Vec<_> = stored(&mut invited.vault).into_iter().filter(|(key, row)| key.table == kinds::INVITE_STATE && row.body.windows(GUEST.len()).any(|bytes| bytes == GUEST.as_bytes())).collect();
+    assert!(held.is_empty(), "the pack's row keeps marks of the addresses, no address");
+    // The Owner says yes to mail's held send. No mail service is filled here: the send does not leave.
+    invited.vault.confirm_every_open_ask();
+    assert_eq!(draft_of(&mut invited.vault, request[0].outgoing).state, OutgoingState::Drafted, "mail says the send has not left");
+    let asked = frame_to(&invited, true, vec![to(GUEST)]);
+    assert_eq!(invite_as_member(&mut invited, asked), vec![words::NOT_INVITED], "a yes that sent nothing invites nobody");
+}

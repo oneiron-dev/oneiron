@@ -154,3 +154,24 @@ fn with_mails_send_taken_out_of_the_packs_own_grant_the_owners_own_invitation_is
     assert!(refusals.len() == 1 && refusals[0].word == words::MAIL_REFUSED && refusals[0].why.contains("mail.message.send was refused with grant.missing_power"), "the Gate's word for the nested send: {refusals:?}");
     assert!(vault.open_asks().is_empty(), "no send of mail's is asked: {:?}", vault.open_asks());
 }
+
+/// The fifth reading's line on an account's id: a location WITHOUT a scheme is refused also on a host with no dot
+/// (told by its port) and with a user part before the host, and no stored row holds it. A connector's own id with
+/// a colon or a slash in it, and no port and no user part, is taken.
+#[test]
+fn a_location_without_a_scheme_on_a_host_with_no_dot_or_with_a_user_part_is_refused_as_an_accounts_id() {
+    use pack_calendar::forms::{AccountArgs, AccountSeen};
+    use pack_calendar::words;
+    let (mut vault, _account) = opened_with_an_account();
+    let named = |system: &str, calendar: &str| AccountArgs { connector: crate::wire_filler::FILLER, system: system.to_owned(), calendar: calendar.to_owned(), read_only: true, own_address: None };
+    for (system, calendar) in [("caldav:other-0001", "localhost:8080/feeds/stand-in-token-0006"), ("caldav:other-0001", "reader@cal.example.com/stand-in-token-0007"), ("feeds:8443/stand-in-token-0008", "/calendars/other-0001/")] {
+        assert_eq!(proofs_host::refused(vault.owner_answer(verbs::ACCOUNT_ATTACH, &named(system, calendar), home())).word, words::BAD_VALUE, "{system} {calendar}");
+    }
+    for secret_shaped in [&b"stand-in-token-0006"[..], b"stand-in-token-0007", b"stand-in-token-0008"] {
+        let holding = vault.tables_holding(secret_shaped);
+        vault.reopen();
+        assert!(holding.is_empty(), "{:?} of a refused attach is stored in {holding:?}", String::from_utf8_lossy(secret_shaped));
+    }
+    let taken: AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &named("caldav:minted-0002", "team:shared/2026"));
+    assert!(taken.attached, "an id with a colon and a slash, no port and no user part, is a connector's opaque id");
+}

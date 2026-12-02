@@ -89,10 +89,25 @@ pub(crate) fn send(call: &Call, named: InviteArgs, recipients: &[Recipient]) -> 
     let normal = |recipient: &Recipient| address_of(&recipient.address).unwrap_or(recipient.address.trim()).to_ascii_lowercase();
     let key = invite_key(event.id, named.mail_account);
     let before: Option<InviteRow> = call.view.get(&key).filter(|row| row.place == call.cx.place).and_then(|row| row.read_in_form().ok());
-    // A cancel goes only to a recipient an invitation of this event was handed to mail for. No Setting widens it.
-    let invited = before.as_ref().map_or(&[][..], |row| row.invited.as_slice());
+    // What mail holds of the invitation before: its outgoing message as mail reads it, read once for every
+    // invitation after the first. The same invitation again is told by it, a newer one retires it, and its state
+    // says whether its send left. One that mail does not show to this act (refused, not at hand) cannot be
+    // retired: the invitation is refused and nothing is written, so no newer draft ever stands beside an older
+    // send that could still be approved.
+    let standing: Option<DraftViewHead> = match &before {
+        Some(row) => Some(answered!(of_mail(call, &mail::DRAFT_READ, &OutgoingRef { outgoing: row.outgoing }, Vec::new()).map_err(|refusal| refuse(words::MAIL_REFUSED, format!("the invitation before cannot be read at mail, so it cannot be retired and no newer one is opened: {}", refusal.why))))),
+        None => None,
+    };
+    // Who a REQUEST of this event was SENT for: the marks before, and the recipients of the invitation before
+    // whose send mail held then (`handed`), once MAIL says it admitted that send. A send that was declined,
+    // dropped or set aside marks nobody.
+    let mut invited = before.as_ref().map_or(Vec::new(), |row| row.invited.clone());
+    if standing.is_some_and(|head| matches!(head.state, OutgoingState::Sending | OutgoingState::Sent | OutgoingState::NotConfirmed)) {
+        invited.extend(before.iter().flat_map(|row| row.handed.iter().copied()));
+    }
+    // A cancel goes only to a recipient an invitation of this event was sent for. No Setting widens it.
     if named.cancel && !recipients.iter().all(|recipient| invited.contains(&address_mark(&normal(recipient)))) {
-        return Err(refuse(words::NOT_INVITED, "a cancel goes only to a recipient an invitation of this event was handed to mail for"));
+        return Err(refuse(words::NOT_INVITED, "a cancel goes only to a recipient an invitation of this event was sent for: mail says of no send to this one that it left"));
     }
     // CAL-I6, a default with its key: no calendar file goes to someone who did not agree. A body is shown nothing
     // that proves an agreement of a recipient (no Grant that names them, no thread of mail's, no booking), so with
@@ -133,19 +148,9 @@ pub(crate) fn send(call: &Call, named: InviteArgs, recipients: &[Recipient]) -> 
     reached.dedup();
     let envelope = Id::of(purposes::ENVELOPE, &[&postcard::to_allocvec(&reached).expect("plain data")]);
     let same_text = classify_invite_revision(method, sequence, live, content_hash).map_err(bad_value)? == InviteRevision::Replay;
-    // What mail holds of the invitation before, when the text is the same: its outgoing message as mail reads it.
-    let standing: Option<DraftViewHead> = match before.as_ref().filter(|_| same_text) {
-        Some(row) => match of_mail::<_, DraftViewHead>(call, &mail::DRAFT_READ, &OutgoingRef { outgoing: row.outgoing }, Vec::new()) {
-            Ok(Ok(head)) => Some(head),
-            Ok(Err(waits)) => return Ok(waits),
-            // Mail no longer shows the draft (its part went with an erase, or it is out of reach): a new one.
-            Err(_) => None,
-        },
-        None => None,
-    };
     if let (Some(row), Some(head)) = (before.as_ref(), standing) {
         // The same invitation: the same text, the same envelope, the same version of the event.
-        if row.cancel == named.cancel && row.envelope == Some(envelope) && row.event_version == named.version {
+        if same_text && row.cancel == named.cancel && row.envelope == Some(envelope) && row.event_version == named.version {
             match head.state {
                 // Mail holds the draft unsent: its send waits for its person, or was refused or dropped; this pack
                 // is not told which. This approval asks mail's send of that same draft again; no row moves.
@@ -162,16 +167,8 @@ pub(crate) fn send(call: &Call, named: InviteArgs, recipients: &[Recipient]) -> 
     }
     // The invitation before is replaced: its draft, where it has not left, is retired BEFORE the next is opened,
     // so that a later yes to its held send sends nothing.
-    if let Some(row) = &before {
-        let head = match standing {
-            Some(head) => Some(head),
-            None => match of_mail::<_, DraftViewHead>(call, &mail::DRAFT_READ, &OutgoingRef { outgoing: row.outgoing }, Vec::new()) {
-                Ok(Ok(head)) => Some(head),
-                Ok(Err(waits)) => return Ok(waits),
-                Err(_) => None,
-            },
-        };
-        if head.is_some_and(|head| head.state == OutgoingState::Drafted) {
+    if let (Some(row), Some(head)) = (&before, standing) {
+        if head.state == OutgoingState::Drafted {
             // The draft it names is the one this pack's own row of the invitation names: that row is named.
             let _: DraftOutput = answered!(of_mail(call, &mail::DRAFT_DISCARD, &OutgoingRef { outgoing: row.outgoing }, vec![key.clone()]));
         }
@@ -190,17 +187,15 @@ pub(crate) fn send(call: &Call, named: InviteArgs, recipients: &[Recipient]) -> 
     let head: DraftViewHead = answered!(of_mail(call, &mail::DRAFT_READ, &OutgoingRef { outgoing: drafted.outgoing }, Vec::new()));
     // Mail's own send, of exactly the revision just read: mail asks its person and binds the send to that
     // revision. Held or done, the invitation is in mail's hands; this act waits on nothing.
-    if head.state == OutgoingState::Drafted {
-        send_by_mail(call, &head, recipients, event.id)?;
-    }
-    // Who an invitation of this event was handed to mail for: the ones before, and for a REQUEST these.
-    let mut invited = invited.to_vec();
-    if !named.cancel {
-        invited.extend(reached.iter().map(|(_, address)| address_mark(address)));
-        invited.sort();
-        invited.dedup();
-    }
-    let row = InviteRow { event: event.id.0, mail_account: named.mail_account, outgoing: drafted.outgoing, sequence, content_hash, cancel: named.cancel, event_version: named.version, asked_at: call.cx.at.0, envelope: Some(envelope), invited };
+    let sent = head.state == OutgoingState::Drafted && send_by_mail(call, &head, recipients, event.id)?;
+    // The marks of a REQUEST's recipients: invited where mail's send answered done in this act; where it is held,
+    // handed only, until mail says that send left. A cancel hands no invitation to anyone.
+    let these: Vec<Id> = reached.iter().filter(|_| !named.cancel).map(|(_, address)| address_mark(address)).collect();
+    let handed = if sent { Vec::new() } else { these.clone() };
+    invited.extend(these.into_iter().filter(|_| sent));
+    invited.sort();
+    invited.dedup();
+    let row = InviteRow { event: event.id.0, mail_account: named.mail_account, outgoing: drafted.outgoing, sequence, content_hash, cancel: named.cancel, event_version: named.version, asked_at: call.cx.at.0, envelope: Some(envelope), invited, handed };
     let batch = put_from_event(call, &kinds::INVITE_STATE, key, event.id, event.place, &row, Batch::new())?;
     done(&InviteOutput { event: event.id.0, sequence, outgoing: drafted.outgoing }, batch)
 }
@@ -210,12 +205,14 @@ pub(crate) fn send(call: &Call, named: InviteArgs, recipients: &[Recipient]) -> 
 /// request is made from (`ActInput::binds`): the draft's record, which mail's send binds its request to, and the
 /// EVENT'S row, whose text the draft's calendar part is. Mail's ask freezes both: a yes after the event changed
 /// runs nothing, and a yes while both stand covers mail's bound request with no second ask.
-fn send_by_mail(call: &Call, head: &DraftViewHead, recipients: &[Recipient], event: EntityId) -> Result<(), Refusal> {
+/// `true`: mail's send answered done in this act; `false`: it is held for its ask.
+fn send_by_mail(call: &Call, head: &DraftViewHead, recipients: &[Recipient], event: EntityId) -> Result<bool, Refusal> {
     let approved = SendArgs { outgoing: head.outgoing, version: head.version, draft_version: head.draft_version };
     let binds = vec![record_key(RecordId(head.draft)), event_key(event)];
     let frame = ActInput { args: postcard::to_allocvec(&approved).expect("plain data"), recipients: recipients.to_vec(), binds, ..ActInput::default() };
     match call.core.call_verb(&mail::MESSAGE_SEND, &frame.encode()) {
         InnerCall::Refused(refusal) => Err(mail_refused(&mail::MESSAGE_SEND, &refusal)),
-        _ => Ok(()),
+        InnerCall::Held(_) => Ok(false),
+        InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(true),
     }
 }
