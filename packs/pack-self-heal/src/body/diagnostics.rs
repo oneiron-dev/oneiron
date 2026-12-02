@@ -110,8 +110,9 @@ impl Act<'_> {
             Some(word) => Some(AgentHealthSignal::from_word(word).ok_or_else(|| refuse(words::DRAFT_REFUSED, format!("{word:?} is no agent-health signal")))?),
             None => None,
         };
-        // `None`: the moment is not said, and the id is made without one (the same content is the same row).
-        let valid_from = args.valid_from.map_or(0, |at| at.0);
+        // The moment it is valid from is a required part of the canonical body (OLD
+        // `oneiron-store/src/diagnostic_record/event.rs`): the same content at another time is another row.
+        let valid_from = args.valid_from.ok_or_else(|| refuse(words::DRAFT_REFUSED, "a finding names the moment it is valid from"))?.0;
         let draft = DiagnosticDraft { detector: args.detector, class, signal, actor_class: args.actor_class, actor: args.actor, source: args.source, criticality: args.criticality, expected: args.expected, actual: args.actual, delta: args.delta, replay: args.replay, evidence: args.evidence, valid_from, valid_to: None };
         let canonical = canonical_draft(draft).map_err(|why| refuse(words::DRAFT_REFUSED, why.0))?;
         let id = diagnostic_id(&canonical).map_err(|why| refuse(words::DRAFT_REFUSED, why.0))?;

@@ -131,3 +131,42 @@ fn the_same_finding_at_two_places_is_two_rows_and_a_close_at_one_leaves_the_othe
     let listed: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert_eq!(listed.diagnostics.iter().map(|seen| seen.state).collect::<Vec<_>>(), vec![DiagnosticState::Open], "the project's own stays open");
 }
+
+/// The old recurrence index (OLD `self_heal/issue_work/recurrence_index.rs`): a report lands on the OPEN issue of
+/// its key. After the first issue is closed, the next report opens ONE follow-up, and every later report while it
+/// stands open lands on it; when that one is closed too, the next follows it.
+#[test]
+fn a_report_repeated_after_its_issue_is_closed_lands_on_one_open_follow_up() {
+    use pack_self_heal::forms::{IssueMoved, IssueRef, ReportArgs, Reported};
+    let mut heal = Heal::open();
+    let report = ReportArgs { category: pack_self_heal::issue::IssueCategory::Tool, subject: "tasks.fail".into(), note: "the moss rake answers nothing".into(), fix: None, refs: Vec::new(), follows: None };
+    let first: Reported = heal.done(None, verbs::REPORT, &report);
+    let _: IssueMoved = heal.done(None, verbs::ISSUE_CLOSE, &IssueRef { issue: first.issue });
+    let follow_up: Reported = heal.done(None, verbs::REPORT, &report);
+    assert_ne!(follow_up.issue, first.issue, "a closed issue is followed by a new one");
+    let repeat: Reported = heal.done(None, verbs::REPORT, &report);
+    assert_eq!((repeat.issue, repeat.already_stood), (follow_up.issue, true), "a repeat lands on the open follow-up: no second open issue of one fault");
+    let _: IssueMoved = heal.done(None, verbs::ISSUE_CLOSE, &IssueRef { issue: follow_up.issue });
+    let next: Reported = heal.done(None, verbs::REPORT, &report);
+    let issues: pack_self_heal::forms::Issues = heal.done(None, verbs::ISSUES_LIST, &pack_self_heal::forms::IssuesArgs::default());
+    let chain: Vec<_> = issues.issues.iter().map(|seen| (seen.issue, seen.state, seen.follows)).collect();
+    use pack_self_heal::forms::IssueState::{Open, Withdrawn};
+    assert_eq!(chain, vec![(first.issue, Withdrawn, None), (follow_up.issue, Withdrawn, Some(first.issue)), (next.issue, Open, Some(follow_up.issue))], "three issues, each following the one before, one open");
+}
+
+/// The moment a finding is valid from is a required part of its canonical body (OLD
+/// `oneiron-store/src/diagnostic_record/event.rs`): a filing without it is refused with a word; the same content at
+/// another moment is another row with another id, and at the same moment one row.
+#[test]
+fn a_finding_without_its_moment_is_refused_and_the_same_content_at_another_moment_is_another_row() {
+    let mut heal = Heal::open();
+    let unsaid = pack_self_heal::forms::ObserveArgs { valid_from: None, ..a_finding(2, None) };
+    assert_eq!(heal.refused(None, verbs::OBSERVE, &unsaid).word, pack_self_heal::words::DRAFT_REFUSED);
+    let at = |moment: u64| pack_self_heal::forms::ObserveArgs { valid_from: Some(core_pack_api::rows::scope::Moment(moment)), ..a_finding(2, None) };
+    let early: Observed = heal.done(None, verbs::OBSERVE, &at(1_000));
+    let late: Observed = heal.done(None, verbs::OBSERVE, &at(2_000));
+    let again: Observed = heal.done(None, verbs::OBSERVE, &at(1_000));
+    assert_ne!(early.diagnostic, late.diagnostic, "another moment, another id");
+    assert_eq!((again.diagnostic, again.already_stood), (early.diagnostic, true), "the same moment, one row");
+    assert_eq!(heal.memory_rows_of(&pack_self_heal::kinds::DIAGNOSTIC).len(), 2);
+}

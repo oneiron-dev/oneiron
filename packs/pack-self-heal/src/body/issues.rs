@@ -1,7 +1,7 @@
 //! `heal.report`, `heal.report_blocked`, `heal.issue.close`, `heal.issues.list`: a filed problem. A report is a row
 //! of the vault whether or not anything is sent (sending stays with `maker-feedback`); filing one fails no task.
 
-use super::{Act, done, field_of, read_field, refuse};
+use super::{Act, ceilings, done, field_of, read_field, refuse};
 use crate::forms::{BlockedArgs, DiagnosticRow, DiagnosticState, IssueMoved, IssueRef, IssueRow, IssueSeen, IssueState, Issues, IssuesArgs, ReportArgs, Reported};
 use crate::issue::{blocked_finding, check_report, report_issue_id};
 use crate::{kinds, words};
@@ -12,6 +12,11 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::EntityId;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::Batch;
+
+/// The origin of the one follow-up of a closed issue under a recurrence key: the key's first issue and the closed one.
+pub fn follow_up_origin(first: Id, closed: Id) -> Vec<u8> {
+    Id::of(crate::issue::REPORT_ISSUE_PURPOSE, &[&first.to_stored(), &closed.to_stored()]).to_stored().to_vec()
+}
 
 /// The field of an issue entity that holds its stored form.
 const FIELD: &str = "issue";
@@ -36,22 +41,33 @@ impl Act<'_> {
             .collect()
     }
 
-    /// Files one issue: the same report by the same reporter AT THE SAME PLACE that stands open is the same issue
-    /// (nothing written); one that stands closed is followed by a new issue linked to it. The place is in the
-    /// origin, so a report at another place never lands on an issue this act is not shown.
+    /// Files one issue under its recurrence key (the same report by the same reporter AT THE SAME PLACE): the OPEN
+    /// issue of the key is the same issue (nothing written); a closed one is followed by ONE follow-up, keyed by the
+    /// first issue and the closed one it follows (never by the act), so every later report while that follow-up
+    /// stands open lands on it; when it is closed too, the walk goes on to its own follow-up (the old recurrence
+    /// index, OLD `self_heal/issue_work/recurrence_index.rs`). The place is in the key, so a report at another place
+    /// never lands on an issue this act is not shown.
     fn file(&self, row: IssueRow, note: String) -> Result<(Id, IssueState, bool, Batch), Refusal> {
         let place = postcard::to_allocvec(&self.cx.place).expect("a place encodes: plain data");
         let first = Id::of(crate::issue::REPORT_ISSUE_PURPOSE, &[&report_issue_id(row.reporter, &row.subject, row.category).to_stored(), &place]);
-        let first_origin = first.to_stored().to_vec();
-        let standing = Act::entity_id(&kinds::ISSUE, &first_origin);
-        let (origin, row) = match self.issue(standing) {
-            Some((_, stood)) if stood.state == IssueState::Open => return Ok((standing, IssueState::Open, true, Batch::new())),
-            Some(_) => (Id::of(crate::issue::REPORT_ISSUE_PURPOSE, &[&first.to_stored(), &self.cx.act.to_stored()]).to_stored().to_vec(), IssueRow { follows: row.follows.or(Some(standing)), ..row }),
-            None => (first_origin, row),
-        };
-        let row = IssueRow { origin: origin.clone(), ..row };
-        let (id, batch) = self.put_entity(&kinds::ISSUE, origin, self.cx.place, LABEL, vec![(FIELD, field_of(&row))], Some(note), Vec::new())?;
-        Ok((id, IssueState::Open, false, batch))
+        let mut origin = first.to_stored().to_vec();
+        let mut follows = row.follows;
+        for _ in 0..ceilings::FOLLOW_UPS {
+            let standing = Act::entity_id(&kinds::ISSUE, &origin);
+            match self.issue(standing) {
+                Some((_, stood)) if stood.state == IssueState::Open => return Ok((standing, IssueState::Open, true, Batch::new())),
+                Some(_) => {
+                    follows = Some(standing);
+                    origin = follow_up_origin(first, standing);
+                }
+                None => {
+                    let row = IssueRow { origin: origin.clone(), follows, ..row };
+                    let (id, batch) = self.put_entity(&kinds::ISSUE, origin, self.cx.place, LABEL, vec![(FIELD, field_of(&row))], Some(note), Vec::new())?;
+                    return Ok((id, IssueState::Open, false, batch));
+                }
+            }
+        }
+        Err(refuse(words::REPORT_REFUSED, format!("more closed issues follow one another under this report than the ceiling of {}", ceilings::FOLLOW_UPS)))
     }
 
     /// `heal.report`: open to every role, a Guest too. The reporter is the proved actor.

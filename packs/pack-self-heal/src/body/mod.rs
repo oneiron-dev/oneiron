@@ -31,6 +31,8 @@ pub mod ceilings {
     pub const ROWS_WALKED: usize = 1_048_576;
     /// Ids a caller names in one list (refs of a note).
     pub const IDS: usize = 65_536;
+    /// Closed issues one report walks past to its open follow-up.
+    pub const FOLLOW_UPS: usize = 65_536;
 }
 
 pub struct HealBody {
