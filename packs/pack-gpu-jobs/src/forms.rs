@@ -28,7 +28,6 @@ pub mod names {
     pub const OUTPUT_ASK: Name = Name::new("gpu.form.output_ask");
     pub const OUTPUTS_SEEN: Name = Name::new("gpu.form.outputs_seen");
     pub const ATTEMPT_REF: Name = Name::new("gpu.form.attempt_ref");
-    pub const ATTEMPT_OUTCOME: Name = Name::new("gpu.form.attempt_outcome");
     pub const RENT_ARGS: Name = Name::new("gpu.form.rent_args");
     pub const BOX_REF: Name = Name::new("gpu.form.box_ref");
     pub const BOX_OUTCOME: Name = Name::new("gpu.form.box_outcome");
@@ -531,11 +530,6 @@ pub struct OutputsSeen {
 pub struct AttemptRef {
     pub order: Id,
     pub n: u16,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AttemptOutcome {
-    pub phase: AttemptPhase,
 }
 
 /// The input of `gpu.box.rent`: a box for attempt `n` of `order`. The amount and the payer's line are in the

@@ -240,3 +240,17 @@ fn a_box_whose_request_the_provider_does_not_know_yet_is_not_lost_on_one_not_the
     vault.tick_after(31_000);
     assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::Up]);
 }
+
+#[test]
+fn a_box_past_the_end_it_was_asked_with_is_let_go_by_the_placing_loop_with_one_request_and_a_box_in_use_is_not() {
+    let (mut vault, _, _) = a_box_for_a_running_attempt();
+    vault.tick_after(31_000);
+    assert_eq!(asked(&mut vault).iter().map(|one| one.downs).sum::<u32>(), 0, "a box whose attempt runs is not let go");
+    assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::Asked]);
+    // The end the box was asked with passes: the next pass of the placing loop lets it go, and no pass asks again.
+    let ends_at = boxes(&mut vault)[0].ends_at;
+    vault.tick_after(ends_at.0);
+    vault.tick_after(31_000);
+    assert_eq!(asked(&mut vault).iter().map(|one| one.downs).sum::<u32>(), 1, "one request at the provider");
+    assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::Gone]);
+}

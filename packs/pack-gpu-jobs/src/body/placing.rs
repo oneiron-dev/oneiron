@@ -33,7 +33,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     let (mut report, mut batch) = (PassReport::default(), Batch::new());
     let retry = RetryPolicy::of_setting(call.setting(&keys::RETRY).unwrap_or(&Value::Absent));
     let mut offers = call.offers();
-    let window_ms = call.setting_int(&keys::OFFER_STALE_AFTER_MS, crate::declaration::defaults::OFFER_STALE_AFTER_MS);
+    let window_ms = call.window_ms();
     // The open attempts, counted by workload (the rank rule) and by each cap their order counts against.
     let (mut running, mut capped): (BTreeMap<Id, u32>, BTreeMap<String, u32>) = (BTreeMap::new(), BTreeMap::new());
     let mut count = |order: &OrderRow| {
@@ -194,17 +194,30 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         write_state(call, &mut batch, id, OrderStateRow { state: OrderState::Open { blocked, earliest }, ..state.clone() })?;
         report.waiting += 1;
     }
-    boxes_looked_up(call, &mut batch, now)?;
+    if let Some(waits) = boxes_looked_up(call, &mut batch, now)? {
+        return Ok(waits);
+    }
     Ok(Answer { batch, ..answer(&report) })
 }
 
-/// Every box that is neither gone nor lost is looked up at its provider: a box that was asked for and is up is
-/// written up with its resource; a box the provider took away, or has none of under the key, is lost. What the
-/// provider cannot tell changes nothing: the box stays as it is and is asked again at the next pass.
-fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Refusal> {
+/// Every box that is neither gone nor lost: one that may be let go (the one rule of `gpu.box.let_go`) is let go
+/// with ONE request at its provider, through the port as the rent went, and is not asked again; any other is looked
+/// up: a box that was asked for and is up is written up with its resource; a box the provider took away, or has
+/// none of under the key, is lost. What the provider cannot tell changes nothing: the box stays as it is and is
+/// asked again at the next pass. A let-go the filler's own act is held for makes the pass wait on it.
+fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<Option<Answer>, Refusal> {
     for (key, row) in call.rows::<BoxRow>(&kinds::BOX, &[]) {
         let Some(box_id) = Id::from_stored(&key) else { continue };
         if matches!(row.state, BoxState::Gone | BoxState::Lost) {
+            continue;
+        }
+        let row_key = RowKey::by_id(kinds::BOX, box_id);
+        if row.state != BoxState::LettingGo && super::renting::may_be_let_go(call, &row) {
+            match super::renting::taken_down(call, box_id, &row) {
+                Ok(state) => *batch = std::mem::take(batch).put(call.draft_beside(&row_key, row_key.clone(), &BoxRow { state, ..row.clone() })?),
+                Err(core_pack_api::PortAnswer::Held(held)) => return Ok(Some(Answer::waiting_on(held))),
+                Err(_) => {}
+            }
             continue;
         }
         let Ok(told) = call.ask_port::<_, RentState>(ports::RENT, ports::RENT_LOOK_UP, &row.provider, &RentLookUp { key: box_id, account: row.account }) else { continue };
@@ -217,10 +230,9 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
             RentState::TakenAway | RentState::NotThere | RentState::Refused { .. } => BoxRow { state: BoxState::Lost, ..row.clone() },
             _ => continue,
         };
-        let row_key = RowKey::by_id(kinds::BOX, box_id);
         *batch = std::mem::take(batch).put(call.draft_beside(&row_key, row_key.clone(), &after)?);
     }
-    Ok(())
+    Ok(None)
 }
 
 /// The order waits for an attempt whose end was not confirmed.

@@ -11,13 +11,12 @@
 //!
 //! Modules: [`forms`] (rows, inputs, outputs and the ports' forms); the pure rules, values in and values out:
 //! [`fit`] with [`device`] and [`scope_bounds`] (whether an order fits a machine), [`blocker`] (the one list of
-//! reasons), [`rank`], [`place`] and [`selection`] (who starts first, and where), [`after`] (what follows an
+//! reasons), [`rank`] and [`place`] (who starts first, and where), [`after`] (what follows an
 //! attempt's end), [`decider`] (a slot and its lawful options), [`pin`] (the pinned workload and its shape),
-//! [`quote`], [`step`], [`write_off`] and [`billing`] (the quote, the end and the write-off of a rented attempt);
+//! [`quote`], [`step`] and [`write_off`] (the quote, the end and the write-off of a rented attempt);
 //! `body` (the verbs and the two loops).
 
 pub mod after;
-pub mod billing;
 pub mod blocker;
 mod body;
 pub mod decider;
@@ -30,7 +29,6 @@ pub mod place;
 pub mod quote;
 pub mod rank;
 pub mod scope_bounds;
-pub mod selection;
 pub mod step;
 pub mod write_off;
 
@@ -92,8 +90,6 @@ pub mod verbs {
     /// The same body as `place`, for a workload that opens a network: a send, which asks.
     pub const ORDER_PLACE_OPEN: Name = Name::new("gpu.order.place_open");
     pub const ORDER_CANCEL: Name = Name::new("gpu.order.cancel");
-    pub const ATTEMPT_LAUNCH: Name = Name::new("gpu.attempt.launch");
-    pub const ATTEMPT_STOP: Name = Name::new("gpu.attempt.stop");
     /// The Owner closes an attempt whose end cannot be confirmed; its order then starts nothing more.
     pub const ATTEMPT_WRITE_OFF: Name = Name::new("gpu.attempt.write_off");
     pub const BOX_RENT: Name = Name::new("gpu.box.rent");
@@ -118,7 +114,7 @@ pub mod effects {
     pub const ALL: &[Name] = &[ROWS, LAUNCH, STOP, RENT];
 }
 
-/// Its Setting keys. The first five are RISKY.
+/// Its Setting keys. Seven are RISKY: the list `RISKY` names them.
 pub mod keys {
     use core_pack_api::base::register::Name;
     /// RISKY. `off` (default), `on`, `paused`, `draining`: pairing alone makes no machine run work.
@@ -131,19 +127,16 @@ pub mod keys {
     pub const WRITE_OFF_WAIT_MS: Name = Name::new("gpu.write_off.wait_ms");
     /// RISKY. How long a stopped box keeps its disk, inside the quote.
     pub const RENT_KEEP_OUTPUT_MS: Name = Name::new("gpu.rent.keep_output_ms");
-    pub const RISKY: &[Name] = &[MACHINE_EXECUTION, MACHINE_NETWORK, RENT_ACCOUNTS, WRITE_OFF_WAIT_MS, RENT_KEEP_OUTPUT_MS, SCOPE_FILLED_BY];
+    pub const RISKY: &[Name] = &[MACHINE_EXECUTION, MACHINE_NETWORK, RENT_ACCOUNTS, WRITE_OFF_WAIT_MS, RENT_KEEP_OUTPUT_MS, OFFER_STALE_AFTER_MS, SCOPE_FILLED_BY];
 
-    pub const RENT_OVERFLOW_AFTER_MS: Name = Name::new("gpu.rent.overflow_after_ms");
     pub const MACHINE_KEEP_FREE: Name = Name::new("gpu.machine.keep_free");
     pub const MACHINE_WORK_ROLES: Name = Name::new("gpu.machine.work_roles");
     pub const MACHINE_ACCEPTS: Name = Name::new("gpu.machine.accepts");
-    pub const MACHINE_DRAIN_CLEAR_BY: Name = Name::new("gpu.machine.drain_clear_by");
     pub const LOOP_PLACE_EVERY: Name = Name::new("gpu.loop.place_every");
     pub const LOOP_SERVE_EVERY: Name = Name::new("gpu.loop.serve_every");
     pub const RETRY: Name = Name::new("gpu.retry");
     pub const CAPS: Name = Name::new("gpu.caps");
     pub const DECIDE_DEADLINE_MS: Name = Name::new("gpu.decide.deadline_ms");
-    pub const DECIDE_ASKS_PER_HOUR: Name = Name::new("gpu.decide.asks_per_hour");
     pub const DECIDE_PLACE_WAIT_REASK_MS: Name = Name::new("gpu.decide.place_wait_reask_ms");
     pub const RANK_OPTIONS_MAX: Name = Name::new("gpu.rank.options_max");
     pub const PLACE_OPTIONS_MAX: Name = Name::new("gpu.place.options_max");
@@ -152,10 +145,11 @@ pub mod keys {
     pub const WORKLOAD_OUTPUTS_MAX: Name = Name::new("gpu.workload.outputs_max");
     pub const REQUEST_DEVICE_CLAIMS_MAX: Name = Name::new("gpu.request.device_claims_max");
     pub const QUOTE_VALID_MS: Name = Name::new("gpu.quote.valid_ms");
-    /// An offer older than this is the offer of a machine that went away: it is not ready, and nothing is placed on
-    /// it. A placement no machine took for this long is taken back.
+    /// RISKY. An offer older than this is the offer of a machine that went away: it is not ready, nothing is placed
+    /// on it, and its open attempts are written unconfirmed. A placement no machine took for this long is written
+    /// unconfirmed, and its machine starts it no more. A value under two cadences of the serving loop is read as two
+    /// cadences (the old key, `jobs.status.stale_after_steps`, counted steps and meant two); no other floor.
     pub const OFFER_STALE_AFTER_MS: Name = Name::new("gpu.offer.stale_after_ms");
-    pub const SESSION_RENEW_LEAD_MS: Name = Name::new("gpu.session.renew_lead_ms");
     /// The pack that fills `gpu.scope` on a machine; empty (default): the machine launches nothing.
     pub const SCOPE_FILLED_BY: Name = Name::new("gpu.scope.filled_by");
     /// The pack that fills `gpu.decide`; empty (default): the default rule decides every slot.
@@ -289,6 +283,9 @@ pub mod words {
     pub const STOPPED: Name = Name::new("gpu.stopped");
     pub const REVOKED: Name = Name::new("gpu.revoked");
     pub const OUTPUT_MISMATCH: Name = Name::new("gpu.output_mismatch");
+    /// The word a scope refuses an output's fetch with when its payload is gone for good; the word of that output's
+    /// row. Any other refusal of a fetch proves nothing, and the output stays owed.
+    pub const OUTPUT_GONE: Name = Name::new("gpu.output_gone");
     /// The Owner wrote the attempt off: its end was never confirmed.
     pub const WRITTEN_OFF: Name = Name::new("gpu.written_off");
     // A drain.
@@ -303,7 +300,7 @@ pub mod words {
         NO_TOOL, NO_DEVICE, ABOVE_CEILING, DEVICE_BUSY, MEMORY_BUSY, THREADS_BUSY, DISK_SHORT, KEEP_FREE,
         RESUMABLE_ONLY, WARM_INPUT_ABSENT, AFTER_ORDER, CAP_FULL, RETRY_NOT_BEFORE, ATTEMPT_OPEN, ATTEMPT_UNCONFIRMED, WAIT_OVER,
         NO_ACCOUNT, BOX_HAS_NO_END, NOT_THE_ORDERS_LINE, BOX_STANDS, QUOTE_SHORT, QUOTE_STALE, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
-        START_WINDOW_PASSED, LOST, EXITED, MEMORY_LIMIT, DISK_LIMIT, TIME_LIMIT, STOPPED, REVOKED, OUTPUT_MISMATCH, WRITTEN_OFF,
+        START_WINDOW_PASSED, LOST, EXITED, MEMORY_LIMIT, DISK_LIMIT, TIME_LIMIT, STOPPED, REVOKED, OUTPUT_MISMATCH, OUTPUT_GONE, WRITTEN_OFF,
         DRAIN_NOT_CLEARABLE, PORT_ANSWER_UNREADABLE,
     ];
 }

@@ -9,7 +9,7 @@ mod serving;
 
 use crate::declaration::declaration;
 use crate::forms::{AttemptRow, OrderStateRow, PlacementRow};
-use crate::{jobs, kinds, verbs, words};
+use crate::{jobs, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -122,6 +122,14 @@ impl Call<'_> {
         self.setting(key).and_then(Value::as_int).unwrap_or(default).max(0) as u64
     }
 
+    /// The Setting `gpu.offer.stale_after_ms` as both loops read it: the age past which an offer is a gone
+    /// machine's, and the start window of a placement. Never under two cadences of the serving loop.
+    pub fn window_ms(&self) -> u64 {
+        use crate::declaration::defaults::{LOOP_EVERY_MS, OFFER_STALE_AFTER_MS};
+        let cadence = self.setting(&keys::LOOP_SERVE_EVERY).and_then(Value::as_map).and_then(|map| map.get("every_ms")).and_then(Value::as_int).map_or(LOOP_EVERY_MS, |ms| ms.max(0) as u64);
+        crate::fit::window_of(self.setting_int(&keys::OFFER_STALE_AFTER_MS, OFFER_STALE_AFTER_MS), cadence)
+    }
+
     /// The pack a Setting names as the filler of a port; `None` while the Setting is empty.
     pub fn filler(&self, key: &Name) -> Option<Name> {
         self.setting(key).and_then(Value::as_text).filter(|text| !text.is_empty()).and_then(|text| Name::parse(text).ok())
@@ -184,8 +192,6 @@ impl CompiledBody for GpuBody {
             n if n == &verbs::MACHINE_CLEAR_DRAIN => orders::clear_drain(&call),
             n if n == &jobs::LOOP_PLACE => placing::pass(&call),
             n if n == &jobs::LOOP_SERVE => serving::pass(&call),
-            n if n == &verbs::ATTEMPT_LAUNCH => serving::launch(&call),
-            n if n == &verbs::ATTEMPT_STOP => serving::stop(&call),
             n if n == &verbs::ATTEMPT_WRITE_OFF => serving::write_off(&call),
             n if n == &verbs::BOX_RENT => renting::rent(&call),
             _ => renting::let_go(&call),

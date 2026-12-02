@@ -3,7 +3,7 @@
 use super::{Call, answer, encode, numbered, part, parted, refuse};
 use crate::forms::{CancelArgs, CancelRow, DrainClearRow, MachineRef, MachineSeen, NETWORK_NONE, OfferRow, OpenRow, OrderListed, OrderOutcome, OrderRef, OrderRow, OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputsSeen, PlaceArgs, Wait, WorkloadPin, WorkloadRef, WorkloadRow, WorkloadSeen};
 use crate::pin::{PinBounds, check_pin_shape, check_request_shape, digest, request_within};
-use crate::{keys, kinds, purposes, verbs, words};
+use crate::{kinds, purposes, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -197,7 +197,7 @@ pub(super) fn clear_drain(call: &Call) -> Result<Answer, Refusal> {
     let key = RowKey::by_id(kinds::OFFER, machine);
     let offer: OfferRow = call.offers().into_iter().find(|(offered, _)| *offered == machine).map(|(_, offer)| offer).ok_or_else(|| refuse(words::NO_SUCH_MACHINE, "no machine of this id offers work"))?;
     if offer.facts.drained_since.is_none() {
-        return Err(refuse(words::DRAIN_NOT_CLEARABLE, format!("the machine is not drained; who may clear a drain is the Setting {}", keys::MACHINE_DRAIN_CLEAR_BY)));
+        return Err(refuse(words::DRAIN_NOT_CLEARABLE, "the machine is not drained: there is nothing to clear"));
     }
     // The offer has one writer, the serving loop on its machine: the clear writes a row of its own beside it, and
     // the loop's next pass reads the moment into its offer.

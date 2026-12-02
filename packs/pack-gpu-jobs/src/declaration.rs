@@ -27,11 +27,9 @@ pub mod defaults {
     /// Two cadences of the loops: the old `jobs.status.stale_after_steps` was two job steps.
     pub const OFFER_STALE_AFTER_MS: i64 = 2 * LOOP_EVERY_MS as i64;
     pub const RENT_KEEP_OUTPUT_MS: i64 = 43_200_000;
-    pub const RENT_OVERFLOW_AFTER_MS: i64 = 600_000;
     pub const RETRY_COUNT_MAX: i64 = 32;
     pub const DECIDE_DEADLINE_MS: i64 = 5_000;
     pub const DECIDE_DEADLINE_MAX_MS: i64 = 60_000;
-    pub const DECIDE_ASKS_PER_HOUR: i64 = 120;
     pub const DECIDE_PLACE_WAIT_REASK_MS: i64 = 60_000;
     pub const RANK_OPTIONS_MAX: i64 = 8;
     pub const PLACE_OPTIONS_MAX: i64 = 6;
@@ -40,7 +38,6 @@ pub mod defaults {
     pub const WORKLOAD_OUTPUTS_MAX: i64 = 32;
     pub const REQUEST_DEVICE_CLAIMS_MAX: i64 = 8;
     pub const QUOTE_VALID_MS: i64 = 600_000;
-    pub const SESSION_RENEW_LEAD_MS: i64 = 300_000;
 }
 
 /// The pack's declaration.
@@ -125,7 +122,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let mut let_go = rent_port(write(verbs::BOX_LET_GO, form::BOX_REF, form::BOX_OUTCOME, Undo::OneWay, &[effects::ROWS, effects::RENT]), &[ports::RENT_DOWN]);
     let_go.losses = vec![Loss::DataWithNoCopy];
     // A pass leaves states and placements that the next pass reads: no verb takes a pass back.
-    let place_loop = write(jobs::LOOP_PLACE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &rows).calling(ports::DECIDE, ports::DECIDE_CHOOSE).calling(ports::RENT, ports::RENT_LOOK_UP);
+    // It lets a box go when the rule of `gpu.box.let_go` allows it: a box nobody lets go costs until someone looks.
+    let place_loop = rent_port(write(jobs::LOOP_PLACE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &[effects::ROWS, effects::RENT]).calling(ports::DECIDE, ports::DECIDE_CHOOSE), &[ports::RENT_LOOK_UP, ports::RENT_DOWN]);
     // The serving loop launches, watches, stops and collects in its own act: it is judged for the whole vault, so it
     // writes each attempt's row where its order lies.
     let serve_loop = scope(write(jobs::LOOP_SERVE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &[effects::ROWS, effects::LAUNCH, effects::STOP]), &[ports::SCOPE_DESCRIBE, ports::SCOPE_LAUNCH, ports::SCOPE_LOOK_UP, ports::SCOPE_OUTPUT, ports::SCOPE_STOP, ports::SCOPE_SIGNAL, ports::SCOPE_FORGET]);
@@ -144,9 +142,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // A cancelled order is not opened again: a new order is placed.
         // The machine that serves a running attempt stops it at its next pass, when it reads the cancel row.
         write(verbs::ORDER_CANCEL, form::CANCEL_ARGS, form::ORDER_OUTCOME, Undo::OneWay, &[effects::ROWS, effects::STOP]),
-        // No money is declared on a launch: Line is never asked on the free path.
-        scope(write(verbs::ATTEMPT_LAUNCH, form::ATTEMPT_REF, form::ATTEMPT_OUTCOME, by(verbs::ORDER_CANCEL), &[effects::ROWS, effects::LAUNCH]), &[ports::SCOPE_DESCRIBE, ports::SCOPE_LAUNCH]),
-        scope(write(verbs::ATTEMPT_STOP, form::ATTEMPT_REF, form::ATTEMPT_OUTCOME, Undo::OneWay, &[effects::ROWS, effects::STOP]), &[ports::SCOPE_STOP]),
+        // A launch and a stop are no verbs of their own yet: the serving loop makes them inside its own act, and the
+        // filler's entry of `gpu.scope` is the inner act the Gate judges, with its own class.
         // Final: a written-off attempt is never confirmed again, and its key never starts again. In no preset:
         // the Owner's, or a Grant of his that names it.
         scope(write(verbs::ATTEMPT_WRITE_OFF, form::ATTEMPT_REF, form::ORDER_OUTCOME, Undo::OneWay, &rows), &[ports::SCOPE_LOOK_UP]),
@@ -171,7 +168,7 @@ fn map(entries: &[(&str, Value)]) -> Value {
     Value::Map(entries.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<BTreeMap<_, _>>())
 }
 
-/// The Setting keys, each with its default and its mark: six RISKY, the others NORMAL.
+/// The Setting keys, each with its default and its mark: seven RISKY, the others NORMAL.
 fn declared_keys() -> Vec<KeyDecl> {
     use defaults::*;
     let machine = [PlaceKind::Vault, PlaceKind::Machine];
@@ -195,12 +192,9 @@ fn declared_keys() -> Vec<KeyDecl> {
         // RISKY: how long a stopped box keeps its disk, inside the quote.
         // CHOICE[GQ-4]: the disk is kept inside the quote; no second hold is taken for it.
         KeyDecl::new(keys::RENT_KEEP_OUTPUT_MS, Value::Int(RENT_KEEP_OUTPUT_MS), Value::Int(RENT_KEEP_OUTPUT_MS), CompareRule::NotComparable).risky(),
-        // It delays a rent and refuses none.
-        KeyDecl::new(keys::RENT_OVERFLOW_AFTER_MS, Value::Int(RENT_OVERFLOW_AFTER_MS), Value::Int(RENT_OVERFLOW_AFTER_MS), CompareRule::LargerIsStricter).at(&project),
         KeyDecl::new(keys::MACHINE_KEEP_FREE, keep_free.clone(), keep_free, CompareRule::NotComparable).at(&machine),
         KeyDecl::new(keys::MACHINE_WORK_ROLES, empty_list(), empty_list(), CompareRule::NotComparable).at(&machine),
         KeyDecl::new(keys::MACHINE_ACCEPTS, name_of("any"), name_of("any"), CompareRule::NotComparable).at(&machine),
-        KeyDecl::new(keys::MACHINE_DRAIN_CLEAR_BY, name_of("after_readiness_check"), name_of("after_readiness_check"), CompareRule::NotComparable).at(&machine),
         KeyDecl::new(keys::LOOP_PLACE_EVERY, cadence.clone(), cadence.clone(), CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![jobs::LOOP_PLACE], waits_cleared: Vec::new() }),
         KeyDecl::new(keys::LOOP_SERVE_EVERY, cadence.clone(), cadence, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![jobs::LOOP_SERVE], waits_cleared: Vec::new() }),
         // What the pack tries again by itself; a person may always ask again. A count above 32 is read as 32.
@@ -208,7 +202,6 @@ fn declared_keys() -> Vec<KeyDecl> {
         // No cap by default.
         KeyDecl::new(keys::CAPS, empty_map(), empty_map(), CompareRule::NotComparable).at(&project),
         int(keys::DECIDE_DEADLINE_MS, DECIDE_DEADLINE_MS).at(&project),
-        int(keys::DECIDE_ASKS_PER_HOUR, DECIDE_ASKS_PER_HOUR).at(&project),
         int(keys::DECIDE_PLACE_WAIT_REASK_MS, DECIDE_PLACE_WAIT_REASK_MS).at(&project),
         int(keys::RANK_OPTIONS_MAX, RANK_OPTIONS_MAX),
         int(keys::PLACE_OPTIONS_MAX, PLACE_OPTIONS_MAX),
@@ -217,8 +210,10 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::WORKLOAD_OUTPUTS_MAX, WORKLOAD_OUTPUTS_MAX),
         int(keys::REQUEST_DEVICE_CLAIMS_MAX, REQUEST_DEVICE_CLAIMS_MAX),
         int(keys::QUOTE_VALID_MS, QUOTE_VALID_MS),
-        int(keys::OFFER_STALE_AFTER_MS, OFFER_STALE_AFTER_MS),
-        int(keys::SESSION_RENEW_LEAD_MS, SESSION_RENEW_LEAD_MS),
+        // RISKY: it decides what is placed, what is written unconfirmed and what a machine still starts. The old
+        // key it stands for counted steps and meant two; a value under two cadences of the serving loop is read
+        // as two cadences, and there is no other floor.
+        int(keys::OFFER_STALE_AFTER_MS, OFFER_STALE_AFTER_MS).risky(),
         // Which pack fills a port for this pack's calls: empty, no pack.
         // RISKY: the pack named here receives every workload's text, and its word ends an attempt and states the
         // hashes of its outputs.

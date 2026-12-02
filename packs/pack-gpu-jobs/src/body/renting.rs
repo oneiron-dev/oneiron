@@ -2,7 +2,7 @@
 //! body runs and gives it back when the body refuses. A provider is asked only under an account that
 //! `gpu.rent.accounts` names for the paying line, and only when it ends a box by itself.
 
-use super::{Call, answer, not_answered, numbered, part, refuse};
+use super::{Call, answer, encode, not_answered, numbered, part, refuse};
 use crate::forms::{AttemptRow, OpenRow, BoxOutcome, BoxRef, BoxRow, BoxState, OrderRow, OutputRow, RentArgs, RentDown, RentQuoteAsk, RentState, RentTerms, RentUp, WorkloadRow};
 use crate::{keys, kinds, ports, purposes, quote, words};
 use core_pack_api::base::fingerprint::Id;
@@ -10,7 +10,7 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, RowKey};
-use core_pack_api::{Amount, Answer, LineRead, PortAnswer};
+use core_pack_api::{Amount, Answer, LineRead, PortAnswer, PortCall};
 
 /// `gpu.box.rent`: a box for one attempt of one order.
 pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
@@ -80,6 +80,34 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
     Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state, ends_at: quoted.ends_at }) })
 }
 
+/// When a box is let go, for the verb and for the placing loop alike: the outputs of its attempt are held in the
+/// vault, or the attempt ended and the kept time has passed; its attempt never was (its order closed with no
+/// attempt of this number); or the end it was asked with has passed (its provider ended it already). No box is
+/// kept for ever, and none is let go under an attempt that runs.
+pub(super) fn may_be_let_go(call: &Call, row: &BoxRow) -> bool {
+    let attempt: Option<AttemptRow> = call.row(&numbered(kinds::ATTEMPT, row.order, row.n));
+    let ended_at = attempt.as_ref().filter(|attempt| attempt.end.is_some()).map(|attempt| attempt.started_at.0.saturating_add(attempt.end.as_ref().map_or(0, |end| end.occupied_ms)));
+    let kept_enough = ended_at.is_some_and(|at| call.cx.at >= Moment(at.saturating_add(call.setting_int(&keys::RENT_KEEP_OUTPUT_MS, 43_200_000))));
+    let declared = call.row::<OrderRow>(&RowKey::by_id(kinds::ORDER, row.order)).and_then(|order| call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload))).map(|pinned| pinned.pin.outputs).unwrap_or_default();
+    let held = ended_at.is_some() && declared.iter().all(|name| call.row::<OutputRow>(&super::orders::output_key(row.order, row.n, name)).is_some_and(|output| output.refused.is_none()));
+    let never_ran = attempt.is_none() && call.row::<OpenRow>(&part(kinds::OPEN, row.order, &[])).is_none();
+    held || kept_enough || never_ran || call.cx.at >= row.ends_at
+}
+
+/// One request to the box's provider to take it down, through the port: the state the answer leaves the box in.
+/// The fill is judged where the box's row lies (the placing loop's own act is the vault's): the provider keeps its
+/// own row of the box there.
+pub(super) fn taken_down(call: &Call, box_id: Id, row: &BoxRow) -> Result<BoxState, PortAnswer> {
+    let place = call.view.get(&RowKey::by_id(kinds::BOX, box_id)).map_or(call.cx.place, |row| row.place);
+    let down = PortCall::new(ports::RENT, ports::RENT_DOWN).filled_by(row.provider.clone()).at(place);
+    match call.core.call_port(&down, &encode(&RentDown { key: box_id, account: row.account, resource: row.resource.clone() }), None) {
+        PortAnswer::Answered(bytes) if matches!(postcard::from_bytes::<RentState>(&bytes), Ok(RentState::Gone { .. } | RentState::NotThere)) => Ok(BoxState::Gone),
+        // The request was made and its outcome is not known: the look-up of a later pass settles the box.
+        PortAnswer::Answered(_) | PortAnswer::DoneNotAtHand(_) => Ok(BoxState::LettingGo),
+        other => Err(other),
+    }
+}
+
 /// `gpu.box.let_go`: a box is not let go before the outputs of its attempt are held in the vault or the kept
 /// time has passed.
 pub(super) fn let_go(call: &Call) -> Result<Answer, Refusal> {
@@ -89,21 +117,11 @@ pub(super) fn let_go(call: &Call) -> Result<Answer, Refusal> {
     if row.state == BoxState::Gone {
         return Ok(answer(&BoxOutcome { box_id, state: row.state, ends_at: row.ends_at }));
     }
-    let attempt: Option<AttemptRow> = call.row(&numbered(kinds::ATTEMPT, row.order, row.n));
-    let ended_at = attempt.as_ref().filter(|attempt| attempt.end.is_some()).map(|attempt| attempt.started_at.0.saturating_add(attempt.end.as_ref().map_or(0, |end| end.occupied_ms)));
-    let kept_enough = ended_at.is_some_and(|at| call.cx.at >= Moment(at.saturating_add(call.setting_int(&keys::RENT_KEEP_OUTPUT_MS, 43_200_000))));
-    let declared = call.row::<OrderRow>(&RowKey::by_id(kinds::ORDER, row.order)).and_then(|order| call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload))).map(|pinned| pinned.pin.outputs).unwrap_or_default();
-    let held = ended_at.is_some() && declared.iter().all(|name| call.row::<OutputRow>(&super::orders::output_key(row.order, row.n, name)).is_some_and(|output| output.refused.is_none()));
-    // A box whose attempt never was (its order closed with no attempt of this number) holds no output; a box past
-    // the end it was asked with is ended by its provider already. Neither is kept for ever.
-    let never_ran = attempt.is_none() && call.row::<OpenRow>(&part(kinds::OPEN, row.order, &[])).is_none();
-    let past_its_end = call.cx.at >= row.ends_at;
-    if !held && !kept_enough && !never_ran && !past_its_end {
+    if !may_be_let_go(call, &row) {
         return Err(refuse(words::OUTPUTS_NOT_HELD, format!("the outputs of the box's attempt are not held in the vault yet, and the time of the Setting {} has not passed", keys::RENT_KEEP_OUTPUT_MS)));
     }
-    let state = match call.ask_port::<_, RentState>(ports::RENT, ports::RENT_DOWN, &row.provider, &RentDown { key: box_id, account: row.account, resource: row.resource.clone() }) {
-        Ok(RentState::Gone { .. } | RentState::NotThere) => BoxState::Gone,
-        Ok(_) | Err(PortAnswer::DoneNotAtHand(_)) => BoxState::LettingGo,
+    let state = match taken_down(call, box_id, &row) {
+        Ok(state) => state,
         Err(other) => return not_answered(other),
     };
     let batch = Batch::new().put(call.draft(key, &BoxRow { state, ..row.clone() })?);

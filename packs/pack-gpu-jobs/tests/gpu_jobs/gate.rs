@@ -192,7 +192,7 @@ fn a_workload_that_opens_a_network_is_refused_on_place_and_asks_as_a_send_on_pla
 }
 
 #[test]
-fn after_a_close_and_a_reopen_and_a_tick_the_scope_saw_one_launch_and_the_order_has_one_attempt() {
+fn after_a_close_and_a_reopen_once_the_attempt_row_is_committed_and_a_tick_the_scope_saw_one_launch_and_the_order_has_one_attempt() {
     let mut vault = vault();
     let order = running(&mut vault);
     vault.reopen();
@@ -600,4 +600,109 @@ fn a_cancel_of_an_order_whose_placement_no_machine_took_closes_it_once_the_start
     assert_eq!((read.state.state.clone(), read.placements.len()), (OrderState::Cancelled, 1), "the order closed as cancelled, and was not placed again: {read:?}");
     assert!(!rows_of_the_order(&mut vault, order).contains(&kinds::OPEN.to_string()), "and it is open no more");
     assert!(runs(&mut vault).is_empty(), "nothing was launched");
+}
+
+#[test]
+fn a_look_up_that_errs_for_longer_than_the_window_leaves_the_attempt_unconfirmed_and_the_owner_can_then_write_it_off() {
+    let mut vault = vault();
+    let order = running(&mut vault);
+    done(vault.owner_answer(scope_filler::LOOK_UPS_REFUSED, &(), vault_place()), &scope_filler::LOOK_UPS_REFUSED);
+    passes(&mut vault, 1);
+    let read = seen(&mut vault, order);
+    assert_eq!((read.attempts[0].1.phase, read.attempts[0].1.lookup_erred_since.is_some()), (AttemptPhase::Running, true), "inside the window a look-up that errs proves nothing: {read:?}");
+    // The look-up errs at every pass, for longer than the window: the attempt is unconfirmed, with the moment.
+    passes(&mut vault, 4);
+    let read = seen(&mut vault, order);
+    assert_eq!((read.attempts[0].1.phase, read.attempts[0].1.unconfirmed_since.is_some(), read.placements.len()), (AttemptPhase::Unconfirmed, true, 1), "unconfirmed after the window, and not placed again: {read:?}");
+    // So it can be written off: refused before the wait, done after it.
+    let attempt = pack_gpu_jobs::forms::AttemptRef { order, n: 1 };
+    assert_eq!(refused(vault.owner_answer(verbs::ATTEMPT_WRITE_OFF, &attempt, home())).word, words::WRITE_OFF_TOO_EARLY);
+    vault.tick_after(3_600_000);
+    let written = vault.owner_answer(verbs::ATTEMPT_WRITE_OFF, &attempt, home());
+    vault.done_or_confirmed(written, &verbs::ATTEMPT_WRITE_OFF);
+    assert_eq!(seen(&mut vault, order).state.state, OrderState::GivenUp { why: words::WRITTEN_OFF });
+}
+
+#[test]
+fn an_open_attempt_on_a_machine_whose_offer_is_old_is_written_unconfirmed_by_the_placing_side_and_runs_on_when_its_machine_is_back() {
+    let mut vault = vault();
+    let order = running(&mut vault);
+    // The machine goes away: its loop writes no offer and looks nothing up. Only the placing side can say so.
+    set(&mut vault, keys::SCOPE_FILLED_BY, Value::Text(String::new()));
+    passes(&mut vault, 4);
+    let read = seen(&mut vault, order);
+    assert_eq!((read.attempts[0].1.phase, read.attempts[0].1.unconfirmed_since.is_some(), read.attempts[0].1.end.clone(), read.placements.len()), (AttemptPhase::Unconfirmed, true, None, 1), "unconfirmed, with no end, and not placed again: {read:?}");
+    // The machine is back: its scope tells that the key runs, and the attempt runs on as the one launch.
+    set(&mut vault, keys::SCOPE_FILLED_BY, Value::Text(FILLER.into()));
+    passes(&mut vault, 3);
+    let read = seen(&mut vault, order);
+    assert_eq!((read.state.state.clone(), read.attempts[0].1.phase, read.placements.len()), (OrderState::Placed { n: 1 }, AttemptPhase::Running, 1), "{read:?}");
+    assert_eq!(runs(&mut vault).iter().map(|run| run.asked).collect::<Vec<_>>(), vec![1], "one launch of the key");
+}
+
+#[test]
+fn a_window_of_zero_is_read_as_two_cadences_so_an_order_is_still_placed_and_launched_and_a_members_change_of_the_key_is_refused() {
+    let mut vault = vault();
+    serving(&mut vault);
+    set(&mut vault, keys::OFFER_STALE_AFTER_MS, Value::Int(0));
+    let order = placed(&mut vault);
+    passes(&mut vault, 3);
+    let read = seen(&mut vault, order);
+    assert_eq!(read.attempts.iter().map(|(n, attempt)| (*n, attempt.phase)).collect::<Vec<_>>(), vec![(1, AttemptPhase::Running)], "at 0 every offer would be old and nothing placed: {read:?}");
+    assert_eq!(runs(&mut vault).iter().map(|run| run.asked).collect::<Vec<_>>(), vec![1]);
+    // The key decides what is placed and what a machine still starts: it is risky, and a member's change is refused.
+    let bea = vault.let_in("Bea", Some(home()));
+    vault.give(Holder::person(bea.person), None, &[SET], Reach::Vault);
+    let refusal = refused(vault.set(Some(bea.key), keys::OFFER_STALE_AFTER_MS, Value::Int(1)));
+    assert_eq!(refusal.word.as_str(), "setting.risky_needs_owner", "{refusal:?}");
+}
+
+/// An attempt that ended at its scope with one output the machine does not serve: after two passes it is owed.
+fn an_attempt_whose_output_is_owed(vault: &mut Vault, order: Id) -> Id {
+    let key = seen(vault, order).placements.last().expect("placed").1.key;
+    done(vault.owner_answer(scope_filler::OUTPUTS_DOWN, &(), vault_place()), &scope_filler::OUTPUTS_DOWN);
+    done(vault.owner_answer(FINISH, &Finish { key, exit: 0, occupied_ms: 1_000, outputs: vec![("model.bin".into(), b"bytes that stay on the machine".to_vec())] }, vault_place()), &FINISH);
+    passes(vault, 2);
+    let read = seen(vault, order);
+    let attempt = &read.attempts.last().expect("an attempt").1;
+    assert!(attempt.end.is_none() && attempt.output_owed_since.is_some() && matches!(read.state.state, OrderState::Placed { .. }), "the output is owed, with the moment since which: {read:?}");
+    key
+}
+
+#[test]
+fn a_cancel_of_an_order_whose_output_is_owed_ends_the_attempt_and_closes_the_order_and_the_scope_may_then_forget() {
+    let mut vault = vault();
+    let order = running(&mut vault);
+    an_attempt_whose_output_is_owed(&mut vault, order);
+    let _: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order, why: words::STOPPED }, home());
+    passes(&mut vault, 3);
+    let read = seen(&mut vault, order);
+    assert_eq!((read.state.state.clone(), read.attempts[0].1.phase, read.attempts[0].1.end.as_ref().map(|end| (end.cause.clone(), end.occupied_ms))), (OrderState::Cancelled, AttemptPhase::Ended, Some((words::EXITED, 1_000))), "the end the scope told is written though an output is owed: {read:?}");
+    assert!(matches!(runs(&mut vault).as_slice(), [Run { forgotten: true, .. }]), "and the machine keeps the payload no longer");
+}
+
+#[test]
+fn an_output_whose_payload_is_gone_for_good_ends_the_wait_with_its_word_and_an_output_owed_past_the_wait_is_written_off_by_the_owner() {
+    let mut vault = vault();
+    let order = running(&mut vault);
+    let key = an_attempt_whose_output_is_owed(&mut vault, order);
+    // The machine serves outputs again, and says of this one that its payload is gone: that is final.
+    done(vault.owner_answer(scope_filler::PAYLOAD_GONE, &ScopeKey { key }, vault_place()), &scope_filler::PAYLOAD_GONE);
+    done(vault.owner_answer(scope_filler::OUTPUTS_DOWN, &(), vault_place()), &scope_filler::OUTPUTS_DOWN);
+    passes(&mut vault, 3);
+    let read = seen(&mut vault, order);
+    assert_eq!(read.outputs.iter().map(|(_, name, row)| (name.as_str(), row.refused.clone())).collect::<Vec<_>>(), vec![("model.bin", Some(words::OUTPUT_GONE))], "the output's row says why it is not home: {read:?}");
+    assert_eq!(read.attempts[0].1.end.as_ref().map(|end| end.cause.clone()), Some(words::EXITED), "and the attempt has its end: {read:?}");
+    assert!(!matches!(read.state.state, OrderState::Placed { .. }), "the order is placed no longer: {:?}", read.state);
+    // A second order: its output did not answer for longer than the wait. The Owner writes the attempt off.
+    let second = placed(&mut vault);
+    passes(&mut vault, 3);
+    an_attempt_whose_output_is_owed(&mut vault, second);
+    let attempt = pack_gpu_jobs::forms::AttemptRef { order: second, n: 1 };
+    assert_eq!(refused(vault.owner_answer(verbs::ATTEMPT_WRITE_OFF, &attempt, home())).word, words::WRITE_OFF_TOO_EARLY, "not before the wait");
+    vault.tick_after(3_600_000);
+    let written = vault.owner_answer(verbs::ATTEMPT_WRITE_OFF, &attempt, home());
+    vault.done_or_confirmed(written, &verbs::ATTEMPT_WRITE_OFF);
+    let read = seen(&mut vault, second);
+    assert_eq!((read.state.state.clone(), read.attempts[0].1.end.as_ref().map(|end| end.cause.clone())), (OrderState::GivenUp { why: words::WRITTEN_OFF }, Some(words::WRITTEN_OFF)), "{read:?}");
 }

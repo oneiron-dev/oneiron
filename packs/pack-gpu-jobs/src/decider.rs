@@ -19,8 +19,6 @@ use core_pack_api::rows::scope::Moment;
 /// The option of the place slot that picks no machine. Old: `PLACE_WAIT`.
 pub const PLACE_WAIT: &str = "wait";
 
-/// One hour, the span of a slot's ask ceiling. Old: `HOUR_MS`.
-const HOUR_MS: u64 = 3_600_000;
 
 /// The old `PLACE_WAIT_REASK_MS_MAX`.
 const PLACE_WAIT_REASK_MS_MAX: u64 = 3_600_000;
@@ -32,7 +30,6 @@ pub struct SlotPolicy {
     pub filled_by: Option<Name>,
     /// `gpu.decide.deadline_ms`, at most 60000.
     pub deadline_ms: u64,
-    pub asks_per_hour: u32,
     /// `gpu.decide.place_wait_reask_ms`, at most 3600000.
     pub place_wait_reask_ms: u64,
 }
@@ -46,26 +43,8 @@ impl SlotPolicy {
         SlotPolicy {
             filled_by,
             deadline_ms: int(&keys::DECIDE_DEADLINE_MS, defaults::DECIDE_DEADLINE_MS).min(defaults::DECIDE_DEADLINE_MAX_MS.unsigned_abs()),
-            asks_per_hour: u32::try_from(int(&keys::DECIDE_ASKS_PER_HOUR, defaults::DECIDE_ASKS_PER_HOUR)).unwrap_or(u32::MAX),
             place_wait_reask_ms: int(&keys::DECIDE_PLACE_WAIT_REASK_MS, defaults::DECIDE_PLACE_WAIT_REASK_MS).min(PLACE_WAIT_REASK_MS_MAX),
         }
-    }
-}
-
-/// The asks of one hour. Old: `SlotAskWindow`: a fixed one-hour window, the hour counted from the epoch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct AskWindow {
-    pub hour_started: Moment,
-    pub asked: u32,
-}
-
-impl AskWindow {
-    /// The window after one more ask at `now`, or `None` when the hour's asks are spent: a refused ask counts
-    /// nothing. An ask in a later (or an earlier) hour opens that hour's window. Old: `SlotAskWindow::admit`.
-    pub fn admit(self, now: Moment, policy: &SlotPolicy) -> Option<AskWindow> {
-        let hour_started = Moment(now.0 / HOUR_MS * HOUR_MS);
-        let asked = if self.hour_started == hour_started { self.asked } else { 0 };
-        (asked < policy.asks_per_hour).then_some(AskWindow { hour_started, asked: asked + 1 })
     }
 }
 
@@ -130,35 +109,21 @@ mod tests {
         Decision { options: options.iter().map(|option| (*option).to_owned()).collect(), pick: options.first().map_or_else(String::new, |pick| (*pick).to_owned()), by: DECIDED_BY_DEFAULT, why: "the rule".into() }
     }
 
-    fn policy(asks_per_hour: u32) -> SlotPolicy {
-        SlotPolicy { filled_by: Some(Name::new("decider")), deadline_ms: 5_000, asks_per_hour, place_wait_reask_ms: 60_000 }
+    fn policy() -> SlotPolicy {
+        SlotPolicy { filled_by: Some(Name::new("decider")), deadline_ms: 5_000, place_wait_reask_ms: 60_000 }
     }
 
     /// The old defaults, the old ceilings (a value above one is the ceiling), and an empty filler is none.
     #[test]
     fn the_policy_reads_the_old_defaults_and_ceilings() {
         let read = SlotPolicy::of_settings(&SettingsInForce::new());
-        assert_eq!(read, SlotPolicy { filled_by: None, deadline_ms: 5_000, asks_per_hour: 120, place_wait_reask_ms: 60_000 });
+        assert_eq!(read, SlotPolicy { filled_by: None, deadline_ms: 5_000, place_wait_reask_ms: 60_000 });
         let mut settings = SettingsInForce::new();
         settings.insert(keys::DECIDE_DEADLINE_MS, Value::Int(600_000));
         settings.insert(keys::DECIDE_PLACE_WAIT_REASK_MS, Value::Int(i64::MAX));
-        settings.insert(keys::DECIDE_ASKS_PER_HOUR, Value::Int(-3));
         settings.insert(keys::DECIDE_FILLED_BY, Value::Text("decider".into()));
         let read = SlotPolicy::of_settings(&settings);
-        assert_eq!(read, SlotPolicy { filled_by: Some(Name::new("decider")), deadline_ms: 60_000, asks_per_hour: 120, place_wait_reask_ms: 3_600_000 });
-    }
-
-    /// The old `SlotAskWindow::admit`: at most the hour's asks, a refused ask counts nothing, a new hour opens.
-    #[test]
-    fn the_hour_admits_its_asks_and_no_more() {
-        let mut window = AskWindow::default();
-        for _ in 0..2 {
-            window = window.admit(Moment(HOUR_MS + 5), &policy(2)).expect("admitted");
-        }
-        assert_eq!(window, AskWindow { hour_started: Moment(HOUR_MS), asked: 2 });
-        assert_eq!(window.admit(Moment(2 * HOUR_MS - 1), &policy(2)), None);
-        assert_eq!(window.admit(Moment(2 * HOUR_MS), &policy(2)), Some(AskWindow { hour_started: Moment(2 * HOUR_MS), asked: 1 }));
-        assert_eq!(AskWindow::default().admit(Moment(7), &policy(0)), None, "a ceiling of 0 asks nothing");
+        assert_eq!(read, SlotPolicy { filled_by: Some(Name::new("decider")), deadline_ms: 60_000, place_wait_reask_ms: 3_600_000 });
     }
 
     #[test]
@@ -172,8 +137,8 @@ mod tests {
     /// The old `decide_slot`: no ask under two options; the ask keeps the rule's order and its pick.
     #[test]
     fn a_slot_is_asked_only_with_two_options_in_the_rules_order() {
-        assert_eq!(ask_for(Name::new("gpu.slot.rank"), &rule(&["a"]), &[], &policy(1)), None);
-        let ask = ask_for(Name::new("gpu.slot.place"), &rule(&["m2", "m1", PLACE_WAIT]), &[("m1".into(), "idle".into())], &policy(1)).expect("asked");
+        assert_eq!(ask_for(Name::new("gpu.slot.rank"), &rule(&["a"]), &[], &policy()), None);
+        let ask = ask_for(Name::new("gpu.slot.place"), &rule(&["m2", "m1", PLACE_WAIT]), &[("m1".into(), "idle".into())], &policy()).expect("asked");
         assert_eq!(ask.options.iter().map(|option| (option.id.as_str(), option.facts.as_str())).collect::<Vec<_>>(), vec![("m2", ""), ("m1", "idle"), (PLACE_WAIT, "")]);
         assert_eq!((ask.default.as_str(), ask.deadline_ms), ("m2", 5_000));
     }
@@ -182,7 +147,7 @@ mod tests {
     #[test]
     fn only_an_answer_among_the_options_decides() {
         let filler = Name::new("decider");
-        let ask = ask_for(Name::new("gpu.slot.place"), &rule(&["m2", "m1"]), &[], &policy(1)).expect("asked");
+        let ask = ask_for(Name::new("gpu.slot.place"), &rule(&["m2", "m1"]), &[], &policy()).expect("asked");
         let answer = |pick: &str| SlotAnswer { pick: pick.into(), why: "cheaper".into() };
         let by_filler = decided(&ask, rule(&["m2", "m1"]), Some(&answer("m1")), &filler);
         assert_eq!((by_filler.pick.as_str(), &by_filler.by, by_filler.why.as_str()), ("m1", &filler, "cheaper"));

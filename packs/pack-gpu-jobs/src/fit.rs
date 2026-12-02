@@ -80,6 +80,14 @@ pub fn window_passed(since: Moment, now: Moment, window_ms: u64) -> bool {
     now.0.saturating_sub(since.0) > window_ms
 }
 
+/// The window `gpu.offer.stale_after_ms` stands for under a serving loop of `cadence_ms`: a value under two
+/// cadences is read as two cadences. A machine writes its offer once a cadence, so a shorter window would read
+/// every machine as gone and take every placement back. Old: `jobs.status.stale_after_steps` counted steps, and
+/// meant two.
+pub fn window_of(value_ms: u64, cadence_ms: u64) -> u64 {
+    value_ms.max(cadence_ms.saturating_mul(2))
+}
+
 /// The value of `gpu.machine.execution` under which a machine serves.
 pub const EXECUTION_ON: &str = "on";
 /// The value of `gpu.machine.execution` while a machine finishes what runs and takes nothing new.
@@ -208,6 +216,14 @@ mod tests {
     use super::fixtures::*;
     use super::*;
     use crate::forms::{RunningHere, WarmInput};
+
+    /// `gpu.offer.stale_after_ms` under two cadences of the serving loop is read as two cadences: at 0 every offer
+    /// would be a gone machine's. Above two cadences the value stands; there is no other floor.
+    #[test]
+    fn a_window_under_two_cadences_of_the_serving_loop_is_read_as_two_cadences() {
+        assert_eq!((window_of(0, 30_000), window_of(59_999, 30_000), window_of(60_001, 30_000)), (60_000, 60_000, 60_001));
+        assert_eq!(window_of(1, u64::MAX), u64::MAX, "the floor saturates");
+    }
 
     fn words_of(blocked: &[Blocker]) -> Vec<&str> {
         blocked.iter().map(|b| b.word.as_str()).collect()

@@ -31,10 +31,11 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
     }
 }
 
-/// Five keys are risky and no other: the machine's switch, its network, the accounts that may be rented under,
-/// the wait before a write-off, and how long a stopped box keeps its disk.
+/// Seven keys are risky and no other: the machine's switch, its network, the accounts that may be rented under,
+/// the wait before a write-off, how long a stopped box keeps its disk, the age of an offer that decides what is
+/// placed and what a machine still starts, and the pack that fills the scope.
 #[test]
-fn five_keys_are_risky_and_every_other_key_is_normal() {
+fn seven_keys_are_risky_and_every_other_key_is_normal() {
     let risky: Vec<Name> = declaration().keys.iter().filter(|key| !key.set_by.is_normal()).map(|key| key.name.clone()).collect();
     assert_eq!(risky, keys::RISKY.to_vec());
 }

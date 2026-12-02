@@ -32,6 +32,10 @@ pub const OUTPUTS_DOWN: Name = Name::new("scope-stand-in.outputs_down");
 pub const STARTS: Name = Name::new("scope-stand-in.starts");
 /// A test's verb: the machine refuses every stop from now on.
 pub const STOPS_REFUSED: Name = Name::new("scope-stand-in.stops_refused");
+/// A test's verb: the machine answers no look-up from now on (it is refused); called again, it answers again.
+pub const LOOK_UPS_REFUSED: Name = Name::new("scope-stand-in.look_ups_refused");
+/// A test's verb: the payload of this key is gone from the machine for good (a disk that was cleaned).
+pub const PAYLOAD_GONE: Name = Name::new("scope-stand-in.payload_gone");
 const ROWS: Name = Name::new("scope-stand-in.rows");
 const UNREADABLE: Name = Name::new("scope-stand-in.unreadable");
 
@@ -93,6 +97,8 @@ pub fn filler() -> (Declaration, ScopeFiller) {
         write(OUTPUTS_DOWN, form::NOTHING),
         write(STOPS_REFUSED, form::NOTHING),
         write(STARTS, form::SCOPE_KEY),
+        write(LOOK_UPS_REFUSED, form::NOTHING),
+        write(PAYLOAD_GONE, form::SCOPE_KEY),
     ];
     d.ports_filled = vec![ports::SCOPE];
     d.grant_asked.powers = ["describe", "launch", "stop", "forget", "signal", "look_up", "output"].into_iter().map(entry).chain([pack_gpu_jobs::verbs::ORDER_READ, pack_gpu_jobs::verbs::OUTPUT_READ]).collect();
@@ -146,12 +152,15 @@ impl CompiledBody for ScopeFiller {
         }
         // A switch of the stand-in: a row under the switch's name in the table of the drain, put or taken away.
         let switch = |name: &Name| RowKey::new(DRAINED, name.as_str().as_bytes().to_vec());
-        if name == &OUTPUTS_DOWN || name == &STOPS_REFUSED {
+        if name == &OUTPUTS_DOWN || name == &STOPS_REFUSED || name == &LOOK_UPS_REFUSED {
             let batch = if view.get(&switch(name)).is_some() { Batch::new().delete(switch(name)) } else { Batch::new().put(Draft::of(switch(name), DRAINED, cx.place, &cx.at.0)) };
             return Ok(Answer { output: encode(&ScopeState::NotKnown), batch, ..Answer::default() });
         }
         if name == &entry("output") && view.get(&switch(&OUTPUTS_DOWN)).is_some() {
             return Err(Refusal::new(UNREADABLE, "the machine serves no output now"));
+        }
+        if name == &entry("look_up") && view.get(&switch(&LOOK_UPS_REFUSED)).is_some() {
+            return Err(Refusal::new(UNREADABLE, "the machine answers no look-up now"));
         }
         if name == &entry("stop") && view.get(&switch(&STOPS_REFUSED)).is_some() {
             return Err(Refusal::new(UNREADABLE, "the machine refuses a stop now"));
@@ -181,6 +190,10 @@ impl CompiledBody for ScopeFiller {
         }
         if name == &entry("output") {
             let ask: ScopeOutputAsk = read(input)?;
+            // A payload that is gone is refused for good, with the port's own word for it.
+            if run(view, ask.key).is_some_and(|run| run.forgotten) {
+                return Err(Refusal::new(words::OUTPUT_GONE, "the payload of this key is gone from the machine"));
+            }
             let bytes = run(view, ask.key).and_then(|run| run.outputs.into_iter().find(|(name, _)| name == &ask.name)).map(|(_, bytes)| bytes).unwrap_or_default();
             let served = if bytes == SERVED_OTHERWISE { &bytes[1..] } else { &bytes[..] };
             let stretch = served.get(ask.from as usize..(ask.from + ask.len) as usize).unwrap_or_default().to_vec();
@@ -208,7 +221,7 @@ impl CompiledBody for ScopeFiller {
             return Ok(Answer { output: encode(&state.map_or(ScopeState::NotKnown, |run| run.state)), ..Answer::default() });
         }
         let Some(before) = state else { return Ok(Answer { output: encode(&ScopeState::NotKnown), ..Answer::default() }) };
-        if name == &entry("forget") {
+        if name == &entry("forget") || name == &PAYLOAD_GONE {
             return Ok(put(cx, view, key, &Run { outputs: Vec::new(), forgotten: true, ..before }));
         }
         // A stop at or past the cutoff finds the workload ended by the scope's own cutoff.

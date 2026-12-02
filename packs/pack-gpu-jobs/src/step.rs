@@ -59,20 +59,6 @@ pub fn due(started_at: Moment, maximum_ms: u64, last_step: Moment, now: Moment) 
     due
 }
 
-/// How far past its maximum an attempt ran, when it ran more than 10 percent past it: the cost of the run, for
-/// operations. Old: `report_overrun`.
-pub fn overrun_ms(maximum_ms: u64, occupied_ms: u64) -> Option<u64> {
-    let over = occupied_ms.checked_sub(maximum_ms)?;
-    (u128::from(over) * 10 > u128::from(maximum_ms)).then_some(over)
-}
-
-/// True when the next paid attempt of a long session is due: the run time reached the maximum less
-/// `renew_lead_ms` (`gpu.session.renew_lead_ms`), so it is quoted, paid and sent before this one's cutoff.
-/// From the intent of the old open pull request 10521.
-pub fn renew_due(started_at: Moment, maximum_ms: u64, renew_lead_ms: u64, now: Moment) -> bool {
-    now.0.saturating_sub(started_at.0) >= maximum_ms.saturating_sub(renew_lead_ms)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,21 +101,5 @@ mod tests {
         assert_eq!(due(START, 1_000, at(600), at(100)), vec![]);
         assert_eq!(due(START, u64::MAX, at(0), Moment(u64::MAX)), vec![Due::Checkpoint(95), Due::Warning], "no stop short of the maximum");
         assert_eq!(due(START, u64::MAX, at(0), Moment(u64::MAX / 2 + 1 + START.0)), vec![Due::Checkpoint(50)]);
-    }
-
-    /// The old `report_overrun`: only past 10 percent of the maximum.
-    #[test]
-    fn an_overrun_counts_past_ten_percent_of_the_maximum() {
-        assert_eq!(overrun_ms(1_000, 900), None);
-        assert_eq!(overrun_ms(1_000, 1_100), None);
-        assert_eq!(overrun_ms(1_000, 1_101), Some(101));
-        assert_eq!(overrun_ms(u64::MAX, u64::MAX), None);
-    }
-
-    #[test]
-    fn the_next_paid_attempt_is_due_the_lead_before_the_maximum() {
-        assert!(!renew_due(START, 10_000, 3_000, at(6_999)));
-        assert!(renew_due(START, 10_000, 3_000, at(7_000)));
-        assert!(renew_due(START, 1_000, 3_000, at(0)), "a lead longer than the maximum renews at once");
     }
 }
