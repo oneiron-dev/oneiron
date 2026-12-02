@@ -91,10 +91,10 @@ fn the_ports_answers_are_agent_dispatchs_forms_byte_for_byte() {
 
 #[test]
 fn a_run_request_reads_field_by_field_in_the_order_of_agent_dispatchs_names() {
-    let run = SeatRun { run: RunRef::Child { child: id("child") }, id: id("try"), agent: id("agent"), number: 2, wakes: Vec::new(), line: None, recipe: None, wrap_at: Some(Moment(1)), child: None, left: Some(vec![4]) };
+    let run = SeatRun { run: RunRef::Child { asker: id("asker"), child: id("child") }, id: id("try"), agent: id("agent"), number: 2, wakes: Vec::new(), line: None, recipe: None, wrap_at: Some(Moment(1)), child: None, left: Some(vec![4]) };
     let bytes = postcard::to_allocvec(&run).unwrap();
     let mut expected = vec![1];
-    for part in [id("child"), id("try"), id("agent")] {
+    for part in [id("asker"), id("child"), id("try"), id("agent")] {
         expected.extend(postcard::to_allocvec(&part).unwrap());
     }
     expected.extend([2, 0, 0, 0, 1, 1, 0, 1, 1, 4]);
@@ -122,7 +122,7 @@ fn a_request_carries_the_instructions_and_the_wakes_by_reference_only() {
     let run = SeatRun { run: RunRef::OfAgent { agent: id("agent"), n: 1 }, id: id("try"), agent: id("agent"), number: 1, wakes: vec![wake], line: None, recipe: None, wrap_at: None, child: None, left: None };
     let messages = request(&definition, &run);
     assert_eq!(messages[0], Message { role: Role::System, parts: vec![Part::Text { text: "be brief".to_string(), signature: None }] });
-    let expected = format!("[{{\"wake\":\"{}\",\"kind\":\"chat.message\",\"row\":\"chat.message/ab01\",\"class\":\"Steer\"}}]", id("wake").to_hex());
+    let expected = format!("[{{\"wake\":\"{}\",\"kind\":\"chat.message\",\"row\":\"chat.message/ab01\",\"class\":\"steer\"}}]", id("wake").to_hex());
     assert_eq!(messages[1], Message { role: Role::User, parts: vec![Part::Text { text: expected, signature: None }] });
 }
 
@@ -161,10 +161,11 @@ impl core_pack_api::CoreCalls for RepeatedTry {
     }
 }
 
-// Sentence 3, the seat's side of a repeat: when the attempt was done before and its answer is not kept, the entry
+// A UNIT TEST on a hand-written core (no way through the Gate repeats one call): sentence 3, the seat's side of a
+// repeat: when the attempt was done before and its answer is not kept, the entry
 // ends with its declared word and calls nothing again (the attempt verb once, no second attempt, no other verb).
 #[test]
-fn a_repeated_try_whose_attempt_answer_is_not_at_hand_ends_with_its_word_and_sends_nothing_again() {
+fn on_a_hand_written_core_a_repeated_try_whose_attempt_is_not_at_hand_sends_nothing_again() {
     let core = RepeatedTry { calls: Default::default() };
     let run = SeatRun { run: RunRef::OfAgent { agent: id("agent"), n: 1 }, id: id("try"), agent: id("agent"), number: 1, wakes: Vec::new(), line: None, recipe: None, wrap_at: None, child: None, left: None };
     let answer = crate::body().run(&core, &postcard::to_allocvec(&run).unwrap()).expect("an answer");

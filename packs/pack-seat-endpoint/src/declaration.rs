@@ -26,7 +26,7 @@ pub fn declaration() -> Declaration {
     d.ports_filled = vec![outside::DISPATCH_SEAT];
     d.words = Words {
         purposes: Vec::new(),
-        receipt_words: vec![words::ANSWERED, words::REFUSED_BY_ENDPOINT],
+        receipt_words: vec![words::ANSWERED, words::REFUSED_BY_ENDPOINT, words::END_NOT_KNOWN],
         error_words: vec![words::UNREADABLE, words::NOT_THIS_SEAT, words::AGENT_OFF, words::NO_ENDPOINT_NAMED, words::SLUG_NOT_BOUND, words::ANSWER_NOT_AT_HAND],
         role_presets: Vec::new(),
     };
@@ -39,9 +39,12 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The entry of `dispatch.seat.run`, a write of reversible work done once per try (NAMES[agent-dispatch]). It reaches
-/// one effect: the request it hands to `model-routing`, whose attempt reaches that pack's own. Its answer carries the endpoint's
-/// words (the exhaust), so the Gate keeps none of it past an erase.
+/// The entry of `dispatch.seat.run`, a write of reversible work done once per try. It reaches one effect: the request
+/// it hands to `model-routing`, whose attempt (`Undo::OneWay`) reaches that pack's own. Its answer carries the
+/// endpoint's words (the exhaust), so the Gate keeps none of it past an erase.
+/// The undo is the port's, not the guide's "a send is one-way": agent-dispatch's names fix the entry as reversible
+/// work and say it "must not be declared so that its own call is held (not a send, not one-way)": a one-way entry
+/// is held for an ask and the dispatcher fails the run `dispatch.seat_waits_for_an_ask` (NAMES[agent-dispatch]).
 fn run_entry() -> VerbDecl {
     let mut entry = VerbDecl::write(verbs::SEAT_RUN, form::SEAT_RUN, form::SEAT_ENDED, REVERSIBLE_WORK, Undo::Unstated, &[crate::effects::REQUEST_HANDED]).filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_RUN);
     entry.answer_not_kept = true;

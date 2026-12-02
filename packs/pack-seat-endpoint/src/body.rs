@@ -91,12 +91,34 @@ pub fn may_attempt(shown: &OffersShown, slug: &str) -> Result<(), Name> {
     }
 }
 
+/// The word the endpoint is sent for a wake's class: fixed words, not the enum's names.
+fn class_word(class: MessageClass) -> &'static str {
+    match class {
+        MessageClass::Interrupt => "interrupt",
+        MessageClass::Steer => "steer",
+        MessageClass::FollowUp => "follow_up",
+        MessageClass::Digest => "digest",
+    }
+}
+
+/// How a failed answer ends, told apart by whether the request left (old `dispatcher/execution.rs:38, :64-73`: no
+/// text of the provider's is handed on, only the class's word). `None`: nothing left, no receipt word says the
+/// endpoint was reached.
+pub fn receipt_of_a_failure(class: FailureClass) -> Option<Name> {
+    use FailureClass::*;
+    match class {
+        NotSent | RouteRefused => None,
+        Timeout | CutAfterSend => Some(words::END_NOT_KNOWN),
+        RateLimited | QuotaSpent | ServerError | Auth | SeatSignedOut | Empty | InvalidRequest | ContextExceeded | ContentFiltered | Unsupported => Some(words::REFUSED_BY_ENDPOINT),
+    }
+}
+
 /// The one request of a try: the definition's instructions, then the try's wakes and its child's prompt BY
 /// REFERENCE (kind and key), never a row's words: the seat reads no other pack's rows (JUDGE-N1).
 pub fn request(definition: &Definition, run: &SeatRun) -> Vec<Message> {
     let text = |text: String| Part::Text { text, signature: None };
     let key = |row: &core_pack_api::rows::store::RowKey| format!("{}/{}", row.table.as_str(), row.key.iter().map(|b| format!("{b:02x}")).collect::<String>());
-    let mut references: Vec<String> = run.wakes.iter().map(|wake| format!("{{\"wake\":\"{}\",\"kind\":\"{}\",\"row\":\"{}\",\"class\":\"{:?}\"}}", wake.wake.to_hex(), wake.cause.kind.as_str(), key(&wake.cause.row), wake.class)).collect();
+    let mut references: Vec<String> = run.wakes.iter().map(|wake| format!("{{\"wake\":\"{}\",\"kind\":\"{}\",\"row\":\"{}\",\"class\":\"{}\"}}", wake.wake.to_hex(), wake.cause.kind.as_str(), key(&wake.cause.row), class_word(wake.class))).collect();
     references.extend(run.child.iter().map(|child| format!("{{\"prompt\":\"{}\",\"need\":\"{}\"}}", key(&child.prompt), child.need.as_str())));
     let mut messages = Vec::new();
     if !definition.instructions.is_empty() {
@@ -110,7 +132,8 @@ impl SeatEndpoint {
     pub(crate) fn run(&self, core: &dyn CoreCalls, args: &[u8]) -> Result<Answer, Refusal> {
         let run: SeatRun = decode(args, "the request of dispatch.seat.run")?;
         // NAMES[agentdef]: a child names its definition and version; a resident agent's id is read as its
-        // definition's id (`agentdef.seat_of` of agent-dispatch's names is not published yet: LEAD.md).
+        // definition's id, at the newest version. `agentdef.seat_of` (agent-dispatch's names: the definition and
+        // version the try's agent sits on) is not in agent-definitions' names yet; once it is, read that version.
         let asked = match &run.child {
             Some(child) => GetArgs { definition: child.definition, version: Some(child.version) },
             None => GetArgs { definition: run.agent, version: None },
@@ -139,14 +162,19 @@ impl SeatEndpoint {
             Err(NotDone::Ends(word)) => return Ok(failed(word)),
         };
         let answered: AttemptAnswered = decode(&bytes, "the answer of the attempt")?;
-        let (end, receipt) = match &answered.answer {
-            SlotAnswer::Served { .. } => (SeatEnd::Ended, words::ANSWERED),
-            SlotAnswer::Failed(failure) => (SeatEnd::Failed { word: failure.class.word() }, words::REFUSED_BY_ENDPOINT),
-        };
+        if let SlotAnswer::Failed(failure) = &answered.answer {
+            // The streams stay empty: the provider's own text (`Failure.detail`) is not handed on. Whatever the end,
+            // the run reads failed and the seat sends nothing again.
+            let answer = failed(failure.class.word());
+            return Ok(match receipt_of_a_failure(failure.class) {
+                Some(receipt) => answer.ending_in(receipt),
+                None => answer,
+            });
+        }
         // The answer is data: its bytes as model-routing handed them, for the try's exhaust. A provider with a host
         // is reached with the login the broker places (the seat cannot see whether its row names one: the safe side).
         let stream = StreamLeft { label: STREAM_ANSWER, used_a_secret: answered.locality != Locality::OnDevice, bytes };
-        Ok(Answer { output: encode(&SeatEnded { end, undone: Vec::new(), streams: vec![stream] }), ..Answer::default() }.ending_in(receipt))
+        Ok(Answer { output: encode(&SeatEnded { end: SeatEnd::Ended, undone: Vec::new(), streams: vec![stream] }), ..Answer::default() }.ending_in(words::ANSWERED))
     }
 }
 

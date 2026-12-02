@@ -60,7 +60,7 @@ pub struct Cause {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunRef {
     OfAgent { agent: Id, n: u64 },
-    Child { child: Id },
+    Child { asker: Id, child: Id },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

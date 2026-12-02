@@ -4,7 +4,8 @@
 //!   replaced by the real pack as a dev-dependency once that pack lands);
 //! - `agentdef`: answers `agentdef.get` with agent-definitions' published `DefinitionSeen` (NAMES[agentdef]);
 //! - `wire`: fills `model.slot` as an endpoint would (a copy of model-routing's test filler, the smallest that
-//!   works), counting the requests it was handed in a row of its own: "no request left" is read there.
+//!   works), keeping the host and the message texts of each request it was handed in a row of its own: "no request
+//!   left" and "the request went to that address" are read there.
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -13,12 +14,12 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version};
 use pack_model_routing::forms::names as model_form;
-use pack_model_routing::forms::{CacheWindows, CallKind, Locality, Model, ModelHere, Offer, PaidBy, Prices, Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest};
+use pack_model_routing::forms::{CacheWindows, CallKind, Locality, Model, ModelHere, Offer, PaidBy, Part, Prices, Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest};
 use pack_seat_endpoint::forms::names as form;
 use pack_seat_endpoint::forms::{Bound, Definition, DefinitionSeen, GetArgs, VersionRef};
 use pack_seat_endpoint::{ROLE, outside};
 use proofs_host::{Build, Vault};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub fn home() -> Place {
@@ -58,9 +59,9 @@ pub fn dispatch() -> Declaration {
         VerbDecl::read(NOTE_SEAT, form::SEAT_NOTE, form::SEAT_NOTED).calling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_NOTE),
     ];
     d.words.error_words = vec![Name::new("dispatch.unreadable")];
-    d.words.role_presets = vec![core_pack_api::RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![TRY] }];
-    // Every holder on the way narrows the onward calls: the try's pack holds the powers its seat's entry calls.
-    d.grant_asked.powers = [outside::AGENTDEF_GET, outside::MODEL_OFFERS, outside::MODEL_ATTEMPT_FREE_UNKEPT].into_iter().collect();
+    // Every holder on the way narrows the onward calls: the try's pack holds the powers its seat's entry calls, and
+    // the power of the verb an endpoint's answer names (sentence 4), so that a seat that obeyed it would not be stopped here.
+    d.grant_asked.powers = [outside::AGENTDEF_GET, outside::MODEL_OFFERS, outside::MODEL_ATTEMPT_FREE_UNKEPT, pack_tasks::verbs::CANCEL_FORCE].into_iter().collect();
     d
 }
 
@@ -93,7 +94,6 @@ pub fn agentdef() -> Declaration {
     d.body = BodyForm::Compiled;
     d.verbs = vec![VerbDecl::read(outside::AGENTDEF_GET, Name::new("agentdef.form.get_args"), Name::new("agentdef.form.definition_seen"))];
     d.words.error_words = vec![Name::new("agentdef.no_such_definition")];
-    d.words.role_presets = vec![core_pack_api::RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![outside::AGENTDEF_GET] }];
     d
 }
 
@@ -141,7 +141,16 @@ impl CompiledBody for Agentdef {
 pub const WIRE: &str = "wire";
 pub const REQUESTS: Name = Name::new("wire.requests");
 pub const SLUG: &str = "offer-wire";
+/// An offer that stands, bound under another role than the seat's.
+pub const SLUG_OF_ANOTHER_ROLE: &str = "offer-chat";
 pub type Script = fn() -> SlotAnswer;
+
+/// What the endpoint was handed, one entry for each request: the host of the route and the texts of the messages.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Handed {
+    pub host: Option<String>,
+    pub texts: Vec<String>,
+}
 
 pub fn wire(asks_first: bool) -> Declaration {
     let mut d = Declaration::new(Name::new(WIRE), Version::new(0, 1, 0));
@@ -173,12 +182,14 @@ impl CompiledBody for Wire {
             let here = SlotDescribed { models: vec![ModelHere { model: "wire-model".to_string(), ready: true, kinds: vec![CallKind::Generate] }], serve_keeps_no_answer: self.0.verbs[1].answer_not_kept };
             return Ok(Answer { output: postcard::to_allocvec(&here).expect("plain data"), ..Answer::default() });
         }
-        let _: SlotRequest = postcard::from_bytes(&request).map_err(|_| bad())?;
+        let request: SlotRequest = postcard::from_bytes(&request).map_err(|_| bad())?;
+        let texts = request.messages.iter().flat_map(|message| &message.parts).filter_map(|part| if let Part::Text { text, .. } = part { Some(text.clone()) } else { None }).collect();
         let key = RowKey::new(REQUESTS, postcard::to_allocvec(&cx.place).expect("plain data"));
         let before = view.get(&key);
-        let count = before.as_ref().and_then(|row| row.read::<u64>()).unwrap_or(0);
+        let mut handed = before.as_ref().and_then(|row| row.read::<Vec<Handed>>()).unwrap_or_default();
+        handed.push(Handed { host: request.route.host, texts });
         let expected = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
-        let batch = Batch::new().expect(key.clone(), expected).put(Draft::of(key, REQUESTS, cx.place, &(count + 1)));
+        let batch = Batch::new().expect(key.clone(), expected).put(Draft::of(key, REQUESTS, cx.place, &handed));
         Ok(Answer { output: postcard::to_allocvec(&(self.1)()).expect("plain data"), batch, ..Answer::default() })
     }
 
@@ -231,10 +242,13 @@ pub fn vault(setup: Setup) -> Vault {
     };
     let model = Model { id: "family/wire".to_string(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 100_000, max_output_tokens: 1_000, prices: Prices::default(), descriptions: ["an endpoint".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
     let offer = Offer { name: SLUG.to_string(), model: model.id.clone(), provider: WIRE.to_string(), wire_model: "wire-model".to_string(), kinds: vec![CallKind::Generate], paid: setup.paid };
-    let season = Season { name: "latest".to_string(), roles: BTreeMap::from([(ROLE.to_string(), vec![SLUG.to_string()])]), replaced: None };
+    let of_another_role = Offer { name: SLUG_OF_ANOTHER_ROLE.to_string(), paid: PaidBy::Free, ..offer.clone() };
+    let roles = BTreeMap::from([(ROLE.to_string(), vec![SLUG.to_string()]), ("chat".to_string(), vec![SLUG_OF_ANOTHER_ROLE.to_string()])]);
+    let season = Season { name: "latest".to_string(), roles, replaced: None };
     put(&mut vault, pack_model_routing::verbs::PROVIDER_PUT, &provider);
     put(&mut vault, pack_model_routing::verbs::MODEL_PUT, &model);
     put(&mut vault, pack_model_routing::verbs::OFFER_PUT, &offer);
+    put(&mut vault, pack_model_routing::verbs::OFFER_PUT, &of_another_role);
     put(&mut vault, pack_model_routing::verbs::SEASON_PUT, &season);
     // The fillers' report here: the endpoint says whether the Gate keeps an answer of its entry.
     let _: RowsChanged = vault.owner(pack_model_routing::verbs::HERE_REPORT, &(), home());
@@ -246,9 +260,21 @@ fn put<T: Serialize>(vault: &mut Vault, verb: Name, row: &T) {
     assert_eq!(changed, RowsChanged { put: 1, removed: 0 });
 }
 
-/// How many requests the endpoint was handed, read from its stored rows after a close; the vault is opened again.
-pub fn requests(vault: &mut Vault) -> u64 {
-    let count = vault.rows_of::<u64>(&REQUESTS).into_iter().sum();
+/// What the endpoint was handed, read from its stored rows after a close; the vault is opened again.
+pub fn handed(vault: &mut Vault) -> Vec<Handed> {
+    let handed = vault.rows_of::<Vec<Handed>>(&REQUESTS).into_iter().flatten().collect();
     vault.reopen();
-    count
+    handed
+}
+
+/// How many requests the endpoint was handed.
+pub fn requests(vault: &mut Vault) -> usize {
+    handed(vault).len()
+}
+
+/// Every receipt the vault stores, read as the Gate wrote it, after a close; the vault is opened again.
+pub fn receipts(vault: &mut Vault) -> Vec<core_gate::types::Receipt> {
+    let receipts = vault.stored_rows().into_iter().filter(|(key, _)| key.table == core_gate::kinds::TABLE_RECEIPT).filter_map(|(_, row)| row.read_in_form().ok()).collect();
+    vault.reopen();
+    receipts
 }

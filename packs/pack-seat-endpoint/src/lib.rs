@@ -54,7 +54,11 @@ pub mod outside {
 pub mod words {
     use core_pack_api::base::register::Name;
     pub const ANSWERED: Name = Name::new("seatendpoint.answered");
+    /// The request left and the endpoint answered a refusal of its own (a limit, a login, a server error).
     pub const REFUSED_BY_ENDPOINT: Name = Name::new("seatendpoint.refused_by_endpoint");
+    /// The request left and its end is not known (a timeout, an answer cut after the send): the seat does not send
+    /// it again.
+    pub const END_NOT_KNOWN: Name = Name::new("seatendpoint.end_not_known");
     /// The request bytes do not read as the port's form.
     pub const UNREADABLE: Name = Name::new("seatendpoint.unreadable");
     /// The agent's definition names another seat.
