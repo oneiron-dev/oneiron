@@ -5,6 +5,7 @@
 mod hearer_example;
 mod tasks_example;
 mod who_ends_a_promise;
+mod whose_result_keeps;
 
 use core_gate::core_body::part_a::memory::{self as memory_verbs, PutRecordInput};
 use core_gate::types::{CallAnswer, ReceiptEnd};
@@ -447,7 +448,7 @@ fn a_result_of_a_task_that_a_promise_names_from_the_holder_whose_accept_counts_m
     let (task, other) = (a_task(&mut vault, b"task one", ben_id), a_task(&mut vault, b"task two", ben_id));
     let promise_for = |vault: &mut Vault, t: Id| -> Made {
         let schedule = due_in(vault, 2 * DAY);
-        vault.owner(verbs::MAKE, &MakeArgs { task: Some(t), ..args(promise(WORDS, someone(), schedule)) }, home())
+        vault.owner(verbs::MAKE, &MakeArgs { task: Some(t), ..args(whose_result_keeps::owed_by(PartyKind::ThirdParty, ben_id, promise(WORDS, someone(), schedule))) }, home())
     };
     let kept = promise_for(&mut vault, task);
     let untouched = promise_for(&mut vault, other);
@@ -509,8 +510,8 @@ fn a_replaced_promise_fires_no_deadline_and_its_replacement_comes_due_in_its_pla
 fn a_link_names_the_task_and_a_link_to_the_task_before_undoes_it() {
     let mut vault = vault();
     let schedule = due_in(&vault, 2 * DAY);
-    let made = make(&mut vault, promise(WORDS, someone(), schedule), Vec::new());
     let owner: Id = vault.owner_person().into();
+    let made = make(&mut vault, whose_result_keeps::owed_by(PartyKind::Owner, owner, promise(WORDS, someone(), schedule)), Vec::new());
     let task = a_task(&mut vault, b"a task", owner);
     let linked: Moved = vault.owner(verbs::LINK, &LinkArgs { promise: made.promise, task: Some(task) }, home());
     assert_eq!(linked.task, Some(task));
@@ -525,11 +526,11 @@ fn a_link_names_the_task_and_a_link_to_the_task_before_undoes_it() {
 fn link_refuses_a_source_that_is_no_stored_task_and_a_promise_that_is_not_open() {
     let mut vault = vault();
     let schedule = due_in(&vault, 2 * DAY);
-    let made = make(&mut vault, promise(WORDS, someone(), schedule.clone()), Vec::new());
+    let owner: Id = vault.owner_person().into();
+    let made = make(&mut vault, whose_result_keeps::owed_by(PartyKind::Owner, owner, promise(WORDS, someone(), schedule.clone())), Vec::new());
     let no_task = Id::of(TEST, &[b"no task has this id"]);
     assert_eq!(refused(vault.owner_answer(verbs::LINK, &LinkArgs { promise: made.promise, task: Some(no_task) }, home())).word, words::NOT_A_TASK);
     assert_eq!(refused(vault.owner_answer(verbs::MAKE, &MakeArgs { task: Some(no_task), ..args(promise(WORDS, someone(), schedule.clone())) }, home())).word, words::NOT_A_TASK, "nor is a promise made for one");
-    let owner: Id = vault.owner_person().into();
     let task = a_task(&mut vault, b"a task", owner);
     let inert = make(&mut vault, draft("not yet in force", someone(), schedule), Vec::new());
     assert_eq!(refused(vault.owner_answer(verbs::LINK, &LinkArgs { promise: inert.promise, task: Some(task) }, home())).word, words::NOT_OPEN, "a promise not yet open");

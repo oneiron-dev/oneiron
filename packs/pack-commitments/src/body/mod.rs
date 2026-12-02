@@ -193,10 +193,12 @@ pub(crate) fn kept(view: &dyn View, occurrence: &OccurrenceRow) -> bool {
     occurrence.settled.is_some_and(|evidence| stands(view, evidence, &kinds::EVIDENCE))
 }
 
-/// Whether an occurrence is OPEN at `at`: not kept and not lapsed (no lapsed record stands, and the moment it
-/// lapses at, `lapses_at`, is not reached). One meaning of "open", for the ledger and for a heard result.
+/// Whether an occurrence is OPEN at `at`: not kept, and the moment it lapses at, `lapses_at`, came after `at`. One
+/// meaning of "open", judged by MOMENTS and never by which records a tick has committed so far: for the ledger
+/// (`at` is now, and a lapsed record stands only once its moment has passed) and for a heard result (`at` is the
+/// moment the result was written, which a lapsed record committed since does not change).
 pub(crate) fn open_at(view: &dyn View, occurrence: &OccurrenceRow, lapses_at: Option<Moment>, at: Moment) -> bool {
-    !kept(view, occurrence) && !phases(view, occurrence).contains(&Phase::Lapsed) && lapses_at.is_none_or(|lapses| lapses > at)
+    !kept(view, occurrence) && lapses_at.is_none_or(|lapses| lapses > at)
 }
 
 /// The phases committed for an occurrence, in order: those whose `commitments.due` record stands.

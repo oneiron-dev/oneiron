@@ -331,6 +331,11 @@ impl CommitmentsBody {
         if held.reads_as != Stated::Open {
             return Err(not_open(&held));
         }
+        // A promise is kept by the work of the one who OWES it, and a link names the task whose result will keep
+        // it: the act of the one who owes or of the one it is owed to. Anyone else's link is a witness's guess.
+        if ![held.promise.obligor.entity, held.promise.counterpart].contains(&cx.actor.id) {
+            return Err(Refusal::new(words::NO_EVIDENCE, "a link is the act of the one who owes the promise or of the one it is owed to"));
+        }
         self.a_stored_task(core, args.task)?;
         let state = StateRow { task: args.task, ..held.state.clone() };
         let batch = Batch::new().put(state_draft(held.id, held.row.place, &state));

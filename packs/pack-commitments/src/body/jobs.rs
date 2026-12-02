@@ -1,8 +1,8 @@
 //! The jobs (rewrite of `commitment_schedule/projection.rs`, `projection/doors.rs` and `commitment/lapse_batch.rs`;
 //! the due index and its sweep, `store/commitment_due.rs`, are dropped: the Schedule is the vault's one clock).
 //! `commitments.project` makes a promise's next occurrences; `commitments.phase` writes the phase of an
-//! occurrence that came due, once; the entry that hears `tasks.result` keeps the open occurrence of a promise
-//! whose task was done by the one whose accept counts.
+//! occurrence that came due, once; the entry that hears `tasks.result` keeps the occurrence that was open WHEN THE
+//! RESULT WAS WRITTEN, of a promise whose task was done by the one who owes it.
 
 use super::writes::{Act, arm_all};
 use super::{CommitmentsBody, Held, derived, encode, id_then_rest, kept, occurrence_of_key, occurrences_of, open_at, read_promise, state_draft, writer};
@@ -100,14 +100,16 @@ impl CommitmentsBody {
 
     /// The entry that hears `tasks.result`. The task's id is read from the heard key and the task is asked of
     /// `tasks.get`, the read verb `tasks` publishes. When the task reads as done by the result of the one whose
-    /// accept counts, the earliest open occurrence of each open promise that names the task is settled, by the one
-    /// mechanism a keep by hand uses. The evidence rests on THE TASK ("a task with a result", the brief): the task
+    /// accept counts, and that one is the one who OWES the promise (a promise is kept by the work of its obligor:
+    /// a task held by another settles nothing), the earliest occurrence that was open at the moment the result was
+    /// written is settled, by the one mechanism a keep by hand uses. The entry reads the view AFTER the whole
+    /// stretch, so the order of two changes inside one stretch changes nothing. The evidence rests on THE TASK ("a task with a result", the brief): the task
     /// is an Entity of Memory's, so an erase of the task takes the evidence; a row of a plain table, as the result
     /// is, can be no source of a record.
     pub(crate) fn heard(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
         let mut answer = Answer::default();
-        let (mut settled, mut named) = (Vec::new(), None);
+        let (mut settled, mut kept_now, mut named) = (Vec::new(), Vec::new(), None);
         // A result is told once as written; a later change of it keeps nothing a second time.
         for change in heard.changes.iter().filter(|c| c.kind == tasks::RESULT && c.how == HeardHow::Written) {
             let Some((task, _)) = id_then_rest(&change.key.key) else { continue };
@@ -115,9 +117,11 @@ impl CommitmentsBody {
             // or that this act is not shown, can be no source and settles nothing. (Skipped, not refused: one
             // refusal would stop the whole stretch.)
             let rests_on = RowKey::by_id(TABLE_ENTITY, task);
-            if view.get(&rests_on).is_none() || !task_seen(core, task).is_some_and(|seen| seen.done_by_its_holder()) {
-                continue;
-            }
+            let Some(done_by) = task_seen(core, task).filter(|_| view.get(&rests_on).is_some()).and_then(|seen| seen.done_by_its_holder()) else { continue };
+            // The moment the result was WRITTEN: the Gate's stamp on the heard row. Which occurrence it keeps is
+            // judged at that moment, never at the moment this entry happens to run (a late tick, a vault that was
+            // closed, a result from another machine): the same rows give the same state.
+            let Some(written) = view.get(&change.key).map(|row| row.stamp.when) else { continue };
             // NEEDS THE CORE (C-6): the promises that name a task are found by a scan of the pack's state rows, ONE
             // scan for a stretch however many results it tells. An index row `<task>/<promise>` must go with its
             // promise in an erase, so it must name the promise as its source, and a row cannot name a source put
@@ -128,25 +132,33 @@ impl CommitmentsBody {
             });
             for id in named.iter().filter(|(_, names)| *names == task).map(|(id, _)| *id) {
                 // One result settles a promise once, also when the stretch tells two results of its task.
-                let Some(held) = read_promise(cx, view, id).ok().filter(|held| held.reads_as == Stated::Open && !settled.contains(&id)) else { continue };
-                // The occurrence that is OPEN as the result is heard, the earliest: never one that lapsed (an old
-                // lapsed one stays lapsed while the current one is kept), and none when every one has lapsed.
+                let theirs = |held: &Held| held.reads_as == Stated::Open && held.promise.obligor.entity == done_by && !settled.contains(&id);
+                let Some(held) = read_promise(cx, view, id).ok().filter(theirs) else { continue };
+                // The earliest occurrence that was OPEN as the result was written: one whose lapse moment came
+                // later, also when a late tick has since committed its lapsed record (evidence stands over a
+                // lapse that did not see it); never one that had lapsed before (an old lapsed one stays lapsed
+                // while the current one is kept), and none when every one had lapsed.
                 let lead = self.lead_ms(cx, &held.promise);
                 let lapses = |o: &OccurrenceRow| o.due.map(|due| schedule::phase_at(due, o.to, Phase::Lapsed, lead));
-                let open = occurrences_of(view, id).into_iter().filter(|(_, _, o)| open_at(view, o, lapses(o), cx.at)).min_by_key(|(_, _, o)| o.due.map_or(u64::MAX, |d| d.0));
+                let open = occurrences_of(view, id).into_iter().filter(|(_, _, o)| open_at(view, o, lapses(o), written)).min_by_key(|(_, _, o)| o.due.map_or(u64::MAX, |d| d.0));
                 let Some((occurrence_key, _, occurrence)) = open else { continue };
+                kept_now.push(occurrence_key.clone());
                 (_, answer) = self.settle(&Act { cx, view, core }, &held, (occurrence_key, occurrence), &rests_on, answer)?;
                 settled.push(id);
             }
         }
         // The evidence of a keep went (an erase of the row it rested on took it): the occurrence that named it is
         // open again. Its row is written without the evidence, and its phases, which the keep disarmed, are armed
-        // again for now: the firing commits each phase whose moment passed, once, and arms the next. (C-6: the
+        // again for now: the firing commits each phase whose moment passed, once, and arms the next. An occurrence
+        // a result of this same stretch has just kept is settled by what stands, and is not opened. (C-6: the
         // occurrence is found by one scan of the occurrence rows.)
         let gone: Vec<Id> = heard.changes.iter().filter(|c| c.kind == kinds::EVIDENCE && c.how == HeardHow::Erased).filter_map(|c| Id::from_stored(&c.key.key)).collect();
         for (key, row) in if gone.is_empty() { Vec::new() } else { view.scan(&kinds::OCCURRENCE, &[]) } {
             let Some(occurrence) = row.read_in_form::<OccurrenceRow>().ok().filter(|o| o.settled.is_some_and(|evidence| gone.contains(&evidence))) else { continue };
             let key = RowKey::new(kinds::OCCURRENCE, key);
+            if kept_now.contains(&key) {
+                continue;
+            }
             let open_again = Draft::in_form(key.clone(), kinds::OCCURRENCE, row.place, &OccurrenceRow { settled: None, ..occurrence }).expect("an occurrence row encodes");
             answer.batch = std::mem::take(&mut answer.batch).put(open_again);
             answer = answer.arming(jobs::PHASE, key, cx.at);
@@ -201,13 +213,13 @@ pub(crate) struct TaskSeen {
 }
 
 impl TaskSeen {
-    /// "The holder whose accept counts": the task reads as done, nobody disputes who holds it, and the result
-    /// that closed it says done and is its holder's own (of the open try where one still reads as open, else of
-    /// the one assigned, where the task names one).
-    fn done_by_its_holder(&self) -> bool {
-        let Some(result) = self.result.as_ref().filter(|result| result.outcome == Outcome::Done) else { return false };
+    /// "The holder whose accept counts", when the task was done by them: the task reads as done, nobody disputes
+    /// who holds it, and the result that closed it says done and is its holder's own (of the open try where one
+    /// still reads as open, else of the one assigned, where the task names one).
+    fn done_by_its_holder(&self) -> Option<Id> {
+        let result = self.result.as_ref().filter(|result| result.outcome == Outcome::Done)?;
         let holder = self.holder.or(self.assignee);
-        self.state == TaskState::Done && self.fork.is_none() && holder.is_none_or(|holder| holder == result.by)
+        (self.state == TaskState::Done && self.fork.is_none() && holder.is_none_or(|holder| holder == result.by)).then_some(result.by)
     }
 }
 

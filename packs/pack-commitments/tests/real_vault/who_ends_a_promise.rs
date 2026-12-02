@@ -134,7 +134,7 @@ fn a_tasks_result_keeps_the_occurrence_that_is_open_and_never_one_that_lapsed() 
     let ben = vault.let_in("Ben", Some(home()));
     let task = a_task(&mut vault, b"a task", ben.person.into());
     let schedule = Schedule::Interval { period_ms: 2 * DAY, anchor: Moment(vault.now() + 2 * DAY) };
-    let made: Made = vault.owner(verbs::MAKE, &MakeArgs { task: Some(task), ..args(promise(WORDS, someone(), schedule)) }, home());
+    let made: Made = vault.owner(verbs::MAKE, &MakeArgs { task: Some(task), ..args(whose_result_keeps::owed_by(PartyKind::ThirdParty, ben.person.into(), promise(WORDS, someone(), schedule))) }, home());
     let first = made.occurrence.expect("a first occurrence");
     vault.tick_after(2 * DAY + 1_000);
     vault.tick_after(DAY);
