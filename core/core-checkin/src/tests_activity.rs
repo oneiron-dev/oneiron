@@ -2,10 +2,11 @@
 //! log (who, what, when), where any Owner sees it.
 
 use super::*;
+use core_decls::grant::Holder;
 use core_rows::store::{Draft, RowKey};
 
 fn erase_of(row: RowKey, at: u64) -> EraseEntry {
-    EraseEntry { by: person("owner1"), verb: Name::new("memory.erase"), at: Moment(at), what: Erased::Row(row) }
+    EraseEntry { by: Holder::person(person("owner1")), verb: Name::new("memory.erase"), at: Moment(at), what: Erased::Row(row) }
 }
 
 /// The promise "written to the vault's activity log": the entry lands in the erase's own commit, beside the delete
@@ -37,7 +38,7 @@ fn an_erased_persons_id_is_nowhere_in_the_erase_entries_and_their_entries_stay()
     let mut v = Vault::new();
     let place = project_place("vault");
     let eraser = person("owner2");
-    let made = EraseEntry { by: eraser, ..erase_of(RowKey::new(Name::new("memory.record"), b"note-1".to_vec()), 10) };
+    let made = EraseEntry { by: Holder::person(eraser), ..erase_of(RowKey::new(Name::new("memory.record"), b"note-1".to_vec()), 10) };
     let of_them = erase_of(RowKey::by_id(Name::new("people.person"), eraser.0), 20);
     v.apply(record_erase(&made, place).and(record_erase(&of_them, place))).unwrap();
     v.apply(erase_person(&v.view(), eraser)).unwrap();

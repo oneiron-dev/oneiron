@@ -13,6 +13,7 @@
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
+use core_decls::grant::Holder;
 use core_people::PersonId;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, Expected, RowKey, View};
@@ -36,7 +37,8 @@ pub enum Erased {
 /// One erase, as every Owner of the vault reads it: who, the verb, the moment, what.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EraseEntry {
-    pub by: PersonId,
+    /// The proved actor of the erase: a person, or a pack or machine for work no person started.
+    pub by: Holder,
     pub verb: Name,
     pub at: Moment,
     pub what: Erased,
@@ -49,7 +51,7 @@ pub fn erase_entry_key(entry: &EraseEntry) -> RowKey {
         Erased::Person => b"person".to_vec(),
         Erased::WholeVault => Vec::new(),
     };
-    let id = Id::of(PURPOSE_ERASE_ENTRY, &[&entry.by.0.to_stored(), entry.verb.as_str().as_bytes(), &entry.at.0.to_le_bytes(), &what]);
+    let id = Id::of(PURPOSE_ERASE_ENTRY, &[&entry.by.id.to_stored(), entry.verb.as_str().as_bytes(), &entry.at.0.to_le_bytes(), &what]);
     RowKey::by_id(TABLE_ACTIVITY, id)
 }
 
@@ -76,11 +78,12 @@ pub(crate) fn erase_person_from_entries(view: &dyn View, person: PersonId) -> Ba
     for (key, stored) in view.scan(&TABLE_ACTIVITY, &[]) {
         let Some(mut entry) = stored.read::<EraseEntry>() else { continue };
         let names_them = matches!(&entry.what, Erased::Row(row) if row.key == person.0.to_stored());
-        if entry.by != person && !names_them {
+        let made_by_them = entry.by.person_id() == Some(person.0);
+        if !made_by_them && !names_them {
             continue;
         }
-        if entry.by == person {
-            entry.by = PersonId(Id::of(PURPOSE_ERASED_ERASER, &[&key]));
+        if made_by_them {
+            entry.by = Holder::person(Id::of(PURPOSE_ERASED_ERASER, &[&key]));
         }
         if names_them {
             entry.what = Erased::Person;
