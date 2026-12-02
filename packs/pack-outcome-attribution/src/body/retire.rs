@@ -79,9 +79,9 @@ impl AttributionBody {
         let runs = u32::try_from(evidence.len()).unwrap_or(u32::MAX);
         let under = setting_int(cx, &keys::RETIRE_UNDER, RETIRE_UNDER);
         let after = setting_int(cx, &keys::RETIRE_AFTER, RETIRE_AFTER);
-        // One question while one stands (old `floor.rs`): a row keyed by the version, the executor and the type,
-        // written from the judgments it rests on. A new question after the stored ask is settled needs the ask's
-        // state read (NOTES.md: not built); the row goes when its evidence is erased.
+        // One question while one stands (old `floor.rs`): a row keyed by the version, the executor and the type that
+        // holds the ask's id only and is written from NO judgment, so an erase of a judged try never closes its key
+        // (the evidence goes into the request alone).
         let standing = retire_key(&args);
         if floor_decision(&estimate, f64::from(runs), under, after) == FloorDecision::Clear || view.get(&standing).is_some() {
             return done(&RetireAsked { asked: false }, Batch::new());
@@ -114,7 +114,7 @@ impl AttributionBody {
         };
         let draft = Draft::in_form(standing, kinds::RETIRE, cx.place, &RetireRow { ask })
             .map_err(|_| Refusal::new(crate::words::ROW_UNREADABLE, "a row of the pack does not encode"))?;
-        let batch = core.memory().put_table_row_in_batch(view, self.kind(&kinds::RETIRE), &writer(cx, core), draft, &evidence, &Batch::new())?;
+        let batch = core.memory().put_table_row_in_batch(view, self.kind(&kinds::RETIRE), &writer(cx, core), draft, &[], &Batch::new())?;
         done(&RetireAsked { asked: true }, batch)
     }
 }

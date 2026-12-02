@@ -54,13 +54,16 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// Every row is derived: read by the readers of its sources and reached by an erase of any of them. The brief's
-/// estimate is no row: it is folded at each read from the judgments the reader is shown, so nothing of it stays
-/// after an erase and no key an erase closed is written again. The lesson and the pattern (Claims) come with the
+/// A use and a judgment are derived: read by the readers of their sources and reached by an erase of any of them.
+/// The brief's estimate is no row: it is folded at each read from the judgments the reader is shown, so nothing of
+/// it stays after an erase and no key an erase closed is written again. The question's row holds an ask's id and
+/// nothing of the evidence, and is written from no row: an erase of a judged try never closes its key, so the
+/// question can be asked again (read by anyone in its place). The lesson and the pattern (Claims) come with the
 /// code that states them (NOTES.md).
 fn declared_kinds() -> Vec<KindDecl> {
     let derived = |name: Name| KindDecl::new(name.clone(), name, Shape::Table).read_by(ReaderRule::ReadersOfSources);
-    vec![derived(kinds::USE), derived(kinds::JUDGMENT), derived(kinds::RETIRE)]
+    let question = KindDecl::new(kinds::RETIRE, kinds::RETIRE, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
+    vec![derived(kinds::USE), derived(kinds::JUDGMENT), question]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

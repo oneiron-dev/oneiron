@@ -182,3 +182,40 @@ fn an_erase_of_a_versions_load_takes_its_use_and_no_row_of_this_pack_names_the_v
     let after: RankAnswer = decoded(vault.call_as(&doer.key, FIND, &request(&[used, unseen]), home()), &FIND);
     assert_eq!(ranked(&after, used), ranked(&after, unseen), "the version reads as one no run used: {after:?}");
 }
+
+/// Two failed tries on `weak` by `doer`, each labelled a skill defect by the Owner; the tasks, in order.
+pub fn two_judged_defects(vault: &mut Vault, doer: &KeyHandle, weak: Id) -> Vec<Id> {
+    let mut tasks = Vec::new();
+    for line in ["a first try on the weak version", "a second try on the weak version"] {
+        tasks.push(a_try_riding(vault, Some(doer.clone()), line, true, |vault, task| {
+            ride(vault, task, weak);
+        }));
+        vault.ticks(2);
+        let unclear = outcomes(vault).into_iter().find(|outcome| outcome.state == pack_outcome_attribution::forms::OutcomeState::Unclear).expect("the failure is held unclear");
+        let _: Judged = vault.owner(verbs::LABEL, &LabelArgsFirst { judgment: unclear.row, label: OutcomeLabel::SkillDefect }, home());
+    }
+    tasks
+}
+
+/// The HIGH of the second reading (retire.rs 61): the question rests on no judgment row, so the erase of ONE judged
+/// try leaves the question's row standing with no erase mark at its key; a propose after it is answered, never
+/// refused `memory.row_erased` for that version, executor and type.
+#[test]
+fn an_erase_of_one_judged_try_leaves_the_question_of_that_version_askable() {
+    let mut vault = open_with_skills();
+    let doer = vault.let_in("Doer", Some(home()));
+    let weak = version(b"weak");
+    let tasks = two_judged_defects(&mut vault, &doer.key, weak);
+    let set = vault.set(None, keys::RETIRE_AFTER, Value::Int(1));
+    assert!(matches!(set, CallAnswer::Done { .. }), "{set:?}");
+    let args = RetireArgs { skill: weak, executor: doer.person.into(), work_type: None };
+    let asks_before = asks(&mut vault);
+    let answer = vault.owner_answer(verbs::RETIRE_PROPOSE, &args, home());
+    vault.done_or_confirmed(answer, &verbs::RETIRE_PROPOSE);
+    assert_eq!(asks(&mut vault), asks_before + 1, "one question to the Owners");
+    vault.erase(&key_of_task(tasks[0]), home());
+    assert_eq!(rows_in(&mut vault, &pack_outcome_attribution::kinds::RETIRE), 1, "the question's row stands after the erase of one judged try");
+    let again = vault.owner_answer(verbs::RETIRE_PROPOSE, &args, home());
+    let again: pack_outcome_attribution::forms::RetireAsked = decoded(again, &verbs::RETIRE_PROPOSE);
+    assert!(!again.asked, "the standing question is the one question");
+}
