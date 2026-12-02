@@ -68,6 +68,11 @@ pub mod keys {
     pub const CLAUSE_MAX_BYTES: Name = Name::new("voice.clause.max_bytes");
     /// The most seconds of one utterance handed to one hearing call.
     pub const UTTERANCE_MAX_SECONDS: Name = Name::new("voice.utterance.max_seconds");
+    /// The deadline (ms) of recall for a reply: at the deadline recall answers what is ready.
+    pub const RECALL_DEADLINE: Name = Name::new("voice.recall.deadline");
+    /// How many rows recall is asked for: `final` at the end of the speech (`early`, for a try on unfinished words,
+    /// is read when recall on unfinished speech is built).
+    pub const EARLY_RECALL_ROWS: Name = Name::new("voice.early_recall.rows");
     /// For calls with other people: off, no turn of the call is written.
     pub const TRANSCRIPTS_KEEP: Name = Name::new("voice.transcripts.keep");
     /// On: a speaker whose voice matches nobody, or not the person the call is for, gets the smallest reach.

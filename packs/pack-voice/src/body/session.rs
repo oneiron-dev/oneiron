@@ -10,7 +10,7 @@
 
 use super::say::{is_absent, sound_part};
 use super::{At, Inner, Step, done, refused};
-use crate::called::{Bind, CallAnswered, CallAsked, Finish, JudgeArgs, Message, Part, Role, TurnEnd, TurnPost, TurnPosted, Verdict, WAV, names};
+use crate::called::{AskArgs, Bind, CallAnswered, CallAsked, Finish, JudgeArgs, Mark, Message, Part, Reply, Role, TurnEnd, TurnPost, TurnPosted, Verdict, WAV, names};
 use crate::floor::{AudienceRead, Floor, FloorRefusal, FloorWords, WordsKind};
 use crate::forms::{CallStart, PartIn, PartOut, SessionPart, SessionParts, read_exactly, roster_of};
 use crate::heard::{HeardLedger, heard_note};
@@ -23,7 +23,7 @@ use crate::{receipt_words, words};
 use base64::Engine;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::{Answer, Audience, HeldAct};
+use core_pack_api::{ActInput, Answer, Audience, HeldAct};
 use serde::{Deserialize, Serialize};
 
 /// The form of the state, as its first byte says it: a state of another form is not read.
@@ -279,9 +279,15 @@ impl At<'_> {
         if let Some(held) = self.post_owed(state)? {
             return Ok(Some(held));
         }
-        // The reply's model is told what the person heard of the reply before, then the transcript.
+        let found = match self.recalled(heard, &state.roster)? {
+            Step::Went(found) => found,
+            Step::Waits(held) => return Ok(Some(held)),
+        };
+        // The reply's model is told what the person heard of the reply before, then what recall found, then the
+        // transcript (the order of the old reply builder: the turn's context stands before the transcript).
         // NAMES[talk]: the call's earlier turns are read from its thread when the pack `talk` is built.
         let mut messages: Vec<Message> = state.heard_note.take().iter().map(|note| Message::text(Role::System, note)).collect();
+        messages.extend(found.iter().map(|found| Message::text(Role::User, found)));
         messages.push(Message::text(Role::User, heard));
         // NAMES[model-routing]: `model.generate`, bound by the purpose `voice`.
         let answered: CallAnswered = match self.call_or_refuse(&names::MODEL_GENERATE, &CallAsked::of(Bind::Purpose(names::PURPOSE_REPLY.to_string()), messages))? {
@@ -350,6 +356,35 @@ impl At<'_> {
         }
         state.heard_note = None;
         self.post_owed(state)
+    }
+
+    /// What recall finds for the words heard, as text for the reply's model; `None` when it found nothing, was
+    /// skipped, or the pack `recall-ranking` is not installed. The roster is the audience of the ask: the view of
+    /// recall narrows to what each listener may read, so a reply uses no row a listener may not.
+    fn recalled(&self, heard: &str, roster: &[Audience]) -> Result<Step<Option<String>>, Refusal> {
+        // NAMES[recall-ranking]: `recall.ask` reads its place from the frame; light effort under the call deadline.
+        let settings = self.settings();
+        let asked = AskArgs {
+            question: heard.to_string(),
+            vector: None,
+            vector_space: None,
+            kinds: Vec::new(),
+            seeds: Vec::new(),
+            window: None,
+            effort: Some(names::RECALL_EFFORT_CALL.to_string()),
+            rows: Some(settings.recall_final_rows()),
+            reader: None,
+            reader_tokens: None,
+            deadline_ms: Some(settings.recall_deadline_ms()?),
+            form: Some(names::RECALL_FORM_TEXT.to_string()),
+        };
+        let frame = ActInput { place: Some(self.cx.place), audience: roster.to_vec(), args: postcard::to_allocvec(&asked).expect("plain data"), ..ActInput::default() };
+        match self.call_framed::<Reply>(&names::RECALL_ASK, frame)? {
+            Inner::Done(reply) => Ok(Step::Went(reply.text.filter(|text| !text.trim().is_empty() && !matches!(reply.mark, Mark::Abstained | Mark::Skipped | Mark::Stopped)))),
+            Inner::Held(held) => Ok(Step::Waits(held)),
+            Inner::Refused(refusal) if is_absent(&refusal) => Ok(Step::Went(None)),
+            Inner::Refused(refusal) => Err(refused(&names::RECALL_ASK, &refusal)),
+        }
     }
 
     /// One hearing call: the clip in, its words out.

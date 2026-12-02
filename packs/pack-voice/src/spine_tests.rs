@@ -2,7 +2,7 @@
 //! the spine is read from the calls it made and the parts it gave out. The pack through the real Gate is under
 //! `tests/voice/`.
 
-use crate::called::{CallAnswered, CallAsked, Finish, JudgeArgs, Locality, Part, Role, ServedBy, TurnEnd, TurnPost, TurnPosted, Verdict, VoiceFor, VoiceGiven, names};
+use crate::called::{AskArgs, CallAnswered, CallAsked, Finish, JudgeArgs, Locality, Mark, Part, Reply, Role, ServedBy, TurnEnd, TurnPost, TurnPosted, Verdict, VoiceFor, VoiceGiven, names};
 use crate::forms::{CallStart, PartIn, PartOut, Said, SayAsked, SessionPart, SessionParts, VoiceWanted};
 use crate::{body, declaration, keys, receipt_words, verbs, words};
 use base64::Engine;
@@ -36,6 +36,7 @@ enum Made {
     Judge { text: String },
     Turn { text: String, thread: Option<Id>, end: TurnEnd },
     VoiceFor { voice: String },
+    Recall { question: String, rows: Option<u32>, deadline_ms: Option<u64>, effort: Option<String>, heard_by: Vec<Audience>, at_the_calls_place: bool },
 }
 
 /// What the packs this body calls answer in one test.
@@ -50,6 +51,8 @@ struct Script {
     stops: Option<&'static str>,
     /// The pack `agent-voices` is installed and hands out this id.
     voice: Option<&'static str>,
+    /// The pack `recall-ranking` is installed and answers this mark and text.
+    recall: Option<(Mark, &'static str)>,
     /// The speech call is held for an ask.
     speech_held: bool,
     /// How many hearing calls were answered.
@@ -59,7 +62,7 @@ struct Script {
 
 impl Default for Script {
     fn default() -> Script {
-        Script { heard: vec!["what is the plan"], reply: "The first sentence is here. The second one follows it.", finish: Finish::Stop, talk: true, stops: None, voice: None, speech_held: false, hears: std::cell::Cell::new(0), made: RefCell::new(Vec::new()) }
+        Script { heard: vec!["what is the plan"], reply: "The first sentence is here. The second one follows it.", finish: Finish::Stop, talk: true, stops: None, voice: None, recall: None, speech_held: false, hears: std::cell::Cell::new(0), made: RefCell::new(Vec::new()) }
     }
 }
 
@@ -83,7 +86,8 @@ fn clip(text: &str) -> String {
 
 impl CoreCalls for Script {
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
-        let args = postcard::from_bytes::<ActInput>(input).expect("the body frames its calls").args;
+        let frame = postcard::from_bytes::<ActInput>(input).expect("the body frames its calls");
+        let args = frame.args;
         let text_of = |asked: &CallAsked| asked.messages.iter().flat_map(|m| m.parts.iter().map(move |p| (m.role, p))).filter_map(|(role, p)| if let Part::Text { text, .. } = p { Some((role, text.clone())) } else { None }).collect::<Vec<_>>();
         let mut made = self.made.borrow_mut();
         if verb == &names::MODEL_TRANSCRIBE {
@@ -116,6 +120,12 @@ impl CoreCalls for Script {
             let post: TurnPost = postcard::from_bytes(&args).unwrap();
             made.push(Made::Turn { text: post.parts.concat(), thread: post.thread, end: post.end });
             done(&TurnPosted { turn: id("turn") })
+        } else if verb == &names::RECALL_ASK {
+            let Some((mark, text)) = self.recall else { return absent(verb) };
+            let asked: AskArgs = postcard::from_bytes(&args).unwrap();
+            assert_eq!((asked.form.as_deref(), asked.kinds.len()), (Some("txt"), 0));
+            made.push(Made::Recall { question: asked.question, rows: asked.rows, deadline_ms: asked.deadline_ms, effort: asked.effort, heard_by: frame.audience, at_the_calls_place: frame.place == Some(Place::whole_world(id("home"))) });
+            done(&Reply { mark, why: Vec::new(), effort: "light".into(), rows: Vec::new(), cut: Vec::new(), withheld_by_floor: 0, empty: None, reads: Vec::new(), run: None, text: Some(text.to_string()), handle: None })
         } else if verb == &names::VOICE_FOR {
             let Some(voice) = self.voice else { return absent(verb) };
             let asked: VoiceFor = postcard::from_bytes(&args).unwrap();
@@ -365,6 +375,24 @@ fn a_verdict_that_does_not_deliver_cuts_the_reply_before_that_clause_is_spoken()
     assert_eq!(word, Some(receipt_words::CUT_BY_VERDICT));
     let made = call.made();
     assert_eq!(made[3..], [Made::Judge { text: FIRST.into() }, Made::Speak { text: FIRST.into(), voice: None }, Made::Judge { text: SECOND.into() }], "the stopped clause reached no speech call");
+}
+
+#[test]
+fn a_reply_is_made_from_what_recall_found_for_the_roster_of_that_moment_and_then_the_transcript() {
+    let guest = [Audience::Contact(id("guest"))];
+    let mut call = Call::new(Script { recall: Some((Mark::Full, "- the plan is to leave at nine")), ..Script::default() });
+    call.settings.insert(keys::RECALL_DEADLINE, Value::Int(80));
+    call.part_heard_by(0, start(), &guest).unwrap();
+    call.part_heard_by(1_000, utterance(500), &guest).unwrap();
+    let made = call.made();
+    // Recall is asked at the call's place, with the roster as its audience: its view narrows to what each
+    // listener may read. The numbers are the Settings' (`voice.recall.deadline`, `voice.early_recall.rows`).
+    assert_eq!(made[2], Made::Recall { question: "what is the plan".into(), rows: Some(32), deadline_ms: Some(80), effort: Some("call".into()), heard_by: guest.to_vec(), at_the_calls_place: true }, "{made:?}");
+    assert_eq!(made[3], Made::Reply { messages: vec![(Role::User, "- the plan is to leave at nine".into()), (Role::User, "what is the plan".into())] });
+    // A reply that found nothing, or was skipped, adds nothing to the reply's request.
+    let mut none = Call::started(Script { recall: Some((Mark::Abstained, "nothing of note")), ..Script::default() });
+    none.part(1_000, utterance(500));
+    assert!(none.made().contains(&Made::Reply { messages: vec![(Role::User, "what is the plan".into())] }), "{:?}", none.made());
 }
 
 #[test]

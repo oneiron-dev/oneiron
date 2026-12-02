@@ -54,6 +54,18 @@ impl InForce<'_> {
             .map_err(|_| Refusal::new(words::SETTING_REFUSED, format!("{} holds more sounds than the list takes; shorten it", keys::LISTEN_WORDS)))
     }
 
+    /// `voice.recall.deadline`, in milliseconds: at least one.
+    pub fn recall_deadline_ms(&self) -> Result<u64, Refusal> {
+        self.number(&keys::RECALL_DEADLINE, defaults::RECALL_DEADLINE_MS, 1)
+    }
+
+    /// The entry `final` of `voice.early_recall.rows`: the rows asked of recall at the end of the speech. An entry
+    /// that is missing or no number reads today's value.
+    pub fn recall_final_rows(&self) -> u32 {
+        let rows = self.0.get(&keys::EARLY_RECALL_ROWS).and_then(|v| v.as_map()).and_then(|map| map.get("final")).and_then(|v| v.as_int());
+        u32::try_from(rows.unwrap_or(defaults::FINAL_ROWS)).unwrap_or(defaults::FINAL_ROWS as u32)
+    }
+
     /// `voice.transcripts.keep`: off, no turn of the call is written.
     pub fn transcripts_keep(&self) -> bool {
         self.0.get(&keys::TRANSCRIPTS_KEEP).and_then(|v| v.as_bool()).unwrap_or(true)

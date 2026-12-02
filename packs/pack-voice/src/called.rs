@@ -4,7 +4,7 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -23,11 +23,17 @@ pub mod names {
     pub const NO_VOICE: &str = "agentvoice.no_voice";
     // NAMES[egress-policy]
     pub const EGRESS_JUDGE: Name = Name::new("egress.judge");
+    // NAMES[recall-ranking]
+    pub const RECALL_ASK: Name = Name::new("recall.ask");
+    /// The effort of a call: light, under the call deadline.
+    pub const RECALL_EFFORT_CALL: &str = "call";
+    /// The form the rows are asked in: plain text for the reply's model.
+    pub const RECALL_FORM_TEXT: &str = "txt";
     // NAMES[talk]: built against section 2 of its brief; the pack is not built.
     pub const TALK_TURN_POST: Name = Name::new("talk.turn.post");
 
     /// Every verb of another pack this body calls: the pack's own Grant names them.
-    pub const ALL_CALLED: &[Name] = &[MODEL_TRANSCRIBE, MODEL_SPEAK, MODEL_GENERATE, MODEL_BIND, MODEL_ATTEMPT_FREE, VOICE_FOR, EGRESS_JUDGE, TALK_TURN_POST];
+    pub const ALL_CALLED: &[Name] = &[MODEL_TRANSCRIBE, MODEL_SPEAK, MODEL_GENERATE, MODEL_BIND, MODEL_ATTEMPT_FREE, VOICE_FOR, EGRESS_JUDGE, RECALL_ASK, TALK_TURN_POST];
 
     /// The role each kind of call binds by (the hub's part 6: what the old code bound them by).
     pub const ROLE_HEAR: &str = "asr";
@@ -322,4 +328,148 @@ pub enum TurnEnd {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnPosted {
     pub turn: Id,
+}
+
+// NAMES[recall-ranking]: `recall.form.ask_args`, its twelve fields in order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AskArgs {
+    pub question: String,
+    pub vector: Option<Vec<f32>>,
+    pub vector_space: Option<Id>,
+    pub kinds: Vec<Name>,
+    pub seeds: Vec<RowKey>,
+    pub window: Option<TimeWindow>,
+    pub effort: Option<String>,
+    pub rows: Option<u32>,
+    pub reader: Option<String>,
+    pub reader_tokens: Option<u64>,
+    pub deadline_ms: Option<u64>,
+    pub form: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeWindow {
+    pub from_ms: Option<u64>,
+    pub until_ms: Option<u64>,
+    pub clock: Clock,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Clock {
+    Occurred,
+    Learned,
+    Either,
+    Both,
+}
+
+// NAMES[recall-ranking]: `recall.form.reply`, its eleven fields in order. This pack reads `mark` and `text`; the
+// rest is spelt so that the bytes read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reply {
+    pub mark: Mark,
+    pub why: Vec<Why>,
+    pub effort: String,
+    pub rows: Vec<Served>,
+    pub cut: Vec<RecallCut>,
+    pub withheld_by_floor: u32,
+    pub empty: Option<Empty>,
+    pub reads: Vec<ReadMade>,
+    pub run: Option<Id>,
+    pub text: Option<String>,
+    pub handle: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mark {
+    Full,
+    Degraded,
+    Partial,
+    Abstained,
+    Skipped,
+    Stopped,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Why {
+    SkippedByProfile,
+    Deadline { deadline_ms: u64 },
+    ReadNotMade { read: Read, need: String },
+    StageNotStarted { stage: ModelStage, why: String },
+    NoEvidence,
+    ReadCeiling { read: Read, at_most: u32 },
+    RowsCeiling { at_most: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Read {
+    Words,
+    Vector,
+    Sounds,
+    Time,
+    Walk,
+    Sources,
+    Ladder,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModelStage {
+    SecondQuestion,
+    Rerank,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Served {
+    pub key: RowKey,
+    pub version: Id,
+    pub kind: Name,
+    pub place: Place,
+    pub sources: Vec<RowKey>,
+    pub sources_not_shown: u32,
+    pub score: f32,
+    pub parts: Vec<ScorePart>,
+    pub text: String,
+}
+
+/// The names file's `Part` of a served row (named apart from the hub's `Part` here).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScorePart {
+    pub signal: Signal,
+    pub value: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Signal {
+    Words,
+    Vector,
+    Fused,
+    Recency,
+    Matched,
+}
+
+/// The names file's `Cut` (named apart from a cut of a reply here).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecallCut {
+    pub key: RowKey,
+    pub why: CutWhy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CutWhy {
+    Rows,
+    ReaderBudget,
+    Replaced,
+    Withdrawn,
+    NotApproved,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Empty {
+    pub reason: String,
+    pub hint: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadMade {
+    pub read: Read,
+    pub hits: u32,
 }

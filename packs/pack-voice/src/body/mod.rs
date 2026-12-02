@@ -115,7 +115,11 @@ impl At<'_> {
 
     /// Calls a verb of another pack at this act's place, for the caller alone.
     fn call<A: Serialize, O: DeserializeOwned>(&self, verb: &Name, asked: &A) -> Result<Inner<O>, Refusal> {
-        let input = ActInput { args: postcard::to_allocvec(asked).expect("plain data"), ..ActInput::default() };
+        self.call_framed(verb, ActInput { args: postcard::to_allocvec(asked).expect("plain data"), ..ActInput::default() })
+    }
+
+    /// Calls a verb of another pack with the frame given: one that reads its place or its audience from it.
+    fn call_framed<O: DeserializeOwned>(&self, verb: &Name, input: ActInput) -> Result<Inner<O>, Refusal> {
         match self.core.call_verb(verb, &input.encode()) {
             InnerCall::Done(bytes) => read_exactly(&bytes)
                 .map(Inner::Done)

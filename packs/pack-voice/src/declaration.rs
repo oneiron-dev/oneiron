@@ -27,6 +27,11 @@ pub mod defaults {
     pub const CLAUSE_MAX_BYTES: i64 = 8_192;
     /// `MAX_UTTERANCE_SECONDS`.
     pub const UTTERANCE_MAX_SECONDS: i64 = 120;
+    /// The call deadline of recall.
+    pub const RECALL_DEADLINE_MS: i64 = 100;
+    /// Rows asked of recall on unfinished words, and at the end of the speech.
+    pub const EARLY_ROWS: i64 = 8;
+    pub const FINAL_ROWS: i64 = 32;
 }
 
 /// The pack's declaration.
@@ -77,12 +82,16 @@ fn declared_keys() -> Vec<KeyDecl> {
         .iter()
         .map(|(language, sounds)| (language.to_string(), Value::List(sounds.iter().map(|s| Value::Text(s.to_string())).collect())))
         .collect();
+    let rows: BTreeMap<String, Value> =
+        [("early".to_string(), Value::Int(EARLY_ROWS)), ("final".to_string(), Value::Int(FINAL_ROWS))].into_iter().collect();
     vec![
         number(keys::CUT_HOLD, CUT_HOLD_MS),
         number(keys::CUT_SUSTAINED, CUT_SUSTAINED_MS),
         KeyDecl::new(keys::LISTEN_WORDS, Value::Map(listen_words.clone()), Value::Map(listen_words), CompareRule::NotComparable),
         number(keys::CLAUSE_MAX_BYTES, CLAUSE_MAX_BYTES),
         number(keys::UTTERANCE_MAX_SECONDS, UTTERANCE_MAX_SECONDS),
+        number(keys::RECALL_DEADLINE, RECALL_DEADLINE_MS),
+        KeyDecl::new(keys::EARLY_RECALL_ROWS, Value::Map(rows.clone()), Value::Map(rows), CompareRule::NotComparable),
         // The turns of a call are written by default; off, no turn of the call is written. One switch, and no
         // value of it is stricter than the other.
         KeyDecl::new(keys::TRANSCRIPTS_KEEP, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable).at(&vault_and_project),
