@@ -210,6 +210,23 @@ fn voice_sessions_lists_a_live_call_and_today_still_after_a_close_a_reopen_and_a
     assert!(vault.open_asks().is_empty() && vault.stored_rows().iter().all(|(key, _)| key.table != kinds::CALL), "no ask and no row of the call is left");
 }
 
+// A live call is its person's: `voice.sessions` answers a caller ONLY their own calls. A member holds the verb by
+// the role preset; one let in at another place, and one let in at the call's own place, list nothing of the
+// Owner's live call (not its place, not its start), and the Owner lists his own.
+#[test]
+fn a_member_at_another_place_and_a_member_at_its_place_list_nothing_of_the_owners_live_call_and_the_owner_lists_his_own() {
+    let mut vault = vault();
+    part(&mut vault, None, 0, PartIn::Start(start()), &[]);
+    for (label, place) in [("member-b", elsewhere()), ("member-a", home())] {
+        let member = vault.let_in(label, Some(place));
+        let answer = vault.call_as(&member.key, verbs::SESSIONS, &(), place);
+        let CallAnswer::Done { output, .. } = answer else { panic!("a member holds voice.sessions where they are a member: {answer:?}") };
+        assert_eq!(proofs_host::decode::<SessionsLive>(&output), SessionsLive::default(), "{label} lists a call that is not theirs");
+    }
+    let own: SessionsLive = vault.owner(verbs::SESSIONS, &(), home());
+    assert_eq!(own.calls.iter().map(|call| call.place).collect::<Vec<_>>(), [home()], "the Owner lists his own live call");
+}
+
 // Sentence 9, its second clause, through the real pack `egress-policy`: a pattern the Owner wrote decides "stop".
 #[test]
 fn with_a_rule_of_egress_policy_in_force_a_verdict_stop_cuts_the_reply_with_voice_cut_by_verdict() {

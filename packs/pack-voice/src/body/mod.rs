@@ -6,7 +6,7 @@ mod say;
 mod session;
 
 use crate::called::names;
-use crate::forms::{CallLive, CallRow, SessionsLive, call_is_live, read_exactly};
+use crate::forms::{CallLive, CallRow, SessionsLive, call_is_live, calls_of, read_exactly};
 use crate::settings::InForce;
 use crate::{PACK, declaration, kinds, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
@@ -49,7 +49,10 @@ impl CompiledBody for VoiceBody {
         } else if name == &verbs::SESSION {
             at.session(args(name, &frame.args)?, &frame.audience)
         } else {
-            // `voice.sessions`: the calls whose row is live, as the view shows them to the caller at this place. A
+            // `voice.sessions`: the CALLER'S OWN calls whose row is live. A live call is its person's: the rows are
+            // read by the key of the proved actor alone, so nobody lists another person's call, whoever they are
+            // and wherever they were let in. (The kind declares no reader rule, so no read of another pack is given
+            // its rows; the rule that names the subject of a key is refused at the install today, VOICE-N4.) A
             // call's row is put again by every part and deleted by the part that ends the call; one that no part
             // has touched for the ceiling is of a caller that is gone, and is not listed ([`call_is_live`]). An
             // act that stays open for the length of a call, which ends with its process, is the core's G75.
@@ -57,7 +60,7 @@ impl CompiledBody for VoiceBody {
                 return Err(unreadable(name));
             }
             let calls = view
-                .scan(&kinds::CALL, &[])
+                .scan(&kinds::CALL, &calls_of(cx.actor.id))
                 .into_iter()
                 .filter(|(_, row)| row.kind == kinds::CALL && call_is_live(row.stamp.when, cx.at))
                 .filter_map(|(_, row)| row.read_in_form::<CallRow>().ok().map(|call| CallLive { place: row.place, started: call.started }))

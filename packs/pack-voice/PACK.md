@@ -12,8 +12,9 @@ live call holds ids, a number and a digest, and is deleted when the call ends.
   done"), with the call's state for the next
   part. The caller keeps the state and the sound between two parts, and hands the state back once: a state that
   is not the one last handed out to that caller at that place is refused (`voice.state_unreadable`).
-- `voice.sessions`: which calls are live, and where: the calls a part was done of within the last day. A call
-  whose caller went without an end is listed no longer after that, and that person's next start clears its row.
+- `voice.sessions`: which calls OF THE CALLER are live, and where: their own calls a part was done of within the
+  last day. Nobody lists another person's call. A call whose caller went without an end is listed no longer after
+  that, and that person's next start clears its row.
 
 A cut: speech held for `voice.cut.hold` with a word that is not a listener's sound takes the floor, and speech held
 for `voice.cut.sustained` takes it with no clear word. A listener's sound (`voice.listen.words`) starts no reply.

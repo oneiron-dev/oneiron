@@ -54,9 +54,10 @@ fn with_keeping_off_voice_say_is_refused_with_the_word_and_the_reason_of_a_call_
 }
 
 // A caller that crashes or never hangs up leaves its call's row. The row is live for a ceiling of the code after
-// its last part; `voice.sessions` lists the calls whose row is live, and a start of that person deletes the rest.
+// its last part; `voice.sessions` lists the caller's own calls whose row is live, and a start of that person
+// deletes the rest.
 #[test]
-fn voice_sessions_lists_the_calls_whose_row_is_live_and_a_row_older_than_the_ceiling_is_not_listed_and_is_deleted_at_the_next_start_of_that_person() {
+fn voice_sessions_lists_the_callers_own_calls_whose_row_is_live_and_a_row_older_than_the_ceiling_is_not_listed_and_is_deleted_at_the_next_start_of_that_person() {
     use crate::forms::{CALL_ROW_LIVE_MS, CallLive, SessionsLive};
     let live = |call: &Call| postcard::from_bytes::<SessionsLive>(&call.body_call(&verbs::SESSIONS, Vec::new(), &[]).unwrap().output).unwrap().calls;
     let mut call = Call::new(Script::default());
@@ -80,7 +81,10 @@ fn voice_sessions_lists_the_calls_whose_row_is_live_and_a_row_older_than_the_cei
     call.part(0, start());
     let rows = call.rows.borrow().0.len();
     assert_eq!(rows, 2, "the stale row went with the start, and the new call has its own");
-    assert_eq!(live(&call).len(), 2, "both live calls are listed");
+    assert_eq!(live(&call), [CallLive { place: call.place, started: Moment(call.now) }], "a caller lists their own live call, and not the other person's");
+    call.actor = Holder::person(id("a third person"));
+    assert_eq!(live(&call), [], "nobody lists another person's call");
+    call.actor = owner;
     call.state = gone;
     assert_eq!(call.part_heard_by(20, PartIn::Roster, &[]).unwrap_err().word, words::CALL_ENDED);
     // An ended call is not listed.
