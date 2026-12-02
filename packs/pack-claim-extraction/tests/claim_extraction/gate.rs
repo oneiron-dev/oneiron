@@ -98,6 +98,14 @@ fn after_content_lands_and_a_tick_extract_owed_lists_the_span_with_its_score() {
     want.extend([("rule.dates".to_string(), dates), ("rule.names".to_string(), names)]);
     assert_eq!(span.features, want);
     assert!(!vault.tables_holding(b"heron survey").iter().any(|t| t.starts_with("extract.")), "no row of the pack's holds the words");
+    vault.reopen();
+    // An archived source is owed nothing: its row leaves the list at the tick that hears the archive.
+    let note_id = core_pack_api::base::fingerprint::Id::from_stored(&key.key).expect("a record's key is its id");
+    let answer = vault.owner_answer(pack_notes::verbs::ARCHIVE, &pack_notes::forms::ArchiveArgs { note: note_id }, home());
+    vault.done_or_confirmed(answer, &pack_notes::verbs::ARCHIVE);
+    vault.ticks(4);
+    assert!(page(&mut vault, home()).spans.is_empty(), "the archived note's span left the list");
+    assert_eq!(owed_rows(&mut vault), 0);
 }
 
 #[test]
