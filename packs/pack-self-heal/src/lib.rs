@@ -108,20 +108,10 @@ pub mod calls {
 /// Its Setting keys. Every one NORMAL but `AUTO`.
 pub mod keys {
     use core_pack_api::base::register::Name;
+    /// The cadence of the jobs `heal.detect` and `heal.prove`: Schedule reads it. The brief's twelve other keys are
+    /// published and NOT declared until the code that reads them lands (the lead's word, HEAL-UNREAD-KEYS): the
+    /// names page lists each with the need it waits for.
     pub const DETECT_EVERY: Name = Name::new("heal.detect.every");
-    pub const DETECT_WINDOW: Name = Name::new("heal.detect.window");
-    pub const RULE_WINDOW: Name = Name::new("heal.rule.window");
-    pub const RULE_ARRIVALS: Name = Name::new("heal.rule.arrivals");
-    pub const RULE_DRIFT: Name = Name::new("heal.rule.drift");
-    pub const RULE_POOR_SEARCHES: Name = Name::new("heal.rule.poor_searches");
-    pub const QUESTION_ON: Name = Name::new("heal.question.on");
-    pub const QUESTION_UNSURE_LOW: Name = Name::new("heal.question.unsure_low");
-    pub const QUESTION_UNSURE_HIGH: Name = Name::new("heal.question.unsure_high");
-    pub const CASE_AFTER_TRANSIENT: Name = Name::new("heal.case.after_transient");
-    pub const CASE_ROUTE: Name = Name::new("heal.case.route");
-    pub const PROOF_CLEAN_WINDOWS: Name = Name::new("heal.proof.clean_windows");
-    /// RISKY: the automatic arm.
-    pub const AUTO: Name = Name::new("heal.auto");
 }
 
 /// The one effect its writes reach: the pack's own rows change. Unguarded.

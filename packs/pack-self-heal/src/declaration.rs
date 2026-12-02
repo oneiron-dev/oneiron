@@ -6,7 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Value};
+use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape, Travel};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
@@ -21,26 +21,6 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 pub mod defaults {
     /// The cadence of `heal.detect` and `heal.prove`: once a day (the old scheduled sweep).
     pub const DETECT_EVERY_MS: u64 = 86_400_000;
-    /// How far back the sources are read: one day, in seconds (the old two spans of 86,400 seconds).
-    pub const DETECT_WINDOW_SECS: i64 = 86_400;
-    /// The four bounds of the fixed rules (`rules::RuleBounds::DEFAULTS`).
-    pub const RULE_WINDOW_SECS: i64 = 600;
-    pub const RULE_ARRIVALS: i64 = 1000;
-    pub const RULE_DRIFT: i64 = 100;
-    pub const RULE_POOR_SEARCHES: i64 = 32;
-    /// The typed question is off: off refuses no work.
-    pub const QUESTION_ON: bool = false;
-    /// The unsure band of the typed answer, per mille (today 0.35 to 0.65).
-    pub const QUESTION_UNSURE_LOW: i64 = 350;
-    pub const QUESTION_UNSURE_HIGH: i64 = 650;
-    /// A case after three transient failures in a row (the old ladder's count).
-    pub const CASE_AFTER_TRANSIENT: i64 = 3;
-    /// Who is woken for a case: `coach`, `nobody`, or a person's id in hexadecimal.
-    pub const CASE_ROUTE: &str = "coach";
-    /// One clean window proves a repair (the old constant).
-    pub const PROOF_CLEAN_WINDOWS: i64 = 1;
-    /// The automatic arm is off.
-    pub const AUTO: bool = false;
 }
 
 /// The pack's declaration.
@@ -142,29 +122,13 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
-/// The Setting keys: every one a default that is today's value; every one NORMAL but `heal.auto`. The keys a job or
-/// the entry that hears reads sit at the vault alone (a job reads the values of its one act, at the vault).
+/// The Setting keys: only a key some code reads. `heal.detect.every` is read by Schedule to fire the two jobs; it is
+/// NORMAL and sits at the vault. The brief's other twelve keys (the window, the four rule bounds, the three of the
+/// typed question, the case's count and route, the proof's clean windows, and the RISKY `heal.auto`) are declared
+/// with the code that reads them (HEAL-UNREAD-KEYS; their needs are on the names page).
 fn declared_keys() -> Vec<KeyDecl> {
-    use defaults::*;
-    let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
-    let daily = Trigger::Every { period_ms: DETECT_EVERY_MS, first: None }.to_value();
-    vec![
-        KeyDecl::new(keys::DETECT_EVERY, daily.clone(), daily, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![jobs::DETECT, jobs::PROVE], waits_cleared: Vec::new() }),
-        int(keys::DETECT_WINDOW, DETECT_WINDOW_SECS),
-        int(keys::RULE_WINDOW, RULE_WINDOW_SECS),
-        int(keys::RULE_ARRIVALS, RULE_ARRIVALS),
-        int(keys::RULE_DRIFT, RULE_DRIFT),
-        int(keys::RULE_POOR_SEARCHES, RULE_POOR_SEARCHES),
-        KeyDecl::new(keys::QUESTION_ON, Value::Bool(QUESTION_ON), Value::Bool(QUESTION_ON), CompareRule::NotComparable),
-        int(keys::QUESTION_UNSURE_LOW, QUESTION_UNSURE_LOW),
-        int(keys::QUESTION_UNSURE_HIGH, QUESTION_UNSURE_HIGH),
-        int(keys::CASE_AFTER_TRANSIENT, CASE_AFTER_TRANSIENT),
-        KeyDecl::new(keys::CASE_ROUTE, Value::Text(CASE_ROUTE.into()), Value::Text(CASE_ROUTE.into()), CompareRule::NotComparable),
-        int(keys::PROOF_CLEAN_WINDOWS, PROOF_CLEAN_WINDOWS),
-        // RISKY (ruling (a)): on, a repair by an agent changes the vault with no person, and a reindex among them can
-        // hide rows (data with no copy). Only the Owner, or a Grant of his that names it, changes it. True is looser.
-        KeyDecl::new(keys::AUTO, Value::Bool(AUTO), Value::Bool(false), CompareRule::FalseIsStricter).risky(),
-    ]
+    let daily = Trigger::Every { period_ms: defaults::DETECT_EVERY_MS, first: None }.to_value();
+    vec![KeyDecl::new(keys::DETECT_EVERY, daily.clone(), daily, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![jobs::DETECT, jobs::PROVE], waits_cleared: Vec::new() })]
 }
 
 /// Who gets the pack's verbs (the brief's section 2): a Guest and a Member file and close their own reports and read;

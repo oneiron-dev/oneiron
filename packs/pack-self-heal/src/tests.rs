@@ -32,11 +32,12 @@ fn the_link_of_a_repair_names_no_undo_its_proposer_cannot_run() {
     assert!(matches!(&link.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::Unstated, .. }), "{:?}", link.access);
 }
 
-/// Ruling (a): `heal.auto` is the one risky key.
+/// A key no code reads is not declared (HEAL-UNREAD-KEYS): the one key declared is the cadence Schedule reads to fire
+/// the two jobs, and it is normal. Ruling (a)'s risky `heal.auto` is declared with its reader, the hook (G77, G91).
 #[test]
-fn heal_auto_is_the_one_risky_key() {
-    let risky: Vec<_> = declaration().keys.into_iter().filter(|key| key.set_by == SetBy::Risky).map(|key| key.name).collect();
-    assert_eq!(risky, vec![keys::AUTO]);
+fn the_one_key_declared_is_the_cadence_the_jobs_are_fired_by_and_it_is_normal() {
+    let decl = declaration();
+    assert_eq!(decl.keys.iter().map(|key| (key.name.clone(), key.set_by == SetBy::Risky)).collect::<Vec<_>>(), vec![(keys::DETECT_EVERY, false)]);
 }
 
 mod properties {
