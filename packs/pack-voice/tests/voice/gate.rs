@@ -177,3 +177,25 @@ fn with_a_rule_of_egress_policy_in_force_a_verdict_stop_cuts_the_reply_with_voic
     assert_eq!(spoken.parts.iter().filter(|out| matches!(out, PartOut::Sound { .. })).count(), 2, "{:?}", spoken.parts.len());
     assert_eq!(receipt.word, None);
 }
+
+// Sentence 4, its last clause, as far as one part of a call carries it: a member who joins while a reply plays is
+// in the frame's audience of the next part; the Gate judges that audience, the reply is stopped, and the receipt
+// ends in `voice.cut_roster_changed`. (Whether the sound was played after the guest joined is the caller's player.)
+#[test]
+fn someone_who_joins_while_a_reply_plays_stops_it_and_the_receipt_ends_in_voice_cut_roster_changed() {
+    let mut vault = vault();
+    set(&mut vault, keys::TRANSCRIPTS_KEEP, Value::Bool(false));
+    let guest = vault.let_in("guest-a", Some(home()));
+    let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &[]);
+    let (answered, _) = part(&mut vault, Some(started.state), 1_000, utterance(), &[]);
+    assert_eq!(answered.parts.last(), Some(&PartOut::ReplyRendered { epoch: 1 }));
+    let with_guest = [Audience::Person(guest.person.into())];
+    let (joined, receipt) = part(&mut vault, Some(answered.state), 2_000, PartIn::Roster, &with_guest);
+    assert_eq!(joined.parts, [PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_ROSTER_CHANGED }]);
+    assert_eq!(receipt.word, Some(receipt_words::CUT_ROSTER_CHANGED));
+    // The same roster again is no change, and the next reply is made for the roster with the guest.
+    let (same, receipt) = part(&mut vault, Some(joined.state), 2_500, PartIn::Roster, &with_guest);
+    assert_eq!((same.parts.len(), receipt.word), (0, None));
+    let (next, _) = part(&mut vault, Some(same.state), 3_000, utterance(), &with_guest);
+    assert!(matches!(next.parts.last(), Some(PartOut::ReplyRendered { .. })), "{:?}", next.parts.len());
+}
