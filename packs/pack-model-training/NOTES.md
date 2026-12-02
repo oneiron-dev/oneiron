@@ -1,8 +1,9 @@
-# pack-model-training: notes of the first build and its two mend runs
+# pack-model-training: notes of the first build and its three mend runs
 
 The three numbers (on the builders' machine, `tools/crate_seconds.sh pack-model-training`, after the second mend run,
 while other builders compiled): SEE `HAND-IN.md` of the run for the seconds; about 3,800 lines of Rust in the crate.
-The second mend run added about 284 lines of code and 312 of tests (net). Old lines this build
+The second mend run added about 284 lines of code and 312 of tests (net); the third about 290 and 430 (net; the
+run's `HAND-IN.md` has the counts). Old lines this build
 stands for: about 4,500 of the 8,196 the brief counts (the table below); the rest is not built yet.
 
 ## What it is
@@ -16,7 +17,7 @@ the cancel and the discard, and the reads. `train.test`, `train.bind` and `train
 | # | Sentence (short) | State | Test, or why not |
 | --- | --- | --- | --- |
 | 1 | twenty rows, twenty sources, no shared item or source, others left out while off | PASSED | `gate::a_set_cut_from_twenty_rows_names_twenty_sources_its_parts_share_no_item_and_no_source_and_a_source_of_others_is_left_out_while_off` (reads the stored large bytes: EVERY one of the twenty lines is in the one stored part whose hash the run pins for its source's side; the member's words in none while off; one switched-on family lets in that source alone; two rows derived from ONE real source through the core's `memory.put_record` sit with it in the one part their family's side names). It does not read the parts' `written_from` lists: the source keys are proved by the side each line lands on |
-| 2 | a run through an order of `gpu-jobs`: only the training hash handed; a wrong file hash or a flipped probe ends in `train.custody_failed` | NOT PASSED | waits for `gpu-jobs` to land on `rebuild` (the order is placed under the run's caller's key and read through `gpu.order.read` and `gpu.output.read` as published, untested), the entry that hears the order's end (not declared; TRAIN-N2 is withdrawn), the base's custody before a dispatch (no keeper of base files: `LEAD.md`, BASE-KEEPER) and the pack's own replay of the pinned probes (needs a serve of the bound model: `local-inference`). Proved in part, on the outside path: a wrong file hash, a flipped probe and an end for another spec end in `train.custody_failed` (`take::a_returned_file_with_one_wrong_hash_ends_the_run_in_train_custody_failed_and_keeps_nothing`, `take::a_flipped_probe_or_an_end_for_another_spec_fails_the_custody_and_keeps_nothing`); the trainer's workload names its outputs and the base and never the held-out part (`tests::the_trainers_workload_names_its_outputs_and_the_base_and_never_the_held_out_part`). A custody that holds ends `KeptUnproved`, never `Returned` |
+| 2 | a run through an order of `gpu-jobs`: only the training hash handed; a wrong file hash or a flipped probe ends in `train.custody_failed` | NOT PASSED | waits for the pack's own replay of the pinned probes (needs a serve of a checkpoint by its pin with token and logit reads: `local-inference`) and for the entry that hears the order's end (not declared; TRAIN-N2 is withdrawn). Against the real `gpu-jobs` (landed): one order under the run's key, the same arguments answered that order, a stopped start placed later from the stored workload, every form byte for byte with the crate (`gpu::*`); the workload names the recipe's files as its outputs (`gpu::a_local_order_of_an_adapter_recipe_names_the_adapters_files_as_its_outputs_not_the_bases`; that they come home through a full serve needs a filler of `gpu.scope` for `train.scope.trainer`: none exists); the base is kept by the pack and checked before a dispatch (`base::*`); the report covers exactly the pack's pinned probes (`take::a_probe_report_with_a_probe_the_pack_did_not_pin_fails_the_custody_and_keeps_nothing`); only the recipe's load files are admitted (`take::a_returned_file_the_recipe_does_not_write_fails_the_custody_and_keeps_nothing`). Proved in part, on the outside path: a wrong file hash, a flipped probe and an end for another spec end in `train.custody_failed` (`take::a_returned_file_with_one_wrong_hash_ends_the_run_in_train_custody_failed_and_keeps_nothing`, `take::a_flipped_probe_or_an_end_for_another_spec_fails_the_custody_and_keeps_nothing`); the trainer's workload names its outputs and the base and never the held-out part (`tests::the_trainers_workload_names_its_outputs_and_the_base_and_never_the_held_out_part`). A custody that holds ends `KeptUnproved`, never `Returned` |
 | 3 | `train.test` writes `train.score`; an overlap is `train.overlap` and cannot be bound | NOT PASSED | `train.test` is not built (the scorer's order waits for `gpu-jobs`); the overlap rule is a property, `tests::an_overlap_is_never_bound` |
 | 4 | an Owner's `train.bind` sets `model.roles` with no ask; a member is refused | NOT PASSED | TRAIN-N1 with PACK-TAP (nested signed acts: the pack tap, not landed) |
 | 5 | closed between "binding" and the nested set; settled at the next read; unbind only while the seat names this result | NOT PASSED | TRAIN-N1 with PACK-TAP; the rules are pure and proved: `tests::a_bind_settles_from_the_seat_and_an_unbind_puts_back_only_while_the_seat_names_it` |
@@ -35,7 +36,7 @@ erase with the body switched off is not tried yet).
 | Piece | Mark | Old lines | New | State |
 | --- | --- | --- | --- | --- |
 | the cut: `training_pack/export.rs`, `detector_corpus.rs` | PORT | 636 | `pure::cut`, `held_out`, `line_of`; `body::prepare` (about 170) | DONE for rows of Memory; the detector corpus's own ingress is not carried (a question's rows come through the same cut) |
-| the custody: `custody.rs`, `custody/stream.rs` | PORT | 478 | `pure::checkpoint_*`, `file_matches`; `body/take.rs` (about 190) | PART: files are fetched in stretches of 8 MiB, but staged whole (`stage_blob` takes the whole bytes) |
+| the custody: `custody.rs`, `custody/stream.rs` | PORT | 478 | `pure::checkpoint_*`, `file_matches`; `body/take.rs` (about 190) | PART: files are fetched in stretches of 8 MiB, but staged whole (`stage_blob` takes the whole bytes); the base is kept file by file, one act each (`body/base.rs`, about 70), and checked before a dispatch |
 | the compute port and what a run trains: `connector.rs`, `target.rs`, `types.rs` | PORT | 801 | `forms.rs` (the port's forms, `Seat`) | DONE as forms; the paid admission is Line's and is not here |
 | the held-out test and the rules before a bind: `promotion.rs`, `question_trials.rs`, `question_heads.rs` | PORT | 1,624 | `pure::score_counts`, `trial_wins`, `may_bind`, `settle_binding`, `unbind_value` (about 90) | PART: the rules are built and proved; the verbs `train.test`, `train.bind`, `train.unbind` are not |
 | scoring: `role_evaluation.rs`, `question_evaluation.rs`, `question_trial.rs`, `parity.rs` | PORT | 1,310 | `pure::probes_matched`, `scoring.rs` (about 110) | PART: the probe comparison and a role's score from its margins (criterion, accuracy, calibration on the training side); a question's evaluation and the paired trial's reads are not built |
@@ -192,8 +193,25 @@ erase with the body switched off is not tried yet).
 - The trial's typed, unique held-out ids and failed reads as unknown (old `ai_host/training_pack/question_trial.rs`
   lines 69 to 93): no scorer is wired.
 - The drafter's evaluation record, activation and roll-back (old `models/drafter_evaluator.rs` lines 1040 to 1105).
-- The base's custody before a dispatch (old `connector.rs` line 269, `custody.rs` lines 246 to 263,
-  `custody/stream.rs` lines 49 to 87): no keeper of base files exists (`LEAD.md`, BASE-KEEPER).
+- A file's own source pin (old `CheckpointFilePin.source`): a kept base names ONE source pin, its `model`, for every
+  file.
+
+## The third mend run (the lead's seven points)
+- `train.cancel` of a run still dispatching here never places: it reads the order under the run's key with
+  `gpu.order.by_key` (gpu-jobs' page, twelfth issue; `// NAMES[gpu-jobs]`: not in the landed crate, and an install
+  refuses a power nobody declares, so the power joins the asked Grant when it lands). Until then it is refused
+  `train.dispatch_not_settled` and places nothing. A key's order is kept for the one the act is for, so a start or a
+  cancel of a dispatching run by another than its starter is refused by the same word.
+- `train.give_up` (in no preset; one-way; loss `DataWithNoCopy`: the copy at the service, or an order that may stand
+  at gpu-jobs): a run dispatching or sent outside that cannot be settled ends `GivenUp`; the discard follows.
+- `train.base.keep_file` and `train.base.keep`: the pack keeps a starting checkpoint (the lead's ruling BASE-KEEPER).
+  A start's base pin must be a kept manifest, file for file, or nothing starts (`train.base_not_kept`).
+- `StartArgs.writes` and `StartOutsideArgs.writes`: the files the recipe writes, by load file's kind. A local order's
+  outputs are these names; the take admits exactly these.
+- `StartOutsideArgs.probes`: the pack's `ProbePlan`, pinned with the run and in its spec, sent in `ComputeAsk`.
+- `RunRow.probes` and `RunRow.writes` are written always (`#[serde(default)]`, no skip): `train.read` answers the row
+  inside `RunSeen` by position, where a skipped field would shift `score`.
+- A person given `train.start` needs `train.pin_dispatch` as well: the nested pin is judged on the actor's powers.
 
 ## Names other packs lean on
 `NAMES.md` in the builder's folder: the verbs with their forms, the port `train.compute` with its three operations, the
