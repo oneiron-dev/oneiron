@@ -1,6 +1,11 @@
-# pack-gpu-jobs: notes (the fan-out, Wed 2 and Thu 3 Dec 2026; the first build, three mend runs and three short runs)
+# pack-gpu-jobs: notes (the fan-out, Wed 2 and Thu 3 Dec 2026; the first build, three mend runs and four short runs)
 
-Three numbers, measured at the end of the sixth run on the builders' machine (load 12 to 23): `cargo check -p
+Three numbers, measured at the end of the seventh run on the builders' machine (load 12 to 17): `cargo check -p
+pack-gpu-jobs` after a warm one-line edit **0.5 s** (one measurement) | `cargo test -p pack-gpu-jobs` **2.1 s** by
+`tools/test_change.py` (one run; 62 unit tests and ONE binary of 57 doors through the base host; the doors alone
+1.8 to 2.0 s in three runs) | **7,304** lines of Rust, 2,972 of them tests (the budget tool's count).
+
+The numbers before it: three numbers, measured at the end of the sixth run on the builders' machine (load 12 to 23): `cargo check -p
 pack-gpu-jobs` after a warm one-line edit **2.8 s** (one measurement) | `cargo test -p pack-gpu-jobs` **4.1 s** by
 `tools/test_change.py` (one run; 62 unit tests and ONE binary of 54 doors through the base host; the doors alone
 3.4 to 4.1 s in two runs) | **7,175** lines of Rust, 2,893 of them tests (the budget tool's count).
@@ -30,6 +35,53 @@ of the pack's own body, and then against the real bodies as those branches stood
 
 No core file was changed. `CORE-CHANGE-REQUESTS.md` holds one request of the mend run (GPU-N1); every other need
 this pack met is one its brief lists by its id (below).
+
+## The seventh run (Thu 3 Dec 2026): a delete that was never asked again
+
+A short mend run for ONE line of the second reading of the filler of `gpu.rent` (`rented-machine-providers`, its
+line HIGH `src/gce/body.rs:366`), from the offerer's side. The line was checked in the code first, and it was a fault
+of this pack: `taken_down` (`src/body/renting.rs`) wrote every answer of a `gpu.rent.down` other than gone or not
+there, a refusal included, as "letting go", and the placing loop (`src/body/placing.rs`) from then on only looked
+such a box up. A look-up that showed the box up fell through to "nothing changes". The box billed to the end it was
+asked with, and its kept disk after it; nobody asked again. The old fake provider's case "termination is asked again
+until confirmed" (the brief's section 3) was lost with it.
+
+**The mend.** A box that is letting go and that its provider still has is asked to go again by the placing loop:
+after the wait of the new Setting `gpu.rent.down_again_after_ms`, counted from the box's last request, when the
+look-up shows it up; at once when the look-up answers `Refused` with the port's new word `gpu.rent_delete_failed`
+(the filler's page gives no word for a failed delete at a look-up today: the word is the offerer's, published in
+the names page, for a filler to answer). A person's own `gpu.box.let_go` of such a box sends one request at once, as
+it did. Every request is counted on the box's row (`downs`, and `down_at`, the moment of the last), the loop's and a
+person's alike, and goes as the first went: the loop's own act at the place of the box's row, and a fill held for
+an ask leaves the box letting go. No count settles a box: only the provider's "gone" does.
+
+**The number.** `gpu.rent.down_again_after_ms` is 120,000 today: four cadences of the loops. A provider's delete
+runs for tens of seconds, so the pass after a request still finds the box up while its delete runs, and a request
+then would be a second delete of one box. Four cadences let one delete end before the next is asked; a delete that
+did not take costs two minutes of the box's rate for each try. The key is normal, not risky: it moves no money by
+itself and opens nothing.
+
+**The twin.** A box that is letting go and that its provider stopped by itself (the look-up's `TakenAway`: the box
+is down, its disk kept) was written lost at that look-up, so its delete was never asked again and the kept disk
+billed on. It is the same fault at the box's end, which is where the loop's own let-go usually falls. Such a box
+now stays letting go and is asked again after the wait, like a box that is shown up. Looked at and not the same
+fault: the Owner's let-go of an unknown box (he is shown the box, and by the lead's earlier ruling only his verb
+asks); the serving loop's stop of a key no open order knows (asked at every pass while the scope lists the key).
+
+Three doors, each red before its mend and green after:
+`money::a_box_whose_delete_the_provider_refused_and_still_shows_up_is_asked_to_go_again_after_the_wait_and_not_before_and_gone_settles_it`
+(red: one request for ever, the box letting go for ever),
+`money::a_look_up_that_says_the_last_delete_failed_and_a_persons_own_let_go_each_ask_a_box_that_is_letting_go_again_at_once`
+(red: the look-up's refusal wrote the box lost),
+`money::a_box_that_is_letting_go_and_that_its_provider_stopped_with_its_disk_kept_is_not_written_lost_and_is_asked_to_go_again_after_the_wait`
+(red with the twin's arm taken out: the box was written lost).
+
+Not proved by a door: a request whose fill is HELD for an ask and that is asked again after the wait (the stand-in's
+entry asks nothing). By the rule above a second ask is then held beside the first, one for each wait, for as long as
+the provider shows the box: one line for the lead. Not built: a bound on the requests (the ruling: nothing is
+settled by a count of tries).
+
+Lines of Rust of this run: 68 added and 18 taken out in `src/`, 80 added in the tests.
 
 ## The sixth run (Thu 3 Dec 2026): three lines of the second reading of the sweep's report
 
@@ -482,7 +534,10 @@ Eight more doors, of rules the brief and the old tests keep, all passing: `gate:
 `gate::the_named_read_answers_one_outputs_stretch_with_its_row_alone_and_refuses_a_stretch_past_its_end`. Three more of the sixth run, of the sweep's report:
 `money::a_box_written_off_on_a_doubt_that_a_report_then_shows_reads_its_create_as_sent_and_its_owed_let_go_goes_out_once`,
 `money::an_unknown_box_still_shown_after_its_let_go_is_asked_for_again_by_the_owners_verb_and_the_state_says_since_when`,
-`money::a_report_with_a_label_of_another_form_is_refused_whole_and_no_row_changes`.
+`money::a_report_with_a_label_of_another_form_is_refused_whole_and_no_row_changes`. Three more of the seventh run, of a box that is letting go and that its provider still has:
+`money::a_box_whose_delete_the_provider_refused_and_still_shows_up_is_asked_to_go_again_after_the_wait_and_not_before_and_gone_settles_it`,
+`money::a_look_up_that_says_the_last_delete_failed_and_a_persons_own_let_go_each_ask_a_box_that_is_letting_go_again_at_once`,
+`money::a_box_that_is_letting_go_and_that_its_provider_stopped_with_its_disk_kept_is_not_written_lost_and_is_asked_to_go_again_after_the_wait`.
 
 The four every pack owes: installed and used with no step by hand (door 1); close, reopen and tick with the same
 result once (door 3); a second reader who must not see does not see, tried in another place with the power and in
@@ -598,7 +653,7 @@ An erase of an order takes the order and its rows of the six kinds, with the byt
 
 `gpu.order.place`, `gpu.order.cancel`, `gpu.order.read`, `gpu.order.by_key`, `gpu.output.read` with their forms; the kinds `gpu.order`, `gpu.order_state`,
 `gpu.attempt`, `gpu.offer`, `gpu.output`; the ports `gpu.scope`, `gpu.rent`, `gpu.decide` with the forms of every
-operation; the seven risky keys. All are in `src/lib.rs`, `src/forms.rs` and `src/forms/rent.rs`, and written out field by field in the
+operation; the seven risky keys; the key `gpu.rent.down_again_after_ms` and the port's word `gpu.rent_delete_failed`. All are in `src/lib.rs`, `src/forms.rs` and `src/forms/rent.rs`, and written out field by field in the
 names page of this build.
 
 ## The stand-ins of the tests
