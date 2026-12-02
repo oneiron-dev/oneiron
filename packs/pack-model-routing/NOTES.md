@@ -1,4 +1,13 @@
-# The model routing pack: notes of the first build and of its mend runs (the latest: the seventh run, after the landing)
+# The model routing pack: notes of the first build and of its mend runs (the latest: the eighth run, a short mend run after landing 45)
+
+## The three numbers at the eighth run's tip (measured on the builders' machine, after the merge of landing 45)
+- Lines of Rust: 6,475 (2,864 of them tests, by `tools/check_budget.py`). The eighth run added 82 lines and took out
+  55 in the source files (the form `Bound`, the deadline against the bind's moment and the guards of a run again;
+  out: `notices_due`), and added 97 lines of tests and took out 33, over 9 files. No old line is newly ported: the
+  deadline rule stands for the same old `ladder/sends.rs` check as before.
+- `cargo check -p pack-model-routing` after a one-line edit: 1.3 s (load about 14 on 30 threads).
+- `cargo test -p pack-model-routing`: 139 tests (88 of the crate, 51 through the base host in one binary); the door
+  tests run in about 1.5 s. `tools/test_change.py`: 139 passed, 0 failed, in 4.5 s.
 
 ## The three numbers at the seventh run's tip (measured on the builders' machine, after the merge of landing 44)
 - Lines of Rust: 6,384 (2,800 of them tests, by `tools/check_budget.py`). The seventh run added 152 lines and took
@@ -183,6 +192,48 @@ reader gives it:
   mend: it ended `model.offer_cooling` after the yes). COST: one more nested act for each attempt.
 - SENTENCE 8 PASSES: the gate's table.
 
+## What the eighth run changed (a second reader's reading of the seventh run: two MED and three LOW mended)
+- MED, the attempt's order: an attempt whose kept binding is withheld RAN BEFORE, and it answered
+  `model.offer_outside_agent` (a word a walk hands on for) for an offer marked during the hold, because that check
+  stood before the guard. The guard stands FIRST now: such a run answers `model.not_confirmed` for a marked rung and
+  for an offer the rows no longer bind. The reading was right for the rung itself (a walk of another pack that calls
+  the attempt with `rung_of_walk`); the hub's OWN walk was not reached by it: its own kept binding is withheld by the
+  same erase and it ends `model.not_confirmed` before any rung. Door:
+  `held_fill::after_an_erase_of_a_row_the_binding_read_and_a_mark_on_the_rungs_offer_…` (the rung, and the walk).
+- THE TWINS, looked for: every word the hub's walk hands on for (`model.offer_cooling`, `model.offer_outside_agent`,
+  `model.answer_kept`, and a served failure of a hand-on class). The first two come from the binding: a KEPT binding
+  decides as the first run did (the word was the first run's end, before any fill), a WITHHELD one is guarded as
+  above. `model.answer_kept` was a twin: it reads the filler's report as it stands NOW, so a report that changed
+  during the hold let a walk off the record try the next offer after the yes had sent this rung's request. On a run
+  again it is `model.not_confirmed` now. So is the check of a raw parameter against the model's abilities (its
+  served failure `Unsupported` ends the call and said "before the filler is called"). NO DOOR proves these two: no
+  stand-in changes its report or a model's row during a hold without ending the held fill another way. A served
+  failure comes from the fill's own outcome and is true.
+- MED, the deadline (the lead's ruling: build it in the pack): `model.bind` answers a form of its own, `Bound { at,
+  offers }`, the moment of the bind beside what `model.offers` shows (which keeps its shape). The Gate keeps the
+  answer, so a run again is handed the first run's moment. (a) Past the deadline AT THAT MOMENT: the walk (before
+  any attempt, which saves the attempt's bind) and a direct attempt end `model.failure.timeout`, and the word is
+  true at every run: the first run ended there. Door: `gate::an_attempt_and_a_generate_already_past_the_calls_deadline_…`
+  (no request). (b) A deadline that passed SINCE the bind marks a run again: the attempt asks for its fill first and
+  serves the answer of the request the yes sent; a fill that has not run, or whose answer is not at hand, ends
+  `model.not_confirmed`. Never a timeout after a fill may have been started, and no hand-on. Door:
+  `held_fill::after_a_yes_that_comes_past_the_calls_deadline_the_generate_that_waited_is_served_…` (one request, none
+  at the next offer). A run again whose binding is withheld has no moment: past the deadline it starts nothing and
+  ends `model.not_confirmed`. A run again is read from the binding: withheld, or of an earlier moment than the run.
+- WHAT THIS OVERTAKES in the seventh run's lines below: "a call whose deadline had passed before its first run also
+  ends `model.not_confirmed`", "the walk holds no deadline of its own at its entry", and "MR-8 stands, and with it
+  the word `model.not_confirmed` for a missed deadline". MR-8 is NARROWED (the pack's list of requests, its last
+  line): only `CoreCalls::fill_outcome`, which starts nothing, is still asked. Asking the fill first cannot stand
+  in for it where the pack cannot tell a fill that was started from one that was not: the two checks above (so
+  their answer after a late or changed row is discarded, not served), a run again in the same millisecond as its
+  bind (it reads as a first run), and an attempt that waited on its own held bind and runs again past the deadline.
+- LOW: `model.here.report` withdrew against the capped set of fillers and deleted the row of a filler a provider
+  still names past the bound, at every report; it withdraws against every named filler now and bounds the asks
+  alone (door `gate::the_here_report_keeps_the_row_of_a_filler_a_providers_row_still_names_past_the_bound_on_its_asks`).
+  NOT DONE: it does not say how many fillers it did not ask (`RowsChanged` holds two counts and is a published form).
+- LOW: the filler's `SlotAnswer` is read in exactly its bytes (door `gate::a_fillers_answer_with_a_byte_after_its_form_…`).
+- LOW: `model_facts::notices_due` and its test are dropped (no caller since the retire job left the declaration).
+
 ## What the seventh run changed (an outside reader's reading of the whole landed hub: 6 HIGH, 25 MED, 6 LOW)
 The sixth run was cut by the host and left only the merge of landing 42. This run merged landing 43 first: no test of
 the pack turned red by it (every verb is called at the place it writes to; the pack declares no outside request).
@@ -205,7 +256,7 @@ the pack turned red by it (every verb is called at the place it writes to; the p
   (the deadline is held where a request would be STARTED, at each attempt's entry), so a walk that runs again reads
   what its attempt answered first. The walk hands on to no other offer after `model.not_confirmed`. THE COST, until
   MR-8: a call whose deadline had passed before its first run also ends `model.not_confirmed` (it was a timeout).
-  Door: `held_fill::after_a_yes_that_comes_past_the_calls_deadline_…` (one request, no second fill, no timeout's word).
+  (OVERTAKEN by the eighth run, above: a first run past its deadline is a timeout again, a late yes is served.)
 - STILL OPEN under HIGH 4, with MR-8: two checks of an attempt read rows as they stand at the run again and come
   BEFORE the fill's outcome: a filler's report that changed during the hold (`model.answer_kept`, after which a walk
   off the record tries the next offer) and a model's row that lost an ability the request's raw parameter needs
@@ -266,7 +317,8 @@ Second reading (its line number):
 - 27, a clear or a recovery orders by the row's stamp: the same millisecond and a lagging clock are not told apart.
 - 28, a fresh install binds nothing: no season is shipped.
 - 29, `model.retire.notify` answered zero changes and told nobody: the seventh run took the job, its verb and its two
-  keys OUT of the declaration; they come back with MR-2 (the rule of which notices are due stays, `model_facts::notices_due`).
+  keys OUT of the declaration; they come back with MR-2.
+  Under MR-2 (the eighth run): the rule of which notices are due, `model_facts::notices_due`, had no caller and is dropped with its test; it is about 20 lines to write again when a notice can be left.
 - 30, `model.agent.models` is `NotComparable`.
 - 31, `model.here.every` is the vault's, with no start or stop trigger.
 - 32, no `model.agent.compaction_model`.
@@ -293,8 +345,8 @@ Second reading (its line number):
   it is, so a filler's BODY can answer a word of the door-only list and the walk then tries the next offer although the
   entry ran (pinned as today's behaviour by `gate::today_a_fillers_body_that_answers_a_word_of_the_gates_door_list_…`, which MR-7 turns round).
   No money moves twice by it: the paid path refuses before anything is sent, until MW-1.
-- MR-8 (filed by the seventh run): a body cannot read the outcome of the fill it waited on before its own checks, and
-  is not told that it runs again. Until then an attempt's refusals that may follow a wait say `model.not_confirmed`.
+- MR-8 (filed by the seventh run, NARROWED by the eighth): a body cannot read the outcome of the fill it waited on
+  without starting one (`fill_outcome`). The deadline half is built in the pack; what is left is in the eighth run's lines above.
 - (added by the seventh run) old `llm/manifest.rs` lines 79 to 103: distinct narrower route variants and a separate
   extraction family are not carried; a season may bind the extraction role and a generative role to one model. A later piece.
 - (added by the seventh run) old `oneiron-model/src/llm/protocol.rs` lines 62 to 89: a call carries no provider
