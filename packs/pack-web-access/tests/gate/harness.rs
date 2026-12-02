@@ -1,8 +1,10 @@
 //! The vault of the pack's tests and a renderer pack. The renderer fills `web.render` as a browser pack would
 //! (old `crates/oneiron-web-fetch/src/web_fetch.rs`, `HeadlessRenderer`: one navigation, the page, where it landed,
 //! its links): it answers from the pages a test gives it, so a test can change a page between two keeps. The plain
-//! read leaves through `web.exit.page`, which the core does not send to a host with no row (need G26): the ladder
-//! then goes on to the renderer, as the old ladder went on after a transport error.
+//! read leaves through `web.exit.page`. A base host that reaches no destination fills no `web.exit`, so the plain
+//! read is not installed there (`gate.not_available_here`) and the ladder goes on to the renderer; a host that
+//! reaches a web server fills it, and the Gate refuses a read to a host no row covers (G26), which ends the ladder
+//! (`host_exit.rs`).
 
 #![allow(dead_code)]
 
@@ -14,7 +16,7 @@ use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, VerbDecl, Version};
 use pack_web_access::forms::{RenderAnswer, RenderFailure, RenderRequest, Rendered, names as form};
 use pack_web_access::{body, declaration, keys, ports};
-pub use proofs_host::{Build, Vault, decode, done, refused};
+pub use proofs_host::{Build, Service, Vault, decode, done, refused};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -82,6 +84,15 @@ pub fn vault_with_renderer() -> (Vault, Pages) {
     let pages: Pages = Arc::default();
     let renderer = Renderer { declaration: renderer_declaration(), pages: pages.clone() };
     let build = Build::default().with_pack(declaration(), body()).with_pack(renderer_declaration(), renderer);
+    (vault_of(build, &[]), pages)
+}
+
+/// The same vault on a base host whose network leads `host` to the stand-in web server `service`: the host then
+/// fills `web.exit`, and the Gate judges each plain read.
+pub fn vault_with_renderer_reaching(host: &str, service: &Service) -> (Vault, Pages) {
+    let pages: Pages = Arc::default();
+    let renderer = Renderer { declaration: renderer_declaration(), pages: pages.clone() };
+    let build = Build::default().with_pack(declaration(), body()).with_pack(renderer_declaration(), renderer).reaching(host, service);
     (vault_of(build, &[]), pages)
 }
 

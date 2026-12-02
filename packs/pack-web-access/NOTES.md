@@ -1,12 +1,12 @@
 # pack-web-access: notes of the first build
 
-- Lines of Rust: 2,571, of which code 1,651 and tests 920 (`src/tests.rs`, `tests/gate/`), against 4,704 old lines in
+- Lines of Rust: 2605, of which code 1651 and tests 954 (`src/tests.rs`, `tests/gate/`), against 4,704 old lines in
   scope (5,695 in the brief, less the 991 it drops). The mend runs after the second reading added 11 lines of code
-  net (web-access-3: +48 -37) and 222 of tests.
+  net (web-access-3: +48 -37) and 256 of tests.
 - `cargo check -p pack-web-access` after a one-line edit: 0.25 s; `cargo test -p pack-web-access`: 1.96 s
   (`tools/crate_seconds.sh`, on the builders' machine with other builders running). First check with the three
   brought libraries: 7 s.
-- Tests: 35 (24 of the pure parts, the declaration and the body on a bench; 11 through the Gate in one binary).
+- Tests: 36 (24 of the pure parts, the declaration and the body on a bench; 12 through the Gate in one binary).
 
 ## What it is
 The pack `web`: `web.fetch` (a look: six fields in the call, no row), `web.search` (a paid look at a provider; at
@@ -27,7 +27,7 @@ proved on the filler's path and NOT PASSED on the host's path with G26.
 
 | # | Sentence | Result | Test |
 | --- | --- | --- | --- |
-| 1 | `web.fetch` answers the six fields in the call and leaves no row | NOT PASSED: G26 (WEB-N1 is built: the redirect is followed hop by hop from `location`, the charset read from `content-type`, both on the bench only) | the body's side on a bench: `plain_read_on_a_bench::a_page_is_read_in_one_get_and_answers_six_fields` |
+| 1 | `web.fetch` answers the six fields in the call and leaves no row | NOT PASSED: G26 (WEB-N1 is built: the redirect is followed hop by hop from `location`, the charset read from `content-type`, both on the bench only). Through a base host that reaches a stand-in web server the Gate refuses the plain read `gate.read_outside_not_a_read` (no row "any host, read"); the ladder ends there and nothing reaches the server | `host_exit::the_gates_refusal_of_an_undeclared_host_ends_the_ladder_and_nothing_leaves` (pins G26 as today); the body's side on a bench: `plain_read_on_a_bench::a_page_is_read_in_one_get_and_answers_six_fields` |
 | 2 | `web.keep` twice: one version, source imported; a changed text a second version | PART: one version row whose stored source is `imported`; a keep of the same text leaves Memory's rows equal; a changed text is a second version row. Host path: G26 | `sentences::a_kept_page_is_one_version_per_text_hidden_from_another_place_and_erased_whole` |
 | 3 | a redirect to a metadata address refused at that hop; the Owner's shortening of the floor leaves a row of changes, a member's not | NOT PASSED: G26 (first half); second half passes, but the member's refusal is the missing power of `setting.set`, not the risky mark | `sentences::an_owner_who_shortens_the_destinations_floor_leaves_a_row_in_the_list_of_changes_and_a_member_cannot`; the hop rule: `address_rules::a_redirect_is_judged_before_it_leaves`; a filler's landing in the floor: `plain_read_on_a_bench::a_fillers_landing_in_the_floor_ends_the_ladder`; the first address on a bench: `plain_read_on_a_bench::an_address_of_the_floor_or_with_a_login_sends_nothing` |
 | 4 | a private row's text in a fetch's query is stopped or asked before it leaves | NOT PASSED: G78. The test shows what the Gate answers today: a test pack reads a private kept page and fetches its title in a query; the inner `web.fetch` is neither stopped nor asked, with `web.fetch` declared a read and declared a write of reversible work alike (no route is bound to a call that leaves). So the reads are declared writes, the brief's `CHOICE[read-leaves]` | `private_text::a_private_rows_text_in_a_fetchs_query_is_not_stopped_today` (pins today; it turns round with G78) |
@@ -82,7 +82,7 @@ the copy, so the versions are the ones in this workspace's lock or cache): `url`
   failure is listed; a budget of zero is refused. New: more than 10,000 tries is refused, naming the ceiling (the
   chief's word on bounds: a ceiling in code, set high, on a count the caller chooses).
 - `ladder.rs`: a refusal of the destination, the pack's own or the host's (read by its word), ends the ladder for
-  that address (FIX 6101); a held filler is waited on; a filler's landing is judged by the floor and the pin; a
+  that address (FIX 6101; on the bench, and through the base host's own exit in `host_exit.rs`); a held filler is waited on; a filler's landing is judged by the floor and the pin; a
   walk keeps a set of the queued addresses beside the queue; a final address already landed is not landed again
   (`completed_finals`).
 - `memory/web_fetch.rs`: one page per writer and address (here: and place); the same text writes nothing; an erased

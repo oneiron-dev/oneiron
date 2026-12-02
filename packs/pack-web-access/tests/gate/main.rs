@@ -3,6 +3,7 @@
 //! gate that can be proved on the core as it is; `owed` what every pack owes.
 
 mod harness;
+mod host_exit;
 mod owed;
 mod private_text;
 mod sentences;
