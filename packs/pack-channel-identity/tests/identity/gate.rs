@@ -351,3 +351,46 @@ fn an_agents_request_waits_for_the_owner_and_his_one_yes_makes_one_request_at_th
     let seen = address(&mut vault, None, address_id("email", "scout@example.net")).expect("the agent's address");
     assert_eq!((seen.state, seen.speaks_for), (StateSeen::Bound, id_of(&scout)));
 }
+
+/// One `provision` per key: while a make is open under a key, a second request for the address makes no second
+/// `provision`, and the provider's `prove` is asked at once (long before the look-up's own time).
+#[test]
+fn while_a_make_is_open_under_a_key_a_second_request_makes_no_second_provision_and_prove_is_asked_at_once() {
+    let mut vault = open(Provides::WithNoAnswer);
+    let scout = id_of(&vault.let_in_agent("Scout", Some(home())));
+    let asked: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
+    assert_eq!(asked.state, StateSeen::Requested);
+    let again: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
+    assert_eq!((again.identity, again.state), (asked.identity, StateSeen::Requested));
+    vault.tick_after(1_000);
+    let state = address(&mut vault, None, asked.identity).map(|seen| seen.state);
+    assert_eq!((provider_count(&mut vault, "provisions"), state), (1, Some(StateSeen::Provisioned)), "one make at the provider, and its outcome was looked up");
+}
+
+/// The table in code of what each provider can do is not carried: each provider answers `describe`. A rotate the
+/// provider does not offer is refused with a word before any request leaves; one it offers makes one request, and
+/// the row keeps the reference of the new account.
+#[test]
+fn a_rotate_the_provider_does_not_offer_is_refused_before_any_request_leaves_and_one_it_offers_makes_one_request() {
+    for provides in [Provides::AtOnce, Provides::AtOnceAndRotates] {
+        let mut vault = open(provides);
+        let scout = id_of(&vault.let_in_agent("Scout", Some(home())));
+        let asked: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
+        vault.ticks(3);
+        if provides == Provides::AtOnce {
+            let not_offered = refusal(&mut vault, None, verbs::ROTATE, &AddressRef { identity: asked.identity });
+            assert_eq!(not_offered.word, words::NOT_OFFERED, "{not_offered:?}");
+            assert_eq!(provider_count(&mut vault, "provisions"), 1, "no request left for the rotate");
+            assert_eq!(address(&mut vault, None, asked.identity).map(|seen| seen.state), Some(StateSeen::Bound), "the address is as live as it was");
+            continue;
+        }
+        let before: Vec<AddressRow> = stored(&mut vault, &kinds::ADDRESS);
+        let rotated: Changed = call(&mut vault, None, verbs::ROTATE, &AddressRef { identity: asked.identity });
+        assert_eq!(rotated.state, StateSeen::Rotating);
+        vault.ticks(3);
+        let state = address(&mut vault, None, asked.identity).map(|seen| seen.state);
+        assert_eq!((provider_count(&mut vault, "provisions"), state), (2, Some(StateSeen::Bound)), "one request for the new account");
+        let after: Vec<AddressRow> = stored(&mut vault, &kinds::ADDRESS);
+        assert!(matches!((before.as_slice(), after.as_slice()), ([was], [now]) if !now.reference.is_empty() && now.reference != was.reference), "the row keeps the new account's reference: {after:?}");
+    }
+}

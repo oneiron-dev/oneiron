@@ -34,6 +34,8 @@ pub enum Provides {
     AtOnce,
     /// It makes the address and its answer is lost on the way: `prove` then says it is held.
     WithNoAnswer,
+    /// It holds the address at once and can put a new account behind it.
+    AtOnceAndRotates,
     /// It holds the address at once and offers no release: its server closes no account.
     AtOnceAndNoRelease,
     /// Its make makes nothing, and its own act says so later (`identity.provider.make_told`).
@@ -129,7 +131,7 @@ impl CompiledBody for Provider {
         }
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
         match name.as_str() {
-            "mailboxes.describe" => out(&Described { platform: EMAIL, shapes: vec![AddressShape::OwnAddress], rotates: false, price_minor: None, currency: None }, Batch::new()),
+            "mailboxes.describe" => out(&Described { platform: EMAIL, shapes: vec![AddressShape::OwnAddress], rotates: self.1 == Provides::AtOnceAndRotates, price_minor: None, currency: None }, Batch::new()),
             "mailboxes.provision" => {
                 let asked: ProvisionRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
                 let (login, reference) = (login_handle(&asked.address), reference_of(asked.key));
@@ -139,7 +141,7 @@ impl CompiledBody for Provider {
                 }
                 let batch = counted(view, cx, "provisions", Batch::new().put(Draft::of(made_key(asked.key), MADE, cx.place, &login)));
                 match self.1 {
-                    Provides::AtOnce | Provides::AtOnceAndNoRelease => out(&Provisioned::Held { login: Some(login), reference }, batch),
+                    Provides::AtOnce | Provides::AtOnceAndRotates | Provides::AtOnceAndNoRelease => out(&Provisioned::Held { login: Some(login), reference }, batch),
                     Provides::WithNoAnswer => out(&Provisioned::Unknown { reference }, batch),
                     Provides::NothingAndTellsSo => Ok(Answer { output: postcard::to_allocvec(&Provisioned::Unknown { reference }).expect("plain data"), batch, ..Answer::default() }.arming(TELL, made_key(asked.key), Moment(cx.at.0 + TELLS_AFTER_MS))),
                 }
