@@ -118,8 +118,10 @@ words with the body switched off. What does stay:
   `admit_word_in` and `may_cut_in` whole; the seven kinds of ask and their routers, lines 160 to 261, and the two
   "approved act" reads, lines 355 to 467, by their comments only); `task_authority/mod.rs` (1,016: lines 44 to 87
   not read; the writing door, the strict decoder and the marks of a suppressed fact, lines 464 to 883, by their
-  comments and refusals only). NOT REACHED: `memory/structural/productivity.rs` (289; the names of its functions
-  only) and the rest of `write_envelope/task_body.rs` (286) beside `src/tree.rs`'s nesting matrix.
+  comments and refusals only); beside `src/tree.rs`, `memory/structural/productivity.rs` (289, to line 227) and
+  the roles and the nesting matrix of `write_envelope/task_body.rs` (lines 1 to 160 by their comments: the three
+  legal pairs and "a root of any role" are the same; an ask under any role is this pack's own). NOT REACHED: the
+  last lines of those two files (how a tree's node and a task's body were decoded).
   MENDED IN THE THIRD RUN from that reading: the old read of a task's facts was STRICT (a row that claims to be a
   fact and is malformed, or names another task, failed the read closed): here a row under a task's prefix in the
   facts, the results, the reports, the answers or the settlement that does not read, or names another task, now
@@ -150,7 +152,8 @@ words with the body switched off. What does stay:
   children withheld from its reader; here a task the reader is not shown is no task and is not counted. The old
   streak's fold stopped the write when a run of days overflowed; here the run saturates, which the ceiling of
   65,536 check-ins read keeps out of reach. A habit's stored streak is made again at each check-in only, not when a
-  check-in child is deleted.
+  check-in child is deleted. The old tree of roles gave a habit's two counters with its node; here no read answers a
+  habit's streak (only the answer of `tasks.checkin` does), for want of a place at an end of `TaskSeen`.
   Found and NOT carried, each for want of a place in the published form of an ask: the electorate `of` (a subset
   of those asked that a rule or a need counts); `on_disagree` (the branch and the surface a tie or a split "no"
   takes: here the settlement says `Conflict` or `No` and the asker's `default` is in the form); a confirmation's
