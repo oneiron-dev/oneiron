@@ -5,6 +5,7 @@
 mod gate;
 mod runtime;
 mod slot;
+mod tuning;
 
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::{SettingPlace, SlotValue, Value};

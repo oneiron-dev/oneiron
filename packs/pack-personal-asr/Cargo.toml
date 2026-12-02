@@ -30,3 +30,4 @@ core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 pack-model-routing = { path = "../pack-model-routing" }
+pack-gpu-jobs = { path = "../pack-gpu-jobs" }
