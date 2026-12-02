@@ -17,7 +17,7 @@ its hook answers Continue, Skip or a note, and its body calls no verb and reads 
 |---|---|---|
 | 1. window, quiet form, receipt `degraded` + key | NOT PASSED | G182 (the hook judges the SENDER's own window, never the receiver's), G33; the quiet form is a Rewrite, which needs the verb's own power (not asked). Pure: `a_quiet_form_is_taken_where_the_platform_has_one_unless_the_key_says_wait` |
 | 2. held to the edge, let go, once after reopen | NOT PASSED | G181 (a hook's ask is refused "not built" in the Gate's `call/hooks.rs`), G182. The hook notes the hold with the window's edge on the real `mail.message.send` (`through_mail::the_hook_grants_nothing_...`). Pure: `an_interrupt_is_held_to_the_latest_end_among_the_windows` |
-| 3. repeat inside the cooldown dropped; a failed send suppresses nothing | NOT PASSED | the pack's own half, not built: the hook is handed `mail.message.send`'s arguments, which name the outgoing row and its versions but not its recipient and content, and reading `mail.outgoing` needs a read power the pack no longer asks (line for the lead); the delivery rows of `channels` are not landed. Pure: `a_repeat_inside_the_cooldown_is_dropped_and_after_it_goes` |
+| 3. repeat inside the cooldown dropped; a failed send suppresses nothing | NOT PASSED | the pack's own half, not built: the repeat key is the send's conversation, turn and word, and where the earlier sends of that key stand; `mail.message.send`'s arguments name the outgoing row and its versions alone, and the earlier sends are rows of `mail.outgoing`, which the hook may not read under `run_before` (line for the lead); the delivery rows of `channels` are not landed. Pure: `a_repeat_inside_the_cooldown_is_dropped_and_after_it_goes` |
 | 4. pace row of two a day: third waits `paced`, may be sent anyway | NOT PASSED | G181 (the wait with "send anyway" is an ask with a delay), the same half as sentence 3; G80 can wait. Pure: `a_send_over_a_pace_row_waits_until_the_period_lets_it` |
 | 5. a person who picks the moment is not held; the row still named | NOT PASSED (hook) | G182. Through the Gate for oneself, the Owner's own row at his person place, an interrupt and an ambient send: `a_window_held_by_the_owner_holds_his_own_interrupt_to_its_edge_and_names_the_key` |
 | 6. an inferred state holds and opens no window | NOT PASSED | G182; no source of a person's active states is handed (busy is `calendar`'s; asleep, driving have none: the brief's doubt). Pure: `an_inferred_state_opens_no_window_that_a_stated_row_closes` |
@@ -85,8 +85,9 @@ Nothing: the pack has no kind and no table, and `delivery.judge` is a read whose
   and notes a hold; it is not handed the receiver's window (G182), the platform's quiet word or the audience by class
   (G33), cannot make a send quiet (a Rewrite needs the verb's own power) and cannot ask with a delay (G181).
 - The repeat and the pace (sentences 3 and 4) are the pack's own half, not built: the hook would need the send's
-  recipient and content, which `mail.message.send`'s arguments do not carry, and the earlier deliveries of the
-  sending pack (`mail.outgoing`, `channels.delivery`), which it may not read under `run_before`.
+  conversation, turn and word, which `mail.message.send`'s arguments do not carry (they name the outgoing row), and
+  the earlier deliveries of the sending pack (`mail.outgoing`, `channels.delivery`), which it may not read under
+  `run_before`.
 - Reached by no door yet, each with the piece that will call it: `repeat.rs` and `pace.rs` (the hook's repeat and
   pace, above); `more_restrictive` (the hook's hold, which merges the decision carried from the draft: G181);
   `band_of` and `Judged::Banded` (`delivery.judge` about another person: G182). The forms no code answers yet say so
