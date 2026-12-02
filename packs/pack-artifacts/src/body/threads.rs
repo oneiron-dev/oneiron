@@ -89,7 +89,9 @@ impl Act<'_> {
     fn put_thread(&self, artifact: &RowKey, at: &Row, thread: Id, body: &ThreadRow, read: Option<&Row>) -> Result<Batch, Refusal> {
         let key = thread_key(artifact, thread);
         let draft = Draft::in_form(key.clone(), kinds::THREAD, at.place, body).map_err(unreadable)?;
-        let batch = self.core.memory().put_table_row(self.view, self.kind(&kinds::THREAD), &self.writer().0, draft, std::slice::from_ref(artifact))?;
+        // A thread that keeps words of a version hangs on that version (a plain file's): the words go with it.
+        let source = if body.detached_text.is_some() { self.hangs_on(artifact, at, body.locator_version) } else { artifact.clone() };
+        let batch = self.core.memory().put_table_row_in_batch(self.view, self.kind(&kinds::THREAD), &self.writer().0, draft, &[source], &Batch::new())?;
         Ok(batch.expect(key, read.map_or(Expected::Absent, |row| Expected::Version(row.version()))))
     }
 
@@ -167,7 +169,9 @@ impl Act<'_> {
         let comment = Id::of(purposes::COMMENT, &[&self.cx.act.to_stored()]);
         let key = RowKey::new(tables::COMMENT, [comments_prefix(&asked.artifact, thread).as_slice(), &self.cx.at.0.to_be_bytes(), &comment.to_stored()].concat());
         let draft = Draft::in_form(key, kinds::COMMENT, artifact.place, &CommentRow { comment, text: asked.text }).map_err(unreadable)?;
-        let written = self.core.memory().put_table_row(self.view, self.kind(&kinds::COMMENT), &self.writer().0, draft, std::slice::from_ref(&asked.artifact))?;
+        // A comment is written from its thread (put by this batch, or standing): it is read by the thread's readers
+        // and goes with the thread, which goes with its artifact.
+        let written = self.core.memory().put_table_row_in_batch(self.view, self.kind(&kinds::COMMENT), &self.writer().0, draft, &[thread_key(&asked.artifact, thread)], &batch)?;
         Ok(done(&Commented { artifact: asked.artifact, thread, comment }, batch.and(written)).ending_in(receipts::COMMENTED))
     }
 

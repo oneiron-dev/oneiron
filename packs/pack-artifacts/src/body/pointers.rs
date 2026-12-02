@@ -44,6 +44,14 @@ fn pointer_key(artifact: &RowKey, pointer: Pointer) -> RowKey {
     under(tables::POINTER, artifact, &[b"/p/", name_of(pointer).as_str().as_bytes()])
 }
 
+/// The people a frame's audience names.
+fn people_of(audience: &[Audience]) -> Vec<Id> {
+    audience.iter().filter_map(|one| match one {
+        Audience::Person(person) => Some(*person),
+        Audience::Contact(_) => None,
+    }).collect()
+}
+
 fn not_published() -> Refusal {
     refuse(words::NOT_PUBLISHED, "no such pointer is published to this reader")
 }
@@ -90,9 +98,10 @@ impl Act<'_> {
         let key = pointer_key(artifact, pointer);
         let body = PointerRow { version, hash, bytes, name: file.name, media_type: file.media_type, tier, publisher, named };
         let draft = Draft::in_form(key.clone(), kinds::POINTER, row.place, &body).map_err(|_| refuse(words::UNREADABLE, "a row of this pack does not take its form"))?;
-        // Written from the artifact, as every row that hangs on one: it is read by the artifact's readers and goes
-        // with the artifact, whatever its kind.
-        let written = self.core.memory().put_table_row(self.view, self.kind(&kinds::POINTER), &self.writer().0, draft, std::slice::from_ref(artifact))?;
+        // Written from the version it pins (a plain file's) or from the artifact (another kind's): it is read by
+        // that row's readers, and an erase of the version or of the artifact takes the pointer and its pinned bytes.
+        // (A source that is a row of this pack's own table is taken by the move that reads a batch; every source stands.)
+        let written = self.core.memory().put_table_row_in_batch(self.view, self.kind(&kinds::POINTER), &self.writer().0, draft, &[self.hangs_on(artifact, row, version)], &Batch::new())?;
         Ok(written.use_blob(key, hash))
     }
 
@@ -101,10 +110,7 @@ impl Act<'_> {
     pub(super) fn publish(&self, asked: Publish, audience: &[Audience]) -> Result<Answer, Refusal> {
         let artifact = self.artifact(&asked.artifact)?;
         let tier = self.tier(asked.tier)?;
-        let named: Vec<Id> = audience.iter().filter_map(|one| match one {
-            Audience::Person(person) => Some(*person),
-            Audience::Contact(_) => None,
-        }).collect();
+        let named = people_of(audience);
         if (tier == Tier::Named) == named.is_empty() {
             return Err(refuse(words::FORM_REFUSED, "the tier named reads its people from the frame's audience, and no other tier names any"));
         }
@@ -118,9 +124,17 @@ impl Act<'_> {
 
     /// `artifacts.repoint`: a pointer that stands moves to another version, with its tier and readers, only while
     /// it still names the version the caller expects. One writer moves it.
-    pub(super) fn repoint(&self, asked: Repoint) -> Result<Answer, Refusal> {
+    pub(super) fn repoint(&self, asked: Repoint, audience: &[Audience]) -> Result<Answer, Refusal> {
         let artifact = self.artifact(&asked.artifact)?;
         let (pointer, row) = self.pointer(&asked.artifact, asked.pointer).ok_or_else(not_published)?;
+        // The new version is shown to the people the pointer names: the frame names exactly them, so the Gate
+        // judged the move for the readers it reaches.
+        let (mut named, mut standing) = (people_of(audience), pointer.named.clone());
+        named.sort_unstable();
+        standing.sort_unstable();
+        if named != standing {
+            return Err(refuse(words::FORM_REFUSED, "a repoint names in its frame's audience exactly the people the pointer is served to"));
+        }
         if pointer.version != asked.expected {
             return Err(refuse(words::POINTER_MOVED, "the pointer does not name the version expected"));
         }

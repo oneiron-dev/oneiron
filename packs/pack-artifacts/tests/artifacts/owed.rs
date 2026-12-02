@@ -162,3 +162,69 @@ fn a_publish_to_a_links_holder_or_to_anyone_is_refused_as_not_built_and_writes_n
     assert_eq!(word(vault.owner_answer(verbs::SERVE, &with_a_link, home())), words::TIER_NOT_BUILT);
     assert!(vault.stored_rows().iter().all(|(_, row)| row.kind != kinds::POINTER));
 }
+
+/// An erase of ONE version of a file takes every copy of that version this pack made: the pointer that pins it
+/// with its bytes, the export made from it, and the thread that kept its words, with that thread's comments. The
+/// file and its other version stay, and the number is not given again.
+#[test]
+fn an_erase_of_one_version_takes_the_pointer_that_pins_it_the_export_made_from_it_and_the_words_a_thread_kept_of_it() {
+    let mut vault = vault();
+    let (file, first) = uploaded(&mut vault, None, &format!("{FILE_WORDS}\n"));
+    uploaded(&mut vault, Some(first.file), "gulls at dusk\n");
+    let commented = comment(&mut vault, &file);
+    let detached: ThreadCarried = vault.owner(verbs::THREAD_CARRY, &CarryThread { artifact: file.clone(), thread: commented.thread, to: 2, pick: None }, home());
+    assert_eq!(detached.anchor, Anchor::Detached);
+    publish(&mut vault, &file, vec![version_key(first.file, 1)]);
+    let exported: Uploaded = vault.owner(verbs::EXPORT, &VersionAsked { artifact: file.clone(), version: 1 }, home());
+    assert_eq!(read_whole(&mut vault, &file_key(exported.file), None).bytes, format!("{FILE_WORDS}\n").into_bytes());
+    let before = vault.tables_holding(FILE_WORDS.as_bytes());
+    assert!(before.iter().any(|table| table.starts_with("artifacts.thread")), "the detached thread keeps the words: {before:?}");
+    let bytes = vault.large_bytes_holding(FILE_WORDS.as_bytes());
+    assert!(bytes.iter().any(|used| used.contains("artifacts.pointer")), "the pointer uses the bytes: {bytes:?}");
+    vault.reopen();
+
+    vault.erase(&version_key(first.file, 1), home());
+    let held = vault.tables_holding(FILE_WORDS.as_bytes());
+    assert!(held.is_empty(), "rows that still hold the erased version's words: {held:?}");
+    let bytes = vault.large_bytes_holding(FILE_WORDS.as_bytes());
+    assert!(bytes.is_empty(), "large bytes that still hold the erased version's words: {bytes:?}");
+    vault.reopen();
+    let serve = Serve { artifact: file.clone(), pointer: Pointer::Published, link: None, path: String::new(), from: 0, len: None };
+    assert_eq!(word(vault.owner_answer(verbs::SERVE, &serve, home())), words::NOT_PUBLISHED, "the pointer went with the version it pinned");
+    let threads: Vec<ThreadSeen> = vault.owner(verbs::THREADS, &ArtifactAsked { artifact: file.clone() }, home());
+    assert!(threads.is_empty(), "the thread that kept the version's words went with it");
+    let comments = vault.tables_holding(COMMENT_WORDS.as_bytes());
+    assert!(comments.is_empty(), "and its comment went with the thread: {comments:?}");
+    vault.reopen();
+    assert_eq!(read_whole(&mut vault, &file, None).bytes, b"gulls at dusk\n", "the file and its other version stay");
+    let (_, third) = uploaded(&mut vault, Some(first.file), "terns at dawn\n");
+    assert_eq!(third.version, 3, "the erased version's number is not given again");
+}
+
+/// Rows written from a row that is written again stay with their readers: a member of the place still reads a
+/// thread's comment after the thread was resolved and carried, and is still served a pointer after the version it
+/// pins was archived and restored. (The Owner reads every row: these are a member's reads.)
+#[test]
+fn a_member_still_reads_a_comment_after_its_thread_changed_and_is_still_served_after_the_pinned_version_was_archived_and_restored() {
+    let mut vault = vault();
+    let ned = vault.let_in("Ned", Some(home()));
+    let (file, first) = uploaded(&mut vault, None, &format!("{FILE_WORDS}\n"));
+    uploaded(&mut vault, Some(first.file), &format!("a line before\n{FILE_WORDS}\n"));
+    let commented = comment(&mut vault, &file);
+    publish(&mut vault, &file, vec![version_key(first.file, 1)]);
+    let named = ThreadNamed { artifact: file.clone(), thread: commented.thread };
+    let _: ThreadState = vault.done_by(Some(ned.key), verbs::THREAD_RESOLVE, &named, home());
+    let carried: ThreadCarried = vault.done_by(Some(ned.key), verbs::THREAD_CARRY, &CarryThread { artifact: file.clone(), thread: commented.thread, to: 2, pick: None }, home());
+    assert_eq!((carried.anchor, carried.moved), (Anchor::Attached, true));
+    let seen: Vec<ThreadSeen> = vault.done_by(Some(ned.key), verbs::THREADS, &ArtifactAsked { artifact: file.clone() }, home());
+    assert_eq!((seen[0].status, seen[0].comments.iter().map(|comment| comment.text.as_str()).collect::<Vec<_>>()), (ThreadStatus::Resolved, vec![COMMENT_WORDS]));
+
+    let pinned = FileVersion { file: first.file, version: 1 };
+    let _: FileVersion = vault.done_by(Some(ned.key), verbs::VERSION_ARCHIVE, &pinned, home());
+    let _: FileVersion = vault.done_by(Some(ned.key), verbs::VERSION_RESTORE, &pinned, home());
+    let serve = Serve { artifact: file, pointer: Pointer::Published, link: None, path: "notes.txt".into(), from: 0, len: None };
+    let served: BytesRead = vault.done_by(Some(ned.key), verbs::SERVE, &serve, home());
+    assert_eq!(served.bytes, format!("{FILE_WORDS}\n").into_bytes(), "served under the export's own name as a path");
+    let wrong_path = Serve { path: "../notes.txt".into(), ..serve };
+    assert_eq!(word(vault.call_as(&ned.key, verbs::SERVE, &wrong_path, home())), words::NOT_PUBLISHED, "a path the export does not answer to");
+}

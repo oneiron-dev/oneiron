@@ -84,6 +84,13 @@ impl Act<'_> {
         shown.filter(|row| row.place.is_inside(&self.cx.place)).ok_or_else(|| refuse(words::NO_SUCH_ARTIFACT, "no artifact at that key is shown to this act at its place"))
     }
 
+    /// The row a copy of one version's content hangs on (a pointer's pinned bytes, an export, the words a detached
+    /// thread keeps): for a plain file of this pack the version's own row, so that an erase of that one version
+    /// takes the copy; for another kind the artifact's row (its versions are its filler's rows, not shown here).
+    pub fn hangs_on(&self, artifact: &RowKey, row: &Row, version: u64) -> RowKey {
+        file_of(artifact).filter(|_| is_file(row)).map_or_else(|| artifact.clone(), |file| version_key(file, version))
+    }
+
     /// The pack named to fill the port for a kind of row, in the Setting `artifacts.kind.fillers`.
     pub fn filler_of(&self, kind: &Name) -> Result<Name, Refusal> {
         let named = match self.cx.settings.get(&keys::KIND_FILLERS) {
@@ -173,7 +180,7 @@ impl CompiledBody for ArtifactsBody {
         } else if name == &verbs::PUBLISH {
             act.publish(decode(args, "the publish")?, &frame.audience)
         } else if name == &verbs::REPOINT {
-            act.repoint(decode(args, "the repoint")?)
+            act.repoint(decode(args, "the repoint")?, &frame.audience)
         } else if name == &verbs::UNPUBLISH {
             act.unpublish(decode(args, "the pointer named")?)
         } else if name == &verbs::SERVE {

@@ -152,10 +152,10 @@ impl Act<'_> {
         }
         let memory = self.core.memory();
         let (wcx, source) = self.writer();
-        let copied_from: Vec<RowKey> = made_from.iter().map(|from| from.artifact.clone()).collect();
+        let from_artifact: Vec<RowKey> = made_from.iter().map(|from| from.artifact.clone()).collect();
         let (file, place, batch) = match target {
             Target::New { origin, place } => {
-                let new = NewEntity { origin, place, label: name.to_owned(), fields: Default::default(), level: level::PRIVATE, document: None, source, written_from: copied_from.clone() };
+                let new = NewEntity { origin, place, label: name.to_owned(), fields: Default::default(), level: level::PRIVATE, document: None, source, written_from: from_artifact };
                 let (EntityId(file), batch) = memory.put_entity(self.view, self.kind(&kinds::FILE), &wcx, new)?;
                 (file, place, batch)
             }
@@ -178,7 +178,7 @@ impl Act<'_> {
         let unreadable = |_| refuse(words::UNREADABLE, "a row of this pack does not take its form");
         let key = version_key(file, number);
         let version = VersionRow { number, hash, bytes: length, before, made_from, name: name.to_owned(), media_type: media_type.to_owned(), archived: false };
-        let sources: Vec<RowKey> = [file_key(file)].into_iter().chain(copied_from).collect();
+        let sources = self.version_sources(file, &version);
         let beside = memory.put_table_row_in_batch(self.view, self.kind(&kinds::VERSION), &wcx, Draft::in_form(key.clone(), kinds::VERSION, place, &version).map_err(unreadable)?, &sources, &batch)?;
         let batch = batch.and(beside);
         let counted = Draft::in_form(numbering_key(file), kinds::NUMBERING, place, &NumberingRow { high_water: number }).map_err(unreadable)?;
@@ -187,6 +187,13 @@ impl Act<'_> {
         let expected = numbering.map_or(Expected::Absent, |row| Expected::Version(row.version()));
         let batch = batch.and(beside).expect(numbering_key(file), expected).use_blob(key, hash);
         Ok((Uploaded { file, version: number, hash, bytes: length, new_version: true }, batch))
+    }
+
+    /// The rows a version's row is written from: its file, and what it is a copy of (the one version it was made
+    /// from, where that is a row this act is shown; else the artifact it was made from).
+    fn version_sources(&self, file: Id, version: &VersionRow) -> Vec<RowKey> {
+        let copied = version.made_from.iter().map(|from| self.view.get(&from.artifact).map_or_else(|| from.artifact.clone(), |row| self.hangs_on(&from.artifact, &row, from.version)));
+        [file_key(file)].into_iter().chain(copied).collect()
     }
 
     /// `artifacts.version.archive` and `artifacts.version.restore`: the version's row stays, with its bytes.
@@ -200,9 +207,9 @@ impl Act<'_> {
             return Ok(done(&named, Batch::new()));
         }
         version.archived = archived;
-        let sources: Vec<RowKey> = [file_key(named.file)].into_iter().chain(version.made_from.iter().map(|from| from.artifact.clone())).collect();
+        let sources = self.version_sources(named.file, &version);
         let draft = Draft::in_form(key.clone(), kinds::VERSION, file.place, &version).map_err(|_| no_version())?;
-        let batch = self.core.memory().put_table_row(self.view, self.kind(&kinds::VERSION), &self.writer().0, draft, &sources)?;
+        let batch = self.core.memory().put_table_row_in_batch(self.view, self.kind(&kinds::VERSION), &self.writer().0, draft, &sources, &Batch::new())?;
         Ok(done(&named, batch.expect(key, Expected::Version(row.version()))))
     }
 

@@ -158,6 +158,10 @@ fn a_publish_to_one_named_person_is_held_as_an_outbound_send_until_admitted_that
     assert_eq!(word(vault.call(Some(ada.key), verbs::PUBLISH, to_dee, home())), Name::new("gate.named_row_not_seen"), "a reader is shown only what their scope allows");
     assert_eq!(word(vault.call_as(&dee.key, verbs::SERVE, &serve_of(&file), elsewhere())), words::NOT_PUBLISHED, "and a pointer is not served outside its place");
 
+    // A repoint of a pointer that names people names the same people in its frame, or it is refused.
+    let unnamed = Repoint { artifact: file.clone(), pointer: Pointer::Published, expected: 1, version: 1 };
+    assert_eq!(word(vault.owner_answer(verbs::REPOINT, &unnamed, home())), words::FORM_REFUSED);
+
     // Ada holds the unpublish by a Grant that names it, under no role: the default policy asks the Owner for it too.
     let unpublished = vault.call_as(&ada.key, verbs::UNPUBLISH, &PointerNamed { artifact: file.clone(), pointer: Pointer::Published }, home());
     vault.done_or_confirmed(unpublished, &verbs::UNPUBLISH);
