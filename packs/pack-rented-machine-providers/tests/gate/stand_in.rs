@@ -55,6 +55,8 @@ pub struct Gce {
     pub operations: BTreeMap<String, Value>,
     /// GCE's clock, in seconds since the epoch: an operation's `insertTime` and `endTime` (Operation, GCE's reference).
     pub clock_s: i64,
+    /// How many of the next deletes GCE takes and then fails (the box stands).
+    pub fail_deletes: u32,
     issued: u32,
 }
 
@@ -201,6 +203,18 @@ pub fn routes(far: &Arc<Mutex<Gce>>) -> Vec<Route> {
             let name = name.unwrap_or_default();
             far.deletes += 1;
             let id = query(seen, "requestId").unwrap_or_default();
+            // GCE answers a repeat of a request id it knows with that request's operation, and does nothing again.
+            if let Some(op) = far.operations.get(&id).cloned() {
+                return Answer::new(200, op.to_string());
+            }
+            if far.fail_deletes > 0 && far.instances.contains_key(&name) {
+                far.fail_deletes -= 1;
+                let mut failed = operation("delete", &zone, &name, &id, far.clock_s);
+                failed["status"] = json!("DONE");
+                failed["error"] = json!({ "errors": [{ "code": "RESOURCE_NOT_READY", "message": "The resource is not ready" }] });
+                far.operations.insert(id, failed.clone());
+                return Answer::new(200, failed.to_string());
+            }
             match far.instances.remove(&name) {
                 Some(_) => {
                     let at = far.clock_s;

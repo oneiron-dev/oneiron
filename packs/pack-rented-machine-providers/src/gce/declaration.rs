@@ -19,8 +19,8 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../../PACK.md");
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(kinds::ACCOUNT, kinds::ACCOUNT, Shape::Table), KindDecl::new(kinds::CREATE, kinds::CREATE, Shape::Table)];
-    d.effects = [effects::ACCOUNT_ROWS, effects::BOX_AT_GCE, effects::CREATE_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
+    d.kinds = vec![KindDecl::new(kinds::ACCOUNT, kinds::ACCOUNT, Shape::Table), KindDecl::new(kinds::CREATE, kinds::CREATE, Shape::Table), KindDecl::new(kinds::DELETE_TOLD, kinds::DELETE_TOLD, Shape::Table)];
+    d.effects = [effects::ACCOUNT_ROWS, effects::BOX_AT_GCE, effects::REQUEST_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.ports_offered = vec![compute_port()];
@@ -55,7 +55,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // NOT PASSED G103/MW-1: `Loss::MoneyLeaving` with `MoneyOut { quote: Quote::Input, payer: PayerLine::Input }`
     // is not declared yet: a filler's frame carries no amount, and the core refuses such an entry at its frame
     // (`pack.input_frame`) before its body runs. gpu-jobs' `gpu.box.rent` holds the money until then.
-    let mut up = VerbDecl::write(verbs::UP, rent::FORM_UP, rent::FORM_STATE, OUTBOUND_SEND, Undo::OneWay, &[effects::BOX_AT_GCE, effects::CREATE_ROWS])
+    let mut up = VerbDecl::write(verbs::UP, rent::FORM_UP, rent::FORM_STATE, OUTBOUND_SEND, Undo::OneWay, &[effects::BOX_AT_GCE, effects::REQUEST_ROWS])
         .calling(ports::COMPUTE, ports::GET)
         .calling(ports::COMPUTE, ports::OPERATIONS)
         .calling(ports::COMPUTE, ports::INSERT)
@@ -65,7 +65,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // Down deletes the box and, with `autoDelete`, its boot disk: what was on that disk and not fetched is gone. It is
     // declared as what it is: a delete, one-way. gpu-jobs asks it only after the outputs are home or the kept time
     // passed (GPU-12).
-    let mut down = VerbDecl::write(verbs::DOWN, rent::FORM_DOWN, rent::FORM_STATE, DELETE_ITEMS, Undo::OneWay, &[effects::BOX_AT_GCE])
+    let mut down = VerbDecl::write(verbs::DOWN, rent::FORM_DOWN, rent::FORM_STATE, DELETE_ITEMS, Undo::OneWay, &[effects::BOX_AT_GCE, effects::REQUEST_ROWS])
         .calling(ports::COMPUTE, ports::FIND)
         .calling(ports::COMPUTE, ports::OPERATIONS)
         .calling(ports::COMPUTE, ports::DELETE)
@@ -75,7 +75,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let look_up = VerbDecl::read(verbs::LOOK_UP, rent::FORM_LOOK_UP, rent::FORM_STATE).calling(ports::COMPUTE, ports::FIND).calling(ports::COMPUTE, ports::OPERATIONS).filling(rent::PORT, rent::LOOK_UP);
     // The outcome of a create or a delete: only the core calls it; never held, no guarded effect. A create's outcome
     // is told to gpu-jobs (`gpu.rent.up_told`) and its row deleted; a delete's keeps nothing.
-    let outcome = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::BOX_OUTCOME, form::OUTCOME_TOLD, form::NOTHING, REVERSIBLE_WORK, Undo::Unstated, &[effects::CREATE_ROWS]) }.calling(rent::PORT, rent::UP_TOLD);
+    let outcome = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::BOX_OUTCOME, form::OUTCOME_TOLD, form::NOTHING, REVERSIBLE_WORK, Undo::Unstated, &[effects::REQUEST_ROWS]) }.calling(rent::PORT, rent::UP_TOLD);
     // A connect again replaces the login's handle; no verb takes the first connect back.
     let connect = VerbDecl::write(verbs::ACCOUNT_CONNECT, form::CONNECT_ARGS, form::ACCOUNT_SEEN, REVERSIBLE_WORK, Undo::Unstated, &[effects::ACCOUNT_ROWS]);
     let list = VerbDecl::read(verbs::ACCOUNT_LIST, form::NOTHING, form::ACCOUNTS);

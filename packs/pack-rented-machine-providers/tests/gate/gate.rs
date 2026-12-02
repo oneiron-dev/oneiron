@@ -300,3 +300,26 @@ fn a_call_at_another_place_does_not_reach_the_account_or_the_provider() {
     assert!(vault.compute_requests().is_empty(), "no request left for the provider");
     assert_eq!(vault.far.lock().unwrap().instances.len(), 1, "the box stands");
 }
+
+/// The lead's ruling of 3 Dec (line 4): GCE ignores a repeat of a request id it knows, so a delete it failed is never
+/// asked again under the same id. The failure is answered once by GCE's word (gpu-jobs decides); the Down after
+/// asks again under an id derived from the failed one, and the box is deleted.
+#[test]
+fn a_failed_delete_is_told_by_its_word_and_the_next_takes_a_new_id() {
+    let mut vault = with_a_box_standing();
+    vault.far.lock().unwrap().fail_deletes = 1;
+    assert_eq!(down(&mut vault, "attempt 1"), RentState::Asked);
+    vault.ticks(3);
+    let deletes_and_boxes = |vault: &Vault| {
+        let far = vault.far.lock().unwrap();
+        (far.deletes, far.instances.len())
+    };
+    assert_eq!(deletes_and_boxes(&vault), (1, 1), "GCE took the delete and failed it: the box stands");
+    assert_eq!(down(&mut vault, "attempt 1"), RentState::Refused { word: words::PROVIDER_REFUSED }, "the failure, by its word");
+    vault.ticks(3);
+    assert_eq!(vault.far.lock().unwrap().deletes, 1, "nothing is sent with the refusal");
+    assert_eq!(down(&mut vault, "attempt 1"), RentState::Asked, "asked again, under a new id");
+    vault.ticks(3);
+    assert_eq!(deletes_and_boxes(&vault), (2, 0), "the second delete deleted the box");
+    assert!(matches!(look_up(&mut vault, "attempt 1"), RentState::Gone { billed_ms: Some(_) }), "gone, with its billed time");
+}

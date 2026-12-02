@@ -98,6 +98,38 @@ fn delete_id(key: &Id) -> String {
     wire::request_id(&[b"delete", key.as_bytes()])
 }
 
+/// The id of the delete asked after the delete `failed` failed: derived from it (GCE ignores a repeat of a request
+/// id it knows, so a failed delete is never asked again under its own).
+fn next_delete_id(failed: &str) -> String {
+    wire::request_id(&[b"delete again", failed.as_bytes()])
+}
+
+/// How many deletes of one box are followed down their chain of ids; past that nobody can tell.
+const MOST_DELETES: usize = 8;
+
+/// The key's deletes as they stand: the id of the newest that has not failed (or of the next to ask), its operation,
+/// and the newest failure before it with GCE's word. With the box `standing`, a delete DONE counts as failed.
+struct Deletes {
+    id: String,
+    op: Operation,
+    failed: Option<(String, Name)>,
+}
+
+fn deletes(core: &dyn CoreCalls, gce: &Gce, key: &Id, standing: bool) -> Result<Deletes, Refusal> {
+    let (mut id, mut failed) = (delete_id(key), None);
+    for _ in 0..MOST_DELETES {
+        let word = match operation(core, gce, &id)? {
+            Operation::Failed(word) => word,
+            Operation::Done { .. } if standing => words::PROVIDER_REFUSED,
+            op => return Ok(Deletes { id, op, failed }),
+        };
+        let next = next_delete_id(&id);
+        failed = Some((id, word));
+        id = next;
+    }
+    Ok(Deletes { id, op: Operation::CannotTell, failed })
+}
+
 /// The account an entry acts under: its row, its id, and the labels a box of `key` carries under it.
 struct Gce {
     id: Id,
@@ -207,7 +239,7 @@ fn create_id(act: &Id, number: u32) -> Id {
 /// proves nothing (the core sends a journalled create after the act's commit, and again): not there ONLY on the
 /// offerer's word that the core told the create was not sent; else `unproven`.
 fn absent(core: &dyn CoreCalls, gce: &Gce, key: &Id, up_told: Option<bool>, unproven: RentState) -> Result<RentState, Refusal> {
-    Ok(match operation(core, gce, &delete_id(key))? {
+    Ok(match deletes(core, gce, key, false)?.op {
         // Our delete done and no box: proof of gone. The billed time: from GCE's taking of the create (its
         // operation's `insertTime`) to the end of our delete (its `endTime`); where GCE no longer gives either,
         // nobody can tell, and nothing reads as owed nothing.
@@ -235,7 +267,7 @@ fn look_up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentLook
     let gce = Gce::of(cx, view, ask.account, &ask.key)?;
     let name = wire::box_name(&ask.key);
     let state = match seen_at_gce(core, &gce, &name, None)? {
-        Seen::Box { zone, status: Status::Ended, rate, .. } => match operation(core, &gce, &delete_id(&ask.key))? {
+        Seen::Box { zone, status: Status::Ended, rate, .. } => match deletes(core, &gce, &ask.key, false)?.op {
             // Stopped while our delete is out: on its way to gone.
             Operation::NotDone => RentState::Asked,
             _ => state_of_box(&name, &zone, Status::Ended, rate),
@@ -253,6 +285,7 @@ fn down(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentDown) -
     let name = wire::box_name(&ask.key);
     // The resource gpu-jobs hands back is a wish: a 404 in its zone would not prove the box gone from another zone,
     // so the box is found across the project's zones.
+    let mut batch = Batch::new();
     let state = match seen_at_gce(core, &gce, &name, None)? {
         // Deletes nothing it has not verified as ours by its labels.
         Seen::NotOurs => UNKNOWN_BOX,
@@ -265,16 +298,26 @@ fn down(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentDown) -
             // Gone with its billed time, asked, cannot tell, or taken away by GCE (its billed time unknown): as told.
             other => other,
         },
-        Seen::Box { zone, .. } => match operation(core, &gce, &delete_id(&ask.key))? {
-            Operation::NotDone => RentState::Asked,
-            Operation::CannotTell => RentState::CannotTell,
-            _ => {
-                core.call_port(&PortCall::new(ports::COMPUTE, ports::DELETE), &gce.login(wire::delete(&gce.row.project, &zone, &name, &delete_id(&ask.key))).encode(), None).journalled()?;
-                RentState::Asked
+        Seen::Box { zone, .. } => {
+            let asked = deletes(core, &gce, &ask.key, true)?;
+            let told = asked.failed.as_ref().map(|(failed, word)| (RowKey::by_id(kinds::DELETE_TOLD, Id::of(purposes::DELETE_TOLD, &[failed.as_bytes()])), word.clone()));
+            match (asked.op, told) {
+                (Operation::NotDone, _) => RentState::Asked,
+                (Operation::CannotTell, _) => RentState::CannotTell,
+                // GCE failed the last delete: its word is answered once (gpu-jobs decides); the Down after asks again.
+                (_, Some((key, word))) if own_row::<()>(cx, view, &key).is_none() => {
+                    let draft = Draft::in_form(key.clone(), kinds::DELETE_TOLD, cx.place, &()).map_err(|_| unreadable("the told row"))?;
+                    batch = batch.expect(key, Expected::Absent).put(draft);
+                    RentState::Refused { word }
+                }
+                _ => {
+                    core.call_port(&PortCall::new(ports::COMPUTE, ports::DELETE), &gce.login(wire::delete(&gce.row.project, &zone, &name, &asked.id)).encode(), None).journalled()?;
+                    RentState::Asked
+                }
             }
-        },
+        }
     };
-    answer(&state, Batch::new())
+    answer(&state, batch)
 }
 
 /// What the core told of a create, as `gpu.rent.up_told` carries it: not sent only on proof (the core's failure,

@@ -43,6 +43,8 @@ pub mod kinds {
     pub const ACCOUNT: Name = Name::new("rented.gce.account");
     /// A create journalled and not told yet: the box's key under the create's request. Deleted when told.
     pub const CREATE: Name = Name::new("rented.gce.create");
+    /// A delete GCE failed whose failure Down has answered: the next Down asks again under a new request id.
+    pub const DELETE_TOLD: Name = Name::new("rented.gce.delete_told");
 }
 
 /// Its Setting keys.
@@ -76,8 +78,8 @@ pub mod effects {
     pub const ACCOUNT_ROWS: Name = Name::new("rented.gce.account_rows");
     /// A box at GCE: its create and its delete (no row of this pack).
     pub const BOX_AT_GCE: Name = Name::new("rented.gce.box_at_gce");
-    /// The rows of creates not told yet.
-    pub const CREATE_ROWS: Name = Name::new("rented.gce.create_rows");
+    /// The rows of creates not told yet and of failed deletes told.
+    pub const REQUEST_ROWS: Name = Name::new("rented.gce.request_rows");
 }
 
 /// The fingerprint purposes of its ids.
@@ -91,7 +93,9 @@ pub mod purposes {
     pub const VAULT_TAG: Purpose = Purpose::new("rented.gce.vault_tag");
     /// The id of a create's row: the create's request (its act and number).
     pub const CREATE: Purpose = Purpose::new("rented.gce.create");
-    pub const ALL: [Purpose; 4] = [ACCOUNT, BOX, VAULT_TAG, CREATE];
+    /// The id of a failed delete's told row: the failed delete's request id.
+    pub const DELETE_TOLD: Purpose = Purpose::new("rented.gce.delete_told");
+    pub const ALL: [Purpose; 5] = [ACCOUNT, BOX, VAULT_TAG, CREATE, DELETE_TOLD];
 }
 
 /// Its words.
