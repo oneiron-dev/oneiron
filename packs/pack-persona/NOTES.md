@@ -1,7 +1,7 @@
 # pack-persona: notes after the third mend run
 
 `cargo check -p pack-persona` after a one-line edit: 0.29 s (0.32 s the run before). `cargo test -p pack-persona`:
-1.63 s (47 tests: 21 of the pure parts and the declaration, 26 in a real vault; one kept red, P2-ENTITY-WITHHELD).
+1.63 s (47 tests: 21 of the pure parts and the declaration, 26 in a real vault).
 Lines of Rust: 2,745 in the crate by `tools/check_budget.py`. Measured with `tools/crate_seconds.sh pack-persona` on the
 builders' machine while other builds ran.
 
@@ -15,7 +15,7 @@ the place of the act.
 | --- | --- | --- | --- |
 | 1 | stated over observed; after a retract the observed stands | PART | `a_stated_value_stands_over_an_observed_one_and_after_its_retract_the_observed_one_stands_once_it_is_live`. PASSED: the stated value stands over the observed one, whatever their moments; when the agent observed FIRST (it went ahead), the observed value stands again after the person's retract. NOT PASSED as written, in the sentence's own order: an agent's value that differs from the person's word is HELD by Memory beside it, and the person's retract does not release it; it stands from the person's accept on. Releasing it at the retract is a ruling, not a mend (LEAD.md) |
 | 2 | an agent's own standing claim waits; its own accept refused; the Owner's accept shows it; the Owner's set shows at once | PASSED | `an_agents_own_standing_claim_waits_its_own_accept_is_refused_and_an_owners_accept_shows_it`: the agent is given `persona.standing.accept` by hand and its accept is refused by Memory, `memory.model_over_person` |
-| 3 | a proposed style leaves the acting value until the person accepts | PART | PASSED: `a_proposed_style_leaves_the_acting_value_unchanged_until_the_person_accepts_it` (an agent proposes about a person with a value), `a_style_a_pack_proposed_acts_from_the_persons_accept_on_and_not_before` (a pack's job under its own Grant proposes about a person with no value yet). NOT PASSED: a pack's proposal about a person who HAS a value, `a_style_a_pack_proposed_about_a_person_with_a_value_waits_beside_it_until_her_accept` (red: `gate.stale` on `memory.entity`; P2-ENTITY-WITHHELD) |
+| 3 | a proposed style leaves the acting value until the person accepts | PART | PASSED: `a_proposed_style_leaves_the_acting_value_unchanged_until_the_person_accepts_it` (an agent proposes about a person with a value), `a_style_a_pack_proposed_acts_from_the_persons_accept_on_and_not_before` (a pack's job under its own Grant proposes about a person with no value yet). NOT PASSED: a pack's proposal about a person who HAS a value (P2-ENTITY-WITHHELD); the door as it stands today: `a_packs_proposal_about_a_person_with_a_value_is_refused_stale_and_stores_nothing` (`gate.stale` on `memory.entity`) |
 | 4 | a guest's room: a claim of a world the guest may not see is in neither the words nor the sources | PASSED, against the real board | `the_section_for_a_room_with_a_guest_holds_no_claim_of_a_world_the_guest_may_not_see`. VIEWS-N8 (the board is not given a filler's row of a table with a reader rule) does not reach it: the section's rows are Memory's claims, judged by the reader's scope, and the test reads them in the real board's frame |
 | 5 | preview, a source changes, export refused as stale; a struck row in neither rendering | PASSED | `an_export_after_a_source_changed_is_refused_as_stale_and_a_struck_row_is_in_neither_rendering`, `a_struck_row_and_a_struck_identity_line_leave_no_word_in_the_kept_record_or_its_reads` (the stored bytes and the get as the Owner and as a Member). A changed NAME as the change: on the rule only, `a_name_changed_between_preview_and_export_is_another_stamp` (CARD-1) |
 | 6 | a Member's export of another Member's card waits for that Member's own yes | NOT PASSED | G116. Today such an export is refused `persona.not_the_subject`; it does not wait |
@@ -152,7 +152,7 @@ person accepts it (the brief's sentences 1 and 3 ask for the proposal).
 3. A card for a contact: refused until CONTACT-SCOPE.
 4. The standing block "narrowed to the audience named": left to the view the Gate gives the read; no test.
 5. A pack's proposal about a person who already has a value at that place: refused `gate.stale` on `memory.entity`,
-   the core's (P2-ENTITY-WITHHELD); its vault test is kept red.
+   the core's (P2-ENTITY-WITHHELD); a vault test proves the refusal as it stands today.
 6. The card's record is written at the private band whatever the highest band of its rows: no test can be red before
    it through the base host while every claim is written private, and Memory reads a row written from sources at the
    higher band.
