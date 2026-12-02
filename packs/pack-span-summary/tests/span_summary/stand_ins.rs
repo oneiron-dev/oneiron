@@ -249,7 +249,7 @@ pub mod writer {
         put(vault, verbs::PROVIDER_PUT, &provider, place);
         let model = Model { id: MODEL.into(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 100_000, max_output_tokens: 4_000, prices: Prices::default(), descriptions: ["a writer".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
         put(vault, verbs::MODEL_PUT, &model, place);
-        put(vault, verbs::OFFER_PUT, &Offer { name: OFFER.into(), model: MODEL.into(), provider: "writer".into(), wire_model: MODEL.into(), kinds: vec![CallKind::Generate], paid: PaidBy::Free }, place);
+        put(vault, verbs::OFFER_PUT, &Offer { name: OFFER.into(), model: MODEL.into(), provider: "writer".into(), wire_model: MODEL.into(), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent: false }, place);
         put(vault, verbs::SEASON_PUT, &Season { name: "latest".into(), roles: BTreeMap::from([(ROLE.to_string(), vec![OFFER.to_string()])]), replaced: None }, place);
     }
 
