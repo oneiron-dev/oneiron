@@ -95,8 +95,13 @@ pub mod others {
     /// `tasks.ask` and `tasks.get`, as the pack `tasks` publishes them.
     pub const TASKS_ASK: Name = Name::new("tasks.ask");
     pub const TASKS_GET: Name = Name::new("tasks.get");
-    // NAMES[agent-dispatch]: `dispatch.wake` from the brief of agent-dispatch, section 2; no names file yet.
+    /// `dispatch.wake`, as the pack `agent-dispatch` publishes it.
     pub const DISPATCH_WAKE: Name = Name::new("dispatch.wake");
+    /// `agentdef.list` and `agentdef.made_from` (both under the power `agentdef.get`), as the pack
+    /// `agent-definitions` publishes them: they resolve the drafter the key `health.card.drafter` names.
+    pub const AGENTDEF_LIST: Name = Name::new("agentdef.list");
+    pub const AGENTDEF_MADE_FROM: Name = Name::new("agentdef.made_from");
+    pub const AGENTDEF_GET: Name = Name::new("agentdef.get");
 }
 
 /// The effects its writes reach: its own rows. Unguarded.
@@ -131,6 +136,9 @@ pub mod words {
     pub const CHECKS_DISAGREE: Name = Name::new("health.checks_disagree");
     /// The rate in force is outside 1 to 1000 per mille (`health.audit.rate`; the key's range waits for G207).
     pub const RATE_OUT_OF_RANGE: Name = Name::new("health.rate_out_of_range");
+    /// No definition of the name the key `health.card.drafter` holds is on and not retired, or no agent is made
+    /// from it at the call's place: no drafter to wake.
+    pub const NO_DRAFTER: Name = Name::new("health.no_drafter");
     /// A nested call of another pack's verb was refused: that pack is not installed or refused the call.
     pub const NESTED_CALL_REFUSED: Name = Name::new("health.nested_call_refused");
     /// The body was called by a name that is not one of its entries.
@@ -148,6 +156,7 @@ pub mod words {
         LINEAGE_UNREAD,
         CHECKS_DISAGREE,
         RATE_OUT_OF_RANGE,
+        NO_DRAFTER,
         NESTED_CALL_REFUSED,
         NO_SUCH_ENTRY,
     ];

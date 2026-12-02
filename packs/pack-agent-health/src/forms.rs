@@ -322,3 +322,86 @@ pub mod tasks {
         pub judged: Option<(u32, Id)>,
     }
 }
+
+/// The forms of the pack `agent-definitions` (`agentdef`) this pack reads, spelt as its NAMES publish them.
+pub mod agentdef {
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::rows::scope::Moment;
+    use serde::{Deserialize, Serialize};
+
+    /// The input of `agentdef.list`.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ListArgs {
+        pub words: Option<String>,
+        pub with_retired: bool,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct VersionRef {
+        pub definition: Id,
+        pub version: u32,
+    }
+
+    /// One item of what `agentdef.list` answers (a `Vec`).
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct DefinitionListed {
+        pub newest: VersionRef,
+        pub name: String,
+        pub on: bool,
+        pub retired: bool,
+    }
+
+    /// The input of `agentdef.made_from`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct MadeFromArgs {
+        pub definition: Id,
+    }
+
+    /// One agent made from a definition, as `agentdef.made_from` answers (a `Vec`); `made_as` is the variant's
+    /// number of `MadeAs` (`Resident`, `Run`), which this pack does not read.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct MadeSeen {
+        pub from: VersionRef,
+        pub made: Id,
+        pub made_as: u32,
+        pub by: Id,
+        pub at: Moment,
+    }
+}
+
+/// The input of `dispatch.wake`, as the pack `agent-dispatch` publishes it; this pack wishes no class and makes no
+/// job's wake, so both stay `None` (their forms are the published `MessageClass` and `JobWake`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WakeArgs {
+    pub agent: Id,
+    pub cause: Cause,
+    pub line: Option<core_pack_api::rows::store::RowKey>,
+    pub class: Option<MessageClass>,
+    pub job: Option<JobWake>,
+    /// The row of Memory the wake is written from: the card's first seal (a card is a plain table row).
+    pub from: Option<core_pack_api::rows::store::RowKey>,
+}
+
+/// The cause of a wake: the declared kind and the key of the row that caused it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cause {
+    pub kind: core_pack_api::base::register::Name,
+    pub row: core_pack_api::rows::store::RowKey,
+}
+
+/// `dispatch`'s class of a wake, variants in the published order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MessageClass {
+    Interrupt,
+    Steer,
+    FollowUp,
+    Digest,
+}
+
+/// `dispatch`'s job's wake (thousandths of the line in `planned_share`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobWake {
+    pub recipe: core_pack_api::rows::store::RowKey,
+    pub wrap_at: Moment,
+    pub planned_share: u32,
+}

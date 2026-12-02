@@ -12,7 +12,7 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{NewRecord, RecordId, Source, WriteContext, WriterClass, record_key};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeldAct, InnerCall};
+use core_pack_api::{ActContext, Answer, CoreCalls, HeldAct};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -300,13 +300,9 @@ fn check_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<(Row, Chec
 /// is the holder's). Its holder's try still open has a word of its own; anyone else is not the doer. A refusal
 /// writes nothing, so the doer stays free to seal.
 fn ended_by_the_caller(cx: &ActContext, core: &dyn CoreCalls, task: Id, try_id: Id) -> Result<Option<HeldAct>, Refusal> {
-    // `tasks.get` acts at the call's place: the frame names none.
-    let input = ActInput { args: encode(&tasks::TaskRef { task }), ..ActInput::default() }.encode();
-    let seen: tasks::TaskSeenThroughResult = match core.call_verb(&others::TASKS_GET, &input) {
-        InnerCall::Done(output) => postcard::from_bytes(&output).map_err(|_| nested("its answer does not read as its published form".into()))?,
-        InnerCall::Held(held) => return Ok(Some(held)),
-        InnerCall::DoneNotAtHand(why) => return Err(nested(format!("its answer is not at hand ({why:?})"))),
-        InnerCall::Refused(inner) => return Err(nested(format!("refused: {}", inner.word))),
+    let seen: tasks::TaskSeenThroughResult = match super::nested_read(core, &others::TASKS_GET, &tasks::TaskRef { task })? {
+        Ok(seen) => seen,
+        Err(held) => return Ok(Some(held)),
     };
     if seen.result.is_some_and(|result| result.attempt == Some(try_id) && result.by == cx.actor.id) {
         return Ok(None);
@@ -315,10 +311,6 @@ fn ended_by_the_caller(cx: &ActContext, core: &dyn CoreCalls, task: Id, try_id: 
         return Err(Refusal::new(words::TRY_NOT_ENDED, "this try is still open: its holder seals it after tasks.finish"));
     }
     Err(Refusal::new(words::NOT_THE_DOER, "the caller did not end this try: its task's result names another writer or another try"))
-}
-
-fn nested(why: String) -> Refusal {
-    Refusal::new(words::NESTED_CALL_REFUSED, format!("tasks.get, read to prove the try's doer: {why}"))
 }
 
 fn already_sealed() -> Refusal {

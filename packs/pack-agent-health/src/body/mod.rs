@@ -15,9 +15,9 @@ use core_pack_api::rows::scope::Place;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, read_input};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 #[derive(Clone, Debug)]
 pub struct HealthBody {
@@ -127,17 +127,25 @@ impl HealthBody {
         answer(&Settled { card: args.card, state, evidence: card.evidence.len() as u32 }, batch)
     }
 
-    /// Wakes the drafter the key names with the card as the cause; the card is unchanged.
+    /// Wakes the drafter the key `health.card.drafter` names, with the card as the cause and its first seal as the
+    /// row of Memory the wake is written from; the card is unchanged. The key holds a definition's NAME: the agent
+    /// woken is the one made first from the definition of exactly that name that is on and not retired (the old
+    /// `ask.rs` queued for the one host Coach and is silent on several). The reads and the wake act at the call's
+    /// place (their frames name none).
     fn card_ask(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, card: CardRef) -> Result<Answer, Refusal> {
-        let (row, _) = card_at(cx, view, &card)?;
+        let (row, stored) = card_at(cx, view, &card)?;
         let drafter = match cx.settings.get(&keys::CARD_DRAFTER) {
             Some(Value::Name(n)) => n.clone(),
             _ => crate::declaration::COACH,
         };
-        // NAMES[agent-dispatch]: the wake's input as the brief of agent-dispatch gives it (the agent, the cause by kind
-        // and key, no text); its published form replaces this when it lands.
-        let wake = WakeArgs { agent: drafter, cause_kind: kinds::CARD, cause_key: card_key(&card, row.place).key };
-        let input = ActInput { place: Some(cx.place.clone()), args: encode(&wake), ..ActInput::default() }.encode();
+        let agent = match drafter_agent(core, &drafter)? {
+            Ok(agent) => agent,
+            Err(held) => return Ok(Answer::waiting_on(held)),
+        };
+        let cause = Cause { kind: kinds::CARD, row: card_key(&card, row.place) };
+        let from = stored.seals.first().map(|&seal| record_key(RecordId(seal)));
+        let wake = WakeArgs { agent, cause, line: None, class: None, job: None, from };
+        let input = ActInput { args: encode(&wake), ..ActInput::default() }.encode();
         match core.call_verb(&others::DISPATCH_WAKE, &input) {
             InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => answer(&CardAsked { card, woken: true }, Batch::new()),
             InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
@@ -146,12 +154,32 @@ impl HealthBody {
     }
 }
 
-/// NAMES[agent-dispatch]: the input of `dispatch.wake` as this pack spells it until the pack publishes its names.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WakeArgs {
-    pub agent: Name,
-    pub cause_kind: Name,
-    pub cause_key: Vec<u8>,
+/// The agent made first from the definition the key names, read through `agentdef.list` and `agentdef.made_from`;
+/// `Err(held)` when a read waits. None: refused `health.no_drafter`, naming the key.
+fn drafter_agent(core: &dyn CoreCalls, drafter: &Name) -> Result<Result<Id, HeldAct>, Refusal> {
+    let none = || Refusal::new(words::NO_DRAFTER, format!("no agent is made from a definition named {drafter} that is on and not retired (the key health.card.drafter)"));
+    let listed: Vec<agentdef::DefinitionListed> = match nested_read(core, &others::AGENTDEF_LIST, &agentdef::ListArgs { words: None, with_retired: false })? {
+        Ok(listed) => listed,
+        Err(held) => return Ok(Err(held)),
+    };
+    let definition = listed.into_iter().find(|d| d.name == drafter.as_str() && d.on && !d.retired).ok_or_else(none)?.newest.definition;
+    let made: Vec<agentdef::MadeSeen> = match nested_read(core, &others::AGENTDEF_MADE_FROM, &agentdef::MadeFromArgs { definition })? {
+        Ok(made) => made,
+        Err(held) => return Ok(Err(held)),
+    };
+    made.into_iter().min_by_key(|m| (m.at, m.made)).map(|m| Ok(m.made)).ok_or_else(none)
+}
+
+/// A nested read of another pack's verb at the call's place (its frame names no place): its answer in the form the
+/// pack publishes, or the act it waits on.
+pub(crate) fn nested_read<A: Serialize, T: DeserializeOwned>(core: &dyn CoreCalls, verb: &Name, args: &A) -> Result<Result<T, HeldAct>, Refusal> {
+    let refused = |why: String| Refusal::new(words::NESTED_CALL_REFUSED, format!("{verb}: {why}"));
+    match core.call_verb(verb, &ActInput { args: encode(args), ..ActInput::default() }.encode()) {
+        InnerCall::Done(output) => postcard::from_bytes(&output).map(Ok).map_err(|_| refused("its answer does not read as its published form".into())),
+        InnerCall::Held(held) => Ok(Err(held)),
+        InnerCall::DoneNotAtHand(why) => Err(refused(format!("its answer is not at hand ({why:?})"))),
+        InnerCall::Refused(inner) => Err(refused(format!("refused: {}", inner.word))),
+    }
 }
 
 impl Default for HealthBody {

@@ -20,5 +20,6 @@ core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 pack-tasks = { path = "../pack-tasks" }
+pack-agent-definitions = { path = "../pack-agent-definitions" }
 proptest = { workspace = true }
 

@@ -2454,6 +2454,7 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "pack-agent-definitions",
  "pack-tasks",
  "postcard",
  "proofs-host",

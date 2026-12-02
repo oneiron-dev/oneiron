@@ -11,7 +11,7 @@ use core_pack_api::rows::memory::{RecordBody, RecordId, Source, TABLE_RECORD, Wr
 use pack_agent_health::body::seal::{CheckRow, RESULT_FIELD, check_key};
 use pack_agent_health::cards::CardRow;
 use pack_agent_health::{keys, kinds, verbs, words};
-use proofs_host::refused;
+use proofs_host::{Build, refused};
 
 /// The check rows as stored, read in their stored form by name, after a close.
 fn rows_of_checks(vault: &mut Vault) -> Vec<CheckRow> {
@@ -427,4 +427,52 @@ fn a_card_at_a_narrower_place_is_read_and_settled_from_a_wider_place_and_is_not_
     let other = vault.let_in("Elsewhere", Some(elsewhere()));
     vault.give(core_pack_api::decls::grant::Holder::person(other.person), Some(roles::ADMIN), &[], core_grant::Reach::At(elsewhere()));
     assert_eq!(refused(vault.call_as(&other.key, verbs::CARD_GET, &listed.card, elsewhere())).word, words::NO_SUCH_CARD);
+}
+
+/// Sentence 8, the half that runs today: `health.card.ask` resolves the key `health.card.drafter` (a definition's
+/// NAME, default `coach`) through the published reads of the pack `agent-definitions` at the call's place. Without
+/// that pack the read is refused; with a definition named `coach` saved and on but no agent made from it (no verb
+/// makes one yet, G6-15) the ask is refused with a word that names the key; the card is unchanged and nothing is
+/// woken. The wake itself (`dispatch.wake`, not landed) is NOT PASSED.
+#[test]
+fn a_card_ask_resolves_the_drafter_through_agent_definitions_and_with_no_agent_made_is_refused_naming_the_key() {
+    use pack_agent_definitions::forms::{Bound, Definition, SaveArgs, Saved};
+    let mut vault = Vault::open(
+        Build::default()
+            .with_pack(pack_tasks::declaration(), pack_tasks::body())
+            .with_pack(pack_agent_definitions::declaration(), pack_agent_definitions::body())
+            .with_pack(declaration(), body()),
+    );
+    vault.install(&pack_tasks::declaration());
+    vault.install(&declaration());
+    let doer = vault.let_in("Doer", Some(home()));
+    vault.never_ask_for_reversible_work();
+    let seals = sealed_with_a_doubt(&mut vault, &[(&doer, "one")]);
+    a_hidden_flaw_found(&mut vault, seals[0]);
+    review_at_the_next_firing(&mut vault);
+    let [card] = cards_at_home(&mut vault).try_into().expect("one card");
+    let without = refused(vault.owner_answer(verbs::CARD_ASK, &card.card, home()));
+    assert_eq!(without.word, words::NESTED_CALL_REFUSED, "the drafter is read through agent-definitions: {without:?}");
+    vault.install(&pack_agent_definitions::declaration());
+    let bound = Bound { verbs: Vec::new(), places: Vec::new(), propose_only: true };
+    let coach = Definition {
+        name: "coach".into(),
+        description: "drafts a fix for a card".into(),
+        instructions: "read the card and draft".into(),
+        skills: Vec::new(),
+        connectors: Vec::new(),
+        models: Vec::new(),
+        voice: None,
+        persona_hole: None,
+        seat: None,
+        bound,
+        dials: Vec::new(),
+    };
+    let saved: Saved = owner_write(&mut vault, pack_agent_definitions::verbs::SAVE, &SaveArgs { definition: None, after: None, fields: coach }, home());
+    assert!(saved.on, "a saved definition is on");
+    let before = rows_of_cards(&mut vault);
+    let asked = refused(vault.owner_answer(verbs::CARD_ASK, &card.card, home()));
+    assert_eq!(asked.word, words::NO_DRAFTER, "{asked:?}");
+    assert!(asked.why.contains("health.card.drafter") && asked.why.contains("coach"), "the refusal names the key and its value: {}", asked.why);
+    assert_eq!(rows_of_cards(&mut vault), before, "the card is unchanged");
 }
