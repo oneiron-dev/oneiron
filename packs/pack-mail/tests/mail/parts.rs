@@ -202,7 +202,8 @@ fn the_erase_of_a_files_source_after_the_journal_stops_the_send() {
 }
 
 /// `mail.draft.put` reads the bytes it read before a draft could carry parts: its form did not change. The bytes
-/// below are the arguments of one put as the form writes them, recorded; they read back as that draft.
+/// below are the arguments of one put as the form writes them, recorded; handed to the door as they are, they make
+/// that draft, with no part.
 #[test]
 fn the_recorded_bytes_of_a_draft_put_still_read_as_the_same_draft() {
     use core_pack_api::{Recipient, RecipientRole};
@@ -211,7 +212,13 @@ fn the_recorded_bytes_of_a_draft_put_still_read_as_the_same_draft() {
     let args = DraftArgs { outgoing: None, account: Vault::account(), recipients: vec![Recipient { role: RecipientRole::To, address: "bob@example.org".into() }], subject: "Sunday".into(), text: "Until Sunday.".into(), answers: None };
     assert_eq!(core_pack_api::base::hex::encode(&postcard::to_allocvec(&args).expect("plain data")), RECORDED);
     let recorded = core_pack_api::base::hex::decode_vec(RECORDED).expect("hex");
-    assert_eq!(postcard::from_bytes::<DraftArgs>(&recorded).ok(), Some(args));
+    assert_eq!(postcard::from_bytes::<DraftArgs>(&recorded).ok(), Some(args.clone()));
+    let mut vault = connected();
+    let (answer, _) = done(vault.call(None, verbs::DRAFT_PUT, core_pack_api::ActInput { args: recorded, ..core_pack_api::ActInput::default() }, home()), &verbs::DRAFT_PUT);
+    let put: DraftOutput = postcard::from_bytes(&answer).expect("the answer's form");
+    let read = vault.read_draft(put.outgoing);
+    assert_eq!((read.subject.as_str(), read.text.as_str(), &read.recipients, read.revision), ("Sunday", "Until Sunday.", &args.recipients, 1));
+    assert_eq!((read.calendar_method, read.files.len()), (None, 0), "a put of before carries no part");
 }
 
 /// The ceilings are ones the door, Memory and the one request carry: parts past the bytes of one part or of all
