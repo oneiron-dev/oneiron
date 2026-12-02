@@ -142,3 +142,20 @@ fn three_levels_below_a_try_wait_and_after_the_yeses_one_request_is_served_and_t
     let replies = vault.rows_of::<Reply>(&asker::REPLIES);
     assert_eq!(replies, vec![Reply { answer: "server served: a curlew".into(), by_a_body: vec![true, true, true] }], "the try lands with the answer handed up through every level");
 }
+
+/// GPU-N1 (rulings R1, R2): a nested call of a pack's OWN one-way verb from the pack's own job. The hub's job,
+/// fired for a member's order, calls the hub's attempt: it is held for its ask and the firing waits; after the one
+/// yes the attempt runs, its one-way fill goes under the same yes, one request is served and the firing ends done
+/// with the answer (no `gate.nested_act_held`).
+#[test]
+fn a_packs_own_job_that_calls_its_own_one_way_verb_waits_and_one_yes_carries_the_order_out() {
+    let (mut vault, bea) = vault(false);
+    let _: Reply = vault.done_by(Some(bea.key), hub::ORDER, &ask(hub::ATTEMPT, "a lapwing"), home());
+    vault.ticks(4);
+    assert_eq!(vault.open_asks().len(), 1, "the job's call of the hub's attempt asks once");
+    vault.confirm_the_one_open_ask();
+    assert!(vault.open_asks().is_empty(), "no second ask for the attempt's fill");
+    assert_eq!(served(&mut vault), 1, "one request served");
+    let carried_out = vault.rows_of::<Reply>(&hub::CARRIED_OUT);
+    assert_eq!(carried_out, vec![Reply { answer: "server served: a lapwing".into(), by_a_body: vec![true, true] }], "the firing ends done with the answer");
+}

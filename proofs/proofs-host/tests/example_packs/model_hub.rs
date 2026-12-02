@@ -7,7 +7,8 @@
 //! - [`hub`]: the HUB. `hub.tag` is a one-way send, so a member's call of it is held for its own ask; its body calls
 //!   the hub's one-way attempt `hub.attempt` (a send too), which calls the port `hub.slot` filled by the pack the
 //!   request names. `hub.tag_sending` does the same through `hub.send`, a verb of ANOTHER class (a legal send).
-//!   `hub.note` answers alone.
+//!   `hub.note` answers alone. `hub.order` keeps a member's order, and the hub's own job `hub.loop` carries it out
+//!   by a nested call of the hub's OWN attempt.
 //! - [`serving`]: the FILLER. Its entry for `hub.slot.serve` is a one-way send: every request it serves is counted in
 //!   a row of its own (the request that "leaves"). Made under any pack name, with a kept or an unkept answer.
 //!
@@ -166,12 +167,22 @@ pub mod hub {
     pub const FORM_ASK: Name = Name::new("hub.form.ask");
     pub const FORM_REPLY: Name = Name::new("hub.form.reply");
     pub const UNREADABLE: Name = Name::new("hub.unreadable");
+    /// A member's order, kept in a row of the hub's own and carried out later by the hub's own job `LOOP`.
+    pub const ORDER: Name = Name::new("hub.order");
+    /// The hub's job: a firing for one order calls the hub's OWN one-way `ATTEMPT` (the packs' need GPU-N1).
+    pub const LOOP: Name = Name::new("hub.loop");
+    pub const ORDERS: Name = Name::new("hub.orders");
+    /// One row per order carried out: the reply.
+    pub const CARRIED_OUT: Name = Name::new("hub.carried_out");
     const SENT: Name = Name::new("hub.request_sent");
+    const ROWS: Name = Name::new("hub.rows");
 
     pub fn declaration() -> Declaration {
         let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
         d.body = BodyForm::Compiled;
-        d.effects = vec![EffectDecl { name: SENT, guarded: false }];
+        d.effects = vec![EffectDecl { name: SENT, guarded: false }, EffectDecl { name: ROWS, guarded: false }];
+        d.kinds = vec![KindDecl::new(ORDERS, ORDERS, Shape::Table), KindDecl::new(CARRIED_OUT, CARRIED_OUT, Shape::Table)];
+        d.jobs = vec![core_pack_api::decls::schedule::JobDecl::new(LOOP, core_pack_api::decls::schedule::When::PerArming).at_its_subject().under_power(core_pack_api::decls::grant::powers::WORK)];
         d.ports_offered = vec![PortDecl::new(SLOT, FORM_ASK, FORM_REPLY).with(PortOperation::new(SERVE, Reach::Inside, FORM_ASK, FORM_REPLY))];
         let one_way = |name: Name, class: Name| VerbDecl::write(name, FORM_ASK, FORM_REPLY, class, Undo::OneWay, &[SENT]);
         d.verbs = vec![
@@ -180,10 +191,12 @@ pub mod hub {
             one_way(NOTE, classes::OUTBOUND_SEND),
             one_way(ATTEMPT, classes::OUTBOUND_SEND).calling(SLOT, SERVE),
             VerbDecl { answer_not_kept: true, ..one_way(SEND, classes::LEGAL_SEND).calling(SLOT, SERVE) },
+            VerbDecl::write(ORDER, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
+            VerbDecl::write(LOOP, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
         ];
-        d.grant_asked.powers = [ATTEMPT, SEND].into_iter().collect();
+        d.grant_asked.powers = [ATTEMPT, SEND, core_pack_api::decls::grant::powers::WORK].into_iter().collect();
         d.words.error_words = vec![UNREADABLE];
-        d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![TAG, TAG_SENDING, NOTE, ATTEMPT, SEND] }];
+        d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![TAG, TAG_SENDING, NOTE, ATTEMPT, SEND, ORDER] }];
         d
     }
 
@@ -196,8 +209,23 @@ pub mod hub {
         fn pin(&self) -> Pin {
             self.0.pin()
         }
-        fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+            if name == &LOOP {
+                // The firing for one order: the hub's own attempt, waited on when it is held; the reply kept.
+                let key = core_pack_api::armed_about(input)?;
+                let ask: Ask = view.get(&key).and_then(|row| row.read()).ok_or_else(|| Refusal::new(UNREADABLE, "the order is gone"))?;
+                let inner = inner_of(core.call_verb(&ATTEMPT, &framed(&ask)))?;
+                let Ok(bytes) = &inner else { return level(inner, core, &UNREADABLE, Batch::new()) };
+                let reply: Reply = postcard::from_bytes(bytes).map_err(|_| Refusal::new(UNREADABLE, "the reply does not read"))?;
+                let row = Draft::of(RowKey::new(CARRIED_OUT, key.key), CARRIED_OUT, cx.place, &reply);
+                return level(inner, core, &UNREADABLE, Batch::new().put(row));
+            }
             let ask: Ask = args_of(input, &UNREADABLE)?;
+            if name == &ORDER {
+                let key = RowKey::new(ORDERS, ask.text.clone().into_bytes());
+                let answer = Answer { output: encode(&Reply { answer: String::new(), by_a_body: Vec::new() }), batch: Batch::new().put(Draft::of(key.clone(), ORDERS, cx.place, &ask)), ..Answer::default() };
+                return Ok(answer.arming(LOOP, key, cx.at));
+            }
             let inner = if name == &NOTE {
                 Ok(encode(&Reply { answer: ask.text.clone(), by_a_body: Vec::new() }))
             } else if name == &TAG || name == &TAG_SENDING {
