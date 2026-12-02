@@ -194,6 +194,25 @@ fn one_run_folds_twice_one_fold_after_the_other_the_second_epoch_past_the_first(
     assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "both asks were answered");
 }
 
+/// An erase that takes an epoch does not end the run's folding: the next ask folds its span again (the epoch's
+/// key is the fold's own, never one an erase shut), and no ask stays in flight.
+#[test]
+fn after_an_erase_took_its_epoch_a_run_folds_its_span_again_at_the_next_ask() {
+    let (mut vault, heard) = vault_with_a_writer_heard(Replies::Summary);
+    let turns = log(&mut vault, &TEXTS, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    vault.ticks(6);
+    vault.erase(&turns[1], home());
+    assert_eq!(epochs(&mut vault), 0, "the erase took the epoch");
+    // The same span t0–t2 again, over the turns the log holds now (the erased turn's place taken by later ones).
+    let later = log(&mut vault, &MORE[..2], home());
+    let kept = vec![turns[0].clone(), later[0].clone(), later[1].clone(), turns[3].clone(), turns[4].clone()];
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: kept, note: Some(NOTE.into()) }, home());
+    let (_, refusals) = vault.ticks_and_refusals(6);
+    assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2)], "the span folded again: {refusals:?}, writer heard {}", heard.lock().unwrap().len());
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "no ask stays in flight");
+}
+
 /// A fold given up (`fold.kept_raw`) does not end the run's folding: its next ask owes a new piece of work.
 #[test]
 fn a_run_whose_fold_ended_kept_raw_folds_again_at_its_next_ask() {

@@ -242,8 +242,11 @@ fn land(call: &Call<'_>, order: &WriteOrder, span: &[RowKey], summary: String) -
         WriterClass::Agent => Source::Generated,
         _ => Source::ToolOutput,
     };
-    // An epoch is one of its own by its run and its span: never by its words.
-    let origin = [b"fold.epoch/".as_slice(), &order.run.to_stored(), &order.from.to_be_bytes(), &order.through.to_be_bytes()].concat();
+    // An epoch is one of its own by its run, its span and the ask its fold answers: never by its words. The ask's row
+    // makes each fold's key new, so a span folded again after an erase took its epoch is not put at a key the erase
+    // shut (`memory.not_shown`), which would end the work refused and leave its ask in flight.
+    let ask = order.asks.first().map(|ask| ask.key.as_slice()).unwrap_or_default();
+    let origin = [b"fold.epoch/".as_slice(), &order.run.to_stored(), &order.from.to_be_bytes(), &order.through.to_be_bytes(), ask].concat();
     let new = NewEntity { origin, place: call.cx.place, label: format!("fold epoch {number}"), fields: Default::default(), level: level::PRIVATE, document: Some(summary), source, written_from: span.to_vec() };
     let (EntityId(id), mut batch) = call.core.memory().put_entity(call.view, call.kind(&kinds::EPOCH), &writer, new)?;
     let key = RowKey::by_id(TABLE_ENTITY, id);
