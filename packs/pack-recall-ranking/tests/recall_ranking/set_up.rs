@@ -1,0 +1,79 @@
+//! The calls every door makes: a vault with the pack installed, records put with the core's own verb, an ask.
+
+use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+use core_gate::types::CallAnswer;
+use core_pack_api::ActInput;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::rows::memory::Source;
+use core_pack_api::rows::scope::{Place, level};
+use core_pack_api::rows::store::RowKey;
+use core_secret::KeyHandle;
+use pack_recall_ranking::forms::{AskArgs, Reply};
+use pack_recall_ranking::{body, declaration, verbs};
+use proofs_host::{Build, Vault, decode, done};
+
+const TEST: Purpose = Purpose::new("recall.door_test");
+
+pub fn home() -> Place {
+    Place::whole_world(Id::of(TEST, &[b"home world"]))
+}
+
+/// A second world: the Owner reaches it, a member let in at `home()` does not.
+pub fn elsewhere() -> Place {
+    Place::whole_world(Id::of(TEST, &[b"another world"]))
+}
+
+/// A vault with the pack installed by the core's verb and one tick: no step by hand.
+pub fn opened() -> Vault {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
+    vault.install(&declaration());
+    vault
+}
+
+/// A record of Memory's own indexed kind, put by the Owner with the core's own verb at `place`, its id made from
+/// `origin` (never from its text). Its key.
+pub fn record_at(vault: &mut Vault, origin: &str, text: &str, place: Place) -> RowKey {
+    let new = PutRecordInput {
+        kind: core_memory::shapes::KIND_RECORD,
+        text: text.into(),
+        fields: Default::default(),
+        source: Source::UserStated,
+        level: level::PRIVATE,
+        written_from: Vec::new(),
+        origin: origin.as_bytes().to_vec(),
+    };
+    let frame = ActInput { place: Some(place), args: postcard::to_allocvec(&new).expect("plain data"), ..ActInput::default() };
+    decode(&done(vault.call(None, PUT_RECORD, frame, place), &PUT_RECORD).0)
+}
+
+pub fn record(vault: &mut Vault, origin: &str, text: &str) -> RowKey {
+    record_at(vault, origin, text, home())
+}
+
+/// `recall.ask` by the Owner (`None`) or a person on the device, at `home()`: the Gate's answer as it is.
+pub fn ask_answer(vault: &mut Vault, who: Option<KeyHandle>, args: &AskArgs, place: Place) -> CallAnswer {
+    let frame = ActInput { place: Some(place), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() };
+    vault.call(who, verbs::ASK, frame, place)
+}
+
+/// A `recall.ask` that is done: the reply, and the word its receipt ends in.
+pub fn ask_by(vault: &mut Vault, who: Option<KeyHandle>, args: &AskArgs) -> Reply {
+    match ask_answer(vault, who, args, home()) {
+        CallAnswer::Done { output, .. } => decode(&output),
+        other => panic!("the ask was not answered: {other:?}"),
+    }
+}
+
+pub fn ask(vault: &mut Vault, args: &AskArgs) -> Reply {
+    ask_by(vault, None, args)
+}
+
+/// A question at light effort, with no window (the effort adds its anchor of now, which is no read of the core: G11).
+pub fn light(question: &str) -> AskArgs {
+    AskArgs { question: question.into(), effort: Some("light".into()), ..AskArgs::default() }
+}
+
+/// The one reason every reply of this build names until the core reads by time on a claim's two clocks.
+pub fn no_time_read() -> pack_recall_ranking::forms::Why {
+    pack_recall_ranking::forms::Why::ReadNotMade { read: pack_recall_ranking::forms::Read::Time, need: "G11".into() }
+}

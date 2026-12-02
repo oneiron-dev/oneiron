@@ -1,0 +1,130 @@
+//! The sentences of the brief's section 6 that can pass on the core as it stands, one test each, named as the
+//! sentence. Sentences 3, 4 (its first half), 5, 6 and 9 are NOT PASSED (the pack's NOTES.md names the need of each).
+
+use crate::set_up::*;
+use core_gate::types::{CallAnswer, ReceiptEnd};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::store::RowKey;
+use pack_recall_ranking::forms::{AskArgs, Mark, ModelStage, Why};
+use pack_recall_ranking::keys;
+use std::collections::BTreeMap;
+
+/// Sentence 1, as far as it passes today. At light effort the rows that bear on the question come in order, each
+/// with its key, version, sources and place; a question nothing bears on is an empty list with its mark and reason.
+/// NOT PASSED in one part, pinned here: the light plan's anchor of now on either clock is no read of the core (G11),
+/// so the reply is marked `degraded` and names G11, where the sentence asks `full`.
+#[test]
+fn s1_recall_ask_at_light_effort_returns_the_rows_that_bear_on_a_question_in_order_and_today_names_g11() {
+    let mut vault = opened();
+    let both = record(&mut vault, "r1", "a grey heron nests by the river heron");
+    let one = record(&mut vault, "r2", "the river runs past the old mill");
+    let none = record(&mut vault, "r3", "the market sells bread on mondays");
+    let reply = ask(&mut vault, &light("heron river"));
+    assert_eq!((reply.mark, &reply.why), (Mark::Degraded, &vec![no_time_read()]), "the one read not made is named with its need");
+    let served: Vec<&RowKey> = reply.rows.iter().map(|row| &row.key).collect();
+    assert_eq!(served, vec![&both, &one], "the row that holds both words first; the row with neither is not served");
+    assert!(!served.contains(&&none));
+    assert!(reply.rows.windows(2).all(|pair| pair[0].score >= pair[1].score), "best first");
+    let stored = vault.stored_rows();
+    vault.reopen();
+    for row in &reply.rows {
+        let (_, as_stored) = stored.iter().find(|(key, _)| key == &row.key).expect("a served row stands");
+        assert_eq!((row.version, row.place, &row.kind), (as_stored.version(), home(), &core_memory::shapes::KIND_RECORD), "its version, place and kind as stored");
+        assert_eq!((row.sources.len(), row.sources_not_shown), (0, 0), "a record put as ground truth names no source");
+        assert!(row.text.contains("river"), "its words as the reader is given them");
+    }
+    assert!(reply.run.is_some() && reply.empty.is_none());
+
+    let nothing = ask(&mut vault, &light("zebra"));
+    assert_eq!(nothing.rows.len(), 0, "nothing found is an empty list, never an invented row");
+    assert_eq!(nothing.empty.as_ref().map(|e| e.reason.as_str()), Some("no_data"));
+}
+
+/// A window the caller names on the learned clock is read whole by the core (`Filter::written`): every row written
+/// in it is a candidate the question matched by time, and a row written outside it is not.
+#[test]
+fn a_window_on_the_learned_clock_serves_the_rows_written_in_it_marked_full() {
+    use pack_recall_ranking::forms::{Clock, TimeWindow};
+    let mut vault = opened();
+    record(&mut vault, "r1", "an early note");
+    vault.tick_after(10_000);
+    let from = vault.stored_rows().iter().map(|(_, row)| row.stamp.when.0).max().unwrap_or(0) + 1;
+    vault.reopen();
+    let late = record(&mut vault, "r2", "a late note");
+    let window = TimeWindow { from_ms: Some(from), until_ms: None, clock: Clock::Learned };
+    let reply = ask(&mut vault, &AskArgs { window: Some(window), kinds: vec![core_memory::shapes::KIND_RECORD], ..light("") });
+    assert_eq!(reply.mark, Mark::Full, "every read of the plan was made: {:?}", reply.why);
+    assert_eq!(reply.rows.iter().map(|row| &row.key).collect::<Vec<_>>(), vec![&late], "the row written in the window, and not the earlier one");
+}
+
+/// Sentence 2. A row a second reader may not read does not appear for her, and her scores, counts and order equal
+/// those of a vault without that row.
+#[test]
+fn s2_a_row_a_second_reader_may_not_read_does_not_appear_and_her_scores_counts_and_order_equal_a_vault_without_it() {
+    let reply_of = |with_hidden: bool| {
+        let mut vault = opened();
+        let member = vault.let_in("Ann", Some(home()));
+        record(&mut vault, "r4", "a heron by the river");
+        record(&mut vault, "r5", "a heron over the river at dawn");
+        record(&mut vault, "r6", "the river in flood");
+        if with_hidden {
+            record_at(&mut vault, "r7", "heron heron heron by the river in the other world", elsewhere());
+        }
+        let owners = ask(&mut vault, &light("heron river"));
+        (ask_by(&mut vault, Some(member.key), &light("heron river")), owners.rows.len())
+    };
+    let (hers, owner_sees) = reply_of(true);
+    let (without, _) = reply_of(false);
+    assert_eq!(owner_sees, 4, "first, the Owner is served the hidden row: it stands and bears on the question");
+    let seen = |reply: &pack_recall_ranking::forms::Reply| reply.rows.iter().map(|row| (row.key.clone(), row.score.to_bits(), row.parts.iter().map(|p| p.value.to_bits()).collect::<Vec<_>>())).collect::<Vec<_>>();
+    assert_eq!(hers.rows.len(), 3, "the hidden row does not appear for her");
+    assert_eq!(seen(&hers), seen(&without), "her keys, scores and order equal those of a vault without the row");
+    assert_eq!((hers.reads, hers.withheld_by_floor, hers.cut), (without.reads, without.withheld_by_floor, without.cut), "and her counts");
+}
+
+/// Sentence 4, its second half. `recall.reader_budget` set to `none` returns `skipped` with no run id and no rows;
+/// the receipt ends in `recall.skipped`. (Its first half, a deadline of 1 ms, is NOT PASSED: RANK-N2.)
+#[test]
+fn s4_recall_reader_budget_set_to_none_returns_skipped_with_no_run_id() {
+    let mut vault = opened();
+    record(&mut vault, "r8", "a heron by the river");
+    let none: BTreeMap<String, Value> = [("default".to_owned(), Value::Text("none".into()))].into_iter().collect();
+    proofs_host::done(vault.set(None, keys::READER_BUDGET, Value::Map(none)), &core_gate::core_body::part_a::setting::SET);
+    let CallAnswer::Done { output, receipt, .. } = ask_answer(&mut vault, None, &light("heron"), home()) else { panic!("the ask is answered") };
+    let reply: pack_recall_ranking::forms::Reply = proofs_host::decode(&output);
+    assert_eq!((reply.mark, reply.run, reply.rows.len(), reply.reads.len()), (Mark::Skipped, None, 0, 0), "skipped: no read made, no run id");
+    assert_eq!(reply.why, vec![Why::SkippedByProfile]);
+    assert_eq!((receipt.end, receipt.word), (ReceiptEnd::Applied, Some(pack_recall_ranking::words::SKIPPED)));
+}
+
+/// Sentence 7. At effort high the rerank, a model stage that could ask or spend, is not started: afterwards no held
+/// act and no ask exist, and the reply says `degraded` with the reason. It is proved on the safe side only: no
+/// model stage starts at all until a nested call can refuse where it would be held (G41).
+#[test]
+fn s7_at_effort_high_a_model_stage_that_could_ask_is_not_started_and_the_reply_says_degraded() {
+    let mut vault = opened();
+    record(&mut vault, "r9", "a heron by the river");
+    let asks_before = vault.open_asks().len();
+    let CallAnswer::Done { output, receipt, .. } = ask_answer(&mut vault, None, &AskArgs { effort: Some("high".into()), ..light("heron") }, home()) else { panic!("the ask is answered, not held") };
+    let reply: pack_recall_ranking::forms::Reply = proofs_host::decode(&output);
+    assert_eq!(reply.mark, Mark::Degraded);
+    assert!(reply.why.iter().any(|why| matches!(why, Why::StageNotStarted { stage: ModelStage::Rerank, why } if why.contains("G41"))), "the reason is named: {:?}", reply.why);
+    assert_eq!(reply.rows.len(), 1, "the rows of the stages made are served");
+    assert!(reply.why.contains(&no_time_read()));
+    assert_eq!(receipt.word, Some(pack_recall_ranking::words::DEGRADED));
+    assert!(receipt.acts.is_empty(), "no nested act was started, so none was held and nothing was spent: {:?}", receipt.acts);
+    vault.ticks(4);
+    assert_eq!(vault.open_asks().len(), asks_before, "no ask was opened");
+}
+
+/// Sentence 8. A secret leaving: a private row is never handed to a model stage; the stage is skipped and the reply
+/// says so (the brief's second branch). The row is still served to its reader.
+#[test]
+fn s8_a_private_row_goes_to_no_model_stage_the_stage_is_skipped_and_the_reply_says_so() {
+    let mut vault = opened();
+    let private = record(&mut vault, "r10", "a private note about the heron");
+    let reply = ask(&mut vault, &AskArgs { effort: Some("max".into()), ..light("heron") });
+    assert_eq!(reply.rows.iter().map(|row| &row.key).collect::<Vec<_>>(), vec![&private], "the reader is served her row");
+    assert!(reply.why.iter().any(|why| matches!(why, Why::StageNotStarted { stage: ModelStage::Rerank, .. })), "the skipped stage is named: {:?}", reply.why);
+    assert_eq!(reply.mark, Mark::Degraded);
+}

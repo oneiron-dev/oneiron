@@ -1,0 +1,295 @@
+//! `recall.ask`: one ranked search over the rows the act's view gives (the design's 3.8, steps 1 to 7, as far as
+//! the core's reads go today). The word read and the vector read are made apart, so each keeps its own raw score
+//! for the floors; they are blended as the core's one search blends them (their scores summed), then decay is
+//! applied once, rows the question did not match go below those it did, and the reply is cut to the rows asked.
+
+use super::{Keys, refused, render};
+use crate::effort_plan::plan_reads;
+use crate::empty_reply::{EmptyReason, check_rows_distinct, empty_hint, empty_reason};
+use crate::evidence_floors::{ANOMALOUS_REPEAT_RUN, MIN_VECTOR_SCORE_GAP_RATIO, VectorEvidence, text_is_anomalous, vector_evidence_abstains};
+use crate::forms::{AskArgs, Clock, Cut, CutWhy, Empty, Mark, ModelStage, Part, Read, ReadMade, Reply, Served, Signal, Why};
+use crate::match_rank::{MatchRow, ScorePart, matched_by_question, rank_unmatched_below_matches};
+use crate::reply_presentation::{AskedEffort, reply_form_from_name, resolve_effort_and_deadline};
+use crate::time_score::{AnchorClock, DEFAULT_SIGMA_SECS, RECENCY_DECAY_TAU_SECS, RowClocks, TEMPORAL_FLOOR, TimeScoring, fusion_fetch_limit, score_by_time};
+use crate::{purposes, words};
+use crate::blend_signals::recency;
+use core_pack_api::base::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::{ClaimBody, EntityBody, EntityId, Filter, Query, RecordBody, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::rows::scope::{Moment, Window};
+use core_pack_api::rows::store::{Row, RowKey, View};
+use core_pack_api::{ActContext, CoreCalls};
+use std::collections::BTreeMap;
+
+/// Ceilings of the code on what a caller hands in (rule 5: they keep the process alive; they are no policy).
+pub const QUESTION_BYTES_AT_MOST: usize = 1 << 20;
+pub const VECTOR_DIMENSIONS_AT_MOST: usize = 1 << 16;
+pub const KINDS_AT_MOST: usize = 1 << 10;
+pub const SEEDS_AT_MOST: usize = 1 << 10;
+/// How many times a read is asked again, doubled, when the kinds asked for left too few rows: a list of 80 rows
+/// doubled 40 times passes any count a store can hold.
+const READ_DOUBLINGS_AT_MOST: u32 = 40;
+
+/// What a step hands down: the rows already served, to be passed over.
+pub struct Skip(pub usize);
+
+/// One candidate as the blend sees it.
+struct Candidate {
+    row: Row,
+    words: f32,
+    vector: f32,
+    time: f32,
+}
+
+pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArgs, skip: Option<Skip>) -> Result<Reply, Refusal> {
+    check_ceilings(args)?;
+    let keys = Keys::read(&cx.settings);
+    let asked = match &args.effort {
+        None => None,
+        Some(word) => Some(AskedEffort::from_name(word).ok_or_else(|| refused(words::UNKNOWN_EFFORT, format!("no effort is named {word:?}: light, medium, high, xhigh, max or call")))?),
+    };
+    let form = match &args.form {
+        None => None,
+        Some(word) => Some(reply_form_from_name(word).ok_or_else(|| refused(words::UNKNOWN_FORM, format!("no form is named {word:?}: {}", crate::reply_presentation::REPLY_FORM_NAMES.join(", "))))?),
+    };
+    // The deadline is resolved and a zero refused, but it cannot cut the plan: a body has no read of the time its
+    // act has spent and may read no clock (RANK-N2). The plan is short enough today that it runs whole.
+    let (effort, _deadline) = resolve_effort_and_deadline(asked, args.deadline_ms, keys.effort_default, keys.deadline_call, keys.deadline_default)
+        .map_err(|_| refused(words::INPUT_REFUSED, "a deadline of 0 ms: no read could answer by it; name 1 ms or more, or none for recall.deadline_ms.default"))?;
+    let reader_tokens = match args.reader_tokens {
+        Some(tokens) => Some(tokens),
+        None => keys.reader_tokens(args.reader.as_deref()),
+    };
+    let Some(_tokens) = reader_tokens else {
+        // `recall.reader_budget` is `none`: no ranked search, no run.
+        return Ok(Reply { mark: Mark::Skipped, why: vec![Why::SkippedByProfile], effort: effort.name().into(), empty: Some(empty_of(EmptyReason::SkippedByReader)), ..Reply::default() });
+    };
+    let rows_wanted = args.rows.unwrap_or(keys.rows_default) as usize;
+    let profile = keys.profile(effort);
+    let now_secs = cx.at.0 / 1000;
+    let plan = plan_reads(effort, profile, args.window.is_some(), now_secs, rows_wanted);
+
+    let mut why = Vec::new();
+    let mut reads = Vec::new();
+    let mut found: BTreeMap<RowKey, Candidate> = BTreeMap::new();
+    let wants = |row: &Row| args.kinds.is_empty() || args.kinds.contains(&row.kind);
+    let limit = fusion_fetch_limit(rows_wanted.saturating_add(skip.as_ref().map_or(0, |s| s.0)), keys.list_depth);
+
+    // (2) The first reads: words, then the vector, each asked again doubled while the kinds asked for left too few.
+    let question = args.question.trim();
+    let mut has_word_hit = false;
+    if !question.is_empty() {
+        let hits = read_until_enough(core, view, Query { words: Some(question.to_owned()), limit, ..Query::default() }, rows_wanted, &wants);
+        reads.push(ReadMade { read: Read::Words, hits: hits.len() as u32 });
+        for (row, score) in hits {
+            has_word_hit |= score > 0.0;
+            found.entry(row.0).or_insert(Candidate { row: row.1, words: 0.0, vector: 0.0, time: 0.0 }).words = score;
+        }
+    }
+    let mut evidence: Vec<(String, Option<String>, f32)> = Vec::new();
+    if let Some(vector) = &args.vector {
+        let query = Query { vector: Some(vector.clone()), vector_space: args.vector_space, limit, ..Query::default() };
+        let hits = read_until_enough(core, view, query, rows_wanted, &wants);
+        reads.push(ReadMade { read: Read::Vector, hits: hits.len() as u32 });
+        let space = args.vector_space.map(|id| id.to_hex()).unwrap_or_default();
+        for (row, score) in hits {
+            evidence.push((space.clone(), Some(row.1.kind.as_str().to_owned()), score));
+            found.entry(row.0).or_insert(Candidate { row: row.1, words: 0.0, vector: 0.0, time: 0.0 }).vector = score;
+        }
+    }
+    // (3) The read by time. The learned clock is the core's `Filter::written`; a claim's occurred clock is not a
+    // read of the core yet (G11), nor is the effort's anchor of now on either clock.
+    let mut time_is_question = false;
+    match (&args.window, plan.now_anchor) {
+        (Some(window), _) if window.clock == Clock::Learned => {
+            time_is_question = true;
+            let hits = read_by_learned_time(core, view, window.from_ms, window.until_ms, cx.at.0, &wants, limit);
+            reads.push(ReadMade { read: Read::Time, hits: hits.len() as u32 });
+            for (key, row, score) in hits {
+                found.entry(key).or_insert(Candidate { row, words: 0.0, vector: 0.0, time: 0.0 }).time = score;
+            }
+        }
+        (Some(_), _) | (None, Some(_)) => why.push(Why::ReadNotMade { read: Read::Time, need: "G11".into() }),
+        (None, None) => {}
+    }
+    // The walk from the caller's seeds (medium and up) and from the best rows (high and up) is no read of the core.
+    if plan.seed_walk_depth.is_some() || plan.expand_walk_depth.is_some() {
+        why.push(Why::ReadNotMade { read: Read::Walk, need: "NEW".into() });
+    }
+    // No model stage is started: a nested call that refuses where it would be held is not in the core (G41), so
+    // a stage that could ask is not started (CHOICE[RANK-1]: a ranked search does not wait for a person).
+    if plan.rerank_block.is_some() {
+        why.push(Why::StageNotStarted { stage: ModelStage::Rerank, why: "a call that would not wait for an ask is not in the core (G41)".into() });
+    }
+
+    // (6, first) The floors, before any blend: a malformed question, or vector scores all under their floors with
+    // no word hit, abstain. A row found only by the vector under its weak floor is withheld and counted.
+    let anomalous = !question.is_empty() && text_is_anomalous(question, ANOMALOUS_REPEAT_RUN);
+    let mut scored: Vec<VectorEvidence<'_>> = evidence.iter().map(|(space, kind, score)| VectorEvidence { space, kind: kind.as_deref(), score: *score, floors: None }).collect();
+    let no_evidence = anomalous || vector_evidence_abstains(!question.is_empty(), args.vector.is_some(), has_word_hit, &mut scored, &keys.floors, MIN_VECTOR_SCORE_GAP_RATIO);
+    if anomalous || (no_evidence && !found.is_empty()) {
+        return Ok(Reply { mark: Mark::Abstained, why: vec![Why::NoEvidence], effort: effort.name().into(), reads, run: Some(run_id(cx)), empty: Some(empty_of(EmptyReason::BelowThreshold)), ..Reply::default() });
+    }
+    let space = args.vector_space.map(|id| id.to_hex()).unwrap_or_default();
+    let mut withheld = 0_u32;
+    found.retain(|_, c| {
+        let weak = c.words <= 0.0 && c.time <= 0.0 && c.vector < keys.floors.resolve(&space, Some(c.row.kind.as_str())).floor;
+        withheld += u32::from(weak);
+        !weak
+    });
+
+    // (4) The blend: the two reads' scores summed as the core's search sums them, the time score beside them, then
+    // decay applied once by the kind's half-life. Time lowers the score, never a claim's confidence.
+    let mut ranked: Vec<(RowKey, Candidate, f32, f32)> = found
+        .into_iter()
+        .map(|(key, c)| {
+            let fused = c.words + c.vector + c.time;
+            let decay = recency(now_secs, c.row.stamp.when.0 / 1000, keys.half_life_days(c.row.kind.as_str())) as f32;
+            let score = fused * decay;
+            (key, c, decay, score)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.3.total_cmp(&a.3).then_with(|| a.0.cmp(&b.0)));
+    // Rows the question did not match rank below those it did (FIX 22182), while the order is the blend's.
+    let mut order: Vec<MatchRow<usize>> = ranked
+        .iter()
+        .enumerate()
+        .map(|(index, (_, c, _, score))| {
+            let parts = [(ScorePart::Words, c.words), (ScorePart::Vector, c.vector), (ScorePart::Time, c.time)];
+            MatchRow { row: index, score: *score, matched: matched_by_question(&parts, time_is_question), named_entity: false }
+        })
+        .collect();
+    rank_unmatched_below_matches(&mut order, true);
+
+    // (6) Rows and references agree: each key is served once.
+    let keys_in_order: Vec<&RowKey> = order.iter().map(|m| &ranked[m.row].0).collect();
+    check_rows_distinct(keys_in_order.iter()).map_err(|_| refused(words::INPUT_REFUSED, "a row was ranked twice"))?;
+
+    // (7) The cut to the rows asked (after those a step already served), and the reply.
+    let considered = order.len();
+    let pass_over = skip.map_or(0, |s| s.0);
+    let mut served = Vec::new();
+    let mut cut = Vec::new();
+    for (place, m) in order.iter().enumerate().skip(pass_over) {
+        let (key, c, decay, _) = &ranked[m.row];
+        if place - pass_over >= rows_wanted && rows_wanted != 0 {
+            cut.push(Cut { key: key.clone(), why: CutWhy::Rows });
+            continue;
+        }
+        served.push(served_row(core, view, key, c, *decay, m));
+    }
+    let empty = empty_reason(!served.is_empty(), None, considered).map(empty_of);
+    let mark = if why.is_empty() { Mark::Full } else { Mark::Degraded };
+    let text = form.map(|form| render::rows_in_form(form, &served)).transpose()?;
+    Ok(Reply { mark, why, effort: effort.name().into(), rows: served, cut, withheld_by_floor: withheld, empty, reads, run: Some(run_id(cx)), text, handle: None })
+}
+
+fn check_ceilings(args: &AskArgs) -> Result<(), Refusal> {
+    let over = |what: &str, ceiling: usize| Err(refused(words::INPUT_REFUSED, format!("{what} passes the ceiling of {ceiling}")));
+    if args.question.len() > QUESTION_BYTES_AT_MOST {
+        return over("the question's bytes", QUESTION_BYTES_AT_MOST);
+    }
+    if args.vector.as_ref().is_some_and(|v| v.len() > VECTOR_DIMENSIONS_AT_MOST) {
+        return over("the vector's dimensions", VECTOR_DIMENSIONS_AT_MOST);
+    }
+    if args.kinds.len() > KINDS_AT_MOST {
+        return over("the kinds named", KINDS_AT_MOST);
+    }
+    if args.seeds.len() > SEEDS_AT_MOST {
+        return over("the seeds named", SEEDS_AT_MOST);
+    }
+    Ok(())
+}
+
+/// One index read, asked again with twice the limit while it came back full and the kinds asked for left fewer
+/// rows than wanted (the old word read's rule: it asks again, doubled, until enough). Rows of other kinds are
+/// passed over before they count, so they never fill the list (#10363).
+fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wanted: usize, wants: &dyn Fn(&Row) -> bool) -> Vec<((RowKey, Row), f32)> {
+    let mut rounds = 0;
+    loop {
+        let found = core.memory().plain_search(view, &query);
+        let full = query.limit != 0 && found.len() >= query.limit;
+        let kept: Vec<((RowKey, Row), f32)> = found.into_iter().filter(|f| wants(&f.row)).map(|f| ((f.hit.row, f.row), f.hit.score)).collect();
+        if !full || kept.len() >= wanted || rounds >= READ_DOUBLINGS_AT_MOST {
+            return kept;
+        }
+        query.limit = query.limit.saturating_mul(2);
+        rounds += 1;
+    }
+}
+
+/// The rows of Memory's three content tables written inside the window on the learned clock, scored by their
+/// nearness to it (the old read by time's sigmoid, at the default sigma).
+fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u64>, until_ms: Option<u64>, now_ms: u64, wants: &dyn Fn(&Row) -> bool, limit: usize) -> Vec<(RowKey, Row, f32)> {
+    let filter = Filter { kinds: Vec::new(), inside: None, written: Window { from: from_ms.map(Moment), until: until_ms.map(Moment) } };
+    let anchor = (from_ms.unwrap_or(0) / 1000, until_ms.unwrap_or(now_ms) / 1000);
+    let scoring = TimeScoring { clock: AnchorClock::Learned, anchor, learned_anchor: anchor, sigma: DEFAULT_SIGMA_SECS, now: now_ms / 1000, temporal_floor: TEMPORAL_FLOOR, recency_decay_tau_secs: RECENCY_DECAY_TAU_SECS, alpha: 1.0 };
+    let mut hits = Vec::new();
+    for table in [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM] {
+        for seen in core.memory().read_rows(view, &table, &filter, 0).into_iter().filter(|seen| wants(&seen.row)) {
+            let learned = seen.row.stamp.when.0 / 1000;
+            let score = score_by_time(0_u8, RowClocks { occurred_start: learned, occurred_end: learned, learned_at: learned }, &scoring).score;
+            hits.push((seen.key, seen.row, score));
+        }
+    }
+    hits.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    hits.truncate(limit);
+    hits
+}
+
+/// A served row: its key, version, kind, place, sources and words as the reader is given them.
+fn served_row(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, c: &Candidate, decay: f32, m: &MatchRow<usize>) -> Served {
+    let sources = core.memory().sources_of(view, key).unwrap_or_default();
+    let mut parts = Vec::new();
+    for (signal, value) in [(Signal::Words, c.words), (Signal::Vector, c.vector)] {
+        if value > 0.0 {
+            parts.push(Part { signal, value });
+        }
+    }
+    parts.push(Part { signal: Signal::Fused, value: c.words + c.vector + c.time });
+    parts.push(Part { signal: Signal::Recency, value: decay });
+    parts.push(Part { signal: Signal::Matched, value: if m.matched { 1.0 } else { 0.0 } });
+    Served {
+        key: key.clone(),
+        version: c.row.version(),
+        kind: c.row.kind.clone(),
+        place: c.row.place,
+        sources: sources.shown,
+        sources_not_shown: sources.not_shown as u32,
+        score: m.score,
+        parts,
+        text: words_of(core, view, key, &c.row),
+    }
+}
+
+/// The words of a row of Memory's content tables, as the view gives them.
+fn words_of(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, row: &Row) -> String {
+    if key.table == TABLE_RECORD {
+        return row.read::<RecordBody>().map(|r| r.text).unwrap_or_default();
+    }
+    if key.table == TABLE_CLAIM {
+        return row.read::<ClaimBody>().map(|c| format!("{} {}", c.predicate, c.value)).unwrap_or_default();
+    }
+    if key.table == TABLE_ENTITY {
+        let label = row.read::<EntityBody>().map(|e| e.label).unwrap_or_default();
+        let document = Id::from_stored(&key.key).and_then(|id| core.memory().read_document(view, EntityId(id))).unwrap_or_default();
+        return if document.is_empty() { label } else { format!("{label}\n{document}") };
+    }
+    String::new()
+}
+
+/// The id of this run: a fingerprint of the act (purpose `recall.run`).
+pub fn run_id(cx: &ActContext) -> Id {
+    Id::of(purposes::RUN, &[&cx.act.to_stored()])
+}
+
+fn empty_of(reason: EmptyReason) -> Empty {
+    let name = match reason {
+        EmptyReason::FilterMatchedNone => "filter_matched_none",
+        EmptyReason::NoData => "no_data",
+        EmptyReason::AllActivated => "all_activated",
+        EmptyReason::BelowThreshold => "below_threshold",
+        EmptyReason::SkippedByReader => "skipped_by_reader",
+    };
+    Empty { reason: name.into(), hint: empty_hint(reason, None).into() }
+}
