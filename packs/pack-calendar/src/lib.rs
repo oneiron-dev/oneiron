@@ -152,7 +152,10 @@ pub mod words {
     pub const ACCOUNT_EXISTS: Name = Name::new("calendar.account_exists");
     /// The connector could not answer now (the service is busy or failing): the pull is asked again later.
     pub const WIRE_LATER: Name = Name::new("calendar.wire_later");
-    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, ACCOUNT_EXISTS, WIRE_LATER];
+    /// One series takes more recurrence steps in one slice of a window than a read walks: the read names the
+    /// ceiling and walks nothing, never a cut answer.
+    pub const SERIES_TOO_DENSE: Name = Name::new("calendar.series_too_dense");
+    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, ACCOUNT_EXISTS, WIRE_LATER, SERIES_TOO_DENSE];
 }
 
 /// The compiled body a host adds beside [`declaration`].

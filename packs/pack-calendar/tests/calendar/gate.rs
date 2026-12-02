@@ -228,3 +228,18 @@ fn the_losses_a_cancel_is_a_claim_and_the_row_stays_and_no_row_of_the_pack_holds
     assert_eq!(accounts.len(), 1);
     assert_eq!((accounts[0].connector.as_str(), accounts[0].system.as_str(), accounts[0].calendar.as_str()), ("caldavstandin", TEAM, "/calendars/team-0001/"));
 }
+
+/// The ceiling of a window read (the lead's ruling on the unpaged walk): a series that steps by the second is
+/// refused by the ceiling's name, in `calendar.occurrences` and in `calendar.busy`; no answer is cut short.
+#[test]
+fn a_series_too_dense_for_one_slice_of_a_window_refuses_the_read_by_the_ceilings_name() {
+    let mut vault = opened();
+    put(&mut vault, &standup());
+    // The rule reads as a rule, so the put takes it: the ceiling is the read's.
+    let dense = put(&mut vault, &EventPut { rrule: Some("FREQ=SECONDLY".into()), ..timed("every-second-0001@example.com", "a tick", clock(2026, 3, 2, 9, 0), clock(2026, 3, 2, 9, 0)) });
+    assert!(dense.created);
+    let window = pack_calendar::forms::OccurrencesQuery { event: None, from_utc: MARCH.0, to_utc: MARCH.1, zone: BERLIN.into(), cursor: None };
+    assert_eq!(refused(vault.owner_answer(verbs::OCCURRENCES, &window, home())).word, words::SERIES_TOO_DENSE);
+    let window = pack_calendar::forms::BusyQuery { from_utc: MARCH.0, to_utc: MARCH.1, zone: BERLIN.into(), accounts: Vec::new(), cursor: None };
+    assert_eq!(refused(vault.owner_answer(verbs::BUSY, &window, home())).word, words::SERIES_TOO_DENSE);
+}

@@ -13,7 +13,7 @@ use crate::claim_values::{CalendarSeriesExceptionValue, CalendarTimeKind};
 use crate::event_facts::CalendarEventRow;
 use crate::forms::{Busy, BusyQuery, BusySpan, InstantSeen, OccurrenceSeen, Occurrences, OccurrencesQuery, WallClock};
 use crate::occurrences::{SeriesCursors, occurrences};
-use crate::series::TimeRange;
+use crate::series::{EXPANSION_SCAN_CHECK_STEPS, TimeRange, expand_window_page};
 use crate::tz::{MAX_SUPPORTED_UTC, ResolvedTimeZone, WallTime, utc_to_wall, wall_to_utc};
 use crate::words;
 use core_pack_api::Answer;
@@ -75,6 +75,24 @@ pub(crate) fn page(from: u64, to: u64, cursor: Option<&[u8]>) -> Result<(Vec<Tim
     Ok((slices, Some(at.to_be_bytes().to_vec())))
 }
 
+/// The recurrence steps one series may take in one slice: the old code's scan check (100,000 steps), here a
+/// ceiling. A read first walks each series' slice as a page under this budget; a series the budget ends (a rule
+/// that steps by the second over weeks) refuses the read by the ceiling's name, so the walk of a rule that a
+/// caller or an imported text chose is bounded in every read.
+const SLICE_STEPS_AT_MOST: usize = EXPANSION_SCAN_CHECK_STEPS;
+
+fn check_steps(row: &CalendarEventRow, slice: TimeRange) -> Result<(), Refusal> {
+    let Some(master) = row.facts.series() else { return Ok(()) };
+    // The widest slice the walk below takes for this row: back by an occurrence's length, and by a day for civil time.
+    let reach = row.occurred.map_or(crate::event_facts::CIVIL_REACH_SECS.0 + 86_400, |occurred| occurred.end.saturating_sub(occurred.start));
+    let widest = TimeRange { start: slice.start.saturating_sub(reach), end: slice.end };
+    match expand_window_page(&master.rrule, master.into(), widest, None, SLICE_STEPS_AT_MOST) {
+        Ok(page) if page.resume.is_some() => Err(refuse(words::SERIES_TOO_DENSE, format!("the series of event {} takes more than {SLICE_STEPS_AT_MOST} recurrence steps in {} days of the window: this read walks no series past that ceiling", row.id.0.to_hex(), SLICE_SECS / 86_400))),
+        // What the rule itself refuses is told by the walk below, in its own words.
+        _ => Ok(()),
+    }
+}
+
 /// The rows a window read takes: every event shown at the place whose facts are believed, with its state.
 fn rows(call: &Call) -> Vec<(EventState, CalendarEventRow)> {
     load_all(call).into_iter().filter_map(|event| event.row().map(|row| (event, row))).collect()
@@ -112,7 +130,10 @@ pub(crate) fn occurrences_in(call: &Call, query: OccurrencesQuery) -> Result<Ans
             let all_day = event.time_kind().is_some_and(|kind| kind.kind == CalendarTimeKind::AllDay);
             let spans = match civil_in_zone(event, &query.zone) {
                 Some(span) => vec![span],
-                None => occurrences(row, *slice, &exceptions, &nothing_withheld, &mut cursors).map_err(bad_value)?,
+                None => {
+                    check_steps(row, *slice)?;
+                    occurrences(row, *slice, &exceptions, &nothing_withheld, &mut cursors).map_err(bad_value)?
+                }
             };
             for span in spans {
                 // An occurrence is told in the slice its start lies in; one that began before the page, in its first.
@@ -155,6 +176,9 @@ pub(crate) fn busy_in(call: &Call, query: BusyQuery) -> Result<Answer, Refusal> 
     let mut cursors = [SeriesCursors::default(), SeriesCursors::default()];
     let mut intervals = civil;
     for slice in &slices {
+        for row in busy_rows.written.iter().filter(|row| row.facts.blocks_time() && !row.facts.is_cancelled()) {
+            check_steps(row, *slice)?;
+        }
         intervals.extend(busy_union(&busy_rows, &selectors, *slice, None, &mut cursors).map_err(bad_value)?);
     }
     let last = slices.last().map_or(query.to_utc, |slice| slice.end);
