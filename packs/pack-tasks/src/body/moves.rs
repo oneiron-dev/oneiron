@@ -120,9 +120,9 @@ impl Act<'_> {
     }
 
     /// Two Assigned facts that name different people: no move but the owner's goes on, and the refusal names the
-    /// task and both.
+    /// task and both. A fork that was cancelled reads as cancelled: its moves are told that state.
     fn not_forked(&self, task: &Loaded) -> Result<(), Refusal> {
-        match task.standing.fork {
+        match task.standing.fork.filter(|_| task.state == TaskState::Forked) {
             Some((one, other)) => Err(fork(task.id, one, other)),
             None => Ok(()),
         }
@@ -239,7 +239,7 @@ impl Act<'_> {
         let task = self.load(args.task)?;
         self.owner_only(&task)?;
         self.no_watcher(&task, verb)?;
-        if task.standing.fork.is_some() {
+        if task.state == TaskState::Forked {
             return self.resolve_fork(&task, args.to);
         }
         // A task takes one assignee: a second, different assignment by its owner is refused before it commits, and
@@ -266,7 +266,7 @@ impl Act<'_> {
     pub fn reassign(&self, verb: &Name, args: AssignArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
         self.owner_only(&task)?;
-        if task.standing.fork.is_some() {
+        if task.state == TaskState::Forked {
             return self.resolve_fork(&task, args.to);
         }
         self.in_state(&task, verb, &[TaskState::Assigned, TaskState::Taken, TaskState::Blocked])?;
@@ -440,7 +440,10 @@ impl Act<'_> {
         if !args.text.is_empty() {
             batch = batch.put(self.report(&task, None, ReportKind::Progress, args.text, Vec::new())?);
         }
-        let answer = self.moved(task.id, if task.meta.role == Role::Ask { TaskState::Withdrawn } else { TaskState::Cancelled }, None, batch)?;
+        // The answer says what the task then reads as: a result that landed before this cancel still closes it (the
+        // kept result of a fork; any other task with such a result has ended and was refused above).
+        let kept = task.closing().filter(|(result, _)| result.at <= self.cx.at).map(|(result, _)| if result.outcome == Outcome::Done { TaskState::Done } else { TaskState::Failed });
+        let answer = self.moved(task.id, if task.meta.role == Role::Ask { TaskState::Withdrawn } else { kept.unwrap_or(TaskState::Cancelled) }, None, batch)?;
         Ok(match (task.meta.role, task.meta.watch) {
             (Role::Ask, _) if task.meta.ask.as_ref().is_some_and(|spec| spec.until.is_some()) => answer.disarming(jobs::ASK_CUTOFF, task_key(task.id)),
             (_, true) if task.meta.due.is_some() => answer.disarming(jobs::WATCH, task_key(task.id)),
