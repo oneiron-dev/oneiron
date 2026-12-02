@@ -1,8 +1,7 @@
 # pack-agent-definitions: notes (fourth run: the second and last mend run)
 
-- Lines of Rust: 1,782 of code (`src/` without `src/tests.rs`), 1,166 of tests, after `cargo fmt` (the lead's order;
-  the formatter's default width splits long lines). Before the formatter, after this run's mends: 1,239 of code, 562
-  of tests. The pieces marked DONE below stand for 2,939 old lines, the pieces marked PART for 3,202 more; 11,821 old
+- Lines of Rust, as `tools/check_budget.py` counts them: 1,232 of code, 569 of tests (1,801 in all). The pieces
+  marked DONE below stand for 2,939 old lines, the pieces marked PART for 3,202 more; 11,821 old
   lines for the whole brief.
 - `cargo check -p pack-agent-definitions` after a one-line edit: 0.36, 0.31 s; `cargo test -p
   pack-agent-definitions` after a one-line edit (build and run): 2.5, 2.3 s. On the builders' machine, shared with other

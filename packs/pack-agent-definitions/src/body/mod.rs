@@ -10,15 +10,10 @@ use crate::forms::{Bound, DialValue, SkillRef, VersionRef, version_origin};
 use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{
-    EntityId, MemoryCalls, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass,
-};
+use core_pack_api::rows::memory::{EntityId, MemoryCalls, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Expected, KindDecl, Row, RowKey, View};
-use core_pack_api::{
-    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
-    read_input,
-};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -68,10 +63,7 @@ pub fn state_key(definition: &Id) -> RowKey {
 
 /// The id of a version's entity.
 pub fn version_id(made: &VersionRef) -> EntityId {
-    EntityId::of(&[
-        kinds::DEFINITION.as_str().as_bytes(),
-        &version_origin(&made.definition, made.version),
-    ])
+    EntityId::of(&[kinds::DEFINITION.as_str().as_bytes(), &version_origin(&made.definition, made.version)])
 }
 
 /// The key of a version's entity row.
@@ -106,32 +98,13 @@ impl AgentDefinitionsBody {
     }
 
     fn kind(&self, name: &Name) -> &KindDecl {
-        self.declaration
-            .kinds
-            .iter()
-            .find(|k| &k.name == name)
-            .expect("the body names only kinds its declaration declares")
+        self.declaration.kinds.iter().find(|k| &k.name == name).expect("the body names only kinds its declaration declares")
     }
 
-    fn args_of<T: DeserializeOwned>(
-        &self,
-        verb: &Name,
-        cx: &ActContext,
-        input: &[u8],
-    ) -> Result<T, Refusal> {
-        let decl = self
-            .declaration
-            .verbs
-            .iter()
-            .find(|v| &v.name == verb)
-            .ok_or_else(|| no_such_entry(verb))?;
+    fn args_of<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+        let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
         let frame = read_input(decl, &cx.place, input)?;
-        postcard::from_bytes(&frame.args).map_err(|_| {
-            Refusal::new(
-                words::INPUT_UNREADABLE,
-                format!("the arguments of {verb} do not read as its input form"),
-            )
-        })
+        postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its input form")))
     }
 }
 
@@ -146,14 +119,7 @@ impl CompiledBody for AgentDefinitionsBody {
         self.pin.clone()
     }
 
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let memory = core.memory();
         if name == &verbs::SAVE {
             self.save(cx, view, core, self.args_of(name, cx, input)?)
@@ -163,9 +129,7 @@ impl CompiledBody for AgentDefinitionsBody {
             self.switch(name, cx, view, memory, self.args_of(name, cx, input)?)
         } else if name == &verbs::ADMIT {
             let _: crate::forms::AdmitArgs = self.args_of(name, cx, input)?;
-            Err(not_built(
-                "an admit is People's invitation of an agent with its Grants; a body's nested people.invite, people.accept and grant.give are not available (the core's need G6-15)",
-            ))
+            Err(not_built("an admit is People's invitation of an agent with its Grants; a body's nested people.invite, people.accept and grant.give are not available (the core's need G6-15)"))
         } else if name == &verbs::GET {
             self.get(cx, view, memory, self.args_of(name, cx, input)?)
         } else if name == &verbs::LIST {
@@ -181,13 +145,7 @@ impl CompiledBody for AgentDefinitionsBody {
         }
     }
 
-    fn hook(
-        &self,
-        hook: &Name,
-        _cx: &ActContext,
-        _view: &dyn View,
-        _point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
+    fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Err(no_such_entry(hook))
     }
 }
@@ -195,13 +153,7 @@ impl CompiledBody for AgentDefinitionsBody {
 /// The writer of an act's rows: the proved actor with its class, as Memory reads it for this act (a human, an
 /// agent, or outside the vault's people). A Memory made for no act names none: then the act's actor, as outside.
 fn writer(cx: &ActContext, memory: &dyn MemoryCalls) -> WriteContext {
-    WriteContext {
-        writer: memory.writer().unwrap_or(Writer {
-            id: cx.actor.id,
-            class: WriterClass::Outside,
-        }),
-        at: cx.at,
-    }
+    WriteContext { writer: memory.writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Outside }), at: cx.at }
 }
 
 /// The source of what an act states, from its writer's class: a person's own statement, a model's output, or what
@@ -217,22 +169,10 @@ fn source_of(writer: &WriteContext) -> Source {
 /// The state row of a definition for a write, and what the batch expects of it. A write is called at the
 /// definition's own place: from any other place, a wider one too, it is refused with the place to call at, so no
 /// write moves a row (the chief's rule 4).
-fn state_to_write(
-    view: &dyn View,
-    cx: &ActContext,
-    definition: &Id,
-) -> Result<(StateRow, Expected), Refusal> {
-    let row = own_row(view, &cx.place, &state_key(definition))
-        .ok_or_else(|| no_such_definition(definition))?;
+fn state_to_write(view: &dyn View, cx: &ActContext, definition: &Id) -> Result<(StateRow, Expected), Refusal> {
+    let row = own_row(view, &cx.place, &state_key(definition)).ok_or_else(|| no_such_definition(definition))?;
     if row.place != cx.place {
-        return Err(Refusal::new(
-            words::NOT_AT_ITS_PLACE,
-            format!(
-                "the definition {} lives at {:?}: call there",
-                definition.short(),
-                row.place
-            ),
-        ));
+        return Err(Refusal::new(words::NOT_AT_ITS_PLACE, format!("the definition {} lives at {:?}: call there", definition.short(), row.place)));
     }
     Ok((stored(&row)?, Expected::Version(row.version())))
 }
@@ -244,12 +184,7 @@ fn own_row(view: &dyn View, place: &Place, key: &RowKey) -> Option<Row> {
 }
 
 fn stored<T: Serialize + DeserializeOwned>(row: &Row) -> Result<T, Refusal> {
-    row.read_in_form().map_err(|_| {
-        Refusal::new(
-            words::STORED_UNREADABLE,
-            format!("a stored row of {} does not read as its form", row.kind),
-        )
-    })
+    row.read_in_form().map_err(|_| Refusal::new(words::STORED_UNREADABLE, format!("a stored row of {} does not read as its form", row.kind)))
 }
 
 fn encoded<T: Serialize>(value: &T) -> Vec<u8> {
@@ -257,17 +192,11 @@ fn encoded<T: Serialize>(value: &T) -> Vec<u8> {
 }
 
 fn no_such_entry(name: &Name) -> Refusal {
-    Refusal::new(
-        words::NO_SUCH_ENTRY,
-        format!("the agent-definitions pack has no entry {name}"),
-    )
+    Refusal::new(words::NO_SUCH_ENTRY, format!("the agent-definitions pack has no entry {name}"))
 }
 
 fn no_such_definition(definition: &Id) -> Refusal {
-    Refusal::new(
-        words::NO_SUCH_DEFINITION,
-        format!("no definition {} at the call's place", definition.short()),
-    )
+    Refusal::new(words::NO_SUCH_DEFINITION, format!("no definition {} at the call's place", definition.short()))
 }
 
 fn not_built(why: &str) -> Refusal {

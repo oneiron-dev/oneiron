@@ -16,18 +16,7 @@ pub const FETCHED_BYTES: usize = 4 << 20;
 /// Reads fetched bytes as a definition, or refuses: over the ceiling, or not a definition.
 pub fn read_portable(bytes: &[u8]) -> Result<Definition, Refusal> {
     if bytes.len() > FETCHED_BYTES {
-        return Err(Refusal::new(
-            words::OVER_CEILING,
-            format!(
-                "the fetched bytes are {}, over the ceiling FETCHED_BYTES ({FETCHED_BYTES}) of the pack's code",
-                bytes.len()
-            ),
-        ));
+        return Err(Refusal::new(words::OVER_CEILING, format!("the fetched bytes are {}, over the ceiling FETCHED_BYTES ({FETCHED_BYTES}) of the pack's code", bytes.len())));
     }
-    postcard::from_bytes(bytes).map_err(|_| {
-        Refusal::new(
-            words::INPUT_UNREADABLE,
-            "the fetched bytes do not read as a definition",
-        )
-    })
+    postcard::from_bytes(bytes).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the fetched bytes do not read as a definition"))
 }
