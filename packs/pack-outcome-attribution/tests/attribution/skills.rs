@@ -298,6 +298,47 @@ fn after_the_stored_ask_is_withdrawn_a_new_propose_asks_a_new_question() {
     assert_ne!(stored_question(&mut vault).ask, Some(ask), "the row names the new ask");
 }
 
+/// The third reading's HIGH (retire.rs 75): an ask that is GONE is not one that stands. Once the Owner withdrew the
+/// stored ask and then archived or erased it, `tasks.get` gives it to nobody; the Owner (an answerer of every such ask)
+/// proposes again and the question goes out again.
+fn after_the_stored_ask_is_withdrawn_and_gone_the_owner_asks_again(take_away: fn(&mut Vault, Id)) {
+    let mut vault = open_with_skills();
+    let doer = vault.let_in("Doer", Some(home()));
+    let weak = version(b"weak");
+    two_judged_defects(&mut vault, &doer.key, weak);
+    let set = vault.set(None, keys::RETIRE_AFTER, Value::Int(1));
+    assert!(matches!(set, CallAnswer::Done { .. }), "{set:?}");
+    let args = RetireArgs { skill: weak, executor: doer.person.into(), work_type: None };
+    let first: pack_outcome_attribution::forms::RetireAsked = vault.owner(verbs::RETIRE_PROPOSE, &args, home());
+    assert!(first.asked);
+    let ask = stored_question(&mut vault).ask.expect("the question's row names its ask");
+    let withdrawn = vault.owner_answer(pack_tasks::verbs::ASK_WITHDRAW, &pack_tasks::forms::TaskRef { task: ask }, home());
+    vault.done_or_confirmed(withdrawn, &pack_tasks::verbs::ASK_WITHDRAW);
+    take_away(&mut vault, ask);
+    let asks_before = asks(&mut vault);
+    let again: pack_outcome_attribution::forms::RetireAsked = vault.owner(verbs::RETIRE_PROPOSE, &args, home());
+    assert!(again.asked, "the Owner's propose asks again once the stored ask is gone");
+    assert_eq!(asks(&mut vault), asks_before + 1, "tasks stored the new question");
+    assert_ne!(stored_question(&mut vault).ask, Some(ask), "the row names the new ask");
+}
+
+#[test]
+fn after_the_stored_ask_is_withdrawn_and_archived_the_owners_propose_asks_again() {
+    after_the_stored_ask_is_withdrawn_and_gone_the_owner_asks_again(|vault, ask| {
+        let frame = core_pack_api::ActInput { place: Some(home()), ..frame(&key_of_task(ask)) };
+        let archived = vault.call(None, Name::new("memory.archive"), frame, home());
+        vault.done_or_confirmed(archived, &Name::new("memory.archive"));
+        vault.ticks(2);
+    });
+}
+
+#[test]
+fn after_the_stored_ask_is_withdrawn_and_erased_the_owners_propose_asks_again() {
+    after_the_stored_ask_is_withdrawn_and_gone_the_owner_asks_again(|vault, ask| {
+        vault.erase(&key_of_task(ask), home());
+    });
+}
+
 fn stored_question(vault: &mut Vault) -> pack_outcome_attribution::forms::RetireRow {
     let row = vault.stored_rows().into_iter().find(|(key, _)| key.table == pack_outcome_attribution::kinds::RETIRE).expect("the question's row").1;
     vault.reopen();

@@ -69,12 +69,17 @@ const ASK_SETTLED: u32 = 10;
 const ASK_WITHDRAWN: u32 = 11;
 
 /// Whether the question's row stands for an ask that is not settled: an ask `tasks.get` reads as settled or withdrawn
-/// lets a new question go out; one this caller cannot read, or a row with no ask's id, still stands (one question).
-fn still_asked(view: &dyn View, core: &dyn CoreCalls, standing: &RowKey) -> bool {
+/// lets a new question go out; so does one `tasks.get` does not give to an Owner who called through the door (an
+/// answerer of every such ask: it is archived or erased, gone). One another caller cannot read, or a row with no
+/// ask's id, still stands: no second question on a guess.
+fn still_asked(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, standing: &RowKey) -> bool {
     let Some(row) = view.get(standing) else { return false };
     let Some(ask) = row.read_in_form::<RetireRow>().ok().and_then(|stored| stored.ask) else { return true };
     let frame = ActInput { args: super::output(&TaskRef { task: ask }), ..ActInput::default() };
-    read_of_neighbour::<TaskSeenHead>(core, &others::TASKS_GET, frame).is_none_or(|seen| !matches!(seen.state, ASK_SETTLED | ASK_WITHDRAWN))
+    match read_of_neighbour::<TaskSeenHead>(core, &others::TASKS_GET, frame) {
+        Some(seen) => !matches!(seen.state, ASK_SETTLED | ASK_WITHDRAWN),
+        None => !(core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners)) && !core.called_by_a_body()),
+    }
 }
 
 impl AttributionBody {
@@ -97,7 +102,7 @@ impl AttributionBody {
         // (the evidence goes into the request alone). Once that ask is settled or withdrawn a new question goes out,
         // and the row is written again with the new ask's id.
         let standing = retire_key(&args);
-        if floor_decision(&estimate, f64::from(runs), under, after) == FloorDecision::Clear || still_asked(view, core, &standing) {
+        if floor_decision(&estimate, f64::from(runs), under, after) == FloorDecision::Clear || still_asked(cx, view, core, &standing) {
             return done(&RetireAsked { asked: false }, Batch::new());
         }
         let ask = AskArgs {
