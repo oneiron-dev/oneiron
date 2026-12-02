@@ -1,9 +1,9 @@
-# pack-phone-line (`phone`): the first build
+# pack-phone-line (`phone`): the first build and its first mend run
 
-- Lines of Rust: 977 of code (`src/` without `tests.rs`), 656 of tests (`src/tests.rs`, `tests/gate/`); the old code it
-  stands for: 1,536 lines (and 430 dropped); `forms.rs` holds 230 lines of other packs' forms spelt again.
-- `cargo check -p pack-phone-line` after a one-line edit: 0.28 to 0.36 s; `cargo test -p pack-phone-line` (build and run): 1.80 to 1.97 s
-  (`tools/crate_seconds.sh`, three runs, on the builders' machine while other builds ran). 21 tests.
+- Lines of Rust: 1,029 of code (`src/` without `tests.rs`), 784 of tests (`src/tests.rs`, `tests/gate/`); the old code it
+  stands for: 1,536 lines (and 430 dropped); `forms.rs` holds 232 lines of other packs' forms spelt again.
+- `cargo check -p pack-phone-line` after a one-line edit: 0.25 s (two runs); `cargo test -p pack-phone-line` (build and
+  run): 3.9 s, on the builders' machine while other builds ran. 24 tests.
 - Files opened outside this folder: about 45 (the guide, the briefs and names pages, core sources for the API, the example packs, the old files).
 
 ## What it is
@@ -15,12 +15,17 @@ spelt from `src/forms.rs` and `src/lib.rs`.
 
 - The line is read through `identity.read` (the chief's ruling JUDGE-N1): a live address of the vault's own on the
   platform `phone`, not delegated, held by an agent (old `line_in_txn`). Which provider made the number is not asked.
-- `phone.answer` is for the line's own agent only (`cx.for_whom`), on a call that rings, on a line that is on; it calls
+- `phone.arrive` FAILS CLOSED (old `admitted_line_in_txn`): a report is taken only from the line's own bridge, the
+  provider that holds the line's number, acting as itself (`cx.is_own_act_of`, as `identity`'s own signal entry does);
+  any other reporter, the Owner included, is refused with the word and text of a number that is no line.
+- `phone.answer` is for the line's own agent only (`cx.for_whom`), on a call that rings, on a line that is on, after
+  the line is read again (`identity.read.own`: still live, still the call's agent's, still of its bridge); it calls
   `voice.session` (`Start`, at the bridge's rate, channels and language) with the caller as the run's audience (a
   contact), and hands the bridge the session's state (its answer is not kept) and whether a recording is announced.
   The holders on the chain each hold the power of `voice.session`: the agent's Grant bounds the session.
 - The reach is read in ONE place (`src/reach.rs`): `caller_history` (default), `whole_vault`, a custom scope's name;
-  the reach in force is the meet of the reach at the answer and of now (old `CallReach::meet`). Applying it to the
+  the reach in force is the meet of the reach at the answer and of now (old `CallReach::meet`; kept with its property,
+  no caller in the body until G31). Applying it to the
   reads of the run is Scope's (G31); the pack keeps the reach at the answer on the row.
 - `identity.provider`: `describe` names a number of the vault's own; `provision` refuses (`phone.rent_has_no_hold`):
   a number is rented each month and the core cannot hold the rent (G105, with `identity`'s G73), so nothing is
@@ -32,12 +37,12 @@ spelt from `src/forms.rs` and `src/lib.rs`.
 ## The gate (the brief, section 6), sentence by sentence
 | # | Result | Tests (named as the sentence; "part" proves what the core carries today) |
 | --- | --- | --- |
-| 1 | NOT PASSED: G24 (no door in for the bridge), G5 (its signature), G87; `channels.land` is not declared (no `channels.event`) | `sentence_1_part_a_call_while_the_line_is_off_is_missed_with_line_off_listed_and_kept_once`, `an_erased_call_stays_erased_on_a_replay` |
-| 2 | NOT PASSED: waits for voice's landing; G31 (the read narrowed to the reach), G87 (the caller is a contact Memory does not hold: a view narrowed to it gives nothing at all), G10 and PHONE-N5 (the Owner is asked twice), PHONE-N4 (the answer cannot name the call row in `binds`) | `sentence_2_part_with_the_line_on_the_call_rings_and_without_voice_the_answer_ends_refused`, `sentence_2_part_with_a_stand_in_of_voice_the_answer_starts_one_session_shown_to_the_caller` |
-| 3 | NOT PASSED: G31 (the narrowing during a call); waits for voice's landing. The switch during a call: proved against the stand-in | `sentences_3_and_5_part_a_call_goes_on_to_its_end_when_the_line_is_switched_off_and_the_next_is_missed` |
+| 1 | NOT PASSED: G24 (no door in for the bridge), G5 (its signature), G87; `channels.land` is not declared (no `channels.event`). Only the line's own bridge is taken (the provider's own act): proved | `sentence_1_part_a_call_while_the_line_is_off_is_missed_with_line_off_listed_and_kept_once`, `an_erased_call_stays_erased_on_a_replay`, `a_report_from_anyone_but_the_lines_own_bridge_is_refused_and_tells_nothing_of_the_line` |
+| 2 | NOT PASSED: waits for voice's landing; G31 (the read narrowed to the reach), G87 (the caller is a contact Memory does not hold: a view narrowed to it gives nothing at all), G10 and PHONE-N5 (the Owner is asked twice), PHONE-N4 (the answer cannot name the call row in `binds`). The line read again before the answer (a released number is not answered, no session): proved against the stand-in, with the Grant and the asks given by hand | `sentence_2_part_with_the_line_on_the_call_rings_and_without_voice_the_answer_ends_refused`, `sentence_2_part_with_a_stand_in_of_voice_the_answer_starts_one_session_shown_to_the_caller`, `a_call_whose_number_is_released_while_it_rings_is_not_answered_and_no_session_starts` |
+| 3 | NOT PASSED: G31 (the narrowing during a call); waits for voice's landing. The switch during a call: against the stand-in, with the Grant and the asks given by hand | `sentences_3_and_5_part_a_call_goes_on_to_its_end_when_the_line_is_switched_off_and_the_next_is_missed` |
 | 4 | NOT PASSED: PHONE-N2 (the plain warning); "in the list of changes" is not read here. Both keys refuse an agent that holds `setting.set` (`setting.risky_needs_owner`) | `sentence_4_part_an_agent_holding_setting_set_is_refused_the_line_switch_and_the_reach` |
-| 5 | NOT PASSED: the transcript as turns of talk waits for voice's landing. Ended, reviewed, close/reopen/tick, nothing answered twice: proved | `sentence_5_part_review_marks_a_call_and_a_close_reopen_and_tick_leave_it_as_it_was`, `sentences_3_and_5_part_...` |
-| 6 | NOT PASSED: the erase of the SESSION (the brief's NEW need: a row names its sources; waits for voice). A member without `phone.read`, one with it at another place, the agent's erase with the body switched off: proved | `sentence_6_part_a_member_without_the_power_reads_no_call_and_the_agents_erase_takes_the_row` |
+| 5 | NOT PASSED: the transcript as turns of talk waits for voice's landing. Ended, reviewed, close/reopen/tick: proved; nothing answered twice: against the stand-in, with the Grant and the asks given by hand | `sentence_5_part_review_marks_a_call_and_a_close_reopen_and_tick_leave_it_as_it_was`, `sentences_3_and_5_part_...` |
+| 6 | NOT PASSED: PHONE-N6 (the erase of the line's number does not reach its calls); the erase of the SESSION (the brief's NEW need: a row names its sources; waits for voice). A member without `phone.read`, one with it at another place, the agent's erase with the body switched off: proved; a call of an erased number reads as no call and the next review deletes it: proved | `sentence_6_part_a_member_without_the_power_reads_no_call_and_the_agents_erase_takes_the_row`, `sentence_6_part_a_call_of_an_erased_number_reads_as_no_call_and_the_next_review_deletes_it` |
 | 7 | NOT PASSED: the secret (sentence 2, G31). Money: no hold and no request for a number (proved); this pack takes and matches no print of a voice (it has no such code); the recording's announcement is told to the bridge, not proved through one | `sentence_7_part_a_number_asked_of_this_pack_is_not_made_while_the_rent_has_no_hold`, `the_medium_call_is_described_to_channels_and_carries_no_word` |
 
 The four every pack owes: installed and used (`installed_and_used_with_no_step_by_hand_a_call_is_listed`); close,
@@ -66,14 +71,22 @@ Rules kept, each with its test: the key of a call from the line and the length a
 `arrival_key`); the digest of the whole report (old `input_digest`: the id and the caller), a replay answers the first
 result, other content is refused, an erased call stays erased (old `replay_in_txn`, `StoredArrival::Erased`); a blank id
 refused (old `enqueue_phone_line_arrival_as`); a delegated, absent, other-platform or not-live line refused (old
-`line_in_txn`); the answer only for the line's agent; the three reaches and their meet (caller rule, confinement,
+`line_in_txn`); a report only from the line's own bridge, refused as for no line (old `admitted_line_in_txn`); the
+answer only for the line's agent, on the line read again (old `answer_line_in_txn`); a call of an erased line read as
+no call and deleted by the next review (old `drop_identity_in_txn`, in part: PHONE-N6); the three reaches and their meet (caller rule, confinement,
 scope; old `CallReach::of`, `meet`; a custom scope keeps the caller rule, REACH-CUSTOM-CALLER-RULE = A). Not carried
 (design choice 3): the 256 documents of a custom reach, a depth of 4, 64 steps. A ceiling in code (the five rules, 5):
 4,096 bytes for the bridge's id and the caller's number.
 
+A CHANGED RULE: the key of a call starts with the line's agent (it goes with that agent's erase), where old
+`arrival_key` was the line and the call id only. After a rebind of the line to another agent, the same bridge call id
+lands as a second row, and its end is refused `phone.no_such_call` for the first: the first row stays as it was (rang
+or answered; the answer of it is refused, as the line is read again). The mend needs a row that goes with its agent
+without the agent in its key: a need of the core, not filed in this run.
+
 ## What stays after an erase
-Nothing of the pack's, with one exception: the erase of the LINE's address alone leaves its calls (below, "NOT
-done"). The row goes with the erase of its agent (`goes_with` `people.person`) and with the Owner's
+Nothing of the pack's, with one exception: the erase of the LINE's address alone leaves its calls until the next
+review meets them (PHONE-N6; below, "NOT done"); they read as no call from that erase on. The row goes with the erase of its agent (`goes_with` `people.person`) and with the Owner's
 erase of the row itself; a replay of an erased call is refused `memory.row_erased`. Proved by a scan of every stored
 row for the caller's number. The CALLER's own erase does not reach the row: the caller is no contact of Memory's
 (G87), so nothing names them but the number in the row; until then the Owner erases a call, or its agent. The caller's audience id (`Id::of("phone.caller", [line, number])`) is a fingerprint and

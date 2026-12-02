@@ -9,7 +9,7 @@ PHONE-N5 | one yes covers the nested act of ANOTHER pack that the held act's bod
 
 ## Needs the brief lists by id (not filed again), as they stand on the core of this run
 - G31 | a run started with an audience narrows every view to the caller's reach | NOT BUILT | 2, 3
-- G24 | the door in, the bridge as the proved sender | NOT BUILT | 1
+- G24 | the door in, the bridge as the proved sender | NOT BUILT | 1 (until then a report is taken only from the line's provider's own act; every other reporter is refused)
 - G5 | a secret used to verify the bridge's signature | NOT BUILT | 1
 - G1 | one pack fills two ports of two offerers as a named filler | BUILT (this pack fills `channels.platform` and `identity.provider`; both doors pass)
 - G10 | the pack's own act of a sending class goes with no ask under a mode row | NOT BUILT | 2 (an answer asks the Owner)
