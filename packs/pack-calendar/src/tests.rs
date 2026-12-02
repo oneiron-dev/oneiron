@@ -28,11 +28,12 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
     validate(&decl).expect("the calendar pack's declaration validates");
     assert_eq!((declaration().pin(), body().pin()), (decl.pin(), decl.pin()), "one pin, made twice and held by the body");
     assert_eq!(Declaration::decode(&decl.encode()), Ok(decl.canonical()));
-    // Every class, effect, power and port it names is its own or the core's, but the five verbs of mail's that an
-    // invitation calls from inside its act: the pack's own Grant asks for them, and they are mail's to declare.
-    let of_mail = { use forms::mail::*; [ACCOUNT_LIST, DRAFT_PUT, DRAFT_PUT_PARTS, DRAFT_READ, MESSAGE_SEND] };
+    // Every class, effect, power and port it names is its own or the core's, but the six verbs of mail's that an
+    // invitation calls from inside its act (the sixth sets the draft of the invitation before aside): the pack's
+    // own Grant asks for them, and they are mail's to declare.
+    let of_mail = { use forms::mail::*; [ACCOUNT_LIST, DRAFT_DISCARD, DRAFT_PUT, DRAFT_PUT_PARTS, DRAFT_READ, MESSAGE_SEND] };
     let unresolved: Vec<Name> = decl.unresolved(&TheCore).into_iter().map(|used| used.name).collect();
-    assert_eq!(unresolved, of_mail.to_vec(), "the only names of another pack are mail's five verbs");
+    assert_eq!(unresolved, of_mail.to_vec(), "the only names of another pack are mail's six verbs");
     for word in words::ERROR_WORDS {
         assert!(word.is_under(&PACK), "{word} sits under the pack's name");
     }

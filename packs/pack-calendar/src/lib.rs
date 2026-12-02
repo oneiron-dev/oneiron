@@ -175,7 +175,9 @@ pub mod purposes {
     pub const OWN_ADDRESS: Purpose = Purpose::new("calendar.own_address");
     /// The one piece of work of one approved push: the push's key and the act that committed it.
     pub const PUSH_WORK: Purpose = Purpose::new("calendar.push_work");
-    pub const ALL: &[Purpose] = &[UID, ACCOUNT, TEXT, REVIEW, CURSOR, EVIDENCE, OWN_ADDRESS, PUSH_WORK];
+    /// The exact envelope of one invitation: every recipient's role and address.
+    pub const ENVELOPE: Purpose = Purpose::new("calendar.envelope");
+    pub const ALL: &[Purpose] = &[UID, ACCOUNT, TEXT, REVIEW, CURSOR, EVIDENCE, OWN_ADDRESS, PUSH_WORK, ENVELOPE];
 }
 
 /// The words a refusal of this pack can end in, and the words of its receipts.
@@ -246,8 +248,11 @@ pub mod words {
     /// The destination holds another revision of the event than the one the push names: read the event's
     /// passports again and name what stands there.
     pub const DESTINATION_CHANGED: Name = Name::new("calendar.destination_changed");
+    /// A cancel names a recipient no invitation of this event was handed to mail for: a cancel goes only to
+    /// someone who was invited.
+    pub const NOT_INVITED: Name = Name::new("calendar.not_invited");
     pub const RECEIPT_WORDS: &[Name] = &[PAUSED_LOGIN_REFUSED, PUSHED, CONFLICT, PUSH_WITHDRAWN];
-    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, SYSTEM_TAKEN_WIDER, SYSTEM_TAKEN_NARROWER, ACCOUNT_EXISTS, WIRE_LATER, SERIES_TOO_DENSE, PERSONS_WORD, ACCOUNT_ELSEWHERE, REVIEW_CHANGED, ACCOUNT_READ_ONLY, ACCOUNT_PAUSED, PUSH_PENDING, REVISION_BEHIND, NO_SUCH_PUSH, EVENT_CHANGED, NO_AGREEMENT, MAIL_REFUSED, DESTINATION_CHANGED];
+    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, SYSTEM_TAKEN_WIDER, SYSTEM_TAKEN_NARROWER, ACCOUNT_EXISTS, WIRE_LATER, SERIES_TOO_DENSE, PERSONS_WORD, ACCOUNT_ELSEWHERE, REVIEW_CHANGED, ACCOUNT_READ_ONLY, ACCOUNT_PAUSED, PUSH_PENDING, REVISION_BEHIND, NO_SUCH_PUSH, EVENT_CHANGED, NO_AGREEMENT, MAIL_REFUSED, DESTINATION_CHANGED, NOT_INVITED];
 }
 
 /// The compiled body a host adds beside [`declaration`].

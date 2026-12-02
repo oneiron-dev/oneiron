@@ -51,7 +51,7 @@ pub fn declaration() -> Declaration {
     // And mail's verbs that an invitation calls from inside its own act: the Gate asks every holder on the way of
     // a nested call for the verb's power, the pack among them. They give the pack's own jobs nothing: none calls them.
     use crate::forms::mail;
-    let of_mail = [mail::ACCOUNT_LIST, mail::DRAFT_PUT, mail::DRAFT_PUT_PARTS, mail::DRAFT_READ, mail::MESSAGE_SEND];
+    let of_mail = [mail::ACCOUNT_LIST, mail::DRAFT_PUT, mail::DRAFT_PUT_PARTS, mail::DRAFT_READ, mail::DRAFT_DISCARD, mail::MESSAGE_SEND];
     d.grant_asked = GrantAsked { powers: [verbs::PULL, verbs::PUSH_SETTLE, verbs::PUSH_WRITE, core_pack_api::decls::grant::powers::READ].into_iter().chain(of_mail).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d

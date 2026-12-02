@@ -732,6 +732,14 @@ pub struct InviteRow {
     pub event_version: Id,
     /// The moment mail was asked to send (milliseconds).
     pub asked_at: u64,
+    /// The exact envelope this invitation was handed to mail for: a fingerprint of every recipient's role and
+    /// address, normalized, in one order. Another envelope is another invitation, never a replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub envelope: Option<Id>,
+    /// A mark of each address an invitation (a REQUEST) of this event was handed to mail for through this
+    /// account: a cancel goes to these and to no other. Marks, no address.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invited: Vec<Id>,
 }
 
 /// Mail's verbs and forms that an invitation uses, as the pack `mail` publishes them (`// NAMES[mail]`): this
@@ -748,6 +756,8 @@ pub mod mail {
     pub const DRAFT_PUT_PARTS: Name = Name::new("mail.draft.put_parts");
     pub const DRAFT_READ: Name = Name::new("mail.draft.read");
     pub const MESSAGE_SEND: Name = Name::new("mail.message.send");
+    /// Sets a draft that has not left aside: mail's send then refuses it, also one that was held before.
+    pub const DRAFT_DISCARD: Name = Name::new("mail.draft.discard");
 
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub struct AccountSeen {
