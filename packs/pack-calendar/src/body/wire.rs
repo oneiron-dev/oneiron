@@ -226,16 +226,7 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
     // events are carried, unchanged. One on which a revision or an absence of this system waits is fetched anyway.
     let held = resources_held(call, &row.system);
     let unchanged = |listed: &&crate::forms::WireListed| held.get(&listed.resource).is_some_and(|(revision, _, settled)| *settled && revision == &listed.revision);
-    // Gone: what the vault holds under a resource the listing says is gone (a tombstone: the source's own report
-    // of a cancel), and under a resource that is fetched again (an event its new text no longer carries, an
-    // omission; the import passes over the ones it does carry).
-    let fetched_again = listing.resources.iter().filter(|listed| !unchanged(listed)).map(|listed| &listed.resource);
     let events_under = |resource: &String| held.get(resource).into_iter().flat_map(|(_, events, _)| events.iter().copied());
-    let said = Listed {
-        unchanged: listing.resources.iter().filter(unchanged).flat_map(|listed| events_under(&listed.resource)).collect(),
-        gone: listing.gone.iter().chain(fetched_again).flat_map(events_under).collect(),
-        tombstoned: listing.gone.iter().flat_map(events_under).collect(),
-    };
     let resources: Vec<String> = listing.resources.iter().filter(|listed| !unchanged(listed)).map(|resource| resource.resource.clone()).collect();
     let fetched: WireFetched = if resources.is_empty() {
         WireFetched { end: WireEnd::Done, resources: Vec::new() }
@@ -264,6 +255,15 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
             }
         }
     }
+    // Gone: what the vault holds under a resource the listing says is gone (a tombstone: the source's own report
+    // of a cancel), and under a resource whose text CAME again (an event its new text no longer carries, an
+    // omission; the import passes over the ones it does carry). A resource that was listed and not handed over
+    // proves nothing of its events: they stand.
+    let said = Listed {
+        unchanged: listing.resources.iter().filter(unchanged).flat_map(|listed| events_under(&listed.resource)).collect(),
+        gone: listing.gone.iter().chain(came.iter().map(|resource| &resource.resource)).flat_map(events_under).collect(),
+        tombstoned: listing.gone.iter().flat_map(events_under).collect(),
+    };
     // Absence means something only when the listing was whole AND every listed resource came.
     let every_listed_came = came.iter().map(|resource| resource.resource.as_str()).collect::<std::collections::BTreeSet<_>>().len() == named.len();
     let whole = listing.whole_view && every_listed_came;

@@ -237,3 +237,20 @@ fn an_event_that_a_changed_resource_no_longer_carries_is_ended_also_when_the_lis
     let delta = pull(&mut vault, account);
     assert_eq!((delta.listed, delta.fetched, delta.import.unchanged, delta.import.cancelled), (1, 1, 1, 1), "the series is as it was, its occurrence is ended: {delta:?}");
 }
+
+/// Found by reading line 25's mend again: a fetch that came short ends nothing. The listing names a resource the
+/// vault holds at a new revision, and the connector hands no text of it over: the event the vault holds under that
+/// resource stands as it was (nothing proves that the new text no longer carries it), and the cursor does not move.
+#[test]
+fn an_event_under_a_resource_that_was_listed_again_and_not_handed_over_is_not_ended() {
+    let (mut vault, account) = opened_with_a_synced_account();
+    admit(&mut vault, account);
+    synced_holds(&mut vault, &[(KEPT, "a")]);
+    assert_eq!(pull(&mut vault, account).import.landed, 1);
+    let short = vec![(format!("/sync/team-0001/{KEPT}.ics"), "\"etag-b\"".to_owned(), Vec::new())];
+    let _: Far = owner(&mut vault, SET, &Far { login_refused: false, resources: short });
+    let came_short = pull(&mut vault, account);
+    assert_eq!((came_short.listed, came_short.fetched, came_short.import.cancelled), (1, 0, 0), "{came_short:?}");
+    let stands = read(&mut vault, event_of(KEPT));
+    assert!(stands.status == StatusSaid::Confirmed && stands.passports.len() == 1 && stands.passports[0].present, "{stands:?}");
+}
