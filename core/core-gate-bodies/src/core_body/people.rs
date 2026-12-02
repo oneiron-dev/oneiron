@@ -33,6 +33,8 @@ pub use core_people::invitee::{ACCEPT_INVITE, AcceptArgs, AcceptWith};
 pub const DECLINE: Name = Name::new("people.decline");
 pub const WITHDRAW: Name = Name::new("people.withdraw_invitation");
 pub const PUT_OUT: Name = Name::new("people.put_out");
+/// An Owner lets a person who left or was put out back in, as the same identity (the undo of a put-out).
+pub const LET_BACK_IN: Name = Name::new("people.let_back_in");
 pub const ENROL_KEY: Name = Name::new("people.enrol_key");
 pub const REMOVE_KEY: Name = Name::new("people.remove_key");
 pub const SET_RECOVERY_ROOT: Name = Name::new("people.set_recovery_root");
@@ -55,6 +57,14 @@ pub use core_decls::people::{InvitationArgs, InviteArgs, Invited};
 pub struct PutOutArgs {
     pub person: PersonId,
     pub how: PutOutHow,
+}
+
+/// `people.let_back_in`: the person, and the role of the role table they come back with, at the
+/// whole vault. The Owner role is not given here: it is a hand-over of ownership, `grant.make_owner`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LetBackInArgs {
+    pub person: PersonId,
+    pub role: Name,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,9 +143,18 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         },
         CoreVerb { decl: write(DECLINE, "people.invitation_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &roster, &[], DECLINE), run: decline },
         CoreVerb { decl: write(WITHDRAW, "people.invitation_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &roster, &[], powers::INVITE), run: withdraw },
+        // One-way: an Owner may let the person back in (`people.let_back_in`, the Owner's verb alone),
+        // which gives back their standing, their keys not removed and their account binding, but not
+        // the Grants the put-out ended, a removed key, or their rooms.
         CoreVerb {
-            decl: write(PUT_OUT, "people.put_out_args", "people.nothing", classes::MEMBER_REMOVE, Undo::ByVerb { verb: INVITE }, &[effects::ROSTER, effects::GRANTS], &locked, powers::REMOVE),
+            decl: write(PUT_OUT, "people.put_out_args", "people.nothing", classes::MEMBER_REMOVE, Undo::OneWay, &[effects::ROSTER, effects::GRANTS], &locked, powers::REMOVE),
             run: put_out,
+        },
+        // The owner's ruling on removal: an owning act, judged as the Owner's (the power only the Owner
+        // role holds, `grant.make_owner`), and People's fold counts it only from an Owner's owner key or kit.
+        CoreVerb {
+            decl: write(LET_BACK_IN, "people.let_back_in_args", "people.nothing", classes::MEMBER_ADD, Undo::ByVerb { verb: PUT_OUT }, &[effects::ROSTER, effects::GRANTS], &[Loss::SecretLeaving], super::grant::MAKE_OWNER),
+            run: let_back_in,
         },
         CoreVerb { decl: write(ENROL_KEY, "people.enrol_key_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::ByVerb { verb: REMOVE_KEY }, &keys, &locked, ENROL_KEY), run: enrol_key },
         CoreVerb { decl: write(REMOVE_KEY, "people.remove_key_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &keys, &locked, REMOVE_KEY), run: remove_key },
@@ -266,7 +285,7 @@ fn put_out(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
     let a: PutOutArgs = args(&PUT_OUT, input)?;
     let f = facts.folded;
     if core_grant::would_leave_no_owner(a.person, &f.grant, &f.people) {
-        return Err(Refusal::new(core_grant::words::LAST_OWNER, "the last Owner can never be removed"));
+        return Err(Refusal::new(core_grant::words::LAST_OWNER, format!("the vault would lose its last Owner; {}", core_people::start::LOCK_OUT_WAY)));
     }
     let by = person_of(cx)?;
     if a.how == PutOutHow::Leave && by != a.person {
@@ -308,6 +327,50 @@ fn put_out(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
         part = next;
         grants_batch = batch;
     }
+    Ok(CoreAnswer { output: Vec::new(), batch: moved.batch.and(grants_batch), acts: Vec::new() })
+}
+
+/// An Owner lets a person who left or was put out back in (the owner's ruling on removal): the same
+/// record, and the role the Owner names, given by Grant's act in the same commit. The Grants that
+/// ended when the person went out stay ended. It reaches no Grant but the one it gives.
+fn let_back_in(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: LetBackInArgs = args(&LET_BACK_IN, input)?;
+    let f = facts.folded;
+    let by = person_of(cx)?;
+    if !core_grant::is_owner(by, &f.grant, &f.people) {
+        return Err(Refusal::new(core_people::words::NOT_AN_OWNER_KEY, "a person is let back in only by an Owner"));
+    }
+    super::grant::not_the_owner_role(&Some(a.role.clone()))?;
+    let moved = core_people::person::let_back_in(view, &f.people, a.person, cx.place, f.rooted)?;
+    let give = core_grant::fold::Give {
+        holder: core_decls::grant::Holder::person(a.person),
+        role: Some(a.role),
+        powers: Default::default(),
+        reach: core_grant::Reach::Vault,
+        kind: core_grant::GrantKind::Ordinary,
+        line_maxima: Default::default(),
+        widens: None,
+    };
+    if f.rooted {
+        let acts = moved.act.map(act).into_iter().chain([super::draft(core_grant::act_kinds::GIVE, &give)]).collect();
+        return Ok(CoreAnswer { output: Vec::new(), batch: moved.batch, acts });
+    }
+    // One machine with no root: Grant's rule on rows, over the roster with the person in again.
+    let mut people = f.people.clone();
+    people.admit(a.person, f.people.kind(&a.person).unwrap_or(PersonKind::Human));
+    let (_, grants_batch) = core_grant::rows::apply_on_one_machine(
+        view,
+        &f.grant,
+        Some(by),
+        &core_grant::act_kinds::GIVE,
+        &core_grant::fold::payload(&give),
+        super::act_id(cx),
+        cx.at,
+        &people,
+        &super::grant::role_table(cx),
+        &super::chain_of(&core_grant::Reach::Vault),
+        &super::vault_place(),
+    )?;
     Ok(CoreAnswer { output: Vec::new(), batch: moved.batch.and(grants_batch), acts: Vec::new() })
 }
 

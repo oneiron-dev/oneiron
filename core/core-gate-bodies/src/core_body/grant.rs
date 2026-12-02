@@ -132,7 +132,7 @@ pub(crate) fn grant_act(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>,
 }
 
 /// The Owner role is given only by `grant.make_owner`, the verb that declares the guarded effect.
-fn not_the_owner_role(role: &Option<Name>) -> Result<(), Refusal> {
+pub(super) fn not_the_owner_role(role: &Option<Name>) -> Result<(), Refusal> {
     if role.as_ref() == Some(&core_decls::grant::roles::OWNER) {
         return Err(Refusal::new(super::words::OWNER_ROLE_OWN_VERB, "the Owner role is given by grant.make_owner, which asks as a hand-over of ownership"));
     }

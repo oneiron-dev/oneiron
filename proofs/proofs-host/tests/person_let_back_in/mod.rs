@@ -6,24 +6,13 @@
 use crate::{a_world, vault_place};
 use core_gate::core_body::part_b::people as people_verbs;
 use core_gate::types::CallAnswer;
-use core_pack_api::base::register::Name;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::grant::{Holder, roles};
 use core_grant::Reach;
 use core_people::PersonId;
 use core_people::acts::PutOutHow;
 use proofs_host::{Vault, Build, refused};
-use serde::Serialize;
-
-/// The Gate's verb and its arguments (`people.let_back_in`), named here until the Gate's crates carry them: the
-/// same name and fields as the Gate's own.
-const LET_BACK_IN: Name = Name::new("people.let_back_in");
-
-#[derive(Serialize)]
-struct LetBackInArgs {
-    person: PersonId,
-    role: Name,
-}
+use people_verbs::{LET_BACK_IN, LetBackInArgs};
 
 fn roster(vault: &mut Vault) -> Vec<PersonId> {
     let people: Vec<(PersonId, core_people::PersonKind)> = vault.owner(people_verbs::READ, &(), vault_place());
@@ -38,7 +27,6 @@ fn proved_as(answer: CallAnswer) -> Option<Holder> {
 }
 
 #[test]
-#[ignore = "waits for the Gate's verb people.let_back_in, which lands with the Gate's next run"]
 fn the_owner_lets_a_person_who_was_put_out_back_in_as_the_same_identity_and_an_admin_cannot() {
     let mut vault = Vault::open(Build::default());
     let dana = vault.let_in("Dana", Some(a_world()));
@@ -75,4 +63,16 @@ fn the_owner_lets_a_person_who_was_put_out_back_in_as_the_same_identity_and_an_a
     assert_eq!(never.word, core_people::words::PERSON_UNKNOWN, "{never}");
     vault.reopen();
     assert!(roster(&mut vault).contains(&dana.person), "she is in after a close and an open");
+}
+
+/// The owner's ruling on the lock-out guard, through the door: the last Owner's put-out is refused, and the refusal
+/// points to deleting the vault instead.
+#[test]
+fn the_last_owners_put_out_is_refused_at_the_door_with_the_way_to_delete_the_vault() {
+    let mut vault = Vault::open(Build::default());
+    let owner = vault.owner_person();
+    let leave = vault.owner_answer(people_verbs::PUT_OUT, &people_verbs::PutOutArgs { person: owner, how: PutOutHow::Leave }, vault_place());
+    let refusal = refused(leave);
+    assert!(refusal.why.contains(core_people::start::LOCK_OUT_WAY), "{refusal}");
+    assert!(roster(&mut vault).contains(&owner), "the Owner stays in");
 }
