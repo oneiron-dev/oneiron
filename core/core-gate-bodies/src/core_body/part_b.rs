@@ -350,6 +350,7 @@ pub(crate) mod testing {
                 times: Times { recording: Moment(self.at), authority: Moment(self.at) },
                 signer: None,
                 large_bytes_of: &|_| Vec::new(),
+                called_by: None,
             }
         }
         pub fn cx(&self, actor: PersonId, act: &str) -> ActContext {
