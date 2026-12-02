@@ -6,7 +6,7 @@ Measured on the builders' machine, shared with other builders, with `tools/crate
 - `cargo test -p pack-personal-asr`: 9.85 and 3.85 s by `crate_seconds.sh` (two runs, build and link included, the
   machine loaded); `tools/test_change.py`: build 0.2 s, run 1.8 s. 25 tests: 8 of the pure parts and the declaration,
   17 doors through the base host.
-- Lines of Rust: 3,251 (2,098 code, 1,153 tests). Of the code, 495 lines are forms of other packs spelled again
+- Lines of Rust: 3,271 (2,114 code, 1,157 tests). Of the code, 495 lines are forms of other packs spelled again
   (`slot_forms.rs`, the hub's; `gpu_forms.rs`, gpu-jobs'): a pack names no other pack's crate, and a test compares
   them byte for byte with the real crates. The brief estimated 1,800 lines with the tests.
 
@@ -42,9 +42,11 @@ a second reader who must not see does not see (`gate::s2_...`: a member at the s
 - The held-out numbers are the pack's own: the settle job decodes each labelled held-out clip with the candidate, the
   stock base and the adapter in force, through `asr.runtime`, and measures the word error rate and the recall of the
   person's corrected words. A candidate measured against another adapter than the one in force now is not compared.
-- The teacher: the hub's `model.offers` for `asr.teacher.role`, then ONE `model.attempt.free` at the first offer the hub
-  lists as on this machine; an offer with a host only under the risky `asr.teacher.outside`. A walk would have tried
-  offers in order and could have sent the clip outside before the pack dropped the label.
+- The teacher: the hub's `model.offers` for `asr.teacher.role`, then ONE `model.attempt.free.unkept` at the first offer
+  the hub lists as on this machine; an offer with a host only under the risky `asr.teacher.outside`. A walk would have
+  tried offers in order and could have sent the clip outside before the pack dropped the label. Off the record: no
+  kept answer of the hub holds the transcript (the s9 test scans every row for the teacher's words); a teacher whose
+  filler has not said its entry keeps no answer is not asked by the hub.
 - The vocabulary is the labels of Memory's entities the act's view gives (the core's own rows, narrowed to the person),
   each with its row's stored key; it is computed, never stored. `entity-resolution`'s `resolve.read` answers links by
   turn or entity, not "the names a person is shown", so it is not called.
@@ -57,14 +59,23 @@ a second reader who must not see does not see (`gate::s2_...`: a member at the s
 - The one undo named: `asr.clip.drop` for `asr.clip.keep`. A promotion names none: the way back retires the promoted
   version rather than making it a candidate again, and a first promotion has no version before it.
 - The teacher's label, asked by the pack's own job, needs the Owner's yes TWICE in one firing (the hub's direct
-  attempt, then its fill), and again at every firing that labels: under the core's default asking policy a household
-  is asked often. A finding for the lead (ASR-ASKS); the Owner's mode row for the class would carry it.
+  attempt, then the teacher's fill: page 23, point 5, one yes covers acts of the held act's own pack only), and again
+  at every firing that labels. Under the core's default asking policy a household is asked often; the Owner's mode
+  row for the class carries it. A finding for the lead (ASR-ASKS).
+- Ceilings in code (rule 5 of the core's page 00): a microphone's tag and a media type 64 bytes, a label 16,384 bytes
+  (`LABEL_BYTES`; a person's longer correction is refused naming it; a teacher's or a decoded text over it is not kept
+  or measured). The measure compares words two by two within that ceiling.
+- Rule 3 of page 00, a LIMIT: an adapter's version is the person's highest version and one. The settle job runs on the
+  home machine alone, so one machine numbers; a settle called by hand on a second machine could number a version
+  twice. Not built: a version keyed by its run.
 - `asr.slot.serve` writes no row, but the core refuses a write that names no effect: it names the pack's one effect.
 
 ## What stays after an erase of the person, and why
 - The hub's rows (catalogue, report, fill turn): no person's id, no word (the hub's page, part 1, line 5).
 - The Gate's kept answers of this pack's writes: ids, counts, splits, versions and states only; `asr.slot.serve` is
-  `answer_not_kept`; the reads (`asr.clips.list` with the labels' text, `asr.vocabulary.read`) are kept nowhere.
+  `answer_not_kept`; the reads (`asr.clips.list` with the labels' text, `asr.vocabulary.read`) are kept nowhere; the
+  teacher's attempt is off the record. The kept answer of a CALLER's `model.transcribe` holds the transcript: the hub's
+  page names it (part 1, line 5); a caller that wants none calls off the record.
 - gpu-jobs' rows of the person's orders, with the adapter's bytes as an output: NOT reached (a need of gpu-jobs).
 - The core's receipts naming ids (proofs-host ph-15).
 
