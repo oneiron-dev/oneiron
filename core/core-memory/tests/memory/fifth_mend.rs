@@ -27,7 +27,7 @@ fn another_room() -> Place {
 /// an erase is answered its own word (`memory.row_erased`), the row that stands unseen is answered the one word of a
 /// row that cannot be made, and the erased key its word, whatever bytes the body hands.
 #[test]
-fn a_body_that_hands_the_very_row_that_stands_unseen_is_answered_the_one_word_and_an_erased_key_its_own() {
+fn a_body_that_hands_the_very_row_that_stands_unseen_is_answered_as_for_an_erased_row() {
     let mut v = Vault::new();
     let inside = record_at(&mut v, room(), "said in the room", "act-1/1");
     let all = |_: &RowKey| true;

@@ -281,11 +281,10 @@ the row of the act that waits on it; that act's next run is handed it, and the c
   `third_reading::a_body_puts_no_row_under_the_key_of_an_erased_row`,
   `third_reading::a_door_made_for_one_pack_answers_a_body_one_word_and_no_byte_of_what_it_read_in_the_side_rows`,
   `body_moves::a_row_of_a_plain_table_names_its_sources_and_is_sealed_and_erased_with_them`.
-  Two could not keep their promise, since the word is new, and carry the name of what they prove:
-  `fifth_mend::a_body_that_hands_the_very_row_that_stands_unseen_is_answered_as_for_an_erased_row` is now
-  `fifth_mend::a_body_that_hands_the_very_row_that_stands_unseen_is_answered_the_one_word_and_an_erased_key_its_own`;
-  `fourth_reading::two_calls_with_two_views_do_not_tell_a_row_that_stands_unseen_from_an_erased_or_a_deleted_one` is
-  now `fourth_reading::two_calls_with_two_views_do_not_tell_a_row_that_stands_unseen_from_a_deleted_one_nor_answer_an_erased_key_apart`.
+  Two keep their names by the lead's ruling of 2 Dec 2026 20:40, and assert the word at the erased key (the
+  caller's judged place holds it, and it is the pack's own table) beside the one word for the rest:
+  `fifth_mend::a_body_that_hands_the_very_row_that_stands_unseen_is_answered_as_for_an_erased_row`,
+  `fourth_reading::two_calls_with_two_views_do_not_tell_a_row_that_stands_unseen_from_an_erased_or_a_deleted_one`.
 
 ## The Gate's door over a key an erase closed (fan-out, need ENTRES-N6, Dec 2026)
 

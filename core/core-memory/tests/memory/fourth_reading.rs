@@ -48,7 +48,7 @@ fn an_erase_of_a_gone_row_takes_what_every_kind_of_its_table_declares_when_its_k
 /// three: the two calls told "stands, not shown to me" from "erased or deleted". Whether a row stands is asked of
 /// the side rows the Gate handed the door, and the body's view counts only where it gives that very row.
 #[test]
-fn two_calls_with_two_views_do_not_tell_a_row_that_stands_unseen_from_a_deleted_one_nor_answer_an_erased_key_apart() {
+fn two_calls_with_two_views_do_not_tell_a_row_that_stands_unseen_from_an_erased_or_a_deleted_one() {
     let mut v = Vault::new();
     let inside = record_at(&mut v, room(), "said in the room", "act-1/1");
     let all = |_: &RowKey| true;
