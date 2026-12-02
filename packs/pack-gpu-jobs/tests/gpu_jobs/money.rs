@@ -521,3 +521,35 @@ fn a_box_a_sweep_shows_that_no_row_knows_is_shown_to_the_owner_and_only_his_verb
     assert_eq!(downs(&mut vault), 1);
     assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::Asked], "the box a row knows is left to its own loop");
 }
+
+/// What arrives is data, not proof: a report is heard only from a provider the Owner named for the account.
+#[test]
+fn a_report_of_a_provider_the_owner_did_not_name_for_the_account_writes_nothing_and_a_delete_the_provider_refuses_leaves_the_box_shown() {
+    use pack_gpu_jobs::forms::{ReportedBox, RentReport, UnknownBoxSeen, UnknownBoxState, key_label};
+    let (mut vault, line, _) = vault_with(true);
+    let stray = ReportedBox { resource: rent_filler::KEPT_BY_THE_PROVIDER.into(), key_label: key_label(account()), status: "RUNNING".into() };
+    done(vault.owner_answer(rent_filler::SWEEP_SHOWS, &RentReport { account: account(), whole: true, boxes: vec![stray] }, home()), &rent_filler::SWEEP_SHOWS);
+    let listed = |vault: &mut Vault| {
+        vault.tick_after(31_000);
+        vault.tick_after(31_000);
+        let listed: Vec<UnknownBoxSeen> = vault.owner(verbs::UNKNOWN_BOX_LIST, &(), home());
+        listed.into_iter().map(|one| (one.unknown, one.row.state)).collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&mut vault), Vec::new(), "the provider is not named for the account: its report is not heard and writes no row");
+    // The Owner names it: the same report, handed on again at the provider's next own act, is heard.
+    name_the_account(&mut vault, line);
+    let shown = listed(&mut vault);
+    let [(unknown, UnknownBoxState::Shown)] = shown.as_slice() else { panic!("the box no row knows is shown once the provider is named: {shown:?}") };
+    let unknown = *unknown;
+    // The provider refuses to take it down: the Owner is told its word, and the box is still shown.
+    let word = match vault.owner_answer(verbs::UNKNOWN_BOX_LET_GO, &BoxRef { box_id: unknown }, home()) {
+        // The verb asks first (a loss of data with no copy): the Owner says yes, and the act then runs.
+        CallAnswer::Held { held, .. } => {
+            vault.answer_the_ask_of(held);
+            vault.ticks_and_refusals(8).1.into_iter().map(|refusal| refusal.word).next()
+        }
+        other => Some(refused(other).word),
+    };
+    assert_eq!(word, Some(rent_filler::DELETE_REFUSED), "the provider's word");
+    assert_eq!(listed(&mut vault), vec![(unknown, UnknownBoxState::Shown)], "the box is still shown: the Owner may ask again");
+}

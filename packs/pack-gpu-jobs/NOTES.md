@@ -2,8 +2,8 @@
 
 Three numbers, measured at the end of the fifth run on the builders' machine (load 13 to 33): `cargo check -p
 pack-gpu-jobs` after a warm one-line edit **0.6 to 1.8 s** (three measurements) | `cargo test -p pack-gpu-jobs`
-**1.8 s** by `tools/test_change.py` (62 unit tests and ONE binary of 50 doors through the base host; the doors alone
-1.6 s) | **6,978** lines of Rust, 2,767 of them tests (the budget tool's count).
+**1.8 s** by `tools/test_change.py` (62 unit tests and ONE binary of 51 doors through the base host; the doors alone
+1.6 to 2.9 s) | **7,016** lines of Rust, 2,805 of them tests (the budget tool's count).
 
 The numbers before it: three numbers, measured at the end of the fourth run on the builders' machine (load 25 to 70): `cargo check -p
 pack-gpu-jobs` after a warm one-line edit **1.9 s** | `cargo test -p pack-gpu-jobs` **2.9 s** by
@@ -82,8 +82,11 @@ place of the call: a box that lies at another place must not be shown, and let g
 Its door: `money::a_box_a_sweep_shows_that_no_row_knows_is_shown_to_the_owner_and_only_his_verb_takes_it_down_once_and_a_box_a_row_knows_is_left_alone`
 (red before by itself: the operation and the verbs did not exist); the label's bytes:
 `tests::the_label_of_a_key_is_its_32_bytes_in_base32_and_reads_back_as_the_key`.
-Not proved by a door: a provider that is not named for the account is refused (read in the code), and a delete the
-provider refuses leaves the box shown (the stand-in's delete always answers gone).
+A second door,
+`money::a_report_of_a_provider_the_owner_did_not_name_for_the_account_writes_nothing_and_a_delete_the_provider_refuses_leaves_the_box_shown`:
+the same report writes no row while the Owner has not named the provider for the account and is heard once he has;
+a delete the provider refuses tells the Owner the provider's word and leaves the box shown. Not proved by a door:
+that a pack named for the account is heard only in an act of its OWN (the stand-in has one provider).
 
 Six tests of the three lines. Four doors were run red with the three mends taken out and green with them; the fifth is red by itself
 before (the verb did not exist):

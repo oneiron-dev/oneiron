@@ -23,6 +23,9 @@ const UNREADABLE: Name = Name::new("rent-stand-in.unreadable");
 pub const RATE: u64 = 3;
 /// A class whose price the provider changes between its quote and the start: quoted at `RATE`, rented at one more.
 pub const REPRICED: &str = "repriced-class";
+/// A box the provider refuses to take down, by the provider's name of it.
+pub const KEPT_BY_THE_PROVIDER: &str = "box-the-provider-keeps";
+pub const DELETE_REFUSED: Name = Name::new("rent-stand-in.delete_refused");
 
 /// What the provider keeps of one key: how often a start and an end were asked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -98,7 +101,7 @@ pub fn provider_told(ends_box: bool, word: Option<bool>) -> (Declaration, Provid
     d.verbs = vec![sweep_shows, core_tells, tell, becomes, read("quote", ports::RENT_QUOTE, form::RENT_QUOTE_ASK, form::RENT_TERMS), write("up", ports::RENT_UP, form::RENT_UP), write("down", ports::RENT_DOWN, form::RENT_DOWN), read("look_up", ports::RENT_LOOK_UP, form::RENT_LOOK_UP, form::RENT_STATE)];
     d.ports_filled = vec![ports::RENT];
     d.grant_asked.powers = ["quote", "up", "down", "look_up", "tell"].into_iter().map(entry).collect();
-    d.words.error_words = vec![UNREADABLE];
+    d.words.error_words = vec![UNREADABLE, DELETE_REFUSED];
     (d.clone(), Provider { declaration: d, ends_box, word })
 }
 
@@ -176,6 +179,9 @@ impl CompiledBody for Provider {
         }
         if name == &entry("down") {
             let down: RentDown = read(input)?;
+            if down.resource.as_deref() == Some(KEPT_BY_THE_PROVIDER) {
+                return Ok(answer(&RentState::Refused { word: DELETE_REFUSED }));
+            }
             let key = RowKey::by_id(BOXES, down.key);
             let before = kept(&key).unwrap_or_default();
             let row = Draft::of(key, BOXES, cx.place, &Asked { downs: before.downs + 1, down_told: down.up_told, down_resource: down.resource, ..before });
