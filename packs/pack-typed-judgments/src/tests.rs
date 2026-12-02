@@ -849,7 +849,7 @@ proptest! {
 
 mod on_rows {
     use super::{T, labelled};
-    use crate::body::JudgeBody;
+    use crate::body::{JudgeBody, LabelsRead};
     use crate::forms::{FitAsked, FitRow, FitsRun, FitsShown, LabelledAnswer};
     use crate::{PACK, kinds};
     use core_pack_api::ActContext;
@@ -911,8 +911,13 @@ mod on_rows {
 
         /// One run whose read of the labels answered (`answered`) or did not.
         fn run_read(&mut self, body: &JudgeBody, actor: Holder, at: &str, moment: u64, answered: bool) -> FitsRun {
+            let labels = if answered { LabelsRead::Served(self.0.iter().filter(|(k, _)| k.table == TABLE_LABEL).map(|(_, r)| (r.place, r.read::<LabelledAnswer>())).collect()) } else { LabelsRead::NotServed };
+            self.run_labels(body, actor, at, moment, labels).0
+        }
+
+        /// One run handed `labels`: its answer and the word its receipt ends in.
+        fn run_labels(&mut self, body: &JudgeBody, actor: Holder, at: &str, moment: u64, labels: LabelsRead) -> (FitsRun, Option<Name>) {
             let cx = ActContext { actor, for_whom: actor, place: place(at), settings: Default::default(), at: Moment(moment), act: Id::of(T, &[b"act"]), scope: ScopeValue::nothing(actor.id, Moment(moment)) };
-            let labels = answered.then(|| self.0.iter().filter(|(k, _)| k.table == TABLE_LABEL).map(|(_, r)| (r.place, r.read::<LabelledAnswer>())).collect());
             let answer = body.fit_from(&cx, self, labels).expect("the run answers");
             for want in answer.batch.wants {
                 match want {
@@ -925,7 +930,7 @@ mod on_rows {
                     Want::Owe { .. } => panic!("the fit owes no work"),
                 }
             }
-            postcard::from_bytes(&answer.output).expect("the run's form")
+            (postcard::from_bytes(&answer.output).expect("the run's form"), answer.ends_in)
         }
 
         /// The stored fits: the place each sits at and the labels it was fitted and checked on.
@@ -1032,6 +1037,35 @@ mod on_rows {
         // The read of the labels did not answer (today: no read verb): nothing is deleted.
         assert_eq!(rows.run_read(&body, pack_holder(&PACK), "the vault", 8, false), FitsRun::default());
         assert_eq!(rows.fits().len(), 2);
+    }
+
+    /// Mend run 4 (the reading's first MED): only a read that was SERVED deletes fits. A read refused, held, done with
+    /// its answer not at hand or whose answer does not decode deletes nothing, and the run's receipt ends in
+    /// `judge.labels_not_served`; the same read served with no label deletes the fits it no longer holds.
+    #[test]
+    fn a_read_of_the_labels_that_was_not_served_deletes_no_fit_and_says_so() {
+        use crate::words;
+        use core_pack_api::base::register::Refusal;
+        use core_pack_api::{AnswerNotAtHand, InnerCall};
+        let body = JudgeBody::new();
+        let mut rows = Rows::default();
+        rows.seed("home", 0, 60);
+        rows.run(&body, pack_holder(&PACK), "the vault", 5);
+        assert_eq!(rows.fits().len(), 1);
+        let empty = |_: &[u8]| Some(Vec::new());
+        let not_served = [
+            InnerCall::Refused(Refusal::new(Name::new("gate.power_missing"), "the job holds no read power")),
+            InnerCall::DoneNotAtHand(AnswerNotAtHand::Withheld),
+            InnerCall::Done(vec![0xff]),
+        ];
+        for (i, call) in not_served.iter().enumerate() {
+            let decode = |b: &[u8]| if b == [0xff] { None } else { Some(Vec::new()) };
+            let (run, word) = rows.run_labels(&body, pack_holder(&PACK), "the vault", 6 + i as u64, LabelsRead::of(call, decode));
+            assert_eq!((run, word), (FitsRun::default(), Some(words::LABELS_NOT_SERVED)), "{call:?}");
+            assert_eq!(rows.fits().len(), 1, "{call:?} deletes no fit");
+        }
+        let (run, word) = rows.run_labels(&body, pack_holder(&PACK), "the vault", 9, LabelsRead::of(&InnerCall::Done(vec![]), empty));
+        assert_eq!((run.removed, word), (1, None), "a read served with no label deletes the fit");
     }
 
     /// A fit no longer fitted is deleted at every place the read answered for, also when that read answered no label
