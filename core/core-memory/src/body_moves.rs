@@ -439,7 +439,7 @@ fn delete_of_own_kind_by(side: SideRows<'_>, shown: IsShown<'_>, own_kind: &dyn 
 }
 
 /// Puts one row of a pack's plain table that names its sources, or rewrites it in place: the row
-/// as the body drafted it and its lineage (which only grows), so that the reader rule of its kind
+/// as the body drafted it and its lineage (which a put again replaces: need CHID-N8), so that the reader rule of its kind
 /// and an erase, a redaction or a retention drop of a source reach it. The row's own mark and lineage
 /// are read through `side`, since the body's `view` does not give them, and what is read there is
 /// answered with one word ([`cannot_be_made`], `memory.not_shown`): a row over a delete mark is not made
@@ -505,14 +505,22 @@ pub(crate) fn put_table_row_read(view: &dyn View, side: SideRows<'_>, shown: IsS
     if stands_unseen {
         return Err(cannot_be_made());
     }
+    // Need CHID-N8: a put again REPLACES the sources the row had (every one of them shown, none sealing it), and a
+    // lineage left behind by a bare delete is no source of the row made again at its key. A source named again keeps
+    // the highest band any write read it at (`Lineage::join_named`).
     let mut lineage = read()?;
-    let as_read = |view: &dyn View, key: &RowKey| view.get(key).map_or(Expected::Absent, |old| Expected::Version(old.version()));
     if let Some(old) = old {
-        lineage.join(old);
+        lineage.join_named(old);
     }
+    let as_read = |view: &dyn View, key: &RowKey| view.get(key).map_or(Expected::Absent, |old| Expected::Version(old.version()));
     let place = row.place;
     // The lineage row is expected as it was read: a seal written after this view (a source redacted or dropped
     // meanwhile) refuses this batch as stale, and is never written over.
-    let batch = Batch::new().expect(key.clone(), as_read(view, &key)).expect(lineage_key(&key), as_read(side.0, &lineage_key(&key))).put(row);
-    Ok(if lineage.written_from.is_empty() { batch } else { batch.put(lineage_draft(&key, place, &lineage)) })
+    let lineage_as_read = as_read(side.0, &lineage_key(&key));
+    let batch = Batch::new().expect(key.clone(), as_read(view, &key)).expect(lineage_key(&key), lineage_as_read.clone()).put(row);
+    Ok(match (lineage.written_from.is_empty(), lineage_as_read) {
+        (false, _) => batch.put(lineage_draft(&key, place, &lineage)),
+        (true, Expected::Absent) => batch,
+        (true, _) => batch.delete(lineage_key(&key)),
+    })
 }

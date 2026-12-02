@@ -128,6 +128,15 @@ impl Lineage {
     /// the later write could not read in one known state is unknown, and one it did not read stays as it was.
     /// Public for Replica, which meets two writes of one row made on two machines: it says which write is the later
     /// one (`self`) by its own merge rule, and of a source both read the LATER write's place and moment stand.
+    /// Need CHID-N8, for a put again of a plain row: [`Lineage::join`] of the older lineage CUT to the sources this
+    /// write still names (directly or through a source). Their bands only grow, as a join keeps them; a source only
+    /// the older write named is no source of the row any more, and the row's direct sources are this write's.
+    pub(crate) fn join_named(&mut self, mut older: Lineage) {
+        older.sources.retain(|key, _| self.sources.contains_key(key));
+        older.kept_levels.retain(|key, _| self.sources.contains_key(key));
+        older.written_from.clear();
+        self.join(older);
+    }
     pub fn join(&mut self, older: Lineage) {
         for (key, was) in &older.sources {
             let floor = older.level_read(key).max(self.level_read(key));
