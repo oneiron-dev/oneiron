@@ -1,10 +1,10 @@
 # pack-entity-resolution (`resolve`): notes of the first build and of its two mend runs
 
-- SMALL CODE: 1,568 lines of Rust, tests apart (tests: 1,045). The pieces built stand for about 3,450 old lines
-  (table below); the whole brief is 6,628. The first mend run added 149 lines of code and 183 of tests; the second
-  118 of code (224 added, 106 removed) and 206 of tests.
-- GOOD FOR CI: `cargo check -p pack-entity-resolution` after a one-line edit 0.34 s; its tests 5.4 s (40 tests;
-  `tools/crate_seconds.sh` on the builders' machine while other builds ran). 2,613 lines in all.
+- SMALL CODE: 1,572 lines of Rust, tests apart (tests: 1,110; `tools/check_budget.py`). The pieces built stand for
+  about 3,450 old lines (table below); the whole brief is 6,628. The first mend run added 149 lines of code and 183
+  of tests; the second 123 of code (229 added, 106 removed) and 270 of tests (278 added, 8 removed).
+- GOOD FOR CI: `cargo check -p pack-entity-resolution` after a one-line edit 0.34 s; its tests 5.4 s (measured with 40 tests; 41 at the tip;
+  `tools/crate_seconds.sh` on the builders' machine while other builds ran). 2,682 lines in all.
 - UNTANGLED: the crate names `core-pack-api` (and `serde`, `postcard`); its tests name `proofs-host`, `proptest`,
   `core-vault` (the vault's own place). `check_order.py` 0 faults; `lint_boundaries.py` nothing for this crate;
   `check_budget.py` ok.
@@ -107,7 +107,7 @@ means "PASSED against a test pack in the place of tagging (a Record of Memory's)
 | 6 | close, reopen, tick: the late pass goes on; a replayed link writes the same; a matching context settles with one hint | NOT PASSED: G9. The same link after a close, a reopen and ticks is in sentence 1's test; a replayed observation (a second reading) of a minted mention writes the same link in sentence 2's test |
 | 7 | `resolve.read` by a reader who may not read a contact answers as if absent, and writes nothing | PASSED (stand-in), after a tick, so the stored link that names the contact is what is hidden: `resolve_read_by_a_reader_who_may_not_read_a_contact_answers_as_if_that_contact_were_absent_and_writes_nothing` |
 | 8 | erase the turn: its links, provisional rows and hints gone; erase an entity: no link names it as known | PART, ENTRES-N3. PASSED (stand-in) for links and provisional rows only (no kind `resolve.hint` is declared: G9), for an entity that stood before the link was written: `erase_the_turn_and_its_links_and_provisional_rows_are_gone_and_erase_an_entity_and_no_link_names_it_as_known`; two turns of one name, the first erased, the second still takes "someone new", and nothing is left after the second is erased: `erase_the_first_of_two_turns_of_one_name_and_the_second_turns_link_still_takes_someone_new`. For the entity a "someone new" answer puts, the STORED links keep its id after its erase (ENTRES-N3: a move cannot name as a source a row its own batch puts); no door answers it: `someone_new_then_erase_that_entity_and_no_door_answers_it_as_known_or_settled`, `someone_new_then_erase_the_first_turn_that_said_the_name_and_no_door_answers_the_entity` (both assert what is stored, marked ENTRES-N3) |
-| 9 | the four losses: a batch merging two entities or writing a claim is refused; the paid rung refused, the question still reaches the person | NOT PASSED. First half (a batch that merges or writes a claim is refused by the Gate): NOT TRIED in the second mend run either (it needs a test body that tries both); it does not wait for G9. Second half: G9. This pack writes no claim and merges nothing |
+| 9 | the four losses: a batch merging two entities or writing a claim is refused; the paid rung refused, the question still reaches the person | PART, G9. First half PASSED: a test body under this pack's declaration answers a claim drafted by hand, then a merge (one entity of another pack's kind written over, the other deleted); the Gate refuses both `gate.not_your_table`, no claim is stored and both entities stand: `a_batch_of_this_pack_that_writes_a_claim_or_merges_two_entities_is_refused_by_the_gate` (`tests/real_vault/forbidden_batches.rs`). Second half: G9. This pack's own body writes no claim and merges nothing |
 
 The four every pack owes: installed and used with no step by hand, and close/reopen/tick
 (`resolve_read_decides_a_known_name_by_the_exact_key_rung_writes_nothing_and_reads_the_same_after_a_reopen`, and

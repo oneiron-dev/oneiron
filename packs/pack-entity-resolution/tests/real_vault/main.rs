@@ -5,6 +5,7 @@
 //! given no row of another pack's plain table, ENTRES-N1), so the entry that hears is told of it. A sentence proved
 //! so is "PASSED against a test pack in the place of tagging (a Record of Memory's)".
 
+mod forbidden_batches;
 mod tag_stand_in;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -591,4 +592,22 @@ fn the_entity_someone_new_put_is_chosen_for_another_provisional_mention_of_its_k
     let three = observe(&mut vault, &later, &[(0, 4)]);
     vault.tick_after(1_000);
     assert_eq!(need_of(&mut vault, &three[0]), Need::Settled(someone), "a later mention of the nickname finds the person through its row");
+}
+
+#[test]
+fn a_batch_of_this_pack_that_writes_a_claim_or_merges_two_entities_is_refused_by_the_gate() {
+    let build = Build::default().with_pack(tag_stand_in::declaration(), tag_stand_in::body()).with_pack(declaration(), forbidden_batches::body());
+    let mut vault = Vault::open(build);
+    vault.install(&tag_stand_in::declaration());
+    vault.install(&declaration());
+    let (kept, gone) = (person(&mut vault, "Ann Lee", home()), person(&mut vault, "Ann Li", home()));
+    let claim = refused(vault.owner_answer(verbs::SETTLE, &(kept.0, gone.0), home()));
+    assert_eq!(claim.word.as_str(), "gate.not_your_table", "the Gate refuses a claim in this pack's batch: {}", claim.why);
+    let merge = refused(vault.owner_answer(verbs::UNSETTLE, &(kept.0, gone.0), home()));
+    assert_eq!(merge.word.as_str(), "gate.not_your_table", "the Gate refuses a merge in this pack's batch: {}", merge.why);
+    let stored = vault.stored_rows();
+    vault.reopen();
+    assert_eq!(stored.iter().filter(|(key, _)| key.table == core_pack_api::rows::memory::TABLE_CLAIM).count(), 0, "no claim is stored");
+    let labels: Vec<String> = stored.iter().filter(|(_, row)| row.kind == tag_stand_in::PERSON).filter_map(|(_, row)| row.read::<core_pack_api::rows::memory::EntityBody>()).map(|body| body.label).collect();
+    assert!(labels.len() == 2 && labels.contains(&"Ann Lee".to_string()) && labels.contains(&"Ann Li".to_string()), "both entities stand as they were: {labels:?}");
 }
