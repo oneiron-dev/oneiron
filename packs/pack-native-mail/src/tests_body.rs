@@ -110,6 +110,9 @@ impl CoreCalls for Scripted {
     fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
         InnerCall::Refused(Refusal::new(Name::new("identity.no_such_entry"), format!("no verb {verb} here")))
     }
+    fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+        None
+    }
     fn call_port(&self, call: &PortCall, request: &[u8], _: Option<&core_pack_api::BoundEnvelope>) -> PortAnswer {
         let frame = RequestFrame::read(request).expect("the body hands the core a request frame");
         self.sent.borrow_mut().push((call.operation.clone(), frame.clone()));

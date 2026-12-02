@@ -1,14 +1,14 @@
-# pack-critic-review: notes of the first build and of its two mend runs
+# pack-critic-review: notes of the first build and of its three mend runs
 
-- Lines of Rust: 1,845 of code (src, tests apart; the second mend run added 249 and removed 102) for 5,036 old lines
-  carried (5,437 with the 401 dropped); 782 of tests.
+- Lines of Rust: 1,891 of code (src, tests apart; the third mend run added 42 and removed 16) for 5,036 old lines
+  carried (5,437 with the 401 dropped); 856 of tests.
 - `cargo check -p pack-critic-review` after a one-line edit: about 0.4 s on the builders' machine; its tests: 1.6 s
-  for 30 tests (19 on a bench, 11 through the base host).
+  for 33 tests (21 on a bench, 12 through the base host).
 - Untangled: the crate names `core-pack-api` and nothing else of the core; dev-dependencies `core-gate`, `core-grant`,
   `core-line`, `core-pack`, `core-vault`, `proofs-host`, `proptest`, and the landed pack `pack-tasks` (the tests
   install the real one).
 
-## The gate (the brief's section 6), as it stands after the second mend run
+## The gate (the brief's section 6), as it stands after the third mend run
 
 | # | sentence | state | test |
 |---|---|---|---|
@@ -17,7 +17,7 @@
 | 3 | inside its run a critic's write to the reviewed row is a proposal; its `critic.finding.add` lands | NOT PASSED: G31 (the narrowing binds nothing yet) and G76 (an act names no run). Proved apart: every caller of `critic.finding.add` is refused `critic.not_a_critic_here` | `a_finding_from_a_caller_not_proved_to_be_a_critics_run_of_the_review_is_refused` |
 | 4 | no anchor refused `critic.no_anchor`; an Owner's verdict writes one row; a task read as done gives one row through the feed, once | PASSED. No anchor: refused with the key named, 0 rows. The Owner's verdict: a member without the power is refused `grant.missing_power`, a member who holds it by a Grant `critic.not_the_owner`, an agent who holds it `critic.not_a_person`; the Owner writes one row that scores, asked again it is the same row. The feed: the real `tasks`, one row, still one after a reopen; its anchor carries the result's state, writer and judgement and it scores none (old `team_outcome.rs`) | `outcome_record_with_no_anchor_is_refused_with_critic_no_anchor_and_with_an_owners_verdict_writes_one_outcome_row_a_member_being_refused_by_the_gate`, `a_reviewed_task_that_reads_as_done_gives_one_outcome_row_through_the_feed_once_and_the_erase_of_the_result_takes_it` |
 | 5 | a second reader with no Grant at the place gets nothing from `critic.get` or `critic.list` | PASSED for a review, its triage and its outcome (refused `grant.missing_power` at the row's place; nothing at its own place; asked by the reviewed row as well). No finding exists in that vault (sentence 1's need) | `a_second_reader_with_no_grant_at_the_place_of_the_reviewed_row_gets_no_finding_no_triage_and_no_outcome_from_critic_get_or_critic_list` |
-| 6 | erasing the reviewed row erases its findings, the triage and the outcome | PASSED IN PART: the review, its line under the reviewed row, the triage and the outcome are gone with the pack switched off, every stored row scanned. "Its findings" NOT PASSED: no finding can exist in a test (G76, G31) | `erasing_the_reviewed_row_erases_the_review_the_triage_made_in_it_and_the_outcome_of_that_triage` |
+| 6 | erasing the reviewed row erases its findings, the triage and the outcome | PASSED IN PART: the review, its line under the reviewed row, the triage and the outcome are gone with the pack switched off, every stored row scanned; the outcome is written from its triage too, and an erase of the triage alone takes it (`an_outcome_is_written_from_its_triage_...`). "Its findings" NOT PASSED: no finding can exist in a test (G76, G31) | `erasing_the_reviewed_row_erases_the_review_the_triage_made_in_it_and_the_outcome_of_that_triage` |
 | 7 | the hold for the quoted maximum before any critic starts; no room: refused whole, no critic | PASSED: cap 999, quote 1,000 refused `line.over_cap`, no child, no review, nothing held; a payer naming no line refused `gate.line_unknown`; cap 1,000: one hold of 1,000 and three critics | `money_leaving_a_review_on_a_line_that_cannot_hold_the_quoted_maximum_is_refused_whole_and_no_critic_starts` |
 | 8 | no verb leaves the Store, no request with a secret; after "discard" the reviewed row is there as before | PART: the declaration PASSED; the row as before after a verdict PASSED for "accept"; after "discard" NOT PASSED (no finding without a critic: G76, G31) | `the_declaration_has_no_verb_that_leaves_the_store_and_no_request_with_a_secret`, `after_a_verdict_the_reviewed_row_is_still_there_and_reads_as_before` |
 
@@ -64,7 +64,8 @@ two marks are `CRIT-anchor` (the brief's) and `CRIT-threshold`.
 Changes from the brief, each one line for the lead: a seventh verb `critic.outcome.owner_verdict` (the anchor "an
 Owner's verdict" is the verb judged; its power sits in no role preset; refused for an actor that is no human person,
 `critic.not_a_person`, and for a person who is not an Owner deciding the call, `critic.not_the_owner`); a fourth kind
-`critic.review` and a fifth, `critic.review_of` (ids only); the five kinds are derived tables with the reader rule
+`critic.review`, a fifth, `critic.review_of` (ids only), and a sixth, `critic.finding_id` (ids only, one row for each
+finding: the count); the six kinds are derived tables with the reader rule
 "readers of sources" (see "The kinds as records" below); two bound keys kept from the old code
 (`critic.lens_bytes_max` 64, `critic.edit_bytes_max` 8192); an outcome carries its `scoring` (only the Owner's verdict
 scores, old `critic/review/team_outcome.rs` lines 122 to 126); the Grant asks `attribution.reliability` and
@@ -75,12 +76,10 @@ read as 0 (the old `critic.rs` refused it; a Setting's value is not refused by a
 - A served row (`FindingArgs::served`) is a source only as a record or an entity of Memory's at hand in the caller's
   view at the call's place; else `critic.no_such_served_row`. The same helper (`memory_row_at_hand`) checks a held-out
   run's and an audit's row. Built, not proved: no finding can be written (G76, G31).
-- The review's row counts the findings written for it (`ReviewBody::findings`, a count, no content), raised by
-  `critic.finding.add`. A triage whose caller is shown fewer is refused `critic.triage.not_whole` with the two numbers.
-  The old triage (`critic.rs` `triage_critiques`) takes every critique of its run in-process and has no rule for a
-  reader who lacks a source. Proved on a bench (`check_whole`); through the host it waits for a finding. LIMIT: on a
-  vault with two machines the count is one row's number, not a sum: findings written on two machines before an
-  exchange can leave a count short of the findings (a line for the lead).
+- A triage whose caller is shown fewer findings than were written for the review is refused `critic.triage.not_whole`
+  with the two numbers. The old triage (`critic.rs` `triage_critiques`) takes every critique of its run in-process and
+  has no rule for a reader who lacks a source. Proved on a bench (`check_whole`); through the host it waits for a
+  finding. (The count is no longer a field of the review's row: see the third mend run.)
 - What an outcome weighs (`OutcomeBody::scoring`): `Scores` for the Owner's verdict only; `StatedScoresNone` for a
   held-out run or an audit, stated by the outcome's writer (`by`): THE HELD-OUT RUN'S AND THE AUDIT'S SCORE WAIT FOR THE
   PACK THAT PUBLISHES THEIR KINDS (none has; `experiment-loop` is not built); `ScoresNone` for a task's result, an outcome
@@ -102,20 +101,33 @@ read as 0 (the old `critic.rs` refused it; a Setting's value is not refused by a
   `count` is refused `critic.input_too_large`, naming the ceiling.
 - `critic.triage.make` declares `Undo::Unstated`: a second triage removes nothing.
 
+## The rules of the third mend run (CRIT-DERIVED-SOURCE landed with landing 41; the second reading's two MED)
+- A triage is written (`put_table_row_in_batch`, the core's page 14) from the reviewed row AND from every finding it
+  read (`body::triage_sources`): Memory gives it only to the readers of all of them and of their own sources, so a
+  reader barred from one served row of one finding is not given that finding's id, verdict and severity in the
+  triage, and an erase of one finding takes the triage. Proved on a bench (the pure rule); through the host it waits
+  for a finding (G76, G31).
+- An outcome is written from the reviewed row AND the triage it settles: an erase of the triage alone takes it, with
+  the pack switched off, every stored row scanned (proved through the host).
+- The count of findings written for a review is the number of its rows of `critic.finding_id` (key
+  `<review>/<finding>`, ids only, source the reviewed row), one written once with each finding: two findings written on
+  two machines are two rows after the exchange. `ReviewBody::findings` stays in the stored form at 0; `critic.get`
+  fills it in its answer from those rows. Proved on a bench over a stand-in view (`body::findings_written` and
+  `check_whole`); a finding written through the host waits for G76, G31.
+- The core's page 21 (landing 53): nothing in the pack, its tests or these notes pins a 7-day wait of an erase, a final
+  put-out, a Delegate's 90 days or an unreadable frame that is held: nothing to turn round.
+
 ## The kinds as records, and the core's page 14
-The kinds are tables until CRIT-DERIVED-SOURCE lands: answered by the core's page 14 (`put_table_row_in_batch`), which
-waits for the Gate's door (through the Gate it answers `memory.move_not_made` today). No storage was changed. A next
-run writes these rows with `put_table_row_in_batch`, each with the source named, in the same batch:
-- a finding (`critic.finding`, key `<review>/<finding>`): sources the reviewed row and every served row (standing rows
-  of Memory's: `&Batch::new()`), as today with `put_table_row`;
-- a triage (`critic.triage`, key `<review>/<triage>`): sources the reviewed row AND every finding it read (standing
-  rows of the pack's own table), so an erase of one finding takes the triage made from it;
-- an outcome (`critic.outcome`, key `<review>/<outcome>`): source the triage (a standing row of the own table), so an
-  erase of a finding takes the triage and its outcomes;
-- the review's count after a finding (`critic.review`, key `<review>`): unchanged sources (the reviewed row).
-The brief's form, a finding, a triage and an outcome as records of Memory's, is not built: a typed row of the pack's
-own table named from its sources is what page 14 offers for it, and the rows above are looked up by the same keys.
-OPEN for the pack's READY list: "the kinds are tables until CRIT-DERIVED-SOURCE lands".
+CRIT-DERIVED-SOURCE LANDED (landing 41, the core's page 14) AND IS USED: each row names its sources:
+- a finding (`critic.finding`, key `<review>/<finding>`): the reviewed row and every served row (standing rows of
+  Memory's), with `put_table_row`;
+- its count row (`critic.finding_id`, key `<review>/<finding>`): the reviewed row;
+- a triage (`critic.triage`, key `<review>/<triage>`): the reviewed row AND every finding it read (standing rows of
+  the pack's own table), `put_table_row_in_batch`: an erase of one finding takes the triage made from it;
+- an outcome (`critic.outcome`, key `<review>/<outcome>`): the reviewed row AND the triage, `put_table_row_in_batch`:
+  an erase of the triage (or of a finding, through the triage) takes its outcomes.
+The kinds stay typed rows of the pack's own tables where the brief has records of Memory's: a Record cannot yet name
+a source that the same batch puts, nor a row of a pack's own table (CAL-N4, filed by the pack calendar).
 
 ## A critic that cannot start
 `critic.review.run` checks everything that can refuse the review's row before the first `dispatch.spawn`. A refusal of
@@ -132,7 +144,8 @@ anchored, so nothing the result said stays (proved in the feed's test: 1 outcome
 
 ## NOT done
 - Every sentence about a written finding (1, 2, 3, the first clause of 6, "discard" in 8): G76, G31.
-- An erase of ONE finding does not reach the triage that counted it, nor an erase of one served row (page 14's door).
+- An erase of ONE finding, or of one served row, takes the triage made from it: built (the triage names every
+  finding it read), not proved through the host before a finding can be written (G76, G31).
 - A flaw's byte range is checked against the reviewed row's text only for a record of Memory's.
 - The held and not-at-hand reads of `attribution.reliability` and `tasktype.of`, the counted passes of the entry that
   hears, and the served-row check have no test (no installed pack answers so; no finding can be written).

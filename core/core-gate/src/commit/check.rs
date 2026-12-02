@@ -315,7 +315,7 @@ impl Within<'_> {
 ///
 /// A verb that writes at a place its caller names declares `PlaceFrom::Input`: the act is then judged there.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name, verb: &VerbDecl, batch: &Batch, tables: &Tables, given: &dyn Fn(&RowKey) -> bool, made: &MadeByMemory, written: Moment) -> Result<(), Refusal> {
+pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name, verb: &VerbDecl, batch: &Batch, tables: &Tables, given: &dyn Fn(&RowKey) -> bool, made: &MadeByMemory, written: Moment, readers: &[crate::view::Reader]) -> Result<(), Refusal> {
     check_batch(owner, verb, batch, tables)?;
     if owner == &CORE || !verb.is_write() {
         return Ok(());
@@ -413,9 +413,12 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
         let Want::Put(d) = want else { continue };
         // A key an erase closed stays closed for good, for a row of Memory's content too (an entity, a record, a
         // claim, an edge), whether a move of Memory's drafted it over the act's view (which gives no mark of a row
-        // that does not stand) or the body did: the erase's word at a key of the pack's own kinds, else the one word.
+        // that does not stand) or the body did. The erase's word only where the erased row was of the pack's own
+        // kinds (the kind its mark keeps: the shared tables do not prove it) and every reader of the act could have
+        // been shown it at the place its mark keeps (`view::erase_word_seen`); else the one word.
+        let could_see = |kind: Option<&Name>, place: &Place| kind.and_then(|kind| tables.kinds.owner_of(kind)) == Some(owner) && crate::view::erase_word_seen(readers, owner, kind, place);
         if CONTENT_TABLES.contains(&d.key.table) {
-            if let Some(closed) = core_memory::closed_by_a_mark(core_memory::SideRows(view), &d.key) {
+            if let Some(closed) = core_memory::closed_by_a_mark_for(core_memory::SideRows(view), &d.key, &could_see) {
                 return Err(closed);
             }
         }
@@ -424,7 +427,7 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
         if !stands && !key_in_parts(&d.key.key) {
             return refuse(core_memory::words::WRONG_SHAPE, format!("a new row of {} has a key that starts with a stored id and is not whole stored ids, then parts that each begin with '/'", d.kind));
         }
-        if let Some(closed) = core_memory::closed_by_a_mark(core_memory::SideRows(view), &d.key) {
+        if let Some(closed) = core_memory::closed_by_a_mark_for(core_memory::SideRows(view), &d.key, &could_see) {
             return Err(closed);
         }
         if stands && !kind.readers.is_undeclared() && !given(&d.key) {
@@ -628,7 +631,7 @@ mod tests {
         let batch = core_memory::archive(&store.snapshot(), &cx(), &note).expect("Memory's archive");
         assert!(batch.wants.iter().any(|w| matches!(w, Want::Delete(k) if k.table == ix::TABLE_POSTING)), "its index entries go");
         check_batch(&NOTES, &write_verb(), &batch, &t).expect("the archive mark and the index upkeep of its own note");
-        check_side_rows_over(&store.snapshot(), Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &batch, &t, &|_| true, &Default::default(), Moment(50)).expect("and its kind, read from the store");
+        check_side_rows_over(&store.snapshot(), Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &batch, &t, &|_| true, &Default::default(), Moment(50), &[]).expect("and its kind, read from the store");
         apply(&mut w, batch).expect("the archive lands");
         assert!(core_memory::is_archived(&store.snapshot(), &note));
     }
@@ -642,7 +645,7 @@ mod tests {
 
         // Archiving another pack's row: its kind is read from the store.
         let theirs = core_memory::archive(&snap, &cx(), &letter).expect("Memory's archive");
-        refused(check_side_rows_over(&snap, Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &theirs, &t, &|_| true, &Default::default(), Moment(50)));
+        refused(check_side_rows_over(&snap, Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &theirs, &t, &|_| true, &Default::default(), Moment(50), &[]));
         // A pack with no kind in Memory's record table cannot archive there at all, view or not.
         refused(check_batch(&Name::new("plain"), &write_verb(), &theirs, &t));
 

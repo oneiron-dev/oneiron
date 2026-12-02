@@ -63,7 +63,7 @@ pub mod jobs {
     pub const PROJECT: Name = Name::new("commitments.project");
     /// Armed for an occurrence: writes the phase that came due and arms the next.
     pub const PHASE: Name = Name::new("commitments.phase");
-    /// The entry that hears `tasks.result`.
+    /// The entry that hears `tasks.result` and `tasks.fact`.
     pub const HEARD: Name = Name::new("commitments.heard");
 }
 
@@ -72,6 +72,8 @@ pub mod tasks {
     use core_pack_api::base::register::Name;
     /// A row of the result of a task (`tasks.result`, a plain table of the same name).
     pub const RESULT: Name = Name::new("tasks.result");
+    /// A row of a fact of a task (`tasks.fact`): a redo, a fork and a cancel are facts.
+    pub const FACT: Name = Name::new("tasks.fact");
     /// The read of one task (`tasks.get`, input `TaskRef`, output `TaskSeen`).
     pub const GET: Name = Name::new("tasks.get");
 }

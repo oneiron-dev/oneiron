@@ -76,6 +76,13 @@ fn holding(vault: &mut Vault, words: &[u8]) -> Vec<String> {
     tables
 }
 
+/// The stored large bytes that hold `words`, each named by the tables of the rows that use them.
+fn large_bytes(vault: &mut Vault, words: &[u8]) -> Vec<String> {
+    let files = vault.large_bytes_holding(words);
+    vault.reopen();
+    files
+}
+
 /// Installed with the core's verb and one tick, nothing by hand; its verbs answer through the Gate. The list shows
 /// green's statement at rung 1 with its next step, read through the REAL queue (`queue.status`, then
 /// `queue.contract.output` of green's tree); a raise writes ONE task through the real `tasks.create`, at the
@@ -225,12 +232,21 @@ fn an_erase_reaches_everything_with_the_body_switched_off() {
     assert!(started.task.is_some());
     // Where the words sit before the erase: the check below can see them.
     assert_eq!(holding(&mut q.vault, b"stand-in cap of one hour"), ["memory.document (memory.document_edit)"], "the cap sits in the task's brief");
+    // The statement's name and its file's path sit in no row: they are in the list the queue keeps as large bytes of
+    // its row, and are looked for there first.
+    for words in [&b"merge_rows_commute"[..], b"src/merge.rs"] {
+        let files = large_bytes(&mut q.vault, words);
+        assert!(files.iter().any(|file| file.contains("queue.")), "the list's bytes sit in the large bytes of the queue's row: {files:?}");
+        assert_eq!(holding(&mut q.vault, words), Vec::<String>::new(), "no row holds a word of the statement");
+    }
     done(q.vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     q.vault.erase(&RowKey::by_id(TABLE_ENTITY, q.repository), place);
-    for words in [&b"merge_rows_commute"[..], b"stand-in cap of one hour", b"src/merge.rs"] {
-        let left = holding(&mut q.vault, words);
-        assert!(left.is_empty(), "rows that still hold the erased repository's task's words: {left:?}");
+    for words in [&b"merge_rows_commute"[..], b"src/merge.rs"] {
+        let left = large_bytes(&mut q.vault, words);
+        assert!(left.is_empty(), "large bytes that still hold the erased repository's list's words: {left:?}");
     }
+    let left = holding(&mut q.vault, b"stand-in cap of one hour");
+    assert!(left.is_empty(), "rows that still hold the erased repository's task's words: {left:?}");
     assert!(rows_of_the_pack(&mut q.vault).is_empty());
 }
 

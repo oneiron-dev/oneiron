@@ -153,6 +153,9 @@ impl core_pack_api::CoreCalls for RepeatedTry {
     fn read_blob(&self, _: &dyn core_pack_api::rows::store::View, _: &RowKey, _: &core_pack_api::rows::store::BlobHash, _: core_pack_api::rows::store::ByteRange) -> Result<Vec<u8>, core_pack_api::base::register::Refusal> {
         panic!("a try reads no bytes")
     }
+    fn fill_outcome(&self, _: &core_pack_api::PortCall) -> Option<core_pack_api::PortAnswer> {
+        None
+    }
     fn call_port(&self, _: &core_pack_api::PortCall, _: &[u8], _: Option<&core_pack_api::BoundEnvelope>) -> core_pack_api::PortAnswer {
         panic!("a try calls no port")
     }
