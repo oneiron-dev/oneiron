@@ -64,6 +64,9 @@ pub mod kinds {
     pub const REQUEST: Name = Name::new("esign.request");
     /// One event of a request's chain, written once; it goes with its request.
     pub const EVENT: Name = Name::new("esign.event");
+    /// One frozen item of a request: the hash and length of its bytes; the row uses the bytes. It goes with its
+    /// request.
+    pub const ITEM: Name = Name::new("esign.item");
     /// One sealed copy of one item of a request: its hash, length and level; the row uses the sealed bytes. It
     /// goes with its request. Others hear it.
     pub const SEALED: Name = Name::new("esign.sealed");
@@ -104,6 +107,19 @@ pub mod keys {
     pub const AGENT_MAY_SIGN: Name = Name::new("esign.agent_may_sign");
 }
 
+/// The purposes its fingerprints are made under, each named once in the declaration.
+pub mod purposes {
+    use core_pack_api::base::fingerprint::Purpose;
+    use core_pack_api::base::register::Name;
+    /// A request's id, made from the act that drafted it.
+    pub const REQUEST_ID: Purpose = Purpose::new("esign.request_id");
+    /// The hash an event's row is named by in the row after it.
+    pub const EVENT_HASH: Purpose = Purpose::new("esign.event_hash");
+    /// The id that binds one seal to one item of one request.
+    pub const SEAL_OPERATION: Purpose = Purpose::new("esign.seal_operation");
+    pub const NAMES: &[Name] = &[Name::new("esign.request_id"), Name::new("esign.event_hash"), Name::new("esign.seal_operation")];
+}
+
 /// The effect its writes reach: its own rows change. Unguarded.
 pub const EFFECT_ROWS: Name = Name::new("esign.rows");
 /// The effect of `esign.send`: the request is shown outside the vault.
@@ -133,12 +149,10 @@ pub mod words {
     pub const NOT_THIS_RECIPIENT: Name = Name::new("esign.not_this_recipient");
     /// The sealer could not seal now; the seal work is tried again.
     pub const SEAL_NOT_MADE: Name = Name::new("esign.seal_not_made");
-    /// A PDF that came from outside is not decoded by this pack.
-    pub const OUTSIDE_PDF_NOT_READ: Name = Name::new("esign.outside_pdf_not_read");
     /// A ceiling in code on a count or a size the caller chose; the text says which.
     pub const CEILING: Name = Name::new("esign.ceiling");
 
-    pub const ALL: &[Name] = &[UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_REQUEST, REQUEST_INVALID, NOT_YOUR_TURN, WINDOW_ENDED, REQUEST_ENDED, NO_SEALER_HERE, VERSION_CHANGED, NEEDS_A_HUMAN, NOT_THIS_RECIPIENT, SEAL_NOT_MADE, OUTSIDE_PDF_NOT_READ, CEILING];
+    pub const ALL: &[Name] = &[UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_REQUEST, REQUEST_INVALID, NOT_YOUR_TURN, WINDOW_ENDED, REQUEST_ENDED, NO_SEALER_HERE, VERSION_CHANGED, NEEDS_A_HUMAN, NOT_THIS_RECIPIENT, SEAL_NOT_MADE, CEILING];
 }
 
 /// The compiled body a host adds beside [`declaration`].

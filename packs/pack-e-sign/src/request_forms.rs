@@ -96,7 +96,7 @@ pub struct EsignRecipient {
     pub principal_ref: Option<String>,
     pub automated: bool,
     /// The law that keeps this signature with a natural person, when one does; such a recipient is never automated.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub natural_person: Option<String>,
 }
 
@@ -220,7 +220,7 @@ pub struct EsignLifecycleRules {
     pub reminder_cap_seconds: u64,
     pub notices: EsignNoticeSwitches,
     /// How long each link lives from its own making; unset, until the request's deadline.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub token_cap_seconds: Option<u64>,
 }
 
@@ -364,22 +364,13 @@ pub struct EsignEventRow {
     pub at: u64,
 }
 
-/// An id in its stored spelling: 32 lower-case hex characters, not all zero, not all `f`, and not a short id's
-/// reserved form (a first byte and fifteen bytes of `ff`).
+/// A reference in the core's id form: the 66 lower-case hex characters of a stored id (`Id::to_hex`). The old
+/// rule (32 hex characters, no reserved short id) was the old registry's; the core's reader of a stored id decides.
 pub fn canonical_reference(value: &str) -> Checked<()> {
-    let bytes = value.as_bytes();
-    if bytes.len() != 32
-        || !bytes
-            .iter()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
-    {
-        return Err(Refused("noncanonical reference"));
-    }
-    let all = |c: u8| bytes.iter().all(|b| *b == c);
-    if all(b'0') || all(b'f') || bytes[2..].iter().all(|b| *b == b'f') {
-        return Err(Refused("noncanonical reference"));
-    }
-    Ok(())
+    core_pack_api::base::hex::decode::<33>(value)
+        .and_then(|stored| core_pack_api::base::fingerprint::Id::from_stored(&stored))
+        .map(|_| ())
+        .ok_or(Refused("noncanonical reference"))
 }
 
 fn text_within(value: &str) -> bool {

@@ -26,5 +26,6 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 # Only the tests see these: the declaration beside the core's own, and the pack in a real vault through the Gate.
 [dev-dependencies]
 core-pack = { workspace = true }
+core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

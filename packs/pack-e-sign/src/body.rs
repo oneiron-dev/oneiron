@@ -1,22 +1,29 @@
 //! The compiled body of the e-sign pack: the request's rows, the ceremony of a person of the vault and the seal
-//! work through the port.
-use crate::declaration::declaration;
-use crate::words;
+//! work through the port. The state of a request is read from its events, every time: the request's own row holds
+//! ids, states and moments for a list and for those who hear it, and decides nothing.
+use crate::declaration::{SEAL_RETRY_MS, declaration};
+use crate::event_chain::{check_event_chain, fold_event_rows, next_event_row};
+use crate::forms::*;
+use crate::request_fold::EsignState;
+use crate::request_forms::*;
+use crate::seal_port::*;
+use crate::signing_ceremony::{LinkStanding, SigningAction, SigningCaller, SigningMoment, SigningStep, plan_signing_action};
+use crate::{PACK, keys, kinds, port, purposes, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin};
+use core_pack_api::rows::memory::WriterClass;
+use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Draft, Expected, RowKey, View};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, NextMove, Pin, PortAnswer, PortCall, WorkTry, armed_about, read_input};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+/// The most bytes one frozen item is taken with: a ceiling in code (the old engine's bound on a PDF, 256 MiB).
+pub const ORIGINAL_BYTES_AT_MOST: usize = 256 << 20;
 
 pub struct EsignBody {
     declaration: Declaration,
     pin: Pin,
-}
-
-impl EsignBody {
-    pub fn new() -> EsignBody {
-        let declaration = declaration();
-        let pin = declaration.pin();
-        EsignBody { declaration, pin }
-    }
 }
 
 impl Default for EsignBody {
@@ -25,14 +32,440 @@ impl Default for EsignBody {
     }
 }
 
+fn refusal(word: Name, text: impl Into<String>) -> Refusal {
+    Refusal::new(word, text.into())
+}
+
+fn unreadable(what: &str) -> Refusal {
+    refusal(words::UNREADABLE, format!("{what} does not read as its form"))
+}
+
+fn invalid(refused: Refused) -> Refusal {
+    refusal(words::REQUEST_INVALID, refused.0)
+}
+
+fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
+    postcard::from_bytes(bytes).map_err(|_| unreadable(what))
+}
+
+fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("plain data")
+}
+
+/// The moment of the act in seconds: the unit of a request's windows.
+fn seconds(cx: &ActContext) -> u64 {
+    cx.at.0 / 1_000
+}
+
+/// The day of a moment as `YYYY-MM-DD` (what a date field holds), by the civil calendar, no zone.
+pub fn day_text(seconds: u64) -> String {
+    let days = (seconds / 86_400) as i64 + 719_468;
+    let (era, day_of_era) = (days.div_euclid(146_097), days.rem_euclid(146_097));
+    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 { shifted_month + 3 } else { shifted_month - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// The hash an event's row is named by in the row after it: the core's one hashing place, under a purpose of its own.
+pub fn event_hash(row: &EsignEventRow) -> [u8; 32] {
+    *Id::of(purposes::EVENT_HASH, &[&encode(row)]).as_bytes()
+}
+
+/// A key under a request: the request's stored id, then a part that begins with `/`. Such a row goes with its request.
+fn under(kind: Name, request: Id, part: &[u8], number: &[u8]) -> RowKey {
+    RowKey::new(kind, [request.to_stored().as_slice(), part, number].concat())
+}
+
+fn item_key(request: Id, item: u32) -> RowKey {
+    under(kinds::ITEM, request, b"/item/", &item.to_be_bytes())
+}
+
+fn sealed_key(request: Id, item: u32) -> RowKey {
+    under(kinds::SEALED, request, b"/sealed/", &item.to_be_bytes())
+}
+
+fn status_of(state: &EsignState) -> Status {
+    match state.status {
+        DocumentStatus::Draft => Status::Draft,
+        DocumentStatus::Pending if state.ready_to_seal() => Status::AwaitingSeal,
+        DocumentStatus::Pending => Status::Pending,
+        DocumentStatus::Completed => Status::Completed,
+        DocumentStatus::Rejected => Status::Rejected,
+        DocumentStatus::Voided => Status::Voided,
+        DocumentStatus::Expired => Status::Expired,
+    }
+}
+
+/// One request as an act reads it: its row, its chain and the state the chain gives.
+struct Loaded {
+    id: Id,
+    row: RequestRow,
+    place: Place,
+    events: Vec<EsignEventRow>,
+    state: EsignState,
+}
+
+impl Loaded {
+    /// The request of this id, cut to the call's place: a request out of reach answers as one that is not there.
+    fn read(cx: &ActContext, view: &dyn View, id: Id) -> Result<Loaded, Refusal> {
+        let gone = || refusal(words::NO_SUCH_REQUEST, "no request with that id at this place");
+        let stored = view.get(&RowKey::by_id(kinds::REQUEST, id)).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(gone)?;
+        let row: RequestRow = stored.read_in_form().map_err(|_| unreadable("the request's row"))?;
+        let prefix = [id.to_stored().as_slice(), b"/event/"].concat();
+        let events = view.scan(&kinds::EVENT, &prefix).into_iter().map(|(_, row)| row.read_in_form::<EsignEventRow>().map_err(|_| unreadable("an event's row"))).collect::<Result<Vec<_>, _>>()?;
+        check_event_chain(&events, event_hash).map_err(invalid)?;
+        let state = fold_event_rows(&events).map_err(invalid)?.ok_or_else(gone)?;
+        Ok(Loaded { id, row, place: stored.place, events, state })
+    }
+
+    /// Applies `event` at the act's moment and puts its row after the chain's last: written once (the key is
+    /// expected absent), naming the hash of the row before.
+    fn append(&mut self, cx: &ActContext, event: EsignEvent, batch: Batch) -> Result<Batch, Refusal> {
+        self.state.apply(&event, seconds(cx)).map_err(invalid)?;
+        self.put_event(cx, event, batch)
+    }
+
+    /// Puts the row of an event the state already holds (the ceremony's plan applied it).
+    fn put_event(&mut self, cx: &ActContext, event: EsignEvent, batch: Batch) -> Result<Batch, Refusal> {
+        let actor = EsignAuditActor { actor: cx.actor.id.to_hex(), ip: None, user_agent: None };
+        let row = next_event_row(&self.events, event, actor, seconds(cx), event_hash);
+        let key = under(kinds::EVENT, self.id, b"/event/", &row.sequence.to_be_bytes());
+        let draft = Draft::in_form(key.clone(), kinds::EVENT, self.place, &row).map_err(|_| unreadable("an event's row"))?;
+        self.events.push(row);
+        Ok(batch.expect(key, Expected::Absent).put(draft))
+    }
+
+    fn shown(&self) -> RequestState {
+        RequestState { request: self.id, status: status_of(&self.state), events: self.events.len() as u64 }
+    }
+
+    /// The request's own row as the chain now stands, joined to `batch`, and the answer of a write.
+    fn done(mut self, batch: Batch) -> Result<Answer, Refusal> {
+        let shown = self.shown();
+        self.row.status = shown.status;
+        self.row.events = shown.events;
+        self.row.head = self.events.last().map_or([0; 32], event_hash);
+        let draft = Draft::in_form(RowKey::by_id(kinds::REQUEST, self.id), kinds::REQUEST, self.place, &self.row).map_err(|_| unreadable("the request's row"))?;
+        Ok(Answer { output: encode(&shown), batch: batch.put(draft), ..Answer::default() })
+    }
+
+    fn request_key(&self) -> RowKey {
+        RowKey::by_id(kinds::REQUEST, self.id)
+    }
+}
+
+impl EsignBody {
+    pub fn new() -> EsignBody {
+        let declaration = declaration();
+        let pin = declaration.pin();
+        EsignBody { declaration, pin }
+    }
+
+    /// `esign.draft`: the request's row, its first event and one row for each frozen item, which uses the bytes.
+    fn draft(&self, cx: &ActContext, core: &dyn CoreCalls, args: DraftArgs) -> Result<Answer, Refusal> {
+        if args.originals.len() != args.document.items.len() {
+            return Err(refusal(words::REQUEST_INVALID, "one frozen original for each item, in the items' order"));
+        }
+        if args.originals.iter().any(|bytes| bytes.len() > ORIGINAL_BYTES_AT_MOST) {
+            return Err(refusal(words::CEILING, format!("a frozen item holds at most {ORIGINAL_BYTES_AT_MOST} bytes")));
+        }
+        let state = EsignState::draft(args.document.clone(), seconds(cx)).map_err(invalid)?;
+        // The id is made from the act: the same call, told again, drafts the same request.
+        let id = Id::of(purposes::REQUEST_ID, &[cx.act.as_bytes()]);
+        let row = RequestRow { status: Status::Draft, events: 0, head: [0; 32], drafted_by: cx.actor.id, frozen: Vec::new() };
+        let mut loaded = Loaded { id, row, place: cx.place, events: Vec::new(), state };
+        let mut batch = loaded.put_event(cx, EsignEvent::Drafted { document: args.document }, Batch::new())?;
+        for (item, bytes) in args.originals.iter().enumerate() {
+            let hash = core.stage_blob(bytes)?;
+            let key = item_key(id, item as u32);
+            let kept = ItemRow { hash: hash.0, len: bytes.len() as u64 };
+            batch = batch.put(Draft::in_form(key.clone(), kinds::ITEM, cx.place, &kept).map_err(|_| unreadable("an item's row"))?).use_blob(key, hash);
+        }
+        loaded.done(batch.expect(RowKey::by_id(kinds::REQUEST, id), Expected::Absent))
+    }
+
+    /// `esign.fields.place`: the fields of a draft, whole, checked as a draft.
+    fn place_fields(&self, cx: &ActContext, view: &dyn View, args: FieldsArgs) -> Result<Answer, Refusal> {
+        let mut request = Loaded::read(cx, view, args.request)?;
+        let event = request.state.placed_fields_draft(&args.fields, seconds(cx)).map_err(invalid)?;
+        let batch = request.append(cx, event, Batch::new())?;
+        request.done(batch)
+    }
+
+    /// `esign.draft.discard`: a draft and everything under it is deleted by the pack's own verb.
+    fn discard(&self, cx: &ActContext, view: &dyn View, args: RequestRef) -> Result<Answer, Refusal> {
+        let request = Loaded::read(cx, view, args.request)?;
+        if request.state.status != DocumentStatus::Draft {
+            return Err(refusal(words::REQUEST_ENDED, "only a draft is discarded: a sent request is voided"));
+        }
+        let prefix = request.id.to_stored();
+        let mut batch = Batch::new().delete(request.request_key());
+        for table in [kinds::EVENT, kinds::ITEM] {
+            for (key, _) in view.scan(&table, &prefix) {
+                batch = batch.delete(RowKey::new(table.clone(), key));
+            }
+        }
+        Ok(Answer { output: encode(&request.shown()), batch, ..Answer::default() })
+    }
+
+    /// `esign.send`: the version is fixed (each item's hash in the request's row), "sent" is written, and the
+    /// expiry is armed for the end of the request's window.
+    fn send(&self, cx: &ActContext, view: &dyn View, args: RequestRef) -> Result<Answer, Refusal> {
+        let mut request = Loaded::read(cx, view, args.request)?;
+        let mut frozen = Vec::new();
+        for item in 0..request.state.document.items.len() as u32 {
+            let row = view.get(&item_key(request.id, item)).and_then(|row| row.read_in_form::<ItemRow>().ok());
+            frozen.push(row.ok_or_else(|| refusal(words::VERSION_CHANGED, "a frozen item of the request is gone"))?.hash);
+        }
+        let batch = request.append(cx, EsignEvent::Sent, Batch::new())?;
+        request.row.frozen = frozen;
+        let (key, due) = (request.request_key(), Moment(request.state.document.expires_at.saturating_mul(1_000)));
+        Ok(request.done(batch)?.arming(verbs::EXPIRE, key, due))
+    }
+
+    /// `esign.extend`: the window moves, and the expiry is armed for its new end.
+    fn extend(&self, cx: &ActContext, view: &dyn View, args: ExtendArgs) -> Result<Answer, Refusal> {
+        let mut request = Loaded::read(cx, view, args.request)?;
+        let batch = request.append(cx, EsignEvent::Extended { expires_at: args.expires_at }, Batch::new())?;
+        let key = request.request_key();
+        Ok(request.done(batch)?.arming(verbs::EXPIRE, key, Moment(args.expires_at.saturating_mul(1_000))))
+    }
+
+    /// `esign.void`: the request ends with no seal; its expiry is disarmed.
+    fn void(&self, cx: &ActContext, view: &dyn View, args: VoidArgs) -> Result<Answer, Refusal> {
+        let mut request = Loaded::read(cx, view, args.request)?;
+        let batch = request.append(cx, EsignEvent::Voided { reason: args.reason }, Batch::new())?;
+        let key = request.request_key();
+        Ok(request.done(batch)?.disarming(verbs::EXPIRE, key))
+    }
+
+    /// `esign.sign`: one step of the ceremony by a person of the vault whom the recipient names.
+    fn sign(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SignArgs) -> Result<Answer, Refusal> {
+        let mut request = Loaded::read(cx, view, args.request)?;
+        let named = request.state.document.recipients.iter().find(|recipient| recipient.id == args.recipient).and_then(|recipient| recipient.principal_ref.clone());
+        if named.as_deref() != Some(cx.actor.id.to_hex().as_str()) {
+            return Err(refusal(words::NOT_THIS_RECIPIENT, "the caller is not the person this recipient names"));
+        }
+        // Who acts is the PROVED writer of the act: an act no human made is an automated one, whatever the input says.
+        let caller = match core.memory().writer().map(|writer| writer.class) {
+            Some(WriterClass::Human) => SigningCaller::Person,
+            _ => SigningCaller::Agent,
+        };
+        let action = match args.action {
+            SignAction::Load => SigningAction::Load,
+            SignAction::SaveField { field, value } => SigningAction::SaveField { field, value },
+            SignAction::Review => SigningAction::Review,
+            SignAction::Complete { stated_yes } => SigningAction::Complete { stated_yes, next: None },
+            SignAction::Decline { reason } => SigningAction::Reject { reason },
+        };
+        let now = seconds(cx);
+        let today = day_text(now);
+        let agent_may_sign = cx.settings.get(&keys::AGENT_MAY_SIGN).and_then(|value| value.as_bool()).unwrap_or(false);
+        let moment = SigningMoment { now, today: &today, agent_may_sign };
+        // A person of the vault brings no link: nothing is revoked, and the recipient's window alone ends the turn.
+        let link = LinkStanding { revoked: false, hard_expires_at: u64::MAX };
+        let plan = plan_signing_action(&request.state, &args.recipient, link, &action, caller, moment).map_err(|refused| match refused.0 {
+            "invalid capability" => refusal(words::WINDOW_ENDED, format!("the recipient's window ended: {} opens it again", verbs::EXTEND)),
+            _ => invalid(refused),
+        })?;
+        let step = match plan.step {
+            SigningStep::Page => Step::Page,
+            SigningStep::AwaitingSeal => Step::AwaitingSeal,
+            SigningStep::StatedYesRequired => Step::StatedYesRequired,
+            SigningStep::ReviewRequired { .. } => Step::ReviewRequired,
+            SigningStep::NotYourTurn => return Err(refusal(words::NOT_YOUR_TURN, "an earlier recipient of this ordered request has not answered")),
+            SigningStep::Ended { status } => return Err(refusal(words::REQUEST_ENDED, format!("the request ended ({status:?}): no edit and no sign act"))),
+            // CHOICE[SIGN-6]: an automated sign act with the dial closed goes to a human; nothing is written.
+            SigningStep::NeedsAHuman { .. } => return Err(refusal(words::NEEDS_A_HUMAN, format!("an automated sign act: the Setting {} is closed", keys::AGENT_MAY_SIGN))),
+        };
+        let mut batch = Batch::new();
+        for event in plan.events {
+            batch = request.append(cx, event, batch)?;
+        }
+        let (id, shown, owed) = (request.id, request.shown(), plan.seal_owed);
+        let mut answer = request.done(batch)?;
+        answer.output = encode(&SignOutput { state: shown, step });
+        // The seal is owed work, never written inline: the same request is one piece of work.
+        Ok(if owed { answer.enqueuing(verbs::SEAL_STEP, &id.to_stored(), Vec::new()) } else { answer })
+    }
+
+    /// The pack that fills the port here, from the Setting; none when it names none.
+    fn sealer(&self, cx: &ActContext) -> Option<Name> {
+        cx.settings.get(&keys::SEALER).and_then(|value| value.as_text()).filter(|name| !name.is_empty()).and_then(|name| Name::parse(name).ok())
+    }
+
+    /// One try of the seal work: every item through the port, then ONE commit with the sealed copies, the event
+    /// and the newer status. A try that cannot finish leaves the request "signed and waiting for a seal".
+    // CHOICE[SIGN-4]: with no filler the request stays "signed and waiting for a seal".
+    // CHOICE[SIGN-5]: no sweep looks for missed seals: the work the last answer owed is tried again.
+    fn seal_step(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
+        let handed = WorkTry::read(input)?;
+        let id = Id::from_stored(&handed.key).ok_or_else(|| unreadable("the key of the seal work"))?;
+        let again = || {
+            let after_ms = cx.settings.get(&keys::SEAL_RETRY_MS).and_then(|value| value.as_int()).unwrap_or(SEAL_RETRY_MS).max(1) as u64;
+            Ok(Answer::default().then(NextMove::TryAgainAfter { after_ms, left: Vec::new() }))
+        };
+        // A request that is gone (erased, discarded) or no longer owes a seal (voided, sealed) ends the work.
+        let Ok(mut request) = Loaded::read(cx, view, id) else { return Ok(Answer::default()) };
+        if !request.state.ready_to_seal() {
+            return Ok(Answer::default());
+        }
+        let Some(filler) = self.sealer(cx) else { return again() };
+        let profile = match cx.settings.get(&keys::SEAL_PROFILE).and_then(|value| value.as_int()).unwrap_or(0) {
+            ..=0 => SealProfile::BaselineB,
+            1 => SealProfile::BaselineT,
+            2 => SealProfile::BaselineLt,
+            _ => SealProfile::BaselineLta,
+        };
+        let rejected = request.state.rejection.is_some();
+        let evidence_lines: Vec<String> = request.events.iter().map(|row| format!("{} {} {} {}", row.sequence, row.at, row.event.receipt_word(), row.actor.actor)).collect();
+        let chain_head = request.events.last().map_or([0; 32], event_hash);
+        let (mut batch, mut hashes, mut profiles) = (Batch::new(), Vec::new(), Vec::new());
+        for item in 0..request.state.document.items.len() as u32 {
+            let key = item_key(id, item);
+            let kept = view.get(&key).and_then(|row| row.read_in_form::<ItemRow>().ok());
+            let Some(kept) = kept.filter(|kept| request.row.frozen.get(item as usize) == Some(&kept.hash)) else {
+                return Ok(Answer::default().then(NextMove::GiveUp { word: words::VERSION_CHANGED }));
+            };
+            let original = core.read_blob(view, &key, &BlobHash(kept.hash), ByteRange { from: 0, len: kept.len })?;
+            let fields = request.state.document.fields.iter().filter(|field| field.item == item).filter_map(|field| {
+                let value = match &request.state.signatures.get(&field.id)?.value {
+                    FieldValue::Text(text) => SealValue::Text(text.clone()),
+                    FieldValue::Checked(checked) => SealValue::Checked(*checked),
+                    // A signature's image is not kept by this build yet: no value of this kind is saved.
+                    FieldValue::Signature { .. } => return None,
+                };
+                Some(SealField { id: field.id.clone(), geometry: field.geometry.clone(), meta: field.meta.clone(), value })
+            });
+            let asked = SealRequest { operation: Id::of(purposes::SEAL_OPERATION, &[&id.to_stored(), &item.to_be_bytes()]), profile, original, fields: fields.collect(), evidence_lines: evidence_lines.clone(), chain_head };
+            let to = PortCall::new(port::SEAL, port::SEAL_ITEM).filled_by(filler.clone());
+            let sealed = match core.call_port(&to, &encode(&asked), None) {
+                PortAnswer::Answered(bytes) => match decode::<SealAnswer>(&bytes, "the sealer's answer") {
+                    Ok(SealAnswer::Sealed(sealed)) => sealed,
+                    Ok(SealAnswer::Unable(Unable::Fatal { .. } | Unable::InputInvalid { .. })) => return Ok(Answer::default().then(NextMove::GiveUp { word: words::SEAL_NOT_MADE })),
+                    _ => return again(),
+                },
+                // No filler here, a filler that waits or refuses: the request stays as it is, and the work is tried again.
+                _ => return again(),
+            };
+            // "Completed" and "rejected" are written only with a sealed copy that verified and that begins with
+            // the frozen bytes, unchanged: the drawing appends.
+            let verified = sealed.self_verify.self_verify_ok && sealed.self_verify.verdict == SealVerdict::Passed;
+            if !verified || !sealed.bytes.starts_with(&asked.original) {
+                return again();
+            }
+            let hash = core.stage_blob(&sealed.bytes)?;
+            let row = SealedRow { item, hash: hash.0, len: sealed.bytes.len() as u64, achieved: sealed.achieved, rejected };
+            let key = sealed_key(id, item);
+            batch = batch.put(Draft::in_form(key.clone(), kinds::SEALED, request.place, &row).map_err(|_| unreadable("a sealed copy's row"))?).use_blob(key, hash);
+            hashes.push(hash.0);
+            profiles.push(encode(&(sealed.requested, sealed.achieved, sealed.degraded)));
+        }
+        let batch = request.append(cx, EsignEvent::Sealed { rejected, item_sha256: hashes, item_profiles: profiles }, batch)?;
+        let key = request.request_key();
+        Ok(request.done(batch)?.disarming(verbs::EXPIRE, key))
+    }
+
+    /// `esign.expire`: the firing of the job armed for the request, or a holder of its power by hand.
+    fn expire(&self, cx: &ActContext, view: &dyn View, input: &[u8], args: &[u8]) -> Result<Answer, Refusal> {
+        let id = if cx.is_own_act_of(&PACK) {
+            Id::from_stored(&armed_about(input)?.key).ok_or_else(|| unreadable("the row the expiry is armed for"))?
+        } else {
+            decode::<RequestRef>(args, "the request")?.request
+        };
+        let mut request = Loaded::read(cx, view, id)?;
+        let now = seconds(cx);
+        let Some(recipient) = request.state.expiry_target(now) else {
+            // Nothing is overdue (the window moved, or the request ended): nothing is written.
+            return Ok(Answer { output: encode(&request.shown()), ..Answer::default() });
+        };
+        let batch = request.append(cx, EsignEvent::Expired { recipient }, Batch::new())?;
+        // A request that still waits on others is looked at again at the end of its own window.
+        let (key, due, pending) = (request.request_key(), Moment(request.state.document.expires_at.saturating_mul(1_000)), request.state.status == DocumentStatus::Pending);
+        let answer = request.done(batch)?;
+        Ok(if pending && due.0 > cx.at.0 { answer.arming(verbs::EXPIRE, key, due) } else { answer })
+    }
+
+    fn read(&self, cx: &ActContext, view: &dyn View, args: RequestRef) -> Result<Answer, Refusal> {
+        let request = Loaded::read(cx, view, args.request)?;
+        let sealed = view.scan(&kinds::SEALED, &[request.id.to_stored().as_slice(), b"/sealed/"].concat()).into_iter().filter_map(|(_, row)| row.read_in_form::<SealedRow>().ok());
+        let shown = RequestShown {
+            state: request.shown(),
+            recipients: request.state.recipients.iter().map(|(id, state)| (id.clone(), state.clone())).collect(),
+            values: request.state.signatures.values().cloned().collect(),
+            sealed: sealed.map(|row| SealedShown { item: row.item, hash: row.hash, len: row.len, achieved: row.achieved, rejected: row.rejected }).collect(),
+            document: request.state.document,
+            events: request.events,
+        };
+        Ok(Answer { output: encode(&shown), ..Answer::default() })
+    }
+
+    fn list(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
+        let requests = view.scan(&kinds::REQUEST, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place)).filter_map(|(key, row)| {
+            let kept = row.read_in_form::<RequestRow>().ok()?;
+            Some(RequestState { request: Id::from_stored(&key)?, status: kept.status, events: kept.events })
+        });
+        Ok(Answer { output: encode(&Listed { requests: requests.collect() }), ..Answer::default() })
+    }
+
+    /// The sealed copy of one item of a request the caller reaches: its row and its key.
+    fn sealed_row(&self, cx: &ActContext, view: &dyn View, request: Id, item: u32) -> Result<(RowKey, SealedRow), Refusal> {
+        let gone = || refusal(words::NO_SUCH_REQUEST, "no sealed copy of that item at this place");
+        let key = sealed_key(request, item);
+        let row = view.get(&key).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(gone)?;
+        Ok((key, row.read_in_form().map_err(|_| unreadable("a sealed copy's row"))?))
+    }
+
+    /// `esign.verify`: the report of the pack that fills the port, on the sealed copy as it is stored.
+    fn verify(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ItemRef) -> Result<Answer, Refusal> {
+        let filler = self.sealer(cx).ok_or_else(|| refusal(words::NO_SEALER_HERE, format!("no pack fills the port here: the Setting {} names none", keys::SEALER)))?;
+        let (key, row) = self.sealed_row(cx, view, args.request, args.item)?;
+        let pdf = core.read_blob(view, &key, &BlobHash(row.hash), ByteRange { from: 0, len: row.len })?;
+        let to = PortCall::new(port::SEAL, port::VERIFY).filled_by(filler);
+        let answer = core.call_port(&to, &encode(&VerifyRequest { pdf }), None).answered().map_err(|refused| match refused.word.as_str() {
+            "pack.route_halted" | "gate.not_a_filler" => refusal(words::NO_SEALER_HERE, format!("the pack the Setting {} names does not fill the port here", keys::SEALER)),
+            _ => refused,
+        })?;
+        decode::<VerifyAnswer>(&answer, "the sealer's answer")?;
+        Ok(Answer { output: answer, ..Answer::default() })
+    }
+
+    fn read_sealed(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SealedRange) -> Result<Answer, Refusal> {
+        let (key, row) = self.sealed_row(cx, view, args.request, args.item)?;
+        Ok(Answer { output: core.read_blob(view, &key, &BlobHash(row.hash), ByteRange { from: args.from, len: args.len })?, ..Answer::default() })
+    }
+}
+
 impl CompiledBody for EsignBody {
     fn pin(&self) -> Pin {
         self.pin.clone()
     }
 
-    fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let _verb = self.declaration.verbs.iter().find(|verb| &verb.name == name);
-        Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the e-sign pack has no entry {name} yet")))
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let verb = self.declaration.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refusal(words::NO_SUCH_ENTRY, format!("the e-sign pack has no entry {name}")))?;
+        if name == &verbs::SEAL_STEP {
+            return self.seal_step(cx, view, core, input);
+        }
+        let args = read_input(verb, &cx.place, input)?.args;
+        match name {
+            n if n == &verbs::DRAFT => self.draft(cx, core, decode(&args, "the draft")?),
+            n if n == &verbs::FIELDS_PLACE => self.place_fields(cx, view, decode(&args, "the fields")?),
+            n if n == &verbs::DRAFT_DISCARD => self.discard(cx, view, decode(&args, "the request")?),
+            n if n == &verbs::SEND => self.send(cx, view, decode(&args, "the request")?),
+            n if n == &verbs::EXTEND => self.extend(cx, view, decode(&args, "the new window")?),
+            n if n == &verbs::VOID => self.void(cx, view, decode(&args, "the void")?),
+            n if n == &verbs::SIGN => self.sign(cx, view, core, decode(&args, "the sign act")?),
+            n if n == &verbs::EXPIRE => self.expire(cx, view, input, &args),
+            n if n == &verbs::READ => self.read(cx, view, decode(&args, "the request")?),
+            n if n == &verbs::LIST => self.list(cx, view),
+            n if n == &verbs::VERIFY => self.verify(cx, view, core, decode(&args, "the item")?),
+            n if n == &verbs::SEALED_READ => self.read_sealed(cx, view, core, decode(&args, "the stretch")?),
+            _ => Err(refusal(words::NO_SUCH_ENTRY, format!("the e-sign pack has no entry {name}"))),
+        }
     }
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {

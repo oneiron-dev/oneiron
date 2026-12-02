@@ -4,7 +4,7 @@ use crate::event_chain::{check_event_chain, fold_event_rows, next_event_row};
 use crate::link_lifetime::{check_link_spelling, link_lifetime, link_reach, link_usable};
 
 fn id(n: u128) -> String {
-    format!("{n:032x}")
+    format!("01{n:064x}")
 }
 
 fn recipient(n: u128, role: RecipientRole, order: u32) -> EsignRecipient {
@@ -462,9 +462,9 @@ fn a_draft_refuses_what_it_cannot_be() {
 #[test]
 fn a_reference_is_spelled_as_a_stored_id() {
     assert!(canonical_reference(&id(1)).is_ok());
-    assert!(canonical_reference(&"A".repeat(32)).is_err());
-    assert!(canonical_reference(&"0".repeat(32)).is_err());
-    assert!(canonical_reference(&"f".repeat(32)).is_err());
+    assert!(canonical_reference(&"A".repeat(66)).is_err());
+    assert!(canonical_reference(&"0".repeat(66)).is_err());
+    assert!(canonical_reference(&"f".repeat(66)).is_err());
     assert!(canonical_reference(&format!("01{}", "f".repeat(30))).is_err());
     assert!(canonical_reference(&id(1)[1..]).is_err());
 }

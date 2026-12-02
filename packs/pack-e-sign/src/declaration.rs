@@ -29,7 +29,7 @@ pub fn declaration() -> Declaration {
     d.jobs = vec![JobDecl::new(verbs::EXPIRE, When::PerArming).at_its_subject().under_power(verbs::EXPIRE)];
     // The seal is work the last answer owes: tried again without a person until a sealed copy verifies.
     d.work = vec![WorkDecl::new(verbs::SEAL_STEP).may_be_taken_again(&[words::SEAL_NOT_MADE])];
-    d.words = Words { purposes: Vec::new(), receipt_words: Vec::new(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
+    d.words = Words { purposes: crate::purposes::NAMES.to_vec(), receipt_words: Vec::new(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
     // The Grant the pack asks for itself: the seal work and the expiry job, and not `esign.send`.
     d.grant_asked = GrantAsked { powers: [verbs::SEAL_STEP, verbs::EXPIRE, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("rules_seed_v1.json", RULES_SEED)];
@@ -51,8 +51,8 @@ fn seal_port() -> PortDecl {
 fn declared_kinds() -> Vec<KindDecl> {
     let mut request = KindDecl::new(kinds::REQUEST, kinds::REQUEST, Shape::Table);
     // An event and a sealed copy are keyed under their request's stored id and go with it.
-    request.erased_with = vec![kinds::EVENT, kinds::SEALED];
-    vec![request, KindDecl::new(kinds::EVENT, kinds::EVENT, Shape::Table), KindDecl::new(kinds::SEALED, kinds::SEALED, Shape::Table)]
+    request.erased_with = vec![kinds::EVENT, kinds::ITEM, kinds::SEALED];
+    vec![request, KindDecl::new(kinds::EVENT, kinds::EVENT, Shape::Table), KindDecl::new(kinds::ITEM, kinds::ITEM, Shape::Table), KindDecl::new(kinds::SEALED, kinds::SEALED, Shape::Table)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -74,8 +74,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::VOID, form::VOID_ARGS, form::REQUEST_STATE, Undo::OneWay),
         write(verbs::SIGN, form::SIGN_ARGS, form::SIGN_OUTPUT, Undo::OneWay),
         core_only(verbs::SEAL_STEP, form::WORK_TRY).calling(port::SEAL, port::SEAL_ITEM),
-        // The expiry's verb: the job's firing, or a holder of its power by hand.
-        write(verbs::EXPIRE, form::ARMED, form::REQUEST_STATE, Undo::OneWay),
+        // The expiry's verb: the job's firing, or a holder of its power by hand. No verb takes an expiry back and
+        // none is named: declared one-way, every firing would wait for the Owner's yes.
+        write(verbs::EXPIRE, form::ARMED, form::REQUEST_STATE, Undo::Unstated),
     ]
 }
 

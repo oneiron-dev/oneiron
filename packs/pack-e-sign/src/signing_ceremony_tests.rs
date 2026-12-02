@@ -3,7 +3,7 @@
 use super::*;
 
 fn id(n: u128) -> String {
-    format!("{n:032x}")
+    format!("01{n:064x}")
 }
 
 fn request(sequential: bool, automated: bool) -> EsignState {

@@ -184,6 +184,13 @@ pub struct RequestRow {
     pub frozen: Vec<[u8; 32]>,
 }
 
+/// The stored row of one frozen item (kind `esign.item`); the row uses the item's bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemRow {
+    pub hash: [u8; 32],
+    pub len: u64,
+}
+
 /// The stored row of one sealed copy (kind `esign.sealed`); the row uses the sealed bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SealedRow {
