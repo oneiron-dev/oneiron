@@ -1,0 +1,10 @@
+//! The pure parts and the declaration.
+
+use crate::declaration;
+
+#[test]
+fn the_declaration_validates_and_its_pin_is_stable() {
+    let d = declaration();
+    core_pack::validate(&d).expect("the meetings pack's declaration validates");
+    assert_eq!(d.pin(), declaration().pin());
+}

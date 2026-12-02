@@ -2381,6 +2381,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-meetings"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-model-routing"
 version = "0.0.1"
 dependencies = [

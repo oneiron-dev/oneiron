@@ -1,0 +1,158 @@
+//! The **meetings** pack: which calendar events are meetings, and what is owed around one. Before a meeting it
+//! renders a short brief for one reader; after it, it records what happened (held, no show, cancelled before the
+//! start, unknown) as a claim on `calendar`'s event, earned by evidence or by the owner's answer; and it keeps a
+//! drafted follow-up that a person approves before mail sends it.
+//!
+//! Every name the pack declares is a constant here. [`declaration`] is the data the core carries it by; [`body`]
+//! is the compiled body.
+
+mod body;
+mod declaration;
+pub mod forms;
+pub mod ladder;
+pub mod meeting_test;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::MeetingsBody;
+pub use declaration::{VERSION, declaration};
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("meetings");
+
+/// Its kinds of row.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// What happened at a meeting: a claim of Memory's on `calendar`'s event, its predicate this name, its value
+    /// one string `<outcome>;<basis>;<recorded at, UNIX seconds>` ([`crate::forms::OutcomeValue`]).
+    pub const OUTCOME: Name = Name::new("meetings.outcome");
+    /// The owner wants a brief for this event, or does not: a claim on the event, value `on` or `off`.
+    pub const OPT_IN: Name = Name::new("meetings.opt_in");
+    /// The text of a brief that was delivered to one reader: a record of Memory's whose sources are the rows it
+    /// cites.
+    pub const BRIEF: Name = Name::new("meetings.brief");
+    /// A drafted follow-up for one person: a record of Memory's whose sources are the turns it rests on.
+    pub const FOLLOW_UP: Name = Name::new("meetings.follow_up");
+    /// One meeting the pack watches: ids, times and the asks made, no word; keyed under the event's stored id,
+    /// it goes with the event. The brief's and the question's jobs are armed for it.
+    pub const WATCH: Name = Name::new("meetings.watch");
+    /// The state of one follow-up (drafted, discarded, approved) and mail's outgoing message; keyed under the
+    /// follow-up's stored id, erased with it.
+    pub const FOLLOW_UP_STATE: Name = Name::new("meetings.follow_up_state");
+}
+
+/// Its verbs. Each is also the power a caller's Grant must name (a power is a verb's name).
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    /// The test: is this event a meeting, and why.
+    pub const IS_MEETING: Name = Name::new("meetings.is_meeting");
+    /// A fresh brief for one event and the caller, narrowed to the caller's view. Keeps nothing.
+    pub const BRIEF_RENDER: Name = Name::new("meetings.brief.render");
+    /// A machine's outcome, earned by evidence it cites.
+    pub const OUTCOME_RECORD: Name = Name::new("meetings.outcome.record");
+    /// The owner's answer: it stands over a machine's claim.
+    pub const OUTCOME_ANSWER: Name = Name::new("meetings.outcome.answer");
+    /// The outcome of one meeting as it reads now: the head and every machine claim that disagrees.
+    pub const OUTCOME_READ: Name = Name::new("meetings.outcome.read");
+    /// The owner wants a brief for an event, or does not.
+    pub const OPT_IN_SET: Name = Name::new("meetings.opt_in.set");
+    /// Start watching one event: the pack reads it through `calendar.read` and arms the brief and the question.
+    pub const WATCH: Name = Name::new("meetings.watch");
+    /// A drafted follow-up from a landed session of `source-import`, through `model-routing`'s verb.
+    pub const FOLLOW_UP_DRAFT: Name = Name::new("meetings.follow_up.draft");
+    /// The draft is not sent.
+    pub const FOLLOW_UP_DISCARD: Name = Name::new("meetings.follow_up.discard");
+    /// A person approves the exact draft that was shown; mail sends it.
+    pub const FOLLOW_UP_APPROVE: Name = Name::new("meetings.follow_up.approve");
+}
+
+/// Its jobs, each also a write verb of the same name that only the core calls.
+pub mod jobs {
+    use core_pack_api::base::register::Name;
+    /// Armed for a watched meeting at its start less `meetings.brief.lead_secs`: render and keep the brief.
+    pub const BRIEF_DELIVER: Name = Name::new("meetings.brief.deliver");
+    /// Armed for a watched meeting at its end plus `meetings.outcome.grace_secs`, and once more the next morning.
+    pub const OUTCOME_ASK: Name = Name::new("meetings.outcome.ask");
+    /// The entry that hears `calendar.event` changes.
+    pub const HEARD: Name = Name::new("meetings.heard");
+}
+
+/// What the pack reads and calls of `calendar` (its published NAMES at commit b849ac08).
+pub mod calendar {
+    use core_pack_api::base::register::Name;
+    /// The event: an Entity of Memory's.
+    pub const EVENT: Name = Name::new("calendar.event");
+    /// `calendar.read`: in `EventRef { event: Id }`, out `EventSeen`.
+    pub const READ: Name = Name::new("calendar.read");
+    /// A claim per attendee: `<role>;<partstat>;<address as said>`.
+    pub const ATTENDEE: Name = Name::new("calendar.attendee");
+    /// `<confirmed|cancelled>;<basis>;<UNIX seconds>`.
+    pub const STATUS: Name = Name::new("calendar.status");
+    /// `<absolute|zoned|floating|all_day>;<busy|free>`.
+    pub const TIME_KIND: Name = Name::new("calendar.time_kind");
+}
+
+/// What the pack calls of `commitments` (its NOTES): a promise tied to an event makes it a meeting.
+pub mod commitments {
+    /// The prefix of the claims of `commitments`; one about the event ties it to a promise.
+    pub const PREFIX: &str = "commitments.";
+}
+
+/// Its Setting keys, each with today's number from the old code.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// Seconds before the start at which the brief is delivered.
+    pub const BRIEF_LEAD_SECS: Name = Name::new("meetings.brief.lead_secs");
+    /// The most words a brief has; the render cuts to it.
+    pub const BRIEF_MAX_WORDS: Name = Name::new("meetings.brief.max_words");
+    /// On: only a meeting by the test gets a brief; off: every event with an attendee.
+    pub const BRIEF_EXTERNAL_ONLY: Name = Name::new("meetings.brief.external_only");
+    /// Seconds after the end before the question is asked.
+    pub const OUTCOME_GRACE_SECS: Name = Name::new("meetings.outcome.grace_secs");
+    /// A late ask still runs inside this window after the end plus the grace; then the outcome rests `unknown`.
+    pub const OUTCOME_CATCH_UP_SECS: Name = Name::new("meetings.outcome.catch_up_secs");
+    /// The hour of the next morning, in the event's own zone, at which the question is raised once more (0 to 23).
+    pub const OUTCOME_RE_ASK_LOCAL_HOUR: Name = Name::new("meetings.outcome.re_ask_local_hour");
+}
+
+/// The effects its writes reach. Unguarded: the guard before a send is the class of the approve verb.
+pub mod effects {
+    use core_pack_api::base::register::Name;
+    pub const ROWS: Name = Name::new("meetings.rows");
+    pub const SENT_OUTSIDE: Name = Name::new("meetings.sent_outside");
+}
+
+/// The words its receipts end in.
+pub mod receipts {
+    use core_pack_api::base::register::Name;
+    pub const BRIEFED: Name = Name::new("meetings.briefed");
+    pub const ASKED: Name = Name::new("meetings.asked");
+    pub const ANSWERED: Name = Name::new("meetings.answered");
+    pub const EARNED: Name = Name::new("meetings.earned");
+    pub const DRAFTED: Name = Name::new("meetings.drafted");
+    pub const ALL: &[Name] = &[BRIEFED, ASKED, ANSWERED, EARNED, DRAFTED];
+}
+
+/// The words a refusal of this pack can end in.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    /// A machine's outcome that cites no evidence row, or whose evidence earns no outcome.
+    pub const NO_EVIDENCE: Name = Name::new("meetings.no_evidence");
+    /// The input does not read as the verb's form, or a list in it is longer than its ceiling.
+    pub const INPUT_UNREADABLE: Name = Name::new("meetings.input_unreadable");
+    /// No event with that id is shown to the caller at the call's place (`calendar.read` does not answer it).
+    pub const NO_SUCH_EVENT: Name = Name::new("meetings.no_such_event");
+    /// No follow-up with that id at the call's place, or not in a state that allows the move.
+    pub const NO_SUCH_FOLLOW_UP: Name = Name::new("meetings.no_such_follow_up");
+    /// The body was called with a name that is not one of its verbs or jobs.
+    pub const NO_SUCH_ENTRY: Name = Name::new("meetings.no_such_entry");
+    pub const ALL: &[Name] = &[NO_EVIDENCE, INPUT_UNREADABLE, NO_SUCH_EVENT, NO_SUCH_FOLLOW_UP, NO_SUCH_ENTRY];
+}
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> MeetingsBody {
+    MeetingsBody::new()
+}

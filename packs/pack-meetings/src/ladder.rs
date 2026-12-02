@@ -1,0 +1,96 @@
+//! The outcome's ladder and the due moments, pure: values in, values out. PORT of `calendar/outcome.rs`
+//! (`outcome_from_machine_evidence`, `current_head`, `OutcomeHead::is_owner_answer`, `check_in_is_still_due`,
+//! `plan_outcome_check_in`), `calendar/outcome/dispute.rs` (`disputing_machine_outcomes_in`) and
+//! `calendar/prep/wake.rs` (`prep_fire_at`, `plan_check_in_re_ask`). The rules kept:
+//! - silence is `unknown`, never `held` (MEET-I1); elapsed time is no evidence: no function here earns an outcome
+//!   from a clock;
+//! - a cancellation earns `cancelled_pre_start` only when it was known before the start;
+//! - the owner's answer other than `unknown` is the head over every machine claim, also one recorded later; an
+//!   owner's `unknown` (a reschedule) answers nothing, so later evidence still settles it (MEET-I2);
+//! - among heads of one rank, the later `recorded_at` wins, then the higher claim id: the same rows give the same
+//!   head on every machine.
+
+use crate::forms::{Basis, Evidence, Outcome, OutcomeValue};
+use core_pack_api::base::fingerprint::Id;
+
+/// The most rows one `meetings.outcome.record` may cite: a ceiling on what the caller chose, set high.
+pub const SOURCES_AT_MOST: usize = 256;
+
+/// The outcome one piece of machine evidence earns at `at_secs`, if any (`outcome_from_machine_evidence`).
+pub fn earned(event_start_secs: u64, evidence: Evidence, at_secs: u64) -> Option<OutcomeValue> {
+    let outcome = match evidence {
+        // A cancellation that arrives once the event has begun is an ordinary cancellation: the outcome stays unknown.
+        Evidence::CancelReceived if at_secs >= event_start_secs => return None,
+        Evidence::CancelReceived => Outcome::CancelledPreStart,
+        Evidence::Transcript | Evidence::JoinTelemetry => Outcome::Held,
+        Evidence::ExplicitNoShow => Outcome::NoShow,
+    };
+    Some(OutcomeValue { outcome, basis: Basis::Machine, recorded_at: at_secs })
+}
+
+/// An owner's answer, which machine evidence never replaces: owner-attested, and not the `unknown` of a reschedule.
+pub fn is_owner_answer(value: &OutcomeValue) -> bool {
+    value.basis == Basis::OwnerAttested && value.outcome != Outcome::Unknown
+}
+
+/// The head among the believed outcome claims of one event (`current_head`): `None` is silence, read as unknown.
+pub fn head(claims: &[(Id, OutcomeValue)]) -> Option<(Id, OutcomeValue)> {
+    claims.iter().copied().max_by_key(|(id, value)| (is_owner_answer(value), value.recorded_at, *id))
+}
+
+/// What the head reads as: silence is `unknown` (`project_event_outcome`).
+pub fn head_outcome(claims: &[(Id, OutcomeValue)]) -> Outcome {
+    head(claims).map_or(Outcome::Unknown, |(_, value)| value.outcome)
+}
+
+/// The machine claims that dispute an owner's answer at the head, oldest first; empty when the head is no owner's
+/// answer.
+pub fn disputing(claims: &[(Id, OutcomeValue)]) -> Vec<(Id, OutcomeValue)> {
+    let Some((_, answer)) = head(claims).filter(|(_, value)| is_owner_answer(value)) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(Id, OutcomeValue)> =
+        claims.iter().copied().filter(|(_, value)| value.basis == Basis::Machine && value.outcome != answer.outcome).collect();
+    found.sort_by_key(|(id, value)| (value.recorded_at, *id));
+    found
+}
+
+/// Whether the question is still due (`check_in_is_still_due`): a meeting, not cancelled, and no outcome claim
+/// at all (an owner's `unknown` counts as an answer here, as it did).
+pub fn ask_is_due(meeting: bool, cancelled: bool, claims: &[(Id, OutcomeValue)]) -> bool {
+    meeting && !cancelled && claims.is_empty()
+}
+
+/// The brief's moment: the start less the lead, or none when that falls before the epoch (`prep_fire_at`).
+pub fn brief_due_secs(start_secs: u64, lead_secs: u64) -> Option<u64> {
+    start_secs.checked_sub(lead_secs)
+}
+
+/// The question's first moment: the end plus the grace (`plan_outcome_check_in`).
+pub fn ask_due_secs(end_secs: u64, grace_secs: u64) -> u64 {
+    end_secs.saturating_add(grace_secs)
+}
+
+/// A late ask still runs inside the catch-up window after its moment; after it the question rests.
+pub fn ask_lapsed(due_secs: u64, catch_up_secs: u64, now_secs: u64) -> bool {
+    now_secs > due_secs.saturating_add(catch_up_secs)
+}
+
+const SECS_PER_DAY: i64 = 86_400;
+
+/// The moment of the one morning re-ask for a question first asked at `asked_at`: `hour`:00 on the next local
+/// calendar day, `offset_minutes_at` the zone's offset at an instant, so a daylight-saving change overnight still
+/// lands on the morning's own clock (`plan_check_in_re_ask`, kept line for line).
+pub fn re_ask_secs(asked_at: u64, hour: u8, offset_minutes_at: impl Fn(u64) -> i16) -> u64 {
+    let offset_secs = |at: u64| i64::from(offset_minutes_at(at)) * 60;
+    let asked = i64::try_from(asked_at).unwrap_or(i64::MAX);
+    let morning_local = asked
+        .saturating_add(offset_secs(asked_at))
+        .div_euclid(SECS_PER_DAY)
+        .saturating_add(1)
+        .saturating_mul(SECS_PER_DAY)
+        .saturating_add(i64::from(hour) * 3_600);
+    let estimate = morning_local.saturating_sub(offset_secs(asked_at));
+    let morning_offset = offset_secs(u64::try_from(estimate).unwrap_or(asked_at));
+    u64::try_from(morning_local.saturating_sub(morning_offset)).unwrap_or(asked_at)
+}
