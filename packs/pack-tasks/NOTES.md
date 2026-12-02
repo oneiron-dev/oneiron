@@ -1,9 +1,9 @@
 # pack-tasks
 
-`cargo check -p pack-tasks` after a one-line edit: 0.59 to 0.68 s. `cargo test -p pack-tasks`: 4.4 to 5.7 s (58 tests: 34 of
-the declaration and the pure parts, 24 through the base host). Lines of Rust: 5,174, of which 3,409 are code and 1,765
-tests. Measured on the builders' machine with `tools/crate_seconds.sh pack-tasks` (twice) and `tools/check_budget.py`,
-at the end of the second run, while many other builds ran (load about 45).
+`cargo check -p pack-tasks` after a one-line edit: 0.42 s. `cargo test -p pack-tasks`: 2.7 s (60 tests: 35 of the
+declaration and the pure parts, 25 through the base host). Lines of Rust: 5,371, of which 3,488 are code and 1,883
+tests. Measured on the builders' machine with `tools/crate_seconds.sh pack-tasks` and `tools/check_budget.py`, at the
+end of the third run (load about 18).
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
 ask), the facts of who owns it, who it is assigned to and who holds it, its results, and its questions to people. A
@@ -131,8 +131,9 @@ words with the body switched off. What does stay:
   FOUND IN THE THIRD RUN AND NOT CARRIED (lines for the lead): a STALE ask (`TV/ask_settlement.rs`, `is_stale`,
   lines 489 to 572): an ask whose task is gone or cancelled, or whose asker is no longer that task's owner or
   assignee, was cut as stale on its next word and decided nothing (hold); here a word on such an ask still settles
-  it. The old fold's facts `HumanAssigned` and `ConsentRequired` have no fact here: no verb of this pack writes
-  them (an interruption that asks for a person is the core's hold). The old self-refusal at veto or full settled
+  it. Two of the old fold's eight kinds of fact have no fact here, because no verb of this pack writes them: the
+  one for an assignment made through a person's own door (kind 4) and the one that says an interruption needs a
+  person's verdict (kind 6; an act that waits for a person is the core's hold). The old self-refusal at veto or full settled
   the task as rejected with the reason (`TV/refusal.rs`, its header); here it gives the task back, as the pack's
   brief has it. The old terminal record of a task merged by the later finish time, a decision before an expiry on a
   tie, then the bytes (`TV/terminal_state.rs`, `merge_task_terminal_register`); here of several closing results the
