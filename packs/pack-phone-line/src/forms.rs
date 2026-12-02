@@ -14,6 +14,7 @@ pub mod names {
     pub const REPORT: Name = Name::new("phone.form.report");
     pub const CALL_CHANGED: Name = Name::new("phone.form.call_changed");
     pub const CALL_REF: Name = Name::new("phone.form.call_ref");
+    pub const ANSWERED: Name = Name::new("phone.form.answered");
     pub const REVIEW_ARGS: Name = Name::new("phone.form.review_args");
     pub const READ_ARGS: Name = Name::new("phone.form.read_args");
     pub const CALLS: Name = Name::new("phone.form.calls");
@@ -58,6 +59,17 @@ pub struct CallChanged {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallRef {
     pub call: RowKey,
+}
+
+/// `phone.answer`'s answer, handed to the bridge and NOT kept by the Gate (it carries the session's state): the call,
+/// its state, the state of `voice.session` the bridge hands in with the next part, and what the bridge tells the caller
+/// first (a recording is announced while `phone.recording` is on).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answered {
+    pub call: RowKey,
+    pub state: CallState,
+    pub session: Vec<u8>,
+    pub announce_recording: bool,
 }
 
 /// `phone.review`'s input; its answer is the same form (what the row says now).

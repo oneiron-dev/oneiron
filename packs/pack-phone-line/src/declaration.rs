@@ -57,10 +57,12 @@ fn own_verbs() -> Vec<VerbDecl> {
     // The arrival records what happened: it cannot be taken back.
     let arrive = VerbDecl::write(verbs::ARRIVE, form::REPORT, form::CALL_CHANGED, REVERSIBLE_WORK, Undo::OneWay, &rows);
     // What was said is not taken back; the call is ended through `voice`. It shows to the caller (a contact).
+    // Its answer carries the session's state for the bridge: not kept (a repeat is told "done, not at hand").
     let answer = VerbDecl {
         losses: vec![Loss::SecretLeaving],
         shows_to: ShownTo::Input { people: false, contacts: true },
-        ..VerbDecl::write(verbs::ANSWER, form::CALL_REF, form::CALL_CHANGED, OUTBOUND_SEND, Undo::OneWay, &rows)
+        answer_not_kept: true,
+        ..VerbDecl::write(verbs::ANSWER, form::CALL_REF, form::ANSWERED, OUTBOUND_SEND, Undo::OneWay, &rows)
     };
     let review = VerbDecl::write(verbs::REVIEW, form::REVIEW_ARGS, form::REVIEW_ARGS, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::REVIEW }, &rows);
     vec![arrive, answer, review, VerbDecl::read(verbs::READ, form::READ_ARGS, form::CALLS)]
