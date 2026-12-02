@@ -4,7 +4,9 @@
 //! people are bound by code to the texts the call showed. The call is `model.generate.unkept`: the answer carries the
 //! passage's words and is kept nowhere. A held call is not waited on (`nobody_waits`): its row is not read in this
 //! call; that the core refuses such a call instead of holding it is need G41. The call names in `binds` every row
-//! whose words go into its request (the source and each text row), so that a yes is judged on them.
+//! whose words go into its request (the source and each text row), so that a yes is judged on them, and the hub's
+//! fill turn at the call's place (its page, section 0a, "A CALLER HELD FIRST"), so that one yes carries the walk.
+//! NEED-NOW CE3-N1: an edit appended to a message's document is no row version the core checks at the yes.
 
 use super::reads::per_mille;
 use crate::call_labels::{CallLabelMap, LabelKind};
@@ -15,6 +17,8 @@ use crate::quote_binding::QuoteBinding;
 use crate::reply_wire::{CandidateSubject, Evidence, ReplyFinish, check_extraction_reply, decode_ref, prospective_queries, resolve_subject};
 use crate::talk::TextSeen;
 use crate::theirs;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::{ActInput, CoreCalls, InnerCall};
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,7 +48,7 @@ fn finish(finish: &Finish) -> ReplyFinish {
 }
 
 /// One reading of `texts` (the pieces of one row the speakers admit).
-pub(super) fn read_by_model(core: &dyn CoreCalls, source: &SourceAt, texts: &[TextSeen], hints: i64, admitted: &[Speaker]) -> Reading {
+pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceAt, texts: &[TextSeen], hints: i64, admitted: &[Speaker]) -> Reading {
     let mut labels: CallLabelMap<RowKey> = CallLabelMap::default();
     let shown: BTreeMap<RowKey, String> = texts.iter().map(|t| (t.text_row.clone(), t.text.clone())).collect();
     let listed: Vec<serde_json::Value> = texts
@@ -66,7 +70,9 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, source: &SourceAt, texts: &[Te
         voice: None,
     };
     let Ok(args) = postcard::to_allocvec(&call) else { return Reading::NotRead };
-    let binds: BTreeSet<RowKey> = std::iter::once(source.key.clone()).chain(texts.iter().map(|t| t.text_row.clone())).collect();
+    // NAMES[model-routing] section 0a: the fill turn of the place the hub's walk runs at.
+    let fill_turn = RowKey::new(Name::new("model.fill"), postcard::to_allocvec(&place).expect("a place encodes"));
+    let binds: BTreeSet<RowKey> = [source.key.clone(), fill_turn].into_iter().chain(texts.iter().map(|t| t.text_row.clone())).collect();
     let input = ActInput { args, binds: binds.into_iter().collect(), ..ActInput::default() }.encode();
     let answered = match core.call_verb(&theirs::MODEL_GENERATE, &input) {
         InnerCall::Done(bytes) => postcard::from_bytes::<CallAnswered>(&bytes).ok(),

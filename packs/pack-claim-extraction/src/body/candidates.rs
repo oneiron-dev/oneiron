@@ -17,7 +17,7 @@ use core_pack_api::rows::store::RowKey;
 use crate::talk::{NoText, TextSeen, texts_of};
 use crate::{theirs, words};
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 
@@ -70,8 +70,15 @@ impl ExtractBody {
                 found.unread.push(Unread { source, why: UnreadWhy::NotRead });
                 continue;
             }
+            // FAIL CLOSED (G109): no route is PROVED allowed for a row's words yet (an offer's locality is the
+            // catalogue's word), so only words public to every route are handed to a model; any other row is not
+            // read, with its reason, and nothing leaves.
+            if texts.iter().any(|t| t.level > level::PUBLIC) {
+                found.unread.push(Unread { source, why: UnreadWhy::RouteNotProved });
+                continue;
+            }
             let hints = self.setting_int(cx, &crate::keys::HINTS_ASK);
-            match read_by_model(core, &source, &texts, hints, &admitted) {
+            match read_by_model(core, cx.place, &source, &texts, hints, &admitted) {
                 Reading::Read(candidates, left) => {
                     found.candidates.extend(candidates);
                     found.left_out.extend(left);

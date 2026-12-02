@@ -132,7 +132,10 @@ fn a_held_reading_stops_the_calls_readings_and_the_rows_read_before_it_keep_thei
     assert_eq!(found.unread.iter().map(|u| (u.source.key.clone(), u.why)).collect::<Vec<_>>(), vec![(sources[1].key.clone(), UnreadWhy::NotRead), (sources[2].key.clone(), UnreadWhy::NotRead)]);
     let readings = core.readings.borrow();
     assert_eq!(readings.len(), 2, "one reading served, one held (its ask stands), no third started");
-    assert_eq!(*readings, vec![vec![sources[0].key.clone()], vec![sources[1].key.clone()]], "each call names the row whose words go into its request");
+    // Each call names the row whose words go into its request, and the hub's fill turn at the call's place (its
+    // page, section 0a "A CALLER HELD FIRST"), so that one yes carries the walk below it.
+    let fill_turn = RowKey::new(Name::new("model.fill"), postcard::to_allocvec(&place()).expect("plain"));
+    assert_eq!(*readings, vec![vec![sources[0].key.clone(), fill_turn.clone()], vec![sources[1].key.clone(), fill_turn]], "each call names its rows");
 }
 
 /// A model's candidate with an empty predicate is left out with its reason, never dropped unsaid; the reply's other

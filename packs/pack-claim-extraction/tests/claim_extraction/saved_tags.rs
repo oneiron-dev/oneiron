@@ -177,8 +177,8 @@ fn version_of(vault: &mut Vault, key: &RowKey) -> core_pack_api::base::fingerpri
 
 /// Group C of the second mend: candidates come from saved tags only when the observation covers the turn as the
 /// old code required. Held tags an import hands in (their model is the import's word) and tags gone stale after an
-/// edit of the message give NO candidate from their offsets: the row is read by a model, and with none bound it is
-/// answered not read.
+/// edit of the message give NO candidate from their offsets: the row falls to a reading by a model, which a private
+/// turn does not get while no route is proved (G109).
 #[test]
 fn held_tags_and_stale_tags_give_no_candidate_from_their_offsets() {
     let mut vault = vault();
@@ -190,7 +190,7 @@ fn held_tags_and_stale_tags_give_no_candidate_from_their_offsets() {
     let version = version_of(&mut vault, &turn);
     let found = candidates(&mut vault, vec![SourceAt { key: turn, version }]);
     assert!(found.candidates.is_empty(), "{found:?}");
-    assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![UnreadWhy::NotRead], "{found:?}");
+    assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![UnreadWhy::RouteNotProved], "{found:?}");
 
     // Tagged by the armed tagger, then the message is edited: the same byte offsets now name other words.
     let tagged = tagged_turn(&mut vault, "e1", "A", WORDS);
@@ -201,7 +201,7 @@ fn held_tags_and_stale_tags_give_no_candidate_from_their_offsets() {
     let version = version_of(&mut vault, &tagged.key);
     let found = candidates(&mut vault, vec![SourceAt { key: tagged.key, version }]);
     assert!(found.candidates.is_empty(), "no candidate from stale offsets: {found:?}");
-    assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![UnreadWhy::NotRead], "{found:?}");
+    assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![UnreadWhy::RouteNotProved], "{found:?}");
 }
 
 /// Group A of the second mend (a turn's list is its writer's): a turn at home whose list names a message of a turn

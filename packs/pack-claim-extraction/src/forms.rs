@@ -127,6 +127,9 @@ pub enum UnreadWhy {
     /// The turn names a message that does not name that turn back, or that lies outside the turn's place: nothing of
     /// the turn is read (added at the end: the numbers before it stay as published).
     NotOfTheTurn,
+    /// No saved tags, and the words are not public: no route is proved allowed for them (G109), so no model is
+    /// handed them and nothing leaves.
+    RouteNotProved,
 }
 
 /// Why one relation of a source's saved tags gave no candidate.
