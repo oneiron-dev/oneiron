@@ -2,7 +2,7 @@
 //! and inside the act's place; every row it writes hangs on that row and is written at that row's place.
 
 pub(crate) mod files;
-mod pointers;
+pub(crate) mod pointers;
 pub(crate) mod threads;
 
 use crate::{PACK, fills, keys, kinds, port, tables, verbs, words};

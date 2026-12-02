@@ -22,6 +22,7 @@ pub mod serve_check;
 pub mod thread_text;
 pub mod version_numbering;
 
+pub use body::pointers::pointer_key;
 pub use body::{ArtifactsBody, file_key, version_key};
 pub use declaration::{VERSION, declaration};
 

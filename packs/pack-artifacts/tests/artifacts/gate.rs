@@ -7,7 +7,7 @@ use core_grant::Reach;
 use core_pack_api::Audience;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
-use pack_artifacts::{PACK, keys, kinds, tables, version_key, words};
+use pack_artifacts::{PACK, keys, kinds, pointer_key, tables, version_key, words};
 use std::collections::BTreeMap;
 
 /// Sentence 1.
@@ -194,12 +194,12 @@ fn after_a_close_a_reopen_and_a_tick_the_pointer_names_the_same_version_and_a_re
     assert_eq!((served.version, served.bytes.as_slice()), (1, b"first draft".as_slice()), "the pointer names the same version after the reopen");
 
     let repoint = Repoint { artifact: file.clone(), pointer: Pointer::Published, expected: 1, version: 2 };
-    let moved = vault.owner_frame(verbs::REPOINT, ActInput { binds: vec![version_key(first.file, 2)], ..frame_of(&repoint) }, home());
+    let moved = vault.owner_frame(verbs::REPOINT, ActInput { binds: vec![version_key(first.file, 2), pointer_key(&file, Pointer::Published)], ..frame_of(&repoint) }, home());
     vault.done_or_confirmed(moved, &verbs::REPOINT);
     // A second caller who read the pointer at version 1 and asks for the same move: it does not land again.
     let late = vault.let_in("Late", Some(home()));
     vault.give(Holder::person(late.person), None, &[verbs::REPOINT], Reach::At(home()));
-    let again = vault.call(Some(late.key), verbs::REPOINT, ActInput { binds: vec![version_key(first.file, 2)], ..frame_of(&repoint) }, home());
+    let again = vault.call(Some(late.key), verbs::REPOINT, ActInput { binds: vec![version_key(first.file, 2), pointer_key(&file, Pointer::Published)], ..frame_of(&repoint) }, home());
     let refused_or_held = match again {
         CallAnswer::Held { held, .. } => {
             vault.answer_the_ask_of(held);
@@ -336,6 +336,35 @@ fn the_setting_that_names_a_kinds_filler_is_risky_and_a_member_does_not_change_i
     vault.give(Holder::person(ned.person), None, &[Name::new("setting.set")], Reach::At(core_vault::log::log_place()));
     let another = Value::Map(BTreeMap::from([(kinds::FILE.as_str().to_owned(), Value::Name(sketches::PACK))]));
     assert_eq!(word(vault.set(Some(ned.key), keys::KIND_FILLERS, another)), Name::new("setting.risky_needs_owner"));
+}
+
+/// A held repoint is made from two rows: the new version's, and the pointer's (its tier and its readers go on to
+/// the new version). The call names both, so a pointer published again between the ask and the yes, here to more
+/// readers, is not moved under that yes.
+#[test]
+fn a_pointer_published_again_between_the_ask_and_the_yes_is_not_moved_under_that_yes() {
+    let mut vault = vault();
+    let ada = vault.let_in("Ada", Some(home()));
+    vault.give(Holder::person(ada.person), None, &[verbs::REPOINT], Reach::At(home()));
+    let (file, first) = uploaded(&mut vault, None, "first draft");
+    uploaded(&mut vault, Some(first.file), "second draft");
+    let private = Publish { artifact: file.clone(), version: 1, pointer: Pointer::Published, tier: Some(Tier::Private) };
+    let published = vault.owner_frame(verbs::PUBLISH, ActInput { binds: vec![version_key(first.file, 1)], ..frame_of(&private) }, home());
+    vault.done_or_confirmed(published, &verbs::PUBLISH);
+
+    let repoint = Repoint { artifact: file.clone(), pointer: Pointer::Published, expected: 1, version: 2 };
+    let frame = ActInput { binds: vec![version_key(first.file, 2), pointer_key(&file, Pointer::Published)], ..frame_of(&repoint) };
+    let held = match vault.call(Some(ada.key), verbs::REPOINT, frame, home()) {
+        CallAnswer::Held { held, .. } => held,
+        other => panic!("a member's repoint is held: {other:?}"),
+    };
+    // The Owner asked about a private pointer. Before the yes it is published to the place's members.
+    publish_for_the_place(&mut vault, first.file, 1);
+    vault.answer_the_ask_of(held);
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    assert!(receipts.iter().all(|receipt| !(receipt.verb == verbs::REPOINT && receipt.end == ReceiptEnd::Applied)), "no repoint is applied under the yes: {receipts:?} {refusals:?}");
+    let served: BytesRead = vault.owner(verbs::SERVE, &serve_of(&file), home());
+    assert_eq!((served.version, served.bytes.as_slice()), (1, b"first draft".as_slice()), "the wider pointer still names version 1");
 }
 
 /// A restore carries a thread back by its exact stored address, never by a diff: the span shrank at version 2, and

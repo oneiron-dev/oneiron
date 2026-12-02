@@ -40,7 +40,9 @@ fn name_of(pointer: Pointer) -> PointerName {
     }
 }
 
-fn pointer_key(artifact: &RowKey, pointer: Pointer) -> RowKey {
+/// The key of a pointer's row: the artifact's key, then `/p/` and the pointer's name. A call of `artifacts.repoint`
+/// that may be held names it in `ActInput::binds`: the pointer's tier and readers go on to the new version.
+pub fn pointer_key(artifact: &RowKey, pointer: Pointer) -> RowKey {
     under(tables::POINTER, artifact, &[b"/p/", name_of(pointer).as_str().as_bytes()])
 }
 
