@@ -1,13 +1,13 @@
 # pack-e-sign: notes of the first build
 
 `cargo check -p pack-e-sign` after a one-line edit: 0.50 to 0.60 s. `cargo test -p pack-e-sign`: 2.3 to 3.2 s
-(59 tests: 40 in the library, 19 through the base host). Lines of Rust: 6,434, of which 4,353 are code and 2,081
+(59 tests: 40 in the library, 19 through the base host). Lines of Rust: 6,433, of which 4,353 are code and 2,080
 tests. Measured with `tools/crate_seconds.sh pack-e-sign`, three times, on the builders' machine while other builds
 ran (load 9 to 15).
 
 The pure parts were ported before this build (`PORTED.md` lists each module and the old lines it stands for). This
 build added the declaration, the forms, the body and the tests through the base host: 1,373 lines of code
-(`lib.rs`, `declaration.rs`, `forms.rs`, `seal_port.rs`, `body.rs`) and 874 lines of tests.
+(`lib.rs`, `declaration.rs`, `forms.rs`, `seal_port.rs`, `body.rs`) and 873 lines of tests.
 
 ## What is built
 
