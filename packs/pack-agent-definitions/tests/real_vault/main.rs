@@ -4,3 +4,4 @@
 mod harness;
 mod mends;
 mod sentences;
+mod tap;

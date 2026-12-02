@@ -25,6 +25,9 @@ pub mod rules;
 mod tests;
 
 pub use body::AgentDefinitionsBody;
+/// The keys of a definition's rows, for a caller that names them in `ActInput::binds` (the core's landings 61 and
+/// 70): the state row (on or off, retired, the newest version), a version's entity and a version's form row.
+pub use body::{form_key, state_key, version_key};
 pub use declaration::{DEFAULT_SEAT, VERSION, declaration};
 
 use core_pack_api::base::fingerprint::Purpose;
@@ -46,7 +49,7 @@ pub mod kinds {
     /// One row per definition: on or off, retired, its newest version. Ids, numbers and states only.
     pub const STATE: Name = Name::new("agentdef.state");
     /// This resident, or this child run, was made from this version, by whom. Written once, keyed by the
-    /// definition's id first. No verb writes it yet: the admit waits for G6-15, the spawn is `agent-dispatch`'s.
+    /// definition's id first. No verb writes it yet: the admit waits for ADEF-NEW-6, the spawn is `agent-dispatch`'s.
     pub const MADE: Name = Name::new("agentdef.made");
 }
 
@@ -110,7 +113,7 @@ pub mod purposes {
 }
 
 /// The words a done act's receipt ends in (`Answer::ending_in`). The brief's `admitted` and `narrowed` wait for
-/// the admit (G6-15) and the narrowing (ADEF-NEW-1, G31): no code says them yet, so they are not declared.
+/// the admit (ADEF-NEW-6) and the narrowing (ADEF-NEW-1, G31): no code says them yet, so they are not declared.
 pub mod receipt_words {
     use core_pack_api::base::register::Name;
     pub const SAVED: Name = Name::new("agentdef.receipt.saved");
