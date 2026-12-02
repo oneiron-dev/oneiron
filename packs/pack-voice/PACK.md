@@ -12,7 +12,8 @@ live call holds ids, a number and a digest, and is deleted when the call ends.
   done"), with the call's state for the next
   part. The caller keeps the state and the sound between two parts, and hands the state back once: a state that
   is not the one last handed out to that caller at that place is refused (`voice.state_unreadable`).
-- `voice.sessions`: which calls are live, and where.
+- `voice.sessions`: which calls are live, and where: the calls a part was done of within the last day. A call
+  whose caller went without an end is listed no longer after that, and that person's next start clears its row.
 
 A cut: speech held for `voice.cut.hold` with a word that is not a listener's sound takes the floor, and speech held
 for `voice.cut.sustained` takes it with no clear word. A listener's sound (`voice.listen.words`) starts no reply.
@@ -22,12 +23,14 @@ and nothing where it confirmed none.
 A reply's sound is handed out one clause a part, and only while the roster of the part is the roster the reply was
 made for: someone who joins or leaves cuts the reply first. No call is taken for the caller's own: nothing proves
 that nobody else hears. `voice.transcripts.keep` is read for every call; off, nothing of the call may be kept, and
-until the pack `model` can hear and speak without keeping an answer such a call is refused
-(`voice.keeping_off_not_served`). A voice that was asked for speaks only through an offer of its own provider; where
+until the pack `model` can hear and speak without keeping an answer such a call is refused, and so is `voice.say`
+(`voice.keeping_off_not_served`). A reply is checked by the Owner's rules (`egress-policy`) a SENTENCE at a time,
+whole, before anything of it is spoken: a verdict "stop" cuts the reply at that sentence, after the ones before it. A voice that was asked for speaks only through an offer of its own provider; where
 that cannot be, nothing is said in another voice (`voice.voice_not_bound`).
 
 No act of this pack waits for a yes. Where a call it makes inside is held for a person's answer, the act ends
-refused with `voice.inner_act_held`, nothing of it is kept, and the caller sends it again once the ask is answered.
+refused with `voice.inner_act_held`, nothing of it is kept (the held call and its ask end with it), and the caller
+sends it again once the ask is answered.
 One thing the pack cannot do: when the Gate holds `voice.session` or `voice.say` ITSELF for a yes before the body
 runs (a member's call under an asking policy), the Gate keeps the held act's input, which is the person's sound
 and the call's state, until the answer. Until the core can hold an act without keeping its input (the pack's need

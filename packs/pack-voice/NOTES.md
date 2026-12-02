@@ -8,6 +8,7 @@
 | lines of tests | 2,735 (1,999 beside the code, 736 under `tests/voice/`); the mend run added 739 |
 | `cargo check -p pack-voice` after a one-line edit | 0.71 s, 0.82 s, 0.79 s |
 | `cargo test -p pack-voice` after a one-line edit, build and run | 4.5 s, 4.1 s, 4.8 s (111 tests: 98 beside the code in 0.7 s, 13 doors in 1.2 s) |
+| after the second mend run | 93 lines of code more (net), 210 of tests; 119 tests (105 beside the code in 0.6 s, 14 doors in 0.7 s to 1.4 s); `cargo check` after a one-line edit 1.0 s, `cargo test` build and run 4.1 s (one run each, load about 5) |
 | old lines the pack stands for | 21,190 (3,328 of them tests read as cases, 6,956 dropped) |
 
 `tools/crate_seconds.sh` was not run: it checks the whole workspace, on a machine shared with eleven builders.
@@ -41,6 +42,36 @@ what was handed out (both read the player's count now); the voice of `voice.say`
 frame, and an empty audience is the caller's own whole view, though a stranger nobody named may hear the reply (it
 waits for G8 and G119, with the line on who speaks).
 
+## The second mend run: the lines of the second reading
+
+A second reader read the first mend and wrote of its eleven heavy lines: five mended, six half; one new heavy line
+and three medium ones. This run took the five lines its lead named; each was checked in the code first.
+
+| line of the reading | what was found | the mend, and its door (red before) |
+|---|---|---|
+| the verdict was asked for each CLAUSE (`body/session.rs`), and a clause ends at a comma or after six words | true: a card number after five words was in no clause, and was spoken | what is judged is the SENTENCE, whole, before anything of it reaches the cutter or a speech call; a sentence is judged when the clauses before it are out, and a "stop" cuts the reply there; a reply with no sentence end is judged whole (`clauses::first_sentence`). `a_pattern_across_a_six_word_cut_or_across_a_comma_is_judged_in_its_whole_sentence_and_is_not_spoken_and_the_clauses_before_that_sentence_are`; through the Gate `with_a_rule_of_egress_policy_in_force_a_verdict_stop_cuts_the_reply_with_voice_cut_by_verdict` |
+| `voice.say` still spoke through the kept speech call with keeping off | true | one rule for both doors (`served_only_while_kept`): refused `voice.keeping_off_not_served` before any nested call. `with_keeping_off_voice_say_is_refused_with_the_word_and_the_reason_of_a_call_and_makes_no_nested_call`, and in the Gate's door of keeping off |
+| a caller that crashes or never hangs up leaves its call's row for ever; `voice.sessions` was a constant empty list | true | a row is live for a day after its last part (`CALL_ROW_LIVE_MS`); `voice.sessions` lists the live ones; that person's next start at that place deletes the rest. `voice_sessions_lists_the_calls_whose_row_is_live_and_a_row_older_than_the_ceiling_is_not_listed_and_is_deleted_at_the_next_start_of_that_person`; through the Gate `voice_sessions_lists_a_live_call_and_today_still_after_a_close_a_reopen_and_a_tick_and_once_the_call_ended_no_call_no_ask_and_no_row_of_it_is_left` |
+| a held inner call leaves its held row, with its input, when the outer part ends refused (`body/mod.rs`) | NOT SO for an act that ends refused: the Gate ends the held inner act and its ask with it, and the input is in no stored row (`a_say_whose_speech_call_is_held_ends_refused_and_the_held_inner_act_goes_with_it_no_ask_stands_and_the_text_is_in_no_stored_row`, through the Gate, with a filler that asks first). TRUE for a part that told a stop first: it is answered, so it ends DONE with `NotDone`, and an act that ends done keeps its held inner act | the pack cannot drop it: VOICE-N3 has the line; `today_a_part_that_told_a_stop_and_then_met_a_held_speech_call_ends_done_with_not_done_and_drops_no_held_inner_act` pins today. The refusal for an answer not at hand no longer says "ask again": `an_answer_not_at_hand_ends_the_act_and_its_refusal_says_that_sending_again_makes_the_calls_a_second_time` |
+| the check of the voice's provider is an act of its own before the speech call (`body/say.rs`) | true: between the two the hub's walk can fail over, and the clause and the voice's id then reach another provider; only its sound is dropped | nothing changed here: the check stays. The window closes when the hub's walk stays at the voice's provider by itself (asked of the hub: NAMES-GAP[model-routing]); the check is then a second lock |
+
+The same faults elsewhere (the twins): a text is cut for speech in one more place, `voice.say`, and no verdict is
+asked there at all (its text is the caller's own, said to the caller alone: CHOICE[VOICE-4]); the kept speech call
+with keeping off had one more door, `voice.say` (mended above), and no third (the parts that stop and end a call
+make no hearing and no speech call); a row left for ever: the call's row is the pack's only kind. NOT mended, the
+same kind: a pattern that lies across a SENTENCE end is not seen (the old code judged sentences too); turns owed in
+the state of a caller that never comes back are lost with it (they were never rows).
+
+What the sentence rule changed for a caller: a reply that a rule stops is cut AT the stopped sentence. The sentences
+before it were spoken (the old code spoke them too); the first mend spoke nothing of such a reply. A stop by a
+verdict after sound was handed out waits, like every stop, for the player's count before the agent's turn is
+written. The state's form is 3: a state of form 2 is refused as unreadable (a call in flight over the change starts
+again).
+
+NOT done of this line: a job of the pack's own that deletes the stale rows. It can be declared (one arming for each
+call's row, due a day after its last part, reversible work with no ask: the guide's part on jobs); this run had no
+time left for it, and that person's next start does the same work.
+
 ## What a caller meets after the mend run
 
 - A part more: `More { epoch }`, at the end of `PartIn`. A reply's sound comes ONE clause a part; ask for the next
@@ -55,6 +86,11 @@ waits for G8 and G119, with the line on who speaks).
 - After `StopPlaying` and before `Drained`, send `Played` with the player's count: with no count nothing of the
   reply is recorded as said.
 - One kind of row, `voice.call`: the call's id, a sequence and a digest. One verb more is called: `model.offers`.
+- SINCE THE SECOND MEND RUN: `voice.say` is refused with keeping off, with the word of a call. `voice.sessions`
+  lists the calls whose row is live (a part within the last day), each with its place and its start. A reply that a
+  rule stops is cut at the stopped sentence: the sentences before it come as sound first, then `StopPlaying`. A
+  state whose call's row was cleared (no part for a day, then a start of the same person) is refused
+  `voice.call_ended`. The row gains the moment the call started.
 
 ## What is built
 
@@ -72,9 +108,9 @@ outside the vault.
   heard, one clause of sound, "no more sound of this reply", "stop playing" with its word, "the call ended", "not
   done". WHO CAN HEAR is the audience of the frame of
   each part, which the Gate judges.
-- **`voice.sessions`**: a read. It lists no call today: a part of a call lives for the length of one act, and a
-  call's row says a call was started and not ended, not that it is live (a caller who never hangs up leaves it).
-  It fills when an act can stay open (need G75).
+- **`voice.sessions`**: a read. It lists the calls whose row is live: a row is put again by every part, and one no
+  part has touched for a day (`CALL_ROW_LIVE_MS`) is of a caller that is gone. A call that ends with its process
+  waits for an act that stays open (need G75).
 - **The spine** (`src/body/session.rs`) calls the ported modules and reaches every other pack by a nested call:
   `model.transcribe` hears an utterance in the part that ends it (cut at `voice.utterance.max_seconds` into several
   calls); the floor decides; `recall.ask` is asked at the call's place with the roster as its audience and the deadline
@@ -146,15 +182,15 @@ outside the vault.
 
 | # | state | what holds, and the test | what does not, and why |
 |---|---|---|---|
-| 1 | NOT PASSED | Sound in parts, in the text's order; no row of the pack and no kept answer of a `voice.*` verb holds it; one receipt of `model.speak` under the act for each part: `voice_say_with_a_filler_of_the_speech_slot_returns_sound_in_parts_and_no_row_and_no_kept_answer_of_a_voice_verb_holds_sound_and_each_part_is_one_speech_receipt_under_the_act` | "No kept answer of the Store holds sound": the hub keeps the answers of `model.speak` and of its attempt (NAMES-GAP[model-routing]: `model.speak.unkept`); the test pins today's kept answers as today's. "The receipt counts the parts": VOICE-N1. A hold of `voice.say` before its body runs keeps its text: VOICE-N3. |
-| 2 | NOT PASSED | On the bench: `an_answered_exchange_is_two_turns_in_the_calls_thread_and_the_agents_turn_is_written_when_its_sound_was_played`, `with_the_pack_talk_not_installed_the_reply_is_spoken_a_cut_still_stops_the_player_and_the_part_that_settles_the_turns_is_refused_and_names_them`, `keeping_switched_off_during_a_call_drops_the_turns_owed_and_writes_none_and_a_value_that_does_not_read_keeps_none`. Through the Gate, against a STAND-IN for `talk`: `one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_the_end_of_the_call_leaves_no_row_of_the_pack`, `an_exchange_the_player_confirmed_is_two_turns_each_posted_once_under_its_own_once_key_through_the_stand_in_for_talk`; keeping off: `with_voice_transcripts_keep_off_a_call_does_not_start_or_hear_and_a_text_is_not_said_and_the_refusal_names_the_key_and_no_request_reaches_a_filler` | Waits for talk's names (NAMES-GAP[talk]: the stand-in proves what this pack sends, not what `talk` writes). G75 (the call is one act with one receipt). With keeping off the call is refused, not served off the record: NAMES-GAP[model-routing] (`model.transcribe.unkept`, `model.speak.unkept`). VOICE-N3. |
+| 1 | NOT PASSED | Sound in parts, in the text's order; no row of the pack and no kept answer of a `voice.*` verb holds it; one receipt of `model.speak` under the act for each part: `voice_say_with_a_filler_of_the_speech_slot_returns_sound_in_parts_and_no_row_and_no_kept_answer_of_a_voice_verb_holds_sound_and_each_part_is_one_speech_receipt_under_the_act` | "No kept answer of the Store holds sound": the hub keeps the answers of `model.speak` and of its attempt (NAMES-GAP[model-routing]: `model.speak.unkept`); the test pins today's kept answers as today's. "The receipt counts the parts": VOICE-N1. A hold of `voice.say` before its body runs keeps its text: VOICE-N3. With keeping off `voice.say` is refused, not served off the record: it waits for the hub (`model.speak.unkept`). In a bound voice a failover between the check and the speech call still sends the clause to another provider: it waits for the hub (its walk stays at the voice's provider). |
+| 2 | NOT PASSED | On the bench: `an_answered_exchange_is_two_turns_in_the_calls_thread_and_the_agents_turn_is_written_when_its_sound_was_played`, `with_the_pack_talk_not_installed_the_reply_is_spoken_a_cut_still_stops_the_player_and_the_part_that_settles_the_turns_is_refused_and_names_them`, `keeping_switched_off_during_a_call_drops_the_turns_owed_and_writes_none_and_a_value_that_does_not_read_keeps_none`. Through the Gate, against a STAND-IN for `talk`: `one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_the_end_of_the_call_leaves_no_row_of_the_pack`, `an_exchange_the_player_confirmed_is_two_turns_each_posted_once_under_its_own_once_key_through_the_stand_in_for_talk`; keeping off: `with_voice_transcripts_keep_off_a_call_does_not_start_or_hear_and_a_text_is_not_said_and_the_refusal_names_the_key_and_no_request_reaches_a_filler` | Waits for `talk` (NAMES-GAP[talk]: the stand-in proves what this pack sends, not what `talk` writes; the form of the once-key, `once_for`, is this pack's reading of its brief, and no real `talk` proves that a turn posted twice is written once). G75 (the call is one act with one receipt). With keeping off the call is refused, not served off the record: NAMES-GAP[model-routing] (`model.transcribe.unkept`, `model.speak.unkept`). VOICE-N3. |
 | 3 | NOT PASSED | On the bench: `speech_held_for_the_cut_hold_with_a_word_stops_the_player_and_the_agents_turn_holds_only_what_was_played`, `with_no_count_from_the_player_nothing_of_a_reply_is_recorded_as_said_and_a_count_short_of_the_reply_records_the_clauses_it_confirms`, `a_listeners_sound_of_any_length_changes_nothing`, `a_listeners_sound_handed_in_in_parts_before_its_end_takes_the_floor_by_no_hold`, `speech_held_for_the_sustained_hold_takes_the_floor_with_no_clear_word`. Through the Gate: the cut and its receipt word, in the test of the whole path | G75, G42, G25: "nothing of the old reply is played after it" is the caller's player until an act stays open; one clause at most is with the player when a cut comes. Waits for talk's names. |
-| 4 | NOT PASSED | The cut is pinned: `a_replys_sound_is_handed_out_one_clause_a_part_and_a_join_or_a_leave_before_the_next_clause_cuts_the_reply_first_and_speaks_no_more_of_it`; through the Gate, with a member who joins in the frame's audience: `a_join_between_two_clauses_cuts_the_reply_before_the_next_is_spoken_and_a_stop_told_with_a_part_that_is_then_refused_is_still_answered` (the second clause never reaches a filler), `someone_who_joins_while_a_reply_plays_stops_it_and_the_receipt_ends_in_voice_cut_roster_changed`. On the bench: `someone_who_enters_during_a_reply_stops_it_and_the_receipt_ends_in_the_roster_word`, `a_reply_is_made_from_what_recall_found_for_the_roster_of_that_moment_and_then_the_transcript` | G119: the roster is what the frame of each part names, not what a host proves at the moment of playing; the clause already with the player can still be played after a join. G75. The pack of recall has not landed, so the guest's row is not proved through the Gate. |
-| 5 | NOT PASSED | `voice_sessions_lists_a_live_call_and_today_still_after_a_close_a_reopen_and_a_tick_and_once_the_call_ended_no_call_no_ask_and_no_row_of_it_is_left`; the call's row and its state after a reopen: `a_state_handed_in_a_second_time_or_at_another_place_is_refused_and_the_calls_one_row_holds_no_word_and_is_deleted_when_the_call_ends` | "The turns written before are whole": waits for talk's names. No hold of money exists to be left open (MW-1). A hold of the verb itself keeps its input: VOICE-N3. |
+| 4 | NOT PASSED | The cut is pinned: `a_replys_sound_is_handed_out_one_clause_a_part_and_a_join_or_a_leave_before_the_next_clause_cuts_the_reply_first_and_speaks_no_more_of_it`; through the Gate, with a member who joins in the frame's audience: `a_join_between_two_clauses_cuts_the_reply_before_the_next_is_spoken_and_a_stop_told_with_a_part_that_is_then_refused_is_still_answered` (the second clause never reaches a filler), `someone_who_joins_while_a_reply_plays_stops_it_and_the_receipt_ends_in_voice_cut_roster_changed`. On the bench: `someone_who_enters_during_a_reply_stops_it_and_the_receipt_ends_in_the_roster_word`, `a_reply_is_made_from_what_recall_found_for_the_roster_of_that_moment_and_then_the_transcript` | Waits for the core, G119: the roster is what the frame of each part names, not what a host proves at the moment of playing; the clause already with the player can still be played after a join. G75. The pack of recall has not landed, so the guest's row is not proved through the Gate. |
+| 5 | NOT PASSED | `voice.sessions` reads the calls' rows, so the door can fail: `voice_sessions_lists_a_live_call_and_today_still_after_a_close_a_reopen_and_a_tick_and_once_the_call_ended_no_call_no_ask_and_no_row_of_it_is_left` (an ENDED call: no call listed, no ask, no row, after a close, a reopen and a tick), `voice_sessions_lists_the_calls_whose_row_is_live_and_a_row_older_than_the_ceiling_is_not_listed_and_is_deleted_at_the_next_start_of_that_person`; the call's row and its state after a reopen: `a_state_handed_in_a_second_time_or_at_another_place_is_refused_and_the_calls_one_row_holds_no_word_and_is_deleted_when_the_call_ends`; a held inner act goes with an act that ends refused: `a_say_whose_speech_call_is_held_ends_refused_and_the_held_inner_act_goes_with_it_no_ask_stands_and_the_text_is_in_no_stored_row` | "`voice.sessions` lists no call" after a crash: a call that was live at the close IS listed after it, until it ends or a day passes (its state is with its caller, who goes on): it waits for the core, G75 (an act open for the length of a call ends with its process). "The turns written before are whole": waits for `talk` (NAMES-GAP[talk]). No hold of money exists to be left open (MW-1). A hold of the verb itself keeps its input, and a part that told a stop keeps its held inner act: both wait for the core, VOICE-N3. |
 | 6 | NOT PASSED | No row of the pack holds a word or a sound (the call's row: ids, a number, a digest), and no kept answer of a `voice.*` verb does; with nothing confirmed as played the reply's words are in no stored row (the test of the whole path scans) | The call's turns are the pack `talk`'s. With keeping ON the words heard stay in the hub's kept answers of `model.transcribe` and its attempt, and the clip in those of `model.speak`; an erase of a turn does not reach them: VOICE-N2. With keeping off nothing is heard at all. |
 | 7 | PASSED | `a_member_with_no_grant_that_names_voice_session_is_refused_by_the_gate_and_the_body_is_not_called_and_the_owners_call_starts` (the Gate's word `grant.missing_power`) | |
 | 8 | NOT PASSED | A refused nested call ends the part with `voice.call_refused`, which carries the inner word and sentence; the call's row has not moved, so the call goes on with the same state; a stop told before the refusal stands (`NotDone`) | MW-1: a paid offer is not served, so Line takes and refuses no hold; G21. |
-| 9 | NOT PASSED | No socket, no outside request: `the_declaration_names_three_verbs_one_kind_of_row_that_goes_with_a_person_and_no_job_hook_port_or_outside_request`. A verdict "stop" cuts the reply: `with_a_rule_of_egress_policy_in_force_a_verdict_stop_cuts_the_reply_with_voice_cut_by_verdict` (the real pack, a pattern the Owner wrote), and a pattern across the cut of a clause: `a_pattern_that_lies_across_the_cut_of_a_long_clause_stops_the_reply_and_no_piece_of_it_is_spoken` | "With no rule no call of `egress.judge` is made": this body cannot know whether a rule of another pack is in force; it waits for a read verb of `egress-policy`. Today: no call when that pack is not installed, one call a clause when it is. |
+| 9 | NOT PASSED | No socket, no outside request: `the_declaration_names_three_verbs_one_kind_of_row_that_goes_with_a_person_and_no_job_hook_port_or_outside_request`. A verdict "stop" cuts the reply at its sentence: `with_a_rule_of_egress_policy_in_force_a_verdict_stop_cuts_the_reply_with_voice_cut_by_verdict` (the real pack, a pattern the Owner wrote), a pattern across a cut of the cadence: `a_pattern_across_a_six_word_cut_or_across_a_comma_is_judged_in_its_whole_sentence_and_is_not_spoken_and_the_clauses_before_that_sentence_are`, and across the cut of a long clause: `a_pattern_that_lies_across_the_cut_of_a_long_clause_stops_the_reply_and_no_piece_of_it_is_spoken` | "With no rule no call of `egress.judge` is made": this body cannot know whether a rule of another pack is in force; it waits for a read verb of `egress-policy`. Today: no call when that pack is not installed, one call a sentence when it is. |
 
 The four every pack owes: installed and used with no step by hand (every door test: the core's verb and one tick); a
 close, a reopen and a tick (sentence 5's test); a second reader who must not see (sentence 7's test: the same place
@@ -170,7 +206,8 @@ Of this pack: one small row for each call that was started and not ended, `voice
 of the last state handed out and a digest of it. No word, no sound, no name, no address. It is keyed by the person
 whose call it is and declared to go with that person (`goes_with` the core's `people.person`), it stays on the
 machine the call runs on, and the part that ends the call deletes it. A caller who never hangs up leaves it until
-the person goes: the Owner's erase of the person takes it (the door
+that person's next start at that place, a day or more after its last part, or until the person goes: the Owner's
+erase of the person takes it (the door
 `an_erase_of_the_person_whose_call_it_is_takes_the_calls_row_and_no_row_of_the_pack_is_left`). The answers of `voice.say` and `voice.session` are not kept; no refusal carries a word
 of content. The state of a call is handed to the caller.
 
@@ -179,9 +216,11 @@ hold the words heard (`model.transcribe`) and the clip (`model.speak`), and of e
 does not reach them (VOICE-N2). The reply is asked through the hub's twin off the record: its words are in a stored
 row only as the agent's turn, once the player confirmed them. With keeping off nothing is heard or spoken.
 
-One thing the Gate keeps that the pack cannot stop: the input of a HELD act. No act of this body waits, but when the
-Gate holds `voice.session` or `voice.say` itself before the body runs, or an inner hearing call is held for a yes,
-the held act's input (sound, text, the state) stays in the Gate's held rows until the answer: VOICE-N3.
+One thing the Gate keeps that the pack cannot stop: the input of a HELD act. No act of this body waits, and a held
+inner call ends with an act of this body that ends refused (its ask too; proved through the Gate). But when the
+Gate holds `voice.session` or `voice.say` itself before the body runs, the held act's input (sound, text, the
+state) stays in the Gate's held rows until the answer; and a part that told a stop ends done, so a hearing, reply
+or speech call that was held after the stop stands with its input until its ask is answered: VOICE-N3, both.
 
 ## What is NOT done, each with its reason
 
