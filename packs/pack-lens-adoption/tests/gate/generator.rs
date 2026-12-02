@@ -7,10 +7,13 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
-use pack_lens_adoption::forms::{GenerateRequest, Generated, ReadDecl, ReadRole};
+use pack_lens_adoption::forms::{ActionDecl, GenerateRequest, Generated, ReadDecl, ReadRole};
 
 pub const PACK: Name = Name::new("lensgen");
 pub const OTHER_PACK: Name = Name::new("lensgen2");
+/// A filler whose entry is an outbound send (as one that calls a model outside is): a member's call of it is held.
+pub const SENDING_PACK: Name = Name::new("lensgen3");
+pub const NOTES_ARCHIVE: Name = Name::new("notes.note.archive");
 pub const NOTES_FIND: Name = Name::new("notes.note.find");
 pub const TASKS_LIST: Name = Name::new("tasks.list");
 
@@ -32,6 +35,11 @@ pub fn tasks() -> ReadDecl {
     ReadDecl { handle: "tasks".into(), role: ReadRole::Timeline, verb: TASKS_LIST, args: Vec::new(), place_in_frame: false }
 }
 
+/// The one action of the case "another action": a control that archives a note.
+pub fn archive() -> ActionDecl {
+    ActionDecl { command: "archive".into(), verb: NOTES_ARCHIVE, input: Vec::new() }
+}
+
 /// The tree and the reads for a request: the cases of the gate's sentence 2. The filler writes for the kit and the
 /// contract it is handed (a first version: lens' own pair) and names only the read verbs it may name; the two cases
 /// that break a rule say so.
@@ -41,6 +49,7 @@ pub fn generated_for(request: &GenerateRequest) -> Generated {
     let (tree, reads) = match request.intent.as_str() {
         // An intent of a person's own words (the erase test's) gets the base view too.
         text if text == "the base view" || text.contains("lantern") => (tree_of(kit, apps, &["ledger_row"], "notes", "a"), allowed(vec![notes("a")])),
+        "another action" => (tree_of(kit, apps, &["ledger_row"], "notes", "a"), allowed(vec![notes("a")])),
         "another layout" => (tree_of(kit, apps, &["slip", "ledger_row"], "notes", "a"), allowed(vec![notes("a")])),
         "a copy edit" => (tree_of(kit, apps, &["ledger_row"], "notes", "other words"), allowed(vec![notes("a")])),
         "one more read" => (tree_of(kit, apps, &["ledger_row"], "notes", "a"), allowed(vec![notes("a"), tasks()])),
@@ -50,7 +59,8 @@ pub fn generated_for(request: &GenerateRequest) -> Generated {
         "another apps contract" => (tree_of(kit, apps + 1, &["ledger_row"], "notes", "a"), allowed(vec![notes("a")])),
         _ => (String::new(), Vec::new()),
     };
-    Generated { tree, reads, actions: Vec::new() }
+    let actions = if request.intent == "another action" { vec![archive()] } else { Vec::new() };
+    Generated { tree, reads, actions }
 }
 
 pub fn declaration(pack: Name) -> Declaration {
@@ -59,7 +69,8 @@ pub fn declaration(pack: Name) -> Declaration {
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(calls.clone(), calls, Shape::Table)];
     d.effects = vec![EffectDecl { name: rows.clone(), guarded: false }];
-    let verb = VerbDecl::write(entry.clone(), Name::new("lensadopt.form.generate_request"), Name::new("lensadopt.form.generated"), classes::REVERSIBLE_WORK, Undo::Unstated, &[rows]);
+    let (class, undo) = if pack == SENDING_PACK { (classes::OUTBOUND_SEND, Undo::OneWay) } else { (classes::REVERSIBLE_WORK, Undo::Unstated) };
+    let verb = VerbDecl::write(entry.clone(), Name::new("lensadopt.form.generate_request"), Name::new("lensadopt.form.generated"), class, undo, &[rows]);
     d.verbs = vec![verb.filling(Name::new("lensadopt.generator"), Name::new("lensadopt.generator.generate"))];
     d.ports_filled = vec![Name::new("lensadopt.generator")];
     d.grant_asked.powers = [entry].into_iter().collect();

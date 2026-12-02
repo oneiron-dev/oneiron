@@ -36,6 +36,11 @@ pub mod verbs {
     pub const SELECT: Name = Name::new("lensadopt.select");
     pub const CLEAR: Name = Name::new("lensadopt.clear");
     pub const REGEN: Name = Name::new("lensadopt.regen");
+    /// What `lensadopt.regen` does, and a layout-only version is selected in the same act when
+    /// `lensadopt.adopt_layout_only` is on. A power of its own.
+    pub const REGEN_AND_ADOPT: Name = Name::new("lensadopt.regenerate_and_adopt");
+    /// Names the pack that fills the generator for a slot. A power of its own.
+    pub const GENERATOR_SET: Name = Name::new("lensadopt.generator.set");
     pub const INTENT_SAVE: Name = Name::new("lensadopt.intent.save");
     pub const LIVE: Name = Name::new("lensadopt.live");
     pub const OFFERS: Name = Name::new("lensadopt.offers");
@@ -65,7 +70,8 @@ pub mod lens {
 /// Its Setting keys.
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// On: the proposer of a version with the same reads and another layout may select it (the next call).
+    /// On: the proposer of a version with the same reads and actions and another layout may select it, and
+    /// `lensadopt.regenerate_and_adopt` selects such a version in its own act.
     pub const ADOPT_LAYOUT_ONLY: Name = Name::new("lensadopt.adopt_layout_only");
     /// On: the proposer of a version may select it.
     pub const SELECT_OWN_PROPOSAL: Name = Name::new("lensadopt.select_own_proposal");
@@ -118,9 +124,11 @@ pub mod receipts {
     pub const OFFERED: Name = Name::new("lensadopt.offered");
     /// A version that reads more or other rows was offered.
     pub const READS_MORE: Name = Name::new("lensadopt.reads_more");
+    /// A version with the same reads whose controls stand for other verb calls was offered.
+    pub const ACTIONS_CHANGED: Name = Name::new("lensadopt.actions_changed");
     pub const ROLLED_BACK: Name = Name::new("lensadopt.rolled_back");
 
-    pub const ALL: &[Name] = &[SELECTED, CLEARED, OFFERED, READS_MORE, ROLLED_BACK];
+    pub const ALL: &[Name] = &[SELECTED, CLEARED, OFFERED, READS_MORE, ACTIONS_CHANGED, ROLLED_BACK];
 }
 
 /// The compiled body a host adds beside [`declaration`].

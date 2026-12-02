@@ -3,8 +3,9 @@
 //! takes `ExportArgs`; `lens.render` takes `RenderArgs` and answers `Rendered`; the port `lens.live` is asked in
 //! `LiveRequest` and answered in `LiveAnswer`. A tree is JSON text modelled on the old wire's `GeneratedLens`
 //! (`kit_version`, `apps_contract_version`, `root`; a node's `atom` names its `kind`): this pack reads the kinds, the
-//! handles and the two versions from it and validates nothing else of the wire. The fingerprint is over the reads
-//! alone, the structure over the atom kinds and handles (no text, no node id). It ships one file, for the slot the
+//! handles and the two versions from it and validates nothing else of the wire. The fingerprint is over the reads,
+//! the handles pointed at and the actions, each sorted, as lens publishes it; the structure over the atom kinds and
+//! handles (no text, no node id). `lens.export` names the proposer: the writer of the version's row. It ships one file, for the slot the
 //! tests use; `Rendered::render` is the drawn file's tree, and no read verb of a file is called (none is installed).
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -36,6 +37,8 @@ const TREE_REFUSED: Name = Name::new("lens.tree_refused");
 const NO_SUCH: Name = Name::new("lens.no_such");
 const UNREADABLE: Name = Name::new("lens.input_unreadable");
 const FINGERPRINT: Purpose = Purpose::new("lens.fingerprint");
+/// The leaf text of a version this stand-in exports with no proposer.
+pub const NO_PROPOSER: &str = "stored before a proposer was named";
 pub const KIT_VERSION: u16 = 3;
 pub const APPS_CONTRACT_VERSION: u16 = 1;
 /// Atom kinds of the old wire's kit (`GENERATED_LENS_ATOM_KINDS`), the ones these tests draw with.
@@ -178,7 +181,9 @@ fn check(file: &LensFile) -> Result<Checked, Refusal> {
     referenced.sort();
     referenced.dedup();
     let atoms = KIT.iter().map(|kind| AtomCount { primitive: kind.to_string(), count: kinds.iter().filter(|k| k == kind).count() as u32 }).filter(|count| count.count > 0).collect();
-    let fingerprint = Id::of(FINGERPRINT, &[&bytes(&reads), &bytes(&referenced)]);
+    let mut actions = file.actions.clone();
+    actions.sort();
+    let fingerprint = Id::of(FINGERPRINT, &[&bytes(&reads), &bytes(&referenced), &bytes(&actions)]);
     let structure = Id::of(FINGERPRINT, &[&bytes(&kinds), &bytes(&handles)]);
     Ok(Checked { fingerprint, structure, reads, referenced, atoms, kit_version, apps_contract_version })
 }
@@ -250,7 +255,10 @@ impl CompiledBody for LensStandIn {
             if !with_intent {
                 file.intent.clear();
             }
-            return answer(&Exported { version, fingerprint: check(&file)?.fingerprint, file: Some(file), file_hash }, Batch::new());
+            // The proposer is the writer the Gate stamped on the version's row; a version whose words say it was
+            // stored before lens named one has none.
+            let proposer = view.get(&RowKey::by_id(TABLE_ENTITY, version)).map(|row| row.stamp.who).filter(|_| !file.tree.contains(NO_PROPOSER));
+            return answer(&Exported { version, fingerprint: check(&file)?.fingerprint, file: Some(file), file_hash, proposer }, Batch::new());
         }
         if name == &RENDER {
             let RenderArgs { what, .. } = read(&args)?;

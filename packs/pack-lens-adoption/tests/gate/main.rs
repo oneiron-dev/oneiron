@@ -15,7 +15,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
 use lens_stand_in::{RenderArgs, RenderWhat, Rendered};
-use pack_lens_adoption::forms::{IntentArgs, IntentSaved, LensFile, Live, Offers, Proposed, RegenArgs, Regenerated, SelectArgs, Slot, SlotArgs};
+use pack_lens_adoption::forms::{GeneratorArgs, IntentArgs, IntentSaved, LensFile, Live, Offers, Proposed, RegenArgs, Regenerated, SelectArgs, Slot, SlotArgs, SlotWritten};
 use pack_lens_adoption::{keys, verbs};
 use proofs_host::{Build, LetIn, Vault, decode, done};
 use serde::Serialize;
@@ -33,19 +33,18 @@ pub fn slot() -> Slot {
     Slot { pack: Name::new("notes"), view: "inbox".into() }
 }
 
-fn packs() -> [core_pack_api::Declaration; 4] {
-    [lens_stand_in::declaration(), pack_lens_adoption::declaration(), generator::declaration(generator::PACK), generator::declaration(generator::OTHER_PACK)]
+const GENERATORS: [Name; 3] = [generator::PACK, generator::OTHER_PACK, generator::SENDING_PACK];
+
+fn packs() -> Vec<core_pack_api::Declaration> {
+    [lens_stand_in::declaration(), pack_lens_adoption::declaration()].into_iter().chain(GENERATORS.map(generator::declaration)).collect()
 }
 
 pub fn build() -> Build {
-    Build::default()
-        .with_pack(lens_stand_in::declaration(), lens_stand_in::body())
-        .with_pack(pack_lens_adoption::declaration(), pack_lens_adoption::body())
-        .with_pack(generator::declaration(generator::PACK), generator::body(generator::PACK))
-        .with_pack(generator::declaration(generator::OTHER_PACK), generator::body(generator::OTHER_PACK))
+    let build = Build::default().with_pack(lens_stand_in::declaration(), lens_stand_in::body()).with_pack(pack_lens_adoption::declaration(), pack_lens_adoption::body());
+    GENERATORS.into_iter().fold(build, |build, pack| build.with_pack(generator::declaration(pack.clone()), generator::body(pack)))
 }
 
-/// A rooted vault with the four packs installed by the core's verb and a tick.
+/// A rooted vault with the five packs installed by the core's verb and a tick.
 pub fn vault() -> Vault {
     let mut vault = Vault::open(build());
     for declaration in packs() {
@@ -89,7 +88,7 @@ pub fn file(tree: String) -> LensFile {
     LensFile { slot: slot(), tree, reads: vec![generator::notes("a")], actions: Vec::new(), intent: String::new() }
 }
 
-/// A version proposed to `lens` by the Owner directly (no regeneration: this pack holds no proposer of it).
+/// A version proposed to `lens` by the Owner directly (no regeneration: lens names the Owner as its proposer).
 pub fn proposed(vault: &mut Vault, atoms: &[&str]) -> Proposed {
     owner_at(vault, lens_stand_in::PROPOSE, &file(lens_stand_in::tree(atoms, "direct")))
 }
@@ -128,16 +127,31 @@ pub fn paid(line: Option<LineId>, amount: Option<u64>) -> ActInput {
     paid_for(slot(), line, amount)
 }
 
-/// The Owner saves the intent of a slot and names its generator.
-pub fn intent(vault: &mut Vault, slot: Slot, text: &str, generator: Option<Name>) -> Id {
-    let saved: IntentSaved = owner_at(vault, verbs::INTENT_SAVE, &IntentArgs { slot, text: text.into(), generator });
+/// The Owner saves the intent of a slot.
+pub fn intent(vault: &mut Vault, slot: Slot, text: &str) -> Id {
+    let saved: IntentSaved = owner_at(vault, verbs::INTENT_SAVE, &IntentArgs { slot, text: text.into() });
     saved.intent
 }
 
-/// The Owner saves an intent and regenerates, paying from `line`.
+/// The Owner names the pack that fills the generator for a slot.
+pub fn generator_set(vault: &mut Vault, slot: Slot, generator: Option<Name>) {
+    let _: SlotWritten = owner_at(vault, verbs::GENERATOR_SET, &GeneratorArgs { slot, generator });
+}
+
+/// The Owner names the first generator, saves an intent and regenerates with `verb`, paying from `line`.
+pub fn regen_with(vault: &mut Vault, verb: Name, line: LineId, text: &str) -> Regenerated {
+    generator_set(vault, slot(), Some(generator::PACK));
+    intent(vault, slot(), text);
+    decode(&done(vault.owner_frame(verb.clone(), paid(Some(line), Some(100)), home()), &verb).0)
+}
+
 pub fn regen(vault: &mut Vault, line: LineId, text: &str) -> Regenerated {
-    intent(vault, slot(), text, Some(generator::PACK));
-    decode(&done(vault.owner_frame(verbs::REGEN, paid(Some(line), Some(100)), home()), &verbs::REGEN).0)
+    regen_with(vault, verbs::REGEN, line, text)
+}
+
+/// The second person selects a version at the slot's place, done.
+pub fn selected_by(vault: &mut Vault, who: &LetIn, version: &Proposed, replaces: Option<Id>) {
+    done(vault.call(Some(who.key.clone()), verbs::SELECT, at(&select_args(version, replaces)), home()), &verbs::SELECT);
 }
 
 /// The version a regeneration offered, as `lensadopt.select` names it.

@@ -1,8 +1,13 @@
-//! The rules a second reading asked for, one test each: the intent (its place, its bounds, its erase), the proposer
-//! that lasts, the whole file compared, and a generator for each slot.
+//! The rules a second reading asked for, one test each: the intent (its place, its bounds, its erase, also while a
+//! fill is held), the proposer that lasts and the one lens names, a clear's undo, the whole file compared, the
+//! actions compared, and a generator for each slot.
 
+use super::sentences::{generator_calls, spent};
 use super::*;
-use pack_lens_adoption::forms::SlotWritten;
+use core_gate::types::CallAnswer;
+use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::store::RowKey;
+use pack_lens_adoption::forms::{ClearArgs, Comparison};
 use pack_lens_adoption::{kinds, words};
 use proofs_host::refused;
 
@@ -16,24 +21,54 @@ fn an_erase_of_an_intent_after_a_regeneration_leaves_no_word_of_it_in_any_stored
     let line = line(&mut vault);
     let words = b"zebra-quartz lantern intent";
     // A regeneration FIRST, while the intent's words stand: the generator is handed them and a version is kept.
-    let entity = intent(&mut vault, slot(), std::str::from_utf8(words).expect("text"), Some(generator::PACK));
+    generator_set(&mut vault, slot(), Some(generator::PACK));
+    let entity = intent(&mut vault, slot(), std::str::from_utf8(words).expect("text"));
     let Regenerated::Offered { .. } = decode(&done(vault.owner_frame(verbs::REGEN, paid(Some(line), Some(100)), home()), &verbs::REGEN).0) else { panic!("a version is offered") };
     assert_eq!(versions_in_lens(&mut vault), 1, "a version was proposed from the intent");
     assert!(!vault.tables_holding(words).is_empty(), "the words are stored before the erase");
     vault.reopen();
     let switch_off = Name::new("pack.switch_off");
     done(vault.owner_answer(switch_off.clone(), &pack_lens_adoption::PACK, core_vault::log::log_place()), &switch_off);
-    vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, entity), home());
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, entity), home());
     let holding = vault.tables_holding(words);
     assert!(holding.is_empty(), "rows that still hold the intent's words: {holding:?}");
+}
+
+/// The generator's request holds the intent's words and is bound to the intent's row: a member's regeneration
+/// whose filler is held for the Owner, then the erase of the intent. No stored row keeps the words, the Owner's yes
+/// afterwards calls no generator and pays nothing, and no version is made.
+#[test]
+fn an_erase_of_the_intent_while_a_members_regeneration_is_held_takes_the_words_and_the_owners_yes_then_pays_nothing() {
+    let mut vault = vault();
+    let member = vault.let_in("member", Some(home()));
+    let unit = proofs_host::Unit::new(proofs_host::UnitClass::Credit, pack_lens_adoption::UNIT_MODEL_CREDIT);
+    let line = vault.open_line_with_cap(member.person, unit, home(), 1_000);
+    generator_set(&mut vault, slot(), Some(generator::SENDING_PACK));
+    let words = b"zebra-quartz lantern intent";
+    let text = std::str::from_utf8(words).expect("text").to_string();
+    let saved: IntentSaved = decode(&done(vault.call(Some(member.key), verbs::INTENT_SAVE, at(&IntentArgs { slot: slot(), text }), home()), &verbs::INTENT_SAVE).0);
+    let held = vault.call(Some(member.key), verbs::REGEN, paid(Some(line), Some(100)), home());
+    assert!(matches!(held, CallAnswer::Held { .. }), "the member's regeneration is held with its filler: {held:?}");
+    let kept = vault.tables_holding(words);
+    vault.reopen();
+    assert!(kept.iter().any(|table| table.starts_with("gate.held")), "the held fill keeps its request, the intent's words: {kept:?}");
+    vault.erase_confirmed(&RowKey::by_id(TABLE_ENTITY, saved.intent), home());
+    vault.ticks_and_refusals(8);
+    let kept = vault.tables_holding(words);
+    vault.reopen();
+    assert_eq!(kept, Vec::<String>::new(), "no stored row keeps the erased intent's words");
+    vault.confirm_every_open_ask();
+    assert_eq!(generator_calls(&mut vault, &generator::SENDING_PACK), 0, "the Owner's yes after the erase calls no generator");
+    assert_eq!(spent(&mut vault, line), (0, 0), "nothing is held and nothing is paid");
+    assert_eq!((versions_in_lens(&mut vault), offers(&mut vault).offers.len()), (0, 0), "no version, no offer");
 }
 
 #[test]
 fn the_same_view_at_two_places_keeps_two_intents() {
     let mut vault = vault();
-    let here = intent(&mut vault, slot(), "words of the home place", None);
+    let here = intent(&mut vault, slot(), "words of the home place");
     let saved: IntentSaved =
-        decode(&done(vault.owner_frame(verbs::INTENT_SAVE, at_place(&IntentArgs { slot: slot(), text: "words of the other place".into(), generator: None }, elsewhere()), elsewhere()), &verbs::INTENT_SAVE).0);
+        decode(&done(vault.owner_frame(verbs::INTENT_SAVE, at_place(&IntentArgs { slot: slot(), text: "words of the other place".into() }, elsewhere()), elsewhere()), &verbs::INTENT_SAVE).0);
     assert_ne!(here, saved.intent, "two places, two entities");
     assert!(!vault.tables_holding(b"words of the home place").is_empty(), "the first place keeps its text");
     assert!(!vault.tables_holding(b"words of the other place").is_empty(), "the second place keeps its own");
@@ -42,7 +77,7 @@ fn the_same_view_at_two_places_keeps_two_intents() {
 #[test]
 fn an_intent_that_is_empty_or_whitespace_or_over_the_bound_is_refused() {
     let mut vault = vault();
-    let save = |vault: &mut Vault, text: &str| vault.owner_frame(verbs::INTENT_SAVE, at(&IntentArgs { slot: slot(), text: text.into(), generator: None }), home());
+    let save = |vault: &mut Vault, text: &str| vault.owner_frame(verbs::INTENT_SAVE, at(&IntentArgs { slot: slot(), text: text.into() }), home());
     for text in ["", " \n\t "] {
         assert_eq!(refused(save(&mut vault, text)).word, words::INTENT_EMPTY, "{text:?}");
     }
@@ -54,51 +89,120 @@ fn an_intent_that_is_empty_or_whitespace_or_over_the_bound_is_refused() {
 }
 
 #[test]
-fn a_version_proposed_directly_or_selected_before_is_still_its_proposers_to_be_refused() {
+fn a_version_proposed_directly_is_refused_only_for_its_proposer_one_with_no_proposer_for_everyone_and_one_selected_before_is_still_its_proposers() {
     let mut vault = vault();
     let line = line(&mut vault);
     let other = selector(&mut vault);
-    // Directly through `lens.propose`: lens publishes no proposer, so with the key off nobody selects it.
+    // Directly through `lens.propose`: lens names its proposer, and with the defaults only they are refused.
     let direct = proposed(&mut vault, &["slip"]);
-    for who in [None, Some(other.key.clone())] {
-        let refusal = refused(vault.call(who, verbs::SELECT, at(&select_args(&direct, None)), home()));
+    let refusal = refused(vault.owner_frame(verbs::SELECT, at(&select_args(&direct, None)), home()));
+    assert_eq!(refusal.word, words::OWN_PROPOSAL, "{refusal}");
+    selected_by(&mut vault, &other, &direct, None);
+    // A version lens names no proposer of: refused for everyone (fail closed).
+    let unknown: Proposed = owner_at(&mut vault, lens_stand_in::PROPOSE, &file(lens_stand_in::tree(&["slip"], lens_stand_in::NO_PROPOSER)));
+    for who in [None, Some(other.key)] {
+        let refusal = refused(vault.call(who, verbs::SELECT, at(&select_args(&unknown, Some(direct.version))), home()));
         assert_eq!(refusal.word, words::OWN_PROPOSAL, "{refusal}");
     }
-    // Regenerated, selected by someone else, cleared: its proposer still may not select it.
+    // Regenerated, selected by someone else and cleared by THEM: its proposer still may not select it.
     let Regenerated::Offered { version, .. } = regen(&mut vault, line, "the base view") else { panic!("offered") };
     let version = offered(&mut vault, version);
-    done(vault.call(Some(other.key.clone()), verbs::SELECT, at(&select_args(&version, None)), home()), &verbs::SELECT);
-    let _: SlotWritten = owner_at(&mut vault, verbs::CLEAR, &pack_lens_adoption::forms::ClearArgs { slot: slot(), replaces: Some(version.version) });
+    selected_by(&mut vault, &other, &version, Some(direct.version));
+    done(vault.call(Some(other.key), verbs::CLEAR, at(&ClearArgs { slot: slot(), replaces: Some(version.version) }), home()), &verbs::CLEAR);
     let refusal = refused(vault.owner_frame(verbs::SELECT, at(&select_args(&version, None)), home()));
-    assert_eq!(refusal.word, words::OWN_PROPOSAL, "selected once, its proposer is still its proposer: {refusal}");
+    assert_eq!(refusal.word, words::OWN_PROPOSAL, "selected once and cleared by another, its proposer is still its proposer: {refusal}");
     assert_eq!(stored(&mut vault, &kinds::PROPOSER), 1, "one row says who proposed it");
+}
+
+/// The undo `lensadopt.clear` names: the one who cleared puts back exactly the version their clear took away,
+/// whoever proposed it; another version of their own is judged as every selection is.
+#[test]
+fn the_one_who_cleared_puts_back_the_version_the_clear_took_away_and_is_refused_another_version_of_their_own() {
+    let mut vault = vault();
+    let line = line(&mut vault);
+    let other = selector(&mut vault);
+    let Regenerated::Offered { version: first, .. } = regen(&mut vault, line, "the base view") else { panic!("offered") };
+    let first = offered(&mut vault, first);
+    selected_by(&mut vault, &other, &first, None);
+    let Regenerated::Offered { version: second, .. } = regen(&mut vault, line, "one more read") else { panic!("offered") };
+    let second = offered(&mut vault, second);
+    let clear = |vault: &mut Vault| -> SlotWritten { owner_at(vault, verbs::CLEAR, &ClearArgs { slot: slot(), replaces: Some(first.version) }) };
+    // The proposer clears and puts back.
+    clear(&mut vault);
+    let _: SlotWritten = owner_at(&mut vault, verbs::SELECT, &select_args(&first, None));
+    assert_eq!(live(&mut vault).version, Some(first.version), "the clear is undone by the one who cleared");
+    // The proposer clears and tries another of their own versions.
+    clear(&mut vault);
+    let refusal = refused(vault.owner_frame(verbs::SELECT, at(&select_args(&second, None)), home()));
+    assert_eq!(refusal.word, words::OWN_PROPOSAL, "another version of their own is not a way back: {refusal}");
+    assert_eq!(live(&mut vault).version, None);
 }
 
 #[test]
 fn a_generated_file_with_the_same_reads_and_layout_and_other_words_is_offered_and_the_same_file_is_unchanged() {
     let mut vault = vault();
-    keys_on(&mut vault);
     let line = line(&mut vault);
+    let other = selector(&mut vault);
     let Regenerated::Offered { version: base, .. } = regen(&mut vault, line, "the base view") else { panic!("offered") };
     let base = offered(&mut vault, base);
-    let _: SlotWritten = owner_at(&mut vault, verbs::SELECT, &select_args(&base, None));
-    assert_eq!(regen(&mut vault, line, "the base view"), Regenerated::Unchanged { version: base.version }, "the whole file again");
-    let Regenerated::Offered { version: edit, layout_only: true, added: 0, removed: 0 } = regen(&mut vault, line, "a copy edit") else { panic!("other words in the same layout are a new version") };
+    selected_by(&mut vault, &other, &base, None);
+    assert_eq!(regen(&mut vault, line, "the base view"), Regenerated::Unchanged { version: base.version, generator: generator::PACK }, "the whole file again");
+    let Regenerated::Offered { version: edit, layout_only: true, added: 0, removed: 0, .. } = regen(&mut vault, line, "a copy edit") else { panic!("other words in the same layout are a new version") };
     assert_ne!(edit, base.version);
 }
 
+/// lens' fingerprint holds the actions: the same reads behind another action is an outcome of its own. It is not
+/// layout only (the verb that adopts in its own act selects nothing, the proposer is refused with
+/// `lensadopt.adopt_layout_only` on) and it is not rolled back: someone else selects it.
 #[test]
-fn each_slot_regenerates_with_the_generator_its_own_row_names_and_a_slot_that_names_none_makes_no_version() {
+fn a_version_with_the_same_reads_and_another_action_is_offered_as_actions_changed_and_is_selected_by_someone_else() {
+    let mut vault = vault();
+    let line = line(&mut vault);
+    let other = selector(&mut vault);
+    set(&mut vault, keys::ADOPT_LAYOUT_ONLY, Value::Bool(true));
+    let Regenerated::Offered { version: base, .. } = regen(&mut vault, line, "the base view") else { panic!("offered") };
+    let base = offered(&mut vault, base);
+    selected_by(&mut vault, &other, &base, None);
+    let answer = regen_with(&mut vault, verbs::REGEN_AND_ADOPT, line, "another action");
+    let Regenerated::Offered { version, layout_only: false, added: 0, removed: 0, actions_added: 1, actions_removed: 0, .. } = answer else { panic!("offered with one action added: {answer:?}") };
+    let open = offers(&mut vault).offers;
+    let [offer] = open.as_slice() else { panic!("one open offer: {open:?}") };
+    let expected = Comparison::ActionsChanged { added: vec![generator::archive()], removed: Vec::new() };
+    assert_eq!((offer.version, offer.layout_only, offer.comparison.clone()), (version, false, Some(expected)), "the comparison made again names the action");
+    assert_eq!(live(&mut vault).version, Some(base.version), "nothing was selected");
+    let action = Proposed { version, fingerprint: offer.fingerprint };
+    assert_ne!(action.fingerprint, base.fingerprint, "another action is another fingerprint");
+    let refusal = refused(vault.owner_frame(verbs::SELECT, at(&select_args(&action, Some(base.version))), home()));
+    assert_eq!(refusal.word, words::OWN_PROPOSAL, "{refusal}");
+    selected_by(&mut vault, &other, &action, Some(base.version));
+    assert_eq!(live(&mut vault).version, Some(version), "someone else selects it");
+}
+
+#[test]
+fn each_slot_regenerates_with_the_generator_that_generator_set_names_for_it_a_text_edit_never_changes_it_and_a_member_does_not_name_it() {
     let mut vault = vault();
     let line = line(&mut vault);
     let (third, calls) = (Slot { pack: Name::new("notes"), view: "third".into() }, |vault: &mut Vault, pack: &Name| rows::<u64>(vault, &generator::calls(pack)));
-    intent(&mut vault, slot(), "the base view", Some(generator::PACK));
-    intent(&mut vault, other_slot(), "the base view", Some(generator::OTHER_PACK));
-    intent(&mut vault, third.clone(), "the base view", None);
-    done(vault.owner_frame(verbs::REGEN, paid_for(slot(), Some(line), Some(10)), home()), &verbs::REGEN);
+    generator_set(&mut vault, slot(), Some(generator::PACK));
+    generator_set(&mut vault, other_slot(), Some(generator::OTHER_PACK));
+    // The intents are saved after the generators were named, and saved again: a text edit never changes the filler.
+    for slot in [slot(), other_slot(), third.clone()] {
+        intent(&mut vault, slot.clone(), "words that are replaced");
+        intent(&mut vault, slot, "the base view");
+    }
+    let paid_by = |vault: &mut Vault, slot: Slot| -> Regenerated { decode(&done(vault.owner_frame(verbs::REGEN, paid_for(slot, Some(line), Some(10)), home()), &verbs::REGEN).0) };
+    let first = paid_by(&mut vault, slot());
+    assert!(matches!(&first, Regenerated::Offered { generator, .. } if generator == &generator::PACK), "the answer names the filler that was paid: {first:?}");
     assert_eq!((calls(&mut vault, &generator::PACK), calls(&mut vault, &generator::OTHER_PACK)), (vec![1], Vec::new()), "the first slot's filler ran");
-    done(vault.owner_frame(verbs::REGEN, paid_for(other_slot(), Some(line), Some(10)), home()), &verbs::REGEN);
+    let second = paid_by(&mut vault, other_slot());
+    assert!(matches!(&second, Regenerated::Offered { generator, .. } if generator == &generator::OTHER_PACK), "the answer names the filler that was paid: {second:?}");
     assert_eq!((calls(&mut vault, &generator::PACK), calls(&mut vault, &generator::OTHER_PACK)), (vec![1], vec![1]), "the second slot's filler ran");
+    assert_eq!(offers(&mut vault).offers.iter().map(|offer| offer.generator.clone()).collect::<Vec<_>>(), vec![generator::PACK], "every offer names the filler that was paid");
     let refusal = refused(vault.owner_frame(verbs::REGEN, paid_for(third, Some(line), Some(10)), home()));
     assert_eq!(refusal.word, words::NO_GENERATOR, "{refusal}");
+    assert!(refusal.why.contains(verbs::GENERATOR_SET.as_str()), "the refusal names the verb that sets one: {refusal}");
+    // A member saves an intent and regenerates, and holds no power to name who is paid for it.
+    let member = vault.let_in("member", Some(home()));
+    let refusal = refused(vault.call(Some(member.key), verbs::GENERATOR_SET, at(&GeneratorArgs { slot: slot(), generator: Some(generator::OTHER_PACK) }), home()));
+    assert_eq!(refusal.word.as_str(), "grant.missing_power", "{refusal}");
 }

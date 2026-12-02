@@ -23,12 +23,8 @@ pub mod names {
     pub const INTENT_SAVED: Name = Name::new("lensadopt.form.intent_saved");
     pub const GENERATE_REQUEST: Name = Name::new("lensadopt.form.generate_request");
     pub const GENERATED: Name = Name::new("lensadopt.form.generated");
-    // NAMES[lens]: the forms of `lens`, as `shared/names/lens.md` publishes them.
-    pub const LENS_FILE: Name = Name::new("lens.form.file");
-    pub const LENS_CHECKED: Name = Name::new("lens.form.checked");
-    pub const LENS_PROPOSED: Name = Name::new("lens.form.proposed");
-    pub const LENS_EXPORT_ARGS: Name = Name::new("lens.form.export_args");
-    pub const LENS_EXPORTED: Name = Name::new("lens.form.exported");
+    pub const GENERATOR_ARGS: Name = Name::new("lensadopt.form.generator_args");
+    // NAMES[lens]: the two forms of the port `lens.live`, as lens' names publish them.
     pub const LIVE_REQUEST: Name = Name::new("lens.form.live_request");
     pub const LIVE_ANSWER: Name = Name::new("lens.form.live_answer");
 }
@@ -62,7 +58,8 @@ pub struct ReadDecl {
     pub place_in_frame: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The command of a control and the ONE verb call it stands for.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ActionDecl {
     pub command: String,
     pub verb: Name,
@@ -85,7 +82,8 @@ pub struct AtomCount {
     pub count: u32,
 }
 
-/// What `lens.check` answers. `fingerprint` is over the reads alone; `structure` over the layout.
+/// What `lens.check` answers. `fingerprint` is over what a version DOES (its reads, the handles its atoms point at
+/// and its actions, each sorted); `structure` over the layout.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checked {
     pub fingerprint: Id,
@@ -116,6 +114,8 @@ pub struct Exported {
     pub fingerprint: Id,
     pub file: Option<LensFile>,
     pub file_hash: Option<Id>,
+    /// The writer the Gate proved for the act that proposed the version (`None`: lens does not know it).
+    pub proposer: Option<Id>,
 }
 
 /// The request of `lens.live.version`, asked at the place where the lens is read.
@@ -170,15 +170,19 @@ pub struct Live {
     pub selected_by: Option<Id>,
 }
 
-/// How a regenerated version differs from the live one in what it reads.
+/// How a regenerated version differs from the live one in what it reads and in what its controls do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Comparison {
-    /// The same reads (same fingerprint), another layout.
+    /// The same reads and the same actions (same fingerprint), another layout.
     LayoutOnly,
-    /// One more read verb, one less, or the same verb with another filter: the reads added and taken away.
+    /// One more read verb, one less, or the same verb with another filter: the reads added and taken away
+    /// (whatever its actions do).
     ReadsChanged { added: Vec<ReadDecl>, removed: Vec<ReadDecl> },
-    /// The same reads and the same layout.
+    /// The same reads, the same actions and the same layout.
     Same,
+    /// The same reads and other actions: a control stands for another verb call, one came or one went. Never
+    /// layout only: it is selected as a version whose reads changed is, by someone else than its proposer.
+    ActionsChanged { added: Vec<ActionDecl>, removed: Vec<ActionDecl> },
 }
 
 /// One open offer of a slot: a version nobody has selected yet. `layout_only` is the label its regeneration stored.
@@ -193,6 +197,8 @@ pub struct Offer {
     pub against: Option<Id>,
     pub comparison: Option<Comparison>,
     pub proposer: Id,
+    /// The pack that filled the generator for this version, and was paid.
+    pub generator: Name,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,15 +227,19 @@ pub enum RegenPhase {
     BehaviorDiff,
 }
 
-/// What `lensadopt.regen` answers: ids and counts, never words.
+/// What `lensadopt.regen` and `lensadopt.regenerate_and_adopt` answer: ids, counts and the name of the pack that
+/// filled the generator and was paid (`generator`), never words.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Regenerated {
-    /// A new version was offered: `layout_only` or not, with how many reads were added and taken away.
-    Offered { version: Id, layout_only: bool, added: u32, removed: u32 },
+    /// A new version was offered: `layout_only` or not, with how many reads and how many actions were added and
+    /// taken away.
+    Offered { version: Id, layout_only: bool, added: u32, removed: u32, actions_added: u32, actions_removed: u32, generator: Name },
     /// The generated file was the live one again, whole: nothing was offered.
-    Unchanged { version: Id },
+    Unchanged { version: Id, generator: Name },
     /// Nothing was kept; the live version stays.
-    RolledBack { phase: RegenPhase },
+    RolledBack { phase: RegenPhase, generator: Name },
+    /// `lensadopt.regenerate_and_adopt` alone: a layout-only version was offered and selected in the one act.
+    Adopted { version: Id, generator: Name },
 }
 
 /// `lensadopt.compare`: two versions of `lens`.
@@ -244,12 +254,18 @@ pub struct Compared {
     pub comparison: Comparison,
 }
 
-/// `lensadopt.intent.save`: the words a slot's lens is made from, and the pack that fills `lensadopt.generator` for
-/// THIS slot (`None`: no new version is made). Called at the slot's place.
+/// `lensadopt.intent.save`: the words a slot's lens is made from. Called at the slot's place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntentArgs {
     pub slot: Slot,
     pub text: String,
+}
+
+/// `lensadopt.generator.set`: the pack that fills `lensadopt.generator` for THIS slot at the call's place (`None`: no
+/// new version is made).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeneratorArgs {
+    pub slot: Slot,
     pub generator: Option<Name>,
 }
 
@@ -259,7 +275,7 @@ pub struct IntentSaved {
 }
 
 /// The request of `lensadopt.generator.generate`: the intent, the kit and the apps contract the tree is written for
-/// (both 0: a first version, none targeted), and the read verbs the lens may name.
+/// (both 0: the slot has no version yet, none targeted), and the read verbs the lens may name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GenerateRequest {
     pub slot: Slot,
