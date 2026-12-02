@@ -116,16 +116,17 @@ impl MeetingsBody {
         }
         let Some(seen) = self.firing_holds(cx, view, core, &row, &watch, due_ms, true) else { return Ok(nothing) };
         let Some((assembled, cited)) = self.rendered(cx, &seen) else { return Ok(nothing) };
+        let written = writer(cx, core)?;
         let new = NewRecord {
             place: row.place,
             text: assembled.text,
             fields: Default::default(),
-            source: derived_source(cx, core),
+            source: derived_source(&written),
             level: level::PRIVATE,
             written_from: cited,
             origin: cx.act.to_stored().to_vec(),
         };
-        let (RecordId(brief), batch) = core.memory().put_record(view, self.kind(&kinds::BRIEF), &writer(cx, core), new)?;
+        let (RecordId(brief), batch) = core.memory().put_record(view, self.kind(&kinds::BRIEF), &written, new)?;
         let delivered = WatchRow { brief: Some(brief), brief_due_ms: None, ..watch.clone() };
         let out = BriefDelivered { event: watch.event, brief: Some(brief), words: u32::try_from(assembled.words).unwrap_or(u32::MAX) };
         Ok(done(&out, batch.and(put_watch(&key, row.place, &delivered)?)).ending_in(receipts::BRIEFED))
@@ -205,7 +206,7 @@ impl MeetingsBody {
             let start = span_secs(&seen).0;
             let earned = cancels.iter().find_map(|key| cancel_earned(cx, view, core, key, event, start).ok().map(|value| (key.clone(), value)));
             if let Some((key, value)) = earned.filter(|_| outcomes(&claims).is_empty()) {
-                let stated = self.state_outcome(cx, view, core, event, value, vec![key], derived_source(cx, core), receipts::EARNED, place)?;
+                let stated = self.state_outcome(cx, view, core, event, value, vec![key], derived_source(&writer(cx, core)?), receipts::EARNED, place)?;
                 batch = batch.and(stated.batch);
             }
         }

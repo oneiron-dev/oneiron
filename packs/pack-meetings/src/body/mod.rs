@@ -11,7 +11,7 @@ use crate::meeting_test::{self, EventFacts};
 use crate::{PACK, calendar, declaration, jobs as job, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{ClaimBody, EntityId, Filter, Source, TABLE_CLAIM, TABLE_ENTITY, WriteContext, Writer, WriterClass, claim_of_key};
+use core_pack_api::rows::memory::{ClaimBody, EntityId, Filter, Source, TABLE_CLAIM, TABLE_ENTITY, WriteContext, WriterClass, claim_of_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{KindDecl, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
@@ -94,15 +94,17 @@ impl CompiledBody for MeetingsBody {
     }
 }
 
-/// The proved writer of this act; until the Gate fills it (DOOR-2) the act's actor as a person.
-fn writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
-    WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Human }), at: cx.at }
+/// The writer Memory proved for this act (the Gate fills it for every act, page 09). None is refused: no work is
+/// stamped on a writer nobody proved.
+fn writer(cx: &ActContext, core: &dyn CoreCalls) -> Result<WriteContext, Refusal> {
+    let writer = core.memory().writer().ok_or_else(|| Refusal::new(words::NOT_A_PERSON, "the act carries no writer Memory proved"))?;
+    Ok(WriteContext { writer, at: cx.at })
 }
 
 /// The label of what the pack derives (a brief, an outcome from evidence) by the proved writer's class: a person's
 /// or an agent's reading is observed; the pack's own job (a machine) writes a tool's output.
-fn derived_source(cx: &ActContext, core: &dyn CoreCalls) -> Source {
-    match writer(cx, core).writer.class {
+fn derived_source(written: &WriteContext) -> Source {
+    match written.writer.class {
         WriterClass::Human | WriterClass::Agent => Source::Observed,
         _ => Source::ToolOutput,
     }

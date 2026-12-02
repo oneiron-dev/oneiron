@@ -54,7 +54,7 @@ impl MeetingsBody {
             earned = Some(cancel_earned(cx, view, core, key, args.event, start)?);
         }
         let value = earned.ok_or_else(|| Refusal::new(words::NO_EVIDENCE, "no evidence row"))?;
-        self.state_outcome(cx, view, core, args.event, value, args.sources, super::derived_source(cx, core), receipts::EARNED, cx.place)
+        self.state_outcome(cx, view, core, args.event, value, args.sources, super::derived_source(&writer(cx, core)?), receipts::EARNED, cx.place)
     }
 
     /// The owner's answer: owner-attested, it stands over every machine claim; his newest answer withdraws his earlier
@@ -104,7 +104,7 @@ impl MeetingsBody {
             written_from: sources,
             origin,
         };
-        let written = writer(cx, core);
+        let written = writer(cx, core)?;
         let (ClaimId(claim), mut batch) = core.memory().state_claim(view, self.kind(&kinds::OUTCOME), &written, new)?;
         let believed = believed_in(&batch, claim, cx.at);
         let mine = own_claims(cx, view, core, event);
@@ -144,7 +144,7 @@ impl MeetingsBody {
             written_from: Vec::new(),
             origin: cx.act.to_stored().to_vec(),
         };
-        let (ClaimId(claim), batch) = core.memory().state_claim(view, self.kind(&kinds::OPT_IN), &writer(cx, core), new)?;
+        let (ClaimId(claim), batch) = core.memory().state_claim(view, self.kind(&kinds::OPT_IN), &writer(cx, core)?, new)?;
         let facts = meeting_test::EventFacts { opted_in: args.wanted, ..facts_of(&seen, &[]) };
         let (_, watch_batch, arms) = self.watch_moves(cx, view, &seen, cx.place, facts)?;
         Ok(Answer { arms, ..done(&OptInStated { event: args.event, claim }, batch.and(watch_batch)) })
