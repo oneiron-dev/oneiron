@@ -28,7 +28,17 @@ pub fn check(authored: &QuestionAuthored) -> Result<(), Refusal> {
     }
     validate_definition(authored.keeping.cadence(), &authored.criteria, authored.binding.as_ref(), |_| true).map_err(|why| refused(format!("{why:?}")))?;
     let joins: Vec<BackfillJoin> = authored.joins.iter().map(|join| BackfillJoin { unit: join.unit, sources: join.sources.clone() }).collect();
-    validate_joins(&authored.units, &joins).map_err(|why| refused(format!("{why:?}")))
+    validate_joins(&authored.units, &joins).map_err(|why| refused(format!("{why:?}")))?;
+    named_once(&authored.units).map(|_| ())
+}
+
+/// The units as a set, each named once: a unit named twice would be put to the decision twice.
+pub fn named_once(units: &[core_pack_api::rows::memory::EntityId]) -> Result<std::collections::BTreeSet<core_pack_api::rows::memory::EntityId>, Refusal> {
+    let mut once = std::collections::BTreeSet::new();
+    match units.iter().find(|unit| !once.insert(**unit)) {
+        Some(twice) => Err(Refusal::new(words::UNIT_NAMED_TWICE, format!("{twice} is named twice; each unit is asked once"))),
+        None => Ok(once),
+    }
 }
 
 pub(super) fn create(_body: &StandqBody, cx: &ActContext, _view: &dyn View, authored: QuestionAuthored) -> Result<Answer, Refusal> {

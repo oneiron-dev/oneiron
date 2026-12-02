@@ -325,3 +325,20 @@ fn a_back_dated_fact_recorded_after_a_close_by_silence_still_labels_the_answer()
     let facts: Vec<Id> = shown.labels.iter().filter_map(|placed| placed.label.as_ref().map(|l| l.fact)).collect();
     assert_eq!(facts, vec![id(101)], "the fact outranks the silence when read (the old `silence_label_read`)");
 }
+
+/// Piece E: a unit named twice in a question is refused by the definition's check, with the pack's own word.
+#[test]
+fn a_question_that_names_a_unit_twice_is_refused() {
+    let mut authored = QuestionAuthored {
+        words: "Will this deal close?".into(),
+        answer_type: AnswerType::YesNo,
+        criteria: Default::default(),
+        units: vec![unit(), EntityId(id(3)), unit()],
+        joins: Vec::new(),
+        keeping: Keeping::Once,
+        binding: None,
+    };
+    assert_eq!(crate::body::question::check(&authored).expect_err("refused").word, crate::words::UNIT_NAMED_TWICE);
+    authored.units.pop();
+    assert!(crate::body::question::check(&authored).is_ok());
+}

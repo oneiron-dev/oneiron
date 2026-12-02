@@ -42,6 +42,8 @@ fn an_ask_of_ten_units_lands_nothing_and_counts_each_unit_as_not_evaluated_while
     assert_eq!(receipt.word.as_ref().map(|w| w.as_str()), Some("standq.decision_not_served"));
     let stray = refused(vault.owner_answer(verbs::ASK, &AskAsked { question: written.question, units: Some(vec![unit(99)]) }, home()));
     assert_eq!(stray.word.as_str(), "standq.not_a_unit");
+    let twice = refused(vault.owner_answer(verbs::ASK, &AskAsked { question: written.question, units: Some(vec![unit(3), unit(4), unit(3)]) }, home()));
+    assert_eq!(twice.word.as_str(), "standq.unit_named_twice", "a unit named twice in an ask is refused");
     let claims = rows_of_table(&mut vault, "memory.claim");
     assert!(claims.iter().all(|(_, row)| row.kind != kinds::ANSWER), "no answer landed");
 }

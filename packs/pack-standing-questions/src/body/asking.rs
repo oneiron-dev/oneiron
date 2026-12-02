@@ -55,9 +55,11 @@ pub(super) fn ask(_body: &StandqBody, cx: &ActContext, view: &dyn View, asked: A
     let units = match asked.units {
         None => question.authored.units.clone(),
         Some(units) => {
-            if let Some(stray) = units.iter().find(|unit| !question.authored.units.contains(unit)) {
+            let of_version: BTreeSet<&EntityId> = question.authored.units.iter().collect();
+            if let Some(stray) = units.iter().find(|unit| !of_version.contains(unit)) {
                 return Err(Refusal::new(words::NOT_A_UNIT, format!("{stray} is not a unit of version {}", head.version)));
             }
+            super::question::named_once(&units)?;
             units
         }
     };
