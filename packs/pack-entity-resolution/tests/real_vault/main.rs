@@ -260,6 +260,11 @@ fn an_unknown_name_yields_one_provisional_row_inside_one_act_and_someone_new_put
     assert_eq!(stored_of_kind(&mut vault, &kinds::PROVISIONAL), 1, "still one provisional row");
     let again: UnsettleOutput = vault.owner(verbs::UNSETTLE, &UnsettleArgs { mention: one[0].clone() }, home());
     assert!(!again.restored, "nothing stands to take back");
+    // ENTRES-N5: the entity the answer had put is NOT archived with the take-back (no call restores an archived row,
+    // and a put at its key is refused, so the same answer could not be given again). No link names it.
+    assert!(links_of_entity(&mut vault, someone).is_empty(), "no link names the entity taken back");
+    let anew = someone_new(&mut vault, &one[0]);
+    assert_eq!(need_of(&mut vault, &last[0]), Need::Settled(anew), "someone new, given again after the take-back, is known to every mention of the name");
 }
 
 #[test]
