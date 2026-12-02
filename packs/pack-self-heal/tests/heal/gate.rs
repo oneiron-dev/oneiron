@@ -1,7 +1,7 @@
 //! One test per sentence of the gate (the brief's section 6) that the core lets pass, named as the sentence. The
 //! sentences that do not pass are in `NOTES.md` with the need that stops them; no test stands in for them.
 
-use super::harness::{Heal, a_finding, field, project};
+use super::harness::{FailedTry, Heal, a_finding, field, project};
 use core_pack_api::decls::grant::roles;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
@@ -54,19 +54,25 @@ fn an_agent_files_a_diagnostic_saying_tier_1_and_the_stored_row_is_tier_2_with_n
 }
 
 
-/// Sentence 2, the part the core lets pass: the case names the try and its task and leaves them unchanged. The wake
-/// of the one `heal.case.route` names is NOT PASSED (agent-dispatch is not in the build; NOTES.md).
+/// Sentence 2, the part the core lets pass: one case of the failed try's end, its task named and left unchanged. NOT
+/// PASSED: "names the try" (HEAL-TRY-OF-FAIL), "and its checkpoint" (G15), the wake of the one `heal.case.route`
+/// names (agent-dispatch is not in the build); NOTES.md.
 #[test]
 fn a_try_that_ends_failed_opens_after_one_tick_one_case_that_names_the_try_and_the_task_is_unchanged() {
     let mut heal = Heal::open();
     let bea = heal.person("Bea", None, project());
-    let (task, attempt) = heal.failed_try(&bea, "prick out the seedlings");
+    let FailedTry { task, attempt, result } = heal.failed_try(&bea, "prick out the seedlings");
     let before: TaskSeen = heal.done(None, pack_tasks::verbs::GET, &TaskRef { task });
     let receipts = heal.vault.ticks(2);
     assert!(receipts.iter().any(|r| r.verb == pack_self_heal::jobs::CASE_OPEN && r.word == Some(pack_self_heal::receipts::CASE_OPENED)), "the entry that hears opened a case: {receipts:?}");
-    let case = case_of_try(attempt);
+    // `tasks.fail` names no try on its result (no verb of `tasks` ends a TRY as failed with the try named): the
+    // result that ended the try stands for it, so the case names the result. "Names the try" is NOT PASSED
+    // (HEAL-TRY-OF-FAIL); the two lines below turn round when `tasks` names the try.
+    let case = case_of_try(result);
     let seen: CaseSeen = heal.done(None, verbs::CASE_GET, &CaseRef { case });
-    assert_eq!((seen.case, seen.task, seen.try_id, seen.state, seen.assignee), (case, task, attempt, CaseState::Open, Some(bea.id)));
+    assert_eq!((seen.case, seen.task, seen.try_id, seen.state, seen.assignee), (case, task, result, CaseState::Open, Some(bea.id)));
+    assert_ne!(seen.try_id, attempt, "HEAL-TRY-OF-FAIL: the case names the failed result, not the try the accept opened");
+    assert!(!matches!(heal.answer(None, verbs::CASE_GET, &CaseRef { case: case_of_try(attempt) }, project()), core_gate::types::CallAnswer::Done { .. }), "no case is kept under the try itself");
     let review: pack_self_heal::forms::FailureGroups = heal.done(None, verbs::FAILURES_REVIEW, &pack_self_heal::forms::ReviewArgs { agent: Some(bea.id) });
     assert_eq!(review.groups.iter().map(|group| (group.class.as_str(), group.cases.clone())).collect::<Vec<_>>(), vec![("try_failed", vec![case])], "the review groups the ended failure by class, for whose try it was");
     let owner: core_pack_api::base::fingerprint::Id = heal.vault.owner_person().into();
@@ -85,7 +91,7 @@ fn a_try_that_ends_failed_opens_after_one_tick_one_case_that_names_the_try_and_t
 fn after_a_close_and_a_reopen_one_tick_opens_an_owed_case_once_and_the_same_finding_has_the_same_id_and_no_second_row() {
     let mut heal = Heal::open();
     let bea = heal.person("Bea", None, project());
-    let (_, attempt) = heal.failed_try(&bea, "net the brassicas");
+    let FailedTry { result: ended, .. } = heal.failed_try(&bea, "net the brassicas");
     let first: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, None));
     heal.vault.close();
     heal.vault.reopen();
@@ -93,9 +99,9 @@ fn after_a_close_and_a_reopen_one_tick_opens_an_owed_case_once_and_the_same_find
     heal.vault.close();
     heal.vault.reopen();
     heal.vault.ticks(2);
-    let case = case_of_try(attempt);
+    let case = case_of_try(ended);
     let seen: CaseSeen = heal.done(None, verbs::CASE_GET, &CaseRef { case });
-    assert_eq!(seen.try_id, attempt);
+    assert_eq!(seen.try_id, ended);
     let again: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, None));
     assert_eq!((again.diagnostic, again.already_stood), (first.diagnostic, true));
     let rows = heal.stored();
@@ -112,8 +118,8 @@ fn the_proposer_of_a_repair_is_refused_its_settle_and_another_holder_settles_it(
     let bea = heal.person("Bea", None, project());
     let sam = heal.person("Sam", Some(roles::STEWARD), project());
     let ada = heal.person("Ada", Some(roles::ADMIN), project());
-    let (_, attempt) = heal.failed_try(&bea, "water the cold frame");
-    let case = heal.the_case_of(attempt);
+    let FailedTry { result: ended, .. } = heal.failed_try(&bea, "water the cold frame");
+    let case = heal.the_case_of(ended);
     let proposal = core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("heal.tests"), &[b"a proposal"]);
     let link = RepairLinkArgs { mends: Mended::Case(case), by: MendedBy::Proposal(proposal) };
     let linked: RepairMoved = heal.done(Some(&sam), verbs::REPAIR_LINK, &link);
@@ -151,8 +157,8 @@ fn a_guest_files_a_report_that_is_kept_and_listed_and_sent_nowhere_and_an_erase_
 
     // The erase of a try: the try lives in its task, whose erase takes the case and the diagnostics kept under it.
     let bea = heal.person("Bea", None, project());
-    let (task, attempt) = heal.failed_try(&bea, "stake the dahlias");
-    let case = heal.the_case_of(attempt);
+    let FailedTry { task, result: ended, .. } = heal.failed_try(&bea, "stake the dahlias");
+    let case = heal.the_case_of(ended);
     let filed: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, Some(case)));
     let listed: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs { case: Some(case), ..DiagnosticsArgs::default() });
     assert_eq!(listed.diagnostics.iter().map(|seen| seen.diagnostic).collect::<Vec<_>>(), vec![filed.diagnostic]);

@@ -2,7 +2,7 @@
 //! every test's `Heal::open`; the close, reopen and tick is sentence 4's test; the erase with the body switched off is
 //! sentence 8's.)
 
-use super::harness::{Heal, a_finding, elsewhere, project};
+use super::harness::{FailedTry, Heal, a_finding, elsewhere, project};
 use core_pack_api::decls::grant::roles;
 use pack_self_heal::forms::{CaseRef, Diagnostics, DiagnosticsArgs, Observed};
 use pack_self_heal::{verbs, words};
@@ -12,8 +12,8 @@ fn a_reader_in_another_place_or_without_the_power_does_not_see_a_diagnostic_or_a
     let mut heal = Heal::open();
     let filed: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, None));
     let bea = heal.person("Bea", None, project());
-    let (_, attempt) = heal.failed_try(&bea, "lift the leeks");
-    let case = heal.the_case_of(attempt);
+    let FailedTry { result: ended, .. } = heal.failed_try(&bea, "lift the leeks");
+    let case = heal.the_case_of(ended);
     // Eve holds the reads at another place: there she sees nothing of the project.
     let eve = heal.person("Eve", Some(roles::GUEST), elsewhere());
     let there: Diagnostics = heal.vault.done_by(Some(eve.key), verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default(), elsewhere());
@@ -78,7 +78,7 @@ fn the_moves_of_an_issue_a_diagnostic_and_a_case_keep_their_rules() {
     assert_eq!(heal.refused(None, verbs::DIAGNOSTIC_CLOSE, &own).word, words::ALREADY_CLOSED);
 
     let bea = heal.person("Bea", None, project());
-    let (_, ended) = heal.failed_try(&bea, "earth up the potatoes");
+    let FailedTry { result: ended, .. } = heal.failed_try(&bea, "earth up the potatoes");
     let case = heal.the_case_of(ended);
     let handed: CaseMoved = heal.done(None, verbs::CASE_HAND, &CaseHandArgs { case, to: bea.id });
     assert_eq!(handed.state, CaseState::Handed);

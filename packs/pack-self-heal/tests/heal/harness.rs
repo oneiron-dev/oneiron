@@ -33,6 +33,14 @@ pub struct Heal {
     pub vault: Vault,
 }
 
+/// A try that ended failed: its task, the try, and the result that ended it.
+#[derive(Clone, Copy)]
+pub struct FailedTry {
+    pub task: Id,
+    pub attempt: Id,
+    pub result: Id,
+}
+
 #[derive(Clone, Copy)]
 pub struct Person {
     pub id: Id,
@@ -115,12 +123,13 @@ impl Heal {
         refused(self.answer(who, verb, args, project()))
     }
 
-    /// A task the Owner makes for `assignee`, who accepts it, and which the Owner then fails while the try is open:
-    /// the task and the id of the try's end (the failed result: `tasks.fail` names no try on it).
-    pub fn failed_try(&mut self, assignee: &Person, line: &str) -> (Id, Id) {
+    /// A task the Owner makes for `assignee`, who accepts it (a try opens), and which the Owner then fails while
+    /// the try is open: the task, the TRY the accept opened, and the failed result `tasks.fail` wrote (it names no
+    /// try: HEAL-TRY-OF-FAIL).
+    pub fn failed_try(&mut self, assignee: &Person, line: &str) -> FailedTry {
         let task = self.done::<_, Created>(None, pack_tasks::verbs::CREATE, &CreateArgs { assignee: Some(assignee.id), ..CreateArgs::line(line) }).task;
         let accepted: Moved = self.done(Some(assignee), pack_tasks::verbs::ACCEPT, &TaskRef { task });
-        assert!(accepted.attempt.is_some(), "an accept opens a try");
+        let attempt = accepted.attempt.expect("an accept opens a try");
         let _: Moved = self.done(None, pack_tasks::verbs::FAIL, &NoteArgs { task, text: "the seed tray flooded".into() });
         let result = self
             .stored()
@@ -128,7 +137,7 @@ impl Heal {
             .find(|(key, _)| key.table == pack_tasks::kinds::RESULT && key.key.starts_with(&task.to_stored()))
             .and_then(|(key, _)| Id::from_stored(&key.key[34..]))
             .expect("the failed try's result is stored");
-        (task, result)
+        FailedTry { task, attempt, result }
     }
 
     /// Ticks until the entry that hears has opened the case of a failed try's end (at most eight ticks): its id.

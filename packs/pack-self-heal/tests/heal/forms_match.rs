@@ -1,7 +1,7 @@
 //! The forms of `tasks` this pack spells again, compared with that pack's own byte for byte (the guide's mistake 15):
 //! one request of `tasks.get` and of `tasks.ask`, and the real answer of `tasks.get` read as this pack reads it.
 
-use super::harness::{Heal, project};
+use super::harness::{FailedTry, Heal, project};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use pack_self_heal::tasks_forms as ours;
 use pack_tasks::forms as theirs;
@@ -26,7 +26,7 @@ fn the_requests_of_tasks_get_and_tasks_ask_are_spelt_byte_for_byte_as_tasks_spel
 fn the_answer_of_tasks_get_for_a_failed_try_reads_as_this_pack_reads_it() {
     let mut heal = Heal::open();
     let bea = heal.person("Bea", None, project());
-    let (task, _) = heal.failed_try(&bea, "sow the broad beans");
+    let FailedTry { task, .. } = heal.failed_try(&bea, "sow the broad beans");
     let output = proofs_host::done(heal.vault.owner_answer(pack_tasks::verbs::GET, &theirs::TaskRef { task }, project()), &pack_tasks::verbs::GET).0;
     let theirs: theirs::TaskSeen = postcard::from_bytes(&output).expect("tasks reads its own answer");
     let ours: ours::TaskSeenHead = postcard::from_bytes(&output).expect("this pack reads the head of the answer");
