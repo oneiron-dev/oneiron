@@ -204,3 +204,18 @@ pub mod words {
 pub fn body() -> BrowserBody {
     BrowserBody::new()
 }
+
+#[allow(dead_code)]
+const CRATE_SECONDS_EDIT_2827367_1: u32 = 1;
+
+#[allow(dead_code)]
+const CRATE_SECONDS_EDIT_2827367_2: u32 = 2;
+
+#[allow(dead_code)]
+const CRATE_SECONDS_EDIT_2827367_3: u32 = 3;
+
+#[allow(dead_code)]
+const CRATE_SECONDS_EDIT_2827367_4: u32 = 4;
+
+#[allow(dead_code)]
+const CRATE_SECONDS_EDIT_2827367_5: u32 = 5;

@@ -1,5 +1,10 @@
 # What the first run ported, for the spine builder
 
+The spine is built since (the declaration, the forms and the body: `NOTES.md`). This page stays as the record of
+the eight pure modules. Of them the body calls `effect_class`, `page_origin`, `secret_fields`, `typed_secret`, `row`
+and one rule of `outline` (`is_control`); `observation`, `progress` and the rest of `outline` wait for the batch of
+steps and for the driver's crate ("Where these run" below).
+
 The pure rules of the pack's brief, section 3, ported ahead of the declaration and the body. Old paths are relative
 to the old repository at commit fc850abbb26; `B/` stands for `crates/oneiron-browser/src/`. Every module takes values
 and gives values: no clock, no random number, no thread, no file, no socket, no state kept by the process. Every
