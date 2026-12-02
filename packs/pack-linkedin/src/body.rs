@@ -37,6 +37,8 @@ pub const WORD_CONNECT: &str = "connect";
 pub const MAX_TEXT_BYTES: usize = 16 * 1024;
 /// The most messages one pull hands on: a ceiling that keeps the process alive on a hostile page, no policy.
 pub const MAX_PULLED_MESSAGES: usize = 10_000;
+/// The most pages of one look that are walked (`Observed.next`): a ceiling that keeps the process alive, no policy.
+pub const MAX_LOOK_PAGES: usize = 1_000;
 
 pub struct LinkedInBody {
     declaration: Declaration,
@@ -444,16 +446,15 @@ fn lookup(cx: &ActContext, view: &dyn View, request: LookupRequest, core: &dyn C
         SendState::Asked => return answer(&LookedUp::CannotTell, Batch::new()),
         SendState::Pressed => {}
     }
-    let observed = match core.call_verb(&browser::OBSERVE, &ActInput { args: encode_form(&ObserveArgs { seat: row.seat, full: true, cursor: None }), ..ActInput::default() }.encode()) {
-        InnerCall::Done(bytes) => postcard::from_bytes::<Observed>(&bytes).ok(),
-        InnerCall::Refused(refusal) if refusal.word.as_str() == browser::HELD_BY_PERSON => {
-            return answer(&LookedUp::WaitsForAPerson, Batch::new());
-        }
-        _ => None,
+    // The whole look, every page; a person who holds the seat: wait for them; anything else: cannot tell.
+    let observed = match look(core, row.seat) {
+        Ok(observed) => observed,
+        Err(refusal) if refusal.word.as_str() == browser::HELD_BY_PERSON => return answer(&LookedUp::WaitsForAPerson, Batch::new()),
+        Err(_) => return answer(&LookedUp::CannotTell, Batch::new()),
     };
-    let Some(observed) = observed.filter(conversation::signed_in) else {
+    if !conversation::signed_in(&observed) {
         return answer(&LookedUp::CannotTell, Batch::new());
-    };
+    }
     let looked_up = match row.word {
         // A request to connect: the target's own profile, read fresh, shows its own control pending.
         SendWord::Connect => match conversation::profile_member(&observed.address) {
@@ -540,11 +541,29 @@ fn decode_page(cx: &ActContext, request: DecodeRequest) -> Result<Answer, Refusa
 }
 
 /// The seat's look. A seat that ended is the member's session that ended; bytes that do not read: refused.
+/// Every page of it is walked (`Observed.next`), up to [`MAX_LOOK_PAGES`] and [`conversation::MAX_ROWS_READ`] rows; a
+/// page of another address than the first (the page changed while it was read) does not read.
 fn look(core: &dyn CoreCalls, seat: Id) -> Result<Observed, Refusal> {
-    match inner(core, &browser::OBSERVE, &ObserveArgs { seat, full: true, cursor: None }, Vec::new()) {
+    let page = |cursor: Option<String>| match inner(core, &browser::OBSERVE, &ObserveArgs { seat, full: true, cursor }, Vec::new()) {
         Err(refusal) if refusal.word.as_str() == browser::SEAT_ENDED || refusal.word.as_str() == browser::ENDED => Err(session_ended()),
         other => other?.ok_or_else(|| unreadable("the box's look")),
+    };
+    let mut whole: Observed = page(None)?;
+    let mut pages = 1;
+    while let Some(cursor) = whole.next.take() {
+        if pages >= MAX_LOOK_PAGES || whole.rows.len() >= conversation::MAX_ROWS_READ {
+            return Err(Refusal::new(words::UNREADABLE, format!("the box's look runs past its ceiling of {MAX_LOOK_PAGES} pages or {} rows", conversation::MAX_ROWS_READ)));
+        }
+        let more = page(Some(cursor))?;
+        if more.address != whole.address {
+            return Err(unreadable("a later page of the box's look (the page changed while it was read)"));
+        }
+        whole.rows.extend(more.rows);
+        whole.masked_here = whole.masked_here.saturating_add(more.masked_here);
+        whole.next = more.next;
+        pages += 1;
     }
+    Ok(whole)
 }
 
 /// A read of the box: its answer, or its refusal as it stands.

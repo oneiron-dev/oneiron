@@ -5,7 +5,7 @@
   tests (892 before); the old rows it stands for: 4,344 lines (the table below), of which 855 more are dropped.
 - Seconds, on the builders' machine shared with other builders: see `HAND-IN.md` of the run for the check after a
   one-line edit and the tests (`tools/test_change.py`: the tests this change reaches ran in 0.8 s, built in 0.2 s).
-- Tests: 34 (27 in `src/`, 7 doors in `tests/linkedin/`), all passing; 0 ignored.
+- Tests: 38 (31 in `src/`, 7 doors in `tests/linkedin/`), all passing; 0 ignored.
 
 ## What the pack is, as built
 It fills `channels.platform` (entries `linkedin.describe`, `.encode`, `.lookup`, `.pull_plan`, `.decode`) and runs
@@ -127,7 +127,8 @@ process alive on a hostile page (`MAX_ROWS_READ`, 100,000 rows; `MAX_PULLED_MESS
   pack's forms.
 - The destination in the ask: the box's prepared step freezes whom the press reaches only as the page's origin, not
   the conversation (a line for browser-automation, BA-5).
-- The pull's walk over the look's pages (`Observed.next`), and the inbox page: the pull reads the page the seat shows.
+- The inbox page (the list of conversations) and the first read's window: the pull reads the conversation the seat
+  shows (every page of its look, `Observed.next`, up to 1,000 pages).
 - The table of outside requests' row of the use `session`: G5.
 
 ## Names others lean on

@@ -83,6 +83,8 @@ struct TheBox {
     journal_at_press: RefCell<Vec<bool>>,
     /// The site takes the press and shows nothing of it (a swallowed send).
     swallows: Cell<bool>,
+    /// The box answers a look in two pages: the navigation first, the conversation after `next`.
+    pages: Cell<bool>,
 }
 
 impl TheBox {
@@ -104,6 +106,7 @@ impl TheBox {
             presses: RefCell::default(),
             journal_at_press: RefCell::default(),
             swallows: Cell::new(false),
+            pages: Cell::new(false),
         }
     }
 
@@ -214,7 +217,16 @@ impl CoreCalls for TheBox {
             if self.site.get() == Site::SeatEnded {
                 return InnerCall::Refused(Refusal::new(Name::new(browser::SEAT_ENDED), "the seat ended"));
             }
-            return done(&self.observed());
+            let ObserveArgs { cursor, .. } = postcard::from_bytes(&frame.args).unwrap();
+            let mut whole = self.observed();
+            if self.pages.get() && whole.rows.len() > 4 {
+                let later = whole.rows.split_off(4);
+                match cursor.as_deref() {
+                    None => whole.next = Some("page-2".into()),
+                    Some(_) => whole.rows = later,
+                }
+            }
+            return done(&whole);
         }
         if verb == &browser::ACT {
             let ActArgs { seat, act } = postcard::from_bytes(&frame.args).unwrap();
@@ -448,6 +460,22 @@ fn a_swallowed_send_stays_unknown_to_every_look_up_and_a_repeat_presses_nothing(
     }
     assert_eq!(bench.journal().iter().map(|row| row.state.clone()).collect::<Vec<_>>(), vec![SendState::Pressed]);
     assert_eq!((bench.send("send 1").unwrap(), bench.pressed()), (Encoded::Leaving, 1), "one press in all");
+}
+
+/// The reading's MED body.rs:281: the box's look is walked over every page it has (`Observed.next`): with the
+/// conversation and the message box on the second page, the send still finds them and the pull still hands on
+/// the other member's message (the first page alone holds neither).
+#[test]
+fn a_look_of_two_pages_is_read_whole_by_the_send_the_look_up_and_the_pull() {
+    let mut bench = Bench::new(Site::Shows);
+    bench.core.pages.set(true);
+    assert_eq!(bench.send("send 1").unwrap(), Encoded::Leaving);
+    assert_eq!(bench.pressed(), 1);
+    let looked: LookedUp = bench.run(&verbs::LOOKUP, &LookupRequest { identity: id("identity"), key: id("send 1") }, Vec::new()).unwrap();
+    assert_eq!(looked, LookedUp::Taken { service_id: "urn:li:msg:2".into() });
+    let pulled: Pulled = bench.run(&verbs::PULL_PLAN, &PullRequest { identity: id("identity"), from: ME.1.into(), cursor: None }, Vec::new()).unwrap();
+    let page: PulledPage = postcard::from_bytes(&pulled.bytes).unwrap();
+    assert_eq!(page.messages.iter().map(|m| m.from.as_str()).collect::<Vec<_>>(), vec![ADA.1]);
 }
 
 /// HIGH body.rs:174 (B2): THE TYPE IS PROVED APPLIED before the press is asked: the step list must show its step
