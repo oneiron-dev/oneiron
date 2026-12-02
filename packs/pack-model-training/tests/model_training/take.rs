@@ -54,9 +54,9 @@ fn a_run_whose_every_returned_file_matches_its_pin_is_returned_with_one_result_r
     let run = started(&mut vault);
     assert_eq!(run.state, RunState::SentOut { key: run.run });
     let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: run.run }, home());
-    assert_eq!(taken.state, RunState::Returned);
+    assert_eq!(taken.state, RunState::KeptUnproved, "the files are kept; the pinned probes are not replayed by the pack's own check: never Returned");
     let again: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: run.run }, home());
-    assert_eq!(again.state, RunState::Returned, "a second take changes nothing");
+    assert_eq!(again.state, RunState::KeptUnproved, "a second take changes nothing");
     let results = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::RESULT).count();
     assert_eq!(results, connector::files().len());
 }
@@ -81,7 +81,7 @@ fn a_returned_result_stays_after_an_erase_of_a_row_its_set_was_cut_from() {
     rows.push(marked.clone());
     let run = started_from(&mut vault, rows);
     let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: run.run }, home());
-    assert_eq!(taken.state, RunState::Returned);
+    assert_eq!(taken.state, RunState::KeptUnproved);
     assert!(!vault.tables_holding(b"okapi-violet-7713").is_empty(), "the words stand before the erase");
     vault.reopen();
     vault.erase(&marked, home());
@@ -92,7 +92,7 @@ fn a_returned_result_stays_after_an_erase_of_a_row_its_set_was_cut_from() {
     assert_eq!(kinds_left.iter().filter(|k| **k == kinds::RESULT).count(), connector::files().len(), "the result stays");
     vault.reopen();
     let seen: pack_model_training::forms::RunSeen = vault.owner(verbs::READ, &RunRef { run: run.run }, home());
-    assert_eq!(seen.row.state, RunState::Returned);
+    assert_eq!(seen.row.state, RunState::KeptUnproved);
 }
 
 /// The run's data timeline is checked with the files (old `training_pack/timeline.rs`): a restart that names no reason
@@ -139,7 +139,7 @@ fn a_service_that_cannot_tell_leaves_the_run_sent_unconfirmed_and_no_second_star
     assert_eq!(proofs_host::refused(vault.owner_answer(verbs::START_OUTSIDE, &again, home())).word, words::WRONG_STATE);
     assert_eq!(trains.load(std::sync::atomic::Ordering::SeqCst), 1, "the service was asked to train once");
     let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: run.run }, home());
-    assert_eq!(taken.state, RunState::Returned, "the take looked the run up by its key");
+    assert_eq!(taken.state, RunState::KeptUnproved, "the take looked the run up by its key");
 }
 
 /// Ruling 1: the port has no stop, so a cancel of a run sent out is refused by its word and the row stays as it was.
@@ -158,7 +158,7 @@ fn a_returned_run_discarded_leaves_no_result_row_and_no_large_bytes_of_its_files
     let mut vault = open_with(false);
     let run = started(&mut vault);
     let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: run.run }, home());
-    assert_eq!(taken.state, RunState::Returned);
+    assert_eq!(taken.state, RunState::KeptUnproved);
     assert!(!vault.large_bytes_holding(b"weights of a small model").is_empty(), "the file's bytes stand before");
     vault.reopen();
     let discarded: RunOutcome = vault.owner(verbs::DISCARD, &RunRef { run: run.run }, home());
@@ -217,4 +217,17 @@ fn a_run_the_service_ended_without_a_result_is_written_given_up_with_its_word() 
     assert_eq!(taken.state, given_up);
     let seen: pack_model_training::forms::RunSeen = vault.owner(verbs::READ, &RunRef { run: run.run }, home());
     assert_eq!(seen.row.state, given_up, "the stored row says so");
+}
+
+/// The lead's group C, line 6 (old `connector.rs` lines 126 to 173): an end is taken only for THIS run and spec, and
+/// a probe whose argmax flipped between the checkpoint and its export fails the custody; nothing is kept.
+#[test]
+fn a_flipped_probe_or_an_end_for_another_spec_fails_the_custody_and_keeps_nothing() {
+    for faults in [Faults { flipped_probe: true, ..Faults::default() }, Faults { other_spec: true, ..Faults::default() }] {
+        let (mut vault, _) = open_with_service(faults);
+        let run = started(&mut vault);
+        let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: run.run }, home());
+        assert_eq!(taken.state, RunState::CustodyFailed { word: words::CUSTODY_FAILED });
+        assert_eq!(vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::RESULT).count(), 0);
+    }
 }

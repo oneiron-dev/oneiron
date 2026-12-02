@@ -1,6 +1,7 @@
 //! `train.take` and the entry that hears an order's end: every returned file is checked against its pin before it
-//! is kept (ported from old `crates/oneiron/src/training_pack/custody.rs` and `custody/stream.rs`). "Returned" is
-//! written only after every file matched; one mismatch is `train.custody_failed`.
+//! is kept (ported from old `crates/oneiron/src/training_pack/custody.rs` and `custody/stream.rs`). "Kept, unproved"
+//! is written only after every file matched; one mismatch is `train.custody_failed`. "Returned" waits for the pack's
+//! own replay of the pinned probes.
 
 use super::{TrainBody, beside_run, decode, done, nested, refuse};
 use crate::forms::{gpu, CheckpointPin, ComputeFetch, ComputeKey, ComputeState, FilePin, RunRow, RunState, RunsOn};
@@ -36,6 +37,8 @@ enum Polled {
     GaveUp(Name),
     /// The order was cancelled at `gpu-jobs`.
     Cancelled,
+    /// The end is not this run's, or the trainer's probe report does not hold: the custody fails, nothing is fetched.
+    Unfit,
 }
 
 /// Checks one file's bytes against its pin and stages them when they match; the bytes are dropped either way.
@@ -57,7 +60,7 @@ impl TrainBody {
         let polled = match (&body.state, &body.runs_on) {
             (RunState::SentOut { key } | RunState::SentUnconfirmed { key } | RunState::Dispatching { key, .. }, RunsOn::Outside { filler }) => self.poll_outside(core, *key, body.spec.unwrap_or(*key), filler)?,
             (RunState::Ordered { order }, RunsOn::Here) => self.outputs_here(core, *order)?,
-            (RunState::Returned | RunState::Taken | RunState::CustodyFailed { .. } | RunState::GivenUp { .. } | RunState::Cancelled, _) => return Ok((Batch::new(), body.state)),
+            (RunState::Returned | RunState::KeptUnproved | RunState::Taken | RunState::CustodyFailed { .. } | RunState::GivenUp { .. } | RunState::Cancelled, _) => return Ok((Batch::new(), body.state)),
             _ => return refuse(words::WRONG_STATE, "only a started run is taken"),
         };
         let returned = match polled {
@@ -79,6 +82,10 @@ impl TrainBody {
                 body.state = RunState::Cancelled;
                 return Ok((self.put_run(row, run, &body), body.state));
             }
+            Polled::Unfit => {
+                body.state = RunState::CustodyFailed { word: words::CUSTODY_FAILED };
+                return Ok((self.put_run(row, run, &body), body.state));
+            }
         };
         let model = body.base.as_ref().map(|b| b.model.clone()).unwrap_or_default();
         let pin = CheckpointPin { model, files: returned.files.iter().map(|(p, _)| p.clone()).collect() };
@@ -95,7 +102,9 @@ impl TrainBody {
             batch = batch.put(draft).use_blob(key, hash);
         }
         body.checkpoint = Some(pure::checkpoint_digest(&pin));
-        body.state = RunState::Returned;
+        // Not `Returned`: the pinned probes are not replayed by the pack's own check (it waits for a serve of the
+        // bound model, local-inference), so the custody is not proved and nothing binds from this run.
+        body.state = RunState::KeptUnproved;
         Ok((batch.and(self.put_run(row, run, &body)), body.state))
     }
 
@@ -110,9 +119,14 @@ impl TrainBody {
         };
         let state: ComputeState = decode(&ask(ports::COMPUTE_POLL, postcard::to_allocvec(&ComputeKey { key, spec }).expect("encodes"))?, "the service's state")?;
         let (files, timeline_holds) = match state {
-            ComputeState::Ended { files, measures, timeline } => {
+            ComputeState::Ended { files, measures, timeline, key: ended_key, spec: ended_spec, probes } => {
                 if !pure::measures_finite(&measures) {
                     return refuse(words::NOT_FINITE, "the service's measures are not finite");
+                }
+                // An end for another run or spec, or a probe report that does not hold, fails the custody before a
+                // byte is fetched (old `connector.rs` lines 126 to 173).
+                if (ended_key, ended_spec) != (key, spec) || !pure::probe_report_holds(&probes) {
+                    return Ok(Polled::Unfit);
                 }
                 (files, timeline.as_ref().is_none_or(|t| t.validate().is_ok()))
             }

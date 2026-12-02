@@ -7,7 +7,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::rows::store::{BlobHash, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
-use pack_model_training::forms::{ComputeFetch, ComputeState, FilePin, Measure};
+use pack_model_training::forms::{ComputeFetch, ComputeKey, ComputeState, FilePin, Measure, ProbeOutcome};
 use pack_model_training::ports;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -41,6 +41,10 @@ pub struct Faults {
     pub failed_on_poll: bool,
     /// The train call answers that the service failed the run (it may have taken it, and billed it, first).
     pub failed_on_train: bool,
+    /// The service's probe report says one probe's argmax flipped between the checkpoint and its export.
+    pub flipped_probe: bool,
+    /// The service answers `Ended` for another spec than the one asked about.
+    pub other_spec: bool,
     /// The train call reaches the service, which takes the run, and then its act is refused: as a stop between the
     /// service taking the run and the caller's commit.
     pub refused_after_train: bool,
@@ -116,7 +120,13 @@ impl CompiledBody for Connector {
                 ComputeState::CannotTell
             } else if name == &TRAIN {
                 ComputeState::Running
-            } else { ComputeState::Ended { files: pins, measures: vec![Measure { name: "loss".into(), value: 0.25 }], timeline } };
+            } else {
+                // A poll names the run's key and spec; the service answers for the run it was asked about.
+                let asked: ComputeKey = postcard::from_bytes(&request).map_err(|_| unreadable())?;
+                let spec = if self.faults.other_spec { core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("trainshop.spec"), &[b"another"]) } else { asked.spec };
+                let probes = vec![ProbeOutcome { probe: "probe-1".into(), training_argmax: 3, export_argmax: if self.faults.flipped_probe { 4 } else { 3 }, max_logit_difference: 0.001 }];
+                ComputeState::Ended { files: pins, measures: vec![Measure { name: "loss".into(), value: 0.25 }], timeline, key: asked.key, spec, probes }
+            };
             postcard::to_allocvec(&state).expect("a state encodes")
         };
         Ok(Answer { output, ..Answer::default() })

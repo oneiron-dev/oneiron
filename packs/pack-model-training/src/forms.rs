@@ -104,6 +104,10 @@ pub enum RunState {
     /// `workload`: a run here, the workload of `gpu-jobs` it was pinned to; a retry and a cancel place with it under
     /// the run's own key, and so find the run's one order.
     Dispatching { key: Id, workload: Option<Id> },
+    /// Every returned file matched its pin and is kept, the end was for this run and spec, and the trainer's probe
+    /// report holds; the pinned probes are NOT replayed by the pack's own check (it needs a serve of the bound
+    /// model: local-inference). Not `Returned`: nothing binds from it.
+    KeptUnproved,
 }
 
 /// `train.read`, `train.take`, `train.test`, `train.unbind`, `train.cancel`, `train.discard`: one run by its id.
@@ -264,9 +268,20 @@ pub enum ComputeState {
     NotKnown,
     Running,
     /// `timeline`: where the run changed its data mixture or restarted; `None` for a run with neither.
-    Ended { files: Vec<FilePin>, measures: Vec<Measure>, timeline: Option<crate::timeline::DataTimeline> },
+    /// `key` and `spec`: the run and the spec the end is for, echoed; `probes`: the trainer's report of each pinned
+    /// probe read on the checkpoint and on its export (old `training_pack/connector.rs` lines 126 to 173).
+    Ended { files: Vec<FilePin>, measures: Vec<Measure>, timeline: Option<crate::timeline::DataTimeline>, key: Id, spec: Id, probes: Vec<ProbeOutcome> },
     Failed { word: Name },
     CannotTell,
+}
+
+/// One probe as the trainer read it on the checkpoint and on its export (old `connector.rs`, the output's probes).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProbeOutcome {
+    pub probe: String,
+    pub training_argmax: u64,
+    pub export_argmax: u64,
+    pub max_logit_difference: f64,
 }
 
 /// Operation `fetch`: one stretch of one returned file; the answer is the bytes as they are.

@@ -293,6 +293,15 @@ pub fn probes_matched(reference: &[ProbeRead], export: &[ProbeRead], tolerance: 
         .count() as u32
 }
 
+/// The trainer's probe report holds (old `training_pack/connector.rs` lines 145 to 165): at least one probe, each
+/// named once, every logit difference finite and not below zero, and no probe whose argmax flipped between the
+/// checkpoint and its export.
+pub fn probe_report_holds(probes: &[crate::forms::ProbeOutcome]) -> bool {
+    let mut names = BTreeSet::new();
+    !probes.is_empty()
+        && probes.iter().all(|p| names.insert(p.probe.as_str()) && p.max_logit_difference.is_finite() && p.max_logit_difference >= 0.0 && p.training_argmax == p.export_argmax)
+}
+
 /// Every measure named and finite (intent #8773: a number that is not finite has no form and is refused).
 pub fn measures_finite(measures: &[Measure]) -> bool {
     measures.iter().all(|m| !m.name.trim().is_empty() && m.value.is_finite())
