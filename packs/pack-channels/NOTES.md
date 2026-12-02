@@ -69,10 +69,10 @@ changed 187 lines of code (110 taken out) and 268 lines of tests (66 taken out).
 - TWO TESTS WERE TURNED ROUND after the merge of the core's held acts in depth: a member's send asks the Owner once
   (it pinned two asks), and the erase of a turn under a held fill is reached through the fill that asks again after
   a bind again (it was reached through the platform pack's own second ask, which is gone).
-- Each new door test was run with its mend taken out and seen to fail (the route, the envelope, the unknown
-  delivery; the erase test with the filler's answer kept). Two were not seen failing, because without the mend they
-  do not compile: the contacts' test names the new word `channels.no_contacts`, the held delivery's test the new
-  answer of the port.
+- Each new door test was run with its mend taken out and seen to fail: the route's check, the envelope on the
+  binding row, the unknown delivery, the thread as a source of the delivery, the filler's answer kept, the held
+  pace. One was not seen failing at run time, because without its mend it does not compile: the contacts' test
+  names the new word `channels.no_contacts`.
 - STORED FORMS CHANGED IN THEIR MIDDLE (`Delivery`: `route` where `sender` stood; the binding row): the pack has
   not landed and no vault holds a row of it. After a landing a field is added only at the end, with a default.
 
