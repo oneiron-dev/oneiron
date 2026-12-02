@@ -1,4 +1,4 @@
-# pack `fold` (context folding): notes of the first build and of its two mend runs
+# pack `fold` (context folding): notes of the first build and of its three mend runs
 
 The first mend run (after the second reading of the first build: 2 HIGH, 6 MED, 4 LOW) mended one fold in flight,
 the epoch's proof by its sources, the asks' note in the order and the held call's `binds`, the board's fold in pieces,
@@ -9,6 +9,10 @@ The second mend run (after the second reading: 1 HIGH, 3 MED, 3 LOW) mended the 
 work, the note that outlived its ask's row, the ask owed next held to the epoch just landed (and its own asker), the
 cut of a span before a pin that overflows the summary's budget, and the two weak tests. What it changed is marked
 "(mend 2)" below.
+
+The third mend run (after the third reading: 1 HIGH, 1 MED, 3 LOW) held the pins to the summary's budget of the whole
+span read and never cuts to zero steps, ended a board step that finds no epoch, owed the rest of a cut span as the
+next fold, and proved that one yes serves a held writer's call. What it changed is marked "(mend 3)" below.
 
 Built on Opus by the chief's leave of Thu 3 Dec 02:25: the pack has no wire to a provider, no send of its own, no login,
 no money guard of its own and offers no port that other packs fill.
@@ -54,7 +58,7 @@ a stand-in filler of its port `model.slot` that answers as a writer does, bound 
 | 5 | a reader who may not read one turn gets neither the epoch nor a hit on its words; that reader's window holds the raw turns | PASSED (mend): the reader AT HOME, where the epoch is, with one turn of the span in a world it is not let into, is shown no epoch and finds no hit; the same reader with every turn at home is shown it and finds it. The epoch is an entity written from its turns (`written_from`), and Memory judges it by them (the test goes red with no sources) | `a_reader_at_home_who_may_not_read_one_turn_of_the_span_is_shown_no_epoch_and_no_hit_on_its_words`, `a_reader_who_may_not_read_one_turn_of_the_span_gets_no_fold_of_it_and_that_readers_window_holds_the_raw_turns` |
 | 6 | an erase of one covered turn removes the epoch's words and the stub's text in that commit | PASSED | `fold_write_lands_the_epoch_...` (its last part), `an_erase_of_one_covered_turn_removes_the_stubs_text_in_that_commit` |
 | 6 | ... the epoch's number and watermark remain | NOT PASSED: the erase takes the whole epoch and stub rows, the number and span with them; a row with no content that keeps them is the next run's | |
-| 7 | after `fold.tries` failed summaries no further call is made, the raw window stays with `fold.kept_raw`, nothing dropped | PASSED with a free writer; (mend 2) a span whose failure line overflows the budget is cut before it and the steps before land | `after_fold_tries_failed_summaries_no_further_call_is_made_the_raw_window_stays_with_fold_kept_raw_and_nothing_is_dropped`, `a_step_whose_failure_line_overflows_the_summarys_budget_ends_the_span_before_it_and_the_steps_before_land` |
+| 7 | after `fold.tries` failed summaries no further call is made, the raw window stays with `fold.kept_raw`, nothing dropped | PASSED with a free writer; (mend 2) a span whose failure line overflows the budget is cut before it and the steps before land | `after_fold_tries_failed_summaries_no_further_call_is_made_the_raw_window_stays_with_fold_kept_raw_and_nothing_is_dropped`, `a_step_whose_failure_line_overflows_the_summarys_budget_ends_the_span_before_it_and_the_next_fold_lands_it` (mend 3: the next fold lands it), `a_run_whose_first_turn_is_only_a_short_failure_line_folds`, `after_a_cut_lands_the_rest_of_the_asked_span_is_folded_next_with_no_second_ask` |
 | 7 | money leaving: the writer's call is held on the folded run's line before it is made | NOT PASSED: MW-1 (the hub serves no paid offer), G83 (the line a run's work is paid on) | |
 | 8 | a secret leaving: the span goes only by a route that admits every row it was served; on a refused route no epoch lands | NOT PASSED: the route is the hub's walk; the Gate attests no route of a fill yet (model-routing's G35) | |
 | 9 | at hard pressure the run parks until the work ends; full after the by-kind folds: one ask, nothing cut in silence | PART: the window answers `Hard` at `fold.pressure.hard` (asserted in the sentence-1 test); the parking is the loop's (waits for the pack agent-loop) | |
@@ -99,6 +103,13 @@ Beside the gate:
   call, so the note never leaves without its row). At a landing the waiting ask is owed next only when its list
   names the landed span's sources (else it waits: old `compaction/driver/mod.rs` 609 to 615), with its own asker.
   A span is cut before the step whose pin overflows the summary's budget; the epoch is the cut span's.
+- (mend 3) The cut as old `compaction_host/pending.rs` measured it: the pins are held to the budget the request
+  carries, the share (`fold.summary.share`) of the WHOLE span read, not a share of the window up to the step. Never
+  zero steps: a first step whose pin alone passes it is folded alone, the summary's budget raised BY its pins' lines
+  (old code ended the pass "the next step's pinned lines do not fit a summary"; raised TO the pins' lines a summary
+  could hold nothing but them). After a cut lands and no ask waits, the rest of the asked span is owed at once under
+  the same ask, at a new row of `fold.pending` (the work in flight is open: its own key would make nothing). A board
+  step that finds no epoch (an erase took it) ends the work and folds no frame.
 - A try reads every turn again at its version (gone: `fold.source_gone`; changed: `fold.stale_request`), calls
   `model.generate.unkept` bound by the role `compaction` (its answer is kept nowhere: an erase leaves no summary in a
   kept answer) with the note the order holds and the pins (each failed turn's first console line, old `failure_pin`;
@@ -113,10 +124,10 @@ Beside the gate:
 - The binds (the chief's rule of 03:45, landing 61) (mend): the writer's call names in `ActInput::binds` every turn
   of the span (its request is made from them) and the hub's fill turn at the place (`model.fill`, keyed by the
   place's postcard bytes, as pack-tagging names it). OWED: the ask's row (`fold.pending`) is not named: naming it is
-  refused `gate.named_row_not_seen` though the work's view gives it (FOLD-BINDS-ASK); its note travels in the
-  order's bytes. One yes covers the call only once the hub's run model-routing-12 binds every attempt under a walk to
-  the fill turn: until then a second ask opens after the yes and nothing is served (FOLD-HUB-BOUND-ROW); the test of
-  one yes is owed to the run after it. `board.frame.fold` carries row keys only: no row's content goes into it.
+  refused `gate.named_row_not_seen` though the work's view gives it, also after the Gate's run c-gate-15 (mend 3,
+  tried: no ask opens) (FOLD-BINDS-ASK); its note travels in the order's bytes. (mend 3) With the hub's run
+  model-routing-12 merged, one yes serves the held call and no second ask opens (FOLD-HUB-BOUND-ROW met). Not
+  proved: a turn changed between the ask and the yes asks again. `board.frame.fold` carries row keys only: no row's content goes into it.
 - A held writer: the try waits, ends `gate.work_entry_guarded` (declared taken again), and the next try is told the
   unkept answer is not at hand (the Gate's H2D-AT-THE-TOP): it ends `fold.writer_unreachable`. Under the Owner's row
   "reversible work never asks" the call is made in the first try. Under the default policy: NOT PASSED, H2D-AT-THE-TOP.
@@ -155,10 +166,13 @@ The spine is 1,721 lines (of them 100 are the board's forms and 100 the hub's ca
   needs a writer's pass of its own. The five modules no verb reaches are named in `PORTED.md` as the next run's work
   and their lines are not counted as ported.
 - (mend 2) The old cut is ported (`summary_checks::steps_that_pin`; old `compaction_host/pending.rs`, `step_pins`):
-  the span ends before the step whose pin overflows the summary's budget, and the steps before it land. Left: a
-  FIRST step whose pin alone does not fit ends the work `fold.kept_raw` (old: "the next step's pinned lines do not
-  fit a summary"), and a later ask from that step does the same: the budget is a share of the span here, where the
-  old one was a share of the window's whole budget. The agent profile's literal pins: no source in this pack.
+  the span ends before the step whose pin overflows the summary's budget, and the steps before it land. (mend 3)
+  The "Left" of mend 2 is mended (never zero steps, the whole span's budget). Left: a step whose pin is nearly all of
+  it cannot be summarised smaller than itself (the size check), so such a step alone ends `fold.kept_raw`. The agent
+  profile's literal pins: no source in this pack.
+- (mend 3) NOT DONE: the ask-again path through a try the Gate or the Store refused (third reading, the HALF line of
+  owed_fold.rs 112, and the LOW of owed_fold.rs 116: a compact's caller who cannot see a turn of the in-flight ask's
+  list owes nothing again, silently). No test reaches it: the run ran out of time before a refused try was built.
 - (mend 2) Work the core CANCELS (a Grant taken back ends a running fold): the core asks no cancelled work again, so
   the ask stays in flight and the run does not fold again (measured: Grant taken back, given again, a compact, an
   hour: one epoch, two asks wait). FOLD-WORK-CANCELLED, filed. Meanwhile a person sees `fold.compact` answer with no
