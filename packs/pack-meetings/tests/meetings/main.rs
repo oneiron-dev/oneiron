@@ -59,6 +59,8 @@ fn put_event(vault: &mut Vault, uid: &str, in_secs: u64, attendees: &[&str]) -> 
 /// The test pack's cancel or absence of the event.
 /// The core's word for a claim of a pack's kind taken by the core's generic verbs (need CLAIM-KIND-DOOR, landed).
 const PACKS_KIND: &str = "gate.row_of_a_packs_kind";
+/// The word for a caller whose Grants hold no power for the verb at the place.
+const NO_POWER_WORD: &str = "grant.missing_power";
 
 /// A connected calendar account; when `admitted`, the Owner HIMSELF admits it (page 22: `setting.set_at_row` at the
 /// account's row of `calendar.import.settles`), so what calendar imports from it lands settled at birth.
@@ -319,12 +321,8 @@ fn a_member_with_no_power_at_the_events_place_reads_no_outcome_brief_or_draft() 
     vault.tick_after(2 * HOUR * 1_000);
     let _: OutcomeStated = vault.owner(verbs::OUTCOME_ANSWER, &OutcomeAnswer { event, outcome: Outcome::Held }, home());
     let member = vault.let_in("member", Some(home()));
-    for verb in [verbs::OUTCOME_READ, verbs::BRIEF_RENDER, verbs::IS_MEETING] {
-        match vault.call_as(&member.key, verb.clone(), &EventRef { event }, home()) {
-            CallAnswer::Refused { .. } => {}
-            other => panic!("{verb}: a member with no power is refused, not {other:?}"),
-        }
-    }
+    let words: Vec<String> = [verbs::OUTCOME_READ, verbs::BRIEF_RENDER, verbs::IS_MEETING].into_iter().map(|verb| refused(vault.call_as(&member.key, verb, &EventRef { event }, home())).word.as_str().to_string()).collect();
+    assert_eq!(words, vec![NO_POWER_WORD; 3], "a member with no power is refused grant.missing_power");
     let owners: OutcomeSeen = vault.owner(verbs::OUTCOME_READ, &EventRef { event }, home());
     assert_eq!(owners.head, Outcome::Held, "the Owner reads what the member does not");
 }
@@ -770,9 +768,9 @@ fn a_cancel_heard_after_the_owners_held_is_kept_beside_it_and_the_owner_stays_th
     assert_eq!(kept.len(), 1, "the heard cancel is kept beside the Owner's answer: {kept:?}");
     let read: OutcomeSeen = vault.owner(verbs::OUTCOME_READ, &EventRef { event }, home());
     assert_eq!(read.head, Outcome::Held, "the Owner's answer stays the head");
-    if kept[0].believed_at(core_pack_api::rows::scope::Moment(vault.now())) {
-        assert_eq!(read.disputing.iter().map(|d| d.value.outcome).collect::<Vec<_>>(), vec![Outcome::CancelledPreStart], "and the cancel disputes it");
-    }
+    // MEET-N1: the pack's own claim from the hearing lands proposed (its outside writer), so it disputes nothing yet.
+    assert!(!kept[0].believed_at(core_pack_api::rows::scope::Moment(vault.now())), "the heard cancel lands proposed (MEET-N1)");
+    assert!(read.disputing.is_empty(), "a proposed cancel disputes nothing");
 }
 
 /// An account nobody admitted (CAL-N1 with MEET-N1, page 22): the cancel calendar imports from it lands PROPOSED, so
