@@ -33,6 +33,13 @@ pub fn missing_change() -> Id {
     Id::of(COMMIT_ID, &[b"a change that is not there"])
 }
 
+/// Two changes this stand-in refuses to commit TOGETHER (each alone commits): they stand for two changes whose
+/// edits of one file do not compose. The word is this stand-in's own; the queue reads no word of a refused commit.
+pub fn overlapping_changes() -> [Id; 2] {
+    [Id::of(COMMIT_ID, &[b"an overlapping change, one"]), Id::of(COMMIT_ID, &[b"an overlapping change, two"])]
+}
+const CHANGES_OVERLAP: Name = Name::new("code.changes_overlap");
+
 #[derive(Serialize, Deserialize)]
 pub struct RegisterArgs {
     pub name: String,
@@ -96,7 +103,7 @@ pub fn declaration() -> Declaration {
         write(POINTER_ADVANCE, Undo::ByVerb { verb: POINTER_ADVANCE }),
         VerbDecl { place: PlaceFrom::Input, ..VerbDecl::read(POINTER_READ, form("args"), form("answer")) },
     ];
-    d.words.error_words = vec![POINTER_MOVED, VERSION_MISSING];
+    d.words.error_words = vec![POINTER_MOVED, VERSION_MISSING, CHANGES_OVERLAP];
     d
 }
 
@@ -145,6 +152,9 @@ impl CompiledBody for CodeStandIn {
             // A change this stand-in was told nothing of applies; the one a test names as missing does not.
             if record.changes.contains(&missing_change()) {
                 return Err(Refusal::new(VERSION_MISSING, "a change of the commit is not there"));
+            }
+            if overlapping_changes().iter().all(|change| record.changes.contains(change)) {
+                return Err(Refusal::new(CHANGES_OVERLAP, "two changes of the commit do not compose"));
             }
             let commit = commit_id(record.repository, record.parent, &record.changes);
             answer(&CommitRecorded { commit }, Batch::new().put(Draft::of(RowKey::by_id(COMMIT, commit), COMMIT, cx.place, &record)))

@@ -22,6 +22,7 @@ pub mod composition;
 pub mod contract_oracle;
 pub mod contract_review;
 pub mod diagnosis;
+pub mod overlap;
 pub mod plan;
 pub mod staging;
 pub mod survivors;
@@ -123,6 +124,8 @@ pub mod leaned {
     // The power of each is its own name: a build declares no power `code.head.advance`.
     pub const CODE_COMMIT_RECORD: Name = Name::new("code.commit.record");
     pub const CODE_POINTER_ADVANCE: Name = Name::new("code.pointer.advance");
+    /// The verb of the pack `tasks` the step hands a real overlap off with (its published names page).
+    pub const TASKS_CREATE: Name = Name::new("tasks.create");
 }
 
 /// The purposes of the ids the pack makes.

@@ -5,7 +5,7 @@
 
 use crate::check_filler::{self, Checker, MARK_FOR_A_PERSON, MARK_RED, MARK_SLOW_RED, REMOVED_NAME, RUNS, SET_ACCEPTS, SET_UNDECIDED};
 use crate::code_stand_in::{self, CodeStandIn, POINTER_ADVANCE, PointerAdvanceArgs, PointerAdvanced, commit_id};
-use crate::{base, call_as, change, done_as, elsewhere, home, id, owner, owner_answer, pointer, repository, run, run_and_words, status};
+use crate::{base, call_as, change, elsewhere, home, id, owner, owner_answer, pointer, repository, run, run_and_words, status};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::setting::Value;
 use pack_merge_queue::forms::{BatchState, CheckOutcome, CheckPhase, Moved, ProposalRef, ProposalState, RecheckArgs, Rechecked, Status};
@@ -15,8 +15,8 @@ use proofs_host::{Build, Vault, done, refused};
 /// A rooted vault with the stand-in of `code-history`, the filler `checker` and this pack; `fast` and `slow` are
 /// the repository's two lists, set by the Owner at the vault.
 fn checked_vault(fast: &[&str], slow: &[&str]) -> (Vault, Id) {
-    let mut vault = Vault::open(Build::default().with_pack(code_stand_in::declaration(), CodeStandIn::new()).with_pack(check_filler::declaration(), Checker::new()).with_pack(declaration(), body()));
-    for pack in [code_stand_in::declaration(), check_filler::declaration(), declaration()] {
+    let mut vault = Vault::open(Build::default().with_pack(code_stand_in::declaration(), CodeStandIn::new()).with_pack(check_filler::declaration(), Checker::new()).with_pack(pack_tasks::declaration(), pack_tasks::body()).with_pack(declaration(), body()));
+    for pack in [code_stand_in::declaration(), check_filler::declaration(), pack_tasks::declaration(), declaration()] {
         vault.install(&pack);
     }
     vault.never_ask_for_reversible_work();
@@ -295,10 +295,19 @@ fn a_check_that_gives_no_verdict_lands_nothing_returns_nothing_and_is_asked_agai
     let (mut vault, repository) = checked_vault(&["checker"], &[]);
     let tree = commit_id(repository, base(), &[id("change one")]);
     let _: () = owner(&mut vault, SET_UNDECIDED, &(tree, true));
+    // The stored records of Memory's, read after a close; the vault is opened again.
+    let records = |vault: &mut Vault| {
+        let stored = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str() == "memory.record").count();
+        vault.reopen();
+        stored
+    };
+    let before = records(&mut vault);
     let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
     run(&mut vault, 8);
     let waiting = status(&mut vault, repository);
     assert_eq!(waiting.verdicts.iter().map(|row| (row.outcome, row.stands)).collect::<Vec<_>>(), vec![(CheckOutcome::NoVerdict, true)]);
+    // The filler hands a log with every answer. An undecided check that is asked again at each step puts none.
+    assert_eq!((records(&mut vault), waiting.verdicts[0].log_record, waiting.verdicts[0].log_bytes), (before, None, 0), "no record of Memory's for an answer that decides nothing");
     assert_eq!((waiting.batches[0].state, waiting.proposals[0].state, waiting.proposals[0].returned_with), (BatchState::Staged, ProposalState::Staged, None), "no verdict is no failure");
     assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "and no pass");
     let asked = runs(&mut vault);
@@ -309,6 +318,8 @@ fn a_check_that_gives_no_verdict_lands_nothing_returns_nothing_and_is_asked_agai
     let after = status(&mut vault, repository);
     assert_eq!((after.verdicts[0].outcome, after.proposals[0].state), (CheckOutcome::Pass, ProposalState::Green));
     assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: tree, moves: 2 });
+    assert_eq!(records(&mut vault), before + 1, "one log, put once, for the answer that decided");
+    assert!(after.verdicts[0].log_record.is_some() && after.verdicts[0].log_bytes > 0, "and the verdict's row names it");
 }
 
 /// Sentence 5, its first half, on the queue's side: the vault is closed while a check is still undecided at its
@@ -505,7 +516,11 @@ fn a_checks_named_output_is_kept_for_its_tree_and_read_back_only_by_a_caller_who
 
     let outsider = vault.let_in("a member of another world", Some(elsewhere()));
     vault.give(core_pack_api::decls::grant::Holder::person(outsider.person), None, &[verbs::CONTRACT_OUTPUT], core_grant::Reach::At(elsewhere()));
-    assert_eq!(done_as::<Option<NamedOutput>>(call_as(&mut vault, &outsider.key, verbs::CONTRACT_OUTPUT, &read(OUTPUT_NAME), elsewhere())), None, "not shown the repository: no output");
+    // Judged at the act's place: a repository that is not that place's is refused with the queue's declared word,
+    // for a holder of the power there and for the Owner alike, and it reads the same as a repository that is not.
+    assert_eq!(refused(call_as(&mut vault, &outsider.key, verbs::CONTRACT_OUTPUT, &read(OUTPUT_NAME), elsewhere())).word.as_str(), "queue.no_such_row", "another place's repository");
+    assert_eq!(refused(vault.owner_frame(verbs::CONTRACT_OUTPUT, crate::frame(&read(OUTPUT_NAME), elsewhere()), elsewhere())).word.as_str(), "queue.no_such_row", "the Owner at another place");
+    assert_eq!(refused(owner_answer(&mut vault, verbs::CONTRACT_OUTPUT, &ContractOutputArgs { repository: id("no repository"), ..read(OUTPUT_NAME) })).word.as_str(), "queue.no_such_row");
     let member = vault.let_in("a member", Some(home()));
     refused(call_as(&mut vault, &member.key, verbs::CONTRACT_OUTPUT, &read(OUTPUT_NAME), home()));
 }
@@ -562,4 +577,78 @@ fn an_erase_of_the_repository_takes_the_verdicts_of_its_checks_and_their_named_o
     assert_eq!(of_the_queue(&mut vault), Vec::<String>::new(), "no row of the queue is left");
     let still_holding = vault.tables_holding(check_filler::LOG);
     assert_eq!(still_holding, Vec::<String>::new(), "no stored row holds a word of the log after the erase");
+}
+
+/// The brief's PORT row "a real overlap becomes a task", with the REAL pack `tasks` in the vault. Two changes
+/// name one file and `code-history` (its stand-in) will not commit them together; a third change touches nothing
+/// of it. The refused path does not end the batch in silence: the step's receipt says `queue.held`, the two
+/// overlapping changes wait for a person and name ONE task, made by `tasks.create` and read back by `tasks.get`;
+/// the third change is queued again and lands. More steps make no second task. The request the queue encodes is,
+/// byte for byte, the real pack's own form, and so is the answer it reads.
+#[test]
+fn a_real_overlap_is_handed_off_once_as_one_task_of_the_pack_tasks_and_the_change_outside_it_is_queued_again_and_lands() {
+    use pack_merge_queue::overlap;
+    use pack_tasks::forms as tasks;
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    // The stored entities of Memory's (a task is one), read after a close; the vault is opened again.
+    let entities = |vault: &mut Vault| {
+        let stored = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str() == "memory.entity").count();
+        vault.reopen();
+        stored
+    };
+    let before = entities(&mut vault);
+    let [one, two] = code_stand_in::overlapping_changes();
+    let shared = id("a file two changes change");
+    for (name, change_id, files) in [("overlap one", Some(one), vec![shared]), ("a change that overlaps nothing", None, vec![id("its own file")]), ("overlap two", Some(two), vec![shared, id("a second file")])] {
+        let mut args = change(repository, name, &[], None);
+        args.files = files;
+        args.change = change_id.unwrap_or(args.change);
+        let _: Moved = owner(&mut vault, verbs::ENTER, &args);
+    }
+    let words = run_and_words(&mut vault, 10);
+    assert!(words.iter().any(|word| word == "queue.held"), "the refused path is said, not ended in silence: {words:?}");
+    let seen = status(&mut vault, repository);
+    let of = |change: Id| seen.proposals.iter().find(|proposal| proposal.change == change).expect("the change's proposal").clone();
+    let (held_one, held_two, free) = (of(one), of(two), of(id("a change that overlaps nothing")));
+    assert_eq!((held_one.state, held_two.state), (ProposalState::HeldForPerson, ProposalState::HeldForPerson), "neither is refused: both wait");
+    assert_eq!(held_one.held_for, held_two.held_for, "one task for one overlap");
+    assert_eq!((held_one.held_for.len(), held_one.held_for[0].as_str()), (2, overlap::HELD_OVERLAP));
+    assert_eq!(free.state, ProposalState::Green, "the change outside the refused path was queued again and landed");
+    assert_eq!(pointer(&mut vault, repository, "head").moves, 2, "the head moved once, for that change");
+    assert_eq!(entities(&mut vault), before + 1, "one task was made");
+
+    // The task, read through the real pack's own verb at the repository's project.
+    let hex = held_one.held_for[1].strip_prefix(overlap::HELD_OVERLAP_TASK).expect("the token names the task");
+    let task = Id::from_stored(&core_pack_api::base::hex::decode_vec(hex).expect("hex")).expect("an id");
+    // A verb of `tasks` acts at the call's place: its frame names none.
+    let frame = core_pack_api::ActInput { args: postcard::to_allocvec(&tasks::TaskRef { task }).expect("plain data"), ..core_pack_api::ActInput::default() };
+    let read: tasks::TaskSeen = crate::done_as(vault.owner_frame(pack_tasks::verbs::GET, frame, home()));
+    let asked = overlap::task_for(repository, &[held_one.clone(), held_two.clone()]);
+    assert_eq!((read.line.as_str(), read.state, read.assignee), (asked.line.as_str(), pack_tasks::state::TaskState::Assigned, Some(held_two.entered_by)), "held for the one who entered the later change");
+    let brief = read.brief.expect("tasks.get gives the brief");
+    assert_eq!((brief.objective, brief.read_first.len()), (asked.brief.objective.clone(), 3), "the repository and the two changes, as handles");
+
+    // One request and one answer, byte for byte against the real pack's forms.
+    let real = tasks::CreateArgs {
+        line: asked.line.clone(),
+        role: pack_tasks::tree::Role::Task,
+        brief: tasks::Brief { objective: asked.brief.objective.clone(), intent: asked.brief.intent.clone(), limits: asked.brief.limits.clone(), read_first: asked.brief.read_first.clone(), done_means: asked.brief.done_means.clone(), ask_when: Vec::new() },
+        parent: None,
+        waits_on: Vec::new(),
+        due: None,
+        type_ref: None,
+        assignee: asked.assignee,
+        open_to_take: None,
+        watch: false,
+        origin: None,
+    };
+    assert_eq!(postcard::to_allocvec(&asked).expect("plain data"), postcard::to_allocvec(&real).expect("plain data"));
+    let answered = postcard::to_allocvec(&tasks::Created { task, state: pack_tasks::state::TaskState::Assigned }).expect("plain data");
+    assert_eq!(postcard::from_bytes::<overlap::Created>(&answered).expect("the queue reads the real answer"), overlap::Created { task, state: overlap::TaskState::Assigned });
+
+    // Handed off once: more steps make no second task and change nothing of the two.
+    run(&mut vault, 6);
+    let later = status(&mut vault, repository);
+    assert_eq!(entities(&mut vault), before + 1);
+    assert_eq!(later.proposals.iter().find(|proposal| proposal.change == one).map(|proposal| proposal.held_for.clone()), Some(held_one.held_for));
 }

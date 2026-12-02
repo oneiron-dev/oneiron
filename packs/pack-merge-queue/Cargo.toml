@@ -29,3 +29,5 @@ core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
+# The real pack `tasks`: a real overlap is handed off through its verb `tasks.create`, in a vault that holds both.
+pack-tasks = { path = "../pack-tasks" }

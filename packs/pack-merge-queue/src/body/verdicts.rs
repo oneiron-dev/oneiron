@@ -9,9 +9,9 @@ use crate::{keys, kinds, purposes, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{NewRecord, RecordId, Source};
+use core_pack_api::rows::memory::{NewRecord, RecordId, Source, TABLE_RECORD};
 use core_pack_api::rows::scope::level;
-use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Expected};
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Expected, RowKey};
 use std::collections::BTreeMap;
 
 /// Ceilings that keep the process alive, no policy: a check's item, its log, the names of its environment.
@@ -55,24 +55,32 @@ pub fn inputs_of(act: &Act, repository: Id, tree: Id, base: Id, baseline: Option
 
 /// The batch that puts a verdict's row and its log. The log is content: it is put as a record of Memory's, written
 /// from the repository's row (so only the repository's readers are given it, and an erase of the repository takes
-/// its words), and the verdict's row keeps the record's id and the log's length. A verdict put again (a check that
-/// was asked again) gets a record of its own: a record's words are not replaced. A log that is not UTF-8 is kept
-/// as text with the unreadable bytes replaced.
+/// its words), and the verdict's row keeps the record's id and the log's length. A record is put ONCE for an
+/// answer that decides and carries a log. "No verdict" (the filler has not decided, and the check is asked again
+/// at every step) puts none, like an answer with no log: the row goes on naming the log its check gave before, if
+/// it gave one. A later log of the same check (it was asked again after `queue.recheck`, or recorded again) is a
+/// record of its own, a record's words are not replaced, and it names the earlier log as a source beside the
+/// repository: the row names the last one, and an erase of either source reaches every log of the check. A log
+/// that is not UTF-8 is kept as text with the unreadable bytes replaced.
 pub fn put_with_log(act: &Act, row: &VerdictRow, log: &[u8]) -> Result<Batch, Refusal> {
-    if log.is_empty() {
-        return act.put_verdict(row);
+    let earlier = act.row::<VerdictRow>(&verdict_key(row.repository, row.verdict)).and_then(|stored| stored.log_record.map(|record| (record, stored.log_bytes)));
+    if log.is_empty() || row.outcome == CheckOutcome::NoVerdict {
+        let (log_record, log_bytes) = earlier.map_or((None, 0), |(record, bytes)| (Some(record), bytes));
+        return act.put_verdict(&VerdictRow { log_record, log_bytes, ..row.clone() });
     }
+    let mut written_from = vec![repository_row(row.repository)];
+    written_from.extend(earlier.map(|(record, _)| RowKey::by_id(TABLE_RECORD, record)));
     let new = NewRecord {
         place: act.cx.place,
         text: String::from_utf8_lossy(log).into_owned(),
         fields: BTreeMap::new(),
         source: Source::ToolOutput,
         level: level::PRIVATE,
-        written_from: vec![repository_row(row.repository)],
+        written_from,
         origin: [&row.verdict.to_stored()[..], &act.cx.act.to_stored()[..]].concat(),
     };
     let (RecordId(log_record), put) = act.core.memory().put_record(act.view, act.kind(&kinds::VERDICT_LOG), &act.writer(), new)?;
-    Ok(put.and(act.put_verdict(&VerdictRow { log_record: Some(log_record), ..row.clone() })?))
+    Ok(put.and(act.put_verdict(&VerdictRow { log_record: Some(log_record), log_bytes: log.len() as u64, ..row.clone() })?))
 }
 
 /// The batch that keeps the named outputs of one check of one tree: a row of `queue.contract` for each, written
@@ -89,13 +97,18 @@ pub fn put_outputs(act: &Act, verdict: &VerdictRow, outputs: &[NamedOutput]) -> 
     Ok(rows)
 }
 
-/// `queue.contract.output`: the named output the last check of a tree left, with its bytes. The row is read
-/// through the act's view at the act's place: a caller who is not shown the repository is given `None`, like a
-/// caller who asks for an output the queue does not hold.
+/// `queue.contract.output`: the named output the last check of a tree left, with its bytes. The verb is judged at
+/// the act's place, and the repository a caller names must be that place's: one that is not inside the act's place,
+/// or that the act's view does not give (another project's, a sealed one, none at all), is refused
+/// `queue.no_such_row` before any row of the queue is read. An output's key holds its repository, so a tree of
+/// another repository names no row. Inside its repository an output the queue does not hold reads `None`.
 pub fn contract_output(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     let a: ContractOutputArgs = read(args, "the output to read")?;
     if a.name.is_empty() || a.name.len() > ITEM_BYTES_CEILING {
         return Err(Refusal::new(words::INPUT_UNREADABLE, format!("the output's name is over its ceiling of {ITEM_BYTES_CEILING}")));
+    }
+    if act.view.get(&repository_row(a.repository)).filter(|row| row.place.is_inside(&act.cx.place)).is_none() {
+        return Err(Refusal::new(words::NO_SUCH_ROW, "no such repository at this place"));
     }
     let key = contract_output_key(a.repository, a.tree, &a.name);
     let output = match act.row::<ContractOutputRow>(&key) {

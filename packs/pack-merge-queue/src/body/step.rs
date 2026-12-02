@@ -14,7 +14,7 @@ use crate::diagnosis::{self, Diagnosis, PathVerdict};
 use crate::forms::{BatchRow, BatchState, CheckAnswer, CheckOutcome, CheckPhase, CheckRequest, Decision, DriveArgs, Driven, Fence, Moved, NamedOutput, ProposalRef, ProposalRow, ProposalState, Quarantine, StagedPath, Step, VerdictRow};
 use crate::staging::{self, MASK_WIDTH, WINDOW_CEILING};
 use crate::survivors::{self, QuarantinedSource, SurvivorCaller, SurvivorFormation, SurvivorLink, SurvivorRefusal};
-use crate::{WORK_STEP, check_inputs, keys, leaned as names, port, purposes, words};
+use crate::{WORK_STEP, check_inputs, keys, leaned as names, overlap, port, purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Expected};
@@ -105,7 +105,10 @@ pub fn drive(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     match one_step(act, a.repository, a.roll_back_to_green)? {
         StepEnd::Did(driven, rows, more, word) => Ok(ending(if more { owing_a_step(act, a.repository, done(&driven, rows)) } else { done(&driven, rows) }, word)),
         // The same act runs again when the person answered: its nested acts that were applied are not applied twice.
-        StepEnd::WaitsOn(held, _) => Ok(Answer::waiting_on(held)),
+        StepEnd::WaitsOn(held, rows) if rows == Batch::new() => Ok(Answer::waiting_on(held)),
+        // What the step did before the held act (a prefix that landed, a verdict) is written first, as the work's
+        // entry writes it: a step taken before the person answers starts from where the head stands.
+        StepEnd::WaitsOn(_, rows) => Ok(done(&Driven { step: Step::Waiting, batch: None }, rows)),
     }
 }
 
@@ -286,16 +289,50 @@ fn stage(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepE
         match commit(act, repository, base, of_mask)? {
             Commit::Recorded(tree) => paths.push(StagedPath { mask, tree }),
             Commit::Held(held) => return Ok(Some(StepEnd::WaitsOn(held, Batch::new()))),
-            // A path of the batch cannot be committed: nothing of the batch is staged or checked, and its changes
-            // wait for a person and say why. (That a real overlap becomes a task is not built yet.)
-            Commit::Refused(_) => {
-                let rows = put_batch_as_read(act, &BatchRow { state: BatchState::Ended, ..batch.clone() })?.and(move_proposals(act, repository, &batch.proposals, held_for(HELD_COMMIT_REFUSED))?);
-                return did(Step::Waiting, Some(batch.batch), rows, true).map(Some);
-            }
+            // A path of the batch cannot be committed: nothing of the batch is staged or checked, and the batch
+            // ends. The changes of the refused path wait for a person and say why; every other change of the batch
+            // touches nothing of it and is queued again, to be formed into a batch without them.
+            Commit::Refused(_) => return refused_path(act, batch, mask).map(Some),
         }
     }
     let row = BatchRow { base, paths, state: BatchState::Staged, ..batch.clone() };
     did(Step::Staged, Some(batch.batch), put_batch_as_read(act, &row)?, true).map(Some)
+}
+
+/// The path `mask` of a queued batch would not commit. When changes of the path overlap (they name one file), the
+/// overlap is handed off ONCE as one task of the pack `tasks`, in this act: the batch ends in the same commit, so
+/// no later step meets this refusal again, and an act that runs again is given the Gate's first answer and makes
+/// no second task. The overlapping changes wait for a person and name the task; a change of the path that
+/// overlaps nothing, like every change outside the path, is queued again. A refused path with no overlap (a
+/// change that is not there) holds its changes `commit_refused`, as before.
+// NAMES[code-history]: `code.conflict.record` (the base, the two trees, the paths) is called here once its form
+// is published; until then the overlap is read from the files each change names in the queue's own rows.
+fn refused_path(act: &Act, batch: &BatchRow, mask: u64) -> Result<StepEnd, Refusal> {
+    let repository = batch.repository;
+    let (of_path, outside): (Vec<(usize, Id)>, Vec<(usize, Id)>) = batch.proposals.iter().copied().enumerate().partition(|(index, _)| mask & (1 << index) != 0);
+    let path: Vec<ProposalRow> = of_path.iter().filter_map(|(_, id)| act.row::<ProposalRow>(&proposal_key(repository, *id))).collect();
+    let overlapping = overlap::overlapping(&path);
+    let mut again: Vec<Id> = outside.into_iter().map(|(_, id)| id).collect();
+    let ended = put_batch_as_read(act, &BatchRow { state: BatchState::Ended, ..batch.clone() })?;
+    if overlapping.is_empty() {
+        let held: Vec<Id> = path.iter().map(|proposal| proposal.proposal).collect();
+        let rows = ended.and(move_proposals(act, repository, &held, held_for(HELD_COMMIT_REFUSED))?).and(move_proposals(act, repository, &again, in_state(ProposalState::Queued))?);
+        return did(Step::Waiting, Some(batch.batch), rows, true);
+    }
+    let members: Vec<ProposalRow> = path.iter().filter(|proposal| overlapping.contains(&proposal.proposal)).cloned().collect();
+    again.extend(path.iter().map(|proposal| proposal.proposal).filter(|id| !overlapping.contains(id)));
+    let task = match leaned::call::<_, overlap::Created>(act.cx, act.core, &names::TASKS_CREATE, &overlap::task_for(repository, &members))? {
+        Called::Done(created) => Some(created.task),
+        Called::DoneBefore => None,
+        Called::Held(held) => return Ok(StepEnd::WaitsOn(held, Batch::new())),
+    };
+    let waits = |row: ProposalRow| ProposalRow { state: ProposalState::HeldForPerson, held_for: overlap::held_for(task), ..row };
+    let rows = ended.and(move_proposals(act, repository, &overlapping, waits)?).and(move_proposals(act, repository, &again, in_state(ProposalState::Queued))?);
+    did_waiting(Some(batch.batch), rows, words::HELD).map(|end| match end {
+        // The changes queued again owe a step.
+        StepEnd::Did(driven, rows, _, word) => StepEnd::Did(driven, rows, true, word),
+        other => other,
+    })
 }
 
 /// How the recording of one staged commit ended.
@@ -481,7 +518,7 @@ fn check_or_land(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
             reasons.dedup();
             let waits_as_it_did = batch.state == BatchState::Ready && batch.proposals.iter().filter_map(|id| act.row::<ProposalRow>(&proposal_key(repository, *id))).all(|row| row.state == ProposalState::HeldForPerson && reasons.iter().all(|reason| row.held_for.contains(reason)));
             if reasons.is_empty() {
-                land(act, batch)?
+                land(act, batch)?.0
             } else if waits_as_it_did {
                 did(Step::Waiting, Some(batch.batch), Batch::new(), false)?
             } else {
@@ -500,7 +537,7 @@ fn check_or_land(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
 /// this one, so the rows say how far the head got: a landing that stops at prefix k (the move is held or refused)
 /// writes that the head carries k-1 changes and why the rest wait, and the next step starts from there: no prefix
 /// is landed twice and none is forgotten.
-fn land(act: &Act, batch: &BatchRow) -> Result<StepEnd, Refusal> {
+fn land(act: &Act, batch: &BatchRow) -> Result<(StepEnd, usize), Refusal> {
     let total = batch.proposals.len().min(MASK_WIDTH);
     let mut trees = Vec::new();
     for count in 1..=total {
@@ -527,7 +564,7 @@ fn land(act: &Act, batch: &BatchRow) -> Result<StepEnd, Refusal> {
         let row = BatchRow { state, landed: (through > 0).then_some(head), landed_through: through as u32, ..batch.clone() };
         Ok(put_batch_as_read(act, &row)?.and(move_proposals(act, batch.repository, carried, |row| ProposalRow { state: ProposalState::Landed, batch: Some(batch.batch), held_for: Vec::new(), ..row })?))
     };
-    match stopped {
+    let end = match stopped {
         None => did(Step::Landed, Some(batch.batch), as_far_as_it_got(BatchState::Landed)?, true),
         // The move to the next prefix waits for a person. What landed before it in this act is written.
         Some(Ok(Called::Held(held))) => {
@@ -560,7 +597,8 @@ fn land(act: &Act, batch: &BatchRow) -> Result<StepEnd, Refusal> {
         Some(Err(_)) if through > 0 => did(Step::Waiting, Some(batch.batch), as_far_as_it_got(batch.state)?.and(move_proposals(act, batch.repository, rest, held_for(HELD_LANDING_REFUSED))?), false),
         Some(Err(refusal)) => Err(refusal),
         Some(Ok(Called::Done(_) | Called::DoneBefore)) => did(Step::Waiting, Some(batch.batch), Batch::new(), false),
-    }
+    };
+    Ok((end?, through))
 }
 
 /// A red batch: the halving over the verdicts at hand, every decision kept in order and saved with the quarantine
@@ -785,11 +823,15 @@ pub fn land_reviewed(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     if own_verdicts(act, a.repository).iter().any(|verdict| verdict.stands && verdict.outcome == CheckOutcome::Fail && trees.contains(&verdict.tree)) {
         return Err(Refusal::new(words::RED, "a check of this change's tree failed: nobody's yes lands it"));
     }
-    match land(act, &batch)? {
-        StepEnd::WaitsOn(held, _) => Ok(Answer::waiting_on(held)),
-        StepEnd::Did(driven, rows, _, word) => {
-            let state = if driven.step == Step::Landed { ProposalState::Landed } else { ProposalState::HeldForPerson };
-            Ok(ending(owing_a_step(act, a.repository, done(&Moved { proposal: row.proposal, state }, rows)), word))
-        }
+    // The answer says where THIS change stands: landed only when the head carries it. A landing that stopped
+    // before it (the move to its prefix is held or was refused) leaves it waiting, whatever landed before it.
+    let (end, through) = land(act, &batch)?;
+    let carried = batch.proposals.iter().position(|id| *id == row.proposal).is_some_and(|index| index < through);
+    let state = if carried { ProposalState::Landed } else { ProposalState::HeldForPerson };
+    match end {
+        StepEnd::WaitsOn(held, rows) if rows == Batch::new() => Ok(Answer::waiting_on(held)),
+        // What landed before the held move is written first, as the work's entry writes it.
+        StepEnd::WaitsOn(_, rows) => Ok(done(&Moved { proposal: row.proposal, state }, rows)),
+        StepEnd::Did(_, rows, _, word) => Ok(ending(owing_a_step(act, a.repository, done(&Moved { proposal: row.proposal, state }, rows)), if carried { word } else { None })),
     }
 }

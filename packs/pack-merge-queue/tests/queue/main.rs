@@ -40,10 +40,13 @@ pub fn base() -> Id {
     id("the base commit")
 }
 
-/// A rooted vault with the stand-in of `code-history` and this pack, both installed by the core's verb.
+/// A rooted vault with the stand-in of `code-history`, the real pack `tasks` (the queue's Grant names its verb
+/// `tasks.create`, and a build refuses a Grant that names a power nobody in it declares) and this pack, each
+/// installed by the core's verb.
 pub fn vault() -> Vault {
-    let mut vault = Vault::open(Build::default().with_pack(code_stand_in::declaration(), CodeStandIn::new()).with_pack(declaration(), body()));
+    let mut vault = Vault::open(Build::default().with_pack(code_stand_in::declaration(), CodeStandIn::new()).with_pack(pack_tasks::declaration(), pack_tasks::body()).with_pack(declaration(), body()));
     vault.install(&code_stand_in::declaration());
+    vault.install(&pack_tasks::declaration());
     vault.install(&declaration());
     vault
 }
