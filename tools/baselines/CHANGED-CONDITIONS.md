@@ -395,3 +395,12 @@ its entry in the vault's activity log.
   that its reader is not shown is refused `memory.id_taken`, the word of every id taken by a row the act is not given
   (its view does not give it, or gives it and the reader is not shown it), where it was `memory.row_exists`. Its
   assert holds the new word; the entity is still not rewritten.
+
+## c-gate-14: a held call names the rows its run binds (need BOUND-KEYS, the chief's ruling of 3 Dec 2026 03:10)
+
+- pack-tagging `rules::while_a_firing_waits_for_a_person_tag_turn_by_hand_marks_its_row_and_the_held_reading_ends_at_the_yes_with_no_second_ask`
+  (was `..._and_an_edit_arms_no_second_firing`; not a baseline test): under one yes, a row bound below the held act goes
+  with no second ask only when the held call names it. pack-tagging's `model.tag` call now names the serving pack's
+  fill turn at its place (`ActInput::binds`). The call by hand puts that row between the ask and the yes, so the yes
+  runs nothing: the pin asserted (1 call, 1 open ask: a dead ask whose yes sent nothing) and now asserts (1 call, 0).
+  The six TAG-N10 pins hold unchanged with the named row.
