@@ -50,7 +50,7 @@ fn the_declaration_names_no_money_no_outside_request_and_no_secret() {
 }
 
 /// It declares nothing no code ends in: no entry that hears while it can arm nothing (a heard stretch acknowledged
-/// without its work is lost), no kind, verb or key of the state, and the one receipt word a done act ends in.
+/// without its work is lost), no kind, verb or key of the state, and the three receipt words a done act ends in.
 #[test]
 fn it_declares_no_entry_that_hears_and_nothing_of_the_state_until_code_ends_in_them() {
     let d = declaration();
@@ -58,7 +58,7 @@ fn it_declares_no_entry_that_hears_and_nothing_of_the_state_until_code_ends_in_t
     assert!(d.jobs.iter().all(|j| j.name == crate::verbs::RATE_PAY), "the one job is the rating of one claim");
     let named = |name: &str| name.starts_with("affect.state") || name == "affect.mark";
     assert!(!d.kinds.iter().any(|k| named(k.name.as_str())) && !d.verbs.iter().any(|v| named(v.name.as_str())) && !d.keys.iter().any(|k| named(k.name.as_str())));
-    assert_eq!(d.words.receipt_words, vec![receipts::CLEARED]);
+    assert_eq!(d.words.receipt_words, vec![receipts::CLEARED, receipts::RATED, receipts::NO_EVIDENCE]);
 }
 
 /// Old `claim_consolidatable`: only an APPROVED claim that is still believed is rated, offered, counted and updated.

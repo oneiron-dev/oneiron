@@ -91,6 +91,10 @@ pub mod receipts {
     use core_pack_api::base::register::Name;
     /// `affect.rate.pay` found the claim gone or no longer believed and cleared its ratings.
     pub const CLEARED: Name = Name::new("affect.cleared");
+    /// `affect.rate.pay` wrote a new generation of a claim's rating.
+    pub const RATED: Name = Name::new("affect.rated");
+    /// `affect.rate.pay` found no reading on any evidence turn the act is shown: nothing written.
+    pub const NO_EVIDENCE: Name = Name::new("affect.no_evidence");
 }
 
 /// The words a refusal of this pack can end in.

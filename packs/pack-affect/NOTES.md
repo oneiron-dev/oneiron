@@ -1,12 +1,16 @@
-# pack-affect: notes (the first build, and the mend run after a second reading)
+# pack-affect: notes (the first build, the mend run after a second reading, and the run after landing 22)
 
 ## What a next run does first
-1. `packs/pack-tagging/` had NOT landed on `rebuild` when the mend run merged it (the packs there: clipboard,
-   correction-record, mail, notes, typed-judgments). When it has: name it as a dev-dependency and add the ONE test
-   that compares a `tag.read` answer of the real pack with `src/tagging_forms.rs`, byte for byte. Until then every
-   sentence that reads a turn or a tagger's reading is proved against test packs only (the table below says so).
-2. When AFFECT-N2 and AFFECT-N3 are built: declare the entry that hears `tag.observation` again (`hears`, the hearing
-   job, `affect.mark`) so that it ARMS `affect.rate.pay`, and write the rating with `sums::plan_rating`.
+1. `packs/pack-tagging/` had NOT landed on `rebuild` at landing 22. When it has: name it as a dev-dependency and add
+   the ONE test that compares a `tag.read` answer of the real pack with `src/tagging_forms.rs`, byte for byte. The
+   copies were compared by hand with tagging's names page of its third mend run (commit 0ac81933): every field, in
+   order, and `Freshness::Stale` (answered between an edit and the next pay) is read as a stale reading.
+2. When AFFECT-N4 is built: declare the entry that hears `tag.observation` (`hears`, `JobDecl::hearing`,
+   `affect.mark`). Its code was written and run in the run after landing 22: it reads the observed turn from the
+   record's field `turn`, asks `rows_written_from` for that ONE turn, and arms `affect.rate.pay` about each live
+   `affect.claim_vad` row written from it. The Gate refused the arming (`gate.arm_refused`: the entry is judged at
+   the vault, and a row its batch does not put must lie inside that place). When AFFECT-N1 is built: arm a first
+   rating at a claim's approval.
 
 ## The three numbers (on the builders' machine)
 - Lines of Rust: 1,400 of code (tests apart; 1,435 before the mend run), 944 of tests (`src/tests.rs` 226,
@@ -19,11 +23,11 @@
 ## The gate, sentence by sentence (brief, section 6)
 | # | sentence | state | test or need |
 |---|---|---|---|
-| 1 | approve a claim with two evidence turns: one live rating, mean and count 2, both turns among its sources, no ask | NOT PASSED | AFFECT-N1 (an approval of a claim of another pack's kind is not heard), AFFECT-N2 (a claim's sources cannot be read) |
-| 2 | a new reading makes generation 2, supersedes 1; `affect.read` answers 2 with its age, writes nothing | NOT PASSED | AFFECT-N2, AFFECT-N3 (= G205: the rows written from a source), The generations are a property: `a_new_rating_supersedes_and_the_same_one_writes_nothing` |
-| 3 | close, reopen, tick: a claim armed before the close is rated once; paid twice, the same generation | NOT PASSED | AFFECT-N1, AFFECT-N2 |
-| 4 | an evidence turn a reader of the claim may not read is not in the mean; a reader who may not read the claim gets nothing | NOT PASSED | AFFECT-N2 (and the same need answering only sources every reader of the claim reads, FIX 9553/11251) |
-| 5 | erase one evidence turn: rated again from the other; erase both or the claim: no row of `affect.claim_vad` or `affect.processed` names it | NOT PASSED | AFFECT-N2, AFFECT-N3. The half of `affect.processed` PASSES against test packs: `erase_the_claim_and_no_row_of_affect_processed_names_it` |
+| 1 | approve a claim with two evidence turns: one live rating, mean and count 2, both turns among its sources, no ask | NOT PASSED | AFFECT-N1 (an approval is not heard: nothing arms the first rating). Proved by hand against test packs: `a_claim_is_rated_from_its_evidence_turns_and_the_read_answers_the_rating` (mean of two turns, count 2, both turns its evidence, receipt `affect.rated`) |
+| 2 | a new reading makes generation 2, supersedes 1; `affect.read` answers 2 with its age, writes nothing | NOT PASSED | AFFECT-N4 (the entry that hears a new reading cannot arm the rating). Proved by hand against test packs: the same test (a second reading by hand: generation 2, generation 1 superseded, `affect.read` answers 2); the property `a_new_rating_supersedes_and_the_same_one_writes_nothing` |
+| 3 | close, reopen, tick: a claim armed before the close is rated once; paid twice, the same generation | NOT PASSED | AFFECT-N1, AFFECT-N4 (nothing arms the job). Paid twice by hand: `Unchanged`, the same generation (the test of sentence 1) |
+| 4 | an evidence turn a reader of the claim may not read is not in the mean; a reader who may not read the claim gets nothing | NOT PASSED | AFFECT-N1 (the job's firing). The rule taken: a claim with a source the act is not shown is NOT rated (`SourcesNotShown`, nothing written: the stricter side); no test of this run makes that case. A reader not shown the claim gets nothing: `a_read_answers_nothing_for_an_unrated_or_unshown_claim_and_a_rating_by_hand_clears_only_what_it_is_shown` |
+| 5 | erase one evidence turn: rated again from the other; erase both or the claim: no row of `affect.claim_vad` or `affect.processed` names it | NOT PASSED | AFFECT-N4 (the erase heard cannot arm the rating again). The half of `affect.processed` PASSES against test packs: `erase_the_claim_and_no_row_of_affect_processed_names_it` |
 | 6 | `affect.coping.record` writes one claim about the person; `.update` supersedes it with the count raised; below `affect.coping.cold_start` the lookup also offers the six general ways | PASSED against test packs in the place of tagging and talk (NOT counted as passed: the section asks for no stand-in) | `coping_record_with_two_turns_writes_one_claim_about_the_person`, `coping_update_supersedes_the_claim_with_the_count_raised`, `with_fewer_outcomes_than_the_cold_start_count_the_lookup_also_offers_the_six_general_ways`; the old guards: `a_coping_outcome_of_one_turn_or_of_a_baseline_read_after_the_later_turn_is_refused`, `a_person_the_caller_is_not_shown_is_refused_at_the_record_and_at_the_lookup`, `an_update_whose_baseline_turn_is_not_the_claims_own_is_refused`, `the_lookup_skips_a_claim_whose_baseline_reading_was_taken_away`, `only_an_approved_claim_that_is_still_believed_is_rated_offered_and_updated` (pure) |
 | 7 | `affect.state.derive` writes one state for a person with readings and none without; `affect.state.get` hides it from a reader of not every source | NOT PASSED | NAMES[talk] (who spoke a turn; the days a person spoke) and the tasks' completion; not declared in this build |
 | 8 | the four losses: no money, outside request or secret; a batch touching a core row, a Grant or a confidence is refused; it deletes only its own rows | PART | the declared half PASSES: `the_declaration_names_no_money_no_outside_request_and_no_secret`; the only deletes are of keys of its own tables (`affect.annotate.remove`, `affect.rate.pay`'s clearing), and `its_acts_change_only_its_own_rows_and_memorys_rows_through_memorys_moves` reads every receipt; no test yet makes the Gate refuse a batch of this pack |
@@ -50,7 +54,7 @@ against the real pack (above) closes that.
 ## The table of old lines
 | piece (brief, section 3) | old lines | new | state |
 |---|---|---|---|
-| a claim's rating from its evidence (`affect/consolidation.rs`, `consolidation/reappraisal.rs`) | 773 | `sums.rs` mean, rating, plan (~70), `body/rating.rs` read and the job (~110) | PART: the sum and the plan are done and proved; the job ends refused `affect.evidence_unreadable` until AFFECT-N2 |
+| a claim's rating from its evidence (`affect/consolidation.rs`, `consolidation/reappraisal.rs`) | 773 | `sums.rs` mean, rating, plan (~70), `body/rating.rs` read and the job (~110) | PART: the sum, the plan and the job's rating from a claim's sources are done and proved by hand; nothing arms the job (AFFECT-N1, AFFECT-N4) |
 | a reading by hand (`consolidation/entity_vad.rs`, `annotation_as.rs`) | 344 | `body/readings.rs` 103 | DONE |
 | coping outcomes and the lookup (`affect/coping.rs`, `memory/coping_doors.rs`, `memory/coping_lookup.rs`) | 953 | `body/coping.rs` 140, `sums.rs` (~100) | DONE but two halves that wait on names: the person is the SPEAKER of both turns (NAMES[talk]) and is of the kind PERSON (the people's kind name) |
 | the composite state and its inputs (`state_index.rs`, `state_inputs.rs`) | 576 | `sums.rs` affect part and composite (~25) | PART: the join is pure and proved; the inputs (who spoke, on which days; the tasks completed) wait on NAMES[talk] and tasks, so no verb is declared |
@@ -66,8 +70,8 @@ against the real pack (above) closes that.
 - 10169, 10706: a stale reading is averaged only when no current one is; all stale are kept, marked stale (property).
 - 9598: a claim no longer ratable loses its rating rows in the act that finds it (`affect.rate.pay`, Cleared).
 - 9553, 11251: a rating and a mark are rows with the reader rule "readers of every source" (the claim, and each
-  evidence turn), so they never reach wider than a row they were made from. The job's own filter of evidence by the
-  claim's readers waits on AFFECT-N2.
+  evidence turn), so they never reach wider than a row they were made from. The rating reads only the sources its act
+  is shown, and a claim with one it is not shown is not rated at all (`SourcesNotShown`).
 - 9449: marking a claim processed is in no role preset: the Owner or a Grant of his (test: a member is refused).
 - The old door took a TURN or a MESSAGE as the target of a reading: refused `affect.not_a_turn` otherwise.
 - The old lookup: nearest state by PAD distance, then helped, newer, more confident, by claim; general ways below the
@@ -109,7 +113,13 @@ against the real pack (above) closes that.
 ## Limits met
 - An observation stays on the machine that made it, and ratings are made on the home machine: a home machine with no
   tagger rates nothing (`affect.no_evidence`); a refused `tag.read` (the caller holds no `tag.read`, or no tagger is
-  here) reads as no reading. The brief's doubt, held as a limit.
+  here) reads as no reading. The brief's doubt, held as a limit. A HELD `tag.read` makes the act wait on it (shared
+  core page 13, line 7); one done and NOT AT HAND is refused `affect.reading_not_at_hand` and nothing is rated
+  (`a_held_tag_read_waits_one_not_at_hand_is_refused_and_a_refused_one_reads_as_none`).
+- A coping claim's text over 4,096 bytes, with a change that is NaN or infinite, or a confidence over 1000 is
+  refused `affect.coping_text_out_of_range` at an update and a withdraw, and skipped by the lookup.
+- An update asked again after it landed answers done with the claim that replaced the one named, read with
+  `rows_written_from` and `sources_of` (`an_update_asked_again_after_it_landed_answers_done_with_the_claim_that_stands`).
 - `tag.read` is a nested call under the caller's powers: a member who holds no `tag.read` is shown no tagger reading.
   Tagging's names file gives no role preset; the stand-in gives `member` `tag.read`.
 - `affect.coping.update` reaches Memory by a nested call of `memory.supersede_claim` (no move of `MemoryCalls`
@@ -124,19 +134,16 @@ against the real pack (above) closes that.
   stated); the Owner's own call is done at once.
 
 ## What is NOT done
-- `affect.rate.pay` writes no rating: it needs AFFECT-N2 (`sources_seen` of the core's landing 11 gives counts of a
-  pack's OWN row's sources, not the keys of a claim's sources). Nothing arms the job in this build.
-- THE ENTRY THAT HEARS IS NOT DECLARED (`hears`, the hearing job, `affect.mark`): it could arm nothing (AFFECT-N1:
-  an approval of a claim of another pack's kind is not heard; AFFECT-N3: the claims a turn is evidence of cannot be
-  found), and an entry that acknowledges a stretch without doing its work loses that stretch for good. Tagging's
-  kind is a derived record of Memory's now, so the day the entry can arm it IS told of a new observation.
+- NOTHING ARMS `affect.rate.pay`: a rating is made by a person's call. The entry that hears (`affect.mark`) is NOT
+  declared: its arming is refused by the Gate (AFFECT-N4), and an entry that acknowledges a stretch without doing its
+  work loses that stretch for good. The approval's half needs AFFECT-N1.
 - THE STATE IS NOT DECLARED: no kind `affect.state`, no `affect.state.derive` or `.get`, no key `affect.state.window`,
   `.weights`, `.every`, no form of them. Its three parts are the readings of the turns a person spoke, the share of
   days a person spoke (both need `talk`'s names) and the share of tasks completed (the `tasks` pack's rows). The
   pure join stays in `sums.rs` (`affect_part`, `composite`), run by a property test.
 - `affect.trigger` is not declared: no verb writes it (declare nothing no code ends in).
-- Receipt words: `affect.cleared` is declared and set (`Answer::ending_in`), asserted on the receipt.
-  `affect.no_evidence` and `affect.rated` are NOT declared: no code of this build ends in them (AFFECT-N2).
+- Receipt words: `affect.cleared`, `affect.rated` and `affect.no_evidence` are declared and set (`Answer::ending_in`);
+  `affect.cleared` and `affect.rated` are asserted on a receipt, `affect.no_evidence` by no test of the host.
 
 ## The names others lean on
 - `affect.read` and its forms, for `recall-ranking`: `forms.rs` (unchanged by the mend run).

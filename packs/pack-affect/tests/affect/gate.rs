@@ -469,8 +469,9 @@ fn a_claim_is_rated_from_its_evidence_turns_and_the_read_answers_the_rating() {
     use pack_affect::forms::{RateOutcome, RateOutput, ReadArgs, ReadOutput};
     let mut vault = with_affect();
     let (_, before, after, here) = one_outcome_and_its_baseline(&mut vault);
-    let rated: RateOutput = owner_done(&mut vault, verbs::RATE_PAY, &here.claim, home());
-    assert_eq!(rated, RateOutput { outcome: RateOutcome::Rated, generation: 1 });
+    let (output, receipt) = done(vault.owner_answer(verbs::RATE_PAY, &here.claim, home()), &verbs::RATE_PAY);
+    assert_eq!(proofs_host::decode::<RateOutput>(&output), RateOutput { outcome: RateOutcome::Rated, generation: 1 });
+    assert_eq!(receipt.word, Some(pack_affect::receipts::RATED), "the receipt ends in the pack's word");
     let read: ReadOutput = owner_done(&mut vault, verbs::READ, &ReadArgs { claims: vec![here.claim.clone()] }, home());
     let [first] = read.ratings.as_slice() else { panic!("one rating: {:?}", read.ratings) };
     assert_eq!((first.generation, first.evidence, first.stale), (1, 2, false));

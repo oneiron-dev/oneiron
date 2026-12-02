@@ -163,6 +163,11 @@ impl AffectBody {
             batch = batch.and(core.memory().put_table_row(view, kind, &writer(cx, core), draft, &from)?);
         }
         let generation = writes.last().map_or(generation, |r| r.generation);
-        Ok(done(&RateOutput { outcome, generation }, batch)?)
+        let answer = done(&RateOutput { outcome, generation }, batch)?;
+        Ok(match outcome {
+            RateOutcome::Rated => answer.ending_in(receipts::RATED),
+            RateOutcome::NoEvidence => answer.ending_in(receipts::NO_EVIDENCE),
+            _ => answer,
+        })
     }
 }
