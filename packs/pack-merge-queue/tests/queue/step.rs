@@ -704,6 +704,7 @@ fn a_real_overlap_is_handed_off_once_as_one_task_of_the_pack_tasks_and_the_chang
         open_to_take: None,
         watch: false,
         origin: None,
+        written_from: vec![core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, repository)],
     };
     assert_eq!(postcard::to_allocvec(&asked).expect("plain data"), postcard::to_allocvec(&real).expect("plain data"));
     let answered = postcard::to_allocvec(&tasks::Created { task, state: pack_tasks::state::TaskState::Assigned }).expect("plain data");
@@ -820,6 +821,19 @@ fn a_persons_own_queue_drive_hands_a_real_overlap_off_as_one_task_of_the_real_pa
     let seen = status(&mut vault, repository);
     assert!(seen.proposals.iter().all(|row| row.state == ProposalState::HeldForPerson && row.held_for.len() == 2 && row.held_for[1].starts_with(overlap::HELD_OVERLAP_TASK)), "both wait and name the one task: {:?}", seen.proposals.iter().map(|row| row.held_for.clone()).collect::<Vec<_>>());
     assert_eq!(seen.proposals[0].held_for, seen.proposals[1].held_for);
+
+    // The task is made FROM the repository's row: the Owner erases the repository, and a scan of every stored row
+    // finds no row of the task (its entity, its facts), where one stood before the erase.
+    let hex = seen.proposals[0].held_for[1].strip_prefix(overlap::HELD_OVERLAP_TASK).expect("the token names the task");
+    let task = core_pack_api::base::hex::decode_vec(hex).expect("hex");
+    let rows_of_the_task = |vault: &mut Vault| {
+        let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.key.starts_with(&task)).map(|(key, _)| key.table.to_string()).collect::<Vec<_>>();
+        vault.reopen();
+        rows
+    };
+    assert!(rows_of_the_task(&mut vault).iter().any(|table| table == "memory.entity"), "the task's entity is stored before the erase");
+    vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, repository), home());
+    assert_eq!(rows_of_the_task(&mut vault), Vec::<String>::new(), "the erase of the repository took the task");
 }
 
 /// A threshold that does not fit a count is refused where it is read, and the refusal names the key: under

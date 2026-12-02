@@ -6,7 +6,9 @@
 use crate::body::order::share_one;
 use crate::forms::ProposalRow;
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
 /// The token of `ProposalRow::held_for` of a change that overlaps another change of its batch.
@@ -32,7 +34,8 @@ pub fn held_for(task: Option<Id>) -> Vec<String> {
 /// with no source, so an erase of the repository would not reach a word copied into it. The line and the brief
 /// are fixed sentences, the same for every overlap; `read_first` names the repository and the overlapping changes
 /// by the KEYS of the queue's rows and nothing else: no path, no symbol, no count, no word of a change or of the
-/// repository. Whoever takes the task reads the overlap with `queue.status` under their own sight.
+/// repository. Whoever takes the task reads the overlap with `queue.status` under their own sight. And the task is
+/// written from the repository's row (`written_from`), so an erase of the repository takes the task too.
 // CHOICE[MQ-10]: the queue makes the task as itself (the Gate judges `tasks.create` under the queue's own Grant,
 // or under the Grant of the person who drives by hand) and assigns it to the one who entered the last of the
 // overlapping changes: the task is held for that creator, who accepts or declines it.
@@ -57,6 +60,8 @@ pub fn task_for(repository: Id, overlapping: &[ProposalRow]) -> CreateArgs {
         open_to_take: None,
         watch: false,
         origin: None,
+        // The task is made FROM the repository's row: an erase of the repository takes the task with it.
+        written_from: vec![RowKey::by_id(TABLE_ENTITY, repository)],
     }
 }
 
@@ -100,6 +105,8 @@ pub struct CreateArgs {
     pub open_to_take: Option<bool>,
     pub watch: bool,
     pub origin: Option<Id>,
+    /// The rows of Memory the task is made from: it goes with the erase of any of them.
+    pub written_from: Vec<RowKey>,
 }
 
 /// The state a task reads as.

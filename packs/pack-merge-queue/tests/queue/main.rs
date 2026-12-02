@@ -72,7 +72,7 @@ pub fn a_try(vault: &mut Vault, who: Option<&KeyHandle>, line: &str) -> (Id, Id)
     use pack_tasks::forms as tasks;
     let mut call = |verb: Name, args: Vec<u8>| vault.call(who.cloned(), verb, ActInput { args, ..ActInput::default() }, home());
     let brief = tasks::Brief { objective: "A change of the repository.".into(), intent: String::new(), limits: Vec::new(), read_first: Vec::new(), done_means: Vec::new(), ask_when: Vec::new() };
-    let create = tasks::CreateArgs { line: line.into(), role: pack_tasks::tree::Role::Task, brief, parent: None, waits_on: Vec::new(), due: None, type_ref: None, assignee: None, open_to_take: Some(true), watch: false, origin: None };
+    let create = tasks::CreateArgs { line: line.into(), role: pack_tasks::tree::Role::Task, brief, parent: None, waits_on: Vec::new(), due: None, type_ref: None, assignee: None, open_to_take: Some(true), watch: false, origin: None, written_from: Vec::new() };
     let created: tasks::Created = done_as(call(pack_tasks::verbs::CREATE, postcard::to_allocvec(&create).expect("plain data")));
     let of_it = postcard::to_allocvec(&tasks::TaskRef { task: created.task }).expect("plain data");
     let _: tasks::Moved = done_as(call(pack_tasks::verbs::TAKE, of_it.clone()));

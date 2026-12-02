@@ -54,7 +54,9 @@ What changed in the rules:
   person's own act (not a pack's, a machine's or a nested call). `queue.recheck` refuses a verdict no batch still
   owes. `queue.withdraw` declares `Undo::Unstated`.
 - THE OVERLAP'S TASK HOLDS NO COPIED FACT: fixed sentences, and the keys of the queue's rows; whoever takes it
-  reads the overlap with `queue.status`.
+  reads the overlap with `queue.status`. The task is made FROM the repository's row (`CreateArgs::written_from`,
+  after a second merge of the base in this run): an erase of the repository takes the task, its entity and its
+  facts (`a_persons_own_queue_drive_hands_a_real_overlap_off_as_one_task_of_the_real_pack_tasks`).
 - A removed public name goes back with a RED change too (old `contract_review.rs`, fix 4365); the survivors hold
   while a move waits for a person and compare the live head (old `survivors.rs`); a review's count is bound; a
   filler's applied act with no answer at hand is could-not-run and waits for a recheck; two outputs under one name
@@ -80,9 +82,6 @@ THE GATE AS IT STANDS (the brief's section 6):
 NOT DONE in this run, each with its reason:
 - The overlap's task under a key of the conflict (a stop between `tasks.create` and the queue's rows can make a
   second task): `tasks.create` takes no key of its caller, and an applied inner act hands no answer back (MQ-N6).
-- The task's source: the next published form of `tasks.create` carries the rows a task is made from; the build
-  this pack is tested against does not read that field yet. One line (`written_from`: the repository's row) when
-  it does; until then the task holds keys and fixed sentences only.
 - A held move resumed by the queue itself when the person answers (H2D); no door test of a held move.
 - The old rules that wait for `code-history` and `sandbox-runner`: staging's exact preimages and fix 4360 (the
   production path hands change ids to `code.commit.record`), the green evidence before the mirrors, the baseline
