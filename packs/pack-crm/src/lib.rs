@@ -5,5 +5,7 @@
 
 pub mod ladder;
 pub mod member_fold;
+pub mod opt_out_line;
 pub mod stage_moves;
 pub mod step_rules;
+pub mod unsubscribe_link;
