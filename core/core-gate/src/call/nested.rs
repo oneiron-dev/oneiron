@@ -772,7 +772,7 @@ impl GateCalls<'_> {
                 crate::effect::RequestFrame::read(request).map_or(Ok(()), |frame| crate::effect::declared(&gate.tables, &self.header.act.verb, &frame))?;
                 let mut outside = self.outside.borrow_mut();
                 let number = outside.len() as u32;
-                outside.push(OutsideRequest { port: call.port.clone(), request: request.to_vec(), operation: Some(call.operation.clone()), safe_to_repeat: operation.map(|o| o.safe_to_repeat), bound: bound.cloned(), look_up: operation.map(|o| o.look_up) });
+                outside.push(OutsideRequest { port: call.port.clone(), request: request.to_vec(), operation: Some(call.operation.clone()), safe_to_repeat: operation.map(|o| o.safe_to_repeat), bound: bound.cloned(), look_up: operation.map(|o| o.look_up), never_sent_again: operation.is_some_and(|o| o.never_sent_again) });
                 return Ok(PortAnswer::Journalled(RequestKey { act: self.outer.0, number }));
             }
             reach

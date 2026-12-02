@@ -577,6 +577,19 @@ fn look_up(gate: &mut Gate, mut row: IntentRow, at: TryAt, port: Port, times: Ti
             GATE_LIFE.go(S::Unknown, M::LookUp, S::Unknown)?;
             let view = gate.store.snapshot();
             let here = run_here(gate, times);
+            // Need BROWSER-N6: an operation declared never sent again is offered to nobody for a second send. The
+            // intent closes NOT CONFIRMED now (its hold stays held, LN-5; its pack is told so), a running try ends
+            // as for an unknown send, and an unconfirmed one stays so: nothing leaves again.
+            if row.never_sent_again {
+                GATE_LIFE.go(S::Unknown, M::RecordOutcome, S::Closed)?;
+                let close = match at {
+                    TryAt::Running { .. } => close_try(&view, &here, at, EndHow::Failed { cause: words::SEND_OUTCOME_UNKNOWN })?,
+                    _ => Batch::new(),
+                };
+                let receipt = record(gate, row, TryAt::None, IntentOutcome::NotConfirmed, close, Vec::new(), times, report)?;
+                report.receipts.push(receipt);
+                return Ok(Next::Stop);
+            }
             // CHOICE[C75]: the pack declares which of its acts may be sent again without repeating their effect.
             if idempotent(gate, &row) {
                 // "A verb declared idempotent is sent again", under the same id.

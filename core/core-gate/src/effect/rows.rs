@@ -222,6 +222,10 @@ pub struct IntentRow {
     /// the core's own, which has no catalogue row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_by: Option<core_pack_api::Pin>,
+    /// The operation is declared never sent a second time (`PortOperation::never_sent_again`, need BROWSER-N6),
+    /// frozen at the bind: a send nobody can tell the end of closes not confirmed, with no ask to send it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub never_sent_again: bool,
 }
 
 impl IntentRow {
