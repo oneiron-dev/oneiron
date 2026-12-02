@@ -6,7 +6,7 @@
 //! pure modules are ported rules of the old engine (values in, values out; `PORTED.md`); the body runs them over
 //! the rows the view of its act gives.
 
-mod body;
+pub(crate) mod body;
 mod declaration;
 pub mod forms;
 
