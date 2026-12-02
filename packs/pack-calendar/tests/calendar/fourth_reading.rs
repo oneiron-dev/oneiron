@@ -83,3 +83,31 @@ fn a_detached_occurrence_that_vanished_from_its_source_no_longer_masks_its_maste
     assert_eq!(starts(&mut vault), expected, "the master's own occurrence of 9 March is visible again, and 16 March stays cancelled");
     assert_eq!(busy_starts(&mut vault), expected, "and it is busy again");
 }
+
+/// Sentence 9, a secret leaving (the second reading's line on a feed's location; the old pull request 10347): a
+/// private feed's location WITHOUT a scheme, a host and a path with its secret token, is refused as an account's
+/// id as a link is, and no stored row holds it: no row of the pack, no kept input of the refused call, no receipt.
+/// An id a connector mints, with a slash in it and no host before it, is taken.
+#[test]
+fn a_private_feeds_location_without_a_scheme_is_refused_as_an_accounts_id_and_no_row_input_or_receipt_holds_it() {
+    use pack_calendar::forms::{AccountArgs, AccountSeen};
+    use pack_calendar::{verbs, words};
+    let (mut vault, _account) = opened_with_an_account();
+    let named = |system: &str, calendar: &str| AccountArgs { connector: crate::wire_filler::FILLER, system: system.to_owned(), calendar: calendar.to_owned(), read_only: true, own_address: None };
+    let locations = [
+        ("caldav:other-0001", "calendar.example.com/feeds/stand-in-token-0002/basic.ics"),
+        ("calendar.example.com/private-stand-in-token-0003/basic.ics", "/calendars/other-0001/"),
+        ("caldav:other-0001", "//calendar.example.com/feeds/stand-in-token-0004/basic.ics"),
+        ("caldav:other-0001", "Calendar.Example.com:8443/basic.ics?token=stand-in-token-0005"),
+    ];
+    for (system, calendar) in locations {
+        assert_eq!(proofs_host::refused(vault.owner_answer(verbs::ACCOUNT_ATTACH, &named(system, calendar), home())).word, words::BAD_VALUE, "{system} {calendar}");
+    }
+    for secret_shaped in [&b"stand-in-token-0002"[..], b"stand-in-token-0003", b"stand-in-token-0004", b"stand-in-token-0005", b"calendar.example.com", b"Calendar.Example.com"] {
+        let holding = vault.tables_holding(secret_shaped);
+        vault.reopen();
+        assert!(holding.is_empty(), "{:?} of a refused attach is stored in {holding:?}", String::from_utf8_lossy(secret_shaped));
+    }
+    let taken: AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &named("caldav:minted-0001", "calendars/minted-0001/2026"));
+    assert!(taken.attached, "an id with a slash and no host before it is a connector's opaque id");
+}

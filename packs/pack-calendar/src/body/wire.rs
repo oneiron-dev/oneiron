@@ -64,7 +64,9 @@ pub(super) fn after_secs(call: &Call, secs: u64) -> Result<core_pack_api::rows::
 }
 
 /// A system and a calendar are named by the connector's opaque id. Refused: a link (a feed's link is a login,
-/// and the row would keep it), a name with a login in it, a name spelled as a handle of custody (old
+/// and the row would keep it), also WITHOUT its scheme (a host, then a path: a private feed's location carries its
+/// secret token in the path or the query, the old pull request 10347), a name with a login in it, a name spelled
+/// as a handle of custody (old
 /// `passport/masked_key.rs`: a masked name is read as the name of another source, so one calendar's pull would
 /// sweep another's passports), and the namespace of a file's source.
 pub(crate) fn check_opaque_id(id: &str) -> Result<(), Refusal> {
@@ -73,8 +75,15 @@ pub(crate) fn check_opaque_id(id: &str) -> Result<(), Refusal> {
     let link = lower.contains("://") || ["http:", "https:", "webcal:", "webcals:"].iter().any(|scheme| lower.starts_with(scheme));
     // `user:password@host`: a colon before an at sign, with no slash between them.
     let login = lower.split('@').next().filter(|_| lower.contains('@')).is_some_and(|before| before.rsplit('/').next().is_some_and(|user| user.contains(':')));
-    if link || login || lower.contains("[secret") || lower.starts_with(super::import::FILE_SOURCE) {
-        return Err(refuse(words::BAD_VALUE, "a system and a calendar are named by the connector's opaque id: not by a link, not with a login in it, not as a handle of custody and not as a file's source"));
+    // A location with no scheme: `//host/...`, or a first part that reads as a host (labels with a dot between
+    // them, a port at most) with a path after it. An id with a slash and no host before it is a connector's own.
+    let host_like = |first: &str| {
+        let name = first.split(':').next().unwrap_or(first);
+        name.contains('.') && !name.starts_with('.') && !name.ends_with('.') && first.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b':'))
+    };
+    let location = lower.starts_with("//") || lower.split_once('/').is_some_and(|(first, _)| host_like(first));
+    if link || location || login || lower.contains("[secret") || lower.starts_with(super::import::FILE_SOURCE) {
+        return Err(refuse(words::BAD_VALUE, "a system and a calendar are named by the connector's opaque id: not by a link or a location (a host and a path), not with a login in it, not as a handle of custody and not as a file's source"));
     }
     Ok(())
 }
