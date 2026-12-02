@@ -3438,6 +3438,8 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-store",
+ "pack-agent-voices",
+ "pack-egress-policy",
  "pack-model-routing",
  "postcard",
  "proofs-host",

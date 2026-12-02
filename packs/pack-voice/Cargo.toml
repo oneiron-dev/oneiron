@@ -31,3 +31,5 @@ core-memory = { workspace = true }
 core-store = { workspace = true }
 core-pack = { workspace = true }
 pack-model-routing = { path = "../pack-model-routing" }
+pack-egress-policy = { path = "../pack-egress-policy" }
+pack-agent-voices = { path = "../pack-agent-voices" }
