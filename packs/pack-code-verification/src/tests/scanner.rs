@@ -56,8 +56,9 @@ fn an_attribute_above_a_mod_line_changes_the_digests_of_the_named_files_statemen
         let candidate = tree(lib);
         let changed = differences(&green, &candidate).into_iter().filter(|f| f.difference == Difference::TextChanged).count();
         if lib.contains("outer") {
-            // `src/outer/frame.rs` is not in this tree: the files that are keep their digests.
-            assert_eq!(changed, 0, "{lib}");
+            // `src/outer/frame.rs` is not in this tree: no line names `src/frame.rs` any more, so its statement and
+            // the one below it are no longer reached, and their digests change.
+            assert_eq!(changed, 2, "{lib}");
             let moved = list_of(&[("src/lib.rs", lib), ("src/outer/frame.rs", CHILD)]);
             let before = list_of(&[("src/lib.rs", "mod outer {\n    mod frame;\n}\n"), ("src/outer/frame.rs", CHILD)]);
             assert_eq!(judged(&before, &moved), text_changed(), "the cfg of the inline module around the line");
@@ -66,6 +67,42 @@ fn an_attribute_above_a_mod_line_changes_the_digests_of_the_named_files_statemen
             assert_eq!(judged(&green, &candidate), text_changed(), "{lib}");
         }
     }
+}
+
+/// A `mod name;` line with NO header is part of what the named file's statements hang on (the third reading's HIGH
+/// line): deleting it, at the crate's root or one level down, changes their digests and a person is asked; moving
+/// it within its file asks nobody.
+#[test]
+fn deleting_a_mod_line_without_a_header_is_held_and_moving_it_is_not() {
+    let tree = |lib: &str, frame: &str| list_of(&[("src/lib.rs", lib), ("src/frame.rs", frame), ("src/frame/inner.rs", GRANDCHILD)]);
+    let green = tree("pub fn start() {}\nmod frame;\n", CHILD);
+    assert_eq!(green.entries.len(), 2);
+    let deleted = tree("pub fn start() {}\n", CHILD);
+    assert_eq!(differences(&green, &deleted).iter().filter(|f| f.difference == Difference::TextChanged).count(), 2);
+    assert_eq!(judged(&green, &deleted), text_changed(), "the root's line deleted");
+    let child_without = CHILD.replace("mod inner;\n", "");
+    let second = tree("pub fn start() {}\nmod frame;\n", &child_without);
+    let found = differences(&green, &second);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!((found[0].file.as_str(), &found[0].difference), ("src/frame/inner.rs", &Difference::TextChanged));
+    assert_eq!(judged(&green, &second), text_changed(), "two levels: the line inside the named file deleted");
+    assert!(judged(&green, &tree("mod frame;\npub fn start() {}\n", CHILD)).is_empty(), "the root's line moved");
+    assert!(judged(&green, &tree("pub fn start() {}\nmod frame;\n", &format!("mod inner;\n{child_without}"))).is_empty(), "moved one level down");
+}
+
+/// The twins of a deleted `mod` line: a `#[path]` line deleted, a `mod name { .. }` block turned into a `mod name;`
+/// line (its own statements are removed), and a `mod name;` line turned into an empty block that leaves the file
+/// in the tree, no longer reached.
+#[test]
+fn a_path_mod_line_deleted_and_a_block_swapped_for_a_line_are_held() {
+    let tree = |lib: &str| list_of(&[("src/lib.rs", lib), ("src/wire.rs", GRANDCHILD)]);
+    let green = tree("#[path = \"wire.rs\"]\nmod frame;\n");
+    assert_eq!(green.entries.len(), 1);
+    assert_eq!(judged(&green, &tree("")), text_changed(), "the `#[path]` line deleted");
+    let block = "mod wire {\n    #[test]\n    fn short_frame() {}\n}\n";
+    let removed_and_changed = vec![tokens::STATEMENT_REMOVED.to_owned(), tokens::STATEMENT_TEXT_CHANGED.to_owned()];
+    assert_eq!(judged(&tree(block), &tree("mod wire;\n")), removed_and_changed, "a block turned into a line");
+    assert_eq!(judged(&tree("mod wire;\n"), &tree("mod wire {}\n")), text_changed(), "a line turned into an empty block");
 }
 
 /// Braces inside strings (raw ones with hashes too), char literals, line comments and nested block comments are not

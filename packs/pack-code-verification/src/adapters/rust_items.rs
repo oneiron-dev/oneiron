@@ -181,6 +181,9 @@ fn files_named(path: &str, inline: &[&str], name: &str, header_raw: &str) -> Vec
     if let Some(p) = attribute_path {
         out.push(join(dir, p));
     }
+    // A file never names itself (rustc refuses a circular module): the crate-root layout read from `src/a.rs`
+    // would name `src/a.rs` for `mod a;`, and that file would never be steady.
+    out.retain(|f| f != path);
     out.sort();
     out.dedup();
     out
@@ -225,8 +228,8 @@ fn push_line(text: &mut String, raw: &str) {
 /// What one file lists, and what its `mod name;` lines hand to the files they name.
 pub(super) struct FileListing {
     pub(super) entries: Vec<ListedEntry>,
-    /// For each `mod name;` line with a header: the files it may name, and the text that then stands above every
-    /// statement of them (the header, the `cfg` of the modules and of the file around the line, the line itself).
+    /// For each `mod name;` line: the files it may name, and the text that then stands above every statement of
+    /// them (what the naming file was handed, the `cfg` of the modules around the line, the header, the line itself).
     pub(super) named: Vec<(Vec<String>, String)>,
 }
 
@@ -336,14 +339,14 @@ pub(super) fn list(path: &str, text: &str, inherited: &str) -> Option<FileListin
                     let proves = if head.text.contains("cfg") { head.text + raw + "\n" } else { String::new() };
                     scopes.push(Scope { depth, name: Some(name.to_owned()), proves, cases: None });
                 } else {
-                    // `mod name;`: its header stands above every statement of the file it names.
+                    // `mod name;`: the line itself, its header and what stands around it stand above every
+                    // statement of the file it names, with or without a header: a candidate that deletes the line
+                    // (or any line of the chain from the crate's root) changes their digests.
                     let mut text = file_proves.clone();
                     scopes.iter().for_each(|s| text.push_str(&s.proves));
-                    if !(text.is_empty() && head.text.is_empty()) {
-                        let inline: Vec<&str> = scopes.iter().filter_map(|s| s.name.as_deref()).collect();
-                        let files = files_named(path, &inline, name, &head.text);
-                        named.push((files, text + &head.text + raw + "\n"));
-                    }
+                    let inline: Vec<&str> = scopes.iter().filter_map(|s| s.name.as_deref()).collect();
+                    let files = files_named(path, &inline, name, &head.text);
+                    named.push((files, text + &head.text + raw.trim() + "\n"));
                 }
             } else if line.starts_with("proptest!") && line.contains('{') {
                 // Every attribute above the block stands above each property in it.
