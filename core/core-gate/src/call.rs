@@ -824,7 +824,14 @@ fn kept_answer_now(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -
     let view = judged.view(read);
     // A row Memory keeps must be given by today's view. Any other recorded row is a plain row: this act's own, or
     // one an INNER act read in its own pack's tables, which this act's view never gives; it must still be there.
-    let gone = |key: &RowKey| view.get(key).is_none() && (key.table.is_under(&crate::view::MEMORY) || read.snapshot.get(key).is_none());
+    // MR13C-1 (piece 0 of c-gate-16b): a row an act FURTHER OUT was served reaches this act through its request
+    // (`Origin::Nested::read`); the view that served it is that act's, so it is judged as that read is: neither
+    // erased nor redacted since (`held::read_stands`), and this act's own view is not asked for it.
+    let above: Vec<&RowKey> = match &f.origin {
+        Origin::Nested { read: rows, .. } => rows.iter().filter(|(key, revision)| held::read_stands(&read.snapshot, key, revision)).map(|(key, _)| key).collect(),
+        _ => Vec::new(),
+    };
+    let gone = |key: &RowKey| !above.contains(&key) && view.get(key).is_none() && (key.table.is_under(&crate::view::MEMORY) || read.snapshot.get(key).is_none());
     if recorded.iter().any(gone) {
         return Err(withheld);
     }

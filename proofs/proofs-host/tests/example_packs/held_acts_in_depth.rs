@@ -219,6 +219,31 @@ fn erased_or_redacted_at_depth_three(redacts: bool) {
     assert!(vault.rows_of::<Reply>(&asker::REPLIES).is_empty(), "the quote is not done");
 }
 
+/// Piece 0 of c-gate-16b (MR13C-1, tagging's depth): the same quote three deep, and the Owner says yes to the
+/// held send instead of erasing the page. The page reached the inner acts through the request of the act that read
+/// it; the kept answer of the inner act that is done is judged by the view that served the page, not by the inner
+/// act's own: the quote ends done with the answer, once.
+#[test]
+fn a_quote_of_a_read_page_three_deep_gets_its_answer_after_the_second_yes() {
+    let (mut vault, bea) = vault(false);
+    let page: core_pack_api::base::fingerprint::Id = vault.done_by(Some(bea.key), library::verbs::ADD_PAGE, &PageArgs { text: "the owl said zebra-quartz".into() }, home());
+    let answer = vault.call_as(&bea.key, asker::QUOTE, &asker::Quote { verb: hub::TAG_SENDING, filler: Name::new("server"), page }, home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "the quote waits: {answer:?}");
+    vault.confirm_every_open_ask();
+    assert_eq!(vault.open_asks().len(), 1, "the send three deep is held after the first yes");
+    let mut refused = Vec::new();
+    for _ in 0..3 {
+        refused.extend(vault.confirm_every_open_ask().1);
+        refused.extend(vault.ticks_and_refusals(4).1);
+    }
+    assert!(refused.is_empty(), "no level is refused: {refused:?}");
+    assert!(vault.open_asks().is_empty(), "every ask is answered");
+    let replies = vault.rows_of::<Reply>(&asker::REPLIES);
+    assert_eq!(replies.len(), 1, "the quote is done once: {replies:?}");
+    assert!(replies[0].answer.starts_with("server served"), "with the answer: {replies:?}");
+    assert_eq!(served(&mut vault), 1, "one request served");
+}
+
 #[test]
 fn an_erase_of_a_read_page_ends_every_held_and_waiting_act_three_deep_and_its_words_go() {
     erased_or_redacted_at_depth_three(false);
