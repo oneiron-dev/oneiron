@@ -480,6 +480,9 @@ pub struct OrderSeen {
     pub cancelled: Option<CancelRow>,
     pub placements: Vec<(u16, PlacementRow)>,
     pub attempts: Vec<(u16, AttemptRow)>,
+    /// The outputs of the order that have a row: the attempt's number, the output's name, and the row (hash, bytes,
+    /// declared, refused). A stretch of one output's bytes is read with `gpu.output.read`.
+    pub outputs: Vec<(u16, String, OutputRow)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

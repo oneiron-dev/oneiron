@@ -140,6 +140,17 @@ fn with_a_pack_filling_the_scope_an_order_is_pinned_placed_launched_ended_and_do
     assert_eq!((attempt.phase, attempt.end.as_ref().map(|end| (end.cause.clone(), end.exit))), (AttemptPhase::Ended, Some((words::EXITED, Some(0)))));
     let home_bytes: OutputsSeen = vault.owner(verbs::OUTPUT_READ, &OutputAsk { order, n: 1, name: Some("model.bin".into()), from: 0, len: bytes.len() as u64 }, home());
     assert_eq!(home_bytes.bytes, bytes, "the output came home, byte for byte");
+    // ANOTHER PACK reads the order and a stretch of the output, through the two read verbs this pack declares: at
+    // the order's place it is answered the outputs at the end of `gpu.order.read` and the stretch it asked for.
+    let asks = (OrderRef { order }, OutputAsk { order, n: 1, name: Some("model.bin".into()), from: 4, len: 5 });
+    let (seen_bytes, stretch): (Vec<u8>, Result<Vec<u8>, String>) = vault.owner(scope_filler::READS, &asks, home());
+    let by_a_pack: OrderSeen = decode(&seen_bytes);
+    let row = pack_gpu_jobs::forms::OutputRow { hash: core_pack_api::rows::store::BlobHash::of(&bytes), bytes: bytes.len() as u64, declared: true, refused: None };
+    assert_eq!(by_a_pack.outputs, vec![(1, "model.bin".to_string(), row)], "the order's outputs: the attempt, the name, the row");
+    assert_eq!(decode::<OutputsSeen>(&stretch.expect("the stretch is answered")).bytes, bytes[4..9].to_vec(), "a stretch of the output's bytes");
+    // Called at another place, the same pack is answered that the order is not there, for both reads.
+    let out_of_reach = refused(vault.owner_answer(scope_filler::READS, &asks, elsewhere()));
+    assert_eq!(out_of_reach.word, words::NO_SUCH_ORDER, "an order out of reach is answered as one that is not there");
     assert!(matches!(runs(&mut vault).as_slice(), [Run { forgotten: true, .. }]), "and the scope was then told it may clean the payload");
     assert_eq!(runs(&mut vault).iter().map(|run| run.asked).collect::<Vec<_>>(), vec![1], "the scope was asked to launch once");
     assert_eq!(line_rows(&mut vault), before, "no row of Line changed");

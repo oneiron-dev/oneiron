@@ -67,7 +67,7 @@ fn the_ports_the_loops_the_send_and_the_money_are_declared_as_the_gate_reads_the
 /// A secret leaving: the ask of a launch has these fields and no other. A field added to it fails here, where its
 /// author says what it carries.
 #[test]
-fn the_ask_of_a_launch_has_no_field_for_a_secret() {
+fn the_ask_of_a_launch_names_every_field_and_none_is_a_secret_which_this_test_proves_by_compiling() {
     let ask = ScopeLaunch { key: core_pack_api::base::fingerprint::Id::of(purposes::ATTEMPT_KEY, &[b"a key"]), scope_form: Name::new("a.form"), spec: Vec::new(), args: Vec::new(), request: forms::Request::default(), devices: Vec::new(), cutoff_at: None, require: Vec::new(), network: forms::NETWORK_NONE, outputs: Vec::new() };
     let ScopeLaunch { key: _, scope_form: _, spec: _, args: _, request: _, devices: _, cutoff_at: _, require: _, network: _, outputs: _ } = ask;
 }

@@ -23,6 +23,9 @@ pub const LOSE: Name = Name::new("scope-stand-in.lose");
 /// A test's verb: the machine is drained from this moment on. The moment is kept in a row of its own kind.
 pub const DRAIN: Name = Name::new("scope-stand-in.drain");
 const DRAINED: Name = Name::new("scope-stand-in.drained");
+/// A test's verb: this pack, as ANOTHER pack, reads an order and a stretch of one output through the two read verbs
+/// the GPU jobs pack declares. Its input is the two calls' arguments; it answers the two answers' bytes.
+pub const READS: Name = Name::new("scope-stand-in.reads");
 /// A test's verb: the machine serves no output from now on (its fetch is refused); called again, it serves them again.
 pub const OUTPUTS_DOWN: Name = Name::new("scope-stand-in.outputs_down");
 /// A test's verb: the machine refuses every stop from now on.
@@ -84,11 +87,12 @@ pub fn filler() -> (Declaration, ScopeFiller) {
         write(FINISH, form::SCOPE_KEY),
         write(LOSE, form::SCOPE_KEY),
         write(DRAIN, form::NOTHING),
+        VerbDecl::read(READS, form::NOTHING, form::NOTHING),
         write(OUTPUTS_DOWN, form::NOTHING),
         write(STOPS_REFUSED, form::NOTHING),
     ];
     d.ports_filled = vec![ports::SCOPE];
-    d.grant_asked.powers = ["describe", "launch", "stop", "forget", "signal", "look_up", "output"].into_iter().map(entry).collect();
+    d.grant_asked.powers = ["describe", "launch", "stop", "forget", "signal", "look_up", "output"].into_iter().map(entry).chain([pack_gpu_jobs::verbs::ORDER_READ, pack_gpu_jobs::verbs::OUTPUT_READ]).collect();
     d.words.error_words = vec![UNREADABLE];
     (d.clone(), ScopeFiller(d))
 }
@@ -148,6 +152,17 @@ impl CompiledBody for ScopeFiller {
         }
         if name == &entry("stop") && view.get(&switch(&STOPS_REFUSED)).is_some() {
             return Err(Refusal::new(UNREADABLE, "the machine refuses a stop now"));
+        }
+        if name == &READS {
+            let (order, output): (pack_gpu_jobs::forms::OrderRef, pack_gpu_jobs::forms::OutputAsk) = read(input)?;
+            let nested = |verb: &Name, args: Vec<u8>| match _core.call_verb(verb, &ActInput { args, ..ActInput::default() }.encode()) {
+                core_pack_api::InnerCall::Done(bytes) => Ok(bytes),
+                core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
+                other => Err(Refusal::new(UNREADABLE, format!("a read was neither done nor refused: {other:?}"))),
+            };
+            let seen = nested(&pack_gpu_jobs::verbs::ORDER_READ, encode(&order))?;
+            let stretch = nested(&pack_gpu_jobs::verbs::OUTPUT_READ, encode(&output));
+            return Ok(Answer { output: encode(&(seen, stretch.map_err(|refusal| refusal.word.to_string()))), ..Answer::default() });
         }
         if name == &entry("launch") {
             let ask: ScopeLaunch = read(input)?;

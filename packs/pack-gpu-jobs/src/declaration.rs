@@ -171,7 +171,7 @@ fn map(entries: &[(&str, Value)]) -> Value {
     Value::Map(entries.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<BTreeMap<_, _>>())
 }
 
-/// The Setting keys, each with its default and its mark: five RISKY, the others NORMAL.
+/// The Setting keys, each with its default and its mark: six RISKY, the others NORMAL.
 fn declared_keys() -> Vec<KeyDecl> {
     use defaults::*;
     let machine = [PlaceKind::Vault, PlaceKind::Machine];
@@ -220,7 +220,9 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::OFFER_STALE_AFTER_MS, OFFER_STALE_AFTER_MS),
         int(keys::SESSION_RENEW_LEAD_MS, SESSION_RENEW_LEAD_MS),
         // Which pack fills a port for this pack's calls: empty, no pack.
-        KeyDecl::new(keys::SCOPE_FILLED_BY, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&machine),
+        // RISKY: the pack named here receives every workload's text, and its word ends an attempt and states the
+        // hashes of its outputs.
+        KeyDecl::new(keys::SCOPE_FILLED_BY, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&machine).risky(),
         KeyDecl::new(keys::DECIDE_FILLED_BY, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable),
     ]
 }

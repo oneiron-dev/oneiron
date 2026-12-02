@@ -56,6 +56,11 @@ pub(super) fn workload_read(call: &Call) -> Result<Answer, Refusal> {
 /// `gpu.order.place` and `gpu.order.place_open`: one order for one placing act. The order holds no device and no
 /// money while it waits: the row says what it asks, and the placing loop decides.
 pub(super) fn place(call: &Call, open_network: bool) -> Result<Answer, Refusal> {
+    // The same act again answers the order it placed, whatever changed since (a withdraw, its `Until` moment).
+    let id = Id::of(purposes::ORDER, &[call.cx.act.as_bytes()]);
+    if let Some(state) = call.state(id) {
+        return Ok(answer(&OrderOutcome { order: id, state: state.state }));
+    }
     let args: PlaceArgs = call.args()?;
     let pinned = workload(call, args.workload)?;
     if pinned.withdrawn {
@@ -79,11 +84,7 @@ pub(super) fn place(call: &Call, open_network: bool) -> Result<Answer, Refusal> 
     if matches!(args.wait, Wait::Until(until) if until <= call.cx.at) {
         return Err(refuse(words::WAIT_OVER, "an order that waits until a moment names one after now"));
     }
-    let id = Id::of(purposes::ORDER, &[call.cx.act.as_bytes()]);
     let key = RowKey::by_id(kinds::ORDER, id);
-    if let Some(state) = call.state(id) {
-        return Ok(answer(&OrderOutcome { order: id, state: state.state }));
-    }
     let row = OrderRow {
         workload: args.workload,
         request,
@@ -137,7 +138,7 @@ pub(super) fn order_read(call: &Call) -> Result<Answer, Refusal> {
     let OrderRef { order: id } = call.args()?;
     let row = order(call, id)?;
     let state = call.state(id).ok_or_else(|| refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"))?;
-    Ok(answer(&OrderSeen { order: id, row, state, cancelled: call.row(&part(kinds::CANCEL, id, &[])), placements: call.placements(id), attempts: call.attempts(id) }))
+    Ok(answer(&OrderSeen { order: id, row, state, cancelled: call.row(&part(kinds::CANCEL, id, &[])), placements: call.placements(id), attempts: call.attempts(id), outputs: outputs_of(call, id) }))
 }
 
 pub(super) fn order_list(call: &Call) -> Result<Answer, Refusal> {
@@ -153,16 +154,21 @@ pub(super) fn machine_list(call: &Call) -> Result<Answer, Refusal> {
     Ok(answer(&seen))
 }
 
+/// The outputs of an order that have a row, cut to the place of the call: the attempt's number, the name, the row.
+fn outputs_of(call: &Call, order: Id) -> Vec<(u16, String, OutputRow)> {
+    let prefix = part(kinds::OUTPUT, order, &[]).key;
+    let rows = call.rows::<OutputRow>(&kinds::OUTPUT, &prefix).into_iter();
+    rows.filter_map(|(key, row)| {
+        let (n, name) = parted(&key)?.1.split_at_checked(2)?;
+        Some((u16::from_be_bytes(n.try_into().ok()?), String::from_utf8(name.strip_prefix(b"/")?.to_vec()).ok()?, row))
+    }).collect()
+}
+
 /// `gpu.output.read`: the outputs of an order that came home; with a name, a stretch of that output's bytes.
 pub(super) fn output_read(call: &Call) -> Result<Answer, Refusal> {
     let ask: OutputAsk = call.args()?;
     order(call, ask.order)?;
-    let prefix = part(kinds::OUTPUT, ask.order, &[]).key;
-    let rows = call.rows::<OutputRow>(&kinds::OUTPUT, &prefix).into_iter();
-    let outputs: Vec<(u16, String, OutputRow)> = rows.filter_map(|(key, row)| {
-        let (n, name) = parted(&key)?.1.split_at_checked(2)?;
-        Some((u16::from_be_bytes(n.try_into().ok()?), String::from_utf8(name.strip_prefix(b"/")?.to_vec()).ok()?, row))
-    }).collect();
+    let outputs = outputs_of(call, ask.order);
     let mut bytes = Vec::new();
     if let Some(name) = &ask.name {
         let (_, _, row) = outputs.iter().find(|(n, held, _)| *n == ask.n && held == name).ok_or_else(|| refuse(words::NO_SUCH_ATTEMPT, "the attempt returned no output of this name"))?;

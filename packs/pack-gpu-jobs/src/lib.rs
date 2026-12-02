@@ -130,7 +130,7 @@ pub mod keys {
     pub const WRITE_OFF_WAIT_MS: Name = Name::new("gpu.write_off.wait_ms");
     /// RISKY. How long a stopped box keeps its disk, inside the quote.
     pub const RENT_KEEP_OUTPUT_MS: Name = Name::new("gpu.rent.keep_output_ms");
-    pub const RISKY: &[Name] = &[MACHINE_EXECUTION, MACHINE_NETWORK, RENT_ACCOUNTS, WRITE_OFF_WAIT_MS, RENT_KEEP_OUTPUT_MS];
+    pub const RISKY: &[Name] = &[MACHINE_EXECUTION, MACHINE_NETWORK, RENT_ACCOUNTS, WRITE_OFF_WAIT_MS, RENT_KEEP_OUTPUT_MS, SCOPE_FILLED_BY];
 
     pub const RENT_OVERFLOW_AFTER_MS: Name = Name::new("gpu.rent.overflow_after_ms");
     pub const MACHINE_KEEP_FREE: Name = Name::new("gpu.machine.keep_free");
