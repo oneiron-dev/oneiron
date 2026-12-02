@@ -90,9 +90,19 @@ holds the caller's question and a count); it is never stored by the pack.
   time window by rounds: NEW and G11.
 - The rerank in two passes, the model-written second question: G41 (and G113 for pass 2, G83 for the line). No call
   of `model-routing` is made, so it is no dev-dependency yet.
-- The affect signal through `affect.read` (`recall.signal.affect.on`): buildable now (affect has landed; its names are
-  in `shared/names/affect.md`), not reached in this run's minutes. The community signal, the blend weights
-  learned over the seeds of `recall.blend.w` and `recall.fit.*` (G141), the learned choice of the next read (`recall.policy.*`), `recall.rows.ask_above` (G9).
+- The affect signal through `affect.read` (`recall.signal.affect.on`): not built. Affect has landed and its names are
+  published, but in the old code every affect stage is OFF by default (`affect_scores::AffectPolicy::default`: no
+  arousal stretch, no availability floor, no congruence weight), so on by default it would change no rank; turned
+  on, availability shaping needs whether a claim is critical (old `criticality.rs` reads the policy manifest, not
+  reachable from a pack's seat) and congruence needs the caller's mood as a rating, a field `AskArgs` does not carry
+  (a new field would change a frozen form). The community signal, the blend weights learned over the seeds of
+  `recall.blend.w` and `recall.fit.*` (G141), the learned choice of the next read (`recall.policy.*`),
+  `recall.rows.ask_above` (G9).
+- Salience, confidence and gravity, the other three modulators of the blend, stay neutral: the old ones read fields
+  of a record's body (`decode_msgpack_float`) that the core's rows do not carry.
+- `match_rank` is called with `named_entity` false for every row: harmless today (with no rerank the order is the
+  blend's, so every unmatched row moves); it matters once the rerank lands (a person, an organisation or a
+  relationship then still moves).
 - The reader's budget in tokens: `none` skips and 0 cuts nothing, but a number does not cut yet. The old count is
   `tiktoken-rs` (`oneiron-base/src/tokenizer.rs`); bringing it is a measured first build of its own.
 - Six of the eight reply forms (toon, json, yaml, three provider forms): refused as not written by this build.
