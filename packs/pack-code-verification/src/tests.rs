@@ -50,6 +50,8 @@ fn held(green: &StatementList, candidate: &StatementList) -> Vec<String> {
 #[test]
 fn the_declaration_validates_and_its_pin_is_stable() {
     let d = declaration();
+    // The core's own check of a declaration (the install runs it too): the fourth reading's LOW line on this test.
+    core_pack::validate(&d).expect("the core's check of the declaration");
     assert_eq!(d.pin(), declaration().pin());
     assert!(d.kinds.is_empty(), "no kind of its own");
     assert!(d.keys.iter().all(|k| k.set_by != core_pack_api::decls::setting::SetBy::Risky), "every key is NORMAL");
