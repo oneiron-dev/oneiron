@@ -6,3 +6,4 @@ mod held_reading;
 mod model;
 mod saved_tags;
 mod stand_ins;
+mod tagger;

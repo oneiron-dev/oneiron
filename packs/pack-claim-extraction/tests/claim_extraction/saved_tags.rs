@@ -1,14 +1,16 @@
 //! Sentences 1 and 2: candidates from saved tags, through the landed pack `tagging` (its `tag.read`; the
-//! observation lands as held tags, with no tagger call) and the stand-in `talk`.
+//! observation is made by the tagger the vault arms, a stand-in behind `model-routing`'s slot) and the stand-in
+//! `talk`.
 
 use super::gate::home;
 use super::stand_ins::talk;
+use super::tagger;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::RowKey;
 use pack_claim_extraction::forms::{CandidatesAsked, CandidatesFound, LeftOutWhy, MadeFrom, SourceAt, Speaker, Subject, UnreadWhy};
 use pack_claim_extraction::{declaration, keys, verbs, words};
-use pack_tagging::forms::{HeldTags, Outcome, TurnArgs, TurnOutput};
+use pack_tagging::forms::{Freshness, HeldTags, MadeBy, Outcome, ReadArgs, ReadOutput, TurnArgs, TurnOutput};
 use proofs_host::{Build, Vault, refused};
 
 const WORDS: &str = "Marguerite met Jonas in Lisbon";
@@ -33,20 +35,28 @@ fn vault() -> Vault {
 
 fn vault_of(with_resolution: bool) -> Vault {
     let (talk, talk_body) = talk::talk();
+    let (filler, filler_body) = tagger::tagger();
     let build = Build::default()
         .with_pack(talk.clone(), talk_body)
         .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
+        .with_pack(filler.clone(), filler_body)
         .with_pack(pack_tagging::declaration(), pack_tagging::body())
         .with_pack(pack_entity_resolution::declaration(), pack_entity_resolution::body())
         .with_pack(declaration(), pack_claim_extraction::body());
     let mut vault = Vault::open(build);
-    let mut packs = vec![talk, pack_model_routing::declaration(), pack_tagging::declaration(), declaration()];
+    let mut packs = vec![talk, pack_model_routing::declaration(), filler, pack_tagging::declaration(), declaration()];
     if with_resolution {
-        packs.insert(3, pack_entity_resolution::declaration());
+        packs.insert(4, pack_entity_resolution::declaration());
     }
     for d in packs {
         vault.install(&d);
     }
+    // Need G10 (tagging's own tests): the tagger's firing calls another pack's verb and would wait for the Owner.
+    vault.never_ask_for_reversible_work();
+    for place in [home(), room(), core_vault::log::log_place()] {
+        tagger::catalogue_at(&mut vault, place);
+    }
+    set(&mut vault, tagger::ANSWER, Value::Text(SPANS.into()));
     set(&mut vault, Name::new("tag.labels"), map(&[("person", "person")]));
     set(&mut vault, Name::new("tag.relations"), map(&[("met", "met")]));
     vault
@@ -58,18 +68,19 @@ fn room() -> core_pack_api::rows::scope::Place {
     core_pack_api::rows::scope::Place { relationship: Axis::One(core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("extract.test"), &[b"room"])), ..home() }
 }
 
-/// A turn with one message on `side`, its tags landed as an import's held tags: the turn's key and version.
+/// A turn with one message on `side`, tagged by the tagger the vault arms at the ticks after it: the turn's key
+/// and version.
 fn tagged_turn(vault: &mut Vault, origin: &str, side: &str, text: &str) -> SourceAt {
     tagged_turn_at(vault, origin, side, text, home())
 }
 
 fn tagged_turn_at(vault: &mut Vault, origin: &str, side: &str, text: &str, place: core_pack_api::rows::scope::Place) -> SourceAt {
     let turn: RowKey = vault.owner(talk::POST, &talk::Post { origin: origin.into(), side: side.into(), text: text.into(), also: Vec::new() }, place);
-    // Owed and still queued: tagging's entry that hears armed the turn, and no reading has run.
     vault.tick_after(1_000);
-    let held = TurnArgs { turn: turn.clone(), held: Some(HeldTags { model: "import-tagger-v0".into(), answer: SPANS.into(), sent: None }) };
-    let landed: TurnOutput = vault.owner(Name::new("tag.turn"), &held, place);
-    assert_eq!(landed.outcome, Outcome::Saved, "the held tags landed");
+    vault.ticks(8);
+    let frame = core_pack_api::ActInput { place: Some(place), args: postcard::to_allocvec(&ReadArgs { turns: vec![turn.clone()] }).expect("plain"), ..core_pack_api::ActInput::default() };
+    let read: ReadOutput = proofs_host::decode(&proofs_host::done(vault.owner_frame(Name::new("tag.read"), frame, place), &Name::new("tag.read")).0);
+    assert!(read.turns.iter().any(|t| t.turn == turn && t.observation.envelope.made_by == MadeBy::Tagger), "the tagger tagged the turn: {read:?}");
     let version = vault.stored_rows().into_iter().find(|(key, _)| key == &turn).map(|(_, row)| row.version()).expect("the turn is stored");
     vault.reopen();
     SourceAt { key: turn, version }
@@ -151,6 +162,46 @@ fn words_of_the_system_a_tool_or_injected_text_give_no_candidate_a_counterpartys
     vault.done_or_confirmed(answer, &Name::new("setting.set"));
     assert_eq!(changes_of_speakers(&mut vault), 1, "the Owner's change stands in the list of changes");
     assert_eq!(candidates(&mut vault, vec![own]).unread[0].why, UnreadWhy::SpeakerNotAdmitted, "the Owner's change is in force");
+}
+
+fn tag_read(vault: &mut Vault, turn: &RowKey) -> ReadOutput {
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&ReadArgs { turns: vec![turn.clone()] }).expect("plain"), ..core_pack_api::ActInput::default() };
+    proofs_host::decode(&proofs_host::done(vault.owner_frame(Name::new("tag.read"), frame, home()), &Name::new("tag.read")).0)
+}
+
+fn version_of(vault: &mut Vault, key: &RowKey) -> core_pack_api::base::fingerprint::Id {
+    let version = vault.stored_rows().into_iter().find(|(k, _)| k == key).map(|(_, row)| row.version()).expect("stored");
+    vault.reopen();
+    version
+}
+
+/// Group C of the second mend: candidates come from saved tags only when the observation covers the turn as the
+/// old code required. Held tags an import hands in (their model is the import's word) and tags gone stale after an
+/// edit of the message give NO candidate from their offsets: the row is read by a model, and with none bound it is
+/// answered not read.
+#[test]
+fn held_tags_and_stale_tags_give_no_candidate_from_their_offsets() {
+    let mut vault = vault();
+    let turn: RowKey = vault.owner(talk::POST, &talk::Post { origin: "h1".into(), side: "A".into(), text: WORDS.into(), also: Vec::new() }, home());
+    vault.tick_after(1_000);
+    let held = TurnArgs { turn: turn.clone(), held: Some(HeldTags { model: "import-tagger-v0".into(), answer: SPANS.into(), sent: None }) };
+    let landed: TurnOutput = vault.owner(Name::new("tag.turn"), &held, home());
+    assert_eq!(landed.outcome, Outcome::Saved, "the held tags landed");
+    let version = version_of(&mut vault, &turn);
+    let found = candidates(&mut vault, vec![SourceAt { key: turn, version }]);
+    assert!(found.candidates.is_empty(), "{found:?}");
+    assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![UnreadWhy::NotRead], "{found:?}");
+
+    // Tagged by the armed tagger, then the message is edited: the same byte offsets now name other words.
+    let tagged = tagged_turn(&mut vault, "e1", "A", WORDS);
+    let _: RowKey = vault.owner(talk::POST, &talk::Post { origin: "e1".into(), side: "A".into(), text: "Jonas met Marguerite in Lisbon".into(), also: Vec::new() }, home());
+    vault.tick_after(1_000);
+    let read = tag_read(&mut vault, &tagged.key);
+    assert_eq!(read.turns.iter().map(|t| t.state).collect::<Vec<_>>(), vec![Freshness::Stale], "the observation is stale until the next reading");
+    let version = version_of(&mut vault, &tagged.key);
+    let found = candidates(&mut vault, vec![SourceAt { key: tagged.key, version }]);
+    assert!(found.candidates.is_empty(), "no candidate from stale offsets: {found:?}");
+    assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![UnreadWhy::NotRead], "{found:?}");
 }
 
 /// Group A of the second mend (a turn's list is its writer's): a turn at home whose list names a message of a turn

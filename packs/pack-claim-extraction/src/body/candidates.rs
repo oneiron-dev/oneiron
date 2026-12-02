@@ -10,7 +10,8 @@ use crate::forms::{ByteSpan, Candidate, CandidatesAsked, CandidatesFound, LeftOu
 use crate::quote_binding::{QuoteBinding, bind_quote};
 use super::reads::per_mille;
 use crate::resolve_forms::{Binding, Link, LinkState, ReadArgs as ResolveArgs, ReadOutput as ResolveOutput};
-use crate::tag_forms::{Mention, ReadArgs, ReadOutput};
+use crate::tag_forms::{Freshness, MadeBy, Mention, ReadArgs, ReadOutput, TurnObserved};
+use std::collections::BTreeSet;
 use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY};
 use core_pack_api::rows::store::RowKey;
 use crate::talk::{NoText, TextSeen, texts_of};
@@ -30,12 +31,13 @@ impl ExtractBody {
         }
         let admitted = self.admitted(cx);
         let mut found = CandidatesFound { candidates: Vec::new(), unread: Vec::new(), left_out: Vec::new() };
-        // The pack does not wait on a reading (brief, sentence 8): after the first held one no reading starts in
-        // this call, and that row and every row after it are answered NotRead.
+        // The pack does not wait on a reading (brief, sentence 8): after the first held one no reading by a model
+        // starts in this call, and every row after it that has no fresh saved tags is answered NotRead.
         let mut held = false;
+        // A source named twice is read once: one serving attempt per (key, version).
+        let mut named = BTreeSet::new();
         for source in asked.sources {
-            if held {
-                found.unread.push(Unread { source, why: UnreadWhy::NotRead });
+            if !named.insert(source.clone()) {
                 continue;
             }
             let Some(row) = view.get(&source.key).filter(|row| row.place.is_inside(&cx.place)) else {
@@ -64,6 +66,10 @@ impl ExtractBody {
                 map_tags(&source, &texts, &tags, &links_of(core, &source), &mut found);
                 continue;
             }
+            if held {
+                found.unread.push(Unread { source, why: UnreadWhy::NotRead });
+                continue;
+            }
             let hints = self.setting_int(cx, &crate::keys::HINTS_ASK);
             match read_by_model(core, &source, &texts, hints, &admitted) {
                 Reading::Read(candidates, left) => {
@@ -82,15 +88,21 @@ impl ExtractBody {
     }
 }
 
-/// The turn's current saved observation, through `tag.read` at the turn's own place; `None` when it has none the
-/// caller is shown (a refusal of the read is read as none: it holds nothing of the turn's for this caller).
+/// The turn's current saved observation, through `tag.read` at the turn's own place, when it COVERS the turn as the
+/// old `relation_extraction.rs` required (`covered_set_in_txn`): fresh (`Current`: neither the turn nor the talk
+/// shown with it changed since, no retag owed), made by the tagger the vault arms (`MadeBy::Tagger`; held tags carry
+/// the import's word for their model, no proof), holding the relations its model returned, with a relation map in
+/// force. `None` otherwise, and when the caller is shown none (a refused read holds nothing of the turn's for this
+/// caller): no candidate comes from offsets that may no longer fit the words, and the row is read by a model.
 fn saved_tags(core: &dyn CoreCalls, source: &SourceAt, place: Place) -> Option<ReadOutput> {
     let args = postcard::to_allocvec(&ReadArgs { turns: vec![source.key.clone()] }).ok()?;
     let input = ActInput { place: Some(place), args, ..ActInput::default() }.encode();
-    match core.call_verb(&theirs::TAG_READ, &input) {
-        InnerCall::Done(bytes) => postcard::from_bytes::<ReadOutput>(&bytes).ok().filter(|out| out.turns.iter().any(|t| t.turn == source.key)),
-        _ => None,
-    }
+    let InnerCall::Done(bytes) = core.call_verb(&theirs::TAG_READ, &input) else { return None };
+    let read = postcard::from_bytes::<ReadOutput>(&bytes).ok()?;
+    let covers = |t: &TurnObserved| {
+        t.turn == source.key && t.state == Freshness::Current && t.observation.envelope.made_by == MadeBy::Tagger && t.observation.relations.is_some()
+    };
+    (!read.relations.is_empty() && read.turns.iter().any(covers)).then_some(read)
 }
 
 /// The turn's links, mention to entity, through `entity-resolution`'s `resolve.read`; none when that pack is not
