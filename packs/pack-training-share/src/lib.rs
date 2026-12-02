@@ -169,9 +169,11 @@ pub mod words {
     pub const BAD_SPAN: Name = Name::new("share.bad_span");
     /// The conversations of the pack `talk` are not read yet (`// NAMES[talk]`): nothing is assembled.
     pub const TALK_NOT_READ: Name = Name::new("share.talk_not_read");
+    /// A code of the batch is not one the intake takes (64 lower-case hex, none twice): nothing is sent.
+    pub const CODE_INVALID: Name = Name::new("share.code_invalid");
     pub const ERROR_WORDS: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_BATCH, WRONG_STATE, OFF, IN_PREVIEW, ANSWER_UNREADABLE, RECEIPT_REFUSED,
-        SEAL_NOT_OFFERED, NOT_IN_BATCH, BAD_SPAN, TALK_NOT_READ,
+        SEAL_NOT_OFFERED, NOT_IN_BATCH, BAD_SPAN, TALK_NOT_READ, CODE_INVALID,
     ];
 }
 

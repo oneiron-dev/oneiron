@@ -188,6 +188,9 @@ impl ShareBody {
         if codes.is_empty() {
             return Err(Refusal::new(words::NOT_IN_BATCH, "no code names a piece of this batch (the codes wait for the core's keyed digest, G5)"));
         }
+        if !crate::wire::codes_are_valid(&codes) {
+            return Err(Refusal::new(words::CODE_INVALID, "a code of this batch is not 64 lower-case hex characters: the intake would refuse the request"));
+        }
         let frame = crate::wire::withdrawals_request(&cx.act, &codes);
         match core.call_port(&PortCall::new(ports::INTAKE, ports::SEND), &frame.encode(), None) {
             PortAnswer::Journalled(_) | PortAnswer::DoneNotAtHand(_) => {}

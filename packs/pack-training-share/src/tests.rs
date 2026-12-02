@@ -341,17 +341,28 @@ mod wire_shapes {
     #[test]
     fn every_request_is_a_declared_row_and_names_no_account_or_vault() {
         let act = Id::of(Purpose::new("share.unit_test"), &[b"act"]);
-        let frames = [wire::keys_request(), wire::receipts_request(&[("c1".into(), 2)]), wire::withdrawals_request(&act, &["c1".into()])];
+        let code = "ab".repeat(32);
+        let frames = [wire::keys_request(), wire::receipts_request(&[(code.clone(), 2)]), wire::withdrawals_request(&act, std::slice::from_ref(&code))];
         let rows = crate::declaration::requests();
         for f in &frames {
             assert!(rows.iter().any(|r| r.host == f.host && r.method == f.method && r.path == f.path), "{} {}", f.method, f.path);
             assert!(f.login.is_none() && f.look_up.is_none());
             assert!(f.headers.iter().all(|(name, _)| name == "content-type"), "{:?}", f.headers);
         }
-        assert_eq!(String::from_utf8(frames[1].body.clone()).unwrap(), r#"{"codes":[{"code":"c1","after_revision":2}]}"#);
+        assert_eq!(String::from_utf8(frames[1].body.clone()).unwrap(), format!(r#"{{"codes":[{{"code":"{code}","after_revision":2}}]}}"#));
         let body = String::from_utf8(frames[2].body.clone()).unwrap();
-        assert!(body.contains(r#"{"version":1,"pieces":[],"withdrawals":[{"code":"c1"}],"install_check":null}"#), "{body}");
-        assert_eq!(wire::withdrawals_request(&act, &["c1".into()]), frames[2]);
+        assert!(body.contains(&format!(r#"{{"version":1,"pieces":[],"withdrawals":[{{"code":"{code}"}}],"install_check":null}}"#)), "{body}");
+        assert_eq!(wire::withdrawals_request(&act, std::slice::from_ref(&code)), frames[2]);
+    }
+
+    /// A withdrawal names only codes the intake takes (old `piece_check.rs`): 64 lower-case hex, none twice.
+    #[test]
+    fn a_withdrawal_names_only_codes_the_intake_takes() {
+        let code = "0f".repeat(32);
+        assert!(wire::codes_are_valid(&[code.clone(), "1e".repeat(32)]));
+        assert!(!wire::codes_are_valid(&["c1".into()]), "too short");
+        assert!(!wire::codes_are_valid(&["0F".repeat(32)]), "upper case");
+        assert!(!wire::codes_are_valid(&[code.clone(), code]), "named twice");
     }
 
     /// "Taken" and "not there" only on proof: the send asks no look-up, and the body reads every answer as "cannot

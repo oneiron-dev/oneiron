@@ -175,6 +175,17 @@ pub fn receipts_request(codes: &[(String, u64)]) -> RequestFrame {
     frame("POST", intake::RECEIPTS_PATH, serde_json::to_vec(&ask).expect("plain data"))
 }
 
+/// The length of a code in lower-case hex (the old contract's `DIGEST_HEX`).
+pub const CODE_HEX: usize = 64;
+
+/// Whether the codes of one request are what the intake takes, as old
+/// `crates/oneiron-vault-contract/src/lib/conversation_training/piece_check.rs` checks a batch's withdrawals: each 64
+/// lower-case hex characters, none named twice.
+pub fn codes_are_valid(codes: &[String]) -> bool {
+    let mut seen = std::collections::BTreeSet::new();
+    codes.iter().all(|c| c.len() == CODE_HEX && c.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) && seen.insert(c.as_str()))
+}
+
 /// The multipart boundary of a batch: drawn from the act, so a repeat of the act sends the same bytes.
 pub fn boundary(act: &Id) -> String {
     act.to_hex()
