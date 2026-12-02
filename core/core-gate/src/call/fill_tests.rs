@@ -1041,7 +1041,8 @@ fn g1_a_self_fill_that_is_held_at_each_hop_ends_at_the_bound_on_calls_inside_cal
     let mut answered = std::collections::BTreeSet::new();
     for hop in 0..(2 * super::nested::MAX_NESTED as u64) {
         // The one held fill nobody answered yet, if the last go opened one.
-        let waiting: Vec<CallId> = receipts_of(&gate, &entry).into_iter().filter(|r| r.end == ReceiptEnd::Held).map(|r| r.call).filter(|call| !answered.contains(call)).collect();
+        // Ruling R2: an act that WAITS has a "held" receipt too and no held row; a go is said to a held fill alone.
+        let waiting: Vec<CallId> = receipts_of(&gate, &entry).into_iter().filter(|r| r.end == ReceiptEnd::Held).map(|r| r.call).filter(|call| !answered.contains(call) && crate::call::read_held(&gate.store.snapshot(), &judge::held_of(*call)).is_some()).collect();
         let Some(next) = waiting.first().copied() else { break };
         answered.insert(next);
         // A fill whose outer act ended is no row any more: it was dropped with that act, and nobody can say go to it.
@@ -1072,7 +1073,8 @@ fn g1_a_fill_reached_again_through_a_verb_of_the_fillers_pack_ends_at_the_bound(
 
     let mut answered = std::collections::BTreeSet::new();
     for hop in 0..(3 * super::nested::MAX_NESTED as u64) {
-        let waiting: Vec<CallId> = receipts_of(&gate, &entry).into_iter().filter(|r| r.end == ReceiptEnd::Held).map(|r| r.call).filter(|call| !answered.contains(call)).collect();
+        // Ruling R2: an act that WAITS has a "held" receipt too and no held row; a go is said to a held fill alone.
+        let waiting: Vec<CallId> = receipts_of(&gate, &entry).into_iter().filter(|r| r.end == ReceiptEnd::Held).map(|r| r.call).filter(|call| !answered.contains(call) && crate::call::read_held(&gate.store.snapshot(), &judge::held_of(*call)).is_some()).collect();
         let Some(next) = waiting.first().copied() else { break };
         answered.insert(next);
         // A fill whose outer act ended is no row any more: it was dropped with that act, and nobody can say go to it.
