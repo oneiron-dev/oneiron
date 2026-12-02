@@ -452,6 +452,10 @@ pub struct BatchRow {
     /// form of fields in order: the field is always written, and a stored row from before it reads the default.)
     #[serde(default)]
     pub owes: Owes,
+    /// The prefix (a count of changes) whose move of the head was asked and waits for a person; 0: none. While it
+    /// is open the queue's own work asks for no second move of that prefix.
+    #[serde(default)]
+    pub asked: u32,
 }
 
 /// What a batch owes, written with its staging and read from there by every later step: the repository's fast

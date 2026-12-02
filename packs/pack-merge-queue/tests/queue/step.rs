@@ -848,3 +848,29 @@ fn a_filler_reads_a_named_output_through_the_queues_read_verb_inside_the_queues_
     assert_eq!(seen.verdicts.iter().map(|row| (row.item.as_str(), row.outcome, row.person_sees.clone())).collect::<Vec<_>>(), vec![("checker:reads_the_list", CheckOutcome::Pass, Vec::new())], "the filler's nested read was done");
     assert_eq!(seen.proposals[0].state, ProposalState::Green);
 }
+
+/// The window between a nested move of the head and the step's own rows, as the next step meets it: the head
+/// names the commit of the batch's first prefix and no row of the queue says so (a stop after the move and before
+/// the step's commit leaves exactly this; so does a person's yes to a held move). The step reads the real head
+/// through `code-history` before it asks for anything: the first prefix is settled from the pointer, no move is
+/// asked for it again, and the second prefix lands once. (Without the read the move expects the base, is refused
+/// `code.pointer_moved`, and the batch ends.) The host itself cannot be stopped inside one call from a pack's test.
+#[test]
+fn a_head_that_already_carries_a_prefix_the_rows_do_not_know_is_settled_from_the_pointer_and_the_rest_lands_once() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let (first, full) = (commit_id(repository, base(), &[id("change one")]), commit_id(repository, base(), &[id("change one"), id("change two")]));
+    let _: () = owner(&mut vault, SET_UNDECIDED, &(full, true));
+    for name in ["change one", "change two"] {
+        let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, name, &[], None));
+    }
+    run(&mut vault, 8);
+    let staged = status(&mut vault, repository);
+    assert_eq!((staged.batches[0].state, staged.batches[0].landed_through, staged.head), (BatchState::Staged, 0, Some(base())));
+    let _: PointerAdvanced = owner(&mut vault, POINTER_ADVANCE, &PointerAdvanceArgs { repository, pointer: "head".into(), expected: Some(base()), to: first });
+    let _: () = owner(&mut vault, SET_UNDECIDED, &(full, false));
+    run(&mut vault, 10);
+    let after = status(&mut vault, repository);
+    assert_eq!(after.batches.iter().map(|batch| (batch.state, batch.landed, batch.landed_through, batch.asked)).collect::<Vec<_>>(), vec![(BatchState::Green, Some(full), 2, 0)], "settled from the pointer, then landed");
+    assert!(after.proposals.iter().all(|row| row.state == ProposalState::Green));
+    assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: full, moves: 3 }, "the set-up, the move the rows did not know, the second prefix: no prefix moved twice");
+}
