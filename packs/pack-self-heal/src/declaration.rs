@@ -110,12 +110,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::ISSUE_CLOSE, form::ISSUE_CLOSE_ARGS, form::ISSUE_MOVED, by(verbs::REPORT)),
         // A later note stands over the earlier one.
         write(verbs::CASE_NOTE, form::CASE_NOTE_ARGS, form::CASE_MOVED, Undo::Unstated),
-        write(verbs::CASE_HAND, form::CASE_HAND_ARGS, form::CASE_MOVED, by(verbs::CASE_REOPEN)),
+        // The ask it makes is a row of `tasks`, withdrawn there (`tasks.ask.withdraw`); no verb of this pack takes a
+        // hand back, so it names none (the brief's ByVerb `heal.case.reopen` reopens only a closed case).
+        write(verbs::CASE_HAND, form::CASE_HAND_ARGS, form::CASE_MOVED, Undo::Unstated),
         write(verbs::CASE_CLOSE, form::CASE_REF, form::CASE_MOVED, by(verbs::CASE_REOPEN)),
         write(verbs::CASE_REOPEN, form::CASE_REF, form::CASE_MOVED, by(verbs::CASE_CLOSE)),
         write(verbs::REPAIR_LINK, form::REPAIR_LINK_ARGS, form::REPAIR_MOVED, by(verbs::REPAIR_SETTLE)),
-        // A settled repair is set aside by a later settle (declined after applied, reverted after applied).
-        write(verbs::REPAIR_SETTLE, form::REPAIR_SETTLE_ARGS, form::REPAIR_MOVED, by(verbs::REPAIR_SETTLE)),
+        // A later settle sets an applied repair aside (declined, reverted); a declined one stays declined: no verb
+        // undoes every settle, so it names none.
+        write(verbs::REPAIR_SETTLE, form::REPAIR_SETTLE_ARGS, form::REPAIR_MOVED, Undo::Unstated),
         // It writes compensating acts: one way.
         write(verbs::REVERT_RUN, form::REVERT_ARGS, form::REVERTED, Undo::OneWay),
         // A later label stands over the earlier one.
@@ -127,7 +130,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         read(verbs::FAILURES_REVIEW, form::REVIEW_ARGS, form::FAILURE_GROUPS),
         // The jobs: each a verb of its name. What they write is set aside by a later row (a close, a reopen).
         write(jobs::DETECT, form::JOB_ARGS, form::JOB_DONE, by(verbs::DIAGNOSTIC_CLOSE)),
-        write(jobs::PROVE, form::JOB_ARGS, form::JOB_DONE, by(verbs::CASE_REOPEN)),
+        write(jobs::PROVE, form::JOB_ARGS, form::JOB_DONE, Undo::Unstated),
         // The entry that hears a try's end: only the core calls it; never held, no guarded effect.
         VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(jobs::CASE_OPEN, form::HEARD, form::JOB_DONE, classes::STANDING_GRANT_WORK, Undo::Unstated, &[EFFECT_ROWS]) },
     ]
