@@ -239,14 +239,17 @@ fn recipients_match(recipients: &[Recipient], shown: &[String]) -> Result<(), Re
     Ok(())
 }
 
-/// The words of one send: a message's are not blank and at most [`MAX_TEXT_BYTES`]; a request to connect carries none.
-fn check_text(word: SendWord, text: &str) -> Result<(), Refusal> {
+/// The words of one send, TRIMMED once (old `crates/oneiron-linkedin-policy/src/lib.rs`, the plan's trim): a
+/// message's are not blank and at most [`MAX_TEXT_BYTES`]; a request to connect carries none. What is typed and read
+/// back is the trimmed text: the page drops the whitespace at its ends.
+fn check_text(word: SendWord, text: &str) -> Result<String, Refusal> {
+    let text = text.trim();
     let fits = match word {
-        SendWord::Message => !text.trim().is_empty() && text.len() <= MAX_TEXT_BYTES,
-        SendWord::Connect => text.trim().is_empty(),
+        SendWord::Message => !text.is_empty() && text.len() <= MAX_TEXT_BYTES,
+        SendWord::Connect => text.is_empty(),
     };
     if fits {
-        return Ok(());
+        return Ok(text.to_owned());
     }
     Err(Refusal::new(words::TEXT_NOT_SENDABLE, format!("a message's words are not blank and at most {MAX_TEXT_BYTES} bytes; a request to connect carries no note yet")))
 }
@@ -264,7 +267,7 @@ fn encode(cx: &ActContext, view: &dyn View, request: EncodeRequest, recipients: 
         WORD_CONNECT => SendWord::Connect,
         _ => return Err(unreadable("the word")),
     };
-    check_text(word, &request.text)?;
+    let text = check_text(word, &request.text)?;
     // A send that names a list of people in one act, while sweeps are off: refused, naming the key.
     let sweeps = cx.settings.get(&keys::SWEEPS).and_then(Value::as_bool).unwrap_or(false);
     if recipients.len() > 1 && !sweeps {
@@ -343,7 +346,7 @@ fn encode(cx: &ActContext, view: &dyn View, request: EncodeRequest, recipients: 
     }
     let (target, typed_into) = match destination {
         Destination::Message { composer } => {
-            let typed = ActArgs { seat, act: Act::Type { target: composer.clone(), text: request.text.clone(), clear: true } };
+            let typed = ActArgs { seat, act: Act::Type { target: composer.clone(), text: text.clone(), clear: true } };
             let typed = match step(core, &browser::ACT, &typed, &binds)? {
                 Step::Held(held) => return Ok(Answer::waiting_on(held)),
                 Step::Started(typed) => typed,
@@ -357,7 +360,7 @@ fn encode(cx: &ActContext, view: &dyn View, request: EncodeRequest, recipients: 
             let fresh = look(core, seat)?;
             let same = signed_in_as(&fresh, &member).is_ok()
                 && conversation::thread_id_from_url(&fresh.address).as_deref() == Some(request.thread.as_str())
-                && conversation::composer(&fresh).is_some_and(|row| row.target == composer && row.value.as_deref() == Some(request.text.as_str()));
+                && conversation::composer(&fresh).is_some_and(|row| row.target == composer && row.value.as_deref() == Some(text.as_str()));
             if !same {
                 return not_pressed(core, &request, row, &binds, seat, Some(&composer), "composer_differs");
             }

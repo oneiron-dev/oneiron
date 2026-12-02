@@ -261,8 +261,9 @@ impl CoreCalls for TheBox {
             let ActArgs { seat, act } = postcard::from_bytes(&frame.args).unwrap();
             let Act::Type { target, text, .. } = act else { panic!("the pack types and does nothing else") };
             // The box applies it only when its step settles made.
+            // The page drops the whitespace at the ends of what is typed into its message box.
             if target == "composer" && self.type_state.get() == Some(browser::ACTED) || text.is_empty() {
-                *self.composer.borrow_mut() = (!text.is_empty()).then_some(text);
+                *self.composer.borrow_mut() = (!text.is_empty()).then(|| text.trim().to_owned());
             }
             return started(seat, id("typed"), "browser.unknown");
         }
@@ -765,6 +766,16 @@ fn a_pull_skips_up_to_its_cursor_and_a_page_past_the_ceiling_says_more() {
     assert_eq!((ids.len(), cursor.as_deref(), more), (body::MAX_PULLED_MESSAGES, Some(format!("urn:li:msg:{}", body::MAX_PULLED_MESSAGES + 1).as_str()), true));
     let (ids, _, more) = pull(&mut bench, cursor.as_deref());
     assert_eq!((ids, more), (vec![format!("urn:li:msg:{}", past + 1)], false), "the next pull goes on from the cut");
+}
+
+/// LOW body.rs:342 (the second mend's reading): the words are trimmed once, as the old plan did, and the trimmed
+/// words are typed and read back: whitespace the page drops at their ends no longer ends the send.
+#[test]
+fn words_with_whitespace_at_their_ends_are_trimmed_typed_and_read_back_and_the_send_goes() {
+    let mut bench = Bench::new(Site::Shows);
+    let encoded: Encoded = bench.run(&verbs::ENCODE, &bench.request("send", "send 1", THREAD, &format!("  {WORDS}\n")), one(ADA.1)).unwrap();
+    assert_eq!((encoded, bench.pressed()), (Encoded::Leaving, 1));
+    assert_eq!(bench.core.messages.borrow().last().map(|m| m.2.clone()), Some(WORDS.to_string()));
 }
 
 /// Sentence 7, the second loss: with `linkedin.sweeps` off, a send that names a list of people in one act is
