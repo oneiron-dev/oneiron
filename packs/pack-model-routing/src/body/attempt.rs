@@ -66,8 +66,13 @@ fn of_refused_standing(refusal: Refusal) -> Refusal {
 fn standing_fill(act: &Act<'_>, catalogue: &Catalogue, named: Option<&Name>) -> Result<Option<(Name, PortAnswer)>, Refusal> {
     let line = PortCall::new(port::SLOT, port::SERVE);
     let Some(first) = named.or_else(|| catalogue.providers.values().map(|provider| &provider.filler).next()) else {
-        // No filler is named here at all: a call that names none is told whether a fill stands, not where.
-        return act.core.fill_outcome(&line).map_or(Ok(None), |_| Err(not_confirmed("the fill this attempt started stands at a filler no row names here any more")));
+        // No filler is named here at all: a call that names none is told whether a fill stands, not where. A fill
+        // the Gate dropped, or one whose refusal is not about the filler, is read by its word as everywhere.
+        return match act.core.fill_outcome(&line) {
+            None => Ok(None),
+            Some(PortAnswer::Refused(refusal)) if refusal.word.as_str() != FILL_CHANGED => Err(of_refused_standing(refusal)),
+            Some(_) => Err(not_confirmed("the fill this attempt started stands at a filler no row names here any more")),
+        };
     };
     let others = catalogue.providers.values().map(|provider| &provider.filler).chain(catalogue.here.keys()).filter(|filler| *filler != first);
     for filler in [first].into_iter().chain(others.collect::<std::collections::BTreeSet<_>>()) {

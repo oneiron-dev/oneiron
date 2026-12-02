@@ -457,6 +457,19 @@ fn the_offer_erased_or_changed_while_its_fill_is_held_ends_the_fill_refused_and_
     let _ = vault.confirm_every_open_ask();
     assert!(vault.tick_after(HOUR_MS).refused.is_empty());
     assert_eq!(requests_at(&mut vault, "filler-b"), 0, "no request under the erased offer");
+    // Erased AFTER its provider's row was erased too, so that no row names a filler any more: the drop is still read
+    // by its word, and it is the same word.
+    let mut vault = vault_with(&[Offered { asks_first: true, ..offered("filler-b", serves) }]);
+    held_attempt(&mut vault);
+    for table in [kinds::PROVIDER, kinds::OFFER] {
+        let (row, _) = vault.stored_rows().into_iter().find(|(key, _)| key.table == table).expect("the row");
+        vault.reopen();
+        vault.erase_confirmed(&row, home());
+    }
+    let (_, at_the_erase) = vault.ticks_and_refusals(8);
+    assert!(at_the_erase.iter().any(|refusal| refusal.word == words::OFFER_CHANGED) && at_the_erase.iter().all(|refusal| refusal.word != words::NOT_CONFIRMED), "the attempt that waited ends with the word of a dropped fill: {at_the_erase:?}");
+    let _ = vault.confirm_every_open_ask();
+    assert_eq!(requests_at(&mut vault, "filler-b"), 0, "no request under the erased offer and provider");
     // Changed, with the pack's own verb.
     let mut vault = vault_with(&[Offered { asks_first: true, ..offered("filler-b", serves) }]);
     held_attempt(&mut vault);

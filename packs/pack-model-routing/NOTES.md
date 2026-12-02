@@ -41,12 +41,16 @@
   have left. (5) is a rule of the mark, not a lack of knowledge: the lead's to rule. (6) THE ELEVENTH RUN: the fill
   comes back REFUSED with a word that does not say whether it ran (`pack.route_halted`: the filler's route was shut
   since, and the core checks the route before it looks at the fill; `gate.nested_too_deep`; any other word): no
-  failure rest, no word a walk hands on for, no second request. NO DOOR YET: no way was found, from a test, to shut
-  the filler's route between its fill's run and the attempt's run again (one tick runs both).
+  failure rest, no word a walk hands on for, no second request. Door: `held_fill::a_filler_switched_off_after_its_
+  fill_ran_under_the_yes_…` (ticks of ONE step each: a full tick runs the fill and the attempt's run again together,
+  a tick that ends at its budget leaves the run again to the next; the filler is switched off between; ONE request
+  in all, none at the next offer, no rest row). Before the eleventh run the same door sent the second request.
 - A FILL THE GATE DROPPED before its entry ran is read BEFORE any row check, by its word alone (the eleventh run):
   `gate.envelope_changed` (the bound offer's row changed OR erased during the hold) ends `model.offer_changed` in
   both cases, and a walk may hand on; a person's no is handed as it is. Door: `gate::the_offer_erased_or_changed_…`
-  (it asserts `model.offer_changed` and that no `model.not_confirmed` is said, beside its 0 requests).
+  (it asserts `model.offer_changed` and that no `model.not_confirmed` is said, beside its 0 requests; its second
+  case erases the provider's row too, so that no row names a filler: the same word). A walk does not hand on for
+  `model.offer_changed` today: it ends with the rung's word, and the caller may call again.
 - NOT ASKED OF `fill_outcome`: a try of a pack's work (the core answers `gate.not_available_here` there). An attempt
   verb is always a call's act or a nested one, never a work try itself.
 - NO PUBLISHED NAME OR FORM CHANGED: `Bound`, `AttemptAsked` and every verb stand as they were.

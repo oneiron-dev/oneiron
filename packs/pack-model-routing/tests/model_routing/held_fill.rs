@@ -283,3 +283,31 @@ fn after_an_erase_of_a_row_the_binding_read_and_a_mark_on_the_rungs_offer_while_
         assert_eq!(requests_at(&mut vault, "filler-b"), 0, "walk {walk}: NO request reached the next offer");
     }
 }
+
+// Under the default asking policy, for a member who calls. The fill is DONE under the yes (its request left), and
+// its filler is switched off before the attempt that waited runs again (the tick that ran the fill ended at its
+// budget, so the attempt's run again is a later tick's). The core checks the route through the filler before it
+// looks at the fill, so the fill comes back refused with `pack.route_halted`, a word that does not say whether it
+// ran. The rung ends `model.not_confirmed`, never "not sent": ONE request in all, no rest is counted against the
+// offer, and the walk does not go to the next offer.
+#[test]
+fn a_filler_switched_off_after_its_fill_ran_under_the_yes_ends_the_walk_that_waited_not_confirmed_with_one_request_in_all_and_none_at_the_next_offer() {
+    let mut vault = vault_with(&[asks_first("filler-a"), offered("filler-b", serves)]);
+    let member = vault.let_in("member-a", Some(home()));
+    let held = vault.call_as(&member.key, verbs::GENERATE, &chat(), home());
+    let CallAnswer::Held { receipt: waiting, .. } = held else { panic!("the call waits on rung one's held fill: {held:?}") };
+    vault.answer_the_one_open_ask();
+    // Ticks of ONE step each, up to the one in which the filler's entry ran: neither the rung nor the walk ran again.
+    let mut ran = Vec::new();
+    while requests_at(&mut vault, "filler-a") == 0 && ran.len() < 8 {
+        ran.extend(vault.host().tick(core_gate::tick::TickBudget { max_steps: 1 }).receipts);
+    }
+    assert_eq!(requests_at(&mut vault, "filler-a"), 1, "the yes sent the one request");
+    assert!(ran.iter().all(|receipt| receipt.verb != verbs::ATTEMPT_FREE && receipt.call != waiting.call), "the rung that waited has not run again yet: {ran:?}");
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &core_pack_api::base::register::Name::new("filler-a"), home()), &core_pack::verbs::SWITCH_OFF);
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.iter().any(|refusal| refusal.word == words::NOT_CONFIRMED), "the walk that waited ends not confirmed: {refusals:?} {receipts:?}");
+    assert!(receipts.iter().all(|receipt| !(receipt.call == waiting.call && receipt.end == ReceiptEnd::Applied)), "no answer of another offer is handed: {receipts:?}");
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 0), "ONE request in all: the walk did not go to the next offer");
+    assert!(rows_in_form::<Cooldown>(&mut vault, &kinds::COOLDOWN).is_empty(), "no rest is counted against the offer");
+}
