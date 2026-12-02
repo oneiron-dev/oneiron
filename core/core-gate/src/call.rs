@@ -561,8 +561,8 @@ pub(crate) fn run_nested(gate: &mut Gate, req: CallReq, origin: Origin, of_first
         Err(turned) => {
             // A repeat of an applied inner act whose kept answer is at hand: it was made from the rows its measurement
             // recorded, each judged served and proved again just now (`kept_answer_now`).
-            // The sources are those today's view proved of the recorded rows: the outer act binds its audience over
-            // them exactly as when the inner act ran inside it.
+            // The sources are those today's view proved of the recorded rows it gives: the outer act binds its audience
+            // over them as when the inner act ran inside it (a row an act further out was served is bound by that act).
             if matches!(turned.answer, CallAnswer::Done { .. }) && turned.not_at_hand.is_none() {
                 let served = read_measurement(&gate.store.snapshot(), &call).map(|m| m.served).unwrap_or_default();
                 gate.read_inside = Some(InnerRead { served, sources: turned.sources.unwrap_or(core_scope::reader::Sources::Proved(Vec::new())), read_bytes: false });
@@ -815,8 +815,9 @@ fn repeat(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -> Turned 
 /// act's measurement row recorded; the reader is the caller judged again on today's state (a caller
 /// whose power ended reads nothing); each row is read again through today's narrowed view, so a row
 /// erased, moved out of the caller's sight or left with an unproved source withholds the answer.
-/// An act with no such record was served no row: its answer was made from its input alone.
-/// With the answer: what today's view proved of the sources of the recorded rows (for an act that read none: nothing).
+/// An act with no such record was served no row: its answer was made from its input alone. A recorded row today's
+/// view does not give that an act further out was served (`Origin::Nested::read`) is judged as that outer read.
+/// With the answer: what today's view proved of the sources of the recorded rows it gives (for an act that read none: nothing).
 fn kept_answer_now(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -> Result<(Vec<u8>, core_scope::reader::Sources), AnswerNotAtHand> {
     use core_scope::reader::{Asked, Sources, kept_result};
     let withheld = AnswerNotAtHand::Withheld;
@@ -829,14 +830,15 @@ fn kept_answer_now(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -
     let view = judged.view(read);
     // A row Memory keeps must be given by today's view. Any other recorded row is a plain row: this act's own, or
     // one an INNER act read in its own pack's tables, which this act's view never gives; it must still be there.
-    // MR13C-1 (piece 0 of c-gate-16b): a row an act FURTHER OUT was served reaches this act through its request
-    // (`Origin::Nested::read`); the view that served it is that act's, so it is judged as that read is: neither
-    // erased nor redacted since (`held::read_stands`), and this act's own view is not asked for it.
+    // Today's view is asked first, so a row it gives is proved and its sources counted as when the act ran. A row
+    // it does not give that an act FURTHER OUT was served reaches this act through its request (`Origin::Nested::
+    // read`, need MR13C-1): the view that served it is that act's, so it is judged as that read is, neither erased
+    // nor redacted since (`held::read_stands`); its sources are the outer act's, bound by that act.
     let above: Vec<&RowKey> = match &f.origin {
         Origin::Nested { read: rows, .. } => rows.iter().filter(|(key, revision)| held::read_stands(&read.snapshot, key, revision)).map(|(key, _)| key).collect(),
         _ => Vec::new(),
     };
-    let gone = |key: &RowKey| !above.contains(&key) && view.get(key).is_none() && (key.table.is_under(&crate::view::MEMORY) || read.snapshot.get(key).is_none());
+    let gone = |key: &RowKey| view.get(key).is_none() && !above.contains(&key) && (key.table.is_under(&crate::view::MEMORY) || read.snapshot.get(key).is_none());
     if recorded.iter().any(gone) {
         return Err(withheld);
     }
