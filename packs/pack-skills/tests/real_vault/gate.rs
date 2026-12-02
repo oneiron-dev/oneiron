@@ -81,17 +81,17 @@ fn a_persons_save_is_in_use_after_the_fit_step_the_same_save_by_an_agent_is_a_ca
 
     let scout = vault.let_in_agent("Scout", Some(home()));
     let same = save_args(skill_file("sort-receipts", "Read the newest ten."));
-    let answer = vault.call_as(&scout.key, verbs::SAVE, &same, home());
-    let agents_receipt = match &answer {
-        CallAnswer::Done { receipt, .. } | CallAnswer::Held { receipt, .. } => receipt.clone(),
-        other => panic!("the agent's save is taken: {other:?}"),
-    };
-    ended(&mut vault, answer).expect("the agent's save lands once a person confirmed it");
+    // An agent's write is held for a person; the receipt that counts is the one of the APPLIED act.
+    let CallAnswer::Held { held, receipt: held_receipt } = vault.call_as(&scout.key, verbs::SAVE, &same, home()) else { panic!("an agent's save is held for a person's confirm") };
+    vault.answer_the_ask_of(held);
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    let applied = receipts.iter().find(|receipt| receipt.call == held_receipt.call && receipt.end == ReceiptEnd::Applied).unwrap_or_else(|| panic!("the agent's save lands once a person confirmed it: {refusals:?}"));
     let candidates = list(&mut vault, &[SkillState::Candidate]);
     assert_eq!(candidates.len(), 1, "the same save by an agent is a candidate: {candidates:?}");
     let agent: Id = scout.person.into();
     assert_eq!((candidates[0].name.as_str(), candidates[0].writer, candidates[0].origin.clone()), ("sort-receipts", agent, Origin::Written));
-    assert_eq!(agents_receipt.actor.id, agent, "the receipt of the agent's save names the agent");
+    // The fit step says why it is a candidate: the agent names a need that no version in use of the name holds.
+    assert_eq!((applied.actor.id, applied.word.clone()), (agent, Some(receipt_words::CANDIDATE_ON_HIT)), "the applied receipt names the agent the core stamped and the state");
     assert_eq!(list(&mut vault, &[]).iter().map(|seen| seen.name.as_str()).collect::<Vec<_>>(), ["triage-inbox"], "only the person's version is in use");
 }
 
@@ -105,6 +105,9 @@ fn a_run_loads_the_exact_hash_it_names_and_after_a_changed_byte_is_saved_that_ru
     assert_eq!((loaded.skill, loaded.hash.as_str()), (first.skill, first.hash.as_str()));
     let record: Vec<LoadSeen> = vault.owner(verbs::LOADS, &LoadsArgs { run: Some(run("monday")), skill: None }, home());
     assert_eq!(record.iter().map(|load| (load.skill, load.hash.as_str(), load.whole)).collect::<Vec<_>>(), [(first.skill, first.hash.as_str(), true)], "the record names the exact hash");
+    let stored: Vec<LoadSeen> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_skills::kinds::LOAD).filter_map(|(_, row)| row.read_in_form().ok()).collect();
+    vault.reopen();
+    assert_eq!(stored.iter().map(|load| (load.run, load.skill, load.hash.as_str(), load.whole)).collect::<Vec<_>>(), [(run("monday"), first.skill, first.hash.as_str(), true)], "the stored load row names the run, the version and the exact hash");
 
     // A changed skill carries a new version label (the old supersede door's refusal).
     assert_eq!(refused(vault.owner_answer(verbs::SAVE, &save_args(skill_file("triage-inbox", "Read the newest two.")), home())).word, words::VERSION_KEPT);
@@ -234,4 +237,69 @@ fn an_agents_admit_of_a_protected_skill_is_refused_naming_the_setting_that_would
     let answer = vault.call_as(&judge.key, verbs::ADMIT, &admit, home());
     ended(&mut vault, answer).expect("with the Setting on, the agent admits");
     assert_eq!(get(&mut vault, candidate.skill).seen.state, SkillState::InUse);
+}
+
+/// The tier is the NAME's, a person's mark: a candidate born BEFORE a person marked the name protected is protected
+/// too, so an agent that holds `skills.admit` and did not write it does not bring it into use over the protected
+/// version; and `protected: true` from an agent marks nothing.
+#[test]
+fn a_candidate_born_before_a_person_marked_its_name_protected_is_not_admitted_by_an_agent_and_an_agents_own_mark_protects_nothing() {
+    let mut vault = installed();
+    let _: Saved = vault.owner(verbs::SAVE, &save_args(skill_file("triage-inbox", "Read the newest ten.")), home());
+    // A candidate of the name, born while the name carries no mark (the Owner's own save, held back by the fit).
+    let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(skill_file_at("triage-inbox", "1.0.1", "Run the script.")) };
+    let candidate: Saved = vault.owner(verbs::SAVE, &with_code, home());
+    assert!(candidate.state == SkillState::Candidate && !get(&mut vault, candidate.skill).seen.protected, "born with no mark on the name");
+    // THEN a person marks the name protected, with a later version.
+    let marked: Saved = vault.owner(verbs::SAVE, &SaveArgs { protected: true, ..save_args(skill_file_at("triage-inbox", "1.0.2", "Read the newest five.")) }, home());
+    assert_eq!(marked.state, SkillState::InUse);
+    assert!(get(&mut vault, candidate.skill).seen.protected, "the tier is the name's: the earlier candidate reads protected");
+    let judge = vault.let_in_agent("Judge", Some(home()));
+    vault.give(Holder::person(judge.person), None, &[verbs::ADMIT], Reach::At(home()));
+    let answer = vault.call_as(&judge.key, verbs::ADMIT, &VersionArgs { skill: candidate.skill }, home());
+    let refusal = ended(&mut vault, answer).expect_err("an agent does not admit an older candidate of a protected name");
+    assert_eq!(refusal.word, words::PROTECTED);
+    assert!(refusal.why.contains("skills.protected.agent_or_verdict_admit"), "the refusal names the Setting: {}", refusal.why);
+    assert_eq!((get(&mut vault, marked.skill).seen.state, get(&mut vault, candidate.skill).seen.state), (SkillState::InUse, SkillState::Candidate), "the protected version stays in use");
+
+    // An agent's `protected: true` marks nothing: a name's tier is a person's mark.
+    let answer = vault.call_as(&judge.key, verbs::SAVE, &SaveArgs { protected: true, ..save_args(skill_file("sort-receipts", "Read the newest ten.")) }, home());
+    ended(&mut vault, answer).expect("the agent's save lands as a candidate");
+    let agents = list(&mut vault, &[SkillState::Candidate]).into_iter().find(|seen| seen.name == "sort-receipts").expect("the agent's candidate");
+    assert!(!agents.protected, "an agent's mark does not protect a name");
+    let persons: Saved = vault.owner(verbs::SAVE, &save_args(skill_file_at("sort-receipts", "1.0.1", "Read the newest two.")), home());
+    assert!(!get(&mut vault, persons.skill).seen.protected, "and no later version of the name inherits it");
+}
+
+/// The old folder reader's rule (`store/skill_package/folder.rs`, `validate_source_files`): repository metadata
+/// cannot enter a skill folder. A path with a `.git` segment, in any case, is refused; a name that only begins so
+/// is a plain file.
+#[test]
+fn a_file_under_a_git_folder_in_any_case_is_refused_at_a_save_and_a_gitignore_is_a_plain_file() {
+    let mut vault = installed();
+    let with = |path: &str| SaveArgs { files: vec![FilePart { path: path.into(), bytes: b"x\n".to_vec() }], ..save_args(skill_file("triage-inbox", "Read the newest ten.")) };
+    for path in [".git/config", "notes/.GIT/hooks/pre-commit", "notes/.Git"] {
+        assert_eq!(refused(vault.owner_answer(verbs::SAVE, &with(path), home())).word, words::FILE_UNREADABLE, "{path}");
+    }
+    let saved: Saved = vault.owner(verbs::SAVE, &with("notes/.gitignore"), home());
+    assert!(saved.wrote && saved.state == SkillState::InUse, "a file whose name only begins with .git is a plain file");
+}
+
+/// The design's install rule: a name and a version label stand for ONE set of bytes. The same name and version
+/// with other bytes is refused, also when the version of that label is a candidate and not the one in use; the
+/// same bytes again write nothing; and another skill with the same one-line description is no clash.
+#[test]
+fn the_same_name_and_version_with_other_bytes_is_refused_beside_a_candidate_too_and_a_matching_description_is_no_clash() {
+    let mut vault = installed();
+    let _: Saved = vault.owner(verbs::SAVE, &save_args(skill_file("triage-inbox", "Read the newest ten.")), home());
+    let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(skill_file_at("triage-inbox", "1.0.1", "Run the script.")) };
+    let candidate: Saved = vault.owner(verbs::SAVE, &with_code, home());
+    assert_eq!(candidate.state, SkillState::Candidate);
+    let other_bytes = save_args(skill_file_at("triage-inbox", "1.0.1", "Read the newest two."));
+    assert_eq!(refused(vault.owner_answer(verbs::SAVE, &other_bytes, home())).word, words::VERSION_KEPT, "the label 1.0.1 of this name stands for the candidate's bytes");
+    let again: Saved = vault.owner(verbs::SAVE, &with_code, home());
+    assert_eq!((again.skill, again.wrote), (candidate.skill, false), "the same bytes again write nothing");
+    let other: Saved = vault.owner(verbs::SAVE, &save_args(skill_file("sort-receipts", "Read the newest ten.")), home());
+    assert_eq!(other.state, SkillState::InUse, "another skill with the same description lands");
+    assert_eq!(get(&mut vault, other.skill).seen.description, get(&mut vault, candidate.skill).seen.description);
 }

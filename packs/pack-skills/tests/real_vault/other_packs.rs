@@ -119,17 +119,23 @@ fn a_skill_file_a_pack_ships_in_its_own_job_is_a_candidate_of_that_pack_until_a_
     assert_eq!(vault.owner::<_, Vec<SkillSeen>>(verbs::LIST, &every, at_the_vault).len(), 1);
 }
 
-/// The same file handed in inside an act a PERSON started (the pack's set-up verb): the person's word and the fit
-/// step bring it into use, and the origin is not the pack's: an act that is not the pack's own proves no shipper.
+/// The same file handed in by ANOTHER PACK'S BODY inside an act a person started (the pack's set-up verb). The
+/// bytes are that body's choice, not the person's writing: a person's word for another verb brings nothing into
+/// use. The version is a candidate until the person admits it, and its origin is not the pack's: an act that is
+/// not the pack's own proves no shipper.
 #[test]
-fn a_skill_file_handed_in_inside_a_persons_own_act_is_in_use_after_the_fit_step() {
+fn a_skill_file_another_packs_body_hands_in_inside_a_persons_act_is_a_candidate_until_the_person_admits_it() {
+    use pack_skills::forms::{Moved, VersionArgs};
     let mut vault = with_the_shipper();
     vault.install(&shipper());
     let (bytes, _) = done(vault.owner_answer(SET_UP, &(), home()), &SET_UP);
     let saved: pack_skills::forms::Saved = decode(&bytes);
-    assert_eq!((saved.state, saved.wrote, saved.hits), (SkillState::InUse, true, 0));
-    let in_use = list(&mut vault, &[]);
-    assert_eq!((in_use[0].name.as_str(), in_use[0].origin.clone()), ("triage-inbox", Origin::Written));
+    assert_eq!((saved.state, saved.wrote), (SkillState::Candidate, true), "bytes another body chose are not in use on a person's word for another verb");
+    assert!(list(&mut vault, &[]).is_empty(), "nothing is in use");
+    let waiting = list(&mut vault, &[SkillState::Candidate]);
+    assert_eq!((waiting[0].name.as_str(), waiting[0].origin.clone()), ("triage-inbox", Origin::Written));
+    let admitted: Moved = vault.owner(verbs::ADMIT, &VersionArgs { skill: saved.skill }, home());
+    assert_eq!(admitted.state, SkillState::InUse, "the person's own admit brings it into use");
 }
 
 // ---- A filler of `skills.rank` ----------------------------------------------------------------------------------

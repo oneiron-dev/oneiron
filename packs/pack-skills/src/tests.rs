@@ -53,6 +53,24 @@ fn a_skill_file_reads_its_fields_and_refuses_what_it_does_not_know() {
     assert_eq!(read_skill_file(&callable.replace("role: callable\n", "")), Err(SkillFileFault("a callable names its call, and only a callable does")));
 }
 
+/// The undo `skills.mark_stale` declares is true (the old lifecycle's documented reversal `Stale -> Active`, the
+/// owner's, in `write_envelope/skill_record/lifecycle.rs`; `skill_convert/stale.rs`: a fresh episode replaces the
+/// note of the one the owner reversed). The rule alone: no birth writes a source yet, so no verb reaches it.
+#[test]
+fn a_persons_restore_brings_a_stale_version_back_while_its_source_is_gone_and_one_more_lost_source_makes_it_stale_again() {
+    use crate::life::{restores_stale, stale_by_sources};
+    assert!(stale_by_sources(1, 0), "a gone source makes a version stale");
+    assert!(restores_stale(true, true), "a person's restore undoes skills.mark_stale, also while the source is gone");
+    assert!(!restores_stale(false, true), "any other caller's restore waits while a source is gone");
+    assert!(restores_stale(false, false));
+    assert!(!stale_by_sources(1, 1), "the loss a person accepted no longer makes it stale");
+    assert!(stale_by_sources(2, 1), "one more lost source is a fresh episode");
+    assert_eq!(restored(S::Stale, Some(S::InUse), false), Some(S::InUse), "it comes back to the state it had");
+    let d = declaration();
+    let mark_stale = d.verbs.iter().find(|declared| declared.name == verbs::MARK_STALE).expect("declared");
+    assert!(matches!(&mark_stale.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::ByVerb { verb }, .. } if verb == &verbs::RESTORE), "{:?}", mark_stale.access);
+}
+
 /// The old `skill_optimize/mod.rs`, lines 64 to 91: exclusion is structural and fails closed.
 #[test]
 fn a_protected_skill_is_not_a_target_and_a_missing_mark_is_never_read_as_standard() {
@@ -201,7 +219,7 @@ mod hook_bench {
         let meta = Meta { version: number.to_string(), description: "one line".into(), hash: "0".repeat(64), parent: None, role: Role::Knowledge, needs, origin: Origin::Written, protected: None, call: None, fit: String::new() };
         let entity = EntityBody::new(kinds::SKILL, name).with(FIELD, crate::body::field_of(&meta));
         rows.0.insert(skill_key(id), Row::new(kinds::SKILL, place(), stamp, postcard::to_allocvec(&entity).expect("plain data")));
-        let standing = StateRow { state, since: Moment(1), by: id, earlier, before: None, hits: 0 };
+        let standing = StateRow { state, since: Moment(1), by: id, earlier, before: None, hits: 0, gone_seen: 0 };
         let (key, row) = Draft::in_form(state_key(id), kinds::STATE, place(), &standing).expect("the stored form").stamped(&stamp);
         rows.0.insert(key, row);
         id

@@ -192,7 +192,7 @@ pub(crate) fn loads(act: &Act, args: LoadsArgs) -> Result<Answer, Refusal> {
         .filter_map(|(_, row)| row.read_in_form::<LoadSeen>().ok())
         .filter(|load| args.run.is_none_or(|run| load.run == run))
         // A load names its version's hash: it is given only to a reader who is shown the version.
-        .filter(|load| act.version(load.skill).is_some())
+        .filter(|load| act.stored(load.skill).is_some())
         .take(LOADS_AT_MOST)
         .collect();
     read(&seen)
@@ -222,7 +222,7 @@ pub(crate) fn call(act: &Act, args: CallArgs) -> Result<Answer, Refusal> {
     let script = callable_script(&given, &source).map_err(|_| unfit())?;
     // Foreign when it or any ancestor was taken from outside; an ancestor that is not shown fails the walk.
     let ancestor = |version: &Version| Ancestor { imported: !matches!(version.meta.origin, Origin::Written | Origin::FromTalk), parent: version.seen().parent };
-    let tier = callable_tier(&version.id, ancestor(&version), |id| act.version(*id).map(|parent| ancestor(&parent)))
+    let tier = callable_tier(&version.id, ancestor(&version), |id| act.stored(*id).map(|parent| ancestor(&parent)))
         .map_err(|fault| Refusal::new(words::NOT_CALLABLE, format!("the ancestry of this callable does not read: {fault:?}")))?;
     let tier = if tier == GuestTier::Foreign { Tier::Foreign } else { Tier::Native };
     read(&Resolved { skill: version.id, hash: args.hash, script, tier, returns })

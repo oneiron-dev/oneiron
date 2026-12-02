@@ -75,9 +75,14 @@ fn an_erase_of_the_skill_reaches_its_load_rows_its_state_and_its_lineage_with_th
     assert_eq!(of_the_pack(&mut vault), ["skills.file", "skills.load_row", "skills.state"], "a file row, a load row and a state row stand under the version");
     assert!(!holding(&mut vault, b"curlew.txt").is_empty(), "the file's path is stored");
     assert!(!holding(&mut vault, b"sandpiper").is_empty() && !holding(&mut vault, saved.hash.as_bytes()).is_empty(), "the text and the hash are stored");
+    assert!(!vault.large_bytes_holding(b"a curlew of a file").is_empty(), "the file's large bytes are stored");
+    vault.reopen();
 
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, saved.skill), home());
+    let bytes_left = vault.large_bytes_holding(b"a curlew of a file");
+    vault.reopen();
+    assert!(bytes_left.is_empty(), "large bytes of the erased version's file are left: {bytes_left:?}");
     assert_eq!(of_the_pack(&mut vault), Vec::<String>::new(), "no row of the pack's own is left of the erased version");
     for words in [b"sandpiper".as_slice(), b"triage-inbox", b"three piles", b"curlew", saved.hash.as_bytes()] {
         let held = holding(&mut vault, words);
@@ -273,4 +278,32 @@ fn after_every_move_of_a_walk_through_the_life_the_name_has_one_version_in_use_a
     // A move the life does not have is refused and changes nothing.
     assert_eq!(refused(vault.owner_answer(verbs::REVERT, &VersionArgs { skill: third.skill }, home())).word, words::NOT_IN_LIFE);
     assert_eq!(in_use(&mut vault), [first.skill]);
+}
+
+/// Where a version stands and its files are read by the readers of the VERSION, not by everyone in its place: both
+/// kinds are declared read by the readers of their sources, and on disk the row of where a version stands and the
+/// row of each file name the version as their source (Memory's lineage), at its birth and after a move. The load
+/// row is still read by anyone in the place (a pack hears it) and names no source.
+#[test]
+fn where_a_version_stands_and_each_of_its_files_is_a_row_written_from_the_version_and_read_by_its_readers() {
+    use core_pack_api::rows::store::ReaderRule;
+    let declared = pack_skills::declaration();
+    let readers = |kind| declared.kinds.iter().find(|declared| declared.name == kind).expect("declared").readers.clone();
+    assert_eq!((readers(kinds::STATE), readers(kinds::FILE), readers(kinds::LOAD)), (ReaderRule::ReadersOfSources, ReaderRule::ReadersOfSources, ReaderRule::AnyoneInThePlace));
+
+    let mut vault = installed();
+    let with_a_file = pack_skills::forms::SaveArgs { files: vec![pack_skills::forms::FilePart { path: "notes/curlew.txt".into(), bytes: b"a curlew of a file".to_vec() }], ..save_args(skill_file("triage-inbox", "Sort the sandpiper mail first.")) };
+    let saved: Saved = vault.owner(verbs::SAVE, &with_a_file, home());
+    let _: Loaded = vault.owner(verbs::LOAD, &LoadArgs { run: run("monday"), skill: saved.skill, hash: saved.hash.clone(), whole: true }, home());
+    let id = saved.skill.to_stored();
+    // The lineage rows that name the version: one for each row written from it, keyed by that row's own key.
+    let written_from_it = |vault: &mut proofs_host::Vault| -> Vec<&'static str> {
+        let rows = vault.stored_rows();
+        vault.reopen();
+        let lineage: Vec<_> = rows.iter().filter(|(key, row)| key.table.as_str() == "memory.lineage" && holds(&row.body, &id)).collect();
+        [("state", b"/state".as_slice()), ("file", b"/file/"), ("load", b"/load/")].into_iter().filter(|(_, part)| lineage.iter().any(|(key, _)| holds(&key.key, &[id.as_slice(), part].concat()))).map(|(what, _)| what).collect()
+    };
+    assert_eq!(written_from_it(&mut vault), ["state", "file"], "at its birth");
+    let _: pack_skills::forms::Moved = vault.owner(verbs::ARCHIVE, &pack_skills::forms::VersionArgs { skill: saved.skill }, home());
+    assert_eq!(written_from_it(&mut vault), ["state", "file"], "and after a move of its life");
 }

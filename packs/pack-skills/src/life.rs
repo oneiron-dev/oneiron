@@ -53,6 +53,20 @@ pub fn restored(from: SkillState, before: Option<SkillState>, another_in_use: bo
     })
 }
 
+/// Whether a version is stale by its sources: more of them are gone than a person accepted when restoring it. A
+/// source lost after that restore is a fresh episode (the old `skill_convert/stale.rs`: a fresh episode replaces
+/// the note of the one the owner reversed).
+pub fn stale_by_sources(gone: u32, accepted: u32) -> bool {
+    gone > accepted
+}
+
+/// Whether `skills.restore` brings a STALE version back. A person's restore does, also while a source is still
+/// gone: the old lifecycle's documented reversal `Stale -> Active` is the owner's, and an erased message does not
+/// come back. Any other caller's restore does only once no source is gone beyond what a person accepted.
+pub fn restores_stale(by_a_person: bool, a_source_is_still_gone: bool) -> bool {
+    by_a_person || !a_source_is_still_gone
+}
+
 /// The state a save lands in. A person's save is in use after the fit step said ready; an agent's, a pack's own
 /// and every save the fit step did not clear is a candidate.
 // CHOICE[skills-2]: a person's direct save or fork is in use after the fit step (the old code made it a candidate

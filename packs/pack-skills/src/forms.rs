@@ -303,6 +303,10 @@ pub struct StateRow {
     /// How many rules of the fit step hit at its birth.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub hits: u32,
+    /// How many gone sources a person accepted when restoring this version from stale: it is stale again only
+    /// when more are gone.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub gone_seen: u32,
 }
 
 fn is_zero(n: &u32) -> bool {

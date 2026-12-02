@@ -47,15 +47,15 @@ pub fn declaration() -> Declaration {
 /// One version is an Entity of Memory with a text document, found by the core's search by its words; the three
 /// tables of the pack's own hold ids, states, moments and a file's path, and each row goes with its version: its
 /// key starts with the version's stored id, and the version's kind names the three as erased with it.
+/// Where a version stands and its files are read by the readers of the version's Entity (each row names it as its
+/// source, put in the same batch at a birth). A load is still read by anyone in its place, so that another pack
+/// hears it, until it is a Record of Memory's (`NOTES.md`, "NOT done").
 fn declared_kinds() -> Vec<KindDecl> {
     let mut skill = KindDecl::new(kinds::SKILL, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     skill.indexed.words = true;
     skill.erased_with = vec![kinds::STATE, kinds::LOAD, kinds::FILE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    // The rows under a version hold ids, a state, moments and a file's path: anyone in the version's place reads
-    // them, so another pack can hear a state and a load. (A row read by the readers of its sources names a source
-    // its act is shown, and the version is born in the same act as its rows.)
-    let derived = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
-    vec![skill, derived(kinds::STATE), derived(kinds::LOAD), derived(kinds::FILE)]
+    let table = |kind: Name, readers: ReaderRule| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(readers);
+    vec![skill, table(kinds::STATE, ReaderRule::ReadersOfSources), table(kinds::LOAD, ReaderRule::AnyoneInThePlace), table(kinds::FILE, ReaderRule::ReadersOfSources)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

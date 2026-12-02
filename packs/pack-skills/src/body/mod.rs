@@ -12,7 +12,7 @@ use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{EntityBody, MemoryCalls, TABLE_ENTITY};
+use core_pack_api::rows::memory::{EntityBody, MemoryCalls, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
@@ -82,6 +82,9 @@ pub(crate) struct Version {
     pub state: StateRow,
     /// The state its own row holds.
     pub stored: SkillState,
+    /// The tier of its NAME at its place: a person's mark on any version of the name there ([`fold_tier`]).
+    /// `meta.protected` is only the copy this version took at its birth.
+    pub tier: Option<bool>,
 }
 
 impl Version {
@@ -97,7 +100,7 @@ impl Version {
             role: self.meta.role,
             needs: self.meta.needs.clone(),
             origin: self.meta.origin.clone(),
-            protected: self.meta.protected == Some(true),
+            protected: self.tier == Some(true),
             state: self.state.state,
             writer: self.row.stamp.who,
             written: self.row.stamp.when,
@@ -214,6 +217,24 @@ impl Act<'_> {
         version_at(self.view, &self.cx.place, id)
     }
 
+    /// A version by its id as its own rows hold it, with no look at the other versions of its name: for a check
+    /// that it is shown, and for what a version says of itself (its parent, its origin).
+    pub fn stored(&self, id: Id) -> Option<Version> {
+        stored_version_at(self.view, &self.cx.place, id)
+    }
+
+    /// The proved writer of this act and its moment, for every row the act writes.
+    pub fn writer(&self) -> WriteContext {
+        WriteContext { writer: self.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Outside }), at: self.cx.at }
+    }
+
+    /// True when a PERSON decided this call: the proved writer is a human and the call came through the Gate's
+    /// door. A call that another pack's body made inside a person's act carries an input that body chose, so it is
+    /// not the person's writing and not the person's admit.
+    pub fn by_a_person(&self) -> bool {
+        self.memory().writer().is_some_and(|writer| writer.class == WriterClass::Human) && !self.core.called_by_a_body()
+    }
+
     /// Every version this act's view gives inside the call's place, in key order.
     pub fn versions(&self) -> Vec<Version> {
         versions_at(self.view, &self.cx.place)
@@ -223,12 +244,10 @@ impl Act<'_> {
 /// A version by its id, as `view` gives it and inside `place`. A version out of reach, one that is not there and
 /// a row of another kind answer the same: `None`.
 pub(crate) fn version_at(view: &dyn View, place: &Place, id: Id) -> Option<Version> {
-    let version = stored_version_at(view, place, id)?;
-    // Only a version in use or replaced can be settled otherwise by the other versions of its name.
-    if matches!(version.stored, SkillState::InUse | SkillState::Replaced) {
-        return versions_at(view, place).into_iter().find(|settled| settled.id == id);
-    }
-    Some(version)
+    // A version that is not shown answers before the scan. Where it stands and the tier of its name are read over
+    // every version of its name at the place.
+    stored_version_at(view, place, id)?;
+    versions_at(view, place).into_iter().find(|settled| settled.id == id)
 }
 
 fn stored_version_at(view: &dyn View, place: &Place, id: Id) -> Option<Version> {
@@ -237,7 +256,7 @@ fn stored_version_at(view: &dyn View, place: &Place, id: Id) -> Option<Version> 
     let meta = meta_of(body.fields.get(FIELD)?)?;
     let state_row = view.get(&state_key(id)).filter(|state| state.place.is_inside(place))?;
     let state = state_row.read_in_form::<StateRow>().ok()?;
-    Some(Version { id, row, name: body.label, meta, state_row, stored: state.state, state })
+    Some(Version { id, row, name: body.label, tier: meta.protected, meta, state_row, stored: state.state, state })
 }
 
 /// Every version `view` gives inside `place`, in key order: one state row stands for each version, and its key
@@ -249,7 +268,22 @@ pub(crate) fn versions_at(view: &dyn View, place: &Place) -> Vec<Version> {
         .filter_map(|(key, _)| stored_version_at(view, place, Id::from_stored(key.get(..STORED_ID_BYTES)?)?))
         .collect();
     settle(&mut versions);
+    fold_tier(&mut versions);
     versions
+}
+
+/// A name's tier is a person's mark on ANY version of the name at the place, and no later version clears it: every
+/// version of the name reads the same tier, whenever it was born (a candidate born before the mark is protected).
+fn fold_tier(versions: &mut [Version]) {
+    let mut marks: std::collections::BTreeMap<String, Vec<(Place, bool)>> = std::collections::BTreeMap::new();
+    for version in versions.iter() {
+        if let Some(mark) = version.meta.protected {
+            marks.entry(version.name.clone()).or_default().push((version.row.place, mark));
+        }
+    }
+    for version in versions.iter_mut() {
+        version.tier = marks.get(&version.name).and_then(|at| at.iter().filter(|(place, _)| place == &version.row.place).map(|(_, mark)| *mark).max());
+    }
 }
 
 /// A name has ONE version in use at a place. When the rows hold more (two machines each brought another version
