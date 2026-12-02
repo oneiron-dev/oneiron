@@ -636,10 +636,34 @@ impl From<CallAnswer> for Turned {
 
 /// The verb, the proof, the repeat. An `Err` is the whole answer. `of_first`: for a body's call, what its first
 /// caller's proof of the outer act hands on; read for no other origin.
-fn admit(gate: &Gate, mut req: CallReq, origin: Origin, of_first: FirstProof, times: Times) -> Result<Flight, Turned> {
+fn admit(gate: &Gate, req: CallReq, origin: Origin, of_first: FirstProof, times: Times) -> Result<Flight, Turned> {
     let read = gate.read_state(times);
+    let flight = flight_of(gate, &read, req, origin, of_first, times)?;
+    if let Some(kept) = commit::find_call(&read.snapshot, &flight.call) {
+        return Err(repeat(gate, &read, &kept, &flight));
+    }
+    Ok(flight)
+}
+
+/// Need MR-9 of the fan-out: the kept answer of the fill that stands at the slot `req.call` names, judged as a repeat
+/// of that fill is judged (`kept_answer_now`: the caller judged again, every row the fill was served given by today's
+/// view, every source proved), for the request the fill was STARTED with: `req.input` is not compared with it, so a
+/// body whose request would read otherwise now (a row it was made from changed in the hold) is handed the answer of
+/// its own fill. It starts nothing, writes nothing and runs no entry. `Withheld` for anything else.
+pub(crate) fn kept_fill_now(gate: &Gate, req: CallReq, origin: Origin, of_first: FirstProof, times: Times) -> Result<(Vec<u8>, InnerRead), AnswerNotAtHand> {
+    let read = gate.read_state(times);
+    let call = req.call;
+    let flight = flight_of(gate, &read, req, origin, of_first, times).map_err(|_| AnswerNotAtHand::Withheld)?;
+    let kept = commit::find_call(&read.snapshot, &call).filter(|kept| kept.end != ReceiptEnd::Held).ok_or(AnswerNotAtHand::Withheld)?;
+    let (answer, sources) = kept_answer_now(gate, &read, &kept, &flight)?;
+    let served = read_measurement(&read.snapshot, &call).map(|m| m.served).unwrap_or_default();
+    Ok((answer, InnerRead { served, sources, read_bytes: false }))
+}
+
+/// The flight of a call: the verb, the proof, the request; whether the call was made before is [`admit`]'s.
+fn flight_of(gate: &Gate, read: &ReadState, mut req: CallReq, origin: Origin, of_first: FirstProof, times: Times) -> Result<Flight, Turned> {
     let returns = matches!(origin, Origin::Host) && req.verb == RETURN_DELETED;
-    vault_serves_verb(&read, returns).map_err(unstored)?;
+    vault_serves_verb(read, returns).map_err(unstored)?;
     if let Origin::Job { job, .. } = &origin {
         // A due job's body is the pack's `CompiledBody::call` with the JOB's name (`tick`).
         req.verb = job.clone();
@@ -651,7 +675,7 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, of_first: FirstProof, ti
         return Err(unstored(Refusal::new(crate::words::NO_SUCH_VERB, format!("no verb {} is in the table of verbs", req.verb))).into());
     };
     if let Origin::Job { pack, job, .. } = &origin {
-        job_is_the_packs(&read, &row, pack, job).map_err(unstored)?;
+        job_is_the_packs(read, &row, pack, job).map_err(unstored)?;
     }
     let work_entry = read.tables.work.get(&req.verb).is_some_and(|(owner, _)| owner == &row.owner);
     callers_admit_at(&row.entry.decl, &row.owner, &origin, heard::is_hearing(&read.tables, &origin), work_entry).map_err(unstored)?;
@@ -661,7 +685,7 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, of_first: FirstProof, ti
         // verb today, so this is reached by no job `tick` fires.
         Origin::Job { pack, .. } if *pack == core_pack::CORE => ProvedActor::Machine(MachineId(gate.machine)),
         // `req.presented` is not read for a job: the pack acts under its own Grant (tick-8).
-        _ => judge::prove_actor(&read, &req, &origin, &challenge).map_err(unstored)?.carrying(of_first),
+        _ => judge::prove_actor(read, &req, &origin, &challenge).map_err(unstored)?.carrying(of_first),
     };
     let request = commit::request_digest(&req, &actor.holder());
     let flight = Flight {
@@ -681,9 +705,6 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, of_first: FirstProof, ti
         from_outer: FromOuter::default(),
         heard: None,
     };
-    if let Some(kept) = commit::find_call(&read.snapshot, &flight.call) {
-        return Err(repeat(gate, &read, &kept, &flight));
-    }
     Ok(flight)
 }
 

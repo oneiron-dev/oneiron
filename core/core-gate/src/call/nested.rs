@@ -207,7 +207,7 @@ impl<'g> GateCalls<'g> {
 
     /// Need MR-8 of the fan-out ([`CoreCalls::fill_outcome`]): what stands at the slot the NEXT call of the operation
     /// takes, read as [`Self::inner_act`] answers a fill that ran before; nothing is run, numbered, bound or asked.
-    // CHOICE[MR-8-withheld]: a kept answer made from any served row is told as withheld here, where `call_port` judges the caller and the filler's view again: the fill's view is not made without its request, so this read fails closed.
+    // CHOICE[MR-9]: a kept answer made from served rows is judged with the fill's view made from an empty frame (the view of a fill is judged at the calling act's place, not from its request); an entry whose place is read from its input is told withheld.
     fn fill_outcome_read(&self, call: &PortCall) -> Result<Option<PortAnswer>, Refusal> {
         if let Some(refusal) = self.stopped.borrow().clone() {
             return Err(refusal);
@@ -242,16 +242,60 @@ impl<'g> GateCalls<'g> {
         let (answer, read) = match (&self.handed, kept.answer) {
             (Some((handed_held, handed)), None) if *handed_held == held => (handed.answer.clone(), handed.inner_read()),
             (_, None) => return Ok(Some(PortAnswer::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept))),
-            // `call_port` hands a kept answer made from served rows only after judging the caller again and proving every
-            // row through the fill's view (`kept_answer_now`); that view is not made without the request, so such an
-            // answer is withheld here. A fill that was served no row is answered as `call_port` answers it.
+            // A fill that was served no row is answered as `call_port` answers it.
             (_, Some(answer)) if super::read_measurement(&now, &slot).is_none_or(|m| m.served.is_empty()) => (answer, super::InnerRead { served: Vec::new(), sources: core_scope::reader::Sources::Proved(Vec::new()), read_bytes: false }),
-            (_, Some(_)) => return Ok(Some(PortAnswer::DoneNotAtHand(core_pack_api::AnswerNotAtHand::Withheld))),
+            // Need MR-9: one made from served rows is judged as `call_port` judges it on a run again (the caller judged
+            // again, every row given by today's view, every source proved), for the fill's OWN request: a request the
+            // body would make otherwise now is not asked for.
+            (_, Some(_)) => match self.kept_fill(&gate, call, slot) {
+                Ok(kept) => kept,
+                Err(why) => return Ok(Some(PortAnswer::DoneNotAtHand(why))),
+            },
         };
         // What the answer was made from goes to this act's bind and kept answer, as for a fill run in this run.
         self.read_bytes.set(self.read_bytes.get() || read.read_bytes);
         self.read_inside.borrow_mut().push(read);
         Ok(Some(PortAnswer::Answered(answer)))
+    }
+
+    /// The origin of an act this body starts: a call of `verb`, or the fill of the operation `fills` names (need G1).
+    fn nested_origin(&self, gate: &Gate, verb: &Name, chain: Vec<Holder>, fills: Option<PortCall>, bound: Option<(RowKey, core_base::fingerprint::Id)>) -> Result<Origin, Refusal> {
+        // The logical depth of a fill: it travels in the origin, also of a held fill, so a chain of fills that is held
+        // at each hop (one go, one more fill) ends at the same bound as one stack of calls.
+        // How deep the calling act stands: its own depth when it is a fill, else what it carries as a verb called
+        // from inside one. A fill made here is one deeper; a verb called here carries the calling act's depth on.
+        let in_fill = match &self.header.act.origin {
+            Origin::Nested { fills: Some(outer), .. } => outer.depth,
+            Origin::Nested { in_fill, .. } => *in_fill,
+            _ => 0,
+        };
+        let depth = in_fill.saturating_add(1);
+        if fills.is_some() && depth > MAX_NESTED {
+            return Err(Refusal::new(super::words::NESTED_TOO_DEEP, format!("a fill by {verb} would be more than {MAX_NESTED} fills inside fills")));
+        }
+        let fills = fills.map(|line| crate::types::Fill { line, by_pack: self.pack.clone(), by_verb: self.header.act.verb.clone(), depth, on_the_way: self.header.on_the_way.clone() });
+        let above = match &self.header.act.origin {
+            Origin::Nested { bound, .. } => bound.clone(),
+            _ => Vec::new(),
+        };
+        let bound = above.into_iter().chain(bound).collect();
+        let read = self.read_so_far(gate);
+        Ok(Origin::Nested { outer: self.outer, chain, in_fill: if fills.is_some() { 0 } else { in_fill }, fills, audience: self.header.audience.clone(), bound, read })
+    }
+
+    /// Need MR-9 of the fan-out: the kept answer of the fill at `slot`, judged for the request it was started with
+    /// (`call::kept_fill_now`), with the filler's entry, chain, place and audience a call of the port makes now.
+    fn kept_fill(&self, gate: &Gate, call: &PortCall, slot: CallId) -> Result<(Vec<u8>, super::InnerRead), core_pack_api::AnswerNotAtHand> {
+        let withheld = core_pack_api::AnswerNotAtHand::Withheld;
+        let (filler, entry) = self.filler_entry(gate, call).map_err(|_| withheld)?;
+        let at = call.at.map(|place| self.place_named(gate, place)).transpose().map_err(|_| withheld)?;
+        let mut chain = self.chain.clone();
+        if !chain.contains(&filler) {
+            chain.push(filler);
+        }
+        let origin = self.nested_origin(gate, &entry, chain, Some(call.line()), None).map_err(|_| withheld)?;
+        let req = CallReq { call: slot, verb: entry, input: ActInput::default().encode(), presented: core_people::Presented::OneMachine, for_whom: self.for_whom, place: at.unwrap_or(self.place) };
+        super::kept_fill_now(gate, req, origin, self.of_first, self.times)
     }
 
     /// The rows the request of an act this body starts NOW may have been made from (`Origin::Nested::read`; the
@@ -304,23 +348,11 @@ impl<'g> GateCalls<'g> {
         // at each hop (one go, one more fill) ends at the same bound as one stack of calls.
         // How deep the calling act stands: its own depth when it is a fill, else what it carries as a verb called
         // from inside one. A fill made here is one deeper; a verb called here carries the calling act's depth on.
-        let in_fill = match &self.header.act.origin {
-            Origin::Nested { fills: Some(outer), .. } => outer.depth,
-            Origin::Nested { in_fill, .. } => *in_fill,
-            _ => 0,
+        let origin = match self.nested_origin(&gate, verb, chain, fills, bound) {
+            Ok(origin) => origin,
+            Err(refusal) => return InnerCall::Refused(refusal),
         };
-        let depth = in_fill.saturating_add(1);
-        if fills.is_some() && depth > MAX_NESTED {
-            return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, format!("a fill by {verb} would be more than {MAX_NESTED} fills inside fills")));
-        }
-        let fills = fills.map(|line| crate::types::Fill { line, by_pack: self.pack.clone(), by_verb: self.header.act.verb.clone(), depth, on_the_way: self.header.on_the_way.clone() });
-        let above = match &self.header.act.origin {
-            Origin::Nested { bound, .. } => bound.clone(),
-            _ => Vec::new(),
-        };
-        let bound = above.into_iter().chain(bound).collect();
-        let read = self.read_so_far(&gate);
-        match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, in_fill: if fills.is_some() { 0 } else { in_fill }, fills, audience: self.header.audience.clone(), bound, read }, self.of_first, from_outer, self.times) {
+        match run_nested(&mut gate, req, origin, self.of_first, from_outer, self.times) {
             // The inner act this act waited on ran, and its verb keeps no answer: the answer written for this one
             // hand-over is given to this same call, in this run alone.
             // What it was made from goes to this act's bind, kept answer and later calls, as for an inner act of this run.

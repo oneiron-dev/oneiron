@@ -701,7 +701,9 @@ fn g1_an_inner_act_whose_verb_keeps_no_answer_is_told_as_done_and_not_at_hand() 
 }
 
 /// The stored form of the one hand-over: a waiting row written before the field reads as it did (no answer), and
-/// one that carries an answer reads back whole.
+/// one that carries an answer reads back whole. Needs HEALTH-RANDOM and ESIGN-LINK turned the condition of the
+/// bytes: the answer's place is now always written (one byte for none), so the seed of the act's random bytes after
+/// it reads in its place; a row with a seed reads back whole.
 #[test]
 fn a_waiting_row_written_before_the_handed_answer_reads_as_before() {
     use crate::call::waiting::Handed;
@@ -709,8 +711,10 @@ fn a_waiting_row_written_before_the_handed_answer_reads_as_before() {
     let id = |what: &[u8]| Id::of(Purpose::new("test.gate.fill"), &[what]);
     let plain = WaitingAct { call: CallId::of(&[b"outer"]), verb: RELAY, input: b"in".to_vec(), place: home(), at: home(), actor: FrozenActor::Machine(id(b"a machine")), for_whom: None, origin: FrozenOrigin::Host, request: id(b"a request"), inner: judge::held_of(CallId::of(&[b"inner"])), inner_dropped: None, handed: None, random: None };
     let before = postcard::to_allocvec(&(&plain.call, &plain.verb, &plain.input, &plain.place, &plain.at, &plain.actor, &plain.for_whom, &plain.origin, &plain.request, &plain.inner, &plain.inner_dropped)).expect("the row as it was written before the field");
-    assert_eq!(postcard::to_allocvec(&plain).expect("encodes"), before, "with no answer the row's bytes are the ones written before");
+    assert_eq!(postcard::to_allocvec(&plain).expect("encodes"), [before.clone(), vec![0]].concat(), "with no answer and no seed: the bytes written before and one byte for no answer");
     assert_eq!(postcard::from_bytes::<WaitingAct>(&before).expect("reads"), plain);
+    let seeded = WaitingAct { random: Some([7; 32]), ..plain.clone() };
+    assert_eq!(postcard::from_bytes::<WaitingAct>(&postcard::to_allocvec(&seeded).expect("encodes")).expect("reads"), seeded);
     let carrying = WaitingAct { handed: Some(Handed { answer: b"the answer".to_vec(), read: vec![(RowKey::new(NOTE, b"a note".to_vec()), id(b"its version"))], sources: Some(vec![(id(b"a source"), home(), core_rows::scope::Moment(7), 1)]), read_bytes: false }), ..plain };
     assert_eq!(postcard::from_bytes::<WaitingAct>(&postcard::to_allocvec(&carrying).expect("encodes")).expect("reads"), carrying);
 }
@@ -919,9 +923,9 @@ fn g1_a_call_refused_at_the_door_takes_its_number_so_a_later_fill_is_not_done_tw
 }
 
 /// Need MR-8: `fill_outcome` hands nothing `call_port` would withhold on a run again. A fill whose entry was served a
-/// row is answered by `call_port` only after the caller is judged again and the view proves every row; without the
-/// request the read cannot make that view, so it tells the answer as withheld and runs nothing a second time; the
-/// body's `call_port` with the request then judges the kept fill again and hands its answer, the fill done once.
+/// row is answered only after the caller is judged again and the view proves every row. Need MR-9 turned the
+/// condition: that view is now made for the fill's own request (the read hands no request: an empty frame), so the
+/// kept answer is handed by `fill_outcome` itself, judged as `call_port` judges it, and nothing runs a second time.
 #[test]
 fn a_fill_outcome_made_from_a_row_the_fill_was_served_is_told_as_withheld() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -931,7 +935,7 @@ fn a_fill_outcome_made_from_a_row_the_fill_was_served_is_told_as_withheld() {
     refused(ask(&mut gate, "read the fill", &SEND, "alpha", "outcome first", 2_000));
     assert_eq!(marks(&gate, "alpha"), 2, "the fill was done in the first run");
     let again = said(ask(&mut gate, "read the fill", &SEND, "alpha", "outcome first", 2_200));
-    assert_eq!(again, "Withheld, then call_port: alpha.encode was handed \"outcome first\", sees 0 rows of the caller and read 1 marks of its own");
+    assert_eq!(again, "alpha.encode was handed \"outcome first\", sees 0 rows of the caller and read 1 marks of its own", "the kept answer of the fill's own request");
     assert_eq!(marks(&gate, "alpha"), 2, "the read ran no fill again");
 }
 
