@@ -310,7 +310,7 @@ impl Vault {
     /// The same, for the account of `project`.
     pub fn connect_project(&mut self, project: &str) -> AccountSeen {
         let account = account_id(project);
-        let bindings = [verbs::UP, verbs::DOWN, verbs::LOOK_UP, verbs::BOX_LIST].map(|purpose| Binding { account, destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
+        let bindings = [verbs::UP, verbs::DOWN, verbs::LOOK_UP, verbs::BOX_LIST, verbs::BOX_SWEEP].map(|purpose| Binding { account, destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
         let issuer = Destination { host: ISSUER.into(), subdomains: false };
         let client: PutDone = self.owner(Name::new("secret.put"), &PutArgs { bindings: Vec::new(), placement: Placement::ClientSecret { issuer: issuer.clone() }, paid: false, value: CLIENT_SECRET.to_vec() }, core_vault::log::log_place());
         let client = RenewalClient::Confidential { id: CLIENT_ID.into(), secret: Handle(client.secret) };

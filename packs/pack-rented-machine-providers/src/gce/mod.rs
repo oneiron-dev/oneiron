@@ -35,10 +35,13 @@ pub mod verbs {
     pub const BOX_LIST: Name = Name::new("rented.gce.box.list");
     /// The accounts inside the call's place.
     pub const ACCOUNT_LIST: Name = Name::new("rented.gce.account.list");
+    /// The sweep job: for each account inside the act's place, the boxes under the vault's tag, reported to gpu-jobs
+    /// by `gpu.rent.report`. It deletes nothing.
+    pub const BOX_SWEEP: Name = Name::new("rented.gce.box.sweep");
 }
 
-/// Its four kinds of row: the account, a create not told yet, a failed delete told once, a box's own stop. It keeps NO row of a box's
-/// state (the one state of a box is gpu-jobs'); the last two are deleted when told, asked again, or the box is gone.
+/// Its four kinds of row: the account, a create not told yet, a failed delete told once, a box's own stop. It keeps
+/// NO row of a box's state (gpu-jobs' is the one); the last three go when told, asked again, or the box is gone.
 pub mod kinds {
     use core_pack_api::base::register::Name;
     /// A GCE account: its project and the id of its kept login (never a value). Keyed by the account's id.
@@ -59,6 +62,8 @@ pub mod keys {
     pub const CLASSES: Name = Name::new("rented.gce.classes");
     /// The image a box boots. RISKY: the host on it pairs and is then sent the vault's rows.
     pub const BOOT_IMAGE: Name = Name::new("rented.gce.boot_image");
+    /// When the sweep job runs (a trigger; by default every ten minutes).
+    pub const SWEEP_EVERY: Name = Name::new("rented.gce.sweep_every");
 }
 
 /// The port to GCE's compute interface, and its operations.

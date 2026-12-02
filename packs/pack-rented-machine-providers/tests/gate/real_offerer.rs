@@ -10,7 +10,7 @@ use core_pack_api::decls::setting::Value;
 use pack_gpu_jobs::declaration::UNIT_OF_PAYER;
 use pack_gpu_jobs::forms::{BoxOutcome, BoxQuote, BoxRow, Limits, NETWORK_NONE, OrderClass, OrderOutcome, PlaceArgs, RentArgs, Request, Wait, Wishes, WorkloadPin, WorkloadRef};
 use pack_gpu_jobs::{keys as gpu_keys, verbs as gpu_verbs};
-use pack_rented_machine_providers::gce::{PACK, words};
+use pack_rented_machine_providers::gce::{PACK, wire, words};
 use std::collections::BTreeMap;
 
 /// The Owner's cash line, a pinned workload and one order of it that may rent from the line; the account named
@@ -64,4 +64,27 @@ fn the_real_offerer_hears_the_word_on_a_create_and_no_request_leaves_without_a_h
     assert_eq!(boxes.len(), 1, "one box row at the offerer: {boxes:?}");
     assert_eq!((boxes[0].provider.clone(), boxes[0].up_told), (PACK, Some(false)), "the offerer heard this pack's word on the create of box {:?}", rented.box_id);
     assert_eq!(vault.compute_requests().iter().filter(|r| r.starts_with("POST")).count(), 0, "no create left without a hold");
+}
+
+/// Sentence 4 and the port's label, against the REAL offerer: the sweep job lists the boxes under the vault's tag and
+/// reports them by `gpu.rent.report` with each box's `key_label` exactly as written; a stray under our tag that no
+/// box row knows is shown to the Owner as unknown, another vault's box is not reported, and nothing is deleted.
+#[test]
+fn the_sweep_reports_a_stray_under_the_vaults_tag_to_the_real_offerer_and_deletes_nothing() {
+    use pack_gpu_jobs::forms::UnknownBoxSeen;
+    let mut vault = Vault::with_the_real_offerer();
+    vault.connect();
+    an_order_waiting(&mut vault);
+    let tag = wire::account_tag(&home().world, &Vault::account());
+    let stray = a_key("a key no order holds");
+    vault.far.lock().unwrap().holds("oneiron-stray-1", serde_json::json!({ wire::VAULT_LABEL: tag, wire::KEY_LABEL: wire::key_label(&stray) }));
+    vault.far.lock().unwrap().holds("oneiron-other-vault-1", serde_json::json!({ wire::VAULT_LABEL: "0000000000000000000000000000000000000000" }));
+    for _ in 0..2 {
+        vault.tick_after(601_000);
+    }
+    let unknown: Vec<UnknownBoxSeen> = vault.owner(gpu_verbs::UNKNOWN_BOX_LIST, &(), home());
+    let shown: Vec<(String, String)> = unknown.iter().map(|seen| (seen.row.resource.clone(), seen.row.key_label.clone())).collect();
+    assert_eq!(shown, vec![(format!("{ZONE}/oneiron-stray-1"), pack_gpu_jobs::forms::key_label(stray))], "the stray, by the port's label; not another vault's box");
+    let far = vault.far.lock().unwrap();
+    assert_eq!((far.deletes, far.instances.len()), (0, 2), "the sweep deletes nothing");
 }

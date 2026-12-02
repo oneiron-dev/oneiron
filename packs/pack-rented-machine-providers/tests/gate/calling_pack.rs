@@ -23,7 +23,6 @@ pub fn heard(key: &core_pack_api::base::fingerprint::Id) -> Vec<UpTold> {
 }
 
 pub const UP_TOLD_ENTRY: Name = Name::new("gpu.box.up_told");
-const FORM_NOTHING: Name = Name::new("gpu.form.nothing");
 const EFFECT: Name = Name::new("gpu.call_rows");
 const WORD: Name = Name::new("gpu.call_refused");
 
@@ -38,7 +37,8 @@ pub fn declaration() -> Declaration {
         .with(PortOperation::new(UP, Reach::Inside, FORM_UP, FORM_STATE))
         .with(PortOperation::new(DOWN, Reach::Inside, FORM_DOWN, FORM_STATE))
         .with(PortOperation::new(LOOK_UP, Reach::Inside, FORM_LOOK_UP, FORM_STATE))
-        .with(PortOperation::new(UP_TOLD, Reach::Inside, FORM_UP_TOLD, FORM_NOTHING))];
+        .with(PortOperation::new(UP_TOLD, Reach::Inside, FORM_UP_TOLD, FORM_NOTHING))
+        .with(PortOperation::new(REPORT, Reach::Inside, FORM_REPORT, FORM_NOTHING))];
     let write = |name: Name, input: Name| VerbDecl::write(name, input, FORM_STATE, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]);
     d.verbs = vec![
         VerbDecl::read(CALL_QUOTE, FORM_QUOTE_ASK, FORM_TERMS).calling(PORT, QUOTE),

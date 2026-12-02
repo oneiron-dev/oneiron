@@ -56,5 +56,5 @@ pub struct StoppedRow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoxesSeen {
     pub whole: bool,
-    pub boxes: Vec<super::wire::TaggedBox>,
+    pub boxes: Vec<crate::rent_port::ReportedBox>,
 }

@@ -126,20 +126,11 @@ pub fn find_tagged(project: &str, tag: &str) -> RequestFrame {
     RequestFrame { host: HOST.into(), method: "GET".into(), path: format!("{API}/{project}/aggregated/instances"), query, ..RequestFrame::default() }
 }
 
-/// A box under the vault's tag, as the sweep lists it.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct TaggedBox {
-    /// `zone/name`, as Up answers it.
-    pub resource: String,
-    /// The value of its label `oneiron-key` (empty when it has none).
-    pub key_label: String,
-    /// GCE's status, as GCE writes it.
-    pub status: String,
-}
+use crate::rent_port::ReportedBox;
 
 /// The answer to [`find_tagged`]: every box that carries `tag` (read again here, not trusted to the filter), and
 /// whether the listing is whole (no zone it could not reach, no next page). Not a listing: `None`.
-pub fn read_tagged(answer: &FarAnswer, tag: &str) -> Option<(bool, Vec<TaggedBox>)> {
+pub fn read_tagged(answer: &FarAnswer, tag: &str) -> Option<(bool, Vec<ReportedBox>)> {
     let list = json_of(answer).filter(|_| answer.status == 200)?;
     let partial = list.get("unreachables").and_then(Value::as_array).is_some_and(|zones| !zones.is_empty()) || list.get("nextPageToken").is_some();
     let zones = list.get("items").and_then(Value::as_object)?;
@@ -151,7 +142,7 @@ pub fn read_tagged(answer: &FarAnswer, tag: &str) -> Option<(bool, Vec<TaggedBox
         .filter(|instance| label(instance, VAULT_LABEL) == tag)
         .filter_map(|instance| {
             let (zone, name) = (last_segment(instance, "zone")?, instance.get("name").and_then(Value::as_str)?);
-            Some(TaggedBox { resource: format!("{zone}/{name}"), key_label: label(instance, KEY_LABEL), status: instance.get("status").and_then(Value::as_str).unwrap_or_default().to_string() })
+            Some(ReportedBox { resource: format!("{zone}/{name}"), key_label: label(instance, KEY_LABEL), status: instance.get("status").and_then(Value::as_str).unwrap_or_default().to_string() })
         })
         .collect();
     Some((!partial, boxes))

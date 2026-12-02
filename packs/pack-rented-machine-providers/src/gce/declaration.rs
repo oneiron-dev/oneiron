@@ -5,7 +5,8 @@ use super::{PACK, effects, keys, kinds, ports, purposes, verbs, words};
 use crate::rent_port as rent;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
+use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
+use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version, Words};
 use std::collections::BTreeMap;
@@ -27,7 +28,8 @@ pub fn declaration() -> Declaration {
     // NAMES[gpu-jobs]: one entry per operation of `gpu.rent`, the port by its name, the entries' powers asked for the
     // pack itself; no role preset (people place orders through gpu-jobs).
     d.ports_filled = vec![rent::PORT];
-    d.grant_asked = GrantAsked { powers: [verbs::QUOTE, verbs::UP, verbs::DOWN, verbs::LOOK_UP, verbs::BOX_OUTCOME].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [verbs::QUOTE, verbs::UP, verbs::DOWN, verbs::LOOK_UP, verbs::BOX_OUTCOME, verbs::BOX_SWEEP].into_iter().collect() };
+    d.jobs = vec![JobDecl::new(verbs::BOX_SWEEP, When::Setting(keys::SWEEP_EVERY)).may_be_taken_again().under_power(verbs::BOX_SWEEP)];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
         receipt_words: Vec::new(),
@@ -79,10 +81,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // A connect again replaces the login's handle; no verb takes the first connect back.
     let connect = VerbDecl::write(verbs::ACCOUNT_CONNECT, form::CONNECT_ARGS, form::ACCOUNT_SEEN, REVERSIBLE_WORK, Undo::Unstated, &[effects::ACCOUNT_ROWS]);
     let list = VerbDecl::read(verbs::ACCOUNT_LIST, form::NOTHING, form::ACCOUNTS);
-    // The sweep's half: list the boxes under the vault's tag. NAMES-GAP[gpu-jobs]: the port has no operation to
-    // report them to, so no job runs it yet (sentence 4 NOT PASSED).
+    // The sweep's listing for one account, read by the Owner.
     let boxes = VerbDecl::read(verbs::BOX_LIST, form::ACCOUNT_ASK, form::BOXES_SEEN).calling(ports::COMPUTE, ports::FIND);
-    vec![quote, up, down, look_up, outcome, connect, list, boxes]
+    // The sweep job (an act of the pack's own, asked of nobody): the same listing, reported to gpu-jobs.
+    let sweep = VerbDecl::write(verbs::BOX_SWEEP, form::NOTHING, form::NOTHING, REVERSIBLE_WORK, Undo::Unstated, &[effects::REQUEST_ROWS]).calling(ports::COMPUTE, ports::FIND).calling(rent::PORT, rent::REPORT);
+    vec![quote, up, down, look_up, outcome, connect, list, boxes, sweep]
 }
 
 /// The Setting keys. CHOICE[price-rows]: the price is answered from rows of `rented.gce.classes`, not read from
@@ -95,5 +98,10 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::CLASSES, empty.clone(), empty, CompareRule::NotComparable),
         // RISKY (the owner's ruling of 1 Dec): the host on the image pairs and is then sent the vault's rows.
         KeyDecl::new(keys::BOOT_IMAGE, unset.clone(), unset, CompareRule::NotComparable).risky(),
+        KeyDecl::new(keys::SWEEP_EVERY, sweep_every(), sweep_every(), CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![verbs::BOX_SWEEP], waits_cleared: Vec::new() }),
     ]
+}
+
+fn sweep_every() -> Value {
+    Trigger::Every { period_ms: 600_000, first: None }.to_value()
 }

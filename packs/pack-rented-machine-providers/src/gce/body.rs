@@ -11,7 +11,7 @@ use super::declaration::declaration;
 use super::forms::{AccountRow, AccountSeen, BoxesSeen, ConnectArgs, CreateRow, StoppedRow};
 use super::wire::{self, Labels, Operation, Seen, Status};
 use super::{PACK, keys, kinds, ports, purposes, verbs, words};
-use crate::rent_port::{self as rent, BOX_HAS_NO_END, TERMS_CHANGED, RentDown, RentLookUp, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold};
+use crate::rent_port::{self as rent, BOX_HAS_NO_END, TERMS_CHANGED, RentDown, RentLookUp, RentQuoteAsk, RentReport, RentState, RentTerms, RentUp, UpTold};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::secret::Destination;
@@ -461,6 +461,23 @@ fn boxes(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, account: Id) ->
     answer(&BoxesSeen { whole, boxes }, Batch::new())
 }
 
+/// The sweep job: each account its view gives (the pack's own job is judged for the whole vault; any other caller
+/// only inside its place), listed under the vault's tag and reported to gpu-jobs at the account's place (where its
+/// unknown boxes are written for the Owner). A listing that does not read is reported as not whole, with no box.
+fn sweep(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    let own = cx.is_own_act_of(&PACK);
+    for (_, stored) in view.scan(&kinds::ACCOUNT, b"").into_iter().filter(|(_, row)| row.kind == kinds::ACCOUNT && (own || row.place.is_inside(&cx.place))) {
+        let Ok(row) = stored.read_in_form::<AccountRow>() else { continue };
+        let id = account_id(&row.project);
+        let gce = Gce { id, labels: Labels { tag: wire::account_tag(&stored.place.world, &id), key: String::new() }, row };
+        let far = read_outside(core, ports::FIND, gce.login(wire::find_tagged(&gce.row.project, &gce.labels.tag)))?;
+        let (whole, boxes) = wire::read_tagged(&far, &gce.labels.tag).unwrap_or((false, Vec::new()));
+        let call = PortCall::new(rent::PORT, rent::REPORT).filled_by(rent::OFFERER).at(stored.place);
+        core.call_port(&call, &encode(&RentReport { account: id, whole, boxes }), None).answered()?;
+    }
+    answer(&(), Batch::new())
+}
+
 fn list(cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
     let accounts: Vec<AccountSeen> = view
         .scan(&kinds::ACCOUNT, b"")
@@ -489,6 +506,7 @@ impl CompiledBody for GceBody {
             n if n == &verbs::ACCOUNT_CONNECT => connect(cx, view, read(&args, "the connect's ask")?),
             n if n == &verbs::ACCOUNT_LIST => list(cx, view),
             n if n == &verbs::BOX_LIST => boxes(cx, view, core, read(&args, "the account asked")?),
+            n if n == &verbs::BOX_SWEEP => sweep(cx, view, core),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the pack {PACK} has no entry {name}"))),
         }
     }

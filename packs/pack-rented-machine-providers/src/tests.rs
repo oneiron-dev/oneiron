@@ -357,7 +357,13 @@ fn every_form_of_the_port_is_the_offerers_byte_for_byte() {
     for (a, b) in &states {
         same(a, b);
     }
+    let report = |boxes| ours::RentReport { account, whole: true, boxes };
+    same(&report(vec![listed_box(&key)]), &theirs::RentReport { account, whole: true, boxes: vec![theirs::ReportedBox { resource: "z/n".into(), key_label: theirs::key_label(key), status: "RUNNING".into() }] });
     // The sweep's listing is the report's box, field for field.
-    let listed = wire::TaggedBox { resource: "z/n".into(), key_label: wire::key_label(&key), status: "RUNNING".into() };
+    let listed = crate::rent_port::ReportedBox { resource: "z/n".into(), key_label: wire::key_label(&key), status: "RUNNING".into() };
     same(&listed, &theirs::ReportedBox { resource: "z/n".into(), key_label: theirs::key_label(key), status: "RUNNING".into() });
+}
+
+fn listed_box(key: &Id) -> crate::rent_port::ReportedBox {
+    crate::rent_port::ReportedBox { resource: "z/n".into(), key_label: wire::key_label(key), status: "RUNNING".into() }
 }
