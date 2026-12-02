@@ -364,6 +364,24 @@ fn a_frame_built_for_an_audience_holds_no_row_no_label_and_no_count_of_a_world_o
     assert!(!to_ada.state_text.contains(&label) && worlds(&to_ada) == Some(1), "nor that world's label, nor a count that holds it: {}", to_ada.state_text);
 }
 
+/// The same undo when the drop is called at a wider place than the build's: the layout is taken back where the
+/// frame stands, not at the place of the drop's call.
+#[test]
+fn a_drop_called_at_a_wider_place_takes_the_layout_back_at_the_frames_own_place() {
+    use core_pack_api::rows::scope::{Axis, Place};
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
+    let inside = Place { facet: Axis::One(run()), ..home() };
+    note(&mut vault, "buy seeds for the tomatoes", inside);
+    let folded = |frame: &Frame| frame.sections.iter().any(|section| section.key == "shelf" && section.view == SectionView::Folded);
+    let _: LayoutStaged = vault.owner(verbs::LAYOUT_SET, &LayoutEdits { edits: vec![LayoutEdit::Fold { section: "shelf".into(), note: None, keep: Vec::new() }] }, inside);
+    let built: Frame = vault.owner(verbs::FRAME_BUILD, &step("one", Part::State, Some(SHELF)), inside);
+    assert!(folded(&built), "the build at the narrower place applied the waiting fold");
+    let _: Option<Dropped> = owner_confirming(&mut vault, verbs::FRAME_DROP, &FrameRef { run: run(), frame: built.frame.expect("kept") }, home());
+    assert_eq!(rows_in(&mut vault, &kinds::FRAME), 0, "the drop at the world found the frame of the place inside it");
+    let after: Frame = vault.owner(verbs::FRAME_PEEK, &step("after", Part::State, Some(SHELF)), inside);
+    assert!(after.sections.iter().any(|section| section.key == "shelf") && !folded(&after), "the fold is not in force at the narrower place any more: {after:?}");
+}
+
 /// The check of a filler's rows: a line names a verb of the filler's own pack and of no other.
 #[test]
 fn a_section_whose_line_names_a_verb_of_another_pack_is_left_out_whole_and_the_frame_is_still_built() {

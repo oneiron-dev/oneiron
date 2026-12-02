@@ -7,6 +7,7 @@ use core_pack_api::decls::setting::Value;
 use crate::{kinds, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, RowKey};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -34,7 +35,12 @@ pub(crate) struct LayoutRow {
 /// The layout row of the one the call is for, at the call's place: the reader, then `/`, then the fingerprint of
 /// the place. Keyed by its reader, the row goes with the erase of that person or agent.
 fn key(call: &Call<'_>) -> RowKey {
-    let place = postcard::to_allocvec(&call.cx.place).expect("plain data");
+    key_at(call, &call.cx.place)
+}
+
+/// The layout row of the one the call is for at `place`.
+fn key_at(call: &Call<'_>, place: &Place) -> RowKey {
+    let place = postcard::to_allocvec(place).expect("plain data");
     RowKey::new(kinds::LAYOUT, [call.cx.for_whom.id.to_stored().as_slice(), b"/", Id::of(PURPOSE_LAYOUT, &[&place]).to_stored().as_slice()].concat())
 }
 
@@ -115,14 +121,15 @@ pub(crate) fn applied(call: &Call<'_>, layout: Layout, seen: &BTreeMap<String, F
     put(call, &LayoutRow { applied: layout.with_fold_baselines(seen), staged: Vec::new(), staged_during: None, applied_by: Some(frame) })
 }
 
-/// The batch that takes back what the build of `frame` applied: the layout row as it stood before that build, with
-/// the edits staged since waiting after its own. Nothing when a later build applied edits: the layout in force is
-/// then that later build's.
-pub(crate) fn taken_back(call: &Call<'_>, frame: Id, mut before: LayoutRow) -> Result<Batch, Refusal> {
-    match row(call) {
+/// The batch that takes back what the build of `frame` applied at `place` (the frame row's own place, which is the
+/// call's or inside it): the layout row as it stood before that build, with the edits staged since waiting after
+/// its own. Nothing when a later build applied edits: the layout in force is then that later build's.
+pub(crate) fn taken_back(call: &Call<'_>, frame: Id, mut before: LayoutRow, place: Place) -> Result<Batch, Refusal> {
+    let key = key_at(call, &place);
+    match call.own_row(&key).and_then(|row| row.read_in_form::<LayoutRow>().ok()) {
         Some(now) if now.applied_by == Some(frame) => {
             before.staged.extend(now.staged);
-            put(call, &before)
+            Ok(Batch::new().put(Draft::in_form(key, kinds::LAYOUT, place, &before).map_err(|_| unreadable("the layout row"))?))
         }
         _ => Ok(Batch::new()),
     }

@@ -2,8 +2,8 @@
 
 THE THREE NUMBERS, on the builders' machine while other builds ran (`tools/crate_seconds.sh pack-context-board`,
 twice, load 65 and 35): `cargo check -p pack-context-board` after a one-line edit 0.77 and 0.32 s; `cargo test -p
-pack-context-board` 11.8 and 3.7 s (56 tests: 29 unit tests and properties, 27 through the base host); lines of Rust
-3,953 (2,540 of code, 1,413 of tests).
+pack-context-board` 11.8 and 3.7 s (57 tests: 29 unit tests and properties, 28 through the base host); lines of Rust
+3,978 (2,547 of code, 1,431 of tests).
 
 First build, then a mend run after a second reading (part 9). What it is: the pack builds what an agent sees of the vault's present state before a model
 call (typed lines in sections, and their rendered text), and keeps a record of that frame. It names `core-pack-api` and
@@ -72,11 +72,11 @@ Old paths are in the old repository at commit fc850abbb26; lines are `wc -l`.
 | `src/delta.rs` | 67 | `crates/oneiron/src/context_board/stream/frames.rs`: making a keyframe or a delta against a named base (the reader's side and the carrier's buffer are a host's) | 188 | PORT in part |
 | `src/body/assembly.rs` | 389 | the assembly of a frame for a turn (`crates/oneiron-server/src/api/context_board/board.rs`, `split.rs`, `standing.rs`, `session.rs`, `source_rows.rs`: the state part first, then the query part); the worlds section (`context_board/worlds.rs`); the check of a filler's rows (`plugin/validate.rs`, `plugin/manifest.rs`, `plugin/render.rs`) | 1,445 + 245 + 725 | PORT in part, REWRITE |
 | `src/body/kept.rs` | 152 | the kept frame and its replay (`context_board/history/`, `api/context_board/history.rs`, `chat_emit.rs`) | 2,946 | REWRITE |
-| `src/body/layout_rows.rs` | 129 | the layout's rows (`context_board/layout_store.rs`, `api/context_board/layout.rs`) | 579 | REWRITE |
+| `src/body/layout_rows.rs` | 136 | the layout's rows (`context_board/layout_store.rs`, `api/context_board/layout.rs`) | 579 | REWRITE |
 | `src/body/pins.rs` | 55 | pins (`context_board/memory_pins.rs`) | 349 | PORT in part |
 | `src/lib.rs`, `src/declaration.rs`, `src/forms.rs`, `src/body/mod.rs` | 678 | the declaration (`context_board/setting_keys.rs`, `tables.rs`) | 179 | REWRITE |
 
-Lines of Rust: 2,540 of code and 1,413 of tests (533 of unit tests and properties, 880 through the base host). The
+Lines of Rust: 2,547 of code and 1,431 of tests (533 of unit tests and properties, 898 through the base host). The
 old lines the built pieces stand for: about 8,400, of which the kept frame's 2,946 and the port's check's 725 are
 rewritten, not carried.
 
@@ -230,7 +230,7 @@ board-2 | SILENT | medium | A kept frame is found by reader, run and step, all r
 board-3 | SILENT | light | A repeat of a build answers the kept frame only while today's view still gives its row; a reader who lost a source builds a new frame.
 board-4 | DOCS-DIFFER | light | The brief has every verb read its place from the input; the verbs act at the call's place, which is where the Gate judged the act.
 board-6 | CONTRACT-GAP | medium | "One's own frames" is the frame row's key (it starts with the reader the call is for) on read, drop, expand and a repeat, until a power can be bound to the rows the caller made (G82).
-board-7 | MENDED | light | A build declares `board.frame.drop` as its undo, and the drop now takes back both: the frame row, and the layout edits that build made the layout in force (they wait again), unless a later build applied more.
+board-7 | MENDED | light | A build declares `board.frame.drop` as its undo, and the drop now takes back both: the frame row, and the layout edits that build made the layout in force (they wait again), unless a later build applied more. The layout is taken back at the frame row's own place, also when the drop is called at a wider one.
 board-8 | MENDED | medium | The receipt word `board.none` is declared and said: an empty build's receipt ends in it (`Answer::ending_in`), beside the flag `Frame::none` of the answer.
 board-5 | TYPE-GAP | light | The writer of a frame or a pin is told to Memory as an agent, whoever calls: a body cannot tell a person from an agent and must not try.
 

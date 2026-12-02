@@ -102,10 +102,10 @@ pub(crate) fn read(call: &Call<'_>, asked: FrameRef) -> Result<Frame, Refusal> {
 /// `board.frame.drop`, the undo of a build: the frame row goes, and the layout edits its build made the layout in
 /// force wait again. A frame that is not here is dropped already.
 pub(crate) fn drop(call: &Call<'_>, asked: FrameRef) -> Result<(Dropped, Batch), Refusal> {
-    let Some((_, kept)) = find(call, asked.run, asked.frame) else { return Ok((Dropped { frame: asked.frame, was_there: false }, Batch::new())) };
+    let Some((row, kept)) = find(call, asked.run, asked.frame) else { return Ok((Dropped { frame: asked.frame, was_there: false }, Batch::new())) };
     let mut batch = Batch::new().delete(key(call, asked.run, asked.frame));
     if let Some(before) = kept.layout_before {
-        batch = batch.and(layout_rows::taken_back(call, asked.frame, before)?);
+        batch = batch.and(layout_rows::taken_back(call, asked.frame, before, row.place)?);
     }
     Ok((Dropped { frame: asked.frame, was_there: true }, batch))
 }
