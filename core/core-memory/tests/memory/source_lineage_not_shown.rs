@@ -72,10 +72,19 @@ fn a_plain_source_hands_no_stored_reading_the_act_does_not_show_whatever_the_bat
     let refused = put(&v, &|key| view.get(key).is_some() && *key != unseen, &over_the_unseen).expect_err("no reading of the evidence withheld");
     assert_eq!((refused.word, refused.why.as_str()), (w::SOURCE_NOT_SHOWN, "a source in a plain table was written from 1 row(s) this reader is not shown"));
 
-    // The evidence shown is written again (its row, at a later moment): the finding's lineage holds the reading of
-    // the version before.
+    // The evidence shown is written again in place (its row, at a later moment, same place and band): the finding's
+    // lineage holds the reading of the version before. It is handed only to a reader judged to see that reading
+    // (PIECE 3 of c-memory-8's order; MED 15 of the reading of c-memory-9): the form that judges no reader refuses,
+    // the judged form with a reader of every moment and band is shown it. The same row moved to another place is no
+    // reading of it, and refuses.
     let before = v.view().get(&seen).expect("the evidence");
-    v.apply(&human(40), Batch::new().put(Draft::new(seen.clone(), before.kind, before.place, before.body)));
+    v.apply(&human(40), Batch::new().put(Draft::new(seen.clone(), before.kind.clone(), before.place, before.body.clone())));
     let view = v.view();
-    assert_eq!(word(put(&v, &|key| view.get(key).is_some(), &Batch::new())), w::SOURCE_NOT_SHOWN, "no reading of a version the view does not give");
+    assert_eq!(word(put(&v, &|key| view.get(key).is_some(), &Batch::new())), w::SOURCE_NOT_SHOWN, "no older reading without a judged reader");
+    let judged = put_table_row_in_batch_judged(&view, SideRows(&view), &|key| view.get(key).is_some(), &|_| true, &|_, _| true, &|_, _, _| true, &own, &triage_kind(), &human(30), draft(), std::slice::from_ref(&finding), &Batch::new());
+    assert!(judged.is_ok(), "a source written again in place is shown as it stands to a reader who saw it then");
+    let elsewhere = core_rows::scope::Place { relationship: core_rows::scope::Axis::One(super::body_moves::id("another room")), ..before.place };
+    v.apply(&human(41), Batch::new().put(Draft::new(seen.clone(), before.kind, elsewhere, before.body)));
+    let view = v.view();
+    assert_eq!(word(put(&v, &|key| view.get(key).is_some(), &Batch::new())), w::SOURCE_NOT_SHOWN, "no reading of a row the view gives at another place");
 }

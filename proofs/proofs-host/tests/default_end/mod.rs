@@ -47,6 +47,27 @@ fn a_giver_who_is_no_owner_gives_a_role_whose_default_end_is_capped_at_their_own
     assert!(end <= Moment(admin_ends.0 + DAY_MS) && end > Moment(vault.now()), "capped at the Admin's end: {end:?} against {admin_ends:?}");
 }
 
+/// MED 18 of the second reading of c-gate-12b: the same Admin after the Owner cleared the vault's end again. The
+/// role left to the vault has no end of its own now; the give is still not refused, and the role ends with the
+/// Admin's Grant.
+#[test]
+fn a_giver_who_is_no_owner_gives_a_role_capped_at_their_own_end_when_the_vault_sets_no_end() {
+    let mut vault = Vault::open(Build::default());
+    let (adam, ben) = (vault.let_in("Adam", None), vault.let_in("Ben", None));
+    set_person_end(&mut vault, 30);
+    let admin_ends = Moment(vault.now() + 30 * DAY_MS);
+    vault.give(Holder::person(adam.person), Some(roles::ADMIN), &[], Reach::Vault);
+    let cleared = vault.set(None, keys::PERSON_ACCESS_ENDS_AFTER_MS, Value::Absent);
+    vault.done_or_confirmed(cleared, &Name::new("setting.set"));
+    vault.tick_after(10 * DAY_MS);
+    let given = vault.call_signed(&adam.key, GIVE_ROLE, &RoleArgs { holder: Holder::person(ben.person), role: roles::MEMBER, reach: Reach::Vault }, vault_place());
+    vault.done_or_confirmed(given, &GIVE_ROLE);
+    let ends = ends_of(&mut vault, ben.person);
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    let end = ends[0].expect("the role ends with the Admin's Grant");
+    assert!(end <= Moment(admin_ends.0 + DAY_MS) && end > Moment(vault.now()), "capped at the Admin's end: {end:?} against {admin_ends:?}");
+}
+
 /// With `grant.person_access_ends_after_ms` set, the Grant a let-back-in gives
 /// has the vault's end for a person, as a `grant.give` to that person would.
 #[test]

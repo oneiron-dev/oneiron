@@ -147,6 +147,9 @@ pub struct CoreFacts<'a> {
     /// The large bytes a row uses at the act's moment, as hashes (the Store's `blobs_of_row`): for the statement of
     /// an erase, which names what goes. It reads no byte.
     pub large_bytes_of: &'a dyn Fn(&core_rows::store::RowKey) -> Vec<core_rows::store::BlobHash>,
+    /// The pack whose body called this act through `CoreCalls::call_verb` while it ran, when one did: the act then
+    /// runs for a verb of that pack. `None` for a call through the Gate's door, a job's firing and a held act resumed.
+    pub called_by: Option<&'a Name>,
 }
 
 /// The body of one of the core's own verbs.
