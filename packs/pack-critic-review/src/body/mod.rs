@@ -152,6 +152,13 @@ pub(crate) fn triage_sources(subject: &RowKey, review: &Id, findings: &[Id]) -> 
     std::iter::once(subject.clone()).chain(findings.iter().map(|finding| part_key(crate::kinds::FINDING, review, finding))).collect()
 }
 
+/// How many findings were written for a review: its rows of `critic.finding_id`, one for each finding, written once
+/// and so kept apart by their keys when two machines exchange (a count in one field of the review's row merges by
+/// the later stamp: two findings written on two machines left 1).
+pub(crate) fn findings_written(view: &dyn View, review: &Id) -> u32 {
+    view.scan(&crate::kinds::FINDING_ID, &review_prefix(review)).len() as u32
+}
+
 fn review_prefix(review: &Id) -> Vec<u8> {
     [review.to_stored().as_slice(), b"/"].concat()
 }

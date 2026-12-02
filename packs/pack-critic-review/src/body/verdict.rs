@@ -3,7 +3,7 @@
 //! their persistence: each is a row written once beside the earlier ones, with its sources).
 
 use super::{
-    CriticBody, OUTCOME_PURPOSE, TRIAGE_PURPOSE, bounds, draft, made_by_act, memory_row_at_hand, needs_anchor, output, own_id, part_key, parts_of,
+    CriticBody, OUTCOME_PURPOSE, TRIAGE_PURPOSE, bounds, draft, findings_written, made_by_act, memory_row_at_hand, needs_anchor, output, own_id, part_key, parts_of,
     review_at, reviews_of, setting_int, triage_sources, writer,
 };
 use crate::declaration::EXPLORE_PER_MILLE;
@@ -29,7 +29,7 @@ impl CriticBody {
         let findings: Vec<(Id, FindingBody)> = parts_of(view, &kinds::FINDING, &args.review)?;
         // A finding the caller may not read (one of its served rows is out of the caller's reach) is not left out
         // in silence: a triage of part of the findings is refused.
-        check_whole(findings.len(), review.findings)?;
+        check_whole(findings.len(), findings_written(view, &args.review))?;
         let reads = findings
             .iter()
             .map(|(id, body)| {

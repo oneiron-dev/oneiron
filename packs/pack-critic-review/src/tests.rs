@@ -255,3 +255,37 @@ fn a_triage_is_written_from_the_reviewed_row_and_from_every_finding_it_read() {
     assert_eq!(sources, vec![subject.clone(), finding(3), finding(4)]);
     assert_eq!(body::triage_sources(&subject, &review, &[]), vec![subject], "with no finding, the reviewed row alone");
 }
+
+/// The reading's second MED: the count of findings is the review's ids-only rows of `critic.finding_id`, one for each
+/// finding, never a field of the review's row (merged by the later stamp, two findings written on two machines left
+/// a count of 1, and a reader shown 1 of them passed). A finding written through the host waits for G76, G31.
+#[test]
+fn the_findings_written_for_a_review_are_its_ids_only_rows_and_a_triage_shown_fewer_is_refused() {
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::scope::{Moment, Place};
+    use core_pack_api::rows::store::{Row, Stamp, View};
+    struct Rows(Vec<(RowKey, Row)>);
+    impl View for Rows {
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            self.0.iter().find(|(at, _)| at == key).map(|(_, row)| row.clone())
+        }
+        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            self.0.iter().filter(|(at, _)| &at.table == table && at.key.starts_with(prefix)).map(|(at, row)| (at.key.clone(), row.clone())).collect()
+        }
+        fn seq(&self) -> u64 {
+            0
+        }
+    }
+    let review = id(2);
+    let stamp = Stamp { who: id(8), when: Moment(1), basis: id(9), machine: id(10) };
+    let row = |of: &Id, own: u8| {
+        let body = postcard::to_allocvec(&id(own)).expect("an id encodes");
+        (body::part_key(crate::kinds::FINDING_ID, of, &id(own)), Row::new(crate::kinds::FINDING_ID, Place::whole_world(id(7)), stamp, body))
+    };
+    // Two findings written on two machines are two rows after the exchange; a row of another review is not counted.
+    let view = Rows(vec![row(&review, 3), row(&review, 4), row(&id(6), 5)]);
+    let written = body::findings_written(&view, &review);
+    assert_eq!(written, 2);
+    assert_eq!(check_whole(1, written).unwrap_err().word, words::TRIAGE_NOT_WHOLE, "a triage shown one of the two is not whole");
+    assert!(check_whole(2, written).is_ok());
+}

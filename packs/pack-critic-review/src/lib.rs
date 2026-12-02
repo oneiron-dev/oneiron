@@ -40,6 +40,9 @@ pub mod kinds {
     pub const OUTCOME: Name = Name::new("critic.outcome");
     /// The reviews of one reviewed row: that row's fingerprint, `/`, the review's id. Ids only.
     pub const REVIEW_OF: Name = Name::new("critic.review_of");
+    /// One row for each finding written for a review: the review's id, `/`, the finding's id. Ids only, written
+    /// once with the finding: the count of these rows is the count of the review's findings on every machine.
+    pub const FINDING_ID: Name = Name::new("critic.finding_id");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name (a power is a verb's name).
