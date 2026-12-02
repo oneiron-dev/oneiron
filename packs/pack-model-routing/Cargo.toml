@@ -21,6 +21,7 @@ serde_json = { workspace = true }
 # The pack's tests: the declaration and the pure parts (`src/tests.rs`), and the pack in a real vault through the base
 # host with two small fillers of its port (`tests/`). Only the tests see these crates.
 [dev-dependencies]
+core-checkin = { workspace = true }
 core-gate = { workspace = true }
 core-grant = { workspace = true }
 core-line = { workspace = true }

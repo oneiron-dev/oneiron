@@ -56,9 +56,6 @@ pub mod kinds {
     pub const SEASON: Name = Name::new("model.season");
     /// An offer resting on one machine: until when, why, how many strikes.
     pub const COOLDOWN: Name = Name::new("model.cooldown");
-    /// The turn of the fills a walk's attempts start at one place: one row a place, which holds the act that last
-    /// changed it. A walk's attempt binds its fill to it and changes it when it ends without waiting for a held fill.
-    pub const FILL: Name = Name::new("model.fill");
 }
 
 /// Its verbs. The power a caller needs is the verb's own name.
@@ -103,8 +100,6 @@ pub mod verbs {
     pub const COOLDOWN_CLEAR: Name = Name::new("model.cooldown.clear");
     /// The job that asks each filler what it serves on this machine; also a verb.
     pub const HERE_REPORT: Name = Name::new("model.here.report");
-    /// The job that tells owners at the notice days that a model retires; also a verb.
-    pub const RETIRE_NOTIFY: Name = Name::new("model.retire.notify");
 
     /// The eight kinds of call and the unkept twin, each with the kind it asks a filler for.
     pub const CALLS: [(Name, crate::forms::CallKind); 9] = {
@@ -136,9 +131,6 @@ pub mod keys {
     pub const SEASON: Name = Name::new("model.season");
     /// Moves local offers to the front and hides none.
     pub const PREFER_LOCAL: Name = Name::new("model.prefer_local");
-    /// `hold` (the call ends `model.unpaid`, as the old walk ended on a denied budget) or `free_offers` (the walk
-    /// goes on among the offers that are free or paid by a plan), when the payer's line does not hold the quote.
-    pub const WHEN_UNPAID: Name = Name::new("model.when_unpaid");
     pub const COOLDOWN_FIRST_SECS: Name = Name::new("model.cooldown.first_secs");
     pub const COOLDOWN_GROWTH: Name = Name::new("model.cooldown.growth");
     pub const COOLDOWN_LONGEST_SECS: Name = Name::new("model.cooldown.longest_secs");
@@ -149,8 +141,6 @@ pub mod keys {
     pub const HEALTH_PROBE_HOLD_LONGEST_SECS: Name = Name::new("model.health.probe_hold_longest_secs");
     pub const UNAVAILABLE_RETRY_AFTER_SECS: Name = Name::new("model.unavailable.retry_after_secs");
     pub const SCHEMA_ATTEMPTS: Name = Name::new("model.schema.attempts");
-    pub const RETIRE_NOTICE_DAYS: Name = Name::new("model.retire.notice_days");
-    pub const RETIRE_EVERY: Name = Name::new("model.retire.every");
     pub const HERE_EVERY: Name = Name::new("model.here.every");
 }
 
@@ -192,11 +182,13 @@ pub mod words {
     pub const NO_SUCH_VERB: Name = Name::new("model.no_such_verb");
     /// The reply did not fit its schema after the attempts `model.schema.attempts` allows.
     pub const SCHEMA_NOT_MET: Name = Name::new("model.schema_not_met");
-    /// The row an attempt's fill was bound to is gone or was changed (the offer's row, or the place's fill turn):
-    /// the fill is not done under the request made from it. Nothing was sent; the call may be made again.
+    /// The offer's row, which an attempt's fill is bound to, is gone or was changed: the fill is not done under the
+    /// request made from it. Nothing was sent; the call may be made again.
     pub const OFFER_CHANGED: Name = Name::new("model.offer_changed");
     /// An attempt off the record names an offer whose filler has not said that its entry keeps no answer.
     pub const ANSWER_KEPT: Name = Name::new("model.answer_kept");
+    /// A rung of a walk met an offer that is marked as an outside agent: the walk passes it over.
+    pub const OFFER_OUTSIDE_AGENT: Name = Name::new("model.offer_outside_agent");
 
     /// The closed list of failure classes, as words: `model.failure.<class>`.
     pub mod failure {

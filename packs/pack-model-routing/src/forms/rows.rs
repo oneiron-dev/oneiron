@@ -124,6 +124,11 @@ pub struct Offer {
     pub wire_model: String,
     pub kinds: Vec<CallKind>,
     pub paid: PaidBy,
+    /// An agent outside this engine answers at this offer (a seat at an endpoint). Every walk passes it over with
+    /// [`super::Unable::OutsideAgent`]; only an attempt that names it is served by it. Left out of the bytes when not
+    /// set, so a row and a put written before the field read as not marked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside_agent: bool,
 }
 
 /// A row of `model.season`, keyed by `name` and the place that wrote it: for each role an ordered list of offers.

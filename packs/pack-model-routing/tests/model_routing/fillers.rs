@@ -52,6 +52,8 @@ pub struct Filler {
     script: Script,
     /// What the filler says of its own entry in `describe`: the Gate keeps no answer of it.
     keeps_no_answer: bool,
+    /// The entry for `serve` refuses every request with this word, from its own body.
+    refuses_with: Option<&'static str>,
 }
 
 fn name_under(pack: &str, last: &str) -> Name {
@@ -74,9 +76,10 @@ pub fn model_of(pack: &str) -> String {
     format!("{pack}-model")
 }
 
-/// The declaration and the body of the filler `pack`. One verb per operation it fills; the entry for `serve`
+/// The declaration and the body of the filler of one offer's line. One verb per operation it fills; the entry for `serve`
 /// counts, so it is a write, and it says that its answer (the model's words) is not kept.
-pub fn filler(pack: &'static str, script: Script, asks_first: bool, keeps_answer: bool) -> (Declaration, Filler) {
+pub fn filler_of(offer: &Offered) -> (Declaration, Filler) {
+    let (pack, script, asks_first, keeps_answer) = (offer.pack, offer.script, offer.asks_first, offer.keeps_answer);
     let (describe, serve, effect, table) = (name_under(pack, "describe"), name_under(pack, "serve"), name_under(pack, "request_rows"), table_requests(pack));
     let mut d = Declaration::new(Name::new(pack), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
@@ -85,15 +88,15 @@ pub fn filler(pack: &'static str, script: Script, asks_first: bool, keeps_answer
     // A filler that asks first declares its entry as a one-way send: the Gate holds it for an ask every time.
     let (class, undo) = if asks_first { (OUTBOUND_SEND, Undo::OneWay) } else { (REVERSIBLE_WORK, Undo::Unstated) };
     let mut entry = VerbDecl::write(serve.clone(), form::SLOT_REQUEST, form::SLOT_ANSWER, class, undo, &[effect]).filling(port::SLOT, port::SERVE);
-    // A filler whose entry may be held keeps its answer: the attempt that waited on it reads it when it runs again
-    // (an answer that is not kept is "not at hand" then, and the attempt ends `model.not_confirmed`).
-    entry.answer_not_kept = !asks_first && !keeps_answer;
+    // A filler whose entry may be held keeps its answer, unless its line says that it asks AND keeps none: the Gate
+    // then hands the answer once to the attempt that waited on it.
+    entry.answer_not_kept = if asks_first { offer.asks_and_keeps_no_answer } else { !keeps_answer };
     let keeps_no_answer = entry.answer_not_kept;
     d.verbs = vec![VerbDecl::read(describe.clone(), form::NOTHING, form::SLOT_DESCRIBED).filling(port::SLOT, port::DESCRIBE), entry];
     d.ports_filled = vec![port::SLOT];
     d.grant_asked.powers = [describe.clone(), serve].into_iter().collect();
     d.words.error_words = vec![name_under(pack, "unreadable")];
-    (d.clone(), Filler { declaration: d, describe, script, keeps_no_answer })
+    (d.clone(), Filler { declaration: d, describe, script, keeps_no_answer, refuses_with: offer.refuses_with })
 }
 
 impl CompiledBody for Filler {
@@ -114,6 +117,9 @@ impl CompiledBody for Filler {
         let request: SlotRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
         if request.model != model_of(pack.as_str()) || (request.limits.context_tokens, request.limits.max_output_tokens) != (MODEL_CONTEXT_TOKENS, MODEL_MAX_OUTPUT_TOKENS) {
             return Err(unreadable());
+        }
+        if let Some(word) = self.refuses_with {
+            return Err(Refusal::new(Name::new(word), "the filler's own body refuses, after its entry was entered"));
         }
         let table = table_requests(pack.as_str());
         // One count row for each place the filler is asked at: an act writes at the place it was judged at.
@@ -161,10 +167,14 @@ pub struct Offered {
     pub asks_first: bool,
     /// The filler's entry is a write whose answer the Gate keeps, as a normal write's is.
     pub keeps_answer: bool,
+    /// With `asks_first`: the held entry's answer is not kept (a paid model call's is not).
+    pub asks_and_keeps_no_answer: bool,
+    /// The filler's BODY refuses every request with this word.
+    pub refuses_with: Option<&'static str>,
 }
 
 pub fn offered(pack: &'static str, script: Script) -> Offered {
-    Offered { pack, script, paid: PaidBy::Free, locality: Locality::ThirdParty, on_this_machine: false, prepaid: false, asks_first: false, keeps_answer: false }
+    Offered { pack, script, paid: PaidBy::Free, locality: Locality::ThirdParty, on_this_machine: false, prepaid: false, asks_first: false, keeps_answer: false, asks_and_keeps_no_answer: false, refuses_with: None }
 }
 
 pub fn offer_of(pack: &str) -> String {
@@ -178,7 +188,7 @@ pub fn vault_with(offers: &[Offered]) -> Vault {
     let mut build = Build::default().with_pack(declaration(), body());
     let mut declarations = vec![declaration()];
     for offer in offers {
-        let (declaration, body) = filler(offer.pack, offer.script, offer.asks_first, offer.keeps_answer);
+        let (declaration, body) = filler_of(offer);
         build = build.with_pack(declaration.clone(), body);
         declarations.push(declaration);
     }
@@ -221,7 +231,7 @@ pub fn catalogue_at(vault: &mut Vault, offers: &[Offered], place: Place) {
             retires_at: None,
             abilities: Vec::new(),
         };
-        let row = Offer { name: offer_of(pack), model: model.id.clone(), provider: pack.to_string(), wire_model: model_of(pack), kinds: vec![CallKind::Generate], paid: offer.paid };
+        let row = Offer { name: offer_of(pack), model: model.id.clone(), provider: pack.to_string(), wire_model: model_of(pack), kinds: vec![CallKind::Generate], paid: offer.paid, outside_agent: false };
         put(vault, verbs::PROVIDER_PUT, &provider, place);
         put(vault, verbs::MODEL_PUT, &model, place);
         put(vault, verbs::OFFER_PUT, &row, place);
@@ -256,6 +266,14 @@ pub fn requests_at(vault: &mut Vault, pack: &str) -> u64 {
     let count = vault.rows_of::<u64>(&table_requests(pack)).into_iter().sum();
     vault.reopen();
     count
+}
+
+/// The answer the Gate keeps under the id of the call `call` for its caller's repeat, decoded; the vault is opened
+/// again. What the caller of a call that waited reads: not a kept answer of an act inside it.
+pub fn kept_answer_of<O: DeserializeOwned>(vault: &mut Vault, call: core_gate::types::CallId) -> Option<O> {
+    let kept = vault.stored_rows().into_iter().filter_map(|(key, row)| (key.table.as_str() == "gate.call").then(|| row.read::<core_gate::commit::KeptCall>())?).find(|kept| kept.call == call);
+    vault.reopen();
+    postcard::from_bytes(&kept?.answer?).ok()
 }
 
 /// What the filler `pack` was asked, request by request: whether it carried a schema, and its parameters' names.

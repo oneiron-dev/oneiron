@@ -22,3 +22,12 @@ the packs' need CHAN-R5): every fill of this pack is bound. MR-5 is narrower now
 filler that asks. G35 now also blocks the whole re-ask half of sentence 7 (no offer is "on this machine" for it).
 Nothing of this file waited for `goes_with`, a heard plain row, the writer's class or Memory's claim moves: this
 pack's rows are about no person and it calls no move of Memory's.
+The fifth mend run (after the Gate's runs five to eight): BUILT by the core and in use: MR-5 (a wait two deep: the walk
+waits on its attempt, the attempt on its held fill) and the first half of MR-6 (an answer that is not kept is handed
+once to the act that waited, one deep). MR-6 STANDS for the hand-over two deep: `model.generate.unkept` that waited is
+told `DoneNotAtHand` and ends `model.not_confirmed` after its one request. G115 is answered: sentence 8 passes. Known
+by their ids and not filed again: CHAN-R9 (an envelope of more than one row: a held fill bound to the offer's, the
+provider's and the model's rows), TAG-N10 (a caller that was itself held first meets `gate.nested_act_held` below it),
+the read of the outcome of a held act (an attempt that waited cannot read its fill's answer before its checks).
+MR-8 | `CoreCalls::fill_outcome(&self, call: &PortCall) -> Option<PortAnswer>`: for the operation and filler `call` names, the outcome of the fill THIS act already started (as `call_port` would answer it on a run again: answered, refused, held, done and not at hand), and `None` when this act started none; it starts nothing. (Or, less: `CoreCalls::runs_again(&self) -> bool`.) | an attempt must settle its fill before its own checks | HIGH 4 of the outside reading; sentences 6 and 9 once the paid path is carried (the deadline and the live checks come after the fill's answer, its usage and its cooldown rows)
+The seventh run, after landing 44 (the Gate's held acts in depth): ANSWERED and in use: MR-5 (a wait at any depth) and the rest of MR-6 (an answer that is not kept is handed once at every depth: `model.generate.unkept` that waited ends served). TAG-N10 is answered by the same landing (not proved by a door of this pack). MR-7 and MR-8 stand; CHAN-R9 stands (the fill is bound to the offer's one row and needs the provider's and the model's too).

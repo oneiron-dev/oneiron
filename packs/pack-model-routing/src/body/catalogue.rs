@@ -1,6 +1,6 @@
 //! The rows of the catalogue: read for a call, put and removed by a steward, and the two jobs.
 
-use super::{Act, bounded_name, encode, read, text_of, unreadable};
+use super::{Act, bounded_name, encode, read, read_with_last_flag, text_of, unreadable};
 use crate::cooldown::{self, HealthBounds, LimitBounds, Try};
 use crate::forms::{Bind, CallKind, Cooldown, CooldownWhy, Here, Locality, Model, Named, Offer, OfferAble, OffersAsked, OffersShown, PaidBy, PassedOver, Provider, RowsChanged, Season, SlotDescribed, Unable, bounds};
 use crate::model_facts::{self, FactFault};
@@ -42,11 +42,6 @@ pub(super) fn recovered_key(offer: &str, place: &Place) -> RowKey {
     let mut key = cooldown_key(offer, place);
     key.key.extend(b"\0recovered");
     key
-}
-
-/// The key of the one row of `model.fill` at a place: the turn of the fills a walk's attempts start there.
-pub(super) fn fill_turn_key(place: &Place) -> RowKey {
-    RowKey::new(kinds::FILL, postcard::to_allocvec(place).expect("plain data"))
 }
 
 /// The rows of the catalogue that are in force for one act.
@@ -127,8 +122,14 @@ impl Act<'_> {
             CooldownWhy::Recovered => rest.why == CooldownWhy::Unhealthy && (place.is_inside(at) || at.is_inside(place)),
             _ => false,
         };
-        let ended = |place: &Place, written: Moment, rest: &Cooldown| rows.iter().any(|(at, when, end)| end.offer == rest.offer && written <= *when && ends(end, at, place, rest));
         let is_rest = |row: &Cooldown| !matches!(row.why, CooldownWhy::Cleared | CooldownWhy::Recovered);
+        // The clears and recoveries, grouped by their offer ONCE: a rest is held against the ends of its own offer
+        // and no other row (old `cooldown/offer_core.rs` looked an offer's state up by its key).
+        let mut ends_of: BTreeMap<&str, Vec<&(Place, Moment, Cooldown)>> = BTreeMap::new();
+        for end in rows.iter().filter(|(_, _, row)| !is_rest(row)) {
+            ends_of.entry(end.2.offer.as_str()).or_default().push(end);
+        }
+        let ended = |place: &Place, written: Moment, rest: &Cooldown| ends_of.get(rest.offer.as_str()).is_some_and(|of_offer| of_offer.iter().any(|(at, when, end)| written <= *when && ends(end, at, place, rest)));
         rows.iter().filter(|(place, written, row)| near(place) && is_rest(row) && !ended(place, *written, row)).map(|(place, _, row)| (*place, row.clone())).collect()
     }
 
@@ -212,7 +213,8 @@ impl Catalogue {
         Some(if provider.host.is_none() { Locality::OnDevice } else { Locality::ThirdParty })
     }
 
-    /// Why a bound offer cannot be tried now, by this machine's rows; `None` when it can.
+    /// Why a bound offer cannot be tried now, by this machine's rows; `None` when it can. `OutsideAgent` is said
+    /// last: of an offer that nothing else stops.
     fn unable(&self, offer: &str, kind: CallKind, now: Moment, health: &HealthBounds) -> Option<Unable> {
         let Some(row) = self.offers.get(offer) else { return Some(Unable::NotInCatalogue) };
         let Some(provider) = self.providers.get(&row.provider) else { return Some(Unable::NotInCatalogue) };
@@ -237,7 +239,9 @@ impl Catalogue {
         }
         match cooldown::may_try(self.cooldowns.get(offer), now, health) {
             Try::Resting { until, why } => Some(Unable::Cooling { until, why }),
-            Try::Free | Try::Probe => None,
+            // It could serve, and its row is marked as an outside agent: no walk hands a call to it. An attempt that
+            // names it reads this very reason as its leave to go on.
+            Try::Free | Try::Probe => row.outside_agent.then_some(Unable::OutsideAgent),
         }
     }
 }
@@ -248,8 +252,8 @@ impl Catalogue {
 pub(super) const ATTESTED_ROUTE: Option<Locality> = None;
 
 /// `model.offers`: the offers that can serve a role here for this caller, and for each that cannot, why. It is made
-/// from this act's own Settings: no other caller's list of models is read. As `model.bind` (a write, the first call
-/// of a walk) it also puts the place's fill turn when none stands: the row a walk's attempts bind their fills to.
+/// from this act's own Settings: no other caller's list of models is read. `model.bind` is the same answer as an act
+/// of its own (the first call of a walk), kept by the Gate with the walk's act: it writes no row.
 pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
     let asked: OffersAsked = read(&act.input.args, "the question")?;
     let catalogue = act.catalogue();
@@ -258,9 +262,7 @@ pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
         let offer = catalogue.offers.get(name)?;
         Some(OfferAble { offer: name.clone(), model: offer.model.clone(), provider: offer.provider.clone(), locality: catalogue.locality(offer)?, paid: offer.paid })
     });
-    let turn = fill_turn_key(&act.cx.place);
-    let batch = if act.name == &verbs::BIND && act.view.get(&turn).is_none() { Batch::new().put(Draft::of(turn, kinds::FILL, act.cx.place, &act.cx.act)) } else { Batch::new() };
-    Ok(Answer { output: encode(&OffersShown { role: binding.role.clone(), able: able.collect(), unable: binding.unable }), batch, ..Answer::default() })
+    Ok(Answer { output: encode(&OffersShown { role: binding.role.clone(), able: able.collect(), unable: binding.unable }), ..Answer::default() })
 }
 
 pub(super) fn no_role(bind: &Bind) -> Refusal {
@@ -279,9 +281,15 @@ fn fault(fault: FactFault) -> Refusal {
     }
 }
 
+/// The offer a caller puts. [`Offer::outside_agent`] is left out of the bytes when it is not set, and a caller's
+/// copy of the form from before the field has none: bytes that end before it read as an offer that is not marked.
+fn read_offer(bytes: &[u8]) -> Result<Offer, Refusal> {
+    read_with_last_flag(bytes, "the row")
+}
+
 /// Puts one catalogue row at the act's place: the row of this name that this place wrote, and no other place's.
-fn put<T: Serialize + DeserializeOwned>(act: &Act<'_>, kind: Name, name_of: impl Fn(&T) -> &str, check: impl Fn(&T) -> Result<(), FactFault>) -> Result<Answer, Refusal> {
-    let row: T = read(&act.input.args, "the row")?;
+fn put<T: Serialize + DeserializeOwned>(act: &Act<'_>, kind: Name, read_row: impl Fn(&[u8]) -> Result<T, Refusal>, name_of: impl Fn(&T) -> &str, check: impl Fn(&T) -> Result<(), FactFault>) -> Result<Answer, Refusal> {
+    let row: T = read_row(&act.input.args)?;
     bounded_name(name_of(&row), "the row's name")?;
     check(&row).map_err(fault)?;
     let draft = Draft::in_form(key_at(&kind, name_of(&row), &act.cx.place), kind, act.cx.place, &row).map_err(|_| unreadable("the row"))?;
@@ -300,11 +308,14 @@ fn remove(act: &Act<'_>, kind: Name) -> Result<Answer, Refusal> {
 }
 
 pub(super) fn put_or_remove(act: &Act<'_>) -> Result<Answer, Refusal> {
+    fn as_it_is<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
+        read(bytes, "the row")
+    }
     match act.name {
-        n if n == &verbs::PROVIDER_PUT => put::<Provider>(act, kinds::PROVIDER, |row| &row.name, model_facts::check_provider),
-        n if n == &verbs::MODEL_PUT => put::<Model>(act, kinds::MODEL, |row| &row.id, model_facts::check_model),
-        n if n == &verbs::OFFER_PUT => put::<Offer>(act, kinds::OFFER, |row| &row.name, model_facts::check_offer),
-        n if n == &verbs::SEASON_PUT => put::<Season>(act, kinds::SEASON, |row| &row.name, model_facts::check_season),
+        n if n == &verbs::PROVIDER_PUT => put::<Provider>(act, kinds::PROVIDER, as_it_is, |row| &row.name, model_facts::check_provider),
+        n if n == &verbs::MODEL_PUT => put::<Model>(act, kinds::MODEL, as_it_is, |row| &row.id, model_facts::check_model),
+        n if n == &verbs::OFFER_PUT => put::<Offer>(act, kinds::OFFER, read_offer, |row| &row.name, model_facts::check_offer),
+        n if n == &verbs::SEASON_PUT => put::<Season>(act, kinds::SEASON, as_it_is, |row| &row.name, model_facts::check_season),
         n if n == &verbs::PROVIDER_REMOVE => remove(act, kinds::PROVIDER),
         n if n == &verbs::MODEL_REMOVE => remove(act, kinds::MODEL),
         n if n == &verbs::OFFER_REMOVE => remove(act, kinds::OFFER),
@@ -338,7 +349,9 @@ pub(super) fn cooldown_clear(act: &Act<'_>) -> Result<Answer, Refusal> {
 /// `model.here.report`: asks each filler a provider row names what it serves on this machine, and replaces that
 /// filler's row. A filler that is not installed or is switched off serves nothing here: its row goes.
 pub(super) fn here_report(act: &Act<'_>) -> Result<Answer, Refusal> {
-    let fillers: BTreeSet<Name> = act.rows::<Provider>(&kinds::PROVIDER, |row| act.in_force(row)).into_iter().map(|provider| provider.filler).take(bounds::LIST_ENTRIES).collect();
+    // The fillers are told apart BEFORE the bound: many providers' rows of one filler take no other filler's place.
+    let named: BTreeSet<Name> = act.rows::<Provider>(&kinds::PROVIDER, |row| act.in_force(row)).into_iter().map(|provider| provider.filler).collect();
+    let fillers: BTreeSet<Name> = named.into_iter().take(bounds::LIST_ENTRIES).collect();
     let (mut batch, mut changed) = (Batch::new(), RowsChanged::default());
     // A filler no provider's row names any more serves nothing here: its report of this place is withdrawn (old
     // `models/discovered.rs`: a stale discovery is withdrawn).
@@ -366,10 +379,4 @@ pub(super) fn here_report(act: &Act<'_>) -> Result<Answer, Refusal> {
         }
     }
     Ok(Answer { output: encode(&changed), batch, ..Answer::default() })
-}
-
-/// `model.retire.notify`: tells nobody and writes no row yet, and answers so. A pack has no way to leave a notice
-/// for a person (request MR-2); the rule of which notices are due is `model_facts::notices_due`, kept for that day.
-pub(super) fn retire_notify(_act: &Act<'_>) -> Result<Answer, Refusal> {
-    Ok(Answer { output: encode(&RowsChanged::default()), ..Answer::default() })
 }

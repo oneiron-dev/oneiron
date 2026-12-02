@@ -2491,6 +2491,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-build-cache"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack-api",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "pack-call-volume"
 version = "0.0.1"
 dependencies = [
@@ -2755,6 +2769,7 @@ dependencies = [
 name = "pack-model-routing"
 version = "0.0.1"
 dependencies = [
+ "core-checkin",
  "core-gate",
  "core-grant",
  "core-line",
