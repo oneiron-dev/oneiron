@@ -26,14 +26,12 @@ fn of_slot(entity: &EntityBody, slot: &Slot) -> bool {
     entity.fields.get(FIELD_PACK).map(String::as_str) == Some(slot.pack.as_str()) && entity.fields.get(FIELD_VIEW) == Some(&slot.view)
 }
 
+/// The fingerprint a version's entity names, read back from the core's own hex text of an id (`Id::to_hex`; the
+/// contract has no parser of it yet).
 fn fingerprint_of(entity: &EntityBody) -> Option<Id> {
     let hex = entity.fields.get(FIELD_FINGERPRINT)?;
     let bytes: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()).collect::<Option<_>>()?;
     Id::from_stored(&bytes)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 impl LensBody {
@@ -67,7 +65,7 @@ impl LensBody {
         // A version is one of its own by the act that proposed it: a repeat of the call is the same version, and
         // nothing of its content makes its id.
         let origin = [b"lens.version/".as_slice(), cx.act.as_bytes()].concat();
-        let fields = [(FIELD_PACK, file.slot.pack.as_str().to_string()), (FIELD_VIEW, file.slot.view.clone()), (FIELD_FINGERPRINT, hex(&fingerprint.to_stored()))];
+        let fields = [(FIELD_PACK, file.slot.pack.as_str().to_string()), (FIELD_VIEW, file.slot.view.clone()), (FIELD_FINGERPRINT, fingerprint.to_hex())];
         let new = NewEntity {
             origin,
             place: cx.place,

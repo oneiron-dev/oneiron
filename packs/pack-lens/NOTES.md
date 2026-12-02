@@ -214,7 +214,8 @@ Lines of the second reading that are NOT mended, for a next run, in order:
   (LENS-N1).
 - "No row id comes from the tree" is asserted on the JSON text; a FILE may carry a row's id in an action's input
   (G69). It holds for trees.
-- `hex` and its parser in `src/body/versions.rs` stand beside the core's `Id::to_hex`; a third copy in the tests.
+- A version's fingerprint is written with the core's `Id::to_hex`; its parser in `src/body/versions.rs` stays, since
+  the contract has no parser of that text; the tests keep an encoder of their own for a row key's bytes.
 - `supports_component` scans the surface's components for each atom, and `lens.render` walks the tree a second
   time to count what was lowered.
 - An entity's document is read three times for one drawing of the default view.
