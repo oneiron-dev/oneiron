@@ -28,3 +28,23 @@ fn an_erase_entry_lands_in_the_erases_commit_names_who_verb_when_what_and_outliv
     assert!(v.apply(record_erase(&entry, place)).is_err(), "the same erase is entered once");
     assert!(kinds().iter().any(|k| k.name == KIND_ERASE_ENTRY && k.travels()), "the entry travels to every machine of the vault");
 }
+
+/// CK23 for the entries: when a person is erased, an entry they made stays as the vault's record with a stand-in
+/// for who, and the entry of their own erase names "a person", so their id is nowhere in the table; a second erase
+/// writes nothing.
+#[test]
+fn an_erased_persons_id_is_nowhere_in_the_erase_entries_and_their_entries_stay() {
+    let mut v = Vault::new();
+    let place = project_place("vault");
+    let eraser = person("owner2");
+    let made = EraseEntry { by: eraser, ..erase_of(RowKey::new(Name::new("memory.record"), b"note-1".to_vec()), 10) };
+    let of_them = erase_of(RowKey::by_id(Name::new("people.person"), eraser.0), 20);
+    v.apply(record_erase(&made, place).and(record_erase(&of_them, place))).unwrap();
+    v.apply(erase_person(&v.view(), eraser)).unwrap();
+    let entries = read_erase_entries(&v.view());
+    assert_eq!(entries.len(), 2, "both entries stay");
+    assert!(!format!("{entries:?}").contains(&format!("{:?}", eraser.0)), "the erased person's id is nowhere in the entries");
+    assert_eq!((entries[0].verb.clone(), entries[0].at, entries[0].what.clone()), (made.verb, made.at, made.what), "what and when stay");
+    assert_eq!(entries[1].what, Erased::Person);
+    assert!(erase_person(&v.view(), eraser).is_empty(), "a second erase writes nothing");
+}

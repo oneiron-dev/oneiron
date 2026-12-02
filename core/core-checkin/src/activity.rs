@@ -22,11 +22,14 @@ use serde::{Deserialize, Serialize};
 pub const TABLE_ACTIVITY: Name = Name::new("checkin.activity");
 pub const KIND_ERASE_ENTRY: Name = Name::new("checkin.erase_entry");
 const PURPOSE_ERASE_ENTRY: Purpose = Purpose::new("checkin.erase_entry");
+const PURPOSE_ERASED_ERASER: Purpose = Purpose::new("checkin.erase_entry.erased_eraser");
 
-/// What an erase erased: one row, by its key, or the whole vault.
+/// What an erase erased: one row, by its key; a person (their row's key is their id, so it is not kept: CK23); or
+/// the whole vault.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Erased {
     Row(RowKey),
+    Person,
     WholeVault,
 }
 
@@ -43,6 +46,7 @@ pub struct EraseEntry {
 pub fn erase_entry_key(entry: &EraseEntry) -> RowKey {
     let what = match &entry.what {
         Erased::Row(key) => [key.table.as_str().as_bytes(), b"\0", &key.key].concat(),
+        Erased::Person => b"person".to_vec(),
         Erased::WholeVault => Vec::new(),
     };
     let id = Id::of(PURPOSE_ERASE_ENTRY, &[&entry.by.0.to_stored(), entry.verb.as_str().as_bytes(), &entry.at.0.to_le_bytes(), &what]);
@@ -62,4 +66,27 @@ pub fn read_erase_entries(view: &dyn View) -> Vec<EraseEntry> {
         view.scan(&TABLE_ACTIVITY, &[]).into_iter().filter_map(|(key, row)| row.read::<EraseEntry>().map(|e| (e.at, key, e))).collect();
     entries.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     entries.into_iter().map(|(_, _, e)| e).collect()
+}
+
+/// CK23 for the entries, a part of [`crate::erase_person`]: an entry the erased person made stays, its `by` a
+/// stand-in made from the entry's key (never from the person), and an entry that names a row keyed by their id
+/// names `Erased::Person`. The rest of the entry is the vault's record and stays as it was.
+pub(crate) fn erase_person_from_entries(view: &dyn View, person: PersonId) -> Batch {
+    let mut batch = Batch::new();
+    for (key, stored) in view.scan(&TABLE_ACTIVITY, &[]) {
+        let Some(mut entry) = stored.read::<EraseEntry>() else { continue };
+        let names_them = matches!(&entry.what, Erased::Row(row) if row.key == person.0.to_stored());
+        if entry.by != person && !names_them {
+            continue;
+        }
+        if entry.by == person {
+            entry.by = PersonId(Id::of(PURPOSE_ERASED_ERASER, &[&key]));
+        }
+        if names_them {
+            entry.what = Erased::Person;
+        }
+        let key = RowKey::new(TABLE_ACTIVITY, key);
+        batch = batch.expect(key.clone(), Expected::Version(stored.version())).put(Draft::of(key, KIND_ERASE_ENTRY, stored.place, &entry));
+    }
+    batch
 }

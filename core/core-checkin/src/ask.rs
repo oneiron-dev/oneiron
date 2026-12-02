@@ -522,7 +522,7 @@ pub fn erase_person(view: &dyn View, person: PersonId) -> Batch {
             batch = batch.delete(key);
         }
     }
-    batch.and(erase_person_from_rows(view, person)).and(crate::sudo::erase_person_sudo(view, person))
+    batch.and(erase_person_from_rows(view, person)).and(crate::sudo::erase_person_sudo(view, person)).and(crate::activity::erase_person_from_entries(view, person))
 }
 
 /// Reads an ask and the stored row it came from (its version is what a move expects).
