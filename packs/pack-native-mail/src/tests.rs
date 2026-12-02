@@ -125,6 +125,30 @@ proptest! {
     }
 }
 
+/// Old `stalwart/reputation.rs`: a report is told only whole and of the identity's own mailbox; each rule refuses on
+/// its own, and one observation handed in twice has one key.
+#[test]
+fn a_report_of_the_server_meets_the_old_rules_before_it_is_told() {
+    use crate::report::{Report, observation_key, report_fits};
+    let me = id("identity-1");
+    let fit = Report { observation: "obs-1".into(), address: "agent@example.test".into(), delivered: 10, bounces: 1, complaints: 2, replies: 3, out_of_office: 1, at: Moment(9) };
+    assert_eq!(report_fits(&fit, me), Ok(()));
+    let unfit = [
+        Report { observation: " ".into(), ..fit.clone() },
+        Report { observation: "o".repeat(257), ..fit.clone() },
+        Report { delivered: 0, bounces: 0, complaints: 0, replies: 0, out_of_office: 0, ..fit.clone() },
+        Report { complaints: 11, ..fit.clone() },
+        Report { replies: 10, out_of_office: 1, ..fit.clone() },
+    ];
+    for report in unfit {
+        assert_eq!(report_fits(&report, me), Err(Fault::Unreadable), "{report:?}");
+    }
+    let others = Report { address: format!("{}@example.test", wire::derived_local_part(id("identity-2"))), ..fit.clone() };
+    assert_eq!(report_fits(&others, me), Err(Fault::AddressUnfit), "a report of another identity's mailbox");
+    assert_eq!(observation_key(me, "obs-1"), observation_key(me, "obs-1"));
+    assert_ne!(observation_key(me, "obs-1"), observation_key(id("identity-2"), "obs-1"));
+}
+
 /// Old `check_domain` and `mailbox`: every condition of the binding refuses on its own.
 #[test]
 fn the_domain_and_the_account_fit_only_as_the_old_driver_required() {

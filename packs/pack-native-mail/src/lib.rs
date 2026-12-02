@@ -8,6 +8,7 @@
 pub mod body;
 pub mod declaration;
 pub mod forms;
+pub mod report;
 pub mod wire;
 
 #[cfg(test)]
@@ -63,7 +64,9 @@ pub mod purposes {
     use super::Purpose;
     /// The handle of the server's kept login, and of its account at the server: made from the server's host.
     pub const SERVER_LOGIN: Purpose = Purpose::new("nativemail.server_login");
-    pub const ALL: &[Purpose] = &[SERVER_LOGIN];
+    /// The key of one observation of the server's host about one identity (`report::observation_key`).
+    pub const OBSERVATION: Purpose = Purpose::new("nativemail.observation");
+    pub const ALL: &[Purpose] = &[SERVER_LOGIN, OBSERVATION];
 }
 
 /// The handle of the kept login (the server's key) the Owner binds for the server at `server`: the broker places

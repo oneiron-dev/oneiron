@@ -1,7 +1,7 @@
 # nativemail: the vault's own mail service
 
 What it is for: an address that is the vault's own, on a mail server the vault names (`nativemail.server`). This
-pack makes the mailbox on that server, reads it back, closes it, and tells what the server knows of the address. It
+pack makes the mailbox on that server and reads it back. It
 fills the port `identity.provider` of the pack `identity` and does nothing else: no verb a person calls, no row,
 no job. The mail itself (fetch and send) is the `mail` pack's.
 
@@ -10,10 +10,16 @@ no job. The mail itself (fetch and send) is the `mail` pack's.
 - `provision`: the server's session is read (the interface's address is taken from it, only on the same origin),
   the domain of the address is found and checked (enabled, the exact name, no catch-all, not a tenant's), the
   account is looked for by its name, and made only when there is none. Its answer is `unknown` until `prove`
-  reads it back: a lost answer to the make is settled by `prove`, and no second mailbox is made.
+  reads it back: a lost answer to the make is settled by `prove`, and no second mailbox is made. A standing
+  account is taken only when its name is the one this pack derives for the identity (`mail-` and 32 hex digits);
+  any other standing account of the name is `address_taken`. A taken account's answer carries a reference: the
+  server and the server's id of the account.
 - `prove`: the account is read back by its name on the domain, and held only when it is a user account of that
-  domain and of no tenant.
-- `release`: the account is closed (disabled). No request that deletes is ever built.
+  domain and of no tenant, and, with a reference, the same server and the same account (else
+  `nativemail.other_mailbox`, and for another server nothing is sent). With no reference only the derived
+  mailbox is held; another name cannot tell.
+- `release`: not offered (`identity.not_offered`), and nothing is sent: the old engine had no close, and no close
+  that keeps the mailbox is known for this server. No request that deletes is ever built.
 - `signals`: not read yet; it answers `identity.not_offered`. The old engine took delivery reports from a report
   the server's host handed in, never from a request to the server, so there is no request to port (NOTES.md).
 
@@ -27,9 +33,9 @@ The setting `nativemail.server` is RISKY: only the Owner (or a Grant of his that
 Requests: every request goes to the host `nativemail.server` names, on the session resource or the one path of the
 interface the session answers, with the server's kept login. The table of outside requests cannot name a host known
 only while the vault runs (need G19), so no row is written and the Gate sends nothing yet. Once it can, the one
-interface path is classed by the strictest method it carries, a write (need G27): the gets and queries then ask as
-a write does. No method that deletes is built (`x:Account/set` with `destroy` is listed as destructive and unused).
+interface path carries reads and the make alike, all POSTs, so no row can class them (need G27): it stops the reads
+of this wire as well as the make. No method that deletes or updates is built.
 
 The stand-in server of the tests speaks: the session resource, `x:Domain/query`, `x:Domain/get`, `x:Account/query`,
-`x:Account/get`, `x:Account/set` with `create` and `update`; it checks the path, the method in the body and the
-bearer.
+`x:Account/get`, `x:Account/set` with `create`; it checks the path, the method in the body and the bearer, answers in
+the envelopes of RFC 8620, `notCreated` for a second create of a name and `notUpdated` for an unknown property.
