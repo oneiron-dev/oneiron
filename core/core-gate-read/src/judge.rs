@@ -1191,7 +1191,8 @@ fn not_paused(read: &ReadState, allowed: &Allowed, chain: &ParentChain) -> Resul
     };
     for id in allowed.under.iter().filter_map(|u| u.basis.grant()) {
         if let Some((grant, _)) = read.folded.grant.grant(&id) {
-            core_grant::access::paused(grant, core_grant::access::last_use_of(&read.snapshot, &id), &after, &read.folded.people, read.times.authority)?;
+            // One clock for the pause: the last use is written on the recording clock (the commit, the give, the resume).
+            core_grant::access::paused(grant, core_grant::access::last_use_of(&read.snapshot, &id), &after, &read.folded.people, read.times.recording)?;
         }
     }
     Ok(())
