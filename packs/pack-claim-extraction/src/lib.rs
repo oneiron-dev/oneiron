@@ -1,9 +1,17 @@
-//! Claim extraction: reads someone's own words and answers with candidates. This first part holds the pure
-//! modules ported ahead of the pack's first build; `PORTED.md` says what each stands for.
+//! The **extract** pack: reads someone's own words (a turn, a note) and answers with candidates (subject,
+//! predicate, value, confidence), each bound by code to its passage and an exact quote found once. It writes no
+//! claim about the vault's content and changes no belief: that is `memory-consolidation`'s. It keeps the work list
+//! of what is owed a reading (`extract.owed`) and the questions a landed claim would answer (`extract.hint`).
+//! Design: the pack map, "Pack claim-extraction". Every name it declares is a constant here; `declaration.rs`
+//! assembles them, `forms.rs` holds the forms, `body/` the verbs; the other modules are the pure rules ported
+//! from the old engine (`PORTED.md`).
 
+mod body;
 pub mod call_labels;
+mod declaration;
 pub mod declared_people;
 pub mod document_segments;
+pub mod forms;
 pub mod hint_text;
 pub mod quote_binding;
 pub mod relation_candidates;
@@ -13,3 +21,128 @@ pub mod sieve_rules;
 mod sieve_words;
 pub mod temporal;
 pub mod turn_projection;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::ExtractBody;
+pub use declaration::{VERSION, declaration};
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("extract");
+
+/// Its kinds of row.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// A span of source content and what is known of its reading: a row of the pack's own table, keyed by the
+    /// source's key bytes then `/owed`, written naming the source (read by its readers, erased with it). No text.
+    pub const OWED: Name = Name::new("extract.owed");
+    /// One question a landed claim would answer: a Record of Memory's, indexed by words, written from the claim
+    /// (erased with it). A search aid, never evidence.
+    pub const HINT: Name = Name::new("extract.hint");
+}
+
+/// Its verbs. Each is also the power a caller's Grant must name.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    /// Candidates from rows of source content: from saved tags with no model (`answer_not_kept`).
+    pub const CANDIDATES: Name = Name::new("extract.candidates");
+    /// The cheap score of one text alone.
+    pub const SCREEN: Name = Name::new("extract.screen");
+    /// The reading of one temporal phrase against a reference (the workspace's one temporal phrase reader).
+    pub const PHRASE_READ: Name = Name::new("extract.phrase.read");
+    /// The work list, best first.
+    pub const OWED_PAGE: Name = Name::new("extract.owed.page");
+    /// Marks spans as read at a version.
+    pub const OWED_DONE: Name = Name::new("extract.owed.done");
+    /// Takes the read mark back: the span is owed again.
+    pub const OWED_REOPEN: Name = Name::new("extract.owed.reopen");
+    /// Puts a landed claim's hints (a hint put twice is one row).
+    pub const HINT_PUT: Name = Name::new("extract.hint.put");
+    /// Deletes a claim's hint rows.
+    pub const HINT_DROP: Name = Name::new("extract.hint.drop");
+    /// The entry that hears source content land: scores it and writes `extract.owed` (no model).
+    pub const SWEEP: Name = Name::new("extract.sweep");
+}
+
+/// Its hooks.
+pub mod hooks {
+    use core_pack_api::base::register::Name;
+    /// After `consolidate.settle`: enqueue `extract.hint.put` for each claim that landed. // NAMES[memory-consolidation]
+    pub const HINTS_AFTER_SETTLE: Name = Name::new("extract.hints_after_settle");
+    /// After `consolidate.settle`: enqueue `extract.owed.done` for each span with no held candidate.
+    /// // NAMES[memory-consolidation]
+    pub const READ_AFTER_SETTLE: Name = Name::new("extract.read_after_settle");
+}
+
+/// Its Setting keys.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// The screen's floor, per mille: a span scored under it is skipped and stays listed. Default 0.
+    pub const SCREEN_FLOOR: Name = Name::new("extract.screen.floor");
+    /// The screen's five weights, per mille, by axis.
+    pub const SCREEN_WEIGHTS: Name = Name::new("extract.screen.w");
+    /// Whose words may warrant a candidate (RISKY).
+    pub const SPEAKERS: Name = Name::new("extract.speakers");
+    /// How many hints a reading asks for; every hint returned is kept.
+    pub const HINTS_ASK: Name = Name::new("extract.hints.ask");
+}
+
+/// The effects its writes reach. Unguarded.
+pub mod effects {
+    use core_pack_api::base::register::Name;
+    pub const OWED_ROWS: Name = Name::new("extract.owed_rows");
+    pub const HINT_ROWS: Name = Name::new("extract.hint_rows");
+}
+
+/// The verbs and kinds of other packs and of the core it names.
+pub mod theirs {
+    use core_pack_api::base::register::Name;
+    /// `tagging`'s read of a turn's saved observation (its names page; landed).
+    pub const TAG_READ: Name = Name::new("tag.read");
+    // NAMES[talk]: `talk` has no names file; the kinds are the ones `tagging`'s names page reads.
+    pub const TALK_TURN: Name = Name::new("talk.turn");
+    pub const TALK_MESSAGE: Name = Name::new("talk.message");
+    /// `notes`'s note: a Record of Memory's whose text is the person's own words (landed).
+    pub const NOTES_NOTE: Name = Name::new("notes.note");
+    /// NAMES[memory-consolidation]: the verb its brief names; not built, no names.
+    pub const CONSOLIDATE_SETTLE: Name = Name::new("consolidate.settle");
+    /// The core's read of Memory.
+    pub const MEMORY_READ: Name = Name::new("memory.read");
+}
+
+/// The words its receipts and refusals end in.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    /// A reading answered candidates.
+    pub const READ: Name = Name::new("extract.read");
+    /// The sweep scored spans.
+    pub const SCORED: Name = Name::new("extract.scored");
+    /// A quote is not found in its passage.
+    pub const QUOTE_NOT_FOUND: Name = Name::new("extract.quote_not_found");
+    /// A quote is found more than once in its passage.
+    pub const QUOTE_TWICE: Name = Name::new("extract.quote_twice");
+    /// The source row is not at the version asked.
+    pub const SOURCE_MOVED: Name = Name::new("extract.source_moved");
+    /// A row the pack does not read, or a hint's claim that is not a claim shown to the caller.
+    pub const NOT_ELIGIBLE: Name = Name::new("extract.not_eligible");
+    /// The arguments do not read exactly as the verb's form.
+    pub const INPUT_UNREADABLE: Name = Name::new("extract.input_unreadable");
+    /// A ceiling in code was met (named in the sentence).
+    pub const OVER_CEILING: Name = Name::new("extract.over_ceiling");
+    /// A temporal phrase's reference is out of range (the moment, the zone, the first day of the week).
+    pub const REFERENCE_OUT_OF_RANGE: Name = Name::new("extract.reference_out_of_range");
+    /// The body was called with a name that is not one of its entries.
+    pub const NO_SUCH_ENTRY: Name = Name::new("extract.no_such_entry");
+
+    pub const RECEIPTS: &[Name] = &[READ, SCORED];
+    pub const ERRORS: &[Name] =
+        &[QUOTE_NOT_FOUND, QUOTE_TWICE, SOURCE_MOVED, NOT_ELIGIBLE, INPUT_UNREADABLE, OVER_CEILING, REFERENCE_OUT_OF_RANGE, NO_SUCH_ENTRY];
+}
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> ExtractBody {
+    ExtractBody::new()
+}
