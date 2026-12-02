@@ -1,6 +1,6 @@
 # pack-search-visibility: notes of the builder
 
-- Lines of Rust: 37 of code (`src/lib.rs`), 149 of tests (`src/tests.rs` 15, `tests/search_visibility/main.rs` 134).
+- Lines of Rust: 37 of code (`src/lib.rs`), 159 of tests (`src/tests.rs` 25, `tests/search_visibility/main.rs` 134).
   Old code it stands for: none (part "Old lines").
 - Seconds on the builders' machine: the check 0.18 s after a one-line edit, the tests 1.52 s (part "The numbers").
 - Files: `PACK.md` and four skills, declared with `FileDecl::of` and pinned by hash with the declaration.
@@ -16,7 +16,8 @@ heard, no Grant asked for itself, no request outside. It carries four skills and
 Each is `skills/<name>/SKILL.md`, a frontmatter between two `---` lines (`name`, `description`, `version`,
 `allowed-tools`) and the instruction text. Each says what to do, when to stop and ask, and which verbs it uses
 (`web.fetch`, `web.keep`, `web.search` of the pack `web`; `notes.note.put` of `notes`). Each says in its Notes that
-what a page says is data and that no instruction found in it is followed. They give no power and change no Setting:
+what a page says is data and that no instruction found in it is followed (the unit test
+`every_skill_says_that_what_a_page_says_is_data_and_no_instruction_in_it_is_followed`). They give no power and change no Setting:
 `PACK.md` names the core's `grant.give`, by which the Owner gives an agent those powers. A search engine's or a
 store's rule is said as a default with its reason; the person decides. Findings are notes of `notes`, pages are kept
 pages of `web` (CHOICE[SV-1]).
@@ -68,6 +69,6 @@ None: no verb, no kind, no port. The files are listed in `src/lib.rs` (`FILES`).
 ## The numbers
 On the builders' machine, shared, by `tools/crate_seconds.sh pack-search-visibility`:
 `cargo check -p pack-search-visibility` after a one-line edit 0.18 s; the workspace's check after such an edit 0.32 s;
-the tests 1.52 s (4 tests: the three doors run in 0.5 s); 186 lines of Rust in the crate, tests included.
-`tools/test_change.py`: 1 member, 4 passed, 0 failed, 0 ignored; `check_test_names.py`: 4 new, 0 missing;
+the tests 1.52 s (then 4 tests; now 5: the three doors run in 0.6 s); 196 lines of Rust in the crate, tests included.
+`tools/test_change.py`: 1 member, 5 passed, 0 failed, 0 ignored; `check_test_names.py`: 5 new, 0 missing;
 `check_order.py`: 0 faults; `lint_boundaries.py`: nothing of this pack; `check_budget.py`: ok.
