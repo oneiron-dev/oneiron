@@ -14,7 +14,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{MemoryCalls, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, BlobHash, Draft, KindDecl, RowKey, View};
+use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, KindDecl, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, ContentHash, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -67,6 +67,19 @@ pub(crate) struct ItemRow {
     /// The batch that wrote this row last.
     pub batch: Id,
     pub before: Option<Earlier>,
+}
+
+/// An item's row as the view gave it, with its version.
+pub(crate) struct Kept {
+    pub row: ItemRow,
+    pub version: Id,
+}
+
+impl std::ops::Deref for Kept {
+    type Target = ItemRow;
+    fn deref(&self) -> &ItemRow {
+        &self.row
+    }
 }
 
 /// What a run compares an item's words with, keyed under the document it became (`<id>/landed`), so that the
@@ -163,9 +176,24 @@ impl Act<'_> {
         self.own(&landed_key(document))
     }
 
-    /// The items of one source, by their id.
-    pub fn ledger(&self, source: Id) -> BTreeMap<Id, ItemRow> {
-        self.own_under(&kinds::ITEM, &source.to_stored()).into_iter().filter_map(|(rest, row)| Some((Id::from_stored(&rest)?, row))).collect()
+    /// The items of one source, by their id, each with the version a batch expects when it writes the row again.
+    pub fn ledger(&self, source: Id) -> BTreeMap<Id, Kept> {
+        let prefix = source.to_stored();
+        let rows = self.view.scan(&kinds::ITEM, &prefix).into_iter().filter(|(_, row)| row.place.is_inside(&self.place));
+        rows.filter_map(|(key, row)| Some((Id::from_stored(&key[prefix.len()..])?, Kept { version: row.version(), row: row.read_in_form().ok()? }))).collect()
+    }
+
+    /// An item's row in a batch, expected as this act read it (absent, or at that version): of two runs of one
+    /// source at one moment the second is refused stale, so no item lands twice.
+    pub fn put_item(&self, batch: Batch, source: Id, item: Id, read: Option<&Kept>, row: &ItemRow) -> Result<Batch, Refusal> {
+        let key = item_key(source, item);
+        let expected = read.map_or(Expected::Absent, |kept| Expected::Version(kept.version));
+        Ok(batch.expect(key.clone(), expected).put(self.row(key, kinds::ITEM, row)?))
+    }
+
+    /// True while the view gives the document: not archived, not erased, not out of this reader's reach.
+    pub fn stands(&self, document: Id) -> bool {
+        self.view.get(&document_key(document)).is_some()
     }
 
     /// One bound of `import.parse.bounds`: the value in force, else the key's default; never below zero.

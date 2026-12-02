@@ -115,6 +115,28 @@ fn a_persons_edit_of_a_landed_document_stands_and_the_sources_change_becomes_a_v
     assert!(beside != ledger && document(&mut vault, beside).text.contains("forty-two"), "the source's change is a version beside it");
 }
 
+/// A document its owner archived himself stays as he left it (the old folder import's rule): a rescan in which its
+/// file is missing does not retract it, and when the file comes back no run restores it.
+#[test]
+fn a_document_its_owner_archived_himself_stays_as_he_left_it_when_its_file_goes_and_comes_back() {
+    use core_gate::core_body::part_a::memory::ARCHIVE;
+    let two: [(&str, &[u8]); 2] = [LEDGER[0], ("ledgers/dunlin.md", b"The dunlin count was nine.\n")];
+    let mut vault = installed();
+    let source = folder(&mut vault, true);
+    let first = run(&mut vault, source, &zip_of(&two, &[]), None);
+    let ledger = documents_of(&mut vault, first.batch).into_iter().find(|id| document(&mut vault, *id).title == "Godwit ledger").expect("the ledger");
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&RowKey::by_id(TABLE_ENTITY, ledger)).expect("plain data"), ..core_pack_api::ActInput::default() };
+    done(vault.owner_frame(ARCHIVE, frame, home()), &ARCHIVE);
+    let gone = |vault: &mut proofs_host::Vault| refused(vault.owner_answer(verbs::READ, &Read::Document { document: ledger }, home())).word == words::NO_SUCH_DOCUMENT;
+    assert!(gone(&mut vault), "he archived it");
+    // Its file is missing from the folder: nothing is retracted for it.
+    assert_eq!(run(&mut vault, source, &zip_of(&two[1..], &[]), None).counts, Counts { seen: 1, known: 1, ..Counts::default() });
+    // Its file is back, unchanged: known, and still in the archive where he put it.
+    assert_eq!(run(&mut vault, source, &zip_of(&two, &[]), None).counts, Counts { seen: 2, known: 2, ..Counts::default() });
+    assert!(gone(&mut vault), "no run restores what he archived himself");
+    assert_eq!(stored_documents(&mut vault), ["Godwit ledger", "dunlin"], "and no second row stands for it");
+}
+
 /// The pack's other doors: a discarded upload is gone, a detached source runs no more and keeps what it brought.
 #[test]
 fn a_discarded_upload_is_gone_and_a_detached_source_runs_no_more_and_keeps_what_it_brought() {
