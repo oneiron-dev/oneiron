@@ -1709,10 +1709,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     // it: the act's pack, the pack whose body called this core verb, or the pack whose hook rewrote its input; only
     // the core's own acts are not scanned.
     let by_pack = judged.owner != core_pack::CORE || f.from_outer.by_pack.as_ref().is_some_and(|p| *p != core_pack::CORE) || f.rewritten_by_a_hook();
-    let left = match &out.next {
-        core_pack_api::NextMove::TryAgainAfter { left, .. } => Some(left.as_slice()),
-        _ => None,
-    };
+    let left = if let core_pack_api::NextMove::TryAgainAfter { left, .. } = &out.next { Some(left.as_slice()) } else { None };
     if by_pack && let Some((pattern, put)) = first_secret_pattern_of_put(allowed_pattern.as_ref(), &out.batch, &used, &out.work, left, keeps.then_some(output.as_slice())) {
         return refuse(gate, f, Some(judged), core_secret::scan::refused_for_pattern(&pattern, &put), Stage::Body, times);
     }
@@ -1736,9 +1733,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     let handed = judged.verb.answer_not_kept.then(|| waiting::Handed::of(output.clone(), &f.origin, &read.snapshot, &out.served, &out.read_inside, &out.sources, out.read_bytes));
     let mut batch = body.and(grants_used).and(erased).and(armed).and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait(&read.snapshot, None, handed.clone())).and(measurement::row(f, place, &notes, allowed_pattern.as_ref(), &out.served, &out.read_inside, keeps));
     // c-gate-16b's MED 13: the seed an earlier refusal kept for this call is spent with the act that lands.
-    if kept_seed(&read.snapshot, &f.call).is_some() {
-        batch = batch.delete(RowKey::by_id(crate::kinds::TABLE_ACT_SEED, f.call.0));
-    }
+    batch = if kept_seed(&read.snapshot, &f.call).is_some() { batch.delete(RowKey::by_id(crate::kinds::TABLE_ACT_SEED, f.call.0)) } else { batch };
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);
@@ -1861,10 +1856,7 @@ fn stale(gate: &mut Gate, f: &Flight, plan: &CommitPlan, refusal: Refusal, times
 /// byte and called nothing. The row is the
 /// Gate's own: no view of a body or a reader gives it.
 fn seed_kept(f: &Flight, place: Place) -> Batch {
-    match f.from_outer.drawn.get() {
-        Some(seed) => Batch::new().put(core_rows::store::Draft::of(RowKey::by_id(crate::kinds::TABLE_ACT_SEED, f.call.0), crate::kinds::KIND_ACT_SEED, place, &seed)),
-        None => Batch::new(),
-    }
+    f.from_outer.drawn.get().map_or_else(Batch::new, |seed| Batch::new().put(core_rows::store::Draft::of(RowKey::by_id(crate::kinds::TABLE_ACT_SEED, f.call.0), crate::kinds::KIND_ACT_SEED, place, &seed)))
 }
 
 /// The seed a refusal kept for this call ([`seed_kept`]).

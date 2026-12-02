@@ -35,10 +35,8 @@ impl HookNote {
     /// Secret's scan other than `allowed` is kept as a line that names the pattern, never a byte of it; a hook's
     /// note refuses nothing (PK21), so the act goes on.
     fn scanned(&self, allowed: Option<&Name>) -> HookNote {
-        match core_secret::scan::first_pattern_in(self.note.as_bytes(), allowed) {
-            Some(pattern) => HookNote { note: format!("the note held a value of the pattern {pattern} and is not kept; the Setting {} lets one pattern through", core_secret::scan::KEY_SCAN_ALLOWS_PATTERN), ..self.clone() },
-            None => self.clone(),
-        }
+        let kept = |pattern: Name| format!("the note held a value of the pattern {pattern} and is not kept; the Setting {} lets one pattern through", core_secret::scan::KEY_SCAN_ALLOWS_PATTERN);
+        HookNote { note: core_secret::scan::first_pattern_in(self.note.as_bytes(), allowed).map_or_else(|| self.note.clone(), kept), ..self.clone() }
     }
 }
 
