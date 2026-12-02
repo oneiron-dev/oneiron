@@ -55,6 +55,8 @@ struct Script {
     recall: Option<(Mark, &'static str)>,
     /// The speech call is held for an ask.
     speech_held: bool,
+    /// The hub refuses this kind of call (a role with no offer that can serve).
+    refuses: Option<Name>,
     /// How many hearing calls were answered.
     hears: std::cell::Cell<usize>,
     made: RefCell<Vec<Made>>,
@@ -62,7 +64,7 @@ struct Script {
 
 impl Default for Script {
     fn default() -> Script {
-        Script { heard: vec!["what is the plan"], reply: "The first sentence is here. The second one follows it.", finish: Finish::Stop, talk: true, stops: None, voice: None, recall: None, speech_held: false, hears: std::cell::Cell::new(0), made: RefCell::new(Vec::new()) }
+        Script { heard: vec!["what is the plan"], reply: "The first sentence is here. The second one follows it.", finish: Finish::Stop, talk: true, stops: None, voice: None, recall: None, speech_held: false, refuses: None, hears: std::cell::Cell::new(0), made: RefCell::new(Vec::new()) }
     }
 }
 
@@ -90,6 +92,9 @@ impl CoreCalls for Script {
         let args = frame.args;
         let text_of = |asked: &CallAsked| asked.messages.iter().flat_map(|m| m.parts.iter().map(move |p| (m.role, p))).filter_map(|(role, p)| if let Part::Text { text, .. } = p { Some((role, text.clone())) } else { None }).collect::<Vec<_>>();
         let mut made = self.made.borrow_mut();
+        if self.refuses.as_ref() == Some(verb) {
+            return InnerCall::Refused(Refusal::new(Name::new("model.no_offer"), "no offer can serve this call"));
+        }
         if verb == &names::MODEL_TRANSCRIBE {
             let asked: CallAsked = postcard::from_bytes(&args).unwrap();
             let Part::Audio { data, .. } = &asked.messages[0].parts[0] else { panic!("a hearing call carries sound") };
@@ -670,6 +675,7 @@ proptest! {
                     }
                     PartOut::Heard { .. } => {}
                     PartOut::Ended => prop_assert!(false, "nobody hung up"),
+                    PartOut::NotDone { word, why } => prop_assert!(false, "no nested call is refused here: {word} {why}"),
                 }
             }
             // The state carries the sound of an utterance that has not ended (the caller chose to hand it in before
@@ -805,4 +811,59 @@ fn a_replys_sound_is_handed_out_one_clause_a_part_and_a_join_or_a_leave_before_t
         assert_eq!(speaks(&call), [FIRST], "no clause was spoken for the changed roster");
         assert_eq!(call.part_heard_by(1_300, PartIn::More { epoch: 1 }, now).unwrap(), (Vec::new(), None), "and none follows");
     }
+}
+
+// Reading line 4: a stop to the player and the end of a call are answered BEFORE any work that can fail. The old
+// spine put them in the answer of a part that was then refused as a whole, and they were lost.
+#[test]
+fn a_join_told_with_a_sound_part_whose_hearing_is_refused_still_stops_the_player_and_the_part_sent_again_is_heard() {
+    let joined = [Audience::Contact(id("newcomer"))];
+    let mut call = Call::answering(Script::default());
+    call.script.refuses = Some(names::MODEL_TRANSCRIBE);
+    let (parts, word) = call.part_heard_by(2_000, utterance(500), &joined).expect("the stop is answered");
+    let [PartOut::StopPlaying { epoch: 1, word: stop }, PartOut::NotDone { word: not_done, why }] = &parts[..] else { panic!("{parts:?}") };
+    assert_eq!((stop, not_done, word.as_ref()), (&receipt_words::CUT_ROSTER_CHANGED, &words::CALL_REFUSED, Some(&receipt_words::CUT_ROSTER_CHANGED)));
+    assert!(why.contains("model.transcribe"), "{why}");
+    // Nothing else of the part was taken: the same part sent again, once hearing is served, is heard and answered.
+    call.script.refuses = None;
+    let (parts, _) = call.part_heard_by(2_100, utterance(500), &joined).unwrap();
+    assert_eq!(parts.first(), Some(&PartOut::Heard { text: "what is the plan".into() }));
+    assert!(matches!(parts.last(), Some(PartOut::ReplyRendered { epoch: 3 })), "{parts:?}");
+}
+
+#[test]
+fn a_cut_by_the_speaker_stands_when_the_reply_to_their_words_is_refused_and_an_ended_sound_of_no_bytes_asks_for_it_again_without_hearing_twice() {
+    let mut call = Call::answering(Script::default());
+    call.script.refuses = Some(names::MODEL_GENERATE_UNKEPT);
+    // The person speaks over the reply for 700 ms and stops: the reply is cut, the words are heard, and the
+    // model call of the next reply is refused.
+    let (parts, word) = call.part_heard_by(2_000, utterance(700), &[]).expect("the stop is answered");
+    let [PartOut::StopPlaying { epoch: 1, word: stop }, PartOut::Heard { text }, PartOut::NotDone { word: not_done, .. }] = &parts[..] else { panic!("{parts:?}") };
+    assert_eq!((stop, text.as_str(), not_done, word), (&receipt_words::CUT_BY_SPEAKER, "what is the plan", &words::CALL_REFUSED, Some(receipt_words::CUT_BY_SPEAKER)));
+    call.script.refuses = None;
+    call.script.made.borrow_mut().clear();
+    let (parts, _) = call.part(2_100, PartIn::Sound { pcm: Vec::new(), stopped: true });
+    assert!(matches!(parts.first(), Some(PartOut::Sound { .. })) && matches!(parts.last(), Some(PartOut::ReplyRendered { .. })), "the words are answered and not told twice: {parts:?}");
+    assert!(call.made().iter().all(|made| !matches!(made, Made::Hear { .. })), "nothing is heard twice: {:?}", call.made());
+    assert!(call.made().contains(&Made::Reply { messages: vec![(Role::User, "what is the plan".into())] }), "{:?}", call.made());
+}
+
+#[test]
+fn the_end_of_a_call_is_told_when_its_turns_cannot_be_written_and_a_hang_up_again_writes_them_once_and_deletes_the_calls_row() {
+    let mut call = Call::answering(Script { talk: false, ..Script::default() });
+    let (parts, word) = call.part_heard_by(2_000, PartIn::HangUp, &[]).expect("the end is answered");
+    let [PartOut::Ended, PartOut::NotDone { word: not_done, why }] = &parts[..] else { panic!("{parts:?}") };
+    assert_eq!((not_done, word), (&words::CALL_REFUSED, Some(receipt_words::ENDED)));
+    assert!(why.contains("talk.turn.post"), "{why}");
+    assert_eq!(call.rows.borrow().0.len(), 1, "the call's row stays while its turns are owed");
+    // The call HAS ended: no other part is taken.
+    assert_eq!(call.part_heard_by(2_100, utterance(500), &[]).unwrap_err().word, words::CALL_ENDED);
+    // The pack `talk` serves again: a HangUp again writes the turn owed, once, and the row goes.
+    call.script.talk = true;
+    assert_eq!(call.part(2_200, PartIn::HangUp), (vec![PartOut::Ended], Some(receipt_words::ENDED)));
+    let turns: Vec<Made> = call.made().into_iter().filter(|made| matches!(made, Made::Turn { .. })).collect();
+    assert_eq!(turns.first(), Some(&turn("what is the plan", TurnEnd::Complete)), "{turns:?}");
+    assert!(turns.iter().enumerate().all(|(nth, one)| !turns[..nth].contains(one)), "each turn owed is written once: {turns:?}");
+    assert!(call.rows.borrow().0.is_empty());
+    assert_eq!(call.part_heard_by(2_300, PartIn::HangUp, &[]).unwrap_err().word, words::CALL_ENDED, "and the call is over for good");
 }

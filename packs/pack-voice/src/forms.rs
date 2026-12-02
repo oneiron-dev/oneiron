@@ -121,6 +121,12 @@ pub enum PartOut {
     StopPlaying { epoch: u64, word: Name },
     /// The call has ended.
     Ended,
+    /// Work of this part that came AFTER the parts above was refused with `word` (`why` says more). What stands
+    /// above (a stop, the end of the call, the words heard) was told first and is kept; nothing after it was
+    /// done. Send again, with the state of this answer: after `Heard`, a `Sound` part with no sound and `stopped`
+    /// (the words are kept in the state and answered then); after `Ended`, a `HangUp` (the turns still owed are
+    /// written then); else the same part.
+    NotDone { word: Name, why: String },
 }
 
 /// What `voice.session` answers: the parts that follow from the part handed in, and the state for the next part.
