@@ -21,6 +21,8 @@ core-grant = { workspace = true }
 core-setting = { workspace = true }
 core-secret = { workspace = true }
 pack-notes = { path = "../pack-notes" }
+# The real GPU jobs pack (landed): a start here places its order there, and its forms are compared byte for byte.
+pack-gpu-jobs = { path = "../pack-gpu-jobs" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 

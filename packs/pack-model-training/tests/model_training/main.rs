@@ -9,4 +9,5 @@ mod harness;
 mod owed;
 mod take;
 mod dispatch;
+mod gpu;
 mod lineage;

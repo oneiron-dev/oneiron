@@ -2987,6 +2987,7 @@ dependencies = [
  "core-pack-api",
  "core-secret",
  "core-setting",
+ "pack-gpu-jobs",
  "pack-notes",
  "postcard",
  "proofs-host",

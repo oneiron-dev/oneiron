@@ -1,0 +1,105 @@
+//! `train.start` against the REAL `gpu-jobs` pack, installed beside this one by the core's verb: the order is placed
+//! under the run's own key, the same arguments again are answered that order, and every form this pack spells for a
+//! verb of `gpu-jobs` reads and writes the same bytes as the crate's own.
+
+use crate::harness::{home, notes, prepare};
+use crate::take::base;
+use core_gate::types::CallAnswer;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use pack_model_training::forms::{RunOutcome, RunRef, RunSeen, RunState, StartArgs, gpu as ours};
+use pack_model_training::{gpu as gpu_names, verbs, words};
+use proofs_host::{Build, Vault, decode};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+/// A vault with the notes pack, this pack and `gpu-jobs`, each installed by the core's verb and a tick.
+pub(crate) fn open_with_gpu() -> Vault {
+    let build = Build::default()
+        .with_pack(pack_notes::declaration(), pack_notes::body())
+        .with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body())
+        .with_pack(pack_model_training::declaration(), pack_model_training::body());
+    let mut vault = Vault::open(build);
+    vault.install(&pack_notes::declaration());
+    vault.install(&pack_gpu_jobs::declaration());
+    vault.install(&pack_model_training::declaration());
+    vault
+}
+
+pub(crate) fn request() -> ours::Request {
+    ours::Request { threads: 4, memory_mib: 8_000, disk_mib: 1_000, devices: Vec::new(), tools: Vec::new(), whole_machine: false }
+}
+
+/// A prepared run, started here by the Owner: its outcome.
+pub(crate) fn started_here(vault: &mut Vault) -> RunOutcome {
+    let rows = notes(vault, 12, "rows to train on");
+    let cut = prepare(vault, rows);
+    vault.owner(verbs::START, &StartArgs { run: cut.run, base: base(), recipe: "lora-small".into(), request: request() }, home())
+}
+
+/// The orders `gpu-jobs` holds, as stored.
+pub(crate) fn orders(vault: &mut Vault) -> usize {
+    let n = vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_gpu_jobs::kinds::ORDER).count();
+    vault.reopen();
+    n
+}
+
+/// True when `value`, written with this pack's form `O`, reads with the crate's form `C` and is written back by it
+/// to the same bytes: the two forms are the same bytes, field by field.
+fn same_bytes<O: Serialize, C: Serialize + DeserializeOwned>(value: &O) -> bool {
+    let bytes = postcard::to_allocvec(value).expect("our form encodes");
+    postcard::from_bytes::<C>(&bytes).ok().and_then(|theirs| postcard::to_allocvec(&theirs).ok()) == Some(bytes)
+}
+
+fn output(answer: CallAnswer) -> Vec<u8> {
+    match answer {
+        CallAnswer::Done { output, .. } => output,
+        other => panic!("the call is done: {other:?}"),
+    }
+}
+
+/// This pack's place of a run, as `train.start` sends it, with the run's id as the caller's key.
+fn our_place(workload: Id, run: Id) -> (ours::PlaceArgs, Vec<u8>) {
+    let place = ours::PlaceArgs { workload, request: None, cutoff_ms: None, limits: ours::Limits::default(), wishes: ours::Wishes::default(), class: ours::OrderClass::Background, wait: ours::Wait::Open, retry_on: Vec::new(), rent_from: None, after: None, output_to: Some(run) };
+    (place, run.to_stored().to_vec())
+}
+
+#[test]
+fn against_the_real_gpu_jobs_a_start_places_one_order_under_the_runs_key_and_the_same_arguments_again_are_answered_that_order() {
+    let mut vault = open_with_gpu();
+    let started = started_here(&mut vault);
+    let RunState::Ordered { order } = started.state else { panic!("a start here is ordered at gpu-jobs: {:?}", started.state) };
+    assert_eq!(orders(&mut vault), 1, "one order stands");
+    // The order as gpu-jobs reads it: placed for this run, of the workload the start pinned.
+    let seen: pack_gpu_jobs::forms::OrderSeen = vault.owner(gpu_names::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, home());
+    assert_eq!(seen.row.output_to, Some(started.run), "the order names the run its outputs go to");
+    let workload: pack_gpu_jobs::forms::WorkloadSeen = vault.owner(pack_gpu_jobs::verbs::WORKLOAD_READ, &pack_gpu_jobs::forms::WorkloadRef { workload: seen.row.workload }, home());
+    assert_eq!(workload.row.pin.scope_form.as_str(), "train.scope.trainer", "the trainer's scope runs it");
+    // The SAME arguments again (the place a retry sends, byte for byte) are answered the order that stands.
+    let again = output(vault.owner_answer(gpu_names::ORDER_PLACE, &our_place(seen.row.workload, started.run), home()));
+    let outcome: pack_gpu_jobs::forms::OrderOutcome = decode(&again);
+    assert_eq!(outcome.order, order, "the same key and arguments meet the same order");
+    assert_eq!(postcard::to_allocvec(&decode::<ours::OrderOutcome>(&again)).expect("encodes"), again, "the place's answer reads in this pack's form, byte for byte");
+    assert_eq!(orders(&mut vault), 1, "and no second order is placed");
+    let run: RunSeen = vault.owner(verbs::READ, &RunRef { run: started.run }, home());
+    assert_eq!(run.row.state, RunState::Ordered { order }, "the run keeps its one order");
+}
+
+#[test]
+fn every_form_this_pack_spells_for_a_verb_of_gpu_jobs_is_the_crates_own_byte_for_byte() {
+    let id = Id::of(pack_model_training::pure::PURPOSE_RUN, &[b"a run"]);
+    let claim = ours::DeviceClaim { kind: Name::new("gpu"), count: 2, memory_mib: 16_000, features: vec!["bf16".into()], sharing: ours::Sharing::Shared };
+    let request = ours::Request { devices: vec![claim], tools: vec![ours::Tool { name: "trainer".into(), version: "1".into() }], whole_machine: true, ..request() };
+    let pin = ours::WorkloadPin { spec: b"spec".to_vec(), scope_form: Name::new("train.scope.trainer"), args: vec!["a".into()], request: request.clone(), network: Name::new("none"), require: vec![Name::new("gpu")], outputs: vec!["adapter_model.safetensors".into()], retry_safe: true, resumable: false };
+    assert!(same_bytes::<_, pack_gpu_jobs::forms::WorkloadPin>(&pin), "gpu.workload.pin's input");
+    assert!(same_bytes::<_, pack_gpu_jobs::forms::WorkloadRef>(&ours::WorkloadRef { workload: id }), "gpu.workload.pin's answer");
+    let (place, key) = our_place(id, id);
+    let place = ours::PlaceArgs { request: Some(request), cutoff_ms: Some(9), limits: ours::Limits { machines: vec![id], devices: vec!["gpu0".into()], caps: vec!["c".into()] }, wishes: ours::Wishes { machine: Some(id), warm: vec![ours::WarmInput { name: "w".into(), is_cache: true }], role: "r".into() }, retry_on: vec![Name::new("gpu.lost")], after: Some(id), ..place };
+    assert!(same_bytes::<_, (pack_gpu_jobs::forms::PlaceArgs, Vec<u8>)>(&(place, key)), "gpu.order.place's input with the caller's key");
+    assert!(same_bytes::<_, pack_gpu_jobs::forms::OrderOutcome>(&ours::OrderOutcome { order: id, state: ours::OrderState::GivenUp { why: words::ORDER_REFUSED } }), "gpu.order.place's and gpu.order.cancel's answer");
+    assert!(same_bytes::<_, pack_gpu_jobs::forms::CancelArgs>(&ours::CancelArgs { order: id, why: Name::new("train.cancelled") }), "gpu.order.cancel's input");
+    assert!(same_bytes::<_, pack_gpu_jobs::forms::OrderRef>(&ours::OrderRef { order: id }), "gpu.order.read's input");
+    assert!(same_bytes::<_, pack_gpu_jobs::forms::OutputAsk>(&ours::OutputAsk { order: id, n: 1, name: Some("adapter_config.json".into()), from: 3, len: 4 }), "gpu.output.read's input");
+    let row = ours::OutputRow { hash: core_pack_api::rows::store::BlobHash::of(b"x"), bytes: 1, declared: true, refused: None };
+    assert!(same_bytes::<_, pack_gpu_jobs::forms::OutputsSeen>(&ours::OutputsSeen { outputs: vec![(1, "adapter_config.json".into(), row)], bytes: b"x".to_vec() }), "gpu.output.read's answer");
+}
