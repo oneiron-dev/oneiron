@@ -309,8 +309,10 @@ impl At<'_> {
         let mut messages: Vec<Message> = state.heard_note.take().iter().map(|note| Message::text(Role::System, note)).collect();
         messages.extend(found.iter().map(|found| Message::text(Role::User, found)));
         messages.push(Message::text(Role::User, heard));
-        // NAMES[model-routing]: `model.generate`, bound by the purpose `voice`.
-        let answered: CallAnswered = match self.call_or_refuse(&names::MODEL_GENERATE, &CallAsked::of(Bind::Purpose(names::PURPOSE_REPLY.to_string()), messages))? {
+        // NAMES[model-routing]: `model.generate.unkept`, bound by the purpose `voice`. Off the record: the Gate
+        // keeps no answer of it, so the reply's words stand in no kept answer. The hub serves it only by an offer
+        // whose filler has reported that it keeps no answer.
+        let answered: CallAnswered = match self.call_or_refuse(&names::MODEL_GENERATE_UNKEPT, &CallAsked::of(Bind::Purpose(names::PURPOSE_REPLY.to_string()), messages))? {
             Step::Went(answered) => answered,
             Step::Waits(held) => return Ok(Some(held)),
         };

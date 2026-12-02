@@ -68,7 +68,10 @@ fn a_call_of_the_hub_is_written_and_its_answer_read_byte_for_byte_as_the_hub_doe
     assert_eq!(read.first_audio(), Some("UklGRg=="));
 
     use pack_model_routing::verbs;
-    assert_eq!([mine::names::MODEL_TRANSCRIBE, mine::names::MODEL_SPEAK, mine::names::MODEL_GENERATE, mine::names::MODEL_BIND, mine::names::MODEL_ATTEMPT_FREE], [verbs::TRANSCRIBE, verbs::SPEAK, verbs::GENERATE, verbs::BIND, verbs::ATTEMPT_FREE]);
+    assert_eq!(
+        [mine::names::MODEL_TRANSCRIBE, mine::names::MODEL_SPEAK, mine::names::MODEL_GENERATE_UNKEPT, mine::names::MODEL_BIND, mine::names::MODEL_ATTEMPT_FREE, mine::names::MODEL_ATTEMPT_FREE_UNKEPT],
+        [verbs::TRANSCRIBE, verbs::SPEAK, verbs::GENERATE_UNKEPT, verbs::BIND, verbs::ATTEMPT_FREE, verbs::ATTEMPT_FREE_UNKEPT]
+    );
 }
 
 #[test]

@@ -31,7 +31,10 @@ unguarded effect, no kind, no job, no hook, no port, no request outside the vaul
 - **The spine** (`src/body/session.rs`) calls the ported modules and reaches every other pack by a nested call:
   `model.transcribe` hears an utterance in the part that ends it (cut at `voice.utterance.max_seconds` into several
   calls); the floor decides; `recall.ask` is asked at the call's place with the roster as its audience and the deadline
-  `voice.recall.deadline`; `model.generate` writes the reply; the reply is cut into clauses in the old cadence;
+  `voice.recall.deadline`; `model.generate.unkept` writes the reply, off the record (the lead's ruling: the Gate keeps
+  no answer of it, so the reply's words stand in no kept answer; the hub serves it only by an offer whose filler has
+  REPORTED, through the hub's `model.here.report`, that it keeps no answer of its entry, and before that report a
+  reply ends `model.no_offer` inside `voice.call_refused`); the reply is cut into clauses in the old cadence;
   `egress.judge` is asked about every clause before any is spoken; `model.speak` renders each; `talk.turn.post` writes
   the turns unless `voice.transcripts.keep` is off.
 - **Rules kept from the old drivers**, each with a test beside the code: one floor; a cut retires the reply and tells
@@ -74,12 +77,12 @@ unguarded effect, no kind, no job, no hook, no port, no request outside the vaul
 
 | # | state | what holds, and the test | what does not, and why |
 |---|---|---|---|
-| 1 | NOT PASSED | Sound in parts, in the text's order; no row of the pack and no kept answer of a `voice.*` verb holds it; one receipt of `model.speak` under the act for each part: `voice_say_with_a_filler_of_the_speech_slot_returns_sound_in_parts_and_no_row_and_no_kept_answer_of_a_voice_verb_holds_sound_and_each_part_is_one_speech_receipt_under_the_act` | "No kept answer of the Store holds sound": the hub keeps the answers of `model.speak` and of its attempt, and has no twin off the record for speech (the test pins this as today): VOICE-N2, or twins of the hub. "The receipt counts the parts": a receipt carries one word and no number: VOICE-N1. |
+| 1 | NOT PASSED | Sound in parts, in the text's order; no row of the pack and no kept answer of a `voice.*` verb holds it; one receipt of `model.speak` under the act for each part: `voice_say_with_a_filler_of_the_speech_slot_returns_sound_in_parts_and_no_row_and_no_kept_answer_of_a_voice_verb_holds_sound_and_each_part_is_one_speech_receipt_under_the_act` | "No kept answer of the Store holds sound", for exactly one call: the hub keeps the answers of `model.speak` and of its attempt, and has no twin off the record for speech (NAMES-GAP[model-routing]: `model.speak.unkept`); the test pins today's kept answers as today's. "The receipt counts the parts": a receipt carries one word and no number: VOICE-N1. |
 | 2 | NOT PASSED | On the bench: `an_answered_exchange_is_two_turns_in_the_calls_thread_and_the_agents_turn_is_written_when_its_sound_was_played`, `with_voice_transcripts_keep_off_no_turn_of_the_call_is_written`. Through the Gate, with the turns switched off: `one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_with_voice_transcripts_keep_off_no_turn_is_written` | G75 (the call is one act with one receipt); the pack `talk` is not built. |
 | 3 | NOT PASSED | On the bench: `speech_held_for_the_cut_hold_with_a_word_stops_the_player_and_the_agents_turn_holds_only_what_was_played`, `a_listeners_sound_of_any_length_changes_nothing`, `speech_held_for_the_sustained_hold_takes_the_floor_with_no_clear_word`. Through the Gate: the cut and its receipt word, in the test of the whole path | G75, G42, G25: "nothing of the old reply is played after it" is the caller's player until an act stays open; the pack `talk` is not built. |
 | 4 | NOT PASSED | Through the Gate, with a member who joins in the frame's audience: `someone_who_joins_while_a_reply_plays_stops_it_and_the_receipt_ends_in_voice_cut_roster_changed`. On the bench: `someone_who_enters_during_a_reply_stops_it_and_the_receipt_ends_in_the_roster_word`, `a_reply_is_made_from_what_recall_found_for_the_roster_of_that_moment_and_then_the_transcript` | G119, G75; the pack of recall has not landed, so the guest's row is not proved through the Gate. |
 | 5 | NOT PASSED | `after_a_close_a_reopen_and_a_tick_voice_sessions_lists_no_call_and_nothing_of_the_call_is_left_open` | "The turns written before are whole": the pack `talk` is not built. No hold of money exists to be left open: a paid offer is not served (MW-1). |
-| 6 | NOT PASSED | No row of the pack and no kept answer of a `voice.*` verb holds words or sound (tests of sentences 1 and of the whole path: the sound as this pack hands it out is in no stored row) | The call's turns are the pack `talk`'s. The words heard and the reply stand in the hub's kept answers of `model.transcribe` and `model.generate`, which an erase of a turn does not reach: VOICE-N2. |
+| 6 | NOT PASSED | No row of the pack and no kept answer of a `voice.*` verb holds words or sound (tests of sentences 1 and of the whole path: the sound as this pack hands it out is in no stored row) | The call's turns are the pack `talk`'s. For exactly two calls the words stay kept: the words heard, in the hub's kept answers of `model.transcribe` and its attempt, and the clip, in those of `model.speak` (NAMES-GAP[model-routing]: `model.transcribe.unkept`, `model.speak.unkept`); the test of the whole path pins the heard words there as today's. The reply's words are in no stored row (the same test). An erase of a turn that reaches the kept answers of the acts that made it is VOICE-N2. |
 | 7 | PASSED | `a_member_with_no_grant_that_names_voice_session_is_refused_by_the_gate_and_the_body_is_not_called_and_the_owners_call_starts` (the Gate's word `grant.missing_power`) | |
 | 8 | NOT PASSED | A refused nested call ends the part with `voice.call_refused`, which carries the inner word and sentence; the caller's state is as before, so the call goes on with the next part | MW-1: a paid offer is not served, so Line takes and refuses no hold; G21. |
 | 9 | NOT PASSED | No socket, no outside request, no delete: `the_declaration_names_three_verbs_and_no_kind_job_hook_port_or_outside_request`, and every call on the bench answers an empty batch. A verdict "stop" cuts the reply: `with_a_rule_of_egress_policy_in_force_a_verdict_stop_cuts_the_reply_with_voice_cut_by_verdict` (the real pack, a pattern the Owner wrote, and the same question answered in sound once the pattern is gone) | "With no rule no call of `egress.judge` is made": this body cannot know whether a rule of another pack is in force; it waits for a read verb of `egress-policy`. Today: no call when that pack is not installed, one call a clause when it is. |
@@ -94,9 +97,10 @@ pack to reach (below).
 Of this pack: nothing. It declares no kind and writes no row; the answers of `voice.say` and `voice.session` are not
 kept; no refusal carries a word of content. The state of a call is handed to the caller and kept nowhere.
 
-Not of this pack, and still there: the Gate's kept answers of the hub's verbs this body calls hold the words heard
-(`model.transcribe`), the reply (`model.generate`) and the clip (`model.speak`), and of each their attempt. An erase of
-a turn does not reach them. The hub has a twin off the record for `model.generate` alone.
+Not of this pack, and still there: the Gate's kept answers of two of the hub's verbs this body calls hold the words
+heard (`model.transcribe`) and the clip (`model.speak`), and of each their attempt. An erase of a turn does not reach
+them. The hub has a twin off the record for `model.generate` alone, and the reply is asked through it: the reply's
+words are in no stored row (proved by a scan in the test of the whole path).
 
 ## What is NOT done, each with its reason
 
@@ -116,8 +120,9 @@ a turn does not reach them. The hub has a twin off the record for `model.generat
 - **The offer to say more than a listener may hear** (the old `genui/voice_offer.rs`): not started.
 - **Live words while the person speaks** (`live_words`), the stream meter of `pcm`, the playout queue and the render
   buffer: ported and not called; they belong to an act that stays open.
-- **After a hold**: a nested call whose answer is not kept (`egress.judge`) is "done, not at hand" when the act runs
-  again, and the part is refused `voice.answer_not_at_hand`.
+- **After a hold**: a nested call whose answer is not kept (`egress.judge`, `model.generate.unkept`) is "done, not at
+  hand" when the act runs again for another call that was held, and the part is refused `voice.answer_not_at_hand`;
+  a reply whose own filler asked first is handed its answer once.
 - **A second machine**: nothing of a call is on any machine but the caller's.
 
 ## Old lines each piece stands for

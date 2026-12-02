@@ -184,6 +184,10 @@ pub fn vault_with(egress: bool) -> Vault {
     ] {
         assert_eq!(changed, RowsChanged { put: 1, removed: 0 });
     }
+    // The reply of a call is asked off the record, and the hub serves such a call only by an offer whose filler
+    // has REPORTED that it keeps no answer: the Owner runs the hub's report once (its job runs it daily).
+    let reported: RowsChanged = vault.owner(hub::HERE_REPORT, &(), home());
+    assert!(reported.put >= 1, "the filler's report is kept: {reported:?}");
     vault
 }
 

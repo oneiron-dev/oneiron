@@ -3,7 +3,7 @@
 `id | the signature or behaviour needed | why, in ten words | which sentence it blocks`
 
 - VOICE-N1 | a number a body states for its done act's receipt, beside the word (`Answer::counting(n)`), kept as a number and never as text | "the receipt counts the parts" has no carrier today | sentence 1 (today the count is read from the receipts of the nested speech calls, one a part)
-- VOICE-N2 | a caller says of ONE nested call that its answer is kept nowhere (a mark in the frame of `call_verb`), whatever the called verb declares; or an erase of a row reaches the kept answers of the acts that made it | sound and spoken words stay in another pack's kept answers | sentences 1 and 6
+- VOICE-N2 | an erase of a turn reaches the Gate's kept answers of the acts that made it (the nested calls whose answers became the turn's words) | words of an erased turn stay in kept answers | sentence 6 (and sentence 1 for the clip); narrowed by the lead: the reply is asked off the record through the hub's own twin, and hearing and speech wait for twins of the hub, not for the core
 
 Known by their ids in the pack's brief, not filed again; each with the sentence it blocks:
 

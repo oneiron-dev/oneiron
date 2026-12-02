@@ -124,9 +124,15 @@ fn one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_w
     let (ended, receipt) = part(&mut vault, Some(cut.state.clone()), 3_000, PartIn::HangUp, &[]);
     assert_eq!((ended.parts, receipt.word), (vec![PartOut::Ended], Some(receipt_words::ENDED)));
     // No turn was written and nothing of the call is in a row of this pack or in a kept answer of its verbs: the
-    // sound as this pack hands it out is in no stored row. (The words stand in the hub's kept answers: see the notes.)
+    // sound as this pack hands it out is in no stored row.
     assert_eq!(asked(&mut vault).len(), 4, "the cut and the end reached no filler");
     assert_eq!(vault.tables_holding(&handed_out(first)), Vec::<String>::new());
+    // The reply was asked off the record (`model.generate.unkept`): its words stand in no stored row at all.
+    assert_eq!(vault.tables_holding(b"answer-4c1d"), Vec::<String>::new());
+    // TODAY: the words heard stand in the Gate's kept answers of `model.transcribe` and its attempt, and nowhere
+    // else: the hub has no twin off the record for hearing. This turns round when it has one.
+    let kept = vault.tables_holding(b"what-was-heard-3b7e");
+    assert!(!kept.is_empty() && kept.iter().all(|table| table.starts_with("gate.call")), "{kept:?}");
     let stored = vault.stored_rows();
     assert!(stored.iter().all(|(key, row)| !key.table.as_str().starts_with("voice.") && !key.table.as_str().starts_with("talk.") && !row.kind.as_str().starts_with("voice.")), "no turn and no row of the pack");
     vault.reopen();

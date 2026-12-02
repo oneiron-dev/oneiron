@@ -12,12 +12,15 @@ use std::collections::BTreeMap;
 /// The names of the verbs called, and the words of theirs this body reads.
 pub mod names {
     use core_pack_api::base::register::Name;
-    // NAMES[model-routing]: the three kinds of call, and the two verbs its walk calls inside them (its part 2).
+    // NAMES[model-routing]: the three kinds of call, and the verbs its walk calls inside them (its part 2).
     pub const MODEL_TRANSCRIBE: Name = Name::new("model.transcribe");
     pub const MODEL_SPEAK: Name = Name::new("model.speak");
-    pub const MODEL_GENERATE: Name = Name::new("model.generate");
+    /// The reply of a call is asked off the record: the Gate keeps no answer of this verb, so the reply's words
+    /// stand in no kept answer. (The hub has no such twin for hearing and for speech yet.)
+    pub const MODEL_GENERATE_UNKEPT: Name = Name::new("model.generate.unkept");
     pub const MODEL_BIND: Name = Name::new("model.bind");
     pub const MODEL_ATTEMPT_FREE: Name = Name::new("model.attempt.free");
+    pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
     // NAMES[agent-voices]
     pub const VOICE_FOR: Name = Name::new("agentvoice.voice_for");
     pub const NO_VOICE: &str = "agentvoice.no_voice";
@@ -33,7 +36,7 @@ pub mod names {
     pub const TALK_TURN_POST: Name = Name::new("talk.turn.post");
 
     /// Every verb of another pack this body calls: the pack's own Grant names them.
-    pub const ALL_CALLED: &[Name] = &[MODEL_TRANSCRIBE, MODEL_SPEAK, MODEL_GENERATE, MODEL_BIND, MODEL_ATTEMPT_FREE, VOICE_FOR, EGRESS_JUDGE, RECALL_ASK, TALK_TURN_POST];
+    pub const ALL_CALLED: &[Name] = &[MODEL_TRANSCRIBE, MODEL_SPEAK, MODEL_GENERATE_UNKEPT, MODEL_BIND, MODEL_ATTEMPT_FREE, MODEL_ATTEMPT_FREE_UNKEPT, VOICE_FOR, EGRESS_JUDGE, RECALL_ASK, TALK_TURN_POST];
 
     /// The role each kind of call binds by (the hub's part 6: what the old code bound them by).
     pub const ROLE_HEAR: &str = "asr";

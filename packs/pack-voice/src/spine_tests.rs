@@ -96,7 +96,7 @@ impl CoreCalls for Script {
             let nth = self.hears.replace(self.hears.get() + 1);
             made.push(Made::Hear { wav_bytes: base64::engine::general_purpose::STANDARD.decode(data).unwrap().len() });
             answered(vec![Part::Text { text: self.heard[nth % self.heard.len()].to_string(), signature: None }], Finish::Stop)
-        } else if verb == &names::MODEL_GENERATE {
+        } else if verb == &names::MODEL_GENERATE_UNKEPT {
             made.push(Made::Reply { messages: text_of(&postcard::from_bytes(&args).unwrap()) });
             answered(vec![Part::Text { text: self.reply.to_string(), signature: None }], self.finish.clone())
         } else if verb == &names::MODEL_SPEAK {
