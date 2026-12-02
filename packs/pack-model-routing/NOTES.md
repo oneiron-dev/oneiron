@@ -1,12 +1,12 @@
 # The model routing pack: notes of the first build and of its three mend runs
 
 ## The three numbers (measured on the builders' machine, under load 24 to 41 on 30 threads, at the third mend run's tip)
-- Lines of Rust: 5,723 (4,541 under `src/`, its unit tests included; 1,182 of tests through the base host). The third
-  mend run added 286 lines of code and took out 74, and added 287 lines of tests and took out 77, over 14 files. The
+- Lines of Rust: 5,831 (2,380 of them tests, by `tools/check_budget.py`). The third mend run added 341 lines of code
+  and took out 77, and added 343 lines of tests and took out 77, over 14 files. The
   old code this pack stands for is 51,413 lines, of which 13,423 are dropped and 18,930 belong to two other packs.
 - `cargo check -p pack-model-routing` after a one-line edit: about 6 s under load 40 (0.74 s at the second run's tip,
   under less load); the test build after an edit of the body: about 10 s.
-- `cargo test -p pack-model-routing`: 120 tests (84 of the crate, 36 through the base host in one binary); the door
+- `cargo test -p pack-model-routing`: 122 tests (85 of the crate, 37 through the base host in one binary); the door
   tests run in 4 to 11 s under load. `tools/test_change.py`: see the hand-in.
 
 ## How this branch was built
@@ -97,14 +97,21 @@ reader gives it:
 - HIGH 8, the schema: `schema_fit` holds a reply in full or refuses the schema before a send: the gate's table.
 - THE PORT'S FORMS, each at the END of its form (for `model-wire`, its lines MW-11 and MW-18): (1) a partial:
   `Terminal::partial`, carried to `CallAnswered::partial`; the call is served and no rest starts. (2) the raw controls
-  a caller may send: `Provider::raw_controls` to `SlotRequest::raw_controls` (the admission's list is the provider
-  row's; `CallAsked` has no field for the controls' values yet, so `provider_options` stays empty: open). (3)
+  a caller may send, AS THE OLD ADMISSION HAD THEM (old `crates/oneiron-model/src/llm/catalog.rs`,
+  `admit_raw_controls`, read in this run): a raw spelling of a typed control needs the ability the typed field needs.
+  `forms::raw_control_needs` is that rule; an attempt fails a request as unsupported before its filler is called when
+  a parameter spells a control the model's row lacks (`gate::a_raw_parameter_that_spells_a_typed_control_...`); and
+  `SlotRequest::raw_controls` names the spellings the model admits, for a filler's own forwarding. (`CallAsked` has no
+  field for provider options yet, so `provider_options` stays empty: open.) (3)
   `ModelAbility::Prefill` and `ReasoningHistory` to `ModelLimits::prefill` and `reasoning_history`. (4) the model
   ADMITTED: NO new field of the port. The filler is handed the admitted name (`SlotRequest::model`) and this pack
   accounts usage to the offer's model; what was missing was the provider's echo beside it:
   `ServedBy::model_answered` (old `models/served.rs`, FIX 8314;
   `gate::a_served_call_names_the_model_admitted_and_beside_it_...`). (5) `Provider::max_output_tokens` to
-  `ModelLimits::provider_max_output_tokens`.
+  `ModelLimits::provider_max_output_tokens`: the old `OutputCap`'s ceiling (old `models/output_cap.rs`, read in this
+  run: the lower of the asked figure and the ceiling, and the ceiling when none was asked); its fallback and the
+  name of the field are the wire's. (1) was checked against old `models/rerank/outcome.rs` (`RerankPartial`: the
+  scores of the batches that finished, and why it stopped): the scores are the `Score` parts, the stop is `partial`.
 - MED 33 (the key at 0), MED 22 and the earlier reading's PORT 8 (the model that answered), LOW 38 (a fixture's
   name), LOW 40 (the schedule's `DAY_MS`), LOW 41 (a score's date is a day the calendar has): mended. MED 19 in part:
   "ready here" is for the KIND of call the filler's report lists for the model
