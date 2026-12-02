@@ -136,6 +136,11 @@ fn erase_an_event_its_claims_its_passports_and_its_kept_calendar_text_are_gone_i
     // kept text, its document, its lineage.
     let before: Vec<_> = rows.iter().map(|(key, _)| key.clone()).filter(|key| is_content(key) && key.key.starts_with(&review.to_stored())).collect();
     assert!(before.len() >= 8 && before.iter().any(|key| key.table.as_str() == "calendar.source_text"), "{before:?}");
+    // The kept text itself is the event's own lines of the file, byte for byte, as the large bytes of its row.
+    let exact = b"SUMMARY:quarterly review\r\nDESCRIPTION:bring the figures of the quarter\r\nEND:VEVENT\r\n";
+    let large = vault.large_bytes_holding(exact);
+    vault.reopen();
+    assert!(large.iter().any(|tables| tables.contains("calendar.source_text")), "the event's lines stand exact in the large bytes of its kept text: {large:?}");
     vault.erase_confirmed(&entity_key(review), home());
     // Tick by tick until the erase's commit; then the store is read right after that commit, before any other tick.
     let erase = (0..8).find_map(|_| vault.ticks(1).into_iter().find(|receipt| receipt.changed.contains(&entity_key(review)))).expect("the erase is committed within eight ticks");
@@ -152,6 +157,9 @@ fn erase_an_event_its_claims_its_passports_and_its_kept_calendar_text_are_gone_i
         let left = vault.tables_holding(words);
         vault.reopen();
         assert!(left.is_empty(), "{:?} is still in {left:?}", String::from_utf8_lossy(words));
+        let left = vault.large_bytes_holding(words);
+        vault.reopen();
+        assert!(left.is_empty(), "{:?} is still in the large bytes of {left:?}", String::from_utf8_lossy(words));
     }
     assert_eq!(read(&mut vault, offsite).summary, "team offsite", "the other event of the file stays");
 

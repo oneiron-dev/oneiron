@@ -204,7 +204,7 @@ fn walked<'q>(call: &Call, query: &'q OccurrencesQuery) -> Result<(AnswerZone<'q
 /// holds none, and like every waiting revision it frees none.
 fn held_of(call: &Call, event: &EventState) -> Vec<EventState> {
     let waiting = call.view.scan(&crate::kinds::SOURCE_TEXT, &event.id.0.to_stored()).into_iter().filter(|(key, row)| key.ends_with(super::import::WAITING) && row.place.is_inside(&call.cx.place));
-    waiting.filter_map(|(_, row)| row.read_in_form::<crate::forms::SourceTextRow>().ok()).filter(|row| !row.text.is_empty()).map(|row| event.as_waiting(&row.claims, (row.start_utc, row.end_utc))).collect()
+    waiting.filter_map(|(_, row)| row.read_in_form::<crate::forms::SourceTextRow>().ok()).filter(|row| row.kept.is_some()).map(|row| event.as_waiting(&row.claims, (row.start_utc, row.end_utc))).collect()
 }
 
 /// `calendar.busy`: merged spans, no id and no title.

@@ -80,6 +80,19 @@ fn memorys_own_reads_give_a_member_of_another_place_no_row_of_an_imported_event_
         CallAnswer::Held { .. } => false,
     };
     assert!(by_key(vault.call_as(&member.key, READ_ROW, &event, elsewhere())) && by_key(vault.call_as(&member.key, READ_ROW, &event, home())), "the event's row by its key");
+    // The kept calendar text is a row of the pack's own table that is read by the readers of its sources, and its
+    // one source is its event: Memory's move wrote its lineage. The member, who is not shown the event, is given
+    // nothing of that kind by the core's own read.
+    let kept = pack_calendar::kinds::SOURCE_TEXT;
+    assert_eq!(pack_calendar::declaration().kinds.iter().find(|kind| kind.name == kept).map(|kind| kind.readers.clone()), Some(core_pack_api::rows::store::ReaderRule::ReadersOfSources), "its kind is read by the readers of its sources");
+    let system = core_pack_api::base::fingerprint::Id::of(pack_calendar::purposes::TEXT, &[TEAM.as_bytes()]).to_hex();
+    let text_key = [event_of("kept-0001@example.com").to_stored().as_slice(), b"/text/", system.as_bytes()].concat();
+    let rows = stored(&mut vault);
+    assert!(rows.iter().any(|(key, row)| key.table == kept && key.key == text_key && row.kind == kept), "the admitted revision's kept text is stored");
+    assert!(rows.iter().any(|(key, row)| key.table.as_str() == "memory.lineage" && proofs_host::holds(&key.key, &text_key) && proofs_host::holds(&row.body, &event.key)), "its lineage row names the event as its source");
+    for place in [elsewhere(), home()] {
+        assert!(nothing(vault.call_as(&member.key, READ_BY_KIND, &of_kind(&kept), place)), "the kept text at {place:?}");
+    }
     let stranger = vault.let_in("cal", None);
     assert!(matches!(vault.call_as(&stranger.key, READ_ROW, &event, home()), CallAnswer::Refused { .. }), "no Grant, no read");
     assert!(matches!(vault.call_as(&stranger.key, READ_BY_KIND, &of_kind(&pack_calendar::kinds::PASSPORT), home()), CallAnswer::Refused { .. }));
@@ -102,6 +115,30 @@ fn an_erase_reaches_everything_with_the_body_switched_off() {
     }
     let rows: Vec<_> = vault.tables_holding(&event.to_stored()).into_iter().filter(|table| table.starts_with("calendar.") || table.starts_with("memory.claim") || table.starts_with("memory.entity") || table.starts_with("memory.lineage")).collect();
     assert!(rows.is_empty(), "no row of the event, no claim about it and no lineage row is left: {rows:?}");
+}
+
+/// The same for an imported event and its kept calendar text: with the body switched off, the event's erase takes
+/// the text's row (a row of the pack's own table, written from the event) and the large bytes it uses.
+#[test]
+fn an_erase_reaches_an_imported_events_kept_text_and_its_large_bytes_with_the_body_switched_off() {
+    let mut vault = opened();
+    import(&mut vault, team_file(0, "quarterly review"), false);
+    settle(&mut vault, true);
+    let words = b"bring the figures of the quarter";
+    let held = vault.tables_holding(words);
+    vault.reopen();
+    assert!(held.iter().any(|table| table.starts_with("calendar.source_text")), "first, the words stand in the kept text's row: {held:?}");
+    let large = vault.large_bytes_holding(words);
+    vault.reopen();
+    assert!(!large.is_empty(), "and in its large bytes");
+    proofs_host::done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase(&entity_key(event_of(REVIEW_UID)), home());
+    let left = vault.tables_holding(words);
+    vault.reopen();
+    assert!(left.is_empty(), "no stored row holds the words: {left:?}");
+    let left = vault.large_bytes_holding(words);
+    vault.reopen();
+    assert!(left.is_empty(), "no large bytes hold the words: {left:?}");
 }
 
 /// The pull armed by the attach fires as the pack's own act, with no step by hand.

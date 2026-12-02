@@ -604,16 +604,21 @@ pub struct AccountRow {
 
 /// `calendar.source_text`: keyed by the event's stored id, then `/text/`, then a fingerprint of the system: the calendar
 /// text of the ADMITTED revision from that system. The same key with `/waiting` after it: the revision of that system
-/// that waits for the review, apart from the admitted one until the decision. Both go with the event's erase.
+/// that waits for the review, apart from the admitted one until the decision. Both are written FROM the event (their
+/// readers are the event's) and go with the event's erase, their large bytes with them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceTextRow {
     pub system: String,
     /// The event's span on the UTC clock as the whole text gave it (`0, 0`: civil time).
     pub start_utc: u64,
     pub end_utc: u64,
-    /// One VCALENDAR that holds the event's own VEVENT, property by property as it came. Empty on the row of an
-    /// absence that waits.
-    pub text: Vec<u8>,
+    /// The words the parser decoded from this revision's text: what an approval writes to the event.
+    pub summary: String,
+    pub description: String,
+    /// The event's own lines of the calendar text, byte for byte as they came: the large bytes this row uses, and
+    /// their length. None on the row of an absence, which has no text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<(core_pack_api::rows::store::BlobHash, u64)>,
     /// On the row of a revision that waits: the claims that revision stated. The review answers for exactly
     /// these, and a newer revision of the same system replaces exactly these.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

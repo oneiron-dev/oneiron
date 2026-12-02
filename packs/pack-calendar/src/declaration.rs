@@ -7,7 +7,7 @@ use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Sync, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY};
-use core_pack_api::rows::store::{DocumentForm, KindDecl, Shape};
+use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -47,16 +47,18 @@ pub fn declaration() -> Declaration {
 }
 
 /// The kinds. An event is an Entity with a document; each fact of it is a Claim whose kind is its predicate. The
-/// event's erase takes its claims, its kept calendar text, its lineage and its archive mark. The two tables carry
-/// no reader rule: only this body reads them, and it cuts each row to the call's place and to an event the act's
-/// view gives.
+/// event's erase takes its claims, its kept calendar text, its lineage and its archive mark. A kept calendar text
+/// is a row of the pack's own table that is READ BY THE READERS OF ITS SOURCES: every put of it is Memory's move
+/// that writes it FROM its event, so a reader who is not shown the event is not given its text. The account's
+/// table carries no reader rule and no word of an event: only this body reads it, cut to the call's place.
 fn declared_kinds() -> Vec<KindDecl> {
     let mut event = KindDecl::new(kinds::EVENT, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     event.indexed.words = true;
     event.erased_with = kinds::CLAIMS.iter().cloned().chain([kinds::SOURCE_TEXT, KIND_LINEAGE, KIND_ARCHIVE_MARK]).collect();
     let claim = |name: &Name| KindDecl::new(name.clone(), TABLE_CLAIM, Shape::Claim);
     let table = |name: Name| KindDecl::new(name.clone(), name, Shape::Table);
-    std::iter::once(event).chain(kinds::CLAIMS.iter().map(claim)).chain([table(kinds::SOURCE_TEXT), table(kinds::ACCOUNT)]).collect()
+    let kept_text = table(kinds::SOURCE_TEXT).read_by(ReaderRule::ReadersOfSources);
+    std::iter::once(event).chain(kinds::CLAIMS.iter().map(claim)).chain([kept_text, table(kinds::ACCOUNT)]).collect()
 }
 
 /// The port a connector pack fills. Every member answers inside the vault, while the caller's body runs; the

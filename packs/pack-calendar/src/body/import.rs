@@ -36,8 +36,8 @@ use crate::{kinds, words};
 use core_pack_api::Answer;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{ClaimId, EntityId, NewEntity, Source, claim_key};
-use core_pack_api::rows::scope::level;
-use core_pack_api::rows::store::{Batch, Draft, RowKey};
+use core_pack_api::rows::scope::{Place, level};
+use core_pack_api::rows::store::{Batch, ByteRange, Draft, RowKey};
 use std::collections::BTreeSet;
 
 /// The key of the kept calendar text of the ADMITTED revision of `event` from `system`: under the event's stored
@@ -74,17 +74,53 @@ fn ids(claims: &[&ClaimSeen]) -> Vec<ClaimId> {
     claims.iter().map(|claim| claim.id).collect()
 }
 
-fn waiting_draft(event: &EventState, row: &SourceTextRow) -> Result<Draft, Refusal> {
-    Draft::in_form(waiting_key(event.id, &row.system), kinds::SOURCE_TEXT, event.place, row).map_err(|_| text_unreadable("the waiting revision does not write as its form"))
+/// Puts one revision's row FROM its event, through Memory's move for a source the same batch may put: the row's
+/// readers are the event's, and the event's erase takes it. `batch` is the act's batch so far, the event's own put
+/// in it where this act writes the event; the row's large bytes are bound in the same batch.
+fn put_text_row(call: &Call, key: RowKey, event: EntityId, place: Place, row: &SourceTextRow, batch: Batch) -> Result<Batch, Refusal> {
+    let draft = Draft::in_form(key.clone(), kinds::SOURCE_TEXT, place, row).map_err(|_| text_unreadable("the kept text does not write as its form"))?;
+    let beside = call.core.memory().put_table_row_in_batch(call.view, call.kind(&kinds::SOURCE_TEXT), &call.writer(), draft, &[event_key(event)], &batch)?;
+    let batch = batch.and(beside);
+    Ok(match row.kept {
+        Some((bytes, _)) => batch.use_blob(key, bytes),
+        None => batch,
+    })
+}
+
+/// The large bytes of the row at `from`, staged again by this act so that the row it writes can use them: bytes
+/// are bound only by the act that staged them.
+fn staged_again(call: &Call, from: &RowKey, kept: Option<(core_pack_api::rows::store::BlobHash, u64)>) -> Result<Option<(core_pack_api::rows::store::BlobHash, u64)>, Refusal> {
+    let Some((bytes, len)) = kept else { return Ok(None) };
+    let text = call.core.read_blob(call.view, from, &bytes, ByteRange { from: 0, len })?;
+    Ok(Some((call.core.stage_blob(&text)?, len)))
 }
 
 fn text_unreadable(why: impl std::fmt::Display) -> Refusal {
     refuse(words::TEXT_UNREADABLE, why.to_string())
 }
 
-/// One event's own text as a calendar of its own, so that the settle reads its words again.
-fn kept_text(event: &ParsedVEvent) -> Vec<u8> {
-    [b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//calendar//kept text//EN\r\n".as_slice(), &event.raw_component, b"END:VCALENDAR\r\n"].concat()
+/// One event of a text, with its own lines of that text byte for byte as they came.
+pub(crate) struct Came {
+    pub event: ParsedVEvent,
+    pub raw: Vec<u8>,
+}
+
+/// The stretch of `text` of each of its events, in the text's order: from the line that begins the event to the end
+/// of the line that ends it. A folded line begins with a blank, so no continuation of a value is read as either.
+fn own_lines(text: &[u8]) -> Vec<&[u8]> {
+    let (mut found, mut begun, mut at) = (Vec::new(), None, 0);
+    for line in text.split_inclusive(|byte| *byte == b'\n') {
+        let word = line.strip_suffix(b"\n").unwrap_or(line);
+        let word = word.strip_suffix(b"\r").unwrap_or(word);
+        if begun.is_none() && word.eq_ignore_ascii_case(b"BEGIN:VEVENT") {
+            begun = Some(at);
+        } else if let Some(from) = begun.filter(|_| word.eq_ignore_ascii_case(b"END:VEVENT")) {
+            found.push(&text[from..at + line.len()]);
+            begun = None;
+        }
+        at += line.len();
+    }
+    found
 }
 
 fn fact_of(value: CalendarClaimValue) -> Option<Fact> {
@@ -149,18 +185,24 @@ pub(crate) fn import(call: &Call, args: ImportArgs) -> Result<Answer, Refusal> {
 /// Lands the events of one calendar text under `system`, at the call's place, each held for the review.
 pub(crate) fn import_text(call: &Call, system: &str, text: &[u8], whole_view: bool) -> Result<(ImportAnswer, Batch), Refusal> {
     // A text that does not read whole fails whole: a parse failure is never read as events removed.
-    let feed = parse_ics_feed(text).map_err(text_unreadable)?;
-    import_events(call, system, &feed.events, whole_view)
+    import_events(call, system, &parsed(text)?, whole_view)
 }
 
-/// Reads one calendar text whole, or refuses with the pack's word for a text that does not read.
-pub(crate) fn parsed(text: &[u8]) -> Result<Vec<ParsedVEvent>, Refusal> {
-    parse_ics_feed(text).map(|feed| feed.events).map_err(text_unreadable)
+/// Reads one calendar text whole, each event with its own lines, or refuses with the pack's word for a text that
+/// does not read. A text whose events' own lines cannot be cut out exactly is refused too: a text is kept exact or
+/// not at all.
+pub(crate) fn parsed(text: &[u8]) -> Result<Vec<Came>, Refusal> {
+    let feed = parse_ics_feed(text).map_err(text_unreadable)?;
+    let own = own_lines(text);
+    if own.len() != feed.events.len() {
+        return Err(text_unreadable("the lines of each event cannot be told apart in the text"));
+    }
+    Ok(feed.events.into_iter().zip(own).map(|(event, raw)| Came { event, raw: raw.to_vec() }).collect())
 }
 
 /// Lands parsed events under `system`, at the call's place, each held for the review. `whole_view`: the events
 /// are every event the system holds, so one that is absent is ended on the basis "absent".
-pub(crate) fn import_events(call: &Call, system: &str, events: &[ParsedVEvent], whole_view: bool) -> Result<(ImportAnswer, Batch), Refusal> {
+pub(crate) fn import_events(call: &Call, system: &str, events: &[Came], whole_view: bool) -> Result<(ImportAnswer, Batch), Refusal> {
     check_uid(system)?;
     let place = call.cx.place;
     let now = call.now_secs();
@@ -168,15 +210,16 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[ParsedVEvent], 
     let (mut output, mut erased_here, mut batch) = (ImportOutput::default(), 0u32, Batch::new());
     let (mut carried, mut written_here): (BTreeSet<EntityId>, BTreeSet<EntityId>) = (BTreeSet::new(), BTreeSet::new());
     // Every event's values are checked before anything is written: one value out of bounds refuses the text.
-    for parsed in events {
+    for Came { event: parsed, .. } in events {
         let exception = parsed.properties.recurrence_id_utc.map(|original| CalendarSeriesExceptionValue { master_ref: event_id(&place, &parsed.uid).1, uid: parsed.uid.clone(), original_start_utc: original });
         check_uid(&parsed.uid)?;
         check_import_values(&import_claim_values(parsed)).map_err(bad_value)?;
         exception.as_ref().map_or(Ok(()), check_series_exception).map_err(bad_value)?;
     }
     // A master before its detached occurrences, in the text's order within each.
-    let (masters, detached): (Vec<&ParsedVEvent>, Vec<&ParsedVEvent>) = events.iter().partition(|event| event.properties.recurrence_id_utc.is_none());
-    for parsed in masters.into_iter().chain(detached) {
+    let (masters, detached): (Vec<&Came>, Vec<&Came>) = events.iter().partition(|came| came.event.properties.recurrence_id_utc.is_none());
+    for came in masters.into_iter().chain(detached) {
+        let parsed = &came.event;
         // A detached occurrence is an event of its own, keyed by its series and the start it replaces.
         let exception = parsed.properties.recurrence_id_utc.map(|original| CalendarSeriesExceptionValue { master_ref: event_id(&place, &parsed.uid).1, uid: parsed.uid.clone(), original_start_utc: original });
         let own_uid = exception.as_ref().map_or(parsed.uid.clone(), |exception| occurrence_uid(&parsed.uid, exception.original_start_utc));
@@ -243,9 +286,11 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[ParsedVEvent], 
             }
             Err(refusal) => return Err(refusal),
         };
-        let kept = SourceTextRow { system: system.to_owned(), start_utc: span.0, end_utc: span.1, text: kept_text(parsed), claims: written.stated };
-        let row = Draft::in_form(waiting_key(id, system), kinds::SOURCE_TEXT, existing.as_ref().map_or(place, |event| event.place), &kept).map_err(|_| text_unreadable("the kept text does not write as its form"))?;
-        batch = batch.and(written.batch).put(row);
+        // The event's own lines, exact, as the large bytes of the waiting revision's row; the row is written from
+        // the event this batch puts.
+        let bytes = call.core.stage_blob(&came.raw)?;
+        let kept = SourceTextRow { system: system.to_owned(), start_utc: span.0, end_utc: span.1, summary: said.summary.clone(), description: said.description.clone(), kept: Some((bytes, came.raw.len() as u64)), claims: written.stated };
+        batch = put_text_row(call, waiting_key(id, system), id, existing.as_ref().map_or(place, |event| event.place), &kept, batch.and(written.batch))?;
         written_here.insert(id);
         if written.created {
             output.landed += 1;
@@ -288,7 +333,8 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[ParsedVEvent], 
                 continue;
             }
             // The absence is this system's waiting revision now: no text, and the claims it stated.
-            batch = batch.put(waiting_draft(&event, &SourceTextRow { system: system.to_owned(), start_utc: 0, end_utc: 0, text: Vec::new(), claims: written.stated })?);
+            let absence = SourceTextRow { system: system.to_owned(), start_utc: 0, end_utc: 0, summary: String::new(), description: String::new(), kept: None, claims: written.stated };
+            batch = put_text_row(call, waiting_key(event.id, system), event.id, event.place, &absence, batch)?;
             output.cancelled += u32::from(ended);
             output.proposed += 1;
         }
@@ -383,17 +429,22 @@ pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
         // this approval did not close, and what is accepted now. Accepted with a text, the waiting text becomes the
         // admitted one and the text of the revision before it is replaced.
         let stands: Vec<ClaimId> = own_claims.iter().copied().filter(|claim| !closed.contains(claim)).chain(ids(&waiting)).collect();
-        let admitted = if revision_waits { row.clone() } else { own.unwrap_or_else(|| SourceTextRow { text: Vec::new(), ..row.clone() }) };
-        batch = batch.put(Draft::in_form(text_key(event.id, &args.system), kinds::SOURCE_TEXT, event.place, &SourceTextRow { claims: stands, ..admitted }).map_err(|_| text_unreadable("the kept text does not write as its form"))?);
-        let (label, document, span) = if revision_waits {
-            let feed = parse_ics_feed(&row.text).map_err(text_unreadable)?;
-            let parsed = feed.events.first().ok_or_else(|| text_unreadable("the kept text holds no event"))?;
-            (parsed.summary.clone().unwrap_or_default(), Some(parsed.description.clone().unwrap_or_default()), (row.start_utc, row.end_utc))
+        // The row is put again by this act, so its large bytes are staged again by this act: the waiting text's when
+        // it becomes the admitted one, else the admitted text's own.
+        let admitted = if revision_waits {
+            SourceTextRow { kept: staged_again(call, &waiting_key(event.id, &args.system), row.kept)?, ..row.clone() }
         } else {
-            (event.body.label.clone(), None, event.span())
+            match own {
+                Some(own) => SourceTextRow { kept: staged_again(call, &text_key(event.id, &args.system), own.kept)?, ..own },
+                None => SourceTextRow { summary: String::new(), description: String::new(), kept: None, ..row.clone() },
+            }
         };
+        let admitted = SourceTextRow { claims: stands, ..admitted };
+        let (label, document, span) = if revision_waits { (row.summary.clone(), Some(row.description.clone()), (row.start_utc, row.end_utc)) } else { (event.body.label.clone(), None, event.span()) };
         let new = NewEntity { origin: event_id(&event.place, event.uid()).0, place: event.place, label, fields: fields_of(event.uid(), event.revision().saturating_add(1), span), level: level::PRIVATE, document, source: Source::Imported, written_from: Vec::new() };
         batch = batch.and(memory.put_entity(call.view, call.kind(&kinds::EVENT), &writer, new)?.1);
+        // The admitted row, written from the event this batch has just put again.
+        batch = put_text_row(call, text_key(event.id, &args.system), event.id, event.place, &admitted, batch)?;
         for claim in &waiting {
             batch = batch.and(memory.accept_claim(call.view, call.kind(&claim.fact.predicate()), &writer, event.id, claim.id)?);
         }
