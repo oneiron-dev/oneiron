@@ -11,3 +11,84 @@ fn the_declaration_validates_and_the_body_is_pinned_to_it() {
     assert_eq!(core_pack_api::CompiledBody::pin(&body()), decl.pin());
     assert_eq!(Declaration::decode(&decl.encode()), Ok(decl.canonical()));
 }
+
+mod the_verb_of_a_click {
+    use crate::effect_class::{EFFECT_CLASSES, EFFECT_PAY, EFFECT_SEND, EFFECT_UNKNOWN, effect_class_on};
+    use crate::press::{Control, STRICTEST_FIRST, class_of_click, class_of_press_verb, press_verb_of, verb_of_click};
+    use crate::verbs;
+    use proptest::prelude::*;
+
+    fn rank(class: &str) -> usize {
+        STRICTEST_FIRST.iter().position(|c| *c == class).expect("one of the five classes")
+    }
+
+    /// Names made of the words the rule knows and of words it does not, in any order and case.
+    fn a_name() -> impl Strategy<Value = String> {
+        let word = prop_oneof![Just("pay"), Just("Send"), Just("DELETE"), Just("publish"), Just("sign"), Just("in"), Just("submit"), Just("help"), Just("next"), Just("row"), Just("")];
+        proptest::collection::vec(word, 0..5).prop_map(|words| words.join(" "))
+    }
+
+    fn a_listing() -> impl Strategy<Value = Option<Option<&'static str>>> {
+        prop_oneof![Just(None), Just(Some(None)), proptest::sample::select(EFFECT_CLASSES.to_vec()).prop_map(|class| Some(Some(class))), Just(Some(Some("browser.not_a_class")))]
+    }
+
+    proptest! {
+        /// Money and logins stand behind a click: whatever is listed for a control and wherever the box is signed
+        /// in, a control whose name gives a class is never clicked under `browser.act` and never under a verb of a
+        /// weaker class than its name gives.
+        #[test]
+        fn a_classed_control_never_goes_under_a_weaker_verb(name in a_name(), listed in a_listing(), signed_in: bool, unlisted_asks: bool, paying: bool) {
+            let address = if paying { "https://shop.example/checkout" } else { "https://shop.example/account" };
+            let control = Control { name: &name, address: Some(address), listed, signed_in, unlisted_asks };
+            let got = class_of_click(&control).expect("within the ceiling");
+            if let Some(named) = effect_class_on(&name, Some(address)).expect("within the ceiling") {
+                let got = got.expect("a classed control has a class");
+                prop_assert!(rank(got) <= rank(named), "{name:?} is {named} by its name and went as {got}");
+                prop_assert_eq!(verb_of_click(&control).expect("within the ceiling"), Some(press_verb_of(got)));
+            }
+            // A listing with a word this crate does not know is the strictest.
+            if listed == Some(Some("browser.not_a_class")) {
+                prop_assert_eq!(got, Some(EFFECT_PAY));
+            }
+        }
+
+        /// A control that cannot be classed and is not listed asks only where the Owner's rule says so: on a
+        /// signed-in origin with the rule at `ask` it is of the strictest class, else of none.
+        #[test]
+        fn a_control_with_no_name_is_the_strictest_on_a_signed_in_origin_unless_the_owner_said_act(blank in "[ \t]{0,4}", signed_in: bool, unlisted_asks: bool) {
+            let control = Control { name: &blank, address: Some("https://shop.example/account"), listed: None, signed_in, unlisted_asks };
+            let got = class_of_click(&control).expect("within the ceiling");
+            if signed_in && unlisted_asks {
+                prop_assert_eq!(got, Some(EFFECT_UNKNOWN));
+                prop_assert_eq!(verb_of_click(&control).expect("within the ceiling"), Some(verbs::PRESS_PAY));
+            } else {
+                prop_assert_eq!(got, None);
+            }
+        }
+    }
+
+    #[test]
+    fn each_class_has_one_press_verb_and_a_send_on_a_page_of_payment_is_pay() {
+        for class in STRICTEST_FIRST {
+            assert_eq!(class_of_press_verb(&press_verb_of(class)), Some(class));
+        }
+        assert_eq!(class_of_press_verb(&verbs::ACT), None);
+        let confirm = |address| class_of_click(&Control { name: "Confirm", address: Some(address), listed: None, signed_in: false, unlisted_asks: true }).expect("within the ceiling");
+        assert_eq!((confirm("https://shop.example/account"), confirm("https://shop.example/checkout")), (Some(EFFECT_SEND), Some(EFFECT_PAY)));
+    }
+}
+
+#[test]
+fn every_word_the_body_refuses_with_and_every_key_it_reads_is_declared() {
+    let decl = declaration();
+    for word in words::ERROR_WORDS.iter().chain(words::RECEIPT_WORDS) {
+        assert!(decl.words.error_words.contains(word) || decl.words.receipt_words.contains(word), "{word}");
+    }
+    for key in [keys::SIGNED_IN_UNLISTED_EFFECT, keys::MASK_SECRET_FIELDS, keys::PERSON_HOLDS_KEEPS_SCREEN, keys::STEP_PICTURE, keys::ENGINE_FIRST] {
+        assert!(decl.keys.iter().any(|declared| declared.name == key), "{key}");
+    }
+    // The three risky keys carry the mark, and no role preset holds the pay press.
+    let risky: Vec<_> = decl.keys.iter().filter(|key| key.set_by == core_pack_api::decls::setting::SetBy::Risky).map(|key| key.name.clone()).collect();
+    assert_eq!(risky, [keys::SIGNED_IN_UNLISTED_EFFECT, keys::MASK_SECRET_FIELDS, keys::PERSON_HOLDS_KEEPS_SCREEN]);
+    assert!(decl.words.role_presets.iter().all(|preset| !preset.powers.contains(&verbs::PRESS_PAY)));
+}

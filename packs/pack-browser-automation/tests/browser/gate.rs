@@ -288,3 +288,39 @@ fn a_listed_site_action_raises_a_controls_class_and_never_lowers_the_class_its_n
     let click = refused(vault.act(None, seat, Act::Click { target: "e1".into() }));
     assert!(click.word == words::USE_PRESS_VERB && click.why.contains(verbs::PRESS_DESTRUCTIVE.as_str()), "{}", click.why);
 }
+
+/// The pack fills `web.render` of the pack `web`: that pack's own code writes the request this entry reads and
+/// reads the answer it writes. The entry is a read, so no word of the page stays in any row.
+#[test]
+fn a_page_rendered_through_this_filler_reaches_the_web_pack_and_no_stored_row_holds_a_word_of_it() {
+    let mut vault = Vault::installed();
+    vault.install_web_with_this_renderer();
+    let address = "https://pages.example.com/heron";
+    let page: pack_web_access::forms::Page = vault.owner(pack_web_access::verbs::FETCH, &pack_web_access::forms::FetchArgs { address: address.into() }, home());
+    assert!(page.text.starts_with(PAGE_WORDS), "the words of the page reached the caller: {}", page.text);
+    assert_eq!((page.title.as_str(), page.renderer.clone()), ("Heron count", pack_browser_automation::PACK));
+    let asked = vault.service.seen();
+    assert!(asked.iter().any(|seen| seen.method == "GET" && seen.path.starts_with("/render?")), "the driver was asked to render: {:?}", asked.iter().map(|seen| seen.path.clone()).collect::<Vec<_>>());
+    vault.ticks(2);
+    assert_eq!(vault.tables_holding(PAGE_WORDS.as_bytes()), Vec::<String>::new(), "no stored row holds a word of the page");
+}
+
+/// A step the driver answered with a failure is never sent again. Today it stays unknown whatever the driver said:
+/// the outcome's entry is told the failure as one word of the Gate's and is not handed the driver's own code, so
+/// "not made" (no input was sent) cannot be told from "may have been sent" (the pack's need BROWSER-N2).
+#[test]
+fn a_step_the_driver_answered_with_a_failure_stays_unknown_and_is_never_sent_again() {
+    let mut vault = Vault::installed();
+    let seat = vault.open_seat(None).seat;
+    for code in ["browser_stale_ref", "browser_timeout"] {
+        vault.guest.lock().expect("the guest").next_effect_fails = Some(code);
+        started(vault.act(None, seat, Act::Click { target: "e1".into() }), &verbs::ACT);
+        vault.ticks(4);
+    }
+    vault.reopen();
+    vault.ticks(4);
+    let states: Vec<_> = vault.steps(None, seat).into_iter().map(|step| step.state).collect();
+    assert_eq!(states, [words::UNKNOWN, words::UNKNOWN]);
+    let sent = vault.service.seen().iter().filter(|seen| seen.method == "POST").count();
+    assert_eq!((sent, vault.acts_seen()), (2, 0), "each act left once, and none was made or sent again");
+}

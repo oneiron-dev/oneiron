@@ -163,12 +163,10 @@ pub mod words {
     pub const UNKNOWN: Name = Name::new("browser.unknown");
     pub const ACTED: Name = Name::new("browser.acted");
     pub const PRESSED: Name = Name::new("browser.pressed");
-    pub const FILLED: Name = Name::new("browser.filled");
     /// The driver answered that the act was not made.
     pub const NOT_MADE: Name = Name::new("browser.not_made");
-    pub const NO_PROGRESS: Name = Name::new("browser.no_progress");
 
-    pub const RECEIPT_WORDS: &[Name] = &[OPENED, NEEDS_PERSON, TAKEN_OVER, RELEASED, ENDED, UNKNOWN, ACTED, PRESSED, FILLED, NOT_MADE, NO_PROGRESS];
+    pub const RECEIPT_WORDS: &[Name] = &[OPENED, NEEDS_PERSON, TAKEN_OVER, RELEASED, ENDED, UNKNOWN, ACTED, PRESSED, NOT_MADE];
 
     /// The target is a classed control: the text names its class and the press verb of that class.
     pub const USE_PRESS_VERB: Name = Name::new("browser.use_press_verb");

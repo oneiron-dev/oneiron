@@ -318,8 +318,9 @@ pub(super) fn settle(body: &BrowserBody, cx: &ActContext, view: &dyn View, core:
                 None => {}
             }
         }
-        OutsideOutcome::Failed { .. } => state.state = words::NOT_MADE,
-        OutsideOutcome::NotConfirmed => {}
+        // Only the driver's own answer proves that no input was sent. A request that failed on its way, and one
+        // nobody could confirm, may have reached the page: the step stays unknown.
+        OutsideOutcome::Failed { .. } | OutsideOutcome::NotConfirmed => {}
     }
     (state.sent_under, state.settled_at) = (None, Some(cx.at));
     let draft = Draft::in_form(key.clone(), kinds::STEP_STATE, stored.place, &state).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the step's state does not encode"))?;

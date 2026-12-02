@@ -175,7 +175,8 @@ pub fn routes(guest: &Arc<Mutex<Guest>>) -> Vec<Route> {
         })),
         Route::new("GET", "/render", with(guest, |_, seen| {
             let address = asked(&seen.path, "address").unwrap_or_default();
-            Answer::new(200, json!({ "url": address, "title": "Heron count", "text": PAGE_WORDS, "links": [format!("{SITE}/next")] }).to_string())
+            let text = format!("{PAGE_WORDS} {}", "and more words of the page ".repeat(12));
+            Answer::new(200, json!({ "url": address, "title": "Heron count", "text": text, "links": [format!("{SITE}/next")] }).to_string())
         })),
         Route::new("GET", "/recorded", with(guest, |guest, _| Answer::new(200, json!({ "steps": guest.receipts }).to_string()))),
     ]
@@ -202,11 +203,11 @@ impl DerefMut for Vault {
 
 impl Vault {
     /// A vault of a new machine whose network leads the driver's name to the stand-in, with the pack `browser`
-    /// compiled in. Nothing is installed yet.
+    /// compiled in, and beside it the pack `web` whose port it fills. Nothing is installed yet.
     pub fn open() -> Vault {
         let guest = Guest::at_the_account_page();
         let service = Service::start(routes(&guest));
-        let build = Build::default().with_pack(declaration(), body()).reaching(HOST, &service);
+        let build = Build::default().with_pack(pack_web_access::declaration(), pack_web_access::body()).with_pack(declaration(), body()).reaching(HOST, &service);
         Vault { vault: proofs_host::Vault::open(build), service, guest }
     }
 
@@ -219,6 +220,14 @@ impl Vault {
 
     pub fn install(&mut self) -> TickReport {
         self.vault.install(&declaration())
+    }
+
+    /// The Owner installs the pack `web` as well and names this pack as its one renderer.
+    pub fn install_web_with_this_renderer(&mut self) {
+        self.vault.install(&pack_web_access::declaration());
+        let order = core_pack_api::decls::setting::Value::List(vec![core_pack_api::decls::setting::Value::Text(pack_browser_automation::PACK.as_str().into())]);
+        let set = self.vault.set(None, pack_web_access::keys::RENDER_ORDER, order);
+        self.vault.done_or_confirmed(set, &core_pack_api::base::register::Name::new("setting.set"));
     }
 
     pub fn reopen(&mut self) {

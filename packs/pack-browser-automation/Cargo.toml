@@ -32,3 +32,6 @@ core-secret = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
+# The pack whose port `web.render` this one fills: one render goes through it in the tests, so its own code reads
+# this pack's answer and writes this pack's request.
+pack-web-access = { path = "../pack-web-access" }
