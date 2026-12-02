@@ -215,6 +215,13 @@ pub mod hub {
     /// Deletes the draft's row; `DRAFT` then writes a new row at the same key.
     pub const DROP_DRAFT: Name = Name::new("hub.drop_draft");
     pub const MARK_AND_SEND: Name = Name::new("hub.mark_and_send");
+    /// Merge-queue's case (need MQ-N9): ordinary work whose body calls the one-way `SEND_DRAFT` with a frame that
+    /// names the draft's row as the row its run will bind (`ActInput::binds`); the held send is waited on.
+    pub const SEND_NAMED: Name = Name::new("hub.send_named");
+    /// The draft's row: the one row of [`DRAFTS`].
+    pub fn draft_key() -> RowKey {
+        RowKey::new(DRAFTS, b"draft".to_vec())
+    }
     /// The same as `TAG` through the caller's `asker.ask`, a verb of ANOTHER pack that goes with no ask, whose body
     /// calls the hub's attempt the request names.
     pub const TAG_VIA_ASKER: Name = Name::new("hub.tag_via_asker");
@@ -256,6 +263,7 @@ pub mod hub {
             VerbDecl::write(MARK, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
             one_way(MARK_AND_SEND, classes::OUTBOUND_SEND),
             VerbDecl::write(DROP_DRAFT, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
+            VerbDecl::write(SEND_NAMED, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
             one_way(ATTEMPT, classes::OUTBOUND_SEND).calling(SLOT, SERVE),
             VerbDecl { answer_not_kept: true, ..one_way(SEND, classes::LEGAL_SEND).calling(SLOT, SERVE) },
             VerbDecl::write(ORDER, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
@@ -265,7 +273,7 @@ pub mod hub {
         ];
         d.grant_asked.powers = [ATTEMPT, SEND, super::asker::ASK, PAID_FIRST, PAID_SECOND, MARK, SEND_DRAFT, core_pack_api::decls::grant::powers::WORK].into_iter().collect();
         d.words.error_words = vec![UNREADABLE];
-        d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![TAG, TAG_SENDING, TAG_TWICE, TAG_VIA_ASKER, NOTE, ATTEMPT, SEND, ORDER, DRAFT, SEND_DRAFT, TAG_PAID, PAID_FIRST, PAID_SECOND, MARK, MARK_AND_SEND, DROP_DRAFT, ATTEMPT_READ, PEEK] }];
+        d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![TAG, TAG_SENDING, TAG_TWICE, TAG_VIA_ASKER, NOTE, ATTEMPT, SEND, ORDER, DRAFT, SEND_DRAFT, TAG_PAID, PAID_FIRST, PAID_SECOND, MARK, MARK_AND_SEND, DROP_DRAFT, SEND_NAMED, ATTEMPT_READ, PEEK] }];
         d
     }
 
@@ -309,7 +317,12 @@ pub mod hub {
                 let row = Draft::of(RowKey::new(CARRIED_OUT, ask.text.clone().into_bytes()), CARRIED_OUT, cx.place, &reply);
                 return Ok(Answer { output: encode(&reply), batch: Batch::new().put(row), ..Answer::default() });
             }
-            let draft = RowKey::new(DRAFTS, b"draft".to_vec());
+            let draft = draft_key();
+            if name == &SEND_NAMED {
+                let frame = ActInput { args: encode(&ask), binds: vec![draft], ..ActInput::default() };
+                let inner = inner_of(core.call_verb(&SEND_DRAFT, &frame.encode()))?;
+                return level(inner, core, &UNREADABLE, Batch::new());
+            }
             if name == &DRAFT {
                 let expected = view.get(&draft).map_or(Expected::Absent, |row| Expected::Version(row.version()));
                 let batch = Batch::new().expect(draft.clone(), expected).put(Draft::of(draft, DRAFTS, cx.place, &ask));

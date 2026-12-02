@@ -22,4 +22,6 @@ the provider's quote, read first with `gpu.box.quote`.
 
 An order holds no device and no money while it waits. A machine runs work only when its own row
 `gpu.machine.execution` says `on`. A rented box is asked for only under an account that
-`gpu.rent.accounts` names, and only from a line that can pay the quote.
+`gpu.rent.accounts` names, and only from a line that can pay the quote. A box that was asked to go and that its
+provider still shows is asked again after `gpu.rent.down_again_after_ms` (two minutes), for as long as it is shown;
+its row counts the requests.
