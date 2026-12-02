@@ -24,7 +24,11 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
 /// The screen's weights by axis, per mille: today's five (old `dreamer_prefilter/config.rs`, 0.20, 0.15, 0.30,
 /// 0.25, 0.10).
-pub const SCREEN_WEIGHTS_DEFAULT: [(&str, i64); 5] = [("len", 200), ("ttr", 150), ("entity_density", 300), ("novelty", 250), ("role", 100)];
+/// CHOICE[CE2-NOVELTY]: novelty weighs 0 by default (the old screen: 250). Its window was the turns before a turn in
+/// one batch; the sweep has no such batch (a heard stretch is the order of arrival: the same rows must give the same
+/// state) and `talk` gives no thread order to read the turns before from (NAMES-GAP[talk]). Every span would read as
+/// wholly novel, so the axis would rank nothing. The Owner may weigh it again; it comes back when a window can be read.
+pub const SCREEN_WEIGHTS_DEFAULT: [(&str, i64); 5] = [("len", 200), ("ttr", 150), ("entity_density", 300), ("novelty", 0), ("role", 100)];
 
 /// Whose words count by default: a person's and an agent's own, and a counterparty's, marked imported. The
 /// system's, a tool's, injected and unknown text are out (brief, section 2).

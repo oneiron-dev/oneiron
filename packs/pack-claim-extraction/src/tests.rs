@@ -38,6 +38,22 @@ fn the_hint_drop_is_declared_one_way_and_the_hint_put_is_undone_by_the_drop() {
     assert_eq!(undo(verbs::HINT_PUT), Undo::ByVerb { verb: verbs::HINT_DROP });
 }
 
+/// CHOICE[CE2-NOVELTY]: with the weights in force by default the novelty axis, whose window the sweep cannot read,
+/// ranks nothing: a text scores the same with no window and with a window that holds it already.
+#[test]
+fn with_the_default_weights_the_novelty_axis_ranks_nothing() {
+    use crate::screen_score::{NoveltyWindow, PrefilterConfig, SpeakerRole, prefilter_turn, validate_prefilter_config};
+    let config = PrefilterConfig { threshold: 0.0, weights: crate::body::reads::default_weights() };
+    assert!(validate_prefilter_config(&config).is_ok());
+    let text = "Ingrid moved the heron survey to Tuesday because the marsh flooded near Lisbon.";
+    let mut seen = NoveltyWindow::new();
+    seen.observe(text);
+    let known = std::collections::BTreeSet::new();
+    let alone = prefilter_turn(&config, text, SpeakerRole::User, &known, &NoveltyWindow::new()).score;
+    let repeated = prefilter_turn(&config, text, SpeakerRole::User, &known, &seen).score;
+    assert_eq!(alone, repeated, "novelty does not move the score");
+}
+
 fn id(n: u64) -> Id {
     Id::of(Purpose::new("extract.test"), &[&n.to_be_bytes()])
 }

@@ -11,6 +11,13 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::{ActContext, Answer};
 use std::collections::BTreeSet;
 
+/// The weights `extract.screen.w` holds by default, also in force when the Setting's map does not read
+/// (CHOICE[CE2-NOVELTY]: novelty 0), never the old scorer's own.
+pub(crate) fn default_weights() -> PrefilterWeights {
+    let w = |name: &str| crate::declaration::SCREEN_WEIGHTS_DEFAULT.iter().find(|(axis, _)| *axis == name).map_or(0.0, |(_, w)| *w as f32 / 1000.0);
+    PrefilterWeights { len: w("len"), ttr: w("ttr"), entity_density: w("entity_density"), novelty: w("novelty"), role: w("role") }
+}
+
 /// Per mille of a score in `[0, 1]`.
 pub(crate) fn per_mille(x: f32) -> u16 {
     (x.clamp(0.0, 1.0) * 1000.0).round() as u16
@@ -48,8 +55,8 @@ impl ExtractBody {
             })(),
             _ => None,
         };
-        let config = PrefilterConfig { threshold: 0.0, weights: weights.unwrap_or_default() };
-        if validate_prefilter_config(&config).is_ok() { config } else { PrefilterConfig::default() }
+        let config = PrefilterConfig { threshold: 0.0, weights: weights.unwrap_or_else(default_weights) };
+        if validate_prefilter_config(&config).is_ok() { config } else { PrefilterConfig { threshold: 0.0, weights: default_weights() } }
     }
 
     /// The floor in force, per mille, 0 to 1000.
