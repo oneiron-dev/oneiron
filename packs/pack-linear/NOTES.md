@@ -1,10 +1,10 @@
 # pack-linear: notes of the first build and of its two mend runs
 
 - Lines of Rust (tests apart): 2,312 (`src/` without `tests.rs`), of which 279 are the forms of `tasks` spelled again
-  (`tasks_forms.rs`). Tests: 938 lines (`src/tests.rs`, `tests/linear/`). The old code it stands for: 6,803 lines
+  (`tasks_forms.rs`). Tests: 943 lines (`src/tests.rs`, `tests/linear/`). The old code it stands for: 6,803 lines
   (11,919, less 3,456 dropped and 1,660 of tests). The second mend run added 174 lines of code net (the account id,
   the push's input and its comparison, the settlement with unmapped fields, the owed push's work, the released key's
-  refusal, the push act's row, the receipt words) and 336 lines of tests (the push through the base host against a stand-in of Linear).
+  refusal, the push act's row, the receipt words) and 341 lines of tests (the push through the base host against a stand-in of Linear).
 - `cargo check -p pack-linear` after a one-line edit: 0.29 s on the builders' machine (load 16); the pack's tests
   0.4 s warm; `tools/test_change.py`: 38 tests, run 0.4 s (load 45).
 - One outside crate beside mail's: `chrono` `=0.4.45`, no default feature, `alloc` (the old wire read `updatedAt` with
@@ -20,7 +20,7 @@ sentence | state | test, or the need
 3. After a close, a reopen and a tick the pull runs once from the stored cursor; a replay writes no second event and sends nothing twice | PART | The push half: nothing is sent twice after a close and a reopen (`send::an_approved_push_...`, `send::an_owed_push_is_the_packs_own_work_that_asks_and_leaves_once_after_the_yes`). The pull half NOT PASSED: G27; an unknown outcome is never looked up (LOOKUP-BODY). Pure: `a_replay_changes_nothing`, `a_create_already_journalled_is_not_sent_twice`.
 4. A delivery whose signature fails writes nothing; one for an unlinked issue is `ignored` and creates, deletes and relinks nothing | NOT PASSED | G5, G27. A change handed in by any caller is refused: `gate::a_change_handed_in_by_a_caller_is_refused_the_pull_alone_applies` (a typed caller's refusal only).
 5. A Member who cannot read the task reads neither its link, nor its events, nor its provenance | PASSED | `with_tasks::a_member_who_cannot_read_the_task_reads_neither_its_link_nor_its_provenance`: real events (a mapping edit by the task's owner) that the Owner reads; the Member is refused the hidden task's link and provenance (`linear.no_such_task`) and reads his own task's link and event as the control; out of his place each verb, with its own form (`TaskRef`, `ProvenanceArgs`), gets the core's `grant.missing_power`.
-6. Erasing the task removes its link and its events; no field value stays in a row of this pack | PART | removal PASSED: `with_tasks::before_the_erase_the_link_and_its_issue_row_are_stored` (link, issue row and an event stored) and `with_tasks::erasing_the_task_removes_its_link_and_its_issue_row` (the Owner's erase through the core, then the scan of every stored row: none of the pack's); and after a real push and its settlement, the erase leaves no link, issue, event or push row (`send::an_approved_push_...`). NOT DONE: a scan for a task's distinctive bytes, and the erase with the body switched off. The rows hold ids, hashes and states by construction.
+6. Erasing the task removes its link and its events; no field value stays in a row of this pack | PASSED | `with_tasks::before_the_erase_the_link_and_its_issue_row_are_stored` (link, issue row and an event stored) and `with_tasks::erasing_the_task_removes_its_link_and_its_issue_row` (the pack switched off by the core's verb, the Owner's erase through the core, then the scan of every stored row: none of the pack's); and after a real push and its settlement (`send::an_approved_push_...`), the erase leaves no link, issue, event or push row, and no stored row holds the task's words (which were stored before the erase and sent).
 7. The losses: a planted secret meets the core's scan before the push leaves and the key reaches no row, body or receipt; no verb spends, deletes a task or touches a Grant | PART | first half PASSED: `send::a_task_holding_the_kept_login_is_stopped_by_the_cores_scan_and_the_login_reaches_no_row_of_the_pack` (a task whose line holds the kept login's value: the push is refused `gate.request_carries_a_login` before anything is journalled, the stand-in takes nothing, and only the task's own row holds the value: no row of the pack or the Gate). Second half: `tests::no_verb_spends_deletes_a_task_or_touches_a_grant` reads the declaration only (no `tasks.finish`, the push's declared loss); no run-time check of Grants and charges.
 
 Ruling 6 of the first mend run ("owed is written on a real task edit"): PASSED, `send::a_real_task_edit_after_a_settled_push_marks_the_push_owed_at_the_tasks_place` (the real `tasks` with `tasks.tracker.filler` naming this pack fills the entry at the task's place).
@@ -28,7 +28,7 @@ Ruling 6 of the first mend run ("owed is written on a real task edit"): PASSED, 
 What every pack owes: installed with no step by hand (`every_pack::linear_is_installed_and_its_pull_runs_with_no_step_by_hand_and_does_nothing_with_no_team`);
 close, reopen, tick (`every_pack::after_a_close_a_reopen_and_a_tick_the_pull_runs_again_with_the_same_result`; the push's
 close and reopen in `send::*`); a second reader (`every_pack::a_person_with_no_role_is_refused_and_a_member_holds_only_the_reads`,
-`with_tasks::a_member_who_cannot_read_...`); the erase with the body switched off: NOT DONE. No Grant is given by hand
+`with_tasks::a_member_who_cannot_read_...`); the erase with the body switched off (`with_tasks::erasing_...`). No Grant is given by hand
 in any test: the pack asks the core's read power and its own verbs at install.
 
 ## The old lines each piece stands for
@@ -130,8 +130,8 @@ Linear's page cursor) and `linear.account` (a login handle) hold no content of p
   schema says a `last`/`before` page comes oldest first, the `.rev()` of `Mapping::read_page` goes and the order check
   stays; if it names `endCursor` as the next `before`, the continuation reads it instead of `startCursor`.
 - The hearing of the task kinds as a fallback for a missed fill; the module for `tool-connectors`.
-- Sentence 7's second half at run time (no Grant or charge changed); sentence 6's distinctive-bytes scan and the body
-  switched off; the host on the outside effect's receipt (sentence 1).
+- Sentence 7's second half at run time (no Grant or charge changed); the host on the outside effect's receipt
+  (sentence 1).
 - From the second reading, MED: the task's snapshot compare (old `engine.rs` 175 to 212, 352 to 358), the delivery's
   raw-body digest and ignored record (G5), provenance paging by (time, event key),
   the kept answer of a replayed push, the cursor across an interrupted page, a held move of `tasks`, a 429's
