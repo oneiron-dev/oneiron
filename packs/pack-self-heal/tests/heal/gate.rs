@@ -63,7 +63,10 @@ fn a_try_that_ends_failed_opens_after_one_tick_one_case_that_names_the_try_and_t
     let bea = heal.person("Bea", None, project());
     let FailedTry { task, attempt, result } = heal.failed_try(&bea, "prick out the seedlings");
     let before: TaskSeen = heal.done(None, pack_tasks::verbs::GET, &TaskRef { task });
-    let receipts = heal.vault.ticks(2);
+    // The rows of the task (its entity, its rows under its id) and every receipt stored before the tick.
+    let of_the_task = |heal: &mut Heal| heal.stored().into_iter().filter(|(key, _)| key.table == core_gate::kinds::TABLE_RECEIPT || key.key.starts_with(&task.to_stored())).collect::<Vec<_>>();
+    let stood = of_the_task(&mut heal);
+    let receipts = heal.vault.ticks(1);
     assert!(receipts.iter().any(|r| r.verb == pack_self_heal::jobs::CASE_OPEN && r.word == Some(pack_self_heal::receipts::CASE_OPENED)), "the entry that hears opened a case: {receipts:?}");
     // `tasks.fail` names no try on its result (no verb of `tasks` ends a TRY as failed with the try named): the
     // result that ended the try stands for it, so the case names the result. "Names the try" is NOT PASSED
@@ -80,6 +83,9 @@ fn a_try_that_ends_failed_opens_after_one_tick_one_case_that_names_the_try_and_t
     assert!(none.groups.is_empty(), "another's review holds none of it");
     let after: TaskSeen = heal.done(None, pack_tasks::verbs::GET, &TaskRef { task });
     assert_eq!(after, before, "the task and its try are unchanged");
+    let now = of_the_task(&mut heal);
+    let changed: Vec<_> = stood.iter().filter(|row| !now.contains(row)).map(|(key, _)| key.table.to_string()).collect();
+    assert!(changed.is_empty(), "the task's rows, its try's and every receipt stored before the tick are unchanged: {changed:?}");
     let cases = heal.stored().into_iter().filter(|(key, row)| key.table == TABLE_ENTITY && row.read::<core_pack_api::rows::memory::EntityBody>().is_some_and(|body| body.kind == kinds::CASE)).count();
     assert_eq!(cases, 1, "one case");
 }
