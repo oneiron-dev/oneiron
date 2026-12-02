@@ -1,8 +1,8 @@
 # pack-skills: the pure rules ported ahead of the declaration
 
-This crate holds, for now, only the rules of the old skill code that take values and give values. It declares
-nothing: no kind, verb, Setting, job, body or test through the Gate. The spine's builder writes those and calls
-these functions. Old paths are relative to the old repository at commit fc850abbb26; line counts are `wc -l`.
+The rules of the old skill code that take values and give values, each in a module of its own. The declaration, the
+body and the tests through the Gate were built on them afterwards: `NOTES.md` says what stands and what is left. Old
+paths are relative to the old repository at commit fc850abbb26; line counts are `wc -l`.
 
 ## Modules
 
@@ -17,11 +17,13 @@ One line per module: the old file and its lines -> the module; its public functi
 - `crates/oneiron/src/store/skill_package/site_folder.rs` 1-273 (the reader `skill_hub/site_folder.rs` names), `crates/oneiron/src/skill_hub/site.rs` 296-324, 366-385 and `crates/oneiron-browser/src/site.rs` 23-90 -> `site_folder.rs` (277). `SiteOrigin::parse(url: &str) -> Result<SiteOrigin, OriginError>`; `SitePage::parse(url: &str) -> Result<SitePage, OriginError>`; `route_matches(path: &str, routes: &[String]) -> bool`; `SiteFolder::read(site_json: &[u8]) -> SiteFolder`, `.matches(&self, page: &SitePage) -> bool`, `.knowledge(&self, instructions: &str) -> String`, `.notes`; `is_seed_path(path: &str) -> bool`; `seed_paths(paths) -> Vec<&str>`; `bounded_notes(notes: Vec<String>) -> Vec<String>`; `pinned_ref(reference: &str, pin_type: &str, pin_value: Option<&str>) -> String`. Brings `url` (the old manifest: "2"; the old tree's copy keeps no lock file, so the version is the one in this workspace's lock, 2.5.9). NOT KEPT: (1) `read(files)` answered `None` for a folder with no `site.json`: the caller now finds the file and calls `read` with its bytes; (2) the old build had serde_json's `preserve_order`; this workspace does not, and turning it on here would change it for every crate built beside this one: the top-level knowledge keeps its order (traps, then programs), but keys of objects nested inside them print in byte order, not in `site.json`'s; (3) the origins were deduplicated by a scan of the list per origin (quadratic in a list the outside writes): now a set.
 - `crates/oneiron/src/skill_hub/admission_view.rs` 13-41 and `crates/oneiron/src/skill_hub/admission_guard.rs` 252-257, 405-476 -> `admission_rules.rs` (93). `ask_surface(trust: HubTrust, scan_asks_review: bool) -> AskSurface`; `held_out_strict_win(before: f32, after: f32) -> bool`; `tree_only_edit(head: &[(&str, &[u8])], fork: &[(&str, &[u8])]) -> Result<bool, TreeEditFault>`; `TASK_TYPE_TREE_FILE`. The scan posture `ProposedRequired` is the flag `scan_asks_review`.
 
+- `crates/oneiron/src/store/skill_package/folder.rs` 11-21, 77-397, 410-436 -> `skill_file.rs` (366), with its tests in `skill_file_tests.rs`. `read_skill_file(text: &str) -> Result<SkillFile, SkillFileFault>`; `frontmatter_scalar`; `capability_list`. The reader of a `SKILL.md` for every birth. NOT KEPT: the invocation hints of a coding agent are accepted and dropped (no verb shows them); the package around the file (its record, its provenance notes, its content version) is the body's.
+
 The forms of another pack that these modules take as plain enums are marked `// NAMES[hubs]` (the scan's verdict, risk and governance, the hub's trust tier) and `// NAMES[task-types]` (the tree file's name): no names file of those packs existed at this run.
 
-## Left for the spine
+## Left for the spine by the first run
 
-Every PORT row of the brief's section 3, or the part of it, that this run did not take, with the reason.
+Every PORT row of the brief's section 3, or the part of it, that the run of the pure rules did not take, with the reason. What the spine made of each is in `NOTES.md`.
 
 - The life of a version, `crates/oneiron/src/skill/doors.rs` (622): every function is a door that reads or writes the store over the old two fields (lifecycle and approval), which the REWRITE row turns into one state.
 - The fit step: the rest of `skill_hub/import_receipt.rs` (receipts, the owner's switches, the acts that set them and their tables: rows and acts); `import_receipt/fitted.rs` (249: fetch, scan, advisories and the commit, in two halves: calls and rows); `skill_hub/install_transition.rs` (269): the table after the fit, written over the old two fields. Its precedence, for the spine to keep over the one state: a stale, quarantined or replaced version keeps its state; an active one that loads is already installed (an active one that does not is held); a candidate a person approved here keeps its approval; a blocked content hash holds it (a rule hit); code with `skills.fit.code_lands_in_use` off holds it; then `Ready` lands it, `Ask` waits for a person, `NoFit` holds it. A pack install with a hold reason waits under that reason.
