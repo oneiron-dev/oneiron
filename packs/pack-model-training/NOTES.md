@@ -1,4 +1,4 @@
-# pack-model-training: notes of the first build and its three mend runs
+# pack-model-training: notes of the first build, its three mend runs and a follow-up run on the landed pack
 
 The three numbers (on the builders' machine, `tools/crate_seconds.sh pack-model-training`, after the second mend run,
 while other builders compiled): SEE `HAND-IN.md` of the run for the seconds; about 3,800 lines of Rust in the crate.
@@ -198,9 +198,7 @@ erase with the body switched off is not tried yet).
 
 ## The third mend run (the lead's seven points)
 - `train.cancel` of a run still dispatching here never places: it reads the order under the run's key with
-  `gpu.order.by_key` (gpu-jobs' page, twelfth issue; `// NAMES[gpu-jobs]`: not in the landed crate, and an install
-  refuses a power nobody declares, so the power joins the asked Grant when it lands). Until then it is refused
-  `train.dispatch_not_settled` and places nothing. A key's order is kept for the one the act is for, so a start or a
+  `gpu.order.by_key` (gpu-jobs' page, twelfth issue; landed since, and in the asked Grant: see the follow-up run). A key's order is kept for the one the act is for, so a start or a
   cancel of a dispatching run by another than its starter is refused by the same word.
 - `train.give_up` (in no preset; one-way; loss `DataWithNoCopy`: the copy at the service, or an order that may stand
   at gpu-jobs): a run dispatching or sent outside that cannot be settled ends `GivenUp`; the discard follows.
@@ -212,6 +210,34 @@ erase with the body switched off is not tried yet).
 - `RunRow.probes` and `RunRow.writes` are written always (`#[serde(default)]`, no skip): `train.read` answers the row
   inside `RunSeen` by position, where a skipped field would shift `score`.
 - A person given `train.start` needs `train.pin_dispatch` as well: the nested pin is judged on the actor's powers.
+
+## The follow-up run on the landed pack (gpu-jobs' verbs by the caller's key; landing 61)
+- `train.give_up` of a run still dispatching HERE reads `gpu.order.by_key` under the run's key, for the run's starter
+  alone (gpu-jobs keeps a key's order for the one the act is for, so the Owner's read of another's key finds nothing
+  and could not tell): an order standing open is cancelled BY THAT KEY (`CancelArgs.key`, gpu-jobs' twelfth issue) and
+  the run is given up once the cancel answers it cancelled. This carries `train.cancel`'s rule (gpu-jobs may only
+  record a stop while an attempt is open: the run stays as it is until the order is closed, and a later give-up
+  ends it). No order under the key (or `gpu.no_order_under_key` at the cancel), or a closed one: given up at once,
+  nothing placed and nothing cancelled. The Owner's give-up or cancel of a run ANOTHER person left dispatching is
+  refused `train.dispatch_not_settled`; the starter settles it (`gpu::a_give_up_while_the_runs_order_stands_at_gpu_jobs_cancels_that_order_once_by_the_runs_key`,
+  `gpu::a_give_up_with_no_order_under_the_runs_key_places_nothing_and_cancels_nothing_and_the_discard_follows`,
+  `gpu::a_cancel_of_a_run_still_dispatching_places_no_order_and_only_the_starters_cancel_settles_it`).
+- The Grant the pack asks names `gpu.order.by_key` (the landed crate declares it). A person who gives up or cancels
+  a run of theirs that is dispatching holds `gpu.order.by_key` and `gpu.order.cancel` as well (the nested calls are
+  judged on the actor's powers, as `train.pin_dispatch` is).
+- Landing 61 (`ActInput::binds`). The calls that may be held: `gpu.workload.pin` (the run's training hash goes in),
+  `gpu.order.place` with its money (the run's workload, its id as `output_to` and as the caller's key) and
+  `gpu.order.cancel` (the run's id as the key). Each would name the run's row `train.run/<run>`. The Gate refuses it
+  at the ask, `gate.named_row_not_seen` (the needs BIND-CALLER-VIEW and FOLD-BINDS-ASK): a start whose place waits on
+  a yes is then refused whole. So no row is named (what the core takes today), and THE RUN'S ROW IS OWED on those
+  three calls. Measured on the base host with the binds left out: a start held at its place, the run given up by its
+  starter before the yes, and the yes still places one order behind the given-up run (the start's resume is then
+  refused `train.wrong_state`). NOT PASSED until those needs land.
+- `train.base.keep_file` is bounded by the take's ceiling `FILE_BYTES_MAX` (256 MiB), checked on the pin and on the
+  bytes before a byte is hashed: `train.too_large`, nothing kept
+  (`base::a_base_file_pinned_above_the_ceiling_is_refused_train_too_large_and_keeps_nothing`). The old rule
+  (`custody/stream.rs` lines 49 to 95) read each file through a reader bounded by its pinned length and held none
+  whole, with no maximum; stretches across acts wait for the core's staging in parts (GPU-N2).
 
 ## Names other packs lean on
 `NAMES.md` in the builder's folder: the verbs with their forms, the port `train.compute` with its three operations, the
