@@ -77,17 +77,9 @@ use core_vault::{ActId, Ancestry};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-core_base::typed_id!(
-    /// The id of a person of the vault, human or agent.
-    pub PersonId, "people.person"
-);
-
-/// One roster, one kind field (ARCH-0067 `#people`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PersonKind {
-    Human,
-    Agent,
-}
+/// The id and the kind of a person are forms of the seam (a pack names them in the input of `people.invite`): defined
+/// once in `core_decls::people`, used from here.
+pub use core_decls::people::{PersonId, PersonKind};
 
 /// Whether a person is in the vault.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -450,7 +442,8 @@ pub mod words {
     pub const HOST_ALONE: Name = Name::new("people.host_alone");
     /// A passkey, or a key only a passkey vouched for, may not do this (PE-10).
     pub const LIMITED_KEY: Name = Name::new("people.limited_key");
-    /// An owner key is removed only by an owner key (PE-11).
+    /// An owner key is removed only by an owner key (PE-11); with no owner key nobody puts an Owner
+    /// out, and no other person removes a key of an Owner.
     pub const NOT_AN_OWNER_KEY: Name = Name::new("people.not_an_owner_key");
     /// The key is not live for this person.
     pub const KEY_NOT_LIVE: Name = Name::new("people.key_not_live");

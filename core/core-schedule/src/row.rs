@@ -268,6 +268,9 @@ impl DueRow {
     /// It keeps its key, its armer, its copy, its last finish and a run in flight: one due row,
     /// not two. A changed trigger is due at its first occurrence after the last run, so that a
     /// cadence changed while the vault was down still runs once (SC-2), whichever comes first.
+    /// Under a start marker `next_due` is not moved (need TAG-N7): it is the occurrence the firing in flight
+    /// serves, by which Run finds its work and a back-off fires it again; the new trigger gives the next due time
+    /// when that firing ends ([`crate::finish`]). One firing per row and time.
     /// TRIAL[schedule-5]: the design does not say where a job armed again counts from; built: from its last run.
     pub(crate) fn armed_again(&self, job: &JobDecl, trigger: Trigger, lapse_after_ms: Option<u64>, now: Moment, zones: &KnownZones) -> Option<DueRow> {
         let same = self.trigger == trigger
@@ -287,12 +290,13 @@ impl DueRow {
         row.paid = job.paid;
         if self.trigger != trigger {
             let zone = zone_of(&trigger, zones).ok()?;
-            row.next_due = match self.finished_at {
+            let next_due = match self.finished_at {
                 Some(last) => trigger.first_due_after_run(last, zone),
                 None => trigger.first_due(now, zone),
             }?;
             row.trigger = trigger;
             if row.started_at.is_none() {
+                row.next_due = next_due;
                 row.failures = 0;
                 row.resume_at = None;
             }

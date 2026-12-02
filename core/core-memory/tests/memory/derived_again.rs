@@ -60,8 +60,10 @@ fn a_row_derived_again_after_its_source_was_rewritten_is_read_by_the_readers_of_
 }
 
 /// Where ONE write reads one source in two states (the note as it stands, and an older summary whose words came from
-/// the note as it stood), the row is read by no one, as before: one reading cannot stand for both. It is no longer
-/// lost for good: written again from a summary that was itself written again, it is read by the note's readers.
+/// the note as it stood), the row is read by no one: one reading cannot stand for both. An unknown reading stays
+/// unknown until the row is written again from one known state (the lead's ruling): once the summary is written
+/// again, so that both sources carry the note as it stands, the row written again at its own key is read by the
+/// note's readers.
 #[test]
 fn a_row_made_from_a_source_in_two_states_is_closed_and_opens_when_written_again_from_one_state() {
     let mut v = Vault::new();
@@ -75,8 +77,8 @@ fn a_row_made_from_a_source_in_two_states_is_closed_and_opens_when_written_again
 
     put(&mut v, 50, summary(&n));
     put_card(&mut v, 60, &card, &[n.clone(), d.clone()]);
-    assert!(card_shown_to(&v, &card, &reader(level::SENSITIVE)), "written again from one state of the note, it is read by the note's readers");
-    assert!(!card_shown_to(&v, &card, &reader(level::PRIVATE)));
+    assert!(card_shown_to(&v, &card, &reader(level::SENSITIVE)), "written again from one state of the note, at its own key, it is read by the note's readers");
+    assert!(!card_shown_to(&v, &card, &reader(level::PRIVATE)), "and by no one below the note's band");
 }
 
 /// The promise "a floor only grows", for a row written again (the second reading of 2 Dec 2026, MED 2): the band of

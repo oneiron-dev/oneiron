@@ -119,6 +119,38 @@ pub fn key_in_parts(key: &[u8]) -> bool {
     ids == 0 || key.get(ids).is_none_or(|next| *next == KEY_PART)
 }
 
+/// The names of the nineteen notions of the core: the prefixes the core's own declaration declares under, and that
+/// no pack may take. Every table of the core sits under one of them.
+// TRIAL[fo-c-memory-3]: the same list as `core_pack::CORE_PREFIXES`, held here so that a notion below Pack can ask it; that constant becomes a re-export of this one (a test of `proofs-host` holds the two equal until then).
+pub const CORE_PREFIXES: &[Name] = &[
+    Name::new("fingerprint"),
+    Name::new("register"),
+    Name::new("scope"),
+    Name::new("secret"),
+    Name::new("store"),
+    Name::new("vault"),
+    Name::new("memory"),
+    Name::new("people"),
+    Name::new("setting"),
+    Name::new("grant"),
+    Name::new("machine"),
+    Name::new("project"),
+    Name::new("line"),
+    Name::new("schedule"),
+    Name::new("replica"),
+    Name::new("run"),
+    Name::new("checkin"),
+    Name::new("pack"),
+    Name::new("gate"),
+];
+
+/// The notion whose tables only the core's own moves write and take out, when `table` is one of them: every notion
+/// but Memory, whose tables hold the packs' own rows. `None` for a table of Memory's and for a pack's table.
+/// It reads the table's name alone and no row.
+pub fn core_only_table(table: &Name) -> Option<&'static Name> {
+    CORE_PREFIXES.iter().find(|notion| **notion != crate::memory::MEMORY && table.is_under(notion))
+}
+
 /// The declaration of one kind of row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KindDecl {
@@ -147,12 +179,20 @@ pub struct KindDecl {
     /// declaration written before the field keeps its bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub personal_export_setting: Option<Name>,
+    /// Kinds with whose rows a row of THIS kind goes: `erased_with`, declared from the other side, for a kind
+    /// whose declaration this pack cannot write (the core's `people.person`: a row about a person or an agent
+    /// goes with the erase of that person). A row of this kind goes with the erase or the delete of a row of a
+    /// named kind when its key hangs on that row's whole key (`<person id>/charter`) or its lineage names it. It
+    /// takes no row of any other kind with it, and gives nobody a read. Left out of the stored form when empty,
+    /// so a declaration written before the field keeps its bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goes_with: Vec<Name>,
 }
 
 impl KindDecl {
     /// A kind with the defaults: it travels, a restore takes the image's rows, the owner's own
     /// archive brings it back live, nothing is erased with it, nothing is indexed, no reader
-    /// rule is declared, its rows are personal to nobody.
+    /// rule is declared, its rows are personal to nobody and go with no other kind's rows.
     pub fn new(name: Name, table: Name, shape: Shape) -> KindDecl {
         KindDecl {
             name,
@@ -166,7 +206,13 @@ impl KindDecl {
             indexed: Indexed::default(),
             readers: ReaderRule::Undeclared,
             personal_export_setting: None,
+            goes_with: Vec::new(),
         }
+    }
+    /// This kind with its rows declared as going with the rows of `kinds` (see the field `goes_with`).
+    pub fn goes_with(mut self, kinds: &[Name]) -> KindDecl {
+        self.goes_with = kinds.to_vec();
+        self
     }
     /// This kind with its rows declared personal to the person their place names; `setting` is the
     /// key that lets an Owner's whole-vault export carry another member's rows of it.

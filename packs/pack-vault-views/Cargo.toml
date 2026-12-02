@@ -1,0 +1,30 @@
+[package]
+name = "pack-vault-views"
+description = "The views pack: what needs a reader, and in which order; a reader's marks and the activity items."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+proofs-host = { workspace = true }
+proptest = { workspace = true }
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-pack = { workspace = true }
+core-vault = { workspace = true }
+pack-notes = { path = "../pack-notes" }
+pack-context-board = { path = "../pack-context-board" }
+pack-lens = { path = "../pack-lens" }
+serde_json = { workspace = true }
+
+[[test]]
+name = "vault_views"
+path = "tests/vault_views/main.rs"
