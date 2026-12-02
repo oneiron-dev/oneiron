@@ -1,5 +1,7 @@
 # The merge queue (`pack-merge-queue`, pack name `queue`): notes of its first build and of the mend run after it
 
+- AT THE TIP OF THE LAST RUN (the newest section has its own numbers): about 3,740 lines of code and about 2,550 of
+  tests; 102 tests. Before that run:
 - Lines of Rust: about 3,440 code and about 2,140 tests (1,110 beside the code, 1,030 through the base host); 5,554
   in all by `tools/check_budget.py`. The old code it stands for: 12,565 lines of the brief's row, and about 2,700 more that the brief
   hands to this pack (the contract oracle, the reconciliation task, the symbol lease): the table below.
@@ -12,7 +14,101 @@
   `core-pack-api`, `core-rows`, `core-decls` and `proofs-host` whose signatures the code calls, and about 25 old
   files of the table below), about 30 of them only through a search.
 
-## The fourth run: the third and last mend run, after an outside reading (THE NEWEST SECTION; where it differs from the rest, it holds)
+## The run after the reading of that tip: the fourth mend run, the last of the pack (THE NEWEST SECTION; where it differs from the rest, it holds)
+
+An outside reader read the tip of the run below (13 heavy lines, 27 middle, 4 light). This run merged the core's
+newer base (one yes of the Gate: the money summed, a row put again) and mended the heavy lines in the lead's
+order. Every mend has a test through the base host that was run on the code before the mend and failed there.
+Numbers at this tip: this run +376 -73 lines of code and +422 -13 of tests; `body/step.rs` stands at 1,164 lines
+and `tests/queue/step.rs` at 1,136 (over the guide's 800: not cut, no restructuring was ordered); 102 tests (47
+beside the code, 55 through the base host), run in 33 s by `tools/test_change.py` on the builders' machine under
+load (7 s when it is quiet; ten of those seconds, under load, are the one door that enters 64 changes). Files
+opened outside the crate in this run: about 20 (the rules and the core's news pages, the names page of `tasks`,
+two files of `pack-tasks`, one test of another pack for the form of a refused ask, the test set-up's `vault.rs`,
+five files of the core for the tick's order and the naming of a try's inner calls, three old files).
+
+What changed in the rules:
+- THE PACE (`body/step.rs`, `owing_a_step`, `step_due`). `queue.drive.every` is in effect again. An act that owes
+  a step arms the job `queue.step.due` for the queue's own row of the repository (the new kind `queue.pace`) at
+  its moment plus the key's value; the firing enqueues the one step. While that row names a moment still to come
+  nothing more is armed: several acts inside one wait make one step, and a check answered "no verdict" is asked
+  again at that pace. The core's need MQ-N8 (enqueued work that names a moment) stays filed: the armed job
+  carries the wait meanwhile.
+- EACH GUARDED MOVE OF A POINTER IS A PIECE OF WORK OF ITS OWN (`MoveWork`, the kind `queue.move`, `move_try`).
+  The head's move to a batch's next prefix, green's move and the roll-back, when the queue's own work owes them,
+  are each enqueued under a key that stays the same at every try: the repository, the batch, the pointer and the
+  commit it moves to. The entry makes that one move as its FIRST inner call, because the Gate names a try's inner
+  call by the work, the request and the number of the call in the body. Held for a person: the try waits on it,
+  fails with `gate.work_entry_guarded`, and the kind is taken again on that word, so the next try finds the held
+  act and the person's answer: one ask, whatever landed before, also for a second prefix after the first landed.
+  Done (now, or by the yes): the rows are settled and the next step is owed, with no new intake. Refused (a no,
+  or an ask that ended): the changes wait for a person with the reason and the refusal's word (`landing_refused`
+  with the batch `Ready`; `green_refused`, `roll_back_refused` on the landed changes), the work is done, and the
+  queue's own work asks no second time and takes nothing further in that line until a person's own
+  `queue.drive` or `queue.land_reviewed`. `BatchRow::asked` is gone: no bit stands for an ask. A person's own
+  step and landing make their moves inside their own act, as before.
+  WHAT IT COSTS: a batch of n changes lands in n moves with one step between two of them (the step reads the
+  verdicts again before each prefix), so n waits of `queue.drive.every`; and after a yes the move lands at the
+  work's next try, which the core takes one minute after the first failed try, then two, four, at most an hour.
+- A RECHECK WHILE A MOVE WAITS (`body/verdicts.rs`). The step writes the move's intent on the batch's row with
+  the enqueue (`BatchRow::moving`, the commit the pointer moves to); the try that ends the move clears it. While
+  it stands, `queue.recheck` of a check the move was judged on is refused `queue.move_waits`: a pack cannot end
+  its own held act, so it fails closed. The binding of a held act to the rows it was judged on is the Gate's
+  (MQ-N9).
+- THE VERIFIED CHAIN (`form`, `land_reviewed`). Once the queue's rows name a landed commit, a batch is formed
+  only on the head those rows know. On a head that was moved from outside nothing is formed and nothing is
+  rebased: the changes wait and say `base_moved`; a person's landing with no check named is refused there.
+  Before the first landing any head is taken (the reading's middle line on a checked baseline is not this run's).
+- A ROLL-BACK IS SETTLED FROM THE LIVE POINTERS (`roll_back_the_suffix`, `green_follows`). The commit a roll-back
+  goes to is checked against the live green pointer; where the live head already names it while the rows still
+  call the suffix landed, the suffix is settled once and no move is asked for. The queue's own step turns nothing
+  of such a suffix green.
+- GREEN'S SLOW CHECK IS PARKED (`one_step`). A slow check that green asked for in a step no longer ends the
+  step: its rows are kept beside the rest, and check-or-land, the survivors, stage and form go on for later
+  changes. The next step is owed either way.
+- THE SURVIVORS TAKE THEIR SOURCE'S PLACE IN THE LINE (`queue_survivors`): their batch carries the moment the
+  source was formed at, so the group that follows the source in a split request is staged after them, on the
+  head they reached.
+- A TRY GIVEN BACK ENDS ITS HOLD, AND AN ENDED TRY'S HOLD IS GONE (`body/intake.rs`). The pack hears
+  `tasks.report` beside `tasks.result`, reads the live try through `tasks.get`, and ends the hold of a try that
+  is no longer open; a report of progress ends nothing. Such a hold's row is deleted. A hold that ended by its
+  own moment while its try is open keeps its symbols with `held: false`, as the old expiry left it.
+- THE STATUS PROVES SIGHT FIRST (`status`): nothing is read, a pointer included, unless the caller's own view
+  gives the repository's row at the act's place.
+- A FILLER'S CLAIMED FENCE IS NOT PROVED (`check`): the row of a scheduled check keeps the fence's name and says
+  "not proved", as a recorded check's row does.
+
+THE GATE AS IT STANDS AFTER THIS RUN (the table further down is older; these lines hold):
+1. NOT PASSED: waits for the pack `code-history`; G10 on the default asking policy. The queue's side passes
+   against the stand-in under the Owner's row.
+2. NOT PASSED: waits for `code-history`. The queue's side passes against the stand-ins.
+3. IN PART: the repository is the stand-in for code. Both halves pass against it with the real pack `tasks`:
+   `two_tries_hold_symbols_that_overlap_the_second_proposal_is_staged_behind_the_first_and_neither_is_refused`,
+   `the_hold_of_a_try_that_ended_at_the_pack_tasks_ends_when_the_queue_hears_the_result_and_the_change_behind_it_lands`
+   (the hold's row is gone), and
+   `the_hold_of_a_try_given_back_at_the_pack_tasks_ends_at_the_give_back_not_at_its_clock_and_the_change_behind_it_lands`.
+4. First clause NOT PASSED: G10 (on the default every nested call of the queue's work asks, the commit and the
+   check too). What this run adds: a held move of a pointer is asked once and resolved from the Gate's answer
+   (the three tests of `tests/queue/held_moves.rs`). Second and third clause PASSED.
+5. NOT PASSED: G23 and the runner; MQ-N9 for a held move's binding to its evidence. The queue's side: a recheck
+   is refused while a move waits; a roll-back and a landing are settled from the live pointers.
+6. IN PART: against the stand-in for code. `queue_status_gives_a_member_who_is_not_shown_a_sealed_repository_neither_its_pointers_nor_its_batch_though_he_may_read_a_pointer`
+   and the two older tests of the sentence.
+7. As before: NOT PASSED with MQ-N2 and MQ-N7 for "in the erase's own commit"; the rows and bytes are gone one
+   tick after the erase with the body switched off. The new kind `queue.pace` is written from the repository's
+   row and goes with it.
+8. NOT PASSED: G23 (the runner). 9. NOT PASSED: MQ-N1.
+
+NOT DONE IN THIS RUN, of the reading's heavy lines: review votes counted only from the review filler a
+proposal's catalog names (`body/step.rs`, the review branch; old `merge_queue/review_policy.rs`); the review of a
+removed public name asked before the diagnosis and bound to its evidence (old `merge_queue/contract_review.rs`);
+and of the fence line its second half: a verdict's row is still found again by its tree and inputs by a later
+batch (inside one request that is what keeps a check from running twice; cutting it between requests needs a
+link from a verdict to the request it was asked for). Also not done: a held `code.commit.record` or a held fill
+of `queue.check` on the default asking policy still ends the step's work (G10); the reading's middle and light
+lines, which wait for the run the pack owes when `code-history`, `code-workspace` and `sandbox-runner` land.
+
+## The run before it: the third mend run, after an outside reading (older than the section above)
 
 An outside reader read the pack against the old code and the gate (13 heavy lines, 27 middle, 5 light). This run
 merged the core's newer base and mended in the lead's order. The run was cut once (its machine lost its network)
@@ -94,10 +190,10 @@ THE GATE AS IT STANDS (the brief's section 6):
 |---|---|---|
 | 1 | NOT PASSED: waits for the pack `code-history`; G10 on the default asking policy | queue's side PASSED against the stand-in: `two_changes_that_touch_different_files_enter_one_batch_the_head_advances_twice_in_order_and_green_follows_the_slow_check` |
 | 2 | NOT PASSED: waits for the pack `code-history` | queue's side PASSED: `a_batch_of_four_with_one_bad_change_three_land_one_is_returned_with_its_failing_verdict_and_no_check_ran_twice` |
-| 3 | PASSED, both halves, with real tries of the real pack `tasks` | `two_tries_hold_symbols_that_overlap_the_second_proposal_is_staged_behind_the_first_and_neither_is_refused`; `the_hold_of_a_try_that_ended_at_the_pack_tasks_ends_when_the_queue_hears_the_result_and_the_change_behind_it_lands`. Not covered: a give-back (not heard, above) |
+| 3 | PASSED, both halves, with real tries of the real pack `tasks` | IN PART (the repository is the stand-in for code; the newest section says what passes). Before: `two_tries_hold_symbols_that_overlap_the_second_proposal_is_staged_behind_the_first_and_neither_is_refused`; `the_hold_of_a_try_that_ended_at_the_pack_tasks_ends_when_the_queue_hears_the_result_and_the_change_behind_it_lands`. Not covered: a give-back (not heard, above) |
 | 4 | first clause NOT PASSED: G10, and no proof of a held move yet (the Gate's held acts in depth came with the base at the end of this run and are not used: the next run's first piece). Second and third PASSED | `a_member_with_queue_enter_and_no_power_to_advance_the_pointer_cannot_move_the_head`, `queue_land_reviewed_on_a_change_with_a_failed_verdict_answers_queue_red` |
 | 5 | NOT PASSED: G23 and the runner (a check that runs across a close); the held half is not proved yet (as sentence 4). "A stop between the move and the rows lands once": the queue's side PASSED from the pointer, for the head and for green | `a_head_that_already_carries_a_prefix_the_rows_do_not_know_is_settled_from_the_pointer_and_the_rest_lands_once`, `a_green_pointer_that_already_names_the_landed_commit_is_settled_from_the_pointer_and_green_moves_no_second_time`, `closed_while_a_check_is_undecided_after_a_reopen_the_verdict_is_unknown_the_head_has_not_moved_and_the_batch_lands_once` |
-| 6 | PASSED | the two `queue.status` tests and `a_checks_log_is_a_record_of_memorys_that_only_the_readers_of_its_repository_are_given` |
+| 6 | PASSED | IN PART (against the stand-in for code; the newest section says what passes). Before: the two `queue.status` tests and `a_checks_log_is_a_record_of_memorys_that_only_the_readers_of_its_repository_are_given` |
 | 7 | PASSED AS FAR AS THIS: before any tick after the Owner's confirm every row stands; after the FIRST tick the proposals, batches, verdicts, holds, named outputs, the log's words and the outputs' large bytes are gone. NOT PASSED: "in the erase's own commit" (MQ-N7: the test set-up cannot look inside a tick) and MQ-N2 (Run's row of ended work keeps the repository's id) | `an_erase_of_the_repository_takes_the_verdicts_of_its_checks_and_their_named_outputs_with_the_body_switched_off`, `an_erase_of_the_repository_takes_its_proposals_batches_verdicts_and_holds_with_the_body_switched_off` |
 | 8 | first part NOT PASSED: waits for the pack `sandbox-runner` (G23). The rest PASSED on the queue's side | `a_check_that_could_not_run_is_no_pass_and_no_failure_and_nothing_lands`, `a_landing_is_undone_by_a_roll_back_to_green_and_every_commit_and_change_is_still_readable` |
 | 9 | NOT PASSED: MQ-N1 and the runner's proof of a fence (G23) | what a body can prove: `a_recorded_check_keeps_names_and_one_digest_is_bound_to_its_caller_and_is_reused_for_no_other_try_while_no_fence_is_proved` |
@@ -307,10 +403,10 @@ that calls another pack's verb is held for a person (need G10).
 |---|---|---|---|
 | 1 | two changes that touch different files: one batch, the head advances twice in order, green follows the slow checks; the receipts say `landed` and `green` | NOT PASSED: waits for the pack `code-history`; G10 on the default; the receipts' words wait for the merge of the Gate's chain (the answer's ending word is not in this branch's base). The queue's side PASSED against the stand-in under the Owner's row | `two_changes_that_touch_different_files_enter_one_batch_the_head_advances_twice_in_order_and_green_follows_the_slow_check` |
 | 2 | a batch of four with one bad change: three land, one is returned with its failing verdict, no check ran more often than the halving needs | NOT PASSED: waits for the pack `code-history`. The queue's side PASSED against the stand-ins: ten checks, each once (three red paths of the halving, the seven paths of the survivors) | `a_batch_of_four_with_one_bad_change_three_land_one_is_returned_with_its_failing_verdict_and_no_check_ran_twice` |
-| 3 | two tries hold overlapping symbols: the second proposal is ordered behind the first, neither refused; when the first try ends its hold is gone and the order is worked out again | first half PASSED; second half NOT PASSED: the queue is not told that a try ended (G89; the hearing of a try's end from `tasks` is NOT STARTED). A hold ends by its verb or at its moment, and the order is then worked out again: PASSED on the queue's side | `two_tries_hold_symbols_that_overlap_the_second_proposal_is_staged_behind_the_first_and_neither_is_refused`, `a_hold_ends_at_the_moment_its_declarer_names_keeps_its_symbols_and_the_change_behind_it_lands`, `a_hold_on_symbols_is_declared_replaced_and_released_and_a_change_that_names_a_held_symbol_is_not_refused`, and the order's properties (unit) |
+| 3 | two tries hold overlapping symbols: the second proposal is ordered behind the first, neither refused; when the first try ends its hold is gone and the order is worked out again | IN PART (the repository is the stand-in for code; the newest section says what passes). Before: first half PASSED; second half NOT PASSED: the queue is not told that a try ended (G89; the hearing of a try's end from `tasks` is NOT STARTED). A hold ends by its verb or at its moment, and the order is then worked out again: PASSED on the queue's side | `two_tries_hold_symbols_that_overlap_the_second_proposal_is_staged_behind_the_first_and_neither_is_refused`, `a_hold_ends_at_the_moment_its_declarer_names_keeps_its_symbols_and_the_change_behind_it_lands`, `a_hold_on_symbols_is_declared_replaced_and_released_and_a_change_that_names_a_held_symbol_is_not_refused`, and the order's properties (unit) |
 | 4 | the queue lands under its own Grant with no ask; a member with `queue.enter` and no power to advance the head cannot move it; `queue.land_reviewed` on a failed verdict answers `queue.red` | first clause NOT PASSED, G10 and MQ-N4 (PASSED under the Owner's row); second and third PASSED | `a_member_with_queue_enter_and_no_power_to_advance_the_pointer_cannot_move_the_head`, `queue_land_reviewed_on_a_change_with_a_failed_verdict_answers_queue_red` |
 | 5 | close the vault while a check runs: the verdict is unknown, the head has not moved, the check is taken again once; a stop between the commit and the advance lands once | NOT PASSED: a repository's own command running behind the fence across a close needs G23 and the runner; no door stops the process between the commit and the advance (the body takes a nested act done before as done). The queue's side PASSED with a filler that has not decided when the vault closes: after the reopen the verdict is still "no verdict", the head has not moved, the check is asked again with no step by hand, and the batch lands once. Also PASSED: a close and a reopen between the verdict and the landing, and between the intake, the landing and green; only a ready batch whose every path passed lands, expecting the head | `closed_while_a_check_is_undecided_after_a_reopen_the_verdict_is_unknown_the_head_has_not_moved_and_the_batch_lands_once`, `only_a_ready_batch_whose_every_path_passed_lands_expecting_the_head_with_a_close_and_a_reopen_between_the_verdict_and_the_landing`, `closed_and_reopened_between_the_intake_the_landing_and_green_each_pointer_moves_once` |
-| 6 | a reader who may not read the repository's project gets no proposal, verdict, log or hold from `queue.status` | PASSED for proposals, batches, verdicts and holds. No verb answers a verdict's log to anyone yet | `a_reader_who_may_not_read_the_repositorys_project_gets_no_proposal_no_verdict_and_no_hold_from_queue_status` |
+| 6 | a reader who may not read the repository's project gets no proposal, verdict, log or hold from `queue.status` | IN PART (against the stand-in for code; the newest section says what passes). Before: PASSED for proposals, batches, verdicts and holds. No verb answers a verdict's log to anyone yet | `a_reader_who_may_not_read_the_repositorys_project_gets_no_proposal_no_verdict_and_no_hold_from_queue_status` |
 | 7 | erase the repository: its proposals, batches, verdicts with their logs, holds and contracts are gone in the erase's own commit | PASSED for proposals, batches, verdicts and holds, with the body switched off, by a scan of every stored row. NOT PASSED: MQ-N2 (see "What stays"). A log is a record of Memory's and its words are scanned; a named output's large bytes are scanned too (`an_erase_of_the_repository_takes_the_verdicts_of_its_checks_and_their_named_outputs_with_the_body_switched_off`) | `an_erase_of_the_repository_takes_its_proposals_batches_verdicts_and_holds_with_the_body_switched_off` |
 | 8 | a repository's command gets no connection under `queue.check.network` = `none` and the verdict names the fence; with no fence the verdict is could not run and nothing lands as a pass; after a roll-back to green every commit and returned change is readable | first part NOT PASSED: waits for the pack `sandbox-runner` (G23). "Nothing lands as a pass" and the roll-back PASSED on the queue's side | `a_check_that_could_not_run_is_no_pass_and_no_failure_and_nothing_lands`, `a_landing_is_undone_by_a_roll_back_to_green_and_every_commit_and_change_is_still_readable` |
 | 9 | a run records a check: names of the environment and one digest, no value; a second run of the project reuses it and names the source try; void when the tree changed; another project gets none | PASSED on what a body can prove. NOT PASSED: MQ-N1 (that the asking try is the caller's own live try is the caller's word; a reused verdict lands nothing) | `a_run_records_a_check_and_a_second_run_of_the_same_project_reuses_it_and_names_the_source_try` |
