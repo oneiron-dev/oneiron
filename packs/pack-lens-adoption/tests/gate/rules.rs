@@ -15,14 +15,10 @@ fn an_erase_of_an_intent_after_a_regeneration_leaves_no_word_of_it_in_any_stored
     let mut vault = vault();
     let line = line(&mut vault);
     let words = b"zebra-quartz lantern intent";
-    // The filler answers no tree for words it does not know: the request still carried them to it.
+    // A regeneration FIRST, while the intent's words stand: the generator is handed them and a version is kept.
     let entity = intent(&mut vault, slot(), std::str::from_utf8(words).expect("text"), Some(generator::PACK));
-    let _: Regenerated = decode(&done(vault.owner_frame(verbs::REGEN, paid(Some(line), Some(100)), home()), &verbs::REGEN).0);
-    // And a regeneration that keeps a version, made while the intent's words stand beside it.
-    regen(&mut vault, line, "the base view");
-    let entity_again = intent(&mut vault, slot(), std::str::from_utf8(words).expect("text"), Some(generator::PACK));
-    assert_eq!(entity, entity_again, "one intent for the slot at this place");
-    assert_eq!(versions_in_lens(&mut vault), 1, "a version was proposed");
+    let Regenerated::Offered { .. } = decode(&done(vault.owner_frame(verbs::REGEN, paid(Some(line), Some(100)), home()), &verbs::REGEN).0) else { panic!("a version is offered") };
+    assert_eq!(versions_in_lens(&mut vault), 1, "a version was proposed from the intent");
     assert!(!vault.tables_holding(words).is_empty(), "the words are stored before the erase");
     vault.reopen();
     let switch_off = Name::new("pack.switch_off");

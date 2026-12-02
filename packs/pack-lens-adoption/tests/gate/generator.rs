@@ -39,7 +39,8 @@ pub fn generated_for(request: &GenerateRequest) -> Generated {
     let (kit, apps) = if request.kit_version == 0 { (KIT_VERSION, APPS_CONTRACT_VERSION) } else { (request.kit_version, request.apps_contract_version) };
     let allowed = |reads: Vec<ReadDecl>| reads.into_iter().filter(|read| request.read_verbs.contains(&read.verb)).collect::<Vec<_>>();
     let (tree, reads) = match request.intent.as_str() {
-        "the base view" => (tree_of(kit, apps, &["ledger_row"], "notes", "a"), allowed(vec![notes("a")])),
+        // An intent of a person's own words (the erase test's) gets the base view too.
+        text if text == "the base view" || text.contains("lantern") => (tree_of(kit, apps, &["ledger_row"], "notes", "a"), allowed(vec![notes("a")])),
         "another layout" => (tree_of(kit, apps, &["slip", "ledger_row"], "notes", "a"), allowed(vec![notes("a")])),
         "a copy edit" => (tree_of(kit, apps, &["ledger_row"], "notes", "other words"), allowed(vec![notes("a")])),
         "one more read" => (tree_of(kit, apps, &["ledger_row"], "notes", "a"), allowed(vec![notes("a"), tasks()])),
