@@ -4,16 +4,18 @@
 //! THE POLICY OF EVERY DOOR HERE: the DEFAULT asking policy, for a MEMBER who calls. The caller's own verb is
 //! reversible work and is not held for itself; only the filler's entry, a one-way send, asks (the Owner's own call
 //! is not asked about at all: his fill runs at once). A caller that is itself held first (a pack's job under the
-//! default policy) may now wait on a held act below it (the Gate's held acts in depth). No door of this pack proves
-//! what one yes covers below such a caller: a first try saw the hub's own binding ask again, and is not pinned.
+//! default policy) may now wait on a held act below it (the Gate's held acts in depth). What one yes covers below
+//! such a caller is the Gate builder's door, `held_first_caller.rs`: an attempt makes no nested call of its own.
 
 use super::fillers::*;
 use core_checkin::{ProofKind, Reply};
 use core_gate::core_body::part_b::checkin::{self, AnswerArgs};
 use core_gate::types::{CallAnswer, ReceiptEnd};
-use pack_model_routing::forms::{AttemptAnswered, AttemptAsked, CallAnswered, CallAsked, CallKind, Cooldown, FailureClass, Offer, PaidBy, Part, PassedOver, RowsChanged, SlotAnswer, Unable};
+use pack_model_routing::forms::{AttemptAnswered, AttemptAsked, CallAnswered, CallAsked, CallKind, Cooldown, FailureClass, Model, ModelAbility, Offer, PaidBy, Part, PassedOver, Prices, RowsChanged, SlotAnswer, Unable};
 use pack_model_routing::{kinds, verbs, words};
+use core_pack_api::rows::scope::Moment;
 use proofs_host::{done, refused};
+use std::collections::BTreeMap;
 
 const DAY_MS: u64 = 86_400_000;
 
@@ -129,10 +131,10 @@ fn limited_then_serves(n: u64, at: core_pack_api::rows::scope::Moment) -> SlotAn
     if n == 0 { rate_limited(n, at) } else { serves(n, at) }
 }
 
-// Under the default asking policy, for a member who calls. An attempt that waited decides, when it runs again, as its
-// first run did (its binding is a kept nested `model.bind`): the offer began to rest DURING the hold (the Owner's own
-// attempt, which nobody is asked about, was rate limited), and the member's attempt still reads the answer of the
-// request the yes sent.
+// Under the default asking policy, for a member who calls. An attempt that waited asks the core for its fill before
+// the rows decide (`CoreCalls::fill_outcome`): the offer began to rest DURING the hold (the Owner's own attempt,
+// which nobody is asked about, was rate limited), and the member's attempt still reads the answer of the request
+// the yes sent.
 #[test]
 fn an_offer_that_began_to_rest_while_an_attempts_fill_was_held_does_not_lose_the_answer_of_the_request_the_yes_sent() {
     let mut vault = vault_with(&[Offered { asks_first: true, ..offered("filler-b", limited_then_serves) }]);
@@ -147,6 +149,57 @@ fn an_offer_that_began_to_rest_while_an_attempts_fill_was_held_does_not_lose_the
     let receipts = vault.confirm_the_one_open_ask();
     assert_eq!(receipts.iter().filter(|receipt| receipt.call == waiting.call && receipt.end == ReceiptEnd::Applied).count(), 1, "the attempt that waited read its answer and is done: {receipts:?}");
     assert_eq!(requests_at(&mut vault, "filler-b"), 2, "the Owner's request and the one the yes sent");
+}
+
+// Under the default asking policy, for a member who calls. An attempt that waited asks the core FIRST for the fill it
+// already started (`CoreCalls::fill_outcome`), before any row decides. While the fill is held the model's row loses
+// the ability a raw parameter of the call needs: a new attempt now fails as unsupported with no request, and the
+// attempt that waited is handed the answer of the request the yes sent. It does not end `model.not_confirmed`, and
+// nothing is sent again.
+#[test]
+fn an_attempt_whose_models_row_lost_an_ability_while_its_fill_was_held_is_handed_the_answer_of_the_request_the_yes_sent() {
+    let mut vault = vault_with(&[asks_first("filler-b")]);
+    let member = vault.let_in("member-a", Some(home()));
+    let model = |abilities: Vec<ModelAbility>| Model { id: "family/filler-b".to_string(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: MODEL_CONTEXT_TOKENS, max_output_tokens: MODEL_MAX_OUTPUT_TOKENS, prices: Prices::default(), descriptions: ["a model".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities };
+    let _: RowsChanged = vault.owner(verbs::MODEL_PUT, &model(vec![ModelAbility::ToolCalling]), home());
+    let with_a_raw_control = CallAsked { params: BTreeMap::from([("tool_choice".to_string(), "\"auto\"".to_string())]), ..chat() };
+    let asked = AttemptAsked { offer: offer_of("filler-b"), kind: CallKind::Generate, call: with_a_raw_control, ends_when_held: false, rung_of_walk: false };
+    let held = vault.call_as(&member.key, verbs::ATTEMPT_FREE, &asked, home());
+    let CallAnswer::Held { receipt: waiting, .. } = held else { panic!("the attempt waits on its filler's held entry: {held:?}") };
+    let _: RowsChanged = vault.owner(verbs::MODEL_PUT, &model(Vec::new()), home());
+    let unsupported: AttemptAnswered = vault.owner(verbs::ATTEMPT_FREE, &asked, home());
+    assert!(matches!(&unsupported.answer, SlotAnswer::Failed(failure) if failure.class == FailureClass::Unsupported), "the model's row lost the ability: {unsupported:?}");
+    assert_eq!(requests_at(&mut vault, "filler-b"), 0, "nothing was sent before the yes");
+    let receipts = vault.confirm_the_one_open_ask();
+    assert_eq!(receipts.iter().filter(|receipt| receipt.call == waiting.call && receipt.end == ReceiptEnd::Applied).count(), 1, "the attempt that waited is done: {receipts:?}");
+    let answer: AttemptAnswered = kept_answer_of(&mut vault, waiting.call).expect("the answer of the attempt that waited");
+    assert!(matches!(&answer.answer, SlotAnswer::Served { parts, .. } if parts == &vec![Part::Text { text: ANSWER_WORDS.to_string(), signature: None }]), "it is handed the answer of the request the yes sent: {answer:?}");
+    assert_eq!(requests_at(&mut vault, "filler-b"), 1, "ONE request: the one the yes sent");
+}
+
+// TODAY (need MR-9), under the default asking policy, for a member who calls. The same loss of an ability during the
+// hold, at a filler whose entry READ A ROW (it was asked before, so it read its count): the core tells such a fill's
+// kept answer only to `call_port` with the request the fill was started with, and the request is made from the
+// model's row, which changed. The attempt that waited ends `model.not_confirmed` after its request left: nothing is
+// sent again, and no word a walk hands on for is given. MR-9 turns this round: the answer is handed.
+#[test]
+fn today_an_attempt_whose_models_row_lost_an_ability_while_its_fill_was_held_at_a_filler_whose_entry_read_a_row_ends_not_confirmed_and_nothing_is_sent_again() {
+    let mut vault = vault_with(&[asks_first("filler-b")]);
+    let member = vault.let_in("member-a", Some(home()));
+    let model = |abilities: Vec<ModelAbility>| Model { id: "family/filler-b".to_string(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: MODEL_CONTEXT_TOKENS, max_output_tokens: MODEL_MAX_OUTPUT_TOKENS, prices: Prices::default(), descriptions: ["a model".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities };
+    let _: RowsChanged = vault.owner(verbs::MODEL_PUT, &model(vec![ModelAbility::ToolCalling]), home());
+    let with_a_raw_control = CallAsked { params: BTreeMap::from([("tool_choice".to_string(), "\"auto\"".to_string())]), ..chat() };
+    let asked = AttemptAsked { offer: offer_of("filler-b"), kind: CallKind::Generate, call: with_a_raw_control, ends_when_held: false, rung_of_walk: false };
+    let first: AttemptAnswered = vault.owner(verbs::ATTEMPT_FREE, &asked, home());
+    assert!(matches!(first.answer, SlotAnswer::Served { .. }), "the Owner's own attempt is served at once, and the filler's count row stands: {first:?}");
+    let held = vault.call_as(&member.key, verbs::ATTEMPT_FREE, &asked, home());
+    assert!(matches!(held, CallAnswer::Held { .. }), "the attempt waits on its filler's held entry: {held:?}");
+    let _: RowsChanged = vault.owner(verbs::MODEL_PUT, &model(Vec::new()), home());
+    vault.answer_the_one_open_ask();
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    assert!(!refusals.is_empty() && refusals.iter().all(|refusal| refusal.word == words::NOT_CONFIRMED), "the attempt that waited ends not confirmed: {refusals:?}");
+    assert!(vault.open_asks().is_empty(), "no ask stands");
+    assert_eq!(requests_at(&mut vault, "filler-b"), 2, "the Owner's request and the one the yes sent: nothing is sent again");
 }
 
 // Under the default asking policy, for a member who calls. A rung of a WALK never fills at an offer that is marked as
@@ -172,20 +225,118 @@ fn an_offer_marked_as_an_outside_agent_while_an_earlier_rung_waited_on_its_held_
 }
 
 // Under the default asking policy, for a member who calls. The yes comes AFTER the call's deadline: the held fill
-// runs (its request leaves), and the attempt and the walk that waited run again past the deadline. A body is not told
-// that it runs again (request MR-8), so the hub cannot hand the fill's answer over; it says what is true, that the
-// call is NOT CONFIRMED, never that nothing was sent, and no other offer is tried: no second fill.
+// runs (its request leaves), and the attempt and the walk that waited run again past the deadline. The attempt asks
+// the core for its fill FIRST: one stands, so the deadline ends nothing, and it is handed the answer of the request
+// the yes sent. The call ends SERVED, never as a timeout, and no other offer
+// is asked.
 #[test]
-fn after_a_yes_that_comes_past_the_calls_deadline_the_generate_that_waited_ends_not_confirmed_and_never_as_a_timeout_and_no_other_offer_is_asked() {
+fn after_a_yes_that_comes_past_the_calls_deadline_the_generate_that_waited_is_served_the_answer_of_the_request_the_yes_sent_and_no_other_offer_is_asked() {
     let mut vault = vault_with(&[asks_first("filler-a"), offered("filler-b", serves)]);
     let member = vault.let_in("member-a", Some(home()));
-    let soon = CallAsked { deadline: Some(core_pack_api::rows::scope::Moment(vault.now() + 60_000)), ..chat() };
+    let soon = CallAsked { deadline: Some(Moment(vault.now() + 60_000)), ..chat() };
     let held = vault.call_as(&member.key, verbs::GENERATE, &soon, home());
-    assert!(matches!(held, CallAnswer::Held { .. }), "the call waits on its filler's held entry: {held:?}");
+    let CallAnswer::Held { receipt: waiting, .. } = held else { panic!("the call waits on its filler's held entry: {held:?}") };
     assert!(vault.tick_after(120_000).refused.is_empty(), "the deadline passes while the fill is held");
     vault.answer_the_one_open_ask();
     let (receipts, refusals) = vault.ticks_and_refusals(8);
-    assert!(!refusals.is_empty() && refusals.iter().all(|refusal| refusal.word == words::NOT_CONFIRMED), "the acts that waited end not confirmed, and none as a timeout that says nothing left: {refusals:?} {receipts:?}");
+    assert!(refusals.is_empty(), "no act that waited ends refused: {refusals:?}");
+    assert_eq!(receipts.iter().filter(|receipt| receipt.call == waiting.call && receipt.end == ReceiptEnd::Applied && receipt.word == Some(words::SERVED)).count(), 1, "the call that waited ends served, once: {receipts:?}");
+    let answer: CallAnswered = kept_answer_of(&mut vault, waiting.call).expect("the answer of the call that waited");
+    assert_eq!((answer.served.offer.clone(), answer.parts), (offer_of("filler-a"), vec![Part::Text { text: ANSWER_WORDS.to_string(), signature: None }]));
     assert!(vault.open_asks().is_empty(), "no ask stands");
     assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 0), "the fill the yes sent is the ONE request: no second fill at another offer");
+}
+
+fn a_facet_of_home() -> core_pack_api::rows::scope::Place {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    core_pack_api::rows::scope::Place { facet: core_pack_api::rows::scope::Axis::One(Id::of(Purpose::new("model-routing.tests"), &[b"a-facet"])), ..home() }
+}
+
+// Under the default asking policy, for a member who calls inside a facet of the world. While a rung waits on its
+// held fill, a row the binding read is erased (the second offer's model: the fill is not bound to it) AND the rung's
+// offer is marked as an outside agent by a row of the facet's own (the fill is bound to the world's row, which
+// stands). After the yes the rung's request may have left. (1) The rung itself, called as a walk of another pack
+// calls it: it ends `model.not_confirmed` (a walk takes no answer of an offer marked since), never with a word a
+// walk hands on for. (2) The hub's own walk: the call
+// ends `model.not_confirmed` and no request reaches the next offer.
+#[test]
+fn after_an_erase_of_a_row_the_binding_read_and_a_mark_on_the_rungs_offer_while_its_fill_was_held_the_rung_and_the_walk_end_not_confirmed_and_no_request_reaches_the_next_offer() {
+    let rung = AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: chat(), ends_when_held: false, rung_of_walk: true };
+    for walk in [false, true] {
+        let mut vault = vault_with(&[asks_first("filler-a"), offered("filler-b", serves)]);
+        let member = vault.let_in("member-a", Some(home()));
+        let held = if walk { vault.call_as(&member.key, verbs::GENERATE, &chat(), a_facet_of_home()) } else { vault.call_as(&member.key, verbs::ATTEMPT_FREE, &rung, a_facet_of_home()) };
+        assert!(matches!(held, CallAnswer::Held { .. }), "the call waits on the rung's held fill: {held:?}");
+        let marked = Offer { name: offer_of("filler-a"), model: "family/filler-a".to_string(), provider: "filler-a".to_string(), wire_model: model_of("filler-a"), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent: true };
+        let put: RowsChanged = vault.owner(verbs::OFFER_PUT, &marked, a_facet_of_home());
+        assert_eq!(put.put, 1, "the mark is put in the facet while the rung waits");
+        let (model_row, _) = vault.stored_rows().into_iter().find(|(key, row)| key.table == kinds::MODEL && row.read_in_form::<Model>().is_ok_and(|model| model.id == "family/filler-b")).expect("the second offer's model row");
+        vault.reopen();
+        vault.erase_confirmed(&model_row, home());
+        let (mut receipts, mut refusals) = vault.ticks_and_refusals(8);
+        let _ = vault.confirm_every_open_ask();
+        let (more_receipts, more_refusals) = vault.ticks_and_refusals(8);
+        receipts.extend(more_receipts);
+        refusals.extend(more_refusals);
+        assert!(!refusals.is_empty() && refusals.iter().all(|refusal| refusal.word == words::NOT_CONFIRMED), "walk {walk}: the acts that waited end not confirmed, and none with a word a walk hands on for: {refusals:?} {receipts:?}");
+        assert!(vault.open_asks().is_empty(), "no ask stands");
+        assert_eq!(requests_at(&mut vault, "filler-b"), 0, "walk {walk}: NO request reached the next offer");
+    }
+}
+
+// Under the default asking policy, for a member who calls. The fill is DONE under the yes (its request left), and
+// its filler is switched off before the attempt that waited runs again (the tick that ran the fill ended at its
+// budget, so the attempt's run again is a later tick's). The core checks the route through the filler before it
+// looks at the fill, so the fill comes back refused with `pack.route_halted`, a word that does not say whether it
+// ran. The rung ends `model.not_confirmed`, never "not sent": ONE request in all, no rest is counted against the
+// offer, and the walk does not go to the next offer.
+#[test]
+fn a_filler_switched_off_after_its_fill_ran_under_the_yes_ends_the_walk_that_waited_not_confirmed_with_one_request_in_all_and_none_at_the_next_offer() {
+    let mut vault = vault_with(&[asks_first("filler-a"), offered("filler-b", serves)]);
+    let member = vault.let_in("member-a", Some(home()));
+    let held = vault.call_as(&member.key, verbs::GENERATE, &chat(), home());
+    let CallAnswer::Held { receipt: waiting, .. } = held else { panic!("the call waits on rung one's held fill: {held:?}") };
+    vault.answer_the_one_open_ask();
+    // Ticks of ONE step each, up to the one in which the filler's entry ran: neither the rung nor the walk ran again.
+    let mut ran = Vec::new();
+    while requests_at(&mut vault, "filler-a") == 0 && ran.len() < 8 {
+        ran.extend(vault.host().tick(core_gate::tick::TickBudget { max_steps: 1 }).receipts);
+    }
+    assert_eq!(requests_at(&mut vault, "filler-a"), 1, "the yes sent the one request");
+    assert!(ran.iter().all(|receipt| receipt.verb != verbs::ATTEMPT_FREE && receipt.call != waiting.call), "the rung that waited has not run again yet: {ran:?}");
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &core_pack_api::base::register::Name::new("filler-a"), home()), &core_pack::verbs::SWITCH_OFF);
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.iter().any(|refusal| refusal.word == words::NOT_CONFIRMED), "the walk that waited ends not confirmed: {refusals:?} {receipts:?}");
+    assert!(receipts.iter().all(|receipt| !(receipt.call == waiting.call && receipt.end == ReceiptEnd::Applied)), "no answer of another offer is handed: {receipts:?}");
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 0), "ONE request in all: the walk did not go to the next offer");
+    assert!(rows_in_form::<Cooldown>(&mut vault, &kinds::COOLDOWN).is_empty(), "no rest is counted against the offer");
+}
+
+// Under the default asking policy, for a member who calls off the record. The attempt is admitted under the
+// filler's report of its first run (its entry keeps no answer) and waits on the held fill. DURING the hold the
+// filler's next report says that its answer is kept. The fill was started under the first report: after the yes the
+// attempt that waited is handed the answer of the request the yes sent, with ONE request, and no row holds its
+// words. (A NEW call off the record is not handed to that filler any more.)
+#[test]
+fn off_the_record_an_attempt_whose_fillers_report_turned_to_kept_while_its_fill_was_held_is_handed_the_answer_of_the_request_the_yes_sent_with_one_request() {
+    let turns = Offered { asks_and_keeps_no_answer: true, describes_its_answer_as_kept_from: Some(DAY_MS + DAY_MS / 2), ..asks_first("filler-b") };
+    let mut vault = vault_with(&[turns]);
+    assert!(vault.tick_after(DAY_MS).refused.is_empty(), "the daily report has run: the filler has said that it keeps no answer");
+    let asked = AttemptAsked { offer: offer_of("filler-b"), kind: CallKind::Generate, call: chat(), ends_when_held: false, rung_of_walk: false };
+    let member = vault.let_in("member-a", Some(home()));
+    let held = vault.call_as(&member.key, verbs::ATTEMPT_FREE_UNKEPT, &asked, home());
+    let CallAnswer::Held { receipt: waiting, .. } = held else { panic!("the attempt waits on its filler's held entry: {held:?}") };
+    // A day passes during the hold: the daily report runs again, and the filler's row says "kept" now.
+    assert!(vault.tick_after(DAY_MS).refused.is_empty());
+    let reports = rows_in_form::<pack_model_routing::forms::Here>(&mut vault, &kinds::HERE);
+    assert!(!reports.is_empty() && reports.iter().all(|here| !here.serve_keeps_no_answer), "the report turned during the hold: {reports:?}");
+    let receipts = vault.confirm_the_one_open_ask();
+    assert_eq!(receipts.iter().filter(|receipt| receipt.call == waiting.call && receipt.end == ReceiptEnd::Applied).count(), 1, "the attempt that waited was handed the answer and is done: {receipts:?}");
+    assert_eq!(requests_at(&mut vault, "filler-b"), 1, "ONE request: the one the yes sent");
+    assert_eq!(vault.tables_holding(ANSWER_WORDS.as_bytes()), Vec::<String>::new(), "no row holds the answer of a call off the record");
+    vault.reopen();
+    // The report as it stands now binds a NEW call off the record: it is not handed to this filler.
+    let refusal = refused(vault.call_as(&member.key, verbs::ATTEMPT_FREE_UNKEPT, &asked, home()));
+    assert_eq!(refusal.word, words::ANSWER_KEPT, "{refusal}");
+    assert_eq!(requests_at(&mut vault, "filler-b"), 1);
 }

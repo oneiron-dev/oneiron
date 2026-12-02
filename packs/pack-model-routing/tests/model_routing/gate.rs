@@ -449,12 +449,27 @@ fn the_offer_erased_or_changed_while_its_fill_is_held_ends_the_fill_refused_and_
     vault.erase_confirmed(&offer_row, home());
     // The erase is taken on: the held fill is dropped with it, and the attempt that waited runs again and ends refused.
     let (_, at_the_erase) = vault.ticks_and_refusals(8);
-    // Its kept binding is withheld after the erase, so it knows that it ran before and not whether its fill had run
-    // by then (request MR-8): the word is the one that claims nothing, and the count below says that nothing left.
-    assert!(at_the_erase.iter().any(|refusal| refusal.word == words::NOT_CONFIRMED), "the attempt that waited ends refused: {at_the_erase:?}");
+    // It reads from the core that the Gate dropped its fill before the filler's entry ran (`CoreCalls::fill_outcome`
+    // hands the drop's refusal): nothing left, so the word is the one a changed offer gets too, and never the one
+    // that says a request may have left.
+    assert!(at_the_erase.iter().any(|refusal| refusal.word == words::OFFER_CHANGED), "the attempt that waited ends refused: {at_the_erase:?}");
+    assert!(at_the_erase.iter().all(|refusal| refusal.word != words::NOT_CONFIRMED), "a dropped fill is not told as one that may have left: {at_the_erase:?}");
     let _ = vault.confirm_every_open_ask();
     assert!(vault.tick_after(HOUR_MS).refused.is_empty());
     assert_eq!(requests_at(&mut vault, "filler-b"), 0, "no request under the erased offer");
+    // Erased AFTER its provider's row was erased too, so that no row names a filler any more: the drop is still read
+    // by its word, and it is the same word.
+    let mut vault = vault_with(&[Offered { asks_first: true, ..offered("filler-b", serves) }]);
+    held_attempt(&mut vault);
+    for table in [kinds::PROVIDER, kinds::OFFER] {
+        let (row, _) = vault.stored_rows().into_iter().find(|(key, _)| key.table == table).expect("the row");
+        vault.reopen();
+        vault.erase_confirmed(&row, home());
+    }
+    let (_, at_the_erase) = vault.ticks_and_refusals(8);
+    assert!(at_the_erase.iter().any(|refusal| refusal.word == words::OFFER_CHANGED) && at_the_erase.iter().all(|refusal| refusal.word != words::NOT_CONFIRMED), "the attempt that waited ends with the word of a dropped fill: {at_the_erase:?}");
+    let _ = vault.confirm_every_open_ask();
+    assert_eq!(requests_at(&mut vault, "filler-b"), 0, "no request under the erased offer and provider");
     // Changed, with the pack's own verb.
     let mut vault = vault_with(&[Offered { asks_first: true, ..offered("filler-b", serves) }]);
     held_attempt(&mut vault);
@@ -537,18 +552,18 @@ fn a_facet_of_home() -> core_pack_api::rows::scope::Place {
 }
 
 // The one deadline of a call binds every attempt, a direct one too (old `models/ladder/sends.rs`): no request is
-// started past it. The word is `model.not_confirmed`, not a timeout's: a body is not told whether it runs again after
-// a wait on a held fill, which has run by then (request MR-8), so it never says that nothing was sent.
+// started past it. A call ALREADY past its deadline at its first run ends as a timeout, and that word is true: the
+// walk tests it against the moment of its bind, which a run again is handed as its first run had it, and an attempt
+// only after the core said that no fill of its act stands: this end is never the end of a run that waited on a fill.
 #[test]
-fn an_attempt_whose_calls_deadline_has_passed_starts_no_request_and_ends_not_confirmed_and_a_generate_past_its_deadline_ends_so_too() {
+fn an_attempt_and_a_generate_already_past_the_calls_deadline_at_their_first_run_start_no_request_and_end_as_a_timeout() {
     let mut vault = vault_with(&[offered("filler-a", serves)]);
-    let past = CallAsked { deadline: Some(core_pack_api::rows::scope::Moment(1)), ..chat() };
-    let refusal = refused(vault.owner_answer(verbs::ATTEMPT_FREE, &AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: past, ends_when_held: false, rung_of_walk: false }, home()));
-    assert_eq!(refusal.word, words::NOT_CONFIRMED, "{refusal}");
-    let past = CallAsked { deadline: Some(core_pack_api::rows::scope::Moment(1)), ..chat() };
+    let past = CallAsked { deadline: Some(core_pack_api::rows::scope::Moment(vault.now())), ..chat() };
+    let refusal = refused(vault.owner_answer(verbs::ATTEMPT_FREE, &AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: past.clone(), ends_when_held: false, rung_of_walk: false }, home()));
+    assert_eq!(refusal.word, FailureClass::Timeout.word(), "the attempt: {refusal}");
     let refusal = refused(vault.owner_answer(verbs::GENERATE, &past, home()));
-    assert_eq!(refusal.word, words::NOT_CONFIRMED, "{refusal}");
-    assert_eq!(requests_at(&mut vault, "filler-a"), 0);
+    assert_eq!(refusal.word, FailureClass::Timeout.word(), "the walk: {refusal}");
+    assert_eq!(requests_at(&mut vault, "filler-a"), 0, "no fill was started");
 }
 
 // A report of a filler that no provider's row names any more is withdrawn at the next report (old
@@ -564,6 +579,36 @@ fn the_here_report_withdraws_the_row_of_a_filler_that_no_providers_row_names_any
     assert_eq!(removed.removed, 1);
     assert!(vault.tick_after(24 * HOUR_MS).refused.is_empty());
     assert_eq!(reported(&mut vault), vec!["filler-a"], "the report of the filler no provider names is gone");
+}
+
+// The bound of a report is on its ASKS alone: a filler that a provider's row still names, past the first names the
+// report asks, is not asked at this report, and its earlier row is NOT withdrawn as a filler nobody names.
+#[test]
+fn the_here_report_keeps_the_row_of_a_filler_a_providers_row_still_names_past_the_bound_on_its_asks() {
+    use pack_model_routing::forms::{CacheWindows, Provider, RowsChanged, bounds};
+    let mut vault = vault_with(&[offered("filler-z", serves)]);
+    assert!(vault.tick_after(24 * HOUR_MS).refused.is_empty());
+    let reported = |vault: &mut Vault| rows_in_form::<Here>(vault, &kinds::HERE).into_iter().map(|row| row.filler.as_str().to_string()).collect::<Vec<_>>();
+    assert_eq!(reported(&mut vault), vec!["filler-z"]);
+    // As many fillers as the bound, each named by a provider's row and sorted before `filler-z`; none is installed.
+    for n in 0..bounds::LIST_ENTRIES {
+        let name = format!("early-{n:02}");
+        let provider = Provider { name: name.clone(), filler: Name::parse(&name).expect("a name"), locality: Locality::ThirdParty, host: Some("early.example.com".to_string()), base_path: "/v1".to_string(), login: None, codecs: std::collections::BTreeMap::from([(CallKind::Generate, "openai.chat".to_string())]), requests_a_minute: 0, cache: CacheWindows::default(), prepaid: false, sends_output_cap: false, max_output_tokens: 0 };
+        let put: RowsChanged = vault.owner(verbs::PROVIDER_PUT, &provider, home());
+        assert_eq!(put.put, 1);
+    }
+    assert!(vault.tick_after(24 * HOUR_MS).refused.is_empty());
+    assert_eq!(reported(&mut vault), vec!["filler-z"], "a filler past the bound on the asks is still named: its report stands");
+}
+
+// The filler's answer is read in exactly its bytes, as every form of the pack is: an answer with a byte after it is
+// no answer of the port's form. Its request left, so the end is not known and nothing goes to the next offer.
+#[test]
+fn a_fillers_answer_with_a_byte_after_its_form_ends_the_call_as_not_confirmed_and_nothing_goes_to_the_next_offer() {
+    let mut vault = vault_with(&[Offered { byte_after_answer: true, ..offered("filler-a", serves) }, offered("filler-b", serves)]);
+    let refusal = refused(vault.owner_answer(verbs::GENERATE, &chat(), home()));
+    assert_eq!(refusal.word, words::NOT_CONFIRMED, "{refusal}");
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 0));
 }
 
 fn incomplete(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {

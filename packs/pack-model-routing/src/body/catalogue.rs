@@ -2,7 +2,7 @@
 
 use super::{Act, bounded_name, encode, read, read_with_last_flag, text_of, unreadable};
 use crate::cooldown::{self, HealthBounds, LimitBounds, Try};
-use crate::forms::{Bind, CallKind, Cooldown, CooldownWhy, Here, Locality, Model, Named, Offer, OfferAble, OffersAsked, OffersShown, PaidBy, PassedOver, Provider, RowsChanged, Season, SlotDescribed, Unable, bounds};
+use crate::forms::{Bind, Bound, CallKind, Cooldown, CooldownWhy, Here, Locality, Model, Named, Offer, OfferAble, OffersAsked, OffersShown, PaidBy, PassedOver, Provider, RowsChanged, Season, SlotDescribed, Unable, bounds};
 use crate::model_facts::{self, FactFault};
 use crate::role_binding::{self, Binding, BindingFrom};
 use crate::{PACK, keys, kinds, port, verbs, words};
@@ -252,8 +252,9 @@ impl Catalogue {
 pub(super) const ATTESTED_ROUTE: Option<Locality> = None;
 
 /// `model.offers`: the offers that can serve a role here for this caller, and for each that cannot, why. It is made
-/// from this act's own Settings: no other caller's list of models is read. `model.bind` is the same answer as an act
-/// of its own (the first call of a walk), kept by the Gate with the walk's act: it writes no row.
+/// from this act's own Settings: no other caller's list of models is read. `model.bind` is the same answer with the
+/// moment of the bind (`Bound`), as an act of its own (the first call of a walk; an attempt makes no nested call),
+/// kept by the Gate with the act that bound: it writes no row.
 pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
     let asked: OffersAsked = read(&act.input.args, "the question")?;
     let catalogue = act.catalogue();
@@ -262,7 +263,10 @@ pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
         let offer = catalogue.offers.get(name)?;
         Some(OfferAble { offer: name.clone(), model: offer.model.clone(), provider: offer.provider.clone(), locality: catalogue.locality(offer)?, paid: offer.paid })
     });
-    Ok(Answer { output: encode(&OffersShown { role: binding.role.clone(), able: able.collect(), unable: binding.unable }), ..Answer::default() })
+    let offers = OffersShown { role: binding.role.clone(), able: able.collect(), unable: binding.unable };
+    // The bind's answer is kept with the act that bound: it carries the moment of that first run.
+    let output = if act.name == &verbs::BIND { encode(&Bound { at: act.cx.at, offers }) } else { encode(&offers) };
+    Ok(Answer { output, ..Answer::default() })
 }
 
 pub(super) fn no_role(bind: &Bind) -> Refusal {
@@ -351,17 +355,17 @@ pub(super) fn cooldown_clear(act: &Act<'_>) -> Result<Answer, Refusal> {
 pub(super) fn here_report(act: &Act<'_>) -> Result<Answer, Refusal> {
     // The fillers are told apart BEFORE the bound: many providers' rows of one filler take no other filler's place.
     let named: BTreeSet<Name> = act.rows::<Provider>(&kinds::PROVIDER, |row| act.in_force(row)).into_iter().map(|provider| provider.filler).collect();
-    let fillers: BTreeSet<Name> = named.into_iter().take(bounds::LIST_ENTRIES).collect();
     let (mut batch, mut changed) = (Batch::new(), RowsChanged::default());
     // A filler no provider's row names any more serves nothing here: its report of this place is withdrawn (old
-    // `models/discovered.rs`: a stale discovery is withdrawn).
+    // `models/discovered.rs`: a stale discovery is withdrawn). EVERY named filler counts, asked at this report or not.
     for (key, row) in act.view.scan(&kinds::HERE, &[]) {
-        if row.place == act.cx.place && row.read_in_form::<Here>().is_ok_and(|here| !fillers.contains(&here.filler)) {
+        if row.place == act.cx.place && row.read_in_form::<Here>().is_ok_and(|here| !named.contains(&here.filler)) {
             batch = batch.delete(RowKey::new(kinds::HERE, key));
             changed.removed += 1;
         }
     }
-    for filler in fillers {
+    // The bound is on the ASKS alone: a named filler past it is not asked at this report and keeps its earlier row.
+    for filler in named.into_iter().take(bounds::LIST_ENTRIES) {
         let row_key = key_at(&kinds::HERE, filler.as_str(), &act.cx.place);
         match act.core.call_port(&PortCall::new(port::SLOT, port::DESCRIBE).filled_by(filler.clone()), &[], None) {
             PortAnswer::Answered(bytes) => {

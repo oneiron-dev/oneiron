@@ -36,6 +36,8 @@ pub mod names {
     pub const OFFERS_ASKED: Name = Name::new("model.form.offers_asked");
     /// [`super::OffersShown`].
     pub const OFFERS_SHOWN: Name = Name::new("model.form.offers_shown");
+    /// [`super::Bound`].
+    pub const BOUND: Name = Name::new("model.form.bound");
     /// [`super::ChooseAsked`].
     pub const CHOOSE_ASKED: Name = Name::new("model.form.choose_asked");
     /// [`super::Chosen`].
@@ -726,6 +728,16 @@ pub struct OffersShown {
     pub role: String,
     pub able: Vec<OfferAble>,
     pub unable: Vec<PassedOver>,
+}
+
+/// The answer of `model.bind`: what `model.offers` shows, and the moment of the bind. The Gate keeps it with the act
+/// that bound, so a run again of that act is handed the SAME moment: a walk tests its call's deadline against it.
+/// Names and a moment: no word of content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bound {
+    /// The moment of the act that bound: the first run's.
+    pub at: Moment,
+    pub offers: OffersShown,
 }
 
 /// One model put to the choice, with its description.
