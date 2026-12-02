@@ -2,8 +2,8 @@
 
 The three numbers, on the builders' machine while other builds ran (load 16 to 32): `cargo check` after a one-line
 edit 0.5 and 1.7 s; `cargo test` 3.7 s after an edit and 7.6 s at its first run (113 tests: 104 in the crate, 9
-through the base host); 8,711 lines of Rust, of which 6,306 code and 2,405 tests (`tools/check_budget.py`). The third
-mend run added 156 lines of code and 381 of tests.
+through the base host); 8,701 lines of Rust, of which 6,296 code and 2,405 tests (`tools/check_budget.py`). The third
+mend run added 146 lines of code and 381 of tests.
 
 ## What this build is
 
@@ -138,6 +138,7 @@ Mended, each at its root with a named test that was red (or did not compile) bef
   no graph is submitted with a slot left as it stood.
 - Irodori and MOSS (old FIX 10213): the submission loop is ported; the cursor moves past a piece only once the
   queue took it, and a text's submissions hold every byte of it, whitespace included.
+- One writer of the PCM16 header for the buffered clip and for the stream of renders (it was written twice).
 - Three tests are named for what they prove (the cloner's declaration, the video codec names, the class a cut
   stream reads as); `PACK.md` says what is not carried; the unused form `ReasoningEffort` is gone.
 
@@ -185,8 +186,8 @@ Read and found to be no fault of this pack:
 - The Gemini table's one row covers `:countTokens` as a send: G17 (written in `CORE-CHANGE-REQUESTS.md`).
 - LOW, not done: the stand-in service ignores the request (no request reaches it until MW-1); the reset-header scan
   looks a header up for each header (at most 16 arrive); `wire_chat.refusal_message_max_bytes` is read by no rule
-  (line MW-13); `decode` peels the input by hand; two writers of the PCM16 header; the forms of `agentvoice.cloner`
-  are not compared with their offering pack's (it has not landed).
+  (line MW-13); `decode` peels the input by hand; the forms of `agentvoice.cloner` are not compared with their
+  offering pack's (it has not landed).
 
 ## The second reader's first reading (1 HIGH, 36 MED, 8 LOW): what the second mend run did
 

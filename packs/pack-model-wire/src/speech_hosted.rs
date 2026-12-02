@@ -41,13 +41,13 @@ fn url_safe(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Old `pcm16_wav` of `oneiron-model/src/llm/media/wav.rs`: PCM16 samples as one WAV clip, none past 32 bits.
-fn pcm16_wav(sample_rate: u32, channels: u16, samples: &[u8]) -> Option<Vec<u8>> {
-    let data = u32::try_from(samples.len()).ok()?;
+/// The 44 bytes that head a PCM16 WAV of `data` bytes of samples (the head of old `pcm16_wav`), none past 32 bits:
+/// the one writer of this header, for a whole clip here and for a stream of renders (`voxcpm2`).
+pub(crate) fn pcm16_header(sample_rate: u32, channels: u16, data: u32) -> Option<Vec<u8>> {
     let riff = data.checked_add(36)?;
     let block = channels.checked_mul(2)?;
     let byte_rate = sample_rate.checked_mul(u32::from(block))?;
-    let mut wav = Vec::with_capacity(samples.len() + 44);
+    let mut wav = Vec::with_capacity(44);
     wav.extend_from_slice(b"RIFF");
     wav.extend_from_slice(&riff.to_le_bytes());
     wav.extend_from_slice(b"WAVEfmt ");
@@ -60,6 +60,12 @@ fn pcm16_wav(sample_rate: u32, channels: u16, samples: &[u8]) -> Option<Vec<u8>>
     wav.extend_from_slice(&16u16.to_le_bytes());
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&data.to_le_bytes());
+    Some(wav)
+}
+
+/// Old `pcm16_wav` of `oneiron-model/src/llm/media/wav.rs`: PCM16 samples as one WAV clip, none past 32 bits.
+fn pcm16_wav(sample_rate: u32, channels: u16, samples: &[u8]) -> Option<Vec<u8>> {
+    let mut wav = pcm16_header(sample_rate, channels, u32::try_from(samples.len()).ok()?)?;
     wav.extend_from_slice(samples);
     Some(wav)
 }

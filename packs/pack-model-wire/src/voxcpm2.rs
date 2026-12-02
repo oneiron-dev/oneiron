@@ -100,23 +100,7 @@ pub fn worker_error(code: &str) -> Failure {
 /// The header old `pcm16_wav` writes for an empty mono clip, its RIFF and data lengths the joined audio's.
 pub fn joined_wav_header(sample_rate: u32, render_lengths: &[u64]) -> Option<Vec<u8>> {
     let total = render_lengths.iter().try_fold(0u64, |sum, len| sum.checked_add(*len))?;
-    let data = u32::try_from(total).ok()?;
-    let riff = data.checked_add(36)?;
-    let byte_rate = sample_rate.checked_mul(2)?;
-    let mut wav = Vec::with_capacity(44);
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&riff.to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&sample_rate.to_le_bytes());
-    wav.extend_from_slice(&byte_rate.to_le_bytes());
-    wav.extend_from_slice(&2u16.to_le_bytes());
-    wav.extend_from_slice(&16u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data.to_le_bytes());
-    Some(wav)
+    crate::speech_hosted::pcm16_header(sample_rate, 1, u32::try_from(total).ok()?)
 }
 
 /// One audio frame of the protocol: refused past `frame_max_bytes`; PCM16LE, an even length, never empty (old
