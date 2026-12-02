@@ -190,14 +190,8 @@ pub fn render(identity: &str, rows: &[CardRow], with_refs: bool) -> String {
     out
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The bytes `hex` wrote; `None` for text that is not such.
-pub(crate) fn unhex(hex: &str) -> Option<Vec<u8>> {
-    (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect()
-}
+/// The core's one hex: lowercase text of bytes, and the bytes of such text only.
+pub(crate) use core_pack_api::base::hex::{decode_vec as unhex, encode as hex};
 
 /// A hint, no expiry: the card is older than `stale_after_secs` (moments in milliseconds).
 pub fn stale(made: Moment, now: Moment, stale_after_secs: i64) -> bool {
