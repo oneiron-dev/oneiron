@@ -5,7 +5,7 @@ use super::fillers::*;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_gate::core_body::part_b::line::LineSeen;
-use core_gate::core_body::part_a::setting::{SET, SlotValue};
+use core_gate::core_body::part_a::setting::SET;
 use core_line::{LineId, LineSpec, Unit, UnitClass};
 use core_machine::MachineId;
 use core_pack_api::ActInput;
@@ -271,31 +271,33 @@ fn no_row_of_this_pack_holds_a_part_of_the_request_or_of_the_answer_and_a_call_o
     assert!(request.iter().all(|table| !table.starts_with("model.")), "a row of this pack holds the request after the erase: {request:?}");
 }
 
-// Sentence 4: a person's own list of models narrows that person's binding, and nobody else's. PART: the person with
-// the list is the Owner. For a member it cannot be set up through the door today: the Owner's `setting.set` of
-// another person's slot is refused (`gate.outside_the_place`: the slot must be the act's own), and a member holds no
-// power `setting.set` (`grant.missing_power`). The rule that is proved is the same: a value at a person's place is
-// read for that person's acts alone.
+// Sentence 4: a person's own list of models narrows that person's binding, and nobody else's. The person with the
+// list is a MEMBER: the Owner gives her the two setting powers (the real give), and her own device signs her set of
+// her own list at her own place. Another member, and the Owner, are bound to both offers and shown nothing of it.
 #[test]
-fn an_agent_whose_own_list_holds_one_model_is_refused_an_attempt_at_an_offer_outside_it_and_model_offers_shows_that_agent_why_and_shows_no_other_agents_list() {
+fn a_member_whose_own_list_holds_one_model_is_refused_an_attempt_at_an_offer_outside_it_and_model_offers_shows_her_why_and_another_member_and_the_owner_are_bound_to_both_offers() {
     let mut vault = vault_with(&[offered("filler-a", serves), offered("filler-b", serves)]);
-    let member = vault.let_in("member-a", Some(home()));
-    let owner = vault.owner_person().id();
-    let own_list = SlotValue { key: keys::AGENT_MODELS, place: SettingPlace::Person(owner), value: Value::List(vec![Value::Text("family/filler-b".to_string())]) };
-    let frame = ActInput { args: postcard::to_allocvec(&own_list).expect("plain data"), ..ActInput::default() };
-    proofs_host::done(vault.call(None, SET, frame, core_vault::log::log_place()), &SET);
+    let (member, other) = (vault.let_in("member-a", Some(home())), vault.let_in("member-b", Some(home())));
+    vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[SET, proofs_host::setting_key_power(&keys::AGENT_MODELS).expect("a key's power")], core_grant::Reach::Vault);
+    vault.never_ask_for_reversible_work();
+    let signed = vault.set_signed_at(Some(member.key.clone()), keys::AGENT_MODELS, SettingPlace::Person(member.person.0), Value::List(vec![Value::Text("family/filler-b".to_string())]));
+    assert!(matches!(signed, core_gate::types::CallAnswer::Done { .. }), "her own device signed the set of her own list: {signed:?}");
     let outside = AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: chat(), ends_when_held: false, rung_of_walk: false };
-    let refusal = refused(vault.owner_answer(verbs::ATTEMPT_FREE, &outside, home()));
+    let refusal = refused(vault.call_as(&member.key, verbs::ATTEMPT_FREE, &outside, home()));
     assert_eq!(refusal.word, words::OFFER_NOT_BOUND, "{refusal}");
     assert_eq!(requests_at(&mut vault, "filler-a"), 0, "the refused attempt handed the filler no request");
     let asked = OffersAsked { bind: Bind::Role("chat".to_string()), kind: CallKind::Generate };
-    let his: OffersShown = vault.owner(verbs::OFFERS, &asked, home());
-    assert_eq!(his.unable, vec![passed("filler-a", Unable::OutsideCallersModels)], "he is shown why the offer cannot serve him");
-    assert_eq!(his.able.len(), 1);
-    // Another person is bound to both offers and is shown nothing of his list.
     let hers: OffersShown = vault.done_by(Some(member.key.clone()), verbs::OFFERS, &asked, home());
-    assert_eq!((hers.able.len(), hers.unable.len()), (2, 0), "{hers:?}");
+    assert_eq!(hers.unable, vec![passed("filler-a", Unable::OutsideCallersModels)], "she is shown why the offer cannot serve her");
+    assert_eq!(hers.able.len(), 1);
     let served: CallAnswered = vault.done_by(Some(member.key), verbs::GENERATE, &chat(), home());
+    assert_eq!(served.served.offer, offer_of("filler-b"), "her walk is served by the one model of her list");
+    // Nobody else's binding is narrowed, and nobody else is shown anything of her list.
+    let theirs: OffersShown = vault.done_by(Some(other.key.clone()), verbs::OFFERS, &asked, home());
+    assert_eq!((theirs.able.len(), theirs.unable.len()), (2, 0), "{theirs:?}");
+    let owners: OffersShown = vault.owner(verbs::OFFERS, &asked, home());
+    assert_eq!((owners.able.len(), owners.unable.len()), (2, 0), "{owners:?}");
+    let served: CallAnswered = vault.done_by(Some(other.key), verbs::GENERATE, &chat(), home());
     assert_eq!(served.served.offer, offer_of("filler-a"));
 }
 
