@@ -308,3 +308,56 @@ fn the_box_carries_the_ports_key_label_byte_for_byte() {
         assert!(pack_gpu_jobs::forms::is_key_label(&ours) && ours.len() == 52, "inside a label's 63: {ours}");
     }
 }
+
+/// The lead's line 4: one request and one answer of each operation of the port, built on both sides with the same
+/// values, are the same bytes as the REAL offerer's forms (pack-gpu-jobs, landed), and each side reads the other's.
+#[test]
+fn every_form_of_the_port_is_the_offerers_byte_for_byte() {
+    use crate::rent_port as ours;
+    use pack_gpu_jobs::forms as theirs;
+    fn same<A: serde::Serialize, B: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(a: &A, b: &B) {
+        let bytes = postcard::to_allocvec(a).expect("bytes");
+        assert_eq!(bytes, postcard::to_allocvec(b).expect("bytes"), "{b:?}");
+        assert_eq!(&postcard::from_bytes::<B>(&bytes).expect("the offerer reads ours"), b);
+    }
+    let (key, account) = (Id::of(Purpose::new("rented.gce.test"), &[b"k"]), Id::of(Purpose::new("rented.gce.test"), &[b"a"]));
+    same(&ours::RentQuoteAsk { account, request: Request::default(), class: "g2-standard-8".into(), region: "us-central1-a".into() }, &theirs::RentQuoteAsk { account, request: theirs::Request::default(), class: "g2-standard-8".into(), region: "us-central1-a".into() });
+    let terms = |kept| (ours::RentTerms { class: "c".into(), region: "r".into(), rate: 3, startup_ms: 1, teardown_ms: 2, rounding_ms: 4, provider_ends_box: true, quoted_at: Moment(5), kept_disk_rate: kept }, theirs::RentTerms { class: "c".into(), region: "r".into(), rate: 3, startup_ms: 1, teardown_ms: 2, rounding_ms: 4, provider_ends_box: true, quoted_at: Moment(5), kept_disk_rate: kept });
+    for kept in [None, Some(9)] {
+        let (a, b) = terms(kept);
+        same(&a, &b);
+    }
+    for with in [false, true] {
+        let (a, b) = terms(Some(1));
+        let up = ours::RentUp { key, account, class: "c".into(), region: "r".into(), ends_at: Moment(7), link: b"l".to_vec(), terms: with.then_some(a) };
+        let real = theirs::RentUp { key, account, class: "c".into(), region: "r".into(), ends_at: Moment(7), link: b"l".to_vec(), terms: with.then_some(b) };
+        same(&up, &real);
+        assert_eq!(ours::RentUp::read(&postcard::to_allocvec(&real).expect("bytes")), Some(up), "ours reads the offerer's");
+    }
+    for up_told in [None, Some(false), Some(true)] {
+        let down = ours::RentDown { key, account, resource: Some("z/n".into()), up_told };
+        same(&down, &theirs::RentDown { key, account, resource: Some("z/n".into()), up_told });
+        assert_eq!(ours::RentDown::read(&postcard::to_allocvec(&down).expect("bytes")), Some(down));
+        let look = ours::RentLookUp { key, account, up_told };
+        same(&look, &theirs::RentLookUp { key, account, up_told });
+    }
+    for not_confirmed in [false, true] {
+        same(&ours::UpTold { key, sent: false, word: "w".into(), not_confirmed }, &theirs::UpTold { key, sent: false, word: "w".into(), not_confirmed });
+    }
+    let word = Name::new("rented.gce.quota");
+    let states = [
+        (ours::RentState::NotThere, theirs::RentState::NotThere),
+        (ours::RentState::Asked, theirs::RentState::Asked),
+        (ours::RentState::Up { resource: "z/n".into(), rate: 3, machine: None }, theirs::RentState::Up { resource: "z/n".into(), rate: 3, machine: None }),
+        (ours::RentState::Gone { billed_ms: Some(6) }, theirs::RentState::Gone { billed_ms: Some(6) }),
+        (ours::RentState::Refused { word: word.clone() }, theirs::RentState::Refused { word }),
+        (ours::RentState::TakenAway, theirs::RentState::TakenAway),
+        (ours::RentState::CannotTell, theirs::RentState::CannotTell),
+    ];
+    for (a, b) in &states {
+        same(a, b);
+    }
+    // The sweep's listing is the report's box, field for field.
+    let listed = wire::TaggedBox { resource: "z/n".into(), key_label: wire::key_label(&key), status: "RUNNING".into() };
+    same(&listed, &theirs::ReportedBox { resource: "z/n".into(), key_label: theirs::key_label(key), status: "RUNNING".into() });
+}
