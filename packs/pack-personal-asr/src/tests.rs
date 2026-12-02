@@ -39,7 +39,7 @@ fn the_declaration_validates_and_says_what_is_true() {
     let base = d.keys.iter().find(|k| k.name == keys::BASE).expect("declared");
     assert_eq!(base.default.as_text(), Some(""));
     let retain = d.keys.iter().find(|k| k.name == keys::RETAIN_AUDIO).expect("declared");
-    assert_eq!(retain.default.as_bool(), Some(false), "nothing is kept until the person turns it on");
+    assert_eq!(retain.default.as_bool().unwrap_or(false), false, "nothing is kept until the person turns it on (absent reads off)");
     assert!(d.kinds.iter().any(|k| k.name == kinds::CLIP));
     // The one undo named is true: a dropped clip is the kept one taken back whole.
     let undo_of = |verb| d.verbs.iter().find(|v| v.name == verb).map(|v| v.access.clone());
@@ -141,4 +141,15 @@ fn a_clip_is_admitted_only_with_sound_a_length_an_audio_type_and_a_tag() {
     }
     assert_eq!(rows::split_of(&id(1)), rows::split_of(&id(1)));
     assert!([Split::Train, Split::Dev, Split::HeldOut].contains(&rows::split_of(&id(2))));
+}
+
+#[test]
+fn the_three_bools_that_permit_when_true_are_stricter_when_false_and_read_false_at_their_strictest() {
+    use core_pack_api::decls::setting::{CompareRule, Value};
+    let d = declaration();
+    for key in [keys::RETAIN_AUDIO, keys::PROMOTE_AUTO, keys::TEACHER_OUTSIDE] {
+        let decl = d.keys.iter().find(|k| k.name == key).expect("declared");
+        assert_eq!((decl.rule, &decl.strictest), (CompareRule::FalseIsStricter, &Value::Bool(false)), "{key}");
+        assert!(matches!(decl.default, Value::Absent | Value::Bool(false)), "{key}: off, or absent (read off) until set");
+    }
 }

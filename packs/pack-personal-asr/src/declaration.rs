@@ -126,20 +126,25 @@ fn declared_keys() -> Vec<KeyDecl> {
     let person = [PlaceKind::Vault, PlaceKind::Person];
     let free = |name, value: Value| KeyDecl::new(name, value.clone(), value, CompareRule::NotComparable);
     let absent_int = |name| KeyDecl::new(name, Value::Absent, Value::Int(0), CompareRule::SmallerIsStricter).absent(AbsentEnd::Loosest, ValueType::Int);
+    let absent_bool = |name| KeyDecl::new(name, Value::Absent, Value::Bool(false), CompareRule::FalseIsStricter).absent(AbsentEnd::Loosest, ValueType::Bool);
     let hourly = Trigger::Every { period_ms: HOUR_MS, first: None }.to_value();
     let every = |name, job| free(name, hourly.clone()).on_change(ChangeHook { jobs_armed_again: vec![job], waits_cleared: Vec::new() });
     vec![
-        // One person's choice about their own speech: NORMAL, at their own place. Off keeps nothing.
-        KeyDecl::new(keys::RETAIN_AUDIO, Value::Bool(false), Value::Bool(false), CompareRule::TrueIsStricter).at(&person),
+        // The three Bools below PERMIT when true (speech is kept, a promotion happens without the person, a voice
+        // leaves the machine): false is their stricter side, and the core's read meets the places' values by it, so
+        // an off at any place holds over an on, and a value that cannot be read reads off. The two at a person are
+        // absent by default, at the loosest end: the person's own on stands alone, and absent reads off to the body.
+        // One person's choice about their own speech: NORMAL, at their own place. Nothing is kept until they turn it on.
+        absent_bool(keys::RETAIN_AUDIO).at(&person),
         free(keys::BASE, Value::Text(String::new())).at(&person),
         free(keys::TUNE_MIN_MINUTES, Value::Int(TUNE_MIN_MINUTES_DEFAULT)).at(&person),
         absent_int(keys::TUNE_AFTER_CORRECTIONS).at(&person),
         absent_int(keys::TUNE_RANK).at(&person),
         free(keys::TUNE_WORKLOAD, Value::Text(String::new())),
         free(keys::HOTWORDS_SCORE, Value::Map(BTreeMap::new())).at(&person),
-        KeyDecl::new(keys::PROMOTE_AUTO, Value::Bool(false), Value::Bool(false), CompareRule::TrueIsStricter).at(&person),
+        absent_bool(keys::PROMOTE_AUTO).at(&person),
         // RISKY: it lets a person's voice leave the machine for a teacher's label.
-        KeyDecl::new(keys::TEACHER_OUTSIDE, Value::Bool(false), Value::Bool(false), CompareRule::TrueIsStricter).risky(),
+        KeyDecl::new(keys::TEACHER_OUTSIDE, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).risky(),
         // RISKY: it names the code that is handed every person's voice (until a host fills the port, ASR-N1).
         free(keys::RUNTIME_FILLED_BY, Value::Text(String::new())).risky(),
         free(keys::TEACHER_ROLE, Value::Text(TEACHER_ROLE_DEFAULT.to_string())),

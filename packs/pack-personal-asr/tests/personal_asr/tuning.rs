@@ -488,3 +488,21 @@ fn two_runs_of_one_person_that_end_before_one_firing_of_the_settle_job_are_two_a
     assert!(seen.iter().all(|(_, _, b)| sizes.contains(b)));
     assert_eq!(rows_in(&mut vault, &pack_personal_asr::kinds::ADAPTER).len(), 2, "no adapter lost");
 }
+
+#[test]
+fn a_persons_own_off_of_asr_retain_audio_and_asr_promote_auto_holds_under_the_owners_on_at_the_vault() {
+    let mut vault = serving();
+    for key in [keys::RETAIN_AUDIO, keys::PROMOTE_AUTO] {
+        let answer = vault.set(None, key, Value::Bool(true));
+        vault.done_or_confirmed(answer, &super::SET);
+    }
+    // A member who turned their own asr.retain_audio off: nothing of their speech is kept.
+    let member = vault.let_in("member-a", Some(place()));
+    super::set_own(&mut vault, Some((&member.key, member.person.id())), keys::RETAIN_AUDIO, Value::Bool(false));
+    assert_eq!(refused(vault.call_as(&member.key, verbs::CLIP_KEEP, &super::clip("members-off"), place())).word, words::AUDIO_NOT_RETAINED);
+    // The Owner's own asr.promote.auto off: a better candidate stays a candidate after the settle job.
+    super::set_own(&mut vault, None, keys::PROMOTE_AUTO, Value::Bool(false));
+    let _ = a_held_out_clip(&mut vault);
+    let one = a_run_that_returns(&mut vault, runtime::ADAPTER_ONE);
+    assert_eq!(adapters(&mut vault).iter().map(|a| (a.version, a.state)).collect::<Vec<_>>(), vec![(one, AdapterState::Candidate)]);
+}
