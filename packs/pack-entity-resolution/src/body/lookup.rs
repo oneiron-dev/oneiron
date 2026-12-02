@@ -58,18 +58,24 @@ impl ResolveBody {
             let decisions = self.decide_turn(view, core, observed.place, &turn, &observation, &labels, Some(mint));
             for (mention, decision) in mentions_of(&turn, &observation).into_iter().zip(decisions) {
                 let Some((binding, rung, confidence)) = decision else { continue };
-                let shown = link_of(view, &mention);
-                // A settled link is a person's answer: a replay of the observation does not undo it.
-                if shown.as_ref().is_some_and(|(_, link)| link.state == LinkState::Settled) {
-                    continue;
-                }
+                let stored = link_of(view, &mention).map(|(_, link)| link);
+                // The stored link as this act is shown its entities. One that names an entity that is GONE (an erase
+                // took it; the link did not name it as a source, need ENTRES-N3) is no answer any more: it is
+                // decided again here, or written again without the id. Only this pack's own act at the vault's
+                // level does so, and never while a source of the link stands and is withheld from it.
+                let old = stored.clone().map(|link| match cx.is_own_act_of(&crate::PACK) && !self.source_withheld(view, core, &mention) {
+                    true => rungs::served(link, |entity| shows(view, core, entity)),
+                    false => link,
+                });
                 let link = Link { mention: mention.clone(), observation: change.key.clone(), binding, rung, confidence, state: LinkState::Suggested, before: None, at: cx.at };
-                // A replay finds the row the mention itself made: the same provisional id is the same link.
-                if shown.as_ref().is_some_and(|(_, old)| old.binding == link.binding && (old.rung == link.rung || matches!(link.binding, Binding::Provisional(_)))) {
-                    continue;
+                // A settled link is a person's answer: a replay of the observation does not undo it. And a replay
+                // finds the row the mention itself made: the same provisional id is the same link.
+                let stands = old.as_ref().is_some_and(|old| old.state == LinkState::Settled || (old.binding == link.binding && (old.rung == link.rung || matches!(link.binding, Binding::Provisional(_)))));
+                let write = if stands { old.filter(|old| Some(old) != stored.as_ref()) } else { Some(link) };
+                if let Some(link) = write {
+                    batch = batch.and(self.put_link(cx, view, core, &link, observed.place)?);
+                    out.links += 1;
                 }
-                batch = batch.and(self.put_link(cx, view, core, &link, observed.place)?);
-                out.links += 1;
             }
         }
         for (place, row) in made.values() {
@@ -77,6 +83,12 @@ impl ResolveBody {
             out.provisional += 1;
         }
         done(&out, batch)
+    }
+
+    /// Whether a source the mention's stored link names stands and is withheld from this act (sealed, a higher
+    /// band): its entity is then not gone, and the link is left as it is.
+    fn source_withheld(&self, view: &dyn View, core: &dyn CoreCalls, mention: &MentionAt) -> bool {
+        core.memory().sources_seen(view, &link_key(mention)).is_some_and(|seen| seen.withheld > 0)
     }
 
     /// The decision for every mention of an observation, IN ITS ORDER. With `mint` (the entry that hears) a name

@@ -434,6 +434,12 @@ fn someone_new(vault: &mut Vault, mention: &MentionAt) -> EntityId {
     someone
 }
 
+/// Whether a stored link names an entity, now or in what it was before.
+fn names(link: &Link, entity: EntityId) -> bool {
+    use pack_entity_resolution::rungs::entities;
+    entities(&link.binding).contains(&entity) || link.before.iter().any(|before| entities(&before.binding).contains(&entity))
+}
+
 /// What every door answers for a mention whose entity the caller is not shown: no candidate, not settled.
 fn assert_no_door_answers(vault: &mut Vault, gone: EntityId, said: &RowKey, mention: &MentionAt) {
     let served = links(vault, said);
@@ -458,7 +464,9 @@ fn someone_new_then_erase_that_entity_and_no_door_answers_it_as_known_or_settled
     vault.erase(&RowKey::by_id(TABLE_ENTITY, someone.0), home());
     assert_eq!(stored_of_kind(&mut vault, &kinds::SOMEONE), 0, "the entity is gone");
     // ENTRES-N3: a move cannot name as a source a row its own batch puts, so the links the settle wrote name the
-    // entity by id and stay STORED (ids, no word) until their observation is heard again. The doors answer none.
+    // entity by id and stay STORED (ids, no word) until their observation is heard again: the entry that hears then
+    // writes the link again without the id (the next test). A need does not: it cannot tell an entity that is gone
+    // from one its caller may not read. The doors answer none before that either.
     let stored = stored_links(&mut vault);
     assert!(stored.len() == 2 && stored.iter().all(|link| link.binding == Binding::Known(someone)), "ENTRES-N3, as the core stands: {stored:?}");
     assert_no_door_answers(&mut vault, someone, &first, &one[0]);
@@ -490,7 +498,14 @@ fn someone_new_then_erase_the_first_turn_that_said_the_name_and_no_door_answers_
     assert_eq!((stored_of_kind(&mut vault, &kinds::SOMEONE), stored_of_kind(&mut vault, &kinds::PROVISIONAL)), (0, 0), "the entity and the provisional row went with the observation they were written from");
     let stored = stored_links(&mut vault);
     assert_eq!(stored.iter().map(|link| (&link.mention, &link.binding)).collect::<Vec<_>>(), vec![(&two[0], &Binding::Known(someone))], "ENTRES-N3, as the core stands: the other turn's link stays stored with the id");
-    assert_no_door_answers(&mut vault, someone, &second, &two[0]);
+    assert_eq!(links(&mut vault, &second)[0].binding, Binding::Candidates(vec![]), "a read serves it with no candidate");
+    assert!(links_of_entity(&mut vault, someone).is_empty(), "the read by the id of an entity that is gone lists nothing");
+    // A replay of the observation writes the link again without the id: the answer went with its entity.
+    observe_at(&mut vault, &second, &[(0, 8)], Moment(1));
+    vault.tick_after(1_000);
+    let stored = stored_links(&mut vault);
+    assert!(stored.len() == 1 && !names(&stored[0], someone), "no stored link names the id that went: {stored:?}");
+    assert_eq!(need_of(&mut vault, &two[0]), Need::Asked { candidates: vec![] }, "and no sender acts on it");
     let third = turn(&mut vault, "Bo Quint left");
     let three = observe(&mut vault, &third, &[(0, 8)]);
     vault.tick_after(1_000);
