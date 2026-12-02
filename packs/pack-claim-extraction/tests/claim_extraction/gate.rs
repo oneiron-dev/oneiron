@@ -117,8 +117,12 @@ fn after_a_close_a_reopen_and_a_tick_a_span_scored_twice_has_one_row_and_the_flo
     vault.reopen();
     vault.machine.later(60_000);
     let heard = vault.ticks(4);
+    // EVERY receipt of the sweep counts, not only those that end in `extract.scored`: a stretch played again over
+    // unchanged rows ends with no word, and would still leave one (the machine's arming of the job leaves its own).
+    let sweeps = |receipts: &[core_gate::types::Receipt]| receipts.iter().filter(|r| r.verb == verbs::SWEEP).count();
+    let own_sweeps = |receipts: &[core_gate::types::Receipt]| receipts.iter().filter(|r| r.verb == verbs::SWEEP && r.actor.kind == core_pack_api::decls::grant::HolderKind::Pack).count();
     let scored = |receipts: &[core_gate::types::Receipt]| receipts.iter().filter(|r| r.verb == verbs::SWEEP && r.word == Some(pack_claim_extraction::words::SCORED)).count();
-    assert_eq!(scored(&heard), 0, "the stretch heard before the close is not heard again after the reopen: {heard:?}");
+    assert_eq!(sweeps(&heard), 0, "the stretch heard before the close is not played again after the reopen: {heard:?}");
     assert_eq!(owed_rows(&mut vault), 1, "one row for the span");
     // The sweep goes on from its cursor: a later tick, after a close and a reopen, scores no unchanged row again.
     assert_eq!(page(&mut vault, home()).spans[0].scored_at, first_scored, "the unchanged row is not scored again");
@@ -145,7 +149,7 @@ fn after_a_close_a_reopen_and_a_tick_a_span_scored_twice_has_one_row_and_the_flo
     // The list in pages, best first: one span a page, the next page after the last key given.
     note(&mut vault, "A second note, shorter.");
     let heard = vault.ticks(4);
-    assert_eq!(scored(&heard), 1, "the next stretch after the reopen is heard: the new note, once: {heard:?}");
+    assert_eq!((own_sweeps(&heard), scored(&heard)), (1, 1), "the next stretch after the reopen is heard: the new note, once: {heard:?}");
     let first: OwedPage = vault.owner(verbs::OWED_PAGE, &OwedPageAsked { state: None, after: None, limit: 1 }, home());
     let second: OwedPage = vault.owner(verbs::OWED_PAGE, &OwedPageAsked { state: None, after: first.next.clone(), limit: 1 }, home());
     assert_eq!((first.spans.len(), second.spans.len(), second.next.clone()), (1, 1, None));
