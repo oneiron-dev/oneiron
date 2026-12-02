@@ -107,7 +107,7 @@ of `identity.release.hold` (seconds): the spine hands in `cx.at` converted to it
 - `assignment/delete.rs` FIX 6424 part 3 (an erased address's lifecycle receipts go): the core's erase.
 - REWRITE rows (not this run's by the brief): the standing from signals (`identity_reputation.rs`, the old
   `stalwart/reputation.rs` thresholds; the brief's `identity.standing.marks` and `.warmup`), the declaration, the
-  rule rows as a Setting, the verbs that get, bind, rotate and release an address.
+  rule rows as a Setting, the verbs that get, bind and release an address.
 
 ## The three numbers (on the builders' machine, load about 50 on 30 threads)
 

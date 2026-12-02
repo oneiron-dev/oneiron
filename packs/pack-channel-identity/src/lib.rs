@@ -135,7 +135,7 @@ pub mod words {
     pub const ADDRESS_TAKEN: Name = Name::new("identity.address_taken");
     /// No address stands under that id for this reader.
     pub const NO_SUCH_ADDRESS: Name = Name::new("identity.no_such_address");
-    /// The shape or the provider does not offer the step (a rotate or a hold of a delegated account).
+    /// The shape or the provider does not offer the step (a hold of an account a person bound, a kind of address).
     pub const NOT_OFFERED: Name = Name::new("identity.not_offered");
     /// The step is not an edge of the address's life from the state it is in.
     pub const NO_SUCH_STEP: Name = Name::new("identity.no_such_step");

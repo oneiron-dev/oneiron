@@ -16,7 +16,7 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
 use core_pack_api::{ActInput, Answer, InnerCall, PortAnswer, PortCall};
 
-/// A step that is not on the address's table: a rotate or a hold of a delegated account is not offered
+/// A step that is not on the address's table: a hold of an account a person bound is not offered
 /// (the vault neither mints nor holds back what it does not own); any other is no step from this state.
 fn life_refusal(refusal: LifeRefusal) -> Refusal {
     let word = if matches!(refusal, LifeRefusal::NotForDelegated) { words::NOT_OFFERED } else { words::NO_SUCH_STEP };
