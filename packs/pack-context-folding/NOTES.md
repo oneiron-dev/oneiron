@@ -1,12 +1,24 @@
-# pack `fold` (context folding): notes of the first build and of its first mend run
+# pack `fold` (context folding): notes of the first build and of its two mend runs
 
 The first mend run (after the second reading of the first build: 2 HIGH, 6 MED, 4 LOW) mended one fold in flight,
 the epoch's proof by its sources, the asks' note in the order and the held call's `binds`, the board's fold in pieces,
 the list of turns held to the standing epoch, the pins, the declared losses and undo, and two lows. What it changed
 is marked "(mend)" below.
 
+The second mend run (after the second reading: 1 HIGH, 3 MED, 3 LOW) mended the in-flight mark that outlived its
+work, the note that outlived its ask's row, the ask owed next held to the epoch just landed (and its own asker), the
+cut of a span before a pin that overflows the summary's budget, and the two weak tests. What it changed is marked
+"(mend 2)" below.
+
 Built on Opus by the chief's leave of Thu 3 Dec 02:25: the pack has no wire to a provider, no send of its own, no login,
 no money guard of its own and offers no port that other packs fill.
+
+## The three numbers after the second mend run (on the builders' machine, Thu 3 Dec, load about 20)
+- Lines of Rust: 6,558 in the crate (5,538 under `src/`, unit tests in it counted; 1,020 under `tests/`). The run
+  added 75 and took 14 lines under `src/` (61 net: the in-flight order owed again, the give-ups, the epoch's hold,
+  the asker, the cut) and 86 and 8 under `tests/` (78 net).
+- `cargo check -p pack-context-folding` after a one-line edit of `src/lib.rs`: 0.98 s (runs 1.76, 0.98, 0.91).
+- `tools/test_change.py`: 113 passed (75 unit, 38 through the base host) in 5.0 s; the base-host binary 4.7 s.
 
 ## The three numbers after the mend run (on the builders' machine, Thu 3 Dec)
 - Lines of Rust: 6,397 in the crate (5,474 under `src/`, unit tests in it counted; 923 under `tests/`). The mend run
@@ -42,7 +54,7 @@ a stand-in filler of its port `model.slot` that answers as a writer does, bound 
 | 5 | a reader who may not read one turn gets neither the epoch nor a hit on its words; that reader's window holds the raw turns | PASSED (mend): the reader AT HOME, where the epoch is, with one turn of the span in a world it is not let into, is shown no epoch and finds no hit; the same reader with every turn at home is shown it and finds it. The epoch is an entity written from its turns (`written_from`), and Memory judges it by them (the test goes red with no sources) | `a_reader_at_home_who_may_not_read_one_turn_of_the_span_is_shown_no_epoch_and_no_hit_on_its_words`, `a_reader_who_may_not_read_one_turn_of_the_span_gets_no_fold_of_it_and_that_readers_window_holds_the_raw_turns` |
 | 6 | an erase of one covered turn removes the epoch's words and the stub's text in that commit | PASSED | `fold_write_lands_the_epoch_...` (its last part), `an_erase_of_one_covered_turn_removes_the_stubs_text_in_that_commit` |
 | 6 | ... the epoch's number and watermark remain | NOT PASSED: the erase takes the whole epoch and stub rows, the number and span with them; a row with no content that keeps them is the next run's | |
-| 7 | after `fold.tries` failed summaries no further call is made, the raw window stays with `fold.kept_raw`, nothing dropped | PASSED with a free writer | `after_fold_tries_failed_summaries_no_further_call_is_made_the_raw_window_stays_with_fold_kept_raw_and_nothing_is_dropped` |
+| 7 | after `fold.tries` failed summaries no further call is made, the raw window stays with `fold.kept_raw`, nothing dropped | PASSED with a free writer; (mend 2) a span whose failure line overflows the budget is cut before it and the steps before land | `after_fold_tries_failed_summaries_no_further_call_is_made_the_raw_window_stays_with_fold_kept_raw_and_nothing_is_dropped`, `a_step_whose_failure_line_overflows_the_summarys_budget_ends_the_span_before_it_and_the_steps_before_land` |
 | 7 | money leaving: the writer's call is held on the folded run's line before it is made | NOT PASSED: MW-1 (the hub serves no paid offer), G83 (the line a run's work is paid on) | |
 | 8 | a secret leaving: the span goes only by a route that admits every row it was served; on a refused route no epoch lands | NOT PASSED: the route is the hub's walk; the Gate attests no route of a fill yet (model-routing's G35) | |
 | 9 | at hard pressure the run parks until the work ends; full after the by-kind folds: one ask, nothing cut in silence | PART: the window answers `Hard` at `fold.pressure.hard` (asserted in the sentence-1 test); the parking is the loop's (waits for the pack agent-loop) | |
@@ -80,6 +92,13 @@ Beside the gate:
   (a second waiting ask joins its note, the old rule); the landing or the give-up deletes only the asks of its order
   and owes the waiting one next. The caller's list of turns must name, at each standing epoch's span, the turns that
   epoch was written from (`fold.stale_request`), and at least one turn (`fold.input_unreadable`) (mend, until G82).
+- (mend 2) The in-flight mark never outlives the work it marks: each `fold.compact` that finds an ask in flight
+  enqueues that ask's order again under its own key (the core makes nothing for queued or open work and asks again
+  work its entry refused), and a try that knows its own failure gives up with the pack's word and answers its ask:
+  a turn that does not read (`fold.input_unreadable`), an ask's row gone (`fold.source_gone`, before the writer's
+  call, so the note never leaves without its row). At a landing the waiting ask is owed next only when its list
+  names the landed span's sources (else it waits: old `compaction/driver/mod.rs` 609 to 615), with its own asker.
+  A span is cut before the step whose pin overflows the summary's budget; the epoch is the cut span's.
 - A try reads every turn again at its version (gone: `fold.source_gone`; changed: `fold.stale_request`), calls
   `model.generate.unkept` bound by the role `compaction` (its answer is kept nowhere: an erase leaves no summary in a
   kept answer) with the note the order holds and the pins (each failed turn's first console line, old `failure_pin`;
@@ -135,8 +154,19 @@ The spine is 1,721 lines (of them 100 are the board's forms and 100 the hub's ca
   unused; the room is the hub's (`context_tokens` of the model row; no name gives it to a caller) and each piece
   needs a writer's pass of its own. The five modules no verb reaches are named in `PORTED.md` as the next run's work
   and their lines are not counted as ported.
-- (mend) The old cut of a window whose pins do not fit the summary (the window ends before the step that brings the
-  pin): a pin too long for the budget fails the check until `fold.kept_raw` instead.
+- (mend 2) The old cut is ported (`summary_checks::steps_that_pin`; old `compaction_host/pending.rs`, `step_pins`):
+  the span ends before the step whose pin overflows the summary's budget, and the steps before it land. Left: a
+  FIRST step whose pin alone does not fit ends the work `fold.kept_raw` (old: "the next step's pinned lines do not
+  fit a summary"), and a later ask from that step does the same: the budget is a share of the span here, where the
+  old one was a share of the window's whole budget. The agent profile's literal pins: no source in this pack.
+- (mend 2) Work the core CANCELS (a Grant taken back ends a running fold): the core asks no cancelled work again, so
+  the ask stays in flight and the run does not fold again (measured: Grant taken back, given again, a compact, an
+  hour: one epoch, two asks wait). FOLD-WORK-CANCELLED, filed. Meanwhile a person sees `fold.compact` answer with no
+  work owed, `fold.list` with no new epoch, and `fold.window`'s raw tail and pressure grow until the run parks.
+  Work the core REFUSED after the body answered is asked again at the next `fold.compact` (the in-flight ask's
+  order is enqueued again under its own key); no test reaches such a refusal through the base host.
+- (mend 2) The next fold's asker (`CompactAsk::asker`, the board frames of the one who asked it) is built and not
+  proved: in the test set-up the board keeps no frame for a member (measured: `none: true`, no sections).
 - (mend) A refusal of a list of turns not in key order: a turn's key is a record id made by hashing, so key order is
   not log order and such a check would refuse every real log. The log's order is G82's.
 - The epoch's number and watermark after an erase (a content-free row that keeps them): the next run's. Care: such a
