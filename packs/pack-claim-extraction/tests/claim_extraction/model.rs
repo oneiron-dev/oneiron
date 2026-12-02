@@ -22,8 +22,9 @@ use std::collections::BTreeMap;
 const PROVIDER: &str = "extractor";
 const MODEL_ID: &str = "family/extractor";
 const WORDS: &str = "Ingrid moved the heron survey to Tuesday because the marsh flooded.";
-/// The provider's reply: one person declared from the source, one candidate quoting it once.
-const REPLY: &str = r#"{"candidates":[{"subject":"new:P1","predicate":"moved","value":"the heron survey","confidence":0.7,"evidence_refs":[{"source":"S1","quote":"Ingrid moved the heron survey"}],"prospective_queries":["who moved the heron survey"]}],"persons":[{"id":"new:P1","name":"Ingrid","evidence_turn_refs":["S1"]}]}"#;
+/// The provider's reply: one person declared from the source, one candidate quoting it once, and one that also cites
+/// a source the call never showed.
+const REPLY: &str = r#"{"candidates":[{"subject":"new:P1","predicate":"moved","value":"the heron survey","confidence":0.7,"evidence_refs":[{"source":"S1","quote":"Ingrid moved the heron survey"}],"prospective_queries":["who moved the heron survey"]},{"subject":"new:P1","predicate":"saw","value":"the marsh","confidence":0.5,"evidence_refs":[{"source":"S1","quote":"the marsh flooded"},{"source":"S9","quote":"the marsh"}]}],"persons":[{"id":"new:P1","name":"Ingrid","evidence_turn_refs":["S1"]}]}"#;
 
 pub struct Extractor(Declaration);
 
@@ -108,6 +109,7 @@ fn a_row_with_no_saved_tags_is_read_by_a_model_whose_quotes_and_people_are_bound
     assert_eq!((one.predicate.as_str(), one.value.as_str(), one.confidence, one.made_from), ("moved", "the heron survey", 700, MadeFrom::Model));
     assert_eq!(&WORDS[one.quote.start as usize..one.quote.end as usize], "Ingrid moved the heron survey", "the quote's offsets are bound by code");
     assert_eq!((one.speaker, one.hints.clone()), (Speaker::Agent, vec!["who moved the heron survey".to_string()]));
+    assert_eq!(found.left_out.iter().map(|l| l.why).collect::<Vec<_>>(), vec![pack_claim_extraction::forms::LeftOutWhy::QuoteNotFound], "a citation of a source never shown leaves its candidate out");
     assert!(!vault.tables_holding(b"heron survey").iter().any(|t| t.starts_with("gate.") || t.starts_with("extract.")), "no kept answer and no row of the pack holds the words");
 }
 

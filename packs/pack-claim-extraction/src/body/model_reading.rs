@@ -89,21 +89,18 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, source: &SourceAt, place: Plac
                 continue;
             }
         };
-        let Some(first) = item.get("evidence_refs").and_then(|refs| refs.as_array()).and_then(|refs| refs.first()) else { continue };
-        let bound = match decode_ref(first, &labels, &shown) {
-            Ok(bound) => bound.evidence,
-            Err(_) => Err(QuoteBinding::QuoteNotFound),
-        };
-        let (text_row, start, end, folded) = match bound {
-            Ok(Evidence::Range { source, start, end, whitespace_folded }) => (source, start, end, whitespace_folded),
-            Err(QuoteBinding::QuoteAmbiguous) => {
-                left.push(leave(LeftOutWhy::QuoteTwice));
-                continue;
-            }
-            _ => {
-                left.push(leave(LeftOutWhy::QuoteNotFound));
-                continue;
-            }
+        // Every citation must bind: one that names no source the call showed, or a quote not found exactly once in
+        // its source, leaves the candidate out (old `quote_binding.rs` 74 to 94 and 121 to 126). The first binds the
+        // candidate's quote.
+        let refs = item.get("evidence_refs").and_then(|refs| refs.as_array()).cloned().unwrap_or_default();
+        let bound: Vec<Result<Evidence<RowKey>, QuoteBinding>> = refs.iter().map(|r| decode_ref(r, &labels, &shown).map_or(Err(QuoteBinding::QuoteNotFound), |b| b.evidence)).collect();
+        if let Some(fault) = bound.iter().find_map(|b| b.as_ref().err()) {
+            left.push(leave(if *fault == QuoteBinding::QuoteAmbiguous { LeftOutWhy::QuoteTwice } else { LeftOutWhy::QuoteNotFound }));
+            continue;
+        }
+        let Some(Ok(Evidence::Range { source: text_row, start, end, whitespace_folded: folded })) = bound.into_iter().next() else {
+            left.push(leave(LeftOutWhy::QuoteNotFound));
+            continue;
         };
         let Some(piece) = texts.iter().find(|t| t.text_row == text_row) else { continue };
         let value = match item.get("value") {
