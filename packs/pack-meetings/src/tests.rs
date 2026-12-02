@@ -69,8 +69,9 @@ fn basis() -> impl Strategy<Value = Basis> {
 }
 
 fn claims() -> impl Strategy<Value = Vec<(Id, OutcomeValue)>> {
-    prop::collection::vec((any::<u8>(), outcome(), basis(), 0u64..1_000), 0..8)
-        .prop_map(|v| v.into_iter().map(|(n, outcome, basis, recorded_at)| (id(n), OutcomeValue { outcome, basis, recorded_at })).collect())
+    // Unique ids (Memory stores no two claims of one id), so a reversal of the list keeps the same rows.
+    prop::collection::vec((outcome(), basis(), 0u64..1_000), 0..8)
+        .prop_map(|v| v.into_iter().enumerate().map(|(n, (outcome, basis, recorded_at))| (id(n as u8), OutcomeValue { outcome, basis, recorded_at })).collect())
 }
 
 proptest! {

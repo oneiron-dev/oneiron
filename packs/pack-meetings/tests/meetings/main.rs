@@ -303,6 +303,9 @@ fn erase_the_event_and_its_outcome_and_opt_in_go_in_the_erases_commit() {
             .count()
     };
     assert_eq!(ours(&mut vault), 3, "the outcome, the opt-in and the watch stand before the erase");
+    let before: Vec<String> = vault.tables_holding(&event.to_stored()).into_iter().filter(|t| t.contains("(meetings.")).collect();
+    vault.reopen();
+    assert!(before.len() >= 3, "the scan finds the pack's rows before the erase: {before:?}");
     // The erase reaches everything with the pack's body switched off (the core's verbs, at the vault's log).
     let switch = |vault: &mut Vault, verb: core_pack_api::base::register::Name| done(vault.owner_answer(verb.clone(), &pack_meetings::PACK, core_vault::log::log_place()), &verb);
     switch(&mut vault, core_pack::verbs::SWITCH_OFF);
@@ -311,9 +314,9 @@ fn erase_the_event_and_its_outcome_and_opt_in_go_in_the_erases_commit() {
     // Only the core's own word for a hearing told nothing across a close and an open (its need C-3) is allowed.
     assert!(refusals.iter().all(|r| r.word.as_str() == "store.feed_gap"), "no other refusal: {refusals:?}");
     assert_eq!(ours(&mut vault), 0, "the erase took the outcome, the opt-in and the watch");
-    let marker = event.to_stored();
-    let left: Vec<_> = scan(&mut vault).into_iter().filter(|(_, row)| row.kind.as_str().starts_with("meetings.") && row.body.windows(marker.len()).any(|w| w == marker)).collect();
-    assert!(left.is_empty(), "no row of this pack names the erased event: {left:?}");
+    let left: Vec<String> = vault.tables_holding(&event.to_stored()).into_iter().filter(|t| t.contains("(meetings.")).collect();
+    vault.reopen();
+    assert!(left.is_empty(), "no row of this pack names the erased event in a key or a body: {left:?}");
     switch(&mut vault, core_pack::verbs::SWITCH_ON);
     // Switched on again, past the brief's lapse and the question's moment: no firing about the erased row is refused.
     vault.tick_after(3 * HOUR * 1_000);
