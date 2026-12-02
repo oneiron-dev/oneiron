@@ -8,6 +8,7 @@
 //! Names: every name the pack declares is a constant here.
 
 pub mod body;
+pub mod call;
 pub mod declaration;
 pub mod forms;
 pub mod reach;
@@ -111,7 +112,9 @@ pub mod purposes {
     pub const CALL_KEY: Purpose = Purpose::new("phone.call_key");
     /// The digest a report of a call is compared by on a replay (old `input_digest`).
     pub const REPORT_DIGEST: Purpose = Purpose::new("phone.report_digest");
-    pub const ALL: &[Purpose] = &[CALL_KEY, REPORT_DIGEST];
+    /// The id the caller is named by as the run's audience until the core makes the caller a contact (G87).
+    pub const CALLER: Purpose = Purpose::new("phone.caller");
+    pub const ALL: &[Purpose] = &[CALL_KEY, REPORT_DIGEST, CALLER];
 }
 
 /// The id of one call: the line rung and the bridge's own id of the call, its length first (old `arrival_key`:

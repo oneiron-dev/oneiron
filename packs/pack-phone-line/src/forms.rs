@@ -55,10 +55,14 @@ pub struct CallChanged {
     pub state: CallState,
 }
 
-/// `phone.answer`'s input: the call to answer.
+/// `phone.answer`'s input: the call to answer, and the sound the bridge will hand in (old `boot/phone_call.rs`: the
+/// session's rate and channels are the bridge's), and the call's language (BCP 47).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallRef {
     pub call: RowKey,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub language: String,
 }
 
 /// `phone.answer`'s answer, handed to the bridge and NOT kept by the Gate (it carries the session's state): the call,
@@ -237,6 +241,73 @@ pub mod provider {
         NotHeld,
         CannotTell,
         StillLeaving,
+    }
+}
+
+/// The forms of `identity.read` this pack hands in and reads (the names page of `identity`): the line's address.
+pub mod identity {
+    use super::*;
+    pub const READ: Name = Name::new("identity.read");
+
+    /// Only the first two variants are spelt: the read of one address is variant 1.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ReadArgs {
+        Addresses,
+        Address { identity: Id },
+    }
+
+    /// Only the first variant is spelt: the answer to `Address` is `Addresses` with one row or none.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ReadAnswer {
+        Addresses(Vec<AddressSeen>),
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AddressSeen {
+        pub identity: Id,
+        pub platform: Name,
+        pub address: String,
+        pub shape: provider::AddressShape,
+        pub face: Face,
+        pub speaks_for: Id,
+        pub facet: Option<Id>,
+        pub provider: Option<Name>,
+        pub state: StateSeen,
+        pub held_back_until: Option<Moment>,
+        pub standing: Standing,
+        pub start_mode: Option<Name>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Face {
+        OwnerAccount,
+        AgentNamedAddress,
+        SideDomainAddress,
+        HouseIdentity,
+        CompanionIdentity,
+        NamedGroupParticipant,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StateSeen {
+        Requested,
+        Provisioned,
+        Bound,
+        Rotating,
+        Released,
+        HeldBack,
+        Ended,
+        Unresolved,
+        NotMade,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Standing {
+        New,
+        Warming,
+        Good,
+        Constrained,
+        Degraded,
     }
 }
 
