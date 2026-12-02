@@ -111,7 +111,7 @@ erase with the body switched off is not tried yet).
 - Every write reaches the unguarded effect `train.run_rows`: the core refuses a write that names no effect.
 - `train.result` and `train.score` are rows of the pack's own table beside the run, not Memory's records: they hold no
   word of a person, and under the owner's ruling no erase of a source reaches them.
-- The entry that hears `gpu.order_state` is not declared: an install refuses a heard kind nobody declares (TRAIN-N2).
+- The entry that hears `gpu.order_state` is not declared yet (TRAIN-N2 is withdrawn: the core lets such a hearing wait).
 
 ## For a second reader
 - The port has no operation to stop a run (the brief's port carries none), so `train.start.outside` is declared one-way
@@ -177,8 +177,9 @@ erase with the body switched off is not tried yet).
 - OWN-SEALED: the pack's body view already reads through the narrowed one-reader view; probed in this run, a member's
   own direct `memory.read_row` of her sealed part answers no row, and her discard needs `train.mark_discarding` and
   `memory.delete` in her Grant. With them, her own start and discard are not tried in a test in this run.
-- TRAIN-N2: the reader says it is stale (an install lets a hearing of an absent pack's kind wait); NOT checked in this
-  run, and the entry that hears is not declared.
+- TRAIN-N2 is WITHDRAWN: the core's install already lets a hearing of a kind of a pack not in the build wait
+  (`core-pack` `check_references`). The entry that hears `gpu.order_state` is still NOT declared: it would be untested
+  until gpu-jobs lands, and it must run as a core-only entry (the body's `sees` refuses the pack's own actor).
 
 ## Old rules not ported (NOT DONE; none is reached by code today)
 - The spec's complete pins (old `training_pack/export.rs` lines 193 to 221: plan, compute, both parts, cohort,
