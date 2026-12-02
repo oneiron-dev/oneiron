@@ -67,6 +67,9 @@ fn the_cloners_entries_declare_the_class_and_undo_the_offerers_page_states() {
     assert_eq!(access("clone_make"), write(core_pack_api::base::register::Name::new("checkin.class.outbound_send")));
     assert_eq!(access("clone_look"), Access::Read);
     assert_eq!(access("clone_delete"), write(core_pack_api::base::register::Name::new("checkin.class.delete_items")));
+    // The provider's copy of a cloned voice is the only one: the delete declares the loss it is; the others none.
+    let losses = |last: &str| d.verbs.iter().find(|verb| verb.name == Wire::SpeechHosted.name(last)).map(|verb| verb.losses.clone()).expect("the entry");
+    assert_eq!((losses("clone_make"), losses("clone_look"), losses("clone_delete")), (Vec::new(), Vec::new(), vec![core_pack_api::decls::setting::Loss::DataWithNoCopy]));
 }
 
 #[test]

@@ -2984,6 +2984,7 @@ version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "core-gate",
+ "core-memory",
  "core-pack-api",
  "core-secret",
  "core-vault",

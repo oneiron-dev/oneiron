@@ -315,7 +315,14 @@ impl WireBody {
             let built = rerank::batch_request(&request.model, query, &batch);
             let far = match self.send(request, host, WireRequest { path: format!("{base}{}", built.path), ..built }, core) {
                 Ok(far) => far,
-                Err(answer) => return answer,
+                // Old FIX 11228: a later batch that does not leave ends the call with what the batches before it
+                // scored; with none scored, the call's own answer (a refusal, a hold) stands.
+                Err(answer) if scores.iter().all(Option::is_none) => return answer,
+                Err(answer) => {
+                    let why = answer.err().map_or_else(|| "held".to_owned(), |refusal| refusal.word.to_string());
+                    stopped = Some(bounded(Failure { detail: format!("a later batch: {why}"), ..Failure::of(FailureClass::NotSent) }));
+                    break;
+                }
             };
             // Old FIX 11228: a batch that fails ends the call there; what the batches before it scored is answered
             // as a partial (`rerank::ended`), never as a full list. A batch the provider answered is counted,
@@ -366,6 +373,9 @@ impl WireBody {
 
     /// `agentvoice.cloner.make`: ONE request that makes the voice, its description the make's act id. A request
     /// journalled to leave at the commit is not answered inside the act: Making, with no id (the look finds it).
+    // NAMES[agent-voices]: a make the provider refuses after the commit leaves the pointer Making with no id, a
+    // STUCK state nobody can clear (the look never finds it; the offerer's drop refuses a pointer with no id) until
+    // the offerer's own operation `agentvoice.cloner.told` carries the make's end.
     fn clone_make(&self, make: CloneMake, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let (vendor, host) = self.cloner_route(&make.route)?;
         let built = speech_hosted::clone_request(vendor, &make.name, &make.language, &speech_hosted::act_marker(&make.act), &make.clips)
@@ -385,32 +395,41 @@ impl WireBody {
         Ok(answered(&CloneMade { provider_voice_id: Some(voice.provider_voice_id), state: voice.state }))
     }
 
-    /// `agentvoice.cloner.look`: ONE read of the account's voices, the voice found by the make's act id. A voice
-    /// not in the list, or an answer that does not read, is CannotTell: neither vendor documents a list as proof
-    /// that a voice is not there.
-    fn clone_look(&self, look: CloneLook, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    /// `agentvoice.cloner.look`: the account's own voices, page after page up to the Setting
+    /// `wire_speech_hosted.clone_look_pages_max`, the voice found by the make's act id. A voice on no page read, a
+    /// page that does not read, or a list longer than the bound is CannotTell: neither vendor documents a list as
+    /// proof that a voice is not there.
+    fn clone_look(&self, cx: &ActContext, look: CloneLook, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let (vendor, host) = self.cloner_route(&look.route)?;
-        let path = speech_hosted::voices_path(vendor).map_err(|failure| self.refusal(words::NOT_CARRIED, failure.detail))?;
-        let built = WireRequest { method: "GET".into(), path: path.into(), query: Vec::new(), headers: Vec::new(), body: Vec::new() };
-        let far = match self.request_out(&look.route, &host, ports::OP_READ, Self::under_base(&look.route, built), core) {
-            Ok(far) => far,
-            Err(answer) => return answer,
-        };
-        let json = serde_json::from_slice::<serde_json::Value>(&far.body).unwrap_or_default();
-        let seen = match speech_hosted::voice_marked(vendor, &json, &speech_hosted::act_marker(&look.act)) {
-            Some(voice) if (200..300).contains(&far.status) => CloneSeen::Made { provider_voice_id: voice.provider_voice_id, state: voice.state },
-            _ => CloneSeen::CannotTell,
-        };
-        Ok(answered(&seen))
+        let marker = speech_hosted::act_marker(&look.act);
+        let mut after: Option<String> = None;
+        for _ in 0..self.number(cx, &keys::CLONE_LOOK_PAGES_MAX) {
+            let built = speech_hosted::look_request(vendor, after.as_deref()).map_err(|failure| self.refusal(words::NOT_CARRIED, failure.detail))?;
+            let far = match self.request_out(&look.route, &host, ports::OP_READ, Self::under_base(&look.route, built), core) {
+                Ok(far) => far,
+                Err(answer) => return answer,
+            };
+            if !(200..300).contains(&far.status) {
+                break;
+            }
+            let json = serde_json::from_slice::<serde_json::Value>(&far.body).unwrap_or_default();
+            match speech_hosted::voices_page(vendor, &json, &marker) {
+                (Some(voice), _) => return Ok(answered(&CloneSeen::Made { provider_voice_id: voice.provider_voice_id, state: voice.state })),
+                (None, Some(next)) => after = Some(next),
+                (None, None) => break,
+            }
+        }
+        Ok(answered(&CloneSeen::CannotTell))
     }
 
     /// `agentvoice.cloner.delete`: ONE delete of the voice at the provider. `deleted` is true only when the provider
-    /// answered the delete with success inside the act; a delete journalled to leave at the commit answers false
-    /// (not deleted yet: need MW-1), and a provider that answers it holds no such voice (404) answers false.
+    /// answered the delete with success inside the act. `deleted: false` means NOT KNOWN YET: a delete journalled
+    /// to leave at the commit (need MW-1), or a provider that answers it holds no such voice (404).
+    // NAMES[agent-voices]: the offerer's own operation `agentvoice.cloner.told` (form CloneTold, not on the landed
+    // pack yet) will carry the delete's end; until it stands, `false` is "not known yet", never "not deleted".
     fn clone_delete(&self, delete: CloneDelete, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let (vendor, host) = self.cloner_route(&delete.route)?;
-        let path = speech_hosted::voice_path(vendor, &delete.provider_voice_id).map_err(|failure| self.refusal(words::NOT_CARRIED, failure.detail))?;
-        let built = WireRequest { method: "DELETE".into(), path, query: Vec::new(), headers: Vec::new(), body: Vec::new() };
+        let built = speech_hosted::delete_request(vendor, &delete.provider_voice_id).map_err(|failure| self.refusal(words::NOT_CARRIED, failure.detail))?;
         let far = match self.request_out(&delete.route, &host, ports::OP_DELETE, Self::under_base(&delete.route, built), core) {
             Ok(far) => far,
             Err(Err(refusal)) if refusal.word == self.wire.name(words::ANSWER_NOT_AT_HAND) => return Ok(answered(&CloneDeleted { deleted: false })),
@@ -472,7 +491,7 @@ impl CompiledBody for WireBody {
             return self.clone_make(self.decode(name, input)?, core);
         }
         if wire.fills_cloner() && name == &wire.name("clone_look") {
-            return self.clone_look(self.decode(name, input)?, core);
+            return self.clone_look(cx, self.decode(name, input)?, core);
         }
         if wire.fills_cloner() && name == &wire.name("clone_delete") {
             return self.clone_delete(self.decode(name, input)?, core);

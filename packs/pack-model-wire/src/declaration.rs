@@ -6,7 +6,7 @@ use crate::{Wire, keys, kinds, ports, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK};
 use core_pack_api::decls::secret::RequestClass;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape, Travel};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version};
 
@@ -114,9 +114,10 @@ fn cloner_entries(wire: Wire) -> Vec<VerbDecl> {
     let look = VerbDecl::read(wire.name("clone_look"), form::CLONE_LOOK, form::CLONE_SEEN).calling(wire.provider_port(), operation(wire, ports::OP_READ)).filling(ports::CLONER, ports::CLONE_LOOK);
     // A DELETE of a voice at the provider is data with no copy: its own entry, the only one that reaches the delete
     // operation and the table's destructive rows.
-    let delete = VerbDecl::write(wire.name("clone_delete"), form::CLONE_DELETE, form::CLONE_DELETED, DELETE_ITEMS, Undo::OneWay, &effect)
+    let mut delete = VerbDecl::write(wire.name("clone_delete"), form::CLONE_DELETE, form::CLONE_DELETED, DELETE_ITEMS, Undo::OneWay, &effect)
         .calling(wire.provider_port(), operation(wire, ports::OP_DELETE))
         .filling(ports::CLONER, ports::CLONE_DELETE);
+    delete.losses = vec![Loss::DataWithNoCopy];
     vec![make, look, delete]
 }
 
@@ -127,6 +128,8 @@ pub mod defaults {
     pub const SYSTEM_ONE_RESPONSE_MAX_BYTES: i64 = 65_536;
     pub const SYSTEM_ONE_IMAGE_EDGE_MAX: i64 = 1568;
     pub const RERANK_BATCH_DOCUMENTS: i64 = 50;
+    /// A look reads at most this many pages of 100 own voices (Cartesia's largest page): a number of this run's.
+    pub const CLONE_LOOK_PAGES_MAX: i64 = 10;
     pub const COMFYUI_POLLS_MAX: i64 = 60;
     pub const COMFYUI_POLL_EVERY_SECS: i64 = 1;
     pub const COMFYUI_IMAGE_MAX_BYTES: i64 = 33_554_432;
@@ -164,6 +167,7 @@ fn declared_keys(wire: Wire) -> Vec<KeyDecl> {
         ],
         Wire::SpeechVoxcpm2 => vec![int(keys::VOXCPM2_FRAME_MAX_BYTES, VOXCPM2_FRAME_MAX_BYTES)],
         Wire::SpeechSoniox => vec![int(keys::SONIOX_KEEP_ALIVE_SECS, SONIOX_KEEP_ALIVE_SECS), int(keys::SONIOX_CONNECT_WAIT_MAX_SECS, SONIOX_CONNECT_WAIT_MAX_SECS)],
-        Wire::Gemini | Wire::Embed | Wire::SpeechHosted | Wire::ImageOpenai | Wire::ImageGemini | Wire::ImageOpenrouter => Vec::new(),
+        Wire::SpeechHosted => vec![int(keys::CLONE_LOOK_PAGES_MAX, CLONE_LOOK_PAGES_MAX)],
+        Wire::Gemini | Wire::Embed | Wire::ImageOpenai | Wire::ImageGemini | Wire::ImageOpenrouter => Vec::new(),
     }
 }

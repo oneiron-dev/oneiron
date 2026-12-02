@@ -46,6 +46,8 @@ pub mod voxcpm2;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_entries;
 
 pub use body::{WireBody, body, bounded, codecs, kinds as call_kinds};
 pub use declaration::{declaration, declarations};
@@ -212,6 +214,8 @@ pub mod keys {
     pub const SYSTEM_ONE_RESPONSE_MAX_BYTES: Name = Name::new("wire_system_one.response_max_bytes");
     pub const SYSTEM_ONE_IMAGE_EDGE_MAX: Name = Name::new("wire_system_one.image_edge_max");
     pub const RERANK_BATCH_DOCUMENTS: Name = Name::new("wire_rerank.batch_documents");
+    /// The pages of the account's own voices a cloner's look reads before it answers that it cannot tell.
+    pub const CLONE_LOOK_PAGES_MAX: Name = Name::new("wire_speech_hosted.clone_look_pages_max");
     pub const COMFYUI_POLLS_MAX: Name = Name::new("wire_image_comfyui.polls_max");
     pub const COMFYUI_POLL_EVERY_SECS: Name = Name::new("wire_image_comfyui.poll_every_secs");
     pub const COMFYUI_IMAGE_MAX_BYTES: Name = Name::new("wire_image_comfyui.image_max_bytes");
