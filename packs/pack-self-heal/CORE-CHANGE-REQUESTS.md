@@ -2,7 +2,7 @@
 
 `id | the signature or behaviour needed | why, in ten words | which sentence it blocks`
 
-HEAL-ENTITY-ID | `MemoryCalls::entity_id(&self, kind: &KindDecl, origin: &[u8]) -> EntityId` (or a pure `entity_id` in the contract) | the case's id is Memory's rule, spelt again by the pack | none (sentences 2 and 4 pass on the spelt rule; it breaks if Memory's rule changes)
+HEAL-ENTITY-ID (the lead's SLATE-CR-6) | `MemoryCalls::entity_id(&self, kind: &KindDecl, origin: &[u8]) -> EntityId` and `record_id` alike (or pure `entity_id` and `record_id` in the contract) | a case's, an issue's, a repair's and a finding's id: Memory's rule spelt again | none (sentences 2 and 4 pass on the spelt rule; the test `owed::the_ids_the_pack_spells_for_a_case_and_a_finding_are_the_ids_memory_answers_from_its_put` is the tripwire if Memory's rule changes)
 HEAL-RECORD-OF-ACTOR | a Record of Memory that goes with the erase of a person or an agent it names (`goes_with` for a record kind, by a named subject) and is still read by the readers of its own place | a finding about an agent outlives that agent's erase | none of section 6 (the first build's rule "a diagnostic about an actor goes with their erase", which the brief's Record shape cannot keep: naming the actor as a source hides the finding from every reader at the place)
 
 Known by the brief's ids and not filed again (each blocks what `NOTES.md` says): G15 (the Gate's receipts and a run's

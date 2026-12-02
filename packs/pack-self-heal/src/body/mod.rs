@@ -7,6 +7,11 @@ mod issues;
 mod repairs;
 
 pub(crate) use cases::case_id as case_of_try;
+
+/// The id of the record of a finding (see `crate::diagnostic_record_of`).
+pub(crate) fn diagnostic_record_of(diagnostic: Id, case: Option<Id>, actor: Option<Id>, place: &Place) -> Id {
+    Act::record_id(&crate::kinds::DIAGNOSTIC, &diagnostics::diagnostic_origin(diagnostic, case, actor, place))
+}
 #[cfg(test)]
 pub(crate) use cases::task_and_result_of;
 #[cfg(test)]

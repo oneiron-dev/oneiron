@@ -199,3 +199,20 @@ fn a_blocked_report_names_the_callers_own_live_try_or_is_refused_with_one_word()
     let listed: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert_eq!(listed.diagnostics.iter().map(|seen| (seen.diagnostic, seen.class.as_str(), seen.tier, seen.state, seen.writer)).collect::<Vec<_>>(), vec![(filed.diagnostic.expect("a finding beside the issue"), "agent_blocked", 3, DiagnosticState::Open, bea.id)], "the holder files it; a person's finding is open");
 }
+
+/// NEED HEAL-ENTITY-ID, the tripwire: the pack spells Memory's rule for an entity's and a record's id again (to find
+/// a case or a finding before it writes); the ids it spells are the ids Memory answered from its put, the stored keys.
+/// If Memory's rule changes, this test fails before a second case or a second finding is written silently.
+#[test]
+fn the_ids_the_pack_spells_for_a_case_and_a_finding_are_the_ids_memory_answers_from_its_put() {
+    let mut heal = Heal::open();
+    let bea = heal.person("Bea", None, project());
+    let FailedTry { result, .. } = heal.failed_try(&bea, "thin the carrots");
+    heal.vault.ticks(2);
+    let ids = |rows: Vec<(core_pack_api::rows::store::RowKey, core_pack_api::rows::store::Row)>| rows.into_iter().filter_map(|(key, _)| core_pack_api::base::fingerprint::Id::from_stored(&key.key)).collect::<Vec<_>>();
+    let cases = ids(heal.memory_rows_of(&pack_self_heal::kinds::CASE));
+    assert_eq!(cases, vec![pack_self_heal::case_of_try(result)], "the case's id, as Memory put it");
+    let filed: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, None));
+    let findings = ids(heal.memory_rows_of(&pack_self_heal::kinds::DIAGNOSTIC));
+    assert_eq!(findings, vec![pack_self_heal::diagnostic_record_of(filed.diagnostic, None, None, &project())], "the finding's record id, as Memory put it");
+}

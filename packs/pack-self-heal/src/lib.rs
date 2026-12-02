@@ -219,6 +219,12 @@ pub fn case_of_try(try_id: core_pack_api::base::fingerprint::Id) -> core_pack_ap
     body::case_of_try(try_id)
 }
 
+/// The id of the record of a finding filed at `place` (its id, the case it is kept under, the actor it names): the
+/// record `heal.observe` writes. Memory's rule for a record's id, spelt again (NEED HEAL-ENTITY-ID).
+pub fn diagnostic_record_of(diagnostic: core_pack_api::base::fingerprint::Id, case: Option<core_pack_api::base::fingerprint::Id>, actor: Option<core_pack_api::base::fingerprint::Id>, place: &core_pack_api::rows::scope::Place) -> core_pack_api::base::fingerprint::Id {
+    body::diagnostic_record_of(diagnostic, case, actor, place)
+}
+
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> HealBody {
     HealBody::new()
